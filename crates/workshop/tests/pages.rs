@@ -1575,3 +1575,33 @@ fn no_disk_in_the_status_is_no_panel() {
     let html = landing_with_disk(serde_json::Value::Null);
     assert!(!html.contains("id=\"disk\""), "{html}");
 }
+
+/// The cycles the guard froze, and what its last turn froze and thawed, are
+/// shown in the Disk panel, escaped, and its head says one is frozen.
+#[test]
+fn the_disk_panel_shows_what_the_guard_froze() {
+    let mut d = hold(true);
+    d["frozen"] = serde_json::json!([
+        {"factory": "acme-web", "issue": 12, "container": "tehas-work-12", "at": 1793280000}
+    ]);
+    d["freezes"] = serde_json::json!(["acme-web: freeze #12 (tehas-work-12): done: <frozen>"]);
+    let html = landing_with_disk(d);
+    assert!(html.contains("<span>frozen</span>"), "{html}");
+    assert!(html.contains("Frozen by the guard:"), "{html}");
+    assert!(html.contains("<b>acme-web</b> #12"), "{html}");
+    assert!(html.contains("<code>tehas-work-12</code>"), "{html}");
+    assert!(
+        html.contains("acme-web: freeze #12 (tehas-work-12): done: &lt;frozen&gt;"),
+        "{html}"
+    );
+
+    // A status from a loop older than the pause has neither, and shows none.
+    let html = landing_with_disk(hold(true));
+    assert!(!html.contains("Frozen by the guard"), "{html}");
+    assert!(html.contains("<span>holding</span>"), "{html}");
+
+    // A malformed list is refused as any other field is.
+    let mut d = hold(true);
+    d["frozen"] = serde_json::json!([{"factory": "acme-web"}]);
+    assert!(landing_with_disk(d).contains("is incomplete"));
+}
