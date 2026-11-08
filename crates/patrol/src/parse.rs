@@ -20,6 +20,7 @@ use std::fmt;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::severity::{self, Severity};
 use crate::{Candidate, Reach, SeverityInputs, allowed, source_url};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -228,7 +229,7 @@ fn package(lockfile: &str, p: &Package) -> Result<Vec<Candidate>, ParseError> {
             .iter()
             .filter_map(|m| fixed_in(m, info))
             .min_by(|a, b| compare(a, b).unwrap_or(Ordering::Equal));
-        out.push(Candidate {
+        let mut c = Candidate {
             source_url: source_url(&advisory),
             advisory,
             aliases: others.into_iter().collect(),
@@ -244,7 +245,10 @@ fn package(lockfile: &str, p: &Package) -> Result<Vec<Candidate>, ParseError> {
                 cvss,
                 kev: false,
             },
-        });
+            severity: Severity::Medium,
+        };
+        c.severity = severity::of(&c);
+        out.push(c);
     }
     Ok(out)
 }
