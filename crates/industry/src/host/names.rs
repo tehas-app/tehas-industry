@@ -12,13 +12,17 @@
 //! `chat.<suffix>` and `industry.<suffix>` go to the workshop's container on
 //! `[workshop] listen`'s port, and each factory named in `[workshop]` gets a site of
 //! its own that sends `/mcp` to the factory's MCP server on 8082 (tehas
-//! `host/docs/mcp-server.md`, "Switching it on", step 4) and the rest to its
-//! dashboard. Caddy takes an exact name over a wildcard, which is why the
-//! settings refuse a factory called `chat` or `industry`.
+//! `host/docs/mcp-server.md`, "Switching it on", step 4), `/host/*` to the
+//! workshop (spec `2026-11-08-host-bridge.md`: the host bridge and the
+//! ticket page on the factory's own name) and the rest to its dashboard.
+//! Caddy takes an exact name over a wildcard, which is why the settings
+//! refuse a factory called `chat` or `industry`.
 //!
-//! With `[workshop]` the workshop's site refuses a client on the bridge; the rule,
-//! its one exception and its limits are written once in `deploy/README.md`,
-//! "The door".
+//! With `[workshop]` the workshop's site, and each factory site's `/host/*`,
+//! refuse a client on the bridge; the rule, its one exception and its limits
+//! are written once in `deploy/README.md`, "The door". Only these tailnet
+//! names route `/host/*` to the workshop: a public proxy points at a
+//! factory's port 8080, where tehas answers 404 under `/host/`.
 //!
 //! With a `[[developer]]` (spec `2026-11-02-developer-callers.md`, "On the
 //! tailnet"), `gateway.<suffix>` goes to the gateway's own `[gateway] listen`
@@ -28,7 +32,8 @@
 //! With `[concierge]` (spec `2026-10-30-concierge.md`, "The name"),
 //! `concierge.<suffix>` goes to its own container on `[concierge] listen`'s
 //! port, and each managed factory gets the same site of its own, once
-//! whether it is in `[workshop]` too or not.
+//! whether it is in `[workshop]` too or not. One only under `[concierge]`
+//! has no ticket pages, so its site has no `/host/*`.
 //!
 //! With `[wizard]` (spec `2026-11-06-ticket-wizard.md`), `wizard.<suffix>`
 //! goes to its own container on `[wizard] listen`'s port. The wizard reaches
@@ -316,9 +321,25 @@ pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> St
         .filter(|f| !chat_factories.contains(f));
     for f in chat_factories.iter().chain(only_concierge) {
         let mcp_guard = guard_of(8, !concierge_factories.contains(f));
+        // The host bridge's paths go to the workshop, behind its own door.
+        // Only a factory of [workshop] has ticket pages; the wizard's
+        // exception is left out, as no path here is one of its own.
+        let host = chat
+            .filter(|c| c.factories.contains(f))
+            .map_or_else(String::new, |c| {
+                format!(
+                    "    handle /host/* {{\n{}{}{}    }}\n",
+                    refuse_bridge(ip, prefix, None, 8),
+                    match concierge {
+                        Some(_) => format!("        import {GUARD}\n"),
+                        None => String::new(),
+                    },
+                    proxy(CONTAINER, c.port, ip, 8)
+                )
+            });
         out.push_str(&format!(
             "\nhttp://{f}.{domain} {{\n    handle /mcp {{\n        request_body {{\n            \
-             max_size 64KB\n        }}\n{mcp_guard}{}    }}\n    handle {{\n{}{}    }}\n}}\n",
+             max_size 64KB\n        }}\n{mcp_guard}{}    }}\n{host}    handle {{\n{}{}    }}\n}}\n",
             proxy(f, MCP_PORT, ip, 8),
             guard(8),
             proxy(f, 8080, ip, 8)

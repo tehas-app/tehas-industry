@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use bytes::Bytes;
 use serde_json::Value;
 
 const CHAT_HTML: &str = include_str!("../assets/chat.html");
@@ -47,9 +48,59 @@ pub fn chat(login: Option<&str>) -> String {
         .replace("{{foot}}", &foot())
 }
 
-/// The ticket page of `factory`'s issue `issue`. Its script draws the chat
-/// and the logbook from the page's JSON; `login` is who is signed in.
+/// Where a ticket page is served: on the chat site, `/<factory>/ticket/<n>`,
+/// or on the factory's own site under `/host/` (spec
+/// `docs/specs/2026-11-08-host-bridge.md`). The page names its files, its
+/// API, the base of its in-text `#N` links and its sign-out by where it is,
+/// so one script serves both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TicketHome {
+    Chat,
+    Factory,
+}
+
+impl TicketHome {
+    /// The prefix of the page's files.
+    fn assets(self) -> &'static str {
+        match self {
+            TicketHome::Chat => "",
+            TicketHome::Factory => "/host",
+        }
+    }
+
+    /// The base of `factory`'s ticket pages here: a ticket's number follows.
+    fn tickets(self, factory: &str) -> String {
+        match self {
+            TicketHome::Chat => format!("/{factory}/ticket/"),
+            TicketHome::Factory => "/host/ticket/".to_owned(),
+        }
+    }
+
+    /// The API of `factory`'s ticket `issue` here.
+    fn api(self, factory: &str, issue: u64) -> String {
+        match self {
+            TicketHome::Chat => format!("/api/{factory}/ticket/{issue}"),
+            TicketHome::Factory => format!("/host/api/ticket/{issue}"),
+        }
+    }
+
+    fn signout(self) -> &'static str {
+        match self {
+            TicketHome::Chat => "/auth/signout",
+            TicketHome::Factory => "/host/auth/signout",
+        }
+    }
+}
+
+/// The ticket page of `factory`'s issue `issue` on the chat site. Its
+/// script draws the chat and the logbook from the page's JSON; `login` is
+/// who is signed in.
 pub fn ticket(factory: &str, issue: u64, login: Option<&str>) -> String {
+    ticket_at(TicketHome::Chat, factory, issue, login)
+}
+
+/// The ticket page of `factory`'s issue `issue` at `home`.
+pub fn ticket_at(home: TicketHome, factory: &str, issue: u64, login: Option<&str>) -> String {
     TICKET_HTML
         .replace("{{top}}", TICKET_TOP)
         .replace(
@@ -57,6 +108,10 @@ pub fn ticket(factory: &str, issue: u64, login: Option<&str>) -> String {
             "<footer class=\"foot slim\">{{foot}}</footer>\n",
         )
         .replace("{{frame}}", "")
+        .replace("{{signout}}", home.signout())
+        .replace("{{assets}}", home.assets())
+        .replace("{{api}}", &escape(&home.api(factory, issue)))
+        .replace("{{tickets}}", &escape(&home.tickets(factory)))
         .replace("{{factory}}", &escape(factory))
         .replace("{{issue}}", &issue.to_string())
         .replace("{{login}}", &escape(login.unwrap_or("")))
@@ -64,8 +119,9 @@ pub fn ticket(factory: &str, issue: u64, login: Option<&str>) -> String {
         .replace("{{foot}}", &foot())
 }
 
-/// The ticket page's top bar, with Sign out.
-const TICKET_TOP: &str = "<header class=\"topbar\">\n  <a class=\"mark\" href=\"/\"><img src=\"/favicon.svg\" alt=\"\" width=\"26\" height=\"26\"> tehas industry <small>{{factory}}</small></a>\n  <nav class=\"links tk-links\">{{who}}<form class=\"signout\" method=\"post\" action=\"/auth/signout\"><button type=\"submit\">Sign out</button></form></nav>\n</header>\n";
+/// The ticket page's top bar, with Sign out. Its mark leads to the site's
+/// front page: the chat on the chat site, the dashboard on a factory's.
+const TICKET_TOP: &str = "<header class=\"topbar\">\n  <a class=\"mark\" href=\"/\"><img src=\"{{assets}}/favicon.svg\" alt=\"\" width=\"26\" height=\"26\"> tehas industry <small>{{factory}}</small></a>\n  <nav class=\"links tk-links\">{{who}}<form class=\"signout\" method=\"post\" action=\"{{signout}}\"><button type=\"submit\">Sign out</button></form></nav>\n</header>\n";
 
 /// The ticket page as the wizard's frame shows it, in the dock: no top bar
 /// and no foot, since the dock has its own, and no login, since the frame
@@ -78,6 +134,9 @@ pub fn ticket_frame(factory: &str, issue: u64, parent: &str) -> String {
             "{{frame}}",
             &format!(" data-frame=\"1\" data-parent=\"{}\"", escape(parent)),
         )
+        .replace("{{assets}}", TicketHome::Chat.assets())
+        .replace("{{api}}", &escape(&TicketHome::Chat.api(factory, issue)))
+        .replace("{{tickets}}", &escape(&TicketHome::Chat.tickets(factory)))
         .replace("{{factory}}", &escape(factory))
         .replace("{{issue}}", &issue.to_string())
         .replace("{{login}}", "")
@@ -148,6 +207,28 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     })
 }
 
+/// The ticket page's files as a factory site serves them, under `/host/`:
+/// the same as the chat site's, and only those the page loads. The theme
+/// names its fonts by absolute path, so here it names them under `/host/`,
+/// where the workshop answers, rather than the factory's own `/fonts/`.
+pub fn host_asset(path: &str) -> Option<(&'static str, Bytes)> {
+    static THEME: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        include_str!("../assets/theme.css").replace("url(\"/fonts/", "url(\"/host/fonts/")
+    });
+    let own = path.strip_prefix("/host")?;
+    if own == "/theme.css" {
+        return Some(("text/css; charset=utf-8", Bytes::from(THEME.as_str())));
+    }
+    let shown = matches!(
+        own,
+        "/chat.css" | "/ticket.css" | "/ticket.js" | "/favicon.svg"
+    ) || own.starts_with("/fonts/");
+    if !shown {
+        return None;
+    }
+    asset(own).map(|(kind, bytes)| (kind, Bytes::from_static(bytes)))
+}
+
 /// `s` as HTML text, safe in an element and in a quoted attribute.
 pub fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -188,18 +269,54 @@ pub(crate) fn when(at: i64, now: i64) -> String {
     )
 }
 
-/// An issue number, linked to its repository when one is known. `class` is the
-/// class the panel's own style sheet gives it, since the activity rows and the
-/// cards draw the same element under different names. Without a repository the
-/// number stands alone in a `<span>` of the same class.
-pub(crate) fn issue_link(class: &str, repo: Option<&str>, issue: u64) -> String {
-    match repo {
-        Some(r) => format!(
-            "<a class=\"{class}\" href=\"https://github.com/{}/issues/{}\" target=\"_blank\" \
-             rel=\"noopener\">#{}</a>",
-            escape(r),
-            issue,
-            issue
+/// Where the pages link a factory's ticket. With the landing site's origin,
+/// the ticket page (spec `docs/specs/2026-11-05-ticket-state.md`, "The
+/// ticket page") on the factory's own site, `<factory origin>/host/ticket/<n>`
+/// (spec `docs/specs/2026-11-08-host-bridge.md`), which links on to GitHub.
+/// Without one, as when no sign-in is set up, the issue on GitHub. Only a
+/// factory with a repository in `repos` is in `[workshop]` and so has ticket
+/// pages; any other has no link.
+#[derive(Clone, Copy, Debug)]
+pub struct TicketLinks<'a> {
+    /// The landing site's origin, as `auth::Oauth::site(false)` gives it.
+    pub landing: Option<&'a str>,
+    /// Each factory's `owner/name`.
+    pub repos: &'a BTreeMap<String, String>,
+}
+
+impl TicketLinks<'_> {
+    /// The address of `factory`'s ticket `issue`, if it has one.
+    pub fn href(&self, factory: &str, issue: u64) -> Option<String> {
+        let repo = self.repos.get(factory)?;
+        match self.landing {
+            Some(landing) => {
+                let origin = settings::is_name(factory).then(|| {
+                    settings::dashboard_origin(landing.trim_end_matches('/'), factory)
+                })??;
+                Some(format!("{origin}/host/ticket/{issue}"))
+            }
+            None => linkable(repo).then(|| format!("https://github.com/{repo}/issues/{issue}")),
+        }
+    }
+}
+
+/// Whether `repo` may stand in a GitHub URL: `owner/name` as the settings check
+/// it, and neither segment carrying a dot. `settings::is_repo` lets a dot into
+/// a segment, so it accepts a host-shaped owner such as `evil.com/x` and a `..`
+/// segment; both would walk a link off a GitHub repository.
+pub(crate) fn linkable(repo: &str) -> bool {
+    settings::is_repo(repo) && repo.split('/').all(|part| !part.contains('.'))
+}
+
+/// An issue number, linked to `href` when there is one. `class` is the class
+/// the panel's own style sheet gives it, since the activity rows and the cards
+/// draw the same element under different names. Without `href` the number
+/// stands alone in a `<span>` of the same class.
+pub(crate) fn issue_link(class: &str, href: Option<&str>, issue: u64) -> String {
+    match href {
+        Some(h) => format!(
+            "<a class=\"{class}\" href=\"{}\" target=\"_blank\" rel=\"noopener\">#{issue}</a>",
+            escape(h)
         ),
         None => format!("<span class=\"{class}\">#{issue}</span>"),
     }
@@ -379,9 +496,12 @@ pub fn factory(name: &str, usage: &str, achievements: &str, milestones: bool) ->
 
 /// A managed factory's Milestones view. Its script draws it from
 /// `milestones.json`.
-pub fn milestones(name: &str) -> String {
+/// `origin` is the factory's own site, where an issue links to its ticket
+/// page under `/host/`; without it an issue links to GitHub.
+pub fn milestones(name: &str, origin: Option<&str>) -> String {
     MILESTONES_HTML
         .replace("{{name}}", &escape(name))
+        .replace("{{origin}}", &escape(origin.unwrap_or("")))
         .replace("{{foot}}", &foot())
 }
 

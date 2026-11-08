@@ -1,0 +1,368 @@
+//! The host bridge's answer (spec `docs/specs/2026-11-08-host-bridge.md`,
+//! "The bridge's answer"), checked against tehas's contract: the samples in
+//! `fixtures/tehas/` (see `SOURCE` there) and every rule of the contract's
+//! table, with serde alone.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::process;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::Request;
+use hyper_util::rt::TokioIo;
+use serde::Deserialize;
+use serde_json::Value;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::broadcast;
+use workshop::auth::{Auth, Oauth};
+use workshop::github::Gh;
+use workshop::pacer::Input;
+use workshop::store::Store;
+use workshop::web::{App, Sink, TICKET_LINK, bridge_answer};
+
+const FULL: &str = include_str!("fixtures/tehas/host-bridge.full.json");
+const BARE: &str = include_str!("fixtures/tehas/host-bridge.bare.json");
+
+/// The answer as tehas reads it. Unknown fields are ignored, as the
+/// contract says, so none is refused here either.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Bridge {
+    bridge: u64,
+    host: String,
+    time: String,
+    ticket_link: Option<String>,
+    notices: Option<Vec<Notice>>,
+    ticket_notes: Option<Vec<TicketNote>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Notice {
+    id: String,
+    level: String,
+    text: String,
+    link: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TicketNote {
+    issue: u64,
+    text: String,
+    link: Option<String>,
+}
+
+fn one_line(s: &str) -> bool {
+    !s.chars().any(|c| c == '\n' || c == '\r')
+}
+
+fn chars(s: &str) -> usize {
+    s.chars().count()
+}
+
+/// The contract's rule for a link: a path under `/host/`, or an `https://`
+/// address, at most 512 characters.
+fn link_ok(l: &str) -> bool {
+    (l.starts_with("/host/") || l.starts_with("https://")) && chars(l) <= 512
+}
+
+/// Every rule of the contract's table that `b` breaks, by its field; none
+/// when it passes them all. `now` is the reader's clock, for `time`.
+fn breaches(b: &Bridge, now: i64) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if b.bridge != 1 {
+        out.push("bridge");
+    }
+    if !one_line(&b.host) || chars(&b.host) > 40 {
+        out.push("host");
+    }
+    match chrono::DateTime::parse_from_rfc3339(&b.time) {
+        Ok(t) if now - t.timestamp() <= 300 => {}
+        _ => out.push("time"),
+    }
+    if let Some(l) = &b.ticket_link
+        && !(l.starts_with("/host/") && chars(l) <= 200 && l.matches("{n}").count() == 1)
+    {
+        out.push("ticketLink");
+    }
+    if let Some(ns) = &b.notices {
+        if ns.len() > 5 {
+            out.push("notices");
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        for n in ns {
+            let id_ok = (1..=32).contains(&n.id.len())
+                && n.id
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-');
+            if !id_ok || !ids.insert(n.id.as_str()) {
+                out.push("notices.id");
+            }
+            if !["info", "warn", "alert"].contains(&n.level.as_str()) {
+                out.push("notices.level");
+            }
+            if !(1..=200).contains(&chars(&n.text)) || !one_line(&n.text) {
+                out.push("notices.text");
+            }
+            if n.link.as_deref().is_some_and(|l| !link_ok(l)) {
+                out.push("notices.link");
+            }
+        }
+    }
+    if let Some(ns) = &b.ticket_notes {
+        if ns.len() > 200 {
+            out.push("ticketNotes");
+        }
+        for n in ns {
+            if !(1..=999_999_999).contains(&n.issue) {
+                out.push("ticketNotes.issue");
+            }
+            if !(1..=60).contains(&chars(&n.text)) || !one_line(&n.text) {
+                out.push("ticketNotes.text");
+            }
+            if n.link.as_deref().is_some_and(|l| !link_ok(l)) {
+                out.push("ticketNotes.link");
+            }
+        }
+    }
+    out
+}
+
+fn seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        .try_into()
+        .unwrap()
+}
+
+/// The samples' own clock: the time they were written at.
+fn sample_now(b: &Bridge) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(&b.time)
+        .unwrap()
+        .timestamp()
+}
+
+#[test]
+fn the_samples_pass_every_rule() {
+    for text in [FULL, BARE] {
+        let b: Bridge = serde_json::from_str(text).unwrap();
+        assert_eq!(breaches(&b, sample_now(&b)), Vec::<&str>::new(), "{text}");
+    }
+    let full: Bridge = serde_json::from_str(FULL).unwrap();
+    assert!(full.ticket_link.is_some() && full.notices.is_some() && full.ticket_notes.is_some());
+    let bare: Bridge = serde_json::from_str(BARE).unwrap();
+    assert!(bare.ticket_link.is_none() && bare.notices.is_none() && bare.ticket_notes.is_none());
+}
+
+#[test]
+fn the_check_finds_each_rule_broken() {
+    // A check that passes everything would pass the answer too.
+    let at = sample_now(&serde_json::from_str(BARE).unwrap());
+    let broken = |field: &str, v: Value| {
+        let mut full: Value = serde_json::from_str(FULL).unwrap();
+        let mut at_path = &mut full;
+        let parts: Vec<&str> = field.split('.').collect();
+        for (i, p) in parts.iter().enumerate() {
+            if i + 1 == parts.len() {
+                at_path[*p] = v.clone();
+            } else {
+                at_path = &mut at_path[*p][0];
+            }
+        }
+        let b: Bridge = serde_json::from_value(full).unwrap();
+        breaches(&b, at)
+    };
+    let cases = [
+        ("bridge", serde_json::json!(2), "bridge"),
+        ("host", serde_json::json!("x".repeat(41)), "host"),
+        ("time", serde_json::json!("yesterday"), "time"),
+        ("time", serde_json::json!("2026-11-08T11:54:00Z"), "time"),
+        ("ticketLink", serde_json::json!("/ticket/{n}"), "ticketLink"),
+        (
+            "ticketLink",
+            serde_json::json!("/host/ticket/42"),
+            "ticketLink",
+        ),
+        ("notices.id", serde_json::json!("N_1"), "notices.id"),
+        ("notices.level", serde_json::json!("loud"), "notices.level"),
+        ("notices.text", serde_json::json!("a\nb"), "notices.text"),
+        (
+            "notices.link",
+            serde_json::json!("http://x"),
+            "notices.link",
+        ),
+        (
+            "ticketNotes.issue",
+            serde_json::json!(0),
+            "ticketNotes.issue",
+        ),
+        (
+            "ticketNotes.text",
+            serde_json::json!("x".repeat(61)),
+            "ticketNotes.text",
+        ),
+        (
+            "ticketNotes.link",
+            serde_json::json!("/other"),
+            "ticketNotes.link",
+        ),
+    ];
+    for (field, v, rule) in cases {
+        assert_eq!(broken(field, v.clone()), vec![rule], "{field} = {v}");
+    }
+}
+
+#[test]
+fn the_answer_has_the_samples_fields_and_passes_every_rule() {
+    let now = seconds();
+    let full: Value = serde_json::from_str(FULL).unwrap();
+    for tickets in [true, false] {
+        let v = bridge_answer(tickets, now);
+        // Every field is one the contract names, as the full sample has it.
+        for k in v.as_object().unwrap().keys() {
+            assert!(full.get(k).is_some(), "{k} is not the contract's");
+        }
+        let b: Bridge = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(breaches(&b, now), Vec::<&str>::new(), "{v}");
+        assert_eq!(b.host, "industry");
+        assert_eq!(b.ticket_link.is_some(), tickets, "{v}");
+        assert!(b.notices.is_none() && b.ticket_notes.is_none(), "{v}");
+        assert_eq!(
+            chrono::DateTime::parse_from_rfc3339(&b.time)
+                .unwrap()
+                .timestamp(),
+            now
+        );
+    }
+    assert_eq!(TICKET_LINK, "/host/ticket/{n}");
+    let with: Bridge = serde_json::from_value(bridge_answer(true, now)).unwrap();
+    assert_eq!(with.ticket_link.as_deref(), Some(TICKET_LINK));
+}
+
+// --- served on a factory site ------------------------------------------------
+
+const FACTORY: &str = "acme-web";
+
+struct Quiet;
+
+impl Sink for Quiet {
+    fn input(&self, _: Input) {}
+}
+
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The workshop with one factory of [workshop] and its sign-in, but no
+/// ticket pages: those are in `ticket_page.rs`.
+async fn server() -> (Dir, SocketAddr) {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let d = std::env::temp_dir().join(format!(
+        "workshop-bridge-{}-{}",
+        process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let store = Arc::new(Store::open(&d.join("chat.db")).unwrap());
+    let (notify, _) = broadcast::channel(64);
+    let sink: Arc<dyn Sink> = Arc::new(Quiet);
+    let app = App::new(store, notify, vec![(FACTORY.to_owned(), sink)]);
+    app.sign_in_with(Arc::new(
+        Auth::new(
+            Oauth {
+                client_id: "client".into(),
+                client_secret: "secret".into(),
+                web: "https://github.com".into(),
+                origin: "http://industry.example.org".into(),
+            },
+            Arc::new(Gh::new(1, 1, String::new())),
+        )
+        .with_factories([FACTORY.to_owned()]),
+    ));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(app.serve(listener));
+    (Dir(d), addr)
+}
+
+async fn get(addr: SocketAddr, host: &str, path: &str) -> (u16, hyper::HeaderMap, String) {
+    let stream = TcpStream::connect(addr).await.unwrap();
+    let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let req = Request::builder()
+        .uri(path)
+        .header("host", host)
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    let resp = tx.send_request(req).await.unwrap();
+    let status = resp.status().as_u16();
+    let headers = resp.headers().clone();
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, headers, String::from_utf8_lossy(&body).into_owned())
+}
+
+#[tokio::test]
+async fn a_factory_site_answers_the_bridge_without_a_session() {
+    let (_d, addr) = server().await;
+    let host = format!("{FACTORY}.example.org");
+    let (status, headers, body) = get(addr, &host, "/host/bridge.json").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(headers["cache-control"], "no-store");
+    assert_eq!(headers["content-type"], "application/json");
+    let b: Bridge = serde_json::from_str(&body).unwrap();
+    assert_eq!(breaches(&b, seconds()), Vec::<&str>::new(), "{body}");
+    // No ticket pages are kept for it here, so it names none.
+    assert_eq!(b.ticket_link, None, "{body}");
+    // With a port, as a test or a forwarded name has it.
+    let (status, _, _) = get(addr, &format!("{host}:8490"), "/host/bridge.json").await;
+    assert_eq!(status, 200);
+}
+
+#[tokio::test]
+async fn a_factory_site_serves_only_host_paths() {
+    let (_d, addr) = server().await;
+    let host = format!("{FACTORY}.example.org");
+    for path in [
+        "/",
+        "/health",
+        "/theme.css",
+        "/api/factories",
+        "/auth/signin",
+        "/auth/take?code=x",
+        "/auth/pass?state=x",
+        "/factory/acme-web",
+        "/usage.json",
+        "/acme-web/ticket/1",
+        "/wizard/who",
+        "/host",
+    ] {
+        let (status, _, body) = get(addr, &host, path).await;
+        assert_eq!(status, 404, "{path}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn the_bridge_is_on_factory_sites_alone() {
+    let (_d, addr) = server().await;
+    for host in [
+        "chat.example.org",
+        "industry.example.org",
+        "acme-api.example.org",
+        "example.org",
+    ] {
+        let (status, _, body) = get(addr, host, "/host/bridge.json").await;
+        assert_ne!(status, 200, "{host}: {body}");
+        assert!(!body.contains("ticketLink"), "{host}: {body}");
+    }
+}

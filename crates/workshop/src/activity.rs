@@ -5,7 +5,7 @@
 //!
 //! Reading touches the file; drawing is pure, with the clock passed in.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -157,12 +157,12 @@ fn when(at: i64, now: i64) -> String {
     pages::when(at, now)
 }
 
-fn row(a: &Act, repos: &BTreeMap<String, String>, now: i64) -> String {
+fn row(a: &Act, links: &pages::TicketLinks<'_>, now: i64) -> String {
     // The activity row's own ticket, with no issue as `0`: a row of the factory
     // itself names nothing and is drawn as the factory, so it never links.
-    let ticket = match (a.issue, repos.get(&a.factory)) {
-        (0, _) => "<span class=\"act-ticket quiet\">factory</span>".to_owned(),
-        (n, repo) => pages::issue_link("act-ticket", repo.map(String::as_str), n),
+    let ticket = match a.issue {
+        0 => "<span class=\"act-ticket quiet\">factory</span>".to_owned(),
+        n => pages::issue_link("act-ticket", links.href(&a.factory, n).as_deref(), n),
     };
     let (why, cut) = line(&a.detail);
     let title = if cut {
@@ -181,8 +181,8 @@ fn row(a: &Act, repos: &BTreeMap<String, String>, now: i64) -> String {
 }
 
 /// One view: its name for a person, its key for the switch, and its rows.
-fn tab(name: &str, key: &str, acts: &[&Act], repos: &BTreeMap<String, String>, now: i64) -> String {
-    let rows: String = acts.iter().map(|a| row(a, repos, now)).collect();
+fn tab(name: &str, key: &str, acts: &[&Act], links: &pages::TicketLinks<'_>, now: i64) -> String {
+    let rows: String = acts.iter().map(|a| row(a, links, now)).collect();
     let rows = if rows.is_empty() {
         "<p class=\"lede\">No actions logged yet.</p>\n".to_owned()
     } else {
@@ -198,11 +198,11 @@ fn tab(name: &str, key: &str, acts: &[&Act], repos: &BTreeMap<String, String>, n
 /// The activity panel: a view of the whole industry and one of each of
 /// `factories`, each with its latest `LATEST` actions. The script shows one
 /// view at a time; without it every view shows, one under the other.
-/// `repos` links a ticket to GitHub when its factory's repository is known.
+/// `links` says where a ticket links: its ticket page on the factory's site.
 pub fn section(
     kept: &Kept,
     factories: &BTreeSet<String>,
-    repos: &BTreeMap<String, String>,
+    links: &pages::TicketLinks<'_>,
     now: i64,
 ) -> String {
     let mut out = String::from(
@@ -236,9 +236,9 @@ pub fn section(
         );
     }
     out.push_str("</fieldset>\n");
-    out.push_str(&tab("All", "", &latest(acts, None), repos, now));
+    out.push_str(&tab("All", "", &latest(acts, None), links, now));
     for f in factories {
-        out.push_str(&tab(f, f, &latest(acts, Some(f)), repos, now));
+        out.push_str(&tab(f, f, &latest(acts, Some(f)), links, now));
     }
     out.push_str("</div></section>\n");
     out

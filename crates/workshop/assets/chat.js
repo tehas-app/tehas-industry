@@ -797,7 +797,7 @@ const Chat = (() => {
               { class: "wait-q" },
               el("a", {
                 class: "wait-n",
-                href: "https://github.com/" + r.link,
+                href: waitUrl(r.link),
                 target: "_blank",
                 rel: "noopener",
                 text: "#" + r.issue,
@@ -914,9 +914,28 @@ const Chat = (() => {
 
     // --- the queue ----------------------------------------------------------
 
+    // An issue links to its ticket page on the factory's own site, which
+    // links on to GitHub. Without that site, as when no sign-in is set up,
+    // the issue on GitHub. Only a factory with a repository has either.
     function issueUrl(n) {
       const f = factories.find((x) => x.name === current);
-      return f && f.repo ? "https://github.com/" + f.repo + "/issues/" + n : null;
+      if (!f || !f.repo) return null;
+      return f.origin ? f.origin + "/host/ticket/" + n : "https://github.com/" + f.repo + "/issues/" + n;
+    }
+
+    // A pull request has no ticket page: it links to GitHub.
+    function pullUrl(n) {
+      const f = factories.find((x) => x.name === current);
+      return f && f.repo ? "https://github.com/" + f.repo + "/pull/" + n : null;
+    }
+
+    // Where a wait's row links: `link` is `owner/name/issues/N` or
+    // `owner/name/pull/N`. An issue of this factory's repository goes to its
+    // ticket page, anything else to GitHub.
+    function waitUrl(link) {
+      const f = factories.find((x) => x.name === current);
+      const m = /^(.+)\/issues\/([0-9]+)$/.exec(link);
+      return f && m && m[1] === f.repo ? issueUrl(m[2]) : "https://github.com/" + link;
     }
 
     function numberNode(n) {
@@ -927,7 +946,7 @@ const Chat = (() => {
     }
 
     function pillNode(s, n) {
-      const url = s.kind === "ask" ? issueUrl(s.link || n) : null;
+      const url = s.kind !== "ask" ? null : s.link ? pullUrl(s.link) : issueUrl(n);
       return url
         ? el("a", { class: "pill", "data-state": s.kind, title: s.hint, href: url, target: "_blank", rel: "noopener", text: s.text + " ↗" })
         : el("span", { class: "pill", "data-state": s.kind, title: s.hint, text: s.text });

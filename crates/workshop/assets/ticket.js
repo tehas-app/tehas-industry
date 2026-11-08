@@ -12,6 +12,10 @@
 // from the one origin `data-parent` names; the page keeps it in memory,
 // sends it as a header, and follows the ticket with a `fetch` stream, since
 // EventSource sends no header.
+//
+// The page names its API (`data-api`) and where a ticket of the same factory
+// is (`data-tickets`, a number follows), so one script serves the chat site
+// and the factory's own site, where both live under `/host/`.
 "use strict";
 
 const Ticket = (() => {
@@ -32,13 +36,14 @@ const Ticket = (() => {
     return e;
   }
 
-  // `text` with each #N a link to that ticket's page of this factory.
-  function linked(text, factory) {
+  // `text` with each #N a link to that ticket's page of this factory, at
+  // `tickets` followed by the number.
+  function linked(text, tickets) {
     const out = [];
     let last = 0;
     for (const m of String(text).matchAll(ISSUE)) {
       out.push(document.createTextNode(text.slice(last, m.index)));
-      out.push(el("a", { href: "/" + encodeURIComponent(factory) + "/ticket/" + m[1], text: m[0] }));
+      out.push(el("a", { href: tickets + m[1], text: m[0] }));
       last = m.index + m[0].length;
     }
     out.push(document.createTextNode(String(text).slice(last)));
@@ -67,7 +72,8 @@ const Ticket = (() => {
     const root = deps.root;
     const factory = root.dataset.factory;
     const issue = root.dataset.issue;
-    const base = "/api/" + encodeURIComponent(factory) + "/ticket/" + encodeURIComponent(issue);
+    const base = root.dataset.api || "/api/" + encodeURIComponent(factory) + "/ticket/" + encodeURIComponent(issue);
+    const tickets = root.dataset.tickets || "/" + encodeURIComponent(factory) + "/ticket/";
     const frame = root.dataset.frame === "1";
     const parent = root.dataset.parent || "";
     const q = frame ? "?frame=1" : "";
@@ -170,13 +176,19 @@ const Ticket = (() => {
         " ",
         v.title,
       );
-      return el("div", { class: "tk-head" }, h1, el("span", { class: "tk-state", "data-tone": v.state.tone, text: v.state.says }));
+      const state = el("span", { class: "tk-state", "data-tone": v.state.tone, text: v.state.says });
+      // The way out to the record itself. A new tab, since the page may be in
+      // the wizard's frame and GitHub refuses to be framed.
+      const out = v.url && GITHUB.test(v.url)
+        ? el("a", { class: "tk-github", href: v.url, target: "_blank", rel: "noopener noreferrer", text: "Open on GitHub ↗" })
+        : null;
+      return el("div", { class: "tk-head" }, h1, state, out);
     }
 
     function banners(v) {
       const out = [];
       if (v.lock) out.push(el("div", { class: "tk-banner lock", role: "status" }, el("b", { text: "Being worked on. " }), v.lock + " You can still talk here."));
-      if (v.waits) out.push(el("div", { class: "tk-banner waits", role: "status" }, el("b", { text: "Waits. " }), linked(v.waits.text + " The logbook stays open.", factory)));
+      if (v.waits) out.push(el("div", { class: "tk-banner waits", role: "status" }, el("b", { text: "Waits. " }), linked(v.waits.text + " The logbook stays open.", tickets)));
       return out;
     }
 
@@ -199,14 +211,14 @@ const Ticket = (() => {
           }),
         );
       }
-      return el("div", { class: "tk-msg me" }, el("div", { class: "tk-who", text: row.who }), el("p", {}, linked(row.text, factory)), meta);
+      return el("div", { class: "tk-msg me" }, el("div", { class: "tk-who", text: row.who }), el("p", {}, linked(row.text, tickets)), meta);
     }
 
     // The assistant's answer, and each press it proposed as a button. The
     // button sends the same press a quick action would, and the server
     // checks it the same way.
     function reply(row) {
-      return el("div", { class: "tk-msg them" }, el("div", { class: "tk-who", text: "Assistant" }), el("p", {}, linked(row.text, factory)), el("div", { class: "tk-meta" }, el("span", { text: when(row.at) })));
+      return el("div", { class: "tk-msg them" }, el("div", { class: "tk-who", text: "Assistant" }), el("p", {}, linked(row.text, tickets)), el("div", { class: "tk-meta" }, el("span", { text: when(row.at) })));
     }
 
     function proposed(row) {
@@ -277,7 +289,7 @@ const Ticket = (() => {
       }
       for (const row of v.chat) {
         if (row.kind === "line") {
-          box.append(el("div", { class: "tk-ev" }, linked(row.text, factory), row.logged ? " · in the logbook" : "", " · " + when(row.at)));
+          box.append(el("div", { class: "tk-ev" }, linked(row.text, tickets), row.logged ? " · in the logbook" : "", " · " + when(row.at)));
         } else if (row.kind === "assistant") {
           box.append(reply(row));
         } else if (row.kind === "propose") {
@@ -436,7 +448,7 @@ const Ticket = (() => {
       for (const e of v.logbook) {
         const who = el("span", {}, el("b", { text: e.who }), e.kind === "opened" ? " opened the issue" : "", e.kind && e.kind !== "opened" ? " " : "", e.kind && e.kind !== "opened" ? el("span", { class: "tk-kind", text: e.kind }) : "");
         const at = e.url && GITHUB.test(e.url) ? el("a", { href: e.url, rel: "noreferrer", text: when(e.at) }) : el("span", { text: when(e.at) });
-        list.append(el("li", {}, el("div", { class: "tk-line1" }, who, at), e.text ? el("p", {}, linked(e.text, factory)) : ""));
+        list.append(el("li", {}, el("div", { class: "tk-line1" }, who, at), e.text ? el("p", {}, linked(e.text, tickets)) : ""));
       }
       return el(
         "section",

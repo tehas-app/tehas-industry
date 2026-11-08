@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use rusqlite::{Connection, params};
 use workshop::activity::{self, Act, Kept, LATEST};
+use workshop::pages::TicketLinks;
 
 struct Dir(PathBuf);
 
@@ -144,6 +145,14 @@ fn actions_in_one_second_keep_the_order_they_were_logged() {
     assert_eq!(got[0].detail, "second");
 }
 
+fn no_links() -> TicketLinks<'static> {
+    static NONE: BTreeMap<String, String> = BTreeMap::new();
+    TicketLinks {
+        landing: None,
+        repos: &NONE,
+    }
+}
+
 fn drawn(acts: Vec<Act>) -> String {
     activity::section(
         &Kept {
@@ -151,7 +160,10 @@ fn drawn(acts: Vec<Act>) -> String {
             failed: None,
         },
         &names(&["api", "web"]),
-        &BTreeMap::from([("web".to_owned(), "acme/web".to_owned())]),
+        &TicketLinks {
+            landing: Some("https://industry.example.org"),
+            repos: &BTreeMap::from([("web".to_owned(), "acme/web".to_owned())]),
+        },
         1_000_000,
     )
 }
@@ -179,14 +191,14 @@ fn the_panel_has_a_view_for_all_and_each_factory() {
 }
 
 #[test]
-fn a_ticket_links_to_its_repository_when_known() {
+fn a_ticket_links_to_its_ticket_page_when_its_factory_has_one() {
     let html = drawn(vec![
         a(1, 1, "web", 12, "label", "x"),
         a(2, 2, "api", 9, "label", "y"),
         a(3, 3, "api", 0, "limit", "cleared the limit"),
     ]);
     assert!(
-        html.contains("href=\"https://github.com/acme/web/issues/12\""),
+        html.contains("href=\"https://web.example.org/host/ticket/12\""),
         "{html}"
     );
     assert!(
@@ -213,7 +225,7 @@ fn a_factory_with_nothing_logged_says_so() {
 
 #[test]
 fn before_the_first_read_the_panel_says_so() {
-    let html = activity::section(&Kept::default(), &names(&["web"]), &BTreeMap::new(), 0);
+    let html = activity::section(&Kept::default(), &names(&["web"]), &no_links(), 0);
     assert!(html.contains("has not been read yet"), "{html}");
     assert!(!html.contains("act-switch"), "{html}");
 }
@@ -226,7 +238,7 @@ fn a_failed_read_keeps_the_last_and_says_why() {
             failed: Some("database is locked".to_owned()),
         },
         &names(&["web"]),
-        &BTreeMap::new(),
+        &no_links(),
         10,
     );
     assert!(html.contains("did not read: database is locked"), "{html}");
