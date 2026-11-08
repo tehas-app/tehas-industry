@@ -1494,6 +1494,18 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
         Gated::History(name) => {
             return gate_history(&backend, name, &s, &asked, record).await;
         }
+        Gated::FactoryStatus(name) => {
+            let args = ["status", "--json"].map(str::to_owned);
+            return pass_through(backend.run(name, &args).await, &asked, record);
+        }
+        Gated::IssueHistory { name, issue } => {
+            // The gate's parse took only a number this builds arguments for.
+            let Some(args) = factory_api::history_issue(*issue) else {
+                record(&format!("{asked}: refused: not an issue number"));
+                return ExitCode::from(industry::gate::REFUSED);
+            };
+            return pass_through(backend.run(name, &args).await, &asked, record);
+        }
     };
     match done {
         Ok(()) => {

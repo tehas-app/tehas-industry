@@ -416,6 +416,11 @@ progress comes from the factory, through its API only (AGENTS.md rule 1):
   with the step name only. The `factory-api` crate gains the fields, which
   changes its public items: the pull request says so, and tehas-e2e is
   updated in a pull request of its own.
+- That release is tehas v0.25.0 (tehas#1579). The workshop reads the two
+  through industry's gate, which allows `factory status <p>` (the factory's
+  `tehas status --json`) and `factory history <p> --issue <n>` (its `tehas
+  history --json --issue <n>`) for the factories of `[workshop]`, and keeps
+  each answer a few seconds so a page does not ask on every redraw.
 
 ## GitHub's own fields
 
