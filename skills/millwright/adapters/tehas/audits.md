@@ -23,8 +23,12 @@ both trackers, so run it before `mw-mem audit start`. A finding another lens
 or another factory's session filed is not filed again.
 
 `file-issue new pi-rukas ...` or `file-issue new tehas ...`, like any
-finding. Both trackers are public: a security finding stays in the backlog
-(`triage.md`).
+finding. Every finding is filed in the backlog first, whatever its
+component. Both trackers are public (checked 2026-10-28): a security
+finding about either stays in the backlog, and its fix is the owner's to
+route (`triage.md`). A private target's approved fix may go to its own
+tracker at triage. The list is not what decides: `file-issue visibility
+<component>` is, and a repository it cannot read counts as public.
 
 Read-only: an audit reads a clone of its own, never the host's checkout or
 a cycle's workspace, and runs nothing on the factory host.
