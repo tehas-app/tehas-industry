@@ -969,6 +969,7 @@ impl Dirs {
                     repo: "acme/web".to_owned(),
                     domain: None,
                     remanufacture: settings::Remanufacture::default(),
+                    patrol_product: false,
                 },
             )]),
             gateway: None,
@@ -984,6 +985,7 @@ impl Dirs {
             disk: Default::default(),
             developers: Default::default(),
             apps: Default::default(),
+            patrol: None,
         };
         Dirs {
             root,
