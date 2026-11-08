@@ -26,16 +26,21 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::{Instant, timeout_at};
 
 use crate::feed;
+use crate::leftovers;
 use crate::line::{Kind, Line};
 use crate::pacer::{Action, Input, PASS_PROMPT, Pacer, Schedule};
 use crate::rpc::{self, FromPi, ToPi, Turn};
 use crate::scratch;
 use crate::scrub::Scrub;
+use crate::shell::PiShell;
 use crate::shift::{self, NO_HANDOVER, NOTHING_TO_HAND_OVER, Shift, ShiftEnd, ToolSize};
 use crate::store::Store;
 
 /// The rules and the voice pi is given, beside the skill.
 pub const SYSTEM: &str = include_str!("system.md");
+
+/// What asks pi to end the run going now, as one record.
+const ABORT: &str = "{\"type\":\"abort\"}\n";
 
 /// How many of the factory's last lines a new pi is told.
 pub const RECENT: u32 = 30;
@@ -85,6 +90,13 @@ pub struct Spec {
     pub scrub: Scrub,
     /// Told of each pass that settles, for the line's record.
     pub passed: Option<mpsc::UnboundedSender<Passed>>,
+    /// The shell pi is to run commands with, set in its settings before each
+    /// start; a pi whose settings cannot name it does not start. `None`
+    /// leaves pi's settings alone.
+    pub shell: Option<PiShell>,
+    /// `MW_PASS_MAX_AGE` in seconds: a run open longer than this is ended,
+    /// so the next pass can start. `None` never ends one.
+    pub pass_max_age: Option<u32>,
 }
 
 /// A millwright pass that settled, and the shift it ran in.
@@ -139,7 +151,16 @@ fn login_in(instance_env: &Path, var: &str) -> Option<String> {
 
 /// Where the install puts pi's skills, under pi's home.
 pub fn skills_dir() -> PathBuf {
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".pi/agent/skills")
+    pi_agent_dir().join("skills")
+}
+
+/// pi's settings, where the session names the shell pi runs commands with.
+pub fn pi_settings() -> PathBuf {
+    pi_agent_dir().join("settings.json")
+}
+
+fn pi_agent_dir() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".pi/agent")
 }
 
 /// pi's environment for `factory`: the skill's settings for the chat. It
@@ -232,6 +253,9 @@ impl Session {
             waited: before.and_then(|b| b.waiting),
             beat_written: None,
             turn_refused: false,
+            mark: None,
+            run_since: None,
+            run_ended: false,
         };
         tokio::spawn(keeper.run(rx));
         tokio::spawn(ticker(tx.downgrade()));
@@ -352,6 +376,12 @@ struct Keeper {
     beat_written: Option<Beat>,
     /// pi refused the prompt whose settle is being fed: no pass ran.
     turn_refused: bool,
+    /// The mark the current pi and all it starts carry (`leftovers`).
+    mark: Option<String>,
+    /// When the run going now was prompted, if one is.
+    run_since: Option<i64>,
+    /// That run was told to end for its age.
+    run_ended: bool,
 }
 
 /// The liveness file of one factory's session, `liveness/<factory>.json`
@@ -428,6 +458,9 @@ impl Keeper {
                     Some(i) => {
                         if let Input::Admin(m) = &i {
                             self.unsettled.push(m.clone());
+                        }
+                        if let Input::Tick(at) = &i {
+                            self.end_old_run(*at).await;
                         }
                         self.feed(i).await;
                     }
@@ -531,9 +564,13 @@ impl Keeper {
         if std::fs::read_to_string(&system).ok().as_deref() != Some(SYSTEM) {
             write_system(&self.spec.state)?;
         }
+        if let Some(shell) = &self.spec.shell {
+            shell.install()?;
+        }
         let commit = std::fs::read_to_string(self.spec.skills.join("COMMIT"))
             .ok()
             .and_then(|t| shift::skills_commit(&t));
+        let mark = leftovers::mark(&self.spec.factory);
         let mut command = Command::new(&self.spec.program);
         command
             .args(&self.spec.args)
@@ -546,6 +583,7 @@ impl Keeper {
             .envs(self.spec.env.iter().map(|(k, v)| (k, v)))
             .env("TMPDIR", scratch::dir(&self.spec.state, &self.spec.factory))
             .envs(commit.iter().map(|c| ("MW_SKILLS_COMMIT", c)))
+            .env(leftovers::MARK_ENV, &mark)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -558,6 +596,8 @@ impl Keeper {
         };
         self.generation += 1;
         let generation = self.generation;
+        self.mark = Some(mark);
+        self.run_since = None;
         self.calls.clear();
         let tx = self.pi_tx.clone();
         tokio::spawn(async move {
@@ -596,6 +636,9 @@ impl Keeper {
     async fn feed_all(&mut self, first: Vec<Input>) {
         let mut inputs = VecDeque::from(first);
         while let Some(i) = inputs.pop_front() {
+            if i == Input::TurnEnd {
+                self.run_since = None;
+            }
             // The run read what it was prompted with; only a steer can be
             // waiting for the next one.
             if i == Input::TurnEnd && !self.handing_over {
@@ -839,6 +882,10 @@ impl Keeper {
             }
             ToPi::Prompt(_) => {}
         }
+        if matches!(m, ToPi::Prompt(_)) && !self.handing_over {
+            self.run_since = Some(now());
+            self.run_ended = false;
+        }
         let mut wire = m.wire();
         wire.push('\n');
         // A pi that stopped reading also closes its stdout; that brings the
@@ -1031,7 +1078,51 @@ impl Keeper {
         // Its stdout closed, so it is stopping or stopped; a pi that closed
         // its stdout and kept running would hold its slot for nothing.
         let _ = child.start_kill();
-        child.wait().await.ok()
+        let status = child.wait().await.ok();
+        self.end_leftovers();
+        status
+    }
+
+    /// Kills what the pi that just stopped left running, and says so in the
+    /// transcript. The next pi starts clean, and a command that never
+    /// returned holds nothing.
+    fn end_leftovers(&mut self) {
+        self.run_since = None;
+        let Some(mark) = self.mark.take() else { return };
+        let n = leftovers::kill(&mark);
+        if n > 0 {
+            self.record(&serde_json::json!({
+                "industry-workshop": "killed what pi left running",
+                "processes": n,
+            }));
+        }
+    }
+
+    /// Ends the run going now when it was prompted more than
+    /// `MW_PASS_MAX_AGE` before `at`: pi aborts it, which kills the tool call
+    /// it waits on, and settles. Once a run; the liveness check reports a pi
+    /// that does not settle even then.
+    async fn end_old_run(&mut self, at: i64) {
+        let (Some(max), Some(since)) = (self.spec.pass_max_age, self.run_since) else {
+            return;
+        };
+        if self.run_ended || at.saturating_sub(since) <= i64::from(max) {
+            return;
+        }
+        self.run_ended = true;
+        self.record(&serde_json::json!({
+            "industry-workshop": "run ended for its age",
+            "seconds": at.saturating_sub(since),
+        }));
+        self.note(&format!(
+            "Millwright's run went on longer than MW_PASS_MAX_AGE, {max} seconds, and was ended so the next pass can start."
+        ));
+        let Some(stdin) = self.stdin.as_mut() else {
+            return;
+        };
+        if let Err(e) = stdin.write_all(ABORT.as_bytes()).await {
+            self.record(&serde_json::json!({ "industry-workshop": "write to pi failed", "error": e.to_string() }));
+        }
     }
 
     /// Stops pi in order: closing its stdin lets its shutdown hooks run, and
@@ -1055,6 +1146,7 @@ impl Keeper {
                 let _ = child.wait().await;
             }
         }
+        self.end_leftovers();
         // Anything later from the old process is not read.
         self.generation += 1;
     }
