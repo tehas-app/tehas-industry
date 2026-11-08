@@ -270,3 +270,214 @@ fn a_missing_clone_flag_is_a_bad_argument() {
         .unwrap();
     assert_eq!(out.status.code(), Some(64));
 }
+
+fn sent(repo: &Path, args: &[&str], clone: &Path, state: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_industry"))
+        .args(["remanufacture", "sent"])
+        .args(args)
+        .arg("--repo")
+        .arg(repo)
+        .arg("--clone")
+        .arg(clone)
+        .arg("--state")
+        .arg(state)
+        .output()
+        .expect("the command runs")
+}
+
+fn count_in(repo: &Path, clone: &Path, state: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_industry"))
+        .args(["remanufacture", "count", "acme-web", "--json", "--repo"])
+        .arg(repo)
+        .arg("--clone")
+        .arg(clone)
+        .arg("--state")
+        .arg(state)
+        .output()
+        .expect("the command runs")
+}
+
+/// Each module's path and the backlog issue count marks it with.
+fn marks(out: &Output) -> Vec<(String, Option<u64>)> {
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let r: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    r["modules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| (m["path"].as_str().unwrap().to_owned(), m["sent"].as_u64()))
+        .collect()
+}
+
+fn mark_of(out: &Output, module: &str) -> Option<u64> {
+    marks(out).into_iter().find(|(m, _)| m == module).unwrap().1
+}
+
+fn state(d: &Dir) -> PathBuf {
+    let s = d.0.join("state");
+    std::fs::create_dir_all(&s).unwrap();
+    s
+}
+
+#[test]
+fn a_module_sent_is_marked_and_not_sent_again_until_it_changes() {
+    let d = dir();
+    let (repo, clone) = setup(&d);
+    let st = state(&d);
+    assert!(
+        marks(&count_in(&repo, &clone, &st))
+            .iter()
+            .all(|(_, s)| s.is_none())
+    );
+
+    let out = sent(&repo, &["acme-web", "crates/old", "12"], &clone, &st);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("sent as #12 at tag v1.0.0"));
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(st.join("remanufacture-acme-web.json")).unwrap())
+            .unwrap();
+    assert_eq!(record["factory"], "acme-web");
+    assert_eq!(record["modules"]["crates/old"]["backlog"], 12);
+    assert_eq!(record["modules"]["crates/old"]["at"], "tag v1.0.0");
+    let tree = git(&clone, now(), &["rev-parse", "v1.0.0:crates/old"]);
+    assert_eq!(record["modules"]["crates/old"]["tree"], tree.trim());
+
+    assert_eq!(
+        mark_of(&count_in(&repo, &clone, &st), "crates/old"),
+        Some(12)
+    );
+
+    let again = sent(&repo, &["acme-web", "crates/old", "13"], &clone, &st);
+    assert_eq!(again.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&again.stderr).contains("sent as #12"));
+
+    // A commit to another module, released: crates/old is still the same.
+    commit(
+        &clone,
+        now(),
+        &[("crates/web/src/main.rs", "use old::x;\n")],
+    );
+    git(&clone, now(), &["tag", "v1.1.0"]);
+    assert_eq!(
+        mark_of(&count_in(&repo, &clone, &st), "crates/old"),
+        Some(12)
+    );
+
+    // A change to it that is not released yet is not read.
+    commit(&clone, now(), &[("crates/old/src/lib.rs", "a\n")]);
+    assert_eq!(
+        mark_of(&count_in(&repo, &clone, &st), "crates/old"),
+        Some(12)
+    );
+
+    git(&clone, now(), &["tag", "v1.2.0"]);
+    assert_eq!(mark_of(&count_in(&repo, &clone, &st), "crates/old"), None);
+    let out = sent(&repo, &["acme-web", "crates/old", "14"], &clone, &st);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        mark_of(&count_in(&repo, &clone, &st), "crates/old"),
+        Some(14)
+    );
+}
+
+#[test]
+fn count_without_state_marks_nothing() {
+    let d = dir();
+    let (repo, clone) = setup(&d);
+    let st = state(&d);
+    let out = sent(&repo, &["acme-web", "crates/old", "12"], &clone, &st);
+    assert_eq!(out.status.code(), Some(0));
+    let plain = count(&repo, "acme-web", &clone, true);
+    assert!(marks(&plain).iter().all(|(_, s)| s.is_none()));
+}
+
+#[test]
+fn sent_refuses_an_unknown_factory_with_78_and_writes_nothing() {
+    let d = dir();
+    let (repo, clone) = setup(&d);
+    let st = state(&d);
+    let out = sent(&repo, &["nope", "crates/old", "12"], &clone, &st);
+    assert_eq!(out.status.code(), Some(78));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("nope: no such factory"));
+    assert_eq!(std::fs::read_dir(&st).unwrap().count(), 0);
+}
+
+#[test]
+fn sent_refuses_a_module_that_is_not_one_with_78_and_writes_nothing() {
+    let d = dir();
+    let (repo, clone) = setup(&d);
+    let st = state(&d);
+    for module in [
+        "crates/gone",
+        "crates",
+        "README.md",
+        "crates/old/src",
+        "/etc",
+    ] {
+        let out = sent(&repo, &["acme-web", module, "12"], &clone, &st);
+        assert_eq!(out.status.code(), Some(78), "{module}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("not a module of acme-web"),
+            "{module}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    assert!(!st.join("remanufacture-acme-web.json").exists());
+}
+
+#[test]
+fn a_backlog_number_that_is_not_a_positive_integer_is_a_bad_argument() {
+    let d = dir();
+    let (repo, clone) = setup(&d);
+    let st = state(&d);
+    for n in ["0", "-1", "abc", "#12", ""] {
+        let out = sent(&repo, &["acme-web", "crates/old", n], &clone, &st);
+        assert_eq!(out.status.code(), Some(64), "{n:?}");
+    }
+    assert_eq!(std::fs::read_dir(&st).unwrap().count(), 0);
+}
+
+#[test]
+fn a_missing_state_directory_stops_both_with_78() {
+    let d = dir();
+    let (repo, clone) = setup(&d);
+    let missing = d.0.join("missing");
+    let out = sent(&repo, &["acme-web", "crates/old", "12"], &clone, &missing);
+    assert_eq!(out.status.code(), Some(78));
+    assert!(!missing.exists());
+    let out = count_in(&repo, &clone, &missing);
+    assert_eq!(out.status.code(), Some(78));
+    assert!(out.stdout.is_empty());
+}
+
+#[test]
+fn a_record_that_does_not_read_stops_both_with_78_and_is_kept() {
+    let d = dir();
+    let (repo, clone) = setup(&d);
+    let st = state(&d);
+    let file = st.join("remanufacture-acme-web.json");
+    for bad in [
+        "not json",
+        r#"{"factory":"other","modules":{}}"#,
+        r#"{"factory":"acme-web","modules":{"../x":{"tree":"a","commit":"b","at":"tag v1.0.0","backlog":1,"time":0}}}"#,
+        r#"{"factory":"acme-web","modules":{"crates/old":{"tree":"a","commit":"b","at":"tag v1.0.0","backlog":0,"time":0}}}"#,
+    ] {
+        std::fs::write(&file, bad).unwrap();
+        let out = count_in(&repo, &clone, &st);
+        assert_eq!(out.status.code(), Some(78), "{bad}");
+        assert!(out.stdout.is_empty());
+        let out = sent(&repo, &["acme-web", "crates/old", "12"], &clone, &st);
+        assert_eq!(out.status.code(), Some(78), "{bad}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), bad);
+    }
+}

@@ -36,7 +36,9 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
        industry concierge create --repo DIR --secrets DIR
        industry concierge status
        industry wizard create --repo DIR --secrets DIR
-       industry remanufacture count <project> --repo DIR --clone DIR [--json]
+       industry remanufacture count <project> --repo DIR --clone DIR [--state DIR] [--json]
+       industry remanufacture sent <project> <module> <backlog#> --repo DIR --clone DIR
+                --state DIR
 
   loop            every 30 seconds, read each factory's status, decide each
                   pool and set the factories' limits
@@ -238,7 +240,22 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   unknown factory, malformed settings, or a clone that is
                   not the factory's repository, is shallow or has neither
                   a tag nor origin/HEAD exit 78 before it is read; git
-                  failing while reading exits 1
+                  failing while reading exits 1. With --state, the
+                  millwright's state directory, a module sent as a work
+                  order and unchanged since is marked with its backlog
+                  issue (`sent`); a record there that does not read, or a
+                  missing directory, exits 78
+  remanufacture sent
+                  record in --state that <module>, as count names it, went
+                  to the backlog as issue <backlog#>, with the git tree of
+                  its directory at the commit count reads. count marks it
+                  until that tree changes. One file per factory,
+                  remanufacture-<project>.json, written whole. An unknown
+                  factory, a module that is not one at that commit, a
+                  missing state directory or a record that does not read
+                  exit 78 before anything is written; a module sent before
+                  and unchanged since exits 3; a <backlog#> that is not a
+                  positive integer exits 64
   pool set        change a pool in industry.toml, or add one
                   These three change files in --repo only, keeping their
                   comments. A change that leaves the settings malformed is
@@ -331,7 +348,16 @@ enum Args {
         name: String,
         repo: PathBuf,
         clone: PathBuf,
+        state: Option<PathBuf>,
         json: bool,
+    },
+    RemanufactureSent {
+        name: String,
+        module: String,
+        backlog: u64,
+        repo: PathBuf,
+        clone: PathBuf,
+        state: PathBuf,
     },
     Factory {
         op: Op,
@@ -472,22 +498,44 @@ fn args() -> Option<Args> {
                 secrets: credentials(secrets)?,
             });
         }
-        "remanufacture" if it.next().as_deref() == Some("count") => {
+        "remanufacture" => {
+            let sub = it.next()?;
             let name = it.next()?;
-            let (mut repo, mut clone, mut json) = (None, None, false);
+            let positional = if sub == "sent" {
+                let module = it.next()?;
+                let backlog = remanufacture::sent::backlog_number(&it.next()?)?;
+                Some((module, backlog))
+            } else if sub == "count" {
+                None
+            } else {
+                return None;
+            };
+            let (mut repo, mut clone, mut state, mut json) = (None, None, None, false);
             while let Some(a) = it.next() {
                 match a.as_str() {
                     "--repo" => repo = Some(PathBuf::from(it.next()?)),
                     "--clone" => clone = Some(PathBuf::from(it.next()?)),
-                    "--json" => json = true,
+                    "--state" => state = Some(PathBuf::from(it.next()?)),
+                    "--json" if positional.is_none() => json = true,
                     _ => return None,
                 }
             }
-            return Some(Args::Remanufacture {
-                name,
-                repo: repo?,
-                clone: clone?,
-                json,
+            return Some(match positional {
+                Some((module, backlog)) => Args::RemanufactureSent {
+                    name,
+                    module,
+                    backlog,
+                    repo: repo?,
+                    clone: clone?,
+                    state: state?,
+                },
+                None => Args::Remanufacture {
+                    name,
+                    repo: repo?,
+                    clone: clone?,
+                    state,
+                    json,
+                },
             });
         }
         "pool" if it.next().as_deref() == Some("set") => return edit_args(None, it.next()?, it),
@@ -696,8 +744,17 @@ async fn main() -> ExitCode {
             name,
             repo,
             clone,
+            state,
             json,
-        } => remanufacture_count(&name, &repo, &clone, json),
+        } => remanufacture_count(&name, &repo, &clone, state.as_deref(), json),
+        Args::RemanufactureSent {
+            name,
+            module,
+            backlog,
+            repo,
+            clone,
+            state,
+        } => remanufacture_sent(&name, &module, backlog, &repo, &clone, &state),
         Args::Edit { edit, repo, change } => edit_settings(&edit, &repo, &change),
         Args::Factory {
             op,
@@ -732,12 +789,18 @@ async fn main() -> ExitCode {
 
 /// `industry remanufacture count`: 78 for what is refused before the
 /// product is read, 1 for git failing while it is.
-fn remanufacture_count(name: &str, repo: &Path, clone: &Path, json: bool) -> ExitCode {
+fn remanufacture_count(
+    name: &str,
+    repo: &Path,
+    clone: &Path,
+    state: Option<&Path>,
+    json: bool,
+) -> ExitCode {
     let s = match first_settings(repo) {
         Ok(s) => s,
         Err(code) => return code,
     };
-    match industry::remanufacture::count(&s, name, clone, now()) {
+    match industry::remanufacture::count(&s, name, clone, state, now()) {
         Ok(report) if json => match serde_json::to_string_pretty(&report) {
             Ok(text) => {
                 println!("{text}");
@@ -757,6 +820,50 @@ fn remanufacture_count(name: &str, repo: &Path, clone: &Path, json: bool) -> Exi
             ExitCode::from(78)
         }
         Err(remanufacture::read::Stop::Failed(why)) => {
+            log(&format!("remanufacture: {why}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `industry remanufacture sent`: 78 for what is refused before anything is
+/// written, 3 for a module sent and unchanged since, 1 for git or the write
+/// failing.
+fn remanufacture_sent(
+    name: &str,
+    module: &str,
+    backlog: u64,
+    repo: &Path,
+    clone: &Path,
+    state: &Path,
+) -> ExitCode {
+    use industry::remanufacture::NotSent;
+    use remanufacture::read::Stop;
+    let s = match first_settings(repo) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    match industry::remanufacture::record_sent(&s, name, module, backlog, clone, state, now()) {
+        Ok(sent) => {
+            println!(
+                "{name} {module}: sent as #{backlog} at {} ({})",
+                sent.at,
+                &sent.commit[..sent.commit.len().min(12)]
+            );
+            ExitCode::SUCCESS
+        }
+        Err(NotSent::Already(was)) => {
+            log(&format!(
+                "remanufacture: {name} {module}: sent as #{} at {}, unchanged since",
+                was.backlog, was.at
+            ));
+            ExitCode::from(3)
+        }
+        Err(NotSent::Stop(Stop::Refused(why))) => {
+            log(&format!("remanufacture: {why}"));
+            ExitCode::from(78)
+        }
+        Err(NotSent::Stop(Stop::Failed(why))) => {
             log(&format!("remanufacture: {why}"));
             ExitCode::FAILURE
         }
