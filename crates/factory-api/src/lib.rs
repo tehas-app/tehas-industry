@@ -1,7 +1,8 @@
 //! The JSON a tehas factory prints, as industry reads it: `tehas api --json`,
 //! `tehas status --json`, `tehas limit --json`, `tehas drain --json` and
-//! `tehas history --json` and `tehas panel --json`, and the arguments of
-//! `tehas limit set`, `tehas history` and `tehas panel`. The shapes are
+//! `tehas history --json`, `tehas panel --json` and `tehas freeze --json`,
+//! and the arguments of `tehas limit set`, `tehas history`, `tehas panel`,
+//! `tehas freeze` and `tehas thaw`. The shapes are
 //! tehas's, in its `docs/specs/2026-10-17-factories.md` and tehas#1145.
 //!
 //! Every object must say `"api": 1`; anything else is refused, so a factory
@@ -397,6 +398,44 @@ pub fn history_after(cursor: &str) -> Option<Vec<String>> {
         );
     }
     None
+}
+
+/// The feature a factory lists in `tehas api` when it has `tehas freeze` and
+/// `tehas thaw` (host/docs/api.md, "tehas freeze and tehas thaw").
+pub const FREEZE: &str = "freeze";
+
+/// `tehas freeze <issue> --json` and `tehas thaw <issue> --json`, which
+/// answer the same object. Each answers 0 when there is nothing to do, so
+/// what was done is read from these fields, not from the exit.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Freeze {
+    pub api: V1,
+    pub issue: u64,
+    /// The issue has a running cycle. Without one there is nothing to hold.
+    pub running: bool,
+    /// A freeze is asked of the cycle's watch.
+    pub asked: bool,
+    /// The watch has paused the cycle's container. After a freeze it turns
+    /// true on the watch's next look, and after a thaw false.
+    pub frozen: bool,
+}
+
+impl Freeze {
+    pub fn parse(json: &str) -> Result<Self, Error> {
+        Ok(serde_json::from_str(json)?)
+    }
+}
+
+/// The arguments after `tehas` for `tehas freeze <issue> --json`. None for
+/// issue 0, which is no issue.
+pub fn freeze_args(issue: u64) -> Option<Vec<String>> {
+    (issue > 0).then(|| vec!["freeze".to_owned(), issue.to_string(), "--json".to_owned()])
+}
+
+/// The arguments after `tehas` for `tehas thaw <issue> --json`. None for
+/// issue 0, which is no issue.
+pub fn thaw_args(issue: u64) -> Option<Vec<String>> {
+    (issue > 0).then(|| vec!["thaw".to_owned(), issue.to_string(), "--json".to_owned()])
 }
 
 /// How many panels tehas keeps; a fifth `set` is refused.

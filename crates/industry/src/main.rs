@@ -164,8 +164,13 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   whose prune failed keeps its images. The hold is the
                   finding's hold step: while it is on or unknown the loop
                   gives every factory a limit of 0, and running cycles go
-                  on. No pause, no limit set here, no work directory
-                  removed. --once is the only mode.
+                  on. While the pause step is on, the cycle that writes
+                  most (a container named tehas-work-<issue>) is frozen
+                  with tehas freeze, as the factory's user, when its tehas
+                  api lists freeze; once the step is off, what the guard
+                  froze is thawed with tehas thaw. An unknown step keeps
+                  what is frozen. No cycle is stopped, no limit set here,
+                  no work directory removed. --once is the only mode.
                   Malformed settings exit 78 before anything is read;
                   anything that could not be read, or an action that
                   failed, is said and exits 1; an unread step is unknown,
@@ -776,8 +781,9 @@ fn first_settings(repo: &Path) -> Result<Settings, ExitCode> {
     Ok(s)
 }
 
-/// One turn of the disk guard: read, say, record, then take the safe
-/// actions when the prune step calls for them, and record again.
+/// One turn of the disk guard: read, say, record, then freeze or thaw as the
+/// pause step calls for, record, take the safe actions when the prune step
+/// calls for them, and record again.
 fn disk_guard(repo: &Path, state: &Path) -> ExitCode {
     let s = match first_settings(repo) {
         Ok(s) => s,
@@ -808,13 +814,29 @@ fn disk_guard(repo: &Path, state: &Path) -> ExitCode {
     if let Err(code) = save(&finding) {
         return code;
     }
-    let said = finding.lines.len();
-    let acted = industry::disk::act(&industry::create::System, &s, &mut finding);
-    finding.lines.iter().skip(said).for_each(|l| say(l));
+    // The pause first: the actions can take minutes, and a freeze is the
+    // step for a disk that is nearly full.
+    let before = finding.lines.clone();
+    let guarded = industry::disk::guard(&industry::create::System, &s, &mut finding);
+    finding
+        .lines
+        .iter()
+        .filter(|l| !before.contains(l))
+        .for_each(|l| say(l));
     if let Err(code) = save(&finding) {
         return code;
     }
-    if finding.unread.is_empty() && acted {
+    let before = finding.lines.clone();
+    let acted = industry::disk::act(&industry::create::System, &s, &mut finding);
+    finding
+        .lines
+        .iter()
+        .filter(|l| !before.contains(l))
+        .for_each(|l| say(l));
+    if let Err(code) = save(&finding) {
+        return code;
+    }
+    if finding.unread.is_empty() && guarded && acted {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
