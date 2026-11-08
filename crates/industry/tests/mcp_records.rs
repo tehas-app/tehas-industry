@@ -82,6 +82,7 @@ fn snapshot(age: i64) -> Snapshot {
         features: Vec::new(),
         lines: Vec::new(),
         disk: None,
+        skill_repos: Vec::new(),
     }
 }
 

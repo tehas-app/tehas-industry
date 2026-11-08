@@ -13,6 +13,7 @@ use super::creds;
 use super::layout::Layout;
 use super::release;
 use super::settings_phase;
+use super::skill_repos;
 use crate::create::{Runner, Step, run_steps};
 
 /// The programs every release has had, there on any host `init` set up.
@@ -144,6 +145,10 @@ pub fn run<R: Runner>(
     let tokens = creds::read(r, l, &creds::layer(None))?;
     let token = github_token(r, &tokens)?;
     let env = vec![("GH_TOKEN".to_owned(), token)];
+    // Settings this program cannot read are refused below, after the new
+    // release has had its say; here they only mean no skills to compare.
+    let skills_changed = settings_phase::load(&dir)
+        .is_ok_and(|s| skill_repos::pending(&s.skills, &skill_repos::installed(&l.skills())));
 
     let tag = match wanted {
         Some(t) => t.to_owned(),
@@ -166,7 +171,16 @@ pub fn run<R: Runner>(
     };
     let current = release::version();
     let older = newer(&tag, current)?;
-    if !newer(current, &tag)? && !force {
+    // A change of `[[skills]]` takes effect on the next upgrade, which may
+    // be to the release in place.
+    let again = !older && skills_changed;
+    if again && !newer(current, &tag)? {
+        say(&format!(
+            "{tag} is in place, and the skills repositories of the settings are not: \
+             putting it in place again with them"
+        ));
+    }
+    if !newer(current, &tag)? && !force && !again {
         let mut e = format!(
             "{tag} is not newer than this program's v{current}; --force to move to it anyway"
         );
@@ -184,7 +198,7 @@ pub fn run<R: Runner>(
     let new = work.join("new");
     let bin = l.bin();
     let mut fetch = super::bootstrap::download(&tag, arch, &work);
-    fetch.env = env;
+    fetch.env = env.clone();
     let tarball = work.join(release::tarball(&tag, arch));
     run_steps(
         r,
@@ -272,6 +286,24 @@ pub fn run<R: Runner>(
             .map_err(|e| format!("{e}\nnothing was changed"))?;
     }
 
+    let fetched = if s.skills.is_empty() {
+        Vec::new()
+    } else {
+        let fetched = skill_repos::fetch(r, &s.skills, &work.join("repos"), &env, say)
+            .map_err(|e| format!("{e}\nnothing was changed"))?;
+        let release = skill_repos::release_skills(&new.join("skills"))
+            .map_err(|e| format!("{tag}'s skills: {e}\nnothing was changed"))?;
+        let clashes = skill_repos::clashes(&release, &fetched);
+        if !clashes.is_empty() {
+            return Err(format!("{}\nnothing was changed", clashes.join("\n")));
+        }
+        let installed: Vec<_> = fetched.iter().map(|f| f.installed.clone()).collect();
+        let record = work.join(settings::SKILL_REPOS_FILE);
+        std::fs::write(&record, settings::skill_repos_text(&installed))
+            .map_err(|e| format!("{}: {e}\nnothing was changed", record.display()))?;
+        fetched
+    };
+
     let added = added_programs(before_rename);
     let kept = Kept {
         added: ADDED_PROGRAMS
@@ -281,7 +313,15 @@ pub fn run<R: Runner>(
             .collect(),
         skills: l.skills().is_dir(),
     };
-    let (keep, put) = swap(l, &new, &tag, &kept, &added);
+    let (keep, mut put) = swap(l, &new, &tag, &kept, &added);
+    // In the same list as the release's skills, after them: the release's
+    // copy clears the directory, and a failure here puts the old skills,
+    // these among them, back from skills.prev.
+    put.extend(skill_repos::install_steps(
+        &fetched,
+        &l.skills(),
+        &work.join(settings::SKILL_REPOS_FILE),
+    ));
     // A copy that fails here has changed nothing in use, so nothing goes
     // back: a rollback would put a partial copy over what works.
     run_steps(r, &keep, say).map_err(|e| format!("{e}; nothing was changed"))?;
@@ -295,6 +335,15 @@ pub fn run<R: Runner>(
         Ok(()) => {
             let _ = r.ask("rm", &["-rf".to_owned(), path(&work)]);
             say(&format!("upgraded to {tag}"));
+            if fetched.is_empty() {
+                if !skill_repos::installed(&l.skills()).is_empty() {
+                    say(
+                        "no skills repositories in the settings: only the release's skills are in place",
+                    );
+                }
+            } else {
+                skill_repos::put_lines(&fetched).iter().for_each(|l| say(l));
+            }
             if before_rename {
                 if s.workshop.is_some() {
                     say(&format!(

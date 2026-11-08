@@ -16,5 +16,6 @@ pub mod preflight;
 pub mod prompt;
 pub mod release;
 pub mod settings_phase;
+pub mod skill_repos;
 pub mod units;
 pub mod upgrade;
