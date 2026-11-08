@@ -1,0 +1,56 @@
+# The crates in Cargo.lock against the RustSec advisory database, on every
+# pull request and on main: cargo-deny's advisories check, set by deny.toml.
+# A vulnerable, unsound or yanked crate fails the run; an unmaintained one
+# warns. It is apart from verify.yml because it needs the network for the
+# database, and scripts/verify.sh does not.
+#
+# The org is on GitHub Free, so a private repository cannot require this
+# check: a red run warns, it does not block a merge.
+name: advisories
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: advisories-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  advisories:
+    # The org's own runner: rustup and cargo on its PATH, no sudo. cargo-deny
+    # reads the crate graph through cargo metadata.
+    runs-on: [self-hosted, tehas]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: cargo-deny at a pinned version, checked against its checksum
+        env:
+          # A new version: its tag on EmbarkStudios/cargo-deny, and for each
+          # archive the asset id from the release in the GitHub API and the
+          # checksum from the .sha256 file published beside it.
+          DENY_VERSION: 0.20.2
+          DENY_X86_64: 471598214 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+          DENY_AARCH64: 471598345 995c82be0defc7a025cae49a2aa2644ce8245c9a3318fc4103907c6a285e8c7d
+        run: |
+          case $(uname -m) in
+            x86_64) arch=x86_64 pin=$DENY_X86_64 ;;
+            aarch64 | arm64) arch=aarch64 pin=$DENY_AARCH64 ;;
+            *) echo "no pinned cargo-deny for $(uname -m)"; exit 1 ;;
+          esac
+          read -r asset sum <<< "$pin"
+          name=cargo-deny-$DENY_VERSION-$arch-unknown-linux-musl
+          dir=$RUNNER_TEMP/cargo-deny
+          rm -rf "$dir" && mkdir -p "$dir"
+          # Through the API by asset id: the releases/download/ address has
+          # answered 504 at times when this one worked.
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
+            -H 'Accept: application/octet-stream' -o "$dir/$name.tar.gz" \
+            "https://api.github.com/repos/EmbarkStudios/cargo-deny/releases/assets/$asset"
+          echo "$sum  $dir/$name.tar.gz" | sha256sum -c -
+          tar xzf "$dir/$name.tar.gz" -C "$dir"
+          echo "$dir/$name" >> "$GITHUB_PATH"
+      - name: cargo deny check advisories
+        run: cargo deny --locked check -W unmaintained advisories

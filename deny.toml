@@ -1,0 +1,24 @@
+# cargo-deny settings. Only the advisories check is used: the crates in
+# Cargo.lock against the RustSec advisory database, run by
+# .github/workflows/advisories.yml on every pull request and on main.
+#
+# Locally, with cargo-deny at the version the workflow pins:
+#
+#   cargo deny --locked check -W unmaintained advisories
+#
+# It fetches the database first. It stops when its copy is older than 90
+# days and it cannot fetch a newer one.
+#
+# Vulnerabilities and unsound crates fail, and so do yanked crates.
+# Unmaintained crates only warn: the -W unmaintained on the command line
+# sets that, as this file cannot.
+
+[advisories]
+db-urls = ["https://github.com/rustsec/advisory-db"]
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+# An advisory ignored on purpose, one entry each: its id, and a reason that
+# says why it does not apply here and the date to look at it again, e.g.
+#   { id = "RUSTSEC-0000-0000", reason = "only the server side is affected; look again 2027-01-01" },
+ignore = []
