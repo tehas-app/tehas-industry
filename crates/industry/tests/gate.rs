@@ -188,6 +188,48 @@ fn gate_allows_the_history_of_a_factory() {
 }
 
 #[test]
+fn gate_allows_a_factory_status_and_one_tickets_history() {
+    let c = chat();
+    assert_eq!(
+        parse("factory status acme-web", &c),
+        Ok(Gated::FactoryStatus("acme-web".to_owned()))
+    );
+    assert_eq!(
+        parse("factory history acme-web --issue 398", &c),
+        Ok(Gated::IssueHistory {
+            name: "acme-web".to_owned(),
+            issue: 398
+        })
+    );
+    assert_eq!(
+        parse("factory history acme-web --issue 999999999", &c),
+        Ok(Gated::IssueHistory {
+            name: "acme-web".to_owned(),
+            issue: 999_999_999
+        })
+    );
+}
+
+#[test]
+fn gate_refuses_an_issue_that_is_not_a_number() {
+    for n in [
+        "0",
+        "07",
+        "1000000000",
+        "-1",
+        "1e3",
+        "+4",
+        "４",
+        "",
+        "3 4",
+        "398;",
+    ] {
+        let command = format!("factory history acme-web --issue {n}");
+        assert!(parse(&command, &chat()).is_err(), "{command:?} was taken");
+    }
+}
+
+#[test]
 fn gate_refuses_other_factory() {
     for command in [
         "factory drain other",
@@ -196,6 +238,8 @@ fn gate_refuses_other_factory() {
         "factory disk other --full",
         "factory clean other",
         "factory clean other --dry-run",
+        "factory status other",
+        "factory history other --issue 4",
     ] {
         let e = parse(command, &chat()).unwrap_err();
         assert!(e.contains("other"), "{e}");
@@ -217,6 +261,13 @@ fn gate_refuses_other_commands() {
         "factory history",
         "factory history acme-web --json",
         "factory history acme-web --after 1-1-1",
+        "factory status",
+        "factory status acme-web --json",
+        "factory status  acme-web",
+        "factory history acme-web --issue",
+        "factory history acme-web --issue 4 --json",
+        "factory history acme-web --issue=4",
+        "factory history --issue 4 acme-web",
         "factory history acme-web /tmp",
         "factory  history acme-web",
         "factory history  acme-web",

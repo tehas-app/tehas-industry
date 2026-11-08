@@ -313,6 +313,66 @@ async fn ask_ok(
     serde_json::from_slice(&out.stdout).map_err(|_| format!("the gate's {asked} is not JSON"))
 }
 
+/// A factory's own reads for the ticket page's progress line, through the
+/// gate. A trait, so tests can stand in.
+pub trait Floor: Send + Sync {
+    /// The factory's `tehas status --json`.
+    fn status<'a>(&'a self, factory: &'a str) -> crate::ticket_chat::Fut<'a, factory_api::Status>;
+    /// The factory's `tehas history --json --issue <n>`.
+    fn history<'a>(
+        &'a self,
+        factory: &'a str,
+        n: u64,
+    ) -> crate::ticket_chat::Fut<'a, factory_api::History>;
+}
+
+/// The gate as the progress line reads it: each factory of the ticket pages
+/// by the project name the gate takes for it (`Watched::project`), so a
+/// request never names another.
+pub struct GateFloor {
+    pub gate: Gate,
+    pub projects: std::collections::BTreeMap<String, String>,
+}
+
+impl GateFloor {
+    fn project(&self, factory: &str) -> Result<&str, String> {
+        self.projects
+            .get(factory)
+            .map(String::as_str)
+            .ok_or_else(|| format!("{factory} is not a factory of the gate"))
+    }
+}
+
+impl Floor for GateFloor {
+    fn status<'a>(&'a self, factory: &'a str) -> crate::ticket_chat::Fut<'a, factory_api::Status> {
+        Box::pin(async move {
+            let p = self.project(factory)?;
+            let v = ask(&self.gate, &["factory", "status", p]).await?;
+            serde_json::from_value(v).map_err(|_| {
+                "the gate's factory status is not a status the workshop reads".to_owned()
+            })
+        })
+    }
+
+    fn history<'a>(
+        &'a self,
+        factory: &'a str,
+        n: u64,
+    ) -> crate::ticket_chat::Fut<'a, factory_api::History> {
+        Box::pin(async move {
+            let p = self.project(factory)?;
+            if factory_api::history_issue(n).is_none() {
+                return Err(format!("#{n} is not an issue number"));
+            }
+            let n = n.to_string();
+            let v = ask(&self.gate, &["factory", "history", p, "--issue", &n]).await?;
+            serde_json::from_value(v).map_err(|_| {
+                "the gate's factory history is not a history the workshop reads".to_owned()
+            })
+        })
+    }
+}
+
 /// Industry's status once, as the gate prints it.
 pub async fn status_once(gate: &Gate) -> Result<Value, String> {
     ask(gate, &["status", "--json"]).await

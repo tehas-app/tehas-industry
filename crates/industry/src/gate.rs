@@ -40,6 +40,16 @@ pub enum Gated {
     /// under its history in the archive, for the achievements panel. No options:
     /// tehas chooses the range from the cursor this command keeps.
     History(String),
+    /// What the factory's `tehas status --json` prints, for the ticket
+    /// page's progress line: where each running cycle and planning turn is.
+    FactoryStatus(String),
+    /// What the factory's `tehas history --json --issue <n>` prints: one
+    /// ticket's cycles and planning turns, for the same line. It reads the
+    /// factory's store and keeps nothing, unlike `History`.
+    IssueHistory {
+        name: String,
+        issue: u64,
+    },
 }
 
 /// The exit code of a refusal, apart from 78 (settings) and 64 (arguments),
@@ -52,14 +62,14 @@ pub const REFUSED: u8 = 77;
 pub const LIVE_FOR: std::time::Duration = std::time::Duration::from_secs(3600);
 
 /// The request in `command`: exactly `status --json`, `usage --json <p>`,
-/// `live --json`,
-/// `factory drain <p>`, `factory undrain <p>`, `factory hold <p>`,
-/// `factory api <p>`,
-/// `factory disk <p> [--full]`, `factory clean <p> [--dry-run]` or
-/// `factory history <p>` — which takes no options, tehas choosing the range
-/// from the cursor this command keeps — words split
-/// on single spaces, with `<p>` one of the workshop's factories. Anything else is
-/// refused, with what was refused.
+/// `live --json`, `factory drain <p>`, `factory undrain <p>`,
+/// `factory hold <p>`, `factory api <p>`, `factory disk <p> [--full]`,
+/// `factory clean <p> [--dry-run]`, `factory history <p>` (no options: tehas
+/// chooses the range from the cursor this command keeps), `factory status
+/// <p>` or `factory history <p> --issue <n>`, with `<n>` an issue number as
+/// the ticket pages take one: digits, no leading zero, at most nine. Words
+/// are split on single spaces, with `<p>` one of the workshop's factories.
+/// Anything else is refused, with what was refused.
 pub fn parse(command: &str, chat: &settings::Workshop) -> Result<Gated, String> {
     let words: Vec<&str> = command.split(' ').collect();
     let factory = |name: &str| {
@@ -91,11 +101,31 @@ pub fn parse(command: &str, chat: &settings::Workshop) -> Result<Gated, String> 
             dry_run: true,
         }),
         ["factory", "history", p] => factory(p).map(Gated::History),
+        ["factory", "status", p] => factory(p).map(Gated::FactoryStatus),
+        ["factory", "history", p, "--issue", n] => {
+            let name = factory(p)?;
+            let issue = issue_number(n).ok_or_else(|| {
+                format!("refused {}: {n:?} is not an issue number", shown(command))
+            })?;
+            Ok(Gated::IssueHistory { name, issue })
+        }
         _ => Err(format!(
-            "refused {}: only status --json, usage --json <project>, live --json, and factory drain, undrain, hold, api, disk [--full], clean [--dry-run] or history of a project",
+            "refused {}: only status --json, usage --json <project>, live --json, and factory drain, undrain, hold, api, disk [--full], clean [--dry-run], status, history or history --issue <n> of a project",
             shown(command)
         )),
     }
+}
+
+/// An issue number as the ticket pages take one: digits, no leading zero,
+/// from 1 to [`factory_api::ISSUE_MAX`].
+fn issue_number(s: &str) -> Option<u64> {
+    let digits = (1..=9).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits || s.starts_with('0') {
+        return None;
+    }
+    s.parse()
+        .ok()
+        .filter(|n| (1..=factory_api::ISSUE_MAX).contains(n))
 }
 
 /// The longest request shown in the log, so a long one cannot flood it.
