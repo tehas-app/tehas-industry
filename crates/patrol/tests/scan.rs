@@ -1,138 +1,16 @@
 //! One scan, end to end, with a stand-in scanner and a stand-in for sudo
-//! and the sandbox, which keeps how it was called and runs what it is
-//! given with the environment the sandbox gives. Every way it can fail stops it before it
-//! reports anything.
+//! and the sandbox (`common::setup`). Every way it can fail stops it
+//! before it reports anything.
 
 mod common;
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 
+use common::setup::{Setup, git};
 use common::{NOW, synced};
-use patrol::sandbox::{self, Sandbox};
-use patrol::scan::{self, Options, lockfiles, newest_release};
-use patrol::{Binary, MAX_AGE, sha256_hex};
-use testing::TestDir;
-
-const OUTPUT: &str = include_str!("fixtures/osv-scanner-output.json");
-
-/// sudo and the sandbox: it keeps its arguments and environment, then runs
-/// the program with PATH, HOME and TMPDIR in a scratch folder beside it,
-/// and the variables given with --env.
-const SANDBOX: &str = r#"#!/bin/sh
-d=$(dirname "$0")
-mkdir -p "$d/kept" "$d/scratch/home" "$d/scratch/tmp"
-printf '%s\n' "$@" > "$d/kept/sudo"
-tr '\0' '\n' < /proc/$$/environ | grep -v '^PWD=\|^OLDPWD=\|^SHLVL=\|^_=' > "$d/kept/sudo-env"
-[ "$1" = -n ] && [ "$3" = sandbox ] || { echo "sandbox: called as $*" >&2; exit 125; }
-shift 3
-vars=""
-while [ "$1" = --env ]; do vars="$vars $2"; shift 2; done
-[ "$1" = -- ] || { echo "sandbox: no --" >&2; exit 125; }
-shift
-exec env -i PATH=/usr/bin:/bin HOME="$d/scratch/home" TMPDIR="$d/scratch/tmp" $vars "$@"
-"#;
-
-struct Setup {
-    dir: TestDir,
-    clone: PathBuf,
-    scanner: PathBuf,
-}
-
-impl Setup {
-    fn new() -> Setup {
-        let dir = TestDir::new("patrol-scan");
-        let clone = dir.join("clone");
-        std::fs::create_dir_all(&clone).unwrap();
-        git(&clone, &["init", "-q", "-b", "main"]);
-        synced(&dir.join("patrol"), NOW - 3600);
-        testing::write_exe(&dir.join("sandbox"), SANDBOX);
-        let scanner = dir.join("patrol/bin/osv-scanner");
-        let s = Setup {
-            dir,
-            clone,
-            scanner,
-        };
-        s.scanner_says(&format!(
-            "cat <<'JSON' | sed \"s#@SRC@#$last#g\"\n{OUTPUT}\nJSON\nexit 1"
-        ));
-        s
-    }
-
-    /// The stand-in scanner: it keeps its environment and arguments as it
-    /// got them, then runs `body`, with `$last` its last argument.
-    fn scanner_says(&self, body: &str) {
-        let kept = self.dir.join("kept");
-        testing::write_exe(
-            &self.scanner,
-            &format!(
-                "#!/bin/sh\nfor a in \"$@\"; do last=$a; done\nmkdir -p {k}\ntr '\\0' '\\n' < /proc/$$/environ > {k}/env\nprintf '%s\\n' \"$@\" > {k}/args\n{body}\n",
-                k = kept.display()
-            ),
-        );
-    }
-
-    fn commit(&self, files: &[(&str, &str)], tag: Option<&str>) {
-        for (p, text) in files {
-            let at = self.clone.join(p);
-            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-            std::fs::write(at, text).unwrap();
-        }
-        git(&self.clone, &["add", "-A"]);
-        git(
-            &self.clone,
-            &["commit", "-q", "--allow-empty", "-m", "change"],
-        );
-        if let Some(t) = tag {
-            git(&self.clone, &["tag", t]);
-        }
-    }
-
-    fn options(&self) -> Options {
-        Options {
-            dir: self.dir.join("patrol"),
-            scanner: Binary {
-                path: self.scanner.clone(),
-                sha256: patrol::sha256_file(&self.scanner).unwrap(),
-            },
-            sandbox: Sandbox {
-                sudo: self.dir.join("sandbox"),
-                program: PathBuf::from(sandbox::PROGRAM),
-            },
-            now: NOW,
-        }
-    }
-
-    fn ran(&self) -> bool {
-        self.dir.join("kept/args").exists()
-    }
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args([
-            "-c",
-            "user.name=tehas",
-            "-c",
-            "user.email=tehas@example.org",
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "tag.gpgsign=false",
-        ])
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap()
-}
+use patrol::sandbox;
+use patrol::scan::{self, lockfiles, newest_release};
+use patrol::{MAX_AGE, Reach, sha256_hex};
 
 const LOCKS: [(&str, &str); 4] = [
     ("Cargo.lock", "version = 4\n"),
@@ -165,6 +43,10 @@ fn an_unread_lockfile_is_not_covered() {
     // CVE-2021-44906 is in the copy's KEV.
     assert!(!c[0].severity_inputs.kev);
     assert!(c[1].severity_inputs.kev);
+    // No toolchain: no call analysis, and the report says why.
+    assert!(c.iter().all(|c| c.reach == Reach::Unknown));
+    let note = r.reach_note.unwrap();
+    assert!(note.contains("[patrol] toolchain is not set"), "{note}");
 }
 
 #[test]
@@ -179,7 +61,7 @@ fn the_scan_reads_the_newest_tag() {
         git(&s.clone, &["show-ref"]),
         git(&s.clone, &["rev-parse", "HEAD"]),
     );
-    s.scanner_says("echo '{\"results\": [{\"source\": {\"path\": \"'$last'/Cargo.lock\"}}]}'");
+    s.scanner_says("echo '{\"results\": [{\"source\": {\"path\": \"'$src'/Cargo.lock\"}}]}'");
 
     let r = scan::scan("tehas/tools", &s.clone, &s.options()).unwrap();
     assert_eq!(r.reference, "v0.10.0");
@@ -205,7 +87,7 @@ fn the_scan_reads_the_newest_tag() {
 fn without_a_release_tag_the_scan_reads_the_default_branch() {
     let s = Setup::new();
     s.commit(&[("Cargo.lock", "on main\n")], Some("nightly"));
-    s.scanner_says("echo '{\"results\": [{\"source\": {\"path\": \"'$last'/Cargo.lock\"}}]}'");
+    s.scanner_says("echo '{\"results\": [{\"source\": {\"path\": \"'$src'/Cargo.lock\"}}]}'");
     let r = scan::scan("tehas/tools", &s.clone, &s.options()).unwrap();
     assert_eq!(r.reference, "HEAD");
     assert_eq!(r.commit, git(&s.clone, &["rev-parse", "HEAD"]).trim());
@@ -320,7 +202,7 @@ fn the_scan_environment_is_empty() {
     let args = std::fs::read_to_string(s.dir.join("kept/args")).unwrap();
     let args: Vec<&str> = args.lines().collect();
     assert_eq!(
-        args[..7],
+        args[..6],
         [
             "scan",
             "source",
@@ -328,18 +210,21 @@ fn the_scan_environment_is_empty() {
             "--all-packages",
             "--format",
             "json",
-            "--recursive"
         ]
     );
-    // The scan's own folder in the patrol's, which the sandbox's user may
-    // read, gone once the scan is done.
+    // Each lockfile the scanner reads, by name, in the scan's own folder in
+    // the patrol's, which the sandbox's user may read, gone once the scan
+    // is done. Without a Rust toolchain there is no call analysis.
+    assert_eq!(args.len(), 10, "{args:?}");
+    assert_eq!((args[6], args[8]), ("-L", "-L"));
+    let src = args[7].strip_suffix("/Cargo.lock").unwrap();
     assert!(
-        args[7].starts_with(&s.dir.join("patrol/work/scan-").display().to_string()),
-        "{}",
-        args[7]
+        src.starts_with(&s.dir.join("patrol/work/scan-").display().to_string()),
+        "{src}"
     );
-    assert!(args[7].ends_with("/src"));
-    assert!(!Path::new(args[7]).exists());
+    assert!(src.ends_with("/src"));
+    assert_eq!(args[9], format!("{src}/host/package-lock.json"));
+    assert!(!Path::new(src).exists());
 
     // sudo is asked for the one rule, with nothing of the caller's.
     let sudo = std::fs::read_to_string(s.dir.join("kept/sudo")).unwrap();

@@ -3,6 +3,8 @@
 
 #![allow(dead_code)]
 
+pub mod setup;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::Write;

@@ -73,7 +73,17 @@ the oldest lens.
 - `--offline` scans against a local copy and sends nothing anywhere. It
   reads the copy from `OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY`, laid out as
   `osv-scalibr/<ecosystem>/all.zip`.
-- Its call analysis for Rust serves #678.
+- Its call analysis for Rust serves #678. It builds the target, running
+  every `build.rs`, so the build runs in the scan's sandbox, offline:
+  `industry-patrol sync --target OWNER/NAME --clone DIR` fetches the crates
+  first with `cargo vendor --locked`, which builds nothing, and the scan
+  builds from them with the `[patrol] toolchain`. The analysis matches
+  function names in Rust's legacy symbol form, so the build asks for it
+  (`-Csymbol-mangling-version=legacy`, with `RUSTC_BOOTSTRAP=1` for a
+  stable rustc); under the default v0 form it misses the methods of
+  generic types. No toolchain, no crates fetched for the tag, or a build
+  that failed or could not be read leaves reach unknown, and the scan says
+  why.
 
 cargo-deny stays in CI only (#684).
 
@@ -231,6 +241,10 @@ targets = [                    # the repositories a patrol may scan; any
   "tehas-app/tehas-industry",  # other is refused
   "tehas-app/tehas",
 ]
+toolchain = "/opt/rust"        # optional: a Rust toolchain's folder, its
+                               # bin holding cargo and rustc, readable by
+                               # the sandbox's user; without it reach is
+                               # unknown for every Rust candidate
 
 # factories/<project>/factory.toml
 [patrol]
