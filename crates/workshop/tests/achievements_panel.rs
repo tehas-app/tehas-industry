@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use workshop::achievements::{
     self, Card, Cards, Closed, GROUP_MAX, Kept, Lines, MIN_ACTIVE_SECONDS, Mark, Panel, Tokens,
 };
+use workshop::pages::TicketLinks;
 
 const WEB: &str = "acme-web";
 const API: &str = "acme-api";
@@ -125,7 +126,10 @@ fn landing(cards: &Cards, kept: &Kept) -> String {
         cards,
         kept,
         tokens_failed: &BTreeMap::new(),
-        repos: &repos,
+        links: TicketLinks {
+            chat: None,
+            repos: &repos,
+        },
         factories: &[WEB.to_owned(), API.to_owned()],
         tabs: true,
         now: now(),
@@ -138,7 +142,10 @@ fn factory_page(cards: &Cards, kept: &Kept, name: &str) -> String {
         cards,
         kept,
         tokens_failed: &BTreeMap::new(),
-        repos: &BTreeMap::new(),
+        links: TicketLinks {
+            chat: None,
+            repos: &BTreeMap::new(),
+        },
         factories: &[name.to_owned()],
         tabs: false,
         now: now(),
@@ -399,7 +406,10 @@ fn a_factory_the_page_has_never_read_says_so() {
         cards: &cards,
         kept: &kept,
         tokens_failed: &BTreeMap::new(),
-        repos: &repos,
+        links: TicketLinks {
+            chat: None,
+            repos: &repos,
+        },
         factories: &["stranger".to_owned()],
         tabs: true,
         now: now(),
@@ -1464,7 +1474,10 @@ fn landed_with_repo(repo: &str) -> String {
         cards: &cards,
         kept: &Kept::default(),
         tokens_failed: &BTreeMap::new(),
-        repos: &repos,
+        links: TicketLinks {
+            chat: None,
+            repos: &repos,
+        },
         factories: &[WEB.to_owned()],
         tabs: false,
         now: now(),
@@ -1500,4 +1513,25 @@ fn one_run(n: u64) -> Vec<Value> {
 /// A cycle that ended, and worked `s` seconds of the window.
 fn run(n: u64, s: i64) -> Value {
     json!({"kind": "work", "issue": n, "seconds": s, "outcome": "closed", "ended": NOW})
+}
+
+#[test]
+fn with_the_chat_site_known_the_title_links_to_the_ticket_page() {
+    let cards = cards_of(vec![card(1, WEB)]);
+    let repos = BTreeMap::from([(WEB.to_owned(), "acme/web".to_owned())]);
+    let html = achievements::section(&Panel::Read {
+        cards: &cards,
+        kept: &Kept::default(),
+        tokens_failed: &BTreeMap::new(),
+        links: TicketLinks {
+            chat: Some("https://chat.example.org/"),
+            repos: &repos,
+        },
+        factories: &[WEB.to_owned()],
+        tabs: false,
+        now: now(),
+    });
+    let page = format!("href=\"https://chat.example.org/{WEB}/ticket/1\"");
+    assert!(html.contains(&page), "{html}");
+    assert!(!html.contains("github.com"), "{html}");
 }

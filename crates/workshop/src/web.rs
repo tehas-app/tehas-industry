@@ -1295,11 +1295,15 @@ impl App {
             })
             .collect();
         let cards = achievements::cards(&issues, &lines, &tokens, at);
+        let chat = self.chat_site();
         then(&achievements::Panel::Read {
             cards: &cards,
             kept: &kept,
             tokens_failed: &tokens_failed,
-            repos: &known.repos,
+            links: pages::TicketLinks {
+                chat: chat.as_deref(),
+                repos: &known.repos,
+            },
             factories: &factories,
             tabs,
             now: at,
@@ -1464,7 +1468,7 @@ impl App {
                 (&Method::GET, p) => match p.split('/').collect::<Vec<_>>().as_slice() {
                     ["", "factory", name] => self.factory_page(name),
                     ["", "factory", name, "milestones"] => match self.milestone_setup(name) {
-                        Some(_) => page(pages::milestones(name)),
+                        Some(_) => page(pages::milestones(name, self.chat_site().as_deref())),
                         None => not_found(),
                     },
                     ["", "factory", name, "milestones.json"] => self.milestones_json(name),
@@ -1565,6 +1569,12 @@ impl App {
         } else {
             Err(refuse(StatusCode::FORBIDDEN, "press from the site itself"))
         }
+    }
+
+    /// The chat site's origin, where the ticket pages are, once the sign-in
+    /// is set up.
+    fn chat_site(&self) -> Option<String> {
+        self.auth.get().map(|a| a.oauth.site(true))
     }
 
     /// The ticket pages' setup of `f` and the issue `n` names, or the
@@ -2351,7 +2361,12 @@ impl App {
         let known = lock(&self.known).clone();
         let chat: Vec<String> = self.tabs.keys().cloned().collect();
         let at = now();
-        let activity = activity::section(&lock(&self.activity), &known.factories, &known.repos, at);
+        let site = self.chat_site();
+        let links = pages::TicketLinks {
+            chat: site.as_deref(),
+            repos: &known.repos,
+        };
+        let activity = activity::section(&lock(&self.activity), &known.factories, &links, at);
         let opts = pages::Landing {
             now: at,
             domain: domain.map(str::to_owned),

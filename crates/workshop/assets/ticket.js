@@ -170,7 +170,13 @@ const Ticket = (() => {
         " ",
         v.title,
       );
-      return el("div", { class: "tk-head" }, h1, el("span", { class: "tk-state", "data-tone": v.state.tone, text: v.state.says }));
+      const state = el("span", { class: "tk-state", "data-tone": v.state.tone, text: v.state.says });
+      // The way out to the record itself. A new tab, since the page may be in
+      // the wizard's frame and GitHub refuses to be framed.
+      const out = v.url && GITHUB.test(v.url)
+        ? el("a", { class: "tk-github", href: v.url, target: "_blank", rel: "noopener noreferrer", text: "Open on GitHub ↗" })
+        : null;
+      return el("div", { class: "tk-head" }, h1, state, out);
     }
 
     function banners(v) {
