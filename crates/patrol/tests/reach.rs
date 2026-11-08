@@ -178,6 +178,148 @@ fn no_analysis_is_unknown() {
 }
 
 #[test]
+fn a_library_only_workspace_is_unknown() {
+    // The same recorded output, which marks lru's advisory not called, but
+    // the demo builds only a library: its callers may reach lru.
+    let s = Setup::new();
+    s.commit(
+        &[
+            DEMO[0],
+            DEMO[1],
+            ("demo/src/lib.rs", "pub fn f() {}\n"),
+            ("demo/examples/e.rs", "fn main() {}\n"),
+        ],
+        Some("v1.0.0"),
+    );
+    fetched_at(&s, "tehas/tools", &head(&s));
+    s.scanner_prints(REACH);
+    let mut o = s.options();
+    o.toolchain = Some(fake_toolchain(&s));
+    let r = scan::scan("tehas/tools", &s.clone, &o).unwrap();
+    assert_eq!(
+        r.reach_note.as_deref(),
+        Some(
+            "demo/Cargo.lock: the workspace has no binary, and a library's callers can reach what it does not call"
+        )
+    );
+    assert_eq!(reach_of(&r.candidates, "RUSTSEC-2021-0130"), Reach::Unknown);
+    // Called is still reached.
+    assert_eq!(reach_of(&r.candidates, "RUSTSEC-2021-0003"), Reach::Reached);
+
+    // A workspace the scan cannot read is unknown too, and says why.
+    s.commit(
+        &[(
+            "demo/Cargo.toml",
+            "[workspace]\nmembers = [\"crates/a*\"]\n",
+        )],
+        Some("v1.0.1"),
+    );
+    fetched_at(&s, "tehas/tools", &head(&s));
+    let r = scan::scan("tehas/tools", &s.clone, &o).unwrap();
+    let note = r.reach_note.unwrap();
+    assert!(
+        note.starts_with("demo/Cargo.lock: cannot tell whether the workspace has a binary: demo: the workspace member pattern \"crates/a*\" is not followed"),
+        "{note}"
+    );
+    assert_eq!(reach_of(&r.candidates, "RUSTSEC-2021-0130"), Reach::Unknown);
+}
+
+#[test]
+fn a_workspace_with_a_binary_keeps_not_reached() {
+    let s = Setup::new();
+    s.commit(
+        &[
+            ("demo/Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n"),
+            DEMO[1],
+            (
+                "demo/crates/lib/Cargo.toml",
+                "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n",
+            ),
+            ("demo/crates/lib/src/lib.rs", "pub fn f() {}\n"),
+            (
+                "demo/crates/cli/Cargo.toml",
+                "[package]\nname = \"cli\"\nversion = \"0.1.0\"\n",
+            ),
+            ("demo/crates/cli/src/bin/cli.rs", "fn main() {}\n"),
+        ],
+        Some("v1.0.0"),
+    );
+    fetched_at(&s, "tehas/tools", &head(&s));
+    s.scanner_prints(REACH);
+    let mut o = s.options();
+    o.toolchain = Some(fake_toolchain(&s));
+    let r = scan::scan("tehas/tools", &s.clone, &o).unwrap();
+    assert_eq!(r.reach_note, None);
+    assert_eq!(
+        reach_of(&r.candidates, "RUSTSEC-2021-0130"),
+        Reach::NotReached
+    );
+}
+
+/// Writes `files` under a fresh folder and asks whether it has a binary.
+fn binary_in(files: &[(&str, &str)]) -> Result<bool, String> {
+    let d = testing::TestDir::new("binaries");
+    for (p, body) in files {
+        let at = d.path().join(p);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, body).unwrap();
+    }
+    patrol::binaries::has_binary(d.path())
+}
+
+#[test]
+fn what_counts_as_a_binary() {
+    const PKG: &str = "[package]\nname = \"p\"\nversion = \"0.1.0\"\n";
+    let main = ("src/main.rs", "fn main() {}\n");
+    let lib = ("src/lib.rs", "");
+    assert_eq!(binary_in(&[("Cargo.toml", PKG), main]), Ok(true));
+    assert_eq!(binary_in(&[("Cargo.toml", PKG), lib]), Ok(false));
+    assert_eq!(
+        binary_in(&[("Cargo.toml", PKG), lib, ("src/bin/x/main.rs", "")]),
+        Ok(true)
+    );
+    // An explicit [[bin]] is one; one that needs features is not built.
+    let bin = format!("{PKG}[[bin]]\nname = \"x\"\npath = \"x.rs\"\n");
+    assert_eq!(binary_in(&[("Cargo.toml", &bin), lib]), Ok(true));
+    let gated = format!("{bin}required-features = [\"cli\"]\n");
+    assert_eq!(binary_in(&[("Cargo.toml", &gated), main]), Ok(false));
+    // Auto discovery turned off.
+    let off = PKG.replace("version", "autobins = false\nversion");
+    assert_eq!(binary_in(&[("Cargo.toml", &off), main]), Ok(false));
+    // An excluded member does not count; a listed one does.
+    let ws = "[workspace]\nmembers = [\"a\", \"./b\"]\nexclude = [\"./b/\"]\n";
+    assert_eq!(
+        binary_in(&[
+            ("Cargo.toml", ws),
+            ("a/Cargo.toml", PKG),
+            ("a/src/lib.rs", ""),
+            ("b/Cargo.toml", PKG),
+            ("b/src/main.rs", ""),
+        ]),
+        Ok(false)
+    );
+    assert_eq!(
+        binary_in(&[
+            ("Cargo.toml", "[workspace]\nmembers = [\"a\"]\n"),
+            ("a/Cargo.toml", PKG),
+            ("a/src/main.rs", ""),
+        ]),
+        Ok(true)
+    );
+    // What it cannot read is an error, never a binary.
+    assert!(binary_in(&[("Cargo.toml", "[package")]).is_err());
+    assert!(binary_in(&[lib]).is_err());
+    assert!(
+        binary_in(&[
+            ("Cargo.toml", "[workspace]\nmembers = [\"a\"]\n"),
+            ("a/src/main.rs", ""),
+        ])
+        .is_err()
+    );
+    assert!(binary_in(&[("Cargo.toml", "[workspace]\nmembers = [\"**\"]\n")]).is_err());
+}
+
+#[test]
 fn unknown_counts_as_reached() {
     assert!(Reach::Unknown.counts_as_reached());
     assert!(Reach::Reached.counts_as_reached());
