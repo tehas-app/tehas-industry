@@ -2,18 +2,24 @@
 //! `docs/specs/2026-11-08-night-guard.md`). The library holds the logic;
 //! this reads the arguments, loads the settings and prints.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use patrol::copy::Copy;
 use patrol::fetch::Https;
+use patrol::next::{self, Target};
 use patrol::provenance::{Outcome, Tools};
+use patrol::record::{self, Scan, Store};
 use patrol::sandbox::{self, Sandbox};
 use patrol::scan::{Options, Report};
-use patrol::{copy, provenance, scan, targets};
+use patrol::{clone, copy, provenance, scan, targets};
 
 const USAGE: &str = "usage: industry-patrol sync [--dir DIR] [--settings DIR]
        industry-patrol scan OWNER/NAME --clone DIR [--json] [--dir DIR] [--settings DIR]
+       industry-patrol next [--clone OWNER/NAME=DIR]... [--dir DIR] [--settings DIR]
+       industry-patrol done OWNER/NAME COPY-DATE LOCKFILE=SHA256... [BACKLOG#N]...
+                            [--dir DIR] [--settings DIR]
        industry-patrol sandbox [--env NAME=VALUE]... -- PROGRAM [ARG]...
 
   sync    bring the advisory copy up to date, and the pinned scanner when
@@ -21,7 +27,15 @@ const USAGE: &str = "usage: industry-patrol sync [--dir DIR] [--settings DIR]
           credentials.
   scan    the target's lockfiles at its newest release tag (its default
           branch without one), read from the clone, against the copy, in a
-          sandbox with no network; prints the candidates.
+          sandbox with no network; prints the candidates and records what
+          it read.
+  next    prints the target to patrol next, or nothing when none is due;
+          why goes to stderr. Each --clone is read for that target's
+          lockfiles at its newest tag; a target without one counts as
+          changed.
+  done    records a finished patrol of the target: the copy's sync time
+          and the lockfiles as its last scan gave them, and the backlog
+          items it filed.
   sandbox run PROGRAM in the scan's sandbox. The scan starts it through
           sudo, as root: it drops to patrol-scan before PROGRAM runs.
 
@@ -34,8 +48,8 @@ sandbox exits with PROGRAM's code, or 125 when the sandbox cannot be made.";
 
 struct Args {
     verb: String,
-    target: Option<String>,
-    clone: Option<PathBuf>,
+    words: Vec<String>,
+    clones: Vec<String>,
     json: bool,
     dir: PathBuf,
     settings: PathBuf,
@@ -46,8 +60,8 @@ fn args() -> Result<Args, String> {
     let verb = it.next().ok_or("no command")?;
     let mut a = Args {
         verb,
-        target: None,
-        clone: None,
+        words: Vec::new(),
+        clones: Vec::new(),
         json: false,
         dir: PathBuf::from(patrol::DIR),
         settings: PathBuf::from(patrol::SETTINGS),
@@ -55,25 +69,89 @@ fn args() -> Result<Args, String> {
     while let Some(x) = it.next() {
         let mut value = |name: &str| it.next().ok_or(format!("{name} needs a value"));
         match x.as_str() {
-            "--clone" => a.clone = Some(PathBuf::from(value("--clone")?)),
+            "--clone" => a.clones.push(value("--clone")?),
             "--dir" => a.dir = PathBuf::from(value("--dir")?),
             "--settings" => a.settings = PathBuf::from(value("--settings")?),
             "--json" => a.json = true,
             s if s.starts_with('-') => return Err(format!("unknown option {s}")),
-            s if a.target.is_none() => a.target = Some(s.to_owned()),
-            s => return Err(format!("one target only, not also {s}")),
+            s => a.words.push(s.to_owned()),
         }
     }
+    let (words, clones, json) = (a.words.len(), a.clones.len(), a.json);
     match a.verb.as_str() {
-        "sync" if a.target.is_some() || a.clone.is_some() || a.json => {
+        "sync" if words > 0 || clones > 0 || json => {
             Err("sync takes only --dir and --settings".to_owned())
         }
         "sync" => Ok(a),
-        "scan" if a.target.is_none() => Err("scan needs a target, OWNER/NAME".to_owned()),
-        "scan" if a.clone.is_none() => Err("scan needs --clone DIR".to_owned()),
+        "scan" if words == 0 => Err("scan needs a target, OWNER/NAME".to_owned()),
+        "scan" if words > 1 => Err(format!("one target only, not also {}", a.words[1])),
+        "scan" if clones != 1 => Err("scan needs one --clone DIR".to_owned()),
         "scan" => Ok(a),
+        "next" if words > 0 || json => {
+            Err("next takes only --clone, --dir and --settings".to_owned())
+        }
+        "next" => Ok(a),
+        "done" if clones > 0 || json => {
+            Err("done takes only its words, --dir and --settings".to_owned())
+        }
+        "done" if words < 3 => {
+            Err("done needs a target, the copy date and at least one LOCKFILE=SHA256".to_owned())
+        }
+        "done" => Ok(a),
         v => Err(format!("unknown command {v}")),
     }
+}
+
+/// `done`'s words: the target, the copy's sync time, the lockfiles and
+/// the items filed. Anything else is a bad argument.
+struct Done {
+    target: String,
+    copy_synced_at: i64,
+    lockfiles: BTreeMap<String, String>,
+    filed: Vec<String>,
+}
+
+fn done_args(words: &[String]) -> Result<Done, String> {
+    let [target, date, rest @ ..] = words else {
+        return Err("done needs a target and the copy date".to_owned());
+    };
+    let copy_synced_at = record::copy_date(date)?;
+    let mut lockfiles = BTreeMap::new();
+    let mut filed = Vec::new();
+    for w in rest {
+        if let Some(item) = record::filed_arg(w) {
+            filed.push(item);
+            continue;
+        }
+        let (path, sha) = record::lockfile_arg(w)?;
+        if lockfiles.insert(path.clone(), sha).is_some() {
+            return Err(format!("lockfile {path} is given twice"));
+        }
+    }
+    if lockfiles.is_empty() {
+        return Err("done needs at least one LOCKFILE=SHA256".to_owned());
+    }
+    Ok(Done {
+        target: target.clone(),
+        copy_synced_at,
+        lockfiles,
+        filed,
+    })
+}
+
+/// `next`'s `--clone OWNER/NAME=DIR`s, by target.
+fn next_clones(clones: &[String]) -> Result<BTreeMap<String, PathBuf>, String> {
+    let mut out = BTreeMap::new();
+    for c in clones {
+        let (target, dir) = c
+            .split_once('=')
+            .filter(|(t, d)| t.contains('/') && !d.is_empty())
+            .ok_or_else(|| format!("--clone {c:?} is not OWNER/NAME=DIR"))?;
+        if out.insert(target.to_owned(), PathBuf::from(dir)).is_some() {
+            return Err(format!("--clone of {target} is given twice"));
+        }
+    }
+    Ok(out)
 }
 
 fn main() -> ExitCode {
@@ -83,15 +161,25 @@ fn main() -> ExitCode {
         Some("sandbox-inside") => return ExitCode::from(sandbox::inside(&raw[1..])),
         _ => {}
     }
-    let a = match args() {
-        Ok(a) => a,
+    let parsed = args().and_then(|a| {
+        let extra = match a.verb.as_str() {
+            "done" => Some(Extra::Done(done_args(&a.words)?)),
+            "next" => Some(Extra::Next(next_clones(&a.clones)?)),
+            _ => None,
+        };
+        Ok((a, extra))
+    });
+    let (a, extra) = match parsed {
+        Ok(p) => p,
         Err(why) => {
             eprintln!("industry-patrol: {why}\n{USAGE}");
             return ExitCode::from(64);
         }
     };
-    let done = match a.verb.as_str() {
-        "sync" => sync(&a),
+    let done = match (a.verb.as_str(), extra) {
+        ("sync", _) => sync(&a),
+        (_, Some(Extra::Done(d))) => done_cmd(&a, &d),
+        (_, Some(Extra::Next(c))) => next_cmd(&a, &c),
         _ => scan_cmd(&a),
     };
     match done {
@@ -101,6 +189,11 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+enum Extra {
+    Done(Done),
+    Next(BTreeMap<String, PathBuf>),
 }
 
 fn now() -> i64 {
@@ -159,8 +252,11 @@ fn sync(a: &Args) -> Result<(), String> {
 }
 
 fn scan_cmd(a: &Args) -> Result<(), String> {
-    let target = a.target.as_deref().unwrap_or_default();
-    let clone = a.clone.as_deref().unwrap_or(std::path::Path::new("."));
+    let target = a.words.first().map(String::as_str).unwrap_or_default();
+    let clone = a
+        .clones
+        .first()
+        .map_or(std::path::Path::new("."), std::path::Path::new);
     let s = settings(a)?;
     targets::check(&s, target)?;
     let o = Options {
@@ -170,12 +266,77 @@ fn scan_cmd(a: &Args) -> Result<(), String> {
         now: now(),
     };
     let r = scan::scan(target, clone, &o)?;
+    Store::open(&a.dir)?.save_scan(&Scan {
+        target: r.target.clone(),
+        tag: r.reference.clone(),
+        commit: r.commit.clone(),
+        copy_synced_at: r.copy_synced_at,
+        lockfiles: r
+            .lockfiles
+            .iter()
+            .map(|l| (l.path.clone(), l.sha256.clone()))
+            .collect(),
+        packages: r.packages.clone(),
+        not_covered: r.not_covered.iter().cloned().collect(),
+    })?;
     if a.json {
         let text = serde_json::to_string_pretty(&r).map_err(|e| e.to_string())?;
         println!("{text}");
     } else {
         print!("{}", table(&r));
     }
+    Ok(())
+}
+
+fn next_cmd(a: &Args, clones: &BTreeMap<String, PathBuf>) -> Result<(), String> {
+    let s = settings(a)?;
+    let names = targets::patrolled(&s)?;
+    for t in clones.keys() {
+        if let Err(why) = targets::check(&s, t) {
+            eprintln!("industry-patrol: note: --clone of {t} is not read: {why}");
+        }
+    }
+    let copy = Copy::open(&a.dir)?;
+    let records = Store::open(&a.dir)?.records()?;
+    let list: Vec<Target> = names
+        .into_iter()
+        .map(|name| {
+            let lockfiles = match clones.get(&name) {
+                None => None,
+                Some(dir) => match clone::lockfile_hashes(dir) {
+                    Ok(h) => Some(h),
+                    Err(e) => {
+                        eprintln!("industry-patrol: note: {name}'s lockfiles are not read: {e}");
+                        None
+                    }
+                },
+            };
+            Target { name, lockfiles }
+        })
+        .collect();
+    match next::due(&list, &records, &copy.index()) {
+        Some(d) => {
+            println!("{}", d.target);
+            eprintln!("industry-patrol: {} is due: {}", d.target, d.why());
+        }
+        None => eprintln!("industry-patrol: nothing is due"),
+    }
+    Ok(())
+}
+
+fn done_cmd(a: &Args, d: &Done) -> Result<(), String> {
+    let s = settings(a)?;
+    targets::check(&s, &d.target)?;
+    let r =
+        Store::open(&a.dir)?.done(&d.target, d.copy_synced_at, &d.lockfiles, &d.filed, now())?;
+    println!(
+        "recorded: {} at {} against the copy of {}, {} lockfiles, {} filed",
+        r.target,
+        r.tag,
+        when(r.copy_synced_at),
+        r.lockfiles.len(),
+        r.filed.len()
+    );
     Ok(())
 }
 
