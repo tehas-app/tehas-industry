@@ -317,6 +317,7 @@ pub fn scan(target: &str, clone: &Path, o: &Options) -> Result<Report, String> {
         if c.reach == Reach::NotReached && !with_binary.contains(&c.lockfile) {
             c.reach = Reach::Unknown;
         }
+        c.severity = crate::severity::of(c);
     }
     Ok(Report {
         target: target.to_owned(),

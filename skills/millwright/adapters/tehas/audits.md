@@ -9,6 +9,26 @@ worth auditing, as words of `MW_COMPONENTS` (`"pi-rukas tehas"`). Audit the
 newest release tag: tehas's `vX.Y.Z`, and for pi-rukas the newest tag of the
 line the host follows (`PI_RUKAS_FOLLOW` in `host/versions.env`).
 
+## Patrol targets
+
+A patrol (`../../../millwright-audit/patrol.md`) scans the repositories in
+`[patrol] targets` of `industry.toml`, by `owner/name`; `industry-patrol`
+refuses any other. The trial's targets, and the lockfiles each has today:
+
+| Target | Visibility | Lockfiles |
+| --- | --- | --- |
+| tehas-industry | private | `Cargo.lock` |
+| tehas-warehouse | private | `Cargo.lock` |
+| tehas | public | `console/Cargo.lock`, the npm lockfiles under `host/` |
+| pi-rukas | public | `bun.lock` |
+| tehas-polyfill | public | `bun.lock` |
+
+The scan finds the lockfiles in the clone itself and reports each it cannot
+read as not covered. A factory's own product is not a target until its
+`factory.toml` says `[patrol] product = true`, which waits for the trial's
+record and the owner's approval. Each target needs a word in
+`MW_COMPONENTS` for its findings to be filed under.
+
 ## Lens texts
 
 pi-rukas ships its six review lenses as skills: `skill/code-review-<lens>/SKILL.md`

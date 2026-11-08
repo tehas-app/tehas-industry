@@ -32,7 +32,8 @@ const USAGE: &str =
           branch without one), read from the clone, against the copy, in a
           sandbox with no network; prints the candidates and whether our
           code reaches each, from a build of a Rust target in the same
-          sandbox, and records what it read. Unknown counts as reached.
+          sandbox, with the severity to file it at, and records what it
+          read. Unknown counts as reached.
   next    prints the target to patrol next, or nothing when none is due;
           why goes to stderr. Each --clone is read for that target's
           lockfiles at its newest tag; a target without one counts as
@@ -397,7 +398,7 @@ fn table(r: &Report) -> String {
         out.push_str("no candidates\n");
         return out;
     }
-    let rows: Vec<[String; 6]> = r
+    let rows: Vec<[String; 7]> = r
         .candidates
         .iter()
         .map(|c| {
@@ -407,6 +408,7 @@ fn table(r: &Report) -> String {
                 c.version.clone(),
                 c.fixed.clone().unwrap_or_else(|| "-".to_owned()),
                 c.reach.as_str().to_owned(),
+                c.severity.as_str().to_owned(),
                 c.lockfile.clone(),
             ]
         })
@@ -417,10 +419,11 @@ fn table(r: &Report) -> String {
         "VERSION",
         "FIXED",
         "REACH",
+        "SEVERITY",
         "LOCKFILE",
     ]
     .map(str::to_owned);
-    let mut width = [0usize; 6];
+    let mut width = [0usize; 7];
     for row in std::iter::once(&head).chain(rows.iter()) {
         for (w, cell) in width.iter_mut().zip(row) {
             *w = (*w).max(cell.len());
