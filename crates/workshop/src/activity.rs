@@ -198,7 +198,7 @@ fn tab(name: &str, key: &str, acts: &[&Act], links: &pages::TicketLinks<'_>, now
 /// The activity panel: a view of the whole industry and one of each of
 /// `factories`, each with its latest `LATEST` actions. The script shows one
 /// view at a time; without it every view shows, one under the other.
-/// `links` says where a ticket links: its ticket page.
+/// `links` says where a ticket links: its ticket page on the factory's site.
 pub fn section(
     kept: &Kept,
     factories: &BTreeSet<String>,

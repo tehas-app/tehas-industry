@@ -914,11 +914,13 @@ const Chat = (() => {
 
     // --- the queue ----------------------------------------------------------
 
-    // An issue links to its ticket page, which links on to GitHub. Only a
-    // factory with a repository has ticket pages.
+    // An issue links to its ticket page on the factory's own site, which
+    // links on to GitHub. Without that site, as when no sign-in is set up,
+    // the issue on GitHub. Only a factory with a repository has either.
     function issueUrl(n) {
       const f = factories.find((x) => x.name === current);
-      return f && f.repo ? "/" + encodeURIComponent(current) + "/ticket/" + n : null;
+      if (!f || !f.repo) return null;
+      return f.origin ? f.origin + "/host/ticket/" + n : "https://github.com/" + f.repo + "/issues/" + n;
     }
 
     // A pull request has no ticket page: it links to GitHub.

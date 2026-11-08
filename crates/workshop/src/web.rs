@@ -1359,13 +1359,13 @@ impl App {
             })
             .collect();
         let cards = achievements::cards(&issues, &lines, &tokens, at);
-        let chat = self.chat_site();
+        let landing = self.landing_site();
         then(&achievements::Panel::Read {
             cards: &cards,
             kept: &kept,
             tokens_failed: &tokens_failed,
             links: pages::TicketLinks {
-                chat: chat.as_deref(),
+                landing: landing.as_deref(),
                 repos: &known.repos,
             },
             factories: &factories,
@@ -1537,7 +1537,10 @@ impl App {
                 (&Method::GET, p) => match p.split('/').collect::<Vec<_>>().as_slice() {
                     ["", "factory", name] => self.factory_page(name),
                     ["", "factory", name, "milestones"] => match self.milestone_setup(name) {
-                        Some(_) => page(pages::milestones(name, self.chat_site().as_deref())),
+                        Some(_) => page(pages::milestones(
+                            name,
+                            self.factory_origin(name).as_deref(),
+                        )),
                         None => not_found(),
                     },
                     ["", "factory", name, "milestones.json"] => self.milestones_json(name),
@@ -1720,10 +1723,16 @@ impl App {
         }
     }
 
-    /// The chat site's origin, where the ticket pages are, once the sign-in
-    /// is set up.
-    fn chat_site(&self) -> Option<String> {
-        self.auth.get().map(|a| a.oauth.site(true))
+    /// The landing site's origin, which names each factory's own site,
+    /// where its ticket pages are, once the sign-in is set up.
+    fn landing_site(&self) -> Option<String> {
+        self.auth.get().map(|a| a.oauth.site(false))
+    }
+
+    /// `f`'s own site, where its ticket pages are, once the sign-in is set
+    /// up and while `f` is a factory of `[workshop]`.
+    fn factory_origin(&self, f: &str) -> Option<String> {
+        self.auth.get()?.factory_site(f)
     }
 
     /// The ticket pages' setup of `f` and the issue `n` names, or the
@@ -2524,9 +2533,9 @@ impl App {
         let known = lock(&self.known).clone();
         let chat: Vec<String> = self.tabs.keys().cloned().collect();
         let at = now();
-        let site = self.chat_site();
+        let site = self.landing_site();
         let links = pages::TicketLinks {
-            chat: site.as_deref(),
+            landing: site.as_deref(),
             repos: &known.repos,
         };
         let activity = activity::section(&lock(&self.activity), &known.factories, &links, at);
@@ -2741,7 +2750,9 @@ impl App {
                 Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e),
             };
             let repo = lock(&self.known).repos.get(f).cloned();
-            out.push(json!({"name": f, "waiting": waiting, "repo": repo}));
+            // Where its tickets link: its own site, null without a sign-in.
+            let origin = self.factory_origin(f);
+            out.push(json!({"name": f, "waiting": waiting, "repo": repo, "origin": origin}));
         }
         json_answer(StatusCode::OK, &Value::Array(out))
     }

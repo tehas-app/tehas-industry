@@ -269,15 +269,17 @@ pub(crate) fn when(at: i64, now: i64) -> String {
     )
 }
 
-/// Where the pages link a factory's ticket. With the chat site's origin, its
-/// ticket page there (spec `docs/specs/2026-11-05-ticket-state.md`, "The
-/// ticket page"), which links on to GitHub. Without one, as when no sign-in
-/// is set up, the issue on GitHub. Only a factory with a repository in
-/// `repos` has a chat and so ticket pages; any other has no link.
+/// Where the pages link a factory's ticket. With the landing site's origin,
+/// the ticket page (spec `docs/specs/2026-11-05-ticket-state.md`, "The
+/// ticket page") on the factory's own site, `<factory origin>/host/ticket/<n>`
+/// (spec `docs/specs/2026-11-08-host-bridge.md`), which links on to GitHub.
+/// Without one, as when no sign-in is set up, the issue on GitHub. Only a
+/// factory with a repository in `repos` is in `[workshop]` and so has ticket
+/// pages; any other has no link.
 #[derive(Clone, Copy, Debug)]
 pub struct TicketLinks<'a> {
-    /// The chat site's origin, as `auth::Oauth::site(true)` gives it.
-    pub chat: Option<&'a str>,
+    /// The landing site's origin, as `auth::Oauth::site(false)` gives it.
+    pub landing: Option<&'a str>,
     /// Each factory's `owner/name`.
     pub repos: &'a BTreeMap<String, String>,
 }
@@ -286,12 +288,13 @@ impl TicketLinks<'_> {
     /// The address of `factory`'s ticket `issue`, if it has one.
     pub fn href(&self, factory: &str, issue: u64) -> Option<String> {
         let repo = self.repos.get(factory)?;
-        match self.chat {
-            Some(chat) if settings::is_name(factory) => Some(format!(
-                "{}/{factory}/ticket/{issue}",
-                chat.trim_end_matches('/')
-            )),
-            Some(_) => None,
+        match self.landing {
+            Some(landing) => {
+                let origin = settings::is_name(factory).then(|| {
+                    settings::dashboard_origin(landing.trim_end_matches('/'), factory)
+                })??;
+                Some(format!("{origin}/host/ticket/{issue}"))
+            }
             None => linkable(repo).then(|| format!("https://github.com/{repo}/issues/{issue}")),
         }
     }
@@ -493,12 +496,12 @@ pub fn factory(name: &str, usage: &str, achievements: &str, milestones: bool) ->
 
 /// A managed factory's Milestones view. Its script draws it from
 /// `milestones.json`.
-/// `chat` is the chat site's origin, where an issue links to its ticket page;
-/// without it an issue links to GitHub.
-pub fn milestones(name: &str, chat: Option<&str>) -> String {
+/// `origin` is the factory's own site, where an issue links to its ticket
+/// page under `/host/`; without it an issue links to GitHub.
+pub fn milestones(name: &str, origin: Option<&str>) -> String {
     MILESTONES_HTML
         .replace("{{name}}", &escape(name))
-        .replace("{{chat}}", &escape(chat.unwrap_or("")))
+        .replace("{{origin}}", &escape(origin.unwrap_or("")))
         .replace("{{foot}}", &foot())
 }
 
