@@ -35,6 +35,9 @@ pub struct Output {
     /// `--all-packages` a lockfile with no advisory is here too.
     pub sources: Vec<String>,
     pub candidates: Vec<Candidate>,
+    /// Every package named, each `<ecosystem>/<name>` as the copy's index
+    /// names them: what a later advisory must name to make the target due.
+    pub packages: BTreeSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -89,18 +92,21 @@ pub fn output(json: &[u8]) -> Result<Output, ParseError> {
     let root: Root = serde_json::from_slice(json).map_err(|e| ParseError(e.to_string()))?;
     let mut sources = Vec::new();
     let mut out = Vec::new();
+    let mut packages = BTreeSet::new();
     for s in root.results {
         if s.source.path.is_empty() {
             return Err(ParseError("a source without a path".to_owned()));
         }
         for p in &s.packages {
             out.extend(package(&s.source.path, p)?);
+            packages.insert(format!("{}/{}", p.package.ecosystem, p.package.name));
         }
         sources.push(s.source.path);
     }
     Ok(Output {
         sources,
         candidates: out,
+        packages,
     })
 }
 

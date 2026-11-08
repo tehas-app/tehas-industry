@@ -35,3 +35,14 @@ pub fn check(s: &Settings, target: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// The targets a patrol may scan now, in the order `[patrol] targets`
+/// lists them: a factory's product without its setting is left out.
+pub fn patrolled(s: &Settings) -> Result<Vec<String>, String> {
+    Ok(patrol(s)?
+        .targets
+        .iter()
+        .filter(|t| check(s, t).is_ok())
+        .cloned()
+        .collect())
+}

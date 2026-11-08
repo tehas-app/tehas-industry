@@ -92,6 +92,9 @@ fn a_clean_output_lists_its_sources_and_no_candidates() {
     .unwrap();
     assert_eq!(out.sources, ["/x/bun.lock"]);
     assert!(out.candidates.is_empty());
+    // Every package is kept for the record, named as the copy's index
+    // names them.
+    assert_eq!(out.packages.into_iter().collect::<Vec<_>>(), ["npm/a"]);
     assert!(
         parse::output(br#"{"results": []}"#)
             .unwrap()
