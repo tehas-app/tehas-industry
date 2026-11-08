@@ -99,6 +99,10 @@ pub struct Report {
     /// Why the Rust candidates' reach is unknown, when the call analysis
     /// did not run or its result cannot be trusted.
     pub reach_note: Option<String>,
+    /// Every package the scanner read, for the record (`industry-patrol
+    /// done`); left out of the JSON, which the session reads.
+    #[serde(skip)]
+    pub packages: std::collections::BTreeSet<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -297,6 +301,7 @@ pub fn scan(target: &str, clone: &Path, o: &Options) -> Result<Report, String> {
         not_covered: not_covered.into_iter().map(|(p, _)| p).collect(),
         candidates,
         reach_note,
+        packages: parsed.packages,
     })
 }
 
@@ -563,7 +568,7 @@ pub(crate) fn readable_dir(dir: &Path) -> Result<(), String> {
 }
 
 /// The clone's default branch, as its remote names it, else its HEAD.
-fn default_branch(clone: &Path) -> String {
+pub(crate) fn default_branch(clone: &Path) -> String {
     git(
         clone,
         &[
@@ -579,12 +584,12 @@ fn default_branch(clone: &Path) -> String {
     .unwrap_or_else(|| "HEAD".to_owned())
 }
 
-fn git(clone: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git(clone: &Path, args: &[&str]) -> Result<String, String> {
     let out = git_bytes(clone, args)?;
     String::from_utf8(out).map_err(|_| format!("git {}: not text", args.join(" ")))
 }
 
-fn blob(clone: &Path, commit: &str, path: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn blob(clone: &Path, commit: &str, path: &str) -> Result<Vec<u8>, String> {
     git_bytes(clone, &["cat-file", "blob", &format!("{commit}:{path}")])
 }
 
