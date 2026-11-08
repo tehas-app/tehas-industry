@@ -287,8 +287,19 @@ fn a_round_comes_no_sooner_and_no_later_than_its_bounds() {
 fn no_time_to_go_by_is_a_full_round() {
     let states = [closed_for("unchecked")];
     assert_eq!(ROUNDS.after(&states, None, NOW), 600);
-    assert_eq!(ROUNDS.after(&states, Some(NOW), NOW), 600, "it has renewed");
-    assert_eq!(ROUNDS.after(&states, Some(NOW - 5), NOW), 600);
+}
+
+#[test]
+fn an_allowance_renewed_before_the_round_was_planned_asks_at_the_soonest() {
+    // The keeper can plan its next round after the reset has passed: a late
+    // plan, or a slow first round. The gate is still unanswered and the
+    // allowance is back, so it asks again soon, not a whole round later.
+    for why in ["unchecked", "unknown"] {
+        let states = [closed_for(why)];
+        assert_eq!(ROUNDS.after(&states, Some(NOW), NOW), 60, "{why}");
+        assert_eq!(ROUNDS.after(&states, Some(NOW - 5), NOW), 60, "{why}");
+        assert_eq!(ROUNDS.after(&states, Some(i64::MIN), NOW), 60, "{why}");
+    }
 }
 
 #[test]
