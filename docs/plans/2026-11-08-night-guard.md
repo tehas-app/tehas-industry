@@ -23,7 +23,10 @@ the copy, OSV-Scanner v2 as a pinned binary, the millwright's bash scripts
 for the skill.
 
 **Spec:** `docs/specs/2026-11-08-night-guard.md`. The owner's answers are
-on #675.
+on #675. An owner answer holds until he decides otherwise: where a spec
+question would change one (questions 2 and 6), the parts build his answer,
+not the recommendation. Only questions 3, 4 and 5 may go ahead on their
+recommendation.
 
 ## Global constraints
 
@@ -37,6 +40,9 @@ on #675.
   the line.
 - Parsing, severity and the choice of target are pure functions (rule 4):
   no network, clock or files. The clock is passed in.
+- The scanner is trusted only through its pin: the sync checks the sha256
+  and the SLSA provenance of a binary it downloads, and every scan checks
+  the sha256 again. A failed check keeps the binary already there.
 - No secrets (rule 5): the sync has no credentials, the scan has an empty
   environment. A visibility read uses the pass's existing GitHub access.
 - Nothing merges on its own (rule 6). A patrol never pushes, labels or
@@ -62,11 +68,15 @@ on #675.
    test `a_product_is_refused_by_default`).
 5. A repository whose visibility cannot be read counts as public (part 6
    `test.sh` cases).
+6. A downloaded scanner replaces the old one only when its sha256 and its
+   provenance both check (part 1 tests `a_bad_provenance_stops_the_sync`,
+   `a_missing_provenance_stops_the_sync`).
 
 ## Owner steps, outside any part
 
-- Merge the spec and this plan, and answer the spec's open questions or let
-  the recommendations stand.
+- Merge the spec and this plan. Decide the spec's questions 2 (`MAL-`) and
+  6 (tehas-polyfill) when he wants either change: until then his answers
+  hold. Answer questions 3, 4 and 5 or let their recommendations stand.
 - Add `[patrol]` to `industry.toml` in the settings repository once part 1
   is released, with the targets of the trial.
 - Approve the trial's record on #681 before any factory's `[patrol]
@@ -90,17 +100,19 @@ the parts before it have merged.
 - Create: `crates/patrol/Cargo.toml`, `src/lib.rs` (types, pins, allowed
   prefixes), `src/settings.rs`, `src/copy.rs` (sync and index),
   `src/scan.rs` (the run), `src/parse.rs` (pure), `src/sandbox.rs`,
+  `src/provenance.rs` (the `slsa-verifier` call),
   `src/main.rs`
 - Modify: `crates/settings/src/lib.rs` (`[patrol]` in `industry.toml` and
   `factory.toml`, the module's settings comment), `example/industry.toml`
 - Modify: `crates/industry/src/workshop.rs` (`PROGRAMS`), the release's
   list of programs
-- Test: `crates/patrol/tests/`, with recorded OSV-Scanner output and a
-  small OSV zip of each ecosystem as fixtures; `crates/settings/tests/`
+- Test: `crates/patrol/tests/`, with recorded OSV-Scanner output, a
+  small OSV zip of each ecosystem, and a provenance file that verifies and
+  one that does not, as fixtures; `crates/settings/tests/`
 
 **Interfaces:**
-- Produces: `Pin { version, sha256_amd64, sha256_arm64 }` and `ALLOWED`
-  as constants; `Candidate { advisory, source_url, package, version,
+- Produces: `Pin { version, sha256_amd64, sha256_arm64 }` for the
+  scanner and for `slsa-verifier`, and `ALLOWED` as constants; `Candidate { advisory, source_url, package, version,
   ecosystem, lockfile, fixed: Option<String>, severity_inputs }`;
   `parse::candidates(&[u8]) -> Result<Vec<Candidate>, ParseError>`;
   `Copy::open(dir) -> Result<Copy>` with `age(now)` and `index()`;
@@ -114,10 +126,18 @@ the parts before it have merged.
   `a_missing_scanner_stops_the_scan`; `a_copy_over_seven_days_stops`;
   `the_sync_drops_other_prefixes`; `a_failed_sync_keeps_the_old_copy`;
   `an_unread_lockfile_is_not_covered`; `no_lockfile_stops_the_scan`;
-  `the_scan_environment_is_empty`; `the_scan_reads_the_newest_tag`.
+  `the_scan_environment_is_empty`; `the_scan_reads_the_newest_tag`;
+  `a_bad_provenance_stops_the_sync`; `a_missing_provenance_stops_the_sync`;
+  `a_wrong_verifier_sha256_stops_the_sync`;
+  `a_failed_scanner_check_keeps_the_old_binary`.
 - [ ] Sync: download each ecosystem's `all.zip`, filter, write beside the
   old copy, then rename into place. Download KEV. Download the scanner
-  only when the pin changed, check its sha256.
+  only when the pin changed, with the release's `multiple.intoto.jsonl`.
+  Check its sha256, then check the provenance with the pinned
+  `slsa-verifier verify-artifact` (its own sha256 checked first) against
+  `github.com/google/osv-scanner` and the pinned tag. Move the new binary
+  into place only when both pass; any failure stops the sync and keeps
+  the old binary.
 - [ ] Scan: check the pin, check the copy's age, make the sandbox (as the
   spec's open question 3 is answered), run `osv-scanner scan source
   --offline --format json` on the clone at its newest tag, parse.
