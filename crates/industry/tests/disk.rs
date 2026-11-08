@@ -72,6 +72,7 @@ fn settings() -> Settings {
         fleet: None,
         disk: Disk::default(),
         developers: Default::default(),
+        skills: Default::default(),
         apps: Default::default(),
         patrol: None,
     }

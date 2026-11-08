@@ -86,6 +86,8 @@ This fails, even if it works, when:
 - a visitor can get words into the millwright's instructions by chatting;
 - anything a visitor said in private survives in a skill;
 - a change reaches the code, the workflows or the gate;
+- a change reaches a skill from another repository (`2026-11-05-skills-repos.md`):
+  those are read only to industry, root's in the workshop's container;
 - a person has to clear out skills by hand;
 - the skills grow until a fresh agent starts at its shift limit;
 - evaluation turns add noise to the chat. Like shift changes, they stay out of it.

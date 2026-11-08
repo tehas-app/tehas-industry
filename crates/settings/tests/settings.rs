@@ -3763,6 +3763,166 @@ fn the_examples_commented_archive_loads() {
     assert_eq!(a.dir, PathBuf::from("/var/lib/industry/archive"));
 }
 
+#[test]
+fn the_examples_commented_skills_load() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let read = |f: &str| std::fs::read_to_string(example.join(f)).unwrap();
+    let text = example_with_section(&example_with_servers(&read("industry.toml")), "[[skills]]");
+    let repo = Repo::new();
+    repo.write("industry.toml", &text);
+    repo.write("models.json", &read("models.json"));
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &read("factories/acme-web/factory.toml"),
+    );
+    repo.write(
+        "factories/acme-web/instance.env",
+        &read("factories/acme-web/instance.env"),
+    );
+    let s = repo.load().unwrap();
+    assert_eq!(
+        s.skills,
+        vec![settings::SkillRepo {
+            repo: "acme/skills".to_owned(),
+            git_ref: "v1.0.0".to_owned(),
+            path: Some("skills".to_owned()),
+        }]
+    );
+}
+
+// --- Skills from other repositories ---------------------------------------------
+
+fn with_skills(repo: &Repo, entry: &str) {
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}\n[[skills]]\n{entry}"));
+}
+
+const COMMIT: &str = "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b";
+
+#[test]
+fn without_skills_the_industry_has_the_releases_only() {
+    let repo = Repo::new();
+    assert!(repo.load().unwrap().skills.is_empty());
+}
+
+#[test]
+fn skills_from_a_tag_and_a_commit_load_in_order() {
+    let repo = Repo::new();
+    with_skills(
+        &repo,
+        "repo = \"acme/skills\"\nref = \"v1.2.0\"\npath = \"skills\"\n",
+    );
+    with_skills(
+        &repo,
+        &format!("repo = \"other/more\"\nref = \"{COMMIT}\"\n"),
+    );
+    let s = repo.load().unwrap();
+    assert_eq!(
+        s.skills,
+        vec![
+            settings::SkillRepo {
+                repo: "acme/skills".to_owned(),
+                git_ref: "v1.2.0".to_owned(),
+                path: Some("skills".to_owned()),
+            },
+            settings::SkillRepo {
+                repo: "other/more".to_owned(),
+                git_ref: COMMIT.to_owned(),
+                path: None,
+            },
+        ]
+    );
+    assert!(!s.skills[0].pinned_by_commit());
+    assert!(s.skills[1].pinned_by_commit());
+}
+
+#[test]
+fn a_skills_ref_that_is_a_branch_is_refused() {
+    for branch in ["main", "master", "HEAD", "refs/heads/v1"] {
+        let repo = Repo::new();
+        with_skills(
+            &repo,
+            &format!("repo = \"acme/skills\"\nref = \"{branch}\"\n"),
+        );
+        refused(&repo, &format!("ref {branch:?} is a branch"));
+    }
+}
+
+#[test]
+fn a_short_commit_is_refused_as_a_skills_ref() {
+    let repo = Repo::new();
+    with_skills(&repo, "repo = \"acme/skills\"\nref = \"3f2a9c1\"\n");
+    refused(&repo, "ref \"3f2a9c1\" is not a full commit");
+}
+
+#[test]
+fn a_skills_ref_that_cannot_be_a_tag_is_refused() {
+    for bad in ["", "v1..2", "-v1", "v 1", "refs/tags/v1"] {
+        let repo = Repo::new();
+        with_skills(&repo, &format!("repo = \"acme/skills\"\nref = \"{bad}\"\n"));
+        refused(&repo, "is neither a tag nor a full 40-character commit");
+    }
+}
+
+#[test]
+fn the_same_skills_repo_twice_is_refused() {
+    let repo = Repo::new();
+    with_skills(&repo, "repo = \"acme/skills\"\nref = \"v1.0.0\"\n");
+    with_skills(&repo, "repo = \"Acme/Skills\"\nref = \"v2.0.0\"\n");
+    refused(&repo, "industry.toml: skills \"Acme/Skills\": twice");
+}
+
+#[test]
+fn a_skills_repo_that_is_not_owner_and_name_is_refused() {
+    let repo = Repo::new();
+    with_skills(
+        &repo,
+        "repo = \"https://github.com/acme/skills\"\nref = \"v1.0.0\"\n",
+    );
+    refused(&repo, "repo is not owner/name on GitHub");
+}
+
+#[test]
+fn a_skills_path_outside_the_repository_is_refused() {
+    for bad in ["../up", "/abs", "a/./b"] {
+        let repo = Repo::new();
+        with_skills(
+            &repo,
+            &format!("repo = \"acme/skills\"\nref = \"v1.0.0\"\npath = \"{bad}\"\n"),
+        );
+        refused(&repo, "is not a plain relative path");
+    }
+}
+
+#[test]
+fn an_unknown_skills_key_is_refused() {
+    let repo = Repo::new();
+    with_skills(
+        &repo,
+        "repo = \"acme/skills\"\nref = \"v1.0.0\"\nbranch = \"main\"\n",
+    );
+    assert!(repo.load().is_err());
+}
+
+#[test]
+fn the_installed_skills_record_reads_back_and_drops_what_is_half_there() {
+    let good = settings::InstalledSkillRepo {
+        repo: "acme/skills".to_owned(),
+        commit: COMMIT.to_owned(),
+        git_ref: "v1.2.0".to_owned(),
+        skills: vec!["deploy".to_owned(), "review".to_owned()],
+    };
+    let text = settings::skill_repos_text(std::slice::from_ref(&good));
+    assert_eq!(settings::installed_skill_repos(&text), vec![good]);
+    let bad = "acme/skills 3f2a9c1 v1 deploy\n\
+               acme/skills\n\
+               notarepo 3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b v1 deploy\n\
+               acme/more 3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b main deploy\n\
+               acme/more 3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b v1 ../up\n\
+               acme/more 3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b v1 COMMIT\n";
+    assert!(settings::installed_skill_repos(bad).is_empty());
+}
+
 // --- People who call the gateway from their own machines ------------------------
 
 fn with_developer(repo: &Repo, entry: &str) {

@@ -1,6 +1,7 @@
 # Skills from other repositories
 
-Date: 2026-11-05. Status: draft for the owner. Nothing here is built.
+Date: 2026-11-05. Status: approved, built (issue #436). "As built" at the end
+says how the parts left to the builder were settled.
 
 An industry can install skills from one or more git repositories of its
 own choosing, beside the skills its release ships.
@@ -78,3 +79,50 @@ in the tehas repository (AGENTS.md rule 1).
 - The fetch: `gh api repos/<repo>/tarball/<ref>` or a shallow clone.
 - The layout under the skills directory, as long as each skill's name stays
   the name pi sees.
+
+## As built
+
+- The fetch is `gh api repos/<repo>/tarball/<commit>` on the machine that
+  runs the install. A ref that is not a full 40-character commit must be a
+  tag: it is resolved with `gh api repos/<repo>/git/ref/tags/<ref>`, through
+  an annotated tag to its commit. Load refuses a plain branch name (`main`,
+  `master`, `trunk`, `develop`, `development`, `HEAD`, `refs/heads/...`), a
+  short commit, and a ref that cannot be a tag; the install refuses any other
+  name that is not a tag of the repository.
+- `industry upgrade` runs on the host, as a person who signed in there, and
+  fetches the release with industry's own GitHub token. It fetches the skills
+  repositories the same way, with that token in the environment of `gh`, never
+  in a command line. A closed repository works when that token can read it.
+  When it cannot, the upgrade stops before the host changes, naming the
+  repository and its ref and nothing `gh` printed.
+- `industry bootstrap` runs before the host has its settings checkout, so it
+  cannot know the `[[skills]]`. It installs the release's skills, as before.
+  `init` says when the settings name skills repositories that are not in
+  place, and the next `sudo industry upgrade` puts them there. An upgrade to
+  the release in place goes ahead without `--force` when the skills
+  repositories of the settings differ from the host's, so a change of `ref`
+  needs no new release.
+- Layout: each repository's skills go into the same skills directory as the
+  release's, under their own names, so pi sees each by its own name. The
+  checks run on the fetched copies and the release's unpacked `skills/`
+  before any step that changes the host: a name clash, a repository or path
+  with no skill, a skill name that is not a plain directory name, and a skill
+  that holds a link or a special file each stop the upgrade. The copies are
+  steps in the same list that puts the release's skills in place, after it,
+  so `skills.prev` keeps the previous repositories' skills with the
+  release's, and a rollback puts both back.
+- Record: `skills/REPOS` beside `skills/COMMIT`, one line per repository:
+  `<repo> <commit> <ref> <skill>...`. A line without a full commit is not
+  read. `industry status` lists each repository with its commit, ref and
+  skills. `industry workshop create` pushes the repositories' skills and the
+  record into the workshop's container, clears the skills the container's own
+  record names first, so a dropped skill does not stay, and counts them in
+  what it has applied.
+- A shift records `skill_repos`, a map of repository to commit, beside
+  `skills` in `<state>/shifts/<factory>.jsonl`, and the workshop's database
+  keeps the same in `shift_skill_repos`, one row per repository of a shift.
+  `MW_SKILLS_COMMIT` is unchanged; `mw-mem` stamps only the release's commit.
+- Read only: in the workshop's container the repositories' skills are root's
+  and no one may write them, while the release's stay the millwright's. The
+  evolving skills of `2026-11-01-skills-evolve.md` write only the release's
+  skills and `learned/`, never a skill from another repository.
