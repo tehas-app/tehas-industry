@@ -16,6 +16,13 @@
 //! so the code never leaves it, and the chat's nonce cookie ties the code to
 //! the browser that asked, as it does a GitHub sign-in.
 //!
+//! A factory site of `[workshop]`, `<factory>.<suffix>`, holds a cookie of
+//! its own on `/host` alone, filled by the same hand-off, which comes back
+//! to its `/host/auth/take` (spec `docs/specs/2026-11-08-host-bridge.md`,
+//! "Sign-in on a factory site"). The path keeps the cookie off the
+//! factory's own pages' requests; it does not keep it from a script there,
+//! as the site is one origin, which the owner accepted.
+//!
 //! The ticket wizard is shown in a frame on each factory's dashboard, on a
 //! name of its own, where neither site's cookie reaches (spec
 //! `2026-11-06-ticket-wizard.md`, "Sign-in inside a frame"). The frame opens
@@ -44,6 +51,10 @@ pub const COOKIE: &str = "industry_session";
 /// The cookie that ties a sign-in to the browser that started it, so no one
 /// can hand a person a callback that signs them in as someone else.
 pub const NONCE: &str = "industry_signin";
+/// Where a factory site's cookie goes: the paths the workshop serves there.
+pub const HOST_PATH: &str = "/host";
+/// Where a factory site's nonce goes: its hand-off alone.
+pub const HOST_AUTH_PATH: &str = "/host/auth";
 /// How long a sign-in may take, from the button to GitHub's answer, in seconds.
 pub const STATE_TTL: i64 = 600;
 /// How long the chat has to take a code the landing site handed it, in seconds.
@@ -132,9 +143,11 @@ struct Kept {
     family: String,
 }
 
-/// A landing session handed to the chat, until the chat takes it.
+/// A landing session handed to an asking site, until that site takes it.
 struct Handoff {
     at: i64,
+    /// The site that asked, the only one that may take it.
+    site: String,
     nonce: String,
     path: String,
     person: Person,
@@ -163,6 +176,8 @@ pub struct Auth {
     handoffs: Mutex<HashMap<String, Handoff>>,
     frame_codes: Mutex<HashMap<String, FrameCode>>,
     frames: Mutex<HashMap<String, Frame>>,
+    /// The factories of `[workshop]`, whose sites may ask for a hand-off.
+    factories: BTreeSet<String>,
 }
 
 impl fmt::Debug for Auth {
@@ -195,7 +210,37 @@ impl Auth {
             handoffs: Mutex::new(HashMap::new()),
             frame_codes: Mutex::new(HashMap::new()),
             frames: Mutex::new(HashMap::new()),
+            factories: BTreeSet::new(),
         }
+    }
+
+    /// The same sign-in, with a site of its own for each of `factories`,
+    /// the factories of `[workshop]`. None given, no factory site signs in.
+    pub fn with_factories(mut self, factories: impl IntoIterator<Item = String>) -> Auth {
+        self.factories = factories.into_iter().collect();
+        self
+    }
+
+    /// The origin of `factory`'s site, `<factory>.<suffix>` as the landing
+    /// site's origin names the suffix, when it is a factory of `[workshop]`
+    /// and the landing site's origin has the shape that names one.
+    pub fn factory_site(&self, factory: &str) -> Option<String> {
+        if !self.factories.contains(factory) {
+            return None;
+        }
+        settings::dashboard_origin(&self.oauth.site(false), factory)
+    }
+
+    /// Where a site that may ask for a hand-off takes its code: the chat
+    /// site's `/auth/take`, a factory site's `/host/auth/take`. None for
+    /// any other origin.
+    fn take_path(&self, site: &str) -> Option<&'static str> {
+        if site == self.oauth.site(true) {
+            return Some("/auth/take");
+        }
+        let (_, rest) = site.split_once("://")?;
+        let name = rest.split(['.', ':']).next()?;
+        (self.factory_site(name).as_deref() == Some(site)).then_some("/host/auth/take")
     }
 
     /// The person a request's `Cookie` header names, if their session is
@@ -251,38 +296,47 @@ impl Auth {
         Ok((state, nonce))
     }
 
-    /// The chat's side of a hand-off, for someone on the chat without a
-    /// session who will come back to `path` there: the landing site's
-    /// `/auth/pass` for a new state, and the nonce cookie to set on the chat.
-    pub fn ask(&self, path: &str, now: i64) -> Result<Started, String> {
-        let chat = self.oauth.site(true);
-        let (state, nonce) = self.pend(&chat, path, now)?;
+    /// The asking site's side of a hand-off, for someone on `site` without
+    /// a session who will come back to `path` there: the landing site's
+    /// `/auth/pass` for a new state, and the nonce cookie to set on `site`.
+    /// `site` is the chat site's origin or a factory site's; any other is
+    /// refused.
+    pub fn ask(&self, site: &str, path: &str, now: i64) -> Result<Started, String> {
+        if self.take_path(site).is_none() {
+            return Err(format!("{site} may not ask for a hand-off"));
+        }
+        let (state, nonce) = self.pend(site, path, now)?;
         Ok(Started {
             url: format!("{}/auth/pass?state={state}", self.oauth.site(false)),
             nonce,
         })
     }
 
-    /// The landing site's side: `state` is one the chat gave out, and the
-    /// request's cookie is the landing session to hand over. Without a live
-    /// session it is `Ok(None)`, and the state is kept for after the person
-    /// signs in. With one, the state is used up and the answer is where to
-    /// send the browser: the chat's `/auth/take` with a one-use code.
+    /// The landing site's side: `state` is one an asking site gave out, and
+    /// the request's cookie is the landing session to hand over. Without a
+    /// live session it is `Ok(None)`, and the state is kept for after the
+    /// person signs in. With one, the state is used up and the answer is
+    /// where to send the browser: the asking site's take with a one-use
+    /// code.
     pub fn pass(
         &self,
         state: &str,
         cookie_header: Option<&str>,
         now: i64,
     ) -> Result<Option<String>, String> {
-        let refused = || "the hand-off is not one the chat started, or it took too long".to_owned();
-        let chat = self.oauth.site(true);
-        {
+        let refused =
+            || "the hand-off is not one a site of ours started, or it took too long".to_owned();
+        let (site, take) = {
             let states = lock(&self.states);
             let pending = states.get(state).ok_or_else(refused)?;
-            if now - pending.at > STATE_TTL || pending.site != chat {
+            // A GitHub sign-in's state names the landing site, which takes
+            // no hand-off.
+            let take = self.take_path(&pending.site).ok_or_else(refused)?;
+            if now - pending.at > STATE_TTL {
                 return Err(refused());
             }
-        }
+            (pending.site.clone(), take)
+        };
         let Some(id) = cookie_header.and_then(session_of) else {
             return Ok(None);
         };
@@ -294,6 +348,7 @@ impl Auth {
             .map(|k| k.family.clone())
             .ok_or_else(refused)?;
         let pending = lock(&self.states).remove(state).ok_or_else(refused)?;
+        let handoff_site = site.clone();
         let code = random_id()?;
         let mut handoffs = lock(&self.handoffs);
         handoffs.retain(|_, h| now - h.at <= HANDOFF_TTL);
@@ -311,22 +366,25 @@ impl Auth {
             code.clone(),
             Handoff {
                 at: now,
+                site,
                 nonce: pending.nonce,
                 path: pending.path,
                 person,
                 family,
             },
         );
-        Ok(Some(format!("{chat}/auth/take?code={code}")))
+        Ok(Some(format!("{}{take}?code={code}", handoff_site)))
     }
 
-    /// The chat takes a code the landing site handed it: once, within
-    /// [`HANDOFF_TTL`] seconds, and only in the browser holding the nonce of
-    /// the hand-off it asked for. Opens the chat's session, of the same
-    /// family as the landing one. Returns the session id and the path to go
-    /// back to.
+    /// `site`, the chat site or a factory site, takes a code the landing
+    /// site handed it: once, within [`HANDOFF_TTL`] seconds, only on the
+    /// site that asked, and only in the browser holding the nonce of the
+    /// hand-off it asked for. Opens that site's session, of the same family
+    /// as the landing one. Returns the session id and the path to go back
+    /// to.
     pub fn take(
         &self,
+        site: &str,
         code: &str,
         cookie_header: Option<&str>,
         now: i64,
@@ -335,7 +393,10 @@ impl Auth {
             || "the hand-off is not one this browser asked for, or it took too long".to_owned();
         let handoff = lock(&self.handoffs).remove(code).ok_or_else(refused)?;
         let nonce = cookie_header.and_then(|h| cookie_of(h, NONCE));
-        if now - handoff.at > HANDOFF_TTL || nonce != Some(handoff.nonce.as_str()) {
+        if now - handoff.at > HANDOFF_TTL
+            || handoff.site != site
+            || nonce != Some(handoff.nonce.as_str())
+        {
             return Err(refused());
         }
         let id = self.open(handoff.person, Some(handoff.family), now)?;
@@ -586,6 +647,26 @@ pub fn clear_nonce(site: &str) -> String {
     cookie(site, &format!("{NONCE}="), "/auth", 0)
 }
 
+/// [`set_cookie`] on a factory site: sent to its `/host` paths alone.
+pub fn host_cookie(site: &str, id: &str) -> String {
+    cookie(site, &format!("{COOKIE}={id}"), HOST_PATH, IDLE)
+}
+
+/// [`clear_cookie`] on a factory site.
+pub fn clear_host_cookie(site: &str) -> String {
+    cookie(site, &format!("{COOKIE}="), HOST_PATH, 0)
+}
+
+/// [`nonce_cookie`] on a factory site: sent back to its hand-off alone.
+pub fn host_nonce_cookie(site: &str, nonce: &str) -> String {
+    cookie(site, &format!("{NONCE}={nonce}"), HOST_AUTH_PATH, STATE_TTL)
+}
+
+/// [`clear_nonce`] on a factory site.
+pub fn clear_host_nonce(site: &str) -> String {
+    cookie(site, &format!("{NONCE}="), HOST_AUTH_PATH, 0)
+}
+
 fn cookie(site: &str, pair: &str, path: &str, max_age: i64) -> String {
     let mut c = format!("{pair}; Path={path}; HttpOnly; SameSite=Lax; Max-Age={max_age}");
     if site.starts_with("https://") {
@@ -617,6 +698,7 @@ pub fn back_of(path: Option<&str>) -> String {
 /// session, rather than a page, which answers with the sign-in page.
 pub fn wants_data(path: &str) -> bool {
     path.starts_with("/api/")
+        || path.starts_with("/host/api/")
         || path.ends_with(".json")
         || path == "/live"
         || path.ends_with("/live")

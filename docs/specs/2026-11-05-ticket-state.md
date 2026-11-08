@@ -220,6 +220,11 @@ person takes it off.
 
 ## The ticket page
 
+Its home is the factory's own site, `<factory>.<suffix>/host/ticket/<n>`
+(spec `2026-11-08-host-bridge.md`), where industry's pages and, under the
+host bridge, the factory's dashboard link a ticket. The chat site keeps it at
+`/<factory>/ticket/<n>` for the wizard's frame.
+
 Mocked up in `docs/specs/2026-11-05-ticket-state/ticket-page.html`, in
 beesknees26 (`crates/foreman/assets/theme.css`). It works on a phone and a
 wide screen: side by side on a wide one, a Chat and Logbook switch on a phone.
