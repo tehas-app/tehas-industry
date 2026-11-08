@@ -5158,3 +5158,111 @@ fn disk_refuses_an_unknown_field() {
     repo.write("industry.toml", &format!("{INDUSTRY}\n[disk]\nkeep = 2\n"));
     refused(&repo, "unknown field `keep`");
 }
+
+// --- The night guard's targets ----------------------------------------------
+
+const PATROL: &str = "\n[patrol]\ntargets = [\"tehas/tools\", \"acme/web\"]\n";
+
+#[test]
+fn patrol_is_optional() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let s = repo.load().unwrap();
+    assert_eq!(s.patrol, None);
+    assert!(!s.factories["acme-web"].patrol_product);
+}
+
+#[test]
+fn patrol_loads_its_targets_in_order() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write("industry.toml", &format!("{INDUSTRY}{PATROL}"));
+    assert_eq!(
+        repo.load().unwrap().patrol,
+        Some(settings::Patrol {
+            targets: vec!["tehas/tools".to_owned(), "acme/web".to_owned()]
+        })
+    );
+}
+
+#[test]
+fn patrol_refuses_a_target_that_is_not_owner_name() {
+    for bad in [
+        "tools",
+        "tehas/",
+        "/tools",
+        "tehas/to ols",
+        "a/b/c",
+        "tehas/..",
+    ] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write(
+            "industry.toml",
+            &format!("{INDUSTRY}\n[patrol]\ntargets = [{bad:?}]\n"),
+        );
+        refused(
+            &repo,
+            &format!("industry.toml: patrol target {bad:?} is not owner/name"),
+        );
+    }
+}
+
+#[test]
+fn patrol_refuses_a_target_named_twice() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}\n[patrol]\ntargets = [\"tehas/tools\", \"tehas/tools\"]\n"),
+    );
+    refused(
+        &repo,
+        "industry.toml: patrol target \"tehas/tools\" is named twice",
+    );
+}
+
+#[test]
+fn patrol_refuses_an_empty_list_and_unknown_keys() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}\n[patrol]\ntargets = []\n"),
+    );
+    refused(&repo, "industry.toml: patrol targets is empty");
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}{PATROL}every = \"day\"\n"),
+    );
+    refused(&repo, "unknown field `every`");
+    repo.write("industry.toml", &format!("{INDUSTRY}\n[patrol]\n"));
+    refused(&repo, "missing field `targets`");
+}
+
+#[test]
+fn a_factory_allows_its_product_only_by_saying_so() {
+    let repo = Repo::new();
+    repo.factory("acme-web").factory("acme-api");
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[patrol]\nproduct = true\n"),
+    );
+    repo.write(
+        "factories/acme-api/factory.toml",
+        &format!("{FACTORY}\n[patrol]\n"),
+    );
+    let s = repo.load().unwrap();
+    assert!(s.factories["acme-web"].patrol_product);
+    assert!(!s.factories["acme-api"].patrol_product);
+    repo.write(
+        "factories/acme-api/factory.toml",
+        &format!("{FACTORY}\n[patrol]\nproduct = \"yes\"\n"),
+    );
+    refused(&repo, "factories/acme-api/factory.toml");
+    repo.write(
+        "factories/acme-api/factory.toml",
+        &format!("{FACTORY}\n[patrol]\ntargets = []\n"),
+    );
+    refused(&repo, "unknown field `targets`");
+}

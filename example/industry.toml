@@ -152,3 +152,12 @@ url = "http://192.0.2.1:8480"
 # [fleet.acme]
 # factories = ["acme-web"]
 # tag = "v0.10.2"
+
+# The night guard (docs/specs/2026-11-08-night-guard.md): the repositories
+# industry-patrol may scan for published vulnerabilities in their locked
+# dependencies. Optional; without it every patrol command stops. A
+# repository that is a factory's TEHAS_REPO is refused until that factory's
+# factory.toml says [patrol] product = true.
+#
+# [patrol]
+# targets = ["example-org/acme-tools"]
