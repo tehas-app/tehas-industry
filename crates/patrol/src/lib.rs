@@ -13,6 +13,7 @@
 //! Every command fails closed: it stops before it reports anything when it
 //! could not look, and never says "nothing found" then.
 
+pub mod binaries;
 pub mod clone;
 pub mod copy;
 pub mod crates;

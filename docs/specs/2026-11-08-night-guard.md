@@ -83,7 +83,9 @@ the oldest lens.
   stable rustc); under the default v0 form it misses the methods of
   generic types. No toolchain, no crates fetched for the tag, or a build
   that failed or could not be read leaves reach unknown, and the scan says
-  why.
+  why. So does a workspace with no binary, read from its `Cargo.toml`
+  files, or one whose files the scan cannot follow: the analysis then saw
+  only libraries, whose callers reach them through their public API.
 
 cargo-deny stays in CI only (#684).
 

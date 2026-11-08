@@ -16,7 +16,9 @@
 //! ([`crate::crates`]). The scan checks out the whole tree at the tag for
 //! it. No toolchain, no crates fetched for the tag, or a build that failed
 //! or could not be read leaves every Rust candidate's reach unknown, and
-//! the report says why. It is never not reached then.
+//! the report says why. It is never not reached then. Nor is it for a
+//! workspace with no binary, or one the scan cannot tell has one
+//! ([`crate::binaries`]): the analysis then saw only libraries.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -274,18 +276,45 @@ pub fn scan(target: &str, clone: &Path, o: &Options) -> Result<Report, String> {
             found.join(", ")
         ));
     }
-    let reach_note = match plan {
+    let mut reach_note = match plan {
         None => None,
         Some(Err(why)) => Some(why),
         Some(Ok(_)) => build_trouble(&String::from_utf8_lossy(&out.stderr)),
     };
+    // Not reached holds only for a workspace whose analysis covered a
+    // binary: a library's callers reach it through its public API, which
+    // the analysis does not see.
+    let mut with_binary = BTreeSet::new();
+    if build.is_some() && reach_note.is_none() {
+        let mut why = Vec::new();
+        for lock in &cargo {
+            let dir = src.join(lock);
+            let dir = dir.parent().unwrap_or(&src);
+            match crate::binaries::has_binary(dir) {
+                Ok(true) => {
+                    with_binary.insert((*lock).to_owned());
+                }
+                Ok(false) => why.push(format!(
+                    "{lock}: the workspace has no binary, and a library's callers can reach what it does not call"
+                )),
+                Err(e) => why.push(format!(
+                    "{lock}: cannot tell whether the workspace has a binary: {}",
+                    e.replace(&prefix, "")
+                )),
+            }
+        }
+        if !why.is_empty() {
+            reach_note = Some(why.join("; "));
+        }
+    }
     let mut candidates = parsed.candidates;
     for c in &mut candidates {
         c.lockfile = rel(&c.lockfile);
         c.severity_inputs.kev =
             kev.contains(&c.advisory) || c.aliases.iter().any(|a| kev.contains(a));
-        // Without an analysis that ran whole, nothing is not reached.
-        if (build.is_none() || reach_note.is_some()) && c.reach == Reach::NotReached {
+        // Without an analysis that ran whole and covered a binary of this
+        // candidate's workspace, nothing is not reached.
+        if c.reach == Reach::NotReached && !with_binary.contains(&c.lockfile) {
             c.reach = Reach::Unknown;
         }
     }
