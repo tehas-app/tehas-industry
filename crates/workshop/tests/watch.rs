@@ -960,3 +960,32 @@ async fn a_kept_ticket_that_is_no_longer_open_is_done() {
     queue_pass(&s).await;
     assert_eq!(s.store.ticket(FACTORY, 40).unwrap().unwrap().1.len(), 1);
 }
+
+/// `tehas status --json` exits 1 on a failing factory and prints the status
+/// all the same; the progress line reads it. Any other code is a failure.
+#[tokio::test]
+async fn the_floor_reads_a_failing_factorys_status() {
+    use workshop::watch::{Floor, GateFloor};
+    let status = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../factory-api/tests/fixtures/tehas/status.busy.json"
+    ))
+    .unwrap();
+    let floor = |code: i32| GateFloor {
+        gate: Gate {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                format!("cat <<'EOF'\n{status}\nEOF\nexit {code}"),
+                "sh".into(),
+            ],
+        },
+        projects: [("acme".to_owned(), "acme".to_owned())].into(),
+    };
+    assert!(floor(0).status("acme").await.is_ok());
+    assert!(
+        floor(1).status("acme").await.is_ok(),
+        "exit 1 is a failing factory's status"
+    );
+    assert!(floor(2).status("acme").await.is_err());
+}

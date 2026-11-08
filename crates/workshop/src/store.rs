@@ -42,6 +42,12 @@ CREATE TABLE IF NOT EXISTS shifts (
     peak INTEGER,
     skills TEXT
 );
+CREATE TABLE IF NOT EXISTS shift_skill_repos (
+    shift INTEGER NOT NULL REFERENCES shifts (id),
+    repo TEXT NOT NULL,
+    commit_id TEXT NOT NULL,
+    PRIMARY KEY (shift, repo)
+);
 CREATE TABLE IF NOT EXISTS skill_reads (
     shift INTEGER NOT NULL REFERENCES shifts (id),
     path TEXT NOT NULL,
@@ -214,21 +220,45 @@ impl Store {
         })
     }
 
-    /// A new pi's shift, which runs the skills of `skills`. Its row stays
-    /// open when pi crashes: no `ended` is how a crash shows.
+    /// A new pi's shift, which runs the skills of `skills` and of each
+    /// other repository of `repos` at its commit. Its row stays open when pi
+    /// crashes: no `ended` is how a crash shows.
     pub fn open_shift(
         &self,
         factory: &str,
         started: i64,
         skills: Option<&str>,
+        repos: &BTreeMap<String, String>,
     ) -> Result<i64, String> {
-        let db = self.db();
-        db.execute(
+        let mut db = self.db();
+        let tx = db.transaction().map_err(sqlerr)?;
+        tx.execute(
             "INSERT INTO shifts (factory, started, skills) VALUES (?1, ?2, ?3)",
             params![factory, started, skills],
         )
         .map_err(sqlerr)?;
-        Ok(db.last_insert_rowid())
+        let id = tx.last_insert_rowid();
+        for (repo, commit) in repos {
+            tx.execute(
+                "INSERT INTO shift_skill_repos (shift, repo, commit_id) VALUES (?1, ?2, ?3)",
+                params![id, repo, commit],
+            )
+            .map_err(sqlerr)?;
+        }
+        tx.commit().map_err(sqlerr)?;
+        Ok(id)
+    }
+
+    /// The commit of each skills repository `shift` ran, by repository.
+    pub fn shift_skill_repos(&self, shift: i64) -> Result<BTreeMap<String, String>, String> {
+        let db = self.db();
+        let mut q = db
+            .prepare("SELECT repo, commit_id FROM shift_skill_repos WHERE shift = ?1")
+            .map_err(sqlerr)?;
+        q.query_map([shift], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(sqlerr)?
+            .collect::<Result<_, _>>()
+            .map_err(sqlerr)
     }
 
     pub fn close_shift(&self, id: i64, end: &ShiftEnd, ended: i64) -> Result<(), String> {

@@ -96,6 +96,19 @@ url = "http://192.0.2.1:8480"
 # project = "acme-web"
 # pool = "main"
 
+# Skills from other repositories, one [[skills]] each, installed beside the
+# release's skills for the workshop's millwright (deploy/README.md, "Skills
+# from other repositories").
+# Optional. ref pins what is installed: a tag, or a full 40-character commit,
+# never a branch. path is the directory that holds the skills, the root when
+# unset. A skill whose name is the release's or another repository's stops the
+# install. sudo industry upgrade fetches them and puts them in place.
+#
+# [[skills]]
+# repo = "acme/skills"
+# ref = "v1.0.0"
+# path = "skills"
+
 # An app industry deploys, one [[app]] each. Optional, and read by nothing
 # until the deploy and rollback commands exist. name is the app's, and names
 # its credential layer, so it is no factory's and none of industry's own. repo
