@@ -20,6 +20,7 @@ pub mod news;
 pub mod pacer;
 pub mod pages;
 pub mod presence;
+pub mod progress;
 pub mod record;
 pub mod relay;
 pub mod rpc;

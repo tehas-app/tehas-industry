@@ -111,10 +111,13 @@ async function page(v, routes) {
   stage.append(root);
   const server = fakeServer(Object.assign({ ["GET " + BASE]: [200, v], ["POST " + BASE + "/act"]: [200, v], ["POST " + BASE + "/say"]: [200, v] }, routes || {}));
   const streams = fakeStreams();
-  const t = Ticket.start({ root, fetch: server.fetch, EventSource: streams.EventSource });
+  const t = Ticket.start({ root, fetch: server.fetch, EventSource: streams.EventSource, now: () => NOW });
   await settle();
   return { root, server, streams, t };
 }
+
+// The page's clock in these checks.
+const NOW = 1762310000;
 
 const checks = [];
 function check(name, fn) {
@@ -458,6 +461,181 @@ check("the_fetch_stream_redraws_the_frame", async () => {
   await f.post({ session: "s1" });
   await new Promise((r) => setTimeout(r, 80));
   assert(f.root.querySelector(".tk-state").textContent === "Being planned", "the stream did not redraw");
+});
+
+// ---- the progress line ----
+
+function stages(marks, facts, names) {
+  const keys = ["proto", "line", "plan", "prod", "review", "ship"];
+  const base = ["Prototype", "In line", "Planning", "Production", "Review", "Shipped"];
+  return keys.map((key, i) => ({ key, name: (names && names[i]) || base[i], mark: marks[i], fact: facts[i] || { text: "" } }));
+}
+
+const PRODUCTION = {
+  stages: stages(["skip", "done", "done", "now", "todo", "todo"], [{ text: "none" }, { text: "" }, { text: "3 turns" }, { text: "step 9 of 11" }]),
+  detail: {
+    at: 3,
+    tone: "prod",
+    ask: false,
+    rows: [[
+      { kind: "what", text: "Reviewing through lenses" },
+      { kind: "round", at: 2, limit: 3, stopped: false },
+      { kind: "since", pre: "this step ", at: NOW - 18 * 60 },
+    ]],
+    ticks: { at: 9, total: 11 },
+  },
+};
+
+const STOPPED = {
+  stages: stages(["skip", "done", "done", "stop", "todo", "todo"], [{ text: "none" }, { text: "" }, { text: "3 turns" }, { text: "at step 10 of 11", ago: NOW - 3600 }], [null, null, null, "Production · stopped"]),
+  detail: {
+    at: 3,
+    tone: "stop",
+    ask: false,
+    rows: [
+      [{ kind: "what", text: "Stopped while fixing review findings" }, { kind: "round", at: 3, limit: null, stopped: true }],
+      [{ kind: "value", pre: "", value: "Waits on a person:", post: " retry or change it from the chat" }],
+    ],
+    ticks: null,
+  },
+};
+
+const SHIPPED = {
+  stages: stages(["skip", "done", "done", "done", "done", "done"], [{ text: "none" }, { text: "" }, { text: "3 turns" }, { text: "11 steps" }, { text: "merged" }, { text: "", at: NOW - 600 }]),
+  detail: {
+    at: 5,
+    tone: "ship",
+    ask: false,
+    rows: [
+      [{ kind: "what", text: "Shipped" }, { kind: "link", pre: "merged ", text: "#461", href: "https://github.com/acme/acme-web/pull/461", post: " by janit" }, { kind: "value", pre: "in ", value: "0.9 Ripeä Ilves", post: "" }],
+      [{ kind: "took", pre: "planning ", seconds: 2460 }, { kind: "took", pre: "production ", seconds: 8760 }, { kind: "tokens", count: 1800000 }],
+    ],
+    ticks: null,
+  },
+};
+
+const IN_LINE = {
+  stages: stages(["skip", "now", "todo", "todo", "todo", "todo"], [{ text: "none" }, { text: "3rd" }]),
+  detail: { at: 1, tone: "line", ask: false, rows: [[{ kind: "what", text: "3rd in line" }, { kind: "issues", pre: "ahead: ", issues: [401, 402], more: 4 }]], ticks: null },
+};
+
+const REVIEW = {
+  stages: stages(["skip", "done", "done", "done", "wait", "todo"], [{ text: "none" }, { text: "" }, { text: "skipped" }, { text: "11 steps" }, { text: "waits on a person" }]),
+  detail: { at: 4, tone: "review", ask: true, rows: [[{ kind: "what", text: "Waiting for a person to merge" }, { kind: "link", pre: "", text: "#461", href: "https://github.com/acme/acme-web/pull/461", post: " is ready for review" }]], ticks: null },
+};
+
+function noScroll() {
+  const wide = document.documentElement.scrollWidth;
+  assert(wide <= window.innerWidth, "the page is " + wide + "px wide in a " + window.innerWidth + "px window");
+}
+
+function boxInCard(root) {
+  const card = root.querySelector(".tk-progress").getBoundingClientRect();
+  const box = root.querySelector(".tk-detail").getBoundingClientRect();
+  assert(box.left >= card.left - 0.5 && box.right <= card.right + 0.5, "the box leaves the card: " + JSON.stringify([box.left, box.right, card.left, card.right]));
+  return box;
+}
+
+check("the_progress_line_sits_above_chat_and_logbook", async () => {
+  const { root } = await page(view({ progress: PRODUCTION }));
+  const line = root.querySelector(".tk-progress");
+  assert(line, "no progress line");
+  const kids = [...root.children];
+  assert(kids.indexOf(line) < kids.indexOf(root.querySelector(".tk-grid")), "the line is not above the chat and the logbook");
+  const names = [...line.querySelectorAll(".tk-sn b")].map((b) => b.textContent);
+  assert(JSON.stringify(names) === JSON.stringify(["Prototype", "In line", "Planning", "Production", "Review", "Shipped"]), names.join(","));
+  noScroll();
+});
+
+check("production_draws_the_step_its_rounds_its_time_and_its_ticks", async () => {
+  const { root } = await page(view({ progress: PRODUCTION }));
+  const sns = [...root.querySelectorAll(".tk-sn")];
+  assert(sns[0].classList.contains("tk-m-skip") && sns[1].classList.contains("tk-m-done") && sns[3].classList.contains("tk-m-now"), "the marks are not drawn");
+  assert(sns[3].getAttribute("aria-current") === "step", "the current stage is not said");
+  assert(sns[1].querySelector(".tk-dot").textContent === "✓", "a done stage has no tick");
+  assert(sns[3].querySelector("small").textContent === "step 9 of 11", "the fact is not under the stage");
+  const box = root.querySelector(".tk-detail");
+  assert(box.classList.contains("tk-c-prod"), "the box is not in production's colour");
+  assert(box.querySelector(".tk-what").textContent === "Reviewing through lenses", "no step words");
+  assert([...box.querySelectorAll(".tk-rounds i")].map((i) => i.className).join(",") === "d,n,", "the rounds are not one segment each");
+  assert(box.textContent.includes("round 2 of 3"), "no round");
+  assert(box.querySelector(".tk-live").textContent === "18 min", "the step's time: " + box.querySelector(".tk-live").textContent);
+  const ticks = [...box.querySelectorAll(".tk-ticks i")];
+  assert(ticks.length === 11 && ticks[8].className === "n" && ticks[7].className === "d" && ticks[9].className === "", "the tick row is wrong");
+  assert(box.querySelector(".tk-usl").textContent === "step 9 of 11", "the step count is not said");
+  const pointer = parseFloat(box.style.getPropertyValue("--px"));
+  const dot = sns[3].querySelector(".tk-dot").getBoundingClientRect();
+  const b = boxInCard(root);
+  assert(Math.abs(b.left + pointer - (dot.left + dot.width / 2)) < 2, "the pointer is not on the dot");
+  noScroll();
+});
+
+check("a_stop_is_red_never_ticked_and_without_a_tick_row", async () => {
+  const { root } = await page(view({ progress: STOPPED }));
+  const stop = root.querySelectorAll(".tk-sn")[3];
+  assert(stop.classList.contains("tk-m-stop") && stop.querySelector("b").textContent === "Production · stopped", "the stop is not drawn");
+  assert(stop.querySelector(".tk-dot").textContent === "!", "a stop is ticked");
+  assert(stop.querySelector("small").textContent === "at step 10 of 11, 1 h ago", "where and when: " + stop.querySelector("small").textContent);
+  const box = root.querySelector(".tk-detail");
+  assert(box.classList.contains("tk-c-stop"), "the box is not red");
+  assert(!box.querySelector(".tk-ticks"), "a stop has a tick row");
+  assert(box.textContent.includes("round 3") && !box.textContent.includes(" of "), "a round limit was guessed");
+  assert(!box.querySelector(".tk-rounds"), "segments without a limit");
+  assert(root.querySelectorAll(".tk-sn")[4].classList.contains("tk-m-todo"), "the stages after the stop are not greyed");
+});
+
+check("what_is_left_out_is_not_drawn", async () => {
+  const bare = JSON.parse(JSON.stringify(PRODUCTION));
+  bare.detail.rows = [[{ kind: "what", text: "Reviewing through lenses" }]];
+  bare.detail.ticks = null;
+  const { root } = await page(view({ progress: bare }));
+  const box = root.querySelector(".tk-detail");
+  assert(!box.querySelector(".tk-ticks") && !box.querySelector(".tk-rounds") && !box.querySelector(".tk-live"), "something was drawn that was not sent");
+  const { root: none } = await page(view());
+  assert(!none.querySelector(".tk-progress"), "a line from no data");
+});
+
+check("the_box_keeps_its_height_in_every_state", async () => {
+  const heights = [];
+  for (const p of [IN_LINE, PRODUCTION, REVIEW, STOPPED, SHIPPED]) {
+    const { root } = await page(view({ progress: p }));
+    heights.push(Math.round(boxInCard(root).height));
+    noScroll();
+  }
+  assert(new Set(heights).size === 1, "the box changes height: " + heights.join(","));
+});
+
+check("shipped_and_review_say_who_and_link_out", async () => {
+  const { root } = await page(view({ progress: SHIPPED }));
+  const box = root.querySelector(".tk-detail");
+  assert(box.querySelector('a[href="https://github.com/acme/acme-web/pull/461"]'), "no pull request link");
+  assert(box.textContent.includes("merged #461 by janit") && box.textContent.includes("0.9 Ripeä Ilves"), box.textContent);
+  assert(box.textContent.includes("planning 41 min") && box.textContent.includes("production 2 h 26 min") && box.textContent.includes("tokens 1.8 M"), box.textContent);
+  const { root: r2 } = await page(view({ progress: REVIEW }));
+  const ask = r2.querySelector(".tk-detail .tk-ask");
+  assert(ask && ask.querySelector("b").textContent === "Waiting for a person to merge", "the review box does not ask");
+  assert(r2.querySelectorAll(".tk-sn")[4].classList.contains("tk-m-wait"), "review is not paused");
+});
+
+check("the_tickets_ahead_are_links_to_their_pages", async () => {
+  const { root } = await page(view({ progress: IN_LINE }));
+  const links = [...root.querySelectorAll(".tk-detail a")].map((a) => a.getAttribute("href"));
+  assert(JSON.stringify(links) === JSON.stringify(["/acme-web/ticket/401", "/acme-web/ticket/402"]), links.join(" "));
+  assert(root.querySelector(".tk-detail").textContent.includes("and 4 more"), "the rest are not counted");
+});
+
+check("the_line_is_text_and_links_go_only_to_the_web", async () => {
+  const bad = JSON.parse(JSON.stringify(SHIPPED));
+  bad.detail.rows[0][0].text = "<img src=x onerror=window.pwned=1>";
+  bad.detail.rows[0][1].href = "javascript:window.pwned=1";
+  bad.stages[2].fact.text = "<img src=x onerror=window.pwned=1>";
+  bad.stages[3].mark = "x onclick";
+  bad.detail.tone = "x onclick";
+  const { root } = await page(view({ progress: bad }));
+  assert(!root.querySelector(".tk-progress img") && !window.pwned, "markup ran");
+  assert(!root.querySelector('.tk-progress a[href^="javascript"]'), "a script link was made");
+  assert(root.querySelectorAll(".tk-sn")[3].classList.contains("tk-m-todo"), "an unknown mark was taken");
+  assert(root.querySelector(".tk-detail").classList.contains("tk-c-idle"), "an unknown tone was taken");
 });
 
 (async () => {
