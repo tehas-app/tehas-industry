@@ -515,8 +515,14 @@ In industry's settings repository:
 - Each such factory gets `factories/<project>/millwright.env` and
   `millwright.md`, as `hosts/tehas-tehas/` has today. Its
   `millwright.env` may set the schedule (above): `MW_PASS_MINUTES`,
-  `MW_IMPROVE_HOURS` and `MW_TRIAGE_HOURS`, and `MW_PASS_MAX_AGE` for the
-  liveness check (`2026-11-06-liveness.md`). `industry settings check`
+  `MW_IMPROVE_HOURS` and `MW_TRIAGE_HOURS`, `MW_PASS_MAX_AGE` for the
+  liveness check (`2026-11-06-liveness.md`), and `MW_COMMAND_TIMEOUT`, the
+  seconds one shell command of the session may run (600 when unset, 10 to
+  3600). pi runs its commands with `industry-workshop -c`, named as
+  `shellPath` in pi's settings before each start: it kills a command past
+  that bound with everything it started. When a pi stops, whatever it left
+  running is killed, and a run open longer than `MW_PASS_MAX_AGE` is ended
+  with pi's `abort`. `industry settings check`
   refuses a value that is not a whole number in range, and so does
   `industry-chat` before it starts any session (exit 78).
 - The App's key, the gateway key and each factory's MCP key are industry
