@@ -2,6 +2,8 @@
 //! and a fresh agent takes over. `Shift` is all an agent gives to do so: its
 //! prompts and its limits. The pacer decides when, the keeper carries it out.
 
+use std::collections::BTreeMap;
+
 use serde_json::json;
 
 /// How one agent works in shifts.
@@ -105,7 +107,15 @@ pub fn cut(text: &str) -> &str {
 }
 
 /// One line of `<state>/shifts/<factory>.jsonl`, without the trailing LF.
-pub fn record(end: &ShiftEnd, ended: i64, handover: Option<&str>, skills: Option<&str>) -> String {
+/// `skills` is the release's skills commit, `repos` the commit of each
+/// other repository whose skills the shift ran, by repository.
+pub fn record(
+    end: &ShiftEnd,
+    ended: i64,
+    handover: Option<&str>,
+    skills: Option<&str>,
+    repos: &BTreeMap<String, String>,
+) -> String {
     json!({
         "ended": ended,
         "minutes": end.minutes,
@@ -120,6 +130,7 @@ pub fn record(end: &ShiftEnd, ended: i64, handover: Option<&str>, skills: Option
         })).collect::<Vec<_>>(),
         "handover": handover,
         "skills": skills,
+        "skill_repos": repos,
     })
     .to_string()
 }
@@ -131,6 +142,16 @@ pub fn skills_commit(text: &str) -> Option<String> {
     let t = text.trim_end();
     let full = t.len() == 40 && t.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     full.then(|| t.to_string())
+}
+
+/// The commit of each skills repository in the text of the `REPOS` file
+/// beside the skills, by repository. A line without a full commit is left
+/// out, as [`skills_commit`] leaves out a `COMMIT` without one.
+pub fn skill_repos(text: &str) -> BTreeMap<String, String> {
+    settings::installed_skill_repos(text)
+        .into_iter()
+        .map(|r| (r.repo, r.commit))
+        .collect()
 }
 
 const HANDOVER_PROMPT: &str = "Your shift is ending and a fresh agent takes over from you. \

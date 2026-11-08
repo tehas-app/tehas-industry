@@ -40,6 +40,9 @@ fn dir() -> Dir {
 }
 
 const SKILLS_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+/// The commit of a skills repository the host put in place beside the
+/// release's skills.
+const REPO_COMMIT: &str = "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b";
 
 fn fake_pi() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-pi")
@@ -185,6 +188,11 @@ fn start_telling(
     let skills = dir.0.join("skills");
     std::fs::create_dir_all(&skills).unwrap();
     std::fs::write(skills.join("COMMIT"), format!("{SKILLS_COMMIT}\n")).unwrap();
+    std::fs::write(
+        skills.join("REPOS"),
+        format!("acme/skills {REPO_COMMIT} v1.0.0 deploy\n"),
+    )
+    .unwrap();
     let spec = Spec {
         factory: FACTORY.to_string(),
         program,
@@ -1154,6 +1162,14 @@ async fn a_shift_records_its_skills_and_what_it_read() {
     assert_eq!(r.log("commit-1").trim(), SKILLS_COMMIT);
     assert_eq!(r.log("commit-2").trim(), SKILLS_COMMIT);
     assert_eq!(r.shift_records()[0]["skills"], SKILLS_COMMIT);
+    assert_eq!(
+        r.shift_records()[0]["skill_repos"]["acme/skills"],
+        REPO_COMMIT
+    );
+    assert_eq!(
+        r.store.shift_skill_repos(1).unwrap(),
+        std::collections::BTreeMap::from([("acme/skills".to_owned(), REPO_COMMIT.to_owned())])
+    );
     let reads = r.store.skill_reads(1).unwrap();
     assert_eq!(reads[0].0, "millwright/SKILL.md", "{reads:?}");
     assert!(reads[0].1 >= 1, "{reads:?}");

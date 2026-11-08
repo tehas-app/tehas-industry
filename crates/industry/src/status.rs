@@ -49,6 +49,22 @@ pub struct Snapshot {
     /// snapshot written before this existed still reads.
     #[serde(default)]
     pub disk: Option<Disk>,
+    /// The skills from other repositories the host has in place, as
+    /// `industry upgrade` recorded them. The loop does not write them: the
+    /// command reads the host's record when it shows the snapshot. Left out
+    /// when there are none, so a snapshot without them reads as it did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skill_repos: Vec<SkillRepo>,
+}
+
+/// A repository whose skills are in place, with the commit installed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillRepo {
+    pub repo: String,
+    pub commit: String,
+    #[serde(rename = "ref")]
+    pub git_ref: String,
+    pub skills: Vec<String>,
 }
 
 /// The disk guard's hold in the snapshot, with the host it is on. Every
@@ -210,6 +226,7 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
         features: settings.features().into_iter().map(str::to_owned).collect(),
         lines: Vec::new(),
         disk: memory.disk.clone().map(|hold| Disk { host: None, hold }),
+        skill_repos: Vec::new(),
     }
 }
 
@@ -276,6 +293,20 @@ pub fn schedule(s: &Snapshot, factory: &str, now: Seconds) -> Option<Schedule> {
 }
 
 impl Snapshot {
+    /// The skills repositories the host's record, beside the skills in
+    /// `skills`, says are in place.
+    pub fn set_skill_repos(&mut self, skills: &std::path::Path) {
+        self.skill_repos = crate::host::skill_repos::installed(skills)
+            .into_iter()
+            .map(|r| SkillRepo {
+                repo: r.repo,
+                commit: r.commit,
+                git_ref: r.git_ref,
+                skills: r.skills,
+            })
+            .collect();
+    }
+
     /// Give each factory the hold note `read` finds for it.
     pub fn set_holds(&mut self, mut read: impl FnMut(&str) -> Option<Hold>) {
         for f in self.pools.iter_mut().flat_map(|p| &mut p.factories) {
@@ -430,6 +461,15 @@ pub fn render(s: &Snapshot, now: Seconds, usage: Option<&usage::Totals>) -> Stri
         for l in &d.hold.freezes {
             out.push(format!("disk{on}: {l}"));
         }
+    }
+    for r in &s.skill_repos {
+        out.push(format!(
+            "skills of {} at {} ({}): {}",
+            r.repo,
+            r.commit,
+            r.git_ref,
+            r.skills.join(", ")
+        ));
     }
     if !s.liveness.is_empty() {
         let failing: Vec<&liveness::Part> = s

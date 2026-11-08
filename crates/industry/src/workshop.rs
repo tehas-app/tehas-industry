@@ -130,6 +130,23 @@ pub fn skill_names() -> impl Iterator<Item = &'static str> {
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
 }
+
+/// The skills from other repositories on the host, beside the release's in
+/// `skills`, as `industry upgrade` recorded them: installed in the container
+/// beside [`skill_names`], and read only to industry (spec
+/// `2026-11-05-skills-repos.md`): nothing in the container writes them back.
+pub fn repo_skill_names(skills: &Path) -> Vec<String> {
+    crate::host::skill_repos::installed(skills)
+        .into_iter()
+        .flat_map(|r| r.skills)
+        .filter(|s| !skill_names().any(|n| n == s))
+        .collect()
+}
+
+/// Where the container keeps pi's skills.
+fn container_skills() -> String {
+    format!("{HOME}/.pi/agent/skills")
+}
 /// The programs pushed in from the host.
 pub const PROGRAMS: [&str; 3] = ["industry-workshop", "industry-mcp", "industry-millwright"];
 /// node for pi, from nodejs.org at a version pi supports (pi 1.3.0 wants
@@ -302,6 +319,9 @@ pub struct Found {
     pub applied: Option<String>,
     /// The digest of what this run would write.
     pub digest: String,
+    /// The skills from other repositories the container has, as its own
+    /// record of them says, so a skill a repository dropped does not stay.
+    pub repo_skills: Vec<String>,
 }
 
 pub(crate) fn strings(a: &[&str]) -> Vec<String> {
@@ -1215,8 +1235,23 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Vec<Step> {
     for p in PROGRAMS {
         steps.extend(push_program(CONTAINER, c.bin, p));
     }
-    let skills = format!("{HOME}/.pi/agent/skills");
-    for s in skill_names() {
+    let skills = container_skills();
+    // Those a repository put there before go first, so one it dropped, or
+    // a repository the settings dropped, does not stay.
+    for s in f
+        .repo_skills
+        .iter()
+        .filter(|s| !skill_names().any(|n| n == *s))
+    {
+        steps.push(incus(
+            &format!("clear the skill {s} of before"),
+            exec(&["rm", "-rf", "--", &format!("{skills}/{s}")]),
+        ));
+    }
+    let repo_skills = repo_skill_names(c.skills);
+    let repo_skill = |s: &str| repo_skills.iter().any(|r| r == s);
+    for s in skill_names().map(str::to_owned).chain(repo_skills.clone()) {
+        let s = s.as_str();
         let at = format!("{skills}/{s}");
         // Cleared first, so a file a release removed does not stay.
         steps.extend([
@@ -1234,34 +1269,56 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Vec<Step> {
                     format!("{CONTAINER}{skills}/"),
                 ],
             ),
-            incus(
+        ]);
+        if repo_skill(s) {
+            // Read only to industry: root's, and no one may write it, so
+            // nothing the millwright runs, an evolving skill's writer among
+            // them, changes another repository's skill.
+            steps.extend([
+                incus(
+                    &format!("keep the skill {s} root's"),
+                    exec(&["chown", "-R", "root:root", &at]),
+                ),
+                incus(
+                    &format!("keep the skill {s} read only"),
+                    exec(&["chmod", "-R", "a-w", &at]),
+                ),
+            ]);
+        } else {
+            steps.push(incus(
                 &format!("give the skill {s} to {USER}"),
                 exec(&["chown", "-R", &format!("{USER}:{USER}"), &at]),
-            ),
-        ]);
+            ));
+        }
     }
-    // Cleared first, so a release with none leaves no other release's commit.
-    let commit = format!("{skills}/COMMIT");
-    steps.push(incus(
-        "clear the skills commit",
-        exec(&["rm", "-f", "--", &commit]),
-    ));
-    if c.skills.join("COMMIT").is_file() {
-        steps.extend([
-            incus(
-                "push the skills commit",
-                vec![
-                    "file".into(),
-                    "push".into(),
-                    c.skills.join("COMMIT").display().to_string(),
-                    format!("{CONTAINER}{commit}"),
-                ],
-            ),
-            incus(
-                &format!("give the skills commit to {USER}"),
-                exec(&["chown", &format!("{USER}:{USER}"), &commit]),
-            ),
-        ]);
+    // Cleared first, so a release with none leaves no other release's
+    // commit, and a host with no skills repositories leaves no record of any.
+    for (file, what) in [
+        ("COMMIT", "the skills commit"),
+        (settings::SKILL_REPOS_FILE, "the skills repositories"),
+    ] {
+        let at = format!("{skills}/{file}");
+        steps.push(incus(
+            &format!("clear {what}"),
+            exec(&["rm", "-f", "--", &at]),
+        ));
+        if c.skills.join(file).is_file() {
+            steps.extend([
+                incus(
+                    &format!("push {what}"),
+                    vec![
+                        "file".into(),
+                        "push".into(),
+                        c.skills.join(file).display().to_string(),
+                        format!("{CONTAINER}{at}"),
+                    ],
+                ),
+                incus(
+                    &format!("give {what} to {USER}"),
+                    exec(&["chown", &format!("{USER}:{USER}"), &at]),
+                ),
+            ]);
+        }
     }
     steps.extend(units.into_iter().map(put));
     steps.extend([
@@ -1365,9 +1422,12 @@ pub fn digest(c: &WorkshopMachine<'_>) -> Result<String, String> {
     if let Some(url) = c.url {
         part("[workshop] url", url.as_bytes());
     }
-    for s in skill_names() {
+    for s in skill_names()
+        .map(str::to_owned)
+        .chain(repo_skill_names(c.skills))
+    {
         let mut files = Vec::new();
-        walk(&c.skills.join(s), &mut files)?;
+        walk(&c.skills.join(&s), &mut files)?;
         files.sort();
         for path in files {
             let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -1375,8 +1435,10 @@ pub fn digest(c: &WorkshopMachine<'_>) -> Result<String, String> {
             part(&rel.display().to_string(), &bytes);
         }
     }
-    if let Ok(bytes) = std::fs::read(c.skills.join("COMMIT")) {
-        part("COMMIT", &bytes);
+    for file in ["COMMIT", settings::SKILL_REPOS_FILE] {
+        if let Ok(bytes) = std::fs::read(c.skills.join(file)) {
+            part(file, &bytes);
+        }
     }
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
@@ -1623,6 +1685,21 @@ pub(crate) fn asked<R: Runner>(r: &R, program: &str, args: &[String]) -> Option<
 /// nothing yet. A read that fails for any other reason stops the verb,
 /// since taking it as "nothing applied" would push every file again to a
 /// container that may well be live.
+/// The skills from other repositories the container's own record names.
+/// A container that does not answer has none to clear: the worst left is a
+/// skill a repository dropped, never a skill lost.
+fn repo_skills_before<R: Runner>(r: &R) -> Vec<String> {
+    let at = format!("{}/{}", container_skills(), settings::SKILL_REPOS_FILE);
+    r.ask("incus", &exec(&["cat", &at]))
+        .ok()
+        .filter(Output::ok)
+        .map(|o| settings::installed_skill_repos(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default()
+        .into_iter()
+        .flat_map(|r| r.skills)
+        .collect()
+}
+
 fn applied<R: Runner>(r: &R) -> Result<Option<String>, Stop> {
     applied_of(r.ask("incus", &exec(&["cat", APPLIED]))).map_err(|e| {
         Stop::Failed(format!(
@@ -1773,6 +1850,16 @@ pub fn create<R: Runner>(
             )));
         }
     }
+    for k in repo_skill_names(skills) {
+        if !skills.join(&k).join("SKILL.md").is_file() {
+            return Err(Stop::Failed(format!(
+                "{}: no SKILL.md, though {} names it a skill from another repository; \
+                 sudo industry upgrade puts the skills repositories in place again",
+                skills.join(&k).display(),
+                skills.join(settings::SKILL_REPOS_FILE).display()
+            )));
+        }
+    }
     let host_key_file = l.host_key();
     let host_key = std::fs::read_to_string(&host_key_file)
         .ok()
@@ -1910,6 +1997,7 @@ pub fn create<R: Runner>(
         sudoers: sudoers_now,
         applied: applied(r)?,
         digest,
+        repo_skills: repo_skills_before(r),
     };
     match found.applied.as_deref() {
         Some(d) if d == found.digest => {

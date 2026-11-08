@@ -200,6 +200,7 @@ fn settings_with(
         fleet: None,
         disk: Default::default(),
         developers: Default::default(),
+        skills: Default::default(),
         apps: Default::default(),
         patrol: None,
     }
@@ -1567,6 +1568,7 @@ fn an_old_snapshot_says_the_loop_may_have_stopped() {
         features: Vec::new(),
         lines: Vec::new(),
         disk: None,
+        skill_repos: Vec::new(),
     };
     let text = industry::status::render(&snap, T + industry::status::STOPPED_AFTER + 1, None);
     assert!(text.contains("the loop may have stopped"), "{text}");

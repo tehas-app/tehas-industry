@@ -507,6 +507,9 @@ pub struct Settings {
     pub fleet: Option<Fleet>,
     /// The apps industry deploys, by name.
     pub apps: BTreeMap<String, App>,
+    /// The repositories whose skills industry installs beside its release's,
+    /// in the order `[[skills]]` names them.
+    pub skills: Vec<SkillRepo>,
     /// What the night guard may patrol, when industry runs it.
     pub patrol: Option<Patrol>,
     /// The disk guard's lines. Always there: what `[disk]` does not set is
@@ -691,6 +694,122 @@ pub struct Developer {
     pub name: String,
     pub project: String,
     pub pool: String,
+}
+
+/// A repository whose skills industry installs beside its release's
+/// (spec `2026-11-05-skills-repos.md`): `[[skills]]` in industry.toml.
+///
+/// ```toml
+/// [[skills]]
+/// repo = "acme/skills"
+/// ref = "v1.2.0"       # a tag, or a full 40-character commit
+/// path = "skills"      # optional: the directory that holds the skills
+/// ```
+///
+/// `ref` pins what is installed. A branch name is refused here when it is
+/// plainly one, and the install refuses any ref that is neither a full
+/// commit nor a tag of the repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkillRepo {
+    /// `owner/name` on GitHub, any owner.
+    pub repo: String,
+    /// A tag, or a full 40-character commit.
+    pub git_ref: String,
+    /// The directory in the repository that holds the skills; the root when
+    /// unset.
+    pub path: Option<String>,
+}
+
+impl SkillRepo {
+    /// Whether `ref` is a full commit rather than a tag.
+    pub fn pinned_by_commit(&self) -> bool {
+        is_commit(&self.git_ref)
+    }
+}
+
+/// A full commit: 40 lowercase hexadecimal characters.
+pub fn is_commit(s: &str) -> bool {
+    s.len() == 40
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The file beside the skills that says which repository put which skills
+/// there, at which commit: one line per repository, `<repo> <commit> <ref>
+/// <skill>...`. `industry upgrade` writes it; `industry status`, the
+/// workshop's install and the shift record read it.
+pub const SKILL_REPOS_FILE: &str = "REPOS";
+
+/// One line of [`SKILL_REPOS_FILE`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstalledSkillRepo {
+    pub repo: String,
+    /// The full commit installed.
+    pub commit: String,
+    /// The `ref` of `[[skills]]` it was installed from: a tag, or the commit.
+    pub git_ref: String,
+    /// The skills it put in place, each a directory of that name.
+    pub skills: Vec<String>,
+}
+
+/// A skill's name as it may stand beside the release's: a directory name of
+/// letters, digits, `-`, `_` and `.`, not starting with `.`, and none of the
+/// files kept beside the skills.
+pub fn is_skill_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 100
+        && !s.starts_with('.')
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        && s != "COMMIT"
+        && s != SKILL_REPOS_FILE
+}
+
+/// The repositories [`SKILL_REPOS_FILE`] names. A line that does not hold a
+/// repository, a full commit and good skill names is dropped, so nothing
+/// half read is ever reported or installed as a skills repository.
+pub fn installed_skill_repos(text: &str) -> Vec<InstalledSkillRepo> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| {
+            let mut words = l.split_whitespace();
+            let repo = words.next()?;
+            let commit = words.next()?;
+            let git_ref = words.next()?;
+            let skills: Vec<String> = words.map(str::to_owned).collect();
+            (is_repo(repo)
+                && is_commit(commit)
+                && skills_ref_problem(git_ref).is_none()
+                && skills.iter().all(|s| is_skill_name(s)))
+            .then(|| InstalledSkillRepo {
+                repo: repo.to_owned(),
+                commit: commit.to_owned(),
+                git_ref: git_ref.to_owned(),
+                skills,
+            })
+        })
+        .collect()
+}
+
+/// [`SKILL_REPOS_FILE`]'s text for `repos`.
+pub fn skill_repos_text(repos: &[InstalledSkillRepo]) -> String {
+    let mut t = String::from(
+        "# The skills from other repositories, written by industry upgrade:\n# <repo> <commit> <ref> <skill>...\n",
+    );
+    for r in repos {
+        t.push_str(&r.repo);
+        t.push(' ');
+        t.push_str(&r.commit);
+        t.push(' ');
+        t.push_str(&r.git_ref);
+        for s in &r.skills {
+            t.push(' ');
+            t.push_str(s);
+        }
+        t.push('\n');
+    }
+    t
 }
 
 /// An app industry deploys to one factory's machine: `[[app]]` in
@@ -1666,6 +1785,17 @@ struct IndustryFile {
     /// that app alone, not the whole file.
     #[serde(rename = "app", default)]
     apps: Vec<toml::Value>,
+    #[serde(rename = "skills", default)]
+    skills: Vec<SkillsFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SkillsFile {
+    repo: String,
+    #[serde(rename = "ref")]
+    git_ref: String,
+    path: Option<String>,
 }
 
 /// `[fleet]` as written: one table per industry, so any other key directly
@@ -3108,6 +3238,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
 
     let developers = developers(file.developers, &pools, &factories, &mut problems);
     let apps = apps(file.apps, &factories, &mut notes);
+    let skills = skill_repos(file.skills, &mut problems);
 
     match backend {
         Some(backend) if problems.is_empty() => Ok(Settings {
@@ -3126,12 +3257,92 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             fleet,
             developers,
             apps,
+            skills,
             patrol,
             disk,
             notes,
         }),
         _ => Err(Problems(problems)),
     }
+}
+
+/// Names that are a branch in nearly every repository, refused as a `ref`
+/// before any install asks GitHub.
+const BRANCH_NAMES: [&str; 6] = ["main", "master", "trunk", "develop", "development", "HEAD"];
+
+/// Whether `r` may be a tag: a git ref name's characters, no `..`, `@{`, or
+/// leading `-`, `/` or `.`, and not a branch's full name.
+fn may_be_tag(r: &str) -> bool {
+    !r.is_empty()
+        && r.len() <= 200
+        && !r.starts_with(['-', '/', '.'])
+        && !r.ends_with(['/', '.'])
+        && !r.contains("..")
+        && !r.contains("//")
+        && !r.starts_with("refs/")
+        && r.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-/+".contains(&b))
+}
+
+/// What is wrong with `r` as a `[[skills]]` ref, or None for a full commit
+/// or a name that may be a tag. Whether it is a tag is the install's to ask.
+pub fn skills_ref_problem(r: &str) -> Option<String> {
+    let hex = !r.is_empty() && r.bytes().all(|b| b.is_ascii_hexdigit());
+    if is_commit(r) {
+        None
+    } else if BRANCH_NAMES.contains(&r) || r.starts_with("refs/heads/") {
+        Some(format!(
+            "ref {r:?} is a branch; pin a tag or a full 40-character commit, \
+             so the same settings install the same skills"
+        ))
+    } else if hex {
+        Some(format!(
+            "ref {r:?} is not a full commit; give all 40 lowercase characters, or a tag"
+        ))
+    } else if !may_be_tag(r) {
+        Some(format!(
+            "ref {r:?} is neither a tag nor a full 40-character commit"
+        ))
+    } else {
+        None
+    }
+}
+
+/// The repositories of `[[skills]]`, each checked: a repository once, its
+/// `ref` a tag or a full commit, its `path` a plain relative path.
+fn skill_repos(files: Vec<SkillsFile>, problems: &mut Vec<String>) -> Vec<SkillRepo> {
+    let mut out: Vec<SkillRepo> = Vec::new();
+    for f in files {
+        let at = format!("industry.toml: skills {:?}", f.repo);
+        let mut ok = true;
+        if !is_repo(&f.repo) {
+            problems.push(format!("{at}: repo is not owner/name on GitHub"));
+            ok = false;
+        } else if out.iter().any(|r| r.repo.eq_ignore_ascii_case(&f.repo)) {
+            problems.push(format!("{at}: twice; one [[skills]] per repository"));
+            ok = false;
+        }
+        if let Some(p) = skills_ref_problem(&f.git_ref) {
+            problems.push(format!("{at}: {p}"));
+            ok = false;
+        }
+        if let Some(p) = &f.path
+            && !is_repo_path(p)
+        {
+            problems.push(format!(
+                "{at}: path {p:?} is not a plain relative path in the repository"
+            ));
+            ok = false;
+        }
+        if ok {
+            out.push(SkillRepo {
+                repo: f.repo,
+                git_ref: f.git_ref,
+                path: f.path,
+            });
+        }
+    }
+    out
 }
 
 /// The people of `[[developer]]`, each checked. A name says one thing in a
