@@ -68,8 +68,8 @@ pub enum Panel<'a> {
         /// tokens line is then left out, and the note says why, so the
         /// omission is not read as a factory that spent nothing.
         tokens_failed: &'a BTreeMap<String, String>,
-        /// Each factory's `owner/name`, so a card's title links to its issue.
-        repos: &'a BTreeMap<String, String>,
+        /// Where a card's title links: its ticket page.
+        links: pages::TicketLinks<'a>,
         /// The page's factories, in order. The landing page passes all of
         /// them; a factory's page passes that one.
         factories: &'a [String],
@@ -98,7 +98,7 @@ pub fn body(v: &Panel<'_>) -> String {
         cards,
         kept,
         tokens_failed,
-        repos,
+        links,
         factories,
         tabs,
         now,
@@ -117,7 +117,7 @@ pub fn body(v: &Panel<'_>) -> String {
         out.push_str(&switch(factories));
     }
     for tab in tabs_of(*tabs, factories) {
-        out.push_str(&one(&tab, cards, kept, *now, *tabs, repos));
+        out.push_str(&one(&tab, cards, kept, *now, *tabs, links));
     }
     out.push_str("</div>\n");
     out
@@ -176,15 +176,15 @@ fn switch(factories: &[String]) -> String {
     out
 }
 
-/// One tab: its head line, then Epics and then Tickets. `repos` names the
-/// repository of each factory, so a card's title links to its issue.
+/// One tab: its head line, then Epics and then Tickets. `links` says where
+/// each card's title links.
 fn one(
     tab: &Tab,
     cards: &Cards,
     kept: &Kept,
     now: i64,
     tabs: bool,
-    repos: &BTreeMap<String, String>,
+    links: &pages::TicketLinks<'_>,
 ) -> String {
     let mine = |c: &Card| tab.key.is_empty() || c.factory == tab.key;
     let epics: Vec<&Card> = cards.epics.iter().filter(|c| mine(c)).collect();
@@ -198,7 +198,7 @@ fn one(
         escape(&tab.key),
         heading(&tab.name, tabs),
         head_line(head, &tab.name),
-        groups(&epics, &tickets, kept, &tab.key, now, repos),
+        groups(&epics, &tickets, kept, &tab.key, now, links),
     )
 }
 
@@ -271,12 +271,12 @@ fn groups(
     kept: &Kept,
     tab: &str,
     now: i64,
-    repos: &BTreeMap<String, String>,
+    links: &pages::TicketLinks<'_>,
 ) -> String {
     format!(
         "{}{}",
-        group("Epic", "Epics", epics, kept, tab, now, repos),
-        group("Ticket", "Tickets", tickets, kept, tab, now, repos)
+        group("Epic", "Epics", epics, kept, tab, now, links),
+        group("Ticket", "Tickets", tickets, kept, tab, now, links)
     )
 }
 
@@ -290,7 +290,7 @@ fn group(
     kept: &Kept,
     tab: &str,
     now: i64,
-    repos: &BTreeMap<String, String>,
+    links: &pages::TicketLinks<'_>,
 ) -> String {
     let many = format!("{}s", one.to_lowercase());
     if cards.is_empty() {
@@ -310,7 +310,7 @@ fn group(
             kept,
             tab,
             now,
-            repos.get(&c.factory).map(String::as_str),
+            links.href(&c.factory, c.issue).as_deref(),
         ));
     }
     // The rest, named only when there is one: a group that filled its 24 says
@@ -326,10 +326,10 @@ fn group(
     )
 }
 
-/// One card: its linked title, its description, and its numbers. `repo` is the
-/// factory's `owner/name`, when the settings know one: the title links to the
-/// issue only then, and never by a name made out of what GitHub printed.
-fn card(c: &Card, kept: &Kept, tab: &str, now: i64, repo: Option<&str>) -> String {
+/// One card: its linked title, its description, and its numbers. `href` is
+/// where the title links, made from the settings, never from what GitHub
+/// printed.
+fn card(c: &Card, kept: &Kept, tab: &str, now: i64, href: Option<&str>) -> String {
     let title = c.title.trim();
     let title = if title.is_empty() {
         format!("#{}", c.issue)
@@ -339,7 +339,7 @@ fn card(c: &Card, kept: &Kept, tab: &str, now: i64, repo: Option<&str>) -> Strin
     let mut out = format!(
         "<li class=\"ach-card{}\"><p class=\"ach-title\">{}<b class=\"ach-name\">{}</b>",
         if c.epic { " is-epic" } else { "" },
-        link_to(repo, c.issue),
+        pages::issue_link("ach-issue", href, c.issue),
         escape(&title),
     );
     if c.epic {
@@ -535,25 +535,4 @@ fn notes(
         }
     }
     (!out.is_empty()).then_some(out)
-}
-
-/// A card's issue, linked where the settings know the factory's repository and
-/// that repository is a plain `owner/name` the URL can carry. With neither
-/// there is no link: the number stands alone, and the drawing never makes a URL
-/// out of text that came out of GitHub.
-fn link_to(repo: Option<&str>, issue: u64) -> String {
-    pages::issue_link(
-        "ach-issue",
-        repo.and_then(|r| linkable(r).then_some(r)),
-        issue,
-    )
-}
-
-/// Whether `repo` may stand in a GitHub URL: `owner/name` as the settings check
-/// it, and neither segment carrying a dot. `settings::is_repo` lets a dot into
-/// a segment, so it accepts a host-shaped owner such as `evil.com/x` and a `..`
-/// segment; both would walk a card's link off a GitHub repository. A real
-/// `owner/name` has no dot in either segment.
-fn linkable(repo: &str) -> bool {
-    settings::is_repo(repo) && repo.split('/').all(|part| !part.contains('.'))
 }

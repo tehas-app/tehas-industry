@@ -188,18 +188,51 @@ pub(crate) fn when(at: i64, now: i64) -> String {
     )
 }
 
-/// An issue number, linked to its repository when one is known. `class` is the
-/// class the panel's own style sheet gives it, since the activity rows and the
-/// cards draw the same element under different names. Without a repository the
-/// number stands alone in a `<span>` of the same class.
-pub(crate) fn issue_link(class: &str, repo: Option<&str>, issue: u64) -> String {
-    match repo {
-        Some(r) => format!(
-            "<a class=\"{class}\" href=\"https://github.com/{}/issues/{}\" target=\"_blank\" \
-             rel=\"noopener\">#{}</a>",
-            escape(r),
-            issue,
-            issue
+/// Where the pages link a factory's ticket. With the chat site's origin, its
+/// ticket page there (spec `docs/specs/2026-11-05-ticket-state.md`, "The
+/// ticket page"), which links on to GitHub. Without one, as when no sign-in
+/// is set up, the issue on GitHub. Only a factory with a repository in
+/// `repos` has a chat and so ticket pages; any other has no link.
+#[derive(Clone, Copy, Debug)]
+pub struct TicketLinks<'a> {
+    /// The chat site's origin, as `auth::Oauth::site(true)` gives it.
+    pub chat: Option<&'a str>,
+    /// Each factory's `owner/name`.
+    pub repos: &'a BTreeMap<String, String>,
+}
+
+impl TicketLinks<'_> {
+    /// The address of `factory`'s ticket `issue`, if it has one.
+    pub fn href(&self, factory: &str, issue: u64) -> Option<String> {
+        let repo = self.repos.get(factory)?;
+        match self.chat {
+            Some(chat) if settings::is_name(factory) => Some(format!(
+                "{}/{factory}/ticket/{issue}",
+                chat.trim_end_matches('/')
+            )),
+            Some(_) => None,
+            None => linkable(repo).then(|| format!("https://github.com/{repo}/issues/{issue}")),
+        }
+    }
+}
+
+/// Whether `repo` may stand in a GitHub URL: `owner/name` as the settings check
+/// it, and neither segment carrying a dot. `settings::is_repo` lets a dot into
+/// a segment, so it accepts a host-shaped owner such as `evil.com/x` and a `..`
+/// segment; both would walk a link off a GitHub repository.
+pub(crate) fn linkable(repo: &str) -> bool {
+    settings::is_repo(repo) && repo.split('/').all(|part| !part.contains('.'))
+}
+
+/// An issue number, linked to `href` when there is one. `class` is the class
+/// the panel's own style sheet gives it, since the activity rows and the cards
+/// draw the same element under different names. Without `href` the number
+/// stands alone in a `<span>` of the same class.
+pub(crate) fn issue_link(class: &str, href: Option<&str>, issue: u64) -> String {
+    match href {
+        Some(h) => format!(
+            "<a class=\"{class}\" href=\"{}\" target=\"_blank\" rel=\"noopener\">#{issue}</a>",
+            escape(h)
         ),
         None => format!("<span class=\"{class}\">#{issue}</span>"),
     }
@@ -379,9 +412,12 @@ pub fn factory(name: &str, usage: &str, achievements: &str, milestones: bool) ->
 
 /// A managed factory's Milestones view. Its script draws it from
 /// `milestones.json`.
-pub fn milestones(name: &str) -> String {
+/// `chat` is the chat site's origin, where an issue links to its ticket page;
+/// without it an issue links to GitHub.
+pub fn milestones(name: &str, chat: Option<&str>) -> String {
     MILESTONES_HTML
         .replace("{{name}}", &escape(name))
+        .replace("{{chat}}", &escape(chat.unwrap_or("")))
         .replace("{{foot}}", &foot())
 }
 

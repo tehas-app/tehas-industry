@@ -7,6 +7,7 @@
   const main = document.querySelector("main.milestones");
   if (!main) return;
   const factory = main.dataset.factory;
+  const chat = main.dataset.chat || "";
   const base = "/factory/" + encodeURIComponent(factory) + "/milestones";
   const note = document.getElementById("ms-note");
   let repo = "";
@@ -21,7 +22,11 @@
   function issueLink(n, title) {
     const li = el("li");
     const a = el("a", "", "#" + n);
-    a.href = "https://github.com/" + repo + "/issues/" + n;
+    // The ticket page on the chat site, which links on to GitHub; GitHub
+    // itself when the page does not know the chat site.
+    a.href = chat
+      ? chat + "/" + encodeURIComponent(factory) + "/ticket/" + n
+      : "https://github.com/" + repo + "/issues/" + n;
     a.rel = "noopener";
     li.append(a, " ", title);
     return li;
