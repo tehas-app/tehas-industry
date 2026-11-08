@@ -114,7 +114,8 @@ url = "http://192.0.2.1:8480"
 # off until this section is here (docs/specs/2026-10-30-concierge.md). A
 # factory of factories/ takes its MCP URL from TEHAS_DOMAIN; one this industry
 # does not run names it as mcp_url. The App's three settings go together, and
-# without them the concierge files nothing. Its keys are in industry's secrets.
+# without them the concierge files nothing. Its keys are in industry's secrets;
+# deploy/README.md, "Concierge", says how to run it and how to stop it.
 #
 # [concierge]
 # listen = "0.0.0.0:8491"
