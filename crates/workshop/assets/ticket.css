@@ -93,6 +93,8 @@ a.mark { color: inherit; text-decoration: none; }
 .tk-line1 b { color: var(--text); font-weight: 600; }
 .tk-line1 a { color: inherit; }
 .tk-book p { font-size: 13px; line-height: 1.45; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.tk-md { font-size: 13px; line-height: 1.45; color: var(--text); overflow-wrap: anywhere; }
+.tk-md pre { overflow-x: auto; }
 .tk-kind { font-size: 11px; font-weight: 600; color: var(--text-cool); }
 .tk-ro { padding: 10px 18px; border-top: var(--edge) solid var(--rule); font-size: 12px; color: var(--text-quiet); background: var(--surface-quiet); }
 
