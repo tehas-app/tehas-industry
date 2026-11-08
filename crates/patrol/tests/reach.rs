@@ -111,6 +111,15 @@ fn call_analysis_marks_not_reached() {
         .map(|c| c["reach"].as_str().unwrap())
         .collect();
     assert_eq!(marks, ["unknown", "not_reached", "unknown", "reached"]);
+    // The level follows reach: lru's 7.5, not reached and fixed in its own
+    // minor line, is filed low.
+    let levels: Vec<&str> = json["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["severity"].as_str().unwrap())
+        .collect();
+    assert_eq!(levels, ["medium", "low", "medium", "critical"]);
 }
 
 #[test]
