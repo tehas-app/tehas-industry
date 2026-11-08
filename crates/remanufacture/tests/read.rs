@@ -289,3 +289,36 @@ fn listing(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
     out.sort();
     out
 }
+
+#[test]
+fn a_module_s_tree_is_its_directory_s_and_changes_with_it() {
+    let d = dir("tree");
+    let root = product(&d.0);
+    let p = Product::open(&root, "acme/app").unwrap();
+    let legacy = p.tree("crates/legacy").unwrap().unwrap();
+    let want = git(&root, NOW, &["rev-parse", "HEAD:crates/legacy"]);
+    assert_eq!(legacy, want.trim());
+    let top = git(&root, NOW, &["rev-parse", "HEAD^{tree}"]);
+    assert_eq!(p.tree(".").unwrap().as_deref(), Some(top.trim()));
+    assert_eq!(p.tree("crates/missing").unwrap(), None);
+    assert_eq!(p.tree("README.md").unwrap(), None, "a file is not a module");
+    assert_eq!(p.tree("crates/*").unwrap(), None, "a path, not a pattern");
+    assert_eq!(p.tree("crates/legacy/").unwrap(), None);
+
+    commit(&root, NOW, &[("crates/legacy/src/lib.rs", b"a\nb\n")]);
+    commit(&root, NOW, &[("crates/core/src/new.rs", b"x\n")]);
+    let head = git(&root, NOW, &["rev-parse", "HEAD"]);
+    git(
+        &root,
+        NOW,
+        &["update-ref", "refs/remotes/origin/main", head.trim()],
+    );
+    let p = Product::open(&root, "acme/app").unwrap();
+    assert_ne!(p.tree("crates/legacy").unwrap().unwrap(), legacy);
+    let parser = git(&root, NOW, &["rev-parse", "HEAD~2:crates/parser"]);
+    assert_eq!(
+        p.tree("crates/parser").unwrap().as_deref(),
+        Some(parser.trim()),
+        "a module nothing touched keeps its tree"
+    );
+}
