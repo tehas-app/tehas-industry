@@ -388,6 +388,7 @@ fn steps_in_order() {
         "incus launch",
         "useradd --create-home --shell /bin/bash millwright",
         "install -d -m 0750 -o millwright -g millwright /var/lib/industry-workshop",
+        "install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/tmp",
         "apt-get install",
         "https://nodejs.org/dist/v22.22.1/node-v22.22.1-linux-",
         "https://github.com/oven-sh/bun/releases/download/bun-v1.4.2/bun-linux-",

@@ -54,6 +54,9 @@ pub const CLONE: &str = "/var/lib/industry-workshop/settings";
 pub const SECRETS: &str = "/var/lib/industry-workshop/secrets";
 /// gh's configuration, which serve keeps the App's token in.
 pub const GH: &str = "/var/lib/industry-workshop/gh";
+/// The millwright sessions' scratch, one directory per factory, each its
+/// pi's `TMPDIR`. On disk: the container's `/tmp` is memory.
+pub const SCRATCH: &str = "/var/lib/industry-workshop/tmp";
 /// The digest of what the last run wrote, last of all.
 const APPLIED: &str = "/var/lib/industry-workshop/applied";
 /// The gate's private key, as serve reads it.
@@ -759,6 +762,7 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Vec<Step> {
         dir(STATE, "0750"),
         dir(SECRETS, "0700"),
         dir(GH, "0700"),
+        dir(SCRATCH, "0700"),
         unless(
             incus(
                 "make the relay's user",
