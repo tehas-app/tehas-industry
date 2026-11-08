@@ -4,6 +4,12 @@ Date: 2026-11-08. Status: draft for the owner. Nothing here is built. The
 owner's answers of 2026-11-08 on issue #675 are written in as decided;
 what they left open is under "Open questions".
 
+An owner answer holds until the owner decides otherwise. Where an open
+question would change one of his answers (questions 2 and 6), the answer
+stands and the recommendation waits for his decision; merging this spec
+does not decide it. Only the questions on real gaps (3, 4 and 5) go ahead
+on their recommendation when he leaves them unanswered.
+
 A patrol looks for published vulnerabilities in what our repositories
 depend on, files what reaches us in the private backlog, and proposes the
 fix. It is idle work of the millwright, beside the audits of
@@ -89,8 +95,23 @@ release only through what is committed here:
   stops the sync and keeps the binary already there.
 - Every scan checks the sha256 again before it runs the binary. A binary
   that is missing or does not match stops the scan.
-- OSV-Scanner's releases publish SLSA provenance (`multiple.intoto.jsonl`)
-  beside `osv-scanner_SHA256SUMS`. How it is checked is open question 1.
+- The sync checks the binary's signature too (owner, 2026-11-08: "plus
+  its signature if releases publish one"). OSV-Scanner's releases publish
+  SLSA provenance (`multiple.intoto.jsonl`) beside
+  `osv-scanner_SHA256SUMS`. When the sync downloads a binary, it downloads
+  the provenance from the same release and checks it with `slsa-verifier
+  verify-artifact`, against the source repository
+  `github.com/google/osv-scanner` and the tag of the pinned version. Only a
+  binary that passes both the sha256 and the provenance check replaces the
+  one in the patrol's folder.
+- `slsa-verifier` is pinned the same way: its version and the sha256 of its
+  Linux binary for each architecture are constants in `crates/patrol`, and
+  the sync checks that sha256 before it runs it.
+- A provenance file that is missing, does not verify, or names another
+  source or tag stops the sync and keeps the binary already there. So does
+  a verifier that is missing, does not match its sha256, or cannot run. The
+  scan does not check the provenance again: the sha256 it checks before
+  every run stands for the binary whose provenance the sync checked.
 
 ## The advisory data
 
@@ -102,7 +123,7 @@ with its licence:
 | RustSec (`RUSTSEC-`) | crates.io | CC0 | yes |
 | GitHub Advisory Database (`GHSA-`) | crates.io, npm | CC-BY 4.0 | yes |
 | CISA Known Exploited Vulnerabilities | a severity signal only | CC0 | yes |
-| OpenSSF Malicious Packages (`MAL-`) | npm | Apache 2.0 | no, open question 2 |
+| OpenSSF Malicious Packages (`MAL-`) | npm | Apache 2.0 | no, until the owner decides open question 2 |
 | PyPI, Go | not used by our targets | CC-BY 4.0 | no |
 | Debian, Ubuntu, Alpine | distribution packages | Ubuntu and Alpine CC-BY-SA 4.0 | no, until image scanning |
 | Chainguard | images | CC-BY-NC-ND | no, until image scanning |
@@ -130,7 +151,8 @@ industry host. The copy lives there, in the patrol's folder
 
 ```text
 /var/lib/industry-workshop/patrol/
-  bin/osv-scanner             the pinned binary
+  bin/osv-scanner             the pinned binary, its provenance checked
+  bin/slsa-verifier           the pinned verifier
   osv/osv-scalibr/crates.io/all.zip
   osv/osv-scalibr/npm/all.zip   filtered to the allowed prefixes
   kev.json                    CISA KEV, as downloaded
@@ -143,7 +165,8 @@ industry host. The copy lives there, in the patrol's folder
   ecosystem's `all.zip` from OSV's bucket over HTTPS, filters it, and
   writes the new copy beside the old one, then moves it into place, so a
   scan never reads half a copy. It downloads KEV and, when the pin changed,
-  the scanner.
+  the scanner and its provenance, and checks both before the new binary
+  replaces the old one.
 - **Age.** A patrol syncs first when the copy is over 24 hours old. A scan
   refuses a copy over 7 days old. There is no timer and no cron: a patrol
   is the only thing that syncs.
@@ -187,7 +210,7 @@ The first version covers Cargo and npm/bun (owner, 2026-11-08):
 
 tehas-lab has no lockfile, so it is not a target: a patrol of it would be
 refused. tehas-polyfill (public) has a `bun.lock`, but is not in the
-owner's list: open question 6.
+owner's list, so it is not a target until he decides open question 6.
 
 The table names what each target has today, for the trial. The scan does
 not trust it: it finds the lockfiles in the clone, and reports each it
@@ -295,6 +318,7 @@ own safe side.
 | no `[patrol]`, or a target not in `targets` | the command stops before it reads anything |
 | a factory's product without `product = true` | refused |
 | the scanner missing, or its sha256 differs | the scan stops; the sync keeps the binary it had |
+| a downloaded scanner's provenance missing or not verified, or the verifier missing, mismatched or failing | the sync stops and keeps the binary it had |
 | the copy over 7 days old, or missing | the scan stops |
 | the sync cannot reach a source | the sync stops and keeps the old copy; the scan still runs on it while under 7 days |
 | the sandbox cannot be made | the scan stops |
@@ -314,19 +338,24 @@ own safe side.
 
 ## Open questions
 
-1. **The scanner's provenance.** Releases publish SLSA provenance. Check it
-   with `slsa-verifier` on every sync that downloads a binary, or only when
-   a person changes the pin, in that pull request? Recommendation: when the
-   pin changes, by the person changing it, with the command and its output
-   in the pull request. The sha256 then stands for the checked binary on
-   every run, and the host does not need a second tool to trust.
+Questions 2 and 6 would change an owner answer, so his answer holds until
+he decides otherwise: `MAL-` stays out of the allowed prefixes and
+tehas-polyfill stays out of the targets. Questions 3, 4 and 5 are gaps his
+answers left; they go ahead on their recommendation unless he answers.
+
+1. **The scanner's provenance.** Decided by the owner's answer: the sync
+   checks it in code whenever it downloads a binary (see "Supply chain").
+   Note only: a weaker way was considered, where the person who changes
+   the pin runs `slsa-verifier` and puts its output in the pull request,
+   and the code never checks provenance. It is not the plan.
 2. **Malicious package records.** OSV's npm data includes OpenSSF's
    `MAL-` records (Apache 2.0), which name packages published to steal or
    to run code. The allowed prefixes drop them. Add `MAL-`?
    Recommendation: yes. Apache 2.0 allows copying and commercial use with
    its notice, which a finding's source link and a `NOTICE` line in the
    patrol's folder give. A malicious package is the case where reach does
-   not matter: installing it is the harm.
+   not matter: installing it is the harm. Until the owner decides, the
+   allowed prefixes stay `RUSTSEC-` and `GHSA-`, as he set them.
 3. **How the sandbox is made.** Recommendation: a user of its own in the
    workshop's container (`patrol-scan`), which owns nothing and cannot
    enter the workshop's state; the workshop's user starts the scan as that
@@ -347,4 +376,5 @@ own safe side.
 6. **tehas-polyfill.** It is public and has a `bun.lock`, and the epic
    names it with tehas and pi-rukas as a public repository, but the owner's
    list of targets leaves it out. Add it? Recommendation: yes, for the
-   trial, filed to the backlog only like the other public targets.
+   trial, filed to the backlog only like the other public targets. Until
+   the owner decides, it is not a target, as his list has it.
