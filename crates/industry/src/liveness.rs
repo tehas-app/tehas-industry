@@ -1,12 +1,16 @@
 //! The liveness check (spec `docs/specs/2026-11-06-liveness.md`): each turn
-//! the loop asks whether the workshop's service and relay are active, whether each
+//! the loop asks whether the workshop's service and relay are active and not
+//! restarting in a loop, whether each
 //! factory's millwright finished a pass recently, and whether a message to
 //! its chat has waited too long for an answer. It runs in the loop, so it
 //! keeps running when the workshop is down.
 //!
 //! A part goes failing once and comes back once: the loop logs each change,
-//! and keeps the last of them for the workshop to show in the chat. Reading is
-//! [`gather`]; deciding, [`verdicts`] and [`step`], is pure.
+//! and keeps the last of them for the workshop to show in the chat. Each
+//! failing part is also an alert on the page of each factory it affects
+//! ([`factory_alerts`]), which does not need the workshop. Reading is
+//! [`gather`]; deciding, [`verdicts`], [`step`] and [`factory_alerts`], is
+//! pure.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -16,6 +20,7 @@ use decision::Seconds;
 use serde::{Deserialize, Serialize};
 use settings::Settings;
 
+use crate::alerts;
 use crate::backend::Output;
 use crate::workshop::{CONTAINER, STATE};
 
@@ -38,6 +43,13 @@ pub const SERVICES: [(&str, &str); 2] = [
     ("relay", "industry-workshop-relay.service"),
 ];
 
+/// A service that systemd restarted this many times within
+/// [`RESTART_WINDOW`] is failing, though it reads as active most of the time:
+/// under `Restart=always` a unit that dies seconds after each start does.
+pub const RESTARTS: u32 = 3;
+/// The window [`RESTARTS`] are counted in: ten minutes.
+pub const RESTART_WINDOW: Seconds = 10 * 60;
+
 /// What the workshop's session of one factory writes in
 /// `<workshop state>/liveness/<factory>.json`. Each time is in seconds since
 /// the epoch.
@@ -56,11 +68,21 @@ pub fn beat_path(factory: &str) -> String {
     format!("{STATE}/liveness/{factory}.json")
 }
 
+/// One of [`SERVICES`] as systemd says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Service {
+    /// Its `ActiveState` is `active`.
+    pub active: bool,
+    /// Its `NRestarts`: how many times systemd restarted it on its own since
+    /// it was last started by hand.
+    pub restarts: u32,
+}
+
 /// What the loop read this turn. Each `Err` is why it could not read that.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reading {
-    /// Each of [`SERVICES`], in order: whether it is active.
-    pub services: Vec<Result<bool, String>>,
+    /// Each of [`SERVICES`], in order.
+    pub services: Vec<Result<Service, String>>,
     pub factories: Vec<FactoryReading>,
 }
 
@@ -83,6 +105,27 @@ pub struct Verdict {
     pub failing: Option<String>,
 }
 
+/// A service's `NRestarts` as read at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sample {
+    pub at: Seconds,
+    pub restarts: u32,
+}
+
+/// Each service's samples within [`RESTART_WINDOW`], oldest first, by unit.
+/// `NRestarts` only counts up, so how often a unit restarts is the
+/// difference between two reads of it.
+pub type Restarts = BTreeMap<String, Vec<Sample>>;
+
+/// A span of time, for a person: seconds under two minutes, else minutes.
+fn span(s: Seconds) -> String {
+    if s < 120 {
+        format!("{s} s")
+    } else {
+        minutes(s)
+    }
+}
+
 fn minutes(s: Seconds) -> String {
     let m = s / 60;
     if m == 1 {
@@ -92,15 +135,41 @@ fn minutes(s: Seconds) -> String {
     }
 }
 
-/// Each part's verdict from what was read at `now`. Anything not read, or
-/// not understood, fails: a check that cannot see a part does not call it
-/// working.
-pub fn verdicts(r: &Reading, now: Seconds) -> Vec<Verdict> {
+/// Each part's verdict from what was read at `now`, with `seen`, the
+/// services' earlier reads, brought up to `now`. Anything not read, or not
+/// understood, fails: a check that cannot see a part does not call it
+/// working. A service restarted [`RESTARTS`] times or more within
+/// [`RESTART_WINDOW`] fails as restarting, however often it reads active.
+pub fn verdicts(r: &Reading, seen: &mut Restarts, now: Seconds) -> Vec<Verdict> {
     let mut out = Vec::new();
     for (i, (part, unit)) in SERVICES.iter().enumerate() {
         let failing = match r.services.get(i) {
-            Some(Ok(true)) => None,
-            Some(Ok(false)) => Some(format!("{unit} is not active")),
+            Some(Ok(s)) => {
+                let samples = seen.entry((*unit).to_owned()).or_default();
+                // A count lower than the last was reset by a start by hand:
+                // the reads before it count nothing more.
+                if samples.last().is_some_and(|l| l.restarts > s.restarts) {
+                    samples.clear();
+                }
+                samples.push(Sample {
+                    at: now,
+                    restarts: s.restarts,
+                });
+                samples.retain(|x| now - x.at <= RESTART_WINDOW);
+                let first = samples.first().copied();
+                let restarted = first.map_or(0, |f| s.restarts - f.restarts);
+                if !s.active {
+                    Some(format!("{unit} is not active"))
+                } else if restarted >= RESTARTS {
+                    let during = first.map_or(0, |f| now - f.at);
+                    Some(format!(
+                        "{unit} is restarting: systemd restarted it {restarted} times in {}",
+                        span(during)
+                    ))
+                } else {
+                    None
+                }
+            }
             Some(Err(e)) => Some(format!("could not ask whether {unit} is active: {e}")),
             None => Some(format!("could not ask whether {unit} is active")),
         };
@@ -184,6 +253,10 @@ pub struct State {
     pub failing: BTreeMap<String, Failing>,
     /// The latest changes, oldest first, at most [`ALERTS_KEPT`].
     pub alerts: Vec<Alert>,
+    /// The services' recent reads, for [`verdicts`]. A file of an older loop
+    /// has none.
+    #[serde(default)]
+    pub restarts: Restarts,
 }
 
 /// Takes this turn's verdicts at `now` into `state`, and says what changed:
@@ -274,6 +347,42 @@ pub fn parts(state: &State, verdicts: &[Verdict]) -> Vec<Part> {
         .collect()
 }
 
+/// The failing parts as alerts on the pages of the factories they affect,
+/// by factory: a part of one factory on that factory's page, and one of no
+/// single factory, such as the workshop's service, on the page of each of
+/// `factories`, the factories of `[workshop]`. `page` is where a factory's
+/// alert points; a factory without one is left out. They reach each factory
+/// as its `state/industry/alerts.json`, so a failure shows there while the
+/// workshop, which shows it in the chat, is down.
+pub fn factory_alerts(
+    state: &State,
+    factories: &[String],
+    page: impl Fn(&str) -> Option<String>,
+) -> BTreeMap<String, Vec<alerts::Alert>> {
+    let mut out: BTreeMap<String, Vec<alerts::Alert>> = BTreeMap::new();
+    for (part, f) in &state.failing {
+        let on: Vec<&String> = match &f.factory {
+            Some(name) => vec![name],
+            None => factories.iter().collect(),
+        };
+        for name in on {
+            let Some(link) = page(name) else {
+                continue;
+            };
+            out.entry(name.clone()).or_default().push(alerts::Alert {
+                kind: alerts::Kind::Liveness,
+                since: f.since,
+                text: format!("Industry's liveness check: {part} is failing: {}.", f.why),
+                link,
+            });
+        }
+    }
+    for list in out.values_mut() {
+        list.sort_by(|a, b| b.since.cmp(&a.since).then(a.text.cmp(&b.text)));
+    }
+    out
+}
+
 /// A command in the workshop's container, as root.
 pub trait Probe {
     fn exec(&self, args: &[String]) -> impl Future<Output = io::Result<Output>> + Send;
@@ -290,21 +399,16 @@ pub fn exec_args(args: &[String]) -> Vec<String> {
 /// without `[workshop]`: there is nothing to check.
 pub async fn gather<P: Probe>(probe: &P, settings: &Settings) -> Option<Reading> {
     let workshop = settings.workshop.as_ref()?;
-    let mut args = vec!["systemctl".to_owned(), "is-active".to_owned()];
+    let mut args = vec![
+        "systemctl".to_owned(),
+        "show".to_owned(),
+        "--property=ActiveState,NRestarts".to_owned(),
+    ];
     args.extend(SERVICES.iter().map(|(_, unit)| (*unit).to_owned()));
-    // `is-active` prints a word a unit and exits other than 0 when any is
-    // not active, so the words are what is read.
     let services = match probe.exec(&args).await {
         Err(e) => vec![Err(e.to_string()); SERVICES.len()],
-        Ok(out) => {
-            let text = String::from_utf8_lossy(&out.stdout).into_owned();
-            let words: Vec<&str> = text.lines().map(str::trim).collect();
-            if words.len() == SERVICES.len() {
-                words.iter().map(|w| Ok(*w == "active")).collect()
-            } else {
-                vec![Err(out.failure()); SERVICES.len()]
-            }
-        }
+        Ok(out) if !out.ok() => vec![Err(out.failure()); SERVICES.len()],
+        Ok(out) => read_show(&String::from_utf8_lossy(&out.stdout)),
     };
     let mut factories = Vec::new();
     for name in &workshop.factories {
@@ -328,6 +432,47 @@ pub async fn gather<P: Probe>(probe: &P, settings: &Settings) -> Option<Reading>
         services,
         factories,
     })
+}
+
+/// `systemctl show --property=ActiveState,NRestarts` of each of
+/// [`SERVICES`]: a block of `Key=value` lines a unit, in the order asked,
+/// with a blank line between. A block without both, or a count that is no
+/// number, does not read.
+pub fn read_show(text: &str) -> Vec<Result<Service, String>> {
+    let blocks: Vec<&str> = text
+        .trim()
+        .split("\n\n")
+        .filter(|b| !b.trim().is_empty())
+        .collect();
+    if blocks.len() != SERVICES.len() {
+        return vec![
+            Err(format!(
+                "systemctl show printed {} units, not {}",
+                blocks.len(),
+                SERVICES.len()
+            ));
+            SERVICES.len()
+        ];
+    }
+    blocks
+        .iter()
+        .map(|block| {
+            let get = |key: &str| {
+                block
+                    .lines()
+                    .find_map(|l| l.trim().strip_prefix(key)?.strip_prefix('='))
+            };
+            let active = get("ActiveState").ok_or("systemctl show printed no ActiveState")?;
+            let restarts = get("NRestarts").ok_or("systemctl show printed no NRestarts")?;
+            let restarts = restarts
+                .parse()
+                .map_err(|_| format!("NRestarts {restarts:?} is not a count"))?;
+            Ok(Service {
+                active: active == "active",
+                restarts,
+            })
+        })
+        .collect()
 }
 
 /// The factory's `MW_PASS_MAX_AGE`, read again each turn as the settings are.

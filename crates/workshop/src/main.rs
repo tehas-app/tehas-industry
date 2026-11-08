@@ -25,6 +25,7 @@ use workshop::github::Gh;
 use workshop::pages::Known;
 use workshop::record;
 use workshop::relay::{self, Relay};
+use workshop::scratch;
 use workshop::scrub::Scrub;
 use workshop::session::{self, Passed, Reach, Session, Spec};
 use workshop::shift::{self, Shift};
@@ -625,6 +626,15 @@ async fn serve(s: Serve) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    // No pi runs yet, so scratch of a factory no longer here is no one's.
+    // Each session empties its own as it starts.
+    let live: Vec<String> = r.factories.iter().map(|f| f.spec.factory.clone()).collect();
+    for removed in scratch::clear_stale(&scratch::root(&s.state), &live) {
+        match removed {
+            Ok(p) => eprintln!("industry-workshop: removed stale scratch {}", p.display()),
+            Err(e) => eprintln!("industry-workshop: stale scratch: {e}"),
+        }
+    }
     // Bound before any pi starts: a chat no one can reach runs no session.
     let listener = match tokio::net::TcpListener::bind(r.workshop.listen).await {
         Ok(l) => l,
@@ -766,6 +776,11 @@ async fn serve(s: Serve) -> ExitCode {
         r.passed,
     ));
     tokio::spawn(watch::keep_live(Arc::clone(&app), gate.clone()));
+    tokio::spawn(watch::keep_scratch(
+        Arc::clone(&app),
+        PathBuf::from(scratch::MEMORY_TMP),
+        scratch::root(&s.state),
+    ));
     // The gate answers for one factory's settings, so the landing page's
     // token use is read of the first of [workshop] factories: the verb names
     // one, and an answer cannot hold another. `[workshop]` has a factory or

@@ -2079,3 +2079,51 @@ async fn a_senders_message_answered_with_nothing_new_is_answered_empty() {
     }
     assert_eq!(r.store.answer(FACTORY, id).unwrap().as_deref(), Some(""));
 }
+
+/// The scratch pi's `TMPDIR` names, under the state directory.
+fn scratch_of(r: &Running) -> PathBuf {
+    r.state().join("tmp").join(FACTORY)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pi_gets_its_scratch_on_disk_as_tmpdir() {
+    let r = start();
+    let tmpdir = r.file("tmpdir-1").await;
+    assert_eq!(tmpdir.trim(), scratch_of(&r).display().to_string());
+    assert!(scratch_of(&r).join("left-1").is_file());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_removes_scratch_an_earlier_service_left() {
+    let dir = dir();
+    let stale = dir.0.join("state/tmp").join(FACTORY).join("clone");
+    std::fs::create_dir_all(&stale).unwrap();
+    std::fs::write(stale.join("pack"), "x".repeat(10_000)).unwrap();
+    let r = start_in(dir, fake_pi(), &[], Scrub::default(), long_shift());
+    r.file("tmpdir-1").await;
+    assert!(!stale.exists());
+    assert!(scratch_of(&r).join("left-1").is_file());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shift_end_empties_the_scratch() {
+    let r = start_shifting("hand over");
+    r.pass().await;
+    assert!(scratch_of(&r).join("left-1").is_file());
+    r.session.input(Input::Tick(T0 + 1801));
+    r.new_agent_first().await;
+    assert!(!scratch_of(&r).join("left-1").exists());
+    assert!(scratch_of(&r).join("left-2").is_file());
+    let transcript = std::fs::read_to_string(
+        r.state()
+            .join("transcripts")
+            .join(format!("{FACTORY}.jsonl")),
+    )
+    .unwrap();
+    let ended: serde_json::Value = transcript
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|v| v["industry-workshop"] == "shift ended")
+        .unwrap();
+    assert!(ended["scratch_bytes"].as_u64().unwrap() > 0, "{ended}");
+}

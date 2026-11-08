@@ -7,8 +7,8 @@ use std::sync::Mutex;
 
 use industry::backend::Output;
 use industry::liveness::{
-    ALERTS_KEPT, ANSWER_MAX, Beat, FactoryReading, Probe, Reading, State, Verdict, gather, parts,
-    step, verdicts,
+    ALERTS_KEPT, ANSWER_MAX, Beat, FactoryReading, Probe, RESTART_WINDOW, RESTARTS, Reading,
+    Restarts, Service, State, Verdict, factory_alerts, gather, parts, read_show, step, verdicts,
 };
 use testing::TestDir;
 
@@ -30,13 +30,26 @@ fn beat(started: i64, pass: Option<i64>, waiting: Option<i64>) -> String {
 
 fn reading(services: [bool; 2], beat: String) -> Reading {
     Reading {
-        services: services.iter().map(|s| Ok(*s)).collect(),
+        services: services
+            .iter()
+            .map(|s| {
+                Ok(Service {
+                    active: *s,
+                    restarts: 0,
+                })
+            })
+            .collect(),
         factories: vec![FactoryReading {
             name: "acme-web".to_owned(),
             max_age: Ok(MAX),
             beat: Ok(beat),
         }],
     }
+}
+
+/// The verdicts of one reading on its own, with no earlier reads.
+fn judge(r: &Reading, now: i64) -> Vec<Verdict> {
+    verdicts(r, &mut Restarts::default(), now)
 }
 
 fn failing(v: &[Verdict]) -> Vec<(&str, &str)> {
@@ -55,7 +68,7 @@ fn the_file_workshop_writes_reads() {
 
 #[test]
 fn all_working_is_no_failure() {
-    let v = verdicts(&reading([true, true], beat(T, Some(T + 60), None)), T + 120);
+    let v = judge(&reading([true, true], beat(T, Some(T + 60), None)), T + 120);
     let names: Vec<&str> = v.iter().map(|v| v.part.as_str()).collect();
     assert_eq!(
         names,
@@ -66,12 +79,12 @@ fn all_working_is_no_failure() {
 
 #[test]
 fn a_service_down_fails() {
-    let v = verdicts(&reading([false, true], beat(T, Some(T), None)), T + 10);
+    let v = judge(&reading([false, true], beat(T, Some(T), None)), T + 10);
     assert_eq!(
         failing(&v),
         [("workshop", "industry-workshop.service is not active")]
     );
-    let v = verdicts(&reading([true, false], beat(T, Some(T), None)), T + 10);
+    let v = judge(&reading([true, false], beat(T, Some(T), None)), T + 10);
     assert_eq!(
         failing(&v),
         [("relay", "industry-workshop-relay.service is not active")]
@@ -81,8 +94,8 @@ fn a_service_down_fails() {
 #[test]
 fn a_pass_older_than_the_limit_fails() {
     let r = reading([true, true], beat(T, Some(T), None));
-    assert!(failing(&verdicts(&r, T + MAX)).is_empty(), "at the limit");
-    let v = verdicts(&r, T + MAX + 60);
+    assert!(failing(&judge(&r, T + MAX)).is_empty(), "at the limit");
+    let v = judge(&r, T + MAX + 60);
     assert_eq!(
         failing(&v),
         [(
@@ -96,8 +109,8 @@ fn a_pass_older_than_the_limit_fails() {
 #[test]
 fn with_no_pass_yet_the_age_counts_from_the_session_s_start() {
     let r = reading([true, true], beat(T, None, None));
-    assert!(failing(&verdicts(&r, T + 600)).is_empty());
-    let v = verdicts(&r, T + MAX + 1);
+    assert!(failing(&judge(&r, T + 600)).is_empty());
+    let v = judge(&r, T + MAX + 1);
     assert_eq!(failing(&v)[0].0, "acme-web millwright");
     assert!(
         failing(&v)[0].1.contains("since its session started"),
@@ -112,8 +125,8 @@ fn a_message_with_no_answer_fails_the_chat() {
         [true, true],
         beat(T, Some(T + 100 + ANSWER_MAX), Some(T + 100)),
     );
-    assert!(failing(&verdicts(&r, T + 100 + ANSWER_MAX)).is_empty());
-    let v = verdicts(&r, T + 100 + ANSWER_MAX + 60);
+    assert!(failing(&judge(&r, T + 100 + ANSWER_MAX)).is_empty());
+    let v = judge(&r, T + 100 + ANSWER_MAX + 60);
     assert_eq!(
         failing(&v),
         [(
@@ -127,7 +140,7 @@ fn a_message_with_no_answer_fails_the_chat() {
 fn what_cannot_be_read_fails() {
     let mut r = reading([true, true], "not json".to_owned());
     r.services = vec![Err("no answer in time".to_owned())];
-    let v = verdicts(&r, T);
+    let v = judge(&r, T);
     let f = failing(&v);
     assert_eq!(f.len(), 4, "{f:?}");
     assert!(f[0].1.contains("no answer in time"), "{f:?}");
@@ -141,18 +154,18 @@ fn what_cannot_be_read_fails() {
     let mut r = reading([true, true], beat(T, Some(T), None));
     r.factories[0].max_age = Err("MW_PASS_MAX_AGE \"x\" is not".to_owned());
     assert_eq!(
-        failing(&verdicts(&r, T)),
+        failing(&judge(&r, T)),
         [("acme-web millwright", "MW_PASS_MAX_AGE \"x\" is not")]
     );
     r.factories[0].beat = Err("its liveness file does not read: exit 1".to_owned());
-    assert_eq!(failing(&verdicts(&r, T)).len(), 2);
+    assert_eq!(failing(&judge(&r, T)).len(), 2);
 }
 
 #[test]
 fn a_failure_is_said_once_and_its_end_once() {
     let mut state = State::default();
-    let down = verdicts(&reading([false, true], beat(T, Some(T), None)), T);
-    let up = verdicts(&reading([true, true], beat(T, Some(T), None)), T);
+    let down = judge(&reading([false, true], beat(T, Some(T), None)), T);
+    let up = judge(&reading([true, true], beat(T, Some(T), None)), T);
     assert_eq!(
         step(&mut state, &down, T),
         ["workshop: failing: industry-workshop.service is not active"]
@@ -182,7 +195,7 @@ fn a_failure_is_said_once_and_its_end_once() {
 #[test]
 fn a_new_reason_for_the_same_failure_is_not_news() {
     let mut state = State::default();
-    let stale = |now| verdicts(&reading([true, true], beat(T, Some(T), None)), now);
+    let stale = |now| judge(&reading([true, true], beat(T, Some(T), None)), now);
     assert_eq!(
         step(&mut state, &stale(T + MAX + 60), T + MAX + 60).len(),
         1
@@ -197,7 +210,7 @@ fn a_new_reason_for_the_same_failure_is_not_news() {
 #[test]
 fn a_part_no_longer_checked_ends_its_failure() {
     let mut state = State::default();
-    let down = verdicts(&reading([false, true], beat(T, Some(T), None)), T);
+    let down = judge(&reading([false, true], beat(T, Some(T), None)), T);
     step(&mut state, &down, T);
     assert_eq!(
         step(&mut state, &[], T + 30),
@@ -209,8 +222,8 @@ fn a_part_no_longer_checked_ends_its_failure() {
 #[test]
 fn only_the_latest_changes_are_kept() {
     let mut state = State::default();
-    let down = verdicts(&reading([false, true], beat(T, Some(T), None)), T);
-    let up = verdicts(&reading([true, true], beat(T, Some(T), None)), T);
+    let down = judge(&reading([false, true], beat(T, Some(T), None)), T);
+    let up = judge(&reading([true, true], beat(T, Some(T), None)), T);
     for turn in 0..ALERTS_KEPT {
         let t = T + 60 * i64::try_from(turn).unwrap();
         step(&mut state, &down, t);
@@ -228,7 +241,7 @@ fn the_state_survives_a_restart_of_the_loop() {
         State::default()
     );
     let mut state = State::default();
-    let down = verdicts(&reading([false, true], beat(T, Some(T), None)), T);
+    let down = judge(&reading([false, true], beat(T, Some(T), None)), T);
     step(&mut state, &down, T);
     industry::save_liveness(d.path(), &state).unwrap();
     let mut again = industry::liveness::load(d.path()).unwrap();
@@ -332,13 +345,31 @@ async fn the_services_and_each_factory_s_file_are_read_in_workshop_s_container()
         // `is-active` exits 3 when a unit is not active, and still prints
         // a word for each.
         answers: vec![
-            ("systemctl is-active", out(3, "active\ninactive\n")),
+            (
+                "systemctl show",
+                out(
+                    0,
+                    "ActiveState=active\nNRestarts=0\n\nNRestarts=4\nActiveState=inactive\n",
+                ),
+            ),
             ("cat ", out(0, BEAT)),
         ],
         asked: Mutex::new(Vec::new()),
     };
     let r = gather(&fake, &s).await.unwrap();
-    assert_eq!(r.services, [Ok(true), Ok(false)]);
+    assert_eq!(
+        r.services,
+        [
+            Ok(Service {
+                active: true,
+                restarts: 0
+            }),
+            Ok(Service {
+                active: false,
+                restarts: 4
+            })
+        ]
+    );
     assert_eq!(r.factories.len(), 1);
     assert_eq!(r.factories[0].name, "acme-web");
     // Three of its own five-minute intervals.
@@ -349,7 +380,8 @@ async fn the_services_and_each_factory_s_file_are_read_in_workshop_s_container()
         [
             vec![
                 "systemctl",
-                "is-active",
+                "show",
+                "--property=ActiveState,NRestarts",
                 "industry-workshop.service",
                 "industry-workshop-relay.service"
             ],
@@ -390,13 +422,13 @@ async fn a_container_that_does_not_answer_fails_every_part() {
         r.factories[0].beat,
         Err("its liveness file does not read: exit 1: cat: No such file or directory".to_owned())
     );
-    assert_eq!(failing(&verdicts(&r, T)).len(), 4);
+    assert_eq!(failing(&judge(&r, T)).len(), 4);
 }
 
 #[test]
 fn status_shows_what_fails_and_for_how_long() {
     let mut state = State::default();
-    let down = verdicts(&reading([false, true], beat(T, Some(T), None)), T);
+    let down = judge(&reading([false, true], beat(T, Some(T), None)), T);
     step(&mut state, &down, T);
     let snap = industry::status::Snapshot {
         at: T + 60,
@@ -412,7 +444,7 @@ fn status_shows_what_fails_and_for_how_long() {
         text.contains("failing for 90 s: workshop: industry-workshop.service is not active"),
         "{text}"
     );
-    let up = verdicts(&reading([true, true], beat(T, Some(T), None)), T);
+    let up = judge(&reading([true, true], beat(T, Some(T), None)), T);
     step(&mut state, &up, T + 120);
     let snap = industry::status::Snapshot {
         liveness: parts(&state, &up),
@@ -528,4 +560,182 @@ fn the_status_shows_each_factory_s_line_and_a_stale_one_as_stale() {
     assert!(!fresh.contains("stale"), "{fresh}");
     let stale = industry::status::render(&snap, T + 901, None);
     assert!(stale.contains("recorded 15 min ago, stale"), "{stale}");
+}
+
+/// A reading of the workshop's service, active, at its `NRestarts`.
+fn restarting(restarts: u32) -> Reading {
+    let mut r = reading([true, true], beat(T, Some(T), None));
+    r.services[0] = Ok(Service {
+        active: true,
+        restarts,
+    });
+    r
+}
+
+#[test]
+fn a_service_in_a_restart_loop_fails_though_it_reads_active() {
+    // The incident: under Restart=always the service died about 35 s after
+    // each start, so a turn every 30 s nearly always read it active.
+    let mut seen = Restarts::default();
+    let mut state = State::default();
+    let mut said = Vec::new();
+    let mut first_failing = None;
+    for turn in 0..20 {
+        let now = T + 30 * turn;
+        let restarts = u32::try_from(30 * turn / 35).unwrap();
+        let v = verdicts(&restarting(restarts), &mut seen, now);
+        if first_failing.is_none() && !failing(&v).is_empty() {
+            first_failing = Some(now - T);
+        }
+        said.extend(step(&mut state, &v, now));
+    }
+    let after = first_failing.expect("the loop is found");
+    assert!(after <= 180, "found within a few minutes, not {after} s");
+    assert_eq!(said.len(), 1, "said once: {said:?}");
+    assert!(
+        said[0].starts_with(
+            "workshop: failing: industry-workshop.service is restarting: systemd restarted it"
+        ),
+        "{said:?}"
+    );
+    let why = &state.failing["workshop"].why;
+    assert!(why.ends_with("times in 9 min"), "how often: {why}");
+}
+
+#[test]
+fn a_restart_now_and_then_is_no_failure() {
+    let mut seen = Restarts::default();
+    // One restart every five minutes stays under the limit in any window.
+    for turn in 0..60 {
+        let now = T + 30 * turn;
+        let restarts = u32::try_from(turn / 10).unwrap();
+        let v = verdicts(&restarting(restarts), &mut seen, now);
+        assert!(failing(&v).is_empty(), "turn {turn}: {v:?}");
+    }
+}
+
+#[test]
+fn a_restart_loop_that_ends_works_again_once_the_window_passes() {
+    let mut seen = Restarts::default();
+    let mut state = State::default();
+    step(&mut state, &verdicts(&restarting(0), &mut seen, T), T);
+    let v = verdicts(&restarting(RESTARTS), &mut seen, T + 60);
+    assert_eq!(step(&mut state, &v, T + 60).len(), 1);
+    // It stays up at that count: still failing while the restarts are in
+    // the window, working once they leave it.
+    let v = verdicts(&restarting(RESTARTS), &mut seen, T + RESTART_WINDOW);
+    assert!(step(&mut state, &v, T + RESTART_WINDOW).is_empty());
+    assert!(state.failing.contains_key("workshop"));
+    let v = verdicts(&restarting(RESTARTS), &mut seen, T + RESTART_WINDOW + 61);
+    assert_eq!(
+        step(&mut state, &v, T + RESTART_WINDOW + 61),
+        ["workshop: working again after 10 min"]
+    );
+}
+
+#[test]
+fn a_count_reset_by_a_start_by_hand_starts_over() {
+    let mut seen = Restarts::default();
+    verdicts(&restarting(40), &mut seen, T);
+    let v = verdicts(&restarting(0), &mut seen, T + 30);
+    assert!(failing(&v).is_empty(), "{v:?}");
+    let v = verdicts(&restarting(2), &mut seen, T + 60);
+    assert!(failing(&v).is_empty(), "{v:?}");
+}
+
+#[test]
+fn an_inactive_service_says_so_before_its_restarts() {
+    let mut seen = Restarts::default();
+    verdicts(&restarting(0), &mut seen, T);
+    let mut r = restarting(10);
+    r.services[0] = Ok(Service {
+        active: false,
+        restarts: 10,
+    });
+    assert_eq!(
+        failing(&verdicts(&r, &mut seen, T + 30)),
+        [("workshop", "industry-workshop.service is not active")]
+    );
+}
+
+#[test]
+fn what_systemctl_show_prints_reads_or_fails() {
+    let ok = read_show("ActiveState=active\nNRestarts=7\n\nActiveState=failed\nNRestarts=0\n");
+    assert_eq!(
+        ok,
+        [
+            Ok(Service {
+                active: true,
+                restarts: 7
+            }),
+            Ok(Service {
+                active: false,
+                restarts: 0
+            })
+        ]
+    );
+    let one = read_show("ActiveState=active\nNRestarts=7\n");
+    assert!(one.iter().all(Result::is_err), "{one:?}");
+    let old = read_show("ActiveState=active\n\nActiveState=active\nNRestarts=x\n");
+    assert_eq!(
+        old,
+        [
+            Err("systemctl show printed no NRestarts".to_owned()),
+            Err("NRestarts \"x\" is not a count".to_owned())
+        ]
+    );
+}
+
+#[test]
+fn a_state_of_an_older_loop_without_restarts_loads() {
+    let d = TestDir::new("industry-liveness");
+    std::fs::write(
+        d.path().join(industry::liveness::LIVENESS),
+        r#"{"failing": {}, "alerts": []}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        industry::liveness::load(d.path()).unwrap(),
+        State::default()
+    );
+}
+
+#[test]
+fn each_failure_is_an_alert_on_the_pages_it_affects() {
+    let mut state = State::default();
+    let mut r = reading([false, true], beat(T, Some(T), None));
+    r.factories.push(FactoryReading {
+        name: "acme-api".to_owned(),
+        max_age: Ok(MAX),
+        beat: Ok(beat(T, Some(T + MAX + 60), None)),
+    });
+    let v = judge(&r, T + MAX + 120);
+    step(&mut state, &v, T + MAX + 120);
+    let factories = ["acme-web".to_owned(), "acme-api".to_owned()];
+    let page = |name: &str| (name != "gone").then(|| format!("https://{name}.example.org/"));
+    let by = factory_alerts(&state, &factories, page);
+    // The workshop's service is on both pages; acme-web's millwright on its
+    // own alone.
+    let api = &by["acme-api"];
+    assert_eq!(api.len(), 1, "{api:?}");
+    assert_eq!(api[0].kind.word(), "liveness");
+    assert_eq!(
+        api[0].text,
+        "Industry's liveness check: workshop is failing: industry-workshop.service is not active."
+    );
+    assert_eq!(api[0].link, "https://acme-api.example.org/");
+    assert_eq!(api[0].since, T + MAX + 120);
+    let web = &by["acme-web"];
+    assert_eq!(web.len(), 2, "{web:?}");
+    assert!(
+        web.iter()
+            .any(|a| a.text.contains("acme-web millwright is failing"))
+    );
+
+    // As the file tehas reads: a kind it shows by its word.
+    let file: serde_json::Value =
+        serde_json::from_slice(&industry::alerts::file(api, T + MAX + 150)).unwrap();
+    assert_eq!(file["alerts"][0]["kind"], "liveness");
+
+    assert!(factory_alerts(&State::default(), &factories, page).is_empty());
 }

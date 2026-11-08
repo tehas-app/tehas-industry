@@ -16,6 +16,7 @@ use crate::fields;
 use crate::github::{self, Gh};
 use crate::news::News;
 use crate::pacer::Input;
+use crate::scratch::{self, Reading};
 use crate::scrub::Scrub;
 use crate::store::Store;
 use crate::tickets;
@@ -33,6 +34,10 @@ pub const STATUS_EVERY: Duration = Duration::from_secs(30);
 /// How often the App's token is checked; it is renewed five minutes before
 /// it expires, so this must be shorter than that.
 pub const TOKEN_EVERY: Duration = Duration::from_secs(60);
+/// How often `/tmp` and the sessions' scratch are measured. Under the time
+/// a session takes to write a gigabyte of clones, and a walk of both is
+/// cheap next to it.
+pub const SCRATCH_EVERY: Duration = Duration::from_secs(300);
 const STATUS_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// What the watch and the queue need of one factory.
@@ -541,5 +546,25 @@ pub async fn keep_activity(app: Arc<App>, memory: PathBuf) {
             }
         }
         tokio::time::sleep(STATUS_EVERY).await;
+    }
+}
+
+/// Measures `tmp`, the container's memory-backed `/tmp`, and the scratch
+/// under `root` every `SCRATCH_EVERY`, off the async threads. When `/tmp`
+/// passes `scratch::TMP_WARN`, and when it is back under, the log and every
+/// factory's chat hear it once: any session may have filled it.
+pub async fn keep_scratch(app: Arc<App>, tmp: PathBuf, root: PathBuf) {
+    let mut watch = scratch::Watch::default();
+    loop {
+        let (t, r) = (tmp.clone(), root.clone());
+        if let Ok(reading) = tokio::task::spawn_blocking(move || Reading::take(&t, &r)).await
+            && let Some(said) = watch.on(reading)
+        {
+            eprintln!("industry-workshop: {said}");
+            for f in app.known_factories() {
+                app.note(&f, &said);
+            }
+        }
+        tokio::time::sleep(SCRATCH_EVERY).await;
     }
 }
