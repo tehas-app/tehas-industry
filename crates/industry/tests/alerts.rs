@@ -2,6 +2,7 @@
 //! turn by turn, each alert's start and its end; the file the factory is
 //! written; and the script that writes it, run here against a directory.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::sync::Mutex;
 
@@ -437,7 +438,11 @@ async fn every_answering_factory_is_written_and_a_failure_said_once() {
         .insert("web".to_owned(), r.watch.clone());
 
     let w = FakeWriter::default();
-    assert!(alerts::write_all(&w, &mut memory, T0).await.is_empty());
+    assert!(
+        alerts::write_all(&w, &mut memory, &BTreeMap::new(), T0)
+            .await
+            .is_empty()
+    );
     let written = w.written.lock().unwrap().clone();
     assert_eq!(written.len(), 2);
     let quiet: Value = serde_json::from_slice(&written[0].1).unwrap();
@@ -447,15 +452,17 @@ async fn every_answering_factory_is_written_and_a_failure_said_once() {
     assert_eq!(web["alerts"][0]["kind"], "paused");
 
     *w.fails.lock().unwrap() = true;
-    let log = alerts::write_all(&w, &mut memory, T0).await;
+    let log = alerts::write_all(&w, &mut memory, &BTreeMap::new(), T0).await;
     assert_eq!(log.len(), 2);
     assert!(log[0].contains("state/industry/alerts.json not written: exit 1: mkdir"));
     assert!(
-        alerts::write_all(&w, &mut memory, T0).await.is_empty(),
+        alerts::write_all(&w, &mut memory, &BTreeMap::new(), T0)
+            .await
+            .is_empty(),
         "said once"
     );
     *w.fails.lock().unwrap() = false;
-    let log = alerts::write_all(&w, &mut memory, T0).await;
+    let log = alerts::write_all(&w, &mut memory, &BTreeMap::new(), T0).await;
     assert_eq!(
         log,
         [
