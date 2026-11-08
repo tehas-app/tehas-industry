@@ -1,9 +1,11 @@
 //! The factories' names on the tailnet: Caddy on the bridge address picks
 //! the factory by the name's second label from the right, and with `[workshop]`
 //! sends the chat's names to its container and each chat factory's `/mcp`
-//! to that factory's MCP server. The chat's site refuses the bridge, other
-//! than the bridge's own address (spec `2026-11-01-chat-messages.md`,
-//! "The door", and `deploy/README.md`); no other site carries that rule.
+//! to that factory's MCP server and its `/host/*` to the workshop (spec
+//! `2026-11-08-host-bridge.md`). The chat's site and each factory site's
+//! `/host/*` refuse the bridge, other than the bridge's own address (spec
+//! `2026-11-01-chat-messages.md`, "The door", and `deploy/README.md`); no
+//! other site or path carries that rule.
 
 mod common;
 
@@ -159,10 +161,81 @@ fn no_other_site_refuses_the_bridge() {
         let s = site(&c, head);
         assert!(!refuses(s), "{head}");
     }
+    // A factory's site refuses on `/host/*` alone: `/mcp` and the dashboard
+    // are reached from the bridge as before.
     for f in &chat().factories {
-        let s = site(&c, &format!("http://{f}.tehas {{"));
-        assert!(!refuses(s), "{f}");
+        let (mcp, host, dash) = handles(site(&c, &format!("http://{f}.tehas {{")));
+        assert!(!refuses(mcp) && !refuses(dash), "{f}");
+        assert!(refuses(host.unwrap()), "{f}");
     }
+}
+
+/// A factory site's three handles: `/mcp`, `/host/*` if it has one, and the
+/// dashboard's catch-all, in the order Caddy reads them.
+fn handles(s: &str) -> (&str, Option<&str>, &str) {
+    let mcp = s
+        .find("    handle /mcp {\n")
+        .unwrap_or_else(|| panic!("{s}"));
+    let dash = s.find("    handle {\n").unwrap_or_else(|| panic!("{s}"));
+    match s.find("    handle /host/* {\n") {
+        Some(host) => {
+            assert!(mcp < host && host < dash, "{s}");
+            (&s[mcp..host], Some(&s[host..dash]), &s[dash..])
+        }
+        None => (&s[mcp..dash], None, &s[dash..]),
+    }
+}
+
+#[test]
+fn with_chat_each_of_its_factories_sends_host_to_the_workshop() {
+    let c = caddyfile("tehas", bridge(), PREFIX, Some(&chat()), None, None);
+    for f in &chat().factories {
+        let (_, host, dash) = handles(site(&c, &format!("http://{f}.tehas {{")));
+        let host = host.unwrap_or_else(|| panic!("no /host for {f}: {c}"));
+        assert!(
+            host.contains(&format!("name {CONTAINER}.incus")) && host.contains("port 8490"),
+            "{host}"
+        );
+        // The same door as the workshop's own site, ahead of the proxy.
+        assert!(
+            host.contains(&format!(
+                "@denied {{\n            remote_ip {}/{PREFIX}\n            not remote_ip {}\n        }}\n        \
+                 respond @denied \"{REFUSED}\" 403\n",
+                bridge_net(),
+                bridge()
+            )),
+            "{host}"
+        );
+        assert!(host.find("@denied") < host.find("reverse_proxy"), "{host}");
+        // The dashboard is the factory's own, never the workshop's.
+        assert!(
+            !dash.contains(CONTAINER) && dash.contains("port 8080"),
+            "{dash}"
+        );
+    }
+    assert_eq!(c.matches("handle /host/* {").count(), 2, "{c}");
+}
+
+#[test]
+fn a_factory_only_under_the_concierge_has_no_host() {
+    let c = caddyfile(
+        "tehas",
+        bridge(),
+        PREFIX,
+        Some(&chat()),
+        Some(&concierge()),
+        None,
+    );
+    let (_, host, _) = handles(site(&c, "http://acme-site.tehas {"));
+    assert_eq!(host, None, "{c}");
+    // Under both, it has one, shut to the concierge as the workshop's site is.
+    let (_, host, _) = handles(site(&c, "http://acme-web.tehas {"));
+    let host = host.unwrap_or_else(|| panic!("{c}"));
+    assert!(host.contains(GUARD) && refuses(host), "{host}");
+    assert!(host.find(GUARD) < host.find("reverse_proxy"), "{host}");
+    // Without [workshop] there is no ticket page and so no /host anywhere.
+    let c = caddyfile("tehas", bridge(), PREFIX, None, Some(&concierge()), None);
+    assert!(!c.contains("/host"), "{c}");
 }
 
 #[test]
@@ -403,7 +476,7 @@ fn the_concierge_reaches_the_mcp_of_its_own_factories_and_no_more() {
         None,
     );
     let mine = site(&c, "http://acme-web.tehas {");
-    let (mcp, rest) = mine.split_once("    handle {\n").unwrap();
+    let (mcp, _, rest) = handles(mine);
     assert!(mcp.contains("handle /mcp"), "{mine}");
     assert!(
         !mcp.contains(GUARD),
@@ -411,7 +484,7 @@ fn the_concierge_reaches_the_mcp_of_its_own_factories_and_no_more() {
     );
     assert!(rest.contains(GUARD), "the dashboard does not: {mine}");
     let other = site(&c, "http://only-chat.tehas {");
-    let (mcp, rest) = other.split_once("    handle {\n").unwrap();
+    let (mcp, _, rest) = handles(other);
     assert!(
         mcp.contains(GUARD),
         "another factory's /mcp is shut: {other}"
@@ -423,9 +496,14 @@ fn the_concierge_reaches_the_mcp_of_its_own_factories_and_no_more() {
 fn with_no_concierge_there_is_no_guard() {
     let c = caddyfile("tehas", bridge(), PREFIX, Some(&chat()), None, None);
     assert!(!c.contains("not_the_concierge"), "{c}");
-    // The chat's own door is all that matches on an address.
+    // The chat's own door, and the same on each factory's `/host/*`, is all
+    // that matches on an address.
     assert!(!c.contains("@concierge"), "{c}");
-    assert_eq!(c.matches("remote_ip").count(), 2, "{c}");
+    assert_eq!(
+        c.matches("remote_ip").count(),
+        2 * (1 + chat().factories.len()),
+        "{c}"
+    );
 }
 
 #[test]
@@ -690,9 +768,12 @@ fn every_other_site_refuses_the_wizard() {
     // A factory's /mcp and its dashboard, the concierge's own factory too.
     for head in ["http://acme-web.tehas {", "http://acme-api.tehas {"] {
         let s = site(&c, head);
-        let (mcp, rest) = s.split_once("    handle {\n").unwrap();
+        let (mcp, host, rest) = handles(s);
         assert!(mcp.contains(WIZARD_GUARD), "{head}: {s}");
         assert!(rest.contains(WIZARD_GUARD), "{head}: {s}");
+        // `/host/*` is behind the door, which takes no exception there.
+        let host = host.unwrap();
+        assert!(refuses(host) && !host.contains("not {"), "{head}: {s}");
     }
 }
 

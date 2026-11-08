@@ -177,8 +177,13 @@ contract's limits.
 
 The bridge is on the tailnet names only. A dashboard published under a
 public name through a front proxy (tehas-tehas at its public name, for one)
-does not get it: the proxy must not route `/host/*`, and
-`deploy/README.md` says so. The public page is a standalone factory, GitHub
+does not get it. No code changes for this: industry's `front` proxy sends
+`<project>.<domain>` straight to the factory's docs server on 8080
+(`crates/front/src/lib.rs`), and so does any operator's proxy that points at
+8080 (spec `2026-10-30-concierge.md`), so `/host/*` there reaches tehas,
+which answers 404. Only the tailnet names' Caddy (`names.rs`) routes
+`/host/*` to the workshop. `deploy/README.md` says a public proxy must keep
+pointing at 8080 and never at the tailnet site. The public page is a standalone factory, GitHub
 links, nothing missing. The owner (2026-11-08): not needed, tickets are
 always per factory. Off the tailnet the hand-off could not finish anyway,
 and serving it would put ticket pages in front of the internet.

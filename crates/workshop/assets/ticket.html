@@ -4,15 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>#{{issue}} · {{factory}}</title>
-<link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<link rel="stylesheet" href="/theme.css">
-<link rel="stylesheet" href="/chat.css">
-<link rel="stylesheet" href="/ticket.css">
+<link rel="icon" type="image/svg+xml" href="{{assets}}/favicon.svg">
+<link rel="stylesheet" href="{{assets}}/theme.css">
+<link rel="stylesheet" href="{{assets}}/chat.css">
+<link rel="stylesheet" href="{{assets}}/ticket.css">
 </head>
 <body>
-{{top}}<main id="ticket" class="tk" data-factory="{{factory}}" data-issue="{{issue}}" data-login="{{login}}"{{frame}}>
+{{top}}<main id="ticket" class="tk" data-factory="{{factory}}" data-issue="{{issue}}" data-login="{{login}}" data-api="{{api}}" data-tickets="{{tickets}}"{{frame}}>
   <noscript><p class="noscript">The ticket page needs JavaScript.</p></noscript>
 </main>
-{{bottom}}<script src="/ticket.js"></script>
+{{bottom}}<script src="{{assets}}/ticket.js"></script>
 </body>
 </html>

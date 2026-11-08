@@ -1,5 +1,7 @@
 //! The ticket page (spec `docs/specs/2026-11-05-ticket-state.md`, "The
-//! ticket page"): served by workshop's chat site, with GitHub stood in for.
+//! ticket page"): served by workshop's chat site and, its home under the host
+//! bridge (spec `docs/specs/2026-11-08-host-bridge.md`), on each factory's
+//! own site under `/host/`, with GitHub stood in for.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::SocketAddr;
@@ -238,15 +240,18 @@ async fn server_with(assistant: Option<(Arc<dyn Ask>, Arc<dyn Runs>)>) -> Server
     app.synced(LABELS, view(), Vec::new(), Vec::new())
         .await
         .unwrap();
-    let auth = Arc::new(Auth::new(
-        Oauth {
-            client_id: "client".into(),
-            client_secret: "secret".into(),
-            web: "https://github.com".into(),
-            origin: "http://industry.example.org".into(),
-        },
-        Arc::new(Gh::new(1, 1, String::new())),
-    ));
+    let auth = Arc::new(
+        Auth::new(
+            Oauth {
+                client_id: "client".into(),
+                client_secret: "secret".into(),
+                web: "https://github.com".into(),
+                origin: "http://industry.example.org".into(),
+            },
+            Arc::new(Gh::new(1, 1, String::new())),
+        )
+        .with_factories([MANAGED.to_owned(), LABELS.to_owned()]),
+    );
     let at = seconds();
     let janit = auth
         .open_session(Person::new("janit".into(), "tok-janit".into()), at)
@@ -1546,4 +1551,389 @@ fn the_model_is_told_the_page_as_its_person_sees_it() {
     let roles: Vec<&str> = m[2..].iter().map(|x| x["role"].as_str().unwrap()).collect();
     assert_eq!(roles, ["user", "assistant", "assistant", "user"]);
     assert_eq!(m.last().unwrap()["content"], "And now?");
+}
+
+// --- on the factory's own site (spec 2026-11-08-host-bridge.md) --------------
+
+/// The managed factory's own site, as a browser reaches it.
+const SITE: &str = "acme-web.example.org";
+const SITE_ORIGIN: &str = "http://acme-web.example.org";
+
+impl Server {
+    /// A request to `host` with `headers`: the status, the headers and the
+    /// body.
+    async fn on(
+        &self,
+        host: &str,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<Value>,
+    ) -> (u16, hyper::HeaderMap, String) {
+        let stream = TcpStream::connect(self.addr).await.unwrap();
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let mut req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", host);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let body = body.map(|b| b.to_string()).unwrap_or_default();
+        let resp = tx
+            .send_request(req.body(Full::new(Bytes::from(body))).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status().as_u16();
+        let headers = resp.headers().clone();
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, headers, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    /// `on` the managed factory's site as `session`, from its own origin.
+    async fn here(
+        &self,
+        method: &str,
+        path: &str,
+        session: &str,
+        body: Option<Value>,
+    ) -> (u16, String) {
+        let cookie = format!("{COOKIE}={session}");
+        let (status, _, body) = self
+            .on(
+                SITE,
+                method,
+                path,
+                &[("cookie", &cookie), ("origin", SITE_ORIGIN)],
+                body,
+            )
+            .await;
+        (status, body)
+    }
+}
+
+fn cookies(h: &hyper::HeaderMap) -> Vec<String> {
+    h.get_all("set-cookie")
+        .iter()
+        .map(|v| v.to_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_page_names_its_home_on_each_site() {
+    let s = server().await;
+    let (status, page) = s.here("GET", "/host/ticket/398", &s.janit, None).await;
+    assert_eq!(status, 200, "{page}");
+    for want in [
+        "data-factory=\"acme-web\"",
+        "data-issue=\"398\"",
+        "data-api=\"/host/api/ticket/398\"",
+        "data-tickets=\"/host/ticket/\"",
+        "src=\"/host/ticket.js\"",
+        "href=\"/host/theme.css\"",
+        "href=\"/host/ticket.css\"",
+        "action=\"/host/auth/signout\"",
+        "<span class=\"who\">janit</span>",
+    ] {
+        assert!(page.contains(want), "{want}: {page}");
+    }
+    assert!(!page.contains("\"/ticket.js\"") && !page.contains("\"/auth/signout\""));
+
+    // The chat site's page is as it was, with its own home named.
+    let (status, page) = s
+        .ask(
+            "GET",
+            &format!("/{MANAGED}/ticket/398"),
+            Some(&s.janit),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200);
+    for want in [
+        "data-api=\"/api/acme-web/ticket/398\"",
+        "data-tickets=\"/acme-web/ticket/\"",
+        "src=\"/ticket.js\"",
+        "href=\"/theme.css\"",
+        "action=\"/auth/signout\"",
+    ] {
+        assert!(page.contains(want), "{want}: {page}");
+    }
+    assert!(!page.contains("/host/"), "{page}");
+
+    // One script for both: it takes both bases from the page.
+    let js = include_str!("../assets/ticket.js");
+    assert!(js.contains("root.dataset.api") && js.contains("root.dataset.tickets"));
+}
+
+#[tokio::test]
+async fn the_api_on_a_factory_site_is_that_factory_s() {
+    let s = server().await;
+    let (status, body) = s.here("GET", "/host/api/ticket/398", &s.janit, None).await;
+    assert_eq!(status, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v, s.view(&s.janit, MANAGED, 398).await);
+    // The other factory's site answers for its own.
+    let cookie = format!("{COOKIE}={}", s.janit);
+    let (status, _, body) = s
+        .on(
+            "acme-api.example.org",
+            "GET",
+            "/host/api/ticket/398",
+            &[("cookie", &cookie)],
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v, s.view(&s.janit, LABELS, 398).await);
+    // The chat site's form, the frame form and anything else is not here.
+    for path in [
+        format!("/host/api/{MANAGED}/ticket/398"),
+        format!("/host/{MANAGED}/ticket/398"),
+        "/host/api/ticket/398?frame=1".to_owned(),
+        "/host/ticket/398?frame=1".to_owned(),
+        "/host/landing.js".to_owned(),
+        "/host/api/factories".to_owned(),
+    ] {
+        let (status, body) = s.here("GET", &path, &s.janit, None).await;
+        assert_eq!(status, 404, "{path}: {body}");
+    }
+    let (status, _) = s.here("GET", "/host/api/ticket/0", &s.janit, None).await;
+    assert_eq!(status, 400);
+    let (status, _) = s.here("GET", "/host/api/ticket/777", &s.janit, None).await;
+    assert_eq!(status, 404);
+}
+
+#[tokio::test]
+async fn a_press_on_a_factory_site_comes_from_that_site_alone() {
+    let s = server().await;
+    let cookie = format!("{COOKIE}={}", s.mate);
+    let path = "/host/api/ticket/399/act";
+    let top = json!({"kind": "top"});
+    for origin in [
+        Some("http://chat.example.org"),
+        Some("http://acme-api.example.org"),
+        Some("http://industry.example.org"),
+        Some("http://acme-web.example.org.evil"),
+        Some("https://acme-web.example.org"),
+        None,
+    ] {
+        let mut headers = vec![("cookie", cookie.as_str())];
+        if let Some(o) = origin {
+            headers.push(("origin", o));
+        }
+        let (status, _, body) = s.on(SITE, "POST", path, &headers, Some(top.clone())).await;
+        assert_eq!(status, 403, "{origin:?}: {body}");
+    }
+    assert!(s.fake.writes().is_empty());
+    let (status, body) = s.here("POST", path, &s.mate, Some(top)).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(s.store.order(MANAGED).unwrap().priority, [Pin::Issue(399)]);
+    let (status, body) = s
+        .here(
+            "POST",
+            "/host/api/ticket/398/say",
+            &s.janit,
+            Some(json!({"text": "hello"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+
+    // The chat site refuses a press from the factory's site, as before.
+    let resp = s
+        .send_from(
+            "POST",
+            &format!("/api/{MANAGED}/ticket/399/act"),
+            Some(&s.mate),
+            Some(json!({"kind": "top"})),
+            Some(SITE_ORIGIN),
+        )
+        .await;
+    assert_eq!(resp.status(), 403);
+}
+
+#[tokio::test]
+async fn without_a_session_a_factory_site_hands_off_and_its_data_is_401() {
+    let s = server().await;
+    // The page's files need none.
+    for (path, kind) in [
+        ("/host/ticket.js", "text/javascript; charset=utf-8"),
+        ("/host/ticket.css", "text/css; charset=utf-8"),
+        ("/host/chat.css", "text/css; charset=utf-8"),
+        ("/host/theme.css", "text/css; charset=utf-8"),
+        ("/host/favicon.svg", "image/svg+xml"),
+        ("/host/fonts/IBMPlexSans-400.woff2", "font/woff2"),
+    ] {
+        let (status, h, _) = s.on(SITE, "GET", path, &[], None).await;
+        assert_eq!(status, 200, "{path}");
+        assert_eq!(h["content-type"], kind, "{path}");
+    }
+    // The theme names its fonts where the workshop answers on this site.
+    let (_, _, theme) = s.on(SITE, "GET", "/host/theme.css", &[], None).await;
+    assert!(
+        theme.contains("url(\"/host/fonts/IBMPlexSans-400.woff2\")"),
+        "{theme}"
+    );
+    assert!(!theme.contains("url(\"/fonts/"), "{theme}");
+
+    for path in ["/host/api/ticket/398", "/host/api/ticket/398/events"] {
+        let (status, _, body) = s.on(SITE, "GET", path, &[], None).await;
+        assert_eq!(status, 401, "{path}: {body}");
+    }
+    let (status, _, _) = s
+        .on(
+            SITE,
+            "POST",
+            "/host/api/ticket/398/act",
+            &[("origin", SITE_ORIGIN)],
+            Some(json!({"kind": "top"})),
+        )
+        .await;
+    assert_eq!(status, 401);
+    assert!(s.fake.writes().is_empty());
+
+    // The page sends the browser to the landing site for a hand-off.
+    let (status, h, _) = s.on(SITE, "GET", "/host/ticket/398", &[], None).await;
+    assert_eq!(status, 303);
+    let to = h["location"].to_str().unwrap();
+    assert!(
+        to.starts_with("http://industry.example.org/auth/pass?state="),
+        "{to}"
+    );
+    let set = cookies(&h);
+    assert_eq!(set.len(), 1, "{set:?}");
+    assert!(
+        set[0].starts_with("industry_signin=") && set[0].contains("Path=/host/auth;"),
+        "{set:?}"
+    );
+}
+
+#[tokio::test]
+async fn one_landing_session_signs_in_a_factory_site_and_signs_out_there() {
+    let s = server().await;
+    // janit's session stands for the landing site's: the sessions are one
+    // table, and the hand-off reads the landing cookie from it.
+    let landing = format!("{COOKIE}={}", s.janit);
+    let (_, h, _) = s.on(SITE, "GET", "/host/ticket/398", &[], None).await;
+    let pass = h["location"].to_str().unwrap().to_owned();
+    let nonce = cookies(&h)[0].split(';').next().unwrap().to_owned();
+    let path = pass.strip_prefix("http://industry.example.org").unwrap();
+    let (status, h, body) = s
+        .on(
+            "industry.example.org",
+            "GET",
+            path,
+            &[("cookie", &landing)],
+            None,
+        )
+        .await;
+    assert_eq!(status, 303, "{body}");
+    let take = h["location"].to_str().unwrap().to_owned();
+    let take = take
+        .strip_prefix(SITE_ORIGIN)
+        .unwrap_or_else(|| panic!("{take}"));
+    assert!(take.starts_with("/host/auth/take?code="), "{take}");
+
+    let (status, h, _) = s.on(SITE, "GET", take, &[("cookie", &nonce)], None).await;
+    assert_eq!(status, 303);
+    assert_eq!(
+        h["location"].to_str().unwrap(),
+        format!("{SITE_ORIGIN}/host/ticket/398")
+    );
+    let set = cookies(&h);
+    let session = set
+        .iter()
+        .find(|c| c.starts_with("industry_session="))
+        .unwrap_or_else(|| panic!("{set:?}"));
+    assert!(
+        session.contains("Path=/host;") && session.contains("HttpOnly"),
+        "{session}"
+    );
+    assert!(
+        set.iter()
+            .any(|c| c.starts_with("industry_signin=;") && c.contains("Path=/host/auth;")),
+        "{set:?}"
+    );
+    let mine = session.split(';').next().unwrap().to_owned();
+    let (status, _, page) = s
+        .on(SITE, "GET", "/host/ticket/398", &[("cookie", &mine)], None)
+        .await;
+    assert_eq!(status, 200, "{page}");
+    // The code was good once.
+    let (status, _, _) = s.on(SITE, "GET", take, &[("cookie", &nonce)], None).await;
+    assert_eq!(status, 400);
+
+    // Sign out from anywhere else is refused; from the site itself it ends
+    // the session, and the landing one with it.
+    for origin in ["http://chat.example.org", "http://acme-api.example.org"] {
+        let (status, _, _) = s
+            .on(
+                SITE,
+                "POST",
+                "/host/auth/signout",
+                &[("cookie", &mine), ("origin", origin)],
+                None,
+            )
+            .await;
+        assert_eq!(status, 403, "{origin}");
+    }
+    let (status, h, _) = s
+        .on(
+            SITE,
+            "POST",
+            "/host/auth/signout",
+            &[("cookie", &mine), ("origin", SITE_ORIGIN)],
+            None,
+        )
+        .await;
+    assert_eq!(status, 303);
+    assert_eq!(h["location"].to_str().unwrap(), format!("{SITE_ORIGIN}/"));
+    let set = cookies(&h);
+    assert!(
+        set.iter().any(|c| c.starts_with("industry_session=;")
+            && c.contains("Path=/host;")
+            && c.contains("Max-Age=0")),
+        "{set:?}"
+    );
+    let (status, _, _) = s
+        .on(
+            SITE,
+            "GET",
+            "/host/api/ticket/398",
+            &[("cookie", &mine)],
+            None,
+        )
+        .await;
+    assert_eq!(status, 401);
+    let (status, _, _) = s
+        .on(
+            SITE,
+            "GET",
+            "/host/api/ticket/398",
+            &[("cookie", &landing)],
+            None,
+        )
+        .await;
+    assert_eq!(status, 401, "the landing session ended with it");
+}
+
+#[tokio::test]
+async fn a_factory_without_ticket_pages_has_no_site() {
+    let s = server().await;
+    let cookie = format!("{COOKIE}={}", s.janit);
+    for host in ["acme-other.example.org", "example.org"] {
+        let (status, _, body) = s
+            .on(
+                host,
+                "GET",
+                "/host/ticket/398",
+                &[("cookie", &cookie)],
+                None,
+            )
+            .await;
+        assert_eq!(status, 404, "{host}: {body}");
+    }
 }
