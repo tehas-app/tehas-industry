@@ -123,7 +123,7 @@ pub fn sources() -> Table {
                 "idna",
                 "2026-09-10T03:50:21Z",
             ),
-            record("MAL-2026-1", "crates.io", "evil", "2026-01-01T00:00:00Z"),
+            record("PYSEC-2026-1", "crates.io", "evil", "2026-01-01T00:00:00Z"),
         ]),
         "\"c1\"",
     );

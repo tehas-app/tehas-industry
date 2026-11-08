@@ -12,7 +12,7 @@ fn the_sync_drops_other_prefixes() {
     let d = TestDir::new("patrol-copy");
     let t = sources();
     // A record named as allowed whose id is not: dropped too.
-    let mut disguised = record("MAL-2026-3", "crates.io", "evil", "2026-01-01T00:00:00Z");
+    let mut disguised = record("PYSEC-2026-3", "crates.io", "evil", "2026-01-01T00:00:00Z");
     let crates = {
         let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         let o = zip::write::SimpleFileOptions::default();
@@ -23,7 +23,7 @@ fn the_sync_drops_other_prefixes() {
                 "idna",
                 "2025-10-28T06:02:18Z",
             ),
-            record("MAL-2026-1", "crates.io", "evil", "2026-01-01T00:00:00Z"),
+            record("PYSEC-2026-1", "crates.io", "evil", "2026-01-01T00:00:00Z"),
         ] {
             w.start_file(format!("{}.json", r["id"].as_str().unwrap()), o)
                 .unwrap();
@@ -42,15 +42,20 @@ fn the_sync_drops_other_prefixes() {
         zip_names(&at.join("crates.io/all.zip")),
         ["RUSTSEC-2024-0421.json"]
     );
+    // OpenSSF's malicious package records are kept (decided question 2).
     assert_eq!(
         zip_names(&at.join("npm/all.zip")),
-        ["GHSA-xvch-5gv4-984h.json"]
+        ["GHSA-xvch-5gv4-984h.json", "MAL-2026-2.json"]
     );
     let index = c.index();
     assert_eq!(
         index.keys().collect::<Vec<_>>(),
-        ["GHSA-xvch-5gv4-984h", "RUSTSEC-2024-0421"]
+        ["GHSA-xvch-5gv4-984h", "MAL-2026-2", "RUSTSEC-2024-0421"]
     );
+    assert_eq!(index["MAL-2026-2"].packages, ["npm/stealer"]);
+    let notice = std::fs::read_to_string(d.join("copy/NOTICE")).unwrap();
+    assert!(notice.contains("OpenSSF Malicious Packages"), "{notice}");
+    assert!(notice.contains("Apache License, Version 2.0"), "{notice}");
     assert_eq!(index["RUSTSEC-2024-0421"].packages, ["crates.io/idna"]);
     assert_eq!(index["RUSTSEC-2024-0421"].modified, "2025-10-28T06:02:18Z");
     assert_eq!(
@@ -110,7 +115,7 @@ fn a_failed_sync_keeps_the_old_copy() {
             Box::new(|t: &Table| {
                 t.body(
                     &osv_url("npm"),
-                    &osv_zip(&[record("MAL-2026-2", "npm", "x", "2026-01-01T00:00:00Z")]),
+                    &osv_zip(&[record("PYSEC-2026-2", "npm", "x", "2026-01-01T00:00:00Z")]),
                     "\"n8\"",
                 );
             }),
@@ -209,4 +214,18 @@ fn two_syncs_never_run_at_once() {
     );
     drop(held);
     assert!(copy::sync(&d, &sources(), NOW).is_ok());
+}
+
+#[test]
+fn the_allowed_prefixes_are_the_three_read_licences() {
+    for id in ["RUSTSEC-2024-0421", "GHSA-xvch-5gv4-984h", "MAL-2026-2"] {
+        assert!(patrol::allowed(id), "{id}");
+    }
+    for id in ["PYSEC-2026-1", "GO-2026-1", "CVE-2021-44906", "mal-2026-2"] {
+        assert!(!patrol::allowed(id), "{id}");
+    }
+    assert_eq!(
+        patrol::source_url("MAL-2026-2"),
+        "https://osv.dev/vulnerability/MAL-2026-2"
+    );
 }
