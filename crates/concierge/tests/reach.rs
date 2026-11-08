@@ -386,18 +386,31 @@ fn kept_gate(s: Setup, rounds: Rounds) -> (Arc<Live>, fake::Fake, Arc<Store>, Lo
     (live, s.github, store, logs)
 }
 
-async fn noted(store: &Store, open: bool) -> Value {
-    for _ in 0..400 {
-        let gates = store.gates().unwrap();
-        if gates[F]["open"] == json!(open) {
-            return gates[F].clone();
+/// How long a poll waits for its event before it calls the event a hang.
+/// Shared runners can be slow, so this is wide; a passing test returns as
+/// soon as the event comes and never waits it out.
+const HANG: Duration = Duration::from_secs(30);
+
+/// Polls `done` every 5 ms until it holds, and returns false only when it
+/// still does not hold after `HANG`.
+async fn until(mut done: impl FnMut() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + HANG;
+    loop {
+        if done() {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    panic!(
-        "the gate was not noted as {open}: {}",
-        store.gates().unwrap()
-    );
+}
+
+async fn noted(store: &Store, open: bool) -> Value {
+    let seen = until(|| store.gates().unwrap()[F]["open"] == json!(open)).await;
+    let gates = store.gates().unwrap();
+    assert!(seen, "the gate was not noted as {open}: {gates}");
+    gates[F].clone()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -432,13 +445,10 @@ async fn a_start_past_the_allowance_opens_when_it_renews() {
     // What renews it is the answer, never the time.
     assert!(matches!(live.state(F), State::Closed { .. }));
     github.set(REPO_PATH, 200, &json!({"private": false}));
-    for _ in 0..1000 {
-        if matches!(live.state(F), State::Open { .. }) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    panic!("no round came when the allowance renewed");
+    assert!(
+        until(|| matches!(live.state(F), State::Open { .. })).await,
+        "no round came when the allowance renewed"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -448,13 +458,10 @@ async fn a_round_at_the_reset_that_is_refused_stays_closed() {
     s.github
         .set_raw(REPO_PATH, 403, "{}", &[("x-ratelimit-reset", &reset)]);
     let (live, github, _store, _logs) = kept_gate(s, FAR);
-    for _ in 0..1000 {
-        if github.asked(REPO_PATH) >= 2 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    assert!(github.asked(REPO_PATH) >= 2, "no second round");
+    assert!(
+        until(|| github.asked(REPO_PATH) >= 2).await,
+        "no second round"
+    );
     assert!(matches!(live.state(F), State::Closed { .. }));
 }
 
