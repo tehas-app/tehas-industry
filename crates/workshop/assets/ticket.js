@@ -218,7 +218,7 @@ const Ticket = (() => {
     // button sends the same press a quick action would, and the server
     // checks it the same way.
     function reply(row) {
-      return el("div", { class: "tk-msg them" }, el("div", { class: "tk-who", text: "Assistant" }), el("p", {}, linked(row.text, tickets)), el("div", { class: "tk-meta" }, el("span", { text: when(row.at) })));
+      return el("div", { class: "tk-msg them" }, el("div", { class: "tk-who", text: "Assistant" }), el("div", { class: "md tk-md" }, Markdown.render(row.text, { plain: (t) => linked(t, tickets) })), el("div", { class: "tk-meta" }, el("span", { text: when(row.at) })));
     }
 
     function proposed(row) {
@@ -448,7 +448,7 @@ const Ticket = (() => {
       for (const e of v.logbook) {
         const who = el("span", {}, el("b", { text: e.who }), e.kind === "opened" ? " opened the issue" : "", e.kind && e.kind !== "opened" ? " " : "", e.kind && e.kind !== "opened" ? el("span", { class: "tk-kind", text: e.kind }) : "");
         const at = e.url && GITHUB.test(e.url) ? el("a", { href: e.url, rel: "noreferrer", text: when(e.at) }) : el("span", { text: when(e.at) });
-        list.append(el("li", {}, el("div", { class: "tk-line1" }, who, at), e.text ? el("p", {}, linked(e.text, tickets)) : ""));
+        list.append(el("li", {}, el("div", { class: "tk-line1" }, who, at), e.text ? el("div", { class: "md tk-md" }, Markdown.render(e.text, { plain: (t) => linked(t, tickets) })) : ""));
       }
       return el(
         "section",

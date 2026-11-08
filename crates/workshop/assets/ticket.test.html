@@ -22,6 +22,7 @@
 </header>
 <div id="stage"></div>
 <pre id="report"></pre>
+<script src="markdown.js"></script>
 <script src="ticket.js"></script>
 <script>
 "use strict";
@@ -136,6 +137,21 @@ check("the_logbook_has_no_box_and_no_buttons", async () => {
   assert(book, "no logbook");
   assert(book.querySelectorAll("button, textarea, input, form, select").length === 0, "the logbook has a control");
   assert(book.querySelectorAll("li").length === 3, "not every entry is listed");
+});
+
+check("the_logbook_is_markdown_as_github_writes_it", async () => {
+  const text = "## Plan\n\n- **one** step, see #405\n- `code` and [a link](https://example.org/x)\n\n<img src=x onerror=window.pwned=1>";
+  const { root } = await page(view({ logbook: [{ who: "janit", at: 1, kind: "opened", text }] }));
+  const entry = root.querySelector(".tk-logbook .tk-md");
+  assert(entry, "no Markdown entry");
+  assert(entry.querySelector("h3") && entry.querySelector("h3").textContent === "Plan", "no heading");
+  assert(entry.querySelectorAll("li").length === 2, "the list is not a list");
+  assert(entry.querySelector("strong") && entry.querySelector("code"), "no bold or code");
+  const issue = [...entry.querySelectorAll("a")].find((a) => a.textContent === "#405");
+  assert(issue && issue.getAttribute("href").endsWith("/405"), "#405 is not a ticket link");
+  assert([...entry.querySelectorAll("a")].some((a) => a.href === "https://example.org/x"), "no link");
+  assert(!entry.querySelector("img") && !window.pwned, "markup became HTML");
+  assert(entry.textContent.includes("<img"), "the markup is not shown as text");
 });
 
 check("add_to_logbook_posts_the_row", async () => {
