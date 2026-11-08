@@ -28,22 +28,27 @@ jobs:
           persist-credentials: false
       - name: cargo-deny at a pinned version, checked against its checksum
         env:
-          # A new version: its tag on EmbarkStudios/cargo-deny, and each
-          # checksum from the .sha256 file published beside the archive.
+          # A new version: its tag on EmbarkStudios/cargo-deny, and for each
+          # archive the asset id from the release in the GitHub API and the
+          # checksum from the .sha256 file published beside it.
           DENY_VERSION: 0.20.2
-          DENY_SHA256_X86_64: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
-          DENY_SHA256_AARCH64: 995c82be0defc7a025cae49a2aa2644ce8245c9a3318fc4103907c6a285e8c7d
+          DENY_X86_64: 471598214 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+          DENY_AARCH64: 471598345 995c82be0defc7a025cae49a2aa2644ce8245c9a3318fc4103907c6a285e8c7d
         run: |
           case $(uname -m) in
-            x86_64) arch=x86_64 sum=$DENY_SHA256_X86_64 ;;
-            aarch64 | arm64) arch=aarch64 sum=$DENY_SHA256_AARCH64 ;;
+            x86_64) arch=x86_64 pin=$DENY_X86_64 ;;
+            aarch64 | arm64) arch=aarch64 pin=$DENY_AARCH64 ;;
             *) echo "no pinned cargo-deny for $(uname -m)"; exit 1 ;;
           esac
+          read -r asset sum <<< "$pin"
           name=cargo-deny-$DENY_VERSION-$arch-unknown-linux-musl
           dir=$RUNNER_TEMP/cargo-deny
           rm -rf "$dir" && mkdir -p "$dir"
-          curl -fsSL --proto '=https' --tlsv1.2 -o "$dir/$name.tar.gz" \
-            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$DENY_VERSION/$name.tar.gz"
+          # Through the API by asset id: the releases/download/ address has
+          # answered 504 at times when this one worked.
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
+            -H 'Accept: application/octet-stream' -o "$dir/$name.tar.gz" \
+            "https://api.github.com/repos/EmbarkStudios/cargo-deny/releases/assets/$asset"
           echo "$sum  $dir/$name.tar.gz" | sha256sum -c -
           tar xzf "$dir/$name.tar.gz" -C "$dir"
           echo "$dir/$name" >> "$GITHUB_PATH"
