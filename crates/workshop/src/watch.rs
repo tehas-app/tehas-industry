@@ -266,6 +266,10 @@ pub struct Gate {
 /// The exit code the gate answers with when it did what was asked.
 const GATE_OK: i32 = 0;
 
+/// The exit code of `tehas status --json` on a failing or stale factory, with
+/// the whole status printed all the same.
+const STATUS_FAILING: i32 = 1;
+
 /// What the gate prints for `words`, once. The words are the whole request,
 /// sent as they are: the gate matches the request whole, so each caller
 /// names one of its forms exactly (`gate::parse` in industry). Its exit
@@ -347,7 +351,18 @@ impl Floor for GateFloor {
     fn status<'a>(&'a self, factory: &'a str) -> crate::ticket_chat::Fut<'a, factory_api::Status> {
         Box::pin(async move {
             let p = self.project(factory)?;
-            let v = ask(&self.gate, &["factory", "status", p]).await?;
+            // `tehas status --json` exits 1 on a failing or stale factory and
+            // still prints the whole status (tehas host/docs/api.md), which is
+            // when the progress line matters most. The gate passes the code
+            // on, so 1 is an answer here; the status's own `state` and
+            // `stale` say the rest.
+            let v = ask_ok(
+                &self.gate,
+                &["factory", "status", p],
+                &[GATE_OK, STATUS_FAILING],
+                &[],
+            )
+            .await?;
             serde_json::from_value(v).map_err(|_| {
                 "the gate's factory status is not a status the workshop reads".to_owned()
             })
