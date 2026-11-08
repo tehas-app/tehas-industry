@@ -1557,6 +1557,30 @@ fn the_model_is_told_the_page_as_its_person_sees_it() {
     assert_eq!(m.last().unwrap()["content"], "And now?");
 }
 
+#[test]
+fn a_failed_turn_is_not_sent_back_as_the_assistants_words() {
+    let view = json!({
+        "issue": 683, "title": "An epic", "you": "janit",
+        "state": {"says": "Open"}, "lock": null,
+        "waits": null, "question": null, "actions": [],
+        "chat": [
+            {"kind": "say", "text": "What is this?"},
+            {"kind": "assistant", "text": assistant::NO_ANSWER},
+            {"kind": "say", "text": "What is this?"},
+            {"kind": "assistant", "text": assistant::NO_ANSWER},
+            {"kind": "say", "text": "Hello?"},
+        ],
+        "logbook": [],
+    });
+    let m = assistant::messages(&view);
+    assert!(
+        m.iter().all(|x| x["content"] != assistant::NO_ANSWER),
+        "{m:?}"
+    );
+    let roles: Vec<&str> = m[1..].iter().map(|x| x["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["user", "user", "user"]);
+}
+
 // --- on the factory's own site (spec 2026-11-08-host-bridge.md) --------------
 
 /// The managed factory's own site, as a browser reaches it.
