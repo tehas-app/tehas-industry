@@ -1,0 +1,9 @@
+osv-scanner-output.json
+
+  Recorded on 2026-11-08: what OSV-Scanner v2.7.0 (the pinned binary,
+  sha256 and provenance checked by `industry-patrol sync`) printed for
+  `scan source --offline --all-packages --format json --recursive` in the
+  sandbox, against a copy synced that day, over two lockfiles made for it:
+  a Cargo.lock locking idna 0.5.0 and a package-lock.json locking minimist
+  1.2.5. It exited 1, something found. @SRC@ stands for the folder the scan
+  gave the scanner; the tests put their own in.
