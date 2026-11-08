@@ -955,3 +955,245 @@ fn a_failed_millwright_run_before_the_upgrade_does_not_roll_it_back() {
     );
     std::fs::remove_dir_all(r).unwrap();
 }
+
+// --- Skills from other repositories ---------------------------------------------
+
+const SKILLS_COMMIT: &str = "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b";
+
+/// The settings with one `[[skills]]` at a tag, GitHub answering for it,
+/// the release's skills and the repository's as the unpacks leave them.
+fn with_skills_repo(l: &Layout, h: &Host) {
+    let toml = l.settings().join("industry.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str("\n[[skills]]\nrepo = \"acme/skills\"\nref = \"v1.0.0\"\npath = \"skills\"\n");
+    std::fs::write(&toml, text).unwrap();
+    h.answer(
+        "gh api repos/acme/skills/git/ref/tags/v1.0.0",
+        0,
+        &format!("{{\"object\":{{\"type\":\"commit\",\"sha\":\"{SKILLS_COMMIT}\"}}}}"),
+    );
+    let (_, _, new) = paths(l);
+    std::fs::create_dir_all(format!("{new}/skills/millwright")).unwrap();
+    std::fs::write(format!("{new}/skills/millwright/SKILL.md"), "release").unwrap();
+    let repo = l.home().join("upgrade/repos/0/skills");
+    for s in ["deploy", "review"] {
+        std::fs::create_dir_all(repo.join(s)).unwrap();
+        std::fs::write(repo.join(s).join("SKILL.md"), format!("# {s}\n")).unwrap();
+    }
+    // Not a skill: no SKILL.md.
+    std::fs::create_dir_all(repo.join("notes")).unwrap();
+}
+
+#[test]
+fn an_upgrade_puts_a_repositorys_skills_beside_the_releases() {
+    let (r, l, h) = host();
+    with_skills_repo(&l, &h);
+    let mut said = Vec::new();
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut |s: &str| {
+        said.push(s.to_owned());
+    })
+    .unwrap();
+    let (bin, skills, new) = paths(&l);
+    let repo = l
+        .home()
+        .join("upgrade/repos/0/skills")
+        .display()
+        .to_string();
+    let calls = h.calls.borrow();
+    let at = |line: &str| {
+        calls
+            .iter()
+            .position(|c| c == line)
+            .unwrap_or_else(|| panic!("{line}: {calls:#?}"))
+    };
+    let release = at(&format!("cp -a {new}/skills {skills}"));
+    let deploy = at(&format!("cp -a {repo}/deploy {skills}/deploy"));
+    let review = at(&format!("cp -a {repo}/review {skills}/review"));
+    let record = at(&format!(
+        "install -m 0644 {} {skills}/REPOS",
+        l.home().join("upgrade/REPOS").display()
+    ));
+    assert!(release < deploy && deploy < review && review < record);
+    assert!(record < at(&format!("{bin}/industry init --units-only")));
+    assert!(!calls.iter().any(|c| c.contains("/notes")), "{calls:#?}");
+    drop(calls);
+    let text = std::fs::read_to_string(l.home().join("upgrade/REPOS")).unwrap();
+    assert_eq!(
+        settings::installed_skill_repos(&text),
+        vec![settings::InstalledSkillRepo {
+            repo: "acme/skills".to_owned(),
+            commit: SKILLS_COMMIT.to_owned(),
+            git_ref: "v1.0.0".to_owned(),
+            skills: vec!["deploy".to_owned(), "review".to_owned()],
+        }]
+    );
+    assert!(
+        said.iter().any(|s| s.contains("skills of acme/skills at")
+            && s.contains(SKILLS_COMMIT)
+            && s.contains("deploy, review")),
+        "{said:#?}"
+    );
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn a_repositorys_skills_are_fetched_with_the_token_in_env_alone() {
+    let (r, l, h) = host();
+    with_skills_repo(&l, &h);
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    assert!(
+        h.calls
+            .borrow()
+            .iter()
+            .all(|c| !c.contains("ghp_upgrade_secret"))
+    );
+    let envs = h.envs.borrow();
+    for asked in [
+        "gh api repos/acme/skills/git/ref/tags/v1.0.0",
+        &format!("gh api repos/acme/skills/tarball/{SKILLS_COMMIT}"),
+    ] {
+        let (_, env) = envs
+            .iter()
+            .find(|(l, _)| l == asked)
+            .unwrap_or_else(|| panic!("{asked}: {envs:#?}"));
+        assert!(
+            env.iter()
+                .any(|(k, v)| k == "GH_TOKEN" && v == "ghp_upgrade_secret")
+        );
+    }
+    drop(envs);
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+fn nothing_changed(h: &Host, l: &Layout) {
+    let (_, skills, _) = paths(l);
+    let calls = h.calls.borrow();
+    assert!(
+        !calls.iter().any(|c| c.contains(".prev")
+            || c == &format!("rm -rf {skills}")
+            || c.starts_with("install -m 0755")),
+        "{calls:#?}"
+    );
+}
+
+#[test]
+fn a_repository_this_machine_cannot_read_stops_before_any_change() {
+    let (r, l, h) = host();
+    with_skills_repo(&l, &h);
+    h.answer("gh api repos/acme/skills/git/ref/tags/v1.0.0", 1, "");
+    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("skills acme/skills"), "{e}");
+    assert!(e.contains("nothing was changed"), "{e}");
+    assert!(!e.contains("ghp_upgrade_secret"), "{e}");
+    nothing_changed(&h, &l);
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn a_tarball_that_does_not_come_stops_before_any_change() {
+    let (r, l, h) = host();
+    with_skills_repo(&l, &h);
+    h.answer("gh api repos/acme/skills/tarball", 1, "");
+    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("skills acme/skills"), "{e}");
+    nothing_changed(&h, &l);
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn a_repository_skill_named_as_a_release_skill_stops_before_any_change() {
+    let (r, l, h) = host();
+    with_skills_repo(&l, &h);
+    let repo = l.home().join("upgrade/repos/0/skills/millwright");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("SKILL.md"), "mine").unwrap();
+    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(
+        e.contains("skills acme/skills: skill millwright is one of the release's skills"),
+        "{e}"
+    );
+    assert!(e.contains("nothing was changed"), "{e}");
+    nothing_changed(&h, &l);
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn a_skill_in_two_repositories_stops_before_any_change() {
+    let (r, l, h) = host();
+    with_skills_repo(&l, &h);
+    let toml = l.settings().join("industry.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str(&format!(
+        "\n[[skills]]\nrepo = \"other/more\"\nref = \"{SKILLS_COMMIT}\"\n"
+    ));
+    std::fs::write(&toml, text).unwrap();
+    let other = l.home().join("upgrade/repos/1/deploy");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("SKILL.md"), "theirs").unwrap();
+    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(
+        e.contains("skills other/more: skill deploy is a skill of acme/skills too"),
+        "{e}"
+    );
+    // Pinned by commit: no tag is asked for.
+    assert!(!h.ran("gh api repos/other/more/git/ref"));
+    nothing_changed(&h, &l);
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn a_changed_skills_repository_upgrades_the_release_in_place_without_force() {
+    let (r, l, h) = host();
+    with_skills_repo(&l, &h);
+    let same = format!("v{}", industry::host::release::version());
+    run(&h, &l, Some(&same), false, signed, &mut quiet()).unwrap();
+    assert!(h.ran(&format!("gh api repos/acme/skills/tarball/{SKILLS_COMMIT}")));
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn skills_in_place_as_the_settings_name_them_need_force_for_the_same_release() {
+    let (r, l, h) = host();
+    with_skills_repo(&l, &h);
+    std::fs::create_dir_all(l.skills()).unwrap();
+    std::fs::write(
+        l.skills().join("REPOS"),
+        format!("acme/skills {SKILLS_COMMIT} v1.0.0 deploy review\n"),
+    )
+    .unwrap();
+    let same = format!("v{}", industry::host::release::version());
+    let e = run(&h, &l, Some(&same), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("--force"), "{e}");
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn a_failed_check_puts_the_repositories_skills_of_before_back() {
+    let (r, l, h) = host();
+    with_the_chat(&l);
+    with_skills_repo(&l, &h);
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    let (_, skills, _) = paths(&l);
+    let calls = h.calls.borrow();
+    let at = |line: &str| {
+        calls
+            .iter()
+            .position(|c| c == line)
+            .unwrap_or_else(|| panic!("{line}: {calls:#?}"))
+    };
+    // skills.prev holds the whole directory, the repositories' skills and
+    // their record among it.
+    assert!(at(&format!("cp -a {skills} {skills}.prev")) < at(&format!("rm -rf {skills}")));
+    let record = calls
+        .iter()
+        .position(|c| c.ends_with(&format!("{skills}/REPOS")))
+        .unwrap();
+    let back = calls
+        .iter()
+        .rposition(|c| c == &format!("cp -a {skills}.prev {skills}"))
+        .unwrap();
+    assert!(record < back);
+    drop(calls);
+    std::fs::remove_dir_all(r).unwrap();
+}

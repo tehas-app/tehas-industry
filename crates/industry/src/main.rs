@@ -1475,7 +1475,10 @@ fn pass_through(
 
 /// What `industry status --state DIR --json` prints.
 fn status_json(state: &Path) -> Result<String, String> {
-    industry::load_status(state).map(|snapshot| json_value(&snapshot, None))
+    industry::load_status(state).map(|mut snapshot| {
+        snapshot.set_skill_repos(&industry::host::layout::Layout::system().skills());
+        json_value(&snapshot, None)
+    })
 }
 
 /// What the gate's `usage --json <project>` prints, of `name` alone. A
@@ -1570,13 +1573,16 @@ fn edit_settings(edit: &Edit, repo: &Path, change: &industry::edit::FactoryChang
 /// snapshot, the day and the hour of the totals are one instant. The two
 /// views are put together here, so `status` stays the snapshot's own view.
 fn status(state: &Path, records: Option<&Path>, json: bool) -> ExitCode {
-    let snapshot = match industry::load_status(state) {
+    let mut snapshot = match industry::load_status(state) {
         Ok(s) => s,
         Err(e) => {
             log(&e);
             return ExitCode::from(1);
         }
     };
+    // The host's own record of what is installed, which the loop does not
+    // keep: on a machine that is no host there is none, and nothing shows.
+    snapshot.set_skill_repos(&industry::host::layout::Layout::system().skills());
     let t = now();
     let stamp = match utc_of(t) {
         Ok(stamp) => stamp,

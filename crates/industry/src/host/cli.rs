@@ -16,6 +16,7 @@ use super::preflight;
 use super::prompt::{Never, Terminal};
 use super::release;
 use super::settings_phase::{self, Needs};
+use super::skill_repos;
 use super::upgrade;
 use crate::create::{Runner, System, run_steps};
 
@@ -338,6 +339,7 @@ fn init(args: &[String]) -> Option<ExitCode> {
     match done {
         Ok(Outcome::Done) => {
             say("this host is set up");
+            skills_waiting(&l);
             code(0)
         }
         Ok(Outcome::Waiting(needs)) => {
@@ -352,6 +354,22 @@ fn init(args: &[String]) -> Option<ExitCode> {
             e.lines().for_each(say);
             code(1)
         }
+    }
+}
+
+/// Says so when the settings name skills repositories the host does not
+/// have in place: `bootstrap` installs the release's skills before the host
+/// has its settings, and `upgrade` is what fetches the others.
+fn skills_waiting(l: &Layout) {
+    let Ok(Some(a)) = answers::load(l) else {
+        return;
+    };
+    let Ok(s) = settings_phase::load(&settings_phase::settings_dir(l, &a)) else {
+        return;
+    };
+    if skill_repos::pending(&s.skills, &skill_repos::installed(&l.skills())) {
+        say("the skills repositories of the settings are not in place: \
+             sudo industry upgrade fetches them and puts them there");
     }
 }
 
