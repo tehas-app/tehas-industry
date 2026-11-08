@@ -9,6 +9,16 @@
 //! error or output that does not read each stop it before it reports
 //! anything. A lockfile the scanner does not read is reported by name as
 //! not covered.
+//!
+//! Reach (#678): for a target with a `Cargo.lock`, the scanner's call
+//! analysis builds the target, `build.rs` and all, so the build runs in
+//! the sandbox too, offline, from the crates the sync fetched for that tag
+//! ([`crate::crates`]). The scan checks out the whole tree at the tag for
+//! it. No toolchain, no crates fetched for the tag, or a build that failed
+//! or could not be read leaves every Rust candidate's reach unknown, and
+//! the report says why. It is never not reached then. Nor is it for a
+//! workspace with no binary, or one the scan cannot tell has one
+//! ([`crate::binaries`]): the analysis then saw only libraries.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -20,8 +30,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use serde::Serialize;
 
 use crate::copy::Copy;
+use crate::crates::{self, Fetched};
 use crate::sandbox::{NOT_MADE, Run, Sandbox};
-use crate::{Binary, Candidate, MAX_AGE, output, parse, sha256_hex};
+use crate::{Binary, Candidate, MAX_AGE, Reach, output, parse, sha256_hex};
 
 /// The lockfiles looked for, by file name. The scanner reads all of them
 /// but `bun.lockb`, Bun's old binary one, which is then not covered.
@@ -35,6 +46,33 @@ pub const LOCKFILES: [&str; 7] = [
     "pnpm-lock.yaml",
 ];
 
+/// The lockfiles the scanner does not read, by file name. They are not
+/// given to it, and are reported as not covered.
+pub const UNREAD: [&str; 1] = ["bun.lockb"];
+
+/// The flags of the build the call analysis makes: OSV-Scanner v2.7.0's
+/// own (`RustFlagsEnv` in `internal/sourceanalysis/rust.go`) but `-Clto`,
+/// then legacy symbol mangling. They go in `CARGO_ENCODED_RUSTFLAGS`,
+/// which cargo reads before the scanner's `RUSTFLAGS`. Check them when the
+/// scanner's pin changes.
+///
+/// - Its analysis matches function names in the legacy form. With the v0
+///   mangling of current toolchains it misses every method of a generic
+///   type, and would say not reached for code that is called.
+/// - `-Clto` stops the build of any dependency that is also a dylib
+///   ("lto can only be run for executables..."). Without it the programs
+///   keep more functions, so the analysis finds more called: it errs
+///   towards reached.
+pub const RUSTFLAGS: [&str; 7] = [
+    "-Copt-level=3",
+    "-Cdebuginfo=1",
+    "-Cembed-bitcode=yes",
+    "-Ccodegen-units=1",
+    "-Cstrip=none",
+    "-Zunstable-options",
+    "-Csymbol-mangling-version=legacy",
+];
+
 /// What a scan needs besides the target.
 pub struct Options {
     /// The patrol's folder, which holds the copy.
@@ -43,6 +81,8 @@ pub struct Options {
     pub sandbox: Sandbox,
     /// Seconds since the epoch.
     pub now: i64,
+    /// The Rust toolchain's folder, `[patrol] toolchain`.
+    pub toolchain: Option<PathBuf>,
 }
 
 /// What a scan found, when it could look.
@@ -58,6 +98,9 @@ pub struct Report {
     /// The lockfiles found that the scanner did not read.
     pub not_covered: Vec<String>,
     pub candidates: Vec<Candidate>,
+    /// Why the Rust candidates' reach is unknown, when the call analysis
+    /// did not run or its result cannot be trusted.
+    pub reach_note: Option<String>,
     /// Every package the scanner read, for the record (`industry-patrol
     /// done`); left out of the JSON, which the session reads.
     #[serde(skip)]
@@ -70,8 +113,24 @@ pub struct Lockfile {
     pub sha256: String,
 }
 
-/// Removes the scan's folder when dropped.
-struct Work(PathBuf);
+/// Removes a scan's or a fetch's folder when dropped.
+pub(crate) struct Work(pub(crate) PathBuf);
+
+impl Work {
+    /// A new folder of `kind` in the patrol's folder, which the sandbox's
+    /// user may read through its group: not in the caller's temporary
+    /// folder, which it may not.
+    pub(crate) fn new(dir: &Path, kind: &str, now: i64) -> Work {
+        static RUNS: AtomicU32 = AtomicU32::new(0);
+        let w = Work(dir.join("work").join(format!(
+            "{kind}-{}-{now}-{}",
+            std::process::id(),
+            RUNS.fetch_add(1, Ordering::SeqCst)
+        )));
+        let _ = std::fs::remove_dir_all(&w.0);
+        w
+    }
+}
 
 impl Drop for Work {
     fn drop(&mut self) {
@@ -93,80 +152,94 @@ pub fn scan(target: &str, clone: &Path, o: &Options) -> Result<Report, String> {
     }
     let kev = copy.kev()?;
 
-    let tags = git(clone, &["tag", "--list"])?;
-    let tags: Vec<&str> = tags.lines().collect();
-    let reference = match newest_release(&tags) {
-        Some(t) => t,
-        None => default_branch(clone),
-    };
-    let commit = git(
-        clone,
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("{reference}^{{commit}}"),
-        ],
-    )
-    .map_err(|_| format!("{}: no commit at {reference}", clone.display()))?
-    .trim()
-    .to_owned();
-    let tree = git(clone, &["ls-tree", "-r", "-z", "--name-only", &commit])?;
-    let paths: Vec<&str> = tree.split('\0').filter(|p| !p.is_empty()).collect();
-    let found = lockfiles(&paths);
+    let (reference, commit) = resolve(clone)?;
+    let paths = tree(clone, &commit)?;
+    let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let found = lockfiles(&refs);
     if found.is_empty() {
         return Err(format!(
             "{target} has no lockfile at {reference}; it cannot be patrolled"
         ));
     }
+    let given: Vec<&String> = found.iter().filter(|p| !unread(p)).collect();
+    if given.is_empty() {
+        return Err(format!(
+            "the scanner read none of {target}'s lockfiles ({})",
+            found.join(", ")
+        ));
+    }
 
-    // In the patrol's folder, which the sandbox's user may read through
-    // its group: not in the caller's temporary folder, which it may not.
-    static RUNS: AtomicU32 = AtomicU32::new(0);
-    let work = Work(o.dir.join("work").join(format!(
-        "scan-{}-{}-{}",
-        std::process::id(),
-        o.now,
-        RUNS.fetch_add(1, Ordering::SeqCst)
-    )));
-    let _ = std::fs::remove_dir_all(&work.0);
+    let work = Work::new(&o.dir, "scan", o.now);
     let src = work.0.join("src");
+    let cargo: Vec<&str> = given
+        .iter()
+        .map(|p| p.as_str())
+        .filter(|p| is_cargo_lock(p))
+        .collect();
+    let plan = if cargo.is_empty() {
+        None
+    } else {
+        Some(plan(target, &commit, o))
+    };
+    let build = match &plan {
+        Some(Ok((bin, fetched))) => {
+            checkout(clone, &commit, &src)?;
+            Some(prepare(&work.0, &src, &cargo, bin.clone(), fetched)?)
+        }
+        _ => None,
+    };
     let mut hashes = Vec::new();
     for path in &found {
         let bytes = blob(clone, &commit, path)?;
-        let at = src.join(path);
-        if let Some(parent) = at.parent() {
-            readable_dir(parent)?;
+        if build.is_none() {
+            let at = src.join(path);
+            if let Some(parent) = at.parent() {
+                readable_dir(parent)?;
+            }
+            std::fs::write(&at, &bytes).map_err(|e| format!("{}: {e}", at.display()))?;
+            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o640))
+                .map_err(|e| format!("{}: {e}", at.display()))?;
         }
-        std::fs::write(&at, &bytes).map_err(|e| format!("{}: {e}", at.display()))?;
-        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o640))
-            .map_err(|e| format!("{}: {e}", at.display()))?;
         hashes.push((path.clone(), sha256_hex(&bytes)));
     }
 
     let db = copy.db();
+    let mut args: Vec<OsString> = [
+        "scan",
+        "source",
+        "--offline",
+        "--all-packages",
+        "--format",
+        "json",
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
+    let mut env = vec![(
+        "OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY",
+        db.clone().into_os_string(),
+    )];
+    if let Some(b) = &build {
+        args.push("--call-analysis=rust".into());
+        env.extend(b.env());
+    }
+    for p in &given {
+        args.push("-L".into());
+        args.push(src.join(p).into_os_string());
+    }
     let run = Run {
         program: &o.scanner.path,
-        args: [
-            "scan",
-            "source",
-            "--offline",
-            "--all-packages",
-            "--format",
-            "json",
-            "--recursive",
-        ]
-        .into_iter()
-        .map(OsString::from)
-        .chain([src.clone().into_os_string()])
-        .collect(),
-        env: vec![(
-            "OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY",
-            db.clone().into_os_string(),
-        )],
+        args,
+        env,
+        path: build.as_ref().map(|b| b.bin.as_path()),
     };
-    let out = output(&mut o.sandbox.command(&run))
-        .map_err(|e| format!("the sandbox cannot be made: {e}"))?;
+    let out = output(&mut o.sandbox.command(&run));
+    if let Some(b) = &build {
+        // What the build wrote is the sandbox user's: only it can remove
+        // it. A cleanup that fails leaves the folder, never a wrong result.
+        let _ = output(&mut o.sandbox.command(&b.cleanup()));
+    }
+    let out = out.map_err(|e| format!("the sandbox cannot be made: {e}"))?;
     let last = |b: &[u8]| {
         String::from_utf8_lossy(b)
             .lines()
@@ -203,11 +276,47 @@ pub fn scan(target: &str, clone: &Path, o: &Options) -> Result<Report, String> {
             found.join(", ")
         ));
     }
+    let mut reach_note = match plan {
+        None => None,
+        Some(Err(why)) => Some(why),
+        Some(Ok(_)) => build_trouble(&String::from_utf8_lossy(&out.stderr)),
+    };
+    // Not reached holds only for a workspace whose analysis covered a
+    // binary: a library's callers reach it through its public API, which
+    // the analysis does not see.
+    let mut with_binary = BTreeSet::new();
+    if build.is_some() && reach_note.is_none() {
+        let mut why = Vec::new();
+        for lock in &cargo {
+            let dir = src.join(lock);
+            let dir = dir.parent().unwrap_or(&src);
+            match crate::binaries::has_binary(dir) {
+                Ok(true) => {
+                    with_binary.insert((*lock).to_owned());
+                }
+                Ok(false) => why.push(format!(
+                    "{lock}: the workspace has no binary, and a library's callers can reach what it does not call"
+                )),
+                Err(e) => why.push(format!(
+                    "{lock}: cannot tell whether the workspace has a binary: {}",
+                    e.replace(&prefix, "")
+                )),
+            }
+        }
+        if !why.is_empty() {
+            reach_note = Some(why.join("; "));
+        }
+    }
     let mut candidates = parsed.candidates;
     for c in &mut candidates {
         c.lockfile = rel(&c.lockfile);
         c.severity_inputs.kev =
             kev.contains(&c.advisory) || c.aliases.iter().any(|a| kev.contains(a));
+        // Without an analysis that ran whole and covered a binary of this
+        // candidate's workspace, nothing is not reached.
+        if c.reach == Reach::NotReached && !with_binary.contains(&c.lockfile) {
+            c.reach = Reach::Unknown;
+        }
     }
     Ok(Report {
         target: target.to_owned(),
@@ -220,8 +329,219 @@ pub fn scan(target: &str, clone: &Path, o: &Options) -> Result<Report, String> {
             .collect(),
         not_covered: not_covered.into_iter().map(|(p, _)| p).collect(),
         candidates,
+        reach_note,
         packages: parsed.packages,
     })
+}
+
+/// What the build for the call analysis is given.
+struct Build {
+    /// The toolchain's `bin`, first on PATH.
+    bin: PathBuf,
+    /// A CARGO_HOME of the scan's own: the build takes cargo's locks in it.
+    cargo_home: PathBuf,
+    /// The folders the sandbox's user may write: the cargo home and each
+    /// workspace's `target`.
+    writable: Vec<PathBuf>,
+}
+
+impl Build {
+    /// The build's variables. They reach cargo through the scanner, which
+    /// passes its environment on.
+    fn env(&self) -> Vec<(&'static str, OsString)> {
+        vec![
+            ("CARGO_HOME", self.cargo_home.clone().into_os_string()),
+            ("CARGO_NET_OFFLINE", "true".into()),
+            ("CARGO_ENCODED_RUSTFLAGS", RUSTFLAGS.join("\x1f").into()),
+            // Lets a stable rustc take the legacy mangling flag.
+            ("RUSTC_BOOTSTRAP", "1".into()),
+        ]
+    }
+
+    /// Removes, as the sandbox's user, what the build wrote.
+    fn cleanup(&self) -> Run<'static> {
+        let mut args: Vec<OsString> = self
+            .writable
+            .iter()
+            .map(|p| p.clone().into_os_string())
+            .collect();
+        args.extend(["-mindepth", "1", "-delete"].map(OsString::from));
+        Run {
+            program: Path::new("/usr/bin/find"),
+            args,
+            env: Vec::new(),
+            path: None,
+        }
+    }
+}
+
+/// The toolchain's `bin` and the crates fetched for `commit`, or why the
+/// build cannot run.
+fn plan(target: &str, commit: &str, o: &Options) -> Result<(PathBuf, Fetched), String> {
+    let toolchain = o
+        .toolchain
+        .as_deref()
+        .ok_or("no Rust toolchain: [patrol] toolchain is not set in industry.toml")?;
+    let bin = toolchain.join("bin");
+    for p in ["cargo", "rustc"] {
+        if !bin.join(p).is_file() {
+            return Err(format!(
+                "no Rust toolchain: {} is missing",
+                bin.join(p).display()
+            ));
+        }
+    }
+    let short = commit.get(..12).unwrap_or(commit);
+    let sync = format!("run industry-patrol sync --target {target} --clone DIR");
+    match crates::fetched(&o.dir, target)? {
+        Some(f) if f.commit == commit => Ok((bin, f)),
+        Some(f) => Err(format!(
+            "the crates were fetched for {}, not {short}: {sync}",
+            f.commit.get(..12).unwrap_or(&f.commit)
+        )),
+        None => Err(format!("no crates fetched for {target}: {sync}")),
+    }
+}
+
+/// The cargo home and the `target` folders of a build in `work`.
+fn prepare(
+    work: &Path,
+    src: &Path,
+    cargo: &[&str],
+    bin: PathBuf,
+    fetched: &Fetched,
+) -> Result<Build, String> {
+    let cargo_home = work.join("cargo");
+    let mut writable = vec![cargo_home.clone()];
+    for lock in cargo {
+        let dir = Path::new(lock).parent().unwrap_or(Path::new(""));
+        writable.push(src.join(dir).join("target"));
+    }
+    for w in &writable {
+        std::fs::create_dir(w).map_err(|e| format!("{}: {e}", w.display()))?;
+        std::fs::set_permissions(w, std::fs::Permissions::from_mode(0o2770))
+            .map_err(|e| format!("{}: {e}", w.display()))?;
+    }
+    let config = cargo_home.join("config.toml");
+    std::fs::write(&config, &fetched.config).map_err(|e| format!("{}: {e}", config.display()))?;
+    std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o640))
+        .map_err(|e| format!("{}: {e}", config.display()))?;
+    Ok(Build {
+        bin,
+        cargo_home,
+        writable,
+    })
+}
+
+/// Why the call analysis cannot be trusted, from what the scanner wrote
+/// on its error output: the build failed, or a program it made could not
+/// be read, whose calls would then be missed. None when neither.
+pub fn build_trouble(stderr: &str) -> Option<String> {
+    let line = |needle: &str| stderr.lines().find(|l| l.contains(needle));
+    if line("failed to build cargo/rust project").is_some() {
+        let why = line("error: ")
+            .or_else(|| line("failed to build cargo/rust project"))
+            .unwrap_or("")
+            .trim();
+        return Some(format!("the build failed: {why}"));
+    }
+    line("failed to analyse '")
+        .or_else(|| line("failed to read binary '"))
+        .map(|l| format!("a program the build made could not be read: {}", l.trim()))
+}
+
+/// The tag a scan reads, the newest release (the default branch when there
+/// is none), and its commit.
+pub fn resolve(clone: &Path) -> Result<(String, String), String> {
+    let tags = git(clone, &["tag", "--list"])?;
+    let tags: Vec<&str> = tags.lines().collect();
+    let reference = match newest_release(&tags) {
+        Some(t) => t,
+        None => default_branch(clone),
+    };
+    let commit = git(
+        clone,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{reference}^{{commit}}"),
+        ],
+    )
+    .map_err(|_| format!("{}: no commit at {reference}", clone.display()))?
+    .trim()
+    .to_owned();
+    Ok((reference, commit))
+}
+
+/// The paths of the files at `commit`.
+pub fn tree(clone: &Path, commit: &str) -> Result<Vec<String>, String> {
+    let tree = git(clone, &["ls-tree", "-r", "-z", "--name-only", commit])?;
+    Ok(tree
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+/// Whether the scanner leaves a lockfile unread.
+pub fn unread(path: &str) -> bool {
+    Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| UNREAD.contains(&n))
+}
+
+/// Whether a lockfile is Cargo's.
+pub fn is_cargo_lock(path: &str) -> bool {
+    Path::new(path)
+        .file_name()
+        .is_some_and(|n| n == "Cargo.lock")
+}
+
+/// Writes the files at `commit` into `to`, which must not exist, without
+/// writing in the clone: the index is a file of its own beside `to`. The
+/// files are made readable by their group, the sandbox's user.
+pub fn checkout(clone: &Path, commit: &str, to: &Path) -> Result<(), String> {
+    let mut index = to.as_os_str().to_owned();
+    index.push(".index");
+    let index = PathBuf::from(index);
+    if let Some(parent) = to.parent() {
+        readable_dir(parent)?;
+    }
+    let env = [("GIT_INDEX_FILE", index.as_os_str())];
+    git_env(clone, &["read-tree", commit], &env)?;
+    let mut prefix = to.as_os_str().to_owned();
+    prefix.push("/");
+    let prefix = format!("--prefix={}", prefix.to_string_lossy());
+    let done = git_env(clone, &["checkout-index", "--all", &prefix], &env);
+    let _ = std::fs::remove_file(&index);
+    done?;
+    group_readable(to)
+}
+
+/// Gives the group read on every file and folder under `at`, and search
+/// on folders and programs, and takes everything from others.
+pub fn group_readable(at: &Path) -> Result<(), String> {
+    let m = std::fs::symlink_metadata(at).map_err(|e| format!("{}: {e}", at.display()))?;
+    if m.file_type().is_symlink() {
+        return Ok(());
+    }
+    let mode = m.permissions().mode() & 0o7777;
+    let x = if m.is_dir() || mode & 0o100 != 0 {
+        0o050
+    } else {
+        0o040
+    };
+    std::fs::set_permissions(at, std::fs::Permissions::from_mode((mode | x) & !0o007))
+        .map_err(|e| format!("{}: {e}", at.display()))?;
+    if m.is_dir() {
+        for e in std::fs::read_dir(at).map_err(|e| format!("{}: {e}", at.display()))? {
+            let e = e.map_err(|e| format!("{}: {e}", at.display()))?;
+            group_readable(&e.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// The newest release tag: `vX.Y.Z` or `X.Y.Z`, pre-releases left out.
@@ -261,7 +581,7 @@ pub fn lockfiles(paths: &[&str]) -> Vec<String> {
 
 /// Makes `dir` and the folders above it that are missing, each readable
 /// by its group: the sandbox's user reads through it.
-fn readable_dir(dir: &Path) -> Result<(), String> {
+pub(crate) fn readable_dir(dir: &Path) -> Result<(), String> {
     if dir.is_dir() {
         return Ok(());
     }
@@ -304,13 +624,22 @@ pub(crate) fn blob(clone: &Path, commit: &str, path: &str) -> Result<Vec<u8>, St
 
 /// git, reading the clone only.
 fn git_bytes(clone: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    git_env(clone, args, &[])
+}
+
+fn git_env(
+    clone: &Path,
+    args: &[&str],
+    env: &[(&str, &std::ffi::OsStr)],
+) -> Result<Vec<u8>, String> {
     let out = output(
         Command::new("git")
             .arg("-C")
             .arg(clone)
             .args(args)
             .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_OPTIONAL_LOCKS", "0"),
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .envs(env.iter().copied()),
     )
     .map_err(|e| format!("git: {e}"))?;
     if !out.status.success() {

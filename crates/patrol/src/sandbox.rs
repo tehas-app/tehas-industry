@@ -15,7 +15,10 @@
 //! 2. Over the places anyone may write ([`SHARED`]), an empty read-only
 //!    tmpfs. Over [`USER`]'s home, a fresh tmpfs it owns: the scratch.
 //! 3. `setpriv` to [`USER`], with no capabilities and no way to gain any,
-//!    then `env -i` with the four variables, then the scanner.
+//!    then `env -i` with PATH, HOME, TMPDIR and the variables the caller
+//!    named, then the scanner. PATH is the system's, after the one folder
+//!    the caller may put first: a Rust toolchain's, for the build the
+//!    scanner's call analysis makes.
 //!
 //! Nothing the caller names runs before the drop to [`USER`]. The inputs
 //! are read-only because they are the workshop user's files, which
@@ -59,6 +62,19 @@ pub const NOT_MADE: u8 = 125;
 /// The variables the sandbox sets itself.
 const OWN: [&str; 3] = ["PATH", "HOME", "TMPDIR"];
 
+/// PATH inside: `first`, when given, before the system's.
+pub fn path(first: Option<&Path>) -> OsString {
+    match first {
+        Some(dir) => {
+            let mut p = dir.as_os_str().to_owned();
+            p.push(":");
+            p.push(PATH);
+            p
+        }
+        None => PATH.into(),
+    }
+}
+
 /// The sudoers drop-in that lets `user`, the workshop's user, start the
 /// sandbox, and nothing else.
 pub fn sudoers(user: &str) -> String {
@@ -84,6 +100,8 @@ pub struct Run<'a> {
     pub args: Vec<OsString>,
     /// Its environment beside PATH, HOME and TMPDIR.
     pub env: Vec<(&'static str, OsString)>,
+    /// A folder put before the system's on PATH.
+    pub path: Option<&'a Path>,
 }
 
 fn assign(k: &str, v: &OsStr) -> OsString {
@@ -110,6 +128,9 @@ impl Sandbox {
         for (k, v) in &run.env {
             c.arg("--env").arg(assign(k, v));
         }
+        if let Some(p) = run.path {
+            c.arg("--path").arg(p);
+        }
         c.arg("--").arg(run.program).args(&run.args);
         c.env_clear().env("PATH", PATH).stdin(Stdio::null());
         c
@@ -120,16 +141,21 @@ impl Sandbox {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Spec {
     pub env: Vec<(String, String)>,
+    /// The folder put before the system's on PATH.
+    pub path: Option<PathBuf>,
     pub program: PathBuf,
     pub args: Vec<OsString>,
 }
 
 impl Spec {
-    /// `[--env NAME=VALUE]... -- PROGRAM [ARG]...`. A name that is not
-    /// upper case letters, digits and `_`, or is one the sandbox sets, and
-    /// a program that is not an absolute path or has a `=`, are refused.
+    /// `[--env NAME=VALUE]... [--path DIR] -- PROGRAM [ARG]...`. A name
+    /// that is not upper case letters, digits and `_`, or is one the
+    /// sandbox sets, a second `--path` or one that is not an absolute path
+    /// without `:`, and a program that is not an absolute path or has a
+    /// `=`, are refused.
     pub fn parse(args: &[OsString]) -> Result<Spec, String> {
         let mut env = Vec::new();
+        let mut path = None;
         let mut it = args.iter();
         loop {
             match it.next().map(|a| a.to_str()) {
@@ -143,6 +169,19 @@ impl Spec {
                         return Err(format!("--env {name}: not a name the sandbox passes"));
                     }
                     env.push((name.to_owned(), value.to_owned()));
+                }
+                Some(Some("--path")) => {
+                    let dir = PathBuf::from(it.next().ok_or("--path needs a folder")?);
+                    if path.is_some()
+                        || !dir.is_absolute()
+                        || dir.as_os_str().as_encoded_bytes().contains(&b':')
+                    {
+                        return Err(format!(
+                            "--path {}: one absolute path without :",
+                            dir.display()
+                        ));
+                    }
+                    path = Some(dir);
                 }
                 Some(Some("--")) => break,
                 Some(a) => {
@@ -163,6 +202,7 @@ impl Spec {
         }
         Ok(Spec {
             env,
+            path,
             program,
             args: it.cloned().collect(),
         })
@@ -172,6 +212,9 @@ impl Spec {
         let mut out = Vec::new();
         for (k, v) in &self.env {
             out.extend([OsString::from("--env"), assign(k, OsStr::new(v))]);
+        }
+        if let Some(p) = &self.path {
+            out.extend([OsString::from("--path"), p.clone().into_os_string()]);
         }
         out.push("--".into());
         out.push(self.program.clone().into_os_string());
@@ -230,8 +273,8 @@ pub fn mounts(exists: impl Fn(&Path) -> bool, owner: (u32, u32)) -> Vec<Vec<OsSt
     out
 }
 
-/// Step 3: the drop to `owner`, then the run in `scratch` with only the
-/// four variables. setpriv itself runs with an empty environment, so
+/// Step 3: the drop to `owner`, then the run in `scratch` with only
+/// PATH, HOME, TMPDIR and the variables asked for. setpriv itself runs with an empty environment, so
 /// nothing the caller passed reaches a program that runs as root.
 pub fn run(spec: &Spec, owner: (u32, u32), scratch: &Path) -> Command {
     let mut c = Command::new(SETPRIV);
@@ -247,7 +290,7 @@ pub fn run(spec: &Spec, owner: (u32, u32), scratch: &Path) -> Command {
             ENV,
             "-i",
         ])
-        .arg(assign("PATH", OsStr::new(PATH)))
+        .arg(assign("PATH", &path(spec.path.as_deref())))
         .arg(assign("HOME", scratch.join("home").as_os_str()))
         .arg(assign("TMPDIR", scratch.join("tmp").as_os_str()));
     for (k, v) in &spec.env {
