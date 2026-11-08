@@ -1,5 +1,6 @@
-//! One scan, end to end, with a stand-in scanner and a stand-in sandbox that
-//! only runs what it is given. Every way it can fail stops it before it
+//! One scan, end to end, with a stand-in scanner and a stand-in for sudo
+//! and the sandbox, which keeps how it was called and runs what it is
+//! given with the environment the sandbox gives. Every way it can fail stops it before it
 //! reports anything.
 
 mod common;
@@ -8,16 +9,29 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use common::{NOW, synced};
-use patrol::sandbox::Sandbox;
+use patrol::sandbox::{self, Sandbox};
 use patrol::scan::{self, Options, lockfiles, newest_release};
 use patrol::{Binary, MAX_AGE, sha256_hex};
 use testing::TestDir;
 
 const OUTPUT: &str = include_str!("fixtures/osv-scanner-output.json");
 
-/// Runs what follows `--`, with the environment it was given: the shell's
-/// own PWD is taken out again, as bubblewrap adds none.
-const PASS_THROUGH: &str = "#!/bin/sh\nunset PWD OLDPWD\nwhile [ \"$#\" -gt 0 ] && [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n";
+/// sudo and the sandbox: it keeps its arguments and environment, then runs
+/// the program with PATH, HOME and TMPDIR in a scratch folder beside it,
+/// and the variables given with --env.
+const SANDBOX: &str = r#"#!/bin/sh
+d=$(dirname "$0")
+mkdir -p "$d/kept" "$d/scratch/home" "$d/scratch/tmp"
+printf '%s\n' "$@" > "$d/kept/sudo"
+tr '\0' '\n' < /proc/$$/environ | grep -v '^PWD=\|^OLDPWD=\|^SHLVL=\|^_=' > "$d/kept/sudo-env"
+[ "$1" = -n ] && [ "$3" = sandbox ] || { echo "sandbox: called as $*" >&2; exit 125; }
+shift 3
+vars=""
+while [ "$1" = --env ]; do vars="$vars $2"; shift 2; done
+[ "$1" = -- ] || { echo "sandbox: no --" >&2; exit 125; }
+shift
+exec env -i PATH=/usr/bin:/bin HOME="$d/scratch/home" TMPDIR="$d/scratch/tmp" $vars "$@"
+"#;
 
 struct Setup {
     dir: TestDir,
@@ -32,7 +46,7 @@ impl Setup {
         std::fs::create_dir_all(&clone).unwrap();
         git(&clone, &["init", "-q", "-b", "main"]);
         synced(&dir.join("patrol"), NOW - 3600);
-        testing::write_exe(&dir.join("sandbox"), PASS_THROUGH);
+        testing::write_exe(&dir.join("sandbox"), SANDBOX);
         let scanner = dir.join("patrol/bin/osv-scanner");
         let s = Setup {
             dir,
@@ -82,8 +96,8 @@ impl Setup {
                 sha256: patrol::sha256_file(&self.scanner).unwrap(),
             },
             sandbox: Sandbox {
-                program: self.dir.join("sandbox"),
-                hide: Vec::new(),
+                sudo: self.dir.join("sandbox"),
+                program: PathBuf::from(sandbox::PROGRAM),
             },
             now: NOW,
         }
@@ -317,9 +331,34 @@ fn the_scan_environment_is_empty() {
             "--recursive"
         ]
     );
-    // The scan's own folder, gone once the scan is done.
+    // The scan's own folder in the patrol's, which the sandbox's user may
+    // read, gone once the scan is done.
+    assert!(
+        args[7].starts_with(&s.dir.join("patrol/work/scan-").display().to_string()),
+        "{}",
+        args[7]
+    );
     assert!(args[7].ends_with("/src"));
     assert!(!Path::new(args[7]).exists());
+
+    // sudo is asked for the one rule, with nothing of the caller's.
+    let sudo = std::fs::read_to_string(s.dir.join("kept/sudo")).unwrap();
+    let sudo: Vec<&str> = sudo.lines().collect();
+    let db = s.dir.join("patrol/copy/osv").display().to_string();
+    assert_eq!(
+        sudo[..7],
+        [
+            "-n",
+            sandbox::PROGRAM,
+            "sandbox",
+            "--env",
+            &format!("OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY={db}"),
+            "--",
+            &s.scanner.display().to_string(),
+        ]
+    );
+    let sudo_env = std::fs::read_to_string(s.dir.join("kept/sudo-env")).unwrap();
+    assert_eq!(sudo_env.trim(), "PATH=/usr/bin:/bin");
 }
 
 #[test]
@@ -405,59 +444,26 @@ fn a_sandbox_that_cannot_be_made_stops_the_scan() {
     let s = Setup::new();
     s.commit(&LOCKS, Some("v1.0.0"));
     let mut o = s.options();
-    o.sandbox.program = s.dir.join("no-such-sandbox");
+    o.sandbox.sudo = s.dir.join("no-such-sudo");
     let why = scan::scan("tehas/tools", &s.clone, &o).unwrap_err();
     assert!(why.contains("the sandbox cannot be made"), "{why}");
 
-    // bubblewrap that cannot make its namespaces exits 1 with nothing on
-    // its output, which is not "nothing found".
     testing::write_exe(
         &s.dir.join("sandbox"),
-        "#!/bin/sh\necho 'bwrap: setting up uid map: Permission denied' >&2\nexit 1\n",
+        "#!/bin/sh\necho 'industry-patrol sandbox: the sandbox cannot be made: mount /tmp: permission denied' >&2\nexit 125\n",
+    );
+    let why = scan::scan("tehas/tools", &s.clone, &s.options()).unwrap_err();
+    assert!(why.starts_with("the sandbox cannot be made"), "{why}");
+    assert!(why.contains("mount /tmp"), "{why}");
+
+    // sudo without the rule exits 1 with nothing on its output, which is
+    // not "nothing found".
+    testing::write_exe(
+        &s.dir.join("sandbox"),
+        "#!/bin/sh\necho 'sudo: a password is required' >&2\nexit 1\n",
     );
     let why = scan::scan("tehas/tools", &s.clone, &s.options()).unwrap_err();
     assert!(why.contains("does not read"), "{why}");
-    assert!(why.contains("uid map"), "{why}");
+    assert!(why.contains("a password is required"), "{why}");
     assert!(!s.ran());
-}
-
-#[test]
-fn the_sandbox_hides_before_it_shows_the_inputs() {
-    let d = TestDir::new("patrol-sandbox");
-    let hidden = d.join("home");
-    std::fs::create_dir_all(&hidden).unwrap();
-    let sb = Sandbox {
-        program: PathBuf::from("/usr/bin/bwrap"),
-        hide: vec![hidden.clone(), d.join("not-there")],
-    };
-    let input = hidden.join("work/src");
-    let scratch = d.join("scratch");
-    let run = patrol::sandbox::Run {
-        program: Path::new("/usr/bin/true"),
-        args: vec!["x".into()],
-        read_only: vec![&input],
-        scratch: &scratch,
-        env: vec![("OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY", "/db".into())],
-    };
-    let c = sb.command(&run);
-    let args: Vec<String> = c
-        .get_args()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
-    let at = |s: &str| args.iter().position(|a| a == s).unwrap();
-    assert!(args.starts_with(&["--unshare-all".to_owned()]), "{args:?}");
-    assert!(args.contains(&"--die-with-parent".to_owned()));
-    let hide = args
-        .iter()
-        .position(|a| *a == hidden.display().to_string())
-        .unwrap();
-    assert_eq!(args[hide - 1], "--tmpfs");
-    assert!(!args.contains(&d.join("not-there").display().to_string()));
-    assert!(hide < at("--ro-bind") || args[at("--ro-bind") + 1] == "/");
-    let shown = args
-        .iter()
-        .position(|a| *a == input.display().to_string())
-        .unwrap();
-    assert!(shown > hide, "{args:?}");
-    assert_eq!(&args[at("--") + 1..], ["/usr/bin/true", "x"]);
 }

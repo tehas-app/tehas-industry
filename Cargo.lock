@@ -680,6 +680,7 @@ dependencies = [
  "github-app",
  "millwright",
  "minisign-verify",
+ "patrol",
  "queue",
  "remanufacture",
  "rpassword",

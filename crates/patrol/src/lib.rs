@@ -26,8 +26,11 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 /// The patrol's folder in the workshop's container: the copy, the pinned
-/// binaries and, later, the record. One per industry host.
-pub const DIR: &str = "/var/lib/industry-workshop/patrol";
+/// binaries and, later, the record. One per industry host. It is the
+/// workshop user's, and its group is the sandbox's user, which reads the
+/// scanner, the copy and a scan's lockfiles through it. That user cannot
+/// enter the workshop's state, so the folder is not in it.
+pub const DIR: &str = "/var/lib/industry-patrol";
 
 /// The settings clone in the workshop's container, which holds
 /// `industry.toml`.
@@ -79,11 +82,18 @@ pub const VERIFIER: Pin = Pin {
 /// | --- | --- | --- |
 /// | `RUSTSEC-` | RustSec | CC0 |
 /// | `GHSA-` | GitHub Advisory Database | CC-BY 4.0 |
+/// | `MAL-` | OpenSSF Malicious Packages | Apache 2.0 |
 ///
 /// CC-BY 4.0's attribution is the advisory's id and source link, which
-/// every candidate carries. OpenSSF's `MAL-` records stay out until the
-/// owner decides the spec's open question 2.
-pub const ALLOWED: [&str; 2] = ["RUSTSEC-", "GHSA-"];
+/// every candidate carries. Apache 2.0's notice is the source link and
+/// [`NOTICE`], which the sync writes into the copy.
+pub const ALLOWED: [&str; 3] = ["RUSTSEC-", "GHSA-", "MAL-"];
+
+/// The copy's `NOTICE`, for the data under Apache 2.0.
+pub const NOTICE: &str = "This copy holds records of OpenSSF Malicious Packages \
+(https://github.com/ossf/malicious-packages), (c) the OpenSSF Malicious Packages \
+authors, licensed under the Apache License, Version 2.0 \
+(https://www.apache.org/licenses/LICENSE-2.0).\n";
 
 /// The OSV ecosystems of the targets' lockfiles: Cargo, and npm and bun.
 pub const ECOSYSTEMS: [&str; 2] = ["crates.io", "npm"];

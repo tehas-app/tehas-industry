@@ -12,6 +12,7 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -19,7 +20,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use serde::Serialize;
 
 use crate::copy::Copy;
-use crate::sandbox::{Run, Sandbox};
+use crate::sandbox::{NOT_MADE, Run, Sandbox};
 use crate::{Binary, Candidate, MAX_AGE, output, parse, sha256_hex};
 
 /// The lockfiles looked for, by file name. The scanner reads all of them
@@ -115,27 +116,27 @@ pub fn scan(target: &str, clone: &Path, o: &Options) -> Result<Report, String> {
         ));
     }
 
+    // In the patrol's folder, which the sandbox's user may read through
+    // its group: not in the caller's temporary folder, which it may not.
     static RUNS: AtomicU32 = AtomicU32::new(0);
-    let work = Work(std::env::temp_dir().join(format!(
-        "industry-patrol-{}-{}-{}",
+    let work = Work(o.dir.join("work").join(format!(
+        "scan-{}-{}-{}",
         std::process::id(),
         o.now,
         RUNS.fetch_add(1, Ordering::SeqCst)
     )));
     let _ = std::fs::remove_dir_all(&work.0);
     let src = work.0.join("src");
-    let scratch = work.0.join("scratch");
-    for d in [&src, &scratch.join("home"), &scratch.join("tmp")] {
-        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
-    }
     let mut hashes = Vec::new();
     for path in &found {
         let bytes = blob(clone, &commit, path)?;
         let at = src.join(path);
         if let Some(parent) = at.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            readable_dir(parent)?;
         }
         std::fs::write(&at, &bytes).map_err(|e| format!("{}: {e}", at.display()))?;
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o640))
+            .map_err(|e| format!("{}: {e}", at.display()))?;
         hashes.push((path.clone(), sha256_hex(&bytes)));
     }
 
@@ -155,8 +156,6 @@ pub fn scan(target: &str, clone: &Path, o: &Options) -> Result<Report, String> {
         .map(OsString::from)
         .chain([src.clone().into_os_string()])
         .collect(),
-        read_only: vec![&o.scanner.path, &db, &src],
-        scratch: &scratch,
         env: vec![(
             "OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY",
             db.clone().into_os_string(),
@@ -176,6 +175,9 @@ pub fn scan(target: &str, clone: &Path, o: &Options) -> Result<Report, String> {
     // the scanner's or the sandbox's.
     match out.status.code() {
         Some(0 | 1) => {}
+        Some(c) if c == i32::from(NOT_MADE) => {
+            return Err(format!("the sandbox cannot be made: {}", last(&out.stderr)));
+        }
         code => {
             return Err(format!(
                 "the scan failed ({}): {}",
@@ -250,6 +252,23 @@ pub fn lockfiles(paths: &[&str]) -> Vec<String> {
         })
         .map(|p| (*p).to_owned())
         .collect()
+}
+
+/// Makes `dir` and the folders above it that are missing, each readable
+/// by its group: the sandbox's user reads through it.
+fn readable_dir(dir: &Path) -> Result<(), String> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    if let Some(parent) = dir.parent() {
+        readable_dir(parent)?;
+    }
+    match std::fs::create_dir(dir) {
+        Ok(()) => std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o750))
+            .map_err(|e| format!("{}: {e}", dir.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(format!("{}: {e}", dir.display())),
+    }
 }
 
 /// The clone's default branch, as its remote names it, else its HEAD.

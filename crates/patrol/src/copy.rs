@@ -5,6 +5,7 @@
 //! copy/                         the copy a scan reads
 //!   osv/osv-scalibr/<ecosystem>/all.zip   OSV's file, the allowed ids only
 //!   kev.json                    CISA KEV, as downloaded
+//!   NOTICE                      the notice of the data under Apache 2.0
 //!   copy.json                   when it was synced, each source's tag, and
 //!                               per advisory its modified time and packages
 //! copy.new/                     a sync under way
@@ -262,6 +263,8 @@ fn build(new: &Path, old: Option<&Copy>, fetch: &dyn Fetch, now: i64) -> Result<
             etag,
         },
     );
+    let notice = new.join("NOTICE");
+    std::fs::write(&notice, crate::NOTICE).map_err(|e| format!("{}: {e}", notice.display()))?;
     let json = serde_json::to_string(&meta).map_err(|e| e.to_string())?;
     let at = new.join("copy.json");
     std::fs::write(&at, json).map_err(|e| format!("{}: {e}", at.display()))?;

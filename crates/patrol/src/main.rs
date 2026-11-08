@@ -8,12 +8,13 @@ use std::process::ExitCode;
 use patrol::copy::Copy;
 use patrol::fetch::Https;
 use patrol::provenance::{Outcome, Tools};
-use patrol::sandbox::Sandbox;
+use patrol::sandbox::{self, Sandbox};
 use patrol::scan::{Options, Report};
 use patrol::{copy, provenance, scan, targets};
 
 const USAGE: &str = "usage: industry-patrol sync [--dir DIR] [--settings DIR]
        industry-patrol scan OWNER/NAME --clone DIR [--json] [--dir DIR] [--settings DIR]
+       industry-patrol sandbox [--env NAME=VALUE]... -- PROGRAM [ARG]...
 
   sync    bring the advisory copy up to date, and the pinned scanner when
           its pin changed; prints the copy's age. Needs the network, no
@@ -21,12 +22,15 @@ const USAGE: &str = "usage: industry-patrol sync [--dir DIR] [--settings DIR]
   scan    the target's lockfiles at its newest release tag (its default
           branch without one), read from the clone, against the copy, in a
           sandbox with no network; prints the candidates.
+  sandbox run PROGRAM in the scan's sandbox. The scan starts it through
+          sudo, as root: it drops to patrol-scan before PROGRAM runs.
 
-  --dir       the patrol's folder (default /var/lib/industry-workshop/patrol)
+  --dir       the patrol's folder (default /var/lib/industry-patrol)
   --settings  the folder that holds industry.toml
               (default /var/lib/industry-workshop/settings)
 
-Exit: 0 done, 1 stopped before it reported anything, 64 a bad argument.";
+Exit: 0 done, 1 stopped before it reported anything, 64 a bad argument.
+sandbox exits with PROGRAM's code, or 125 when the sandbox cannot be made.";
 
 struct Args {
     verb: String,
@@ -73,6 +77,12 @@ fn args() -> Result<Args, String> {
 }
 
 fn main() -> ExitCode {
+    let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    match raw.first().and_then(|v| v.to_str()) {
+        Some("sandbox") => return ExitCode::from(sandbox::outer(&raw[1..])),
+        Some("sandbox-inside") => return ExitCode::from(sandbox::inside(&raw[1..])),
+        _ => {}
+    }
     let a = match args() {
         Ok(a) => a,
         Err(why) => {
@@ -156,7 +166,7 @@ fn scan_cmd(a: &Args) -> Result<(), String> {
     let o = Options {
         dir: a.dir.clone(),
         scanner: patrol::scanner(&a.dir)?,
-        sandbox: Sandbox::workshop(std::env::var_os("HOME").map(PathBuf::from)),
+        sandbox: Sandbox::workshop(),
         now: now(),
     };
     let r = scan::scan(target, clone, &o)?;
