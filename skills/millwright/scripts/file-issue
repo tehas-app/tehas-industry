@@ -13,13 +13,17 @@
 #                                        that label, for triage's rule
 #   comment <backlog-issue> <body-file>  comments on one backlog issue; it
 #                                        never writes anywhere else
+#   visibility <component>               prints private or public: private
+#                                        only when GitHub answers a plain
+#                                        "private": true for its repository
 # Severity: critical, high, medium or low.
 #
 # Settings, beside the common ones (scripts/mw-env.sh):
 #   MW_BACKLOG=owner/name        where new issues go
 #   MW_COMPONENTS="name=owner/repo ..."
 #                                the components a finding can be about; the
-#                                repository is only searched, never written.
+#                                repository is only searched and its
+#                                visibility read, never written.
 #                                "name=-" for one with no repository.
 # Exit: 0 done; 1 gh failed; 3 an open backlog issue has this title;
 #   64 bad usage; 65 the body looks like it holds a token; 78 settings missing
@@ -28,7 +32,7 @@ set -uo pipefail
 # shellcheck source=mw-env.sh
 . "$(dirname "$0")/mw-env.sh"
 mw_load || exit
-usage() { sed -n '6,16p' "$0" >&2; exit 64; }
+usage() { sed -n '6,19p' "$0" >&2; exit 64; }
 
 if [ -z "${MW_BACKLOG:-}" ] || [ -z "${MW_COMPONENTS:-}" ]; then
   echo "millwright: file-issue needs MW_BACKLOG and MW_COMPONENTS in the settings" >&2
@@ -103,9 +107,29 @@ comment() {
   gh issue comment "$n" --repo "$MW_BACKLOG" --body-file "$body" || exit 1
 }
 
+# Triage may route an approved security fix to a private component's own
+# tracker, so a wrong "private" could show a weakness in public. An error, a
+# component with no repository, or any answer but the boolean true counts as
+# public, which keeps the finding in the backlog.
+visibility() {
+  [ $# -eq 1 ] || usage
+  local comp=$1 r answer=
+  r=${repo_of[$comp]:-}
+  [ -n "$r" ] || { echo "millwright: not a component: $comp (MW_COMPONENTS)" >&2; exit 64; }
+  if [ "$r" != - ] && answer=$(gh api "repos/$r" --jq '.private == true' 2>/dev/null) &&
+    [ "$answer" = true ]; then
+    echo private
+    return
+  fi
+  [ "$r" = - ] || [ "$answer" = false ] ||
+    echo "millwright: cannot read the visibility of $r; counting it as public" >&2
+  echo public
+}
+
 case "${1:-}" in
   search) shift; search "$@" ;;
   new) shift; new "$@" ;;
   comment) shift; comment "$@" ;;
+  visibility) shift; visibility "$@" ;;
   *) usage ;;
 esac

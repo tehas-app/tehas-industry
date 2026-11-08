@@ -43,11 +43,21 @@ attack a running installation never reaches public view through triage.
   security finding, see backlog#<n>"), with no detail in a public place:
   not in a component issue, a pull request, a commit message, a branch name,
   a planner session, or a cycle's brief.
-- **The fix is the owner's to route:** a private security advisory on the
-  component, or a hand build. A factory cycle builds it only if the owner
-  says so, from an issue that names the change and not the weakness ("bound
-  the token's scope to one repository", not "the token can write to every
-  repository").
+- **Where the fix goes depends on the component's repository.** Read it
+  with `file-issue visibility <component>` in phase 1, once per component
+  per triage. It prints `private` only when GitHub says so plainly; an
+  error, a component with no repository, or an answer that does not read
+  prints `public`. The answer decides, not a list in an adapter.
+  - **Public:** the fix is the owner's to route, a private security
+    advisory on the component or a hand build. A factory cycle builds it
+    only if the owner says so, from an issue that names the change and not
+    the weakness ("bound the token's scope to one repository", not "the
+    token can write to every repository").
+  - **Private:** the plan may propose the fix as an ordinary issue in the
+    component's tracker, for a factory cycle to build. The verdict is still
+    the owner's: nothing is filed until he approves the row. The issue
+    names the change ("move `foo` to 1.4.2") and links the backlog item;
+    the item stays open in the backlog until the fix is deployed.
 - **Already public?** If such a finding is in a public issue, comment, log or
   pull request, tell the owner at once, outside the daily plan, with where
   it is. Do not edit or close it yourself.
@@ -131,7 +141,7 @@ Read only, apart from labels and one comment per item on the backlog itself.
    | other team | another component's code, a team the millwright does not run | stays in the backlog, labelled for that team, with the exact ask |
    | split | both sides of a boundary | one planned update per side, each with its own verdict |
    | owner | a design, a security change, a setting, a new feature | an ask (`mw-mem ask add`), with the choices |
-   | security | a finding of the kind above ("Security findings stay private") | `owner`, named in one line; stays in the backlog |
+   | security | a finding of the kind above ("Security findings stay private") | `owner`, named in one line; stays in the backlog. For a private component, it may also propose the fix as an issue in that component's tracker |
 
    One verdict per item. Two items with one fix are one row.
 4. **Write the analysis** on the backlog item (the section above), then
@@ -162,7 +172,8 @@ One table for the owner, one row per item, oldest first, with full links:
 | backlog#5 + #9 | duplicate, by hand | one tehas issue: the gate keeps each run's log, built by hand | your OK |
 | backlog#8 | fixed | close: done by tehas#902 | your close |
 
-Under it, the full text of each planned issue. A security row carries no detail beyond its backlog link. Ask once: approve
+Under it, the full text of each planned issue. A security row carries no detail beyond its backlog link,
+and the planned issue of a private component's fix names only the change. Ask once: approve
 all, or name the rows to change or drop. Record it with `mw-mem ask add backlog
 "<the plan's rows>"`.
 
@@ -170,6 +181,10 @@ all, or name the rows to change or drop. Record it with `mw-mem ask add backlog
 
 Only the rows the owner approved, as approved.
 
+- **A private component's security fix:** run `file-issue visibility
+  <component>` again just before filing, and file only on `private`. On
+  `public`, drop the issue and tell the owner the fix is his to route.
+  Otherwise file it like any new issue below, naming the change only.
 - **New issue in a component:** create it the way the adapter allows. Where
   the factory has a planner and the item is a new work item, plan it there;
   where the body is already a cycle's issue (deliverables with paths and
