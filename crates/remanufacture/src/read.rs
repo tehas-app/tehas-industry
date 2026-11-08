@@ -188,6 +188,40 @@ impl Product {
             .collect())
     }
 
+    /// The tree id of `module`'s directory at the commit read: the whole
+    /// tree for [`crate::ROOT`]. None when no directory has that path.
+    pub fn tree(&self, module: &str) -> Result<Option<String>, Stop> {
+        if module == crate::ROOT {
+            let rev = format!("{}^{{tree}}", self.at.commit);
+            let out = self.bytes(&["rev-parse", "--verify", "--quiet", &rev])?;
+            return Ok(Some(String::from_utf8_lossy(&out).trim().to_owned()));
+        }
+        if !crate::sent::is_module_path(module) {
+            return Ok(None);
+        }
+        let out = self.bytes(&[
+            "ls-tree",
+            "-z",
+            "--full-tree",
+            &self.at.commit,
+            "--",
+            module,
+        ])?;
+        // One entry, "<mode> <type> <oid>\t<path>", or none.
+        for entry in out.split(|&b| b == 0).filter(|e| !e.is_empty()) {
+            let entry = String::from_utf8_lossy(entry);
+            let Some((meta, path)) = entry.split_once('\t') else {
+                return Err(Stop::Failed(format!("git ls-tree: {entry:?}")));
+            };
+            let mut meta = meta.split(' ');
+            let (kind, oid) = (meta.nth(1), meta.next());
+            if path == module && kind == Some("tree") {
+                return Ok(oid.map(str::to_owned));
+            }
+        }
+        Ok(None)
+    }
+
     /// `f(path, content)` for each blob, read through one `git cat-file
     /// --batch`.
     fn each_blob(
@@ -249,6 +283,8 @@ impl Product {
         // Reading takes no lock and writes no index.
         c.env("GIT_OPTIONAL_LOCKS", "0");
         c.env("GIT_TERMINAL_PROMPT", "0");
+        // A module path is a path, never a pattern.
+        c.env("GIT_LITERAL_PATHSPECS", "1");
         c
     }
 

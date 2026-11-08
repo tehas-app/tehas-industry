@@ -4,8 +4,8 @@
 //! session building tehas #299 to #301.
 
 use factory_api::{
-    Api, Drain, Error, LimitSet, LimitShow, LimitState, PANELS_MAX, PanelSet, Panels, Status,
-    history_after, panel_clear,
+    Api, Drain, Error, FREEZE, Freeze, LimitSet, LimitShow, LimitState, PANELS_MAX, PanelSet,
+    Panels, Status, freeze_args, history_after, panel_clear, thaw_args,
 };
 use serde_json::{Value, json};
 
@@ -634,4 +634,39 @@ fn the_panels_feature() {
     .unwrap();
     assert!(api.has("panels"));
     assert!(api.check_manageable().is_ok());
+}
+
+#[test]
+fn the_freeze_feature() {
+    let api = Api::parse(&changed(API_JSON, |v| {
+        v["features"] = json!(["status", "limit", "freeze"])
+    }))
+    .unwrap();
+    assert!(api.has(FREEZE));
+    assert!(!Api::parse(API_JSON).unwrap().has(FREEZE));
+}
+
+/// `tehas freeze` and `tehas thaw` take an issue and `--json`, nothing else.
+#[test]
+fn freeze_and_thaw_take_an_issue() {
+    assert_eq!(freeze_args(12).unwrap(), ["freeze", "12", "--json"]);
+    assert_eq!(thaw_args(12).unwrap(), ["thaw", "12", "--json"]);
+    assert_eq!(freeze_args(0), None);
+    assert_eq!(thaw_args(0), None);
+}
+
+/// Every field of the answer is needed: one left out is not read as false,
+/// and another API version is refused.
+#[test]
+fn a_freeze_answer_needs_every_field() {
+    let whole = r#"{"api": 1, "issue": 12, "running": false, "asked": false, "frozen": false}"#;
+    let f = Freeze::parse(whole).unwrap();
+    assert!(!f.running && !f.asked && !f.frozen);
+    for field in ["issue", "running", "asked", "frozen"] {
+        let text = changed(whole, |v| {
+            v.as_object_mut().unwrap().remove(field);
+        });
+        assert!(Freeze::parse(&text).is_err(), "{field}");
+    }
+    assert!(Freeze::parse(&changed(whole, |v| v["api"] = json!(2))).is_err());
 }

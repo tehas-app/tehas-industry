@@ -424,6 +424,12 @@ pub fn render(s: &Snapshot, now: Seconds, usage: Option<&usage::Totals>) -> Stri
         } else {
             out.push(format!("disk{on}: no hold: {}", d.hold.why));
         }
+        for f in &d.hold.frozen {
+            out.push(format!("disk{on}: {}", crate::disk::frozen_line(f)));
+        }
+        for l in &d.hold.freezes {
+            out.push(format!("disk{on}: {l}"));
+        }
     }
     if !s.liveness.is_empty() {
         let failing: Vec<&liveness::Part> = s
