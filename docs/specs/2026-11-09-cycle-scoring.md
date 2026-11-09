@@ -3,7 +3,7 @@
 Date: 2026-11-09. Issue #720. Status: draft for the owner. Nothing here is
 built. The owner adopted cycle scoring on 2026-11-08; this spec says how
 industry does its part. Four questions stay with the owner, under "Open for
-the owner", each with a proposal. The build issues are filed once he has
+the owner", each with a proposal. The build issues are filed once the owner has
 answered.
 
 ## Why
