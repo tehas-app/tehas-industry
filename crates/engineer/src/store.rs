@@ -1,0 +1,358 @@
+//! The engineer's own SQLite store (spec, "Where scores are kept"): the
+//! cursor of each factory, the cycles found and the queue they form, the
+//! scores, and the tokens spent each UTC day. It sits in the state
+//! directory, outside the release, so an upgrade keeps it. Reasons and
+//! evidence quote cycle records, so the file is its owner's alone.
+//!
+//! A cycle's `state` is one of:
+//!
+//! - `found`: merged, its cycle not yet asked for. `waiting_since` and
+//!   `why_waiting` say since when and why the factory has not answered.
+//! - `queued`: its cycle is `session`, waiting to be scored.
+//! - `unscored`: no score will come; `reason` says why.
+//! - `scored`: its scores are in `scores`.
+
+use std::collections::BTreeMap;
+use std::fs::OpenOptions;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::Path;
+use std::time::Duration;
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::decide::{Pull, Queued};
+
+/// The schema this build writes, in SQLite's `user_version`. A store of a
+/// newer schema is refused rather than written by an older build.
+pub const SCHEMA_VERSION: i64 = 1;
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS cursors (
+    factory TEXT PRIMARY KEY,
+    merged_since INTEGER NOT NULL,
+    read_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cycles (
+    factory TEXT NOT NULL,
+    pr INTEGER NOT NULL,
+    issue INTEGER NOT NULL,
+    url TEXT NOT NULL,
+    merged_at INTEGER NOT NULL,
+    found_at INTEGER NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('found', 'queued', 'unscored', 'scored')),
+    session TEXT,
+    reason TEXT,
+    waiting_since INTEGER,
+    why_waiting TEXT,
+    PRIMARY KEY (factory, pr)
+);
+CREATE INDEX IF NOT EXISTS cycles_state ON cycles (state, merged_at);
+CREATE TABLE IF NOT EXISTS scores (
+    factory TEXT NOT NULL,
+    pr INTEGER NOT NULL,
+    rubric TEXT NOT NULL,
+    rubric_commit TEXT NOT NULL,
+    label TEXT,
+    score REAL CHECK (score IS NULL OR (score >= 0 AND score <= 1)),
+    passed INTEGER CHECK (passed IS NULL OR passed IN (0, 1)),
+    state TEXT NOT NULL CHECK (state IN ('checked', 'disputed', 'unscored')),
+    reason TEXT NOT NULL,
+    evidence TEXT NOT NULL DEFAULT '[]',
+    score_model TEXT,
+    check_model TEXT,
+    context TEXT NOT NULL DEFAULT '{}',
+    run_seconds INTEGER,
+    tokens INTEGER,
+    scored_at INTEGER NOT NULL,
+    PRIMARY KEY (factory, pr, rubric, rubric_commit),
+    FOREIGN KEY (factory, pr) REFERENCES cycles (factory, pr)
+);
+CREATE TABLE IF NOT EXISTS spend (
+    day INTEGER PRIMARY KEY,
+    tokens INTEGER NOT NULL
+);
+";
+
+/// A cycle the store holds as `found`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub factory: String,
+    pub pr: u64,
+    pub issue: u64,
+    pub url: String,
+    pub merged_at: i64,
+}
+
+/// One cycle as the store holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cycle {
+    pub factory: String,
+    pub pr: u64,
+    pub issue: u64,
+    pub state: String,
+    pub session: Option<String>,
+    pub reason: Option<String>,
+    pub waiting_since: Option<i64>,
+    pub why_waiting: Option<String>,
+}
+
+pub struct Store {
+    db: Connection,
+}
+
+fn sqlerr(e: rusqlite::Error) -> String {
+    format!("store: {e}")
+}
+
+fn int(n: u64) -> Result<i64, String> {
+    i64::try_from(n).map_err(|_| format!("store: {n} is out of range"))
+}
+
+impl Store {
+    /// The store at `path`, made with its schema when new. The file is made
+    /// mode 600, and an existing one anyone else can read is refused.
+    pub fn open(path: &Path) -> Result<Store, String> {
+        let at = path.display();
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|e| format!("{at}: {e}"))?;
+        let mode = std::fs::metadata(path)
+            .map_err(|e| format!("{at}: {e}"))?
+            .permissions()
+            .mode();
+        if mode & 0o077 != 0 {
+            return Err(format!(
+                "{at}: the store quotes cycle records, so it must be mode 600"
+            ));
+        }
+        let db = Connection::open(path).map_err(|e| format!("{at}: {e}"))?;
+        db.busy_timeout(Duration::from_secs(5)).map_err(sqlerr)?;
+        db.pragma_update(None, "journal_mode", "WAL")
+            .map_err(|e| format!("{at}: {e}"))?;
+        db.pragma_update(None, "foreign_keys", "ON")
+            .map_err(|e| format!("{at}: {e}"))?;
+        let version: i64 = db
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(|e| format!("{at}: {e}"))?;
+        if version > SCHEMA_VERSION {
+            return Err(format!(
+                "{at}: the store's schema is {version}, newer than this build's {SCHEMA_VERSION}; run the release that wrote it"
+            ));
+        }
+        db.execute_batch(SCHEMA).map_err(|e| format!("{at}: {e}"))?;
+        db.pragma_update(None, "user_version", SCHEMA_VERSION)
+            .map_err(|e| format!("{at}: {e}"))?;
+        Ok(Store { db })
+    }
+
+    /// Where the factory's next read starts, or None before its first.
+    pub fn cursor(&self, factory: &str) -> Result<Option<i64>, String> {
+        self.db
+            .query_row(
+                "SELECT merged_since FROM cursors WHERE factory = ?1",
+                [factory],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sqlerr)
+    }
+
+    /// One read's result, in one transaction: each kept pull request as
+    /// `found` for `issue` (one the store already holds is left as it is),
+    /// and the cursor moved to `cursor`. A failure leaves both as they were,
+    /// so the next read asks for the same pull requests again.
+    pub fn record_read(
+        &mut self,
+        factory: &str,
+        kept: &[(Pull, u64)],
+        cursor: i64,
+        now: i64,
+    ) -> Result<usize, String> {
+        let tx = self.db.transaction().map_err(sqlerr)?;
+        let mut added = 0;
+        for (p, issue) in kept {
+            added += tx
+                .execute(
+                    "INSERT OR IGNORE INTO cycles (factory, pr, issue, url, merged_at, found_at, state)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'found')",
+                    params![factory, int(p.number)?, int(*issue)?, p.url, p.merged_at, now],
+                )
+                .map_err(sqlerr)?;
+        }
+        tx.execute(
+            "INSERT INTO cursors (factory, merged_since, read_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (factory) DO UPDATE SET merged_since = MAX(merged_since, ?2), read_at = ?3",
+            params![factory, cursor, now],
+        )
+        .map_err(sqlerr)?;
+        tx.commit().map_err(sqlerr)?;
+        Ok(added)
+    }
+
+    /// The factory's cycles not yet matched to a run, merged first.
+    pub fn found(&self, factory: &str) -> Result<Vec<Found>, String> {
+        let mut q = self
+            .db
+            .prepare(
+                "SELECT factory, pr, issue, url, merged_at FROM cycles
+                 WHERE factory = ?1 AND state = 'found' ORDER BY merged_at, pr",
+            )
+            .map_err(sqlerr)?;
+        q.query_map([factory], |r| {
+            Ok(Found {
+                factory: r.get(0)?,
+                pr: r.get(1)?,
+                issue: r.get(2)?,
+                url: r.get(3)?,
+                merged_at: r.get(4)?,
+            })
+        })
+        .map_err(sqlerr)?
+        .collect::<Result<_, _>>()
+        .map_err(sqlerr)
+    }
+
+    /// A found cycle's run is `session`: it joins the queue.
+    pub fn queue(&self, factory: &str, pr: u64, session: &str) -> Result<(), String> {
+        self.set(
+            "UPDATE cycles SET state = 'queued', session = ?3, waiting_since = NULL, why_waiting = NULL
+             WHERE factory = ?1 AND pr = ?2 AND state = 'found'",
+            factory,
+            pr,
+            session,
+        )
+    }
+
+    /// A found or queued cycle will not be scored, for `reason`.
+    pub fn unscored(&self, factory: &str, pr: u64, reason: &str) -> Result<(), String> {
+        self.set(
+            "UPDATE cycles SET state = 'unscored', reason = ?3, waiting_since = NULL, why_waiting = NULL
+             WHERE factory = ?1 AND pr = ?2 AND state IN ('found', 'queued')",
+            factory,
+            pr,
+            reason,
+        )
+    }
+
+    /// A found cycle waits, for `why`. The first time it waited is kept, so
+    /// the status can say since when.
+    pub fn wait(&self, factory: &str, pr: u64, why: &str, now: i64) -> Result<(), String> {
+        self.db
+            .execute(
+                "UPDATE cycles SET waiting_since = COALESCE(waiting_since, ?3), why_waiting = ?4
+                 WHERE factory = ?1 AND pr = ?2 AND state = 'found'",
+                params![factory, int(pr)?, now, why],
+            )
+            .map_err(sqlerr)?;
+        Ok(())
+    }
+
+    fn set(&self, sql: &str, factory: &str, pr: u64, text: &str) -> Result<(), String> {
+        self.db
+            .execute(sql, params![factory, int(pr)?, text])
+            .map_err(sqlerr)?;
+        Ok(())
+    }
+
+    /// The queue: every cycle waiting to be scored, merged first.
+    pub fn queued(&self) -> Result<Vec<Queued>, String> {
+        let mut q = self
+            .db
+            .prepare(
+                "SELECT factory, pr, merged_at FROM cycles WHERE state = 'queued'
+                 ORDER BY merged_at, factory, pr",
+            )
+            .map_err(sqlerr)?;
+        q.query_map([], |r| {
+            Ok(Queued {
+                factory: r.get(0)?,
+                pr: r.get(1)?,
+                merged_at: r.get(2)?,
+            })
+        })
+        .map_err(sqlerr)?
+        .collect::<Result<_, _>>()
+        .map_err(sqlerr)
+    }
+
+    /// One cycle, or None when the store has none of that number.
+    pub fn cycle(&self, factory: &str, pr: u64) -> Result<Option<Cycle>, String> {
+        self.db
+            .query_row(
+                "SELECT factory, pr, issue, state, session, reason, waiting_since, why_waiting
+                 FROM cycles WHERE factory = ?1 AND pr = ?2",
+                params![factory, int(pr)?],
+                |r| {
+                    Ok(Cycle {
+                        factory: r.get(0)?,
+                        pr: r.get(1)?,
+                        issue: r.get(2)?,
+                        state: r.get(3)?,
+                        session: r.get(4)?,
+                        reason: r.get(5)?,
+                        waiting_since: r.get(6)?,
+                        why_waiting: r.get(7)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(sqlerr)
+    }
+
+    /// How many cycles are in each state, and the unscored ones by reason
+    /// under `unscored: <reason>`: what `industry status` will say.
+    pub fn counts(&self) -> Result<BTreeMap<String, u64>, String> {
+        let mut q = self
+            .db
+            .prepare(
+                "SELECT CASE WHEN state = 'unscored' THEN 'unscored: ' || reason ELSE state END,
+                        COUNT(*)
+                 FROM cycles GROUP BY 1",
+            )
+            .map_err(sqlerr)?;
+        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(sqlerr)?
+            .collect::<Result<_, _>>()
+            .map_err(sqlerr)
+    }
+
+    /// The tokens scoring spent on UTC day `day`.
+    pub fn spent(&self, day: i64) -> Result<u64, String> {
+        let n: Option<i64> = self
+            .db
+            .query_row("SELECT tokens FROM spend WHERE day = ?1", [day], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(sqlerr)?;
+        Ok(n.and_then(|n| u64::try_from(n).ok()).unwrap_or(0))
+    }
+
+    /// Adds `tokens` to what day `day` spent.
+    pub fn spend(&self, day: i64, tokens: u64) -> Result<(), String> {
+        self.db
+            .execute(
+                "INSERT INTO spend (day, tokens) VALUES (?1, ?2)
+                 ON CONFLICT (day) DO UPDATE SET tokens = tokens + ?2",
+                params![day, int(tokens)?],
+            )
+            .map_err(sqlerr)?;
+        Ok(())
+    }
+
+    /// A whole copy of the store at `to`, consistent while the service
+    /// writes: what the archive keeps. `to` must not exist yet.
+    pub fn copy_to(&self, to: &Path) -> Result<(), String> {
+        let to_text = to
+            .to_str()
+            .ok_or_else(|| format!("{}: not a path SQLite can take", to.display()))?;
+        self.db
+            .execute("VACUUM INTO ?1", [to_text])
+            .map_err(|e| format!("{}: {e}", to.display()))?;
+        std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("{}: {e}", to.display()))
+    }
+}

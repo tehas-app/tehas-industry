@@ -1927,3 +1927,37 @@ async fn an_absent_building_count_reads_the_cycles() {
     let (busy, _) = sync_with(status_running_one()).await;
     assert_ne!(idle.unwrap().next, busy.unwrap().next);
 }
+
+#[tokio::test]
+async fn merged_pulls_keeps_the_merged_ones_since_and_stops_at_older() {
+    let pull = |n: u64, updated: &str, merged: Option<&str>| json!({"number": n, "updated_at": updated, "merged_at": merged});
+    let fake = fake_github::start(fake_github::Script {
+        pulls: vec![
+            pull(9, "2026-11-09T10:00:00Z", Some("2026-11-09T09:00:00Z")),
+            // Closed without a merge.
+            pull(8, "2026-11-09T09:30:00Z", None),
+            // Merged before the cursor, updated after it.
+            pull(7, "2026-11-09T09:10:00Z", Some("2026-11-01T00:00:00Z")),
+            // Merged at the cursor itself: kept.
+            pull(6, "2026-11-09T08:00:00Z", Some("2026-11-09T08:00:00Z")),
+            // Updated before the cursor: the list stops here.
+            pull(5, "2026-11-09T07:59:59Z", Some("2026-11-09T07:59:59Z")),
+            pull(4, "2026-11-10T00:00:00Z", Some("2026-11-10T00:00:00Z")),
+        ],
+        ..fake_github::Script::default()
+    });
+    // 2026-11-09T08:00:00Z.
+    let got = gh(&fake)
+        .merged_pulls("acme/acme-web", 1_794_211_200)
+        .await
+        .unwrap();
+    let numbers: Vec<u64> = got.iter().filter_map(|p| p["number"].as_u64()).collect();
+    assert_eq!(numbers, [9, 6]);
+    assert!(
+        fake.requests()
+            .iter()
+            .all(|r| r.starts_with("POST /app/") || r.starts_with("GET ")),
+        "{:?}",
+        fake.requests()
+    );
+}

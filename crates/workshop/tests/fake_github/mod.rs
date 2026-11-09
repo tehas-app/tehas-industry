@@ -65,6 +65,9 @@ pub struct Script {
     pub fields: Vec<Value>,
     /// Answer a mutation whose query holds this word with a GraphQL error.
     pub refuse_mutation: Option<String>,
+    /// The closed pull requests the REST list gives, in the order given, 100
+    /// to a page.
+    pub pulls: Vec<Value>,
 }
 
 impl Default for Script {
@@ -84,6 +87,7 @@ impl Default for Script {
             options: json!({"repository": {"issueTypes": {"nodes": []}, "owner": {}}}),
             fields: Vec::new(),
             refuse_mutation: None,
+            pulls: Vec::new(),
         }
     }
 }
@@ -353,6 +357,24 @@ async fn answer(
         };
     }
     let rest = path.strip_prefix("/repos/acme/acme-web/").unwrap_or("");
+    if method == Method::GET && rest.starts_with("pulls?") {
+        if !rest.contains("state=closed") || !rest.contains("sort=updated") {
+            return reply(400, json!({"message": "unexpected list"}));
+        }
+        let page = rest
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("page="))
+            .and_then(|p| p.parse::<usize>().ok())
+            .unwrap_or(1);
+        let items: Vec<Value> = script
+            .pulls
+            .iter()
+            .skip((page - 1) * 100)
+            .take(100)
+            .cloned()
+            .collect();
+        return reply(200, Value::Array(items));
+    }
     if method == Method::GET && rest.starts_with("issues?") {
         if !rest.contains("labels=tehas%3Anext") || !rest.contains("state=open") {
             return reply(400, json!({"message": "unexpected list"}));
@@ -498,7 +520,7 @@ fn release(
                 reply(422, json!({"message": "Reference does not exist"}))
             }
         }
-        p if get && p.starts_with("/pulls?") => {
+        p if get && p.starts_with("/pulls?") && !p.contains("state=closed") => {
             let head = p
                 .split(['?', '&'])
                 .find_map(|kv| kv.strip_prefix("head=acme:"))
