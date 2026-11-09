@@ -8,6 +8,7 @@
 
 pub mod chat;
 pub mod records;
+pub mod scores;
 pub mod server;
 pub mod verbs;
 
