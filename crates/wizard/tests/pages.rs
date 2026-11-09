@@ -402,7 +402,12 @@ async fn after_filing_the_frame_shows_the_ticket() {
         assert!(TICKET_JS.contains(b), "{b}");
     }
     assert!(TICKET_JS.contains("\"X-Industry-Session\""));
-    assert!(!TICKET_JS.contains("localStorage"));
+    // The session stays in memory: the one thing the page keeps in the
+    // browser is whether the person hid the status box.
+    assert_eq!(TICKET_JS.matches("localStorage").count(), 1);
+    assert!(!TICKET_JS.contains("sessionStorage"));
+    assert_eq!(TICKET_JS.matches("setItem(").count(), 1);
+    assert!(TICKET_JS.contains("local.setItem(HIDE_KEY, hidden ? \"1\" : \"0\")"));
 
     // Without a ticket site to frame, the filed view says so plainly and
     // frames nothing.

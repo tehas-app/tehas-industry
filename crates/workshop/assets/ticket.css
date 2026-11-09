@@ -39,6 +39,11 @@ a.mark { color: inherit; text-decoration: none; }
 .tk-c-ship { --c: var(--stage-ship); --c-soft: var(--stage-ship-soft); }
 .tk-c-stop { --c: var(--stage-stop); --c-soft: var(--stage-stop-soft); }
 .tk-c-idle { --c: var(--text-faint); --c-soft: var(--surface-quiet); }
+.tk-top { display: flex; align-items: flex-start; gap: 10px; }
+.tk-top .tk-st { flex: 1; min-width: 0; }
+.tk-hide { flex: none; font: inherit; font-size: 11px; font-weight: 500; white-space: nowrap; border: var(--frame); border-radius: 999px; padding: 3px 10px; background: var(--surface); color: var(--text-quiet); cursor: pointer; }
+.tk-hide:hover { color: var(--text-cool); border-color: var(--good); }
+.tk-detail[hidden] { display: none; }
 .tk-st { display: flex; align-items: flex-start; list-style: none; margin: 0; padding: 0; position: relative; }
 .tk-sn { flex: 1; display: flex; flex-direction: column; align-items: center; position: relative; min-width: 0; text-align: center; }
 .tk-sn::before { content: ""; position: absolute; top: 11px; left: -50%; right: 50%; height: 2px; background: var(--line); }
@@ -85,6 +90,8 @@ a.mark { color: inherit; text-decoration: none; }
 
 @media (max-width: 700px) {
   .tk-progress { padding: 14px 12px; }
+  .tk-top { flex-direction: column; align-items: stretch; gap: 8px; }
+  .tk-hide { order: -1; align-self: flex-end; }
   .tk-sn small { display: none; }
   .tk-sn b { font-size: 11px; }
   .tk-detail { width: auto; left: 0; height: 144px; }
