@@ -23,10 +23,8 @@ the copy, OSV-Scanner v2 as a pinned binary, the millwright's bash scripts
 for the skill.
 
 **Spec:** `docs/specs/2026-11-08-night-guard.md`. The owner's answers are
-on #675. An owner answer holds until he decides otherwise: where a spec
-question would change one (questions 2 and 6), the parts build his answer,
-not the recommendation. Only questions 3, 4 and 5 may go ahead on their
-recommendation.
+on #675; the spec's questions 2 to 6 were decided on 2026-11-08, as
+recommended (the spec's "Decided on 2026-11-08").
 
 ## Global constraints
 
@@ -48,7 +46,7 @@ recommendation.
 - Nothing merges on its own (rule 6). A patrol never pushes, labels or
   merges.
 - The copy keeps only records with an allowed prefix (`RUSTSEC-`,
-  `GHSA-`); every finding carries the advisory's id and source link.
+  `GHSA-`, `MAL-`); every finding carries the advisory's id and source link.
 - Findings stay in the backlog under the triage rule; only #680 routes an
   approved fix for a private repository to its tracker.
 - Plain direct prose in help text and comments, short sentences, no em
@@ -74,9 +72,7 @@ recommendation.
 
 ## Owner steps, outside any part
 
-- Merge the spec and this plan. Decide the spec's questions 2 (`MAL-`) and
-  6 (tehas-polyfill) when he wants either change: until then his answers
-  hold. Answer questions 3, 4 and 5 or let their recommendations stand.
+- Merge the spec and this plan.
 - Add `[patrol]` to `industry.toml` in the settings repository once part 1
   is released, with the targets of the trial.
 - Approve the trial's record on #681 before any factory's `[patrol]
@@ -138,8 +134,8 @@ the parts before it have merged.
   `github.com/google/osv-scanner` and the pinned tag. Move the new binary
   into place only when both pass; any failure stops the sync and keeps
   the old binary.
-- [ ] Scan: check the pin, check the copy's age, make the sandbox (as the
-  spec's open question 3 is answered), run `osv-scanner scan source
+- [ ] Scan: check the pin, check the copy's age, make the sandbox (a user of
+  its own, one sudo rule, `unshare --net`: the spec's decided question 3), run `osv-scanner scan source
   --offline --format json` on the clone at its newest tag, parse.
 - [ ] Implement, run `cargo test -p patrol -p settings`, run it on this
   repository's own clone, commit.
@@ -206,7 +202,7 @@ the parts before it have merged.
 
 - [ ] Tests (Rust): `cvss_bands`; `no_score_is_medium`;
   `kev_is_at_least_high`; `not_reached_plain_bump_is_low`;
-  `kev_and_not_reached` (as the spec's open question 4 is answered);
+  `kev_and_not_reached_is_high`;
   `an_unscorable_vector_is_no_score`.
 - [ ] Tests (`test.sh`): the lock refuses a second patrol of one target;
   a patrol comes before an audit when `next` names a target; the line
