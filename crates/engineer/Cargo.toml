@@ -1,0 +1,38 @@
+[package]
+name = "engineer"
+version = "0.1.0"
+description = "industry-engineer: the industrial engineer, which finds every merged cycle of every factory and keeps it for scoring"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "industry-engineer"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+github-app = { path = "../github-app" }
+mcp = { path = "../mcp" }
+queue = { path = "../queue" }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde_json = "1"
+settings = { path = "../settings" }
+tokio = { version = "1", features = ["macros", "rt", "time"] }
+# The App's GitHub client and the secret files, as the workshop reads them.
+workshop = { path = "../workshop" }
+
+[dev-dependencies]
+# The fakes of GitHub and of a factory's MCP server, shared with the
+# workshop's and the MCP client's tests.
+base64 = "0.22"
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+testing = { path = "../testing" }
+tokio = { version = "1", features = ["macros", "net", "rt", "time"] }
+
+[lints]
+workspace = true
