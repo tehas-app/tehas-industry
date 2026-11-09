@@ -590,48 +590,64 @@ pub fn lockfiles(paths: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// The mode of a folder the sandbox's user reads through its group. The
-/// setgid bit is part of it: a folder made inside takes the group of the
-/// folder above, so the patrol's folder passes the sandbox's group down to
-/// every folder a scan stages. Without it a new folder takes the caller's own
-/// group, and the sandbox cannot enter it.
-const READABLE_DIR: u32 = 0o2750;
+/// The mode a folder the sandbox's user reads through its group is made
+/// with. It is given to mkdir and never set after: Linux clears the setgid
+/// bit on a chmod by a caller outside the folder's group, and the patrol's
+/// caller is outside the sandbox's group. Made by mkdir under a setgid
+/// parent, a folder takes the parent's group and its setgid bit, so the
+/// patrol's folder passes the sandbox's group down to every folder a scan
+/// stages.
+const READABLE_DIR: u32 = 0o750;
 
 /// Makes `dir` and the folders above it that are missing, each readable
-/// by its group: the sandbox's user reads through it. A folder that is there
-/// but lost its setgid bit (made by a release that set 0750) gets it back,
-/// so a host's existing `work` heals; one that is not ours is left alone,
-/// and `staging_group` then refuses it.
+/// by its group: the sandbox's user reads through it. An empty folder on the
+/// way that lost the setgid bit its parent has (made by a release that set
+/// its mode after mkdir) is made again, so a host's existing `work` heals;
+/// the caller cannot put the bit back with a chmod. Anything else is left
+/// as it is, and `staging_group` refuses a staging folder of the wrong
+/// group.
 pub(crate) fn readable_dir(dir: &Path) -> Result<(), String> {
     if dir.is_dir() {
-        return keep_setgid(dir);
+        return remake_without_setgid(dir);
     }
     if let Some(parent) = dir.parent() {
         readable_dir(parent)?;
     }
-    match std::fs::create_dir(dir) {
-        Ok(()) => std::fs::set_permissions(dir, std::fs::Permissions::from_mode(READABLE_DIR))
-            .map_err(|e| format!("{}: {e}", dir.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => keep_setgid(dir),
+    make_dir(dir)
+}
+
+fn make_dir(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
+    match std::fs::DirBuilder::new().mode(READABLE_DIR).create(dir) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
         Err(e) => Err(format!("{}: {e}", dir.display())),
     }
 }
 
-/// Puts the setgid bit and group read and search back on a folder of ours
-/// that lacks them, leaving the rest of its mode as it is.
-fn keep_setgid(dir: &Path) -> Result<(), String> {
-    let mode = std::fs::metadata(dir)
-        .map_err(|e| format!("{}: {e}", dir.display()))?
-        .permissions()
-        .mode()
-        & 0o7777;
-    let want = (mode | 0o2050) & !0o007;
-    if want == mode {
+fn setgid(p: &Path) -> bool {
+    std::fs::metadata(p).is_ok_and(|m| m.permissions().mode() & 0o2000 != 0)
+}
+
+/// Makes an empty folder again when its parent passes setgid down and it
+/// lost the bit, so it takes the parent's group and bit as a new one would.
+/// A folder with files in it, or under a parent without setgid, is left.
+fn remake_without_setgid(dir: &Path) -> Result<(), String> {
+    let Some(parent) = dir.parent() else {
+        return Ok(());
+    };
+    if setgid(dir) || !setgid(parent) {
         return Ok(());
     }
-    // Not ours: nothing to change here, and the group check says why.
-    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(want));
-    Ok(())
+    let empty = std::fs::read_dir(dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .next()
+        .is_none();
+    if !empty {
+        return Ok(());
+    }
+    std::fs::remove_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    make_dir(dir)
 }
 
 /// The staging folder must carry the patrol folder's group, the sandbox's
@@ -750,11 +766,45 @@ mod staging_tests {
         let top = temp("heal");
         let work = top.join("work");
         std::fs::create_dir(&work).unwrap();
+        std::fs::set_permissions(&top, std::fs::Permissions::from_mode(0o2750)).unwrap();
         std::fs::set_permissions(&work, std::fs::Permissions::from_mode(0o750)).unwrap();
         readable_dir(&work.join("scan-2")).unwrap();
-        assert_eq!(mode(&work), 0o2750, "the broken work folder heals");
+        assert_eq!(
+            mode(&work),
+            0o2750,
+            "the broken, empty work folder is made again"
+        );
         assert_eq!(mode(&work.join("scan-2")), 0o2750);
         std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
+    fn a_folder_with_files_or_under_a_plain_parent_is_left_alone() {
+        let top = temp("leave");
+        std::fs::set_permissions(&top, std::fs::Permissions::from_mode(0o2750)).unwrap();
+        let work = top.join("work");
+        std::fs::create_dir(&work).unwrap();
+        std::fs::set_permissions(&work, std::fs::Permissions::from_mode(0o750)).unwrap();
+        std::fs::write(work.join("kept"), b"x").unwrap();
+        readable_dir(&work.join("scan-3")).unwrap();
+        assert!(
+            work.join("kept").exists(),
+            "a folder with files is never made again"
+        );
+        assert_eq!(mode(&work) & 0o2000, 0);
+        std::fs::remove_dir_all(&top).unwrap();
+
+        let plain = temp("plain");
+        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o750)).unwrap();
+        let inner = plain.join("work");
+        std::fs::create_dir(&inner).unwrap();
+        readable_dir(&inner.join("scan-4")).unwrap();
+        assert_eq!(
+            mode(&inner) & 0o2000,
+            0,
+            "no setgid to pass down, nothing remade"
+        );
+        std::fs::remove_dir_all(&plain).unwrap();
     }
 
     #[test]
