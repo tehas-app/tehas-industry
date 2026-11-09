@@ -21,6 +21,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::decide::{Pull, Queued};
+use crate::tally::Outcome;
 
 /// The schema this build writes, in SQLite's `user_version`. A store of a
 /// newer schema is refused rather than written by an older build.
@@ -94,6 +95,35 @@ pub struct Cycle {
     pub reason: Option<String>,
     pub waiting_since: Option<i64>,
     pub why_waiting: Option<String>,
+}
+
+/// One score to write: a cycle's result against one rubric.
+#[derive(Clone, Debug)]
+pub struct NewScore<'a> {
+    pub rubric: &'a str,
+    pub rubric_commit: &'a str,
+    pub outcome: &'a Outcome,
+    pub score_model: &'a str,
+    pub check_model: &'a str,
+    pub context: &'a serde_json::Value,
+    pub run_seconds: Option<u64>,
+    pub tokens: Option<u64>,
+}
+
+/// One score as the store holds it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Score {
+    pub rubric: String,
+    pub rubric_commit: String,
+    pub label: Option<String>,
+    pub score: Option<f64>,
+    pub passed: Option<bool>,
+    pub state: String,
+    pub reason: String,
+    /// The pieces of evidence and what the check said of each, as JSON.
+    pub evidence: String,
+    pub score_model: Option<String>,
+    pub check_model: Option<String>,
 }
 
 pub struct Store {
@@ -317,6 +347,106 @@ impl Store {
             .map_err(sqlerr)?
             .collect::<Result<_, _>>()
             .map_err(sqlerr)
+    }
+
+    /// A queued cycle's scores, one per rubric, in one transaction with the
+    /// cycle becoming `scored`. A cycle that is not queued, or no scores,
+    /// writes nothing.
+    pub fn record_scores(
+        &mut self,
+        factory: &str,
+        pr: u64,
+        scores: &[NewScore],
+        now: i64,
+    ) -> Result<(), String> {
+        if scores.is_empty() {
+            return Err(format!("store: no scores for {factory} #{pr}"));
+        }
+        let tx = self.db.transaction().map_err(sqlerr)?;
+        let moved = tx
+            .execute(
+                "UPDATE cycles SET state = 'scored' WHERE factory = ?1 AND pr = ?2 AND state = 'queued'",
+                params![factory, int(pr)?],
+            )
+            .map_err(sqlerr)?;
+        if moved != 1 {
+            return Err(format!("store: {factory} #{pr} is not queued"));
+        }
+        for s in scores {
+            let (label, score, passed, state, reason) = match s.outcome {
+                Outcome::Scored {
+                    label,
+                    score,
+                    passed,
+                    state,
+                    reason,
+                    ..
+                } => (
+                    Some(label.as_str()),
+                    Some(*score),
+                    Some(*passed),
+                    state.as_str(),
+                    reason.as_str(),
+                ),
+                Outcome::Unscored { reason } => (None, None, None, "unscored", reason.as_str()),
+            };
+            let opt = |n: Option<u64>| n.map(int).transpose();
+            tx.execute(
+                "INSERT INTO scores (factory, pr, rubric, rubric_commit, label, score, passed, state,
+                                     reason, evidence, score_model, check_model, context,
+                                     run_seconds, tokens, scored_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                params![
+                    factory,
+                    int(pr)?,
+                    s.rubric,
+                    s.rubric_commit,
+                    label,
+                    score,
+                    passed,
+                    state,
+                    reason,
+                    s.outcome.evidence_json().to_string(),
+                    s.score_model,
+                    s.check_model,
+                    s.context.to_string(),
+                    opt(s.run_seconds)?,
+                    opt(s.tokens)?,
+                    now
+                ],
+            )
+            .map_err(sqlerr)?;
+        }
+        tx.commit().map_err(sqlerr)
+    }
+
+    /// A cycle's scores, by rubric.
+    pub fn scores(&self, factory: &str, pr: u64) -> Result<Vec<Score>, String> {
+        let mut q = self
+            .db
+            .prepare(
+                "SELECT rubric, rubric_commit, label, score, passed, state, reason, evidence,
+                        score_model, check_model
+                 FROM scores WHERE factory = ?1 AND pr = ?2 ORDER BY rubric, rubric_commit",
+            )
+            .map_err(sqlerr)?;
+        q.query_map(params![factory, int(pr)?], |r| {
+            Ok(Score {
+                rubric: r.get(0)?,
+                rubric_commit: r.get(1)?,
+                label: r.get(2)?,
+                score: r.get(3)?,
+                passed: r.get(4)?,
+                state: r.get(5)?,
+                reason: r.get(6)?,
+                evidence: r.get(7)?,
+                score_model: r.get(8)?,
+                check_model: r.get(9)?,
+            })
+        })
+        .map_err(sqlerr)?
+        .collect::<Result<_, _>>()
+        .map_err(sqlerr)
     }
 
     /// The tokens scoring spent on UTC day `day`.
