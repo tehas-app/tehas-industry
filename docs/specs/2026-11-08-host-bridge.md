@@ -163,6 +163,37 @@ it:
   industry with this is installed, or a dashboard loses "New ticket" until
   then.
 
+### 4c. Token use in Performance (2026-11-09)
+
+The owner chose to move the factory's token view from industry's
+`/factory/<name>` page into the dashboard's **Performance / Last 10 days**
+section. tehas draws it from an optional `tokens` field, proposed in
+tehas-app/tehas#1797:
+
+```json
+"tokens": {"days": [{"date": "2026-11-09", "requests": 412, "input": 9120000, "output": 81000, "cached": 8700000}],
+           "models": [{"model": "example-model", "requests": 3900, "input": 80000000, "output": 700000, "cached": 76000000}],
+           "unknown": 0}
+```
+
+- Made by `usage::bridge_tokens` from the gate's usage the token page
+  draws, narrowed to the factory first (`usage::narrow`), so no other
+  factory's rows are in it.
+- The last 10 UTC days, ending today. A day or model with no tokens is left
+  out. Models are the biggest first, at most 20; a name the dashboard
+  refuses (empty, over 80 characters, more than one line) is left out, not
+  changed. Counts are held at 10^15.
+- `unknown` counts the requests in the window whose usage the gate could not
+  read. They are never shown as zero tokens.
+- The field is left out when there is no usage read yet, the last read
+  failed, or the narrowed answer does not read: no zeros for numbers that
+  were not read.
+- The token page sits behind the sign-in, so the field does too: with a
+  sign-in set up it is given only to a visitor with a session on the
+  factory site. Everything else in the answer stays public.
+- The Tokens panel and `/factory/<name>` stay until a tehas release draws
+  `tokens` and the factories run it (tehas-industry#782, part 2).
+
 ### 5. Industry's own links (`crates/workshop`)
 
 `pages::TicketLinks` (from the branch `ticket-links-to-page`) links to
