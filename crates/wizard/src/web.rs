@@ -153,12 +153,35 @@ fn escaped(s: &str) -> String {
     out
 }
 
+/// Where the page links an open issue the wizard offers to go to instead,
+/// with `{n}` for its number: the ticket page on the factory's own site
+/// (spec `docs/specs/2026-11-08-host-bridge.md`), as the workshop's pages
+/// link a ticket, or, when the landing site gives no factory site, the issue
+/// on GitHub. Empty when neither is a safe address, and the page then offers
+/// no link.
+pub fn issue_link(factory: &str, repo: &str, landing: &str) -> String {
+    let site = settings::is_name(factory)
+        .then(|| settings::dashboard_origin(landing.trim_end_matches('/'), factory))
+        .flatten()
+        .filter(|o| settings::is_origin(o));
+    match site {
+        Some(origin) => format!("{origin}/host/ticket/{{n}}"),
+        // A dot in a segment could walk the link off GitHub's repository.
+        None if settings::is_repo(repo) && repo.split('/').all(|part| !part.contains('.')) => {
+            format!("https://github.com/{repo}/issues/{{n}}")
+        }
+        None => String::new(),
+    }
+}
+
 /// A factory's page: its script and styles from here alone, and framed
 /// only by its own dashboard. Without one, by nothing. The page is told
-/// the landing site's origin, the one its sign-in code may come from, and
-/// the workshop's chat site beside it, whose ticket pages it frames after
-/// filing, and nothing else.
-fn page(factory: &str, dashboard: Option<&str>, landing: &str) -> Response<Out> {
+/// the landing site's origin, the one its sign-in code may come from, the
+/// workshop's chat site beside it, whose ticket pages it frames after
+/// filing, and where an existing issue opens, and nothing else.
+fn page(factory: &str, site: &Site, landing: &str) -> Response<Out> {
+    let dashboard = site.dashboard.as_deref();
+    let issue = issue_link(factory, &site.tools.repo, landing);
     let ancestors = dashboard.unwrap_or("'none'");
     let tickets = settings::dashboard_origin(landing, settings::CHAT_NAME)
         .filter(|t| settings::is_origin(t))
@@ -175,7 +198,8 @@ fn page(factory: &str, dashboard: Option<&str>, landing: &str) -> Response<Out> 
     let html = PAGE
         .replace("{{factory}}", &escaped(factory))
         .replace("{{landing}}", &escaped(landing))
-        .replace("{{tickets}}", &escaped(&tickets));
+        .replace("{{tickets}}", &escaped(&tickets))
+        .replace("{{issue}}", &escaped(&issue));
     let mut r = full(StatusCode::OK, "text/html; charset=utf-8", html);
     match HeaderValue::from_str(&csp) {
         Ok(v) => {
@@ -399,7 +423,7 @@ impl<M: Model + 'static> App<M> {
         let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
         match parts.as_slice() {
             ["f", factory] if method == Method::GET => match self.sites.get(*factory) {
-                Some(site) => page(factory, site.dashboard.as_deref(), self.workshop.landing()),
+                Some(site) => page(factory, site, self.workshop.landing()),
                 None => error(StatusCode::NOT_FOUND, "There is no wizard here."),
             },
             ["assets", "wizard.js"] if method == Method::GET => {

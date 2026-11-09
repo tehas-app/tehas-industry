@@ -11,7 +11,7 @@ use concierge::model::{Answer, Call, Model};
 use serde_json::{Value, json};
 
 use crate::decide::{self, DraftRow, Refusal};
-use crate::store::{Line, Store, Who};
+use crate::store::{Line, Offer, Store, Who};
 use crate::tools::{self, OFFER, PROPOSE, Tools};
 
 const SYSTEM: &str = include_str!("system.md");
@@ -151,8 +151,8 @@ fn stop(store: &Store, draft: i64, why: Refusal, now: i64) -> Outcome {
     Outcome::Refused(why)
 }
 
-fn reply(store: &Store, draft: i64, text: &str, choices: Option<&[String]>, now: i64) -> Outcome {
-    match store.append_with(draft, Who::Wizard, &kept(text), choices, now) {
+fn reply(store: &Store, draft: i64, text: &str, offer: Option<&Offer>, now: i64) -> Outcome {
+    match store.append_with(draft, Who::Wizard, &kept(text), offer, now) {
         Ok(_) => Outcome::Replied,
         Err(_) => stop(store, draft, Refusal::Rest, now),
     }
@@ -185,9 +185,9 @@ pub async fn run<M: Model>(
     let mut round = 0;
     let mut results = 0;
     let mut proposed = false;
-    // The buttons offered in this turn, kept with its reply. The last offer
+    // What was offered in this turn, kept with its reply. The last offer
     // stands.
-    let mut choices: Option<Vec<String>> = None;
+    let mut offer: Option<Offer> = None;
     loop {
         let Ok(count) = store.count(&row.factory, &row.login, Some(draft), now) else {
             return rest(Refusal::Rest);
@@ -214,7 +214,7 @@ pub async fn run<M: Model>(
         // takes a round, so there is no way past the four calls.
         if answer.cut {
             if last {
-                return said_nothing(store, draft, proposed, choices.as_deref(), now);
+                return said_nothing(store, draft, proposed, offer.as_ref(), now);
             }
             round += 1;
             continue;
@@ -233,8 +233,8 @@ pub async fn run<M: Model>(
                     continue;
                 }
                 if call.name == OFFER {
-                    if let Some(c) = tools::choices(&value) {
-                        choices = Some(c);
+                    if let Some(o) = tools::offered(&value) {
+                        offer = Some(o);
                     }
                     messages.push(result(call, &value));
                     continue;
@@ -261,17 +261,18 @@ pub async fn run<M: Model>(
         {
             proposed = tools::kept(&tools::run(tools, store, draft, call, now).await);
         }
-        // Buttons offered beside the words are kept with them. They write
-        // nothing, so this holds for the last answer too.
+        // An offer beside the words is kept with them. It writes nothing,
+        // and an issue in it is one read, so this holds for the last answer
+        // too.
         if let Some(call) = answer.calls.iter().rev().find(|c| c.name == OFFER)
-            && let Some(c) = tools::choices(&tools::run(tools, store, draft, call, now).await)
+            && let Some(o) = tools::offered(&tools::run(tools, store, draft, call, now).await)
         {
-            choices = Some(c);
+            offer = Some(o);
         }
         if words.is_empty() {
-            return said_nothing(store, draft, proposed, choices.as_deref(), now);
+            return said_nothing(store, draft, proposed, offer.as_ref(), now);
         }
-        return reply(store, draft, words, choices.as_deref(), now);
+        return reply(store, draft, words, offer.as_ref(), now);
     }
 }
 
@@ -279,11 +280,11 @@ fn said_nothing(
     store: &Store,
     draft: i64,
     proposed: bool,
-    choices: Option<&[String]>,
+    offer: Option<&Offer>,
     now: i64,
 ) -> Outcome {
     if proposed {
-        reply(store, draft, ON_THE_CARD, choices, now)
+        reply(store, draft, ON_THE_CARD, offer, now)
     } else {
         stop(store, draft, Refusal::Rest, now)
     }

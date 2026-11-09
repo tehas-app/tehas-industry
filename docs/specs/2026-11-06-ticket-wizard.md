@@ -188,7 +188,10 @@ only shortcuts. The mockup shows each state.
    shows tokens per factory and per model today. The team decided on 2 Nov
    never to show a 0-token row there. Is this a change to that panel?" It
    offers buttons for what it found and "No, something new". For a bug, an
-   open ticket about the same thing is offered first.
+   open ticket about the same thing is offered first, as a link, "Go to issue
+   #N instead": the service checks the number is an open issue of the
+   repository, and the link opens its ticket page on the factory's site (on
+   GitHub when there is none) in a tab of its own, so the draft stays.
 4. **Shape.** It asks what is still missing, one question at a time, until a
    factory could build from the ticket. For a bug: what happened, what was
    expected, where, and since when *(my call)*. For a feature: who it is for,
