@@ -2,7 +2,8 @@
 
 Date: 2026-11-09. Issue #720. Status: accepted. Build issue 2 is built
 (`crates/engineer`), build issue 4 (`industry engineer scores` and the
-counts in `industry status`), and of build issue 3 the parts that need no
+counts in `industry status`), build issue 5 (`industry-mcp failing-scores`
+and the triage and improve skills' text), and of build issue 3 the parts that need no
 model: the answers, their parsing, the tally and the gateway client.
 Nothing scores yet.
 The owner adopted cycle scoring on 2026-11-08; this spec says how industry
