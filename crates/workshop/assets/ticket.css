@@ -151,6 +151,17 @@ a.mark { color: inherit; text-decoration: none; }
 .tk-hint { font-size: 11px; color: var(--text-quiet); }
 .tk-said { font-size: 12px; color: var(--text-warm); }
 
+/* "Add to logbook": the comment to read and edit before it posts. */
+.tk-dlg { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 32px); box-sizing: border-box; padding: 0; border: var(--frame); border-radius: calc(var(--radius) * 2); background: var(--surface); color: var(--text); }
+.tk-dlg::backdrop { background: rgb(0 0 0 / 0.45); }
+.tk-dlg-form { display: grid; gap: 10px; padding: 16px; }
+.tk-dlg-form h2 { margin: 0; font-size: 16px; }
+.tk-dlg-text { font: inherit; font-size: 14px; line-height: 1.45; min-height: 220px; max-height: 60vh; resize: vertical; border: var(--frame); border-radius: var(--radius); padding: 9px 12px; background: var(--surface-quiet); color: var(--text); }
+.tk-dlg-row { display: flex; justify-content: flex-end; gap: 8px; }
+.tk-dlg-row button { font: inherit; font-weight: 600; font-size: 13px; border: var(--edge) solid var(--good); border-radius: calc(var(--radius) * 2); padding: 8px 14px; background: var(--accent); color: var(--text-cool); cursor: pointer; }
+.tk-dlg-row button.quiet { background: var(--surface); border-color: var(--line); color: var(--text-quiet); }
+.tk-dlg-row button:disabled { opacity: 0.5; cursor: default; }
+
 /* The logbook: a plain read-only list, no bubbles, no buttons. */
 .tk-book { flex: 1; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
 .tk-book li { padding: 12px 18px; border-bottom: var(--edge) solid var(--rule); }

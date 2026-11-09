@@ -374,25 +374,92 @@ const Ticket = (() => {
         else filed.textContent = "In the logbook as " + row.who;
         meta.append(filed);
       } else if (row.kind === "say") {
-        meta.append(
-          el("button", {
-            class: "tk-log",
-            type: "button",
-            disabled: Boolean(v.lock),
-            title: v.lock || "Post this to the ticket on GitHub as you",
-            text: "Add to logbook",
-            on: { click: () => press({ kind: "log", row: row.id }) },
-          }),
-        );
+        meta.append(logButton(row, v));
       }
       return el("div", { class: "tk-msg me" }, el("div", { class: "tk-who", text: row.who }), el("p", {}, linked(row.text, tickets)), meta);
+    }
+
+    function logButton(row, v) {
+      return el("button", {
+        class: "tk-log",
+        type: "button",
+        disabled: Boolean(v.lock),
+        title: v.lock || "Read and edit it, then post it to the ticket on GitHub as you",
+        text: "Add to logbook",
+        on: { click: () => openLog(row, v) },
+      });
+    }
+
+    // "Add to logbook": the message in a dialog to read and edit before it
+    // posts, so the person can say why above an answer of the assistant. The
+    // dialog lives outside the page's drawing: a fresh view from the stream
+    // redraws the page, not what the person is writing.
+    function openLog(row, v) {
+      const mine = row.kind === "say";
+      const text = el("textarea", { class: "tk-dlg-text", rows: 12, "aria-label": "The comment to post" });
+      text.value = row.text;
+      const said = el("p", { class: "tk-said", role: "alert" });
+      const post = el("button", { type: "submit", text: "Post to #" + v.issue });
+      const cancel = el("button", { type: "button", class: "quiet", text: "Cancel" });
+      const note = mine
+        ? "It posts to #" + v.issue + " on GitHub as you."
+        : "These are the assistant's words. Add yours above them or change them: it posts to #" + v.issue + " on GitHub as you.";
+      const form = el(
+        "form",
+        { class: "tk-dlg-form" },
+        el("h2", { text: "Add to logbook" }),
+        el("p", { class: "tk-hint", text: note }),
+        text,
+        said,
+        el("div", { class: "tk-dlg-row" }, cancel, post),
+      );
+      const dlg = el("dialog", { class: "tk-dlg", "aria-label": "Add to logbook" }, form);
+      const close = () => {
+        if (dlg.open) dlg.close();
+        dlg.remove();
+      };
+      cancel.addEventListener("click", close);
+      dlg.addEventListener("close", () => dlg.remove());
+      form.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        if (!text.value.trim()) {
+          said.textContent = "There is nothing to add to the logbook.";
+          return;
+        }
+        post.disabled = true;
+        said.textContent = "";
+        try {
+          take(await call("/act", { kind: "log", row: row.id, text: text.value }));
+          close();
+          draw();
+        } catch (e) {
+          if (e === SIGNED_OUT) return close();
+          said.textContent = e.message;
+          post.disabled = false;
+        }
+      });
+      (root.ownerDocument || document).body.append(dlg);
+      if (typeof dlg.showModal === "function") dlg.showModal();
+      else dlg.setAttribute("open", "");
+      text.focus();
+      text.setSelectionRange(0, 0);
+      text.scrollTop = 0;
     }
 
     // The assistant's answer, and each press it proposed as a button. The
     // button sends the same press a quick action would, and the server
     // checks it the same way.
-    function reply(row) {
-      return el("div", { class: "tk-msg them" }, el("div", { class: "tk-who", text: "Assistant" }), el("div", { class: "md tk-md" }, Markdown.render(row.text, { plain: (t) => linked(t, tickets) })), el("div", { class: "tk-meta" }, el("span", { text: when(row.at) })));
+    function reply(row, v) {
+      const meta = el("div", { class: "tk-meta" }, el("span", { text: when(row.at) }));
+      if (row.logged) {
+        const filed = el("span", { class: "tk-filed" });
+        if (GITHUB.test(row.logged)) filed.append(el("a", { href: row.logged, rel: "noreferrer", text: "In the logbook as " + v.you }));
+        else filed.textContent = "In the logbook as " + v.you;
+        meta.append(filed);
+      } else if (row.may_log) {
+        meta.append(logButton(row, v));
+      }
+      return el("div", { class: "tk-msg them" }, el("div", { class: "tk-who", text: "Assistant" }), el("div", { class: "md tk-md" }, Markdown.render(row.text, { plain: (t) => linked(t, tickets) })), meta);
     }
 
     function proposed(row) {
@@ -465,7 +532,7 @@ const Ticket = (() => {
         if (row.kind === "line") {
           box.append(el("div", { class: "tk-ev" }, linked(row.text, tickets), row.logged ? " · in the logbook" : "", " · " + when(row.at)));
         } else if (row.kind === "assistant") {
-          box.append(reply(row));
+          box.append(reply(row, v));
         } else if (row.kind === "propose") {
           box.append(proposed(row));
         } else if (row.kind === "edit") {

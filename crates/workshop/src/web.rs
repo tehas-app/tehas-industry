@@ -53,6 +53,9 @@ pub const BODY_MAX: usize = 64 << 10;
 /// The longest text a sender may post (spec `2026-11-01-chat-messages.md`,
 /// "The route").
 pub const MESSAGE_MAX: usize = 8 << 10;
+/// The most text one "Add to logbook" posts, in characters: under
+/// GitHub's limit for a comment, and under `BODY_MAX` as JSON.
+pub const LOG_MAX: usize = 60_000;
 /// How many messages a sender may post to one factory in `MESSAGE_WINDOW`.
 pub const MESSAGES_PER_HOUR: usize = 10;
 const MESSAGE_WINDOW: i64 = 3600;
@@ -2505,17 +2508,40 @@ impl App {
             return error(StatusCode::BAD_REQUEST, "the body is not a press");
         };
         let login = person.login.as_str();
-        // "Add to logbook" names a message of the person's own chat; the
-        // text posted is the one kept, not one the page sends.
+        // "Add to logbook" names a message of the person's own chat: one
+        // they wrote or an answer of the assistant. The page shows it in a
+        // dialog first, and the text posted is what the person left there,
+        // as theirs. Without text of its own the press posts the row as kept.
         let mut logs = None;
         let action = if asked["kind"] == "log" {
             let Some(id) = asked["row"].as_i64() else {
                 return error(StatusCode::BAD_REQUEST, "the press names no message");
             };
+            let edited = match &asked["text"] {
+                Value::Null => None,
+                Value::String(t) if t.chars().count() <= LOG_MAX => Some(t.clone()),
+                Value::String(_) => {
+                    return error(
+                        StatusCode::BAD_REQUEST,
+                        "That is too long for one comment on GitHub.",
+                    );
+                }
+                _ => return error(StatusCode::BAD_REQUEST, "the body is not a press"),
+            };
             match self.store.chat_row(f, n, login, id) {
-                Ok(Some(r)) if r.kind == ChatKind::Say && r.logged.is_none() => {
+                Ok(Some(r))
+                    if r.logged.is_none()
+                        && (r.kind == ChatKind::Say
+                            || (r.kind == ChatKind::Assistant
+                                && r.text != crate::assistant::NO_ANSWER)) =>
+                {
                     logs = Some(r.id);
-                    queue::ticket::Action::Log { text: r.text }
+                    queue::ticket::Action::Log {
+                        text: edited.unwrap_or(r.text),
+                    }
+                }
+                Ok(Some(r)) if r.logged.is_none() => {
+                    return error(StatusCode::CONFLICT, "That message cannot be posted.");
                 }
                 Ok(Some(_)) => {
                     return error(
