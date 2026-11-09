@@ -32,6 +32,18 @@ const Chat = (() => {
   const MARKUP = /[<>"'`\\]/;
   const TEXT_MAX = 160;
 
+  // A press on its way: the button greys out and turns (theme.css), and a
+  // second press does nothing until the answer is back. Off, the caller
+  // says whether the button may be pressed again.
+  function busy(button, on) {
+    if (on) {
+      button.disabled = true;
+      button.setAttribute("aria-busy", "true");
+    } else {
+      button.removeAttribute("aria-busy");
+    }
+  }
+
   function el(tag, props, ...kids) {
     const e = document.createElement(tag);
     for (const [k, v] of Object.entries(props || {})) {
@@ -365,12 +377,19 @@ const Chat = (() => {
       return "/api/" + encodeURIComponent(current) + "/" + path;
     }
 
+    // A request that never reached the server answers status 0, so every
+    // caller gets its button back and says why.
     async function post(path, body) {
-      const r = await env.fetch(api(path), {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Viewer": me },
-        body: body === undefined ? "" : JSON.stringify(body),
-      });
+      let r;
+      try {
+        r = await env.fetch(api(path), {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Viewer": me },
+          body: body === undefined ? "" : JSON.stringify(body),
+        });
+      } catch (_) {
+        return { status: 0, answer: { error: "The workshop could not be reached." } };
+      }
       let answer = null;
       try {
         answer = await r.json();
@@ -419,7 +438,10 @@ const Chat = (() => {
 
     take.addEventListener("click", async () => {
       if (!env.confirm(WARNING)) return;
+      busy(take, true);
       const { status, answer } = await post("control");
+      busy(take, false);
+      take.disabled = false;
       if (status === 200) {
         presence = Object.assign({}, presence, { holder: presence.you });
         drawPresence();
@@ -644,7 +666,7 @@ const Chat = (() => {
                       class: "btn",
                       type: "button",
                       text: o,
-                      onclick: () => press(r, o),
+                      onclick: (e) => press(r, o, e.currentTarget),
                     }),
                   ),
                 )
@@ -655,8 +677,22 @@ const Chat = (() => {
       waitsPanel.hidden = false;
     }
 
-    async function press(row, choice) {
+    async function press(row, choice, button) {
       if (isReader()) return;
+      // One choice at a time: every row's buttons wait for this one.
+      const all = [...waitsBody.querySelectorAll("button")];
+      if (all.some((b) => b.getAttribute("aria-busy") === "true")) return;
+      for (const b of all) b.disabled = true;
+      busy(button, true);
+      try {
+        await choose(row, choice);
+      } finally {
+        busy(button, false);
+        for (const b of all) b.disabled = false;
+      }
+    }
+
+    async function choose(row, choice) {
       // Pressing a row is an act on the factory, so it follows the presence
       // rule: refused while someone else has control, and the row stays.
       const { status, answer } = await post("waits", { issue: row.issue });
@@ -707,19 +743,23 @@ const Chat = (() => {
     });
 
     // Sends `text` as the person's message. True when it went.
+    // The dots show as soon as the message is taken, not only when the
+    // stream sends it back, so the wait between reads as work.
     async function say(text) {
-      send.disabled = true;
+      busy(send, true);
       const { status, answer } = await post("say", { text });
+      busy(send, false);
       send.disabled = isReader();
-      if (status === 423) locked(answer);
-      else if (status !== 200) note(reasonOf(answer, "The message was not sent."));
+      if (status === 200) thinking.hidden = false;
+      else if (status === 423) locked(answer);
+      else note(reasonOf(answer, "The message was not sent."));
       return status === 200;
     }
 
     compose.addEventListener("submit", async (e) => {
       e.preventDefault();
       const text = box.value.trim();
-      if (!text || isReader()) return;
+      if (!text || isReader() || send.getAttribute("aria-busy") === "true") return;
       if (await say(text)) {
         box.value = "";
         fitBox();
@@ -738,7 +778,7 @@ const Chat = (() => {
     chatPanel.addEventListener("drop", async (e) => {
       chatPanel.classList.remove("over");
       const d = dragged;
-      if (!d || isReader()) return;
+      if (!d || isReader() || send.getAttribute("aria-busy") === "true") return;
       e.preventDefault();
       await say("Summarize #" + d.n + " in at most 3 short paragraphs");
     });
@@ -980,7 +1020,7 @@ const Chat = (() => {
 
     // Whether `list` takes what is dragged.
     function takes(list, d) {
-      if (!d || d.fixed || isReader()) return false;
+      if (!d || d.fixed || isReader() || queuePanel.getAttribute("aria-busy") === "true") return false;
       const name = list.dataset.list;
       if (name === "prio") return true;
       if (name === "epics") return d.kind === "epic" && (d.from === "epics" || d.from === "prio");
@@ -1041,7 +1081,10 @@ const Chat = (() => {
         if (!takes(list, d)) return;
         e.preventDefault();
         const m = moveFor(list, d, before(list, e.clientX, e.clientY));
+        // The queue greys out until the server says where the item went.
+        queuePanel.setAttribute("aria-busy", "true");
         const { status, answer } = await post("queue", m);
+        queuePanel.removeAttribute("aria-busy");
         if (status === 200 && answer.order) {
           q = answer;
           drawQueue();
