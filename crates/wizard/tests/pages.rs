@@ -199,7 +199,49 @@ async fn a_chip_press_says_its_text() {
     assert!(js.contains("const NOT_THIS = \"No, something new\";"));
     assert!(!chips.contains("file"));
     // Drawn under the wizard's latest answer, from the line's choices.
-    assert!(function(&js, "renderTalk").contains("choiceChips(l.choices)"));
+    assert!(function(&js, "renderTalk").contains("choiceChips(l.choices, l.issue)"));
+}
+
+#[tokio::test]
+async fn an_issue_to_go_to_is_a_link_not_words() {
+    let (html, js, _) = site().all().await;
+    // The factory's ticket page, on its own site beside the landing site.
+    assert!(
+        html.contains("data-issue=\"http://acme.example.org/host/ticket/{n}\""),
+        "{html}"
+    );
+    let chips = function(&js, "choiceChips");
+    assert!(chips.contains("el(\"a\", \"chip go\", `Go to issue #${issue} instead`)"));
+    assert!(chips.contains("a.target = \"_blank\""));
+    assert!(chips.contains("a.rel = \"noopener noreferrer\""));
+    // The link is drawn from the number alone: nothing it says is sent.
+    let href = function(&js, "issueHref");
+    assert!(href.contains("Number.isInteger(n)"));
+    assert!(href.contains("issueLink.replace(\"{n}\", String(n))"));
+}
+
+#[test]
+fn an_issue_opens_on_the_factory_s_site_else_on_github() {
+    use wizard::web::issue_link;
+    assert_eq!(
+        issue_link("acme", "acme/app", LANDING),
+        "http://acme.example.org/host/ticket/{n}"
+    );
+    assert_eq!(
+        issue_link("acme", "acme/app", "https://industry.example.org:8443/"),
+        "https://acme.example.org:8443/host/ticket/{n}"
+    );
+    // A landing site that names no factory site: GitHub.
+    for landing in ["", "http://landing.example.org"] {
+        assert_eq!(
+            issue_link("acme", "acme/app", landing),
+            "https://github.com/acme/app/issues/{n}"
+        );
+    }
+    // Nowhere safe: no link at all.
+    for repo in ["evil.com/x", "acme/..", "acme"] {
+        assert_eq!(issue_link("acme", repo, ""), "", "{repo}");
+    }
 }
 
 #[tokio::test]
