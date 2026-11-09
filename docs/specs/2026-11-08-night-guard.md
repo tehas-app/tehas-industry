@@ -185,7 +185,7 @@ environment (owner, 2026-11-08). In detail:
   folder only.
 
 How the sandbox is made is decided question 3: a user of its own, one
-sudo rule, a network namespace of its own. The rules above are what the
+sudo rule, a network namespace of its own, root only until the drop. The rules above are what the
 code tests. They matter most for #678: Rust call
 analysis builds the target, and a build runs `build.rs` and proc macros of
 every dependency, which is code from outside.
@@ -350,9 +350,12 @@ The owner approved the recommendations on questions 2 to 6 on
    installing it is the harm.
 3. **How the sandbox is made.** A user of its own in the workshop's
    container (`patrol-scan`), which owns nothing and cannot enter the
-   workshop's state. The workshop's user starts the scan as that user
-   through one sudo rule for one program. The program makes a network
-   namespace of its own (`unshare --net`) before it runs the scanner. The
+   workshop's state. The workshop's user starts it through one sudo rule
+   for one program, `industry-patrol sandbox`, which runs as root only to
+   make a network and mount namespace of its own (`unshare --net
+   --mount`), then drops to that user with no capabilities (`setpriv`)
+   before it runs the scanner. The container denies the user the user
+   namespace it would need to do this alone. The
    other way, a transient systemd unit with `PrivateNetwork=`,
    `DynamicUser=` and `InaccessiblePaths=`, needs root for every scan.
 4. **KEV and not reached.** An advisory on KEV whose code we do not reach,
