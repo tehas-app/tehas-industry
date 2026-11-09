@@ -243,10 +243,10 @@ fn the_fixture_draws_its_epics_tickets_and_heads() {
     let cards = draw();
     assert_eq!(
         numbers(&cards),
-        (vec![100, 109], vec![102, 110, 101, 200, 103]),
+        (vec![100], vec![102, 101, 200, 103]),
         "#104 was not planned, #105 closed before the window, #106 is open, \
-         and #107 was closed by hand with no factory time: epics first, then \
-         tickets, each newest close first"
+         #107 was closed by hand with no factory time, and the epic #109 and \
+         its part #110 have a planning turn and no work time"
     );
     let heads: Vec<HeadRow> = cards
         .heads
@@ -271,8 +271,8 @@ fn the_fixture_draws_its_epics_tickets_and_heads() {
         heads[0],
         (
             None,
-            2,
-            6,
+            1,
+            4,
             Some(10.0),
             Some(80),
             Some(Tokens {
@@ -292,8 +292,8 @@ fn the_fixture_draws_its_epics_tickets_and_heads() {
         heads[2],
         (
             Some("tehas-web".to_owned()),
-            2,
-            5,
+            1,
+            3,
             Some(10.0),
             Some(80),
             Some(Tokens {
@@ -302,6 +302,13 @@ fn the_fixture_draws_its_epics_tickets_and_heads() {
             }),
             Some(1)
         )
+    );
+    let left: Vec<Option<usize>> = cards.heads.iter().map(|h| h.uncredited).collect();
+    assert_eq!(
+        left,
+        vec![Some(3), None, Some(3)],
+        "#107, #109 and #110 are left out for no work time, and counted; a \
+         factory whose history did not answer cannot say"
     );
 }
 
@@ -350,45 +357,126 @@ fn a_parent_the_read_gives_sub_issues_is_an_epic_here_as_it_is_in_the_queue() {
     assert_eq!(cards.heads[0].tickets, 1);
 }
 
-#[test]
-fn a_part_planned_by_its_epic_is_the_factorys_work_too() {
-    let cards = draw();
-    let c = of(&cards, 110);
-    // A ticket is made of its own cycles and planning turns only: the epic's
-    // turn is the epic's hour, and the epic's card sums its parts on top of
-    // it. A part is a card because its epic was planned, not for its hours.
-    assert_eq!(c["hours"], json!(0.0), "no run of its own");
-    assert_eq!(c["throughput"], json!(null), "no active time is no rate");
-    // `by_issue` keys tokens by issue, and the only row here is 101's: the
-    // plan turn it carries names 109, but the tokens belong to 101.
-    assert_eq!(
-        c["tokens"],
-        json!({"input": 300, "output": 100}),
-        "its own row of by_issue"
-    );
-    assert_eq!(c["success"], json!(null), "a planning turn is no try");
-    assert_eq!(
-        c["mark"],
-        json!(null),
-        "and so no mark, only the percent alone"
-    );
+/// A planning turn of an hour on 1 November.
+fn planned(issue: u64) -> Value {
+    run(
+        "plan",
+        issue,
+        "2026-11-01T06:00:00Z",
+        "2026-11-01T07:00:00Z",
+        json!({"outcome": "finished"}),
+    )
 }
 
 #[test]
-fn a_ticket_is_not_read_as_its_epics_sum_but_an_epic_reads_his_parts() {
-    let c = of(&draw(), 109);
-    assert_eq!(c["epic"], json!(true));
-    assert_eq!(c["parts"], json!([110]));
-    assert_eq!(c["partsDone"], json!(1));
-    assert_eq!(c["hours"], json!(1.0), "its own planning turn");
-    // The design divides an epic's parts by its active hours: 1 part in 1
-    // active hour is 24 parts to a day.
-    assert_eq!(c["partsPerDay"], json!(24.0));
+fn a_ticket_with_work_time_is_a_card_and_one_without_is_left_out_and_counted() {
+    let cards = achievements::cards(
+        &one_issue(vec![
+            closed(1, json!({})),
+            closed(2, json!({})),
+            closed(3, json!({})),
+        ]),
+        // #1 has a cycle; #2 only a planning turn; #3 was built on the side,
+        // with no line at all.
+        &history(vec![hour(1, json!({})), planned(2)]),
+        &no_tokens(),
+        now(),
+    );
+    assert_eq!(numbers(&cards), (vec![], vec![1]));
+    let head = &cards.heads[1];
+    assert_eq!((head.epics, head.tickets), (0, 1), "only #1 is credited");
+    assert_eq!(head.uncredited, Some(2), "#2 and #3 are told, not silent");
+    assert_eq!(
+        cards.heads[0].uncredited,
+        Some(2),
+        "and the All tab adds it"
+    );
+    // The head's hours stay the factory's whole window: the planning turn on
+    // #2 is the factory's time even though #2 is no card.
+    assert_eq!(head.hours, Some(2.0));
+}
+
+#[test]
+fn a_factory_without_history_credits_every_closed_issue_and_counts_none_left_out() {
+    let cards = achievements::cards(
+        &one_issue(vec![closed(1, json!({})), closed(2, json!({}))]),
+        &none_history(),
+        &no_tokens(),
+        now(),
+    );
+    assert_eq!(
+        numbers(&cards),
+        (vec![], vec![2, 1]),
+        "a read that did not answer drops no card"
+    );
+    assert_eq!(cards.heads[1].uncredited, None, "unknown, not 0");
+}
+
+#[test]
+fn an_epic_counts_only_its_parts_with_work_time() {
+    let tokens = tokens_of([
+        (
+            2,
+            Tokens {
+                input: 300,
+                output: 100,
+            },
+        ),
+        (
+            3,
+            Tokens {
+                input: 900,
+                output: 900,
+            },
+        ),
+    ]);
+    let cards = achievements::cards(
+        &one_issue(vec![
+            epic(1, &[2, 3]),
+            closed(2, json!({})),
+            closed(3, json!({})),
+        ]),
+        // The epic's planning turn, a cycle on #2, and #3 built on the side
+        // with a planning turn and no cycle.
+        &history(vec![planned(1), hour(2, json!({})), planned(3)]),
+        &tokens,
+        now(),
+    );
+    assert_eq!(numbers(&cards), (vec![1], vec![2]));
+    let c = of(&cards, 1);
+    assert_eq!(c["parts"], json!([2, 3]), "the epic's parts, all of them");
+    assert_eq!(c["partsDone"], json!(1), "only #2 is the factory's");
+    // Its own planning turn and #2's cycle; #3's turn is not counted.
+    assert_eq!(c["hours"], json!(2.0));
+    assert_eq!(c["partsPerDay"], json!(12.0), "1 part in 2 active hours");
     assert_eq!(
         c["tokens"],
         json!({"input": 300, "output": 100}),
-        "the sum over its parts, the only ones with tokens"
+        "the parts it counts, not #3's"
     );
+    assert_eq!(
+        of(&cards, 2)["hours"],
+        json!(1.0),
+        "a part is a card of its own, with its own hours only"
+    );
+    let head = &cards.heads[1];
+    assert_eq!((head.epics, head.tickets), (1, 1));
+    assert_eq!(head.uncredited, Some(1), "#3 is left out and counted");
+}
+
+#[test]
+fn an_epic_with_no_part_with_work_time_is_no_card() {
+    let cards = achievements::cards(
+        &one_issue(vec![epic(1, &[2]), closed(2, json!({}))]),
+        // Planned, and its part planned, but no cycle on either.
+        &history(vec![planned(1), planned(2)]),
+        &no_tokens(),
+        now(),
+    );
+    assert_eq!(numbers(&cards), (vec![], vec![]));
+    let head = &cards.heads[1];
+    assert_eq!((head.epics, head.tickets), (0, 0));
+    assert_eq!(head.uncredited, Some(2));
 }
 
 #[test]
@@ -648,16 +736,25 @@ fn a_pull_request_counts_its_lines_only_when_the_read_says_it_merged() {
 /// tested, through `cards` rather than a loose predicate that a caller could
 /// reach without the run filter.
 fn card_of(runs: Vec<Value>) -> Value {
+    card_or_none(runs).expect("a card for #1")
+}
+
+/// The card of #1 drawn from these lines, `None` when it has no work time
+/// and so no card.
+fn card_or_none(runs: Vec<Value>) -> Option<Value> {
     let issues = one_issue(vec![closed(1, json!({}))]);
     let cards = achievements::cards(&issues, &history(runs), &no_tokens(), now());
-    of(&cards, 1)
+    (!cards.tickets.is_empty()).then(|| of(&cards, 1))
 }
 
 #[test]
 fn hours_come_from_seconds_when_given_and_from_the_times_otherwise() {
     let (started, ended) = ("2026-11-02T06:00:00Z", "2026-11-02T07:30:00Z");
-    let hours =
-        |extra: Value| card_of(vec![run("work", 1, started, ended, extra)])["hours"].clone();
+    // `null` is no card: a cycle of no time is no work time.
+    let hours = |extra: Value| {
+        card_or_none(vec![run("work", 1, started, ended, extra)])
+            .map_or(json!(null), |c| c["hours"].clone())
+    };
     assert_eq!(
         hours(json!({"seconds": 60})),
         json!(0.0),
@@ -666,13 +763,13 @@ fn hours_come_from_seconds_when_given_and_from_the_times_otherwise() {
     assert_eq!(hours(json!({})), json!(1.5), "else ended minus started");
     assert_eq!(
         hours(json!({"started": "not a time"})),
-        json!(0.0),
-        "a time that does not read worked no time"
+        json!(null),
+        "a time that does not read worked no time, so no card"
     );
     assert_eq!(
         hours(json!({"started": ended, "ended": started})),
-        json!(0.0),
-        "never negative"
+        json!(null),
+        "never negative: no time, so no card"
     );
     assert_eq!(
         hours(json!({"seconds": i64::MAX})),
@@ -700,14 +797,14 @@ fn hours_come_from_seconds_when_given_and_from_the_times_otherwise() {
     ]);
     assert_eq!(c["hours"], json!(384.0));
     assert_eq!(
-        card_of(vec![run(
+        card_or_none(vec![run(
             "work",
             1,
             "0001-01-01T00:00:00Z",
             "2026-11-02T07:30:00Z",
             json!({})
-        )])["hours"],
-        json!(0.0),
+        )]),
+        None,
         "a span longer than the window is not a cycle, not 4000 years of work"
     );
 }
@@ -726,10 +823,11 @@ fn a_time_that_does_not_read_gives_no_hours_to_either_card_or_head() {
             &no_tokens(),
             now(),
         );
+        let card = (!cards.tickets.is_empty()).then(|| of(&cards, 1));
         (
             cards.heads[1].hours,
-            of(&cards, 1)["seconds"].clone(),
-            of(&cards, 1)["hours"].clone(),
+            card.as_ref().map_or(json!(null), |c| c["seconds"].clone()),
+            card.as_ref().map_or(json!(null), |c| c["hours"].clone()),
         )
     };
     assert_eq!(
@@ -740,8 +838,8 @@ fn a_time_that_does_not_read_gives_no_hours_to_either_card_or_head() {
             "2026-11-02T09:00:00Z",
             json!({"outcome": "closed"}),
         )]),
-        (Some(0.0), json!(0), json!(0.0)),
-        "a time that does not read worked no time, in both"
+        (Some(0.0), json!(null), json!(null)),
+        "a time that does not read worked no time, in both: no hours and no card"
     );
     assert_eq!(
         read(vec![run(
@@ -802,8 +900,8 @@ fn a_run_the_panel_cannot_read_is_no_card_and_is_told() {
     assert!(cards.tickets.is_empty(), "and so is no card");
     // A run that has not ended counts no time: `mcp::verbs::ended` is the
     // one predicate the card and the head share. The history lists only
-    // those, so the panel never sees one; if it did, it would draw the issue
-    // as any named run does and give it no hours.
+    // those, so the panel never sees one; if it did, the issue would have no
+    // work time and so no card.
     let cards = achievements::cards(
         &one_issue(vec![closed(1, json!({}))]),
         &history(vec![run("work", 1, started, "", json!({}))]),
@@ -814,8 +912,8 @@ fn a_run_the_panel_cannot_read_is_no_card_and_is_told() {
     assert_eq!(head.hours, Some(0.0), "an unended run gives no hours");
     assert_eq!(head.success, None, "and no try");
     assert_eq!(
-        card_of(vec![run("work", 1, started, "", json!({}))])["hours"],
-        json!(0.0),
+        card_or_none(vec![run("work", 1, started, "", json!({}))]),
+        None,
         "the card agrees with the head: one run filter for both"
     );
 }
@@ -939,24 +1037,18 @@ fn the_marks_are_gold_silver_bronze_and_none() {
     assert_eq!(mark(1, 3), Mark::Bronze);
     assert_eq!(mark(0, 3), Mark::None);
     // No cycle at all is no mark, and the percent shows alone: a card of a
-    // planning turn and no cycle, and a card of a factory whose history did
-    // not answer.
-    let cards = achievements::cards(
-        &one_issue(vec![closed(1, json!({}))]),
-        &history(vec![run(
+    // factory whose history did not answer. A planning turn alone is no work
+    // time, so it gives no card to mark at all.
+    assert_eq!(
+        card_or_none(vec![run(
             "plan",
             1,
             "2026-11-02T06:00:00Z",
             "2026-11-02T07:00:00Z",
             json!({"outcome": "finished"}),
         )]),
-        &no_tokens(),
-        now(),
-    );
-    assert_eq!(
-        of(&cards, 1)["mark"],
-        json!(null),
-        "a planning turn is no try, so no mark"
+        None,
+        "a planning turn alone is no work time, so no card"
     );
     let cards = achievements::cards(
         &one_issue(vec![closed(1, json!({}))]),

@@ -1153,8 +1153,10 @@ fn read_one(app: &App) {
     app.history_read(
         FACTORY,
         achievements::Lines::read(
+            // Work time: only an issue with a cycle of seconds above 0 is a
+            // card.
             vec![json!({"kind": "work", "issue": 31, "outcome": "closed",
-                        "ended": iso_ago(3_600)})],
+                        "seconds": 1_800, "ended": iso_ago(3_600)})],
             false,
         ),
         now,
