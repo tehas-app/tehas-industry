@@ -1197,3 +1197,91 @@ fn a_failed_check_puts_the_repositories_skills_of_before_back() {
     drop(calls);
     std::fs::remove_dir_all(r).unwrap();
 }
+
+/// A release that carries a program this upgrade's lists do not name, as
+/// v0.19.0 carried industry-patrol for a host on v0.18.1 (#753), beside the
+/// laptop's and the workshop's old name, which a host never puts in place.
+fn with_a_later_program(l: &Layout) {
+    let (_, _, new) = paths(l);
+    std::fs::create_dir_all(&new).unwrap();
+    for p in [
+        "industry-later",
+        "industry-fleet",
+        "industry-foreman",
+        "industry-workshop",
+    ] {
+        std::fs::write(format!("{new}/{p}"), "new").unwrap();
+    }
+    // Not a program of the release.
+    std::fs::write(format!("{new}/install"), "new").unwrap();
+    std::fs::create_dir_all(format!("{new}/industry-dir")).unwrap();
+}
+
+#[test]
+fn a_program_this_upgrade_does_not_name_is_put_in_place_from_the_release() {
+    let (r, l, h) = host();
+    with_a_later_program(&l);
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    let (bin, _, new) = paths(&l);
+    assert!(
+        h.ran(&format!(
+            "install -m 0755 {new}/industry-later {bin}/industry-later"
+        )),
+        "{:#?}",
+        h.calls.borrow()
+    );
+    for p in [
+        "industry-fleet",
+        "industry-foreman",
+        "install",
+        "industry-dir",
+    ] {
+        assert!(
+            !h.ran(&format!("install -m 0755 {new}/{p} {bin}/{p}")),
+            "{p}: {:#?}",
+            h.calls.borrow()
+        );
+    }
+    // Nothing of it was there to keep.
+    assert!(!h.ran(&format!(
+        "cp -p {bin}/industry-later {bin}/industry-later.prev"
+    )));
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn a_failed_check_takes_away_a_later_program_the_host_did_not_have() {
+    let (r, l, h) = host();
+    with_a_later_program(&l);
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    let (bin, _, _) = paths(&l);
+    assert!(
+        h.ran(&format!("rm -f {bin}/industry-later")),
+        "{:#?}",
+        h.calls.borrow()
+    );
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn a_later_program_the_host_has_is_kept_and_put_back() {
+    let (r, l, h) = host();
+    with_a_later_program(&l);
+    std::fs::create_dir_all(l.bin()).unwrap();
+    std::fs::write(l.bin().join("industry-later"), "old").unwrap();
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    let (bin, _, _) = paths(&l);
+    assert!(h.ran(&format!(
+        "cp -p {bin}/industry-later {bin}/industry-later.prev"
+    )));
+    assert!(
+        h.ran(&format!(
+            "install -m 0755 {bin}/industry-later.prev {bin}/industry-later"
+        )),
+        "{:#?}",
+        h.calls.borrow()
+    );
+    std::fs::remove_dir_all(r).unwrap();
+}

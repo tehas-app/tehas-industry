@@ -498,7 +498,13 @@ repository.
 the release's signature, refuses a downgrade without `--force` and a release
 that refuses the current settings, keeps the programs and the workshop's skills
 as `.prev`, puts the release's in place, writes the units, restarts them and
-checks them, and puts `.prev` back when the check fails. A program or the
+checks them, and puts `.prev` back when the check fails. The release's
+programs are the ones this program knows and every other `industry-*` program
+the release carries (not `industry-fleet`, the laptop's), so a program a
+release adds is put in place by the first upgrade to it. A release from before
+v0.19.2 has no such rule: an upgrade from it to a release that adds a program
+leaves that program out, and `sudo industry upgrade --force --version <the
+same tag>` puts it in place. A program or the
 skills the host did not have before are taken away again. It never touches a
 factory. When the workshop's container is there, under its new name or its
 old one, it then runs `workshop create`, which gives the workshop the new
