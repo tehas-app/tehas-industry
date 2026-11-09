@@ -3,7 +3,7 @@
 //! this reads the arguments, loads the settings and prints.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use patrol::copy::Copy;
@@ -45,8 +45,10 @@ const USAGE: &str =
           sudo, as root: it drops to patrol-scan before PROGRAM runs.
 
   --dir       the patrol's folder (default /var/lib/industry-patrol)
-  --settings  the folder that holds industry.toml
-              (default /var/lib/industry-workshop/settings)
+  --settings  the folder that holds industry.toml (default: the folder
+              /var/lib/industry-patrol/settings-dir names, which
+              workshop create writes, else
+              /var/lib/industry-workshop/settings)
 
 Exit: 0 done, 1 stopped before it reported anything, 64 a bad argument.
 sandbox exits with PROGRAM's code, or 125 when the sandbox cannot be made.";
@@ -72,7 +74,7 @@ fn args() -> Result<Args, String> {
         clones: Vec::new(),
         json: false,
         dir: PathBuf::from(patrol::DIR),
-        settings: PathBuf::from(patrol::SETTINGS),
+        settings: patrol::default_settings(Path::new(patrol::SETTINGS_FILE)),
     };
     while let Some(x) = it.next() {
         let mut value = |name: &str| it.next().ok_or(format!("{name} needs a value"));

@@ -40,9 +40,28 @@ use sha2::{Digest, Sha256};
 /// enter the workshop's state, so the folder is not in it.
 pub const DIR: &str = "/var/lib/industry-patrol";
 
-/// The settings clone in the workshop's container, which holds
-/// `industry.toml`.
+/// The settings clone in the workshop's container. It holds `industry.toml`
+/// when the settings are at the clone's top; a host whose settings are in a
+/// folder of the repository has them below it, and [`SETTINGS_FILE`] says
+/// where.
 pub const SETTINGS: &str = "/var/lib/industry-workshop/settings";
+
+/// Where `industry workshop create` writes the folder that holds
+/// `industry.toml` in the container: the clone, or the folder of it the
+/// settings are in. Read by [`default_settings`].
+pub const SETTINGS_FILE: &str = "/var/lib/industry-patrol/settings-dir";
+
+/// The settings folder when no `--settings` is given: the one named in
+/// `file` (one absolute path, on its first line), or [`SETTINGS`] when the
+/// file is missing or names nothing usable. A workshop from before this file
+/// has the settings at the clone's top or nowhere this could find.
+pub fn default_settings(file: &Path) -> PathBuf {
+    std::fs::read_to_string(file)
+        .ok()
+        .and_then(|t| t.lines().next().map(|l| l.trim().to_owned()))
+        .filter(|l| l.starts_with('/'))
+        .map_or_else(|| PathBuf::from(SETTINGS), PathBuf::from)
+}
 
 /// A release of a program, trusted only through what is committed here.
 /// Changing it is a reviewed pull request.
