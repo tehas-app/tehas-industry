@@ -28,7 +28,7 @@ use workshop::pacer::Input;
 use workshop::store::{ChatKind, ChatRow, HistoryRow, Store};
 use workshop::ticket_chat::{self, Fut, Issues, Setup};
 use workshop::watch::Floor;
-use workshop::web::{App, Sink};
+use workshop::web::{self, App, Sink};
 
 const MANAGED: &str = "acme-web";
 const LABELS: &str = "acme-api";
@@ -581,7 +581,7 @@ async fn add_to_logbook_posts_one_comment_as_the_person() {
         .await;
     assert_eq!(again, 409);
     assert_eq!(s.fake.writes().len(), 1);
-    // The page sends a row, never text of its own to post.
+    // A press names a row of the person's chat; text alone posts nothing.
     let (status, _) = s
         .act(
             &s.janit,
@@ -592,6 +592,144 @@ async fn add_to_logbook_posts_one_comment_as_the_person() {
         .await;
     assert_eq!(status, 400);
     assert_eq!(s.fake.writes().len(), 1);
+}
+
+#[tokio::test]
+async fn an_answer_goes_to_the_logbook_as_the_person_left_it_in_the_dialog() {
+    let s = server().await;
+    let id = s
+        .store
+        .chat_add(
+            MANAGED,
+            398,
+            "janit",
+            1,
+            ChatKind::Assistant,
+            "Four things are missing.",
+        )
+        .unwrap();
+    let v = s.view(&s.janit, MANAGED, 398).await;
+    let row = v["chat"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == id)
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (row["kind"].as_str(), row["may_log"].as_bool()),
+        (Some("assistant"), Some(true))
+    );
+    let text = "Asked the assistant what is missing:\n\nFour things are missing.";
+    let (status, after) = s
+        .act(
+            &s.janit,
+            MANAGED,
+            398,
+            json!({"kind": "log", "row": id, "text": text}),
+        )
+        .await;
+    assert_eq!(status, 200, "{after}");
+    let writes = s.fake.writes();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(
+        (
+            writes[0].0,
+            writes[0].1.comment.as_str(),
+            writes[0].2.as_str()
+        ),
+        (398, text, "tok-janit")
+    );
+    let row = after["chat"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == id)
+        .unwrap()
+        .clone();
+    assert!(
+        row["logged"].as_str().unwrap().contains("/issues/398#"),
+        "{row}"
+    );
+    // Once posted it is not posted again, edited or not.
+    let (again, _) = s
+        .act(
+            &s.janit,
+            MANAGED,
+            398,
+            json!({"kind": "log", "row": id, "text": "again"}),
+        )
+        .await;
+    assert_eq!(again, 409);
+    // Another person cannot post this person's answer.
+    let other = s
+        .store
+        .chat_add(
+            MANAGED,
+            398,
+            "janit",
+            2,
+            ChatKind::Assistant,
+            "Another answer.",
+        )
+        .unwrap();
+    let (theirs, _) = s
+        .act(
+            &s.mate,
+            MANAGED,
+            398,
+            json!({"kind": "log", "row": other, "text": "x"}),
+        )
+        .await;
+    assert_eq!(theirs, 404);
+    // Blank, too long or not text: nothing posts.
+    for (body, want) in [
+        (json!({"kind": "log", "row": other, "text": "  \n "}), 409),
+        (
+            json!({"kind": "log", "row": other, "text": "x".repeat(web::LOG_MAX + 1)}),
+            400,
+        ),
+        (json!({"kind": "log", "row": other, "text": 7}), 400),
+    ] {
+        let (status, _) = s.act(&s.janit, MANAGED, 398, body.clone()).await;
+        assert_eq!(status, want, "{body}");
+    }
+    assert_eq!(s.fake.writes().len(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_turn_is_not_offered_for_the_logbook() {
+    let s = server().await;
+    let id = s
+        .store
+        .chat_add(
+            MANAGED,
+            398,
+            "janit",
+            1,
+            ChatKind::Assistant,
+            assistant::NO_ANSWER,
+        )
+        .unwrap();
+    let v = s.view(&s.janit, MANAGED, 398).await;
+    let row = v["chat"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == id)
+        .unwrap()
+        .clone();
+    assert_eq!(row["may_log"], false);
+    let (status, _) = s
+        .act(
+            &s.janit,
+            MANAGED,
+            398,
+            json!({"kind": "log", "row": id, "text": "posted anyway"}),
+        )
+        .await;
+    assert_eq!(status, 409);
+    assert!(s.fake.writes().is_empty());
 }
 
 #[tokio::test]

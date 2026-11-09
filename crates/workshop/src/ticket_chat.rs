@@ -377,11 +377,15 @@ pub fn thread(
                 "text": r.text,
                 "logged": r.logged,
             }),
+            // An answer may go to the logbook as the person's, once they
+            // have read and edited it; a turn that failed may not.
             ChatKind::Assistant => json!({
                 "id": r.id,
                 "at": r.at,
                 "kind": "assistant",
                 "text": r.text,
+                "logged": r.logged,
+                "may_log": r.text != crate::assistant::NO_ANSWER,
             }),
             // A row that does not read as a press or a change is no button.
             ChatKind::Propose => match serde_json::from_str::<Action>(&r.text) {
