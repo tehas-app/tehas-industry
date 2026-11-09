@@ -18,15 +18,26 @@ tokens when they are recorded.
 The window is the 7 days up to the moment the panel is drawn, by the time an
 issue was closed.
 
+- **Work time** is at least one cycle (a history line of a cycle kind) for
+  the issue that ended in the window with seconds above 0. Planning turns
+  alone are not work time. Only issues with work time are credited to the
+  factory: an issue closed by a person, another session or a merge outside the
+  factory has no cycle behind it, and is no card.
 - **An epic** is an issue with the `epic` label, closed as completed in the
   window. Its parts are read by `github::parts`, the rule the queue already
-  uses.
+  uses. Its card counts only the parts with work time: their hours, their
+  cycles, their tokens and the parts done. An epic with no part with work time
+  (and none of its own) gets no card.
 - **A ticket** is any other issue closed as completed in the window that has
-  at least one cycle or planning turn in its factory's history. An issue closed
-  by hand with no factory time is not the factory's achievement. A part of an
-  epic is a ticket too: it shows in both places, as a card of its own and in
-  its epic's sums.
+  work time. A part of an epic is a ticket too: it shows in both places, as a
+  card of its own and in its epic's sums.
 - An issue closed as not planned, or reopened since, is left out.
+- The head counts only the credited epics and tickets, and says how many
+  closed issues were left out for having no work time, so the number is seen
+  and not silent.
+- A factory whose history could not be read cannot say what has work time.
+  Its closed issues are all drawn, with no hours, as before: a read that did
+  not answer drops no card and is not shown as a week of no work.
 
 ## Where the numbers come from
 
@@ -98,12 +109,12 @@ with its own tests: no network, clock or files. Drawing is a second function.
 
 | Line | Ticket | Epic |
 | --- | --- | --- |
-| Title | The issue's title, linked, with `#n` | The same, with `epic` and the number of parts done of all its parts, `7 of 7 parts` |
+| Title | The issue's title, linked, with `#n` | The same, with `epic` and the number of parts done with work time of all its parts, `7 of 7 parts` |
 | Description | The first paragraph of the body with markdown stripped, cut at 140 characters on a word; the whole in the card's title attribute. An empty body shows nothing | The same |
-| Active hours | The sum of `ended - started` of its cycles and planning turns, in hours with one decimal (`3.4 h`) | Its own planning turns plus every part's hours |
+| Active hours | The sum of `ended - started` of its cycles and planning turns, in hours with one decimal (`3.4 h`) | Its own planning turns plus the hours of every part with work time |
 | Throughput | Changed lines of its merged pull requests per active hour, `420 lines/h`; the lines and hours under it | Parts done per active day, `2.1 parts/day`, and the changed lines per active hour |
-| Success | The share of its cycles that went through, as a percent and a mark | The same over all its parts' cycles together |
-| Tokens | Input and output, when `by_issue` has them; otherwise no line | The sum over its parts, only when every part has them; otherwise no line |
+| Success | The share of its cycles that went through, as a percent and a mark | The same over the cycles of its parts with work time together |
+| Tokens | Input and output, when `by_issue` has them; otherwise no line | The sum over its parts with work time, only when every one has them; otherwise no line |
 | Factory | On the All tab only, a chip naming it | The same |
 
 Below 6 minutes of active time, throughput is not shown: a few lines in a few
@@ -140,6 +151,8 @@ endpoints.
 - **Head of each tab**, one line: epics done, tickets done, active hours,
   tokens for the 7 days (output and input), and the share of cycles that went
   through. A factory with no history says so in place of hours and success.
+  When closed issues were left out for no work time, a second sentence says
+  how many: `2 closed issues had no work time and are not counted.`
 - **Body**: two groups in one view, Epics then Tickets, each with its own
   heading and count, each a grid of cards four on a row, newest close first.
   At tablet width two on a row, at phone width one.

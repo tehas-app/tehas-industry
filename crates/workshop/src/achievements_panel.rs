@@ -261,7 +261,14 @@ fn head_line(head: Option<&Head>, name: &str) -> String {
             ", and the panel could not read <b>{n}</b> of its history lines"
         );
     }
-    format!("<p class=\"ach-head\">{said}.</p>\n")
+    // Said, not silent: a closed issue with no cycle of the factory behind it
+    // is not credited, and the reader sees how many were left out.
+    let left = match head.uncredited.filter(|n| *n > 0) {
+        Some(1) => " <b>1</b> closed issue had no work time and is not counted.".to_owned(),
+        Some(n) => format!(" <b>{n}</b> closed issues had no work time and are not counted."),
+        None => String::new(),
+    };
+    format!("<p class=\"ach-head\">{said}.{left}</p>\n")
 }
 
 /// The two groups of one tab, Epics then Tickets.

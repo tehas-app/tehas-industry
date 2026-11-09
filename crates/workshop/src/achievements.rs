@@ -154,12 +154,15 @@ fn days_of(seconds: i64) -> f64 {
 pub struct Head {
     /// `None` for the All tab.
     pub factory: Option<String>,
-    /// The epics and tickets closed as completed in the window — every one of
-    /// them, whether or not it became a card, since a head counts the window
-    /// and not the cards. So these are not the length of `Cards::epics` and
-    /// `Cards::tickets`, which hold only the issues the factory worked on.
+    /// The epics and tickets closed as completed in the window and credited
+    /// to the factory: the same rule as the cards, so a head never credits an
+    /// issue built on the side. With no history, every closed one.
     pub epics: usize,
     pub tickets: usize,
+    /// The issues closed as completed in the window and left out for having
+    /// no work time. `None` when the history did not answer, which cannot
+    /// say, and is not a count of 0.
+    pub uncredited: Option<usize>,
     /// The active hours of every ended run of the window. `None` when the
     /// factory has no history, which is not 0.
     pub hours: Option<f64>,
@@ -187,6 +190,7 @@ impl Head {
             factory: None,
             epics: 0,
             tickets: 0,
+            uncredited: Some(0),
             hours: None,
             tokens: None,
             success: None,
@@ -304,13 +308,12 @@ struct Read<'a> {
     /// Closed as completed in the window, whether or not it is a card: an
     /// epic counts its parts done among these.
     done: BTreeSet<u64>,
-    /// What the factory worked on: the issues its named runs are about, which
-    /// a factory with no history cannot say, so all its closed issues are
-    /// drawn. The whole history, not the window's: an issue closed today may
-    /// have been worked on last week, and the card is still its. A run whose
-    /// issue does not read is kept as `None` rather than dropped, so a line
-    /// that names a flow and no issue is a gap the panel can see.
-    worked: BTreeSet<Option<u64>>,
+    /// The issues with work time: at least one cycle of the window, ended,
+    /// with seconds above 0. Only these are credited to the factory: an issue
+    /// built on the side, by a person or a merge outside the factory, has no
+    /// cycle behind it. A planning turn alone is not work time. A factory with
+    /// no history cannot say, so all its closed issues are drawn.
+    timed: BTreeSet<u64>,
     /// Its ended runs of a named flow, by issue: what a card and the head are
     /// made of, from the one pass. See [`Runs`].
     runs: Runs<'a>,
@@ -348,15 +351,14 @@ impl<'a> Read<'a> {
                 epics.insert(issue, parts);
             }
         }
-        // The history, once: what the factory worked on, its runs by issue,
+        // The history, once: the issues with work time, its runs by issue,
         // and the lines it cannot name.
-        let mut worked = BTreeSet::new();
+        let mut timed = BTreeSet::new();
         let mut runs = Runs::default();
         let mut unreadable = 0;
         if let Some(lines) = history {
             for line in lines {
                 if is_cycle(line) || is_planning(line) {
-                    worked.insert(line["issue"].as_u64());
                     // The runs a card is made of, and the head's hours, are
                     // the window's ended ones: one filter, so a card and its
                     // head cannot count different runs.
@@ -364,6 +366,9 @@ impl<'a> Read<'a> {
                         && let Some(issue) = line["issue"].as_u64()
                     {
                         runs.push(issue, line);
+                        if is_cycle(line) && seconds_of(line) > 0 {
+                            timed.insert(issue);
+                        }
                     }
                 } else if named(line) && window.ended(line) {
                     // A line that names itself with a word the panel has no
@@ -379,21 +384,35 @@ impl<'a> Read<'a> {
             known,
             epics,
             done,
-            worked,
+            timed,
             runs,
             unreadable,
         }
     }
 
-    /// Whether the factory worked on the closed issue `issue`: a run of its
-    /// own, or one of the epic whose parts name it. An epic that was only
-    /// planned is the factory's work too, and so is the part it planned.
-    fn worked_on(&self, issue: u64) -> bool {
-        self.worked.contains(&Some(issue))
+    /// Whether the closed issue `issue` is credited to the factory: a ticket
+    /// with work time of its own, or an epic with at least one part that has
+    /// some (or work time of its own). An epic's planning turns, or a part's,
+    /// are not work time, so an epic whose parts were all built on the side
+    /// is no card.
+    fn credited(&self, issue: u64) -> bool {
+        self.timed.contains(&issue)
             || self
                 .epics
-                .iter()
-                .any(|(epic, parts)| parts.contains(&issue) && self.worked.contains(&Some(*epic)))
+                .get(&issue)
+                .is_some_and(|parts| parts.iter().any(|p| self.timed.contains(p)))
+    }
+
+    /// The parts of epic `issue` a card counts: those with work time, or all
+    /// of them when the factory has no history to say. Empty for a ticket.
+    fn timed_parts(&self, issue: u64, has_history: bool) -> Vec<u64> {
+        self.epics
+            .get(&issue)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|p| !has_history || self.timed.contains(p))
+            .collect()
     }
 }
 
@@ -431,10 +450,11 @@ impl<'a> Runs<'a> {
 /// factory; `tokens` the rows of `by_issue`, by factory and issue. The
 /// caller reads the closed issues no closer than [`READ_DAYS`] before `now`.
 ///
-/// An issue is a card when the factory's history shows work on it: a cycle
-/// or a planning turn of its own, or one of the epic whose parts name it. An
-/// issue closed by hand with no factory time is not the factory's
-/// achievement. A factory that gave no history cannot say, so its closed
+/// An issue is a card when the factory's history holds work time for it: a
+/// cycle of the window with seconds above 0, its own, or for an epic one of
+/// its parts'. An issue closed by hand or built on the side, with no cycle
+/// behind it, is not the factory's achievement, and the head counts how many
+/// were left out. A factory that gave no history cannot say, so its closed
 /// issues are all drawn, with no hours, and its head says there is none. A
 /// part of an epic is a card of its own as well as one of its sums.
 ///
@@ -460,7 +480,7 @@ pub fn cards(
         let read = Read::of(nodes, history, window);
         let given = tokens.get(factory);
         for (&issue, &at) in &read.closed {
-            if history.is_some() && !read.worked_on(issue) {
+            if history.is_some() && !read.credited(issue) {
                 continue;
             }
             let node = read.known[&issue];
@@ -508,10 +528,12 @@ fn build(
     read: &Read,
 ) -> Card {
     let epic = read.epics.contains_key(&number);
-    // One binding for the parts: the runs, `parts_done` and the card's own
-    // field all read the same list.
+    // The card's field lists every part, so "2 of 5 parts" reads against the
+    // whole epic; the runs, `parts_done` and the tokens read only the parts
+    // with work time, since a part built on the side is not the factory's.
     let parts = read.epics.get(&number).cloned().unwrap_or_default();
-    let runs = history.map(|_| read.runs.of(number, &parts));
+    let timed = read.timed_parts(number, history.is_some());
+    let runs = history.map(|_| read.runs.of(number, &timed));
     let cycles: Vec<&Value> = runs
         .as_ref()
         .map(|runs| runs.iter().copied().filter(|r| is_cycle(r)).collect())
@@ -528,7 +550,7 @@ fn build(
         .unwrap_or_default();
     let active = seconds >= MIN_ACTIVE_SECONDS;
     let changed = changed_lines(issue);
-    let parts_done = parts.iter().filter(|p| read.done.contains(p)).count();
+    let parts_done = timed.iter().filter(|p| read.done.contains(p)).count();
     Card {
         factory: factory.to_owned(),
         issue: number,
@@ -548,9 +570,7 @@ fn build(
         lines: active.then_some(changed).filter(|n| *n > 0),
         success: share(&cycles),
         mark: mark(&cycles),
-        tokens: tokens_of(epic, number, &parts, given),
-        // Moved last: the runs, `parts_done` and the tokens above all read
-        // the one list of parts.
+        tokens: tokens_of(epic, number, &timed, given),
         parts,
     }
 }
@@ -565,9 +585,10 @@ fn lines_per_hour(changed: u64, active: bool, has_history: bool, seconds: i64) -
 
 /// The tokens a card shows. `by_issue` records one row per issue: a ticket
 /// shows its own row, once, however many cycles ran on it, and an epic shows
-/// the sum over its parts, only when every part has a row, since a part with
-/// none would make the sum a guess. A card is drawn only when a run named it,
-/// and a run spends tokens, so a card with a row always shows it. Never 0.
+/// the sum over the parts it counts, only when every one has a row, since a
+/// part with none would make the sum a guess. A card is drawn only when a
+/// cycle worked on it, and a cycle spends tokens, so a card with a row always
+/// shows it. Never 0.
 fn tokens_of(epic: bool, own: u64, parts: &[u64], given: Option<&IssueTokens>) -> Option<Tokens> {
     let given = given?;
     let recorded = |n: u64| given.get(&n).copied().filter(Tokens::recorded);
@@ -609,6 +630,16 @@ fn head_of(
             went += usize::from(went_through(run));
         }
     }
+    let (mut epics, mut tickets, mut uncredited) = (0usize, 0usize, 0usize);
+    for &issue in read.closed.keys() {
+        if has_history && !read.credited(issue) {
+            uncredited += 1;
+        } else if read.epics.contains_key(&issue) {
+            epics += 1;
+        } else {
+            tickets += 1;
+        }
+    }
     let mut sum = Tokens::default();
     if let Some(rows) = tokens {
         for t in rows.values().filter(|t| t.recorded()) {
@@ -617,8 +648,9 @@ fn head_of(
     }
     Head {
         factory: Some(factory),
-        epics: read.epics.len(),
-        tickets: read.closed.len() - read.epics.len(),
+        epics,
+        tickets,
+        uncredited: has_history.then_some(uncredited),
         // No history is no hours, not 0; a history the panel could not read
         // says so in `unreadable`, and is not silently 0 either.
         hours: has_history.then_some(round1(hours)),
@@ -643,6 +675,9 @@ fn sum_heads(heads: &[Head]) -> Head {
         // the tab to have a number at all.
         if let Some(at) = h.hours {
             out.hours = Some(out.hours.unwrap_or(0.0) + at);
+        }
+        if let Some(n) = h.uncredited {
+            out.uncredited = Some(out.uncredited.unwrap_or(0) + n);
         }
         if let Some(n) = h.unreadable {
             out.unreadable = Some(out.unreadable.unwrap_or(0) + n);
