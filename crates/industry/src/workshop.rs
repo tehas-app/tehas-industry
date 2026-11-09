@@ -148,7 +148,14 @@ fn container_skills() -> String {
     format!("{HOME}/.pi/agent/skills")
 }
 /// The programs pushed in from the host.
-pub const PROGRAMS: [&str; 3] = ["industry-workshop", "industry-mcp", "industry-millwright"];
+/// `industry-patrol` is the night guard's: the sudo rule
+/// [`PATROL_SUDOERS`] names it at this place, owned by root.
+pub const PROGRAMS: [&str; 4] = [
+    "industry-workshop",
+    "industry-mcp",
+    "industry-millwright",
+    "industry-patrol",
+];
 /// node for pi, from nodejs.org at a version pi supports (pi 1.3.0 wants
 /// at least 22.19.0) and checked by its sha256, as tehas pins it. The
 /// distro's node is whatever version the image has.

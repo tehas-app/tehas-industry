@@ -232,7 +232,7 @@ fn world(chat: bool, secrets: &[(&str, &str)]) -> World {
         std::fs::write(&env, text).unwrap();
     }
     std::fs::create_dir_all(l.bin()).unwrap();
-    for p in ["industry-workshop", "industry-mcp", "industry-millwright"] {
+    for p in industry::workshop::PROGRAMS {
         std::fs::write(l.bin().join(p), format!("the {p} program")).unwrap();
     }
     let skills = root.join("skills");
