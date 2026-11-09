@@ -59,6 +59,9 @@ const FLOWS: [&str; 7] = [
 ];
 
 const API: &str = "https://api.github.com";
+/// The most pages of 100 closed pull requests [`Gh::merged_pulls`] reads at
+/// once: far more than a factory merges between two reads.
+const MERGED_PAGES_MAX: u32 = 20;
 const AGENT: &str = "tehas-industry-workshop";
 const TIMEOUT: Duration = Duration::from_secs(20);
 const ANSWER_MAX: usize = 16 << 20;
@@ -1124,6 +1127,58 @@ impl Gh {
             }
         }
         Ok(out)
+    }
+
+    /// The pull requests of `repo` merged at or after `since` (seconds since
+    /// the epoch), as REST lists them, newest update first: the industrial
+    /// engineer's read (spec `2026-11-09-cycle-scoring.md`, "The trigger").
+    /// It only reads. The list is of closed pull requests by their last
+    /// update, and a merge updates one, so the pages stop at the first one
+    /// updated before `since`. A list longer than `MERGED_PAGES_MAX` pages is
+    /// a failed read, not a part of one.
+    pub async fn merged_pulls(&self, repo: &str, since: i64) -> Result<Vec<Value>, String> {
+        split_repo(repo)?;
+        let token = self.token().await?;
+        let since_u = u64::try_from(since).unwrap_or(0);
+        let mut out = Vec::new();
+        for page in 1..=MERGED_PAGES_MAX {
+            let url = format!(
+                "{}/repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page={page}",
+                self.api
+            );
+            let (status, body) = self.ask(Method::GET, &url, &token, None).await?;
+            if status != 200 {
+                return Err(format!(
+                    "GitHub answered {status} to the list of closed pull requests"
+                ));
+            }
+            let v: Value = serde_json::from_slice(&body)
+                .map_err(|_| "the list of closed pull requests could not be read".to_owned())?;
+            let items = v
+                .as_array()
+                .ok_or("the list of closed pull requests is not a list")?;
+            let mut older = false;
+            for p in items {
+                let updated = p["updated_at"].as_str().and_then(epoch_of);
+                if updated.is_some_and(|u| u < since_u) {
+                    older = true;
+                    break;
+                }
+                if p["merged_at"]
+                    .as_str()
+                    .and_then(epoch_of)
+                    .is_some_and(|m| m >= since_u)
+                {
+                    out.push(p.clone());
+                }
+            }
+            if older || items.len() < 100 {
+                return Ok(out);
+            }
+        }
+        Err(format!(
+            "the list of closed pull requests runs past {MERGED_PAGES_MAX} pages"
+        ))
     }
 
     /// Issue `n` of `repo` as the App reads it, in the shape of

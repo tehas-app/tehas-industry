@@ -301,6 +301,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "engineer"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "bytes",
+ "chrono",
+ "github-app",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "mcp",
+ "queue",
+ "rusqlite",
+ "serde_json",
+ "settings",
+ "testing",
+ "tokio",
+ "workshop",
+]
+
+[[package]]
 name = "entities"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
