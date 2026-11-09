@@ -13,7 +13,7 @@
       --virtual-time-budget=5000 --dump-dom "file://.../wizard.test.html?state=talking&theme=dark"
 
   ?state= is one of: signin, opening, drafts, discard-all, talking, choices,
-  chip-press, close, review, filed, handoff, cannot, busy, behind. ?theme= is light or dark. The page drives the
+  chip-press, issue, close, review, filed, handoff, cannot, busy, behind. ?theme= is light or dark. The page drives the
   wizard to that state, checks it, and checks the layout: the dock fills
   the width and nothing reaches past it, so there is no sideways scroll.
   The verdict is in #result: "PASS <state>" or "FAIL <state>: <reasons>".
@@ -84,6 +84,10 @@ function json(status, body) {
 
 // The API, as web.rs answers it, for the one person "ann" on "acme".
 if (state === "choices" || state === "chip-press") drafts[7].lines[1].choices = ["Yes, change the Token use panel"];
+if (state === "issue") {
+  drafts[7].lines[1].choices = [];
+  drafts[7].lines[1].issue = 1299;
+}
 
 const realFetch = window.fetch.bind(window);
 window.fetch = function (url, init) {
@@ -270,6 +274,21 @@ const drive = {
     check(said.length === 1 && said[0].body.version === 2, "the chip did not send the version shown");
     check(!filed(), "a chip filed");
   },
+  // An open issue the wizard found is a link that opens it in its own tab,
+  // never words said in the chat.
+  async issue() {
+    await this.opening();
+    await press("Something new or better");
+    const a = await until("the issue link", () => buttonNamed("Go to issue #1299 instead"));
+    check(!!a && a.tagName === "A", "the issue is not a link");
+    check(!!a && a.getAttribute("href") === "http://acme.test/host/ticket/1299", "the link goes to " + (a && a.getAttribute("href")));
+    check(!!a && a.target === "_blank" && a.rel.includes("noopener"), "the link does not open its own tab");
+    check(!!buttonNamed("No, something new"), "no \"No, something new\"");
+    if (a) a.addEventListener("click", (e) => e.preventDefault(), { once: true });
+    a && a.click();
+    await tick(50);
+    check(calls.filter((c) => /\/say$/.test(c.path)).length === 0, "the link said words in the chat");
+  },
   async filed() {
     await this.review();
     await press("File it on GitHub");
@@ -346,6 +365,7 @@ async function run() {
   main.dataset.factory = "acme";
   main.dataset.landing = LANDING;
   main.dataset.tickets = state === "handoff" ? location.origin : "";
+  main.dataset.issue = "http://acme.test/host/ticket/{n}";
   document.body.prepend(main);
   const script = document.createElement("script");
   script.src = "wizard.js";

@@ -208,6 +208,15 @@ body {
   cursor: pointer;
 }
 
+/* An open issue to go to instead: a link drawn as the first chip. */
+.chip.go {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .card {
   border: 1px solid var(--border);
   border-radius: 8px;
