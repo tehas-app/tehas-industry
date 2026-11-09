@@ -1,6 +1,7 @@
 # Cycle scoring: scores for merged cycles
 
-Date: 2026-11-09. Issue #720. Status: accepted. Nothing here is built yet.
+Date: 2026-11-09. Issue #720. Status: accepted. Build issue 2 is built
+(`crates/engineer`); nothing scores yet.
 The owner adopted cycle scoring on 2026-11-08; this spec says how industry
 does its part. The owner accepted the four proposals under "The owner's
 answers" on 2026-11-09. The scoring model is offline, so the build steps

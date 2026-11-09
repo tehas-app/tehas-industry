@@ -228,6 +228,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
         skills: Default::default(),
         apps: Default::default(),
         patrol: None,
+        engineer: None,
     }
 }
 

@@ -987,6 +987,7 @@ impl Dirs {
             skills: Default::default(),
             apps: Default::default(),
             patrol: None,
+            engineer: None,
         };
         Dirs {
             root,
