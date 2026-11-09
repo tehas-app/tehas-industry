@@ -21,10 +21,11 @@ const PROGRAMS: [&str; 2] = ["industry", "industry-gateway"];
 /// The programs a host from an earlier release may not have: the workshop's,
 /// and the skills beside them come from the same release, the concierge's
 /// and the wizard's.
-const ADDED_PROGRAMS: [&str; 5] = [
+const ADDED_PROGRAMS: [&str; 6] = [
     crate::workshop::PROGRAMS[0],
     crate::workshop::PROGRAMS[1],
     crate::workshop::PROGRAMS[2],
+    crate::workshop::PROGRAMS[3],
     crate::concierge::PROGRAM,
     crate::wizard::PROGRAM,
 ];
