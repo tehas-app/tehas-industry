@@ -10,7 +10,8 @@
 //! (AGENTS.md rule 4). [`finder`] reads GitHub and the factories through
 //! traits, so its tests use fakes. [`store`] is the SQLite store.
 //! [`config`] reads what the finder needs of each factory from the
-//! settings.
+//! settings. [`report`] reads the store for people: the weekly trend of
+//! the scores and the counts `industry status` shows.
 //!
 //! [`tally`] parses the two models' answers and keeps the tally, pure.
 //! [`score`] asks the models through [`gateway::Model`], so its tests use
@@ -21,6 +22,7 @@ pub mod config;
 pub mod decide;
 pub mod finder;
 pub mod gateway;
+pub mod report;
 pub mod score;
 pub mod store;
 pub mod tally;
