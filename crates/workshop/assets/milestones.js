@@ -38,8 +38,12 @@
     note.classList.toggle("bad", !!bad);
   }
 
+  // A press greys every release button out until the page is read again,
+  // and the one pressed turns (theme.css).
   async function press(body, button) {
-    if (button) button.disabled = true;
+    const was = [...document.querySelectorAll("button.btn")].map((b) => [b, b.disabled]);
+    for (const [b] of was) b.disabled = true;
+    if (button) button.setAttribute("aria-busy", "true");
     try {
       const r = await fetch(base, {
         method: "POST",
@@ -51,7 +55,10 @@
     } catch (e) {
       say("The press did not reach the server.", true);
     }
-    load();
+    await load();
+    // A read that failed left the old buttons: they come back as they were.
+    for (const [b, off] of was) b.disabled = off;
+    if (button) button.removeAttribute("aria-busy");
   }
 
   function progress(m) {

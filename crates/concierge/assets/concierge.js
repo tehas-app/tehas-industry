@@ -130,6 +130,18 @@ function view(line, repo) {
   }
 }
 
+// A press on its way: the button greys out and turns (theme.css), and a
+// second press does nothing until the answer is back. Off, the caller
+// says whether the button may be pressed again.
+function busy(button, on) {
+  if (on) {
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+  } else {
+    button.removeAttribute("aria-busy");
+  }
+}
+
 const Concierge = (() => {
   function start(env) {
     const part = (id) => env.root.querySelector("#" + id);
@@ -177,6 +189,7 @@ const Concierge = (() => {
 
     const paint = () => {
       thinkingLine.hidden = !thinking;
+      busy(send, sending);
       send.disabled = thinking || sending;
       fresh.hidden = secret === null || closed;
     };
@@ -389,7 +402,7 @@ const Concierge = (() => {
     }
 
     async function file(card, button) {
-      button.disabled = true;
+      busy(button, true);
       let r = null;
       let v = {};
       try {
@@ -405,6 +418,7 @@ const Concierge = (() => {
         button.replaceWith(filed);
         return;
       }
+      busy(button, false);
       button.disabled = false;
       // A press is told closed on a doubt too, with the chat still open. Only
       // a read says which it is, and a real close then closes the page.

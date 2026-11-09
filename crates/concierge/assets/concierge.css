@@ -47,7 +47,7 @@ h1, p { margin: 0; }
 .act.main { background: var(--good); border-color: var(--good); color: var(--text-on-good); }
 .act:disabled { opacity: 0.55; cursor: not-allowed; }
 
-.thinking { flex: none; padding: 0 14px 8px; font-size: max(var(--type-small), 12px); color: var(--text-quiet); }
+.thinking { flex: none; display: flex; align-items: center; gap: 8px; padding: 0 14px 8px; font-size: max(var(--type-small), 12px); color: var(--text-quiet); }
 
 .compose { flex: none; display: flex; gap: 8px; padding: 10px 12px; padding-bottom: max(10px, env(safe-area-inset-bottom)); background: var(--surface); border-top: var(--edge) solid var(--rule); }
 /* 16 px: a phone zooms the page into a field with smaller text. */

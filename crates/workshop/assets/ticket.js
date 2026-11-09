@@ -260,6 +260,7 @@ const Ticket = (() => {
   // The words the dock's chat opens with after filing, and its buttons.
   const FILED = (n) => "Filed as #" + n + ". Nothing is being worked on yet.";
   const ASK_PLAN = "Ask for a plan";
+  const SEND = "Send";
   const CHANGE = "Change it";
   const WITHDRAW = "Withdraw";
   // What a refused call throws once the frame's session ended: the page
@@ -275,7 +276,7 @@ const Ticket = (() => {
     const frame = root.dataset.frame === "1";
     const parent = root.dataset.parent || "";
     const q = frame ? "?frame=1" : "";
-    const state = { view: null, show: "chat", holding: false, walking: null, changing: false, said: "", draft: "", session: null, filed: false, stream: null, statusHidden: readHidden(deps.local) };
+    const state = { view: null, show: "chat", holding: false, walking: null, changing: false, said: "", draft: "", session: null, filed: false, stream: null, statusHidden: readHidden(deps.local), pending: null };
     // The page's clock, in seconds; a test may stand in for it.
     const clock = deps.now || (() => Math.floor(Date.now() / 1000));
     const narrow = () => typeof window !== "undefined" && window.matchMedia && window.matchMedia("(max-width: 700px)").matches;
@@ -318,32 +319,51 @@ const Ticket = (() => {
       }
     }
 
-    async function press(body) {
+    // One press at a time. While it is on its way the chat's buttons grey
+    // out and the one pressed, named by its label, turns. It lives in the
+    // state, so a fresh view from the stream draws it the same way.
+    async function pending(label, fn) {
+      if (state.pending) return;
+      state.pending = label;
+      draw();
       try {
-        take(await call("/act", body));
-        state.holding = false;
-        draw();
-      } catch (e) {
-        if (e === SIGNED_OUT) return;
-        state.said = e.message;
+        await fn();
+      } finally {
+        state.pending = null;
         draw();
       }
+    }
+
+    function press(body, label) {
+      return pending(label, async () => {
+        try {
+          take(await call("/act", body));
+          state.holding = false;
+          draw();
+        } catch (e) {
+          if (e === SIGNED_OUT) return;
+          state.said = e.message;
+          draw();
+        }
+      });
     }
 
     // Withdraw, or saving a change the assistant proposed: the server
     // checks again, writes with the person's own token, and answers with the
     // page as it is now.
-    async function walk(path, body) {
-      try {
-        take(await call(path, body));
-        state.walking = null;
-        state.changing = false;
-        draw();
-      } catch (e) {
-        if (e === SIGNED_OUT) return;
-        state.said = e.message;
-        draw();
-      }
+    function walk(path, body, label) {
+      return pending(label, async () => {
+        try {
+          take(await call(path, body));
+          state.walking = null;
+          state.changing = false;
+          draw();
+        } catch (e) {
+          if (e === SIGNED_OUT) return;
+          state.said = e.message;
+          draw();
+        }
+      });
     }
 
     function offered(v, what) {
@@ -361,16 +381,18 @@ const Ticket = (() => {
       if (box) box.focus();
     }
 
-    async function say(text) {
-      try {
-        state.draft = "";
-        take(await call("/say", { text }));
-      } catch (e) {
-        if (e === SIGNED_OUT) return;
-        state.draft = text;
-        state.said = e.message;
-        draw();
-      }
+    function say(text) {
+      return pending(SEND, async () => {
+        try {
+          state.draft = "";
+          take(await call("/say", { text }));
+        } catch (e) {
+          if (e === SIGNED_OUT) return;
+          state.draft = text;
+          state.said = e.message;
+          draw();
+        }
+      });
     }
 
     function head(v) {
@@ -458,6 +480,7 @@ const Ticket = (() => {
           return;
         }
         post.disabled = true;
+        post.setAttribute("aria-busy", "true");
         said.textContent = "";
         try {
           take(await call("/act", { kind: "log", row: row.id, text: text.value }));
@@ -467,6 +490,7 @@ const Ticket = (() => {
           if (e === SIGNED_OUT) return close();
           said.textContent = e.message;
           post.disabled = false;
+          post.removeAttribute("aria-busy");
         }
       });
       (root.ownerDocument || document).body.append(dlg);
@@ -503,7 +527,7 @@ const Ticket = (() => {
           disabled: !row.enabled,
           title: row.why || null,
           text: row.text,
-          on: { click: () => press(row.press) },
+          on: { click: () => press(row.press, row.text) },
         }),
         el("div", { class: "tk-note", text: row.why || "Proposed by the assistant. Pressing writes it in the logbook as you." }),
       );
@@ -515,7 +539,7 @@ const Ticket = (() => {
       const buttons = el("div", { class: "tk-choices" });
       const plan = v.actions.find((a) => a.kind === "plan");
       if (plan) {
-        buttons.append(el("button", { class: "tk-choice", type: "button", disabled: !plan.enabled, title: plan.why || null, text: ASK_PLAN, on: { click: () => press({ kind: "plan" }) } }));
+        buttons.append(el("button", { class: "tk-choice", type: "button", disabled: !plan.enabled, title: plan.why || null, text: ASK_PLAN, on: { click: () => press({ kind: "plan" }, ASK_PLAN) } }));
       }
       if (offered(v, "may_change")) buttons.append(el("button", { class: "tk-choice", type: "button", text: CHANGE, on: { click: startChange } }));
       if (offered(v, "may_withdraw")) buttons.append(el("button", { class: "tk-choice", type: "button", text: WITHDRAW, on: { click: () => { state.walking = "withdraw"; draw(); } } }));
@@ -545,7 +569,7 @@ const Ticket = (() => {
           disabled: !may,
           title: may ? null : "It cannot be changed now.",
           text: "Save to GitHub",
-          on: { click: () => walk("/change", { row: row.id }) },
+          on: { click: () => walk("/change", { row: row.id }, "Save to GitHub") },
         }),
         el("div", { class: "tk-note", text: may ? "Pressing saves this title and text to #" + v.issue + " as you." : "It cannot be changed now." }),
       );
@@ -573,13 +597,20 @@ const Ticket = (() => {
         }
       }
       if (v.assistant && v.assistant.thinking) {
-        box.append(el("div", { class: "tk-thinking", role: "status", text: "The assistant is reading the ticket\u2026" }));
+        box.append(
+          el(
+            "div",
+            { class: "tk-thinking", role: "status" },
+            el("span", { class: "dots", "aria-hidden": "true" }, el("i"), el("i"), el("i")),
+            el("span", { text: "The assistant is reading the ticket\u2026" }),
+          ),
+        );
       }
       if (v.question) {
         const q = el("div", { class: "tk-question" }, el("p", { text: "A question waits for an answer." }));
         const choices = el("div", { class: "tk-choices" });
         for (const c of v.question.choices) {
-          choices.append(el("button", { class: "tk-choice", type: "button", disabled: Boolean(v.question.why), text: c, on: { click: () => press({ kind: "answer", choice: c }) } }));
+          choices.append(el("button", { class: "tk-choice", type: "button", disabled: Boolean(v.question.why), text: c, on: { click: () => press({ kind: "answer", choice: c }, c) } }));
         }
         q.append(choices, el("div", { class: "tk-note", text: v.question.why || "Pressing writes the answer in the logbook as you." }));
         box.append(q);
@@ -604,7 +635,7 @@ const Ticket = (() => {
                 draw();
                 return;
               }
-              walk("/withdraw", { reason: why });
+              walk("/withdraw", { reason: why }, WITHDRAW);
             },
           },
         },
@@ -640,7 +671,7 @@ const Ticket = (() => {
                     state.holding = true;
                     state.walking = null;
                     draw();
-                  } else press({ kind: a.kind });
+                  } else press({ kind: a.kind }, a.text);
                 },
               },
             }),
@@ -669,7 +700,7 @@ const Ticket = (() => {
             on: {
               submit: (e) => {
                 e.preventDefault();
-                press({ kind: "hold", reason: reason.value });
+                press({ kind: "hold", reason: reason.value }, "Hold");
               },
             },
           },
@@ -687,7 +718,7 @@ const Ticket = (() => {
       });
       const send = () => {
         const t = text.value.trim();
-        if (t) say(t);
+        if (t && !state.pending) say(t);
       };
       text.addEventListener("keydown", (e) => {
         if (e.key === "Enter" && !e.shiftKey) {
@@ -695,7 +726,7 @@ const Ticket = (() => {
           send();
         }
       });
-      box.append(el("div", { class: "tk-row" }, text, el("button", { type: "button", text: "Send", on: { click: send } })));
+      box.append(el("div", { class: "tk-row" }, text, el("button", { type: "button", text: SEND, on: { click: send } })));
       if (state.said) box.append(el("div", { class: "tk-said", role: "alert", text: state.said }));
       const hint = v.lock
         ? "Locked while the work runs: logging opens again when it stops."
@@ -754,6 +785,12 @@ const Ticket = (() => {
       const line = progressLine(v.progress, tickets, clock(), state.statusHidden, toggleStatus);
       root.replaceChildren(head(v), line || "", switcher, el("div", { class: "tk-grid", "data-show": state.show }, chat(v), logbook(v)));
       placeBox(root, narrow());
+      if (state.pending) {
+        for (const b of root.querySelectorAll(".tk-chat button")) {
+          b.disabled = true;
+          if (b.textContent === state.pending) b.setAttribute("aria-busy", "true");
+        }
+      }
       const now = root.querySelector(".tk-thread");
       if (now && atEnd) now.scrollTop = now.scrollHeight;
       // A link followed inside the frame would leave its session behind, and
