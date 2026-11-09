@@ -1121,3 +1121,111 @@ fn a_factory_sees_only_its_own_minutes() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["factory"], "mine");
 }
+
+/// An answer of the gate with `days` as its only rows, for the bridge.
+fn days_answer(days: Vec<Value>) -> Usage {
+    read(&json!({
+        "at": "2026-11-10T12:00:00Z", "behind_bytes": 0, "in_flight": [],
+        "last_5m": [], "hours": [], "days": days, "unreadable": 0, "first_error": null
+    }))
+}
+
+fn day(at: &str, factory: &str, model: &str, counts: [u64; 5]) -> Value {
+    let [requests, unknown, input, output, cached] = counts;
+    json!({"at": at, "factory": factory, "pool": "main", "model": model,
+           "requests": requests, "unknown": unknown, "input": input,
+           "output": output, "cached": cached})
+}
+
+fn today() -> chrono::NaiveDate {
+    chrono::NaiveDate::from_ymd_opt(2026, 11, 10).unwrap()
+}
+
+#[test]
+fn the_bridge_tokens_cover_ten_utc_days_by_day_and_by_model() {
+    let u = days_answer(vec![
+        // Before the window: not counted anywhere.
+        day("2026-10-31", "f", "big", [5, 0, 900, 90, 0]),
+        day("2026-11-01", "f", "big", [10, 0, 1000, 100, 800]),
+        day("2026-11-01", "f", "small", [4, 0, 200, 20, 0]),
+        day("2026-11-10", "f", "small", [2, 0, 300, 30, 100]),
+    ]);
+    let t = usage::bridge_tokens(&u, today());
+    assert_eq!(
+        t["days"],
+        json!([
+            {"date": "2026-11-01", "requests": 14, "input": 1200, "output": 120, "cached": 800},
+            {"date": "2026-11-10", "requests": 2, "input": 300, "output": 30, "cached": 100}
+        ])
+    );
+    assert_eq!(
+        t["models"],
+        json!([
+            {"model": "big", "requests": 10, "input": 1000, "output": 100, "cached": 800},
+            {"model": "small", "requests": 6, "input": 500, "output": 50, "cached": 100}
+        ])
+    );
+    assert_eq!(t["unknown"], 0);
+}
+
+#[test]
+fn the_bridge_tokens_leave_out_zero_days_and_models_and_count_unknown() {
+    let u = days_answer(vec![
+        // Every request unreadable: no tokens, so no day and no model, but
+        // its requests are in `unknown`, never shown as zero tokens.
+        day("2026-11-05", "f", "lost", [3, 3, 0, 0, 0]),
+        day("2026-11-06", "f", "big", [4, 1, 400, 40, 0]),
+    ]);
+    let t = usage::bridge_tokens(&u, today());
+    assert_eq!(t["days"].as_array().unwrap().len(), 1, "{t}");
+    assert_eq!(t["days"][0]["date"], "2026-11-06");
+    assert_eq!(t["models"].as_array().unwrap().len(), 1, "{t}");
+    assert_eq!(t["models"][0]["model"], "big");
+    assert_eq!(t["unknown"], 4);
+    // Nothing at all: empty lists, which say "no tokens", not a failed read.
+    let t = usage::bridge_tokens(&days_answer(vec![]), today());
+    assert_eq!(t, json!({"days": [], "models": [], "unknown": 0}));
+}
+
+#[test]
+fn the_bridge_tokens_keep_to_the_contracts_limits() {
+    let mut rows: Vec<Value> = (1..=25u64)
+        .map(|i| day("2026-11-09", "f", &format!("m{i:02}"), [1, 0, i, 0, 0]))
+        .collect();
+    rows.push(day("2026-11-09", "f", &"x".repeat(81), [1, 0, 999, 0, 0]));
+    rows.push(day("2026-11-09", "f", "two\nlines", [1, 0, 999, 0, 0]));
+    rows.push(day("2026-11-08", "f", "huge", [1, 0, u64::MAX, 0, 0]));
+    let t = usage::bridge_tokens(&days_answer(rows), today());
+    let models = t["models"].as_array().unwrap();
+    assert_eq!(models.len(), usage::BRIDGE_MODELS);
+    // The biggest first; a name the dashboard refuses is left out.
+    assert_eq!(models[0]["model"], "huge");
+    assert_eq!(models[0]["input"], usage::BRIDGE_MAX);
+    assert_eq!(models[1]["model"], "m25");
+    assert!(
+        models
+            .iter()
+            .all(|m| m["model"] != "two\nlines" && m["model"].as_str().unwrap().len() <= 80)
+    );
+    for d in t["days"].as_array().unwrap() {
+        for k in ["requests", "input", "output", "cached"] {
+            assert!(d[k].as_u64().unwrap() <= usage::BRIDGE_MAX, "{d}");
+        }
+    }
+}
+
+#[test]
+fn the_bridge_tokens_of_a_narrowed_answer_are_that_factorys_alone() {
+    let both = json!({
+        "at": "2026-11-10T12:00:00Z", "behind_bytes": 0, "in_flight": [],
+        "last_5m": [], "hours": [], "unreadable": 0, "first_error": null,
+        "days": [
+            day("2026-11-09", "f", "big", [1, 0, 100, 10, 0]),
+            day("2026-11-09", "other", "secret", [1, 2, 5000, 10, 0]),
+        ]
+    });
+    let t = usage::bridge_tokens(&read(&usage::narrow(&both, "f")), today());
+    assert!(!t.to_string().contains("secret"), "{t}");
+    assert_eq!(t["days"][0]["input"], 100);
+    assert_eq!(t["unknown"], 0);
+}
