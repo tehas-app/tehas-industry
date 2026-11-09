@@ -11,11 +11,19 @@
 //! traits, so its tests use fakes. [`store`] is the SQLite store.
 //! [`config`] reads what the finder needs of each factory from the
 //! settings.
+//!
+//! [`tally`] parses the two models' answers and keeps the tally, pure.
+//! [`score`] asks the models through [`gateway::Model`], so its tests use
+//! fakes, and writes the scores to the store. Nothing calls it yet: the
+//! scoring model is offline, and the service scores once it is back.
 
 pub mod config;
 pub mod decide;
 pub mod finder;
+pub mod gateway;
+pub mod score;
 pub mod store;
+pub mod tally;
 
 /// The engineer's state directory: its store, kept across upgrades.
 pub const STATE: &str = "/var/lib/industry-engineer";
