@@ -97,10 +97,10 @@ pub struct Cycle {
 }
 
 pub struct Store {
-    db: Connection,
+    pub(crate) db: Connection,
 }
 
-fn sqlerr(e: rusqlite::Error) -> String {
+pub(crate) fn sqlerr(e: rusqlite::Error) -> String {
     format!("store: {e}")
 }
 
