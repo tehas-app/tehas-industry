@@ -842,9 +842,12 @@ fn the_endpoints_show_each_pools_url_and_models_and_no_key() {
 }
 
 /// The status with a part checked and a line, so the liveness and the line
-/// panels are drawn between the others.
+/// panels are drawn between the others, and the features and a disk with
+/// every step off, so the page's foot is drawn too.
 fn with_liveness_and_line() -> Value {
     let mut s = status();
+    s["features"] = serde_json::json!(["millwright"]);
+    s["disk"] = hold(false);
     s["liveness"] = serde_json::json!([
         {"name": "workshop", "factory": null, "failing_since": null, "why": null}
     ]);
@@ -855,7 +858,7 @@ fn with_liveness_and_line() -> Value {
 }
 
 #[test]
-fn the_landing_page_shows_pools_then_tokens_then_liveness_then_activity_then_endpoints() {
+fn the_landing_page_shows_pools_tokens_line_and_liveness_activity_endpoints_features_disk() {
     let mut k = known();
     k.endpoints = vec![settings::Endpoint {
         pool: "main".to_owned(),
@@ -881,10 +884,85 @@ fn the_landing_page_shows_pools_then_tokens_then_liveness_then_activity_then_end
     };
     assert!(at("Industry's last turn was") < at("<h2>Pool "), "{html}");
     assert!(at("<h2>Pool ") < at("usage-mark"), "{html}");
-    assert!(at("usage-mark") < at("id=\"liveness\""), "{html}");
-    assert!(at("id=\"liveness\"") < at("id=\"line\""), "{html}");
-    assert!(at("id=\"line\"") < at("activity-mark"), "{html}");
-    assert!(at("activity-mark") < at("id=\"endpoints\""), "{html}");
+    assert!(at("usage-mark") < at("id=\"line\""), "{html}");
+    assert!(at("id=\"line\"") < at("id=\"liveness\""), "{html}");
+    assert!(at("id=\"liveness\"") < at("activity-mark"), "{html}");
+    assert!(at("activity-mark") < at("achievements-mark"), "{html}");
+    assert!(at("achievements-mark") < at("id=\"endpoints\""), "{html}");
+    assert!(at("id=\"endpoints\"") < at("id=\"features\""), "{html}");
+    assert!(at("id=\"features\"") < at("id=\"disk\""), "{html}");
+}
+
+/// The line and the liveness are one row of two: both inside the pair, the
+/// line first, and nothing else in it. The style sheet makes it two columns
+/// on a wide screen and one at the page's narrow breakpoint.
+#[test]
+fn the_line_and_the_liveness_share_a_row() {
+    let html = pages::landing(
+        Some(&with_liveness_and_line()),
+        &known(),
+        &[],
+        &pages::Landing {
+            login: None,
+            now: seconds_now(),
+            domain: None,
+            usage: String::new(),
+            activity: String::new(),
+            achievements: String::new(),
+        },
+    );
+    let pair = html
+        .split_once("<div class=\"pair\">")
+        .and_then(|(_, p)| p.split_once("</section>\n</div>\n"))
+        .map(|(p, _)| p)
+        .unwrap_or_else(|| panic!("{html}"));
+    assert_eq!(pair.matches("<section").count(), 2, "{pair}");
+    let line = pair.find("id=\"line\"").unwrap_or_else(|| panic!("{pair}"));
+    let live = pair
+        .find("id=\"liveness\"")
+        .unwrap_or_else(|| panic!("{pair}"));
+    assert!(line < live, "{pair}");
+
+    let css = include_str!("../assets/chat.css");
+    assert!(
+        css.contains(
+            ".landing .pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);"
+        ),
+        "two columns"
+    );
+    let narrow = css
+        .split_once("@media (max-width: 900px) {")
+        .and_then(|(_, m)| m.split_once("\n}"))
+        .map(|(m, _)| m)
+        .unwrap();
+    assert!(
+        narrow.contains(".landing .pair { grid-template-columns: minmax(0, 1fr); }"),
+        "{narrow}"
+    );
+}
+
+/// With only one of the two drawn, there is no row: the panel is a full
+/// width one as the others are.
+#[test]
+fn one_of_line_and_liveness_is_no_row() {
+    let mut s = with_liveness_and_line();
+    s["lines"] = Value::Null;
+    let html = pages::landing(
+        Some(&s),
+        &known(),
+        &[],
+        &pages::Landing {
+            login: None,
+            now: seconds_now(),
+            domain: None,
+            usage: String::new(),
+            activity: String::new(),
+            achievements: String::new(),
+        },
+    );
+    assert!(html.contains("id=\"liveness\""), "{html}");
+    assert!(!html.contains("id=\"line\""), "{html}");
+    assert!(!html.contains("class=\"pair\""), "{html}");
 }
 
 #[test]
@@ -928,11 +1006,13 @@ fn each_section_with_an_id_is_a_menu_item_in_page_order() {
         ids[pools..],
         [
             "usage",
-            "liveness",
             "line",
+            "liveness",
             "activity",
             "achievements",
-            "endpoints"
+            "endpoints",
+            "features",
+            "disk"
         ],
         "{nav}"
     );
@@ -1525,8 +1605,8 @@ fn the_page_says_whether_a_disk_hold_is_in_force() {
     assert!(html.contains("Running cycles go on"), "{html}");
     assert!(html.contains("<b>tehas</b>"), "{html}");
     assert!(html.contains("14.0 GiB free of 100.0 GiB"), "{html}");
-    // Before the pools, whose allowances it explains.
-    assert!(html.find("id=\"disk\"") < html.find("id=\"pool-"), "{html}");
+    // At the foot of the page; the banner at the top points to it.
+    assert!(html.find("id=\"pool-") < html.find("id=\"disk\""), "{html}");
 
     let html = landing_with_disk(hold(false));
     assert!(html.contains("No hold"), "{html}");
@@ -1629,4 +1709,91 @@ fn the_disk_panel_shows_what_the_guard_froze() {
     let mut d = hold(true);
     d["frozen"] = serde_json::json!([{"factory": "acme-web"}]);
     assert!(landing_with_disk(d).contains("is incomplete"));
+}
+
+/// The disk guard's banner at the top of the landing page, or None when
+/// there is none: the section with the guard's heading, before the pools.
+fn disk_banner(disk: serde_json::Value) -> Option<String> {
+    let html = landing_with_disk(disk);
+    let at = html.find("<h2>The disk guard is on</h2>")?;
+    let start = html[..at].rfind("<section").unwrap();
+    let end = at + html[at..].find("</section>").unwrap();
+    assert!(start < html.find("id=\"pool-").unwrap(), "{html}");
+    assert!(html[start..at].contains("role=\"alert\""), "{html}");
+    Some(html[start..end].to_owned())
+}
+
+#[test]
+fn a_hold_is_a_banner_that_links_to_the_disk_panel() {
+    let b = disk_banner(hold(true)).expect("a banner");
+    assert!(b.contains("href=\"#disk\""), "{b}");
+    assert!(
+        b.contains("Hold</b>: every factory has a limit of 0"),
+        "{b}"
+    );
+    assert!(!b.contains("Pause"), "{b}");
+}
+
+#[test]
+fn a_pause_is_a_banner_that_links_to_the_disk_panel() {
+    let mut d = hold(false);
+    d["frozen"] = serde_json::json!([
+        {"factory": "acme-web", "issue": 12, "container": "tehas-work-12", "at": 1793280000},
+        {"factory": "acme-api", "issue": 13, "container": "tehas-work-13", "at": 1793280000}
+    ]);
+    let b = disk_banner(d).expect("a banner");
+    assert!(b.contains("href=\"#disk\""), "{b}");
+    assert!(b.contains("Pause</b>: the guard froze 2 cycles"), "{b}");
+    assert!(!b.contains("Hold</b>"), "{b}");
+}
+
+/// The pause step on is a banner before anything is frozen, and unknown is
+/// one too. Off is none, even with a cycle the guard has yet to thaw.
+#[test]
+fn the_pause_step_is_read_from_the_status() {
+    let mut d = hold(false);
+    d["pause"] = serde_json::json!("on");
+    let b = disk_banner(d).expect("a banner");
+    assert!(b.contains("Pause</b>: the guard pauses"), "{b}");
+
+    let mut d = hold(false);
+    d["pause"] = serde_json::json!("unknown");
+    let b = disk_banner(d).expect("a banner");
+    assert!(b.contains("Pause</b>:"), "{b}");
+    assert!(b.contains("is not known"), "{b}");
+
+    let mut d = hold(false);
+    d["pause"] = serde_json::json!("off");
+    d["frozen"] = serde_json::json!([
+        {"factory": "acme-web", "issue": 12, "container": "tehas-work-12", "at": 1793280000}
+    ]);
+    assert_eq!(disk_banner(d), None);
+
+    let mut d = hold(false);
+    d["pause"] = Value::Null;
+    assert_eq!(disk_banner(d), None);
+
+    // A word that is not a step's is refused, as any malformed field is.
+    let mut d = hold(false);
+    d["pause"] = serde_json::json!("maybe");
+    let b = disk_banner(d).expect("a banner");
+    assert!(b.contains("Not known</b>"), "{b}");
+}
+
+#[test]
+fn a_disk_word_not_known_is_a_banner() {
+    let mut d = hold(false);
+    d.as_object_mut().unwrap().remove("holding");
+    let b = disk_banner(d).expect("a banner");
+    assert!(b.contains("href=\"#disk\""), "{b}");
+    assert!(b.contains("Not known</b>"), "{b}");
+}
+
+#[test]
+fn every_disk_step_off_is_no_banner() {
+    assert_eq!(disk_banner(hold(false)), None);
+    let mut d = hold(false);
+    d["pause"] = serde_json::json!("off");
+    assert_eq!(disk_banner(d), None);
+    assert_eq!(disk_banner(serde_json::Value::Null), None);
 }

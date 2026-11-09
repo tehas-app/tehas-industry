@@ -1084,15 +1084,36 @@ fn the_hold_fails_closed() {
     let hold = disk::hold(Ok(Some(&unread)), T);
     assert!(hold.holding && hold.fs.is_none(), "{hold:?}");
     assert!(hold.why.contains("could not read"), "{hold:?}");
+    assert_eq!(hold.pause, Some(State::Unknown), "{hold:?}");
 
     let hold = disk::hold(Err("disk.json: EOF"), T);
     assert!(
         hold.holding && hold.why.contains("disk.json: EOF"),
         "{hold:?}"
     );
+    assert_eq!(hold.pause, Some(State::Unknown), "{hold:?}");
 
     let hold = disk::hold(Ok(None), T);
     assert!(!hold.holding && hold.at.is_none(), "{hold:?}");
+    assert_eq!(hold.pause, None, "{hold:?}");
+}
+
+/// The hold carries the finding's pause step, so the workshop can say it is
+/// on while nothing is frozen yet, and the status says it as a word.
+#[test]
+fn the_hold_carries_the_pause_step() {
+    let h = at(50);
+    let mut f = disk::read(&h, &settings(), T, None);
+    f.steps = steps(State::Off, State::Off, State::On);
+    let hold = disk::hold(Ok(Some(&f)), T);
+    assert_eq!(hold.pause, Some(State::On), "{hold:?}");
+    let json = serde_json::to_value(&hold).unwrap();
+    assert_eq!(json["pause"], "on", "{json}");
+    // A status written before the step was carried still reads.
+    let mut old = json.clone();
+    old.as_object_mut().unwrap().remove("pause");
+    let back: disk::Hold = serde_json::from_value(old).unwrap();
+    assert_eq!(back.pause, None);
 }
 
 /// A stale finding is told from a fresh one, and keeps what it said: a hold
