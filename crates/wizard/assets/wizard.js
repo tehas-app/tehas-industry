@@ -15,6 +15,9 @@
   const landing = root.dataset.landing || "";
   // the workshop's chat site, whose ticket pages this page frames after filing.
   const tickets = root.dataset.tickets || "";
+  // Where an existing issue opens, with {n} for its number: the factory's
+  // ticket page, or the issue on GitHub.
+  const issueLink = root.dataset.issue || "";
   const api = "/api/" + encodeURIComponent(factory) + "/";
 
   const log = document.getElementById("log");
@@ -580,8 +583,8 @@
       // that still stands is not the ticket.
       else if (l.who === "card" && l === lastCard && d.title) log.append(cardLine(l));
       // The buttons the wizard offered, under its latest answer only.
-      if (l === latest && l.who === "wizard" && !S.waiting && Array.isArray(l.choices) && l.choices.length) {
-        log.append(choiceChips(l.choices));
+      if (l === latest && l.who === "wizard" && !S.waiting && offers(l)) {
+        log.append(choiceChips(l.choices, l.issue));
       }
     }
     if (S.waiting) log.append(el("div", "b bot thinking", "Thinking…"));
@@ -589,14 +592,38 @@
     log.scrollTop = log.scrollHeight;
   }
 
+  function offers(l) {
+    return (Array.isArray(l.choices) && l.choices.length > 0) || issueHref(l.issue) !== null;
+  }
+
+  // The address of open issue `n`, or null when it is no issue number or
+  // the page has nowhere safe to open one.
+  function issueHref(n) {
+    if (!Number.isInteger(n) || n < 1) return null;
+    if (!/^https?:\/\/[^\/?#@\s]+\/[^?#@\s]*\{n\}$/.test(issueLink)) return null;
+    return issueLink.replace("{n}", String(n));
+  }
+
   // What the wizard found, as buttons, and always a way to say it is
-  // something else. A press says the words, as typing them would.
-  function choiceChips(choices) {
-    const items = choices.filter((c) => typeof c === "string" && c).map((c) => [c, () => say(c, false)]);
-    if (!choices.some((c) => typeof c === "string" && c.toLowerCase() === NOT_THIS.toLowerCase())) {
+  // something else. A press says the words, as typing them would. An open
+  // issue the wizard found comes first, as a link that opens it in its own
+  // tab: the draft stays here to come back to.
+  function choiceChips(choices, issue) {
+    const list = Array.isArray(choices) ? choices : [];
+    const items = list.filter((c) => typeof c === "string" && c).map((c) => [c, () => say(c, false)]);
+    if (!list.some((c) => typeof c === "string" && c.toLowerCase() === NOT_THIS.toLowerCase())) {
       items.push([NOT_THIS, () => say(NOT_THIS, false)]);
     }
-    return chips(items);
+    const c = chips(items);
+    const href = issueHref(issue);
+    if (href) {
+      const a = el("a", "chip go", `Go to issue #${issue} instead`);
+      a.href = href;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      c.prepend(a);
+    }
+    return c;
   }
 
   function mine(text, onChange) {

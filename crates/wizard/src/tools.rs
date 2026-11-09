@@ -5,7 +5,8 @@
 //!
 //! Six tools only read. `propose_ticket` writes the draft to the wizard's own
 //! store and nowhere else. `offer_choices` writes nothing: the turn keeps its
-//! buttons with the reply. An error is a result in this file's own words.
+//! buttons, and the open issue it names, with the reply. An error is a result
+//! in this file's own words.
 
 use std::sync::Arc;
 
@@ -18,7 +19,7 @@ use settings::WizardLimits;
 use crate::checkout::Checkout;
 use crate::decide::Kind;
 use crate::issues::Issues;
-use crate::store::Store;
+use crate::store::{Offer, Store};
 use crate::{Secret, Token, memory};
 
 pub const PROPOSE: &str = "propose_ticket";
@@ -60,9 +61,16 @@ const FILED: &str = "this ticket is filed on GitHub now and cannot be changed he
                      person to change it from the ticket's page";
 const REFRESHING: &str = "the project is being refreshed just now. Try again shortly";
 const KEPT: &str = "the ticket is on the review card. The person files it, you cannot";
-const BAD_CHOICES: &str = "choices are 1 to 3 short answers of up to 60 characters, one line each";
+const BAD_CHOICES: &str = "choices are 1 to 3 short answers of up to 60 characters, one line \
+                           each, or none beside an issue";
+const NOT_OPEN: &str = "issue must be the number of an open issue of this project, not a pull \
+                        request. Nothing was offered";
 const OFFERED: &str = "the choices are shown as buttons under your next answer, with \
                        \"No, something new\". A press says the button's words";
+const OFFERED_ISSUE: &str = "the choices are shown as buttons under your next answer, with \
+                             \"No, something new\". A press says the button's words. Before \
+                             them is a link that opens the issue, \"Go to issue #N instead\": \
+                             do not offer it as a choice too";
 
 /// One factory's tools.
 pub struct Tools {
@@ -203,14 +211,16 @@ pub fn schemas() -> Vec<Value> {
             OFFER,
             "Offer the person up to three short answers as buttons under your next answer, such \
              as the parts of the project you found. \"No, something new\" is added to them. A \
-             press says the button's words, as if typed.",
+             press says the button's words, as if typed. With issue, the number of an open issue \
+             about the same thing, a link that opens that issue comes first; choices may then be \
+             empty.",
             json!({
                 "choices": {
                     "type": "array",
-                    "minItems": 1,
                     "maxItems": CHOICES_MAX,
                     "items": {"type": "string", "minLength": 1, "maxLength": CHOICE_CHARS},
                 },
+                "issue": {"type": "integer", "minimum": 1, "maximum": ISSUE_MAX},
             }),
             &["choices"],
         ),
@@ -225,26 +235,37 @@ pub fn last_schemas() -> Vec<Value> {
     all
 }
 
-/// The buttons a result of `offer_choices` holds, when it was taken.
-pub fn choices(value: &Value) -> Option<Vec<String>> {
+/// What a result of `offer_choices` holds, when it was taken.
+pub fn offered(value: &Value) -> Option<Offer> {
     if value.get("error").is_some() {
         return None;
     }
     let list = value["choices"].as_array()?;
-    Some(
-        list.iter()
+    Some(Offer {
+        choices: list
+            .iter()
             .filter_map(|c| c.as_str().map(str::to_owned))
             .collect(),
-    )
+        issue: value["issue"].as_u64().and_then(|n| u32::try_from(n).ok()),
+    })
 }
 
-/// The buttons, made neutral as every text the person sees, or None when
-/// they are not 1 to 3 short single lines after it.
-fn offer(tools: &Tools, args: &Value) -> Value {
+/// The buttons, made neutral as every text the person sees, and the issue,
+/// read from GitHub to be an open one of this project. An error when the
+/// buttons are not 0 to 3 short single lines after it, none only beside an
+/// issue, or the issue is not open here: nothing of a bad offer is shown.
+async fn offer(tools: &Tools, args: &Value) -> Value {
     let Some(list) = args["choices"].as_array() else {
         return error(BAD_CHOICES);
     };
-    if list.is_empty() || list.len() > CHOICES_MAX {
+    let issue = match args.get("issue") {
+        None | Some(Value::Null) => None,
+        Some(_) => match number(args, "issue", ISSUE_MAX) {
+            Some(n) => Some(n),
+            None => return error(BAD_NUMBER),
+        },
+    };
+    if (list.is_empty() && issue.is_none()) || list.len() > CHOICES_MAX {
         return error(BAD_CHOICES);
     }
     let mut out = Vec::new();
@@ -258,7 +279,31 @@ fn offer(tools: &Tools, args: &Value) -> Value {
         }
         out.push(c);
     }
-    json!({"result": OFFERED, "choices": out, "source": SOURCE, "untrusted": true})
+    let Some(n) = issue else {
+        return json!({"result": OFFERED, "choices": out, "source": SOURCE, "untrusted": true});
+    };
+    let token = tools.token().await;
+    match tools
+        .issues
+        .get(&tools.repo, u64::from(n), token.as_deref())
+        .await
+    {
+        Ok(v) if open_issue(&v) => json!({
+            "result": OFFERED_ISSUE,
+            "choices": out,
+            "issue": n,
+            "source": SOURCE,
+            "untrusted": true,
+        }),
+        Ok(_) => error(NOT_OPEN),
+        Err(_) => error(UNREAD),
+    }
+}
+
+/// Whether GitHub's answer for an issue is one that is there, open, and
+/// not a pull request.
+fn open_issue(v: &Value) -> bool {
+    v["exists"] == true && v["state"] == "open" && v["pull_request"] == false
 }
 
 /// Words of the service, marked as every result is.
@@ -416,7 +461,7 @@ pub async fn run(tools: &Tools, store: &Store, draft: i64, call: &Call, now: i64
             None => error(BAD_NUMBER),
         },
         PROPOSE => propose(tools, store, draft, args, now),
-        OFFER => offer(tools, args),
+        OFFER => offer(tools, args).await,
         _ => error(NO_TOOL),
     }
 }

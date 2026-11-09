@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS lines (
     step INTEGER NOT NULL,
     superseded INTEGER NOT NULL DEFAULT 0,
     choices TEXT,
+    issue INTEGER,
     PRIMARY KEY (draft, seq)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS uses (
@@ -67,6 +68,23 @@ const TOKENS_MAX: u64 = 1 << 40;
 
 fn sqlerr(e: rusqlite::Error) -> String {
     format!("store: {e}")
+}
+
+/// Adds `column` to `table` of a store made before it had one. The names
+/// are this file's own, never a caller's.
+fn add_column(db: &Connection, table: &str, column: &str, kind: &str) -> Result<(), String> {
+    let has: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
+            params![table, column],
+            |r| r.get(0),
+        )
+        .map_err(sqlerr)?;
+    if has == 0 {
+        db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))
+            .map_err(sqlerr)?;
+    }
+    Ok(())
 }
 
 /// A count as it was kept. One that does not fit reads as more than any
@@ -125,6 +143,17 @@ pub struct Line {
     pub superseded: bool,
     /// What the wizard offered as buttons with this line, if it did.
     pub choices: Option<Vec<String>>,
+    /// An open issue of the project the wizard offered to go to instead of
+    /// filing, if it did. The page links it.
+    pub issue: Option<u32>,
+}
+
+/// What the wizard offers under a line: buttons that say their words, and
+/// an open issue to go to instead.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Offer {
+    pub choices: Vec<String>,
+    pub issue: Option<u32>,
 }
 
 /// What walking back to an answer did.
@@ -202,19 +231,10 @@ impl Store {
         db.pragma_update(None, "secure_delete", "ON")
             .map_err(sqlerr)?;
         db.execute_batch(SCHEMA).map_err(|e| format!("{at}: {e}"))?;
-        // A store made before lines had choices gains the column.
-        let has_choices: bool = db
-            .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('lines') WHERE name = 'choices'",
-                [],
-                |r| r.get::<_, i64>(0),
-            )
-            .map_err(sqlerr)?
-            != 0;
-        if !has_choices {
-            db.execute_batch("ALTER TABLE lines ADD COLUMN choices TEXT")
-                .map_err(sqlerr)?;
-        }
+        // A store made before lines had choices, or an issue to go to, gains
+        // the column.
+        add_column(&db, "lines", "choices", "TEXT")?;
+        add_column(&db, "lines", "issue", "INTEGER")?;
         // A store made before drafts had tokens gains the column, and its
         // drafts gain tokens.
         let has_token: bool = db
@@ -352,21 +372,22 @@ impl Store {
         draft: i64,
         who: Who,
         text: &str,
-        choices: Option<&[String]>,
+        offer: Option<&Offer>,
         step: u32,
         now: i64,
     ) -> Result<i64, String> {
-        let choices = match choices {
-            Some(c) => Some(serde_json::to_string(c).map_err(|e| format!("store: {e}"))?),
+        let choices = match offer {
+            Some(o) => Some(serde_json::to_string(&o.choices).map_err(|e| format!("store: {e}"))?),
             None => None,
         };
+        let issue = offer.and_then(|o| o.issue);
         let seq = db
             .query_row(
-                "INSERT INTO lines (draft, seq, at, who, text, step, choices)
+                "INSERT INTO lines (draft, seq, at, who, text, step, choices, issue)
                  VALUES (?1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM lines WHERE draft = ?1),
-                         ?2, ?3, ?4, ?5, ?6)
+                         ?2, ?3, ?4, ?5, ?6, ?7)
                  RETURNING seq",
-                params![draft, now, who.word(), text, step, choices],
+                params![draft, now, who.word(), text, step, choices, issue],
                 |r| r.get(0),
             )
             .map_err(sqlerr)?;
@@ -398,19 +419,19 @@ impl Store {
         self.append_with(draft, who, text, None, now)
     }
 
-    /// `append`, with the buttons the wizard offers under the line.
+    /// `append`, with what the wizard offers under the line.
     pub fn append_with(
         &self,
         draft: i64,
         who: Who,
         text: &str,
-        choices: Option<&[String]>,
+        offer: Option<&Offer>,
         now: i64,
     ) -> Result<i64, String> {
         let mut db = self.db();
         let tx = db.transaction().map_err(sqlerr)?;
         let step = Self::step_now(&tx, draft)?;
-        let seq = Self::line_with(&tx, draft, who, text, choices, step, now)?;
+        let seq = Self::line_with(&tx, draft, who, text, offer, step, now)?;
         tx.commit().map_err(sqlerr)?;
         Ok(seq)
     }
@@ -421,7 +442,7 @@ impl Store {
         let db = self.db();
         let mut q = db
             .prepare(
-                "SELECT seq, at, who, text, step, superseded, choices FROM lines
+                "SELECT seq, at, who, text, step, superseded, choices, issue FROM lines
                  WHERE draft = ?1 AND seq > ?2 ORDER BY seq",
             )
             .map_err(sqlerr)?;
@@ -435,12 +456,13 @@ impl Store {
                     r.get::<_, i64>(4)?,
                     r.get::<_, i64>(5)?,
                     r.get::<_, Option<String>>(6)?,
+                    r.get::<_, Option<i64>>(7)?,
                 ))
             })
             .map_err(sqlerr)?;
         let mut out = Vec::new();
         for row in rows {
-            let (seq, at, who, text, step, superseded, choices) = row.map_err(sqlerr)?;
+            let (seq, at, who, text, step, superseded, choices, issue) = row.map_err(sqlerr)?;
             // Written here as a list of strings. Anything else is no list.
             let choices = choices.and_then(|c| serde_json::from_str::<Vec<String>>(&c).ok());
             out.push(Line {
@@ -451,6 +473,8 @@ impl Store {
                 step: small(step),
                 superseded: superseded != 0,
                 choices,
+                // Written here as a number from 1. Anything else is none.
+                issue: issue.and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0),
             });
         }
         Ok(out)
