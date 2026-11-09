@@ -216,6 +216,74 @@ async fn choices_beside_the_last_words_are_kept() {
 }
 
 #[tokio::test]
+async fn an_offered_issue_must_be_open_here_and_reaches_the_reply_line() {
+    let dir = common::tmp("turn-offer-issue");
+    let github = fake::start();
+    let issue = |n: u64, state: &str, pr: bool| {
+        let mut v = json!({"number": n, "title": "The chat jumps", "state": state, "comments": 0});
+        if pr {
+            v["pull_request"] = json!({});
+        }
+        v
+    };
+    github.set("/repos/acme/app/issues/12", 200, &issue(12, "open", false));
+    github.set(
+        "/repos/acme/app/issues/13",
+        200,
+        &issue(13, "closed", false),
+    );
+    github.set("/repos/acme/app/issues/14", 200, &issue(14, "open", true));
+    github.set(
+        "/repos/acme/app/issues/15",
+        404,
+        &json!({"message": "Not Found"}),
+    );
+    let (tools, _) = common::tools(&dir, &github.url);
+    let store = common::store(&dir);
+    let draft = store.new_draft("acme", "ann", Kind::Bug, NOW).unwrap();
+    store.say(draft, "the chat jumps", NOW).unwrap();
+    let offer = |args: serde_json::Value| call("offer_choices", args);
+    let model = Script::new(vec![
+        // Closed, a pull request, not there, and no buttons and no issue:
+        // none is offered.
+        calls(vec![
+            offer(json!({"choices": [], "issue": 13})),
+            offer(json!({"choices": [], "issue": 14})),
+            offer(json!({"choices": [], "issue": 15})),
+        ]),
+        calls(vec![offer(json!({"choices": []}))]),
+        calls(vec![offer(json!({"choices": [], "issue": 12}))]),
+        says("Issue 12 is about the same thing. Go there, or is this something new?"),
+    ]);
+    assert_eq!(
+        turn::run(&model, &tools, &store, draft, NOW).await,
+        Outcome::Replied
+    );
+    let asked = model.asked();
+    let refusals: Vec<String> = asked[1]
+        .iter()
+        .rev()
+        .take(3)
+        .map(|m| m["content"].as_str().unwrap().to_owned())
+        .collect();
+    for r in &refusals {
+        assert!(r.contains("open issue of this project"), "{r}");
+    }
+    let empty = asked[2].last().unwrap()["content"].as_str().unwrap();
+    assert!(empty.contains("or none beside an issue"), "{empty}");
+    let taken = asked[3].last().unwrap()["content"].as_str().unwrap();
+    assert!(taken.contains("do not offer it as a choice too"), "{taken}");
+    let reply = store.lines(draft, 0).unwrap().pop().unwrap();
+    assert_eq!(reply.who, Who::Wizard);
+    assert_eq!(reply.issue, Some(12));
+    assert_eq!(reply.choices, Some(Vec::new()));
+    let sent = serde_json::to_value(&reply).unwrap();
+    assert_eq!(sent["issue"], 12);
+    // A line with no issue says so to the page.
+    assert_eq!(store.lines(draft, 0).unwrap()[0].issue, None);
+}
+
+#[tokio::test]
 async fn issues_are_read_with_the_workshop_s_token_once_it_gives_one() {
     let dir = common::tmp("turn-public-token");
     let github = fake::start();

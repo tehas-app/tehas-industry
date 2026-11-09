@@ -1,5 +1,5 @@
 use wizard::decide::Kind;
-use wizard::store::{Stale, Store, Who};
+use wizard::store::{Offer, Stale, Store, Who};
 
 const DAY: i64 = 86_400;
 
@@ -181,6 +181,38 @@ fn a_store_from_before_tokens_gains_them() {
     // Opened again, nothing changes.
     let s = Store::open(&path).unwrap();
     assert_eq!(s.filing_key(1).unwrap(), k);
+}
+
+#[test]
+fn a_store_from_before_issues_on_lines_gains_them() {
+    let (d, _s) = store();
+    let path = d.0.join("old-lines.db");
+    {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE lines (
+                draft INTEGER NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL,
+                who TEXT NOT NULL, text TEXT NOT NULL, step INTEGER NOT NULL,
+                superseded INTEGER NOT NULL DEFAULT 0, choices TEXT,
+                PRIMARY KEY (draft, seq)) WITHOUT ROWID;",
+        )
+        .unwrap();
+    }
+    let s = Store::open(&path).unwrap();
+    let id = s.new_draft("acme", "ann", Kind::Bug, 100).unwrap();
+    s.say(id, "the chat jumps", 101).unwrap();
+    let offer = Offer {
+        choices: vec!["Yes, that chat".to_owned()],
+        issue: Some(12),
+    };
+    s.append_with(id, Who::Wizard, "Issue 12 is the same.", Some(&offer), 102)
+        .unwrap();
+    drop(s);
+    // Opened again, the line keeps both.
+    let s = Store::open(&path).unwrap();
+    let line = s.lines(id, 0).unwrap().pop().unwrap();
+    assert_eq!(line.choices, Some(offer.choices));
+    assert_eq!(line.issue, Some(12));
 }
 
 #[test]
