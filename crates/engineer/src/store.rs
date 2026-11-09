@@ -13,6 +13,7 @@
 //! - `scored`: its scores are in `scores`.
 
 use std::collections::BTreeMap;
+use std::fmt::Display;
 use std::fs::OpenOptions;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
@@ -134,8 +135,18 @@ pub(crate) fn sqlerr(e: rusqlite::Error) -> String {
     format!("store: {e}")
 }
 
-fn int(n: u64) -> Result<i64, String> {
-    i64::try_from(n).map_err(|_| format!("store: {n} is out of range"))
+// SQLite keeps integers as i64 and the store's numbers are u64. Every number
+// crosses between the two through these, so one out of range refuses its row
+// by field and row instead of a bare number from rusqlite.
+
+/// `n`, the `field` of `row`, as SQLite keeps it.
+fn int(n: u64, field: &str, row: impl Display) -> Result<i64, String> {
+    i64::try_from(n).map_err(|_| format!("store: {field} {n} of {row} is too large to keep"))
+}
+
+/// `n`, the `field` of `row` as SQLite kept it, as the store's number.
+fn unsigned(n: i64, field: &str, row: impl Display) -> Result<u64, String> {
+    u64::try_from(n).map_err(|_| format!("store: {field} {n} of {row} is below zero"))
 }
 
 impl Store {
@@ -208,7 +219,14 @@ impl Store {
                 .execute(
                     "INSERT OR IGNORE INTO cycles (factory, pr, issue, url, merged_at, found_at, state)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'found')",
-                    params![factory, int(p.number)?, int(*issue)?, p.url, p.merged_at, now],
+                    params![
+                        factory,
+                        int(p.number, "pr", format_args!("cycle {factory} #{}", p.number))?,
+                        int(*issue, "issue", format_args!("cycle {factory} #{}", p.number))?,
+                        p.url,
+                        p.merged_at,
+                        now
+                    ],
                 )
                 .map_err(sqlerr)?;
         }
@@ -231,18 +249,25 @@ impl Store {
                  WHERE factory = ?1 AND state = 'found' ORDER BY merged_at, pr",
             )
             .map_err(sqlerr)?;
-        q.query_map([factory], |r| {
-            Ok(Found {
-                factory: r.get(0)?,
-                pr: r.get(1)?,
-                issue: r.get(2)?,
-                url: r.get(3)?,
-                merged_at: r.get(4)?,
+        let rows: Vec<(String, i64, i64, String, i64)> = q
+            .query_map([factory], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })
-        })
-        .map_err(sqlerr)?
-        .collect::<Result<_, _>>()
-        .map_err(sqlerr)
+            .map_err(sqlerr)?
+            .collect::<Result<_, _>>()
+            .map_err(sqlerr)?;
+        rows.into_iter()
+            .map(|(factory, pr, issue, url, merged_at)| {
+                let row = format!("cycle {factory} #{pr}");
+                Ok(Found {
+                    pr: unsigned(pr, "pr", &row)?,
+                    issue: unsigned(issue, "issue", &row)?,
+                    factory,
+                    url,
+                    merged_at,
+                })
+            })
+            .collect()
     }
 
     /// A found cycle's run is `session`: it joins the queue.
@@ -274,7 +299,12 @@ impl Store {
             .execute(
                 "UPDATE cycles SET waiting_since = COALESCE(waiting_since, ?3), why_waiting = ?4
                  WHERE factory = ?1 AND pr = ?2 AND state = 'found'",
-                params![factory, int(pr)?, now, why],
+                params![
+                    factory,
+                    int(pr, "pr", format_args!("cycle {factory} #{pr}"))?,
+                    now,
+                    why
+                ],
             )
             .map_err(sqlerr)?;
         Ok(())
@@ -282,7 +312,14 @@ impl Store {
 
     fn set(&self, sql: &str, factory: &str, pr: u64, text: &str) -> Result<(), String> {
         self.db
-            .execute(sql, params![factory, int(pr)?, text])
+            .execute(
+                sql,
+                params![
+                    factory,
+                    int(pr, "pr", format_args!("cycle {factory} #{pr}"))?,
+                    text
+                ],
+            )
             .map_err(sqlerr)?;
         Ok(())
     }
@@ -296,40 +333,60 @@ impl Store {
                  ORDER BY merged_at, factory, pr",
             )
             .map_err(sqlerr)?;
-        q.query_map([], |r| {
-            Ok(Queued {
-                factory: r.get(0)?,
-                pr: r.get(1)?,
-                merged_at: r.get(2)?,
+        let rows: Vec<(String, i64, i64)> = q
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(sqlerr)?
+            .collect::<Result<_, _>>()
+            .map_err(sqlerr)?;
+        rows.into_iter()
+            .map(|(factory, pr, merged_at)| {
+                Ok(Queued {
+                    pr: unsigned(pr, "pr", format_args!("cycle {factory} #{pr}"))?,
+                    factory,
+                    merged_at,
+                })
             })
-        })
-        .map_err(sqlerr)?
-        .collect::<Result<_, _>>()
-        .map_err(sqlerr)
+            .collect()
     }
 
     /// One cycle, or None when the store has none of that number.
     pub fn cycle(&self, factory: &str, pr: u64) -> Result<Option<Cycle>, String> {
-        self.db
+        let row = format!("cycle {factory} #{pr}");
+        let read = self
+            .db
             .query_row(
                 "SELECT factory, pr, issue, state, session, reason, waiting_since, why_waiting
                  FROM cycles WHERE factory = ?1 AND pr = ?2",
-                params![factory, int(pr)?],
+                params![factory, int(pr, "pr", &row)?],
                 |r| {
-                    Ok(Cycle {
-                        factory: r.get(0)?,
-                        pr: r.get(1)?,
-                        issue: r.get(2)?,
-                        state: r.get(3)?,
-                        session: r.get(4)?,
-                        reason: r.get(5)?,
-                        waiting_since: r.get(6)?,
-                        why_waiting: r.get(7)?,
-                    })
+                    Ok((
+                        r.get::<_, i64>(2)?,
+                        r.get(0)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                    ))
                 },
             )
             .optional()
-            .map_err(sqlerr)
+            .map_err(sqlerr)?;
+        read.map(
+            |(issue, factory, state, session, reason, waiting_since, why_waiting)| {
+                Ok(Cycle {
+                    factory,
+                    pr,
+                    issue: unsigned(issue, "issue", &row)?,
+                    state,
+                    session,
+                    reason,
+                    waiting_since,
+                    why_waiting,
+                })
+            },
+        )
+        .transpose()
     }
 
     /// How many cycles are in each state, and the unscored ones by reason
@@ -343,10 +400,17 @@ impl Store {
                  FROM cycles GROUP BY 1",
             )
             .map_err(sqlerr)?;
-        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        let rows: Vec<(String, i64)> = q
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
             .map_err(sqlerr)?
             .collect::<Result<_, _>>()
-            .map_err(sqlerr)
+            .map_err(sqlerr)?;
+        rows.into_iter()
+            .map(|(state, n)| {
+                let n = unsigned(n, "count", format_args!("state {state}"))?;
+                Ok((state, n))
+            })
+            .collect()
     }
 
     /// A queued cycle's scores, one per rubric, in one transaction with the
@@ -362,11 +426,12 @@ impl Store {
         if scores.is_empty() {
             return Err(format!("store: no scores for {factory} #{pr}"));
         }
+        let row = format!("cycle {factory} #{pr}");
         let tx = self.db.transaction().map_err(sqlerr)?;
         let moved = tx
             .execute(
                 "UPDATE cycles SET state = 'scored' WHERE factory = ?1 AND pr = ?2 AND state = 'queued'",
-                params![factory, int(pr)?],
+                params![factory, int(pr, "pr", &row)?],
             )
             .map_err(sqlerr)?;
         if moved != 1 {
@@ -390,7 +455,8 @@ impl Store {
                 ),
                 Outcome::Unscored { reason } => (None, None, None, "unscored", reason.as_str()),
             };
-            let opt = |n: Option<u64>| n.map(int).transpose();
+            let of = format!("score {} of {row}", s.rubric);
+            let opt = |n: Option<u64>, field| n.map(|n| int(n, field, &of)).transpose();
             tx.execute(
                 "INSERT INTO scores (factory, pr, rubric, rubric_commit, label, score, passed, state,
                                      reason, evidence, score_model, check_model, context,
@@ -398,7 +464,7 @@ impl Store {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                 params![
                     factory,
-                    int(pr)?,
+                    int(pr, "pr", &row)?,
                     s.rubric,
                     s.rubric_commit,
                     label,
@@ -410,8 +476,8 @@ impl Store {
                     s.score_model,
                     s.check_model,
                     s.context.to_string(),
-                    opt(s.run_seconds)?,
-                    opt(s.tokens)?,
+                    opt(s.run_seconds, "run_seconds")?,
+                    opt(s.tokens, "tokens")?,
                     now
                 ],
             )
@@ -430,20 +496,26 @@ impl Store {
                  FROM scores WHERE factory = ?1 AND pr = ?2 ORDER BY rubric, rubric_commit",
             )
             .map_err(sqlerr)?;
-        q.query_map(params![factory, int(pr)?], |r| {
-            Ok(Score {
-                rubric: r.get(0)?,
-                rubric_commit: r.get(1)?,
-                label: r.get(2)?,
-                score: r.get(3)?,
-                passed: r.get(4)?,
-                state: r.get(5)?,
-                reason: r.get(6)?,
-                evidence: r.get(7)?,
-                score_model: r.get(8)?,
-                check_model: r.get(9)?,
-            })
-        })
+        q.query_map(
+            params![
+                factory,
+                int(pr, "pr", format_args!("cycle {factory} #{pr}"))?
+            ],
+            |r| {
+                Ok(Score {
+                    rubric: r.get(0)?,
+                    rubric_commit: r.get(1)?,
+                    label: r.get(2)?,
+                    score: r.get(3)?,
+                    passed: r.get(4)?,
+                    state: r.get(5)?,
+                    reason: r.get(6)?,
+                    evidence: r.get(7)?,
+                    score_model: r.get(8)?,
+                    check_model: r.get(9)?,
+                })
+            },
+        )
         .map_err(sqlerr)?
         .collect::<Result<_, _>>()
         .map_err(sqlerr)
@@ -458,7 +530,10 @@ impl Store {
             })
             .optional()
             .map_err(sqlerr)?;
-        Ok(n.and_then(|n| u64::try_from(n).ok()).unwrap_or(0))
+        // A count below zero is a store gone wrong, not a day with room to spend.
+        n.map(|n| unsigned(n, "tokens", format_args!("spend of day {day}")))
+            .transpose()
+            .map(|n| n.unwrap_or(0))
     }
 
     /// Adds `tokens` to what day `day` spent.
@@ -467,7 +542,10 @@ impl Store {
             .execute(
                 "INSERT INTO spend (day, tokens) VALUES (?1, ?2)
                  ON CONFLICT (day) DO UPDATE SET tokens = tokens + ?2",
-                params![day, int(tokens)?],
+                params![
+                    day,
+                    int(tokens, "tokens", format_args!("spend of day {day}"))?
+                ],
             )
             .map_err(sqlerr)?;
         Ok(())
