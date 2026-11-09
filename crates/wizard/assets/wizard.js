@@ -31,6 +31,7 @@
   const fileButton = document.getElementById("file");
   const form = document.getElementById("box");
   const box = document.getElementById("text");
+  const sendButton = document.getElementById("send");
 
   const GENERIC = "Something went wrong. Your draft is kept.";
   // The line the workshop puts first in every body it files.
@@ -99,6 +100,29 @@
 
   function bot(text) {
     return el("div", "b bot", text);
+  }
+
+  // The wizard has the message and has not answered yet: moving dots, so
+  // the wait reads as work.
+  function thinking(text) {
+    const b = el("div", "b bot thinking");
+    const dots = el("span", "dots");
+    dots.setAttribute("aria-hidden", "true");
+    dots.append(el("i"), el("i"), el("i"));
+    b.append(dots, el("span", "", text));
+    return b;
+  }
+
+  // A press on its way: the button greys out and turns (wizard.css), and
+  // a second press does nothing until the answer is back. Off, the caller
+  // says whether the button may be pressed again.
+  function busy(button, on) {
+    if (on) {
+      button.disabled = true;
+      button.setAttribute("aria-busy", "true");
+    } else {
+      button.removeAttribute("aria-busy");
+    }
   }
 
   function drafts(n) {
@@ -200,6 +224,8 @@
 
   function updateFile() {
     fileButton.disabled = !canFile();
+    if (S.filing) busy(fileButton, true);
+    else busy(fileButton, false);
   }
 
   // ---- signing in ----
@@ -587,7 +613,7 @@
         log.append(choiceChips(l.choices, l.issue));
       }
     }
-    if (S.waiting) log.append(el("div", "b bot thinking", "Thinking…"));
+    if (S.waiting) log.append(thinking("Thinking…"));
     else if (d.title) log.append(chips([["Review ticket", review]]));
     log.scrollTop = log.scrollHeight;
   }
@@ -690,7 +716,7 @@
       .sort((a, b) => a.seq - b.seq);
     const answer = since[since.length - 1];
     if (answer) log.append(answer.who === "note" ? el("p", "note", answer.text) : bot(answer.text));
-    if (S.waiting) log.append(el("div", "b bot thinking", "Changing the ticket…"));
+    if (S.waiting) log.append(thinking("Changing the ticket…"));
     filebar.hidden = false;
     updateFile();
   }
@@ -766,8 +792,11 @@
   async function say(text, typed) {
     if (S.sending || !S.draft || S.view === "filed") return;
     S.sending = true;
+    busy(sendButton, true);
     const r = await call("POST", "drafts/" + S.draft.id + "/say", { text, version: S.shown });
     S.sending = false;
+    busy(sendButton, false);
+    sendButton.disabled = false;
     if (r.status === 202) {
       if (typed) box.value = "";
       // Its own step from the version shown: the card is the same.
