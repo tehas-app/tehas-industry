@@ -11,6 +11,9 @@ publish.workspace = true
 millwright = { path = "../millwright" }
 control = { path = "../control" }
 decision = { path = "../decision" }
+# `industry engineer scores` and the scoring counts of `industry status`
+# read the engineer's store through its library.
+engineer = { path = "../engineer" }
 factory-api = { path = "../factory-api" }
 # `industry fleet`: the host side of industry-fleet's unlock and status.
 # fleet does not depend back on this crate.
