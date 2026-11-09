@@ -341,14 +341,14 @@ fn applied_digest(w: &World) -> String {
         .unwrap()
 }
 
-const SET: &str = "tehas panel set ticket --label New ticket --url http://wizard.tehas/f/";
+const CLEAR: &str = "tehas panel clear ticket";
 
 // --- The panel ---------------------------------------------------------------
 
 #[test]
-fn create_sets_the_panel_on_each_factory_with_the_wizard_on() {
+fn create_clears_the_panel_on_each_factory_now_the_bridge_has_the_menu() {
     let w = world();
-    // Both on: acme-api's own setting goes.
+    // Both on: acme-api's own setting goes. "New ticket" is the bridge's.
     let path = w.repo.join("factories/acme-api/factory.toml");
     let text = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, text.replace("wizard = false", "wizard = true")).unwrap();
@@ -358,14 +358,14 @@ fn create_sets_the_panel_on_each_factory_with_the_wizard_on() {
     for factory in ["acme-web", "acme-api"] {
         let lines = f.panel_lines(factory);
         assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(
-            lines[0].ends_with(&format!("{SET}{factory}")),
-            "{}",
-            lines[0]
-        );
+        assert!(lines[0].ends_with(CLEAR), "{}", lines[0]);
         // As the factory's user, through tehas.
         assert!(lines[0].contains("runuser -u tehas"), "{}", lines[0]);
     }
+    assert!(
+        f.ran().iter().all(|l| !l.contains("tehas panel set")),
+        "a panel was set"
+    );
 }
 
 #[test]
@@ -374,11 +374,11 @@ fn create_clears_it_where_it_is_off() {
     let f = Fake::default();
     fresh(&f);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    let web = f.panel_lines("acme-web");
-    assert!(web[0].ends_with(&format!("{SET}acme-web")), "{web:?}");
-    let api = f.panel_lines("acme-api");
-    assert_eq!(api.len(), 1, "{api:?}");
-    assert!(api[0].ends_with("tehas panel clear ticket"), "{api:?}");
+    for factory in ["acme-web", "acme-api"] {
+        let lines = f.panel_lines(factory);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].ends_with(CLEAR), "{lines:?}");
+    }
 }
 
 #[test]
@@ -440,12 +440,13 @@ fn a_panel_tehas_refuses_is_named() {
     let w = world();
     let f = Fake::default();
     fresh(&f);
-    f.fails.borrow_mut().push("tehas panel set".to_owned());
+    f.fails.borrow_mut().push("tehas panel clear".to_owned());
     match run(&f, &w) {
-        Err(Stop::Failed(e)) => assert!(e.contains("acme-web"), "{e}"),
+        Err(Stop::Failed(e)) => assert!(e.contains("acme-web") && e.contains("acme-api"), "{e}"),
         other => panic!("{other:?}"),
     }
-    // acme-api's clear still ran.
+    // One refused, the next still tried.
+    assert_eq!(f.panel_lines("acme-web").len(), 1);
     assert_eq!(f.panel_lines("acme-api").len(), 1);
 }
 
@@ -872,7 +873,7 @@ fn a_factory_turned_on_that_the_workshop_does_not_serve_gets_no_panel() {
     assert_eq!(api.len(), 1, "{api:?}");
     assert!(api[0].ends_with("tehas panel clear ticket"), "{api:?}");
     let web = f.panel_lines("acme-web");
-    assert!(web[0].ends_with(&format!("{SET}acme-web")), "{web:?}");
+    assert!(web[0].ends_with(CLEAR), "{web:?}");
     // The key went on curl's standard input, never its command line.
     let ask = f.input_of("/wizard/serves").unwrap();
     assert!(ask.contains(&format!("x-industry-wizard: {WIZARD_KEY}")));

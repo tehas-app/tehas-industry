@@ -370,17 +370,26 @@ fn site(host: &str, factory: impl Fn(&str) -> bool) -> Option<Site> {
 /// on the factory's own site.
 pub const TICKET_LINK: &str = "/host/ticket/{n}";
 
+/// The menu item that opens the ticket wizard. Its id is the one the
+/// wizard's panel had, so a dashboard that still has the panel shows one.
+pub const WIZARD_ITEM: &str = "ticket";
+pub const WIZARD_LABEL: &str = "New ticket";
+
 /// The host bridge's answer for a factory (tehas
 /// `docs/specs/2026-11-08-host-bridge.md`, "The answer"), made at `now`:
-/// `ticketLink` when the factory has ticket pages. Nothing in it is private,
-/// so anyone may have it.
-pub fn bridge_answer(tickets: bool, now: i64) -> Value {
+/// `ticketLink` when the factory has ticket pages, and the menu's "New
+/// ticket" when `wizard` is the wizard's page for it. Nothing in it is
+/// private, so anyone may have it.
+pub fn bridge_answer(tickets: bool, wizard: Option<&str>, now: i64) -> Value {
     let time = chrono::DateTime::from_timestamp(now, 0)
         .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
         .unwrap_or_default();
     let mut v = json!({"bridge": 1, "host": "industry", "time": time});
     if tickets {
         v["ticketLink"] = json!(TICKET_LINK);
+    }
+    if let Some(url) = wizard {
+        v["menu"] = json!([{"id": WIZARD_ITEM, "label": WIZARD_LABEL, "url": url}]);
     }
     v
 }
@@ -1815,7 +1824,15 @@ impl App {
         };
         if *method == Method::GET && rest == "bridge.json" {
             let tickets = self.tickets.get().is_some_and(|t| t.setups.contains_key(f));
-            let mut r = json_answer(StatusCode::OK, &bridge_answer(tickets, now()));
+            let wizard = self
+                .wizard
+                .get()
+                .filter(|w| w.serves(f))
+                .map(|w| format!("{}/f/{f}", w.origin));
+            let mut r = json_answer(
+                StatusCode::OK,
+                &bridge_answer(tickets, wizard.as_deref(), now()),
+            );
             r.headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             return r;

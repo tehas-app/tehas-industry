@@ -1,15 +1,16 @@
 //! `industry wizard create` (spec `2026-11-06-ticket-wizard.md`, "Where it
 //! lives" and "What it is built from"): the Incus system container `wizard`
-//! that runs `industry-wizard`, and the "New ticket" panel on each factory's
-//! dashboard.
+//! that runs `industry-wizard`. "New ticket" in each factory's menu comes
+//! from the host bridge, which the workshop answers for each factory it
+//! serves the wizard for; the panel that held it before is cleared here.
 //!
 //! Everything that can be refused is refused first, with nothing run: the
 //! settings and secrets, each factory's repository, the panel's URL. Then,
 //! as `concierge create` does:
 //!
-//! 1. Each factory is asked what its tehas offers. One that is not running,
-//!    or whose tehas has no `panels`, is named and gets no panel; the others
-//!    go on.
+//! 1. Each factory is asked what its tehas offers. One that is not running
+//!    is named; one whose tehas has no `panels` has no panel to clear. The
+//!    others go on.
 //! 2. With the wizard on for any factory: [`container_steps`], the container
 //!    at its fixed address on the bridge, which Caddy lets reach the workshop's
 //!    `/wizard/*` and nothing else; then [`steps`] and [`start_steps`] unless
@@ -17,9 +18,9 @@
 //!    names, which hold the wizard's site and its door into the workshop.
 //!    With the wizard on for no factory, a container that is there is
 //!    turned off.
-//! 3. [`panel_step`] for each factory, on every run: `tehas panel set` where
-//!    the wizard is on, `tehas panel clear` where it is off. Setting a panel
-//!    is safe to repeat, and a factory made again has lost it.
+//! 3. [`panel_step`] for each factory, on every run: `tehas panel clear`,
+//!    safe to repeat. The wizard's page of a factory the workshop does not
+//!    serve yet is named, so the workshop is restarted.
 //!
 //! No `vipune` goes in, so the wizard's memory search is empty (the owner's
 //! choice, 2026-11-07). Every secret reaches the container on a command's
@@ -823,8 +824,7 @@ pub fn create<R: Runner>(
     for (name, reach) in &reached {
         match reach {
             Reach::NoPanels => say(&format!(
-                "{name}: its tehas has no {FEATURE}, so it gets no ticket panel; \
-                 move it to a release that has them"
+                "{name}: its tehas has no {FEATURE}, so it has no ticket panel to clear"
             )),
             Reach::Unreached(why) => failed.push(format!("{name}: {why}")),
             Reach::Ready(m, ids) => {
@@ -847,12 +847,10 @@ pub fn create<R: Runner>(
                         ),
                     });
                 }
-                let url = s
-                    .wizard
-                    .as_ref()
-                    .filter(|_| wanted && ready)
-                    .map(|w| page(w, name));
-                let step = panel_step(m, *ids, url.as_deref())?;
+                // "New ticket" is in the dashboard's menu through the host
+                // bridge now, answered by the workshop where it serves the
+                // wizard; a panel left from before is cleared.
+                let step = panel_step(m, *ids, None)?;
                 if let Err(e) = run_steps(r, &[step], say) {
                     failed.push(format!("{name}: {e}"));
                 }

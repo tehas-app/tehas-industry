@@ -139,6 +139,30 @@ with `SOURCE` naming the spec's merge (722be00c), and replaced by tehas's
 own once merged. The check parses the samples and the answer with serde and
 compares fields; no JSON Schema dependency. (A call made while writing.)
 
+### 4b. "New ticket" in the menu (2026-11-09)
+
+The owner chose to move the ticket wizard's "New ticket" from a panel to the
+bridge, as the first use of injecting into the factory's front end. tehas's
+`menu` field (up to 4 `{id, label, url}`, opened in the panels' dock) carries
+it:
+
+```json
+"menu": [{"id": "ticket", "label": "New ticket", "url": "<[wizard] url>/f/<factory>"}]
+```
+
+- The workshop answers it for each factory it serves the wizard for
+  (`WizardAccess::serves`), the same set the wizard's routes take.
+- The id is the panel's, `ticket`: tehas lets a menu item take the place of
+  a panel with its id, so a dashboard that still has the old panel shows one
+  item, and the panel comes back if industry goes.
+- `industry wizard create` no longer sets the panel; it clears it on every
+  factory with `panels`. Why: a panel is written into the factory's `live/`
+  and stays after the factory leaves industry, pointing at a wizard that is
+  gone; the bridge's item goes with industry.
+- Order: tehas's `menu` is released and the factories moved to it before an
+  industry with this is installed, or a dashboard loses "New ticket" until
+  then.
+
 ### 5. Industry's own links (`crates/workshop`)
 
 `pages::TicketLinks` (from the branch `ticket-links-to-page`) links to

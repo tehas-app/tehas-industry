@@ -21,7 +21,7 @@ use workshop::auth::{Auth, Oauth};
 use workshop::github::Gh;
 use workshop::pacer::Input;
 use workshop::store::Store;
-use workshop::web::{App, Sink, TICKET_LINK, bridge_answer};
+use workshop::web::{App, Sink, TICKET_LINK, WIZARD_ITEM, WIZARD_LABEL, bridge_answer};
 
 const FULL: &str = include_str!("fixtures/tehas/host-bridge.full.json");
 const BARE: &str = include_str!("fixtures/tehas/host-bridge.bare.json");
@@ -37,6 +37,14 @@ struct Bridge {
     ticket_link: Option<String>,
     notices: Option<Vec<Notice>>,
     ticket_notes: Option<Vec<TicketNote>>,
+    menu: Option<Vec<MenuItem>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MenuItem {
+    id: String,
+    label: String,
+    url: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -127,6 +135,31 @@ fn breaches(b: &Bridge, now: i64) -> Vec<&'static str> {
             }
         }
     }
+    if let Some(ms) = &b.menu {
+        if ms.len() > 4 {
+            out.push("menu");
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        for m in ms {
+            let id_ok = (1..=32).contains(&m.id.len())
+                && m.id
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-');
+            if !id_ok || !ids.insert(m.id.as_str()) {
+                out.push("menu.id");
+            }
+            if !(1..=24).contains(&chars(&m.label)) || !one_line(&m.label) {
+                out.push("menu.label");
+            }
+            let url_ok = (m.url.starts_with("http://") || m.url.starts_with("https://"))
+                && chars(&m.url) <= 512
+                && !m.url.chars().any(char::is_whitespace)
+                && !m.url.split('/').nth(2).is_some_and(|a| a.contains('@'));
+            if !url_ok {
+                out.push("menu.url");
+            }
+        }
+    }
     out
 }
 
@@ -153,9 +186,19 @@ fn the_samples_pass_every_rule() {
         assert_eq!(breaches(&b, sample_now(&b)), Vec::<&str>::new(), "{text}");
     }
     let full: Bridge = serde_json::from_str(FULL).unwrap();
-    assert!(full.ticket_link.is_some() && full.notices.is_some() && full.ticket_notes.is_some());
+    assert!(
+        full.ticket_link.is_some()
+            && full.notices.is_some()
+            && full.ticket_notes.is_some()
+            && full.menu.is_some()
+    );
     let bare: Bridge = serde_json::from_str(BARE).unwrap();
-    assert!(bare.ticket_link.is_none() && bare.notices.is_none() && bare.ticket_notes.is_none());
+    assert!(
+        bare.ticket_link.is_none()
+            && bare.notices.is_none()
+            && bare.ticket_notes.is_none()
+            && bare.menu.is_none()
+    );
 }
 
 #[test]
@@ -210,6 +253,18 @@ fn the_check_finds_each_rule_broken() {
             serde_json::json!("/other"),
             "ticketNotes.link",
         ),
+        ("menu.id", serde_json::json!("Big"), "menu.id"),
+        (
+            "menu.label",
+            serde_json::json!("x".repeat(25)),
+            "menu.label",
+        ),
+        ("menu.url", serde_json::json!("/host/page"), "menu.url"),
+        (
+            "menu.url",
+            serde_json::json!("https://u:p@x.example/"),
+            "menu.url",
+        ),
     ];
     for (field, v, rule) in cases {
         assert_eq!(broken(field, v.clone()), vec![rule], "{field} = {v}");
@@ -220,8 +275,14 @@ fn the_check_finds_each_rule_broken() {
 fn the_answer_has_the_samples_fields_and_passes_every_rule() {
     let now = seconds();
     let full: Value = serde_json::from_str(FULL).unwrap();
-    for tickets in [true, false] {
-        let v = bridge_answer(tickets, now);
+    let page = "http://wizard.example/f/acme-web";
+    for (tickets, wizard) in [
+        (true, Some(page)),
+        (true, None),
+        (false, Some(page)),
+        (false, None),
+    ] {
+        let v = bridge_answer(tickets, wizard, now);
         // Every field is one the contract names, as the full sample has it.
         for k in v.as_object().unwrap().keys() {
             assert!(full.get(k).is_some(), "{k} is not the contract's");
@@ -231,6 +292,17 @@ fn the_answer_has_the_samples_fields_and_passes_every_rule() {
         assert_eq!(b.host, "industry");
         assert_eq!(b.ticket_link.is_some(), tickets, "{v}");
         assert!(b.notices.is_none() && b.ticket_notes.is_none(), "{v}");
+        match (&b.menu, wizard) {
+            (None, None) => {}
+            (Some(m), Some(url)) => {
+                assert_eq!(m.len(), 1);
+                assert_eq!(
+                    (m[0].id.as_str(), m[0].label.as_str(), m[0].url.as_str()),
+                    (WIZARD_ITEM, WIZARD_LABEL, url)
+                );
+            }
+            other => panic!("menu {other:?} for {v}"),
+        }
         assert_eq!(
             chrono::DateTime::parse_from_rfc3339(&b.time)
                 .unwrap()
@@ -239,7 +311,7 @@ fn the_answer_has_the_samples_fields_and_passes_every_rule() {
         );
     }
     assert_eq!(TICKET_LINK, "/host/ticket/{n}");
-    let with: Bridge = serde_json::from_value(bridge_answer(true, now)).unwrap();
+    let with: Bridge = serde_json::from_value(bridge_answer(true, None, now)).unwrap();
     assert_eq!(with.ticket_link.as_deref(), Some(TICKET_LINK));
 }
 
@@ -264,6 +336,11 @@ impl Drop for Dir {
 /// The workshop with one factory of [workshop] and its sign-in, but no
 /// ticket pages: those are in `ticket_page.rs`.
 async fn server() -> (Dir, SocketAddr) {
+    server_with(None).await
+}
+
+/// The same, with the ticket wizard on for the factories `wizard` names.
+async fn server_with(wizard: Option<&[&str]>) -> (Dir, SocketAddr) {
     static N: AtomicU32 = AtomicU32::new(0);
     let d = std::env::temp_dir().join(format!(
         "workshop-bridge-{}-{}",
@@ -288,6 +365,12 @@ async fn server() -> (Dir, SocketAddr) {
         )
         .with_factories([FACTORY.to_owned()]),
     ));
+    if let Some(on) = wizard {
+        app.wizard_with(
+            workshop::auth::WizardAccess::new("http://wizard.example".into(), "k".into())
+                .with_factories(on.iter().map(|f| (*f).to_owned())),
+        );
+    }
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(app.serve(listener));
@@ -364,5 +447,32 @@ async fn the_bridge_is_on_factory_sites_alone() {
         let (status, _, body) = get(addr, host, "/host/bridge.json").await;
         assert_ne!(status, 200, "{host}: {body}");
         assert!(!body.contains("ticketLink"), "{host}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn the_bridge_names_the_wizard_in_the_menu_where_it_is_on() {
+    let host = format!("{FACTORY}.example.org");
+    let (_d, addr) = server_with(Some(&[FACTORY])).await;
+    let (status, _, body) = get(addr, &host, "/host/bridge.json").await;
+    assert_eq!(status, 200, "{body}");
+    let b: Bridge = serde_json::from_str(&body).unwrap();
+    assert_eq!(breaches(&b, seconds()), Vec::<&str>::new(), "{body}");
+    let menu = b.menu.expect("a menu");
+    assert_eq!(menu.len(), 1);
+    assert_eq!(
+        (
+            menu[0].id.as_str(),
+            menu[0].label.as_str(),
+            menu[0].url.as_str()
+        ),
+        ("ticket", "New ticket", "http://wizard.example/f/acme-web")
+    );
+    // The wizard on for other factories only, or not run: no menu.
+    for on in [Some(&["other"][..]), None] {
+        let (_d, addr) = server_with(on).await;
+        let (_, _, body) = get(addr, &host, "/host/bridge.json").await;
+        let b: Bridge = serde_json::from_str(&body).unwrap();
+        assert!(b.menu.is_none(), "{on:?}: {body}");
     }
 }
