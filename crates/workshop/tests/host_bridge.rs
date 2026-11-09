@@ -282,7 +282,7 @@ fn the_answer_has_the_samples_fields_and_passes_every_rule() {
         (false, Some(page)),
         (false, None),
     ] {
-        let v = bridge_answer(tickets, wizard, now);
+        let v = bridge_answer(tickets, wizard, None, now);
         // Every field is one the contract names, as the full sample has it.
         for k in v.as_object().unwrap().keys() {
             assert!(full.get(k).is_some(), "{k} is not the contract's");
@@ -311,7 +311,7 @@ fn the_answer_has_the_samples_fields_and_passes_every_rule() {
         );
     }
     assert_eq!(TICKET_LINK, "/host/ticket/{n}");
-    let with: Bridge = serde_json::from_value(bridge_answer(true, None, now)).unwrap();
+    let with: Bridge = serde_json::from_value(bridge_answer(true, None, None, now)).unwrap();
     assert_eq!(with.ticket_link.as_deref(), Some(TICKET_LINK));
 }
 
@@ -341,6 +341,15 @@ async fn server() -> (Dir, SocketAddr) {
 
 /// The same, with the ticket wizard on for the factories `wizard` names.
 async fn server_with(wizard: Option<&[&str]>) -> (Dir, SocketAddr) {
+    server_full(wizard, true, None).await
+}
+
+/// The same, with the sign-in only when `signin`, and the gate's `usage`.
+async fn server_full(
+    wizard: Option<&[&str]>,
+    signin: bool,
+    usage: Option<Value>,
+) -> (Dir, SocketAddr) {
     static N: AtomicU32 = AtomicU32::new(0);
     let d = std::env::temp_dir().join(format!(
         "workshop-bridge-{}-{}",
@@ -353,18 +362,23 @@ async fn server_with(wizard: Option<&[&str]>) -> (Dir, SocketAddr) {
     let (notify, _) = broadcast::channel(64);
     let sink: Arc<dyn Sink> = Arc::new(Quiet);
     let app = App::new(store, notify, vec![(FACTORY.to_owned(), sink)]);
-    app.sign_in_with(Arc::new(
-        Auth::new(
-            Oauth {
-                client_id: "client".into(),
-                client_secret: "secret".into(),
-                web: "https://github.com".into(),
-                origin: "http://industry.example.org".into(),
-            },
-            Arc::new(Gh::new(1, 1, String::new())),
-        )
-        .with_factories([FACTORY.to_owned()]),
-    ));
+    if let Some(u) = usage {
+        app.set_usage(u, seconds()).unwrap();
+    }
+    if signin {
+        app.sign_in_with(Arc::new(
+            Auth::new(
+                Oauth {
+                    client_id: "client".into(),
+                    client_secret: "secret".into(),
+                    web: "https://github.com".into(),
+                    origin: "http://industry.example.org".into(),
+                },
+                Arc::new(Gh::new(1, 1, String::new())),
+            )
+            .with_factories([FACTORY.to_owned()]),
+        ));
+    }
     if let Some(on) = wizard {
         app.wizard_with(
             workshop::auth::WizardAccess::new("http://wizard.example".into(), "k".into())
@@ -475,4 +489,55 @@ async fn the_bridge_names_the_wizard_in_the_menu_where_it_is_on() {
         let b: Bridge = serde_json::from_str(&body).unwrap();
         assert!(b.menu.is_none(), "{on:?}: {body}");
     }
+}
+
+// --- token use (tehas-app/tehas#1797) ---------------------------------------
+
+/// A gate's answer with rows of this factory and another on today's UTC date.
+fn usage_today() -> Value {
+    let now = chrono::DateTime::from_timestamp(seconds(), 0).unwrap();
+    let today = now.format("%Y-%m-%d").to_string();
+    let row = |factory: &str, model: &str, unknown: u64, input: u64| {
+        serde_json::json!({"at": today, "factory": factory, "pool": "main",
+            "model": model, "requests": 5, "unknown": unknown, "input": input,
+            "output": 50, "cached": 100})
+    };
+    serde_json::json!({
+        "at": now.to_rfc3339(), "behind_bytes": 0, "in_flight": [],
+        "last_5m": [], "hours": [], "unreadable": 0, "first_error": null,
+        "days": [row(FACTORY, "small", 1, 400), row("acme-api", "secret", 0, 9000)]
+    })
+}
+
+#[tokio::test]
+async fn the_bridge_carries_the_factorys_tokens_where_its_token_page_is_open() {
+    let host = format!("{FACTORY}.example.org");
+    let (_d, addr) = server_full(None, false, Some(usage_today())).await;
+    let (status, _, body) = get(addr, &host, "/host/bridge.json").await;
+    assert_eq!(status, 200, "{body}");
+    let b: Bridge = serde_json::from_str(&body).unwrap();
+    assert_eq!(breaches(&b, seconds()), Vec::<&str>::new(), "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    let t = &v["tokens"];
+    assert_eq!(t["days"].as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(t["days"][0]["input"], 400, "{body}");
+    assert_eq!(t["models"][0]["model"], "small", "{body}");
+    assert_eq!(t["unknown"], 1, "{body}");
+    // Another factory's rows never show on this one's site.
+    assert!(!body.contains("secret") && !body.contains("9000"), "{body}");
+}
+
+#[tokio::test]
+async fn the_bridge_leaves_tokens_out_without_a_session_or_a_read() {
+    let host = format!("{FACTORY}.example.org");
+    // A sign-in is set up and the visitor has no session: the token page
+    // would ask them to sign in, so the bridge says nothing of tokens.
+    let (_d, addr) = server_full(None, true, Some(usage_today())).await;
+    let (_, _, body) = get(addr, &host, "/host/bridge.json").await;
+    assert!(!body.contains("tokens"), "{body}");
+    // No usage read yet: no field, never zeros.
+    let (_d, addr) = server_full(None, false, None).await;
+    let (status, _, body) = get(addr, &host, "/host/bridge.json").await;
+    assert_eq!(status, 200, "{body}");
+    assert!(!body.contains("tokens"), "{body}");
 }

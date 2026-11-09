@@ -378,9 +378,16 @@ pub const WIZARD_LABEL: &str = "New ticket";
 /// The host bridge's answer for a factory (tehas
 /// `docs/specs/2026-11-08-host-bridge.md`, "The answer"), made at `now`:
 /// `ticketLink` when the factory has ticket pages, and the menu's "New
-/// ticket" when `wizard` is the wizard's page for it. Nothing in it is
-/// private, so anyone may have it.
-pub fn bridge_answer(tickets: bool, wizard: Option<&str>, now: i64) -> Value {
+/// ticket" when `wizard` is the wizard's page for it, and `tokens` when
+/// given (`usage::bridge_tokens`). Without `tokens` nothing in it is private,
+/// so anyone may have it; the caller gives `tokens` only to a viewer who may
+/// see the factory's token page.
+pub fn bridge_answer(
+    tickets: bool,
+    wizard: Option<&str>,
+    tokens: Option<Value>,
+    now: i64,
+) -> Value {
     let time = chrono::DateTime::from_timestamp(now, 0)
         .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
         .unwrap_or_default();
@@ -390,6 +397,9 @@ pub fn bridge_answer(tickets: bool, wizard: Option<&str>, now: i64) -> Value {
     }
     if let Some(url) = wizard {
         v["menu"] = json!([{"id": WIZARD_ITEM, "label": WIZARD_LABEL, "url": url}]);
+    }
+    if let Some(t) = tokens {
+        v["tokens"] = t;
     }
     v
 }
@@ -1504,6 +1514,21 @@ impl App {
         })
     }
 
+    /// The bridge's `tokens` for `factory`, from the usage the token page
+    /// draws, narrowed the same way. None when there is no answer, the last
+    /// read failed, or the narrowed answer does not read: the dashboard then
+    /// shows nothing, never zeros for numbers that were not read.
+    fn bridge_tokens(&self, factory: &str) -> Option<Value> {
+        let k = lock(&self.usage);
+        if k.failed {
+            return None;
+        }
+        let (answer, _, _) = k.last.as_ref()?;
+        let read = Usage::read(&usage::narrow(answer, factory)).ok()?;
+        let today = chrono::DateTime::from_timestamp(now(), 0)?.date_naive();
+        Some(usage::bridge_tokens(&read, today))
+    }
+
     /// The achievements panel, drawn from what the readers kept. The cards are
     /// made here, from the closed issues, the history lines and the gate's
     /// tokens, so the panel always says what the reads said just now.
@@ -1829,9 +1854,13 @@ impl App {
                 .get()
                 .filter(|w| w.serves(f))
                 .map(|w| format!("{}/f/{f}", w.origin));
+            // The token page is behind the sign-in when there is one, and so
+            // are the same numbers here.
+            let may_see = self.auth.get().is_none() || self.person(&req).is_some();
+            let tokens = may_see.then(|| self.bridge_tokens(f)).flatten();
             let mut r = json_answer(
                 StatusCode::OK,
-                &bridge_answer(tickets, wizard.as_deref(), now()),
+                &bridge_answer(tickets, wizard.as_deref(), tokens, now()),
             );
             r.headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
