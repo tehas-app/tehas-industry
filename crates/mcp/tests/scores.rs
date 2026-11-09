@@ -122,10 +122,10 @@ fn store(path: &Path) {
          PRAGMA user_version = 1;",
     )
     .unwrap();
-    let add = |factory: &str, pr: u64, state: &str| {
+    let add = |factory: &str, pr: i64, state: &str| {
         db.execute(
             "INSERT INTO cycles VALUES (?1, ?2, ?3, '', ?4, 0, 'scored', NULL, NULL, NULL, NULL)",
-            params![factory, pr, pr + 100, 1_793_577_600 + pr as i64],
+            params![factory, pr, pr + 100, 1_793_577_600 + pr],
         )
         .unwrap();
         db.execute(
