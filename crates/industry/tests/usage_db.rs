@@ -498,6 +498,28 @@ fn a_totals_row_reads_past_the_range_of_the_database_as_the_largest_count() {
     assert_eq!(today(&d).input, i64::MAX as u64);
 }
 
+#[test]
+fn a_count_below_zero_refuses_its_row_by_name() {
+    let d = dir();
+    append(&d.records(), &line(5));
+    let mut store = Store::open(&d.db()).unwrap();
+    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    Connection::open(d.db())
+        .unwrap()
+        .execute("UPDATE totals SET input = -1 WHERE span = 'day'", [])
+        .unwrap();
+    let err = store.stored(now(), "acme-web").unwrap_err();
+    assert!(
+        err.contains("input -1 of acme-web main m 2026-11-01 is below zero"),
+        "{err}"
+    );
+    let err = store.spent_since("2026-11-01").unwrap_err();
+    assert!(
+        err.contains("input -1 of acme-web main 2026-11-01"),
+        "{err}"
+    );
+}
+
 // --- The schema ---------------------------------------------------------------
 
 #[test]

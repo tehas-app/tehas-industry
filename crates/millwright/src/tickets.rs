@@ -2,6 +2,7 @@
 //! pull requests and comments, as GitHub gave them, with full-text search.
 //! It holds nothing GitHub does not, so a lost index is rebuilt.
 
+use std::fmt::Display;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -116,6 +117,21 @@ fn sqlerr(e: rusqlite::Error) -> String {
     format!("tickets index: {e}")
 }
 
+// SQLite keeps integers as i64 and the index's numbers are u64. Every number
+// crosses between the two through these, so one out of range refuses its row
+// by field and row instead of a bare number from rusqlite.
+
+/// `n`, the `field` of `row`, as SQLite keeps it.
+fn stored(n: u64, field: &str, row: impl Display) -> Result<i64, String> {
+    i64::try_from(n)
+        .map_err(|_| format!("tickets index: {field} {n} of {row} is too large to keep"))
+}
+
+/// `n`, the `field` of `row` as SQLite kept it, as the index's number.
+fn unsigned(n: i64, field: &str, row: impl Display) -> Result<u64, String> {
+    u64::try_from(n).map_err(|_| format!("tickets index: {field} {n} of {row} is below zero"))
+}
+
 /// How a ticket ended, in words.
 fn resolution(pull: bool, state: &str, reason: Option<&str>, merged: bool, labels: &str) -> String {
     let has = |l: &str| {
@@ -199,6 +215,11 @@ impl Index {
     pub fn put_tickets(&mut self, project: &str, tickets: &[Ticket]) -> Result<(), String> {
         let tx = self.db.transaction().map_err(sqlerr)?;
         for t in tickets {
+            let number = stored(
+                t.number,
+                "number",
+                format_args!("ticket {project}#{}", t.number),
+            )?;
             let labels = serde_json::to_string(&t.labels).expect("strings");
             tx.execute(
                 "INSERT INTO tickets (project, number, pull, title, body, state, state_reason, merged,
@@ -210,19 +231,19 @@ impl Index {
                    labels = excluded.labels, created_at = excluded.created_at,
                    updated_at = excluded.updated_at, closed_at = excluded.closed_at",
                 params![
-                    project, t.number, t.pull, t.title, t.body, t.state, t.state_reason, t.merged,
+                    project, number, t.pull, t.title, t.body, t.state, t.state_reason, t.merged,
                     labels, t.created_at, t.updated_at, t.closed_at
                 ],
             )
             .map_err(sqlerr)?;
             tx.execute(
                 "DELETE FROM search WHERE project = ?1 AND number = ?2",
-                params![project, t.number],
+                params![project, number],
             )
             .map_err(sqlerr)?;
             tx.execute(
                 "INSERT INTO search (project, number, title, body) VALUES (?1, ?2, ?3, ?4)",
-                params![project, t.number, t.title, t.body],
+                params![project, number, t.title, t.body],
             )
             .map_err(sqlerr)?;
         }
@@ -241,6 +262,9 @@ impl Index {
             // bot and millwright of that day.
             let sig = marker::park(&c.body, c.number).map(|p| p.sig);
             let decision = marker::decision(&c.body, c.number).map(|a| a.word());
+            let row = format!("comment {} of {project}#{}", c.id, c.number);
+            let number = stored(c.number, "number", &row)?;
+            let id = stored(c.id, "id", &row)?;
             tx.execute(
                 "INSERT INTO comments (project, number, id, author, created_at, updated_at, body,
                    park_sig, decision)
@@ -250,7 +274,7 @@ impl Index {
                    created_at = excluded.created_at, updated_at = excluded.updated_at,
                    body = excluded.body, park_sig = excluded.park_sig, decision = excluded.decision",
                 params![
-                    project, c.number, c.id, c.author, c.created_at, c.updated_at, c.body, sig,
+                    project, number, id, c.author, c.created_at, c.updated_at, c.body, sig,
                     decision
                 ],
             )
@@ -261,6 +285,9 @@ impl Index {
 
     /// The index holds this ticket of `project`, and the comment if one is named.
     pub fn holds(&self, project: &str, issue: u64, comment: Option<u64>) -> Result<bool, String> {
+        let row = format!("ticket {project}#{issue}");
+        let issue = stored(issue, "number", &row)?;
+        let comment = comment.map(|c| stored(c, "comment", &row)).transpose()?;
         let n: i64 = match comment {
             None => self.db.query_row(
                 "SELECT count(*) FROM tickets WHERE project = ?1 AND number = ?2",
@@ -283,12 +310,14 @@ impl Index {
         issue: u64,
         found_by: &'static str,
     ) -> Result<Option<Found>, String> {
+        let name = format!("ticket {project}#{issue}");
+        let number = stored(issue, "number", &name)?;
         let row = self
             .db
             .query_row(
                 "SELECT title, pull, state, state_reason, merged, labels, closed_at FROM tickets
                  WHERE project = ?1 AND number = ?2",
-                params![project, issue],
+                params![project, number],
                 |r| {
                     let pull: bool = r.get(1)?;
                     let state: String = r.get(2)?;
@@ -314,18 +343,24 @@ impl Index {
                  ORDER BY created_at DESC LIMIT 10",
             )
             .map_err(sqlerr)?;
-        let mut comments: Vec<Said> = stmt
-            .query_map(params![project, issue], |r| {
-                Ok(Said {
-                    id: r.get(0)?,
-                    by: r.get(1)?,
-                    at: r.get(2)?,
-                    text: cut(&r.get::<_, String>(3)?, 1500),
-                })
+        let rows: Vec<(i64, String, String, String)> = stmt
+            .query_map(params![project, number], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })
             .map_err(sqlerr)?
             .collect::<Result<_, _>>()
             .map_err(sqlerr)?;
+        let mut comments = rows
+            .into_iter()
+            .map(|(id, by, at, text)| {
+                Ok(Said {
+                    id: unsigned(id, "id", format_args!("a comment of {name}"))?,
+                    by,
+                    at,
+                    text: cut(&text, 1500),
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         comments.reverse();
         Ok(Some(Found {
             project: project.to_owned(),
@@ -350,6 +385,9 @@ impl Index {
         bot: &str,
         limit: usize,
     ) -> Result<Vec<Found>, String> {
+        let name = format!("ticket {project}#{issue}");
+        let issue = stored(issue, "number", &name)?;
+        let found = |n: i64| unsigned(n, "number", format_args!("a precedent of {name}"));
         let mut numbers: Vec<(u64, &'static str)> = Vec::new();
         if let Some(sig) = sig {
             let mut stmt = self
@@ -362,12 +400,19 @@ impl Index {
                 )
                 .map_err(sqlerr)?;
             let rows = stmt
-                .query_map(params![project, sig, bot, issue, limit as i64], |r| {
-                    r.get::<_, u64>(0)
-                })
+                .query_map(
+                    params![
+                        project,
+                        sig,
+                        bot,
+                        issue,
+                        i64::try_from(limit).unwrap_or(i64::MAX)
+                    ],
+                    |r| r.get::<_, i64>(0),
+                )
                 .map_err(sqlerr)?;
             for n in rows {
-                numbers.push((n.map_err(sqlerr)?, "sig"));
+                numbers.push((found(n.map_err(sqlerr)?)?, "sig"));
             }
         }
         if let Some(q) = query(text) {
@@ -383,10 +428,10 @@ impl Index {
                 )
                 .map_err(sqlerr)?;
             let rows = stmt
-                .query_map(params![q, project, issue], |r| r.get::<_, u64>(0))
+                .query_map(params![q, project, issue], |r| r.get::<_, i64>(0))
                 .map_err(sqlerr)?;
             for n in rows {
-                let n = n.map_err(sqlerr)?;
+                let n = found(n.map_err(sqlerr)?)?;
                 if !numbers.iter().any(|(m, _)| *m == n) {
                     numbers.push((n, "text"));
                 }
@@ -424,25 +469,36 @@ impl Index {
             )
             .map_err(sqlerr)?;
         let rows = stmt
-            .query_map(params![project, me, bot, limit as i64], |r| {
-                let parked: i64 = r.get(4)?;
-                let state: String = r.get(6)?;
-                let reason: Option<String> = r.get(7)?;
-                let labels: String = r.get(9)?;
-                let then = if parked > 0 {
-                    "parked again".to_owned()
-                } else {
-                    resolution(r.get(5)?, &state, reason.as_deref(), r.get(8)?, &labels)
-                };
+            .query_map(
+                params![project, me, bot, i64::try_from(limit).unwrap_or(i64::MAX)],
+                |r| {
+                    let parked: i64 = r.get(4)?;
+                    let state: String = r.get(6)?;
+                    let reason: Option<String> = r.get(7)?;
+                    let labels: String = r.get(9)?;
+                    let then = if parked > 0 {
+                        "parked again".to_owned()
+                    } else {
+                        resolution(r.get(5)?, &state, reason.as_deref(), r.get(8)?, &labels)
+                    };
+                    let (issue, comment): (i64, i64) = (r.get(0)?, r.get(1)?);
+                    Ok((issue, comment, r.get(2)?, r.get(3)?, then))
+                },
+            )
+            .map_err(sqlerr)?;
+        let rows: Vec<(i64, i64, String, String, String)> =
+            rows.collect::<Result<_, _>>().map_err(sqlerr)?;
+        rows.into_iter()
+            .map(|(issue, comment, action, at, then)| {
+                let row = format!("decision {comment} of {project}#{issue}");
                 Ok(Past {
-                    issue: r.get(0)?,
-                    comment: r.get(1)?,
-                    action: r.get(2)?,
-                    at: r.get(3)?,
+                    issue: unsigned(issue, "number", &row)?,
+                    comment: unsigned(comment, "id", &row)?,
+                    action,
+                    at,
                     then,
                 })
             })
-            .map_err(sqlerr)?;
-        rows.collect::<Result<_, _>>().map_err(sqlerr)
+            .collect()
     }
 }
