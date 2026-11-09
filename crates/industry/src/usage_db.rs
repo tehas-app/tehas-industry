@@ -3,6 +3,7 @@
 //! `usage --json` verb"). A thin layer: `usage` says what a record adds to and
 //! what the answer is, and this keeps the rows and the place in the file.
 
+use std::fmt::Display;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -87,6 +88,65 @@ fn issue_of(text: Option<String>) -> Option<u64> {
         None | Some(NO_ISSUE) => None,
         Some(s) => s.parse().ok(),
     }
+}
+
+/// A `totals` row as SQLite keeps it, its counts as i64.
+struct TotalsRow {
+    at: String,
+    factory: String,
+    person: String,
+    issue: Option<String>,
+    pool: String,
+    model: String,
+    /// requests, unknown, input, output, cached, timed, rate_sum
+    counts: [i64; 7],
+}
+
+impl TotalsRow {
+    /// The columns of `ROWS`, in its order.
+    fn read(r: &rusqlite::Row<'_>) -> rusqlite::Result<TotalsRow> {
+        let mut counts = [0; 7];
+        for (i, n) in counts.iter_mut().enumerate() {
+            *n = r.get(6 + i)?;
+        }
+        Ok(TotalsRow {
+            at: r.get(0)?,
+            factory: r.get(1)?,
+            person: r.get(2)?,
+            issue: r.get(3)?,
+            pool: r.get(4)?,
+            model: r.get(5)?,
+            counts,
+        })
+    }
+
+    /// The row as a group. A count below zero refuses the row: a total that
+    /// went wrong is not shown as some other number.
+    fn group(self, name: &str) -> Result<Group, String> {
+        let of = &format!("{} {} {} {}", self.factory, self.pool, self.model, self.at);
+        let [requests, unknown, input, output, cached, timed, rate_sum] = self.counts;
+        Ok(Group {
+            requests: count(requests, "requests", name, of)?,
+            unknown: count(unknown, "unknown", name, of)?,
+            input: count(input, "input", name, of)?,
+            output: count(output, "output", name, of)?,
+            cached: count(cached, "cached", name, of)?,
+            timed: count(timed, "timed", name, of)?,
+            rate_sum: count(rate_sum, "rate_sum", name, of)?,
+            issue: issue_of(self.issue),
+            at: self.at,
+            factory: self.factory,
+            person: self.person,
+            pool: self.pool,
+            model: self.model,
+        })
+    }
+}
+
+/// `n`, the `field` of the row `of` in the database `name`, as a count.
+/// SQLite keeps it as i64, and every count read goes through here.
+fn count(n: i64, field: &str, name: &str, of: impl Display) -> Result<u64, String> {
+    u64::try_from(n).map_err(|_| format!("{name}: {field} {n} of {of} is below zero"))
 }
 
 /// One step up the schema: the table of the version before is renamed, this
@@ -364,14 +424,17 @@ impl Store {
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
-                    r.get::<_, u64>(3)?,
-                    r.get::<_, u64>(4)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
                 ))
             })
             .map_err(failed)?;
         let mut spending = Spending::default();
         for row in rows {
             let (factory, pool, day, input, output) = row.map_err(failed)?;
+            let of = format!("{factory} {pool} {day}");
+            let input = count(input, "input", &self.name, &of)?;
+            let output = count(output, "output", &self.name, &of)?;
             let tokens = input.saturating_add(output);
             spending.add(false, &factory, day.clone(), tokens);
             spending.add(true, &pool, day, tokens);
@@ -383,26 +446,10 @@ impl Store {
         let failed = |e: rusqlite::Error| format!("{}: {e}", self.name);
         let mut query = self.db.prepare_cached(ROWS).map_err(failed)?;
         query
-            .query_map(params![span, from, factory], |r| {
-                Ok(Group {
-                    at: r.get(0)?,
-                    factory: r.get(1)?,
-                    person: r.get(2)?,
-                    issue: issue_of(r.get(3)?),
-                    pool: r.get(4)?,
-                    model: r.get(5)?,
-                    requests: r.get(6)?,
-                    unknown: r.get(7)?,
-                    input: r.get(8)?,
-                    output: r.get(9)?,
-                    cached: r.get(10)?,
-                    timed: r.get(11)?,
-                    rate_sum: r.get(12)?,
-                })
-            })
+            .query_map(params![span, from, factory], TotalsRow::read)
             .map_err(failed)?
-            .collect::<Result<_, _>>()
-            .map_err(failed)
+            .map(|row| row.map_err(failed)?.group(&self.name))
+            .collect()
     }
 
     /// The day rows of `factory` that name an issue, from `from` on: the rows
@@ -422,26 +469,10 @@ impl Store {
             )
             .map_err(failed)?;
         query
-            .query_map(params![from, factory], |r| {
-                Ok(Group {
-                    at: r.get(0)?,
-                    factory: r.get(1)?,
-                    person: r.get(2)?,
-                    issue: issue_of(r.get(3)?),
-                    pool: r.get(4)?,
-                    model: r.get(5)?,
-                    requests: r.get(6)?,
-                    unknown: r.get(7)?,
-                    input: r.get(8)?,
-                    output: r.get(9)?,
-                    cached: r.get(10)?,
-                    timed: r.get(11)?,
-                    rate_sum: r.get(12)?,
-                })
-            })
+            .query_map(params![from, factory], TotalsRow::read)
             .map_err(failed)?
-            .collect::<Result<_, _>>()
-            .map_err(failed)
+            .map(|row| row.map_err(failed)?.group(&self.name))
+            .collect()
     }
 }
 
@@ -687,7 +718,8 @@ fn add_rows(tx: &Transaction<'_>, tally: &Tally) -> rusqlite::Result<()> {
             key.at,
             key.caller,
             person,
-            issue,
+            // The column is text, which is how SQLite kept the number too.
+            issue.map(|n| n.to_string()),
             key.pool,
             key.model,
             stored(requests),

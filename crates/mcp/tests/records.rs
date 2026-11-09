@@ -123,7 +123,7 @@ fn ticket(
         "INSERT INTO tickets (project, number, pull, title, body, state, state_reason,
            merged, labels, created_at, updated_at, closed_at)
          VALUES (?1, ?2, 0, ?3, 'The body.', ?4, NULL, 0, ?5, ?6, ?6, NULL)",
-        rusqlite::params![project, number, title, state, labels, at],
+        rusqlite::params![project, number as i64, title, state, labels, at],
     )
     .unwrap();
 }
@@ -137,8 +137,8 @@ fn comment(db: &Connection, at: Comment) {
            body, park_sig, decision) VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, ?8)",
         rusqlite::params![
             at.project,
-            at.number,
-            at.id,
+            at.number as i64,
+            at.id as i64,
             at.author,
             at.at,
             at.body,
@@ -269,7 +269,7 @@ fn pull_request(db: &Connection, project: &str, number: u64, title: &str, at: &s
            merged, labels, created_at, updated_at, closed_at)
          VALUES (?1, ?2, 1, ?3, 'The body.', 'open', NULL, 0,
            '[\"needs-human-attention\"]', ?4, ?4, NULL)",
-        rusqlite::params![project, number, title, at],
+        rusqlite::params![project, number as i64, title, at],
     )
     .unwrap();
 }
@@ -577,6 +577,33 @@ fn the_inbox_is_what_is_left_to_a_person_across_the_allowed_factories() {
     // The last thing written on it is what a person reads first.
     assert_eq!(out[1]["said"]["by"], "acme-bot");
     assert_eq!(out[1]["said"]["text"], "Parked at the gate.");
+}
+
+#[test]
+fn a_number_below_zero_in_the_index_refuses_its_row_not_wraps() {
+    let out = records("belowzero", &["millwright-inbox"], |db| {
+        rows(db);
+        db.execute(
+            "UPDATE tickets SET number = -9 WHERE project = 'acme-web' AND number = 9",
+            [],
+        )
+        .unwrap();
+    });
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let why = String::from_utf8(out.stderr.clone()).unwrap();
+    assert!(
+        why.contains("number -9 of ticket acme-web#-9 is below zero"),
+        "{why}"
+    );
+
+    let out = records("belowzeroid", &["millwright-decisions"], |db| {
+        rows(db);
+        db.execute("UPDATE comments SET id = -id", []).unwrap();
+    });
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let why = String::from_utf8(out.stderr.clone()).unwrap();
+    assert!(why.contains("is below zero"), "{why}");
+    assert!(why.contains("id -"), "{why}");
 }
 
 #[test]
