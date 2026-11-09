@@ -12,6 +12,9 @@
 //! settings name the client for `call` and the factory verbs, and nothing
 //! else.
 //!
+//! `failing-scores` reads industry's own records too: the engineer's store
+//! of cycle scores, shaped by `mcp::scores`.
+//!
 //! `chat-send` asks no factory either: it posts to the chat (the workshop) as a
 //! sender, with the address from `MW_CHAT_URL` and the sender's key from the
 //! file `MW_CHAT_KEY_FILE`, and waits a bounded time for the answer.
@@ -33,6 +36,7 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
        industry-mcp millwright-decisions [--repo <project>] [--issue <n>]
                                           [--kind <retry|change|person|ask>]
        industry-mcp millwright-inbox [--repo <project>]
+       industry-mcp failing-scores [--repo <project>]
        industry-mcp chat-send <factory> [--wait <seconds>] < text
   call          the tool's structured content, one line of JSON
   status        factory_status as short lines: health, the health text,
@@ -54,6 +58,12 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
                 ended; read from millwright's tickets index, not the factory
   millwright-inbox      what millwright left to a person, one JSON record a
                 line, of every factory the settings allow
+  failing-scores        programme input from the engineer's store: failing,
+                checked scores grouped by rubric and label, one JSON group
+                a line, the costliest in run time and then tokens first,
+                a group only once it holds 3 cycles. Its reasons quote
+                cycle records: they stay in the passes and the private
+                backlog
   chat-send     the text on standard input, as a message to the factory's
                 chat session from this sender; prints the session's answer
                 once the turn that took it ends. Waits 300 seconds unless
@@ -64,6 +74,8 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
                    verbs: the index, millwright's login and the factories
   MW_TICKETS_DB    millwright's tickets index, for the two millwright verbs,
                    when MW_SETTINGS_DIR does not say where it is
+  MW_ENGINEER_DB   the engineer's store, for failing-scores, when it is not
+                   /var/lib/industry-engineer/engineer.db
   MW_CHAT_URL      the chat's address, http or https, for chat-send
   MW_CHAT_KEY_FILE a file that holds this sender's key, for chat-send
 exit: 0 done, 1 failed, 64 bad argument, 69 the factory has no such tool,
@@ -107,6 +119,9 @@ enum Command {
         kinds: Vec<String>,
     },
     Inbox {
+        project: Option<String>,
+    },
+    Scores {
         project: Option<String>,
     },
     ChatSend {
@@ -239,6 +254,10 @@ fn parse(args: &[String]) -> Result<Command, String> {
             let f = flags(verb, rest, false)?;
             Ok(Command::Inbox { project: f.project })
         }
+        [verb, rest @ ..] if verb == "failing-scores" => {
+            let f = flags(verb, rest, false)?;
+            Ok(Command::Scores { project: f.project })
+        }
         [verb, factory, rest @ ..] if verb == "chat-send" => {
             if !settings::is_name(factory) {
                 return Err(format!("not a factory name: {factory}"));
@@ -313,6 +332,8 @@ struct Millwright {
     /// The factories millwright decides for, with the bot whose park ends a
     /// decision: a park comment is the factory's, never millwright's.
     factories: Vec<(String, String)>,
+    /// Whether industry runs the engineer, whose store `failing-scores` reads.
+    engineer: bool,
 }
 
 /// The bot of a factory, from its `instance.env`: `TEHAS_BOT_LOGIN` for a
@@ -364,6 +385,7 @@ fn millwright() -> Result<Millwright, String> {
         db: db.unwrap_or(m.tickets),
         login: m.login,
         factories,
+        engineer: settings.engineer.is_some(),
     })
 }
 
@@ -398,8 +420,12 @@ async fn main() -> ExitCode {
     // The millwright verbs answer from industry's own records, so they need
     // neither the factory's URL nor its key, and a factory that is down does
     // not hide what was decided.
-    if let Command::Decisions { .. } | Command::Inbox { .. } = command {
-        return match records_verb(&command) {
+    if let Command::Decisions { .. } | Command::Inbox { .. } | Command::Scores { .. } = command {
+        let done = match &command {
+            Command::Scores { project } => scores_verb(project.as_deref()),
+            _ => records_verb(&command),
+        };
+        return match done {
             Ok(()) => ExitCode::SUCCESS,
             Err(why) => {
                 eprintln!("industry-mcp: {why}");
@@ -682,7 +708,10 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
             }
         }
         // Handled in `main`, which does not make a client for them.
-        Command::Decisions { .. } | Command::Inbox { .. } | Command::ChatSend { .. } => {}
+        Command::Decisions { .. }
+        | Command::Inbox { .. }
+        | Command::Scores { .. }
+        | Command::ChatSend { .. } => {}
     }
     Ok(())
 }
@@ -1178,27 +1207,56 @@ fn marker_action(body: &str, issue: u64) -> Option<String> {
 }
 
 /// The two millwright verbs: read the records and print one JSON line each.
+/// The factories a millwright verb answers for: the one named, or every
+/// factory the settings allow. A request naming a factory the settings do
+/// not allow is refused and not answered empty (rule 2): an empty answer
+/// would read as a factory with no records when it may have none visible.
+fn asked(settings: &Millwright, project: Option<&String>) -> Result<Vec<String>, String> {
+    match project {
+        Some(p) if records::readable(&settings.names(), p) => Ok(vec![p.clone()]),
+        Some(p) => Err(format!(
+            "{p} is not a factory millwright decides for; the settings allow {}",
+            if settings.names().is_empty() {
+                "none".to_owned()
+            } else {
+                settings.names().join(", ")
+            }
+        )),
+        None => Ok(settings.names()),
+    }
+}
+
+/// `failing-scores`: the groups of failing, checked scores of the asked
+/// factories, from the engineer's store. Without `[engineer]` nothing is
+/// scored, and the verb says so as a missing setting (78), not as an empty
+/// answer that would read as a factory whose cycles all pass.
+fn scores_verb(project: Option<&str>) -> Result<(), String> {
+    let settings = millwright()?;
+    let project = project.map(str::to_owned);
+    let asked = asked(&settings, project.as_ref())?;
+    if !settings.engineer {
+        return Err(format!(
+            "{MISSING}industry.toml has no [engineer]: no cycle is scored"
+        ));
+    }
+    let path = match std::env::var("MW_ENGINEER_DB") {
+        Ok(v) if !v.is_empty() => PathBuf::from(v),
+        _ => PathBuf::from(mcp::scores::ENGINEER_STORE),
+    };
+    let rows = mcp::scores::read(&path, &asked)?;
+    for g in mcp::scores::groups(&rows, mcp::scores::GROUP_MIN) {
+        println!("{}", mcp::scores::line(&g));
+    }
+    Ok(())
+}
+
 fn records_verb(command: &Command) -> Result<(), String> {
     let settings = millwright()?;
     let store = Store::open(&settings.db)?;
     let asked = match command {
-        Command::Decisions { project, .. } | Command::Inbox { project } => match project {
-            // A request naming a factory the settings do not allow is refused
-            // and not answered empty (rule 2): an empty answer would read as
-            // a factory with no records when it may have none visible.
-            Some(p) if records::readable(&settings.names(), p) => vec![p.clone()],
-            Some(p) => {
-                return Err(format!(
-                    "{p} is not a factory millwright decides for; the settings allow {}",
-                    if settings.names().is_empty() {
-                        "none".to_owned()
-                    } else {
-                        settings.names().join(", ")
-                    }
-                ));
-            }
-            None => settings.names(),
-        },
+        Command::Decisions { project, .. } | Command::Inbox { project } => {
+            asked(&settings, project.as_ref())?
+        }
         _ => return Err("not a millwright verb".into()),
     };
     match command {
