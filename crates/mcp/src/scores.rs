@@ -196,6 +196,50 @@ fn sqlerr(e: rusqlite::Error) -> String {
     format!("engineer store: {e}")
 }
 
+/// `n`, the `field` of `row` as SQLite kept it, as the score's number.
+/// SQLite keeps integers as i64, and every unsigned number read goes through
+/// here, so one below zero refuses its row by field and row.
+fn unsigned(n: i64, field: &str, row: &str) -> Result<u64, String> {
+    u64::try_from(n).map_err(|_| format!("engineer store: {field} {n} of {row} is below zero"))
+}
+
+/// The columns of a score as SQLite keeps them, in the statement's order.
+type Stored = (
+    String,
+    i64,
+    i64,
+    i64,
+    String,
+    Option<String>,
+    Option<i64>,
+    String,
+    String,
+    Option<i64>,
+    Option<i64>,
+    i64,
+);
+
+/// A score as `read` gives it, its numbers checked.
+fn score_row(stored: Stored) -> Result<ScoreRow, String> {
+    let (factory, pr, issue, merged_at, rubric, label, passed, state, reason, secs, tokens, at) =
+        stored;
+    let row = format!("score {rubric} of cycle {factory} #{pr}");
+    Ok(ScoreRow {
+        pr: unsigned(pr, "pr", &row)?,
+        issue: unsigned(issue, "issue", &row)?,
+        merged_at,
+        label,
+        passed: passed.map(|p| p == 1),
+        state,
+        reason,
+        run_seconds: secs.map(|n| unsigned(n, "run_seconds", &row)).transpose()?,
+        tokens: tokens.map(|n| unsigned(n, "tokens", &row)).transpose()?,
+        scored_at: at,
+        factory,
+        rubric,
+    })
+}
+
 /// Every score of `factories` in the store at `path`, opened read only:
 /// nothing is made, written or migrated. A store that is not there, has no
 /// schema, or has a newer one than this build reads is refused.
@@ -233,25 +277,27 @@ pub fn read(path: &Path, factories: &[String]) -> Result<Vec<ScoreRow>, String> 
          WHERE s.factory IN ({marks})"
     );
     let mut q = db.prepare(&sql).map_err(sqlerr)?;
-    q.query_map(params_from_iter(factories), |r| {
-        Ok(ScoreRow {
-            factory: r.get(0)?,
-            pr: r.get(1)?,
-            issue: r.get(2)?,
-            merged_at: r.get(3)?,
-            rubric: r.get(4)?,
-            label: r.get(5)?,
-            passed: r.get::<_, Option<i64>>(6)?.map(|p| p == 1),
-            state: r.get(7)?,
-            reason: r.get(8)?,
-            run_seconds: r.get(9)?,
-            tokens: r.get(10)?,
-            scored_at: r.get(11)?,
+    let rows: Vec<Stored> = q
+        .query_map(params_from_iter(factories), |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+                r.get(10)?,
+                r.get(11)?,
+            ))
         })
-    })
-    .map_err(sqlerr)?
-    .collect::<Result<_, _>>()
-    .map_err(sqlerr)
+        .map_err(sqlerr)?
+        .collect::<Result<_, _>>()
+        .map_err(sqlerr)?;
+    rows.into_iter().map(score_row).collect()
 }
 
 #[cfg(test)]
@@ -283,6 +329,40 @@ mod tests {
         gs.iter()
             .map(|g| (g.rubric.as_str(), g.label.as_str(), g.cycles.len()))
             .collect()
+    }
+
+    #[test]
+    fn a_number_below_zero_in_the_store_refuses_its_row() {
+        let dir = testing::TestDir::new("mcp-scores-below-zero");
+        let path = dir.join("engineer.db");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "PRAGMA user_version = 1;
+             CREATE TABLE cycles (factory TEXT, pr INTEGER, issue INTEGER, merged_at INTEGER);
+             CREATE TABLE scores (factory TEXT, pr INTEGER, rubric TEXT, label TEXT,
+               passed INTEGER, state TEXT, reason TEXT, run_seconds INTEGER, tokens INTEGER,
+               scored_at INTEGER);
+             INSERT INTO cycles VALUES ('acme-web', 1, 101, 1000);
+             INSERT INTO scores VALUES ('acme-web', 1, 'Verbosity', 'verbose', 0, 'checked',
+               'Too long.', 60, -1, 2000);",
+        )
+        .unwrap();
+        drop(db);
+        let factories = ["acme-web".to_owned()];
+        let err = read(&path, &factories).unwrap_err();
+        assert!(
+            err.contains("tokens -1 of score Verbosity of cycle acme-web #1 is below zero"),
+            "{err}"
+        );
+        Connection::open(&path)
+            .unwrap()
+            .execute("UPDATE scores SET tokens = 1000", [])
+            .unwrap();
+        let rows = read(&path, &factories).unwrap();
+        assert_eq!(
+            (rows[0].pr, rows[0].issue, rows[0].tokens),
+            (1, 101, Some(1000))
+        );
     }
 
     #[test]

@@ -896,6 +896,7 @@ impl Store {
 
     /// Whether the index holds the ticket `issue` of `project`.
     fn holds(&self, project: &str, issue: u64) -> Result<bool, String> {
+        let issue = stored(issue, "number", format_args!("ticket {project}#{issue}"))?;
         let n: i64 = self
             .db
             .query_row(
@@ -920,6 +921,7 @@ impl Store {
         bot: &str,
     ) -> Result<Vec<String>, String> {
         let fold = settings::login_fold(bot);
+        let issue = stored(issue, "number", format_args!("ticket {project}#{issue}"))?;
         let rows = self.db.prepare_and_map(
             "SELECT p.park_sig, lower(replace(p.author, '[bot]', '')) FROM comments p
                JOIN tickets pt ON pt.project = p.project AND pt.number = p.number
@@ -947,21 +949,33 @@ impl Store {
     /// [`records::COMMENTS_MAX`], each with its marker line taken off.
     fn comments(&self, project: &str, issue: u64) -> Result<Vec<records::Said>, String> {
         let limit = records::COMMENTS_MAX as i64;
+        let name = format!("ticket {project}#{issue}");
+        let issue = stored(issue, "number", &name)?;
         let rows = self.db.prepare_and_map(
             "SELECT id, author, created_at, body FROM comments
                  WHERE project = ?1 AND number = ?2
                  ORDER BY created_at DESC, id DESC LIMIT ?3",
             Arguments::new().with(&project).with(&issue).with(&limit),
             |r| {
-                Ok(records::Said {
-                    id: r.get(0)?,
-                    by: r.get(1)?,
-                    at: r.get(2)?,
-                    text: records::said_text(&r.get::<_, String>(3)?),
-                })
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
             },
         )?;
-        let mut out = rows;
+        let mut out = rows
+            .into_iter()
+            .map(|(id, by, at, body)| {
+                Ok(records::Said {
+                    id: unsigned(id, "id", format_args!("a comment of {name}"))?,
+                    by,
+                    at,
+                    text: records::said_text(&body),
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         out.reverse();
         Ok(out)
     }
@@ -984,7 +998,7 @@ impl records::Records for Store {
         // Read the rows whole before anything else is prepared: rusqlite lets
         // one statement read at a time on a connection, and a decision's
         // comments are read after.
-        let issue: Option<u64> = None;
+        let issue: Option<i64> = None;
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         // The fold narrows the rows in SQL and Rust decides from them: the
         // index holds what GitHub returned and the settings hold what a person
@@ -1002,8 +1016,8 @@ impl records::Records for Store {
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
-                    r.get::<_, u64>(1)?,
-                    r.get::<_, u64>(2)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
                     r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
                     r.get::<_, String>(5)?,
@@ -1022,6 +1036,9 @@ impl records::Records for Store {
             if !settings::same_login(&folded, me) {
                 continue;
             }
+            let row = format!("decision {comment} of {project}#{issue}");
+            let issue = unsigned(issue, "number", &row)?;
+            let comment = unsigned(comment, "id", &row)?;
             // The action is the marker's own word, read from the comment.
             // The index's `decision` column holds the model's answer to the
             // same question, and a check that sent the decision to a person
@@ -1073,7 +1090,7 @@ impl records::Records for Store {
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
-                    r.get::<_, u64>(1)?,
+                    r.get::<_, i64>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
                     r.get::<_, bool>(4)?,
@@ -1081,15 +1098,14 @@ impl records::Records for Store {
                     r.get::<_, bool>(6)?,
                     r.get::<_, String>(7)?,
                     r.get::<_, String>(8)?,
-                    r.get::<_, Option<u64>>(9)?,
+                    r.get::<_, Option<i64>>(9)?,
                     r.get::<_, Option<String>>(10)?,
                     r.get::<_, Option<String>>(11)?,
                     r.get::<_, Option<String>>(12)?,
                 ))
             },
         )?;
-        Ok(rows
-            .into_iter()
+        rows.into_iter()
             // The labels are kept as JSON, so a read that does not parse is
             // no ticket at all rather than one with no labels (rule 2).
             .filter(|(_, _, _, _, _, _, _, labels, _, _, _, _, _)| {
@@ -1114,16 +1130,18 @@ impl records::Records for Store {
                     said_at,
                     body,
                 )| {
+                    let row = format!("ticket {project}#{issue}");
+                    let issue = unsigned(issue, "number", &row)?;
                     let said = match (id, by, said_at, body) {
                         (Some(id), Some(by), Some(at), Some(body)) => Some(records::Said {
-                            id,
+                            id: unsigned(id, "id", format_args!("a comment of {row}"))?,
                             by,
                             at,
                             text: records::said_text(&body),
                         }),
                         _ => None,
                     };
-                    records::Left {
+                    Ok(records::Left {
                         resolution: records::resolution(
                             pull,
                             &state,
@@ -1137,11 +1155,25 @@ impl records::Records for Store {
                         state,
                         at,
                         said,
-                    }
+                    })
                 },
             )
-            .collect())
+            .collect()
     }
+}
+
+// SQLite keeps integers as i64 and the records' numbers are u64. Every number
+// crosses between the two through these, so one out of range refuses its row
+// by field and row instead of a bare number from rusqlite (rule 2).
+
+/// `n`, the `field` of `row`, as SQLite keeps it.
+fn stored(n: u64, field: &str, row: impl std::fmt::Display) -> Result<i64, String> {
+    i64::try_from(n).map_err(|_| format!("tickets: {field} {n} of {row} is too large to keep"))
+}
+
+/// `n`, the `field` of `row` as SQLite kept it, as the records' number.
+fn unsigned(n: i64, field: &str, row: impl std::fmt::Display) -> Result<u64, String> {
+    u64::try_from(n).map_err(|_| format!("tickets: {field} {n} of {row} is below zero"))
 }
 
 /// The projects a statement is given, refused when there are none or more

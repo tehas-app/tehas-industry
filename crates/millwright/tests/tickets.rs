@@ -263,3 +263,65 @@ fn an_index_on_disk_keeps_its_rows() {
     assert!(i.holds("acme-web", 3, None).unwrap());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_number_sqlite_cannot_keep_is_refused_by_field_and_row() {
+    let mut i = Index::memory();
+    let err = i
+        .put_tickets(
+            "acme-web",
+            &[ticket(
+                u64::MAX,
+                "Too far",
+                "open",
+                &[],
+                "2026-10-01T00:00:00Z",
+            )],
+        )
+        .unwrap_err();
+    assert!(
+        err.contains("number 18446744073709551615 of ticket acme-web#18446744073709551615"),
+        "{err}"
+    );
+    assert!(i.holds("acme-web", 3, Some(u64::MAX)).is_err());
+}
+
+#[test]
+fn a_number_below_zero_in_the_index_refuses_its_row() {
+    let dir = testing::TestDir::new("millwright-tickets-below-zero");
+    let path = dir.join("tickets.db");
+    let mut i = Index::open(&path).unwrap();
+    i.put_tickets(
+        "acme-web",
+        &[ticket(
+            3,
+            "Export the report",
+            "closed",
+            &[],
+            "2026-10-03T00:00:00Z",
+        )],
+    )
+    .unwrap();
+    i.put_comments(
+        "acme-web",
+        &[comment(
+            3,
+            31,
+            "alice",
+            "2026-10-02T00:00:00Z",
+            "Looked at it.",
+        )],
+    )
+    .unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE comments SET id = -1 WHERE id = 31", [])
+        .unwrap();
+    let err = i
+        .precedent("acme-web", 7, None, "Export the report", "acme-bot", 8)
+        .unwrap_err();
+    assert!(
+        err.contains("id -1 of a comment of ticket acme-web#3 is below zero"),
+        "{err}"
+    );
+}
