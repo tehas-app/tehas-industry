@@ -157,17 +157,97 @@ check("the_logbook_is_markdown_as_github_writes_it", async () => {
   assert(entry.textContent.includes("<img"), "the markup is not shown as text");
 });
 
+// The open "Add to logbook" dialog, or null.
+const dialog = () => document.querySelector("dialog.tk-dlg");
+
 check("add_to_logbook_posts_the_row", async () => {
   const { root, server } = await page(view());
   const log = root.querySelector(".tk-log");
   assert(log && !log.disabled, "no Add to logbook on the message");
   log.click();
   await settle();
+  assert(server.posts(BASE + "/act").length === 0, "posted before the dialog");
+  const d = dialog();
+  assert(d && d.open, "no dialog");
+  const text = d.querySelector("textarea");
+  assert(text.value === view().chat[1].text, "the dialog does not hold the message");
+  d.querySelector("button[type=submit]").click();
+  await settle();
   const posts = server.posts(BASE + "/act");
   assert(posts.length === 1, "posted " + posts.length);
-  assert(posts[0].body === JSON.stringify({ kind: "log", row: 7 }), posts[0].body);
+  assert(posts[0].body === JSON.stringify({ kind: "log", row: 7, text: view().chat[1].text }), posts[0].body);
+  assert(!dialog(), "the dialog stayed open");
   const pressed = root.querySelectorAll(".tk-filed");
   assert(pressed.length === 1 && pressed[0].textContent === "In the logbook as janit", "the logged bubble does not say so");
+});
+
+check("an_answer_is_edited_in_the_dialog_before_it_posts", async () => {
+  const answer = { id: 9, at: 1762300300, kind: "assistant", text: "Four things are **missing**.", logged: null, may_log: true };
+  const failed = { id: 10, at: 1762300400, kind: "assistant", text: "The assistant could not answer just now.", logged: null, may_log: false };
+  const posted = Object.assign({}, answer, { logged: "https://github.com/acme/acme-web/issues/398#issuecomment-3" });
+  const { root, server, streams } = await page(view({ chat: [answer, failed] }), { ["POST " + BASE + "/act"]: [200, view({ chat: [posted, failed] })] });
+  const buttons = root.querySelectorAll(".tk-msg.them .tk-log");
+  assert(buttons.length === 1, "a log button on " + buttons.length + " answers, not only the one that may go");
+  buttons[0].click();
+  await settle();
+  const d = dialog();
+  assert(d && d.open, "no dialog");
+  const text = d.querySelector("textarea");
+  assert(text.value === answer.text, "the dialog does not hold the answer as Markdown");
+  assert(text.selectionStart === 0 && document.activeElement === text, "the caret is not at the top");
+  assert(d.textContent.includes("assistant's words"), "the dialog does not say whose words these are");
+  // A fresh view from the stream does not wipe what the person writes.
+  text.value = "Asked what is missing:\n\n" + text.value;
+  streams.all[0].send("ticket", view({ chat: [answer, failed], state: { says: "Being worked on", tone: "run" } }));
+  await settle();
+  assert(dialog() === d && text.value.startsWith("Asked what is missing:"), "a fresh view wiped the dialog");
+  d.querySelector("button[type=submit]").click();
+  await settle();
+  const posts = server.posts(BASE + "/act");
+  assert(posts.length === 1, "posted " + posts.length);
+  assert(posts[0].body === JSON.stringify({ kind: "log", row: 9, text: "Asked what is missing:\n\n" + answer.text }), posts[0].body);
+  assert(!dialog(), "the dialog stayed open");
+  const filed = root.querySelector(".tk-msg.them .tk-filed");
+  assert(filed && filed.textContent === "In the logbook as janit", "the posted answer does not say so");
+});
+
+check("a_cancelled_dialog_posts_nothing", async () => {
+  const { root, server } = await page(view());
+  root.querySelector(".tk-log").click();
+  await settle();
+  const d = dialog();
+  [...d.querySelectorAll("button")].find((b) => b.textContent === "Cancel").click();
+  await settle();
+  assert(!dialog(), "the dialog stayed");
+  assert(server.posts(BASE + "/act").length === 0, "Cancel posted");
+});
+
+check("a_refused_post_keeps_the_dialog_and_its_text", async () => {
+  const { root, server } = await page(view(), { ["POST " + BASE + "/act"]: [409, { error: "That message is in the logbook already." }] });
+  root.querySelector(".tk-log").click();
+  await settle();
+  const d = dialog();
+  d.querySelector("textarea").value = "edited";
+  d.querySelector("button[type=submit]").click();
+  await settle();
+  assert(server.posts(BASE + "/act").length === 1, "nothing was sent");
+  assert(dialog() === d && d.open, "the dialog closed on a refusal");
+  assert(d.querySelector("textarea").value === "edited", "the text was lost");
+  assert(d.textContent.includes("in the logbook already"), "the refusal is not shown");
+  d.close();
+});
+
+check("a_blank_dialog_posts_nothing", async () => {
+  const { root, server } = await page(view());
+  root.querySelector(".tk-log").click();
+  await settle();
+  const d = dialog();
+  d.querySelector("textarea").value = "   ";
+  d.querySelector("button[type=submit]").click();
+  await settle();
+  assert(server.posts(BASE + "/act").length === 0, "a blank comment was sent");
+  assert(d.textContent.includes("nothing to add"), "no word why");
+  d.close();
 });
 
 check("a_locked_ticket_offers_no_logging", async () => {
