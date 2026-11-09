@@ -697,6 +697,7 @@ dependencies = [
  "concierge",
  "control",
  "decision",
+ "engineer",
  "factory-api",
  "fleet",
  "futures-util",
