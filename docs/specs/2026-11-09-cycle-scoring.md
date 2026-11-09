@@ -1,10 +1,10 @@
 # Cycle scoring: scores for merged cycles
 
-Date: 2026-11-09. Issue #720. Status: draft for the owner. Nothing here is
-built. The owner adopted cycle scoring on 2026-11-08; this spec says how
-industry does its part. Four questions stay with the owner, under "Open for
-the owner", each with a proposal. The build issues are filed once the owner has
-answered.
+Date: 2026-11-09. Issue #720. Status: accepted. Nothing here is built yet.
+The owner adopted cycle scoring on 2026-11-08; this spec says how industry
+does its part. The owner accepted the four proposals under "The owner's
+answers" on 2026-11-09. The scoring model is offline, so the build steps
+that call it wait until it is back.
 
 ## Why
 
@@ -325,27 +325,31 @@ written clean, as today.
   counted in `industry status`. It never reports a cycle as passing when
   it could not read it.
 
-## Build issues, once the owner has answered
+## Build issues
 
 1. Rubric files: the format, the parser and its checks, the first three
    rubrics, the licence notice, tests that load every rubric in the gate.
 2. `crates/engineer`: settings, the merged-cycle finder and its cursor, the
    queue, the store and its schema.
 3. The scoring and the check through the gateway, with the structured
-   answers and the pure tally.
+   answers and the pure tally. Its pure tally and its tests can land at
+   any time; running it against the scoring model waits until that model
+   is online again.
 4. `industry engineer scores` and the counts in `industry status`.
 5. The `industry-mcp` verb that hands failing groups to the millwright's
    triage and improve passes, and the skills' text that reads it.
 6. The tool-call counts in the efficiency rubric, after tehas#1793.
 
-## Open for the owner
+## The owner's answers
 
-Each item below is a **proposal**, not a decision. Merging this spec does
-not decide any of them.
+The owner accepted each proposal below on 2026-11-09, with one condition:
+the scoring model, AREX-2, is not online now, so scoring waits until it
+is. Nothing scores with another model in the meantime; a change of model
+comes back to the owner as item 2 says.
 
 1. **Where the rubric files live: the patents repository, or this
    repository's `skills/`.**
-   *Proposal: this repository, in `skills/industrial-engineer/rubrics/`.*
+   *Accepted: this repository, in `skills/industrial-engineer/rubrics/`.*
    The scorer and its rubrics are released and tested together: the gate
    loads every rubric, so a malformed one never reaches a host, and the
    rubric's commit is the release's. Rubrics are per trait, not per
@@ -353,7 +357,8 @@ not decide any of them.
    that wants rubrics of its own can add them later through a skills
    repository (`2026-11-05-skills-repos.md`), as with skills.
 2. **The scoring model and the checking model.**
-   *Proposal: AREX-2 scores, qwen3.8-flash-next checks.* In the model
+   *Accepted: AREX-2 scores, qwen3.8-flash-next checks, once AREX-2 is
+   online again.* In the model
    comparison of 2026-11-08, AREX-2 read causes right as the observer at
    about 9 s per run and has the context for a whole cycle;
    qwen3.8-flash-next was the only strict evidence checker. AREX-2
@@ -364,7 +369,7 @@ not decide any of them.
    other than itself, and the comparison found no second one. Both models
    are settings, so a change of either touches no code.
 3. **The pass line of each of the first three rubrics.**
-   *Proposal:* efficiency 0.8 (`mostly_efficient` passes); redundant tests
+   *Accepted:* efficiency 0.8 (`mostly_efficient` passes); redundant tests
    0.8 (`some_redundant` passes: one extra case is not worth a finding);
    verbosity 1 (`proportionate` only, since Warp's rubric has no band
    between it and `verbose` at 0.2). The lines are reviewed after the
@@ -372,7 +377,7 @@ not decide any of them.
    commit.
 4. **Whether Skill Doctor is also run once, as it is, on the owner's own
    sessions.**
-   *Proposal: yes, once, on the owner's workstation, by the owner.* It is
+   *Accepted: yes, once, on the owner's workstation, by the owner.* It is
    local, uploads nothing and samples 12 sessions, so it is a cheap first
    report card and a check on the rubrics before the scorer is built. Its
    report stays out of every repository; its notes on Warp's own product
