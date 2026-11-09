@@ -2,13 +2,8 @@
 
 Date: 2026-11-08. Status: draft for the owner. Nothing here is built. The
 owner's answers of 2026-11-08 on issue #675 are written in as decided;
-what they left open is under "Open questions".
-
-An owner answer holds until the owner decides otherwise. Where an open
-question would change one of his answers (questions 2 and 6), the answer
-stands and the recommendation waits for his decision; merging this spec
-does not decide it. Only the questions on real gaps (3, 4 and 5) go ahead
-on their recommendation when he leaves them unanswered.
+the questions the draft left open were decided the same day, under
+"Decided on 2026-11-08".
 
 A patrol looks for published vulnerabilities in what our repositories
 depend on, files what reaches us in the private backlog, and proposes the
@@ -135,7 +130,7 @@ with its licence:
 | RustSec (`RUSTSEC-`) | crates.io | CC0 | yes |
 | GitHub Advisory Database (`GHSA-`) | crates.io, npm | CC-BY 4.0 | yes |
 | CISA Known Exploited Vulnerabilities | a severity signal only | CC0 | yes |
-| OpenSSF Malicious Packages (`MAL-`) | npm | Apache 2.0 | no, until the owner decides open question 2 |
+| OpenSSF Malicious Packages (`MAL-`) | npm | Apache 2.0 | yes |
 | PyPI, Go | not used by our targets | CC-BY 4.0 | no |
 | Debian, Ubuntu, Alpine | distribution packages | Ubuntu and Alpine CC-BY-SA 4.0 | no, until image scanning |
 | Chainguard | images | CC-BY-NC-ND | no, until image scanning |
@@ -150,7 +145,7 @@ carries the advisory's id and its source link. The copy stays inside the
 industry: it is not published, not served and not passed on.
 
 The sync keeps only records whose id has an allowed prefix (`RUSTSEC-`,
-`GHSA-`) and drops the rest. OSV's per-ecosystem files mix sources, so a
+`GHSA-`, `MAL-`) and drops the rest. OSV's per-ecosystem files mix sources, so a
 source nobody read the licence of could otherwise come in with them. The
 allowed prefixes are a constant in `crates/patrol`, beside the table above
 in its doc comment.
@@ -201,8 +196,9 @@ environment (owner, 2026-11-08). In detail:
 - The clone and the copy are read-only to it. It writes to its scratch
   folder only.
 
-How the sandbox is made is open question 3. The rules above are what the
-code tests, whichever way is chosen. They matter most for #678: Rust call
+How the sandbox is made is decided question 3: a user of its own, one
+sudo rule, a network namespace of its own, root only until the drop. The rules above are what the
+code tests. They matter most for #678: Rust call
 analysis builds the target, and a build runs `build.rs` and proc macros of
 every dependency, which is code from outside.
 
@@ -219,10 +215,10 @@ The first version covers Cargo and npm/bun (owner, 2026-11-08):
 | tehas-warehouse | private | `Cargo.lock` |
 | tehas | public | `console/Cargo.lock`, the npm lockfiles under `host/` |
 | pi-rukas | public | `bun.lock` |
+| tehas-polyfill | public | `bun.lock` |
 
 tehas-lab has no lockfile, so it is not a target: a patrol of it would be
-refused. tehas-polyfill (public) has a `bun.lock`, but is not in the
-owner's list, so it is not a target until he decides open question 6.
+refused. tehas-polyfill was added for the trial (decided question 6).
 
 The table names what each target has today, for the trial. The scan does
 not trust it: it finds the lockfiles in the clone, and reports each it
@@ -280,7 +276,7 @@ The backlog's four levels, worked out by a pure function:
 2. On KEV: at least high.
 3. Not reached, and fixed by a plain version bump: low.
 
-Where 2 and 3 meet, see open question 4. Where an advisory gives only a
+Where 2 and 3 meet, 2 wins: high (decided question 4). Where an advisory gives only a
 CVSS vector, the score is computed from it; a vector the code cannot score
 counts as no score.
 
@@ -352,45 +348,40 @@ own safe side.
   draft repository security advisory and its temporary private fork),
   once the owner decides.
 
-## Open questions
+## Decided on 2026-11-08
 
-Questions 2 and 6 would change an owner answer, so his answer holds until
-he decides otherwise: `MAL-` stays out of the allowed prefixes and
-tehas-polyfill stays out of the targets. Questions 3, 4 and 5 are gaps his
-answers left; they go ahead on their recommendation unless he answers.
+The owner approved the recommendations on questions 2 to 6 on
+2026-11-08, after this spec was first drafted. They are written in above.
 
-1. **The scanner's provenance.** Decided by the owner's answer: the sync
-   checks it in code whenever it downloads a binary (see "Supply chain").
-   Note only: a weaker way was considered, where the person who changes
-   the pin runs `slsa-verifier` and puts its output in the pull request,
-   and the code never checks provenance. It is not the plan.
-2. **Malicious package records.** OSV's npm data includes OpenSSF's
-   `MAL-` records (Apache 2.0), which name packages published to steal or
-   to run code. The allowed prefixes drop them. Add `MAL-`?
-   Recommendation: yes. Apache 2.0 allows copying and commercial use with
-   its notice, which a finding's source link and a `NOTICE` line in the
-   patrol's folder give. A malicious package is the case where reach does
-   not matter: installing it is the harm. Until the owner decides, the
-   allowed prefixes stay `RUSTSEC-` and `GHSA-`, as he set them.
-3. **How the sandbox is made.** Recommendation: a user of its own in the
-   workshop's container (`patrol-scan`), which owns nothing and cannot
-   enter the workshop's state; the workshop's user starts the scan as that
-   user through one sudo rule for one program; the program makes a network
-   namespace of its own (`unshare --net`) before it runs the scanner. The
+1. **The scanner's provenance.** The sync checks it in code whenever it
+   downloads a binary (see "Supply chain"). A weaker way was considered,
+   where the person who changes the pin runs `slsa-verifier` and puts its
+   output in the pull request, and the code never checks provenance. It
+   is not the plan.
+2. **Malicious package records.** `MAL-` is an allowed prefix. OpenSSF's
+   records (Apache 2.0) name packages published to steal or to run code.
+   Apache 2.0 allows copying and commercial use with its notice, which a
+   finding's source link and a `NOTICE` line in the patrol's folder give.
+   A malicious package is the case where reach does not matter:
+   installing it is the harm.
+3. **How the sandbox is made.** A user of its own in the workshop's
+   container (`patrol-scan`), which owns nothing and cannot enter the
+   workshop's state. The workshop's user starts it through one sudo rule
+   for one program, `industry-patrol sandbox`, which runs as root only to
+   make a network and mount namespace of its own (`unshare --net
+   --mount`), then drops to that user with no capabilities (`setpriv`)
+   before it runs the scanner. The container denies the user the user
+   namespace it would need to do this alone. The
    other way, a transient systemd unit with `PrivateNetwork=`,
    `DynamicUser=` and `InaccessiblePaths=`, needs root for every scan.
 4. **KEV and not reached.** An advisory on KEV whose code we do not reach,
-   fixed by a plain bump: high or low? Recommendation: high. Known
-   exploitation is a fact; our call analysis is an estimate, and it can
-   miss a path (a trait object, a macro, code called from a build script).
-5. **Where the patrol's commands live.** The issues name `industry patrol
-   ...`, but the `industry` program is not in the workshop's container,
-   where the sessions run. Recommendation: a program of its own,
-   `industry-patrol`, built from `crates/patrol` and added to the
-   programs the workshop is given, with the verbs the issues name
-   (`industry-patrol sync`, `scan`, `next`, `done`).
-6. **tehas-polyfill.** It is public and has a `bun.lock`, and the epic
-   names it with tehas and pi-rukas as a public repository, but the owner's
-   list of targets leaves it out. Add it? Recommendation: yes, for the
-   trial, filed to the backlog only like the other public targets. Until
-   the owner decides, it is not a target, as his list has it.
+   fixed by a plain bump, is high. Known exploitation is a fact; our call
+   analysis is an estimate, and it can miss a path (a trait object, a
+   macro, code called from a build script).
+5. **Where the patrol's commands live.** A program of its own,
+   `industry-patrol`, built from `crates/patrol` and added to the programs
+   the workshop is given, with the verbs the issues name
+   (`industry-patrol sync`, `scan`, `next`, `done`). The issues' `industry
+   patrol ...` means this program.
+6. **tehas-polyfill** is a target for the trial, filed to the backlog
+   only like the other public targets.
