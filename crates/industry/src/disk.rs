@@ -1379,6 +1379,11 @@ pub struct Hold {
     /// What the guard's last turn froze and thawed, one line each.
     #[serde(default)]
     pub freezes: Vec<String>,
+    /// The finding's pause step, so the workshop can say it is on before
+    /// anything is frozen. None with no finding to read. Default, so a status
+    /// written before this existed still reads.
+    #[serde(default)]
+    pub pause: Option<State>,
 }
 
 /// What the loop does with the last finding at `now`. Pure.
@@ -1403,6 +1408,7 @@ pub fn hold(last: Result<Option<&Finding>, &str>, now: i64) -> Hold {
                 fs: None,
                 frozen: Vec::new(),
                 freezes: Vec::new(),
+                pause: Some(State::Unknown),
             };
         }
         Ok(None) => {
@@ -1414,6 +1420,7 @@ pub fn hold(last: Result<Option<&Finding>, &str>, now: i64) -> Hold {
                 fs: None,
                 frozen: Vec::new(),
                 freezes: Vec::new(),
+                pause: None,
             };
         }
         Ok(Some(f)) => f,
@@ -1449,6 +1456,7 @@ pub fn hold(last: Result<Option<&Finding>, &str>, now: i64) -> Hold {
         fs: f.fs.clone(),
         frozen: f.frozen.clone(),
         freezes: f.freezes.iter().map(freeze_line).collect(),
+        pause: Some(f.steps.pause),
     }
 }
 

@@ -620,21 +620,25 @@ fn human_bytes(b: u64) -> String {
 /// The disk guard's hold as the loop wrote it under `disk`, every field
 /// read, or None when one is missing or of the wrong kind. A field the loop
 /// did not know is null, which is not a field missing.
-struct DiskHold<'a> {
+pub(crate) struct DiskHold<'a> {
     host: Option<&'a str>,
-    holding: bool,
+    pub(crate) holding: bool,
     why: &'a str,
     stale: bool,
     /// Mount, free and total of the pool's file system, when it was read.
     fs: Option<(&'a str, u64, u64)>,
     /// The cycles the guard holds frozen: factory, issue and container.
     /// Empty from a loop older than the pause.
-    frozen: Vec<(&'a str, u64, &'a str)>,
+    pub(crate) frozen: Vec<(&'a str, u64, &'a str)>,
     /// What the guard's last turn froze and thawed, one line each.
     freezes: Vec<&'a str>,
+    /// The pause step: `on`, `off` or `unknown`, None with no finding read.
+    /// A loop older than the step leaves it out, and that is told by what is
+    /// frozen.
+    pub(crate) pause: Option<&'a str>,
 }
 
-fn disk_hold(d: &Value) -> Option<DiskHold<'_>> {
+pub(crate) fn disk_hold(d: &Value) -> Option<DiskHold<'_>> {
     let o = d.as_object()?;
     let nullable_str = |key: &str| match o.get(key)? {
         Value::Null => Some(None),
@@ -669,7 +673,17 @@ fn disk_hold(d: &Value) -> Option<DiskHold<'_>> {
             .map(Value::as_str)
             .collect::<Option<Vec<_>>>()?,
     };
+    let pause = match o.get("pause") {
+        None if frozen.is_empty() => None,
+        None => Some("on"),
+        Some(Value::Null) => None,
+        Some(Value::String(p)) if ["on", "off", "unknown"].contains(&p.as_str()) => {
+            Some(p.as_str())
+        }
+        Some(_) => return None,
+    };
     Some(DiskHold {
+        pause,
         frozen,
         freezes,
         host: nullable_str("host")?,
@@ -759,12 +773,13 @@ fn disk_panel(status: &Value) -> String {
 /// its tag, priority, allowance and why it is held, from `status`, the last
 /// `industry status --json`, read at `now`. With `domain`, each factory
 /// links to its dashboard and, when it is one of `chat`, to its tab there.
-/// The page opens with how long ago industry last turned, then a banner per
-/// factory with alerts (`alerts::banners`), then the pools
-/// with their factories and the token panel, then the workshop's liveness and
-/// the line's record, then millwright's activity and the achievements. The
-/// panels of `opts` come drawn already. The endpoints and the features
-/// industry runs come last.
+/// The page opens with how long ago industry last turned, then the banners
+/// (`alerts::banners`): the disk guard's when a hold or pause is on or not
+/// known, and one per factory with alerts. Then the pools with their
+/// factories and the token panel, then the line's record and the workshop's
+/// liveness side by side, then millwright's activity and the achievements.
+/// The panels of `opts` come drawn already. The endpoints, the features
+/// industry runs and the disk guard's panel come last.
 pub struct Landing {
     /// When the page is drawn, in seconds since the epoch.
     pub now: i64,
@@ -794,8 +809,6 @@ pub fn landing(status: Option<&Value>, known: &Known, chat: &[String], opts: &La
              It is read every 30 seconds.</p></section>\n",
         ),
         Some(s) => {
-            // Before the pools: a hold explains every allowance below it.
-            body.push_str(&disk_panel(s));
             let pools = s["pools"].as_array().map_or(&[][..], Vec::as_slice);
             if pools.is_empty() {
                 body.push_str("<p class=\"lede\">No pools.</p>\n");
@@ -806,12 +819,22 @@ pub fn landing(status: Option<&Value>, known: &Known, chat: &[String], opts: &La
         }
     }
     body.push_str(&opts.usage);
-    body.push_str(&crate::liveness::panel(status, opts.now));
-    body.push_str(&crate::record::panel(status, opts.now));
+    let line = crate::record::panel(status, opts.now);
+    let liveness = crate::liveness::panel(status, opts.now);
+    if line.is_empty() || liveness.is_empty() {
+        body.push_str(&line);
+        body.push_str(&liveness);
+    } else {
+        let _ = write!(body, "<div class=\"pair\">\n{line}{liveness}</div>\n");
+    }
     body.push_str(&opts.activity);
     body.push_str(&opts.achievements);
     body.push_str(&endpoints(&known.endpoints));
     body.push_str(&features(status));
+    // Last: the banner at the top says when a hold or a pause is on.
+    if let Some(s) = status {
+        body.push_str(&disk_panel(s));
+    }
     // The name, without the port the links keep.
     let title = opts.domain.as_deref().map_or_else(
         || "Industry".to_owned(),
