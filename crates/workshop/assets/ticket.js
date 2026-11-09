@@ -180,8 +180,10 @@ const Ticket = (() => {
   }
 
   // The line at the top of the page: each stage a dot with its name and one
-  // fact, and the box under the current stage, pointing at its dot.
-  function progressLine(p, tickets, now) {
+  // fact, and the box under the current stage, pointing at its dot. The
+  // person may hide the box; the line and its marks stay, so a stop still
+  // shows on its dot.
+  function progressLine(p, tickets, now, hidden, toggle) {
     if (!p || !Array.isArray(p.stages) || p.stages.length !== STAGE_KEYS.length || !p.detail) return null;
     const at = p.detail.at;
     const stages = el("ol", { class: "tk-st" });
@@ -198,7 +200,36 @@ const Ticket = (() => {
         ),
       );
     });
-    return el("section", { class: "tk-progress", "aria-label": "Where the ticket is in the factory" }, stages, box(p.detail, tickets, now));
+    const detail = box(p.detail, tickets, now);
+    detail.id = STATUS_ID;
+    const button = el("button", { type: "button", class: "tk-hide", "aria-controls": STATUS_ID, on: { click: toggle } });
+    showStatus(detail, button, !hidden);
+    return el("section", { class: "tk-progress", "aria-label": "Where the ticket is in the factory" }, el("div", { class: "tk-top" }, stages, button), detail);
+  }
+
+  const STATUS_ID = "tk-status";
+  function showStatus(detail, button, shown) {
+    detail.hidden = !shown;
+    button.setAttribute("aria-expanded", String(shown));
+    button.textContent = shown ? "Hide status" : "Show status";
+  }
+
+  // Whether the person hid the box, kept in their browser across tickets
+  // and reloads. Storage that cannot be read shows the box.
+  const HIDE_KEY = "tehas.ticket.status-hidden";
+  function readHidden(local) {
+    try {
+      return Boolean(local) && local.getItem(HIDE_KEY) === "1";
+    } catch (_) {
+      return false;
+    }
+  }
+  function writeHidden(local, hidden) {
+    try {
+      if (local) local.setItem(HIDE_KEY, hidden ? "1" : "0");
+    } catch (_) {
+      // Not kept: the choice holds on this page only.
+    }
   }
 
   // Puts the box under its stage's dot, inside the card, its pointer on the
@@ -208,7 +239,7 @@ const Ticket = (() => {
     if (!card) return;
     const d = card.querySelector(".tk-detail");
     const cur = card.querySelector('.tk-sn[aria-current="step"] .tk-dot');
-    if (!d || !cur) return;
+    if (!d || !cur || d.hidden) return;
     const cr = card.querySelector(".tk-st").getBoundingClientRect();
     const dr = cur.getBoundingClientRect();
     const cx = dr.left + dr.width / 2 - cr.left;
@@ -244,7 +275,7 @@ const Ticket = (() => {
     const frame = root.dataset.frame === "1";
     const parent = root.dataset.parent || "";
     const q = frame ? "?frame=1" : "";
-    const state = { view: null, show: "chat", holding: false, walking: null, changing: false, said: "", draft: "", session: null, filed: false, stream: null };
+    const state = { view: null, show: "chat", holding: false, walking: null, changing: false, said: "", draft: "", session: null, filed: false, stream: null, statusHidden: readHidden(deps.local) };
     // The page's clock, in seconds; a test may stand in for it.
     const clock = deps.now || (() => Math.floor(Date.now() / 1000));
     const narrow = () => typeof window !== "undefined" && window.matchMedia && window.matchMedia("(max-width: 700px)").matches;
@@ -720,7 +751,7 @@ const Ticket = (() => {
           }),
         ),
       );
-      const line = progressLine(v.progress, tickets, clock());
+      const line = progressLine(v.progress, tickets, clock(), state.statusHidden, toggleStatus);
       root.replaceChildren(head(v), line || "", switcher, el("div", { class: "tk-grid", "data-show": state.show }, chat(v), logbook(v)));
       placeBox(root, narrow());
       const now = root.querySelector(".tk-thread");
@@ -736,6 +767,16 @@ const Ticket = (() => {
       if (focused === "TEXTAREA") root.querySelector(".tk-row textarea").focus();
       if (state.holding) root.querySelector(".tk-reason input").focus();
       else if (state.walking && root.querySelector(".tk-walk input")) root.querySelector(".tk-walk input").focus();
+    }
+
+    // Shows or hides the box in place, so the button keeps its focus.
+    function toggleStatus() {
+      state.statusHidden = !state.statusHidden;
+      writeHidden(deps.local, state.statusHidden);
+      const detail = root.querySelector(".tk-detail");
+      const button = root.querySelector(".tk-hide");
+      if (detail && button) showStatus(detail, button, !state.statusHidden);
+      placeBox(root, narrow());
     }
 
     function fail(message) {
@@ -867,6 +908,13 @@ if (typeof document !== "undefined") {
       EventSource: window.EventSource,
       parent: window.parent !== window ? window.parent : null,
       listen: (fn) => window.addEventListener("message", fn),
+      local: (() => {
+        try {
+          return window.localStorage;
+        } catch (_) {
+          return null;
+        }
+      })(),
     });
   }
 }
