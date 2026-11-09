@@ -203,6 +203,16 @@ pub fn scan(target: &str, clone: &Path, o: &Options) -> Result<Report, String> {
         hashes.push((path.clone(), sha256_hex(&bytes)));
     }
 
+    {
+        use std::os::unix::fs::MetadataExt;
+        let gid = |p: &Path| {
+            std::fs::metadata(p)
+                .map(|m| m.gid())
+                .map_err(|e| format!("{}: {e}", p.display()))
+        };
+        staging_group(gid(&o.dir)?, &work.0, gid(&work.0)?)?;
+    }
+
     let db = copy.db();
     let mut args: Vec<OsString> = [
         "scan",
@@ -580,20 +590,63 @@ pub fn lockfiles(paths: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// The mode of a folder the sandbox's user reads through its group. The
+/// setgid bit is part of it: a folder made inside takes the group of the
+/// folder above, so the patrol's folder passes the sandbox's group down to
+/// every folder a scan stages. Without it a new folder takes the caller's own
+/// group, and the sandbox cannot enter it.
+const READABLE_DIR: u32 = 0o2750;
+
 /// Makes `dir` and the folders above it that are missing, each readable
-/// by its group: the sandbox's user reads through it.
+/// by its group: the sandbox's user reads through it. A folder that is there
+/// but lost its setgid bit (made by a release that set 0750) gets it back,
+/// so a host's existing `work` heals; one that is not ours is left alone,
+/// and `staging_group` then refuses it.
 pub(crate) fn readable_dir(dir: &Path) -> Result<(), String> {
     if dir.is_dir() {
-        return Ok(());
+        return keep_setgid(dir);
     }
     if let Some(parent) = dir.parent() {
         readable_dir(parent)?;
     }
     match std::fs::create_dir(dir) {
-        Ok(()) => std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o750))
+        Ok(()) => std::fs::set_permissions(dir, std::fs::Permissions::from_mode(READABLE_DIR))
             .map_err(|e| format!("{}: {e}", dir.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => keep_setgid(dir),
         Err(e) => Err(format!("{}: {e}", dir.display())),
+    }
+}
+
+/// Puts the setgid bit and group read and search back on a folder of ours
+/// that lacks them, leaving the rest of its mode as it is.
+fn keep_setgid(dir: &Path) -> Result<(), String> {
+    let mode = std::fs::metadata(dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .permissions()
+        .mode()
+        & 0o7777;
+    let want = (mode | 0o2050) & !0o007;
+    if want == mode {
+        return Ok(());
+    }
+    // Not ours: nothing to change here, and the group check says why.
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(want));
+    Ok(())
+}
+
+/// The staging folder must carry the patrol folder's group, the sandbox's
+/// user's, or the scanner cannot enter it. Said as the setup fault it is,
+/// before the scanner runs and fails on a path it cannot read.
+pub(crate) fn staging_group(dir_gid: u32, staging: &Path, staging_gid: u32) -> Result<(), String> {
+    if staging_gid == dir_gid {
+        Ok(())
+    } else {
+        Err(format!(
+            "setup: the staging folder {} has group {staging_gid}, not the patrol folder's group \
+             {dir_gid}, so the sandbox's user cannot enter it; give the patrol folder and its \
+             work folder that group with the setgid bit (mode 2750)",
+            staging.display()
+        ))
     }
 }
 
@@ -652,4 +705,67 @@ fn git_env(
         ));
     }
     Ok(out.stdout)
+}
+
+#[cfg(test)]
+mod staging_tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+
+    fn temp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("patrol-staging-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir(&d).unwrap();
+        d
+    }
+
+    fn mode(p: &Path) -> u32 {
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o7777
+    }
+
+    #[test]
+    fn a_folder_it_makes_keeps_setgid_and_the_group() {
+        let top = temp("make");
+        std::fs::set_permissions(&top, std::fs::Permissions::from_mode(0o2750)).unwrap();
+        let deep = top.join("work").join("scan-1").join("src");
+        readable_dir(&deep).unwrap();
+        for p in [
+            top.join("work"),
+            top.join("work").join("scan-1"),
+            deep.clone(),
+        ] {
+            assert_eq!(mode(&p), 0o2750, "{}", p.display());
+            assert_eq!(
+                std::fs::metadata(&p).unwrap().gid(),
+                std::fs::metadata(&top).unwrap().gid(),
+                "{}",
+                p.display()
+            );
+        }
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
+    fn an_existing_work_folder_without_setgid_is_put_right() {
+        let top = temp("heal");
+        let work = top.join("work");
+        std::fs::create_dir(&work).unwrap();
+        std::fs::set_permissions(&work, std::fs::Permissions::from_mode(0o750)).unwrap();
+        readable_dir(&work.join("scan-2")).unwrap();
+        assert_eq!(mode(&work), 0o2750, "the broken work folder heals");
+        assert_eq!(mode(&work.join("scan-2")), 0o2750);
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
+    fn a_staging_folder_of_another_group_is_refused_as_a_setup_fault() {
+        let at = Path::new("/var/lib/industry-patrol/work/scan-3");
+        assert!(staging_group(985, at, 985).is_ok());
+        let e = staging_group(985, at, 1001).unwrap_err();
+        assert!(e.starts_with("setup: "), "{e}");
+        assert!(
+            e.contains("group 1001") && e.contains("985") && e.contains("2750"),
+            "{e}"
+        );
+    }
 }
