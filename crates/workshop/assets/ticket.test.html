@@ -100,7 +100,13 @@ function view(over) {
   );
 }
 
-async function page(v, routes) {
+// A browser's storage that keeps what is set, for one test.
+function memoryStorage() {
+  const m = new Map();
+  return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), m };
+}
+
+async function page(v, routes, local) {
   const stage = document.getElementById("stage");
   stage.replaceChildren();
   const root = document.createElement("main");
@@ -111,7 +117,7 @@ async function page(v, routes) {
   stage.append(root);
   const server = fakeServer(Object.assign({ ["GET " + BASE]: [200, v], ["POST " + BASE + "/act"]: [200, v], ["POST " + BASE + "/say"]: [200, v] }, routes || {}));
   const streams = fakeStreams();
-  const t = Ticket.start({ root, fetch: server.fetch, EventSource: streams.EventSource, now: () => NOW });
+  const t = Ticket.start({ root, fetch: server.fetch, EventSource: streams.EventSource, now: () => NOW, local: local || memoryStorage() });
   await settle();
   return { root, server, streams, t };
 }
@@ -716,6 +722,76 @@ check("the_line_is_text_and_links_go_only_to_the_web", async () => {
   assert(!root.querySelector('.tk-progress a[href^="javascript"]'), "a script link was made");
   assert(root.querySelectorAll(".tk-sn")[3].classList.contains("tk-m-todo"), "an unknown mark was taken");
   assert(root.querySelector(".tk-detail").classList.contains("tk-c-idle"), "an unknown tone was taken");
+});
+
+// ---- hiding the status box ----
+
+function statusParts(root) {
+  return { box: root.querySelector(".tk-detail"), button: root.querySelector(".tk-progress .tk-hide") };
+}
+
+check("the_status_box_shows_by_default_with_a_button_that_controls_it", async () => {
+  const { root } = await page(view({ progress: STOPPED }));
+  const { box, button } = statusParts(root);
+  assert(button && button.tagName === "BUTTON" && button.type === "button", "no button");
+  assert(!box.hidden && box.offsetHeight > 0, "the box is not shown");
+  assert(button.textContent === "Hide status" && button.getAttribute("aria-expanded") === "true", "the button: " + button.textContent);
+  assert(button.getAttribute("aria-controls") === box.id && box.id, "the button does not point at the box");
+  noScroll();
+});
+
+check("hide_and_show_the_status_box", async () => {
+  const local = memoryStorage();
+  const { root } = await page(view({ progress: STOPPED }), {}, local);
+  const card = root.querySelector(".tk-progress");
+  const tall = card.offsetHeight;
+  let { box, button } = statusParts(root);
+  button.focus();
+  button.click();
+  assert(box.hidden && box.offsetHeight === 0, "the box is still shown");
+  assert(card.offsetHeight < tall - 50, "the card does not close up: " + tall + " to " + card.offsetHeight);
+  assert(button.textContent === "Show status" && button.getAttribute("aria-expanded") === "false", "the button: " + button.textContent);
+  assert(document.activeElement === button, "the button lost its focus");
+  assert(local.getItem("tehas.ticket.status-hidden") === "1", "the choice is not kept");
+  const stop = root.querySelectorAll(".tk-sn")[3];
+  assert(stop.classList.contains("tk-m-stop") && stop.querySelector(".tk-dot").textContent === "!", "the stop left the line");
+  assert(root.querySelectorAll(".tk-sn b").length === 6 && stop.querySelector("small").textContent.includes("at step 10"), "the line lost its names or facts");
+  noScroll();
+  button.click();
+  ({ box, button } = statusParts(root));
+  assert(!box.hidden && box.offsetHeight > 0, "the box did not come back");
+  assert(button.textContent === "Hide status" && button.getAttribute("aria-expanded") === "true", "the button: " + button.textContent);
+  assert(local.getItem("tehas.ticket.status-hidden") === "0", "showing is not kept");
+  boxInCard(root);
+});
+
+check("a_hidden_status_box_stays_hidden_on_a_redraw_and_a_reload", async () => {
+  const local = memoryStorage();
+  const first = await page(view({ progress: STOPPED }), {}, local);
+  statusParts(first.root).button.click();
+  first.streams.all[0].send("ticket", view({ progress: REVIEW }));
+  await settle();
+  let { box, button } = statusParts(first.root);
+  assert(box.querySelector(".tk-ask") && box.hidden, "a redraw brought the box back");
+  assert(button.textContent === "Show status", "the redraw lost the choice");
+  assert(first.root.querySelectorAll(".tk-sn")[4].classList.contains("tk-m-wait"), "the wait left the line");
+  const again = await page(view({ progress: PRODUCTION }), {}, local);
+  ({ box, button } = statusParts(again.root));
+  assert(box.hidden && button.getAttribute("aria-expanded") === "false", "a reload brought the box back");
+  button.click();
+  assert(!statusParts(again.root).box.hidden, "the box does not show after a reload");
+  boxInCard(again.root);
+});
+
+check("storage_that_throws_shows_the_box_and_still_toggles", async () => {
+  const broken = { getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("blocked"); } };
+  const { root } = await page(view({ progress: STOPPED }), {}, broken);
+  let { box, button } = statusParts(root);
+  assert(!box.hidden, "storage that throws hid the box");
+  button.click();
+  assert(statusParts(root).box.hidden, "the box does not hide without storage");
+  button.click();
+  assert(!statusParts(root).box.hidden, "the box does not show again without storage");
 });
 
 (async () => {
