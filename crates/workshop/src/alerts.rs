@@ -40,14 +40,73 @@ fn safe_link(link: &str) -> Option<&str> {
     link.starts_with("https://").then_some(link)
 }
 
-/// The banners of the landing page: one per factory with alerts, each alert
-/// newest first with its kind, since, text and link. Nothing at all when no
-/// factory has one.
+/// The disk guard's banner: its hold or its pause on, or its word on them
+/// incomplete, with a link to the Disk panel at the foot of the page, which
+/// says why. Nothing with both off, or from a loop that says nothing of the
+/// disk. A hold sets every limit to 0, so the allowances below it would read
+/// wrong without this.
+fn disk(status: &Value) -> String {
+    let d = &status["disk"];
+    if d.is_null() {
+        return String::new();
+    }
+    let mut lines = Vec::new();
+    match crate::pages::disk_hold(d) {
+        None => lines.push(
+            "<li><b class=\"alert-kind\">Not known</b>: the loop's word on the disk \
+             guard is incomplete, so whether a hold or a pause is on is not known.</li>"
+                .to_owned(),
+        ),
+        Some(h) => {
+            if h.holding {
+                lines.push(
+                    "<li><b class=\"alert-kind\">Hold</b>: every factory has a limit of 0. \
+                     Running cycles go on; no new one starts.</li>"
+                        .to_owned(),
+                );
+            }
+            let n = h.frozen.len();
+            let cycles = if n == 1 { "cycle" } else { "cycles" };
+            let pause = match (h.pause, n) {
+                (Some("unknown"), _) => Some(
+                    "the guard could not read the disk, so whether it pauses the cycle \
+                     that writes most is not known."
+                        .to_owned(),
+                ),
+                (Some("on"), 0) => Some(
+                    "the guard pauses the cycle that writes most; none is frozen yet.".to_owned(),
+                ),
+                (Some("on"), _) => Some(format!(
+                    "the guard froze {n} {cycles}. Each holds its slot and goes on once thawed."
+                )),
+                // Off: what it froze is thawed on its next turn, and the
+                // Disk panel lists it until then.
+                _ => None,
+            };
+            if let Some(p) = pause {
+                lines.push(format!("<li><b class=\"alert-kind\">Pause</b>: {p}</li>"));
+            }
+        }
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "<section class=\"panel alerts\" role=\"alert\"><div class=\"panel-head\">\
+         <h2>The disk guard is on</h2><a href=\"#disk\">Disk panel ↓</a></div>\n\
+         <ul>{}</ul></section>\n",
+        lines.concat()
+    )
+}
+
+/// The banners of the landing page: the disk guard's (`disk`), then one per
+/// factory with alerts, each alert newest first with its kind, since, text
+/// and link. Nothing at all when the guard is off and no factory has one.
 pub fn banners(status: Option<&Value>, now: i64) -> String {
     let Some(status) = status else {
         return String::new();
     };
-    let mut out = String::new();
+    let mut out = disk(status);
     for (name, alerts) in factories(status) {
         if alerts.is_empty() {
             continue;

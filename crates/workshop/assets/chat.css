@@ -226,6 +226,8 @@ a.num:hover { text-decoration: underline; text-underline-offset: 3px; }
 .landing .alerts ul { margin: 0; padding: 12px 20px 14px 38px; display: grid; gap: 6px; font-size: max(var(--type-small), 13px); overflow-wrap: anywhere; }
 .landing .alerts .alert-kind { color: var(--stage-stop); }
 .landing .alerts a { color: var(--text-cool); white-space: nowrap; }
+/* The line's record and the liveness, a row of two. */
+.landing .pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
 .landing .tag { font: 500 max(var(--type-small), 11px) var(--font-code); color: var(--text-quiet); }
 .landing .table-wrap { overflow-x: auto; }
 .factory-name { font-size: max(var(--type-small), 15px); font-weight: 600; color: var(--text-quiet); overflow-wrap: anywhere; }
@@ -409,6 +411,7 @@ a.ach-issue:hover { text-decoration: underline; text-underline-offset: 2px; }
   .layout > .panel.chat { height: min(78vh, 680px); height: min(78dvh, 680px); }
   .cols { grid-template-columns: minmax(0, 1fr); }
   .ach-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .landing .pair { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 600px) {
   .topbar { flex-wrap: wrap; gap: 0 14px; padding: 8px 16px 0; }
