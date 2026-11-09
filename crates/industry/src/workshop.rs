@@ -1670,6 +1670,14 @@ fn puts(
             ),
         });
     }
+    // industry-patrol reads its settings from here: the clone, or the
+    // folder of it the settings are in.
+    out.push(Put {
+        path: patrol::SETTINGS_FILE.to_owned(),
+        owner: USER,
+        mode: "0644",
+        text: format!("{settings_dir}\n"),
+    });
     for (name, text) in workshop_units(settings_dir, gateway_url) {
         out.push(Put {
             path: format!("/etc/systemd/system/{name}"),

@@ -1076,6 +1076,12 @@ fn the_settings_clone_is_read_only_and_follows_the_prefix() {
         unit.contains("--repo /var/lib/industry-workshop/settings/industry "),
         "{unit}"
     );
+    // industry-patrol reads its settings folder from here.
+    assert_eq!(
+        f.input_of("/var/lib/industry-patrol/settings-dir")
+            .as_deref(),
+        Some("/var/lib/industry-workshop/settings/industry\n")
+    );
 }
 
 #[test]
