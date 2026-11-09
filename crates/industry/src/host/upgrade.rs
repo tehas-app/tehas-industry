@@ -42,7 +42,7 @@ const ROLLBACK: &str = "after the workshop rename, roll back only by renaming th
 /// What was in place before the swap, so a rollback puts back only that and
 /// takes away what the host did not have.
 struct Kept {
-    added: Vec<&'static str>,
+    added: Vec<String>,
     skills: bool,
 }
 
@@ -52,10 +52,16 @@ fn before_rename(new: &Path) -> bool {
     !new.join(crate::workshop::PROGRAMS[0]).exists() && new.join(OLD_WORKSHOP_PROGRAM).is_file()
 }
 
+/// A program of a release that a host never runs: the laptop's.
+const LAPTOP_PROGRAM: &str = "industry-fleet";
+
 /// The programs a release puts in place beside [`PROGRAMS`]: the workshop's
-/// under the name that release gives it.
-fn added_programs(before_rename: bool) -> Vec<&'static str> {
-    ADDED_PROGRAMS
+/// under the name that release gives it, then every other program the
+/// unpacked release in `new` carries. This program's lists are only as new
+/// as this release: a program a later release adds is put in place from the
+/// release itself, so an upgrade to it needs no second, forced run (#753).
+fn added_programs(new: &Path, before_rename: bool) -> Vec<String> {
+    let mut added: Vec<String> = ADDED_PROGRAMS
         .into_iter()
         .map(|p| {
             if before_rename && p == crate::workshop::PROGRAMS[0] {
@@ -64,7 +70,36 @@ fn added_programs(before_rename: bool) -> Vec<&'static str> {
                 p
             }
         })
-        .collect()
+        .map(str::to_owned)
+        .collect();
+    let mut more: Vec<String> = std::fs::read_dir(new)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| a_later_program(n))
+        .filter(|n| !PROGRAMS.contains(&n.as_str()) && !added.contains(n))
+        .collect();
+    more.sort();
+    added.extend(more);
+    added
+}
+
+/// Whether a file of an unpacked release is a program a host runs that this
+/// program does not name: `industry-` and a lowercase word or words. Not the
+/// laptop's, and not the workshop's old names, which [`added_programs`]
+/// handles by the rename.
+fn a_later_program(name: &str) -> bool {
+    name.strip_prefix("industry-").is_some_and(|w| {
+        !w.is_empty()
+            && w.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && !w.starts_with('-')
+            && !w.ends_with('-')
+    }) && name != LAPTOP_PROGRAM
+        && name != OLD_WORKSHOP_PROGRAM
+        && name != "industry-chat"
 }
 
 /// The version as it sorts: a release candidate `-rc.N` comes before its
@@ -305,13 +340,19 @@ pub fn run<R: Runner>(
         fetched
     };
 
-    let added = added_programs(before_rename);
+    let added = added_programs(&new, before_rename);
     let kept = Kept {
         added: ADDED_PROGRAMS
             .into_iter()
             .chain([OLD_WORKSHOP_PROGRAM])
-            .filter(|p| bin.join(p).is_file())
-            .collect(),
+            .map(str::to_owned)
+            .chain(added.iter().cloned())
+            .fold(Vec::new(), |mut v, p| {
+                if !v.contains(&p) && bin.join(&p).is_file() {
+                    v.push(p);
+                }
+                v
+            }),
         skills: l.skills().is_dir(),
     };
     let (keep, mut put) = swap(l, &new, &tag, &kept, &added);
@@ -403,12 +444,16 @@ fn swap(
     new: &Path,
     tag: &str,
     kept: &Kept,
-    added: &[&'static str],
+    added: &[String],
 ) -> (Vec<Step>, Vec<Step>) {
     let bin = l.bin();
     let skills = l.skills();
     let mut keep = Vec::new();
-    for p in PROGRAMS.iter().chain(&kept.added) {
+    for p in PROGRAMS
+        .iter()
+        .copied()
+        .chain(kept.added.iter().map(String::as_str))
+    {
         keep.push(Step::new(
             &format!("keep {p} as {p}.prev"),
             "cp",
@@ -430,7 +475,11 @@ fn swap(
         ]);
     }
     let mut put = Vec::new();
-    for p in PROGRAMS.iter().chain(added) {
+    for p in PROGRAMS
+        .iter()
+        .copied()
+        .chain(added.iter().map(String::as_str))
+    {
         put.push(Step::new(
             &format!("put {tag}'s {p} in place"),
             "install",
@@ -465,27 +514,33 @@ fn restore<R: Runner>(
     r: &R,
     l: &Layout,
     kept: &Kept,
-    added: &[&'static str],
+    added: &[String],
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let bin = l.bin();
     let skills = l.skills();
     let mut back = Vec::new();
-    for p in PROGRAMS.iter().chain(added) {
+    for p in PROGRAMS
+        .iter()
+        .copied()
+        .chain(added.iter().map(String::as_str))
+    {
         let at = bin.join(p);
-        back.push(if PROGRAMS.contains(p) || kept.added.contains(p) {
-            Step::new(
-                &format!("put {p}.prev back"),
-                "install",
-                vec!["-m".into(), "0755".into(), path(&prev(&at)), path(&at)],
-            )
-        } else {
-            Step::new(
-                &format!("take away {p}, which was not here"),
-                "rm",
-                vec!["-f".into(), path(&at)],
-            )
-        });
+        back.push(
+            if PROGRAMS.contains(&p) || kept.added.iter().any(|k| k == p) {
+                Step::new(
+                    &format!("put {p}.prev back"),
+                    "install",
+                    vec!["-m".into(), "0755".into(), path(&prev(&at)), path(&at)],
+                )
+            } else {
+                Step::new(
+                    &format!("take away {p}, which was not here"),
+                    "rm",
+                    vec!["-f".into(), path(&at)],
+                )
+            },
+        );
     }
     back.push(Step::new(
         "clear the new skills",
