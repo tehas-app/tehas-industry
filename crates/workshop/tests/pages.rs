@@ -841,8 +841,21 @@ fn the_endpoints_show_each_pools_url_and_models_and_no_key() {
     assert!(!html.to_lowercase().contains("bearer"), "{html}");
 }
 
+/// The status with a part checked and a line, so the liveness and the line
+/// panels are drawn between the others.
+fn with_liveness_and_line() -> Value {
+    let mut s = status();
+    s["liveness"] = serde_json::json!([
+        {"name": "workshop", "factory": null, "failing_since": null, "why": null}
+    ]);
+    s["lines"] = serde_json::json!([
+        {"factory": "acme-web", "record": null, "problem": "no line record read"}
+    ]);
+    s
+}
+
 #[test]
-fn the_landing_page_shows_pools_then_tokens_then_activity_then_endpoints() {
+fn the_landing_page_shows_pools_then_tokens_then_liveness_then_activity_then_endpoints() {
     let mut k = known();
     k.endpoints = vec![settings::Endpoint {
         pool: "main".to_owned(),
@@ -850,7 +863,7 @@ fn the_landing_page_shows_pools_then_tokens_then_activity_then_endpoints() {
         models: vec!["m".to_owned()],
     }];
     let html = pages::landing(
-        Some(&status()),
+        Some(&with_liveness_and_line()),
         &k,
         &[],
         &pages::Landing {
@@ -868,7 +881,9 @@ fn the_landing_page_shows_pools_then_tokens_then_activity_then_endpoints() {
     };
     assert!(at("Industry's last turn was") < at("<h2>Pool "), "{html}");
     assert!(at("<h2>Pool ") < at("usage-mark"), "{html}");
-    assert!(at("usage-mark") < at("activity-mark"), "{html}");
+    assert!(at("usage-mark") < at("id=\"liveness\""), "{html}");
+    assert!(at("id=\"liveness\"") < at("id=\"line\""), "{html}");
+    assert!(at("id=\"line\"") < at("activity-mark"), "{html}");
     assert!(at("activity-mark") < at("id=\"endpoints\""), "{html}");
 }
 
@@ -881,7 +896,7 @@ fn each_section_with_an_id_is_a_menu_item_in_page_order() {
         models: vec!["m".to_owned()],
     }];
     let html = pages::landing(
-        Some(&status()),
+        Some(&with_liveness_and_line()),
         &k,
         &[],
         &pages::Landing {
@@ -908,9 +923,17 @@ fn each_section_with_an_id_is_a_menu_item_in_page_order() {
         .map(|h| h.split('"').next().unwrap())
         .collect();
     assert!(ids[0].starts_with("pool-"), "{nav}");
+    let pools = ids.iter().take_while(|i| i.starts_with("pool-")).count();
     assert_eq!(
-        ids[ids.len() - 4..],
-        ["usage", "activity", "achievements", "endpoints"],
+        ids[pools..],
+        [
+            "usage",
+            "liveness",
+            "line",
+            "activity",
+            "achievements",
+            "endpoints"
+        ],
         "{nav}"
     );
     for id in &ids {

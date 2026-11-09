@@ -761,11 +761,10 @@ fn disk_panel(status: &Value) -> String {
 /// links to its dashboard and, when it is one of `chat`, to its tab there.
 /// The page opens with how long ago industry last turned, then a banner per
 /// factory with alerts (`alerts::banners`), then the pools
-/// with their factories, then the workshop's liveness and the line's record, then
-/// the panels of `opts`,
-/// each drawn already: the
-/// tokens, millwright's activity and the achievements. The endpoints and the
-/// features industry runs come last.
+/// with their factories and the token panel, then the workshop's liveness and
+/// the line's record, then millwright's activity and the achievements. The
+/// panels of `opts` come drawn already. The endpoints and the features
+/// industry runs come last.
 pub struct Landing {
     /// When the page is drawn, in seconds since the epoch.
     pub now: i64,
@@ -806,9 +805,9 @@ pub fn landing(status: Option<&Value>, known: &Known, chat: &[String], opts: &La
             }
         }
     }
+    body.push_str(&opts.usage);
     body.push_str(&crate::liveness::panel(status, opts.now));
     body.push_str(&crate::record::panel(status, opts.now));
-    body.push_str(&opts.usage);
     body.push_str(&opts.activity);
     body.push_str(&opts.achievements);
     body.push_str(&endpoints(&known.endpoints));
