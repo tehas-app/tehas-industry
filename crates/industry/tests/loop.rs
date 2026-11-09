@@ -2350,11 +2350,12 @@ async fn no_finding_holds_nothing() {
     assert_eq!(
         keys,
         [
-            "at", "freezes", "frozen", "fs", "holding", "host", "stale", "why"
+            "at", "freezes", "frozen", "fs", "holding", "host", "pause", "stale", "why"
         ],
         "{snap}"
     );
     assert!(snap["disk"]["fs"].is_null() && snap["disk"]["host"].is_null());
+    assert!(snap["disk"]["pause"].is_null(), "{snap}");
 }
 
 /// The loop decides the alerts from the statuses it reads (tehas-industry#470):
