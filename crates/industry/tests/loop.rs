@@ -203,6 +203,7 @@ fn settings_with(
         skills: Default::default(),
         apps: Default::default(),
         patrol: None,
+        engineer: None,
     }
 }
 

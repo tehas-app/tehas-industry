@@ -5449,3 +5449,176 @@ fn a_factory_allows_its_product_only_by_saying_so() {
     );
     refused(&repo, "unknown field `targets`");
 }
+
+// --- The industrial engineer: `[engineer]` (spec 2026-11-09-cycle-scoring.md)
+
+const ENGINEER: &str = "\n[engineer]\nscore_model = \"arex-2\"\ncheck_model = \"qwen3.8-flash-next\"\npool = \"main\"\n";
+const ENGINEER_MODELS: &str = r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"qwen3.8-flash-next","contextWindow":262144},{"id":"arex-2"}]}}}"#;
+
+/// `workshop_repo` with a second factory, both models, and `extra` after
+/// `[engineer]`.
+fn engineer_repo(extra: &str) -> Repo {
+    let repo = workshop_repo();
+    repo.factory("acme-api");
+    repo.write("models.json", ENGINEER_MODELS);
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}{ENGINEER}{extra}"));
+    repo
+}
+
+#[test]
+fn engineer_is_off_when_unset() {
+    let s = workshop_repo().load().unwrap();
+    assert_eq!(s.engineer, None);
+    assert!(!s.features().contains(&"engineer"));
+}
+
+#[test]
+fn engineer_loads_every_factory_and_the_default_limit() {
+    let s = engineer_repo("").load().unwrap();
+    assert_eq!(
+        s.engineer,
+        Some(settings::Engineer {
+            score_model: "arex-2".to_owned(),
+            check_model: "qwen3.8-flash-next".to_owned(),
+            pool: "main".to_owned(),
+            factories: vec!["acme-api".to_owned(), "acme-web".to_owned()],
+            limits: settings::EngineerLimits {
+                tokens_per_day: 2_000_000
+            },
+        })
+    );
+    assert!(s.features().contains(&"engineer"));
+}
+
+#[test]
+fn engineer_takes_its_factories_and_limit() {
+    let s =
+        engineer_repo("factories = [\"acme-web\"]\n\n[engineer.limits]\ntokens_per_day = 5000\n")
+            .load()
+            .unwrap();
+    let e = s.engineer.unwrap();
+    assert_eq!(e.factories, ["acme-web"]);
+    assert_eq!(e.limits.tokens_per_day, 5000);
+}
+
+#[test]
+fn engineer_refuses_a_model_missing_from_models_json() {
+    let repo = engineer_repo("");
+    rewrite_industry(
+        &repo,
+        "score_model = \"arex-2\"",
+        "score_model = \"arex-3\"",
+    );
+    refused(
+        &repo,
+        "industry.toml: engineer score_model \"arex-3\" is not a model in models.json",
+    );
+    let repo = engineer_repo("");
+    rewrite_industry(
+        &repo,
+        "check_model = \"qwen3.8-flash-next\"",
+        "check_model = \"nothing\"",
+    );
+    refused(
+        &repo,
+        "industry.toml: engineer check_model \"nothing\" is not a model in models.json",
+    );
+}
+
+#[test]
+fn engineer_refuses_the_same_model_twice() {
+    let repo = engineer_repo("");
+    rewrite_industry(
+        &repo,
+        "check_model = \"qwen3.8-flash-next\"",
+        "check_model = \"arex-2\"",
+    );
+    refused(&repo, "engineer check_model is score_model \"arex-2\"");
+}
+
+#[test]
+fn engineer_refuses_an_unknown_pool() {
+    let repo = engineer_repo("");
+    rewrite_industry(
+        &repo,
+        "check_model = \"qwen3.8-flash-next\"\npool = \"main\"",
+        "check_model = \"qwen3.8-flash-next\"\npool = \"deep\"",
+    );
+    refused(
+        &repo,
+        "industry.toml: engineer pool \"deep\" is not a pool with model servers",
+    );
+}
+
+#[test]
+fn engineer_refuses_an_unknown_or_repeated_factory() {
+    refused(
+        &engineer_repo("factories = [\"acme-shop\"]\n"),
+        "industry.toml: engineer factory \"acme-shop\" is not a factory of factories/",
+    );
+    refused(
+        &engineer_repo("factories = [\"acme-web\", \"acme-web\"]\n"),
+        "industry.toml: engineer factories names \"acme-web\" twice",
+    );
+    refused(
+        &engineer_repo("factories = []\n"),
+        "industry.toml: engineer factories is empty",
+    );
+}
+
+#[test]
+fn engineer_refuses_a_bad_limit() {
+    refused(
+        &engineer_repo("\n[engineer.limits]\ntokens_per_day = 0\n"),
+        "industry.toml: engineer limit tokens_per_day 0 scores nothing",
+    );
+    refused(
+        &engineer_repo("\n[engineer.limits]\ntokens_per_day = -5\n"),
+        "industry.toml",
+    );
+    refused(
+        &engineer_repo("\n[engineer.limits]\ntokens_per_day = \"lots\"\n"),
+        "industry.toml",
+    );
+    refused(
+        &engineer_repo("\n[engineer.limits]\ntokens_per_hour = 5\n"),
+        "unknown field",
+    );
+}
+
+#[test]
+fn engineer_refuses_a_missing_model_key() {
+    let repo = engineer_repo("");
+    rewrite_industry(&repo, "score_model = \"arex-2\"\n", "");
+    refused(&repo, "missing field `score_model`");
+}
+
+#[test]
+fn engineer_needs_the_workshop_and_the_gateway() {
+    let repo = Repo::new();
+    with_gateway(&repo);
+    repo.factory("acme-web");
+    repo.write("models.json", ENGINEER_MODELS);
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}{ENGINEER}"));
+    refused(&repo, "[engineer] needs a [workshop]");
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write("industry.toml", &format!("{INDUSTRY}{ENGINEER}"));
+    refused(&repo, "[engineer] needs a [gateway]");
+}
+
+#[test]
+fn no_factory_may_be_called_engineer_beside_it() {
+    let repo = engineer_repo("");
+    repo.factory("engineer");
+    refused(
+        &repo,
+        "engineer is the industrial engineer's name at the gateway",
+    );
+    // Without [engineer] the name is free.
+    let repo = Repo::new();
+    repo.factory("engineer");
+    assert!(repo.load().is_ok());
+}

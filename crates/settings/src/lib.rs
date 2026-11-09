@@ -170,6 +170,27 @@
 //! tokens_per_draft = 200000
 //! ```
 //!
+//! The industrial engineer's part is optional too, and read by
+//! `industry-engineer` (spec `2026-11-09-cycle-scoring.md`, "Settings").
+//! Without it nothing is scored. It needs `[gateway]`, which its model calls
+//! go through, and `[workshop]`, whose App reads the merged pull requests.
+//! The two models must be models of industry's `models.json` and must
+//! differ, the pool must have model servers, and each factory named must be
+//! one of `factories/`. Leaving `factories` out means every factory. A
+//! factory may not be named `engineer` while the section is there: that is
+//! its caller's name at the gateway.
+//!
+//! ```toml
+//! [engineer]
+//! score_model = "arex-2"             # a model of industry's models.json
+//! check_model = "qwen3.8-flash-next" # another model of it, not score_model
+//! pool = "main"                      # the gateway pool of its model calls
+//! factories = ["acme-web"]           # optional: every factory when unset
+//!
+//! [engineer.limits]                  # optional; this is the default
+//! tokens_per_day = 2000000           # what scoring may spend in a UTC day
+//! ```
+//!
 //! No factory may be named `chat`, `industry`, `concierge`, `gateway` or `wizard`:
 //! those are the chat's, the landing page's, the concierge's, the gateway's and
 //! the ticket wizard's names under the domain.
@@ -517,6 +538,8 @@ pub struct Settings {
     pub skills: Vec<SkillRepo>,
     /// What the night guard may patrol, when industry runs it.
     pub patrol: Option<Patrol>,
+    /// The industrial engineer, when industry runs it.
+    pub engineer: Option<Engineer>,
     /// The disk guard's lines. Always there: what `[disk]` does not set is
     /// [`Disk::default`].
     pub disk: Disk,
@@ -558,6 +581,7 @@ impl Settings {
             ("mcp", self.mcp.is_some()),
             ("developers", !self.developers.is_empty()),
             ("archive", self.archive.is_some()),
+            ("engineer", self.engineer.is_some()),
         ]
         .into_iter()
         .filter_map(|(name, on)| on.then_some(name))
@@ -1296,6 +1320,42 @@ impl Default for WizardLimits {
     }
 }
 
+/// The industrial engineer's settings (spec `2026-11-09-cycle-scoring.md`,
+/// "Settings"): `[engineer]` in industry.toml.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Engineer {
+    /// The model that labels a cycle against a rubric.
+    pub score_model: String,
+    /// The model that checks the evidence of a label; never `score_model`.
+    pub check_model: String,
+    pub pool: String,
+    /// The factories it scores, each one of `factories/`. Every factory
+    /// when the section names none.
+    pub factories: Vec<String>,
+    pub limits: EngineerLimits,
+}
+
+/// What scoring may spend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EngineerLimits {
+    /// The tokens scoring may spend in a UTC day, both models together.
+    pub tokens_per_day: u64,
+}
+
+impl Default for EngineerLimits {
+    fn default() -> EngineerLimits {
+        EngineerLimits {
+            tokens_per_day: 2_000_000,
+        }
+    }
+}
+
+/// The industrial engineer's name as the gateway's caller. No project may
+/// take it while `[engineer]` is set.
+pub const ENGINEER: &str = "engineer";
+/// The variable in industry's secrets that holds the engineer's gateway key.
+pub const ENGINEER_GATEWAY_KEY: &str = "INDUSTRY_ENGINEER_GATEWAY_KEY";
+
 /// The variable in industry's secrets that holds the key the wizard sends
 /// the workshop with each request.
 pub const WIZARD_KEY: &str = "INDUSTRY_WIZARD_KEY";
@@ -1787,6 +1847,7 @@ struct IndustryFile {
     warehouse: Option<WarehouseFile>,
     fleet: Option<FleetFile>,
     patrol: Option<PatrolFile>,
+    engineer: Option<EngineerFile>,
     alerts: Option<AlertsFile>,
     /// Each `[[app]]` is read on its own by [`apps`], so an unknown key drops
     /// that app alone, not the whole file.
@@ -1928,6 +1989,22 @@ struct WizardFile {
     model: String,
     pool: String,
     limits: Option<WizardLimitsFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EngineerFile {
+    score_model: String,
+    check_model: String,
+    pool: String,
+    factories: Option<Vec<String>>,
+    limits: Option<EngineerLimitsFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EngineerLimitsFile {
+    tokens_per_day: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -3159,6 +3236,12 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         // Millwright and the workshop both call the gateway with
         // INDUSTRY_GATEWAY_KEY_MILLWRIGHT; a factory of that name would share
         // the key and look like the same caller.
+        if name == ENGINEER && file.engineer.is_some() {
+            problems.push(format!(
+                "{at}: {ENGINEER} is the industrial engineer's name at the gateway; pick another project name"
+            ));
+            continue;
+        }
         if name == MILLWRIGHT && (file.millwright.is_some() || workshop_file.is_some()) {
             problems.push(format!(
                 "{at}: {MILLWRIGHT} is millwright's name at the gateway; pick another project name"
@@ -3244,6 +3327,15 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         .and_then(|w| warehouse(w, archive.is_some(), &mut problems));
     let fleet = file.fleet.and_then(|f| fleet(f, &factories, &mut problems));
     let patrol = file.patrol.and_then(|p| patrol(p, &mut problems));
+    let engineer = file.engineer.and_then(|e| {
+        engineer(
+            e,
+            gateway.as_ref(),
+            workshop_given,
+            &factories,
+            &mut problems,
+        )
+    });
 
     let developers = developers(file.developers, &pools, &factories, &mut problems);
     let apps = apps(file.apps, &factories, &mut notes);
@@ -3268,6 +3360,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             apps,
             skills,
             patrol,
+            engineer,
             disk,
             notes,
         }),
@@ -4889,6 +4982,98 @@ fn wizard(
         url: w.url,
         model: w.model,
         pool: w.pool,
+        limits,
+    })
+}
+
+fn engineer(
+    e: EngineerFile,
+    gateway: Option<&Gateway>,
+    workshop: bool,
+    factories: &BTreeMap<String, Factory>,
+    problems: &mut Vec<String>,
+) -> Option<Engineer> {
+    let start = problems.len();
+    if !workshop {
+        problems.push(
+            "industry.toml: [engineer] needs a [workshop]: its App reads the merged pull requests"
+                .to_owned(),
+        );
+    }
+    match gateway {
+        None => problems.push(
+            "industry.toml: [engineer] needs a [gateway]: its model calls go through it".to_owned(),
+        ),
+        Some(g) => {
+            if !g.has_servers(&e.pool) {
+                problems.push(format!(
+                    "industry.toml: engineer pool {:?} is not a pool with model servers",
+                    e.pool
+                ));
+            }
+            for (key, model) in [
+                ("score_model", &e.score_model),
+                ("check_model", &e.check_model),
+            ] {
+                if g.catalog.as_ref().is_some_and(|m| !m.has(model)) {
+                    problems.push(format!(
+                        "industry.toml: engineer {key} {model:?} is not a model in {MODELS}"
+                    ));
+                }
+            }
+        }
+    }
+    if e.score_model == e.check_model {
+        problems.push(format!(
+            "industry.toml: engineer check_model is score_model {:?}; a model that checks its own scores is the lenient check, name another",
+            e.score_model
+        ));
+    }
+    let names = match e.factories {
+        None => factories.keys().cloned().collect(),
+        Some(names) => {
+            if names.is_empty() {
+                problems.push(
+                    "industry.toml: engineer factories is empty and scores nothing; leave it out for every factory, or take [engineer] out"
+                        .to_owned(),
+                );
+            }
+            let mut seen = BTreeSet::new();
+            for name in &names {
+                if !seen.insert(name.as_str()) {
+                    problems.push(format!(
+                        "industry.toml: engineer factories names {name:?} twice"
+                    ));
+                } else if !factories.contains_key(name) {
+                    problems.push(format!(
+                        "industry.toml: engineer factory {name:?} is not a factory of factories/"
+                    ));
+                }
+            }
+            names
+        }
+    };
+    let d = EngineerLimits::default();
+    let limits = EngineerLimits {
+        tokens_per_day: e
+            .limits
+            .and_then(|l| l.tokens_per_day)
+            .unwrap_or(d.tokens_per_day),
+    };
+    if limits.tokens_per_day == 0 {
+        problems.push(
+            "industry.toml: engineer limit tokens_per_day 0 scores nothing; take [engineer] out instead"
+                .to_owned(),
+        );
+    }
+    if problems.len() != start {
+        return None;
+    }
+    Some(Engineer {
+        score_model: e.score_model,
+        check_model: e.check_model,
+        pool: e.pool,
+        factories: names,
         limits,
     })
 }
