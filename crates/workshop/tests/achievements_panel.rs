@@ -396,6 +396,27 @@ fn a_line_of_a_flow_the_panel_cannot_name_is_said_and_counts_nothing() {
 }
 
 #[test]
+fn the_head_says_how_many_closed_issues_had_no_work_time() {
+    let page = |issues: Vec<Value>| factory_page(&built(issues, one_run(1)), &Kept::default(), WEB);
+    let one = page(vec![closed(1), closed(2)]);
+    assert!(
+        one.contains("<b>0</b> epics and <b>1</b> ticket finished"),
+        "only the issue with work time is credited: {one}"
+    );
+    assert!(
+        one.contains("<b>1</b> closed issue had no work time and is not counted."),
+        "{one}"
+    );
+    let two = page(vec![closed(1), closed(2), closed(3)]);
+    assert!(
+        two.contains("<b>2</b> closed issues had no work time and are not counted."),
+        "{two}"
+    );
+    let none = page(vec![closed(1)]);
+    assert!(!none.contains("no work time"), "silent at 0: {none}");
+}
+
+#[test]
 fn a_factory_the_page_has_never_read_says_so() {
     let cards = cards_of(vec![card(1, API)]);
     let mut kept = Kept::default();
