@@ -1,6 +1,6 @@
 //! Scoring one cycle (spec, "Two models"): the scoring model labels the
 //! cycle against each rubric, the checking model checks each piece of
-//! evidence, and [`tally`] keeps the result. The models are [`Model`]s, so
+//! evidence, and [`tally`] keeps the result. The models are [`Prompt`]s, so
 //! the tests use fakes.
 //!
 //! An answer that does not parse is asked for once more; a second failure
@@ -8,15 +8,27 @@
 //! checking model's). A model that does not answer at all leaves the cycle
 //! queued with nothing written: a score is never written with one model.
 
+use std::time::Duration;
+
+use model_client::{Gateway, Prompt};
 use rubrics::Rubric;
 use serde_json::{Value, json};
 
-use crate::gateway::Model;
 use crate::store::{NewScore, Store};
 use crate::tally::{
     self, EVIDENCE_MAX, NO_CHECK, NO_LABEL, NOT_SUPPORTED, Outcome, SUPPORTED, ScoreAnswer,
     TEXT_MAX,
 };
+
+/// The bound of one question. The replay measured about 9 s per run.
+pub const TIMEOUT: Duration = Duration::from_secs(300);
+
+/// A model through industry's gateway at `url`, pool `pool`, under the
+/// engineer's own key, `INDUSTRY_ENGINEER_GATEWAY_KEY` (spec, "Settings"), so
+/// its calls are counted with the rest of the model traffic.
+pub fn gateway(url: &str, pool: &str, key: String, model: &str) -> Gateway {
+    Gateway::new(url, pool, key, model).timeout(TIMEOUT)
+}
 
 /// One part of a cycle's record: what a piece of evidence may point at.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -175,27 +187,27 @@ pub struct Attempt {
 /// Asks `model` until `parse` takes its answer, at most twice. `Ok(None)`
 /// when neither answer parsed.
 async fn ask_twice<T>(
-    model: &impl Model,
+    model: &impl Prompt,
     ask: &str,
     schema: &Value,
     tokens: &mut u64,
     parse: impl Fn(&str) -> Result<T, String>,
 ) -> Result<Option<T>, String> {
-    let first = model.ask(ask, schema).await?;
+    let first = model.ask(ask, Some(schema)).await?;
     *tokens += first.tokens;
     let why = match parse(&first.text) {
         Ok(t) => return Ok(Some(t)),
         Err(why) => why,
     };
-    let second = model.ask(&again(ask, &why), schema).await?;
+    let second = model.ask(&again(ask, &why), Some(schema)).await?;
     *tokens += second.tokens;
     Ok(parse(&second.text).ok())
 }
 
 /// Scores one cycle against one rubric with both models.
 pub async fn score_rubric(
-    scorer: &impl Model,
-    checker: &impl Model,
+    scorer: &impl Prompt,
+    checker: &impl Prompt,
     rubric: &Rubric,
     record: &Record,
 ) -> Attempt {
@@ -261,8 +273,8 @@ pub fn day(now: i64) -> i64 {
 #[allow(clippy::too_many_arguments)]
 pub async fn score_cycle(
     store: &mut Store,
-    scorer: &impl Model,
-    checker: &impl Model,
+    scorer: &impl Prompt,
+    checker: &impl Prompt,
     factory: &str,
     pr: u64,
     rubrics: &[&Rubric],
