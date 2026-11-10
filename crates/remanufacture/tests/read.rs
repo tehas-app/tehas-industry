@@ -3,24 +3,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use remanufacture::read::{Product, Stop};
+use testing::TestDir;
 
 const DAY: i64 = 86_400;
 const NOW: i64 = 1_800_000_000;
 
-/// A test directory, removed when the test ends.
-struct Tmp(PathBuf);
-
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir(name: &str) -> Tmp {
-    let d = std::env::temp_dir().join(format!("remanufacture-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).unwrap();
-    Tmp(d)
+fn dir(name: &str) -> TestDir {
+    TestDir::new(&format!("remanufacture-{name}"))
 }
 
 /// git in `dir`, with no settings of the host's and a fixed time.
@@ -124,7 +113,7 @@ fn refused(r: Result<Product, Stop>) -> String {
 #[test]
 fn counts_modules_at_the_default_branch_without_a_tag() {
     let d = dir("branch");
-    let root = product(&d.0);
+    let root = product(d.path());
     let p = Product::open(&root, "acme/app").unwrap();
     assert_eq!(p.at.kind, "branch");
     assert_eq!(p.at.name, "main");
@@ -169,7 +158,7 @@ fn counts_modules_at_the_default_branch_without_a_tag() {
 #[test]
 fn reads_the_newest_release_tag_not_the_branch() {
     let d = dir("tag");
-    let root = product(&d.0);
+    let root = product(d.path());
     let first = git(&root, NOW, &["rev-list", "--max-parents=0", "HEAD"]);
     git(&root, NOW, &["tag", "v0.9.0", first.trim()]);
     git(&root, NOW, &["tag", "-a", "-m", "r", "v0.10.0", "HEAD~1"]);
@@ -189,7 +178,7 @@ fn reads_the_newest_release_tag_not_the_branch() {
 #[test]
 fn the_depth_sets_the_modules() {
     let d = dir("depth");
-    let root = product(&d.0);
+    let root = product(d.path());
     let p = Product::open(&root, "acme/app").unwrap();
     let paths: Vec<String> = p
         .modules(1, 0)
@@ -203,7 +192,7 @@ fn the_depth_sets_the_modules() {
 #[test]
 fn a_clone_of_another_repository_is_refused() {
     let d = dir("other");
-    let root = product(&d.0);
+    let root = product(d.path());
     let why = refused(Product::open(&root, "acme/other"));
     assert!(why.contains("is not github.com/acme/other"), "{why}");
 }
@@ -211,20 +200,20 @@ fn a_clone_of_another_repository_is_refused() {
 #[test]
 fn a_directory_that_is_not_a_clone_is_refused() {
     let d = dir("none");
-    let why = refused(Product::open(&d.0, "acme/app"));
+    let why = refused(Product::open(d.path(), "acme/app"));
     assert!(why.contains("not a git clone"), "{why}");
-    let why = refused(Product::open(&d.0.join("missing"), "acme/app"));
+    let why = refused(Product::open(&d.path().join("missing"), "acme/app"));
     assert!(why.contains("not a git clone"), "{why}");
 }
 
 #[test]
 fn a_shallow_clone_is_refused() {
     let d = dir("shallow");
-    let root = product(&d.0);
+    let root = product(d.path());
     let url = format!("file://{}", root.display());
-    let shallow = d.0.join("shallow");
+    let shallow = d.path().join("shallow");
     git(
-        &d.0,
+        d.path(),
         NOW,
         &[
             "clone",
@@ -252,7 +241,7 @@ fn a_shallow_clone_is_refused() {
 #[test]
 fn no_tag_and_no_default_branch_is_refused() {
     let d = dir("nohead");
-    let root = product(&d.0);
+    let root = product(d.path());
     git(
         &root,
         NOW,
@@ -265,7 +254,7 @@ fn no_tag_and_no_default_branch_is_refused() {
 #[test]
 fn reading_writes_nothing_to_the_clone() {
     let d = dir("readonly");
-    let root = product(&d.0);
+    let root = product(d.path());
     let before = listing(&root);
     let p = Product::open(&root, "acme/app").unwrap();
     p.modules(2, 0).unwrap();
@@ -293,7 +282,7 @@ fn listing(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
 #[test]
 fn a_module_s_tree_is_its_directory_s_and_changes_with_it() {
     let d = dir("tree");
-    let root = product(&d.0);
+    let root = product(d.path());
     let p = Product::open(&root, "acme/app").unwrap();
     let legacy = p.tree("crates/legacy").unwrap().unwrap();
     let want = git(&root, NOW, &["rev-parse", "HEAD:crates/legacy"]);

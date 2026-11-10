@@ -1,8 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::process;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -28,24 +25,8 @@ const ELSEWHERE_KEY: &str = "key-of-elsewhere";
 /// A second sender to the same factory.
 const SCRIPT_KEY: &str = "key-of-release-script";
 
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "chat-web-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
+fn dir() -> TestDir {
+    TestDir::new("chat-web")
 }
 
 /// Stands in for the session: keeps what it is handed.
@@ -90,7 +71,7 @@ fn view() -> View {
 }
 
 struct Server {
-    _dir: Dir,
+    _dir: TestDir,
     addr: SocketAddr,
     store: Arc<Store>,
     session: Arc<Double>,
@@ -99,7 +80,7 @@ struct Server {
 
 async fn server() -> Server {
     let d = dir();
-    let store = Arc::new(Store::open(&d.0.join("chat.db")).unwrap());
+    let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(64);
     let session = Arc::new(Double::default());
     let sink: Arc<dyn Sink> = session.clone();
@@ -1162,6 +1143,7 @@ async fn queue_cli_fails_closed() {
 
 // --- Sign-in inside a frame (spec 2026-11-06-ticket-wizard.md) ---------------
 
+use testing::TestDir;
 use workshop::auth::{Auth, Oauth, Person, WizardAccess, challenge};
 
 const LANDING: &str = "industry.example.org";

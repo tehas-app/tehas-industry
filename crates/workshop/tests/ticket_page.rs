@@ -5,9 +5,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::process;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,6 +16,7 @@ use hyper_util::rt::TokioIo;
 use queue::ticket::{Source, Step};
 use queue::{Epic, Item, Pin, State, View};
 use serde_json::{Value, json};
+use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::assistant::{self, Answer, Ask, Call, Runs};
@@ -35,24 +33,8 @@ const MANAGED: &str = "acme-web";
 const LABELS: &str = "acme-api";
 const CHAT: &str = "chat.example.org";
 
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "workshop-ticket-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
+fn dir() -> TestDir {
+    TestDir::new("workshop-ticket")
 }
 
 struct Quiet;
@@ -276,7 +258,7 @@ fn view() -> View {
 }
 
 struct Server {
-    _dir: Dir,
+    _dir: TestDir,
     addr: SocketAddr,
     store: Arc<Store>,
     fake: Arc<Fake>,
@@ -292,7 +274,7 @@ async fn server() -> Server {
 /// the model and the factory's status.
 async fn server_with(assistant: Option<(Arc<dyn Ask>, Arc<dyn Runs>)>) -> Server {
     let d = dir();
-    let store = Arc::new(Store::open(&d.0.join("chat.db")).unwrap());
+    let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(64);
     let sink: Arc<dyn Sink> = Arc::new(Quiet);
     let app = App::new(
@@ -1338,7 +1320,7 @@ fn the_thread_shows_a_press_once_and_others_as_lines() {
 #[test]
 fn a_store_keeps_each_person_s_chat_apart() {
     let d = dir();
-    let store = Store::open(&d.0.join("chat.db")).unwrap();
+    let store = Store::open(&d.path().join("chat.db")).unwrap();
     let a = store
         .chat_add("f", 398, "janit", 1, ChatKind::Say, "mine")
         .unwrap();
@@ -1373,7 +1355,7 @@ fn a_store_keeps_each_person_s_chat_apart() {
     );
     // An older store opens again and keeps them.
     drop(store);
-    let again = Store::open(&d.0.join("chat.db")).unwrap();
+    let again = Store::open(&d.path().join("chat.db")).unwrap();
     assert_eq!(again.chat("f", 398, "janit").unwrap().len(), 1);
 }
 

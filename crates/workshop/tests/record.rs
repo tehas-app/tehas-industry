@@ -3,13 +3,12 @@
 //! landing page shows a stale record as stale.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
-use std::process;
+use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use queue::line::{Feed, Pass, Record, Shift, Slots};
 use serde_json::{Value, json};
+use testing::TestDir;
 use tokio::sync::broadcast;
 use workshop::pacer::Input;
 use workshop::store::Store;
@@ -19,24 +18,8 @@ const FACTORY: &str = "tehas";
 /// 2026-11-04T18:00:00Z.
 const NOW: i64 = 1_793_815_200;
 
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "workshop-record-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
+fn dir() -> TestDir {
+    TestDir::new("workshop-record")
 }
 
 fn fixture(name: &str) -> Value {
@@ -95,14 +78,14 @@ fn one_pass_over_a_fixed_queue_writes_the_expected_record() {
         feed: feed(),
     });
     let d = dir();
-    workshop::record::write(&d.0, &record).unwrap();
-    let dir = workshop::record::dir(&d.0);
+    workshop::record::write(d.path(), &record).unwrap();
+    let dir = workshop::record::dir(d.path());
     let written: Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("tehas.json")).unwrap()).unwrap();
     assert_eq!(written, fixture("record.json"));
 
     // The next pass replaces the latest and adds to the history.
-    workshop::record::write(&d.0, &record).unwrap();
+    workshop::record::write(d.path(), &record).unwrap();
     let history = std::fs::read_to_string(dir.join("tehas.jsonl")).unwrap();
     assert_eq!(history.lines().count(), 2, "{history}");
     for l in history.lines() {
@@ -120,7 +103,7 @@ impl Sink for Nothing {
 #[tokio::test]
 async fn the_app_takes_the_allowance_from_the_status_and_the_slots_from_the_sync() {
     let d = dir();
-    let store = Arc::new(Store::open(&d.0.join("chat.db")).unwrap());
+    let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(16);
     let sink: Arc<dyn Sink> = Arc::new(Nothing);
     let app = App::new(store, notify, vec![(FACTORY.to_owned(), sink)]);

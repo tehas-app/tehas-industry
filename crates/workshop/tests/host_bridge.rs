@@ -4,10 +4,7 @@
 //! table, with serde alone.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::process;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -15,6 +12,7 @@ use hyper::Request;
 use hyper_util::rt::TokioIo;
 use serde::Deserialize;
 use serde_json::Value;
+use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::auth::{Auth, Oauth};
@@ -325,22 +323,14 @@ impl Sink for Quiet {
     fn input(&self, _: Input) {}
 }
 
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// The workshop with one factory of [workshop] and its sign-in, but no
 /// ticket pages: those are in `ticket_page.rs`.
-async fn server() -> (Dir, SocketAddr) {
+async fn server() -> (TestDir, SocketAddr) {
     server_with(None).await
 }
 
 /// The same, with the ticket wizard on for the factories `wizard` names.
-async fn server_with(wizard: Option<&[&str]>) -> (Dir, SocketAddr) {
+async fn server_with(wizard: Option<&[&str]>) -> (TestDir, SocketAddr) {
     server_full(wizard, true, None).await
 }
 
@@ -349,15 +339,8 @@ async fn server_full(
     wizard: Option<&[&str]>,
     signin: bool,
     usage: Option<Value>,
-) -> (Dir, SocketAddr) {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "workshop-bridge-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
+) -> (TestDir, SocketAddr) {
+    let d = TestDir::new("workshop-bridge");
     let store = Arc::new(Store::open(&d.join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(64);
     let sink: Arc<dyn Sink> = Arc::new(Quiet);
@@ -388,7 +371,7 @@ async fn server_full(
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(app.serve(listener));
-    (Dir(d), addr)
+    (d, addr)
 }
 
 async fn get(addr: SocketAddr, host: &str, path: &str) -> (u16, hyper::HeaderMap, String) {

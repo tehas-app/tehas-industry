@@ -9,6 +9,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use testing::free_port;
 
 const KEY: &str = "sk-factory-a-0123456789-0123456789";
 /// More than `live::EVERY`, so a file has its chance to change.
@@ -60,16 +61,11 @@ impl Drop for Running {
     }
 }
 
-fn free_port() -> SocketAddr {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    l.local_addr().unwrap()
-}
-
 /// Start a gateway and connect to it. Another process can take the free port
 /// first, which ends the gateway, so that tries again on another.
 fn start(dir: &Path, records: &Path, server: SocketAddr) -> (Running, TcpStream) {
     for _ in 0..5 {
-        let listen = free_port();
+        let listen = SocketAddr::from(([127, 0, 0, 1], free_port()));
         let path = config(dir, records, listen, server);
         let mut gw = Running(gateway(&path).stderr(Stdio::null()).spawn().unwrap());
         let deadline = Instant::now() + PATIENCE;
@@ -107,7 +103,7 @@ fn a_records_file_of_the_in_flight_name_stops_the_gateway_and_leaves_nothing() {
     for name in ["live.json", "live.json.tmp"] {
         let d = dir(&format!("refused-{name}"));
         let records = d.join(name);
-        let unused = free_port();
+        let unused = SocketAddr::from(([127, 0, 0, 1], free_port()));
         let path = config(&d, &records, unused, unused);
         let out = gateway(&path).output().unwrap();
         assert_eq!(out.status.code(), Some(78), "{name}");

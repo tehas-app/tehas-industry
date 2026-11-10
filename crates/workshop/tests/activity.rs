@@ -2,32 +2,15 @@
 //! and drawn as the landing page's panel.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
-use std::process;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::path::Path;
 
 use rusqlite::{Connection, params};
+use testing::TestDir;
 use workshop::activity::{self, Act, Kept, LATEST};
 use workshop::pages::TicketLinks;
 
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "chat-activity-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
+fn dir() -> TestDir {
+    TestDir::new("chat-activity")
 }
 
 /// The actions table as `mw-mem init` makes it.
@@ -69,14 +52,14 @@ fn a(seq: i64, at: i64, factory: &str, issue: u64, verb: &str, detail: &str) -> 
 #[test]
 fn a_memory_not_there_yet_has_no_actions() {
     let d = dir();
-    let got = activity::read(&d.0.join("memory.db"), &names(&["web"])).unwrap();
+    let got = activity::read(&d.path().join("memory.db"), &names(&["web"])).unwrap();
     assert!(got.is_empty());
 }
 
 #[test]
 fn a_memory_with_no_actions_table_has_no_actions() {
     let d = dir();
-    let path = d.0.join("memory.db");
+    let path = d.path().join("memory.db");
     Connection::open(&path)
         .unwrap()
         .execute_batch("CREATE TABLE cases (id INTEGER);")
@@ -87,7 +70,7 @@ fn a_memory_with_no_actions_table_has_no_actions() {
 #[test]
 fn each_factory_gives_its_latest_and_others_are_left_out() {
     let d = dir();
-    let path = d.0.join("memory.db");
+    let path = d.path().join("memory.db");
     let db = memory(&path);
     for i in 0..30 {
         act(
@@ -248,7 +231,7 @@ fn a_failed_read_keeps_the_last_and_says_why() {
 #[test]
 fn notes_and_checks_are_not_read_and_do_not_take_a_place() {
     let d = dir();
-    let path = d.0.join("memory.db");
+    let path = d.path().join("memory.db");
     let db = memory(&path);
     for i in 0..30 {
         act(
