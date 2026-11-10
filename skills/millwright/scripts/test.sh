@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Tests the parts of the millwright scripts that need no factory: settings
-# loading, reserved issues, traits, the memory and the industry sweep, with
-# gh, ssh and scripts/factory stubbed. The factory verbs themselves are
-# industry-millwright's, with Rust tests (crates/millwright/tests/factory.rs),
-# and so are all of the memory's verbs, run through the mw-mem shim
-# (crates/millwright/tests/mem.rs): the binary is built here first, and the
+# loading, reserved issues, traits and the memory, with gh and ssh stubbed.
+# The factory verbs themselves are industry-millwright's, with Rust tests
+# (crates/millwright/tests/factory.rs), and so are all of the memory's verbs,
+# run through the mw-mem shim (crates/millwright/tests/mem.rs), the industry
+# sweep (tests/industry.rs) and pseudonym (tests/pseudonym.rs): the binary
+# is built here first, and the
 # cases that run them run it. Uses a scratch home; touches nothing else but
 # the build.
 #
@@ -413,18 +414,12 @@ check "that error is one line" 1 \
 
 # Reserved issues. scripts/reserved loads the settings and hands the verb to
 # industry-millwright reserved, whose cases are Rust tests
-# (crates/millwright/tests/reserved.rs). This stub answers reserved is for
-# the industry sweep below: an issue in MW_RESERVED (plain numbers) or in
-# $HELD_LIST is reserved, the rest exit $HELD_RC, 1 unset.
+# (crates/millwright/tests/reserved.rs). This stub logs what it is handed and
+# runs the memory's verbs.
 cat >"$tmp/bin/industry-millwright" <<'SH'
 #!/usr/bin/env bash
 [ "${1:-}" = mem ] && exec "$TEST_MILLWRIGHT_BIN" "$@"
 echo "$*" >>"$HELD_LOG"
-[ "${1:-} ${2:-}" = "reserved is" ] || exit 0
-n=${3:-}
-for w in ${MW_RESERVED:-}; do [ "$w" = "$n" ] && exit 0; done
-if grep -qx "$n" <<<"${HELD_LIST:-}"; then echo "millwright: held #$n by=alice wait for the design" >&2; exit 0; fi
-exit "${HELD_RC:-1}"
 SH
 chmod +x "$tmp/bin/industry-millwright"
 export HELD_LOG=$tmp/held.log
@@ -587,113 +582,13 @@ MW_MEMORY=$tmp/prior.db m recall >/dev/null
 check "an older memory gains reviewed_at and keeps its rows" "1 $rows" \
   "$(sqlite3 -separator ' ' "$tmp/prior.db" "select (select count(*) from pragma_table_info('lessons') where name = 'reviewed_at'), (select count(*) from lessons)")"
 
-# The industry sweep, against a stub scripts/factory that answers from
-# $STUB/<factory>.sweep and fails without one.
-mkdir -p "$tmp/stub"
-cat >"$tmp/stub/factory" <<'SH'
-#!/usr/bin/env bash
-n=$(basename "$MW_FACTORY_FILE" .env)
-# stale answers from $STUB/<factory>.stale, nothing without one.
-if [ "$*" = stale ]; then
-  [ -r "$STUB/$n.stale" ] && cat "$STUB/$n.stale"
-  exit "${STALE_RC:-0}"
-fi
-[ "$*" = "status --sweep" ] && [ -r "$STUB/$n.sweep" ] || { [ -z "${SWEEP_ERR:-}" ] || printf '%s\n' "$SWEEP_ERR" >&2; exit 1; }
-cat "$STUB/$n.sweep"
-SH
-chmod +x "$tmp/stub/factory"
-export STUB=$tmp/stub MW_FACTORY_CMD=$tmp/stub/factory
-printf 'health pass\nfree 2\nqueued 1\nstopped 12 2026-01-01T00:00:00Z\n' >"$STUB/f1.sweep"
-printf 'health warn The factory is paused.\nfree 0\nqueued 3\n' >"$STUB/f2.sweep"
-printf 'health pass\nfree 1\nqueued 2\n' >"$STUB/f3.sweep"
-ind() { "$here/industry" "$@"; }
-out=$(ind status)
-check "industry status sweeps the factories of this industry" "f1 f2" "$(cut -d' ' -f1 <<<"$out" | tr '\n' ' ' | sed 's/ $//')"
-check "a stop since the last sweep and a free slot: park idle" "f1 park idle | free 2, queued 1; stopped #12" "$(grep '^f1' <<<"$out")"
-check "a warn health line: health" "f2 health | free 0, queued 3; warn The factory is paused." "$(grep '^f2' <<<"$out")"
-check "each factory's sweep is recorded" 1 \
-  "$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'f2'")"
-check "a stop older than the last sweep is not a park" "f1 idle" "$(ind status | grep '^f1' | cut -d' ' -f1,2,3 | sed 's/ |$//')"
-check "industry status <industry> sweeps that one" "f3 ok | free 1, queued 2" "$(MW_FACTORY='' ind status i2)"
-# A factory a person drained or stopped on purpose: held, with its note, and
-# nothing else, not even the stop and the warn it would have shown.
-cp "$STUB/f2.sweep" "$tmp/f2.sweep"
-swept=$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'f2'")
-printf 'health warn The factory is paused.\nfree 0\nqueued 3\nstopped 9 2099-01-01T00:00:00Z\nheld drained since 2026-11-01T10:00:00Z by tehas: down for the move\n' >"$STUB/f2.sweep"
-check "a held factory prints held and its note, and no health" \
-  "f2 held | drained since 2026-11-01T10:00:00Z by tehas: down for the move" "$(ind status | grep '^f2')"
-check "a held factory is not recorded as swept" "$swept" \
-  "$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'f2'")"
-cp "$tmp/f2.sweep" "$STUB/f2.sweep"
-rm "$STUB/f2.sweep"
-check "a factory that does not answer: unreadable" "f2 unreadable | no status (exit 1)" "$(ind status | grep '^f2')"
-check "and the first line it wrote, without the millwright prefix" "f2 unreadable | no status (exit 1: no status from the factory)" \
-  "$(SWEEP_ERR=$'millwright: no status from the factory\nsecond line' ind status | grep '^f2')"
-check "a refusal after another line is still a refusal" "f2 unreadable | refused: industry-mcp: factory_status: the MCP server refused the request: 403" \
-  "$(SWEEP_ERR=$'warning: x\nindustry-mcp: factory_status: the MCP server refused the request: 403' ind status | grep '^f2')"
-check "an unanswered factory is not recorded as swept" 2 \
-  "$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'f2'")"
-ind status >/dev/null
-check "one factory read is a sweep that ran" 0 $?
-mv "$STUB/f1.sweep" "$STUB/f1.sweep.kept"
-out=$(ind status 2>"$tmp/ind.err")
-check "every factory unreadable exits 1" 1 $?
-check "and each is named" "f1 unreadable|f2 unreadable" "$(cut -d' ' -f1,2 <<<"$out" | tr '\n' '|' | sed 's/|$//')"
-check "and it says none was read" 1 "$(grep -c 'no factory of i1 was read' "$tmp/ind.err")"
-mv "$STUB/f1.sweep.kept" "$STUB/f1.sweep"
-# Read from the health page after the MCP server refused: no stops are seen,
-# so the sweep is said and not recorded.
-printf 'source health-page (mcp refused: 401)\nhealth pass Working on #7.\nfree 0\nwaiting 1\nqueued 3\n' >"$STUB/f2.sweep"
-check "a sweep from the health page says the stops were not read" \
-  "f2 ok | free 0, queued 3; stops not read, health-page (mcp refused: 401)" "$(ind status | grep '^f2')"
-check "and is not recorded as swept" 2 \
-  "$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'f2'")"
-rm "$STUB/f2.sweep"
-echo 'MW_TRAITS="shape=blob"' >>"$tmp/.config/millwright/f3.env"
-out=$(ind status 2>/dev/null)
-check "a broken settings file exits 78" 78 $?
-check "and the rest are still swept" 2 "$(wc -l <<<"$out")"
-sed -i '$d' "$tmp/.config/millwright/f3.env"
-printf 'health pass\nfree 0\nqueued 1\nstopped 12 2099-01-01T00:00:00Z\nstopped 14 2099-01-01T00:00:00Z\n' >"$STUB/f1.sweep"
-echo 'MW_RESERVED="12"' >>"$tmp/.config/millwright/f1.env"
-check "a stop on a reserved issue is not a park" "f1 park | free 0, queued 1; stopped #14" "$(ind status | grep '^f1')"
-check "nor one a person holds on GitHub" "f1 ok | free 0, queued 1" "$(HELD_LIST=14 ind status | grep '^f1')"
-check "a stop whose hold was not read is a park" "f1 park | free 0, queued 1; stopped #14" "$(HELD_RC=2 ind status | grep '^f1')"
+# The industry sweep is industry-millwright's, with Rust tests
+# (crates/millwright/tests/industry.rs). An ask older than MW_STALE_HOURS
+# is what `ask stale` lists, and the sweep reads it from there.
 aid=$(MW_FACTORY=f1 "$here/mw-mem" ask add 14 "split it?")
-check "a stop an open ask holds is not a park" "f1 ok | free 0, queued 1" "$(ind status | grep '^f1')"
-sed -i '$d' "$tmp/.config/millwright/f1.env"
-MW_FACTORY='' ind status >/dev/null 2>&1
-check "industry status with no factory or industry exits 78" 78 $?
-ind >/dev/null 2>&1
-check "industry without a verb exits 64" 64 $?
-# The disk: under the floor is a reason, and every reading is recorded.
-printf 'health pass\nfree 0\nqueued 1\ndisk / 1073741824 107374182400 32212254720\n' >"$STUB/f1.sweep"
-printf 'health pass\nfree 0\nqueued 1\ndisk /srv 53687091200 107374182400 32212254720\ndisk unknown\n' >"$STUB/f2.sweep"
-out=$(ind status)
-check "a file system under the floor: disk" "f1 disk | free 0, queued 1; disk / 1.0 GiB free, floor 30" "$(grep '^f1' <<<"$out")"
-check "above the floor, and a reading missing: named, no reason" "f2 ok | free 0, queued 1; disk unknown" "$(grep '^f2' <<<"$out")"
-check "the sweep records the disk" "/=1073741824" \
-  "$(sqlite3 "$MW_MEMORY" "select value from observations where key = 'disk' and factory = 'f1' order by at desc limit 1")"
-check "an unreadable disk records nothing but what was read" "/srv=53687091200" \
-  "$(sqlite3 "$MW_MEMORY" "select value from observations where key = 'disk' and factory = 'f2' order by at desc limit 1")"
-# Abandoned work: what factory stale names, less the reserved and the asked,
-# and asks as old.
-printf 'health pass\nfree 0\nqueued 1\n' >"$STUB/f1.sweep"
-printf '%s\n' 'stale issue #21 last=2026-01-01T00:00:00Z by=o for=1d0h mw=- t' \
-  'stale pull #40 issue=22 last=2026-01-01T00:00:00Z by=o for=1d0h mw=- draft=yes conflict=yes also=- takeover=yes t' \
-  'stale issue #14 last=2026-01-01T00:00:00Z by=o for=1d0h mw=- held by an ask' \
-  'stale issue #23 last=2026-01-01T00:00:00Z by=o for=1d0h mw=2026-01-01T05:00:00Z acted on' >"$STUB/f1.stale"
-check "a stale ticket: stale, less one the millwright acted on since" "f1 stale | free 0, queued 1; stale #21 #40" "$(ind status | grep '^f1')"
-echo 'MW_RESERVED="22"' >>"$tmp/.config/millwright/f1.env"
-check "a pull request of a reserved issue is not stale work" "f1 stale | free 0, queued 1; stale #21" "$(ind status | grep '^f1')"
-sed -i '$d' "$tmp/.config/millwright/f1.env"
 sqlite3 "$MW_MEMORY" "update asks set at = '2026-01-01T00:00:00Z' where issue = 14"
-check "an ask older than the hours is stale too" "f1 stale | free 0, queued 1; stale #21 #40 ask#$aid" "$(ind status | grep '^f1')"
-check "and mw-mem lists it" "$aid	2026-01-01T00:00	14	split it?	" "$(MW_FACTORY=f1 "$here/mw-mem" ask stale)"
+check "mw-mem lists an ask older than the hours" "$aid	2026-01-01T00:00	14	split it?	" "$(MW_FACTORY=f1 "$here/mw-mem" ask stale)"
 check "a younger ask is not stale" "" "$(MW_FACTORY=f1 MW_STALE_HOURS=720 "$here/mw-mem" ask stale | grep -v 2026-01 || true)"
-rm "$STUB/f1.stale"
-check "no stale ticket: the old ask alone" "f1 stale | free 0, queued 1; stale ask#$aid" "$(ind status | grep '^f1')"
-check "stale unread: named" 1 "$(STALE_RC=2 ind status 2>/dev/null | grep -c '^f1 .*; stale unknown (exit 2)')"
 echo 'MW_STALE_HOURS=0' >>"$tmp/.config/millwright/f1.env"
 MW_FACTORY=f1 "$here/mw-mem" ask open >/dev/null 2>&1
 check "MW_STALE_HOURS of 0 exits 78" 78 $?
@@ -706,37 +601,6 @@ MW_FACTORY=f1 "$here/mw-mem" ask open >/dev/null 2>&1
 check "MW_MERGE_HOURS of 721 exits 78" 78 $?
 sed -i '$d' "$tmp/.config/millwright/f1.env"
 sed -i '$d' "$tmp/.config/millwright/f1.env"
-# Blocked on merges: the line waits on people's merges, so feeding it more
-# only parks another pull request. The counts come from the sweep's own lines;
-# what they mean has Rust tests (crates/millwright/tests/merge.rs).
-# These checks read only the sweep's merge lines, so nothing is left waiting
-# here: an ask the earlier checks kept open is answered first, or its age puts
-# it in the stale window and every line below says `stale` for a reason it
-# never tested.
-for id in $(MW_FACTORY=f1 "$here/mw-mem" ask open | awk -F'\t' '{ print $1 }'); do
-  MW_FACTORY=f1 "$here/mw-mem" ask answer "$id" "answered by the checks above" >/dev/null
-done
-printf 'health pass\nfree 0\nqueued 1\nmerges waiting 3 41,42,43\nmerges merged 0 -\nmerges left 0 -\n' >"$STUB/f1.sweep"
-check "waiting PRs at least the queue, nothing merged: merges" \
-  "f1 merges | free 0, queued 1; 3 wait for a merge, none in the window" "$(ind status | grep '^f1')"
-printf 'health pass\nfree 0\nqueued 4\nmerges waiting 3 41,42,43\nmerges merged 0 -\nmerges left 0 -\n' >"$STUB/f1.sweep"
-check "a queue longer than the wait is not a blocked line: ok" \
-  "f1 ok | free 0, queued 4" "$(ind status | grep '^f1')"
-printf 'health pass\nfree 0\nqueued 1\nmerges waiting 3 41,42,43\nmerges merged 1 44\nmerges left 0 -\n' >"$STUB/f1.sweep"
-check "one merge within the window opens the line again: ok" \
-  "f1 ok | free 0, queued 1" "$(ind status | grep '^f1')"
-printf 'health pass\nfree 0\nqueued 1\nmerges waiting 0 -\nmerges merged 0 -\nmerges left 0 -\n' >"$STUB/f1.sweep"
-check "nothing waiting: ok, and no reason" "f1 ok | free 0, queued 1" "$(ind status | grep '^f1')"
-printf 'health pass\nfree 1\nqueued 0\nmerges waiting 3 41,42,43\nmerges merged 0 -\nmerges left 0 -\n' >"$STUB/f1.sweep"
-check "an empty queue is no queue to block: idle, and no merges reason" \
-  "f1 idle | free 1, queued 0" "$(ind status | grep '^f1')"
-printf 'health pass\nfree 0\nqueued 1\nmerges unknown\n' >"$STUB/f1.sweep"
-check "an adapter that named the read and could not make it: named, no reason" \
-  "f1 ok | free 0, queued 1; merges unknown" "$(ind status | grep '^f1')"
-printf 'health pass\nfree 0\nqueued 1\n' >"$STUB/f1.sweep"
-check "a sweep with no merge line is not read as a blocked line" \
-  "f1 ok | free 0, queued 1" "$(ind status | grep '^f1')"
-sed -i '$d' "$tmp/.config/millwright/f1.env"
 echo 'MW_STALE_HOURS=721' >>"$tmp/.config/millwright/f1.env"
 MW_FACTORY=f1 "$here/mw-mem" ask open >/dev/null 2>&1
 check "MW_STALE_HOURS past a month exits 78" 78 $?
@@ -745,8 +609,6 @@ echo 'MW_MILLWRIGHT_LOGIN="a b"' >>"$tmp/.config/millwright/f1.env"
 MW_FACTORY=f1 "$here/mw-mem" ask open >/dev/null 2>&1
 check "a malformed MW_MILLWRIGHT_LOGIN exits 78" 78 $?
 sed -i '$d' "$tmp/.config/millwright/f1.env"
-
-unset MW_FACTORY_CMD
 
 # The probe itself, on a scratch home: df and du are real, docker is absent.
 mkdir -p "$tmp/phome/tehas/work/p-1/target" "$tmp/nodocker"
@@ -877,30 +739,6 @@ for k in "$tmp/secrets/INDUSTRY_MCP_KEY_M1" "$tmp/mcp.key"; do
   mf status >/dev/null 2>&1
   check "a key file that agrees, ${k##*/}: status is sent" "0 http://m1 $k" "$? $(cat "$MCP_ENV_LOG")"
 done
-# The sweep through the adapter itself, with the chat's environment: another
-# factory's pair exported, which the sweep clears for each factory. A read
-# that gives no status says why in the sweep's own line.
-mkdir -p "$tmp/sweep-mcp"
-w1() { printf '%s\n' MW_INDUSTRY=i9 MW_FACTORY=w1 MW_REPO=o/r MW_ADAPTER=tehas MW_REACH=mcp "$@" >"$tmp/sweep-mcp/w1.env"; }
-sweep() {
-  MW_FACTORY='' MW_CONFIG_DIR=$tmp/sweep-mcp MW_FACTORY_CMD=$here/factory \
-    MW_MCP_URL=http://other MW_MCP_KEY_FILE="$tmp/secrets/INDUSTRY_MCP_KEY_OTHER_F" "$here/industry" status i9 2>/dev/null
-}
-w1 MW_MCP_URL=http://w1
-check "a sweep the adapter stops for a missing setting says which" \
-  "w1 unreadable | no status (exit 78: MW_REACH=mcp needs MW_MCP_KEY_FILE)" "$(sweep)"
-echo key-w1 >"$tmp/secrets/INDUSTRY_MCP_KEY_W1"
-w1 MW_MCP_URL=http://w1 MW_MCP_KEY_FILE="$tmp/secrets/INDUSTRY_MCP_KEY_W1"
-out=$(MCP_REFUSE=401 sweep)
-check "a sweep the server refuses: unreadable with the reason" \
-  "w1 unreadable | refused: industry-mcp: factory_status: the MCP server refused the request: 401 (MW_MCP_URL http://w1, MW_MCP_KEY_FILE INDUSTRY_MCP_KEY_W1)" "$out"
-check "and not no status" 0 "$(grep -c 'no status' <<<"$out")"
-check "a refused factory is not recorded as swept" 0 \
-  "$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'w1'")"
-out=$(MCP_SWEEP=$'health pass\nfree 1\nqueued 2' sweep)
-check "a sweep of a factory that answers is as before" "w1 ok | free 1, queued 2" "${out%%;*}"
-check "and is recorded as swept" 1 \
-  "$(sqlite3 "$MW_MEMORY" "select count(*) from observations where key = 'sweep' and factory = 'w1'")"
 m1 MW_REACH=mcp MW_GRANT=millwright MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key"
 printf '#!/usr/bin/env bash\necho "workshop $*"\n' >"$tmp/bin/industry-workshop"
 chmod +x "$tmp/bin/industry-workshop"
