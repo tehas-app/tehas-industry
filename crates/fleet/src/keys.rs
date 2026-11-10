@@ -7,7 +7,6 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use ring::hmac;
-use ring::rand::{SecureRandom, SystemRandom};
 
 /// The length of a key, in bytes.
 pub const KEY_LEN: usize = 32;
@@ -80,10 +79,7 @@ pub fn init(dir: &Path, industry: &str, repo: Option<&Path>) -> Result<Made, Str
         .create(dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?;
     outside(&file, dir, repo)?;
-    let mut bytes = [0u8; KEY_LEN];
-    SystemRandom::new()
-        .fill(&mut bytes)
-        .map_err(|_| "the system random source failed".to_owned())?;
+    let bytes = web_kit::random::<KEY_LEN>()?;
     let mut out = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)

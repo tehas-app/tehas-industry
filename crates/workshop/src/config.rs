@@ -4,7 +4,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use settings::env_value;
@@ -102,19 +101,7 @@ pub fn loopback(listen: SocketAddr) -> SocketAddr {
 
 /// A secret from its file: readable by its owner only, and not empty. The
 /// error names the file, never what is in it.
-pub fn secret(path: &Path) -> Result<String, String> {
-    let at = path.display();
-    let meta = std::fs::metadata(path).map_err(|e| format!("{at}: {e}"))?;
-    if meta.permissions().mode() & 0o077 != 0 {
-        return Err(format!("{at}: a secret's file must be mode 600"));
-    }
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{at}: {e}"))?;
-    let value = text.trim();
-    if value.is_empty() {
-        return Err(format!("{at}: empty"));
-    }
-    Ok(value.to_owned())
-}
+pub use web_kit::secret;
 
 /// Each sender's key from `secrets`, by the sender's name. A sender with
 /// no file, or with a file anyone but its owner can read, stops the start

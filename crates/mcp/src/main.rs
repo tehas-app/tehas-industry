@@ -27,6 +27,7 @@ use std::time::Duration;
 use mcp::chat::{self, Answer, Chat, ChatError};
 use mcp::{Client, McpError, records, records::Records, verbs};
 use serde_json::{Value, json};
+use web_kit::now;
 
 const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
        industry-mcp status [--json]
@@ -601,13 +602,6 @@ async fn status_sweep(client: &Client) -> Result<Vec<String>, Failure> {
         }
     }
     verbs::sweep(&status, &stopped, &newest).map_err(Failure::Other)
-}
-
-/// Seconds since the epoch.
-fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 fn print_lines(lines: &[String]) {

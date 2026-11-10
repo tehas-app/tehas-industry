@@ -14,6 +14,7 @@ use patrol::record::{self, Scan, Store};
 use patrol::sandbox::{self, Sandbox};
 use patrol::scan::{Options, Report};
 use patrol::{clone, copy, crates, provenance, scan, targets};
+use web_kit::now;
 
 const USAGE: &str =
     "usage: industry-patrol sync [--target OWNER/NAME --clone DIR] [--dir DIR] [--settings DIR]
@@ -209,12 +210,6 @@ fn main() -> ExitCode {
 enum Extra {
     Done(Done),
     Next(BTreeMap<String, PathBuf>),
-}
-
-fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
 }
 
 fn when(t: i64) -> String {

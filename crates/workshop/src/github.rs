@@ -17,9 +17,7 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request};
-use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use queue::pull::{self, Mark};
 use queue::ticket::{self, Hold};
@@ -638,7 +636,7 @@ struct Token {
 
 /// GitHub as the chat's App, through one of its installations.
 pub struct Gh {
-    client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
+    client: Client<web_kit::Https, Full<Bytes>>,
     api: String,
     app_id: u64,
     installation: u64,
@@ -660,11 +658,7 @@ impl fmt::Debug for Gh {
 
 impl Gh {
     pub fn new(app_id: u64, installation: u64, pem: String) -> Gh {
-        let https = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_webpki_roots()
-            .https_or_http()
-            .enable_http1()
-            .build();
+        let https = web_kit::https();
         Gh {
             client: Client::builder(TokioExecutor::new()).build(https),
             api: API.to_owned(),

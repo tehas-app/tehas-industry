@@ -16,7 +16,6 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 factory-api = { path = "../factory-api" }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
-hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12", "webpki-tokio"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 queue = { path = "../queue" }
 regex = "1"
@@ -26,6 +25,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 settings = { path = "../settings" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+web-kit = { path = "../web-kit" }
 
 [dev-dependencies]
 testing = { path = "../testing" }

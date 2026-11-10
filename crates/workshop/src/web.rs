@@ -16,7 +16,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin as StdPin;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::task::{Context, Poll};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::combinators::BoxBody;
@@ -47,6 +47,7 @@ use crate::ticket_chat::{self, Fut, Issues, Setup as TicketSetup};
 use crate::usage::{self, Book, Live, Panel, Usage};
 use crate::watch::Floor;
 use crate::wizard_api;
+use web_kit::now;
 
 /// The largest request body taken: a message or a move is far smaller.
 pub const BODY_MAX: usize = 64 << 10;
@@ -78,12 +79,6 @@ impl Sink for Session {
     fn input(&self, i: Input) {
         Session::input(self, i);
     }
-}
-
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 /// A std mutex's guard, poison or not: every value behind one here is whole
@@ -502,10 +497,7 @@ fn frame_policy(dashboard: &str, wizard: &str) -> String {
 }
 
 fn full(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Response<Out> {
-    let mut r = Response::new(Full::new(body.into()).boxed());
-    *r.status_mut() = status;
-    r.headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+    let mut r = web_kit::reply(status, kind, body).map(BodyExt::boxed);
     r.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     r.headers_mut().insert(
@@ -3448,10 +3440,10 @@ impl App {
     /// The sender whose key `req` carries. Every key is compared, in
     /// constant time, so the time taken says nothing of which one is near.
     fn sender_of(&self, req: &Request<Incoming>) -> Option<&Sender> {
-        let key = bearer(req.headers().get(header::AUTHORIZATION))?;
+        let key = web_kit::bearer(req.headers())?;
         let mut found = None;
         for s in self.senders.get()? {
-            if same_key(s.key.as_bytes(), key.as_bytes()) {
+            if web_kit::same(s.key.as_bytes(), key.as_bytes()) {
                 found.get_or_insert(s);
             }
         }
@@ -3652,22 +3644,6 @@ impl App {
 }
 
 /// The body, or the answer when it is too big or cannot be read.
-/// The key of an `Authorization: Bearer <key>` header.
-fn bearer(header: Option<&HeaderValue>) -> Option<&str> {
-    let key = header?.to_str().ok()?.strip_prefix("Bearer ")?.trim();
-    (!key.is_empty()).then_some(key)
-}
-
-/// Whether two keys are the same, in a time that depends on their lengths
-/// only and not on where they first differ.
-fn same_key(a: &[u8], b: &[u8]) -> bool {
-    let mut diff = u8::from(a.len() != b.len());
-    for i in 0..a.len().max(b.len()) {
-        diff |= a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0);
-    }
-    std::hint::black_box(diff) == 0
-}
-
 async fn read_body(req: Request<Incoming>) -> Result<Bytes, Box<Response<Out>>> {
     let too_big = || refuse(StatusCode::PAYLOAD_TOO_LARGE, "the request is too big");
     let declared = req
@@ -3903,24 +3879,6 @@ mod tests {
 
     const AFAR: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 7));
     const HERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
-
-    #[test]
-    fn a_key_is_the_same_only_when_every_byte_and_the_length_are() {
-        assert!(same_key(b"abc", b"abc"));
-        assert!(!same_key(b"abc", b"abd"));
-        assert!(!same_key(b"abc", b"abcd"));
-        assert!(!same_key(b"abc\0", b"abc"));
-        assert!(!same_key(b"", b"a"));
-    }
-
-    #[test]
-    fn a_bearer_key_is_read_from_its_header_only() {
-        let h = |v: &str| HeaderValue::from_str(v).unwrap();
-        assert_eq!(bearer(Some(&h("Bearer k-1"))), Some("k-1"));
-        assert_eq!(bearer(Some(&h("Bearer "))), None);
-        assert_eq!(bearer(Some(&h("Basic k-1"))), None);
-        assert_eq!(bearer(None), None);
-    }
 
     #[test]
     fn domain_is_the_host_after_its_first_label() {
