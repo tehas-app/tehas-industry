@@ -143,9 +143,16 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
             "industry.toml: [engineer] needs a [workshop]".to_owned(),
         ]);
     }
-    let app_id = s.github.map_or(0, |g| g.app_id);
-    let secrets = a.secrets.clone().unwrap_or_else(|| a.state.join("secrets"));
     let mut problems = Vec::new();
+    // The service has no old secret to fall back on: [github] it is.
+    let app_id = s.github.map_or_else(
+        || {
+            problems.push(settings::NO_GITHUB.to_owned());
+            0
+        },
+        |g| g.app_id,
+    );
+    let secrets = a.secrets.clone().unwrap_or_else(|| a.state.join("secrets"));
     let setups = config::setups(&s, &engineer).unwrap_or_else(|p| {
         problems.extend(p);
         Vec::new()

@@ -5299,20 +5299,39 @@ fn github_section_reads_app_id() {
 }
 
 #[test]
-fn factory_without_github_refused() {
+fn settings_without_github_load_with_a_warning_and_the_app_id_is_asked_at_use() {
     let repo = Repo::new();
     repo.factory("acme-web");
     rewrite_industry(&repo, "[github]\napp_id = 1\n", "");
-    let problems = repo.load().unwrap_err();
-    assert_eq!(problems.len(), 1, "{problems:#?}");
-    assert!(
-        problems[0].contains("[github]") && problems[0].contains("industry github setup"),
-        "{problems:#?}"
+    let s = repo.load().expect("a missing [github] is no load error");
+    assert_eq!(s.github, None);
+    let warn = "industry.toml has no [github]: add [github] app_id (industry github setup); falling back to INDUSTRY_GITHUB_APP_ID";
+    assert_eq!(
+        s.notes.iter().filter(|n| *n == warn).count(),
+        1,
+        "{:#?}",
+        s.notes
     );
-    // No factory, and nothing that acts as the app: nothing to refuse.
+    // The old secret stands in; with neither, the refusal names the setup.
+    assert_eq!(settings::app_id(&s, "INDUSTRY_GITHUB_APP_ID=77\n"), Ok(77));
+    for none in [
+        "",
+        "INDUSTRY_GITHUB_APP_ID=0\n",
+        "INDUSTRY_GITHUB_APP_ID=x\n",
+    ] {
+        let e = settings::app_id(&s, none).unwrap_err();
+        assert!(e.contains("industry github setup"), "{e}");
+    }
+    // [github] wins over the secret.
+    let with = Repo::new();
+    assert_eq!(
+        settings::app_id(&with.load().unwrap(), "INDUSTRY_GITHUB_APP_ID=77\n"),
+        Ok(1)
+    );
+    // No factory, and nothing that acts as the app: nothing to say.
     let bare = Repo::new();
     rewrite_industry(&bare, "[github]\napp_id = 1\n", "");
-    assert_eq!(bare.load().unwrap().github, None);
+    assert!(bare.load().unwrap().notes.iter().all(|n| n != warn));
 }
 
 /// A koala-shaped industry: the per-role apps' settings from before the one
@@ -5508,9 +5527,14 @@ fn foreman_is_read_as_workshop_with_a_note() {
         lines.iter().any(|l| l.starts_with("[workshop] app_id ")),
         "{lines:?}"
     );
-    // A [foreman]-only industry still has its [github] checked.
+    // A [foreman]-only industry without [github] loads, and says so.
     rewrite_industry(&repo, "[github]\napp_id = 1\n", "");
-    refused(&repo, "industry github setup");
+    let s = repo.load().unwrap();
+    assert!(
+        s.notes.iter().any(|n| n.contains("has no [github]")),
+        "{:#?}",
+        s.notes
+    );
 }
 
 #[test]

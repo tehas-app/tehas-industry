@@ -1833,10 +1833,7 @@ pub fn create<R: Runner>(
     let (bridge, _) = settings_phase::bridge(s).map_err(Stop::Settings)?;
     let settings::Backend::Incus { image, .. } = &s.backend;
     let tokens = create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
-    let app_id = s
-        .github
-        .map(|g| g.app_id)
-        .ok_or_else(|| Stop::Settings("industry.toml has no [github]".to_owned()))?;
+    let app_id = settings::app_id(s, &tokens).map_err(Stop::Settings)?;
     let secret_files = workshop_secrets(&tokens, app_id, chat, s.wizard.is_some(), say)?;
     gate_user(r)?;
     let node = node_tarball(std::env::consts::ARCH).ok_or_else(|| {

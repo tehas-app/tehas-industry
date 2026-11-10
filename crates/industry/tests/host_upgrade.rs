@@ -417,6 +417,12 @@ fn without_github_the_old_app_id_secret_stands_in_and_warns_once() {
         0,
         &format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets()),
     );
+    // What the new release's `settings check` does is `settings::load` of
+    // the directory: it must accept settings that lack `[github]`, or this
+    // upgrade can never run on a host that has none yet.
+    let checked = settings::load(&l.settings());
+    assert!(checked.is_ok(), "{:?}", checked.err());
+    h.answer_containing("/new/industry settings check", 0, "");
     let mut said = Vec::new();
     run(&h, &l, Some("v9.0.0"), false, signed, &mut |s: &str| {
         said.push(s.to_owned());
@@ -440,7 +446,7 @@ fn without_github_and_without_the_old_id_the_upgrade_is_refused() {
     let (r, l, h) = host();
     without_github(&l);
     let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
-    assert!(e.contains("[github]"), "{e}");
+    assert!(e.contains("industry github setup"), "{e}");
     assert!(!h.ran("gh "), "{:#?}", h.calls.borrow());
     std::fs::remove_dir_all(r).unwrap();
 }

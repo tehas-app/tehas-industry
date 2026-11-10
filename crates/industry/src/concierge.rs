@@ -634,14 +634,9 @@ pub fn create<R: Runner>(
     let secret_files = service_secrets(&tokens, c)?;
     // The factories' label is made as the industry's app, from here: the
     // key stays on the host and never goes into the container.
-    let app = s
-        .github
-        .ok_or_else(|| Stop::Settings("industry.toml has no [github]".to_owned()))
-        .and_then(|g| {
-            settings::app_key(&tokens)
-                .and_then(|key| github_app::App::from(g.app_id, &key))
-                .map_err(Stop::Settings)
-        })?;
+    let app = settings::app_id(s, &tokens)
+        .and_then(|id| github_app::App::from(id, &settings::app_key(&tokens)?))
+        .map_err(Stop::Settings)?;
     let (bridge, _) = settings_phase::bridge(s).map_err(Stop::Settings)?;
     let address = concierge_address(bridge);
     let bin = l.bin();
