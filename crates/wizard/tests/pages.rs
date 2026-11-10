@@ -120,9 +120,12 @@ async fn the_page_is_served_with_its_files_and_no_inline_code() {
     );
     assert!(!csp.contains("unsafe-inline"), "{csp}");
     let html = &page.text;
-    // One script and one stylesheet, both from here, and nothing inline.
-    assert_eq!(html.matches("<script").count(), 1);
-    assert!(html.contains("<script src=\"/assets/wizard.js\" defer></script>"));
+    // Two scripts, the shared stream reader first, and one stylesheet, all
+    // from here, and nothing inline.
+    assert_eq!(html.matches("<script").count(), 2);
+    assert!(html.contains(
+        "<script src=\"/assets/stream.js\" defer></script>\n<script src=\"/assets/wizard.js\" defer></script>"
+    ));
     assert!(html.contains("<link rel=\"stylesheet\" href=\"/assets/wizard.css\">"));
     assert!(!html.contains("<style"));
     assert!(!html.contains(" style="));
@@ -136,9 +139,17 @@ async fn the_page_is_served_with_its_files_and_no_inline_code() {
     assert!(!handler, "an inline handler");
     let js = s.get("/assets/wizard.js").await;
     assert_eq!(js.headers["content-type"], "text/javascript; charset=utf-8");
+    let stream = s.get("/assets/stream.js").await;
+    assert_eq!(
+        stream.headers["content-type"],
+        "text/javascript; charset=utf-8"
+    );
+    // The one stream reader, the ticket page's, and no copy of it here.
+    assert_eq!(stream.text, include_str!("../../workshop/assets/stream.js"));
+    assert!(js.text.contains("Stream.read(") && !js.text.contains("getReader("));
     let css = s.get("/assets/wizard.css").await;
     assert_eq!(css.headers["content-type"], "text/css; charset=utf-8");
-    for a in [&js, &css] {
+    for a in [&js, &stream, &css] {
         assert_eq!(a.headers["x-content-type-options"], "nosniff");
         assert_eq!(a.headers["cache-control"], "no-cache");
     }
