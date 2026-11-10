@@ -1,10 +1,13 @@
-# cargo-deny settings. Only the advisories check is used: the crates in
-# Cargo.lock against the RustSec advisory database, run by
+# cargo-deny settings. The advisories check runs the crates in Cargo.lock
+# against the RustSec advisory database, from
 # .github/workflows/advisories.yml on every pull request and on main.
+# The bans, licenses and sources checks below need no network; that
+# workflow does not run them yet.
 #
 # Locally, with cargo-deny at the version the workflow pins:
 #
 #   cargo deny --locked check -W unmaintained advisories
+#   cargo deny --locked check bans licenses sources
 #
 # It fetches the database first. It stops when its copy is older than 90
 # days and it cannot fetch a newer one.
@@ -22,3 +25,44 @@ unsound = "all"
 # says why it does not apply here and the date to look at it again, e.g.
 #   { id = "RUSTSEC-0000-0000", reason = "only the server side is affected; look again 2027-01-01" },
 ignore = []
+
+[bans]
+# Two versions of one crate come in through dependencies we do not control;
+# warn so they show, without failing on them.
+multiple-versions = "warn"
+# A wildcard version takes whatever is newest, which --locked cannot pin
+# for a new dependency. Path dependencies inside the workspace are allowed.
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = []
+
+[licenses]
+# Only these licences may come in. A crate that needs another one is a
+# decision for the owner: add its licence here in a pull request that says
+# which crate brings it.
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.9
+
+[licenses.private]
+# The workspace's own crates are UNLICENSED and never published.
+ignore = true
+
+[sources]
+# Crates come from crates.io only: no other registry and no git
+# dependency, so every crate is one cargo can check against Cargo.lock.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
