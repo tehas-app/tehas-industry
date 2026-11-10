@@ -138,6 +138,8 @@ const SCRIPT: &str = include_str!("../assets/wizard.js");
 /// The stream reader the ticket page shares, kept with the workshop's assets
 /// so there is one copy.
 const STREAM: &str = include_str!("../../workshop/assets/stream.js");
+/// The helpers every page script shares, kept with the workshop's assets too.
+const KIT: &str = include_str!("../../workshop/assets/kit.js");
 const STYLE: &str = include_str!("../assets/wizard.css");
 
 /// `s` as it may stand in an HTML attribute.
@@ -431,6 +433,9 @@ impl<M: Model + 'static> App<M> {
             },
             ["assets", "wizard.js"] if method == Method::GET => {
                 asset("text/javascript; charset=utf-8", SCRIPT)
+            }
+            ["assets", "kit.js"] if method == Method::GET => {
+                asset("text/javascript; charset=utf-8", KIT)
             }
             ["assets", "stream.js"] if method == Method::GET => {
                 asset("text/javascript; charset=utf-8", STREAM)
