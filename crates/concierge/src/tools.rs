@@ -14,9 +14,9 @@ use settings::Limits;
 
 use crate::github::clean_words;
 use crate::limits::READ_MIN_BYTES;
-use crate::model::Call;
 use crate::reach::Facts;
 use crate::store::{Kind, Store};
+use model_client::Call;
 
 const ISSUE_MAX: u64 = 999_999_999;
 /// Shows the visitor a card that opens the ticket wizard for this factory.

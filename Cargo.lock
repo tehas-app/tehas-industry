@@ -136,6 +136,7 @@ dependencies = [
  "hyper-rustls",
  "hyper-util",
  "mcp",
+ "model-client",
  "ring",
  "rusqlite",
  "serde",
@@ -296,11 +297,12 @@ dependencies = [
  "bytes",
  "chrono",
  "github-app",
+ "github-client",
  "http-body-util",
  "hyper",
- "hyper-rustls",
  "hyper-util",
  "mcp",
+ "model-client",
  "queue",
  "rubrics",
  "rusqlite",
@@ -309,7 +311,6 @@ dependencies = [
  "settings",
  "testing",
  "tokio",
- "workshop",
 ]
 
 [[package]]
@@ -490,6 +491,21 @@ dependencies = [
  "base64",
  "ring",
  "serde_json",
+]
+
+[[package]]
+name = "github-client"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "bytes",
+ "github-app",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -755,13 +771,9 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 name = "millwright"
 version = "0.1.0"
 dependencies = [
- "bytes",
  "chrono",
  "factory-api",
- "http-body-util",
- "hyper",
- "hyper-rustls",
- "hyper-util",
+ "model-client",
  "queue",
  "regex",
  "rubrics",
@@ -788,6 +800,19 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "model-client"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1628,6 +1653,7 @@ dependencies = [
  "hyper",
  "hyper-rustls",
  "hyper-util",
+ "model-client",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1643,15 +1669,16 @@ dependencies = [
  "base64",
  "bytes",
  "chrono",
- "concierge",
  "factory-api",
  "github-app",
+ "github-client",
  "http-body-util",
  "hyper",
  "hyper-rustls",
  "hyper-util",
  "mcp",
  "millwright",
+ "model-client",
  "queue",
  "rusqlite",
  "serde",

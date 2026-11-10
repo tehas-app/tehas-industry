@@ -15,12 +15,12 @@ use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
-use concierge::model::Model;
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Body, Frame};
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
+use model_client::Model;
 use serde_json::{Value, json};
 use settings::WizardLimits;
 use tokio::sync::mpsc;
@@ -138,6 +138,8 @@ const SCRIPT: &str = include_str!("../assets/wizard.js");
 /// The stream reader the ticket page shares, kept with the workshop's assets
 /// so there is one copy.
 const STREAM: &str = include_str!("../../workshop/assets/stream.js");
+/// The helpers every page script shares, kept with the workshop's assets too.
+const KIT: &str = include_str!("../../workshop/assets/kit.js");
 const STYLE: &str = include_str!("../assets/wizard.css");
 
 /// `s` as it may stand in an HTML attribute.
@@ -431,6 +433,9 @@ impl<M: Model + 'static> App<M> {
             },
             ["assets", "wizard.js"] if method == Method::GET => {
                 asset("text/javascript; charset=utf-8", SCRIPT)
+            }
+            ["assets", "kit.js"] if method == Method::GET => {
+                asset("text/javascript; charset=utf-8", KIT)
             }
             ["assets", "stream.js"] if method == Method::GET => {
                 asset("text/javascript; charset=utf-8", STREAM)

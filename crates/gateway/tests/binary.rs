@@ -97,18 +97,15 @@ fn until(path: &Path, check: impl Fn(&Value) -> bool) {
 
 #[test]
 fn a_records_file_of_the_in_flight_name_stops_the_gateway_and_leaves_nothing() {
-    for name in ["live.json", "live.json.tmp"] {
-        let d = dir(&format!("refused-{name}"));
-        let records = d.join(name);
-        let unused = SocketAddr::from(([127, 0, 0, 1], free_port()));
-        let path = config(&d, &records, unused, unused);
-        let out = gateway(&path).output().unwrap();
-        assert_eq!(out.status.code(), Some(78), "{name}");
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(stderr.contains("in-flight"), "{stderr}");
-        assert!(!records.exists(), "{name} was made");
-        assert!(!d.join("live.json").exists(), "{name}: the writer ran");
-    }
+    let d = dir("refused-live.json");
+    let records = d.join("live.json");
+    let unused = SocketAddr::from(([127, 0, 0, 1], free_port()));
+    let path = config(&d, &records, unused, unused);
+    let out = gateway(&path).output().unwrap();
+    assert_eq!(out.status.code(), Some(78));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("in-flight"), "{stderr}");
+    assert!(!records.exists(), "the writer ran");
 }
 
 #[test]

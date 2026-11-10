@@ -33,13 +33,13 @@ fn who(login: &str, can_read: bool, can_file: bool, visibility: &str) -> Value {
     json!({"login": login, "can_read": can_read, "can_file": can_file, "visibility": visibility})
 }
 
-fn world_with(limits: WizardLimits, answers: Vec<concierge::model::Answer>) -> World {
+fn world_with(limits: WizardLimits, answers: Vec<model_client::Answer>) -> World {
     world_gated(limits, answers, None)
 }
 
 fn world_gated(
     limits: WizardLimits,
-    answers: Vec<concierge::model::Answer>,
+    answers: Vec<model_client::Answer>,
     gate: Option<Arc<tokio::sync::Semaphore>>,
 ) -> World {
     let dir = testing::TestDir::new("wizard-web");
@@ -75,7 +75,7 @@ fn world_gated(
     }
 }
 
-fn world(answers: Vec<concierge::model::Answer>) -> World {
+fn world(answers: Vec<model_client::Answer>) -> World {
     world_with(WizardLimits::default(), answers)
 }
 
@@ -151,7 +151,7 @@ impl World {
 }
 
 /// A talk that matches, shapes and proposes.
-fn talk() -> Vec<concierge::model::Answer> {
+fn talk() -> Vec<model_client::Answer> {
     vec![
         calls(vec![
             memory_call(),
