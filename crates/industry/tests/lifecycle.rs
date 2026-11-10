@@ -1038,14 +1038,23 @@ fn upgradable(from: &str, to: &str) -> Fake {
     f.answer("tehas@a drain", &[drain_answer(&[])]);
     f.answer("incus exec a -- id -u tehas", &[out(0, "1001\n", "")]);
     f.answer("incus exec a -- id -g tehas", &[out(0, "1001\n", "")]);
-    // No newer release than any test's factory.toml, unless a test says so.
-    f.answer("curl", &[latest("v0.0.1")]);
+    // Not behind, unless a test says so.
+    f.answer(
+        "tehas@a status --json",
+        &[versions(from, from, Some(false))],
+    );
     f
 }
 
-/// GitHub's latest release, as `curl` prints it.
-fn latest(tag: &str) -> Output {
-    out(0, &json!({"tag_name": tag, "draft": false}).to_string(), "")
+/// `tehas status --json` with `versions.platform`: the release the factory
+/// runs, the newest one it knows of, and whether it is behind.
+fn versions(release: &str, latest: &str, behind: Option<bool>) -> Output {
+    let mut v: Value = serde_json::from_str(STATUS).unwrap();
+    v["versions"] = json!({
+        "platform": {"release": release, "latest": latest, "behind": behind},
+        "rukas": {}
+    });
+    out(0, &v.to_string(), "")
 }
 
 async fn run_upgrade(f: &Fake, d: &Dirs) -> (Result<(), Stop>, Vec<String>) {
@@ -1961,28 +1970,25 @@ fn an_uncommitted_factory_toml_exits_78_and_writes_nothing() {
 async fn upgrade_without_a_tag_moves_a_release_factory_to_the_newest_release() {
     let d = Dirs::release("v0.8.0");
     let f = upgradable("v0.8.0", "v0.9.0");
-    f.answer("curl", &[latest("v0.9.0")]);
+    f.answer(
+        "tehas@a status --json",
+        &[versions("v0.8.0", "v0.9.0", Some(true))],
+    );
     let (r, said) = run_upgrade(&f, &d).await;
     r.unwrap();
     assert_eq!(d.factory(), factory_toml("v0.9.0"), "bumped as --tag does");
     in_order(
         &f.calls(),
         &[
-            "curl -fsS",
+            "tehas@a status --json",
             "git -C ",
             "tehas@a drain --wait",
             "tehas update --to v0.9.0",
         ],
     );
+    assert!(!f.ran("curl"), "the factory names its newest release");
     assert!(
-        f.calls()
-            .iter()
-            .any(|c| c.ends_with("repos/tehas-app/tehas/releases/latest")),
-        "{:#?}",
-        f.calls()
-    );
-    assert!(
-        said.contains(&"v0.9.0 is the newest release of tehas-app/tehas".to_owned()),
+        said.contains(&"the factory says v0.9.0 is the newest release".to_owned()),
         "{said:?}"
     );
     assert!(
@@ -1992,31 +1998,73 @@ async fn upgrade_without_a_tag_moves_a_release_factory_to_the_newest_release() {
 }
 
 #[tokio::test]
-async fn upgrade_without_a_tag_keeps_a_factory_toml_ahead_of_the_newest_release() {
+async fn upgrade_without_a_tag_keeps_a_factory_toml_the_factory_does_not_run() {
+    // A release candidate in the file, and the factory still on the release
+    // before it, which says it is behind an older one.
     let d = Dirs::release("v0.9.0-rc.1");
     let f = upgradable("v0.8.0", "v0.9.0-rc.1");
-    f.answer("curl", &[latest("v0.8.0")]);
-    let (r, _) = run_upgrade(&f, &d).await;
+    f.answer(
+        "tehas@a status --json",
+        &[versions("v0.8.0", "v0.8.1", Some(true))],
+    );
+    let (r, said) = run_upgrade(&f, &d).await;
     r.unwrap();
     assert_eq!(d.factory(), factory_toml("v0.9.0-rc.1"));
-    assert!(f.ran("tehas@a drain --wait"));
+    assert!(
+        f.calls()
+            .iter()
+            .any(|c| c.ends_with("tehas update --to v0.9.0-rc.1")),
+        "{:#?}",
+        f.calls()
+    );
+    assert!(
+        !said.iter().any(|l| l.contains("newest release")),
+        "{said:?}"
+    );
+}
+
+#[tokio::test]
+async fn upgrade_without_a_tag_of_a_factory_that_is_not_behind_moves_nothing_in_the_file() {
+    let d = Dirs::release("v0.9.0");
+    let f = upgradable("v0.9.0", "v0.9.0");
+    let (r, _) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    assert_eq!(d.factory(), factory_toml("v0.9.0"));
+    assert!(!f.ran("git -C "), "no bump, so no check of the checkout");
 }
 
 #[tokio::test]
 async fn upgrade_that_cannot_find_the_newest_release_stops_before_the_machine() {
-    let d = Dirs::release("v0.8.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
-    f.answer("curl", &[out(22, "", "curl: (22) 404")]);
-    let (r, _) = run_upgrade(&f, &d).await;
-    let (code, e) = outcome(r);
-    assert_eq!(code, 1);
-    assert!(e.contains("Pass --tag"), "{e}");
-    assert_eq!(d.factory(), factory_toml("v0.8.0"));
-    assert!(
-        !f.calls().iter().any(|c| c.starts_with("tehas@a")),
-        "{:#?}",
-        f.calls()
-    );
+    let mut no_versions: Value = serde_json::from_str(STATUS).unwrap();
+    no_versions.as_object_mut().unwrap().remove("versions");
+    let cases = [
+        ("unreadable", out(1, "", "tehas: no")),
+        ("no versions", out(0, &no_versions.to_string(), "")),
+        ("behind unknown", versions("v0.8.0", "v0.9.0", None)),
+        ("no latest", {
+            let mut v: Value = serde_json::from_str(STATUS).unwrap();
+            v["versions"] = json!({"platform": {"release": "v0.8.0", "behind": true}});
+            out(0, &v.to_string(), "")
+        }),
+        ("latest not a tag", versions("v0.8.0", "main", Some(true))),
+    ];
+    for (case, answer) in cases {
+        let d = Dirs::release("v0.8.0");
+        let f = upgradable("v0.8.0", "v0.9.0");
+        f.answer("tehas@a status --json", &[answer]);
+        let (r, _) = run_upgrade(&f, &d).await;
+        let (code, e) = outcome(r);
+        assert_eq!(code, 1, "{case}");
+        assert!(e.contains("Pass --tag"), "{case}: {e}");
+        assert_eq!(d.factory(), factory_toml("v0.8.0"), "{case}");
+        assert!(
+            !f.calls()
+                .iter()
+                .any(|c| c.starts_with("tehas@a") && !c.starts_with("tehas@a status")),
+            "{case}: {:#?}",
+            f.calls()
+        );
+    }
 }
 
 #[tokio::test]
@@ -2025,20 +2073,8 @@ async fn upgrade_with_a_tag_asks_no_one_for_the_newest_release() {
     let f = upgradable("v0.8.0", "v0.9.0");
     let (r, _) = run_tag(&f, &d, "v0.9.0").await;
     r.unwrap();
+    assert!(!f.ran("tehas@a status --json"));
     assert!(!f.ran("curl"));
-}
-
-#[test]
-fn newer_orders_release_tags() {
-    use industry::lifecycle::newer;
-    assert!(newer("v0.24.3", "v0.24.2"));
-    assert!(newer("v0.10.0", "v0.9.9"));
-    assert!(newer("v0.9.0", "v0.9.0-rc.1"));
-    assert!(!newer("v0.9.0-rc.1", "v0.9.0"));
-    assert!(!newer("v0.9.0", "v0.9.0"));
-    assert!(!newer("v0.8.0", "v0.9.0-rc.1"));
-    assert!(!newer("latest", "v0.1.0"));
-    assert!(!newer("v1.2", "v0.1.0"));
 }
 
 // --- A factory's keys are read before it is touched (AGENTS.md rule 2) --------

@@ -847,9 +847,18 @@ fn the_release_is_downloaded_with_the_bots_token_in_the_environment_and_its_inst
         without[0].env.is_empty(),
         "gh's own login when there is no token"
     );
-    assert!(
-        RELEASE_KEY.starts_with("untrusted comment: minisign public key FE1F47199BDF1A8A\n"),
-        "tehas's release key, by its fingerprint"
+}
+
+/// The key comes from the pull step, so a pull that brings another key fails
+/// here: a new signing key is a person's decision, never a side effect of
+/// moving the pinned tag.
+#[test]
+fn the_release_key_from_the_pull_step_is_pinned() {
+    assert_eq!(
+        RELEASE_KEY,
+        "untrusted comment: minisign public key FE1F47199BDF1A8A\n\
+         RWSKGt+bGUcf/pFFK6N3AH4IsoKXMavxd+h5Es5pIZiM9H87h949SG12\n",
+        "tehas's release key"
     );
 }
 

@@ -61,9 +61,9 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   install.sh --check does not pass, the release's
                   bootstrap.sh user runs before it is checked again. Safe
                   to run again
-  factory upgrade move the factory to the newest release, or to the tag in
-                  its factory.toml when that is newer or the factory is from
-                  a checkout: drain, factory archive when industry.toml has
+  factory upgrade move the factory to the newest release it names when it
+                  runs the tag in its factory.toml and says it is behind, or
+                  else to that tag: drain, factory archive when industry.toml has
                   [archive] (a run that fails stops the upgrade before the
                   move), tehas update --to that tag (or a checkout at it put
                   in place), install again, check the tag, undrain. A factory drained before stays drained, and
