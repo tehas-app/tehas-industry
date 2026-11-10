@@ -80,7 +80,7 @@ const STATUS_SH: &str =
 const PACKAGES: [&str; 2] = ["git", "ca-certificates"];
 const HAS_GIT: &str = "command -v git";
 /// What a factory's `tehas api --json` must list for its panel.
-pub const FEATURE: &str = "panels";
+pub use factory_api::PANELS as FEATURE;
 /// The panel's id, label and path (plan part 8). The id is not the
 /// concierge's, and tehas keeps at most four.
 pub const PANEL: &str = "ticket";
