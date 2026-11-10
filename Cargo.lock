@@ -781,6 +781,7 @@ dependencies = [
  "hyper-util",
  "queue",
  "regex",
+ "rubrics",
  "rusqlite",
  "serde",
  "serde_json",
