@@ -907,11 +907,10 @@ pub fn machine_extra_steps(
 }
 
 /// The key every tehas release is signed with: tehas `host/release/minisign.pub`,
-/// the one its installer carries. The installer checks the tarball with it;
-/// industry checks the installer. Never a key from the download.
-pub const RELEASE_KEY: &str = "untrusted comment: minisign public key FE1F47199BDF1A8A
-RWSKGt+bGUcf/pFFK6N3AH4IsoKXMavxd+h5Es5pIZiM9H87h949SG12
-";
+/// the one its installer carries, as the pull step took it from the pinned
+/// release (`cargo xtask tehas pull`). The installer checks the tarball with
+/// it; industry checks the installer. Never a key from the download.
+pub const RELEASE_KEY: &str = include_str!("../../../vendor/tehas/host/release/minisign.pub");
 
 /// Where the release's files go on the machine, for the installer's `--from`.
 pub const RELEASE_DIR: &str = "/var/tmp/tehas-release";
@@ -2197,37 +2196,23 @@ pub fn with_mcp(
     Ok(out)
 }
 
-/// The first tehas release that reads [`INDUSTRY_VERSION`]: from it on, the
-/// factory's health and footer name the industry that runs it.
-pub const READS_INDUSTRY_VERSION: &str = "v0.25.0";
-
 /// The name in the factory's `~/.config/tehas/env` that tells it which
-/// industry runs it.
+/// industry runs it. Every supported tehas ([`factory_api::LOWEST`]) reads
+/// it: the factory's health and footer name the industry that runs it.
 pub const INDUSTRY_VERSION: &str = "TEHAS_INDUSTRY_VERSION";
 
-/// Whether a factory at `tag` reads [`INDUSTRY_VERSION`]. A tag that is no
-/// release, such as a branch of a checkout, is taken as one that does not:
-/// the name is then left out, and the factory works as before.
-pub fn reads_industry_version(tag: &str) -> bool {
-    tag == READS_INDUSTRY_VERSION || crate::lifecycle::newer(tag, READS_INDUSTRY_VERSION)
-}
-
-/// `tokens` with industry's `version` for a factory at `tag`: a line of the
-/// secrets that sets [`INDUSTRY_VERSION`] is left out, and industry's own is
-/// added when the factory's tehas reads it. An older tehas is given nothing
-/// new in its settings.
-pub fn with_industry_version(tokens: &str, tag: &str, version: &str) -> String {
+/// `tokens` with industry's `version`: a line of the secrets that sets
+/// [`INDUSTRY_VERSION`] is left out, and industry's own is added.
+pub fn with_industry_version(tokens: &str, version: &str) -> String {
     let mut out: String = tokens
         .lines()
         .filter(|l| sets(l) != Some(INDUSTRY_VERSION))
         .map(|l| format!("{l}\n"))
         .collect();
-    if reads_industry_version(tag) {
-        out.push_str(&format!(
-            "# Set by industry: the industry that runs this factory.\n\
-             {INDUSTRY_VERSION}=v{version}\n"
-        ));
-    }
+    out.push_str(&format!(
+        "# Set by industry: the industry that runs this factory.\n\
+         {INDUSTRY_VERSION}=v{version}\n"
+    ));
     out
 }
 
@@ -2440,7 +2425,7 @@ pub fn install<R: Runner>(
     if mcp {
         tokens = with_mcp(&tokens, &all_tokens, name, chat, concierge)?;
     }
-    let tokens = with_industry_version(&tokens, &f.tag, crate::host::release::version());
+    let tokens = with_industry_version(&tokens, crate::host::release::version());
     let instance_files = instance_files(f, via_gateway);
     let m = Machine {
         name,

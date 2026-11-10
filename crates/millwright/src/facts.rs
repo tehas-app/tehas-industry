@@ -13,20 +13,13 @@ use crate::comment;
 use crate::hold;
 use crate::marker::{self, Action, Park};
 
-pub const PARKED: &str = "needs-human-attention";
-pub const READY: &str = "tehas:ready";
 /// A person's ask for a refining session: an approval too, of the request as
 /// it reads then (owner decision of 2026-11-01).
-pub const REFINE: &str = "tehas:refine";
-pub const ESCALATED: &str = "tehas:millwright-escalated";
+pub use queue::ticket::label::REFINE;
+pub use queue::ticket::label::{ESCALATED, NEEDS_PERSON as PARKED, READY};
+use queue::ticket::label::{PLAN, PLANNING, RUNNING};
 /// A cycle or a planning session owns the issue, or a start is asked for.
-pub const BUSY: [&str; 5] = [
-    "tehas:running",
-    "tehas:ready",
-    "tehas:plan",
-    "tehas:planning",
-    "tehas:refine",
-];
+pub const BUSY: [&str; 5] = [RUNNING, READY, PLAN, PLANNING, REFINE];
 
 /// The factory, as millwright deals with it.
 #[derive(Clone, Debug)]

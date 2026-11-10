@@ -5,9 +5,7 @@
 
 use std::collections::BTreeSet;
 
-const RUNNING: &str = "tehas:running";
-const REFRESHING: &str = "tehas:refreshing";
-const NEEDS_PERSON: &str = "needs-human-attention";
+use crate::ticket::label::{NEEDS_PERSON, REFRESHING, RUNNING};
 
 const WIP: &str = "WIP: ";
 const HALT: &str = "HALT: ";

@@ -46,9 +46,15 @@ never name it or quote its runs in a public repository.
   pull request, and update tehas-e2e in a pull request of its own.
 - Adopt a new tehas release (`industry factory upgrade`, a settings change)
   only once tehas-e2e is green with that release in its manifest.
-- The samples under `crates/factory-api/tests/fixtures/tehas/` stay the
-  check of the same seam on every pull request here. Keep `SOURCE` naming
-  the tehas tag or commit they were copied from.
+- The factory's files come into this repository one way only: `cargo xtask
+  tehas pull <tag>` writes them to `vendor/tehas/` with a manifest naming
+  the tag. Never edit that folder by hand. The tests read the samples there,
+  so they stay the check of the same seam on every pull request here, and
+  the gate fails when a vendored file differs from its manifest.
+- The panel, history and freeze examples under
+  `crates/factory-api/tests/fixtures/tehas/` have no tehas sample yet. Keep
+  `SOURCE` naming the tehas tag or commit they were copied from, and move
+  each to the pull step when tehas ships its sample.
 
 ## Style
 

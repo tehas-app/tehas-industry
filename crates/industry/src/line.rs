@@ -4,19 +4,11 @@
 //! it. `industry status --line` prints them as one table.
 
 use queue::line::{Column, Record};
-use serde::{Deserialize, Serialize};
 use settings::Settings;
+pub use wire::line::Line;
 
 use crate::liveness::Probe;
 use crate::workshop::STATE;
-
-/// One factory's latest record as the loop read it, or why it has none.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Line {
-    pub factory: String,
-    pub record: Option<Record>,
-    pub problem: Option<String>,
-}
 
 /// Where the workshop keeps the latest record of `factory`, in its container.
 pub fn record_path(factory: &str) -> String {

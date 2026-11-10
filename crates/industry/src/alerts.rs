@@ -21,7 +21,9 @@ use chrono::{DateTime, SecondsFormat};
 use decision::Seconds;
 use factory_api::Status;
 use futures_util::future::join_all;
+use queue::ticket::label::PAUSE;
 use serde::{Deserialize, Serialize};
+pub use wire::alerts::{Alert, Kind};
 
 use crate::backend::Output;
 use crate::tick::Memory;
@@ -33,46 +35,6 @@ pub const RESTARTS: usize = 3;
 pub const RESTART_WINDOW: Seconds = 6 * 3600;
 /// Where the alerts are written, under the factory's tehas home.
 pub const FILE: &str = "state/industry/alerts.json";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Kind {
-    Paused,
-    Frozen,
-    HeldByOne,
-    Liveness,
-}
-
-impl Kind {
-    /// The kind as the file and the journal name it.
-    pub fn word(self) -> &'static str {
-        match self {
-            Kind::Paused => "paused",
-            Kind::Frozen => "frozen",
-            Kind::HeldByOne => "held-by-one",
-            Kind::Liveness => "liveness",
-        }
-    }
-}
-
-/// One alert: its kind, since when its condition holds (seconds since the
-/// epoch), what it says for a person, and where to look.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Alert {
-    pub kind: Kind,
-    pub since: Seconds,
-    pub text: String,
-    pub link: String,
-}
-
-impl Alert {
-    /// Two alerts are the same alert when they are of one kind and point at
-    /// one place: a factory can be held by two tickets at once, each its own
-    /// alert, while its text may change from turn to turn (how much waits).
-    fn key(&self) -> (Kind, &str) {
-        (self.kind, &self.link)
-    }
-}
 
 /// The cycle that alone fills the factory's slice, and since when.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,15 +118,13 @@ fn stopped(status: &Status, name: &str) -> Option<(String, String)> {
     if p.local || p.label {
         let reason = said("pause").unwrap_or_else(|| match (p.local, p.label) {
             (true, false) => "paused by tehas pause on the factory".to_owned(),
-            (false, true) => "paused by tehas:pause on the control issue".to_owned(),
-            _ => "paused by tehas pause and by tehas:pause on the control issue".to_owned(),
+            (false, true) => format!("paused by {PAUSE} on the control issue"),
+            _ => format!("paused by tehas pause and by {PAUSE} on the control issue"),
         });
         let end = match (p.local, p.label) {
             (true, false) => "tehas resume on the factory".to_owned(),
-            (false, true) => "take tehas:pause off the control issue".to_owned(),
-            _ => {
-                "tehas resume on the factory, and take tehas:pause off the control issue".to_owned()
-            }
+            (false, true) => format!("take {PAUSE} off the control issue"),
+            _ => format!("tehas resume on the factory, and take {PAUSE} off the control issue"),
         };
         return Some((reason, end));
     }

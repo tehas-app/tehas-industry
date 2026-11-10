@@ -20,8 +20,8 @@
 use queue::ticket::{self, Action};
 use serde_json::{Map, Value, json};
 
-pub use concierge::model::{Answer, Call};
-use concierge::model::{Failure, Gateway, Model};
+pub use model_client::{Answer, Call};
+use model_client::{Failure, Gateway, Model};
 
 use crate::ticket_chat::{self, Fut, ISSUE_MAX, proposable};
 

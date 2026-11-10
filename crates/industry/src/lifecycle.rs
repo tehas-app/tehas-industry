@@ -467,43 +467,56 @@ fn bump_tag<R: Runner>(
     Ok(())
 }
 
-/// The tag of the newest release of `repo`, as GitHub's latest release names
-/// it: no draft and no prerelease. Asked without a token, so the repository
-/// must be public; a failure says to pass `--tag`.
-fn newest_release<R: Runner>(runner: &R, repo: &str) -> Result<String, Stop> {
-    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-    let args = [
-        "-fsS",
-        "--max-time",
-        "30",
-        "-H",
-        "Accept: application/vnd.github+json",
-        &url,
-    ]
-    .map(str::to_owned);
+/// The release the factory says to move to, from `versions.platform` of its
+/// `tehas status --json`: tehas verifies and orders its releases, and
+/// industry only decides when to move. None when the factory runs the tag in
+/// its `factory.toml` and is not behind, or runs another tag: the upgrade
+/// then moves it to the file's tag, so a rollback or a release candidate in
+/// the file is not undone. A factory that cannot say stops the upgrade
+/// before the machine is touched, and the stop says to pass `--tag`.
+async fn newest_release<B: Backend>(
+    backend: &B,
+    name: &str,
+    file_tag: &str,
+) -> Result<Option<String>, Stop> {
     let fail = |why: String| {
         Stop::Failed(format!(
-            "could not find the newest release of {repo}: {why}. Pass --tag vX.Y.Z"
+            "could not find the newest release for {name}: {why}. Pass --tag vX.Y.Z"
         ))
     };
-    let o = runner
-        .ask("curl", &args)
-        .map_err(|e| fail(format!("curl: {e}")))?;
-    if !o.ok() {
-        return Err(fail(o.stderr.trim().to_owned()));
+    let args = ["status", "--json"].map(str::to_owned);
+    let status = backend
+        .run(name, &args)
+        .await
+        .map_err(|e| fail(format!("tehas status: {e}")))?
+        .status()
+        .map_err(|e| fail(format!("tehas status: {e}")))?;
+    let p = status
+        .versions
+        .map(|v| v.platform)
+        .ok_or_else(|| fail("the factory does not report its versions".to_owned()))?;
+    let runs = p
+        .release
+        .ok_or_else(|| fail("the factory does not say which release it runs".to_owned()))?;
+    if runs != file_tag {
+        return Ok(None);
     }
-    let tag = serde_json::from_slice::<serde_json::Value>(&o.stdout)
-        .ok()
-        .and_then(|v| v.get("tag_name")?.as_str().map(str::to_owned))
-        .filter(|t| settings::is_tag(t))
-        .ok_or_else(|| fail("GitHub's answer names no release tag".to_owned()))?;
-    Ok(tag)
+    match (p.behind, p.latest) {
+        (Some(false), _) => Ok(None),
+        (Some(true), Some(latest)) if settings::is_tag(&latest) && latest != file_tag => {
+            Ok(Some(latest))
+        }
+        _ => Err(fail(
+            "the factory does not say whether a newer release is out".to_owned(),
+        )),
+    }
 }
 
-/// Whether release tag `a` comes after `b`. A tag that does not parse is
-/// never newer, so a lookup cannot move a factory to a value it cannot read.
-/// A prerelease comes before its release.
-pub fn newer(a: &str, b: &str) -> bool {
+/// Whether `tag` is older than [`factory_api::LOWEST`]. This is industry's
+/// own supported range, not a choice between releases: a tag that does not
+/// parse is taken as in range, as `settings::load` has already checked its
+/// shape. A prerelease comes before its release.
+fn below_lowest(tag: &str) -> bool {
     fn key(t: &str) -> Option<(u64, u64, u64, bool)> {
         let rest = t.strip_prefix('v')?;
         let (v, pre) = match rest.split_once('-') {
@@ -514,11 +527,28 @@ pub fn newer(a: &str, b: &str) -> bool {
         let k = (n.next()??, n.next()??, n.next()??, !pre);
         n.next().is_none().then_some(k)
     }
-    match (key(a), key(b)) {
-        (Some(a), Some(b)) => a > b,
-        (Some(_), None) => true,
+    match (key(tag), key(factory_api::LOWEST)) {
+        (Some(t), Some(lowest)) => t < lowest,
         _ => false,
     }
+}
+
+/// What `industry settings check` says of each factory whose tag is older
+/// than [`factory_api::LOWEST`], in name order. Empty when every factory is
+/// in the supported range.
+pub fn unsupported(s: &settings::Settings) -> Vec<String> {
+    s.factories
+        .iter()
+        .filter(|(_, f)| below_lowest(&f.tag))
+        .map(|(name, f)| {
+            format!(
+                "factories/{name}/factory.toml: tag {:?} is older than tehas {}, the lowest release industry supports; move it to {} or later",
+                f.tag,
+                factory_api::LOWEST,
+                factory_api::LOWEST
+            )
+        })
+        .collect()
 }
 
 /// Move the factory to the tag in its `factory.toml`: drain, run the archive
@@ -531,10 +561,11 @@ pub fn newer(a: &str, b: &str) -> bool {
 /// marked as the upgrade's, and says where it stopped; the next upgrade that
 /// succeeds, or finds the factory at its tag already, clears that drain.
 ///
-/// Without `tag`, a factory from a release looks up the newest release of
-/// its release repository and, when that is newer than its `factory.toml`,
-/// takes it as if it were given as `--tag`. A tag in the file at or past the
-/// newest release is kept: a rollback or a release candidate is not undone.
+/// Without `tag`, a factory from a release that runs the tag in its
+/// `factory.toml` and says it is behind takes the newest release it names
+/// (`versions.platform.latest`) as if it were given as `--tag`. One that runs
+/// another tag moves to the file's: a rollback or a release candidate is not
+/// undone.
 ///
 /// With `tag` (`--tag`) the factory's `factory.toml` is bumped to it first,
 /// and the machine then follows the file: factory.toml is the key. A
@@ -575,16 +606,17 @@ pub async fn upgrade<R: Runner, B: Backend>(
         (
             None,
             settings::Backend::Incus {
-                source: settings::Source::Release { repo: from },
+                source: settings::Source::Release { .. },
                 ..
             },
         ) => {
-            newest = newest_release(runner, from)?;
-            if newer(&newest, &f.tag) {
-                say(&format!("{newest} is the newest release of {from}"));
-                Some(newest.as_str())
-            } else {
-                None
+            newest = newest_release(backend, name, &f.tag).await?;
+            match &newest {
+                Some(newest) => {
+                    say(&format!("the factory says {newest} is the newest release"));
+                    Some(newest.as_str())
+                }
+                None => None,
             }
         }
         _ => tag,
