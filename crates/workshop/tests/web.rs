@@ -1597,10 +1597,14 @@ async fn the_milestones_view_is_served_for_a_managed_factory() {
         .await;
     assert_eq!(status, 200);
     assert!(page.contains("/milestones.js"), "{page}");
+    let kit = page.find("src=\"/kit.js\"").expect("the shared helpers");
+    assert!(kit < page.find("src=\"/milestones.js\"").unwrap(), "{page}");
     // Without a sign-in it knows no factory site, so issues link to GitHub.
     assert!(page.contains("data-origin=\"\""), "{page}");
-    let (status, _) = s.industry("GET", "/milestones.js", None).await;
-    assert_eq!(status, 200);
+    for script in ["/milestones.js", "/kit.js"] {
+        let (status, _) = s.industry("GET", script, None).await;
+        assert_eq!(status, 200, "{script}");
+    }
     for other in [
         "/factory/other/milestones",
         "/factory/other/milestones.json",
