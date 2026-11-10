@@ -2,12 +2,10 @@
 //! page's banner, present for a factory with alerts and absent for one with
 //! none, and the chat's line when an alert starts and when it ends.
 
-use std::path::PathBuf;
-use std::process;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::{Value, json};
+use testing::TestDir;
 use tokio::sync::broadcast;
 use wire::status::Snapshot;
 use workshop::alerts;
@@ -144,30 +142,14 @@ impl Sink for Nothing {
     fn input(&self, _: Input) {}
 }
 
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "workshop-alerts-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
+fn dir() -> TestDir {
+    TestDir::new("workshop-alerts")
 }
 
 #[test]
 fn a_status_read_puts_the_lines_in_the_factory_chat() {
     let d = dir();
-    let store = Arc::new(Store::open(&d.0.join("chat.db")).unwrap());
+    let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(64);
     let sink: Arc<dyn Sink> = Arc::new(Nothing);
     // Only acme-web has a chat; acme-api's alert is on the page only.

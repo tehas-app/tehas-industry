@@ -5,7 +5,6 @@
 use std::cell::RefCell;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use industry::backend::Output;
 use industry::create::Runner;
@@ -110,16 +109,8 @@ impl Runner for GitHub {
     }
 }
 
-fn scratch() -> PathBuf {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "industry-skill-repos-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
+fn scratch() -> testing::TestDir {
+    testing::TestDir::new("industry-skill-repos")
 }
 
 fn fixture() -> Vec<u8> {
@@ -182,7 +173,6 @@ fn the_fixture_unpacks_to_its_skills_and_leaves_the_rest() {
         }]
     );
     assert!(work.join("0/skills/review/scripts/check.sh").is_file());
-    std::fs::remove_dir_all(work).unwrap();
 }
 
 #[test]
@@ -200,7 +190,6 @@ fn the_token_travels_in_env_and_never_in_a_command_line() {
         );
     }
     drop(envs);
-    std::fs::remove_dir_all(work).unwrap();
 }
 
 #[test]
@@ -213,7 +202,6 @@ fn a_repository_this_machine_cannot_read_names_it_and_no_token() {
     assert!(e.contains("closed repository"), "{e}");
     assert!(!e.contains(TOKEN), "{e}");
     assert!(!e.contains("HTTP 404"), "what gh printed stays out: {e}");
-    std::fs::remove_dir_all(work).unwrap();
 }
 
 #[test]
@@ -224,7 +212,6 @@ fn a_path_with_no_skill_is_refused() {
     let e = fetch(&gh, &[acme(None)], &work, &env(), &mut |_| {}).unwrap_err();
     assert!(e.contains("skills acme/skills at"), "{e}");
     assert!(e.contains("no skill"), "{e}");
-    std::fs::remove_dir_all(work).unwrap();
 }
 
 #[test]
@@ -235,7 +222,6 @@ fn a_skill_that_holds_a_link_is_refused() {
     std::os::unix::fs::symlink("/etc/passwd", dir.join("deploy/passwd")).unwrap();
     let e = skills_in(&dir).unwrap_err();
     assert!(e.contains("skill deploy: passwd: a link"), "{e}");
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -249,9 +235,7 @@ fn a_path_through_a_link_is_refused() {
     let e = skills_dir(&dir, Some("tools/skills")).unwrap_err();
     assert!(e.contains("skills is a link"), "{e}");
     assert_eq!(skills_dir(&dir, Some("tools")).unwrap(), dir.join("tools"));
-    assert_eq!(skills_dir(&dir, None).unwrap(), dir);
-    std::fs::remove_dir_all(dir).unwrap();
-    std::fs::remove_dir_all(outside).unwrap();
+    assert_eq!(skills_dir(&dir, None).unwrap(), dir.path());
 }
 
 #[test]
@@ -261,7 +245,6 @@ fn a_skill_named_as_a_file_beside_the_skills_is_refused() {
     std::fs::write(dir.join("REPOS/SKILL.md"), "# no\n").unwrap();
     let e = skills_in(&dir).unwrap_err();
     assert!(e.contains("\"REPOS\""), "{e}");
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 fn fetched(repo: &str, skills: &[&str]) -> Fetched {

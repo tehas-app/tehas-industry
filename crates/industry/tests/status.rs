@@ -5,6 +5,7 @@
 use std::env::current_exe;
 use std::path::{Path, PathBuf};
 use std::process;
+use testing::TestDir;
 
 /// The command. `cargo test` puts a test harness beside the bins of its own
 /// package in the profile directory, one level above this executable.
@@ -47,13 +48,13 @@ const SNAPSHOT: &str = r#"{"at":1763000000,"pools":[]}"#;
 #[test]
 fn a_records_file_that_is_not_there_exits_78_and_prints_nothing() {
     let d = dir();
-    write(&d.0, "status.json", SNAPSHOT);
+    write(d.path(), "status.json", SNAPSHOT);
     let (code, out, err) = run(&[
         Path::new("status"),
         Path::new("--state"),
-        &d.0,
+        d.path(),
         Path::new("--records"),
-        &d.0.join("nope.jsonl"),
+        &d.path().join("nope.jsonl"),
     ]);
 
     assert_eq!(code, 78, "{err}");
@@ -66,7 +67,7 @@ fn a_records_file_that_is_not_there_exits_78_and_prints_nothing() {
 #[test]
 fn a_missing_snapshot_and_a_missing_records_file_differ_by_exit_code() {
     let d = dir();
-    let (_, _, err) = run(&[Path::new("status"), Path::new("--state"), &d.0]);
+    let (_, _, err) = run(&[Path::new("status"), Path::new("--state"), d.path()]);
     assert!(err.contains("status.json"), "{err}");
 
     let now = std::time::SystemTime::now()
@@ -74,20 +75,20 @@ fn a_missing_snapshot_and_a_missing_records_file_differ_by_exit_code() {
         .unwrap()
         .as_secs();
     write(
-        &d.0,
+        d.path(),
         "status.json",
         &format!("{{\"at\":{now},\"pools\":[]}}"),
     );
-    let (no_records, out, _) = run(&[Path::new("status"), Path::new("--state"), &d.0]);
+    let (no_records, out, _) = run(&[Path::new("status"), Path::new("--state"), d.path()]);
     assert_eq!(no_records, 0, "the snapshot alone is a good report");
     assert!(out.contains("last turn"), "{out}");
 
     let (code, _, _) = run(&[
         Path::new("status"),
         Path::new("--state"),
-        &d.0,
+        d.path(),
         Path::new("--records"),
-        &d.0.join("nope.jsonl"),
+        &d.path().join("nope.jsonl"),
     ]);
     assert_eq!(code, 78, "the records are the part that did not read");
 }
@@ -97,12 +98,12 @@ fn a_missing_snapshot_and_a_missing_records_file_differ_by_exit_code() {
 #[test]
 fn the_json_carries_usage_only_with_the_records() {
     let d = dir();
-    write(&d.0, "status.json", SNAPSHOT);
+    write(d.path(), "status.json", SNAPSHOT);
 
     let (code, out, err) = run(&[
         Path::new("status"),
         Path::new("--state"),
-        &d.0,
+        d.path(),
         Path::new("--json"),
     ]);
     assert_eq!(code, 0, "{err}");
@@ -118,11 +119,11 @@ fn the_json_carries_usage_only_with_the_records() {
     let record = format!(
         "{{\"time\":\"{stamp}\",\"caller\":\"acme-web\",\"pool\":\"main\",\"model\":\"gpt\",\"status\":200,\"stream\":false,\"usage\":\"counted\",\"input\":7,\"output\":8,\"cached\":1}}\n"
     );
-    let records = write(&d.0, "records.jsonl", &record);
+    let records = write(d.path(), "records.jsonl", &record);
     let (code, out, err) = run(&[
         Path::new("status"),
         Path::new("--state"),
-        &d.0,
+        d.path(),
         Path::new("--records"),
         &records,
         Path::new("--json"),
@@ -142,14 +143,14 @@ fn the_json_carries_usage_only_with_the_records() {
 fn the_status_says_a_factory_has_spent_its_token_budget() {
     let d = dir();
     write(
-        &d.0,
+        d.path(),
         "status.json",
         r#"{"at":1763000000,"pools":[{"name":"main","ceiling":4,"max_wait":86400,
             "factories":[{"name":"acme-web","priority":"normal","tag":"v0.1.0","running":2,
               "cycles":2,"plan":true,"why":"token budget spent","held":0,
               "problem":null,"limit_at":1763000000}]}]}"#,
     );
-    let (code, out, err) = run(&[Path::new("status"), Path::new("--state"), &d.0]);
+    let (code, out, err) = run(&[Path::new("status"), Path::new("--state"), d.path()]);
     assert_eq!(code, 0, "{err}");
     assert!(
         out.contains("allowed 2, plan on: token budget spent"),
@@ -159,7 +160,7 @@ fn the_status_says_a_factory_has_spent_its_token_budget() {
     let (code, out, err) = run(&[
         Path::new("status"),
         Path::new("--state"),
-        &d.0,
+        d.path(),
         Path::new("--json"),
     ]);
     assert_eq!(code, 0, "{err}");
@@ -168,25 +169,8 @@ fn the_status_says_a_factory_has_spent_its_token_budget() {
     assert_eq!(v["pools"][0]["factories"][0]["cycles"], 2, "what runs");
 }
 
-/// A directory of its own, removed when the test is done.
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "industry-status-{}-{}",
-        process::id(),
-        N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
+fn dir() -> TestDir {
+    TestDir::new("industry-status")
 }
 
 /// `--line` prints the line's records alone, one column per factory, so the
@@ -219,11 +203,11 @@ fn the_line_table_comes_from_one_command() {
             { "factory": "lab", "record": null, "problem": "no line record read" },
         ],
     });
-    write(&d.0, "status.json", &snapshot.to_string());
+    write(d.path(), "status.json", &snapshot.to_string());
     let (code, out, err) = run(&[
         Path::new("status"),
         Path::new("--state"),
-        &d.0,
+        d.path(),
         Path::new("--line"),
     ]);
     assert_eq!(code, 0, "{err}");
@@ -240,7 +224,7 @@ fn the_line_table_comes_from_one_command() {
     let (code, _, _) = run(&[
         Path::new("status"),
         Path::new("--state"),
-        &d.0,
+        d.path(),
         Path::new("--line"),
         Path::new("--json"),
     ]);
@@ -250,11 +234,11 @@ fn the_line_table_comes_from_one_command() {
 #[test]
 fn a_status_without_line_records_has_no_table() {
     let d = dir();
-    write(&d.0, "status.json", SNAPSHOT);
+    write(d.path(), "status.json", SNAPSHOT);
     let (code, out, err) = run(&[
         Path::new("status"),
         Path::new("--state"),
-        &d.0,
+        d.path(),
         Path::new("--line"),
     ]);
     assert_eq!(code, 1, "{out}");
@@ -263,9 +247,7 @@ fn a_status_without_line_records_has_no_table() {
 
 #[test]
 fn the_status_lists_each_skills_repository_with_its_commit() {
-    let d = std::env::temp_dir().join(format!("industry-status-skills-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
+    let d = testing::TestDir::new("industry-status-skills");
     let commit = "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b";
     std::fs::write(
         d.join("REPOS"),
@@ -288,7 +270,6 @@ fn the_status_lists_each_skills_repository_with_its_commit() {
     let json = serde_json::to_value(&s).unwrap();
     assert_eq!(json["skill_repos"][0]["commit"], commit);
     assert_eq!(json["skill_repos"][0]["ref"], "v1.0.0");
-    std::fs::remove_dir_all(d).unwrap();
 }
 
 /// A store of the engineer in `dir` with three cycles of `tehas`: one
@@ -336,18 +317,18 @@ fn engineer_store(dir: &Path) {
     .unwrap();
 }
 
-fn status_with(features: &str, d: &Dir) -> (i32, String, String) {
+fn status_with(features: &str, d: &TestDir) -> (i32, String, String) {
     write(
-        &d.0,
+        d.path(),
         "status.json",
         &format!(r#"{{"at":1763000000,"pools":[],"features":{features}}}"#),
     );
     run(&[
         Path::new("status"),
         Path::new("--state"),
-        &d.0,
+        d.path(),
         Path::new("--engineer"),
-        &d.0,
+        d.path(),
     ])
 }
 
@@ -371,13 +352,16 @@ fn the_status_says_when_the_engineer_has_no_store_yet() {
     let (code, out, err) = status_with(r#"["engineer"]"#, &d);
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("has industry-engineer run?"), "{out}");
-    assert!(!d.0.join(engineer::STORE).exists(), "status made a store");
+    assert!(
+        !d.path().join(engineer::STORE).exists(),
+        "status made a store"
+    );
 }
 
 #[test]
 fn the_status_counts_the_cycles_and_names_a_factory_that_does_not_answer() {
     let d = dir();
-    engineer_store(&d.0);
+    engineer_store(d.path());
     let (code, out, err) = status_with(r#"["engineer"]"#, &d);
     assert_eq!(code, 0, "{err}");
     assert!(
@@ -401,12 +385,12 @@ fn the_scores_command_prints_each_week_of_a_rubric() {
         Path::new("engineer"),
         Path::new("scores"),
         Path::new("--engineer"),
-        &d.0,
+        d.path(),
     ]);
     assert_eq!(code, 1, "no store, no scores of zero");
     assert!(err.contains("has industry-engineer run here?"), "{err}");
 
-    engineer_store(&d.0);
+    engineer_store(d.path());
     let (code, out, err) = run(&[
         Path::new("engineer"),
         Path::new("scores"),
@@ -415,7 +399,7 @@ fn the_scores_command_prints_each_week_of_a_rubric() {
         Path::new("--rubric"),
         Path::new("efficiency"),
         Path::new("--engineer"),
-        &d.0,
+        d.path(),
     ]);
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("tehas  Efficiency  (rubric abc123)"), "{out}");
@@ -430,7 +414,7 @@ fn the_scores_command_prints_each_week_of_a_rubric() {
         Path::new("--rubric"),
         Path::new("Verbosity"),
         Path::new("--engineer"),
-        &d.0,
+        d.path(),
     ]);
     assert_eq!(code, 0);
     assert_eq!(out, "no scores yet\n");

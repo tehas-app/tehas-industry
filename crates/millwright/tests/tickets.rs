@@ -248,8 +248,7 @@ fn past_decisions_say_what_came_of_them() {
 
 #[test]
 fn an_index_on_disk_keeps_its_rows() {
-    let dir = std::env::temp_dir().join(format!("millwright-tickets-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = testing::TestDir::new("millwright-tickets");
     let path = dir.join("tickets.db");
     {
         let mut i = Index::open(&path).unwrap();
@@ -261,7 +260,6 @@ fn an_index_on_disk_keeps_its_rows() {
     }
     let i = Index::open(&path).unwrap();
     assert!(i.holds("acme-web", 3, None).unwrap());
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

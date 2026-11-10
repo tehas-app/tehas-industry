@@ -979,6 +979,7 @@ dependencies = [
  "chrono",
  "serde",
  "serde_json",
+ "testing",
 ]
 
 [[package]]
@@ -1148,6 +1149,7 @@ dependencies = [
  "decision",
  "serde",
  "serde_json",
+ "testing",
  "toml",
 ]
 
@@ -1723,6 +1725,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "testing",
  "tokio",
  "web-kit",
 ]
@@ -1763,6 +1766,7 @@ dependencies = [
  "minisign-verify",
  "sha2",
  "tar",
+ "testing",
 ]
 
 [[package]]

@@ -1,36 +1,12 @@
 use std::fs;
 use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::path::Path;
 
+use testing::TestDir;
 use wizard::read::{NotHere, file, search};
 
-/// A test directory, removed when the test ends.
-struct Tmp(PathBuf);
-
-impl std::ops::Deref for Tmp {
-    type Target = PathBuf;
-    fn deref(&self) -> &PathBuf {
-        &self.0
-    }
-}
-
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Tmp {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "wizard-read-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).unwrap();
-    Tmp(d)
+fn dir() -> TestDir {
+    TestDir::new("wizard-read")
 }
 
 fn put(root: &Path, rel: &str, text: &str) {

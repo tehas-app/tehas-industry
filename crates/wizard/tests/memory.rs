@@ -1,31 +1,13 @@
 mod common;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use testing::TestDir;
 use wizard::memory::{Memory, search_with};
 
-/// A test directory, removed when the test ends.
-struct Tmp(PathBuf);
-
-impl std::ops::Deref for Tmp {
-    type Target = PathBuf;
-    fn deref(&self) -> &PathBuf {
-        &self.0
-    }
-}
-
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir(name: &str) -> Tmp {
-    let d = std::env::temp_dir().join(format!("wizard-memory-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).unwrap();
-    Tmp(d)
+fn dir(name: &str) -> TestDir {
+    TestDir::new(&format!("wizard-memory-{name}"))
 }
 
 fn script(dir: &Path, body: &str) -> String {

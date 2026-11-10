@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use decision::Priority;
@@ -899,20 +898,15 @@ fn steps_already_done_are_skipped_and_the_first_failure_stops() {
 // --- The whole create -------------------------------------------------------
 
 struct Dirs {
-    root: PathBuf,
+    // Held so the directory lives as long as the paths in it.
+    _root: testing::TestDir,
     repo: PathBuf,
     secrets: PathBuf,
 }
 
 impl Dirs {
     fn new() -> Dirs {
-        static N: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "industry-create-test-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = testing::TestDir::new("industry-create-test");
         let repo = root.join("repo");
         let secrets = root.join("secrets");
         let dir = repo.join("factories/acme-web");
@@ -927,7 +921,7 @@ impl Dirs {
         std::fs::write(&env, format!("GH_TOKEN={TOKEN}\n")).unwrap();
         std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
         Dirs {
-            root,
+            _root: root,
             repo,
             secrets,
         }
@@ -1007,12 +1001,6 @@ impl Dirs {
             patrol: None,
             engineer: None,
         }
-    }
-}
-
-impl Drop for Dirs {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 

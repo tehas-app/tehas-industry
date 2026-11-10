@@ -728,11 +728,8 @@ mod staging_tests {
     use super::*;
     use std::os::unix::fs::MetadataExt;
 
-    fn temp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("patrol-staging-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir(&d).unwrap();
-        d
+    fn temp(name: &str) -> testing::TestDir {
+        testing::TestDir::new(&format!("patrol-staging-{name}"))
     }
 
     fn mode(p: &Path) -> u32 {
@@ -758,7 +755,6 @@ mod staging_tests {
                 p.display()
             );
         }
-        std::fs::remove_dir_all(&top).unwrap();
     }
 
     #[test]
@@ -775,7 +771,6 @@ mod staging_tests {
             "the broken, empty work folder is made again"
         );
         assert_eq!(mode(&work.join("scan-2")), 0o2750);
-        std::fs::remove_dir_all(&top).unwrap();
     }
 
     #[test]
@@ -792,7 +787,6 @@ mod staging_tests {
             "a folder with files is never made again"
         );
         assert_eq!(mode(&work) & 0o2000, 0);
-        std::fs::remove_dir_all(&top).unwrap();
 
         let plain = temp("plain");
         std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o750)).unwrap();
@@ -804,7 +798,6 @@ mod staging_tests {
             0,
             "no setgid to pass down, nothing remade"
         );
-        std::fs::remove_dir_all(&plain).unwrap();
     }
 
     #[test]
