@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -35,6 +35,7 @@ use crate::scrub::Scrub;
 use crate::shell::PiShell;
 use crate::shift::{self, NO_HANDOVER, NOTHING_TO_HAND_OVER, Shift, ShiftEnd, ToolSize};
 use crate::store::Store;
+use web_kit::now;
 
 /// The rules and the voice pi is given, beside the skill.
 pub const SYSTEM: &str = include_str!("system.md");
@@ -304,12 +305,6 @@ async fn ticker(tx: mpsc::WeakUnboundedSender<Input>) {
             return;
         }
     }
-}
-
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 /// One record from pi's stdout, or `None` when it closed, tagged with the

@@ -134,8 +134,7 @@ pub fn problems(c: &Config) -> Vec<String> {
     out
 }
 
-/// A secret from its file: readable by its owner only, and not empty. The
-/// error names the file, never what is in it.
-pub fn secret(path: &Path) -> Result<String, String> {
-    concierge::config::secret(path)
-}
+/// A secret from its file: readable by its owner only, or root's and read
+/// through its group, and not empty. The error names the file, never what
+/// is in it.
+pub use web_kit::group_secret as secret;
