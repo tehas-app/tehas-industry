@@ -672,7 +672,7 @@ dependencies = [
 
 [[package]]
 name = "industry"
-version = "0.20.4"
+version = "0.20.5"
 dependencies = [
  "base64",
  "chrono",
@@ -780,6 +780,7 @@ dependencies = [
  "hyper-rustls",
  "hyper-util",
  "queue",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",
