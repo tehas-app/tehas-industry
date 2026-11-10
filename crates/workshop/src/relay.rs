@@ -21,9 +21,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::header::{AUTHORIZATION, HOST, HeaderMap, HeaderName, HeaderValue};
 use hyper::{Request, Response, StatusCode, Uri};
-use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use tokio::net::TcpListener;
 
@@ -71,7 +69,7 @@ fn gateway_root(url: &str) -> Result<String, String> {
 
 /// A relay to one gateway. It holds the key, so it has no `Debug`.
 pub struct Relay {
-    client: Client<HttpsConnector<HttpConnector>, Incoming>,
+    client: Client<web_kit::Https, Incoming>,
     gateway: String,
     bearer: HeaderValue,
 }
@@ -82,11 +80,7 @@ impl Relay {
         let mut bearer = HeaderValue::from_str(&format!("Bearer {key}"))
             .map_err(|_| "the gateway key cannot stand in a header".to_owned())?;
         bearer.set_sensitive(true);
-        let https = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_webpki_roots()
-            .https_or_http()
-            .enable_http1()
-            .build();
+        let https = web_kit::https();
         Ok(Relay {
             client: Client::builder(TokioExecutor::new()).build(https),
             gateway,

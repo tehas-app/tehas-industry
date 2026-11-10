@@ -276,7 +276,7 @@ fn the_status_lists_each_skills_repository_with_its_commit() {
         serde_json::from_str(r#"{"at": 100, "pools": []}"#).unwrap();
     let plain = serde_json::to_value(&s).unwrap();
     assert!(plain.get("skill_repos").is_none(), "none, none written");
-    s.set_skill_repos(&d);
+    industry::status::set_skill_repos(&mut s, &d);
     let text = industry::status::render(&s, 100, None);
     assert!(
         text.contains(&format!(

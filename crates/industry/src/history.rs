@@ -24,6 +24,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, TimeDelta, Utc};
+use factory_api::HISTORY;
 use serde_json::{Value, json};
 
 use crate::archive::{self, Cursor};
@@ -44,11 +45,9 @@ const LINES_CURSOR: &str = "lines.cursor";
 /// commands do not exclude each other and never need to.
 const LOCK: &str = "history.lock";
 
-/// The feature a factory must name before this reads its history: the word
-/// tehas prints in its `api --json` features. A factory must name it to be
-/// read at all, which is what tells a factory without the command from one
-/// whose history did not answer.
-const HISTORY: &str = "history";
+// A factory must name [`HISTORY`] to be read at all, which is what tells a
+// factory without the command from one whose history did not answer.
+
 /// tehas's own words for a command its release was not built with: the words
 /// [`factory_api::Error::Missing`] prints before the feature's own name, so
 /// the phrase the gate matches is the phrase the crate that owns the contract

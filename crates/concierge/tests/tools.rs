@@ -1,10 +1,10 @@
 mod facts;
 
 use concierge::limits::READ_MIN_BYTES;
-use concierge::model::Call;
 use concierge::store::{self, Kind, Secret, Store};
 use concierge::tools::{self, Scope};
 use facts::FakeFacts;
+use model_client::Call;
 use serde_json::{Value, json};
 use testing::TestDir;
 

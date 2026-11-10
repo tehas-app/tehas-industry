@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use queue::ticket::label;
 use serde_json::Value;
 
 use crate::bounded::{self, Kill};
@@ -104,13 +105,15 @@ pub fn line_query() -> String {
         "query($owner: String!, $name: String!, $n: Int!) {{
   repository(owner: $owner, name: $name) {{
     issue(number: $n) {{ body }}
-    running: issues(states: OPEN, labels: [\"tehas:running\"], first: {LINE_MAX}) {{
+    running: issues(states: OPEN, labels: [\"{running}\"], first: {LINE_MAX}) {{
       totalCount nodes {{ number body }} }}
-    ready: issues(states: OPEN, labels: [\"tehas:ready\"], first: {LINE_MAX}) {{
+    ready: issues(states: OPEN, labels: [\"{ready}\"], first: {LINE_MAX}) {{
       totalCount nodes {{ number body }} }}
     pullRequests(states: OPEN, first: {LINE_MAX}) {{ totalCount nodes {{ number
       files(first: 100) {{ totalCount nodes {{ path }} }}
-      closingIssuesReferences(first: 50) {{ nodes {{ number }} }} }} }} }} }}"
+      closingIssuesReferences(first: 50) {{ nodes {{ number }} }} }} }} }} }}",
+        running = label::RUNNING,
+        ready = label::READY,
     )
 }
 
@@ -559,7 +562,8 @@ impl GitHub for Gh {
 
     fn parked(&self, repo: &str) -> Result<Vec<u64>, String> {
         let items = self.pages(&format!(
-            "repos/{repo}/issues?state=open&labels=needs-human-attention&per_page=100"
+            "repos/{repo}/issues?state=open&labels={}&per_page=100",
+            label::NEEDS_PERSON
         ))?;
         Ok(items
             .iter()

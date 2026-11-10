@@ -15,8 +15,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Timelike, Utc};
-use serde::Deserialize;
 use serde_json::{Value, json};
+use wire::usage::{Answer, Flow, Group, LIVE_SECONDS, LiveLine, NO_PERSON, Seconds as LiveSeconds};
 
 use crate::pages::escape;
 
@@ -30,226 +30,183 @@ const DAYS: i64 = 30;
 /// A model's name when its records have none, as `usage::Group` keeps it.
 const NO_MODEL: &str = "-";
 
-impl Row {
+/// What the panel reads of a row of `usage --json`: a span's ([`Group`]) or
+/// the last minutes' ([`Flow`]), which count the same things.
+trait Row {
+    fn model(&self) -> &str;
+    fn person(&self) -> &str;
+    fn sum(&self) -> Sum;
+
     /// Someone's work on their own machine, not a factory's (spec
     /// `2026-11-02-developer-callers.md`).
     fn local(&self) -> bool {
-        !self.person.is_empty() && self.person != "-"
+        let p = self.person();
+        !p.is_empty() && p != NO_PERSON
     }
 }
 
-/// One row of `last_5m`, `hours` or `days`.
-#[derive(Clone, Debug, Deserialize)]
-pub struct Row {
-    /// The bucket; `last_5m` has none.
-    #[serde(default)]
-    pub at: String,
-    /// The person whose local work it is, or "-" for the factory's own. An
-    /// older gate has none, which is the factory's own too.
-    #[serde(default)]
-    pub person: String,
-    pub model: String,
-    pub requests: u64,
-    pub unknown: u64,
-    pub input: u64,
-    pub output: u64,
-    pub cached: u64,
-    /// Requests whose speed is known. An older gate has none.
-    #[serde(default)]
-    pub timed: u64,
-    /// Their output tokens per second added up, in thousandths.
-    #[serde(default)]
-    pub rate_sum: u64,
+impl Row for Group {
+    fn model(&self) -> &str {
+        &self.model
+    }
+    fn person(&self) -> &str {
+        &self.person
+    }
+    fn sum(&self) -> Sum {
+        Sum {
+            requests: self.requests,
+            unknown: self.unknown,
+            input: self.input,
+            output: self.output,
+            cached: self.cached,
+            timed: self.timed,
+            rate_sum: self.rate_sum,
+        }
+    }
 }
 
-/// One row of `in_flight`.
-#[derive(Clone, Debug, Deserialize)]
-pub struct Flight {
-    pub model: String,
-    pub requests: u64,
+impl Row for Flow {
+    fn model(&self) -> &str {
+        &self.model
+    }
+    fn person(&self) -> &str {
+        &self.person
+    }
+    fn sum(&self) -> Sum {
+        Sum {
+            requests: self.requests,
+            unknown: self.unknown,
+            input: self.input,
+            output: self.output,
+            cached: self.cached,
+            timed: self.timed,
+            rate_sum: self.rate_sum,
+        }
+    }
 }
 
-/// What `usage --json` prints. Factory and pool are in every row and stay in
-/// the kept answer; the panel adds up by model.
-#[derive(Clone, Debug, Deserialize)]
+/// An answer of the gate's `usage --json` that reads, with its moment
+/// parsed: the slots are counted back from it.
+#[derive(Clone, Debug)]
 pub struct Usage {
     pub at: DateTime<Utc>,
-    pub behind_bytes: u64,
-    /// None when it is not known, which is not the same as empty.
-    pub in_flight: Option<Vec<Flight>>,
-    pub last_5m: Vec<Row>,
-    /// The last 60 whole minutes added up. An older gate has none.
-    #[serde(default)]
-    pub last_60m: Option<Vec<Row>>,
-    /// The same minutes one by one. An older gate has none, and then the
-    /// page draws no tokens per second.
-    #[serde(default)]
-    pub minutes: Vec<Row>,
-    pub hours: Vec<Row>,
-    pub days: Vec<Row>,
-    pub unreadable: u64,
-    pub first_error: Option<String>,
+    answer: Answer,
+}
+
+impl std::ops::Deref for Usage {
+    type Target = Answer;
+
+    fn deref(&self) -> &Answer {
+        &self.answer
+    }
 }
 
 impl Usage {
-    /// `v` as an answer of the gate, or why it is not one. An answer that
-    /// half reads is refused, so a part of it cannot show as nothing.
-    pub fn read(v: &Value) -> Result<Usage, String> {
-        if !v.is_object() {
-            return Err("the gate's usage is not an object".to_owned());
-        }
-        let u = Usage::deserialize(v).map_err(|e| format!("the gate's usage: {e}"))?;
+    /// `answer` as the panel draws it, or why it is not one. An answer whose
+    /// times do not read is refused, so a part of it cannot show as nothing.
+    pub fn read(answer: Answer) -> Result<Usage, String> {
+        let at = DateTime::parse_from_rfc3339(&answer.at)
+            .map_err(|_| format!("the gate's usage: {:?} is not a time", answer.at))?
+            .with_timezone(&Utc);
         // The slots are counted back from `at`, and that must not panic.
-        if u.at.checked_sub_signed(Duration::days(DAYS)).is_none() {
+        if at.checked_sub_signed(Duration::days(DAYS)).is_none() {
             return Err("the gate's usage has a time out of range".to_owned());
         }
-        for r in &u.hours {
+        for r in &answer.hours {
             NaiveDateTime::parse_from_str(&format!("{}:00", r.at), "%Y-%m-%dT%H:%M")
                 .map_err(|_| format!("the gate's usage: {:?} is not an hour", r.at))?;
         }
-        for r in &u.minutes {
+        for r in &answer.minutes {
             NaiveDateTime::parse_from_str(&r.at, "%Y-%m-%dT%H:%M")
                 .map_err(|_| format!("the gate's usage: {:?} is not a minute", r.at))?;
         }
-        for r in &u.days {
+        for r in &answer.days {
             NaiveDate::parse_from_str(&r.at, "%Y-%m-%d")
                 .map_err(|_| format!("the gate's usage: {:?} is not a day", r.at))?;
         }
-        Ok(u)
+        Ok(Usage { at, answer })
+    }
+
+    /// The answer as the gate printed it.
+    pub fn answer(&self) -> &Answer {
+        &self.answer
+    }
+
+    /// The answer as one factory may see it: the rows of `factory` only, and
+    /// no `first_error`, whose text can come from any line of the records.
+    /// The count in `unreadable` stays, and a missing `in_flight` stays
+    /// missing, since "not known" is not "none". Done before drawing, so a
+    /// mistake there cannot leak a row.
+    ///
+    /// `by_issue` is narrowed too, down to the one row of `factory`: leaving
+    /// the whole map in would keep every other factory's tokens in what a
+    /// factory's page is drawn from.
+    pub fn narrow(&self, factory: &str) -> Usage {
+        let mut a = self.answer.clone();
+        if let Some(f) = a.in_flight.as_mut() {
+            f.retain(|r| r.factory == factory);
+        }
+        a.last_5m.retain(|r| r.factory == factory);
+        a.last_60m.retain(|r| r.factory == factory);
+        for rows in [&mut a.minutes, &mut a.hours, &mut a.days] {
+            rows.retain(|r| r.factory == factory);
+        }
+        a.by_issue.retain(|f, _| f == factory);
+        a.first_error = None;
+        Usage {
+            at: self.at,
+            answer: a,
+        }
     }
 }
 
-/// `v`, an answer of the gate, as one factory may see it: the rows of
-/// `factory` only, and no `first_error`, whose text can come from any line of
-/// the records. The count in `unreadable` stays, and a null `in_flight` stays
-/// null, since "not known" is not "none". On the JSON because a drawn row has
-/// no factory, and before drawing so a mistake there cannot leak a row.
-///
-/// `by_issue` is narrowed too, down to the one row of `factory`: leaving the
-/// whole map in would keep every other factory's tokens in the value a
-/// factory's page is drawn from. `achievements::read_tokens` reads what is
-/// left, so it is the object of issue numbers and nothing else: `{"101":
-/// {"input": 1200, "output": 300}}`.
-pub fn narrow(v: &Value, factory: &str) -> Value {
-    let mut out = v.clone();
-    for key in [
-        "in_flight",
-        "last_5m",
-        "last_60m",
-        "minutes",
-        "hours",
-        "days",
-    ] {
-        if let Some(rows) = out.get_mut(key).and_then(Value::as_array_mut) {
-            rows.retain(|r| r["factory"] == factory);
+/// A line of the gate's `live --json`, or why it is not one: a line that
+/// does not read, or a row of the wrong length.
+pub fn read_live(line: &str) -> Result<LiveLine, String> {
+    let live: LiveLine = serde_json::from_str(line)
+        .map_err(|_| "a line of the gate's live stream does not read".to_owned())?;
+    if let Some(s) = &live.seconds {
+        if DateTime::parse_from_rfc3339(&s.end).is_err() {
+            return Err("the gate's live line: its end is not a time".to_owned());
+        }
+        if s.rows.iter().any(|r| r.tokens.len() != LIVE_SECONDS) {
+            return Err(format!(
+                "the gate's live line: a row is not {LIVE_SECONDS} seconds"
+            ));
         }
     }
-    if let Some(by) = out.get_mut("by_issue").and_then(Value::as_object_mut) {
-        let rows = by.remove(factory).unwrap_or_else(|| json!({}));
-        *by = rows.as_object().cloned().unwrap_or_default();
+    Ok(live)
+}
+
+/// `live` with the rows of `factory` only.
+pub fn live_of(live: &LiveLine, factory: &str) -> LiveLine {
+    LiveLine {
+        seconds: live.seconds.as_ref().map(|s| LiveSeconds {
+            end: s.end.clone(),
+            rows: s
+                .rows
+                .iter()
+                .filter(|r| r.factory == factory)
+                .cloned()
+                .collect(),
+        }),
+        in_flight: live
+            .in_flight
+            .as_ref()
+            .map(|f| f.iter().filter(|r| r.factory == factory).cloned().collect()),
+        ..live.clone()
     }
-    if let Some(o) = out.as_object_mut() {
-        o.remove("first_error");
+}
+
+/// All models of `s` added up, a number a second.
+fn per_second(s: &LiveSeconds) -> Vec<u64> {
+    let mut out = vec![0u64; LIVE_SECONDS];
+    for r in &s.rows {
+        for (o, n) in out.iter_mut().zip(&r.tokens) {
+            *o = o.saturating_add(*n);
+        }
     }
     out
-}
-
-/// How many seconds the line holds, as the gate's `live --json` gives them.
-pub const LIVE_SECONDS: usize = 300;
-
-/// One row of a `live --json` line's seconds: a factory, person, pool and
-/// model's output tokens a second, the last for `Seconds::end`.
-#[derive(Clone, Debug, Deserialize)]
-pub struct SecondsRow {
-    pub factory: String,
-    pub model: String,
-    pub tokens: Vec<u64>,
-}
-
-/// The `seconds` of a `live --json` line.
-#[derive(Clone, Debug, Deserialize)]
-pub struct Seconds {
-    pub end: DateTime<Utc>,
-    pub rows: Vec<SecondsRow>,
-}
-
-/// One row of a `live --json` line's `in_flight`.
-#[derive(Clone, Debug, Deserialize)]
-pub struct LiveFlight {
-    pub factory: String,
-    pub model: String,
-    pub requests: u64,
-}
-
-/// A line of the gate's `live --json`: the last seconds and what is in
-/// flight, each `None` when the gate says it is not known. An older gate
-/// sends no `in_flight`, which is not known too.
-#[derive(Clone, Debug, Default)]
-pub struct Live {
-    pub seconds: Option<Seconds>,
-    pub in_flight: Option<Vec<LiveFlight>>,
-}
-
-impl Live {
-    /// `line`, a line of `live --json`, or why it is not one: a line that
-    /// does not read, or a row of the wrong length.
-    pub fn read(line: &Value) -> Result<Live, String> {
-        let seconds = line
-            .get("seconds")
-            .ok_or("the gate's live line has no seconds")?;
-        let seconds = if seconds.is_null() {
-            None
-        } else {
-            let s =
-                Seconds::deserialize(seconds).map_err(|e| format!("the gate's live line: {e}"))?;
-            if s.rows.iter().any(|r| r.tokens.len() != LIVE_SECONDS) {
-                return Err(format!(
-                    "the gate's live line: a row is not {LIVE_SECONDS} seconds"
-                ));
-            }
-            Some(s)
-        };
-        let in_flight = match line.get("in_flight") {
-            None | Some(Value::Null) => None,
-            Some(v) => Some(
-                Vec::<LiveFlight>::deserialize(v)
-                    .map_err(|e| format!("the gate's live line: {e}"))?,
-            ),
-        };
-        Ok(Live { seconds, in_flight })
-    }
-
-    /// The rows of `factory` only.
-    pub fn only(&self, factory: &str) -> Live {
-        Live {
-            seconds: self.seconds.as_ref().map(|s| Seconds {
-                end: s.end,
-                rows: s
-                    .rows
-                    .iter()
-                    .filter(|r| r.factory == factory)
-                    .cloned()
-                    .collect(),
-            }),
-            in_flight: self
-                .in_flight
-                .as_ref()
-                .map(|f| f.iter().filter(|r| r.factory == factory).cloned().collect()),
-        }
-    }
-}
-
-impl Seconds {
-    /// All models added up, a number a second.
-    fn line(&self) -> Vec<u64> {
-        let mut out = vec![0u64; LIVE_SECONDS];
-        for r in &self.rows {
-            for (o, n) in out.iter_mut().zip(&r.tokens) {
-                *o = o.saturating_add(*n);
-            }
-        }
-        out
-    }
 }
 
 /// Which model holds which colour. Kept between reads and restarts: a
@@ -274,11 +231,11 @@ fn biggest<'a>(sized: impl IntoIterator<Item = (&'a str, u64, u64)>) -> Vec<&'a 
 }
 
 /// A model with no tokens in the span is not shown, so it takes no colour.
-fn biggest_rows(rows: &[Row]) -> Vec<&str> {
+fn biggest_rows<R: Row>(rows: &[R]) -> Vec<&str> {
     biggest(
         rows.iter()
-            .filter(|r| tokens(r) > 0)
-            .map(|r| (r.model.as_str(), tokens(r), r.requests)),
+            .filter(|r| tokens(*r) > 0)
+            .map(|r| (r.model(), tokens(r), r.sum().requests)),
     )
 }
 
@@ -325,7 +282,7 @@ pub enum Panel<'a> {
         /// Whether the last time the gate was asked it gave no answer.
         failed: bool,
         /// The last seconds, when a fresh line of them is kept.
-        live: Option<&'a Live>,
+        live: Option<&'a LiveLine>,
     },
 }
 
@@ -367,8 +324,8 @@ pub(crate) fn plural(n: u64, one: &str) -> String {
     format!("{} {one}{}", full(n), if n == 1 { "" } else { "s" })
 }
 
-fn tokens(r: &Row) -> u64 {
-    r.input.saturating_add(r.output)
+fn tokens(r: &impl Row) -> u64 {
+    r.sum().tokens()
 }
 
 /// A sum that a nonsense count cannot make panic.
@@ -415,20 +372,6 @@ struct Sum {
     cached: u64,
     timed: u64,
     rate_sum: u64,
-}
-
-impl From<&Row> for Sum {
-    fn from(r: &Row) -> Sum {
-        Sum {
-            requests: r.requests,
-            unknown: r.unknown,
-            input: r.input,
-            output: r.output,
-            cached: r.cached,
-            timed: r.timed,
-            rate_sum: r.rate_sum,
-        }
-    }
 }
 
 impl Sum {
@@ -547,7 +490,7 @@ impl Bar {
 }
 
 /// The span's bars, oldest first, one for every slot: an empty one stays.
-fn bars(rows: &[Row], days: bool, at: DateTime<Utc>) -> Vec<Bar> {
+fn bars(rows: &[Group], days: bool, at: DateTime<Utc>) -> Vec<Bar> {
     let n = if days { DAYS } else { HOURS };
     let mut out: Vec<Bar> = (0..n)
         .rev()
@@ -582,9 +525,9 @@ fn bars(rows: &[Row], days: bool, at: DateTime<Utc>) -> Vec<Bar> {
         .collect();
     // A row with no tokens is not drawn, listed or detailed anywhere: its
     // requests are in the span's total and its unknown ones in the note.
-    for r in rows.iter().filter(|r| tokens(r) > 0) {
+    for r in rows.iter().filter(|r| tokens(*r) > 0) {
         if let Some(b) = out.iter_mut().find(|b| b.key == r.at) {
-            b.models.entry(r.model.clone()).or_default().add(r.into());
+            b.models.entry(r.model.clone()).or_default().add(r.sum());
             if r.local() {
                 let t = b.people.entry(r.person.clone()).or_default();
                 *t = t.saturating_add(tokens(r));
@@ -603,7 +546,7 @@ struct Part {
 
 /// What the span draws, in stacking order: its biggest models that hold a
 /// colour, then `other` if anything is left.
-fn parts(rows: &[Row], bars: &[Bar], book: &Book) -> Vec<Part> {
+fn parts(rows: &[Group], bars: &[Bar], book: &Book) -> Vec<Part> {
     let own: Vec<Part> = biggest_rows(rows)
         .into_iter()
         .filter_map(|m| {
@@ -726,14 +669,14 @@ fn stack(out: &mut String, bar: &Bar, parts: &[Part], top: u64, x: f64, w: f64, 
 /// five minutes or else the last 24 hours. None when the model has no speed,
 /// or it rounds to nothing.
 fn flight_rate(u: &Usage, model: &str, requests: u64) -> Option<u64> {
-    let mean = |rows: &[Row]| {
+    fn mean<R: Row>(rows: &[R], model: &str) -> Option<f64> {
         let mut s = Sum::default();
-        for r in rows.iter().filter(|r| r.model == model) {
-            s.add(r.into());
+        for r in rows.iter().filter(|r| r.model() == model) {
+            s.add(r.sum());
         }
         s.rate()
-    };
-    let v = mean(&u.last_5m).or_else(|| mean(&u.hours))? * requests as f64;
+    }
+    let v = mean(&u.last_5m, model).or_else(|| mean(&u.hours, model))? * requests as f64;
     (v >= 0.5).then(|| v.round() as u64)
 }
 
@@ -868,7 +811,7 @@ fn table(bars: &[Bar], days: bool) -> String {
     )
 }
 
-fn span(rows: &[Row], days: bool, u: &Usage, book: &Book) -> String {
+fn span(rows: &[Group], days: bool, u: &Usage, book: &Book) -> String {
     let (key, words, name) = if days {
         ("days", "these 30 days", "Tokens per day, by model")
     } else {
@@ -879,7 +822,7 @@ fn span(rows: &[Row], days: bool, u: &Usage, book: &Book) -> String {
     let mut sum = Sum::default();
     let any = !rows.is_empty();
     for r in rows {
-        sum.add(r.into());
+        sum.add(r.sum());
     }
     let mut total = if any {
         format!(
@@ -1066,7 +1009,7 @@ fn line_chart(line: &[u64]) -> String {
 
 /// `(model, requests)` in flight, biggest first: the live line's when it
 /// says, else the 30-second answer's. None when neither knows.
-fn flights(u: &Usage, live: Option<&Live>) -> Option<Vec<(String, u64)>> {
+fn flights(u: &Usage, live: Option<&LiveLine>) -> Option<Vec<(String, u64)>> {
     if let Some(f) = live.and_then(|l| l.in_flight.as_ref()) {
         return Some(added(f.iter().map(|f| (f.model.clone(), f.requests))));
     }
@@ -1076,7 +1019,7 @@ fn flights(u: &Usage, live: Option<&Live>) -> Option<Vec<(String, u64)>> {
 }
 
 /// Requests in flight: the count, and by model the count and its rate.
-fn flight_block(u: &Usage, book: &Book, live: Option<&Live>) -> String {
+fn flight_block(u: &Usage, book: &Book, live: Option<&LiveLine>) -> String {
     let head = "<h3>Requests in flight</h3>";
     let Some(by_model) = flights(u, live) else {
         return format!("{head}<p class=\"usage-none\">In flight: not known</p>");
@@ -1106,7 +1049,7 @@ fn rate_figure(class: &str, n: Option<u64>, what: &str) -> String {
 /// each model's requests in flight times its mean speed a request, since
 /// the line's last seconds are short while answers still stream. Without
 /// the seconds, the mean comes from the minutes and there is no line.
-fn graph_block(u: &Usage, live: Option<&Live>) -> String {
+fn graph_block(u: &Usage, live: Option<&LiveLine>) -> String {
     let head = "<h3>Output tokens per second, last 5 minutes</h3>";
     let now = flights(u, live).and_then(|f| {
         let rates: Vec<u64> = f
@@ -1124,7 +1067,7 @@ fn graph_block(u: &Usage, live: Option<&Live>) -> String {
     };
     let (mean, chart) = match live.and_then(|l| l.seconds.as_ref()) {
         Some(s) => {
-            let line = s.line();
+            let line = per_second(s);
             let all = total(line.iter().copied());
             (
                 Some((all as f64 / LIVE_SECONDS as f64).round() as u64),
@@ -1170,9 +1113,7 @@ pub fn live_parts(v: &Panel<'_>) -> Option<(String, String)> {
 /// requests whose usage is not known. The minute in progress is left out,
 /// so the total moves once a minute.
 fn hour_block(u: &Usage, book: &Book) -> String {
-    let Some(rows) = &u.last_60m else {
-        return "<p class=\"usage-none\">Needs a newer gate</p>".to_owned();
-    };
+    let rows = &u.last_60m;
     if rows.is_empty() && u.behind_bytes > 0 {
         return "<p class=\"usage-none\">Nothing read yet</p>".to_owned();
     }
@@ -1180,7 +1121,7 @@ fn hour_block(u: &Usage, book: &Book) -> String {
     let all = total(by_model.iter().map(|(_, n)| *n));
     let mut sum = Sum::default();
     for r in rows {
-        sum.add(r.into());
+        sum.add(r.sum());
     }
     let mut said = Vec::new();
     if let Some(hits) = sum.hits() {
@@ -1210,7 +1151,7 @@ fn hour_block(u: &Usage, book: &Book) -> String {
     )
 }
 
-fn now_block(u: &Usage, book: &Book, live: Option<&Live>) -> String {
+fn now_block(u: &Usage, book: &Book, live: Option<&LiveLine>) -> String {
     format!(
         "<div class=\"usage-nows\">\
          <div class=\"usage-now\" id=\"usage-flight\">{}</div>\
@@ -1332,7 +1273,7 @@ pub const BRIDGE_MAX: u64 = 1_000_000_000_000_000;
 /// changed, so no two models are merged under one name.
 pub fn bridge_tokens(u: &Usage, today: NaiveDate) -> Value {
     let first = today - Duration::days(BRIDGE_DAYS - 1);
-    let rows: Vec<&Row> = u
+    let rows: Vec<&Group> = u
         .days
         .iter()
         .filter(|r| {
@@ -1342,8 +1283,8 @@ pub fn bridge_tokens(u: &Usage, today: NaiveDate) -> Value {
     let mut days: BTreeMap<&str, Sum> = BTreeMap::new();
     let mut models: BTreeMap<&str, Sum> = BTreeMap::new();
     for r in &rows {
-        days.entry(r.at.as_str()).or_default().add((*r).into());
-        models.entry(r.model.as_str()).or_default().add((*r).into());
+        days.entry(r.at.as_str()).or_default().add(r.sum());
+        models.entry(r.model.as_str()).or_default().add(r.sum());
     }
     let counts = |s: &Sum| {
         json!({

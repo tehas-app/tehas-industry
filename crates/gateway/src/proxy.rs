@@ -17,7 +17,6 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
-use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
@@ -56,7 +55,7 @@ type Out = BoxBody<Bytes, hyper::Error>;
 
 pub struct Gateway {
     config: Config,
-    client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
+    client: Client<web_kit::Https, Full<Bytes>>,
     records: mpsc::UnboundedSender<Record>,
     live: InFlight,
 }
@@ -72,11 +71,7 @@ impl Gateway {
         // HttpConnector refuses https by default; the TLS layer on top
         // handles it, as `build()` would have set.
         http.enforce_http(false);
-        let https = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_webpki_roots()
-            .https_or_http()
-            .enable_http1()
-            .wrap_connector(http);
+        let https = web_kit::https_over(http);
         let client = Client::builder(TokioExecutor::new()).build(https);
         Arc::new(Gateway {
             config,
@@ -115,7 +110,7 @@ impl Gateway {
         let Some(pool) = self.config.pools.get(pool_name) else {
             return Ok(refuse(StatusCode::NOT_FOUND, "no such pool"));
         };
-        let caller = match bearer(req.headers()).and_then(|k| self.config.caller(k)) {
+        let caller = match web_kit::bearer(req.headers()).and_then(|k| self.config.caller(k)) {
             Some(c) if c.pool == pool.name => c.clone(),
             _ => {
                 return Ok(refuse(
@@ -379,14 +374,6 @@ fn split(path: &str) -> Option<(&str, &str)> {
     let (pool, rest) = path.split_once('/')?;
     let rest = rest.strip_prefix("v1/")?;
     (!pool.is_empty() && !rest.is_empty()).then_some((pool, rest))
-}
-
-fn bearer(headers: &HeaderMap) -> Option<&str> {
-    headers
-        .get(header::AUTHORIZATION)?
-        .to_str()
-        .ok()?
-        .strip_prefix("Bearer ")
 }
 
 /// The issue number in `x-tehas-issue`, when it is one: 1 to 20 ASCII digits,

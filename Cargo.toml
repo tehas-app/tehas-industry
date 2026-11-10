@@ -15,14 +15,18 @@ members = [
     "crates/industry",
     "crates/mcp",
     "crates/millwright",
+    "crates/model-client",
     "crates/patrol",
     "crates/queue",
     "crates/remanufacture",
     "crates/rubrics",
     "crates/settings",
     "crates/testing",
+    "crates/web-kit",
+    "crates/wire",
     "crates/wizard",
     "crates/workshop",
+    "crates/xtask",
 ]
 
 [workspace.package]

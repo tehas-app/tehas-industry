@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use concierge::model::{Answer, Call, Failure, Model};
+use model_client::{Answer, Call, Failure, Model};
 use serde_json::{Value, json};
 use wizard::Token;
 use wizard::checkout::Checkout;

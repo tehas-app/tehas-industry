@@ -70,11 +70,7 @@ pub fn run(db: &Connection, s: &Settings, log: Log) -> Result<String, Stop> {
             Ok(lines(&found, " "))
         }
         Log::Observe { key, value } => {
-            db.execute(
-                &format!("INSERT INTO observations VALUES ({NOW}, ?1, ?2, ?3, ?4)"),
-                params![s.industry, s.factory, key, value],
-            )
-            .map_err(Stop::sql)?;
+            observe(db, s, &key, &value)?;
             Ok(String::new())
         }
         Log::Observed { key, n } => {
@@ -87,6 +83,27 @@ pub fn run(db: &Connection, s: &Settings, log: Log) -> Result<String, Stop> {
             Ok(lines(&found, " "))
         }
     }
+}
+
+/// Records one measurement of this factory under `key`.
+pub fn observe(db: &Connection, s: &Settings, key: &str, value: &str) -> Result<(), Stop> {
+    db.execute(
+        &format!("INSERT INTO observations VALUES ({NOW}, ?1, ?2, ?3, ?4)"),
+        params![s.industry, s.factory, key, value],
+    )
+    .map_err(Stop::sql)?;
+    Ok(())
+}
+
+/// The value last recorded for this factory under `key`, if any.
+pub fn last(db: &Connection, s: &Settings, key: &str) -> Result<Option<String>, Stop> {
+    let found = rows(
+        db,
+        "SELECT value FROM observations
+         WHERE industry = ?1 AND factory = ?2 AND key = ?3 ORDER BY rowid DESC LIMIT 1",
+        params![s.industry, s.factory, key],
+    )?;
+    Ok(found.into_iter().next().and_then(|mut r| r.pop()))
 }
 
 #[cfg(test)]

@@ -17,7 +17,6 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "serd
 http-body = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1", "server"] }
-hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12", "webpki-tokio"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 serde = { version = "1", features = ["derive"] }
 settings = { path = "../settings" }
@@ -25,6 +24,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 toml = "0.8"
+web-kit = { path = "../web-kit" }
 
 [dev-dependencies]
 decision = { path = "../decision" }

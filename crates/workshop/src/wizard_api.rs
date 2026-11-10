@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Mutex;
 
 use hyper::Method;
-use queue::ticket::{self, Ticket};
+use queue::ticket::{self, Ticket, label};
 use serde_json::{Value, json};
 
 use crate::auth::{Person, WizardAccess};
@@ -32,14 +32,6 @@ const PRESS_LOST: i64 = 300;
 const BODY_MAX: usize = 60_000;
 /// Timeline pages read for one issue, a hundred events each.
 const TIMELINE_PAGES: usize = 10;
-/// Labels that say a cycle has run on the issue. `tehas:planning` is not one:
-/// a ticket may be withdrawn between planning turns.
-const CYCLE_LABELS: [&str; 4] = [
-    "tehas:running",
-    "tehas:refreshing",
-    "tehas:awaiting-merge",
-    "tehas:shipped",
-];
 
 /// An answer: a status and a JSON body.
 #[derive(Debug)]
@@ -358,10 +350,10 @@ async fn seen(env: &Env<'_>, person: &Person, repo: &str, n: u64) -> Result<Seen
             }
             Some("labeled") => {
                 let name = e["label"]["name"].as_str().unwrap_or("");
-                if name == "tehas:ready" {
+                if name == label::READY {
                     ready_at = Some(at);
                 }
-                if CYCLE_LABELS.contains(&name) {
+                if label::CYCLE.contains(&name) {
                     cycle_started = true;
                 }
             }
@@ -385,7 +377,7 @@ async fn seen(env: &Env<'_>, person: &Person, repo: &str, n: u64) -> Result<Seen
     let hold = ticket::hold_live(&refs, ready_at);
     let now = ticket::read(&labels, &[], hold.as_ref());
     // A cycle label on the issue now counts, whatever the timeline held.
-    let cycle_started = cycle_started || CYCLE_LABELS.iter().any(|l| labels.contains(l));
+    let cycle_started = cycle_started || label::CYCLE.iter().any(|l| labels.contains(l));
     Ok(Seen {
         open: issue["state"].as_str() == Some("open"),
         author: issue["user"]["login"].as_str().unwrap_or("").to_owned(),
@@ -422,10 +414,10 @@ pub fn walk_back(issue: &Value, now: &Ticket, login: &str, triage: bool) -> (boo
                 _ => false,
             });
     let labels = crate::github::labels_of(issue);
-    let cycle_started = CYCLE_LABELS.iter().any(|l| labels.contains(l))
+    let cycle_started = label::CYCLE.iter().any(|l| labels.contains(l))
         || crate::github::label_events(issue)
             .iter()
-            .any(|e| e.added && CYCLE_LABELS.contains(&e.label.as_str()));
+            .any(|e| e.added && label::CYCLE.contains(&e.label.as_str()));
     (
         ticket::may_withdraw(now, has_pr, cycle_started),
         ticket::may_change(now),

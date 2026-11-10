@@ -18,8 +18,48 @@ use serde_json::Value;
 /// The API version industry speaks.
 pub const API: u64 = 1;
 
+/// The lowest tehas release industry manages. `industry settings check`
+/// refuses a factory whose tag is older. Within the supported range a
+/// capability is decided by `"api"` and the features below, never by the tag.
+pub const LOWEST: &str = "v0.25.0";
+
+// Every feature of `tehas api --json` industry reads, in one table. A factory
+// that lacks one of [`NEEDED`] is not managed; each of [`OPTIONAL`] turns on
+// one thing where it is used, and a factory without it goes on without that.
+
+/// `tehas status --json`.
+pub const STATUS: &str = "status";
+/// `tehas limit` with `--json` and `set`.
+pub const LIMIT: &str = "limit";
+/// `tehas freeze` and `tehas thaw` (host/docs/api.md, "tehas freeze and
+/// tehas thaw").
+pub const FREEZE: &str = "freeze";
+/// `tehas history --json`.
+pub const HISTORY: &str = "history";
+/// `tehas panel`.
+pub const PANELS: &str = "panels";
+/// `TEHAS_MCP_DASHBOARD_KEYS` in the factory's settings.
+pub const MCP_DASHBOARD_KEYS: &str = "mcp-dashboard-keys";
+/// `tehas state pack` and `tehas state unpack`, for adopting a factory.
+pub const STATE_MOVE: &str = "state-move";
+/// `tehas analytics`.
+pub const ANALYTICS: &str = "analytics";
+/// The factory writes its own pull request title prefixes.
+pub const PR_TITLE: &str = "pr-title";
+
 /// What industry needs a factory to have before it manages it.
-pub const NEEDED: [&str; 2] = ["status", "limit"];
+pub const NEEDED: [&str; 2] = [STATUS, LIMIT];
+
+/// What industry uses when a factory has it.
+pub const OPTIONAL: [&str; 7] = [
+    FREEZE,
+    HISTORY,
+    PANELS,
+    MCP_DASHBOARD_KEYS,
+    STATE_MOVE,
+    ANALYTICS,
+    PR_TITLE,
+];
 
 #[derive(Debug)]
 pub enum Error {
@@ -560,11 +600,14 @@ pub struct Cycle {
     pub turn: Option<u32>,
     #[serde(default, deserialize_with = "readable")]
     pub parked: Option<bool>,
+    /// Why a parked cycle waits, as a word: `merge` for a person to merge.
+    #[serde(default, deserialize_with = "readable")]
+    pub park_reason: Option<String>,
+    /// What kind of failure ended the cycle, as a word; none when it did not
+    /// fail.
+    #[serde(default, deserialize_with = "readable")]
+    pub failure_kind: Option<String>,
 }
-
-/// The feature a factory lists in `tehas api` when it has `tehas freeze` and
-/// `tehas thaw` (host/docs/api.md, "tehas freeze and tehas thaw").
-pub const FREEZE: &str = "freeze";
 
 /// `tehas freeze <issue> --json` and `tehas thaw <issue> --json`, which
 /// answer the same object. Each answers 0 when there is nothing to do, so

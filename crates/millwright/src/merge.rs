@@ -10,17 +10,17 @@ use chrono::DateTime;
 use queue::pull::{self, Mark};
 use serde_json::Value;
 
-/// The label a handoff puts on an issue when no cycle runs and a person is
-/// needed.
-pub const NEEDS: &str = "needs-human-attention";
 /// The label for work done whose review and merge wait on a person. The
 /// factory's refresh clears [`NEEDS`] hourly on its pull requests whose issue
 /// carries this one, so a pull request can wait on a person with only this.
-pub const AWAITING: &str = "tehas:awaiting-merge";
-/// A run owns the issue: nothing waits on a person yet.
-pub const RUNNING: &str = "tehas:running";
+pub use queue::ticket::label::AWAITING_MERGE as AWAITING;
+/// The label a handoff puts on an issue when no cycle runs and a person is
+/// needed.
+pub use queue::ticket::label::NEEDS_PERSON as NEEDS;
 /// A refresh is queued or running for the pull request.
-pub const REFRESHING: &str = "tehas:refreshing";
+pub use queue::ticket::label::REFRESHING;
+/// A run owns the issue: nothing waits on a person yet.
+pub use queue::ticket::label::RUNNING;
 
 /// The most hours a window may span: a month.
 pub const HOURS_MAX: u64 = 720;
