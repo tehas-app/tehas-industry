@@ -21,6 +21,7 @@ use chrono::{DateTime, SecondsFormat};
 use decision::Seconds;
 use factory_api::Status;
 use futures_util::future::join_all;
+use queue::ticket::label::PAUSE;
 use serde::{Deserialize, Serialize};
 pub use wire::alerts::{Alert, Kind};
 
@@ -117,15 +118,13 @@ fn stopped(status: &Status, name: &str) -> Option<(String, String)> {
     if p.local || p.label {
         let reason = said("pause").unwrap_or_else(|| match (p.local, p.label) {
             (true, false) => "paused by tehas pause on the factory".to_owned(),
-            (false, true) => "paused by tehas:pause on the control issue".to_owned(),
-            _ => "paused by tehas pause and by tehas:pause on the control issue".to_owned(),
+            (false, true) => format!("paused by {PAUSE} on the control issue"),
+            _ => format!("paused by tehas pause and by {PAUSE} on the control issue"),
         });
         let end = match (p.local, p.label) {
             (true, false) => "tehas resume on the factory".to_owned(),
-            (false, true) => "take tehas:pause off the control issue".to_owned(),
-            _ => {
-                "tehas resume on the factory, and take tehas:pause off the control issue".to_owned()
-            }
+            (false, true) => format!("take {PAUSE} off the control issue"),
+            _ => format!("tehas resume on the factory, and take {PAUSE} off the control issue"),
         };
         return Some((reason, end));
     }

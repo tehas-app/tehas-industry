@@ -8,11 +8,10 @@
 
 use std::collections::BTreeSet;
 
+use queue::ticket::label::NEXT;
 use queue::ticket::{self, Hold, Source, Ticket};
 
 use crate::store::{HistoryRow, Store};
-
-const NEXT: &str = "tehas:next";
 
 /// One label event of an issue's timeline, as GitHub gave it.
 #[derive(Clone, Debug, PartialEq, Eq)]
