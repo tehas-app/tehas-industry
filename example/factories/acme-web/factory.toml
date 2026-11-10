@@ -1,4 +1,4 @@
-tag = "v0.10.2"
+tag = "v0.25.0"
 pool = "main"
 size = "small"
 priority = "normal"

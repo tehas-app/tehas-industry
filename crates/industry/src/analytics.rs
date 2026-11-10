@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::create::Runner;
 
 /// The feature a factory's `tehas api --json` names when it has the command.
-pub const FEATURE: &str = "analytics";
+pub use factory_api::ANALYTICS as FEATURE;
 /// tehas's exit when the factory's analytics are switched off: not a failure.
 pub const OFF: i32 = 69;
 /// The secret the post sends, in industry's secrets' `industry.env`.
