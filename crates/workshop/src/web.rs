@@ -517,12 +517,52 @@ const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; i
      form-action 'self'; frame-ancestors 'none'";
 
 fn page(body: String) -> Response<Out> {
+    let tag = tag_of(body.as_bytes());
     let mut r = full(StatusCode::OK, "text/html; charset=utf-8", body);
     r.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(POLICY),
     );
+    r.headers_mut().insert(header::ETAG, tag);
     r
+}
+
+/// A page's entity tag: a hash of its bytes, so `no-cache` costs a 304 and
+/// no body while the page reads the same. The page is built per request, so
+/// the tag comes from what was built, not from a version.
+fn tag_of(body: &[u8]) -> HeaderValue {
+    use base64::Engine;
+    use sha2::Digest;
+    let hash = sha2::Sha256::digest(body);
+    let tag = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&hash[..16]);
+    HeaderValue::from_str(&format!("\"{tag}\"")).unwrap_or(HeaderValue::from_static("\"\""))
+}
+
+/// Whether `if_none_match` names `tag`, by the weak comparison the header
+/// takes (RFC 9110, 13.1.2): a proxy that compresses may mark it weak.
+fn names_tag(if_none_match: &HeaderValue, tag: &HeaderValue) -> bool {
+    let (Ok(list), Ok(tag)) = (if_none_match.to_str(), tag.to_str()) else {
+        return false;
+    };
+    let tag = tag.trim_start_matches("W/");
+    list.split(',')
+        .map(str::trim)
+        .any(|t| t == "*" || t.trim_start_matches("W/") == tag)
+}
+
+/// `r`, or a 304 with no body when it is a page the client already holds.
+fn unless_held(if_none_match: Option<&HeaderValue>, r: Response<Out>) -> Response<Out> {
+    let held = r.status() == StatusCode::OK
+        && if_none_match
+            .zip(r.headers().get(header::ETAG))
+            .is_some_and(|(asked, tag)| names_tag(asked, tag));
+    if !held {
+        return r;
+    }
+    let (mut parts, _) = r.into_parts();
+    parts.status = StatusCode::NOT_MODIFIED;
+    parts.headers.remove(header::CONTENT_TYPE);
+    Response::from_parts(parts, Full::new(Bytes::new()).boxed())
 }
 
 /// `s` as a JavaScript string, with nothing that could end the script.
@@ -1243,8 +1283,14 @@ impl App {
             };
             let app = Arc::clone(&self);
             tokio::spawn(async move {
-                let service =
-                    hyper::service::service_fn(move |req| Arc::clone(&app).handle(req, peer));
+                let service = hyper::service::service_fn(move |req: Request<Incoming>| {
+                    let app = Arc::clone(&app);
+                    let asked = req.headers().get(header::IF_NONE_MATCH).cloned();
+                    async move {
+                        let r = app.handle(req, peer).await?;
+                        Ok::<_, Infallible>(unless_held(asked.as_ref(), r))
+                    }
+                });
                 // A window that went away is not the server's error.
                 let _ = hyper::server::conn::http1::Builder::new()
                     .serve_connection(TokioIo::new(stream), service)
@@ -3705,6 +3751,62 @@ pub fn plain_path(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_carries_a_tag_of_its_bytes() {
+        let a = page("<p>a</p>".into());
+        let tag = a.headers().get(header::ETAG).unwrap().clone();
+        let same = page("<p>a</p>".into());
+        assert_eq!(same.headers().get(header::ETAG), Some(&tag));
+        let other = page("<p>b</p>".into());
+        assert_ne!(other.headers().get(header::ETAG), Some(&tag));
+        let t = tag.to_str().unwrap();
+        assert!(t.starts_with('"') && t.ends_with('"') && t.len() > 2, "{t}");
+    }
+
+    #[test]
+    fn a_held_page_is_a_304_with_no_body() {
+        let tag = page("<p>a</p>".into())
+            .headers()
+            .get(header::ETAG)
+            .unwrap()
+            .clone();
+        let h = |v: &str| HeaderValue::from_str(v).unwrap();
+        let weak = h(&format!("W/{}", tag.to_str().unwrap()));
+        let listed = h(&format!("\"x\", {}", tag.to_str().unwrap()));
+        for asked in [tag.clone(), weak, listed, h("*")] {
+            let r = unless_held(Some(&asked), page("<p>a</p>".into()));
+            assert_eq!(r.status(), StatusCode::NOT_MODIFIED, "{asked:?}");
+            assert_eq!(r.headers().get(header::ETAG), Some(&tag));
+            assert!(r.headers().get(header::CONTENT_TYPE).is_none());
+            assert_eq!(r.body().size_hint().exact(), Some(0));
+        }
+    }
+
+    #[test]
+    fn a_changed_page_or_one_not_held_goes_out_whole() {
+        let old = page("<p>a</p>".into())
+            .headers()
+            .get(header::ETAG)
+            .unwrap()
+            .clone();
+        let r = unless_held(Some(&old), page("<p>b</p>".into()));
+        assert_eq!(r.status(), StatusCode::OK);
+        let r = unless_held(None, page("<p>a</p>".into()));
+        assert_eq!(r.status(), StatusCode::OK);
+        // Only a page has a tag: anything else goes out as it is.
+        let r = unless_held(
+            Some(&HeaderValue::from_static("*")),
+            full(StatusCode::OK, "text/plain; charset=utf-8", "ok"),
+        );
+        assert_eq!(r.status(), StatusCode::OK);
+        let mut missing = page("<p>a</p>".into());
+        *missing.status_mut() = StatusCode::NOT_FOUND;
+        assert_eq!(
+            unless_held(Some(&old), missing).status(),
+            StatusCode::NOT_FOUND
+        );
+    }
 
     const AFAR: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 7));
     const HERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
