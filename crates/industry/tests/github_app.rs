@@ -145,13 +145,29 @@ fn mint_looks_up_then_mints() {
         assert!(!line.contains(&jwt), "no token on the command line");
     }
     drop(calls);
-    // The owner is known now: one call for the token, none for the lookup.
-    let r = Fake::new(0, TOKEN);
-    mint(&r, &app(), "lookup-acme/other", None, NOW).unwrap();
-    let calls = r.calls.borrow();
-    assert_eq!(calls.len(), 1);
-    assert!(calls[0].0.contains("/app/installations/77/access_tokens"));
-    assert!(!calls[0].0.contains(" -d "), "unscoped: no body");
+}
+
+#[test]
+fn an_unscoped_mint_sends_no_body_and_looks_up_each_time() {
+    for _ in 0..2 {
+        let r = Fake::then(vec![(0, r#"{"id":77}"#, ""), (0, TOKEN, "")]);
+        mint(&r, &app(), "acme/w", None, NOW).unwrap();
+        let calls = r.calls.borrow();
+        assert_eq!(calls.len(), 2, "no cache: a lookup then a mint");
+        assert!(!calls[1].0.contains(" -d "), "unscoped: no body");
+    }
+}
+
+#[test]
+fn mint_422_names_the_repos_only_on_curls_422() {
+    let r = Fake::then(vec![
+        (0, r#"{"id":78}"#, ""),
+        (22, "", "curl: (22) The requested URL returned error: 4220"),
+    ]);
+    let scope = Scope::agents(&["w".to_owned()]);
+    // "4220" is not a 422 phrase of curl's; the failure is passed on as is.
+    let e = mint(&r, &app(), "acme/w", Some(&scope), NOW).unwrap_err();
+    assert!(e.contains("4220") && !e.contains("not installed"), "{e}");
 }
 
 #[test]
@@ -161,7 +177,7 @@ fn mint_422_names_the_repos() {
         (22, "", "curl: (22) The requested URL returned error: 422"),
     ]);
     let scope = Scope::agents(&["w".to_owned(), "w-backlog".to_owned()]);
-    let e = mint(&r, &app(), "refused-acme/w", Some(&scope), NOW).unwrap_err();
+    let e = mint(&r, &app(), "acme/w", Some(&scope), NOW).unwrap_err();
     assert!(e.contains("w, w-backlog") && !e.contains("no token"), "{e}");
 }
 
