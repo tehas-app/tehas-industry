@@ -393,8 +393,7 @@ fn site(host: &str, factory: impl Fn(&str) -> bool) -> Option<Site> {
 /// on the factory's own site.
 pub const TICKET_LINK: &str = "/host/ticket/{n}";
 
-/// The menu item that opens the ticket wizard. Its id is the one the
-/// wizard's panel had, so a dashboard that still has the panel shows one.
+/// The menu item that opens the ticket wizard.
 pub const WIZARD_ITEM: &str = "ticket";
 pub const WIZARD_LABEL: &str = "New ticket";
 
