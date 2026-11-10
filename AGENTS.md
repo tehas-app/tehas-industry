@@ -68,3 +68,10 @@ Rust, and when you touch one that holds logic, consider moving it into Rust.
 `scripts/verify.sh` must pass before a pull request is opened: the format,
 clippy with every warning an error, and every test. Only the owner changes
 the gate. A change that needs it changed says so and leaves it to them.
+
+The time budget: no single test file runs over 60 s, and the whole gate
+takes 210 s or less with a warm build cache on a 16-core machine (202 s when
+this was written, 185 s of it the tests). A test that waits out a real
+timeout waits it once: give it a bound of its own where the code takes one,
+or wait several questions out at once. A change that goes over the budget
+says so in its pull request.
