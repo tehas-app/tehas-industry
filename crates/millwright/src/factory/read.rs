@@ -5,6 +5,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use chrono::DateTime;
+use queue::ticket::label::{BLOCKED, NEEDS_PERSON, NEXT, READY, RUNNING};
 use serde_json::Value;
 
 /// A value as jq's string interpolation writes it: a string bare, null as
@@ -128,11 +129,7 @@ pub fn queued(issues: &Value, held: &[String]) -> Result<usize, String> {
     let list = issues.as_array().ok_or("the ready issues are not a list")?;
     Ok(list
         .iter()
-        .filter(|i| {
-            !labels(i)
-                .iter()
-                .any(|l| l == "tehas:running" || l == "needs-human-attention")
-        })
+        .filter(|i| !labels(i).iter().any(|l| l == RUNNING || l == NEEDS_PERSON))
         .filter(|i| !held.contains(&text(&i["number"])))
         .count())
 }
@@ -177,7 +174,7 @@ pub fn stops(answer: &Value) -> Result<Vec<String>, String> {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|e| e["label"]["name"] == "needs-human-attention")
+                .filter(|e| e["label"]["name"] == NEEDS_PERSON)
                 .map(|e| &e["createdAt"])
                 .next_back()
                 .unwrap_or(&Value::Null);
@@ -315,7 +312,7 @@ pub fn label_changes(pages: &Value, end: &str) -> Vec<String> {
             text(&e["label"]["name"]),
             text(&e["actor"]["login"])
         );
-        if line.split_whitespace().nth(2) == Some("tehas:ready") {
+        if line.split_whitespace().nth(2) == Some(READY) {
             last.clone_from(&event);
         }
         lines.push(line);
@@ -324,8 +321,9 @@ pub fn label_changes(pages: &Value, end: &str) -> Vec<String> {
         lines.push("none".into());
     }
     if last == "unlabeled" {
-        lines
-            .push("tehas:ready was taken off by a person: leave the issue out of the queue".into());
+        lines.push(format!(
+            "{READY} was taken off by a person: leave the issue out of the queue"
+        ));
     }
     lines
 }
@@ -351,7 +349,8 @@ pub fn park_comment(issue: &Value) -> String {
 
 /// The first `tehas:blocked by=<n,...>` of a comment, as its numbers.
 fn blocked_by(body: &str) -> Option<&str> {
-    let at = body.find("tehas:blocked by=")? + "tehas:blocked by=".len();
+    let marker = format!("{BLOCKED} by=");
+    let at = body.find(&marker)? + marker.len();
     let rest = &body[at..];
     let len = rest
         .bytes()
@@ -457,7 +456,7 @@ pub fn blockers(info: &Value) -> Vec<u64> {
         .into_iter()
         .flat_map(|m| m.values())
     {
-        if part["state"] != "OPEN" || !labels(part).iter().any(|l| l == "tehas:blocked") {
+        if part["state"] != "OPEN" || !labels(part).iter().any(|l| l == BLOCKED) {
             continue;
         }
         found.extend(
@@ -501,7 +500,7 @@ pub fn part_line(info: &Value, part: &str, states: &HashMap<String, String>) -> 
     }
     let l = labels(i);
     let has = |name: &str| l.iter().any(|x| x == name);
-    let blockers = if has("tehas:blocked") {
+    let blockers = if has(BLOCKED) {
         marker(&i["comments"])
     } else {
         Vec::new()
@@ -521,11 +520,11 @@ pub fn part_line(info: &Value, part: &str, states: &HashMap<String, String>) -> 
         "done".to_owned()
     } else if let Some(pr) = closing {
         format!("review #{}", text(&pr["number"]))
-    } else if has("tehas:running") {
+    } else if has(RUNNING) {
         "running".into()
-    } else if has("needs-human-attention") {
+    } else if has(NEEDS_PERSON) {
         "parked".into()
-    } else if !has("tehas:ready") {
+    } else if !has(READY) {
         "not queued".into()
     } else if !open.is_empty() {
         let named: Vec<String> = open
@@ -539,11 +538,7 @@ pub fn part_line(info: &Value, part: &str, states: &HashMap<String, String>) -> 
     } else {
         "can start".into()
     };
-    let next = if has("tehas:next") && !closed {
-        " [next]"
-    } else {
-        ""
-    };
+    let next = if has(NEXT) && !closed { " [next]" } else { "" };
     let title = match &i["title"] {
         Value::String(t) => t.chars().take(60).collect(),
         other => text(other),
