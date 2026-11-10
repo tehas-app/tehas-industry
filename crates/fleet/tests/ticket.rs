@@ -109,8 +109,10 @@ fn a_clock_behind_the_laptops_buys_no_time() {
 
 #[test]
 fn the_ticket_life_is_its_own_and_not_the_browser_tokens() {
+    // A browser sign-in token lived four hours.
+    const BROWSER_TOKEN_LIFE: i64 = 4 * 3600;
     assert_eq!(TICKET_LIFE, 6 * 3600);
-    assert_ne!(TICKET_LIFE, front::token::LIFE);
+    assert_ne!(TICKET_LIFE, BROWSER_TOKEN_LIFE);
 }
 
 #[test]

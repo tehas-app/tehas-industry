@@ -13,7 +13,6 @@ use engineer::finder::{self, FactoryApi, Github};
 use engineer::store::Store;
 use serde_json::json;
 use web_kit::now;
-use workshop::github::Gh;
 
 const USAGE: &str = "usage: industry-engineer check --settings DIR [--secrets DIR]
        industry-engineer once  --settings DIR [--state DIR] [--secrets DIR] [--github-api URL]
@@ -79,7 +78,7 @@ fn args() -> Result<Args, String> {
 }
 
 /// GitHub as the workshop's App.
-struct AppGithub(Gh);
+struct AppGithub(github_client::Client);
 
 impl Github for AppGithub {
     async fn merged_since(&self, repo: &str, since: i64) -> Result<Vec<Pull>, String> {
@@ -150,7 +149,7 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
         problems.extend(p);
         Vec::new()
     });
-    let pem = workshop::config::secret(&secrets.join(settings::WORKSHOP_APP_KEY))
+    let pem = settings::secret_file(&secrets.join(settings::WORKSHOP_APP_KEY))
         .map_err(|e| problems.push(e))
         .ok();
     if let Some(pem) = &pem
@@ -161,7 +160,7 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
     let mut with_keys = Vec::new();
     for setup in setups {
         let name = settings::mcp_key_env(&setup.target.name);
-        match workshop::config::secret(&secrets.join(&name)) {
+        match settings::secret_file(&secrets.join(&name)) {
             Ok(key) => with_keys.push((setup, key)),
             Err(e) => problems.push(e),
         }
@@ -217,7 +216,7 @@ fn store_at(state: &Path) -> Result<Store, String> {
 async fn serve(a: &Args, r: &Ready) -> Result<(), String> {
     let mut store = store_at(&a.state)?;
     let (id, installation, pem) = r.app.clone().ok_or("no App key")?;
-    let mut gh = Gh::new(id, installation, pem);
+    let mut gh = github_client::Client::new("industry-engineer", id, installation, pem);
     if let Some(api) = &a.github_api {
         gh = gh.with_api(api);
     }

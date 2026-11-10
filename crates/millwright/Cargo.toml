@@ -11,12 +11,9 @@ name = "industry-millwright"
 path = "src/main.rs"
 
 [dependencies]
-bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 factory-api = { path = "../factory-api" }
-http-body-util = "0.1"
-hyper = { version = "1", features = ["client", "http1"] }
-hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+model-client = { path = "../model-client" }
 queue = { path = "../queue" }
 regex = "1"
 rubrics = { path = "../rubrics" }

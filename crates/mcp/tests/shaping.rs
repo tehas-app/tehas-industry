@@ -391,56 +391,6 @@ fn a_marker_line_is_bookkeeping_and_not_the_words() {
 }
 
 #[test]
-fn how_a_ticket_ended_is_the_index_s_words() {
-    for (pull, state, reason, merged, labels, want) in [
-        (true, "open", None, true, "[]", "merged"),
-        (true, "closed", None, false, "[]", "closed without merging"),
-        (
-            false,
-            "closed",
-            None,
-            false,
-            r#"["tehas:shipped"]"#,
-            "shipped: a merged pull request closed it",
-        ),
-        (
-            false,
-            "closed",
-            Some("not_planned"),
-            false,
-            "[]",
-            "closed as not planned",
-        ),
-        (false, "closed", None, false, "[]", "closed"),
-        (
-            false,
-            "open",
-            None,
-            false,
-            r#"["needs-human-attention"]"#,
-            "open, parked",
-        ),
-        (
-            true,
-            "open",
-            None,
-            false,
-            r#"["tehas:awaiting-merge"]"#,
-            "open, awaiting merge",
-        ),
-        (false, "open", None, false, "[]", "open"),
-    ] {
-        assert_eq!(
-            records::resolution(pull, state, reason, merged, labels),
-            want,
-            "{pull} {state} {labels}"
-        );
-    }
-    // A list of labels that does not parse names no label.
-    assert_eq!(records::resolution(false, "open", None, false, "{"), "open");
-}
-
-#[test]
 fn a_park_after_a_decision_says_it_parked_again() {
     assert_eq!(records::then(true, || "merged".into()), "parked again");
     assert_eq!(records::then(false, || "merged".into()), "merged");

@@ -42,9 +42,7 @@ pub fn write(state: &Path, r: &Record) -> io::Result<()> {
     std::fs::create_dir_all(&dir)?;
     let text = serde_json::to_string(r).map_err(io::Error::other)?;
     let path = dir.join(format!("{}.json", r.factory));
-    let tmp = path.with_extension("new");
-    std::fs::write(&tmp, format!("{text}\n"))?;
-    std::fs::rename(&tmp, &path)?;
+    settings::write_atomic(&path, format!("{text}\n").as_bytes(), 0o666)?;
     let mut history = std::fs::OpenOptions::new()
         .create(true)
         .append(true)

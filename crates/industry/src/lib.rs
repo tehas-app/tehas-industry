@@ -34,7 +34,7 @@ pub mod wizard;
 pub mod workshop;
 
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 
 use tick::Saved;
@@ -121,12 +121,7 @@ pub fn load_status(dir: &Path) -> Result<status::Snapshot, String> {
 }
 
 fn write_whole<T: serde::Serialize>(dir: &Path, name: &str, value: &T) -> io::Result<()> {
-    let path = dir.join(name);
-    let tmp = dir.join(format!("{name}.tmp"));
-    let mut file = File::create(&tmp)?;
-    file.write_all(&serde_json::to_vec_pretty(value)?)?;
-    file.sync_all()?;
-    std::fs::rename(&tmp, &path)
+    settings::write_atomic(&dir.join(name), &serde_json::to_vec_pretty(value)?, 0o666)
 }
 
 /// Where industry's secrets are: the `--secrets` directory, or else the

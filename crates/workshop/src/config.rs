@@ -99,9 +99,8 @@ pub fn loopback(listen: SocketAddr) -> SocketAddr {
     }
 }
 
-/// A secret from its file: readable by its owner only, and not empty. The
-/// error names the file, never what is in it.
-pub use web_kit::secret;
+/// A secret from its file: readable by its owner only, and not empty.
+pub use settings::secret_file as secret;
 
 /// Each sender's key from `secrets`, by the sender's name. A sender with
 /// no file, or with a file anyone but its owner can read, stops the start

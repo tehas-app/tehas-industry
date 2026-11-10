@@ -20,35 +20,15 @@
 "use strict";
 
 const Ticket = (() => {
-  // An issue named in text, made a link to its own ticket page.
-  const ISSUE = /#([1-9][0-9]{0,8})\b/g;
   const GITHUB = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(issues|pull)\/[0-9]+(#[A-Za-z0-9_-]+)?$/;
 
-  function el(tag, props, ...kids) {
-    const e = document.createElement(tag);
-    for (const [k, v] of Object.entries(props || {})) {
-      if (v === null || v === undefined || v === false) continue;
-      if (k === "class") e.className = v;
-      else if (k === "text") e.textContent = v;
-      else if (k === "on") for (const [ev, fn] of Object.entries(v)) e.addEventListener(ev, fn);
-      else e.setAttribute(k, v === true ? "" : String(v));
-    }
-    for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) e.append(kid);
-    return e;
-  }
+  // Elements, the #N linker and time-ago come from kit.js, loaded first.
+  const { el, ago } = Kit;
 
   // `text` with each #N a link to that ticket's page of this factory, at
   // `tickets` followed by the number.
   function linked(text, tickets) {
-    const out = [];
-    let last = 0;
-    for (const m of String(text).matchAll(ISSUE)) {
-      out.push(document.createTextNode(text.slice(last, m.index)));
-      out.push(el("a", { href: tickets + m[1], text: m[0] }));
-      last = m.index + m[0].length;
-    }
-    out.push(document.createTextNode(String(text).slice(last)));
-    return out;
+    return Kit.linked(text, (n, label) => el("a", { href: tickets + n, text: label }));
   }
 
   function when(at) {
@@ -80,15 +60,6 @@ const Ticket = (() => {
     if (h < 24) return h + " h" + (m % 60 ? " " + (m % 60) + " min" : "");
     const d = Math.floor(h / 24);
     return d + " d" + (h % 24 ? " " + (h % 24) + " h" : "");
-  }
-
-  // How long ago, roughly: 5 min ago, 2 h ago, 3 d ago.
-  function ago(at, now) {
-    const m = Math.floor(Math.max(0, now - at) / 60);
-    if (m < 1) return "just now";
-    if (m < 60) return m + " min ago";
-    if (m < 60 * 24) return Math.floor(m / 60) + " h ago";
-    return Math.floor(m / 60 / 24) + " d ago";
   }
 
   // A number of tokens: 950, 12.4 k, 1.8 M.

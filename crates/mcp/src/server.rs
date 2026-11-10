@@ -20,10 +20,10 @@
 //! the comments on [`Secret`], [`Factory::url`] and [`Config`]'s `Debug` each
 //! say which half of it the code there enforces.
 //!
-//! The accept loop here is the fifth copy of it in the workspace, after
-//! `gateway::proxy`, `workshop::relay`, `workshop::web` and `front::server`. It is
+//! The accept loop here is the fourth copy of it in the workspace, after
+//! `gateway::proxy`, `workshop::relay` and `workshop::web`. It is
 //! named so on purpose: the place a bearer is checked is the place a
-//! reviewer should not have to read five times, and lifting it is a step for
+//! reviewer should not have to read four times, and lifting it is a step for
 //! whoever touches two of them together.
 
 use std::convert::Infallible;

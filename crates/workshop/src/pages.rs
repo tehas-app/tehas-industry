@@ -175,6 +175,10 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
             "text/javascript; charset=utf-8",
             include_bytes!("../assets/markdown.js"),
         ),
+        "/kit.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../assets/kit.js"),
+        ),
         "/stream.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../assets/stream.js"),
@@ -229,7 +233,13 @@ pub fn host_asset(path: &str) -> Option<(&'static str, Bytes)> {
     }
     let shown = matches!(
         own,
-        "/chat.css" | "/ticket.css" | "/ticket.js" | "/markdown.js" | "/stream.js" | "/favicon.svg"
+        "/chat.css"
+            | "/ticket.css"
+            | "/ticket.js"
+            | "/kit.js"
+            | "/markdown.js"
+            | "/stream.js"
+            | "/favicon.svg"
     ) || own.starts_with("/fonts/");
     if !shown {
         return None;
