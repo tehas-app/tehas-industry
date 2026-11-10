@@ -48,7 +48,21 @@ fn host() -> (PathBuf, Layout, Host) {
     .unwrap();
     let h = Host::default();
     h.answer("uname -m", 0, "x86_64\n");
-    h.answer("systemd-creds decrypt", 0, "GH_TOKEN=ghp_upgrade_secret\n");
+    h.answer("systemd-creds decrypt", 0, &app_secrets());
+    // The industry's app: its installation on the owner of the repository
+    // asked about, and a token for it.
+    h.answer(
+        "curl -fsS --max-time 30 -X GET -H @- -H Accept: application/vnd.github+json \
+         https://api.github.com/repos/tehas-app/tehas-industry/installation",
+        0,
+        r#"{"id":174742089}"#,
+    );
+    h.answer(
+        "curl -fsS --max-time 30 -X POST -H @- -H Accept: application/vnd.github+json \
+         https://api.github.com/app/installations/174742089/access_tokens",
+        0,
+        r#"{"token":"ghs_minted","expires_at":"2030-01-01T00:00:00Z"}"#,
+    );
     (r, l, h)
 }
 
@@ -259,12 +273,7 @@ fn failed_check_rolls_back() {
 fn token_travels_in_env() {
     let (r, l, h) = host();
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
-    assert!(
-        h.calls
-            .borrow()
-            .iter()
-            .all(|c| !c.contains("ghp_upgrade_secret"))
-    );
+    assert!(h.calls.borrow().iter().all(|c| !c.contains("ghs_minted")));
     let envs = h.envs.borrow();
     let (_, env) = envs
         .iter()
@@ -272,7 +281,7 @@ fn token_travels_in_env() {
         .unwrap();
     assert!(
         env.iter()
-            .any(|(k, v)| k == "GH_TOKEN" && v == "ghp_upgrade_secret")
+            .any(|(k, v)| k == "GH_TOKEN" && v == "ghs_minted")
     );
     drop(envs);
     std::fs::remove_dir_all(r).unwrap();
@@ -300,28 +309,23 @@ fn app_secrets() -> String {
     use base64::Engine;
     let key = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
     format!(
-        "GH_TOKEN=ghp_upgrade_secret\nINDUSTRY_GITHUB_APP_KEY={}\n",
+        "INDUSTRY_GITHUB_APP_KEY={}\n",
         base64::engine::general_purpose::STANDARD.encode(key)
     )
 }
 
 #[test]
-fn with_its_own_app_industry_downloads_with_the_apps_token() {
+fn upgrade_mints_for_the_release_repo() {
     let (r, l, h) = host();
-    h.answer("systemd-creds decrypt", 0, &app_secrets());
-    h.answer(
-        "curl -fsS --max-time 30 -X GET -H @- -H Accept: application/vnd.github+json \
-         https://api.github.com/repos/tehas-app/tehas-industry/installation",
-        0,
-        r#"{"id":174742089}"#,
-    );
-    h.answer(
-        "curl -fsS --max-time 30 -X POST -H @- -H Accept: application/vnd.github+json \
-         https://api.github.com/app/installations/174742089/access_tokens",
-        0,
-        r#"{"token":"ghs_minted","expires_at":"2030-01-01T00:00:00Z"}"#,
-    );
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    assert!(
+        h.input_of(
+            "curl -fsS --max-time 30 -X GET -H @- -H Accept: application/vnd.github+json \
+             https://api.github.com/repos/tehas-app/tehas-industry/installation"
+        )
+        .is_some(),
+        "the installation is looked up on the release repository's owner"
+    );
     let bearer = h
         .input_of("curl -fsS --max-time 30 -X POST -H @-")
         .expect("a token of industry's installation is asked for");
@@ -342,25 +346,65 @@ fn with_its_own_app_industry_downloads_with_the_apps_token() {
         "the app's token, not the user token beside it"
     );
     drop(envs);
-    assert!(
-        h.calls
-            .borrow()
-            .iter()
-            .all(|c| !c.contains("ghs_minted") && !c.contains("ghp_upgrade_secret"))
-    );
+    assert!(h.calls.borrow().iter().all(|c| !c.contains("ghs_minted")));
     std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
-fn neither_an_app_nor_a_token_stops_the_upgrade() {
+fn no_app_key_stops_the_upgrade() {
     let (r, l, h) = host();
     h.answer("systemd-creds decrypt", 0, "INDUSTRY_MODEL_TOKEN_MAIN=m\n");
     let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(
-        e.contains("neither INDUSTRY_GITHUB_APP_KEY nor GH_TOKEN"),
+        e.contains("INDUSTRY_GITHUB_APP_KEY is not in industry's secrets"),
         "{e}"
     );
     assert!(!h.calls.borrow().iter().any(|c| c.starts_with("gh ")));
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn a_user_token_stops_the_upgrade_before_any_command() {
+    for name in ["GH_TOKEN", "INDUSTRY_MILLWRIGHT_TOKEN"] {
+        let (r, l, h) = host();
+        h.answer(
+            "systemd-creds decrypt",
+            0,
+            &format!("{}{name}=ghp_x\n", app_secrets()),
+        );
+        let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+        assert!(e.contains(&format!("{name} is refused")), "{e}");
+        assert!(!h.ran("curl") && !h.ran("gh "), "{:#?}", h.calls.borrow());
+        std::fs::remove_dir_all(r).unwrap();
+    }
+}
+
+#[test]
+fn an_upgrade_says_once_what_is_no_longer_used() {
+    let (r, l, h) = host();
+    let old = format!(
+        "INDUSTRY_WORKSHOP_APP_KEY=x\nINDUSTRY_GITHUB_APP_ID=1\n{}",
+        app_secrets()
+    );
+    h.answer("systemd-creds decrypt", 0, &old);
+    let mut said = Vec::new();
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut |s: &str| {
+        said.push(s.to_owned());
+    })
+    .unwrap();
+    for name in ["INDUSTRY_WORKSHOP_APP_KEY", "INDUSTRY_GITHUB_APP_ID"] {
+        let line = format!("{name} is no longer used: industry acts as the app in [github]");
+        assert_eq!(said.iter().filter(|l| **l == line).count(), 1, "{said:#?}");
+    }
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn the_old_workshop_key_name_still_upgrades() {
+    let (r, l, h) = host();
+    let key = app_secrets().replace("INDUSTRY_GITHUB_APP_KEY", "INDUSTRY_WORKSHOP_APP_KEY");
+    h.answer("systemd-creds decrypt", 0, &key);
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
     std::fs::remove_dir_all(r).unwrap();
 }
 
@@ -854,7 +898,7 @@ fn a_chat_era_secret_is_refused_before_any_change() {
     h.answer(
         "systemd-creds decrypt",
         0,
-        "GH_TOKEN=ghp_upgrade_secret\nINDUSTRY_CHAT_APP_KEY=abc\n",
+        &format!("INDUSTRY_CHAT_APP_KEY=abc\n{}", app_secrets()),
     );
     let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(
@@ -972,6 +1016,20 @@ fn with_skills_repo(l: &Layout, h: &Host) {
     let mut text = std::fs::read_to_string(&toml).unwrap();
     text.push_str("\n[[skills]]\nrepo = \"acme/skills\"\nref = \"v1.0.0\"\npath = \"skills\"\n");
     std::fs::write(&toml, text).unwrap();
+    // The app's installation on the skills repository's owner is a different
+    // one from the release repository's.
+    h.answer(
+        "curl -fsS --max-time 30 -X GET -H @- -H Accept: application/vnd.github+json \
+         https://api.github.com/repos/acme/skills/installation",
+        0,
+        r#"{"id":222}"#,
+    );
+    h.answer(
+        "curl -fsS --max-time 30 -X POST -H @- -H Accept: application/vnd.github+json \
+         https://api.github.com/app/installations/222/access_tokens",
+        0,
+        r#"{"token":"ghs_skills","expires_at":"2030-01-01T00:00:00Z"}"#,
+    );
     h.answer(
         "gh api repos/acme/skills/git/ref/tags/v1.0.0",
         0,
@@ -1042,7 +1100,7 @@ fn an_upgrade_puts_a_repositorys_skills_beside_the_releases() {
 }
 
 #[test]
-fn a_repositorys_skills_are_fetched_with_the_token_in_env_alone() {
+fn a_repositorys_skills_are_fetched_with_a_minted_token_in_env_alone() {
     let (r, l, h) = host();
     with_skills_repo(&l, &h);
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
@@ -1050,7 +1108,7 @@ fn a_repositorys_skills_are_fetched_with_the_token_in_env_alone() {
         h.calls
             .borrow()
             .iter()
-            .all(|c| !c.contains("ghp_upgrade_secret"))
+            .all(|c| !c.contains("ghs_skills") && !c.contains("ghs_minted"))
     );
     let envs = h.envs.borrow();
     for asked in [
@@ -1063,7 +1121,8 @@ fn a_repositorys_skills_are_fetched_with_the_token_in_env_alone() {
             .unwrap_or_else(|| panic!("{asked}: {envs:#?}"));
         assert!(
             env.iter()
-                .any(|(k, v)| k == "GH_TOKEN" && v == "ghp_upgrade_secret")
+                .any(|(k, v)| k == "GH_TOKEN" && v == "ghs_skills"),
+            "the token of the installation on the skills repository's owner: {asked}"
         );
     }
     drop(envs);
@@ -1089,7 +1148,10 @@ fn a_repository_this_machine_cannot_read_stops_before_any_change() {
     let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("skills acme/skills"), "{e}");
     assert!(e.contains("nothing was changed"), "{e}");
-    assert!(!e.contains("ghp_upgrade_secret"), "{e}");
+    assert!(
+        !e.contains("ghs_skills") && !e.contains("ghs_minted"),
+        "{e}"
+    );
     nothing_changed(&h, &l);
     std::fs::remove_dir_all(r).unwrap();
 }
@@ -1132,6 +1194,18 @@ fn a_skill_in_two_repositories_stops_before_any_change() {
         "\n[[skills]]\nrepo = \"other/more\"\nref = \"{SKILLS_COMMIT}\"\n"
     ));
     std::fs::write(&toml, text).unwrap();
+    h.answer(
+        "curl -fsS --max-time 30 -X GET -H @- -H Accept: application/vnd.github+json \
+         https://api.github.com/repos/other/more/installation",
+        0,
+        r#"{"id":333}"#,
+    );
+    h.answer(
+        "curl -fsS --max-time 30 -X POST -H @- -H Accept: application/vnd.github+json \
+         https://api.github.com/app/installations/333/access_tokens",
+        0,
+        r#"{"token":"ghs_other","expires_at":"2030-01-01T00:00:00Z"}"#,
+    );
     let other = l.home().join("upgrade/repos/1/deploy");
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(other.join("SKILL.md"), "theirs").unwrap();

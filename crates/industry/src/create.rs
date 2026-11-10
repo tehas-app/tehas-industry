@@ -1055,52 +1055,47 @@ pub fn at_tag(m: &Machine<'_>, tag: &str) -> Vec<String> {
 pub struct Setup {
     pub instance: settings::Instance,
     pub endpoint: String,
-    /// Where the app's key is on the machine for `tehas setup` to install,
-    /// when the instance names an app.
+    /// Where the app's key is on the machine for `tehas setup` to install.
     pub app_key: Option<String>,
-    /// The app the instance still names (`TEHAS_GITHUB_APP_ID` and
-    /// `TEHAS_GITHUB_APP_INSTALLATION`), until `[github]` replaces them.
-    pub app: Option<SetupApp>,
+    /// The industry's app (`[github] app_id`), which `tehas setup` is told
+    /// to act as; tehas looks its installation up itself.
+    pub app_id: Option<u64>,
 }
 
-/// The app an `instance.env` still names for the factory. The settings read
-/// none of it any more: `[github]` is the app, and the installation is looked
-/// up. This is what a factory made before keeps acting as.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SetupApp {
-    pub id: u64,
-    pub installation: u64,
+/// The first tehas release that finds its app's installation itself, which
+/// is all industry gives it: the app's ID and key.
+pub const MIN_TEHAS: &str = "v0.26.0";
+
+/// Refuse a tehas release older than [`MIN_TEHAS`], naming both. A tag that
+/// is no release, such as a branch of a checkout, is the owner's to place.
+pub fn check_min_tehas(tag: &str) -> Result<(), String> {
+    if crate::lifecycle::is_release_tag(tag) && crate::lifecycle::newer(MIN_TEHAS, tag) {
+        return Err(format!(
+            "tehas {tag} is older than {MIN_TEHAS}, the first release that acts as industry's GitHub App; \
+             set the factory's tag to {MIN_TEHAS} or later"
+        ));
+    }
+    Ok(())
 }
 
-/// The app an `instance.env` names with `TEHAS_GITHUB_APP_ID`,
-/// `TEHAS_GITHUB_APP_INSTALLATION` and `TEHAS_BOT_LOGIN`, none when it sets
-/// none of them. One or two of them, or an ID that is not one, is refused.
-pub fn app_in_env(text: &str) -> Result<Option<SetupApp>, String> {
-    let get = |n: &str| settings::env_value(text, n);
-    let (id, installation) = match (
-        get("TEHAS_GITHUB_APP_ID"),
-        get("TEHAS_GITHUB_APP_INSTALLATION"),
-        get("TEHAS_BOT_LOGIN"),
-    ) {
-        (None, None, None) => return Ok(None),
-        (Some(i), Some(n), Some(_)) => (i, n),
-        _ => {
-            return Err(
-                "TEHAS_GITHUB_APP_ID, TEHAS_GITHUB_APP_INSTALLATION and TEHAS_BOT_LOGIN: all three or none"
-                    .to_owned(),
-            );
-        }
-    };
-    let number = |name: &str, v: &str| {
-        v.parse::<u64>()
-            .ok()
-            .filter(|n| *n > 0)
-            .ok_or_else(|| format!("{name} {v:?} is not an ID"))
-    };
-    Ok(Some(SetupApp {
-        id: number("TEHAS_GITHUB_APP_ID", &id)?,
-        installation: number("TEHAS_GITHUB_APP_INSTALLATION", &installation)?,
-    }))
+/// `text`, a factory's `instance.env`, naming the industry's app and nothing
+/// of an app of the factory's own: the ID is `[github] app_id`, and the
+/// installation and logins are looked up. tehas sources the file as shell,
+/// so the one line is last.
+pub fn with_app_id(text: &str, app_id: u64) -> String {
+    let mut out: String = text
+        .lines()
+        .filter(|l| {
+            sets(l).is_none_or(|n| {
+                n != "TEHAS_GITHUB_APP_ID" && !settings::OBSOLETE_INSTANCE.contains(&n)
+            })
+        })
+        .map(|l| format!("{l}\n"))
+        .collect();
+    out.push_str(&format!(
+        "# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID={app_id}\n"
+    ));
+    out
 }
 
 impl Setup {
@@ -1124,12 +1119,10 @@ impl Setup {
         ]
         .map(str::to_owned)
         .to_vec();
-        if let (Some(app), Some(key)) = (&self.app, &self.app_key) {
+        if let (Some(id), Some(key)) = (self.app_id, &self.app_key) {
             args.extend([
                 "--app-id".to_owned(),
-                app.id.to_string(),
-                "--app-installation".to_owned(),
-                app.installation.to_string(),
+                id.to_string(),
                 "--app-key-file".to_owned(),
                 key.clone(),
             ]);
@@ -1375,11 +1368,15 @@ pub struct UpgradeFiles {
 /// What the upgrade pushes, in the same steps the install uses (see
 /// [`instance_push_steps`]). An `instance.env` industry cannot read stops
 /// the upgrade here, as it does before `create` touches a machine.
-pub fn upgrade_files(f: &settings::Factory, size: &settings::Size) -> Result<UpgradeFiles, String> {
+pub fn upgrade_files(
+    f: &settings::Factory,
+    size: &settings::Size,
+    app_id: u64,
+) -> Result<UpgradeFiles, String> {
     let repo_env = f.dir.join("instance.env");
     let text =
         std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
-    let sized = instance_env(&text, size.concurrency);
+    let sized = instance_env(&with_app_id(&text, app_id), size.concurrency);
     let work = Scratch::new(&f.name).map_err(|e| format!("a scratch directory: {e}"))?;
     let env_file = work.0.join("instance.env");
     std::fs::write(&env_file, &sized).map_err(|e| format!("{}: {e}", env_file.display()))?;
@@ -2284,30 +2281,6 @@ pub fn with_industry_version(tokens: &str, tag: &str, version: &str) -> String {
     out
 }
 
-/// The bot's token in the factory's tokens, for the release download.
-pub fn github_token(tokens: &str) -> Option<String> {
-    value_of(tokens, "GH_TOKEN")
-}
-
-/// The private key of a factory's GitHub App in its tokens: the PEM file
-/// whose base64 is [`github_app::KEY`], checked to be an RSA key. None when
-/// the tokens have none.
-pub fn app_key(tokens: &str) -> Result<Option<String>, String> {
-    value_of(tokens, github_app::KEY)
-        .map(|b64| github_app::pem_of_base64(&b64))
-        .transpose()
-}
-
-/// The tokens of a factory that acts as an app: without `GH_TOKEN`, so no
-/// user's token reaches it.
-pub fn without_github_token(tokens: &str) -> String {
-    tokens
-        .lines()
-        .filter(|l| sets(l) != Some("GH_TOKEN"))
-        .map(|l| format!("{l}\n"))
-        .collect()
-}
-
 /// The providers a `models.json` names, in its order.
 pub fn providers(models: &str) -> Result<Vec<String>, String> {
     let v: serde_json::Value =
@@ -2422,6 +2395,9 @@ pub fn create<R: Runner>(
     name: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
+    if let Some(f) = settings.factories.get(name) {
+        check_min_tehas(&f.tag).map_err(|e| format!("{name}: {e}"))?;
+    }
     install(runner, settings, repo, secrets, name, false, say)
 }
 
@@ -2470,23 +2446,23 @@ pub fn install<R: Runner>(
     let repo_env = f.dir.join("instance.env");
     let env_text =
         std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
-    let app = app_in_env(&env_text).map_err(|p| format!("{}: {p}", repo_env.display()))?;
     let all_tokens = tokens(secrets, repo, name)?;
-    // The key is checked before anything is touched: a factory that names an
-    // app and has no good key would stop at tehas setup, after the machine.
-    let app_pem = match &app {
-        None => None,
-        Some(_) => Some(app_key(&all_tokens)?.ok_or_else(|| {
-            format!(
-                "{name} names a GitHub App and has no key: set {} in industry's secrets, or in {name}'s own for an app of its own",
-                github_app::KEY
-            )
-        })?),
-    };
-    let mut tokens = factory_tokens(&all_tokens, name, gateway_providers.as_deref())?;
-    if app.is_some() {
-        tokens = without_github_token(&tokens);
+    // What is no longer used is said first, once; what is refused stops the
+    // command before it touches a machine or GitHub.
+    for line in settings::obsolete(settings, &all_tokens) {
+        say(&line);
     }
+    let refused = settings::refused_secrets(&all_tokens);
+    if !refused.is_empty() {
+        return Err(refused.join("\n"));
+    }
+    let github = settings.github.ok_or_else(|| {
+        "industry.toml has no [github]: industry acts as one GitHub App, set its app_id".to_owned()
+    })?;
+    // The key is checked before anything is touched: a bad one would stop at
+    // tehas setup, after the machine.
+    let app = github_app::App::from(github.app_id, &settings::app_key(&all_tokens)?)?;
+    let mut tokens = factory_tokens(&all_tokens, name, gateway_providers.as_deref())?;
     let (chat, concierge) = mcp_readers(settings, name);
     let mcp = chat || concierge;
     if mcp {
@@ -2524,24 +2500,18 @@ pub fn install<R: Runner>(
         }
         None => None,
     };
-    let app_key_file = match &app_pem {
-        Some(pem) => {
-            let path = work.0.join("github-app.pem");
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)
-                .and_then(|mut file| file.write_all(pem.as_bytes()))
-                .map_err(|e| format!("{}: {e}", path.display()))?;
-            Some(path)
-        }
-        None => None,
-    };
+    let app_key_file = work.0.join("github-app.pem");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&app_key_file)
+        .and_then(|mut file| file.write_all(app.pem.as_bytes()))
+        .map_err(|e| format!("{}: {e}", app_key_file.display()))?;
     let instance_env_file = work.0.join("instance.env");
     std::fs::write(
         &instance_env_file,
-        instance_env(&env_text, size.concurrency),
+        instance_env(&with_app_id(&env_text, app.id), size.concurrency),
     )
     .map_err(|e| format!("{}: {e}", instance_env_file.display()))?;
 
@@ -2581,7 +2551,7 @@ pub fn install<R: Runner>(
                 models: models_file.as_deref(),
                 instance_dir: &instance_dir,
                 env: &env,
-                app_key: app_key_file.as_deref(),
+                app_key: Some(&app_key_file),
                 mcp,
             };
             apply(runner, &m, ids, &src, say)
@@ -2600,8 +2570,8 @@ pub fn install<R: Runner>(
             };
             let setup = Setup {
                 endpoint: endpoint(&models_text, &instance.provider)?,
-                app_key: app.as_ref().map(|_| app_key_for_setup(user)),
-                app: app.clone(),
+                app_key: Some(app_key_for_setup(user)),
+                app_id: Some(app.id),
                 instance,
             };
             // A machine already at the tag needs no download and no
@@ -2617,31 +2587,9 @@ pub fn install<R: Runner>(
                 std::fs::write(&key, RELEASE_KEY).map_err(|e| format!("{}: {e}", key.display()))?;
                 // The installation on the release repository's owner is
                 // looked up, not read from the instance.
-                let token = match (&app, &app_pem) {
-                    (Some(app), Some(pem)) => {
-                        let app = github_app::App {
-                            id: app.id,
-                            pem: pem.clone(),
-                        };
-                        Some(crate::github_app::mint(
-                            runner,
-                            &app,
-                            release_repo,
-                            None,
-                            github_app::now(),
-                        )?)
-                    }
-                    _ => github_token(&all_tokens),
-                };
-                fetch_release(
-                    runner,
-                    release_repo,
-                    &f.tag,
-                    &dir,
-                    &key,
-                    token.as_deref(),
-                    say,
-                )?;
+                let token =
+                    crate::github_app::mint(runner, &app, release_repo, None, github_app::now())?;
+                fetch_release(runner, release_repo, &f.tag, &dir, &key, Some(&token), say)?;
             }
             resize(runner, &m, say)?;
             run_steps(runner, &machine_steps(&m), say)?;
@@ -2660,7 +2608,7 @@ pub fn install<R: Runner>(
                 models: models_file.as_deref(),
                 instance_dir: &instance_dir,
                 env: &env,
-                app_key: app_key_file.as_deref(),
+                app_key: Some(&app_key_file),
                 mcp,
             };
             apply(runner, &m, ids, &src, say)

@@ -650,6 +650,37 @@ fn a_changed_secret_is_applied_again() {
     position(&again.ran(), "systemctl restart industry-workshop.service");
 }
 
+/// The workshop mints its own tokens in its container (it is a long-running
+/// service that outlives a token), so the container is given the industry's
+/// key, as a file only its user reads, and nothing else of the app's.
+#[test]
+fn the_workshop_gets_the_industry_key_as_a_private_file() {
+    let mut s = all_secrets();
+    s[0].0 = "INDUSTRY_GITHUB_APP_KEY";
+    let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let w = world(true, &pairs);
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let push = f
+        .ran()
+        .into_iter()
+        .find(|l| l.contains("/var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_APP_KEY"))
+        .expect("the key is pushed");
+    assert!(
+        push.ends_with(
+            "put /var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_APP_KEY millwright:millwright 0600"
+        ),
+        "{push}"
+    );
+    assert!(
+        f.input_of("/var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_APP_KEY")
+            .unwrap()
+            .contains("PRIVATE KEY")
+    );
+}
+
 #[test]
 fn secrets_travel_on_stdin() {
     let w = full_world();

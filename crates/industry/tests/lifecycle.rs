@@ -853,6 +853,16 @@ fn destroy_deletes_only_a_stopped_machine() {
 
 // --- Upgrade ----------------------------------------------------------------
 
+/// The industry's app key as its secrets hold it.
+fn key_line() -> String {
+    use base64::Engine;
+    let pem = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
+    format!(
+        "INDUSTRY_GITHUB_APP_KEY={}\n",
+        base64::engine::general_purpose::STANDARD.encode(pem)
+    )
+}
+
 /// A repository with one factory at `tag`, and its tokens outside it.
 struct Dirs {
     root: PathBuf,
@@ -926,7 +936,7 @@ impl Dirs {
         let env = secrets.join("a.env");
         // A secret the command reads and never exec's, so the 0600 is set
         // here: nothing of ours has it open for writing at an exec.
-        std::fs::write(&env, "GH_TOKEN=x\n").unwrap();
+        std::fs::write(&env, key_line()).unwrap();
         std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
         let settings = settings::Settings {
             backend: settings::Backend::Incus {
@@ -2100,7 +2110,7 @@ async fn upgrade_with_a_malformed_key_stops_before_the_drain() {
     with_concierge(&mut d);
     std::fs::write(
         d.secrets.join("a.env"),
-        "GH_TOKEN=x\nINDUSTRY_CONCIERGE_MCP_KEY_A=short\n",
+        format!("{}INDUSTRY_CONCIERGE_MCP_KEY_A=short\n", key_line()),
     )
     .unwrap();
     let f = upgradable("v0.8.0", "v0.9.0");
@@ -2118,7 +2128,7 @@ async fn upgrade_with_a_good_key_goes_on() {
     let key = "k".repeat(40);
     std::fs::write(
         d.secrets.join("a.env"),
-        format!("GH_TOKEN=x\nINDUSTRY_CONCIERGE_MCP_KEY_A={key}\n"),
+        format!("{}INDUSTRY_CONCIERGE_MCP_KEY_A={key}\n", key_line()),
     )
     .unwrap();
     let f = upgradable("v0.8.0", "v0.9.0");

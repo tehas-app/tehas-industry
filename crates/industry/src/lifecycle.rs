@@ -504,21 +504,28 @@ fn newest_release<R: Runner>(runner: &R, repo: &str) -> Result<String, Stop> {
 /// never newer, so a lookup cannot move a factory to a value it cannot read.
 /// A prerelease comes before its release.
 pub fn newer(a: &str, b: &str) -> bool {
-    fn key(t: &str) -> Option<(u64, u64, u64, bool)> {
-        let rest = t.strip_prefix('v')?;
-        let (v, pre) = match rest.split_once('-') {
-            Some((v, _)) => (v, true),
-            None => (rest, false),
-        };
-        let mut n = v.split('.').map(|p| p.parse::<u64>().ok());
-        let k = (n.next()??, n.next()??, n.next()??, !pre);
-        n.next().is_none().then_some(k)
-    }
-    match (key(a), key(b)) {
+    match (tag_key(a), tag_key(b)) {
         (Some(a), Some(b)) => a > b,
         (Some(_), None) => true,
         _ => false,
     }
+}
+
+/// The order of a release tag `vX.Y.Z[-pre]`, none for any other text.
+fn tag_key(t: &str) -> Option<(u64, u64, u64, bool)> {
+    let rest = t.strip_prefix('v')?;
+    let (v, pre) = match rest.split_once('-') {
+        Some((v, _)) => (v, true),
+        None => (rest, false),
+    };
+    let mut n = v.split('.').map(|p| p.parse::<u64>().ok());
+    let k = (n.next()??, n.next()??, n.next()??, !pre);
+    n.next().is_none().then_some(k)
+}
+
+/// Whether `t` is a release tag, as [`newer`] reads one.
+pub fn is_release_tag(t: &str) -> bool {
+    tag_key(t).is_some()
 }
 
 /// Move the factory to the tag in its `factory.toml`: drain, run the archive
@@ -761,16 +768,19 @@ async fn move_at<R: Runner, B: Backend>(
         if !no_drain {
             // `run` takes the pushes itself: the steps name a file in the
             // scratch directory the guard owns, and no caller holds one.
-            create::upgrade_files(f, size)
+            let app_id = settings
+                .github
+                .map(|g| g.app_id)
+                .ok_or_else(|| format!("industry.toml has no [github]{stays}"))?;
+            create::upgrade_files(f, size, app_id)
                 .map_err(|e| format!("{e}{stays}"))?
                 .run(runner, &m, ids, say)
                 .map_err(|e| format!("{e}{stays}"))?;
         }
         // tehas update downloads the release with gh, signed in as the bot.
-        // A login shell is signed in through tehas's env.sh: with the app's
-        // token when the instance names an app, else with GH_TOKEN from
-        // ~/.config/tehas/env. runuser is no login, so the step reads env.sh
-        // first. Nothing secret is on the command line; the user and the tag
+        // A login shell is signed in through tehas's env.sh, with the app's
+        // token (the instance names the industry's app). runuser is no login,
+        // so the step reads env.sh first. Nothing secret is on the command line; the user and the tag
         // are checked names.
         let home = m.home();
         let script = format!(

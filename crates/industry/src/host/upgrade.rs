@@ -150,23 +150,18 @@ fn output<R: Runner>(
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
+/// The app industry acts as: `[github] app_id` and the key in the shared
+/// secrets (`INDUSTRY_GITHUB_APP_KEY`, else the workshop's old name for it).
+fn app(tokens: &str, app_id: Option<u64>) -> Result<github_app::App, String> {
+    let id = app_id.ok_or("industry.toml has no [github] app_id")?;
+    github_app::App::from(id, &settings::app_key(tokens)?)
+}
+
 /// What industry reads its own releases with: a token of its app's
-/// installation on the releases' owner when the settings name the app
-/// (`app_id`) and the shared secrets hold its key, else `GH_TOKEN`.
+/// installation on the releases' owner.
 pub fn github_token<R: Runner>(r: &R, tokens: &str, app_id: Option<u64>) -> Result<String, String> {
-    let get = |name: &str| settings::envfile::value_of(tokens, name);
-    match (app_id, settings::app_key(tokens)) {
-        (Some(id), Ok(key)) => {
-            let app = github_app::App::from(id, &key)?;
-            crate::github_app::mint(r, &app, release::REPO, None, github_app::now())
-        }
-        _ => get("GH_TOKEN").ok_or_else(|| {
-            format!(
-                "neither {} nor GH_TOKEN is in industry's secrets, or [github] is not set",
-                settings::GITHUB_APP_KEY
-            )
-        }),
-    }
+    let app = app(tokens, app_id)?;
+    crate::github_app::mint(r, &app, release::REPO, None, github_app::now())
 }
 
 /// Upgrade to `wanted`, or the newest release. `verify` checks the
@@ -183,15 +178,28 @@ pub fn run<R: Runner>(
     let a = answers::load(l)?.ok_or("init has not run on this host")?;
     let dir = settings_phase::settings_dir(l, &a);
     let tokens = creds::read(r, l, &creds::layer(None))?;
-    let app_id = settings_phase::load(&dir)
+    // Settings this program cannot read are refused below, after the new
+    // release has had its say; here they only mean no app and no skills to
+    // compare.
+    let loaded = settings_phase::load(&dir);
+    if let Ok(s) = &loaded {
+        for line in settings::obsolete(s, &tokens) {
+            say(&line);
+        }
+    }
+    let refused = settings::refused_secrets(&tokens);
+    if !refused.is_empty() {
+        return Err(refused.join("\n"));
+    }
+    let app_id = loaded
+        .as_ref()
         .ok()
         .and_then(|s| s.github)
         .map(|g| g.app_id);
     let token = github_token(r, &tokens, app_id)?;
     let env = vec![("GH_TOKEN".to_owned(), token)];
-    // Settings this program cannot read are refused below, after the new
-    // release has had its say; here they only mean no skills to compare.
-    let skills_changed = settings_phase::load(&dir)
+    let skills_changed = loaded
+        .as_ref()
         .is_ok_and(|s| skill_repos::pending(&s.skills, &skill_repos::installed(&l.skills())));
 
     let tag = match wanted {
@@ -333,7 +341,14 @@ pub fn run<R: Runner>(
     let fetched = if s.skills.is_empty() {
         Vec::new()
     } else {
-        let fetched = skill_repos::fetch(r, &s.skills, &work.join("repos"), &env, say)
+        // Each repository is read with a token of the app's installation on
+        // its owner.
+        let app = app(&tokens, app_id).map_err(|e| format!("{e}\nnothing was changed"))?;
+        let mint = |repo: &str| {
+            crate::github_app::mint(r, &app, repo, None, github_app::now())
+                .map_err(|e| format!("skills {repo}: {e}"))
+        };
+        let fetched = skill_repos::fetch(r, &s.skills, &work.join("repos"), &mint, say)
             .map_err(|e| format!("{e}\nnothing was changed"))?;
         let release = skill_repos::release_skills(&new.join("skills"))
             .map_err(|e| format!("{tag}'s skills: {e}\nnothing was changed"))?;
