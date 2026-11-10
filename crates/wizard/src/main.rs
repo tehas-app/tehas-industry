@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use concierge::model::Gateway;
+use model_client::Gateway;
 use wizard::checkout::Checkout;
 use wizard::config::{self, Config};
 use wizard::issues::Issues;

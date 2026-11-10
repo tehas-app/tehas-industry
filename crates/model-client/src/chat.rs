@@ -1,5 +1,5 @@
-//! The model, through industry's gateway under the concierge's own key. One
-//! chat completion, not streaming.
+//! A chat with tools: one chat completion, not streaming. The concierge, the
+//! wizard and the workshop's assistant ask this way.
 //!
 //! What comes back is data. It is read for its text, the names and arguments
 //! of its tool calls and a count, each kept to a small size, and nothing in it
@@ -7,20 +7,14 @@
 //! no way to a visitor or to the model.
 
 use std::future::Future;
-use std::time::Duration;
 
-use bytes::Bytes;
-use http_body_util::{BodyExt, Full, Limited};
-use hyper::header::{self, HeaderValue};
-use hyper::{Method, Request};
-use hyper_util::client::legacy::Client;
-use hyper_util::rt::TokioExecutor;
 use serde_json::{Value, json};
 
-use crate::limits::USAGE_MISSING;
+use crate::{Error, Gateway};
 
-pub const TIMEOUT: Duration = Duration::from_secs(120);
-const ANSWER_MAX: usize = 1 << 20;
+/// What an answer without a usage figure counts as: a count that cannot be
+/// read is never zero.
+pub const USAGE_MISSING: u64 = 4000;
 /// Room for the longest draft and the thinking before it. This model spends
 /// up to 1.3 tokens of its answer per character of a body, thinking included
 /// (spec, "What abuse costs").
@@ -69,38 +63,10 @@ pub trait Model: Send + Sync {
     ) -> impl Future<Output = Result<Answer, Failure>> + Send;
 }
 
-pub struct Gateway {
-    client: Client<web_kit::Https, Full<Bytes>>,
-    url: String,
-    key: String,
-    model: String,
-    timeout: Duration,
-}
-
-impl Gateway {
-    /// The gateway at `url`, pool `pool`, as the caller whose key is `key`.
-    pub fn new(url: &str, pool: &str, key: String, model: &str) -> Gateway {
-        let https = web_kit::https();
-        Gateway {
-            client: Client::builder(TokioExecutor::new()).build(https),
-            url: format!("{}/{pool}/v1/chat/completions", url.trim_end_matches('/')),
-            key,
-            model: model.to_owned(),
-            timeout: TIMEOUT,
-        }
-    }
-
-    /// The same with a shorter wait, for a test.
-    pub fn timeout(mut self, timeout: Duration) -> Gateway {
-        self.timeout = timeout;
-        self
-    }
-}
-
 impl Model for Gateway {
     async fn ask(&self, messages: &[Value], tools: &[Value]) -> Result<Answer, Failure> {
         let mut body = json!({
-            "model": self.model,
+            "model": self.model(),
             "stream": false,
             "max_tokens": MAX_TOKENS,
             "temperature": TEMPERATURE,
@@ -109,28 +75,11 @@ impl Model for Gateway {
         if !tools.is_empty() {
             body["tools"] = json!(tools);
         }
-        let mut auth =
-            HeaderValue::from_str(&format!("Bearer {}", self.key)).map_err(|_| Failure::Other)?;
-        auth.set_sensitive(true);
-        let req = Request::builder()
-            .method(Method::POST)
-            .uri(&self.url)
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::AUTHORIZATION, auth)
-            .body(Full::new(Bytes::from(body.to_string())))
-            .map_err(|_| Failure::Other)?;
-        let bytes = tokio::time::timeout(self.timeout, async {
-            let res = self.client.request(req).await.map_err(|_| Failure::Other)?;
-            match res.status().as_u16() {
-                200 => {}
-                429 | 503 => return Err(Failure::Busy),
-                _ => return Err(Failure::Other),
-            }
-            let bytes = Limited::new(res.into_body(), ANSWER_MAX).collect().await;
-            Ok(bytes.map(|b| b.to_bytes()))
-        })
-        .await
-        .map_err(|_| Failure::Other)??;
+        let bytes = match self.post(&body).await {
+            Ok(bytes) => bytes,
+            Err(Error::Status(429 | 503)) => return Err(Failure::Busy),
+            Err(_) => return Err(Failure::Other),
+        };
         // A 200 means the model ran, so an answer that cannot be read is an
         // answer with nothing in it, and it still costs what a missing count
         // costs. Reading it as a failure would make it free.

@@ -19,7 +19,6 @@ settings = { path = "../settings" }
 web-kit = { path = "../web-kit" }
 
 [dev-dependencies]
-front = { path = "../front" }
 # Only the tests: they pin the release names `releases` copies against
 # the originals, and the report tests use the host program's own version.
 # The library itself does not depend on `industry`.

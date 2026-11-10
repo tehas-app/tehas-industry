@@ -10,10 +10,10 @@ use concierge::config::Config;
 use concierge::limits::{
     CALLS_AT_ONCE, Refusal, TURNS_WAITING, WAITS_PER_ADDRESS, WAITS_PER_FACTORY,
 };
-use concierge::model::{Answer, Call, Failure, Model};
 use concierge::store::{self, Kind, Secret, Store};
 use concierge::web::{App, BODY_MAX, CONNECTIONS, Clock, Log, Options};
 use facts::FakeFacts;
+use model_client::{Answer, Call, Failure, Model};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -1770,7 +1770,8 @@ async fn page_assets_are_a_fixed_list() {
 
 #[tokio::test]
 async fn page_script_has_no_way_to_make_html() {
-    let script = asset("concierge.js");
+    // The page's own script and the helpers it loads first (kit.js).
+    let script = asset("concierge.js") + &asset("../../workshop/assets/kit.js");
     for sink in [
         "innerHTML",
         "outerHTML",
