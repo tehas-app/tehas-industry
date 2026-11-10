@@ -10,7 +10,8 @@
 //! for `scripts/reserved is`. `approvals` reads the queue on standard input
 //! and GitHub, and keeps its own record file, for one approval digest a pass.
 //! `file-issue` files findings in the backlog and reads it, for
-//! `scripts/file-issue`.
+//! `scripts/file-issue`. `release` reads and edits a release's tracking
+//! issue through `gh`, for `scripts/release`.
 //! `mem` is the millwright's memory, the verbs of `mw-mem` that have moved
 //! here, run by that script as a shim.
 
@@ -19,12 +20,13 @@ use std::process::ExitCode;
 
 use millwright::approvals;
 use millwright::file_issue;
-use millwright::github::{Gh, GitHub};
+use millwright::github::{Gh, GitHub, TrackerGh};
 use millwright::hold;
 use millwright::mem;
 use millwright::merge;
 use millwright::overlap;
 use millwright::pulls::{self, Titles};
+use millwright::release;
 use millwright::stale;
 use millwright::takeover::{self, Request, Ssh};
 
@@ -38,6 +40,7 @@ const USAGE: &str = "usage: industry-millwright overlap --repo OWNER/NAME <issue
        industry-millwright approvals --repo OWNER/NAME --record FILE
        industry-millwright mem <init|case|lesson> [args]
        industry-millwright file-issue <verb> [args]
+       industry-millwright release --repo OWNER/NAME --mw-mem PATH <verb> <tracker> [args]
   overlap  each running cycle, ready issue and open pull request whose
            paths meet the paths the issue names in backticks, one a line:
              running #<n> <shared paths>
@@ -146,7 +149,12 @@ const USAGE: &str = "usage: industry-millwright overlap --repo OWNER/NAME <issue
            MW_INDUSTRY). Its usage is the script's.
   exit: 0 done, 1 gh failed, 3 an open backlog issue has the title, 64 bad
         usage, 65 the body looks like it holds a token, 78 a setting missing
-        or malformed, or the backlog is one of the components' repositories";
+        or malformed, or the backlog is one of the components' repositories
+  release  the release tracked in one issue, as scripts/release documents
+           it: show, take, drop, tick and shipped. take, drop and shipped
+           log what they did through `PATH act`, the mw-mem script.
+  exit: 0 done (show: can be tagged), 1 show: parts still open, or a GitHub
+        call failed, 64 bad argument or a refused take";
 
 /// A verb on one issue of one repository.
 struct OneIssue {
@@ -168,6 +176,14 @@ enum Verb {
     Stale(Stale),
     Merges(Merges),
     Approvals(Approvals),
+    Release(Release),
+}
+
+/// The tracker's verb and its arguments, as `scripts/release` takes them.
+struct Release {
+    repo: String,
+    mem: std::path::PathBuf,
+    args: Vec<String>,
 }
 
 struct Approvals {
@@ -202,6 +218,9 @@ fn parse(args: &[String]) -> Result<Verb, String> {
     }
     if verb == "approvals" {
         return parse_approvals(rest);
+    }
+    if verb == "release" {
+        return parse_release(rest);
     }
     if verb == "stuck" || verb == "titles" {
         return parse_factory(verb, rest);
@@ -333,6 +352,20 @@ fn parse_approvals(args: &[String]) -> Result<Verb, String> {
     }))
 }
 
+fn parse_release(args: &[String]) -> Result<Verb, String> {
+    let [r, repo, m, mem, args @ ..] = args else {
+        return Err(USAGE.into());
+    };
+    if r != "--repo" || m != "--mw-mem" || mem.is_empty() {
+        return Err(USAGE.into());
+    }
+    Ok(Verb::Release(Release {
+        repo: checked_repo(repo)?,
+        mem: mem.into(),
+        args: args.to_vec(),
+    }))
+}
+
 fn checked_repo(r: &str) -> Result<String, String> {
     let word = |w: &str| {
         !w.is_empty()
@@ -369,6 +402,7 @@ fn main() -> ExitCode {
         Ok(Verb::Stale(s)) => stale_verb(&s),
         Ok(Verb::Merges(s)) => merges_verb(&s),
         Ok(Verb::Approvals(a)) => approvals_verb(&a),
+        Ok(Verb::Release(r)) => release_verb(&r),
         Err(why) => {
             eprintln!("industry-millwright: {why}");
             ExitCode::from(64)
@@ -454,6 +488,46 @@ fn stuck_verb(f: &Factory) -> ExitCode {
         println!("{line}");
     }
     ExitCode::SUCCESS
+}
+
+/// The memory script, run as `mw-mem act <n> <kind> <note>`. What it prints
+/// on stdout is its record's id, not the verb's; its stderr is the caller's.
+struct MwMem(std::path::PathBuf);
+
+impl release::Memory for MwMem {
+    fn act(&self, n: u64, kind: &str, note: &str) {
+        let mut cmd = std::process::Command::new(&self.0);
+        cmd.args(["act", &n.to_string(), kind, note]);
+        let bound = std::time::Duration::from_secs(60);
+        let stderr = match millwright::bounded::run(
+            "mw-mem act",
+            &mut cmd,
+            None,
+            bound,
+            millwright::bounded::Kill::Group,
+        ) {
+            Ok(ran) => ran.stderr,
+            Err(f) => {
+                eprintln!("millwright: {}", f.why);
+                f.stderr
+            }
+        };
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), &stderr);
+    }
+}
+
+fn release_verb(r: &Release) -> ExitCode {
+    let gh = TrackerGh::new(Gh::ambient(), &r.repo);
+    let today = chrono::DateTime::from_timestamp(now(), 0)
+        .map(|d| d.format("%Y-%m-%d").to_string())
+        .unwrap_or_default();
+    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+    let mut io = release::Io {
+        out: &mut out,
+        err: &mut err,
+        today,
+    };
+    ExitCode::from(release::run(&r.args, &gh, &MwMem(r.mem.clone()), &mut io))
 }
 
 fn now() -> i64 {
