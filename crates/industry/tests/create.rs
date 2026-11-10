@@ -2133,10 +2133,10 @@ fn create_switches_a_chat_factorys_mcp_server_on() {
     let calls = fake.calls();
     let env = fake.pushed.borrow()[ENV_AT].clone();
     assert!(
-        env.ends_with(&format!("TEHAS_MCP=1\nTEHAS_MCP_KEYS={MCP_KEY}\n")),
+        env.contains(&format!("TEHAS_MCP=1\nTEHAS_MCP_KEYS={MCP_KEY}\n")),
         "{env}"
     );
-    assert!(!env.contains("INDUSTRY_"), "{env}");
+    assert!(!env.lines().any(|l| l.starts_with("INDUSTRY_")), "{env}");
     assert!(
         !calls.iter().any(|c| c.contains(MCP_KEY)),
         "the key is in the tokens file, never a command line"
@@ -2282,12 +2282,12 @@ fn create_turns_the_server_on_for_a_concierge_factory() {
     let calls = fake.calls();
     let env = fake.pushed.borrow()[ENV_AT].clone();
     assert!(
-        env.ends_with(&format!(
+        env.contains(&format!(
             "TEHAS_MCP=1\nTEHAS_MCP_DASHBOARD_KEYS={DASHBOARD_KEY}\n"
         )),
         "{env}"
     );
-    assert!(!env.contains("INDUSTRY_"), "{env}");
+    assert!(!env.lines().any(|l| l.starts_with("INDUSTRY_")), "{env}");
     assert!(!calls.iter().any(|c| c.contains(DASHBOARD_KEY)));
     assert!(calls.iter().any(|c| c.ends_with(RESTART)), "{calls:#?}");
 }
@@ -3423,44 +3423,21 @@ fn a_create_over_a_release_at_its_pins_does_not_bootstrap() {
 // --- Industry's version in the factory's tokens ------------------------------
 
 #[test]
-fn a_factory_on_a_tehas_that_reads_it_is_given_industrys_version() {
-    use industry::create::{reads_industry_version, with_industry_version};
-    for tag in ["v0.25.0", "v0.25.1", "v1.0.0"] {
-        assert!(reads_industry_version(tag), "{tag}");
-        assert_eq!(
-            with_industry_version("GH_TOKEN=gh\nTEHAS_INDUSTRY_VERSION=v0.0.1\n", tag, "0.9.4"),
-            "GH_TOKEN=gh\n# Set by industry: the industry that runs this factory.\n\
-             TEHAS_INDUSTRY_VERSION=v0.9.4\n",
-            "industry's line alone, whatever the secrets set"
-        );
-    }
+fn a_factory_is_given_industrys_version_whatever_the_secrets_set() {
+    use industry::create::with_industry_version;
+    assert_eq!(
+        with_industry_version("GH_TOKEN=gh\nTEHAS_INDUSTRY_VERSION=v0.0.1\n", "0.9.4"),
+        "GH_TOKEN=gh\n# Set by industry: the industry that runs this factory.\n\
+         TEHAS_INDUSTRY_VERSION=v0.9.4\n",
+        "industry's line alone"
+    );
 }
 
 #[test]
-fn a_factory_on_an_older_or_untagged_tehas_is_not_given_the_name() {
-    use industry::create::{reads_industry_version, with_industry_version};
-    for tag in ["v0.24.7", "v0.25.0-rc.1", "v0.8.0", "main", "feature/x"] {
-        assert!(!reads_industry_version(tag), "{tag}");
-        assert_eq!(
-            with_industry_version("GH_TOKEN=gh\nTEHAS_INDUSTRY_VERSION=v0.0.1\n", tag, "0.9.4"),
-            "GH_TOKEN=gh\n",
-            "{tag}: a tehas that does not read the name is not given it"
-        );
-    }
-}
-
-#[test]
-fn create_hands_the_factory_industrys_version_only_when_its_tehas_reads_it() {
+fn create_hands_the_factory_industrys_version() {
     let d = Dirs::new();
     let fake = fresh_release_machine();
     run_create(&fake, &d, &d.release()).unwrap();
-    let env = fake.pushed.borrow()[ENV_AT].clone();
-    assert!(!env.contains("TEHAS_INDUSTRY_VERSION"), "{env}");
-
-    let mut s = d.release();
-    s.factories.get_mut("acme-web").unwrap().tag = "v0.25.0".to_owned();
-    let fake = fresh_release_machine();
-    run_create(&fake, &d, &s).unwrap();
     let env = fake.pushed.borrow()[ENV_AT].clone();
     assert!(
         env.ends_with(&format!(
