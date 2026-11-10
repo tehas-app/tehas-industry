@@ -625,6 +625,95 @@ async fn a_stream_for_398_carries_nothing_of_399() {
     }
 }
 
+/// The sync holds what GitHub holds of each of `numbers`, as the queue's
+/// read would have left it.
+fn synced_as_github(s: &Server, numbers: &[u64]) {
+    let open = numbers
+        .iter()
+        .map(|&n| (n, s.fake.issues.lock().unwrap()[&n].clone()))
+        .collect();
+    s.app.open_read(MANAGED, open);
+}
+
+#[tokio::test]
+async fn a_ticket_in_the_sync_paints_from_it_before_github_answers() {
+    let s = server().await;
+    s.say(&s.janit, 398, "Kept in the workshop").await;
+    s.fake.put(issue(
+        398,
+        &["tehas:ready"],
+        vec![comment("teammate", "A comment from GitHub.")],
+    ));
+    synced_as_github(&s, &[398]);
+    s.fake.held.send_replace(true);
+    let mut stream = s.stream(&s.janit, 398).await;
+    let first = stream.next().await;
+    assert_eq!(first["partial"], true);
+    assert_eq!(first["title"], "Issue 398");
+    assert_eq!(first["url"], "https://github.com/acme/acme-web/issues/398");
+    let book = first["logbook"].as_array().unwrap();
+    assert_eq!(book.len(), 2, "{first}");
+    assert_eq!(book[0]["who"], "janit");
+    assert_eq!(book[0]["text"], "What issue 398 asks for.");
+    assert_eq!(book[1]["text"], "A comment from GitHub.");
+    assert_eq!(texts(&first), ["Kept in the workshop"]);
+    // What needs GitHub or the factory is unknown until the full view.
+    assert!(first["progress"].is_null());
+    assert!(first.get("walk").is_none());
+}
+
+#[tokio::test]
+async fn the_first_and_the_full_view_agree_on_state() {
+    let s = server().await;
+    let hold = queue::ticket::hold_comment("janit", "not now", &[]);
+    s.fake
+        .put(issue(399, &["tehas:ready"], vec![comment("janit", &hold)]));
+    let ask = "Which one?\n\n- [ ] the first\n- [ ] the second";
+    s.fake.put(issue(
+        423,
+        &["tehas:ready", "tehas:question"],
+        vec![comment("tehas-bot", ask)],
+    ));
+    let numbers = [398, 399, 400, 423, 424, 425];
+    synced_as_github(&s, &numbers);
+    let mut states = BTreeSet::new();
+    for n in numbers {
+        let mut stream = s.stream(&s.janit, n).await;
+        let first = stream.next().await;
+        let full = stream.next().await;
+        assert_eq!(first["partial"], true, "#{n}");
+        assert!(full.get("partial").is_none(), "#{n}");
+        for key in [
+            "state",
+            "lock",
+            "waits",
+            "question",
+            "actions",
+            "title",
+            "url",
+            "logbook",
+            "chat",
+            "managed",
+            "assistant",
+        ] {
+            assert_eq!(first[key], full[key], "#{n}: {key}");
+        }
+        assert!(full["progress"].is_object(), "#{n}");
+        states.insert(full["state"]["says"].as_str().unwrap().to_owned());
+    }
+    assert!(states.len() >= 4, "{states:?}");
+}
+
+#[tokio::test]
+async fn a_ticket_the_sync_does_not_hold_waits_for_the_full_view() {
+    let s = server().await;
+    synced_as_github(&s, &[399]);
+    let mut stream = s.stream(&s.janit, 398).await;
+    let first = stream.next().await;
+    assert!(first.get("partial").is_none(), "{first}");
+    assert!(first["progress"].is_object());
+}
+
 #[tokio::test]
 async fn add_to_logbook_posts_one_comment_as_the_person() {
     let s = server().await;

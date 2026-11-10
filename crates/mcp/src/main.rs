@@ -1055,7 +1055,7 @@ impl records::Records for Store {
             // ticket written after the decision.
             let parks = self.parks_of_bot(&project, issue, &at, bot)?;
             let then = records::then(!parks.is_empty(), || {
-                records::resolution(pull, &state, reason.as_deref(), merged, &labels)
+                queue::ticket::resolution(pull, &state, reason.as_deref(), merged, &labels)
             });
             // The decision's own comment carries no sig: the park does.
             let sig = parks.into_iter().next();
@@ -1142,7 +1142,7 @@ impl records::Records for Store {
                         _ => None,
                     };
                     Ok(records::Left {
-                        resolution: records::resolution(
+                        resolution: queue::ticket::resolution(
                             pull,
                             &state,
                             reason.as_deref(),
