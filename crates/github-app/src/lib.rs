@@ -79,15 +79,6 @@ impl Scope {
         )
     }
 
-    /// What a write to the settings repository `repo` gets: that repository
-    /// alone, its contents and pull requests written.
-    pub fn settings_writer(repo: &str) -> Scope {
-        Scope::of(
-            &[repo.to_owned()],
-            &[("contents", "write"), ("pull_requests", "write")],
-        )
-    }
-
     /// The body of the request for a token of this scope.
     pub fn json(&self) -> serde_json::Value {
         let mut v = serde_json::json!({"permissions": self.permissions});

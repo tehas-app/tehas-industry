@@ -73,7 +73,7 @@ fn millwright_units_only_when_asked() {
 }
 
 #[test]
-fn millwright_loads_its_factories_layers() {
+fn millwright_loads_no_factory_layer() {
     let l = Layout::system();
     let fs = ["acme-web".to_owned()];
     let units = units(&l, &l.settings(), Some(&fs));
@@ -83,8 +83,8 @@ fn millwright_loads_its_factories_layers() {
         .unwrap();
     assert!(m.contains("\nLoadCredentialEncrypted=millwright.env\n"));
     assert!(
-        m.contains("\nLoadCredentialEncrypted=acme-web.env\nStateDirectory="),
-        "{m}"
+        !m.contains("acme-web.env"),
+        "it acts as the industry's app: {m}"
     );
 }
 

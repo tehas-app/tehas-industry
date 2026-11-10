@@ -402,7 +402,6 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "bytes",
- "github-app",
  "http-body-util",
  "hyper",
  "hyper-rustls",

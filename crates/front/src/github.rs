@@ -1,8 +1,8 @@
 //! GitHub, as the proxy asks it: the OAuth app for who the visitor is, and
-//! the bot (a user's token, or an app's installation token) for what they
-//! may read. No token is logged.
+//! the bot's token for what they may read. No token is logged. If the front
+//! ever ships, the bot's token comes from the workshop's `Gh`, not from a
+//! minter of its own.
 
-use std::sync::Mutex;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -31,8 +31,6 @@ pub struct Api {
     client_id: String,
     client_secret: Secret,
     bot: Bot,
-    /// The app's installation token and when it was made.
-    made: Mutex<Option<(Secret, u64)>>,
     redirect_uri: String,
 }
 
@@ -48,30 +46,14 @@ impl Api {
             client_id: client_id.to_owned(),
             client_secret,
             bot,
-            made: Mutex::new(None),
             redirect_uri: redirect_uri.to_owned(),
         }
     }
 
-    /// The bot's token: the user's, or an installation token of the app,
-    /// made again when the one in hand is no longer fresh.
+    /// The bot's token.
     async fn bot_token(&self) -> Result<String, Unreachable> {
-        let app = match &self.bot {
-            Bot::Token(t) => return Ok(t.expose().to_owned()),
-            Bot::App(app) => app,
-        };
-        let now = github_app::now();
-        if let Some((t, made)) = &*self.made.lock().map_err(|_| Unreachable)?
-            && access::fresh(*made, now)
-        {
-            return Ok(t.expose().to_owned());
-        }
-        let jwt = github_app::jwt(app.id, &app.pem, now).map_err(|_| Unreachable)?;
-        let url = format!("{API}/app/installations/{}/access_tokens", app.installation);
-        let (status, body) = self.ask(Method::POST, &url, &jwt, None).await?;
-        let token = access::installation_token_from(status, &body)?;
-        *self.made.lock().map_err(|_| Unreachable)? = Some((Secret::new(&token), now));
-        Ok(token)
+        let Bot::Token(t) = &self.bot;
+        Ok(t.expose().to_owned())
     }
 
     async fn ask(

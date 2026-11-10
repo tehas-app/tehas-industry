@@ -7,65 +7,14 @@
 //! GH_TOKEN=...                       the bot's token, to check who may read a repository
 //! ```
 //!
-//! Or, in place of `GH_TOKEN`, a GitHub App installed on the factories'
-//! repositories (the `github-app` crate): `INDUSTRY_GITHUB_APP_ID`,
-//! `INDUSTRY_GITHUB_APP_INSTALLATION` and `INDUSTRY_GITHUB_APP_KEY`. With
-//! both, the app is used.
+//! The front has no app of its own. If it ships, it takes its token from the
+//! workshop's `Gh`.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 pub const CLIENT_SECRET: &str = "INDUSTRY_OAUTH_CLIENT_SECRET";
 pub const BOT_TOKEN: &str = "GH_TOKEN";
-/// The proxy's own app settings, from before the industry had one app. The
-/// proxy is retired with the next release, and keeps its own copy of them.
-const APP_ID: &str = "INDUSTRY_GITHUB_APP_ID";
-const APP_INSTALLATION: &str = "INDUSTRY_GITHUB_APP_INSTALLATION";
-
-/// An app and one of its installations, with the app's private key.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Credentials {
-    pub id: u64,
-    pub installation: u64,
-    pub pem: String,
-}
-
-impl std::fmt::Debug for Credentials {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Credentials")
-            .field("id", &self.id)
-            .field("installation", &self.installation)
-            .finish_non_exhaustive()
-    }
-}
-
-/// The app from secrets read through `get`: [`APP_ID`], [`APP_INSTALLATION`]
-/// and the key. None when neither ID is set; one without the other, or IDs
-/// without a good key, is refused.
-fn credentials(get: impl Fn(&str) -> Option<String>) -> Result<Option<Credentials>, String> {
-    let (id, installation) = match (get(APP_ID), get(APP_INSTALLATION)) {
-        (None, None) => return Ok(None),
-        (Some(i), Some(n)) => (i, n),
-        _ => return Err(format!("{APP_ID} and {APP_INSTALLATION}: both or neither")),
-    };
-    let number = |name: &str, v: &str| {
-        v.parse::<u64>()
-            .ok()
-            .filter(|n| *n > 0)
-            .ok_or_else(|| format!("{name} {v:?} is not an ID"))
-    };
-    let id = number(APP_ID, &id)?;
-    let installation = number(APP_INSTALLATION, &installation)?;
-    let b64 = get(github_app::KEY)
-        .ok_or_else(|| format!("{APP_ID} is set and {} is not", github_app::KEY))?;
-    let pem = github_app::pem_of_base64(&b64)?;
-    Ok(Some(Credentials {
-        id,
-        installation,
-        pem,
-    }))
-}
-
 /// A value that never prints.
 pub struct Secret(String);
 
@@ -89,15 +38,12 @@ impl std::fmt::Debug for Secret {
 pub enum Bot {
     /// A user's token.
     Token(Secret),
-    /// An app, whose installation tokens the proxy makes as it needs them.
-    App(Credentials),
 }
 
 impl std::fmt::Debug for Bot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Bot::Token(_) => f.write_str("Token(..)"),
-            Bot::App(c) => write!(f, "App({c:?})"),
         }
     }
 }
@@ -111,13 +57,7 @@ pub struct Secrets {
 /// The secrets in an env file's text. Every problem is listed, by
 /// variable name and line number only.
 pub fn parse(text: &str) -> Result<Secrets, Vec<String>> {
-    const NAMES: [&str; 5] = [
-        CLIENT_SECRET,
-        BOT_TOKEN,
-        APP_ID,
-        APP_INSTALLATION,
-        github_app::KEY,
-    ];
+    const NAMES: [&str; 2] = [CLIENT_SECRET, BOT_TOKEN];
     let mut problems = Vec::new();
     let mut values: Vec<(&str, String)> = Vec::new();
     for (i, line) in text.lines().enumerate() {
@@ -157,21 +97,9 @@ pub fn parse(text: &str) -> Result<Secrets, Vec<String>> {
     if client.is_none() && !named(CLIENT_SECRET, &problems) {
         problems.push(format!("{CLIENT_SECRET}: not set"));
     }
-    // A message names the variable, never its value.
-    let bot = match credentials(get) {
-        Ok(Some(app)) => Some(Bot::App(app)),
-        Ok(None) => get(BOT_TOKEN).map(|v| Bot::Token(Secret::new(&v))),
-        Err(e) => {
-            problems.push(e);
-            None
-        }
-    };
-    if bot.is_none()
-        && !problems
-            .iter()
-            .any(|p| p.contains("GITHUB_APP") || named(BOT_TOKEN, &problems))
-    {
-        problems.push(format!("{BOT_TOKEN}: not set, nor {APP_ID}"));
+    let bot = get(BOT_TOKEN).map(|v| Bot::Token(Secret::new(&v)));
+    if bot.is_none() && !named(BOT_TOKEN, &problems) {
+        problems.push(format!("{BOT_TOKEN}: not set"));
     }
     match (client, bot) {
         (Some(client_secret), Some(bot)) if problems.is_empty() => {
