@@ -26,7 +26,7 @@ struct World {
     workshop: fake::Fake,
     github: fake::Fake,
     clock: Arc<AtomicI64>,
-    _dir: common::Tmp,
+    _dir: testing::TestDir,
 }
 
 fn who(login: &str, can_read: bool, can_file: bool, visibility: &str) -> Value {
@@ -42,7 +42,7 @@ fn world_gated(
     answers: Vec<model_client::Answer>,
     gate: Option<Arc<tokio::sync::Semaphore>>,
 ) -> World {
-    let dir = common::tmp("web");
+    let dir = testing::TestDir::new("wizard-web");
     let github = fake::start();
     let workshop = fake::start();
     workshop.set("/wizard/who", 200, &who("ann", true, true, "public"));
@@ -593,7 +593,7 @@ async fn a_limit_hit_keeps_the_draft_and_says_which() {
 
 #[tokio::test]
 async fn pages_send_frame_ancestors_of_their_dashboard_only() {
-    let dir = common::tmp("web-pages");
+    let dir = testing::TestDir::new("wizard-web-pages");
     let github = fake::start();
     let workshop = fake::start();
     let f = Workshop::new(
@@ -835,7 +835,7 @@ fn slow_workshop(files: Arc<std::sync::atomic::AtomicUsize>) -> String {
 
 /// A world whose workshop takes half a second to file, and how many it filed.
 fn slow_world(name: &str) -> (World, Arc<std::sync::atomic::AtomicUsize>) {
-    let dir = common::tmp(name);
+    let dir = testing::TestDir::new(&format!("wizard-{name}"));
     let github = fake::start();
     github.set("/search/issues", 200, &json!({"items": []}));
     let files = Arc::new(std::sync::atomic::AtomicUsize::new(0));

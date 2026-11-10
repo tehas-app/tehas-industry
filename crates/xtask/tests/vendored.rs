@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use testing::TestDir;
 use xtask::{
     KEY, MANIFEST, Manifest, VENDOR, check_folder, check_tag, differences, from_release,
     from_source, read_folder, root, sha256_hex, tag_commit, untar, verify_release,
@@ -57,14 +58,13 @@ fn a_changed_added_or_missing_file_is_named() {
 
 #[test]
 fn a_folder_edited_by_hand_fails_the_check() {
-    let dir = std::env::temp_dir().join(format!("xtask-vendored-{}", std::process::id()));
+    let dir = TestDir::new("xtask-vendored");
     let (m, files) = sample();
     xtask::write(&dir, &m, &files).unwrap();
     assert_eq!(check_folder(&dir).unwrap(), m);
     assert_eq!(read_folder(&dir).unwrap(), files);
     std::fs::write(dir.join("host/labels.tsv"), "tehas:ready\ntehas:new\n").unwrap();
     let err = check_folder(&dir).unwrap_err();
-    std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(err, "host/labels.tsv: differs from v0.25.6");
 }
 

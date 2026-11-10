@@ -15,7 +15,7 @@ use serde_json::Value;
 pub use factory_api::PR_TITLE as FEATURE;
 
 /// The label whose newest event is when a cycle stopped.
-pub const STOP_LABEL: &str = "needs-human-attention";
+pub use queue::ticket::label::NEEDS_PERSON as STOP_LABEL;
 
 const MARKER: &str = "<!-- pi-rukas:handoff issue=";
 const PROSE: &str = "stopped on the cap `";

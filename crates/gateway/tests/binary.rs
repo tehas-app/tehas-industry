@@ -9,17 +9,15 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use testing::{TestDir, free_port};
 
 const KEY: &str = "sk-factory-a-0123456789-0123456789";
 /// More than `live::EVERY`, so a file has its chance to change.
 const PATIENCE: Duration = Duration::from_secs(20);
 
 /// An empty directory for one test.
-fn dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("gateway-binary-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
+fn dir(name: &str) -> TestDir {
+    TestDir::new(&format!("gateway-binary-{name}"))
 }
 
 /// A config file in `dir` naming `records`, listening on `listen` and with
@@ -60,16 +58,11 @@ impl Drop for Running {
     }
 }
 
-fn free_port() -> SocketAddr {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    l.local_addr().unwrap()
-}
-
 /// Start a gateway and connect to it. Another process can take the free port
 /// first, which ends the gateway, so that tries again on another.
 fn start(dir: &Path, records: &Path, server: SocketAddr) -> (Running, TcpStream) {
     for _ in 0..5 {
-        let listen = free_port();
+        let listen = SocketAddr::from(([127, 0, 0, 1], free_port()));
         let path = config(dir, records, listen, server);
         let mut gw = Running(gateway(&path).stderr(Stdio::null()).spawn().unwrap());
         let deadline = Instant::now() + PATIENCE;
@@ -106,14 +99,13 @@ fn until(path: &Path, check: impl Fn(&Value) -> bool) {
 fn a_records_file_of_the_in_flight_name_stops_the_gateway_and_leaves_nothing() {
     let d = dir("refused-live.json");
     let records = d.join("live.json");
-    let unused = free_port();
+    let unused = SocketAddr::from(([127, 0, 0, 1], free_port()));
     let path = config(&d, &records, unused, unused);
     let out = gateway(&path).output().unwrap();
     assert_eq!(out.status.code(), Some(78));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("in-flight"), "{stderr}");
     assert!(!records.exists(), "the writer ran");
-    std::fs::remove_dir_all(&d).unwrap();
 }
 
 #[test]
@@ -142,5 +134,4 @@ fn the_gateway_writes_what_is_in_flight_beside_its_records() {
     });
 
     drop(gw);
-    std::fs::remove_dir_all(&d).unwrap();
 }

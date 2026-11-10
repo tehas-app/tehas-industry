@@ -363,11 +363,13 @@ async fn recheck_private_closes() {
 type Logs = Arc<Mutex<Vec<String>>>;
 
 /// The keeper of `s.live`, with these rounds, and what it logs.
-fn kept_gate(s: Setup, rounds: Rounds) -> (Arc<Live>, fake::Fake, Arc<Store>, Logs) {
-    static NEXT: AtomicI64 = AtomicI64::new(0);
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("concierge-keeper-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+/// The directory holds the store, so the test keeps it for as long as it
+/// runs.
+fn kept_gate(
+    s: Setup,
+    rounds: Rounds,
+) -> (Arc<Live>, fake::Fake, Arc<Store>, Logs, testing::TestDir) {
+    let dir = testing::TestDir::new("concierge-keeper");
     let store = Arc::new(Store::open(&dir.join("concierge.db")).unwrap());
     let live = Arc::new(s.live);
     let logs = Arc::new(Mutex::new(Vec::new()));
@@ -383,7 +385,7 @@ fn kept_gate(s: Setup, rounds: Rounds) -> (Arc<Live>, fake::Fake, Arc<Store>, Lo
         rounds,
         log,
     ));
-    (live, s.github, store, logs)
+    (live, s.github, store, logs, dir)
 }
 
 /// How long a poll waits for its event before it calls the event a hang.
@@ -415,7 +417,7 @@ async fn noted(store: &Store, open: bool) -> Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_gate_a_recheck_closed_is_noted_and_logged_at_once() {
-    let (live, github, store, logs) = kept_gate(setup(), FAR);
+    let (live, github, store, logs, _dir) = kept_gate(setup(), FAR);
     noted(&store, true).await;
     github.set(REPO_PATH, 200, &json!({"private": true}));
     live.recheck(F, now()).await;
@@ -426,7 +428,7 @@ async fn a_gate_a_recheck_closed_is_noted_and_logged_at_once() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_doubt_on_a_recheck_is_not_noted_as_a_close() {
-    let (live, github, store, _logs) = kept_gate(setup(), FAR);
+    let (live, github, store, _logs, _dir) = kept_gate(setup(), FAR);
     noted(&store, true).await;
     github.set(REPO_PATH, 500, &json!({}));
     live.recheck(F, now()).await;
@@ -440,7 +442,7 @@ async fn a_start_past_the_allowance_opens_when_it_renews() {
     let reset = reset_in(2);
     s.github
         .set_raw(REPO_PATH, 403, "{}", &[("x-ratelimit-reset", &reset)]);
-    let (live, github, store, _logs) = kept_gate(s, FAR);
+    let (live, github, store, _logs, _dir) = kept_gate(s, FAR);
     assert_eq!(noted(&store, false).await["why"], "unchecked");
     // What renews it is the answer, never the time.
     assert!(matches!(live.state(F), State::Closed { .. }));
@@ -457,7 +459,7 @@ async fn a_round_at_the_reset_that_is_refused_stays_closed() {
     let reset = reset_in(2);
     s.github
         .set_raw(REPO_PATH, 403, "{}", &[("x-ratelimit-reset", &reset)]);
-    let (live, github, _store, _logs) = kept_gate(s, FAR);
+    let (live, github, _store, _logs, _dir) = kept_gate(s, FAR);
     assert!(
         until(|| github.asked(REPO_PATH) >= 2).await,
         "no second round"

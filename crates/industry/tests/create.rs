@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use decision::Priority;
@@ -847,9 +846,18 @@ fn the_release_is_downloaded_with_the_bots_token_in_the_environment_and_its_inst
         without[0].env.is_empty(),
         "gh's own login when there is no token"
     );
-    assert!(
-        RELEASE_KEY.starts_with("untrusted comment: minisign public key FE1F47199BDF1A8A\n"),
-        "tehas's release key, by its fingerprint"
+}
+
+/// The key comes from the pull step, so a pull that brings another key fails
+/// here: a new signing key is a person's decision, never a side effect of
+/// moving the pinned tag.
+#[test]
+fn the_release_key_from_the_pull_step_is_pinned() {
+    assert_eq!(
+        RELEASE_KEY,
+        "untrusted comment: minisign public key FE1F47199BDF1A8A\n\
+         RWSKGt+bGUcf/pFFK6N3AH4IsoKXMavxd+h5Es5pIZiM9H87h949SG12\n",
+        "tehas's release key"
     );
 }
 
@@ -890,20 +898,15 @@ fn steps_already_done_are_skipped_and_the_first_failure_stops() {
 // --- The whole create -------------------------------------------------------
 
 struct Dirs {
-    root: PathBuf,
+    // Held so the directory lives as long as the paths in it.
+    _root: testing::TestDir,
     repo: PathBuf,
     secrets: PathBuf,
 }
 
 impl Dirs {
     fn new() -> Dirs {
-        static N: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "industry-create-test-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = testing::TestDir::new("industry-create-test");
         let repo = root.join("repo");
         let secrets = root.join("secrets");
         let dir = repo.join("factories/acme-web");
@@ -918,7 +921,7 @@ impl Dirs {
         std::fs::write(&env, format!("GH_TOKEN={TOKEN}\n")).unwrap();
         std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
         Dirs {
-            root,
+            _root: root,
             repo,
             secrets,
         }
@@ -998,12 +1001,6 @@ impl Dirs {
             patrol: None,
             engineer: None,
         }
-    }
-}
-
-impl Drop for Dirs {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 

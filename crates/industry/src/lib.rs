@@ -28,6 +28,7 @@ pub mod ops;
 pub mod remanufacture;
 pub mod status;
 pub mod tick;
+pub mod toolchain;
 pub mod usage;
 pub mod usage_db;
 pub mod wizard;

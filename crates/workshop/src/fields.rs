@@ -11,6 +11,7 @@
 use std::collections::BTreeMap;
 
 use queue::fields::{self, Changes, Fields, Options, Place};
+use queue::ticket::label::URGENT;
 use queue::{State, View};
 use serde_json::{Value, json};
 
@@ -18,7 +19,6 @@ use crate::github::{self, Gh};
 
 /// The organisation's issue field the queue's priority is written to.
 pub const PRIORITY: &str = "Priority";
-const URGENT: &str = "tehas:urgent";
 
 /// The organisation's issue types and issue fields. A repository of a
 /// person's account has neither, which reads as no types and no Priority.

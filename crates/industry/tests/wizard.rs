@@ -7,7 +7,6 @@ use std::cell::RefCell;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use base64::Engine;
 use industry::backend::Output;
@@ -170,16 +169,10 @@ fn append(path: &Path, text: &str) {
 }
 
 struct World {
-    root: PathBuf,
+    root: testing::TestDir,
     l: Layout,
     repo: PathBuf,
     secrets: PathBuf,
-}
-
-impl Drop for World {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
 }
 
 impl World {
@@ -216,13 +209,7 @@ fn all_secrets() -> Vec<(&'static str, String)> {
 /// The example settings with `[workshop]` and `[wizard]`, the wizard on, and a
 /// second factory, acme-api, that turns it off for itself.
 fn world() -> World {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let root = std::env::temp_dir().join(format!(
-        "industry-wizard-create-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = testing::TestDir::new("industry-wizard-create");
     let l = Layout::under(&root);
     let repo = l.settings();
     copy(

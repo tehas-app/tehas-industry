@@ -86,14 +86,7 @@ fn a_logger_that_fails_is_an_error_that_says_why() {
 /// everything: its exit code and what it wrote to the journal.
 fn factory(verb: &str) -> (i32, String) {
     use std::os::unix::fs::PermissionsExt as _;
-    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "industry-journal-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
+    let d = testing::TestDir::new("industry-journal");
     let journal = d.join("journal");
     let logger = format!(
         "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n",
@@ -114,7 +107,6 @@ fn factory(verb: &str) -> (i32, String) {
         .output()
         .expect("the command runs");
     let written = std::fs::read_to_string(&journal).unwrap_or_default();
-    let _ = std::fs::remove_dir_all(&d);
     (out.status.code().unwrap_or(-1), written)
 }
 
