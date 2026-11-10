@@ -15,6 +15,7 @@ use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
+use queue::ticket::Ticket;
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
@@ -23,7 +24,7 @@ use workshop::pacer::Input;
 use workshop::pages::Known;
 use workshop::store::Store;
 use workshop::web::{App, Sink};
-use workshop::wizard_api::{SHAPED, may_close, reason_of};
+use workshop::wizard_api::{SHAPED, may_close, reason_of, walk_back};
 
 const FACTORY: &str = "acme-web";
 const REPO: &str = "acme/acme-web";
@@ -835,6 +836,83 @@ fn the_author_or_triage_may_close() {
     assert!(may_close(true, false));
     assert!(may_close(false, true));
     assert!(!may_close(false, false));
+}
+
+/// An open issue as the App's GraphQL read gives it, filed by janit.
+fn read_issue(labels: &[&str]) -> Value {
+    json!({
+        "state": "OPEN",
+        "author": {"login": "janit"},
+        "labels": {"nodes": labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()},
+        "timelineItems": {"nodes": []},
+        "closedByPullRequestsReferences": {"nodes": []},
+        "refs": {"nodes": []},
+    })
+}
+
+#[test]
+fn the_page_decides_withdraw_and_change_from_the_issue_it_read() {
+    let fresh = read_issue(&[]);
+    assert_eq!(
+        walk_back(&fresh, &Ticket::NotReady, "Janit", false),
+        (true, true)
+    );
+    // Not theirs and no triage: neither. Triage: both.
+    assert_eq!(
+        walk_back(&fresh, &Ticket::NotReady, "teammate", false),
+        (false, false)
+    );
+    assert_eq!(
+        walk_back(&fresh, &Ticket::NotReady, "teammate", true),
+        (true, true)
+    );
+    // A closed issue: neither.
+    let mut closed = fresh.clone();
+    closed["state"] = json!("CLOSED");
+    assert_eq!(
+        walk_back(&closed, &Ticket::Done, "janit", true),
+        (false, false)
+    );
+    // A turn that runs: neither.
+    assert_eq!(
+        walk_back(&fresh, &Ticket::Planning, "janit", false),
+        (false, false)
+    );
+    // An issue no read could be made of offers nothing.
+    assert_eq!(
+        walk_back(&json!({}), &Ticket::NotReady, "janit", false),
+        (false, false)
+    );
+}
+
+#[test]
+fn a_pull_request_or_a_past_cycle_stops_withdraw_but_not_change() {
+    let mut linked = read_issue(&[]);
+    linked["closedByPullRequestsReferences"]["nodes"] = json!([{"number": 9}]);
+    let mut named = read_issue(&[]);
+    named["refs"]["nodes"] = json!([{"__typename": "CrossReferencedEvent",
+                                     "source": {"__typename": "PullRequest"}}]);
+    let mut connected = read_issue(&[]);
+    connected["refs"]["nodes"] = json!([{"__typename": "ConnectedEvent"}]);
+    let mut ran = read_issue(&[]);
+    ran["timelineItems"]["nodes"] = json!([{"__typename": "LabeledEvent",
+        "createdAt": "2026-11-04T08:40:00Z", "actor": {"login": "tehas"},
+        "label": {"name": "tehas:running"}}]);
+    for issue in [linked, named, connected, ran] {
+        assert_eq!(
+            walk_back(&issue, &Ticket::Queued, "janit", false),
+            (false, true),
+            "{issue}"
+        );
+    }
+    // Another issue that names it is no pull request.
+    let mut mentioned = read_issue(&[]);
+    mentioned["refs"]["nodes"] = json!([{"__typename": "CrossReferencedEvent",
+                                         "source": {"__typename": "Issue"}}]);
+    assert_eq!(
+        walk_back(&mentioned, &Ticket::Queued, "janit", false),
+        (true, true)
+    );
 }
 
 #[test]

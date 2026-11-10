@@ -135,6 +135,9 @@ fn broken(e: &str) -> Response<Out> {
 /// The page of one factory, with `{{factory}}` and `{{landing}}` to fill.
 const PAGE: &str = include_str!("../assets/wizard.html");
 const SCRIPT: &str = include_str!("../assets/wizard.js");
+/// The stream reader the ticket page shares, kept with the workshop's assets
+/// so there is one copy.
+const STREAM: &str = include_str!("../../workshop/assets/stream.js");
 const STYLE: &str = include_str!("../assets/wizard.css");
 
 /// `s` as it may stand in an HTML attribute.
@@ -428,6 +431,9 @@ impl<M: Model + 'static> App<M> {
             },
             ["assets", "wizard.js"] if method == Method::GET => {
                 asset("text/javascript; charset=utf-8", SCRIPT)
+            }
+            ["assets", "stream.js"] if method == Method::GET => {
+                asset("text/javascript; charset=utf-8", STREAM)
             }
             ["assets", "wizard.css"] if method == Method::GET => {
                 asset("text/css; charset=utf-8", STYLE)
