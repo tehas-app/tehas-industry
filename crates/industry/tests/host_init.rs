@@ -389,23 +389,24 @@ fn check_passes_a_millwright_unit_that_matches_the_settings() {
 }
 
 #[test]
-fn check_reports_millwright_credential_lines_the_settings_do_not_give() {
+fn check_reports_a_millwright_unit_that_still_loads_a_factory_layer() {
     let (r, l, h) = ready();
     h.answer(
         "systemctl show --property=Result --value industry-millwright.service",
         0,
         "success\n",
     );
-    let s = with_millwright(&l, &["acme-old"]);
+    let s = with_millwright(&l, &["acme-web"]);
+    let path = l.units().join("industry-millwright.service");
+    let old = std::fs::read_to_string(&path).unwrap().replace(
+        "LoadCredentialEncrypted=millwright.env\n",
+        "LoadCredentialEncrypted=millwright.env\nLoadCredentialEncrypted=acme-web.env\n",
+    );
+    std::fs::write(&path, old).unwrap();
     let e = check::run(&h, &l, &s, &mut quiet()).unwrap_err();
     assert!(
         e.iter()
-            .any(|x| x.contains("lacks LoadCredentialEncrypted=acme-web.env")),
-        "{e:#?}"
-    );
-    assert!(
-        e.iter()
-            .any(|x| x.contains("has LoadCredentialEncrypted=acme-old.env")),
+            .any(|x| x.contains("has LoadCredentialEncrypted=acme-web.env")),
         "{e:#?}"
     );
     std::fs::remove_dir_all(r).unwrap();

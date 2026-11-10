@@ -33,9 +33,10 @@ pub const BUSY: [&str; 5] = [
 pub struct Factory {
     pub project: String,
     pub repo: String,
-    /// The account every agent and the dispatcher post as.
+    /// The account every agent and the dispatcher post as. It is the app,
+    /// and so is `me`: comments are told apart by marker.
     pub bot: String,
-    /// Millwright's account, the factory's `TEHAS_MILLWRIGHT_LOGIN`.
+    /// Millwright's account: the industry's app.
     pub me: String,
     /// `TEHAS_ALLOWED_LABELERS`.
     pub allowed: Vec<String>,
@@ -199,7 +200,9 @@ pub fn answer_candidates(issue: &Issue, f: &Factory) -> BTreeSet<String> {
         .comments
         .iter()
         .filter(|c| {
-            c.author == f.me && marker::decision(&c.body, issue.number) == Some(Action::Ask)
+            c.author == f.me
+                && marker::is_millwrights(&c.body)
+                && marker::decision(&c.body, issue.number) == Some(Action::Ask)
         })
         .map(|c| c.at.clone())
         .next_back();
@@ -252,8 +255,13 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
     if edited || renamed {
         return Read::Skip(Skip::Changed);
     }
-    // Every tehas:ready of millwright's counts, also one the factory refused:
-    // counting high only leaves more to a person.
+    // Every tehas:ready of the app's counts, also one the factory refused:
+    // counting high only leaves more to a person. Millwright and the factory
+    // are one login, and the dispatcher's plan wind-up also applies
+    // tehas:ready, so a label by the app is read as millwright's. That is
+    // safe: the wind-up only follows a millwright-started plan, both writers
+    // are host code, and nothing untrusted can add labels (cycles have no
+    // Issues write and the cycle relay refuses label changes).
     let starts = issue
         .events
         .iter()
@@ -265,7 +273,7 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
     let parks: Vec<ParkAt> = issue
         .comments
         .iter()
-        .filter(|c| c.author == f.bot)
+        .filter(|c| c.author == f.bot && !marker::is_millwrights(&c.body))
         .filter_map(|c| {
             marker::park(&c.body, issue.number).map(|park| ParkAt {
                 at: c.at.clone(),
@@ -281,7 +289,7 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
     let mine: Vec<Mine> = issue
         .comments
         .iter()
-        .filter(|c| c.author == f.me)
+        .filter(|c| c.author == f.me && marker::is_millwrights(&c.body))
         .filter_map(|c| {
             marker::decision(&c.body, issue.number).map(|action| Mine {
                 at: c.at.clone(),

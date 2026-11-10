@@ -399,9 +399,6 @@ fn secrets<R: Runner, P: Prompt>(
         .keys()
         .map(|f| settings::gateway_key_env(f))
         .collect();
-    if s.millwright.is_some() {
-        asked.push(settings::MILLWRIGHT_TOKEN.to_owned());
-    }
     // The workshop's App key is the base64 of its .pem file, as industry's own
     // app key is kept. Each factory's MCP key is industry's: factory create
     // gives it to the factory's server, and the workshop reads with it.

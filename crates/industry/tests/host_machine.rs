@@ -115,28 +115,25 @@ fn write_units_twice_changes_nothing() {
 }
 
 #[test]
-fn a_new_millwright_factory_set_rewrites_its_credential_lines() {
+fn millwright_unit_loads_no_factory_layer() {
     let r = root();
     let l = Layout::under(&r);
-    let unit = || std::fs::read_to_string(l.units().join("industry-millwright.service")).unwrap();
     let one = ["acme-web".to_owned()];
     assert!(write_units(&l, &l.settings(), Some(&one)).unwrap());
-    assert!(unit().contains("\nLoadCredentialEncrypted=acme-web.env\n"));
-    let other = ["acme-api".to_owned()];
+    let text = std::fs::read_to_string(l.units().join("industry-millwright.service")).unwrap();
     assert!(
-        write_units(&l, &l.settings(), Some(&other)).unwrap(),
-        "a changed set changes the unit"
-    );
-    let text = unit();
-    assert!(
-        text.contains("\nLoadCredentialEncrypted=acme-api.env\n"),
+        text.contains("\nLoadCredentialEncrypted=millwright.env\n"),
         "{text}"
     );
     assert!(
-        !text.contains("acme-web.env"),
-        "a factory no longer named loses its line: {text}"
+        !text.contains("acme-web.env") && !text.contains("@LAYERS@"),
+        "{text}"
     );
-    assert!(!write_units(&l, &l.settings(), Some(&other)).unwrap());
+    let other = ["acme-api".to_owned()];
+    assert!(
+        !write_units(&l, &l.settings(), Some(&other)).unwrap(),
+        "the factory set no longer changes the unit"
+    );
     std::fs::remove_dir_all(&r).unwrap();
 }
 

@@ -55,13 +55,9 @@ const MILLWRIGHT: [(&str, &str); 2] = [
 
 /// Every unit as (file name, contents). `settings` is the directory with
 /// `industry.toml`, inside the checkout or the checkout itself. With
-/// `millwright`, its factories, whose own layers its unit loads.
+/// `millwright`, its factories: they only say that millwright's units are
+/// wanted, as it acts as the industry's app and loads no factory layer.
 pub fn units(l: &Layout, settings: &Path, millwright: Option<&[String]>) -> Vec<(String, String)> {
-    let layers: String = millwright
-        .unwrap_or_default()
-        .iter()
-        .map(|f| format!("LoadCredentialEncrypted={f}.env\n"))
-        .collect();
     let state = l.state("").display().to_string();
     let state = state.trim_end_matches('/');
     let fill = |text: &str| {
@@ -69,7 +65,6 @@ pub fn units(l: &Layout, settings: &Path, millwright: Option<&[String]>) -> Vec<
             .replace("@SETTINGS@", &settings.display().to_string())
             .replace("@CHECKOUT@", &l.settings().display().to_string())
             .replace("@STATE@", state)
-            .replace("@LAYERS@", &layers)
     };
     let extra: &[(&str, &str)] = if millwright.is_some() {
         &MILLWRIGHT
