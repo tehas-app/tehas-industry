@@ -436,7 +436,7 @@ fn without_github_the_old_app_id_secret_stands_in_and_warns_once() {
         .is_some(),
         "a token was minted"
     );
-    let line = "INDUSTRY_GITHUB_APP_ID is no longer used: industry acts as the app in [github]";
+    let line = "INDUSTRY_GITHUB_APP_ID stands in until industry.toml has [github] app_id: add [github] app_id = 123456 in a pull request";
     assert_eq!(said.iter().filter(|l| *l == line).count(), 1, "{said:#?}");
     std::fs::remove_dir_all(r).unwrap();
 }

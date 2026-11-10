@@ -5314,6 +5314,14 @@ fn settings_without_github_load_with_a_warning_and_the_app_id_is_asked_at_use() 
     );
     // The old secret stands in; with neither, the refusal names the setup.
     assert_eq!(settings::app_id(&s, "INDUSTRY_GITHUB_APP_ID=77\n"), Ok(77));
+    // The wizard keeps the ID there until [github] is merged: the warning
+    // says what to add, not that the name is unused.
+    assert_eq!(
+        settings::obsolete(&s, "INDUSTRY_GITHUB_APP_ID=77\n"),
+        [
+            "INDUSTRY_GITHUB_APP_ID stands in until industry.toml has [github] app_id: add [github] app_id = 77 in a pull request"
+        ]
+    );
     for none in [
         "",
         "INDUSTRY_GITHUB_APP_ID=0\n",

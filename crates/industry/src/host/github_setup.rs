@@ -167,6 +167,53 @@ fn escape(s: &str) -> String {
         .replace('>', "&gt;")
 }
 
+fn not_a_link(p: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(p) {
+        Ok(m) if m.file_type().is_symlink() => Err(format!(
+            "{} is a symbolic link: the wizard does not write through one",
+            p.display()
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Write `html` as the page in `dir`, mode 600, through no symbolic link:
+/// the state directory's parent is the industry user's home, so a link
+/// could be planted there for root to follow.
+fn write_page(dir: &Path, html: &str) -> Result<PathBuf, String> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let at = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    if let Some(parent) = dir.parent() {
+        not_a_link(parent)?;
+        std::fs::create_dir_all(parent).map_err(|e| at(parent, e))?;
+    }
+    not_a_link(dir)?;
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(at(dir, e)),
+    }
+    not_a_link(dir)?;
+    let file = dir.join(PAGE);
+    // What an earlier run left, or anything planted there, goes first:
+    // removing a link removes the link, never its target.
+    match std::fs::remove_file(&file) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(at(&file, e)),
+    }
+    // create_new is O_EXCL: it follows no link planted since.
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&file)
+        .map_err(|e| at(&file, e))?;
+    f.write_all(html.as_bytes()).map_err(|e| at(&file, e))?;
+    Ok(file)
+}
+
 /// The page that posts `manifest` to `action` with `state` as soon as it
 /// loads, with a button for a browser that runs no script.
 pub fn page(manifest: &str, action: &str, state: &str) -> String {
@@ -309,8 +356,13 @@ fn write_secrets<R: Runner>(r: &R, l: &Layout, pairs: &[(&str, &str)]) -> Result
     creds::write(r, l, &layer, &text)
 }
 
-/// Keep the new app's key (the base64 of its `.pem`), client ID and client
-/// secret in the shared layer.
+/// The secret that holds the app's ID until `[github] app_id` is merged:
+/// [`settings::app_id`] falls back to it, so the app works at once and a
+/// second run of the wizard finds it and makes no other.
+const APP_ID: &str = "INDUSTRY_GITHUB_APP_ID";
+
+/// Keep the new app's ID, key (the base64 of its `.pem`), client ID and
+/// client secret in the shared layer, in one write.
 pub fn store<R: Runner>(
     r: &R,
     l: &Layout,
@@ -322,13 +374,14 @@ pub fn store<R: Runner>(
         r,
         l,
         &[
+            (APP_ID, &c.id.to_string()),
             (settings::GITHUB_APP_KEY, &key),
             (settings::GITHUB_CLIENT_ID, &c.client_id),
             (settings::GITHUB_CLIENT_SECRET, &c.client_secret),
         ],
     )?;
     say(&format!(
-        "{}, {} and {}: written to industry.env",
+        "{APP_ID}, {}, {} and {}: written to industry.env",
         settings::GITHUB_APP_KEY,
         settings::GITHUB_CLIENT_ID,
         settings::GITHUB_CLIENT_SECRET
@@ -618,11 +671,18 @@ pub fn setup<R: Runner, P: Prompt>(
     let secrets = creds::read(r, l, &creds::layer(None)).map_err(failed)?;
     let configured = settings::app_id(s, &secrets).is_ok() && settings::app_key(&secrets).is_ok();
     if configured && o.existing.is_none() {
-        say("this industry has its app ([github] and its key): checking it, making none");
+        say("this industry has its app (its ID and its key): checking it, making none");
+        if s.github.is_none()
+            && let Ok(id) = settings::app_id(s, &secrets)
+        {
+            say_app_id(id, say);
+        }
         let report = check(r, s, dir, settings_url, &secrets, clock.now()).map_err(failed)?;
         say_report(&report, say);
         return Ok(Done::Checked);
     }
+    // A key with no ID is an app made before: a new one would replace its key.
+    let orphan_key = settings::app_key(&secrets).is_ok();
     let existing = match &o.existing {
         Some(e) => Some(e.clone()),
         None => {
@@ -654,6 +714,14 @@ pub fn setup<R: Runner, P: Prompt>(
             }
         }
     };
+    if existing.is_none() && orphan_key {
+        return Err(failed(format!(
+            "{} is in industry.env but no app ID is set ([github] app_id, or {APP_ID}): \
+             a new app would replace that key. Take the app it belongs to: \
+             sudo industry github setup --existing --app-id N --app-key-file P",
+            settings::GITHUB_APP_KEY
+        )));
+    }
     match existing {
         Some((id, key)) => take(
             r,
@@ -693,7 +761,8 @@ fn take<R: Runner, P: Prompt>(
     let app = App::from(id, &b64).map_err(failed)?;
     // The key and the ID belong together only if GitHub says so.
     let (slug, _) = app_info(r, &app, clock.now()).map_err(failed)?;
-    let mut pairs: Vec<(&str, String)> = vec![(settings::GITHUB_APP_KEY, b64)];
+    let mut pairs: Vec<(&str, String)> =
+        vec![(APP_ID, id.to_string()), (settings::GITHUB_APP_KEY, b64)];
     if s.workshop.is_some() {
         for (name, old) in [
             (settings::GITHUB_CLIENT_ID, settings::WORKSHOP_CLIENT_ID),
@@ -718,7 +787,7 @@ fn take<R: Runner, P: Prompt>(
     let refs: Vec<(&str, &str)> = pairs.iter().map(|(n, v)| (*n, v.as_str())).collect();
     write_secrets(r, l, &refs).map_err(failed)?;
     say(&format!(
-        "took the app {slug}[bot], ID {id}: its key is in industry.env"
+        "took the app {slug}[bot], ID {id}: its ID and key are in industry.env"
     ));
     say_app_id(id, say);
     let report = check_app(r, &app, s, dir, settings_url, clock.now()).map_err(failed)?;
@@ -786,19 +855,15 @@ fn make<R: Runner, P: Prompt>(
     let json = manifest(&name, &owner, callback.as_deref());
     let state = settings_phase::new_key().map_err(failed)?;
     let action = form_url(&owner, org);
-    let file = l.state("github").join(PAGE);
-    if let Some(d) = file.parent() {
-        std::fs::create_dir_all(d).map_err(|e| failed(format!("{}: {e}", d.display())))?;
-    }
-    std::fs::write(&file, page(&json, &action, &state))
-        .map_err(|e| failed(format!("{}: {e}", file.display())))?;
+    let file = write_page(&l.state("github"), &page(&json, &action, &state)).map_err(failed)?;
     say(&format!(
         "open this link in a browser signed in to GitHub as an owner of {owner}, \
          check the permissions and click Create GitHub App:"
     ));
     say(&data_link(&json, &action, &state));
     say(&format!(
-        "a browser that refuses the link opens the page {} instead, copied to your machine",
+        "a browser that refuses the link opens the page {} instead: it is on this host, \
+         so copy it to the machine your browser runs on first",
         file.display()
     ));
     say(&format!(
@@ -808,16 +873,32 @@ fn make<R: Runner, P: Prompt>(
     let pasted = p
         .line("The address GitHub sent you to, or its code", None)
         .map_err(Stop::NoOne)?;
-    if let Some(st) = query_value(pasted.trim(), "state")
-        && st != state
-    {
-        return Err(failed(
-            "the address's state is not this run's: open the link this run printed",
-        ));
+    // An address must carry this run's state; the bare code is taken as it is.
+    let pasted = pasted.trim();
+    if pasted.contains('?') || pasted.contains("://") {
+        match query_value(pasted, "state") {
+            Some(st) if st == state => {}
+            Some(_) => {
+                return Err(failed(
+                    "the address's state is not this run's: open the link this run printed",
+                ));
+            }
+            None => {
+                return Err(failed(
+                    "the address has no state: paste the whole address GitHub sent you to, or the code alone",
+                ));
+            }
+        }
     }
-    let code = code_of(&pasted).ok_or_else(|| failed("no code in what was pasted"))?;
+    let code = code_of(pasted).ok_or_else(|| failed("no code in what was pasted"))?;
     let c = convert(r, &code).map_err(failed)?;
     store(r, l, &c, say).map_err(failed)?;
+    // The page has done its work; its state is spent.
+    match std::fs::remove_file(&file) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => say(&format!("{}: {e}", file.display())),
+    }
     say(&format!("made the app {}[bot], ID {}", c.slug, c.id));
     say(&format!(
         "install it on {owner} (All repositories, unless you pick them): {}",

@@ -320,6 +320,10 @@ fn conversion_stores_three_secrets_never_prints_them() {
     assert_eq!(v("INDUSTRY_GITHUB_APP_KEY"), Some(b64(KEY)));
     assert_eq!(v("INDUSTRY_GITHUB_CLIENT_ID").as_deref(), Some(CLIENT));
     assert_eq!(v("INDUSTRY_GITHUB_CLIENT_SECRET").as_deref(), Some(SECRET));
+    // The ID in the same write: until [github] is merged it stands in, so a
+    // second run finds the app and makes no other.
+    assert_eq!(v("INDUSTRY_GITHUB_APP_ID").as_deref(), Some("9"));
+    assert_eq!(r.count("systemd-creds encrypt"), 1, "one write");
     for line in &said {
         for bad in ["BEGIN", SECRET, &b64(KEY)] {
             assert!(!line.contains(bad), "{line}");
@@ -540,13 +544,26 @@ fn setup_makes_a_new_app_end_to_end() {
     assert_eq!(done, Done::Made(9));
     let all = said.join("\n");
     assert!(all.contains("data:text/html;base64,"), "{all}");
-    let page = l.state("github").join("new-app.html");
-    let html = std::fs::read_to_string(&page).unwrap();
+    let link = all
+        .lines()
+        .find_map(|l| l.strip_prefix("data:text/html;base64,"))
+        .unwrap();
+    let html = String::from_utf8(STANDARD.decode(link).unwrap()).unwrap();
     assert!(
         html.contains("https://github.com/organizations/example-org/settings/apps/new?state="),
         "{html}"
     );
+    let page = l.state("github").join("new-app.html");
     assert!(all.contains(&page.display().to_string()), "{all}");
+    assert!(all.contains("on this host"), "{all}");
+    assert!(!page.exists(), "the page is gone once the code is traded");
+    let written = r
+        .input_of("systemd-creds encrypt --name=industry.env")
+        .unwrap();
+    assert_eq!(
+        settings::envfile::value_of(&written, "INDUSTRY_GITHUB_APP_ID").as_deref(),
+        Some("9")
+    );
     assert!(
         all.contains("https://github.com/apps/example-org-industry/installations/new"),
         "{all}"
@@ -595,6 +612,146 @@ fn a_pasted_url_with_another_state_is_refused() {
     .unwrap_err();
     assert!(e.to_string().contains("state"), "{e}");
     assert_eq!(r.count("app-manifests"), 0);
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(l.state("github").join("new-app.html"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// The wizard's answers up to the paste, then `pasted`.
+fn new_app_with(l: &Layout, r: &Fake, secrets: &str, pasted: &str) -> Result<Done, String> {
+    let s = industry::host::settings_phase::load(&l.settings()).unwrap();
+    r.on("systemd-creds decrypt", 0, secrets, "");
+    r.on(
+        "https://api.github.com/users/example-org",
+        0,
+        r#"{"type":"User"}"#,
+        "",
+    );
+    let mut p = Script::default();
+    p.lines
+        .extend(["new".into(), String::new(), String::new(), pasted.into()]);
+    github_setup::setup(
+        r,
+        l,
+        &s,
+        &l.settings(),
+        &answers().settings_url,
+        &Options::default(),
+        &mut p,
+        &mut ticks(),
+        &mut |_| {},
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[test]
+fn a_pasted_url_without_a_state_is_refused() {
+    let (root, l) = host();
+    without_github(&l);
+    let r = Fake::default();
+    let e = new_app_with(&l, &r, "", "https://github.com/example-org?code=abc123").unwrap_err();
+    assert!(e.contains("state"), "{e}");
+    assert_eq!(r.count("app-manifests"), 0);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_rerun_after_make_without_github_only_checks() {
+    let (root, l) = host();
+    without_github(&l);
+    let s = industry::host::settings_phase::load(&l.settings()).unwrap();
+    let r = Fake::default();
+    r.on(
+        "systemd-creds decrypt",
+        0,
+        &format!(
+            "INDUSTRY_GITHUB_APP_ID=9\nINDUSTRY_GITHUB_APP_KEY={}\n",
+            b64(KEY)
+        ),
+        "",
+    )
+    .on(
+        "https://api.github.com/app\n",
+        0,
+        r#"{"slug":"example-org-industry","permissions":{}}"#,
+        "",
+    )
+    .on(
+        "access_tokens",
+        0,
+        r#"{"token":"ghs_x","expires_at":"2026-10-24T20:00:00Z"}"#,
+        "",
+    )
+    .on("/installation", 0, r#"{"id":77}"#, "");
+    let mut p = Script::default();
+    p.lines.push_back("new".into());
+    let mut said = Vec::new();
+    let done = github_setup::setup(
+        &r,
+        &l,
+        &s,
+        &l.settings(),
+        &answers().settings_url,
+        &Options::default(),
+        &mut p,
+        &mut ticks(),
+        &mut |m| said.push(m.to_owned()),
+    )
+    .unwrap();
+    assert_eq!(done, Done::Checked);
+    assert!(p.asked.is_empty(), "{:?}", p.asked);
+    assert_eq!(r.count("app-manifests") + r.count("/users/"), 0);
+    assert_eq!(r.count("systemd-creds encrypt"), 0);
+    let all = said.join("\n");
+    assert!(
+        all.contains("[github]\napp_id = 9"),
+        "the lines again: {all}"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_key_without_an_app_id_refuses_a_new_app() {
+    let (root, l) = host();
+    without_github(&l);
+    let r = Fake::default();
+    let e = new_app_with(
+        &l,
+        &r,
+        &format!("INDUSTRY_GITHUB_APP_KEY={}\n", b64(KEY)),
+        "abc123",
+    )
+    .unwrap_err();
+    assert!(e.contains("--existing --app-id"), "{e}");
+    assert_eq!(r.count("app-manifests") + r.count("/users/"), 0);
+    assert!(!l.state("github").join("new-app.html").exists());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_planted_symlink_for_the_page_is_refused() {
+    let (root, l) = host();
+    without_github(&l);
+    let target = root.join("elsewhere");
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::create_dir_all(l.state("x").parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&target, l.state("github")).unwrap();
+    let r = Fake::default();
+    let e = new_app_with(&l, &r, "", "abc123").unwrap_err();
+    assert!(e.contains("symbolic link"), "{e}");
+    assert!(!target.join("new-app.html").exists());
+    // A link where the page goes is refused too, its target left alone.
+    std::fs::remove_file(l.state("github")).unwrap();
+    std::fs::create_dir_all(l.state("github")).unwrap();
+    let victim = root.join("victim");
+    std::fs::write(&victim, "keep").unwrap();
+    std::os::unix::fs::symlink(&victim, l.state("github").join("new-app.html")).unwrap();
+    let _ = new_app_with(&l, &Fake::default(), "", "https://x?state=no&code=abc123");
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -643,6 +800,10 @@ fn setup_takes_an_existing_app() {
     assert_eq!(
         settings::envfile::value_of(&written, "INDUSTRY_GITHUB_APP_KEY"),
         Some(b64(KEY))
+    );
+    assert_eq!(
+        settings::envfile::value_of(&written, "INDUSTRY_GITHUB_APP_ID").as_deref(),
+        Some("5452597")
     );
     let all = said.join("\n");
     assert!(all.contains("[github]\napp_id = 5452597"), "{all}");
