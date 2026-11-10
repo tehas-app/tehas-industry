@@ -10,8 +10,6 @@
 mod common;
 
 use std::net::Ipv4Addr;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use common::Host;
 use industry::host::layout::Layout;
@@ -21,15 +19,8 @@ use industry::host::names::{
 use industry::host::settings_phase::{PREFIX, concierge_address, wizard_address};
 use industry::workshop::CONTAINER;
 
-fn root() -> PathBuf {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let r = std::env::temp_dir().join(format!(
-        "industry-names-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&r);
-    r
+fn root() -> testing::TestDir {
+    testing::TestDir::new("industry-names")
 }
 
 #[test]
@@ -408,7 +399,6 @@ fn apply_writes_the_concierges_name() {
     assert!(h.ran("systemctl restart caddy"));
     let text = std::fs::read_to_string(r.join("etc/caddy/Caddyfile")).unwrap();
     assert!(text.contains("http://concierge.tehas {"), "{text}");
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
@@ -603,7 +593,6 @@ fn apply_installs_caddy_and_twice_changes_nothing() {
     assert!(h.ran("systemctl restart caddy"));
     let text = std::fs::read_to_string(r.join("etc/caddy/Caddyfile")).unwrap();
     assert!(text.contains("http://chat.tehas, http://industry.tehas {"));
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]

@@ -3,34 +3,14 @@
 //! records, one factory at a time, and an error rather than an empty answer
 //! when a record is not there.
 
-use std::path::PathBuf;
-use std::process;
-use std::sync::atomic::{AtomicU32, Ordering};
-
 use chrono::{DateTime, TimeZone, Utc};
 use gateway::records::{Record, Tokens};
 use gateway::usage::Usage;
 use industry::status::{Factory, Pool, STOPPED_AFTER, Snapshot};
+use testing::TestDir;
 
-/// A directory of its own, removed when the test is done.
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "industry-mcp-records-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
+fn dir() -> TestDir {
+    TestDir::new("industry-mcp-records")
 }
 
 fn now() -> DateTime<Utc> {
@@ -89,9 +69,9 @@ fn snapshot(age: i64) -> Snapshot {
 #[test]
 fn the_schedule_is_the_factory_s_row_of_the_last_turn_and_its_pool() {
     let d = dir();
-    industry::save_status(&d.0, &snapshot(30)).unwrap();
+    industry::save_status(d.path(), &snapshot(30)).unwrap();
     let at = now().timestamp() - 30;
-    let got = industry::mcp::schedule(&d.0, "acme-web", now()).unwrap();
+    let got = industry::mcp::schedule(d.path(), "acme-web", now()).unwrap();
     assert_eq!(got["at"], at);
     assert_eq!(got["age"], 30);
     assert_eq!(got["stopped"], false);
@@ -116,7 +96,7 @@ fn the_schedule_is_the_factory_s_row_of_the_last_turn_and_its_pool() {
     // The other factory's row is not in the answer.
     assert!(!got.to_string().contains("acme-api"), "{got}");
 
-    let other = industry::mcp::schedule(&d.0, "acme-api", now()).unwrap();
+    let other = industry::mcp::schedule(d.path(), "acme-api", now()).unwrap();
     assert_eq!(other["limit_until"], serde_json::Value::Null, "never set");
     assert_eq!(other["limit_expired"], false);
 }
@@ -124,8 +104,8 @@ fn the_schedule_is_the_factory_s_row_of_the_last_turn_and_its_pool() {
 #[test]
 fn a_stopped_loop_says_so_and_its_limit_has_run_out() {
     let d = dir();
-    industry::save_status(&d.0, &snapshot(STOPPED_AFTER + 1)).unwrap();
-    let got = industry::mcp::schedule(&d.0, "acme-web", now()).unwrap();
+    industry::save_status(d.path(), &snapshot(STOPPED_AFTER + 1)).unwrap();
+    let got = industry::mcp::schedule(d.path(), "acme-web", now()).unwrap();
     assert_eq!(got["stopped"], true);
     assert_eq!(got["limit_expired"], true, "{got}");
 }
@@ -133,10 +113,10 @@ fn a_stopped_loop_says_so_and_its_limit_has_run_out() {
 #[test]
 fn no_snapshot_and_a_factory_it_does_not_hold_are_errors() {
     let d = dir();
-    let err = industry::mcp::schedule(&d.0, "acme-web", now()).unwrap_err();
+    let err = industry::mcp::schedule(d.path(), "acme-web", now()).unwrap_err();
     assert!(err.contains("has the loop run here"), "{err}");
-    industry::save_status(&d.0, &snapshot(30)).unwrap();
-    let err = industry::mcp::schedule(&d.0, "acme-new", now()).unwrap_err();
+    industry::save_status(d.path(), &snapshot(30)).unwrap();
+    let err = industry::mcp::schedule(d.path(), "acme-new", now()).unwrap_err();
     assert!(err.contains("acme-new"), "{err}");
 }
 
@@ -168,7 +148,7 @@ fn counted(input: u64) -> Tokens {
 #[test]
 fn the_spend_is_the_factory_s_hours_and_days_with_unknown_usage_counted() {
     let d = dir();
-    let records = d.0.join("records.jsonl");
+    let records = d.path().join("records.jsonl");
     std::fs::write(
         &records,
         [
@@ -202,10 +182,10 @@ fn the_spend_is_the_factory_s_hours_and_days_with_unknown_usage_counted() {
 #[test]
 fn a_records_file_that_does_not_read_is_an_error_not_a_zero() {
     let d = dir();
-    let records = d.0.join("records.jsonl");
+    let records = d.path().join("records.jsonl");
     std::fs::create_dir(&records).unwrap();
     assert!(industry::mcp::spend(&records, "acme-web", now()).is_err());
-    let gone = d.0.join("no-such-dir/records.jsonl");
+    let gone = d.path().join("no-such-dir/records.jsonl");
     let err = industry::mcp::spend(&gone, "acme-web", now()).unwrap_err();
     assert!(err.contains("no state directory"), "{err}");
 }

@@ -1,10 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use testing::write_exe;
+use testing::{TestDir, write_exe};
 use tokio::sync::{broadcast, mpsc};
 use workshop::line::{Kind, Line};
 use workshop::pacer::{HELD_LABEL, Input, Schedule, UNANSWERED_PROMPT};
@@ -20,25 +19,11 @@ const REPLY: &str = "It printed `hello-from-shell`.";
 /// Stands in for a secret: long enough to be a key.
 const KEY: &str = "gw-key-0123456789abcdef0123456789abcdef";
 
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "chat-session-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
+fn dir() -> TestDir {
+    let d = TestDir::new("chat-session");
     std::fs::create_dir_all(d.join("log")).unwrap();
     std::fs::create_dir_all(d.join("state")).unwrap();
-    Dir(d)
+    d
 }
 
 const SKILLS_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -51,18 +36,18 @@ fn fake_pi() -> PathBuf {
 }
 
 struct Running {
-    dir: Dir,
+    dir: TestDir,
     store: Arc<Store>,
     session: Session,
 }
 
 impl Running {
     fn log(&self, name: &str) -> String {
-        std::fs::read_to_string(self.dir.0.join("log").join(name)).unwrap_or_default()
+        std::fs::read_to_string(self.dir.path().join("log").join(name)).unwrap_or_default()
     }
 
     fn state(&self) -> PathBuf {
-        self.dir.0.join("state")
+        self.dir.path().join("state")
     }
 
     fn lines(&self) -> Vec<Line> {
@@ -164,30 +149,30 @@ fn start_keeping(program: PathBuf, seed: &[Line], scrub: Scrub, shift: Shift) ->
 /// A session started over the liveness file `beat` an earlier process left.
 fn start_over(beat: &serde_json::Value) -> Running {
     let dir = dir();
-    let path = workshop::session::beat_path(&dir.0.join("state"), FACTORY);
+    let path = workshop::session::beat_path(&dir.path().join("state"), FACTORY);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, beat.to_string()).unwrap();
     start_in(dir, fake_pi(), &[], Scrub::default(), long_shift())
 }
 
-fn start_in(dir: Dir, program: PathBuf, seed: &[Line], scrub: Scrub, shift: Shift) -> Running {
+fn start_in(dir: TestDir, program: PathBuf, seed: &[Line], scrub: Scrub, shift: Shift) -> Running {
     start_telling(dir, program, seed, scrub, shift, None)
 }
 
 fn start_telling(
-    dir: Dir,
+    dir: TestDir,
     program: PathBuf,
     seed: &[Line],
     scrub: Scrub,
     shift: Shift,
     passed: Option<mpsc::UnboundedSender<Passed>>,
 ) -> Running {
-    let store = Arc::new(Store::open(&dir.0.join("chat.db")).unwrap());
+    let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
     for l in seed {
         store.append(FACTORY, l).unwrap();
     }
-    let state = dir.0.join("state");
-    let skills = dir.0.join("skills");
+    let state = dir.path().join("state");
+    let skills = dir.path().join("skills");
     std::fs::create_dir_all(&skills).unwrap();
     std::fs::write(skills.join("COMMIT"), format!("{SKILLS_COMMIT}\n")).unwrap();
     std::fs::write(
@@ -203,7 +188,7 @@ fn start_telling(
         env: vec![
             (
                 "FAKE_PI_LOG".to_string(),
-                dir.0.join("log").display().to_string(),
+                dir.path().join("log").display().to_string(),
             ),
             ("FAKE_SECRET".to_string(), KEY.to_string()),
             ("FAKE_SKILLS".to_string(), skills.display().to_string()),
@@ -267,8 +252,8 @@ async fn prompt_gives_a_millwright_line() {
 #[tokio::test(flavor = "multi_thread")]
 async fn new_lines_are_announced() {
     let dir = dir();
-    let store = Arc::new(Store::open(&dir.0.join("chat.db")).unwrap());
-    let state = dir.0.join("state");
+    let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
+    let state = dir.path().join("state");
     let spec = Spec {
         factory: FACTORY.to_string(),
         program: fake_pi(),
@@ -276,10 +261,10 @@ async fn new_lines_are_announced() {
         args: pi_args(&state, "example-model"),
         env: vec![(
             "FAKE_PI_LOG".to_string(),
-            dir.0.join("log").display().to_string(),
+            dir.path().join("log").display().to_string(),
         )],
         state,
-        skills: dir.0.join("skills"),
+        skills: dir.path().join("skills"),
         scrub: Scrub::default(),
         passed: None,
         shell: None,
@@ -511,8 +496,8 @@ async fn secrets_not_in_argv() {
 }
 
 /// A pi that reads one prompt and prints `records`, which name the key $KEY.
-fn pi_printing(d: &Dir, records: &str) -> PathBuf {
-    let program = d.0.join("printing-pi");
+fn pi_printing(d: &TestDir, records: &str) -> PathBuf {
+    let program = d.path().join("printing-pi");
     let text = format!(
         "#!/usr/bin/env bash\nread -r _\ncat <<'RECORDS'\n{}\nRECORDS\nsleep 30\n",
         records.replace("$KEY", KEY)
@@ -678,9 +663,9 @@ fn pi_env_has_the_reach_and_no_secret() {
     let d = dir();
     let reach = Reach {
         mcp_url: "https://acme-web.example.com/mcp".into(),
-        mcp_key_file: d.0.join("acme-web.mcp-key"),
-        instance_env: d.0.join("instance.env"),
-        gh_config_dir: d.0.join("gh"),
+        mcp_key_file: d.path().join("acme-web.mcp-key"),
+        instance_env: d.path().join("instance.env"),
+        gh_config_dir: d.path().join("gh"),
     };
     let env = pi_env(FACTORY, &reach);
     let get = |k: &str| {
@@ -696,9 +681,12 @@ fn pi_env_has_the_reach_and_no_secret() {
     assert_eq!(get("MW_MCP_URL"), "https://acme-web.example.com/mcp");
     assert_eq!(
         get("MW_MCP_KEY_FILE"),
-        d.0.join("acme-web.mcp-key").display().to_string()
+        d.path().join("acme-web.mcp-key").display().to_string()
     );
-    assert_eq!(get("GH_CONFIG_DIR"), d.0.join("gh").display().to_string());
+    assert_eq!(
+        get("GH_CONFIG_DIR"),
+        d.path().join("gh").display().to_string()
+    );
     // pi's bash tool and its read tool see all of this, and /proc/<pid>/environ
     // keeps it for pi's whole life: the keys are not here, only where they are.
     for (name, _) in &env {
@@ -711,9 +699,9 @@ fn pi_env_names_the_factorys_login_when_instance_env_does() {
     let d = dir();
     let reach = Reach {
         mcp_url: "https://acme-web.example.com/mcp".into(),
-        mcp_key_file: d.0.join("acme-web.mcp-key"),
-        instance_env: d.0.join("instance.env"),
-        gh_config_dir: d.0.join("gh"),
+        mcp_key_file: d.path().join("acme-web.mcp-key"),
+        instance_env: d.path().join("instance.env"),
+        gh_config_dir: d.path().join("gh"),
     };
     let login = |env: Vec<(String, String)>| {
         env.into_iter()
@@ -734,9 +722,9 @@ fn pi_env_names_the_millwrights_own_login_when_instance_env_does() {
     let d = dir();
     let reach = Reach {
         mcp_url: "https://acme-web.example.com/mcp".into(),
-        mcp_key_file: d.0.join("acme-web.mcp-key"),
-        instance_env: d.0.join("instance.env"),
-        gh_config_dir: d.0.join("gh"),
+        mcp_key_file: d.path().join("acme-web.mcp-key"),
+        instance_env: d.path().join("instance.env"),
+        gh_config_dir: d.path().join("gh"),
     };
     let own = |env: Vec<(String, String)>| {
         env.into_iter()
@@ -758,12 +746,12 @@ fn pi_env_names_the_millwrights_own_login_when_instance_env_does() {
 #[test]
 fn pi_env_has_the_feed_from_instance_env() {
     let d = dir();
-    let instance_env = d.0.join("instance.env");
+    let instance_env = d.path().join("instance.env");
     let reach = Reach {
         mcp_url: "https://acme-web.example.com/mcp".into(),
-        mcp_key_file: d.0.join("acme-web.mcp-key"),
+        mcp_key_file: d.path().join("acme-web.mcp-key"),
         instance_env: instance_env.clone(),
-        gh_config_dir: d.0.join("gh"),
+        gh_config_dir: d.path().join("gh"),
     };
     let feed = || {
         let env = pi_env(FACTORY, &reach);
@@ -837,12 +825,12 @@ async fn a_restarted_pi_gets_the_system_prompt_even_when_it_was_removed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn sessions_sharing_a_state_directory_each_read_the_whole_prompt() {
     let d = dir();
-    let store = Arc::new(Store::open(&d.0.join("chat.db")).unwrap());
-    let state = d.0.join("state");
+    let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
+    let state = d.path().join("state");
     let (notify, _) = broadcast::channel(64);
     let mut sessions = Vec::new();
     for i in 0..12 {
-        let log = d.0.join(format!("log-{i}"));
+        let log = d.path().join(format!("log-{i}"));
         std::fs::create_dir_all(&log).unwrap();
         let spec = Spec {
             factory: format!("factory-{i}"),
@@ -851,7 +839,7 @@ async fn sessions_sharing_a_state_directory_each_read_the_whole_prompt() {
             args: pi_args(&state, "example-model"),
             env: vec![("FAKE_PI_LOG".to_string(), log.display().to_string())],
             state: state.clone(),
-            skills: d.0.join("skills"),
+            skills: d.path().join("skills"),
             scrub: Scrub::default(),
             passed: None,
             shell: None,
@@ -953,12 +941,16 @@ fn start_shifting(handover_prompt: &'static str) -> Running {
 impl Running {
     /// Pi's start number `starts`, one a line, exits before it reads.
     fn die_at(&self, starts: &str) {
-        std::fs::write(self.dir.0.join("log/die-at"), format!("{starts}\n")).unwrap();
+        std::fs::write(self.dir.path().join("log/die-at"), format!("{starts}\n")).unwrap();
     }
 
     /// Pi's start number `starts` exits on its first record, having taken it.
     fn die_reading(&self, starts: &str) {
-        std::fs::write(self.dir.0.join("log/die-reading"), format!("{starts}\n")).unwrap();
+        std::fs::write(
+            self.dir.path().join("log/die-reading"),
+            format!("{starts}\n"),
+        )
+        .unwrap();
     }
 
     /// Runs the first pass and waits for its reply.
@@ -1004,11 +996,11 @@ const GOES_AGAIN: &str = "could not take the first prompt of its shift";
 impl Running {
     /// Has pi refuse the new agent's first prompt until `accept_first`.
     fn refuse_first(&self) {
-        std::fs::write(self.dir.0.join("log/refuse-quiet"), "").unwrap();
+        std::fs::write(self.dir.path().join("log/refuse-quiet"), "").unwrap();
     }
 
     fn accept_first(&self) {
-        std::fs::remove_file(self.dir.0.join("log/refuse-quiet")).unwrap();
+        std::fs::remove_file(self.dir.path().join("log/refuse-quiet")).unwrap();
     }
 
     /// Waits until the transcript holds `count` refused prompts. The keeper
@@ -1119,7 +1111,7 @@ async fn handover_of_the_key(pad: usize) -> Running {
         first_prompt: QUIET_FIRST,
     };
     let r = start_keeping(fake_pi(), &[], scrub, shift);
-    std::fs::write(r.dir.0.join("log/pad"), pad.to_string()).unwrap();
+    std::fs::write(r.dir.path().join("log/pad"), pad.to_string()).unwrap();
     r.pass().await;
     r.session.input(Input::Tick(T0 + 1801));
     r.new_agent_first().await;
@@ -1157,7 +1149,7 @@ async fn a_known_secret_the_handovers_limit_would_cut_is_still_found() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_shift_records_its_skills_and_what_it_read() {
     let r = start_shifting("hand over");
-    std::fs::write(r.dir.0.join("log/read-skill"), "").unwrap();
+    std::fs::write(r.dir.path().join("log/read-skill"), "").unwrap();
     r.pass().await;
     r.session.input(Input::Tick(T0 + 1801));
     r.settled_lines().await;
@@ -1175,7 +1167,7 @@ async fn a_shift_records_its_skills_and_what_it_read() {
     let reads = r.store.skill_reads(1).unwrap();
     assert_eq!(reads[0].0, "millwright/SKILL.md", "{reads:?}");
     assert!(reads[0].1 >= 1, "{reads:?}");
-    let db = rusqlite::Connection::open(r.dir.0.join("chat.db")).unwrap();
+    let db = rusqlite::Connection::open(r.dir.path().join("chat.db")).unwrap();
     let ended = |id: i64| -> Option<i64> {
         db.query_row("SELECT ended FROM shifts WHERE id = ?1", [id], |row| {
             row.get(0)
@@ -1190,11 +1182,11 @@ async fn a_shift_records_its_skills_and_what_it_read() {
 async fn a_crash_starts_a_shift_and_no_commit_changes_nothing_else() {
     let r = start_with(fake_pi(), &[]);
     r.file("commit-1").await;
-    std::fs::remove_file(r.dir.0.join("skills/COMMIT")).unwrap();
+    std::fs::remove_file(r.dir.path().join("skills/COMMIT")).unwrap();
     r.session.input(Input::Admin("die".into()));
     let second = r.log_until("commit-2", |t| !t.is_empty()).await;
     assert_eq!(second.trim(), "none");
-    let db = rusqlite::Connection::open(r.dir.0.join("chat.db")).unwrap();
+    let db = rusqlite::Connection::open(r.dir.path().join("chat.db")).unwrap();
     let rows: Vec<(Option<i64>, Option<String>)> = db
         .prepare("SELECT ended, skills FROM shifts ORDER BY id")
         .unwrap()
@@ -1476,7 +1468,7 @@ async fn the_ask_goes_before_what_waited() {
 async fn a_pi_that_stops_on_the_ask_leaves_the_message_for_the_next() {
     let r = start_shifting("strand");
     r.pass().await;
-    std::fs::write(r.dir.0.join("log/die-ask"), "").unwrap();
+    std::fs::write(r.dir.path().join("log/die-ask"), "").unwrap();
     hold_with_a_run_ended(&r, "kept for you");
     let records = r.log_until("records-3", |t| !t.is_empty()).await;
     let first = records.lines().next().unwrap();
@@ -1527,7 +1519,7 @@ async fn a_message_waiting_for_the_ask_reaches_the_next_shift() {
     // hours with a report due, so that settle starts the report.
     r.session.input(Input::Tick(new_agent + 1));
     r.session.input(Input::Tick(new_agent + 3602));
-    std::fs::write(r.dir.0.join("log/go"), "").unwrap();
+    std::fs::write(r.dir.path().join("log/go"), "").unwrap();
     r.log_until("records-2", |t| t.contains("\"strand\"")).await;
     r.session.input(Input::Tick(new_agent + 3602 + 600));
     let records = r.log_until("records-3", |t| !t.is_empty()).await;
@@ -1745,7 +1737,7 @@ async fn a_message_typed_while_a_restart_waits_reaches_the_next_pi_once() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pi_that_will_not_start_after_a_change_is_as_any_failed_start() {
     let d = dir();
-    let bin = d.0.join("bin");
+    let bin = d.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let fixtures = fake_pi().parent().unwrap().to_path_buf();
     for name in ["fake-pi", "pi-turn.jsonl"] {
@@ -1778,7 +1770,7 @@ async fn a_pi_that_will_not_start_after_a_change_is_as_any_failed_start() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_start_that_fails_at_a_change_is_tried_again_later() {
     let d = dir();
-    let bin = d.0.join("bin");
+    let bin = d.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let fixtures = fake_pi().parent().unwrap().to_path_buf();
     for name in ["fake-pi", "pi-turn.jsonl"] {
@@ -1795,7 +1787,7 @@ async fn a_start_that_fails_at_a_change_is_tried_again_later() {
         },
     );
     r.pass().await;
-    let saved = d.0.join("saved-pi");
+    let saved = d.path().join("saved-pi");
     std::fs::rename(bin.join("fake-pi"), &saved).unwrap();
     r.session.input(Input::Tick(T0 + 1801));
     r.log_until("the shift's end", |_| !r.shift_records().is_empty())
@@ -1890,7 +1882,7 @@ async fn a_message_waiting_for_an_answer_is_in_the_liveness_file_until_answered(
         serde_json::Value::Null,
         "a message is no pass"
     );
-    std::fs::write(r.dir.0.join("log/go"), "").unwrap();
+    std::fs::write(r.dir.path().join("log/go"), "").unwrap();
     r.beat_until("the answer", |b| b["waiting"].is_null()).await;
 }
 
@@ -1934,9 +1926,9 @@ async fn a_liveness_file_that_does_not_parse_is_a_fresh_start() {
 /// from an `instance.env` that holds `settings`.
 fn start_fed(settings: &str, started: &str) -> (Running, PathBuf) {
     let dir = dir();
-    let store = Arc::new(Store::open(&dir.0.join("chat.db")).unwrap());
-    let state = dir.0.join("state");
-    let instance_env = dir.0.join("instance.env");
+    let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
+    let state = dir.path().join("state");
+    let instance_env = dir.path().join("instance.env");
     std::fs::write(&instance_env, settings).unwrap();
     let spec = Spec {
         factory: FACTORY.to_string(),
@@ -1946,12 +1938,12 @@ fn start_fed(settings: &str, started: &str) -> (Running, PathBuf) {
         env: vec![
             (
                 "FAKE_PI_LOG".to_string(),
-                dir.0.join("log").display().to_string(),
+                dir.path().join("log").display().to_string(),
             ),
             ("MW_FEED".to_string(), started.to_string()),
         ],
         state,
-        skills: dir.0.join("skills"),
+        skills: dir.path().join("skills"),
         scrub: Scrub::default(),
         passed: None,
         shell: None,
@@ -2065,7 +2057,7 @@ async fn two_senders_messages_batched_in_one_turn_each_get_that_turns_answer() {
     let first = send_as_sender(&r, "is #12 held?");
     let second = send_as_sender(&r, "is #9 held?");
     assert_eq!(r.store.answer(FACTORY, first).unwrap(), None);
-    std::fs::write(r.dir.0.join("log/go"), "").unwrap();
+    std::fs::write(r.dir.path().join("log/go"), "").unwrap();
     let records = r
         .log_until("records-1", |t| t.contains("is #9 held?"))
         .await;
@@ -2122,7 +2114,7 @@ async fn pi_gets_its_scratch_on_disk_as_tmpdir() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_start_removes_scratch_an_earlier_service_left() {
     let dir = dir();
-    let stale = dir.0.join("state/tmp").join(FACTORY).join("clone");
+    let stale = dir.path().join("state/tmp").join(FACTORY).join("clone");
     std::fs::create_dir_all(&stale).unwrap();
     std::fs::write(stale.join("pack"), "x".repeat(10_000)).unwrap();
     let r = start_in(dir, fake_pi(), &[], Scrub::default(), long_shift());

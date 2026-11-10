@@ -26,5 +26,8 @@ settings = { path = "../settings" }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 web-kit = { path = "../web-kit" }
 
+[dev-dependencies]
+testing = { path = "../testing" }
+
 [lints]
 workspace = true

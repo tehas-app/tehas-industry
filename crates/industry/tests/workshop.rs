@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use base64::Engine;
 use industry::backend::Output;
@@ -199,17 +198,11 @@ fn write_mode(path: &Path, text: &str, mode: u32) {
 /// A host under a directory of its own: the example settings with a
 /// `[workshop]`, the programs, the skills, its host key and industry's secrets.
 struct World {
-    root: PathBuf,
+    root: testing::TestDir,
     l: Layout,
     repo: PathBuf,
     secrets: PathBuf,
     skills: PathBuf,
-}
-
-impl Drop for World {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
 }
 
 const CHAT: &str = "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
@@ -218,13 +211,7 @@ const CHAT: &str = "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme
                     url = \"http://industry.lan\"\n";
 
 fn world(chat: bool, secrets: &[(&str, &str)]) -> World {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let root = std::env::temp_dir().join(format!(
-        "industry-workshop-create-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = testing::TestDir::new("industry-workshop-create");
     let l = Layout::under(&root);
     let repo = l.settings();
     copy(
@@ -1883,9 +1870,7 @@ fn put_writes_its_standard_input() {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    let dir = std::env::temp_dir().join(format!("industry-put-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = testing::TestDir::new("industry-put");
     let at = dir.join("secret");
     std::fs::write(&at, "the old value, longer than the new one\n").unwrap();
     let id = |flag: &str| {
@@ -1919,7 +1904,6 @@ fn put_writes_its_standard_input() {
         .map(|e| e.unwrap().file_name())
         .collect();
     assert_eq!(names, ["secret"], "nothing left beside it");
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 // --- The rename (docs/plans/2026-11-07-workshop-rename.md) -------------------

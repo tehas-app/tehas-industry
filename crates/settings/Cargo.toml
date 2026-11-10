@@ -15,3 +15,6 @@ toml = "0.8"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+testing = { path = "../testing" }

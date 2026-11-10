@@ -5,7 +5,6 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use millwright::takeover::{
@@ -468,16 +467,8 @@ fn a_running_or_unknown_cycle_is_refused() {
 
 // The command, against the fixture.
 
-static NEXT: AtomicU32 = AtomicU32::new(0);
-
 struct Fixture {
-    dir: PathBuf,
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
+    dir: testing::TestDir,
 }
 
 fn sh(dir: &Path, script: &str) -> String {
@@ -519,11 +510,7 @@ impl Fixture {
     /// Origin with a default branch, the checkout, and a host with a kept
     /// workspace cloned from origin, so far with no work in it.
     fn new() -> Fixture {
-        let dir = std::env::temp_dir().join(format!(
-            "industry-millwright-takeover-test-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let dir = testing::TestDir::new("industry-millwright-takeover-test");
         std::fs::create_dir_all(dir.join("host/tehas/work")).unwrap();
         let f = Fixture { dir };
         let seed = f.dir.join("seed");

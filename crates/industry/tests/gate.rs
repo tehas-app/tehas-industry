@@ -5,7 +5,6 @@
 
 use std::path::{Path, PathBuf};
 use std::process;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use chrono::{DateTime, Utc};
 use gateway::records::{Record, Tokens};
@@ -14,6 +13,7 @@ use industry::backend::Incus;
 use industry::gate::{Gated, parse};
 use industry::host::layout::Layout;
 use industry::host::units::units;
+use testing::TestDir;
 
 fn chat() -> settings::Workshop {
     settings::Workshop {
@@ -345,25 +345,8 @@ fn the_disk_and_the_cleaner_run_as_the_factorys_user() {
 
 // --- The command ---------------------------------------------------------------
 
-/// A directory of its own, removed when the test is done.
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "industry-gate-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
+fn dir() -> TestDir {
+    TestDir::new("industry-gate")
 }
 
 fn copy_tree(from: &Path, to: &Path) {
@@ -397,9 +380,9 @@ fn with_a_server(toml: &Path) {
 
 /// The example settings, in `d/repo`, with `[workshop]` for acme-web when
 /// `with_chat`.
-fn settings_repo(d: &Dir, with_chat: bool) -> PathBuf {
+fn settings_repo(d: &TestDir, with_chat: bool) -> PathBuf {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
-    let repo = d.0.join("repo");
+    let repo = d.path().join("repo");
     copy_tree(&example, &repo);
     if with_chat {
         with_a_server(&repo.join("industry.toml"));
@@ -432,11 +415,11 @@ fn gate(command: Option<&str>, args: &[&Path]) -> (i32, String, String) {
 /// A `logger` and an `incus` of the test's, first on the PATH: `logger`
 /// writes its arguments to `journal` rather than to the host's journal, and
 /// `incus` refuses everything, so a drain stops before any machine.
-fn fake_bin(d: &Dir) -> (PathBuf, PathBuf) {
+fn fake_bin(d: &TestDir) -> (PathBuf, PathBuf) {
     use std::os::unix::fs::PermissionsExt as _;
-    let bin = d.0.join("bin");
+    let bin = d.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let journal = d.0.join("journal");
+    let journal = d.path().join("journal");
     let scripts = [
         (
             "logger",
@@ -553,10 +536,10 @@ fn a_refused_request_leaves_its_line_in_the_journal() {
 fn a_gate_whose_journal_fails_still_answers() {
     let d = dir();
     let repo = settings_repo(&d, true);
-    let state = d.0.join("state");
+    let state = d.path().join("state");
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(state.join("status.json"), r#"{"at":1763000000,"pools":[]}"#).unwrap();
-    let bin = d.0.join("failing");
+    let bin = d.path().join("failing");
     std::fs::create_dir_all(&bin).unwrap();
     let logger = bin.join("logger");
     std::fs::write(&logger, "#!/bin/sh\necho 'no journal here' >&2\nexit 1\n").unwrap();
@@ -626,7 +609,7 @@ fn gate_exits_78_on_malformed_settings() {
 fn gate_status_prints_the_snapshot() {
     let d = dir();
     let repo = settings_repo(&d, true);
-    let state = d.0.join("state");
+    let state = d.path().join("state");
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(state.join("status.json"), r#"{"at":1763000000,"pools":[]}"#).unwrap();
     let (code, out, err) = gate(
@@ -661,7 +644,7 @@ fn gate_needs_repo() {
 /// The settings, and the state directory of a host: `state/loop`, which the
 /// gate's `--state` names, beside `state/gateway`.
 struct Host {
-    d: Dir,
+    d: TestDir,
     repo: PathBuf,
     state: PathBuf,
 }
@@ -687,9 +670,9 @@ impl Host {
 fn host() -> Host {
     let d = dir();
     let repo = settings_repo(&d, true);
-    let state = d.0.join("state/loop");
+    let state = d.path().join("state/loop");
     std::fs::create_dir_all(&state).unwrap();
-    std::fs::create_dir_all(d.0.join("state/gateway")).unwrap();
+    std::fs::create_dir_all(d.path().join("state/gateway")).unwrap();
     Host { d, repo, state }
 }
 
@@ -765,7 +748,7 @@ fn gate_usage_prints_the_totals() {
 #[test]
 fn gate_usage_takes_the_records_from_the_setting() {
     let h = host();
-    let elsewhere = h.d.0.join("elsewhere");
+    let elsewhere = h.d.path().join("elsewhere");
     std::fs::create_dir_all(&elsewhere).unwrap();
     let records = elsewhere.join("records.jsonl");
     std::fs::write(&records, record_line(Utc::now(), 7)).unwrap();
@@ -792,7 +775,7 @@ fn set_records(h: &Host, records: &Path) {
 #[test]
 fn gate_usage_stops_when_the_setting_is_not_the_file_the_unit_writes() {
     let h = host();
-    let old = h.d.0.join("old");
+    let old = h.d.path().join("old");
     std::fs::create_dir_all(&old).unwrap();
     std::fs::write(old.join("records.jsonl"), record_line(Utc::now(), 7)).unwrap();
     set_records(&h, &old.join("records.jsonl"));
@@ -805,7 +788,7 @@ fn gate_usage_stops_when_the_setting_is_not_the_file_the_unit_writes() {
 #[test]
 fn gate_usage_stops_when_the_setting_names_no_file_and_the_unit_writes_one() {
     let h = host();
-    let old = h.d.0.join("old");
+    let old = h.d.path().join("old");
     std::fs::create_dir_all(&old).unwrap();
     set_records(&h, &old.join("records.jsonl"));
     let written = h.gateway().join("records.jsonl");
@@ -818,7 +801,7 @@ fn gate_usage_takes_a_setting_that_names_the_units_file() {
     let h = host();
     let records = h.gateway().join("records.jsonl");
     std::fs::write(&records, record_line(Utc::now(), 10)).unwrap();
-    let link = h.d.0.join("link.jsonl");
+    let link = h.d.path().join("link.jsonl");
     std::os::unix::fs::symlink(&records, &link).unwrap();
     let bare = std::fs::read_to_string(h.repo.join("industry.toml")).unwrap();
     for setting in [records.clone(), link] {
@@ -832,7 +815,7 @@ fn gate_usage_takes_a_setting_that_names_the_units_file() {
 #[test]
 fn gate_usage_takes_a_setting_when_the_unit_has_written_nothing() {
     let h = host();
-    let elsewhere = h.d.0.join("elsewhere");
+    let elsewhere = h.d.path().join("elsewhere");
     std::fs::create_dir_all(&elsewhere).unwrap();
     let records = elsewhere.join("records.jsonl");
     std::fs::write(&records, record_line(Utc::now(), 7)).unwrap();
@@ -996,9 +979,9 @@ fn history_of(repo: &Path) -> (i32, String, String) {
 
 /// Settings with `[workshop]` and an `[archive]` dir that exists, as the gate
 /// finds it on a host that set the archive up.
-fn archive_repo(d: &Dir) -> (PathBuf, PathBuf) {
+fn archive_repo(d: &TestDir) -> (PathBuf, PathBuf) {
     let repo = settings_repo(d, true);
-    let dir = d.0.join("archive");
+    let dir = d.path().join("archive");
     std::fs::create_dir_all(&dir).unwrap();
     with_archive(&repo, &dir);
     (repo, dir)
@@ -1010,7 +993,7 @@ fn gate_history_without_archive_exits_78_before_the_machine() {
     let repo = settings_repo(&d, true);
     assert_stopped(history_of(&repo), "no [archive] in industry.toml");
     assert!(
-        !d.0.join("archive").exists(),
+        !d.path().join("archive").exists(),
         "nothing is made in the archive's place"
     );
 }
@@ -1019,7 +1002,7 @@ fn gate_history_without_archive_exits_78_before_the_machine() {
 fn gate_history_without_an_archive_directory_exits_78() {
     let d = dir();
     let repo = settings_repo(&d, true);
-    with_archive(&repo, &d.0.join("no-such-archive"));
+    with_archive(&repo, &d.path().join("no-such-archive"));
     assert_stopped(history_of(&repo), "no archive directory");
 }
 
