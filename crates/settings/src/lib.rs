@@ -138,9 +138,12 @@
 //! (`INDUSTRY_WORKSHOP_SENDER_WORK_SESSION`), never a setting (spec
 //! `2026-11-01-chat-messages.md`, "Senders").
 //!
-//! `[foreman]`, the name of `[workshop]` before the rename, is ignored with a
-//! warning, in industry.toml and in a factory's `factory.toml`. `[chat]`, the
-//! name before that, is refused (`docs/plans/2026-11-07-workshop-rename.md`).
+//! `[foreman]`, the name of `[workshop]` before the rename, is still read as
+//! it, with a warning, in industry.toml and in a factory's `factory.toml`;
+//! beside `[workshop]` it is refused. `[chat]`, the name before that, is
+//! refused (`docs/plans/2026-11-07-workshop-rename.md`). Each
+//! `INDUSTRY_WORKSHOP_*` secret falls back to its `INDUSTRY_FOREMAN_*` name
+//! the same way ([`renamed_secret`]).
 //!
 //! Industry acts as the one app of `[github]`, so these are read and ignored,
 //! each with a warning ([`obsolete`]): `[workshop]` and `[concierge]`
@@ -1906,9 +1909,9 @@ struct IndustryFile {
     gateway: Option<GatewayFile>,
     millwright: Option<MillwrightFile>,
     workshop: Option<WorkshopFile>,
-    /// `[workshop]`'s name before the rename: read and ignored, with a
-    /// warning. `[chat]` at all is refused before this is read.
-    foreman: Option<toml::Value>,
+    /// `[workshop]`'s name before the rename, read as it with a warning.
+    /// `[chat]` at all is refused before this is read.
+    foreman: Option<WorkshopFile>,
     github: Option<GithubFile>,
     concierge: Option<ConciergeFile>,
     wizard: Option<WizardFile>,
@@ -2195,8 +2198,8 @@ struct FactoryFile {
     machine: FactoryMachine,
     budget: Option<BudgetFile>,
     workshop: Option<FactoryWorkshopFile>,
-    /// `[workshop]`'s old name: read and ignored, with a warning.
-    foreman: Option<toml::Value>,
+    /// `[workshop]`'s old name, read as it with a warning.
+    foreman: Option<FactoryWorkshopFile>,
     release: Option<ReleaseFile>,
     alerts: Option<AlertsFile>,
     remanufacture: Option<RemanufactureFile>,
@@ -3077,12 +3080,17 @@ fn credential(file: &str, place: &str) -> String {
 
 /// The refusal of industry.toml's chat-era name for `[workshop]`, None when
 /// there is none. `[chat]` is two renames back and no longer read; `[foreman]`
-/// is read and ignored, with a warning.
+/// is read as `[workshop]`, with a warning.
 fn old_workshop_tables(table: &toml::Table) -> Option<String> {
     if table.contains_key("chat") {
         Some(format!(
             "industry.toml: [chat] is [workshop]'s chat-era name and is no longer read; {CHAT_ERA_UPGRADE}"
         ))
+    } else if table.contains_key("foreman") && table.contains_key("workshop") {
+        Some(
+            "industry.toml: both [workshop] and [foreman]; [foreman] is [workshop]'s old name, keep only [workshop]"
+                .to_owned(),
+        )
     } else {
         None
     }
@@ -3242,7 +3250,9 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
     if file.foreman.is_some() {
         obsolete.push("[foreman]".to_owned());
     }
-    if let Some(w) = &file.workshop {
+    // [foreman] is [workshop]'s old name, read as it; both is refused above.
+    let workshop_file = file.workshop.or(file.foreman);
+    if let Some(w) = &workshop_file {
         for (name, set) in [
             ("[workshop] app_id", w.app_id.is_some()),
             ("[workshop] installation", w.installation.is_some()),
@@ -3276,8 +3286,6 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         }
         Github { app_id: g.app_id }
     });
-    let workshop_file = file.workshop;
-
     let alerts = alerts_of(
         "industry.toml",
         Alerts::default(),
@@ -3895,7 +3903,12 @@ fn factory(
     if file.foreman.is_some() {
         obsolete.push("[foreman]".to_owned());
     }
-    let own = file.workshop;
+    if file.workshop.is_some() && file.foreman.is_some() {
+        problems.push(format!(
+            "{at}/factory.toml: both [workshop] and [foreman]; [foreman] is [workshop]'s old name, keep only [workshop]"
+        ));
+    }
+    let own = file.workshop.or(file.foreman);
     let tickets = tickets_of(
         &format!("{at}/factory.toml"),
         own.as_ref().and_then(|f| f.tickets.as_deref()),

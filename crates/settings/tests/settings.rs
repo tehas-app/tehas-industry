@@ -5330,7 +5330,7 @@ fn old_fields_warn_and_load() {
         "industry.toml",
         &format!(
             "{text}{}{}\n[front]\ndomain = \"example.org\"\nlisten = \"127.0.0.1:8400\"\nclient_id = \"Ov23liExample\"\n\
-             \n[foreman]\nanything = 1\n",
+             \n",
             MILLWRIGHT.replace("[\"acme-web\"]", "[\"acme-api\"]").replace(
                 "[millwright]\n",
                 "[millwright]\nlogin = \"acme-millwright\"\n"
@@ -5435,31 +5435,6 @@ mcp_url = "https://acme.example.org/mcp"
 "#;
 
 #[test]
-fn foreman_section_warns() {
-    let repo = workshop_repo();
-    rewrite_industry(&repo, "\n[workshop]\n", "\n[foreman]\n");
-    let s = repo.load().unwrap();
-    assert_eq!(
-        s.workshop, None,
-        "[foreman] is ignored, not read as [workshop]"
-    );
-    assert_eq!(
-        settings::obsolete(&s, ""),
-        ["[foreman] is no longer used: industry acts as the app in [github]"]
-    );
-    // Beside [workshop] it is ignored too.
-    let repo = workshop_repo();
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write(
-        "industry.toml",
-        &format!("{text}\n[foreman]\nnot_a_key = 1\n"),
-    );
-    let s = repo.load().unwrap();
-    assert!(s.workshop.is_some());
-    assert_eq!(settings::obsolete(&s, "").len(), 1);
-}
-
-#[test]
 fn millwright_token_refused() {
     assert_eq!(
         settings::refused_secrets("INDUSTRY_GATEWAY_KEY_X=a\n"),
@@ -5502,5 +5477,106 @@ fn app_key_prefers_new_name() {
     assert!(
         e.contains("INDUSTRY_GITHUB_APP_KEY is not in industry's secrets"),
         "{e}"
+    );
+}
+
+// --- [foreman] is still [workshop] ---------------------------------------------
+
+const FOREMAN_APP: &str = "app_id = 1\ninstallation = 2\nlogin = \"acme-millwright[bot]\"\n";
+
+#[test]
+fn foreman_is_read_as_workshop_with_a_note() {
+    let named = workshop_repo();
+    let repo = workshop_repo();
+    rewrite_industry(&repo, "\n[workshop]\n", "\n[foreman]\n");
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        &format!("pass_minutes = 10\n{FOREMAN_APP}"),
+    );
+    let s = repo.load().unwrap();
+    assert_eq!(s.workshop, named.load().unwrap().workshop);
+    assert!(s.workshop.is_some());
+    // One line for [foreman]; its app fields are ignored, each once.
+    let lines = settings::obsolete(&s, "");
+    assert_eq!(
+        lines.iter().filter(|l| l.starts_with("[foreman] ")).count(),
+        1,
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().any(|l| l.starts_with("[workshop] app_id ")),
+        "{lines:?}"
+    );
+    // A [foreman]-only industry still has its [github] checked.
+    rewrite_industry(&repo, "[github]\napp_id = 1\n", "");
+    refused(&repo, "industry github setup");
+}
+
+#[test]
+fn foreman_senders_are_read_as_workshop_senders() {
+    let repo = workshop_repo();
+    rewrite_industry(&repo, "\n[workshop]\n", "\n[foreman]\n");
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!("{text}\n[foreman.senders.work-session]\nfactories = [\"acme-web\"]\n"),
+    );
+    let senders = repo.load().unwrap().workshop.unwrap().senders;
+    assert!(senders.contains_key("work-session"), "{senders:?}");
+}
+
+#[test]
+fn a_malformed_foreman_is_refused_as_workshop_is() {
+    let repo = workshop_repo();
+    rewrite_industry(&repo, "\n[workshop]\n", "\n[foreman]\n");
+    rewrite_industry(&repo, "pass_minutes = 10\n", "pass_minutes = 0\n");
+    refused(&repo, "workshop pass_minutes 0 is not 1 to");
+}
+
+#[test]
+fn foreman_and_workshop_together_are_refused() {
+    let repo = workshop_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!("{text}\n[foreman]\nnot_a_key = 1\n"),
+    );
+    refused(&repo, "both [workshop] and [foreman]");
+}
+
+#[test]
+fn a_factory_foreman_table_is_read_as_workshop_with_a_note() {
+    let repo = workshop_repo();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[foreman]\ntickets = \"managed\"\nwizard = true\n"),
+    );
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}{WIZARD}"));
+    let s = repo.load().unwrap();
+    assert_eq!(s.tickets("acme-web"), settings::Tickets::Managed);
+    assert!(s.wizard("acme-web"));
+    assert!(
+        settings::obsolete(&s, "")
+            .iter()
+            .any(|l| l.starts_with("[foreman] ")),
+        "{:?}",
+        s.notes
+    );
+}
+
+#[test]
+fn a_factory_with_foreman_and_workshop_tables_is_refused() {
+    let repo = workshop_repo();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!(
+            "{FACTORY}\n[workshop]\ntickets = \"managed\"\n[foreman]\ntickets = \"managed\"\n"
+        ),
+    );
+    refused(
+        &repo,
+        "factories/acme-web/factory.toml: both [workshop] and [foreman]",
     );
 }

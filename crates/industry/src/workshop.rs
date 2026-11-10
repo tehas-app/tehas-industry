@@ -1521,9 +1521,15 @@ fn workshop_secrets(
         .collect();
     let mut out = Vec::new();
     let missing = |name: &str| format!("{name} is not in industry's secrets");
-    match renamed(tokens, settings::WORKSHOP_APP_KEY, say) {
+    // The app's key is the industry's: its own name first, else the
+    // workshop's (or the foreman's) old one. The container keeps it as ever.
+    let key = match value_of(tokens, settings::GITHUB_APP_KEY) {
+        Some(k) => Ok(Some(k)),
+        None => renamed(tokens, settings::WORKSHOP_APP_KEY, say),
+    };
+    match key {
         Err(e) => problems.push(e),
-        Ok(None) => problems.push(missing(settings::WORKSHOP_APP_KEY)),
+        Ok(None) => problems.push(missing(settings::GITHUB_APP_KEY)),
         Ok(Some(b64)) => match github_app::pem_of_base64(&b64)
             .and_then(|pem| github_app::jwt(app_id, &pem, github_app::now()).map(|_| pem))
         {
