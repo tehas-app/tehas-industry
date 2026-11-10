@@ -28,7 +28,10 @@ pub fn mint<R: Runner>(
         "@-",
         "-H",
         "Accept: application/vnd.github+json",
-        &format!("https://api.github.com/app/installations/{installation}/access_tokens"),
+        &format!(
+            "https://api.github.com{}",
+            github_app::access_tokens_path(installation)
+        ),
     ]
     .map(str::to_owned)
     .to_vec();
@@ -38,12 +41,7 @@ pub fn mint<R: Runner>(
     if !out.ok() {
         return Err(format!("{what}: {}", out.failure()));
     }
-    let token = serde_json::from_slice::<serde_json::Value>(&out.stdout)
-        .ok()
-        .and_then(|v| v.get("token")?.as_str().map(str::to_owned))
-        .unwrap_or_default();
-    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(format!("{what}: GitHub answered no token"));
-    }
-    Ok(token)
+    github_app::installation_token(&out.stdout)
+        .map(|t| t.value)
+        .map_err(|e| format!("{what}: {e}"))
 }
