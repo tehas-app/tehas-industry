@@ -596,6 +596,10 @@ pub async fn upgrade<R: Runner, B: Backend>(
         }
         _ => tag,
     };
+    // The tag the machine will follow must be one tehas acts as the app in;
+    // before the bump, so a refused tag leaves factory.toml as it was.
+    create::check_min_tehas(tag.unwrap_or(&f.tag))
+        .map_err(|e| Stop::Settings(format!("{name}: {e}")))?;
     if let Some(tag) = tag {
         bump_tag(runner, repo, name, tag, say)?;
     }

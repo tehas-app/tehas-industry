@@ -399,6 +399,52 @@ fn an_upgrade_says_once_what_is_no_longer_used() {
     std::fs::remove_dir_all(r).unwrap();
 }
 
+/// The settings as they are before the settings pull adds `[github]`.
+fn without_github(l: &Layout) {
+    let toml = l.settings().join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let text = text.replace("[github]\napp_id = 123456\n", "");
+    assert!(!text.contains("[github]"));
+    std::fs::write(&toml, text).unwrap();
+}
+
+#[test]
+fn without_github_the_old_app_id_secret_stands_in_and_warns_once() {
+    let (r, l, h) = host();
+    without_github(&l);
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets()),
+    );
+    let mut said = Vec::new();
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut |s: &str| {
+        said.push(s.to_owned());
+    })
+    .unwrap();
+    assert!(
+        h.input_of(
+            "curl -fsS --max-time 30 -X POST -H @- -H Accept: application/vnd.github+json \
+             https://api.github.com/app/installations/174742089/access_tokens"
+        )
+        .is_some(),
+        "a token was minted"
+    );
+    let line = "INDUSTRY_GITHUB_APP_ID is no longer used: industry acts as the app in [github]";
+    assert_eq!(said.iter().filter(|l| *l == line).count(), 1, "{said:#?}");
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn without_github_and_without_the_old_id_the_upgrade_is_refused() {
+    let (r, l, h) = host();
+    without_github(&l);
+    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("[github]"), "{e}");
+    assert!(!h.ran("gh "), "{:#?}", h.calls.borrow());
+    std::fs::remove_dir_all(r).unwrap();
+}
+
 #[test]
 fn the_old_workshop_key_name_still_upgrades() {
     let (r, l, h) = host();

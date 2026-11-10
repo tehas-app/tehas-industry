@@ -3098,6 +3098,13 @@ fn old_workshop_tables(table: &toml::Table) -> Option<String> {
 
 /// Read the settings under `root`, the repository's top.
 pub fn load(root: &Path) -> Result<Settings, Problems> {
+    load_with_app(root, None)
+}
+
+/// [`load`], with `app_id` standing in for `[github] app_id` when the file
+/// has no `[github]`: for the one upgrade that runs before the settings
+/// name the app, with the ID an older industry kept in its secrets.
+pub fn load_with_app(root: &Path, app_id: Option<u64>) -> Result<Settings, Problems> {
     let mut problems = Vec::new();
 
     let industry = root.join("industry.toml");
@@ -3280,11 +3287,11 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
     if file.front.as_ref().is_some_and(|f| f.client_id.is_some()) {
         obsolete.push("[front] client_id".to_owned());
     }
-    let github = file.github.map(|g| {
-        if g.app_id == 0 {
+    let github = file.github.map(|g| g.app_id).or(app_id).map(|id| {
+        if id == 0 {
             problems.push("industry.toml: github app_id 0 is not an ID".to_owned());
         }
-        Github { app_id: g.app_id }
+        Github { app_id: id }
     });
     let alerts = alerts_of(
         "industry.toml",
