@@ -398,6 +398,40 @@ async fn seen(env: &Env<'_>, person: &Person, repo: &str, n: u64) -> Result<Seen
     })
 }
 
+/// Whether `login` may withdraw the issue and change it, as the ticket page
+/// shows it: from the App's read of the issue (`github::ISSUE_QUERY`) and the
+/// state the page derived from it, so the page reads the issue once. `triage`
+/// is what GitHub said of the person and the repository. Pure, so the rule
+/// has its own test. A press reads the issue again with the person's token
+/// before it acts.
+pub fn walk_back(issue: &Value, now: &Ticket, login: &str, triage: bool) -> (bool, bool) {
+    let open = issue["state"].as_str() == Some("OPEN");
+    let author = issue["author"]["login"].as_str().unwrap_or("");
+    if !open || !may_close(author.eq_ignore_ascii_case(login), triage) {
+        return (false, false);
+    }
+    let nodes = |v: &Value| v["nodes"].as_array().cloned().unwrap_or_default();
+    let has_pr = !nodes(&issue["closedByPullRequestsReferences"]).is_empty()
+        || nodes(&issue["refs"])
+            .iter()
+            .any(|e| match e["__typename"].as_str() {
+                Some("ConnectedEvent") => true,
+                Some("CrossReferencedEvent") => {
+                    e["source"]["__typename"].as_str() == Some("PullRequest")
+                }
+                _ => false,
+            });
+    let labels = crate::github::labels_of(issue);
+    let cycle_started = CYCLE_LABELS.iter().any(|l| labels.contains(l))
+        || crate::github::label_events(issue)
+            .iter()
+            .any(|e| e.added && CYCLE_LABELS.contains(&e.label.as_str()));
+    (
+        ticket::may_withdraw(now, has_pr, cycle_started),
+        ticket::may_change(now),
+    )
+}
+
 impl Seen {
     fn closable_by(&self, person: &Person, s: &Standing) -> bool {
         may_close(self.author.eq_ignore_ascii_case(&person.login), s.triage)
@@ -458,17 +492,14 @@ async fn who(env: &Env<'_>, query: &str, person: &Person) -> Reply {
     ok(out)
 }
 
-/// Whether the person may withdraw issue `n` of `factory`, and change it:
-/// what `who` says of a number, for the ticket page in the wizard's frame.
-pub async fn may(
-    env: &Env<'_>,
-    person: &Person,
-    factory: &str,
-    n: u64,
-) -> Result<(bool, bool), Reply> {
+/// Whether the person may triage `factory`'s repository, for [`walk_back`]
+/// on the ticket page: None when they may not read it. What GitHub says of
+/// the person is kept for [`KEEP`]. It needs no read of the issue, so the
+/// page reads it alongside the issue.
+pub async fn triage(env: &Env<'_>, person: &Person, factory: &str) -> Result<Option<bool>, Reply> {
     let repo = repo_of(env, factory)?;
     let s = standing(env, person, factory, repo).await?;
-    may_walk_back(env, person, repo, &s, n).await
+    Ok(s.can_read.then_some(s.triage))
 }
 
 async fn may_walk_back(
