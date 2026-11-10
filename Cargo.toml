@@ -23,6 +23,7 @@ members = [
     "crates/testing",
     "crates/wizard",
     "crates/workshop",
+    "crates/xtask",
 ]
 
 [workspace.package]
