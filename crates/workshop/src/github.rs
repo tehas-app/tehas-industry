@@ -95,6 +95,8 @@ const ISSUES_QUERY: &str = "query($owner: String!, $name: String!, $after: Strin
 /// in the same shape so the same readers take it, with the issue's own text,
 /// author and time, and each comment's address, for the logbook; and its
 /// milestone, its pull requests and who closed it, for the progress line.
+/// `refs` are the pull requests that name or are linked to it, which keep a
+/// ticket from being withdrawn.
 const ISSUE_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     issue(number: $number) { __typename number title state url createdAt closedAt body author { login }
@@ -106,6 +108,8 @@ const ISSUE_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!)
         ... on LabeledEvent { createdAt actor { login } label { name } }
         ... on UnlabeledEvent { createdAt actor { login } label { name } }
         ... on ClosedEvent { createdAt actor { login } } } }
+      refs: timelineItems(last: 100, itemTypes: [CROSS_REFERENCED_EVENT, CONNECTED_EVENT]) { nodes { __typename
+        ... on CrossReferencedEvent { source { __typename } } } }
     } } }";
 
 /// The achievements read: the issues closed since `$since`, with what a card
