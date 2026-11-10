@@ -1,6 +1,6 @@
 //! The host bridge's answer (spec `docs/specs/2026-11-08-host-bridge.md`,
 //! "The bridge's answer"), checked against tehas's contract: the samples in
-//! `fixtures/tehas/` (see `SOURCE` there) and every rule of the contract's
+//! `vendor/tehas/api/` (taken by `cargo xtask tehas pull`) and every rule of the contract's
 //! table, with serde alone.
 
 use std::net::SocketAddr;
@@ -23,8 +23,8 @@ use workshop::pacer::Input;
 use workshop::store::Store;
 use workshop::web::{App, Sink, TICKET_LINK, WIZARD_ITEM, WIZARD_LABEL, bridge_answer};
 
-const FULL: &str = include_str!("fixtures/tehas/host-bridge.full.json");
-const BARE: &str = include_str!("fixtures/tehas/host-bridge.bare.json");
+const FULL: &str = include_str!("../../../vendor/tehas/api/host-bridge.full.json");
+const BARE: &str = include_str!("../../../vendor/tehas/api/host-bridge.bare.json");
 
 /// The answer as tehas reads it. Unknown fields are ignored, as the
 /// contract says, so none is refused here either.
