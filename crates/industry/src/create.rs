@@ -2456,12 +2456,10 @@ pub fn install<R: Runner>(
     if !refused.is_empty() {
         return Err(refused.join("\n"));
     }
-    let github = settings.github.ok_or_else(|| {
-        "industry.toml has no [github]: industry acts as one GitHub App, set its app_id".to_owned()
-    })?;
+    let app_id = settings::app_id(settings, &all_tokens)?;
     // The key is checked before anything is touched: a bad one would stop at
     // tehas setup, after the machine.
-    let app = github_app::App::from(github.app_id, &settings::app_key(&all_tokens)?)?;
+    let app = github_app::App::from(app_id, &settings::app_key(&all_tokens)?)?;
     let mut tokens = factory_tokens(&all_tokens, name, gateway_providers.as_deref())?;
     let (chat, concierge) = mcp_readers(settings, name);
     let mcp = chat || concierge;

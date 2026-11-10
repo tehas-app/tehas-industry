@@ -1497,6 +1497,26 @@ pub fn refused_secrets(secrets: &str) -> Vec<String> {
         .collect()
 }
 
+/// What load says of settings that need the app and have no `[github]`.
+const NO_GITHUB_NOTE: &str = "industry.toml has no [github]: add [github] app_id (industry github setup); falling back to INDUSTRY_GITHUB_APP_ID";
+
+/// What a command that acts as the app says when it has no app ID.
+pub const NO_GITHUB: &str = "industry.toml has no [github]: industry acts as one GitHub App, and its app_id is the setting [github] app_id; run `industry github setup`";
+
+/// The ID of the app industry acts as: `[github] app_id`, else the
+/// `INDUSTRY_GITHUB_APP_ID` secret (in `secrets`, industry's shared layer as
+/// text) an earlier industry kept, which [`obsolete`] then warns of; else
+/// [`NO_GITHUB`]. The one place a command gets the ID.
+pub fn app_id(s: &Settings, secrets: &str) -> Result<u64, String> {
+    if let Some(g) = s.github {
+        return Ok(g.app_id);
+    }
+    envfile::value_of(secrets, "INDUSTRY_GITHUB_APP_ID")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|id| *id > 0)
+        .ok_or_else(|| NO_GITHUB.to_owned())
+}
+
 /// The app's private key from `secrets` (industry's shared layer as text):
 /// [`GITHUB_APP_KEY`], else the workshop's old name for it, which [`obsolete`]
 /// then warns of.
@@ -3098,13 +3118,6 @@ fn old_workshop_tables(table: &toml::Table) -> Option<String> {
 
 /// Read the settings under `root`, the repository's top.
 pub fn load(root: &Path) -> Result<Settings, Problems> {
-    load_with_app(root, None)
-}
-
-/// [`load`], with `app_id` standing in for `[github] app_id` when the file
-/// has no `[github]`: for the one upgrade that runs before the settings
-/// name the app, with the ID an older industry kept in its secrets.
-pub fn load_with_app(root: &Path, app_id: Option<u64>) -> Result<Settings, Problems> {
     let mut problems = Vec::new();
 
     let industry = root.join("industry.toml");
@@ -3287,11 +3300,11 @@ pub fn load_with_app(root: &Path, app_id: Option<u64>) -> Result<Settings, Probl
     if file.front.as_ref().is_some_and(|f| f.client_id.is_some()) {
         obsolete.push("[front] client_id".to_owned());
     }
-    let github = file.github.map(|g| g.app_id).or(app_id).map(|id| {
-        if id == 0 {
+    let github = file.github.map(|g| {
+        if g.app_id == 0 {
             problems.push("industry.toml: github app_id 0 is not an ID".to_owned());
         }
-        Github { app_id: id }
+        Github { app_id: g.app_id }
     });
     let alerts = alerts_of(
         "industry.toml",
@@ -3388,11 +3401,11 @@ pub fn load_with_app(root: &Path, app_id: Option<u64>) -> Result<Settings, Probl
             || file.millwright.is_some()
             || file.engineer.is_some())
     {
-        problems.push(
-            "industry.toml: no [github]: industry acts as one GitHub App, and its app_id is the \
-             setting [github] app_id; run `industry github setup`"
-                .to_owned(),
-        );
+        // Not a refusal: an industry that has not yet got `[github]` (the
+        // old binaries refuse the table, so it cannot be added before the
+        // upgrade) is upgraded, and each command that acts as the app asks
+        // for it by [`app_id`].
+        notes.push(NO_GITHUB_NOTE.to_owned());
     }
     let millwright = file
         .millwright

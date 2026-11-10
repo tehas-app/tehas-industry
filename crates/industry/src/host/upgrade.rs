@@ -130,7 +130,7 @@ pub fn newer(current: &str, wanted: &str) -> Result<bool, String> {
     Ok(version(wanted)? > version(current)?)
 }
 
-fn s(a: &[&str]) -> Vec<String> {
+fn strs(a: &[&str]) -> Vec<String> {
     a.iter().map(|x| (*x).to_owned()).collect()
 }
 
@@ -150,20 +150,20 @@ fn output<R: Runner>(
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-/// The secret that named industry's app before `[github]` did.
-const OLD_APP_ID: &str = "INDUSTRY_GITHUB_APP_ID";
-
 /// The app industry acts as: `[github] app_id` and the key in the shared
 /// secrets (`INDUSTRY_GITHUB_APP_KEY`, else the workshop's old name for it).
-fn app(tokens: &str, app_id: Option<u64>) -> Result<github_app::App, String> {
-    let id = app_id.ok_or("industry.toml has no [github] app_id")?;
-    github_app::App::from(id, &settings::app_key(tokens)?)
+fn app(tokens: &str, s: &settings::Settings) -> Result<github_app::App, String> {
+    github_app::App::from(settings::app_id(s, tokens)?, &settings::app_key(tokens)?)
 }
 
 /// What industry reads its own releases with: a token of its app's
 /// installation on the releases' owner.
-pub fn github_token<R: Runner>(r: &R, tokens: &str, app_id: Option<u64>) -> Result<String, String> {
-    let app = app(tokens, app_id)?;
+pub fn github_token<R: Runner>(
+    r: &R,
+    tokens: &str,
+    s: &settings::Settings,
+) -> Result<String, String> {
+    let app = app(tokens, s)?;
     crate::github_app::mint(r, &app, release::REPO, None, github_app::now())
 }
 
@@ -181,38 +181,20 @@ pub fn run<R: Runner>(
     let a = answers::load(l)?.ok_or("init has not run on this host")?;
     let dir = settings_phase::settings_dir(l, &a);
     let tokens = creds::read(r, l, &creds::layer(None))?;
-    // Settings this program cannot read are refused below, after the new
-    // release has had its say; here they only mean no app and no skills to
-    // compare.
-    let loaded = settings_phase::load(&dir);
-    // The first upgrade after the one-app release runs before the settings
-    // name `[github]`: the old ID secret stands in for it (and `obsolete`
-    // says so once).
-    let old_id =
-        settings::envfile::value_of(&tokens, OLD_APP_ID).and_then(|v| v.trim().parse::<u64>().ok());
-    let loaded = match (loaded, old_id) {
-        (Err(_), Some(id)) => settings::load_with_app(&dir, Some(id)).map_err(|p| p.to_string()),
-        (loaded, _) => loaded,
-    };
-    if let Ok(s) = &loaded {
-        for line in settings::obsolete(s, &tokens) {
-            say(&line);
-        }
+    // The app is needed to read the release, so settings this program
+    // cannot read stop the upgrade here. Settings without `[github]` do not:
+    // the old ID secret stands in, with `obsolete`'s warning.
+    let s = settings_phase::load(&dir)?;
+    for line in settings::obsolete(&s, &tokens) {
+        say(&line);
     }
     let refused = settings::refused_secrets(&tokens);
     if !refused.is_empty() {
         return Err(refused.join("\n"));
     }
-    let app_id = loaded
-        .as_ref()
-        .ok()
-        .and_then(|s| s.github)
-        .map(|g| g.app_id);
-    let token = github_token(r, &tokens, app_id)?;
+    let token = github_token(r, &tokens, &s)?;
     let env = vec![("GH_TOKEN".to_owned(), token)];
-    let skills_changed = loaded
-        .as_ref()
-        .is_ok_and(|s| skill_repos::pending(&s.skills, &skill_repos::installed(&l.skills())));
+    let skills_changed = skill_repos::pending(&s.skills, &skill_repos::installed(&l.skills()));
 
     let tag = match wanted {
         Some(t) => t.to_owned(),
@@ -220,7 +202,7 @@ pub fn run<R: Runner>(
             r,
             "the newest release",
             "gh",
-            &s(&[
+            &strs(&[
                 "release",
                 "view",
                 "-R",
@@ -256,7 +238,13 @@ pub fn run<R: Runner>(
     if older {
         say(ROLLBACK);
     }
-    let arch = release::arch(&output(r, "the architecture", "uname", &s(&["-m"]), &[])?)?;
+    let arch = release::arch(&output(
+        r,
+        "the architecture",
+        "uname",
+        &strs(&["-m"]),
+        &[],
+    )?)?;
 
     let work = l.home().join("upgrade");
     let new = work.join("new");
@@ -320,7 +308,6 @@ pub fn run<R: Runner>(
         ));
     }
 
-    let s = loaded?;
     let before_rename = before_rename(&new);
     if before_rename {
         // That release's create knows the container only as foreman, and
@@ -355,7 +342,7 @@ pub fn run<R: Runner>(
     } else {
         // Each repository is read with a token of the app's installation on
         // its owner.
-        let app = app(&tokens, app_id).map_err(|e| format!("{e}\nnothing was changed"))?;
+        let app = app(&tokens, &s).map_err(|e| format!("{e}\nnothing was changed"))?;
         let mint = |repo: &str| {
             crate::github_app::mint(r, &app, repo, None, github_app::now())
                 .map_err(|e| format!("skills {repo}: {e}"))

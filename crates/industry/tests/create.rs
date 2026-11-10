@@ -2024,8 +2024,25 @@ fn an_industry_without_github_creates_nothing() {
     s.github = None;
     let fake = fresh_release_machine();
     let e = run_create(&fake, &d, &s).unwrap_err();
-    assert!(e.contains("[github]"), "{e}");
+    assert!(e.contains("industry github setup"), "{e}");
     assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
+}
+
+#[test]
+fn without_github_the_old_app_id_secret_is_the_app() {
+    let d = Dirs::new();
+    d.layer(
+        SHARED,
+        &format!("INDUSTRY_GITHUB_APP_ID={APP_ID}\n{}", own_layer()),
+    );
+    let mut s = d.release();
+    s.github = None;
+    let fake = fresh_release_machine();
+    run_create(&fake, &d, &s).unwrap();
+    assert!(
+        Dirs::instance_env_pushed(&fake).contains("TEHAS_GITHUB_APP_ID=5452597\n"),
+        "the secret's ID, written for tehas"
+    );
 }
 
 #[test]

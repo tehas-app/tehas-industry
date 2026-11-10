@@ -772,10 +772,8 @@ async fn move_at<R: Runner, B: Backend>(
         if !no_drain {
             // `run` takes the pushes itself: the steps name a file in the
             // scratch directory the guard owns, and no caller holds one.
-            let app_id = settings
-                .github
-                .map(|g| g.app_id)
-                .ok_or_else(|| format!("industry.toml has no [github]{stays}"))?;
+            let all = create::tokens(secrets, repo, name).map_err(|e| format!("{e}{stays}"))?;
+            let app_id = settings::app_id(settings, &all).map_err(|e| format!("{e}{stays}"))?;
             create::upgrade_files(f, size, app_id)
                 .map_err(|e| format!("{e}{stays}"))?
                 .run(runner, &m, ids, say)

@@ -403,7 +403,14 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         ]);
     }
     let mut problems = Vec::new();
-    let app_id = settings.github.map_or(0, |g| g.app_id);
+    // The service has no old secret to fall back on: [github] it is.
+    let app_id = settings.github.map_or_else(
+        || {
+            problems.push(settings::NO_GITHUB.to_owned());
+            0
+        },
+        |g| g.app_id,
+    );
     let mut login = String::new();
     let scrub = Scrub::default();
     let secret = |name: &str, problems: &mut Vec<String>| {
