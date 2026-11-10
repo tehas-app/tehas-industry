@@ -36,9 +36,10 @@ minisign-verify = "0.2"
 github-app = { path = "../github-app" }
 rusqlite = { version = "0.41", features = ["bundled"] }
 sha2 = "0.10"
+# `industry github setup` keeps the app's key as the base64 of its .pem.
+base64 = "0.22"
 
 [dev-dependencies]
-base64 = "0.22"
 testing = { path = "../testing" }
 # The clock a drain test pauses and moves on.
 tokio = { version = "1", features = ["test-util"] }

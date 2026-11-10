@@ -1,0 +1,838 @@
+//! `industry github setup | check` (spec `2026-11-10-one-github-app.md`,
+//! "The wizard"): make the industry's one GitHub App from a manifest, or
+//! take one that exists, keep its key in the credstore, wait for its
+//! installation, and check that it reaches every repository the settings
+//! name.
+//!
+//! The browser is on the owner's own machine, the wizard in the host's shell.
+//! The hand-off is one `data:` link that holds a page whose form posts the
+//! manifest to GitHub on load; the same page is written to a file for a
+//! browser that refuses such links. GitHub sends the owner back to their own
+//! account's page with `?code=`, which they paste here. Nothing is installed
+//! on their machine and nothing listens on the host.
+//!
+//! The key, the client ID and the client secret go from GitHub's answer
+//! straight into the credstore: never printed, never on a command line, never
+//! in a `Debug` (AGENTS.md rule 5).
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use settings::{Backend, Settings, Source, envfile};
+
+use super::creds;
+use super::layout::Layout;
+use super::prompt::Prompt;
+use super::release;
+use super::settings_phase;
+use crate::create::Runner;
+use crate::github_app::{self, App};
+
+/// The app's repository permissions (spec, "App permissions"): the same
+/// seven a standalone factory's app holds. No workflows, no administration,
+/// no organisation permissions, no events.
+pub const PERMISSIONS: [(&str, &str); 7] = [
+    ("contents", "write"),
+    ("issues", "write"),
+    ("pull_requests", "write"),
+    ("metadata", "read"),
+    ("actions", "read"),
+    ("checks", "read"),
+    ("statuses", "read"),
+];
+
+/// How often the wizard asks for the installation, and for how long.
+const POLL_EVERY: Duration = Duration::from_secs(5);
+const POLL_FOR: u64 = 600;
+
+/// The page the link holds, kept for a browser that refuses `data:` links.
+const PAGE: &str = "new-app.html";
+
+/// The time, and a wait, so the tests need not sleep.
+pub trait Clock {
+    fn now(&mut self) -> u64;
+    fn sleep(&mut self, d: Duration);
+}
+
+/// The host's clock.
+pub struct RealClock;
+
+impl Clock for RealClock {
+    fn now(&mut self) -> u64 {
+        github_app::now()
+    }
+
+    fn sleep(&mut self, d: Duration) {
+        std::thread::sleep(d);
+    }
+}
+
+/// What `industry github setup` was told on its command line.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    /// `--existing --app-id N --app-key-file P`: take this app.
+    pub existing: Option<(u64, PathBuf)>,
+    /// `--owner O`: the account that owns a new app.
+    pub owner: Option<String>,
+    /// `--name N`: a new app's name.
+    pub name: Option<String>,
+}
+
+/// What the wizard did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Done {
+    /// The host had its app: checked, nothing made.
+    Checked,
+    /// A new app of this ID.
+    Made(u64),
+    /// An existing app of this ID, its key kept.
+    Taken(u64),
+}
+
+/// Why the wizard stopped: no one was there to answer (a preseeded `init`),
+/// or a step failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stop {
+    NoOne(String),
+    Failed(String),
+}
+
+impl std::fmt::Display for Stop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Stop::NoOne(e) | Stop::Failed(e) => f.write_str(e),
+        }
+    }
+}
+
+fn failed(e: impl Into<String>) -> Stop {
+    Stop::Failed(e.into())
+}
+
+/// A GitHub login: letters, digits and single hyphens, as GitHub allows.
+fn is_login(s: &str) -> bool {
+    (1..=39).contains(&s.len())
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+}
+
+/// An app's name as GitHub takes it: at most 34 characters, printable.
+fn is_app_name(s: &str) -> bool {
+    (1..=34).contains(&s.chars().count())
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || " -_.".contains(c))
+}
+
+/// The manifest of a new app named `name` owned by `owner`: the
+/// permissions, no hook, no events, private, and GitHub sends the owner back
+/// to their own account's page with the code. `callback` is the workshop's
+/// sign-in URL when its domain is known.
+pub fn manifest(name: &str, owner: &str, callback: Option<&str>) -> String {
+    let permissions: serde_json::Map<String, serde_json::Value> = PERMISSIONS
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), serde_json::json!(v)))
+        .collect();
+    serde_json::json!({
+        "name": name,
+        "url": format!("https://github.com/{owner}"),
+        "hook_attributes": {"active": false},
+        "redirect_url": format!("https://github.com/{owner}"),
+        "callback_urls": callback.into_iter().collect::<Vec<_>>(),
+        "request_oauth_on_install": false,
+        "public": false,
+        "default_permissions": permissions,
+        "default_events": [],
+    })
+    .to_string()
+}
+
+/// Where GitHub takes a manifest: an organisation's settings, or the
+/// signed-in user's.
+pub fn form_url(owner: &str, is_org: bool) -> String {
+    if is_org {
+        format!("https://github.com/organizations/{owner}/settings/apps/new")
+    } else {
+        "https://github.com/settings/apps/new".to_owned()
+    }
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// The page that posts `manifest` to `action` with `state` as soon as it
+/// loads, with a button for a browser that runs no script.
+pub fn page(manifest: &str, action: &str, state: &str) -> String {
+    format!(
+        "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>New GitHub App</title></head>\n\
+         <body onload=\"document.forms[0].submit()\">\n\
+         <form method=\"post\" action=\"{}?state={}\">\n\
+         <input type=\"hidden\" name=\"manifest\" value=\"{}\">\n\
+         <p>Sending the app's manifest to GitHub. <button type=\"submit\">Go on to GitHub</button></p>\n\
+         </form>\n</body></html>\n",
+        escape(action),
+        escape(state),
+        escape(manifest)
+    )
+}
+
+/// [`page`] as one link to paste into a browser's address bar.
+pub fn data_link(manifest: &str, action: &str, state: &str) -> String {
+    format!(
+        "data:text/html;base64,{}",
+        STANDARD.encode(page(manifest, action, state))
+    )
+}
+
+fn is_code(s: &str) -> bool {
+    (1..=100).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The value of `name` in the query of a pasted URL.
+fn query_value<'a>(pasted: &'a str, name: &str) -> Option<&'a str> {
+    let query = pasted.split_once('?')?.1;
+    let query = query.split('#').next().unwrap_or_default();
+    query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix(name)?.strip_prefix('='))
+}
+
+/// The code in what the owner pasted: the URL GitHub sent them to, or the
+/// code alone.
+pub fn code_of(pasted: &str) -> Option<String> {
+    let p = pasted.trim();
+    let code = if p.contains('?') || p.contains("://") {
+        query_value(p, "code")?
+    } else {
+        p
+    };
+    is_code(code).then(|| code.to_owned())
+}
+
+/// The app GitHub made from the manifest. The key and the client secret are
+/// left out of its `Debug`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Converted {
+    pub id: u64,
+    pub slug: String,
+    pub owner: String,
+    pub pem: String,
+    pub client_id: String,
+    pub client_secret: String,
+}
+
+impl std::fmt::Debug for Converted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Converted")
+            .field("id", &self.id)
+            .field("slug", &self.slug)
+            .field("owner", &self.owner)
+            .field("client_id", &self.client_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Trade the code for the app: `POST /app-manifests/{code}/conversions`,
+/// which takes no auth. The URL goes to curl on its stdin, so the code is on
+/// no command line either.
+pub fn convert<R: Runner>(r: &R, code: &str) -> Result<Converted, String> {
+    if !is_code(code) {
+        return Err("that is not a code GitHub gives".to_owned());
+    }
+    let config = format!("url = \"https://api.github.com/app-manifests/{code}/conversions\"\n");
+    let args: Vec<String> = [
+        "-fsS",
+        "--max-time",
+        "30",
+        "-X",
+        "POST",
+        "-H",
+        "Accept: application/vnd.github+json",
+        "-K",
+        "-",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let what = "the app from the code";
+    let out = r
+        .input("curl", &args, config.as_bytes())
+        .map_err(|e| format!("{what}: {e}"))?;
+    if !out.ok() {
+        return Err(format!(
+            "{what}: {}. A code works once and lasts an hour: run sudo industry github setup again",
+            out.failure()
+        ));
+    }
+    // The answer holds the key: what goes wrong is said without it.
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .map_err(|_| format!("{what}: GitHub's answer could not be read"))?;
+    let text = |k: &str| {
+        v[k].as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| format!("{what}: GitHub's answer has no {k}"))
+    };
+    let c = Converted {
+        id: v["id"]
+            .as_u64()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| format!("{what}: GitHub's answer has no id"))?,
+        slug: text("slug")?,
+        owner: v["owner"]["login"].as_str().unwrap_or_default().to_owned(),
+        pem: text("pem")?,
+        client_id: text("client_id")?,
+        client_secret: text("client_secret")?,
+    };
+    github_app::key_pair(&c.pem).map_err(|e| format!("{what}: {e}"))?;
+    if !is_login(&c.slug) {
+        return Err(format!("{what}: GitHub's answer has no app slug"));
+    }
+    Ok(c)
+}
+
+/// Set `pairs` in the shared layer, `industry.env`, in one write.
+fn write_secrets<R: Runner>(r: &R, l: &Layout, pairs: &[(&str, &str)]) -> Result<(), String> {
+    let layer = creds::layer(None);
+    let mut text = creds::read(r, l, &layer)?;
+    for (name, value) in pairs {
+        text = creds::set_value(&text, name, value)?;
+    }
+    creds::write(r, l, &layer, &text)
+}
+
+/// Keep the new app's key (the base64 of its `.pem`), client ID and client
+/// secret in the shared layer.
+pub fn store<R: Runner>(
+    r: &R,
+    l: &Layout,
+    c: &Converted,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let key = STANDARD.encode(c.pem.as_bytes());
+    write_secrets(
+        r,
+        l,
+        &[
+            (settings::GITHUB_APP_KEY, &key),
+            (settings::GITHUB_CLIENT_ID, &c.client_id),
+            (settings::GITHUB_CLIENT_SECRET, &c.client_secret),
+        ],
+    )?;
+    say(&format!(
+        "{}, {} and {}: written to industry.env",
+        settings::GITHUB_APP_KEY,
+        settings::GITHUB_CLIENT_ID,
+        settings::GITHUB_CLIENT_SECRET
+    ));
+    Ok(())
+}
+
+/// Where the owner installs the app.
+pub fn install_link(slug: &str) -> String {
+    format!("https://github.com/apps/{slug}/installations/new")
+}
+
+/// The app's installations, each ID with the account it is on.
+fn installations<R: Runner>(r: &R, app: &App, now: u64) -> Result<Vec<(u64, String)>, String> {
+    let what = "the app's installations";
+    let body = github_app::call(r, app, now, "GET", "/app/installations", None, what)?;
+    let v: serde_json::Value = serde_json::from_slice(&body)
+        .map_err(|_| format!("{what}: GitHub's answer could not be read"))?;
+    let list = v
+        .as_array()
+        .ok_or_else(|| format!("{what}: GitHub's answer is not a list"))?;
+    Ok(list
+        .iter()
+        .filter_map(|i| {
+            let id = i["id"].as_u64().filter(|n| *n > 0)?;
+            let account = i["account"]["login"].as_str().unwrap_or_default();
+            Some((id, account.to_owned()))
+        })
+        .collect())
+}
+
+/// Wait for the app to be installed: ask every five seconds, for at most
+/// ten minutes.
+pub fn poll<R: Runner>(
+    r: &R,
+    app: &App,
+    slug: &str,
+    clock: &mut impl Clock,
+    say: &mut impl FnMut(&str),
+) -> Result<Vec<(u64, String)>, String> {
+    let start = clock.now();
+    let mut said = false;
+    loop {
+        let now = clock.now();
+        let found = installations(r, app, now)?;
+        if !found.is_empty() {
+            return Ok(found);
+        }
+        if now.saturating_sub(start) >= POLL_FOR {
+            return Err(format!(
+                "the app is not installed after ten minutes: install it at {}, then run sudo industry github check",
+                install_link(slug)
+            ));
+        }
+        if !said {
+            say("waiting for the installation (at most ten minutes)");
+            said = true;
+        }
+        clock.sleep(POLL_EVERY);
+    }
+}
+
+/// `owner/name` of a GitHub URL as git takes it: `git@github.com:o/n.git`,
+/// `ssh://git@github.com/o/n.git` or `https://github.com/o/n`.
+fn github_repo(url: &str) -> Option<String> {
+    let rest = url
+        .strip_prefix("git@github.com:")
+        .or_else(|| url.strip_prefix("ssh://git@github.com/"))
+        .or_else(|| url.strip_prefix("https://github.com/"))?;
+    let rest = rest.trim_end_matches('/');
+    let rest = rest.strip_suffix(".git").unwrap_or(rest);
+    github_app::installation_path(rest).ok()?;
+    Some(rest.to_owned())
+}
+
+/// Every repository the app must reach, once each, in order: each factory's
+/// `TEHAS_REPO` and the `TEHAS_*_REPO` its `instance.env` sets (the
+/// improve, review, release and backlog repositories), the settings
+/// repository, and the release repositories of tehas and of industry.
+pub fn repos(s: &Settings, dir: &Path, settings_url: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |r: &str| {
+        if github_app::installation_path(r).is_ok() && !out.iter().any(|o| o == r) {
+            out.push(r.to_owned());
+        }
+    };
+    for (name, f) in &s.factories {
+        add(&f.repo);
+        let env = dir.join("factories").join(name).join("instance.env");
+        let text = std::fs::read_to_string(env).unwrap_or_default();
+        for (k, v) in envfile::parse(&text) {
+            if k != "TEHAS_REPO" && k.starts_with("TEHAS_") && k.ends_with("_REPO") {
+                add(&v);
+            }
+        }
+    }
+    if let Some(r) = github_repo(settings_url) {
+        add(&r);
+    }
+    let Backend::Incus { source, .. } = &s.backend;
+    match source {
+        Source::Release { repo } => add(repo),
+        Source::Checkout { .. } => add(settings::RELEASE_REPO_DEFAULT),
+    }
+    add(release::REPO);
+    out
+}
+
+/// What `industry github check` found, a line each; how many are problems.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    pub lines: Vec<String>,
+    pub problems: usize,
+}
+
+impl Report {
+    pub fn ok(&self) -> bool {
+        self.problems == 0
+    }
+
+    fn bad(&mut self, line: String) {
+        self.lines.push(line);
+        self.problems += 1;
+    }
+}
+
+/// The app's slug and the permissions it holds, from `GET /app`.
+fn app_info<R: Runner>(
+    r: &R,
+    app: &App,
+    now: u64,
+) -> Result<(String, serde_json::Map<String, serde_json::Value>), String> {
+    let what = "the app";
+    let body = github_app::call(r, app, now, "GET", "/app", None, what)?;
+    let login = github_app::login_answer(&body).map_err(|e| format!("{what}: {e}"))?;
+    let slug = login.trim_end_matches("[bot]").to_owned();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+    let permissions = v["permissions"].as_object().cloned().unwrap_or_default();
+    Ok((slug, permissions))
+}
+
+/// The check of `app` against what the settings name: its login, its
+/// permissions, one token made, and its reach per repository. Never the
+/// token.
+fn check_app<R: Runner>(
+    r: &R,
+    app: &App,
+    s: &Settings,
+    dir: &Path,
+    settings_url: &str,
+    now: u64,
+) -> Result<Report, String> {
+    let mut report = Report::default();
+    let (slug, have) = app_info(r, app, now)?;
+    report
+        .lines
+        .push(format!("the app: {slug}[bot], ID {}", app.id));
+    for (k, want) in PERMISSIONS {
+        match have.get(k).and_then(|v| v.as_str()) {
+            Some(v) if v == want => {}
+            Some(v) => report.bad(format!(
+                "permission {k}: {v}, industry needs {want}; change it on the app's settings page"
+            )),
+            None => report.bad(format!(
+                "permission {k}: none, industry needs {want}; add it on the app's settings page"
+            )),
+        }
+    }
+    for (k, v) in &have {
+        if !PERMISSIONS.iter().any(|(p, _)| p == k) {
+            let v = v.as_str().unwrap_or_default();
+            report
+                .lines
+                .push(format!("permission {k}: {v}, which industry does not need"));
+        }
+    }
+    let mut reached = None;
+    for repo in repos(s, dir, settings_url) {
+        match github_app::installation(r, app, &repo, now) {
+            Ok(_) => {
+                report.lines.push(format!("{repo}: ok"));
+                reached.get_or_insert(repo);
+            }
+            Err(e) if e.trim_end().ends_with("returned error: 404") => report.bad(format!(
+                "{repo}: missing — install: {}",
+                install_link(&slug)
+            )),
+            Err(e) => report.bad(format!("{repo}: {e}")),
+        }
+    }
+    match reached {
+        Some(repo) => match github_app::mint(r, app, &repo, None, now) {
+            Ok(_) => report.lines.push("a token of the app: made".to_owned()),
+            Err(e) => report.bad(e),
+        },
+        None => report.bad(format!(
+            "the app reaches none of the repositories: install it at {}",
+            install_link(&slug)
+        )),
+    }
+    Ok(report)
+}
+
+/// `industry github check`: the app of `[github]` and the key in `secrets`
+/// (industry's shared layer as text), checked.
+pub fn check<R: Runner>(
+    r: &R,
+    s: &Settings,
+    dir: &Path,
+    settings_url: &str,
+    secrets: &str,
+    now: u64,
+) -> Result<Report, String> {
+    let app = App::from(settings::app_id(s, secrets)?, &settings::app_key(secrets)?)?;
+    check_app(r, &app, s, dir, settings_url, now)
+}
+
+/// The lines that name the app in `industry.toml`. init clones the settings
+/// with a read-only deploy key and has no way to push them, so the owner
+/// adds them in a pull request.
+fn say_app_id(id: u64, say: &mut impl FnMut(&str)) {
+    say("add these lines to industry.toml in the settings repository, in a pull request:");
+    say("[github]");
+    say(&format!("app_id = {id}"));
+}
+
+fn say_report(report: &Report, say: &mut impl FnMut(&str)) {
+    report.lines.iter().for_each(|l| say(l));
+    if !report.ok() {
+        say("fix what is above, then run sudo industry github check");
+    }
+}
+
+/// The owner a new app defaults to: the first factory's, else the settings
+/// repository's.
+fn default_owner(s: &Settings, settings_url: &str) -> Option<String> {
+    s.factories
+        .values()
+        .map(|f| f.repo.clone())
+        .chain(github_repo(settings_url))
+        .find_map(|r| r.split_once('/').map(|(o, _)| o.to_owned()))
+}
+
+/// Whether `owner` is an organisation, by GitHub's public answer; None when
+/// it could not say.
+fn is_org<R: Runner>(r: &R, owner: &str) -> Option<bool> {
+    let args: Vec<String> = [
+        "-fsS".to_owned(),
+        "--max-time".to_owned(),
+        "30".to_owned(),
+        "-H".to_owned(),
+        "Accept: application/vnd.github+json".to_owned(),
+        format!("https://api.github.com/users/{owner}"),
+    ]
+    .to_vec();
+    let out = r.ask("curl", &args).ok().filter(|o| o.ok())?;
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    match v["type"].as_str()? {
+        "Organization" => Some(true),
+        "User" => Some(false),
+        _ => None,
+    }
+}
+
+/// The workshop's sign-in callback on its chat site, when `[workshop] url`
+/// names the domain.
+pub fn callback(s: &Settings) -> Option<String> {
+    let url = s.workshop.as_ref()?.url.as_deref()?;
+    let chat = settings::dashboard_origin(url, settings::CHAT_NAME)?;
+    Some(format!("{}/auth/callback", chat.trim_end_matches('/')))
+}
+
+/// The wizard: on a host that has its app, the check and nothing more;
+/// else make a new app or take an existing one, then check it.
+#[allow(clippy::too_many_arguments)]
+pub fn setup<R: Runner, P: Prompt>(
+    r: &R,
+    l: &Layout,
+    s: &Settings,
+    dir: &Path,
+    settings_url: &str,
+    o: &Options,
+    p: &mut P,
+    clock: &mut impl Clock,
+    say: &mut impl FnMut(&str),
+) -> Result<Done, Stop> {
+    let secrets = creds::read(r, l, &creds::layer(None)).map_err(failed)?;
+    let configured = settings::app_id(s, &secrets).is_ok() && settings::app_key(&secrets).is_ok();
+    if configured && o.existing.is_none() {
+        say("this industry has its app ([github] and its key): checking it, making none");
+        let report = check(r, s, dir, settings_url, &secrets, clock.now()).map_err(failed)?;
+        say_report(&report, say);
+        return Ok(Done::Checked);
+    }
+    let existing = match &o.existing {
+        Some(e) => Some(e.clone()),
+        None => {
+            let a = p
+                .line(
+                    "A new GitHub App, or one you have? (new/existing)",
+                    Some("new"),
+                )
+                .map_err(|e| {
+                    Stop::NoOne(format!(
+                        "industry needs its GitHub App: run sudo industry github setup ({e})"
+                    ))
+                })?;
+            match a.trim() {
+                "new" => None,
+                "existing" => {
+                    let id = p
+                        .line("The app's ID", None)
+                        .map_err(Stop::NoOne)?
+                        .trim()
+                        .parse::<u64>()
+                        .map_err(|_| failed("the app's ID is a number"))?;
+                    let key = p
+                        .line("The path of its private key (.pem) on this host", None)
+                        .map_err(Stop::NoOne)?;
+                    Some((id, PathBuf::from(key.trim())))
+                }
+                other => return Err(failed(format!("{other:?} is not new or existing"))),
+            }
+        }
+    };
+    match existing {
+        Some((id, key)) => take(
+            r,
+            l,
+            s,
+            dir,
+            settings_url,
+            id,
+            &key,
+            &secrets,
+            p,
+            clock,
+            say,
+        ),
+        None => make(r, l, s, dir, settings_url, o, p, clock, say),
+    }
+}
+
+/// Take the app of `id` whose key is the file `key`.
+#[allow(clippy::too_many_arguments)]
+fn take<R: Runner, P: Prompt>(
+    r: &R,
+    l: &Layout,
+    s: &Settings,
+    dir: &Path,
+    settings_url: &str,
+    id: u64,
+    key: &Path,
+    secrets: &str,
+    p: &mut P,
+    clock: &mut impl Clock,
+    say: &mut impl FnMut(&str),
+) -> Result<Done, Stop> {
+    let pem =
+        std::fs::read_to_string(key).map_err(|e| failed(format!("{}: {e}", key.display())))?;
+    let b64 = STANDARD.encode(pem.as_bytes());
+    let app = App::from(id, &b64).map_err(failed)?;
+    // The key and the ID belong together only if GitHub says so.
+    let (slug, _) = app_info(r, &app, clock.now()).map_err(failed)?;
+    let mut pairs: Vec<(&str, String)> = vec![(settings::GITHUB_APP_KEY, b64)];
+    if s.workshop.is_some() {
+        for (name, old) in [
+            (settings::GITHUB_CLIENT_ID, settings::WORKSHOP_CLIENT_ID),
+            (
+                settings::GITHUB_CLIENT_SECRET,
+                settings::WORKSHOP_CLIENT_SECRET,
+            ),
+        ] {
+            if envfile::value_of(secrets, name).is_some()
+                || envfile::value_of(secrets, old).is_some()
+            {
+                continue;
+            }
+            match p.hidden(&format!("{name}, from the app's settings page")) {
+                Ok(v) => pairs.push((name, v)),
+                Err(_) => say(&format!(
+                    "the workshop's sign-in needs {name}: printf '%s' \"$VALUE\" | sudo industry secrets set {name}"
+                )),
+            }
+        }
+    }
+    let refs: Vec<(&str, &str)> = pairs.iter().map(|(n, v)| (*n, v.as_str())).collect();
+    write_secrets(r, l, &refs).map_err(failed)?;
+    say(&format!(
+        "took the app {slug}[bot], ID {id}: its key is in industry.env"
+    ));
+    say_app_id(id, say);
+    let report = check_app(r, &app, s, dir, settings_url, clock.now()).map_err(failed)?;
+    say_report(&report, say);
+    Ok(Done::Taken(id))
+}
+
+/// Make a new app from the manifest.
+#[allow(clippy::too_many_arguments)]
+fn make<R: Runner, P: Prompt>(
+    r: &R,
+    l: &Layout,
+    s: &Settings,
+    dir: &Path,
+    settings_url: &str,
+    o: &Options,
+    p: &mut P,
+    clock: &mut impl Clock,
+    say: &mut impl FnMut(&str),
+) -> Result<Done, Stop> {
+    let owner = match &o.owner {
+        Some(owner) => owner.clone(),
+        None => p
+            .line(
+                "The account that owns the app (an organisation or a user)",
+                default_owner(s, settings_url).as_deref(),
+            )
+            .map_err(Stop::NoOne)?,
+    };
+    let owner = owner.trim().to_owned();
+    if !is_login(&owner) {
+        return Err(failed(format!("{owner:?} is not a GitHub account")));
+    }
+    let name = match &o.name {
+        Some(n) => n.clone(),
+        None => p
+            .line("The app's name", Some(&format!("{owner}-industry")))
+            .map_err(Stop::NoOne)?,
+    };
+    let name = name.trim().to_owned();
+    if !is_app_name(&name) {
+        return Err(failed(format!(
+            "{name:?} is not an app name: at most 34 letters, digits, spaces, '-', '_' or '.'"
+        )));
+    }
+    let org = match is_org(r, &owner) {
+        Some(org) => org,
+        None => {
+            let a = p
+                .line(
+                    &format!("Is {owner} an organisation? (yes/no)"),
+                    Some("yes"),
+                )
+                .map_err(Stop::NoOne)?;
+            a.trim().eq_ignore_ascii_case("yes")
+        }
+    };
+    let callback = callback(s);
+    if callback.is_none() {
+        say(
+            "[workshop] url is not set, so the app has no sign-in callback: once it is, add \
+             https://chat.<domain>/auth/callback on the app's settings page",
+        );
+    }
+    let json = manifest(&name, &owner, callback.as_deref());
+    let state = settings_phase::new_key().map_err(failed)?;
+    let action = form_url(&owner, org);
+    let file = l.state("github").join(PAGE);
+    if let Some(d) = file.parent() {
+        std::fs::create_dir_all(d).map_err(|e| failed(format!("{}: {e}", d.display())))?;
+    }
+    std::fs::write(&file, page(&json, &action, &state))
+        .map_err(|e| failed(format!("{}: {e}", file.display())))?;
+    say(&format!(
+        "open this link in a browser signed in to GitHub as an owner of {owner}, \
+         check the permissions and click Create GitHub App:"
+    ));
+    say(&data_link(&json, &action, &state));
+    say(&format!(
+        "a browser that refuses the link opens the page {} instead, copied to your machine",
+        file.display()
+    ));
+    say(&format!(
+        "GitHub then sends you to https://github.com/{owner}?code=...; \
+         paste that address or the code (it lasts an hour)"
+    ));
+    let pasted = p
+        .line("The address GitHub sent you to, or its code", None)
+        .map_err(Stop::NoOne)?;
+    if let Some(st) = query_value(pasted.trim(), "state")
+        && st != state
+    {
+        return Err(failed(
+            "the address's state is not this run's: open the link this run printed",
+        ));
+    }
+    let code = code_of(&pasted).ok_or_else(|| failed("no code in what was pasted"))?;
+    let c = convert(r, &code).map_err(failed)?;
+    store(r, l, &c, say).map_err(failed)?;
+    say(&format!("made the app {}[bot], ID {}", c.slug, c.id));
+    say(&format!(
+        "install it on {owner} (All repositories, unless you pick them): {}",
+        install_link(&c.slug)
+    ));
+    let app = App {
+        id: c.id,
+        pem: c.pem.clone(),
+    };
+    let found = poll(r, &app, &c.slug, clock, say).map_err(failed)?;
+    for (id, account) in &found {
+        say(&format!("installed on {account}: installation {id}"));
+    }
+    say_app_id(c.id, say);
+    let report = check_app(r, &app, s, dir, settings_url, clock.now()).map_err(failed)?;
+    say_report(&report, say);
+    Ok(Done::Made(c.id))
+}
