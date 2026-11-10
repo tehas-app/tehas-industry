@@ -120,11 +120,11 @@ async fn the_page_is_served_with_its_files_and_no_inline_code() {
     );
     assert!(!csp.contains("unsafe-inline"), "{csp}");
     let html = &page.text;
-    // Two scripts, the shared stream reader first, and one stylesheet, all
-    // from here, and nothing inline.
-    assert_eq!(html.matches("<script").count(), 2);
+    // Three scripts, the shared helpers and stream reader first, and one
+    // stylesheet, all from here, and nothing inline.
+    assert_eq!(html.matches("<script").count(), 3);
     assert!(html.contains(
-        "<script src=\"/assets/stream.js\" defer></script>\n<script src=\"/assets/wizard.js\" defer></script>"
+        "<script src=\"/assets/kit.js\" defer></script>\n<script src=\"/assets/stream.js\" defer></script>\n<script src=\"/assets/wizard.js\" defer></script>"
     ));
     assert!(html.contains("<link rel=\"stylesheet\" href=\"/assets/wizard.css\">"));
     assert!(!html.contains("<style"));
@@ -147,9 +147,17 @@ async fn the_page_is_served_with_its_files_and_no_inline_code() {
     // The one stream reader, the ticket page's, and no copy of it here.
     assert_eq!(stream.text, include_str!("../../workshop/assets/stream.js"));
     assert!(js.text.contains("Stream.read(") && !js.text.contains("getReader("));
+    // The shared helpers, the workshop's, and no copy of them here.
+    let kit = s.get("/assets/kit.js").await;
+    assert_eq!(
+        kit.headers["content-type"],
+        "text/javascript; charset=utf-8"
+    );
+    assert_eq!(kit.text, include_str!("../../workshop/assets/kit.js"));
+    assert!(js.text.contains("= Kit;") && !js.text.contains("function el("));
     let css = s.get("/assets/wizard.css").await;
     assert_eq!(css.headers["content-type"], "text/css; charset=utf-8");
-    for a in [&js, &stream, &css] {
+    for a in [&js, &stream, &kit, &css] {
         assert_eq!(a.headers["x-content-type-options"], "nosniff");
         assert_eq!(a.headers["cache-control"], "no-cache");
     }
@@ -222,7 +230,9 @@ async fn an_issue_to_go_to_is_a_link_not_words() {
         "{html}"
     );
     let chips = function(&js, "choiceChips");
-    assert!(chips.contains("el(\"a\", \"chip go\", `Go to issue #${issue} instead`)"));
+    assert!(
+        chips.contains("el(\"a\", { class: \"chip go\", text: `Go to issue #${issue} instead` })")
+    );
     assert!(chips.contains("a.target = \"_blank\""));
     assert!(chips.contains("a.rel = \"noopener noreferrer\""));
     // The link is drawn from the number alone: nothing it says is sent.
@@ -282,7 +292,7 @@ async fn the_review_shows_what_is_filed() {
     assert!(review.contains(
         "\"This is exactly what would be filed.\", audience, \"Change anything by telling me.\""
     ));
-    assert!(review.contains("el(\"p\", \"muted\", SHAPED)"));
+    assert!(review.contains("el(\"p\", { class: \"muted\", text: SHAPED })"));
     // The words workshop's `wizard_api::SHAPED` starts every body with.
     assert!(js.contains("const SHAPED = \"Shaped with the ticket wizard.\";"));
 }
