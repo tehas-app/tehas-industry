@@ -377,8 +377,9 @@ check "stats count security items apart" 1 "$(grep -cE '^security items +1' <<<"
 check "stats count shipped tickets" 1 "$(grep -cE '^shipped +1' <<<"$st")"
 check "the security row keeps its flag" 1 "$(sqlite3 "$MW_MEMORY" "select security from triage where id = $t3")"
 
-# file-issue, against a stub gh that logs its arguments and answers lists
-# from $GH_OPEN and GraphQL from $GH_GRAPHQL.
+# A stub gh that logs its arguments and answers lists from $GH_OPEN and
+# GraphQL from $GH_GRAPHQL, for the adapter's cases below. file-issue's cases
+# are Rust tests now: crates/millwright/tests/file_issue.rs.
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/gh" <<'SH'
 #!/usr/bin/env bash
@@ -386,91 +387,10 @@ printf '%s\n' "$*" >>"$GH_LOG"
 case "$1 $2" in
   "issue list") cat "$GH_OPEN" 2>/dev/null ;;
   "api graphql") cat "$GH_GRAPHQL" 2>/dev/null ;;
-  "issue create") cat >"$GH_BODY"; echo "https://example.test/o/backlog/issues/1" ;;
-  "api repos/"*)
-    [ -r "$GH_REPO" ] || exit 1
-    jq -r "${4:-.}" "$GH_REPO" ;;
 esac
 SH
 chmod +x "$tmp/bin/gh"
-export PATH="$tmp/bin:$PATH" GH_LOG=$tmp/gh.log GH_OPEN=$tmp/open GH_BODY=$tmp/body.out
-f() { "$here/file-issue" "$@"; }
-echo "a finding" >"$tmp/body.md"
-f new comp-a high t "$tmp/body.md" >/dev/null 2>&1
-check "file-issue without a backlog exits 78" 78 $?
-f comment 42 "$tmp/body.md" >/dev/null 2>&1
-check "comment without a backlog exits 78" 78 $?
-printf 'MW_COMPONENTS="comp-a=o/a comp-b=-"\nMW_BACKLOG=o/r\n' >>"$tmp/.config/millwright/f1.env"
-f new comp-a high t "$tmp/body.md" >/dev/null 2>&1
-check "a backlog that is the factory's repository exits 78" 78 $?
-sed -i 's|MW_BACKLOG=o/r|MW_BACKLOG=o/a|' "$tmp/.config/millwright/f1.env"
-f new comp-a high t "$tmp/body.md" >/dev/null 2>&1
-check "a backlog that is a component's repository exits 78" 78 $?
-f comment 42 "$tmp/body.md" >/dev/null 2>&1
-check "comment to a component's repository exits 78" 78 $?
-sed -i 's|MW_BACKLOG=o/a|MW_BACKLOG=o/backlog|' "$tmp/.config/millwright/f1.env"
-f new comp-x high t "$tmp/body.md" >/dev/null 2>&1
-check "an unknown component exits 64" 64 $?
-f new comp-a urgent t "$tmp/body.md" >/dev/null 2>&1
-check "an unknown severity exits 64" 64 $?
-printf 'token ghp_%s\n' "abcdefghijklmnopqrstuvwxyz" >"$tmp/secret.md"
-f new comp-a high t "$tmp/secret.md" >/dev/null 2>&1
-check "a body with a token exits 65" 65 $?
-check "nothing was filed so far" 0 "$(cat "$GH_LOG" 2>/dev/null | grep -c 'issue create')"
-f comment 42 "$tmp/secret.md" >/dev/null 2>&1
-check "comment with a token in the body exits 65" 65 $?
-f comment 42 "$tmp/no-such.md" >/dev/null 2>&1
-check "comment with a missing body file exits 64" 64 $?
-f comment x42 "$tmp/body.md" >/dev/null 2>&1
-check "comment on a non-number exits 64" 64 $?
-check "no comment was posted so far" 0 "$(cat "$GH_LOG" 2>/dev/null | grep -c 'comment')"
-echo 7 >"$GH_OPEN"
-f new comp-a high t "$tmp/body.md" >/dev/null 2>&1
-check "an open issue with the title exits 3" 3 $?
-: >"$GH_OPEN"
-check "new prints the URL" "https://example.test/o/backlog/issues/1" "$(f new comp-b critical t2 "$tmp/body.md")"
-check "new files only in the backlog" "-R o/backlog" "$(grep 'issue create' "$GH_LOG" | grep -o -- '-R [^ ]*' | sort -u)"
-check "new labels component, severity, source and untriaged" 1 \
-  "$(grep -c -- '--label component:comp-b --label severity:critical --label from:millwright --label untriaged' "$GH_LOG")"
-check "the body names the factory" 1 "$(grep -c 'millwright of f1 (i1)' "$GH_BODY")"
-check "new without security adds no security label" 0 "$(grep -c -- '--label security' "$GH_LOG")"
-f new comp-a high t3 "$tmp/body.md" secret >/dev/null 2>&1
-check "new with a last word other than security exits 64" 64 $?
-f new comp-a high t3 "$tmp/body.md" security >/dev/null
-check "new with security adds the security label" 1 \
-  "$(grep 'issue create' "$GH_LOG" | grep -c -- '--label untriaged --label security$')"
-: >"$GH_LOG"
-f comment 42 "$tmp/body.md" >/dev/null
-check "comment posts one comment to the backlog" "issue comment 42 --repo o/backlog --body-file $tmp/body.md" \
-  "$(cat "$GH_LOG")"
-: >"$GH_LOG"
-f search some words >/dev/null
-check "search reads the backlog and each component with a repository" "o/a o/backlog" \
-  "$(grep -o -- '-R [^ ]*' "$GH_LOG" | cut -c4- | sort | tr '\n' ' ' | sed 's/ $//')"
-# Visibility, for triage's routing of a private component's security fix.
-# Only a plain boolean true is private; whatever cannot be read is public.
-export GH_REPO=$tmp/repo.json
-: >"$GH_LOG"
-echo '{"private": true}' >"$GH_REPO"
-check "a private repository reads private" private "$(f visibility comp-a)"
-check "visibility asks GitHub for the component's repository" 1 "$(grep -c '^api repos/o/a ' "$GH_LOG")"
-echo '{"private": false}' >"$GH_REPO"
-check "a public repository reads public" public "$(f visibility comp-a 2>/dev/null)"
-check "a public repository is not reported as unread" "" "$(f visibility comp-a 2>&1 >/dev/null)"
-rm -f "$GH_REPO"
-check "an unreadable repository reads public" public "$(f visibility comp-a 2>/dev/null)"
-check "and says it could not read it" 1 "$(f visibility comp-a 2>&1 >/dev/null | grep -c 'cannot read the visibility of o/a')"
-for answer in '{"private": "true"}' '{"private": null}' '{}' 'not json'; do
-  echo "$answer" >"$GH_REPO"
-  check "an answer of $answer reads public" public "$(f visibility comp-a 2>/dev/null)"
-done
-: >"$GH_LOG"
-check "a component with no repository reads public" public "$(f visibility comp-b 2>/dev/null)"
-check "and asks GitHub nothing" 0 "$(grep -c '^api' "$GH_LOG")"
-f visibility comp-x >/dev/null 2>&1
-check "visibility of an unknown component exits 64" 64 $?
-f visibility >/dev/null 2>&1
-check "visibility without a component exits 64" 64 $?
+export PATH="$tmp/bin:$PATH" GH_LOG=$tmp/gh.log GH_OPEN=$tmp/open
 
 # Settings from the industry's settings repository, then the local file.
 mkdir -p "$tmp/other" "$tmp/settings/s1"
