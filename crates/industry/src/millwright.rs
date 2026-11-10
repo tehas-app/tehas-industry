@@ -95,6 +95,23 @@ pub fn factories(b: &settings::Millwright, me: &str) -> Vec<Factory> {
         .collect()
 }
 
+/// The line millwright says when it skips `name` this run, none when it
+/// runs. A factory on a tehas release older than [`create::MIN_TEHAS`]
+/// gives its cycles a token of the same app, so a comment there that is the
+/// app's and carries millwright's marker may be a cycle's, and its old
+/// dispatcher ignores what millwright does. A tag that is no release, a
+/// branch of a checkout, counts as new.
+pub fn skipped(s: &Settings, name: &str) -> Option<String> {
+    let tag = &s.factories.get(name)?.tag;
+    create::check_min_tehas(tag).err().map(|_| {
+        format!(
+            "{name}: skipped: tehas {tag} is older than {}, so the app's comments there are not \
+             millwright's to trust; upgrade the factory",
+            create::MIN_TEHAS
+        )
+    })
+}
+
 /// One run. Returns a line per factory, and whether every factory's run went
 /// through.
 pub async fn once(
@@ -126,6 +143,10 @@ pub async fn once(
     let model = Gateway::new(&g.url, &b.pool, key, &b.model);
     let mut all = true;
     for f in &factories {
+        if let Some(line) = skipped(s, &f.project) {
+            say(&line);
+            continue;
+        }
         match run::sync(&gh, &mut index, &f.project, &f.repo) {
             Ok((t, c)) => say(&format!(
                 "{}: index: {t} tickets, {c} comments new or changed",

@@ -105,3 +105,33 @@ fn millwright_token_is_scoped() {
     assert!(calls[2].contains(&want.to_string()), "{calls:?}");
     assert!(calls[2].ends_with("/app/installations/77/access_tokens"));
 }
+
+/// The example settings with acme-web at `tag`.
+fn at_tag(tag: &str) -> settings::Settings {
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let mut s = settings::load(&example).unwrap();
+    s.factories.get_mut("acme-web").unwrap().tag = tag.to_owned();
+    s
+}
+
+#[test]
+fn a_factory_on_a_tehas_older_than_the_minimum_is_skipped_with_one_line() {
+    let line = industry::millwright::skipped(&at_tag("v0.25.7"), "acme-web").unwrap();
+    assert_eq!(
+        line,
+        "acme-web: skipped: tehas v0.25.7 is older than v0.26.0, so the app's comments there \
+         are not millwright's to trust; upgrade the factory"
+    );
+    assert!(industry::millwright::skipped(&at_tag("v0.26.0-rc.1"), "acme-web").is_some());
+}
+
+#[test]
+fn a_factory_at_the_minimum_or_on_a_branch_is_trusted() {
+    for tag in ["v0.26.0", "v0.31.2", "main", "one-github-app"] {
+        assert_eq!(
+            industry::millwright::skipped(&at_tag(tag), "acme-web"),
+            None,
+            "{tag}"
+        );
+    }
+}
