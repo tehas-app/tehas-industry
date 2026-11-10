@@ -144,7 +144,7 @@ fn a_query_value_goes_and_comes_back() {
 #[test]
 fn a_flood_of_starts_drops_the_oldest_and_locks_no_one_out() {
     use std::sync::Arc;
-    let gh = Arc::new(workshop::github::Gh::new(1, 2, String::new()));
+    let gh = Arc::new(workshop::github::Gh::with_installation(1, 2, String::new()));
     let auth = workshop::auth::Auth::new(oauth(), gh);
     let site = oauth().site(false);
     for _ in 0..workshop::auth::STATES_MAX + 50 {
@@ -166,7 +166,7 @@ use workshop::auth::{Auth, HANDOFF_TTL, Person, challenge};
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 
 fn auth() -> Auth {
-    let gh = std::sync::Arc::new(workshop::github::Gh::new(1, 2, String::new()));
+    let gh = std::sync::Arc::new(workshop::github::Gh::with_installation(1, 2, String::new()));
     Auth::new(oauth(), gh)
 }
 

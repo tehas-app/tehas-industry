@@ -14,6 +14,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use bytes::Bytes;
+use github_app::{App, Scope};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request};
@@ -599,63 +600,60 @@ fn github_stamp(seconds: i64) -> Option<String> {
 
 /// Seconds since the epoch of a GitHub time, `YYYY-MM-DDTHH:MM:SSZ`.
 fn epoch_of(t: &str) -> Option<u64> {
-    let b = t.as_bytes();
-    if b.len() != 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[19] != b'Z' {
-        return None;
-    }
-    let num = |r: std::ops::Range<usize>| t.get(r)?.parse::<i64>().ok();
-    let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
-    let (hh, mm, ss) = (num(11..13)?, num(14..16)?, num(17..19)?);
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || hh > 23 || mm > 59 || ss > 60 {
-        return None;
-    }
-    // Days from the civil date, by Howard Hinnant's algorithm.
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    u64::try_from(days * 86_400 + hh * 3600 + mm * 60 + ss).ok()
+    github_app::epoch_of(t)
 }
 
 /// What a token for the wizard may do: read the code, the issues and the
 /// repository's metadata, and nothing else.
-pub fn wizard_permissions() -> Value {
-    json!({"contents": "read", "issues": "read", "metadata": "read"})
+pub fn wizard_permissions() -> BTreeMap<String, String> {
+    [
+        ("contents", "read"),
+        ("issues", "read"),
+        ("metadata", "read"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .collect()
 }
 
-/// A token in hand and when GitHub says it expires.
+/// A token in hand, when GitHub says it expires (its own text, and in
+/// seconds).
+#[derive(Clone)]
 struct Token {
     value: String,
+    at: String,
     expires: u64,
 }
 
-/// GitHub as the chat's App, through one of its installations.
+/// GitHub as the one App of the industry.
 pub struct Gh {
     client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
     api: String,
-    app_id: u64,
-    installation: u64,
-    pem: String,
+    app: App,
+    /// The installation the settings still name, for [`Gh::token`] until the
+    /// settings stop naming one.
+    installation: Option<u64>,
     token: Mutex<Option<Token>>,
+    /// The installation of each owner, looked up once.
+    installations: Mutex<BTreeMap<String, u64>>,
+    /// The tokens of [`Gh::token_for`], by owner and scope.
+    scoped: Mutex<BTreeMap<(String, String), Token>>,
 }
 
-// The key and the token are left out, so a log line of a Gh holds neither
+// The key and the tokens are left out, so a log line of a Gh holds none
 // (rule 5).
 impl fmt::Debug for Gh {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Gh")
             .field("api", &self.api)
-            .field("app_id", &self.app_id)
+            .field("app", &self.app)
             .field("installation", &self.installation)
             .finish_non_exhaustive()
     }
 }
 
 impl Gh {
-    pub fn new(app_id: u64, installation: u64, pem: String) -> Gh {
+    pub fn new(app: App) -> Gh {
         let https = hyper_rustls::HttpsConnectorBuilder::new()
             .with_webpki_roots()
             .https_or_http()
@@ -664,11 +662,20 @@ impl Gh {
         Gh {
             client: Client::builder(TokioExecutor::new()).build(https),
             api: API.to_owned(),
-            app_id,
-            installation,
-            pem,
+            app,
+            installation: None,
             token: Mutex::new(None),
+            installations: Mutex::default(),
+            scoped: Mutex::default(),
         }
+    }
+
+    /// The App with the installation the settings still name, which
+    /// [`Gh::token`] makes its token of.
+    pub fn with_installation(app_id: u64, installation: u64, pem: String) -> Gh {
+        let mut gh = Gh::new(App { id: app_id, pem });
+        gh.installation = Some(installation);
+        gh
     }
 
     /// The same App against another API root, such as a test's fake.
@@ -689,73 +696,128 @@ impl Gh {
         {
             return Ok(t.value.clone());
         }
-        let jwt = github_app::jwt(self.app_id, &self.pem, now)?;
-        let url = format!(
-            "{}/app/installations/{}/access_tokens",
-            self.api, self.installation
+        let installation = self
+            .installation
+            .ok_or("the App's installation is not named")?;
+        let t = self.mint(installation, None).await?;
+        let value = t.value.clone();
+        *self
+            .token
+            .lock()
+            .map_err(|_| "the token lock is poisoned")? = Some(t);
+        Ok(value)
+    }
+
+    /// A token of the App's installation on `repo`'s owner (`owner/name`),
+    /// narrowed to `scope` when given. Kept per owner and scope until five
+    /// minutes before it expires.
+    pub async fn token_for(&self, repo: &str, scope: Option<&Scope>) -> Result<String, String> {
+        self.scoped_token(repo, scope).await.map(|t| t.value)
+    }
+
+    async fn scoped_token(&self, repo: &str, scope: Option<&Scope>) -> Result<Token, String> {
+        let (owner, _) = split_repo(repo)?;
+        let key = (
+            owner.to_owned(),
+            scope.map(|s| s.json().to_string()).unwrap_or_default(),
         );
-        let (status, body) = self.ask(Method::POST, &url, &jwt, None).await?;
+        let now = github_app::now();
+        if let Some(t) = self
+            .scoped
+            .lock()
+            .map_err(|_| "the token lock is poisoned")?
+            .get(&key)
+            && now + RENEW_BEFORE < t.expires
+        {
+            return Ok(t.clone());
+        }
+        let installation = self.installation_of(repo).await?;
+        let t = self.mint(installation, scope).await?;
+        self.scoped
+            .lock()
+            .map_err(|_| "the token lock is poisoned")?
+            .insert(key, t.clone());
+        Ok(t)
+    }
+
+    /// The installation of the App on `repo`'s owner, looked up once.
+    async fn installation_of(&self, repo: &str) -> Result<u64, String> {
+        let path = github_app::installation_path(repo)?;
+        let (owner, _) = split_repo(repo)?;
+        if let Some(n) = self
+            .installations
+            .lock()
+            .map_err(|_| "the installations lock is poisoned")?
+            .get(owner)
+        {
+            return Ok(*n);
+        }
+        let jwt = github_app::jwt(self.app.id, &self.app.pem, github_app::now())?;
+        let url = format!("{}{path}", self.api);
+        let (status, body) = self.ask(Method::GET, &url, &jwt, None).await?;
+        if status != 200 {
+            return Err(format!(
+                "GitHub did not give the App's installation on {owner} ({status})"
+            ));
+        }
+        let n = github_app::installation_answer(&body)?;
+        self.installations
+            .lock()
+            .map_err(|_| "the installations lock is poisoned")?
+            .insert(owner.to_owned(), n);
+        Ok(n)
+    }
+
+    async fn mint(&self, installation: u64, scope: Option<&Scope>) -> Result<Token, String> {
+        let jwt = github_app::jwt(self.app.id, &self.app.pem, github_app::now())?;
+        let (path, body) = github_app::token_request(installation, scope);
+        let url = format!("{}{path}", self.api);
+        let (status, answer) = self.ask(Method::POST, &url, &jwt, body).await?;
+        if status == 422
+            && let Some(s) = scope
+        {
+            return Err(format!(
+                "GitHub refused the repositories {}; the App is probably not installed on all of them",
+                s.repositories.join(", ")
+            ));
+        }
         if status != 201 {
             return Err(format!(
                 "GitHub did not give the App's installation token ({status})"
             ));
         }
-        let v: Value = serde_json::from_slice(&body)
-            .map_err(|_| "GitHub's answer with the token could not be read".to_owned())?;
-        let value = v["token"]
-            .as_str()
-            .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic()))
-            .ok_or("GitHub's answer has no token")?
-            .to_owned();
-        let expires = v["expires_at"]
-            .as_str()
-            .and_then(epoch_of)
-            .ok_or("GitHub's answer does not say when the token expires")?;
-        *self
-            .token
-            .lock()
-            .map_err(|_| "the token lock is poisoned")? = Some(Token {
-            value: value.clone(),
-            expires,
-        });
-        Ok(value)
+        let (value, expires) = github_app::token_answer(&answer)?;
+        let at = serde_json::from_slice::<Value>(&answer)
+            .ok()
+            .and_then(|v| v["expires_at"].as_str().map(str::to_owned))
+            .unwrap_or_default();
+        Ok(Token { value, at, expires })
+    }
+
+    /// The login the App acts under, `<slug>[bot]`.
+    pub async fn login(&self) -> Result<String, String> {
+        let jwt = github_app::jwt(self.app.id, &self.app.pem, github_app::now())?;
+        let url = format!("{}/app", self.api);
+        let (status, body) = self.ask(Method::GET, &url, &jwt, None).await?;
+        if status != 200 {
+            return Err(format!("GitHub answered {status} to who the App is"));
+        }
+        github_app::login_answer(&body)
     }
 
     /// A token for the ticket wizard (spec `2026-11-06-ticket-wizard.md`,
     /// "Private repositories"): for `repo` alone, and able only to read. The
     /// App may write, so the token is narrowed here, where the key is: the
-    /// wizard never holds the key. Not kept: the wizard keeps it until shortly
-    /// before it expires. Gives the token, GitHub's `expires_at` and that time
-    /// in seconds.
+    /// wizard never holds the key. Gives the token, GitHub's `expires_at` and
+    /// that time in seconds.
     pub async fn read_token(&self, repo: &str) -> Result<(String, String, u64), String> {
         let (_, name) = split_repo(repo)?;
-        let jwt = github_app::jwt(self.app_id, &self.pem, github_app::now())?;
-        let url = format!(
-            "{}/app/installations/{}/access_tokens",
-            self.api, self.installation
-        );
-        let body = json!({
-            "repositories": [name],
-            "permissions": wizard_permissions(),
-        });
-        let (status, answer) = self.ask(Method::POST, &url, &jwt, Some(body)).await?;
-        if status != 201 {
-            return Err(format!(
-                "GitHub did not give the wizard's token for {repo} ({status})"
-            ));
-        }
-        let v: Value = serde_json::from_slice(&answer)
-            .map_err(|_| "GitHub's answer with the token could not be read".to_owned())?;
-        let token = v["token"]
-            .as_str()
-            .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic()))
-            .ok_or("GitHub's answer has no token")?
-            .to_owned();
-        let at = v["expires_at"]
-            .as_str()
-            .ok_or("GitHub's answer does not say when the token expires")?;
-        let expires = epoch_of(at).ok_or("GitHub's answer does not say when the token expires")?;
-        Ok((token, at.to_owned(), expires))
+        let scope = Scope {
+            repositories: vec![name.to_owned()],
+            permissions: wizard_permissions(),
+        };
+        let t = self.scoped_token(repo, Some(&scope)).await?;
+        Ok((t.value, t.at, t.expires))
     }
 
     /// A person's user token for the `code` GitHub's sign-in gave, through

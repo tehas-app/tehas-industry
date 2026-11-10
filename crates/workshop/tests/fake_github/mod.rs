@@ -95,6 +95,9 @@ impl Default for Script {
 #[derive(Default)]
 pub struct Record {
     pub mints: u32,
+    /// The body of each mint (`null` for an unscoped one) and the
+    /// installation it was asked for.
+    pub mint_bodies: Vec<(u64, Value)>,
     /// Label writes, as ("add" | "remove", issue).
     pub writes: Vec<(String, u64)>,
     /// Every request's method and path, query included.
@@ -263,11 +266,50 @@ async fn answer(
                 json!({"message": "A JSON web token could not be decoded"}),
             );
         }
-        record.lock().unwrap().mints += 1;
+        // A repository named `uninstalled` is one the app is not installed on.
+        if body["repositories"]
+            .as_array()
+            .is_some_and(|r| r.contains(&json!("uninstalled")))
+        {
+            return reply(422, json!({"message": "repositories not accessible"}));
+        }
+        let installation = path
+            .trim_start_matches("/app/installations/")
+            .trim_end_matches("/access_tokens")
+            .parse()
+            .unwrap_or_default();
+        let mut rec = record.lock().unwrap();
+        rec.mints += 1;
+        rec.mint_bodies.push((installation, body.clone()));
+        drop(rec);
         return reply(
             201,
             json!({"token": TOKEN, "expires_at": script.expires_at}),
         );
+    }
+    // The installation of the app on a repository's owner (77; 88 for
+    // `other-owner`; none for `nobody`), and who the app is.
+    if method == Method::GET && path.starts_with("/repos/") && path.ends_with("/installation") {
+        if !auth.starts_with("Bearer eyJ") {
+            return reply(
+                401,
+                json!({"message": "A JSON web token could not be decoded"}),
+            );
+        }
+        return match path.split('/').nth(2) {
+            Some("nobody") => reply(404, json!({"message": "Not Found"})),
+            Some("other-owner") => reply(200, json!({"id": 88})),
+            _ => reply(200, json!({"id": 77})),
+        };
+    }
+    if method == Method::GET && path == "/app" {
+        if !auth.starts_with("Bearer eyJ") {
+            return reply(
+                401,
+                json!({"message": "A JSON web token could not be decoded"}),
+            );
+        }
+        return reply(200, json!({"slug": "acme-industry", "id": 12345}));
     }
     // The sign-in's web flow, which github.com answers, and who signed in.
     if method == Method::POST && path == "/login/oauth/access_token" {

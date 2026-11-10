@@ -5,7 +5,7 @@ use std::io;
 
 use industry::backend::Output;
 use industry::create::Runner;
-use industry::github_app::{jwt, mint};
+use industry::github_app::{App, Scope, jwt, login, mint, mint_installation};
 
 /// A key made for these tests alone.
 const KEY: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
@@ -17,18 +17,31 @@ type Call = (String, String);
 /// Answers every command with `status` and `stdout`, and keeps each one's
 /// line and stdin.
 struct Fake {
-    status: i32,
-    stdout: &'static str,
+    /// Each call's status, stdout and stderr; the last answers every call
+    /// after it.
+    answers: Vec<(i32, &'static str, &'static str)>,
     calls: RefCell<Vec<Call>>,
 }
 
+const E401: &str = "curl: (22) The requested URL returned error: 401";
+
 impl Fake {
     fn new(status: i32, stdout: &'static str) -> Fake {
+        Fake::then(vec![(status, stdout, E401)])
+    }
+
+    fn then(answers: Vec<(i32, &'static str, &'static str)>) -> Fake {
         Fake {
-            status,
-            stdout,
+            answers,
             calls: RefCell::default(),
         }
+    }
+}
+
+fn app() -> App {
+    App {
+        id: 5452597,
+        pem: KEY.to_owned(),
     }
 }
 
@@ -51,14 +64,16 @@ impl Runner for Fake {
     }
 
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
-        self.calls.borrow_mut().push((
+        let mut calls = self.calls.borrow_mut();
+        let (status, stdout, stderr) = self.answers[calls.len().min(self.answers.len() - 1)];
+        calls.push((
             format!("{program} {}", args.join(" ")),
             String::from_utf8_lossy(stdin).into_owned(),
         ));
         Ok(Output {
-            status: Some(self.status),
-            stdout: self.stdout.as_bytes().to_vec(),
-            stderr: "curl: (22) The requested URL returned error: 401".to_owned(),
+            status: Some(status),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.to_owned(),
         })
     }
 }
@@ -70,7 +85,7 @@ fn the_token_is_minted_with_the_jwt_as_a_bearer_on_stdin() {
         r#"{"token":"ghs_installation_token","expires_at":"2026-10-24T20:00:00Z"}"#,
     );
     assert_eq!(
-        mint(&r, 5452597, 174742089, KEY, NOW).unwrap(),
+        mint_installation(&r, 5452597, 174742089, KEY, NOW).unwrap(),
         "ghs_installation_token"
     );
     let calls = r.calls.borrow();
@@ -91,10 +106,92 @@ fn the_token_is_minted_with_the_jwt_as_a_bearer_on_stdin() {
 
 #[test]
 fn a_mint_github_refuses_says_why() {
-    let e = mint(&Fake::new(22, ""), 5452597, 174742089, KEY, NOW).unwrap_err();
+    let e = mint_installation(&Fake::new(22, ""), 5452597, 174742089, KEY, NOW).unwrap_err();
     assert!(e.contains("174742089") && e.contains("401"), "{e}");
-    let e = mint(&Fake::new(0, "{}"), 5452597, 174742089, KEY, NOW).unwrap_err();
+    let e = mint_installation(&Fake::new(0, "{}"), 5452597, 174742089, KEY, NOW).unwrap_err();
     assert!(e.contains("no token"), "{e}");
-    let e = mint(&Fake::new(0, "not json"), 5452597, 174742089, KEY, NOW).unwrap_err();
+    let e = mint_installation(&Fake::new(0, "not json"), 5452597, 174742089, KEY, NOW).unwrap_err();
     assert!(e.contains("no token"), "{e}");
+}
+
+const TOKEN: &str = r#"{"token":"ghs_scoped","expires_at":"2026-10-24T20:00:00Z"}"#;
+
+#[test]
+fn mint_looks_up_then_mints() {
+    let r = Fake::then(vec![(0, r#"{"id":77}"#, ""), (0, TOKEN, "")]);
+    let scope = Scope::settings_writer("w");
+    assert_eq!(
+        mint(&r, &app(), "lookup-acme/w", Some(&scope), NOW).unwrap(),
+        "ghs_scoped"
+    );
+    let jwt = jwt(5452597, KEY, NOW).unwrap();
+    let calls = r.calls.borrow();
+    let [(first, in1), (second, in2)] = calls.as_slice() else {
+        panic!("two calls: {calls:?}")
+    };
+    assert_eq!(
+        first,
+        "curl -fsS --max-time 30 -X GET -H @- -H Accept: application/vnd.github+json \
+         https://api.github.com/repos/lookup-acme/w/installation"
+    );
+    assert!(
+        second.starts_with("curl -fsS --max-time 30 -X POST -H @- "),
+        "{second}"
+    );
+    assert!(second.ends_with("https://api.github.com/app/installations/77/access_tokens"));
+    assert!(second.contains(&scope.json().to_string()), "{second}");
+    for (line, stdin) in [(first, in1), (second, in2)] {
+        assert_eq!(stdin, &format!("Authorization: Bearer {jwt}\n"));
+        assert!(!line.contains(&jwt), "no token on the command line");
+    }
+    drop(calls);
+    // The owner is known now: one call for the token, none for the lookup.
+    let r = Fake::new(0, TOKEN);
+    mint(&r, &app(), "lookup-acme/other", None, NOW).unwrap();
+    let calls = r.calls.borrow();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains("/app/installations/77/access_tokens"));
+    assert!(!calls[0].0.contains(" -d "), "unscoped: no body");
+}
+
+#[test]
+fn mint_422_names_the_repos() {
+    let r = Fake::then(vec![
+        (0, r#"{"id":78}"#, ""),
+        (22, "", "curl: (22) The requested URL returned error: 422"),
+    ]);
+    let scope = Scope::agents(&["w".to_owned(), "w-backlog".to_owned()]);
+    let e = mint(&r, &app(), "refused-acme/w", Some(&scope), NOW).unwrap_err();
+    assert!(e.contains("w, w-backlog") && !e.contains("no token"), "{e}");
+}
+
+#[test]
+fn a_missing_installation_says_which_owner() {
+    let r = Fake::then(vec![(
+        22,
+        "",
+        "curl: (22) The requested URL returned error: 404",
+    )]);
+    let e = mint(&r, &app(), "nobody-acme/w", None, NOW).unwrap_err();
+    assert!(e.contains("nobody-acme") && e.contains("404"), "{e}");
+}
+
+#[test]
+fn login_is_the_slug_and_bot_with_the_jwt_on_stdin() {
+    let r = Fake::new(0, r#"{"slug":"acme-industry"}"#);
+    assert_eq!(login(&r, &app(), NOW).unwrap(), "acme-industry[bot]");
+    let calls = r.calls.borrow();
+    let [(line, stdin)] = calls.as_slice() else {
+        panic!("one call: {calls:?}")
+    };
+    assert_eq!(
+        line,
+        "curl -fsS --max-time 30 -X GET -H @- -H Accept: application/vnd.github+json \
+         https://api.github.com/app"
+    );
+    let jwt = jwt(5452597, KEY, NOW).unwrap();
+    assert_eq!(stdin, &format!("Authorization: Bearer {jwt}\n"));
+    assert!(!line.contains(&jwt));
+    drop(calls);
+    assert!(login(&Fake::new(0, "{}"), &app(), NOW).is_err());
 }

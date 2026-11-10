@@ -711,9 +711,14 @@ pub fn create<R: Runner>(
             return Err(Stop::Failed(failed.join("; ")));
         }
         if let (Some(app), Some(pem)) = (&c.app, &pem) {
-            let token =
-                crate::github_app::mint(r, app.id, app.installation, pem, github_app::now())
-                    .map_err(Stop::Failed)?;
+            let token = crate::github_app::mint_installation(
+                r,
+                app.id,
+                app.installation,
+                pem,
+                github_app::now(),
+            )
+            .map_err(Stop::Failed)?;
             for f in c.factories.values() {
                 make_label(r, &f.repo, &token)?;
             }

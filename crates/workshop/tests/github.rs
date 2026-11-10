@@ -63,7 +63,7 @@ fn none() -> BTreeSet<u64> {
 }
 
 fn gh(fake: &fake_github::Fake) -> Gh {
-    Gh::new(12345, 678, PEM.to_owned()).with_api(&fake.url)
+    Gh::with_installation(12345, 678, PEM.to_owned()).with_api(&fake.url)
 }
 
 fn status_running_one() -> Value {
@@ -1960,4 +1960,75 @@ async fn merged_pulls_keeps_the_merged_ones_since_and_stops_at_older() {
         "{:?}",
         fake.requests()
     );
+}
+
+// --- one app, installations looked up ---
+
+fn one_app(fake: &fake_github::Fake) -> Gh {
+    Gh::new(github_app::App {
+        id: 12345,
+        pem: PEM.to_owned(),
+    })
+    .with_api(&fake.url)
+}
+
+#[tokio::test]
+async fn token_for_caches_per_owner_and_scope() {
+    let fake = fake_github::start(fake_github::Script::default());
+    let gh = one_app(&fake);
+    let wide = github_app::Scope::agents(&["acme-web".to_owned()]);
+    let narrow = github_app::Scope::settings_writer("settings");
+    for _ in 0..2 {
+        assert_eq!(
+            gh.token_for("acme/acme-web", Some(&wide)).await.unwrap(),
+            fake_github::TOKEN
+        );
+    }
+    assert_eq!(fake.mints(), 1, "same owner and scope: one mint");
+    gh.token_for("acme/settings", Some(&narrow)).await.unwrap();
+    gh.token_for("acme/acme-web", None).await.unwrap();
+    assert_eq!(fake.mints(), 3, "another scope: another mint");
+    gh.token_for("other-owner/x", Some(&wide)).await.unwrap();
+    assert_eq!(fake.mints(), 4, "another owner: another mint");
+    let installs = fake
+        .requests()
+        .into_iter()
+        .filter(|r| r.ends_with("/installation"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        installs,
+        [
+            "GET /repos/acme/acme-web/installation",
+            "GET /repos/other-owner/x/installation"
+        ],
+        "one lookup per owner"
+    );
+    let bodies = fake.record.lock().unwrap().mint_bodies.clone();
+    assert_eq!(bodies[0], (77, wide.json()));
+    assert_eq!(bodies[1], (77, narrow.json()));
+    assert_eq!(bodies[2], (77, serde_json::Value::Null));
+    assert_eq!(bodies[3], (88, wide.json()));
+}
+
+#[tokio::test]
+async fn token_for_names_repos_the_app_is_not_on_and_owners_it_is_not_on() {
+    let fake = fake_github::start(fake_github::Script::default());
+    let gh = one_app(&fake);
+    let scope = github_app::Scope::agents(&["uninstalled".to_owned()]);
+    let e = gh
+        .token_for("acme/uninstalled", Some(&scope))
+        .await
+        .unwrap_err();
+    assert!(e.contains("uninstalled") && !e.contains("no token"), "{e}");
+    let e = gh.token_for("nobody/x", None).await.unwrap_err();
+    assert!(e.contains("nobody") && e.contains("404"), "{e}");
+}
+
+#[tokio::test]
+async fn login_is_the_slug_and_bot_and_debug_shows_no_key() {
+    let fake = fake_github::start(fake_github::Script::default());
+    let gh = one_app(&fake);
+    assert_eq!(gh.login().await.unwrap(), "acme-industry[bot]");
+    let shown = format!("{gh:?}");
+    assert!(!shown.contains("PRIVATE"), "{shown}");
 }

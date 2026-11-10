@@ -223,7 +223,7 @@ fn store_at(state: &Path) -> Result<Store, String> {
 async fn serve(a: &Args, r: &Ready) -> Result<(), String> {
     let mut store = store_at(&a.state)?;
     let (id, installation, pem) = r.app.clone().ok_or("no App key")?;
-    let mut gh = Gh::new(id, installation, pem);
+    let mut gh = Gh::with_installation(id, installation, pem);
     if let Some(api) = &a.github_api {
         gh = gh.with_api(api);
     }

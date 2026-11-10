@@ -3,7 +3,10 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use github_app::{Credentials, credentials, jwt, key_pair, pem_of_base64};
+use github_app::{
+    App, Credentials, Scope, credentials, installation_answer, installation_path, jwt, key_pair,
+    login_answer, pem_of_base64, token_answer, token_request,
+};
 use ring::signature::{RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
 
 /// A key made for these tests alone, as GitHub hands one out and as PKCS#8.
@@ -115,4 +118,90 @@ fn industrys_own_app_is_both_ids_and_the_key() {
         let e = credentials(secrets(text)).unwrap_err();
         assert!(e.contains(says), "{text:?}: {e}");
     }
+}
+
+#[test]
+fn the_app_is_an_id_and_a_key_and_shows_no_key() {
+    let app = App::from(5452597, &STANDARD.encode(KEY)).unwrap();
+    assert_eq!(app.id, 5452597);
+    assert_eq!(app.pem, KEY);
+    let shown = format!("{app:?}");
+    assert!(
+        shown.contains("5452597") && !shown.contains("PRIVATE"),
+        "{shown}"
+    );
+    assert!(App::from(0, &STANDARD.encode(KEY)).is_err());
+    assert!(App::from(1, "not a key").is_err());
+}
+
+#[test]
+fn token_request_with_and_without_scope() {
+    let (path, body) = token_request(7, None);
+    assert_eq!(path, "/app/installations/7/access_tokens");
+    assert_eq!(body, None);
+    let scope = Scope::settings_writer("settings");
+    let (path, body) = token_request(7, Some(&scope));
+    assert_eq!(path, "/app/installations/7/access_tokens");
+    assert_eq!(body, Some(scope.json()));
+}
+
+#[test]
+fn token_answer_needs_token_and_expiry() {
+    assert_eq!(
+        token_answer(br#"{"token":"ghs_x","expires_at":"1970-01-01T01:00:00Z"}"#).unwrap(),
+        ("ghs_x".to_owned(), 3600)
+    );
+    for bad in [
+        r#"{"expires_at":"1970-01-01T01:00:00Z"}"#,
+        r#"{"token":"","expires_at":"1970-01-01T01:00:00Z"}"#,
+        r#"{"token":"ghs_x"}"#,
+        r#"{"token":"ghs_x","expires_at":"soon"}"#,
+        "not json",
+    ] {
+        assert!(token_answer(bad.as_bytes()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn installation_answer_reads_id() {
+    assert_eq!(installation_answer(br#"{"id":77}"#).unwrap(), 77);
+    assert!(installation_answer(b"{}").is_err());
+    assert_eq!(
+        installation_path("acme/w").unwrap(),
+        "/repos/acme/w/installation"
+    );
+    for bad in ["acme", "acme/", "/w", "a/b/c", "a/..", "a b/c"] {
+        assert!(installation_path(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn login_answer_adds_bot() {
+    assert_eq!(
+        login_answer(br#"{"slug":"acme-industry","id":1}"#).unwrap(),
+        "acme-industry[bot]"
+    );
+    assert!(login_answer(b"{}").is_err());
+}
+
+#[test]
+fn scope_values_are_the_specs() {
+    let repos = ["w".to_owned(), "w-backlog".to_owned()];
+    assert_eq!(
+        Scope::agents(&repos).json(),
+        serde_json::json!({
+            "repositories": ["w", "w-backlog"],
+            "permissions": {
+                "issues": "write", "pull_requests": "write",
+                "contents": "read", "metadata": "read"
+            }
+        })
+    );
+    assert_eq!(
+        Scope::settings_writer("settings").json(),
+        serde_json::json!({
+            "repositories": ["settings"],
+            "permissions": {"contents": "write", "pull_requests": "write"}
+        })
+    );
 }
