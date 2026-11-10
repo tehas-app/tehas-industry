@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,6 +25,7 @@ use workshop::assistant::{self, Answer, Ask, Call, Runs};
 use workshop::auth::{Auth, COOKIE, Oauth, Person};
 use workshop::github::Gh;
 use workshop::pacer::Input;
+use workshop::pages;
 use workshop::store::{ChatKind, ChatRow, HistoryRow, Store};
 use workshop::ticket_chat::{self, Fut, Issues, Setup};
 use workshop::watch::Floor;
@@ -103,16 +104,32 @@ fn issue(n: u64, labels: &[&str], comments: Vec<Value>) -> Value {
 }
 
 /// GitHub, as the ticket page reaches it: the issues it has, and every
-/// write made, with the token it was made with.
+/// write made, with the token it was made with. It counts the reads of each
+/// issue, and while `held` is set a read waits until it is cleared.
 #[derive(Default)]
 struct Fake {
     issues: Mutex<BTreeMap<u64, Value>>,
     writes: Mutex<Vec<(u64, Step, String)>>,
-    /// While set, an issue read never answers.
-    silent: AtomicBool,
+    reads: Mutex<BTreeMap<u64, u32>>,
+    held: tokio::sync::watch::Sender<bool>,
 }
 
 impl Fake {
+    fn reads(&self, n: u64) -> u32 {
+        self.reads.lock().unwrap().get(&n).copied().unwrap_or(0)
+    }
+
+    /// Waits until issue `n` was read `count` times.
+    async fn read_times(&self, n: u64, count: u32) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while self.reads(n) < count {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("#{n} read {} times, not {count}", self.reads(n)));
+    }
+
     fn put(&self, v: Value) {
         let n = v["number"].as_u64().unwrap();
         self.issues.lock().unwrap().insert(n, v);
@@ -184,13 +201,11 @@ fn login_of(token: &str) -> &str {
 
 impl Issues for Fake {
     fn issue<'a>(&'a self, _repo: &'a str, n: u64) -> Fut<'a, Option<Value>> {
-        let got = self.issues.lock().unwrap().get(&n).cloned();
-        let silent = self.silent.load(Ordering::SeqCst);
+        *self.reads.lock().unwrap().entry(n).or_default() += 1;
+        let mut held = self.held.subscribe();
         Box::pin(async move {
-            if silent {
-                std::future::pending::<()>().await;
-            }
-            Ok(got)
+            let _ = held.wait_for(|h| !*h).await;
+            Ok(self.issues.lock().unwrap().get(&n).cloned())
         })
     }
 
@@ -471,14 +486,24 @@ impl Stream {
     /// The next `ticket` event's data.
     async fn next(&mut self) -> Value {
         loop {
+            let (name, data) = self.event().await;
+            if name == "ticket" {
+                return data;
+            }
+        }
+    }
+
+    /// The next named event: its name and its data.
+    async fn event(&mut self) -> (String, Value) {
+        loop {
             if let Some(end) = self.buf.find("\n\n") {
                 let event: String = self.buf.drain(..end + 2).collect();
                 let data: String = event
                     .lines()
                     .filter_map(|l| l.strip_prefix("data: "))
                     .collect();
-                if event.lines().any(|l| l == "event: ticket") {
-                    return serde_json::from_str(&data).unwrap();
+                if let Some(name) = event.lines().find_map(|l| l.strip_prefix("event: ")) {
+                    return (name.to_owned(), serde_json::from_str(&data).unwrap());
                 }
                 continue;
             }
@@ -492,6 +517,39 @@ impl Stream {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn a_cold_open_reads_the_issue_once() {
+    let s = server().await;
+    let mut stream = s.stream(&s.janit, 398).await;
+    assert_eq!(stream.next().await["issue"], 398);
+    assert_eq!(s.fake.reads(398), 1);
+}
+
+#[tokio::test]
+async fn two_streams_opened_together_read_the_issue_once() {
+    let s = server().await;
+    s.fake.held.send_replace(true);
+    let mut first = s.stream(&s.janit, 398).await;
+    let mut second = s.stream(&s.mate, 398).await;
+    s.fake.read_times(398, 1).await;
+    // Room for the second stream to reach the read the first holds.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    s.fake.held.send_replace(false);
+    assert_eq!(first.next().await["issue"], 398);
+    assert_eq!(second.next().await["issue"], 398);
+    assert_eq!(s.fake.reads(398), 1);
+}
+
+#[tokio::test]
+async fn a_stream_that_cannot_read_the_ticket_says_why() {
+    let s = server().await;
+    let mut stream = s.stream(&s.janit, 9999).await;
+    let (name, data) = stream.event().await;
+    assert_eq!(name, "failed");
+    assert_eq!(data["status"], 404, "{data}");
+    assert_eq!(data["error"], "The server answered 404.", "{data}");
 }
 
 fn texts(view: &Value) -> Vec<String> {
@@ -583,7 +641,7 @@ async fn a_ticket_in_the_sync_paints_from_it_before_github_answers() {
         vec![comment("teammate", "A comment from GitHub.")],
     ));
     synced_as_github(&s, &[398]);
-    s.fake.silent.store(true, Ordering::SeqCst);
+    s.fake.held.send_replace(true);
     let mut stream = s.stream(&s.janit, 398).await;
     let first = stream.next().await;
     assert_eq!(first["partial"], true);
@@ -1415,6 +1473,7 @@ async fn the_page_and_its_files_are_served_and_cannot_be_framed() {
     let s = server().await;
     for (path, kind) in [
         ("/ticket.js", "text/javascript; charset=utf-8"),
+        ("/stream.js", "text/javascript; charset=utf-8"),
         ("/ticket.css", "text/css; charset=utf-8"),
     ] {
         let resp = s.send("GET", path, None, None).await;
@@ -1991,6 +2050,7 @@ async fn the_page_names_its_home_on_each_site() {
         "data-api=\"/host/api/ticket/398\"",
         "data-tickets=\"/host/ticket/\"",
         "src=\"/host/ticket.js\"",
+        "src=\"/host/stream.js\"",
         "href=\"/host/theme.css\"",
         "href=\"/host/ticket.css\"",
         "action=\"/host/auth/signout\"",
@@ -2014,6 +2074,7 @@ async fn the_page_names_its_home_on_each_site() {
         "data-api=\"/api/acme-web/ticket/398\"",
         "data-tickets=\"/acme-web/ticket/\"",
         "src=\"/ticket.js\"",
+        "src=\"/stream.js\"",
         "href=\"/theme.css\"",
         "action=\"/auth/signout\"",
     ] {
@@ -2024,6 +2085,22 @@ async fn the_page_names_its_home_on_each_site() {
     // One script for both: it takes both bases from the page.
     let js = include_str!("../assets/ticket.js");
     assert!(js.contains("root.dataset.api") && js.contains("root.dataset.tickets"));
+}
+
+#[tokio::test]
+async fn the_page_reads_its_ticket_from_one_stream_alone() {
+    // No `GET` of the view and no EventSource: the first `ticket` event of
+    // one `fetch` stream draws the page, read by the reader the wizard
+    // shares.
+    let js = include_str!("../assets/ticket.js");
+    assert!(!js.contains(".EventSource"), "a second way to follow");
+    assert!(!js.contains("\"GET\""), "a GET of the view");
+    assert!(!js.contains("getReader("), "a stream reader of its own");
+    assert_eq!(js.matches("base + \"/events\"").count(), 1);
+    assert!(js.contains("Stream.read(r.body, \"\\n\\n\""));
+    let page = pages::ticket(MANAGED, 398, None);
+    let stream = page.find("src=\"/stream.js\"").unwrap();
+    assert!(stream < page.find("src=\"/ticket.js\"").unwrap(), "{page}");
 }
 
 #[tokio::test]
@@ -2119,6 +2196,7 @@ async fn without_a_session_a_factory_site_hands_off_and_its_data_is_401() {
     // The page's files need none.
     for (path, kind) in [
         ("/host/ticket.js", "text/javascript; charset=utf-8"),
+        ("/host/stream.js", "text/javascript; charset=utf-8"),
         ("/host/ticket.css", "text/css; charset=utf-8"),
         ("/host/chat.css", "text/css; charset=utf-8"),
         ("/host/theme.css", "text/css; charset=utf-8"),

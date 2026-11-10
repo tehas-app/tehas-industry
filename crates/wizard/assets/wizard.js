@@ -949,37 +949,19 @@
     }
   }
 
-  async function readStream(body, ctl) {
-    const reader = body.getReader();
-    const dec = new TextDecoder();
-    let buf = "";
-    try {
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) return "ended";
-        buf += dec.decode(value, { stream: true });
-        let nl;
-        while ((nl = buf.indexOf("\n")) >= 0) {
-          const text = buf.slice(0, nl).trim();
-          buf = buf.slice(nl + 1);
-          if (!text) continue;
-          let frame;
-          try {
-            frame = JSON.parse(text);
-          } catch (_) {
-            continue;
-          }
-          if (S.stream !== ctl) return "stop";
-          const end = onFrame(frame);
-          if (end) {
-            reader.cancel().catch(() => {});
-            return end;
-          }
-        }
+  // The draft's stream is lines of JSON, read by stream.js.
+  function readStream(body, ctl) {
+    return Stream.read(body, "\n", () => S.stream === ctl, (line) => {
+      const text = line.trim();
+      if (!text) return null;
+      let frame;
+      try {
+        frame = JSON.parse(text);
+      } catch (_) {
+        return null;
       }
-    } catch (_) {
-      return ctl.signal.aborted ? "stop" : "ended";
-    }
+      return onFrame(frame);
+    });
   }
 
   function onFrame(f) {
