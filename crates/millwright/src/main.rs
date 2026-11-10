@@ -35,6 +35,7 @@ use millwright::reserved;
 use millwright::stale;
 use millwright::sweep;
 use millwright::takeover::{self, Request, Ssh};
+use web_kit::now;
 
 const USAGE: &str = "usage: industry-millwright factory <verb> [args]
        industry-millwright overlap --repo OWNER/NAME <issue>
@@ -583,13 +584,6 @@ fn release_verb(r: &Release) -> ExitCode {
         today,
     };
     ExitCode::from(release::run(&r.args, &gh, &MwMem(r.mem.clone()), &mut io))
-}
-
-fn now() -> i64 {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    i64::try_from(secs).unwrap_or(i64::MAX)
 }
 
 fn stale_verb(s: &Stale) -> ExitCode {

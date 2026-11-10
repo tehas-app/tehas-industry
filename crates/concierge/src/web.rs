@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
@@ -22,6 +22,7 @@ use settings::ConciergeFactory;
 use tokio::net::TcpListener;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
 use tokio::time::Instant;
+use web_kit::{error, json, reply};
 
 use crate::config::Config;
 use crate::draft;
@@ -102,11 +103,7 @@ pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
 type Out = Full<Bytes>;
 
 pub fn wall_clock() -> Clock {
-    Arc::new(|| {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-    })
+    Arc::new(web_kit::now)
 }
 
 /// What the spec fixes. The tests shorten them.
@@ -270,22 +267,6 @@ struct Taken {
     seat: OwnedSemaphorePermit,
 }
 
-fn answer(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Response<Out> {
-    let mut r = Response::new(Full::new(body.into()));
-    *r.status_mut() = status;
-    r.headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
-    r
-}
-
-fn json_answer(status: StatusCode, v: &Value) -> Response<Out> {
-    answer(status, "application/json", v.to_string())
-}
-
-fn error(status: StatusCode, words: &str) -> Response<Out> {
-    json_answer(status, &json!({ "error": words }))
-}
-
 fn not_found() -> Response<Out> {
     error(StatusCode::NOT_FOUND, NOT_FOUND)
 }
@@ -306,7 +287,7 @@ fn refusal(r: Refusal) -> Response<Out> {
         Refusal::Closed | Refusal::ReadOnly => StatusCode::FORBIDDEN,
         _ => StatusCode::TOO_MANY_REQUESTS,
     };
-    json_answer(status, &json!({"refused": r.word(), "text": r.text()}))
+    json(status, &json!({"refused": r.word(), "text": r.text()}))
 }
 
 /// What every answer carries. A page and an asset set their own policy and
@@ -367,24 +348,12 @@ fn address_of(headers: &HeaderMap, name: &str) -> String {
         .map_or_else(|| UNKNOWN.to_owned(), counted)
 }
 
-fn escaped(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
-}
-
 fn is_json(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.split(';').next())
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"))
-}
-
-fn bearer(value: &HeaderValue) -> Option<&str> {
-    value.to_str().ok()?.strip_prefix("Bearer ")
 }
 
 fn message_text(body: &[u8]) -> Option<String> {
@@ -513,7 +482,7 @@ where
         let get = req.method() == Method::GET;
         let post = req.method() == Method::POST;
         let mut r = match parts.as_slice() {
-            ["", "health"] if get => answer(StatusCode::OK, TEXT, "ok"),
+            ["", "health"] if get => reply(StatusCode::OK, TEXT, "ok"),
             ["", "assets", file] if get => self.asset(file),
             ["", "f", project] if get => self.page(project),
             ["", "f", project, "messages"] if post => self.message(project, req, by).await,
@@ -527,13 +496,13 @@ where
     /// A fixed list, so no path from a request reaches a file.
     fn asset(&self, file: &str) -> Response<Out> {
         let mut r = match file {
-            "theme.css" => answer(StatusCode::OK, CSS, self.theme.clone()),
-            "concierge.css" => answer(StatusCode::OK, CSS, STYLE),
-            "concierge.js" => answer(StatusCode::OK, JS, SCRIPT),
-            "kit.js" => answer(StatusCode::OK, JS, KIT),
-            "IBMPlex-OFL.txt" => answer(StatusCode::OK, TEXT, FONT_LICENCE),
+            "theme.css" => reply(StatusCode::OK, CSS, self.theme.clone()),
+            "concierge.css" => reply(StatusCode::OK, CSS, STYLE),
+            "concierge.js" => reply(StatusCode::OK, JS, SCRIPT),
+            "kit.js" => reply(StatusCode::OK, JS, KIT),
+            "IBMPlex-OFL.txt" => reply(StatusCode::OK, TEXT, FONT_LICENCE),
             _ => match FONTS.iter().find(|(name, _)| *name == file) {
-                Some((_, bytes)) => answer(StatusCode::OK, "font/woff2", *bytes),
+                Some((_, bytes)) => reply(StatusCode::OK, "font/woff2", *bytes),
                 None => return not_found(),
             },
         };
@@ -558,12 +527,12 @@ where
         // Settings, checked by `config::load`, escaped all the same: this is
         // the one place text goes into HTML.
         let body = PAGE
-            .replace("{project}", &escaped(project))
-            .replace("{repo}", &escaped(&factory.repo))
+            .replace("{project}", &web_kit::escape(project))
+            .replace("{repo}", &web_kit::escape(&factory.repo))
             .replace("{open}", if open { "true" } else { "false" })
             .replace("{hidden}", if open { "" } else { " hidden" })
             .replace("{closed}", &closed);
-        let mut r = answer(StatusCode::OK, "text/html; charset=utf-8", body);
+        let mut r = reply(StatusCode::OK, "text/html; charset=utf-8", body);
         r.headers_mut().insert(header::CONTENT_SECURITY_POLICY, csp);
         r
     }
@@ -582,7 +551,7 @@ where
         let Some(value) = headers.get(header::AUTHORIZATION) else {
             return Ok(None);
         };
-        let hash = Secret::hash(bearer(value).ok_or(Barred::Stranger)?);
+        let hash = Secret::hash(web_kit::bearer_value(value).ok_or(Barred::Stranger)?);
         match self.store.conversation(project, &hash)? {
             Some(c) => Ok(Some(c)),
             None if self.store.secret_is_known(&hash)? => Err(Barred::OtherFactory),
@@ -731,7 +700,7 @@ where
                 }
                 self.log(&format!("{project} message"));
                 self.start_turn(project, taken, now);
-                json_answer(StatusCode::ACCEPTED, &v)
+                json(StatusCode::ACCEPTED, &v)
             }
             Err(Stop::Refused(r)) => self.refuse(project, day, r),
             Err(Stop::StoreFull) => {
@@ -877,7 +846,7 @@ where
         } else {
             "open"
         };
-        json_answer(
+        json(
             StatusCode::OK,
             &json!({"lines": lines, "thinking": thinking, "state": state}),
         )

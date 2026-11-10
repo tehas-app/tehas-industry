@@ -13,9 +13,7 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request};
-use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use serde_json::Value;
 
@@ -31,7 +29,7 @@ pub const TIMEOUT: Duration = Duration::from_secs(120);
 pub const ANSWER_MAX: usize = 1 << 20;
 
 pub struct Gateway {
-    client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
+    client: Client<web_kit::Https, Full<Bytes>>,
     url: String,
     key: String,
     model: String,
@@ -55,11 +53,7 @@ enum Error {
 impl Gateway {
     /// The gateway at `url`, pool `pool`, as the caller whose key is `key`.
     pub fn new(url: &str, pool: &str, key: String, model: &str) -> Gateway {
-        let https = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_webpki_roots()
-            .https_or_http()
-            .enable_http1()
-            .build();
+        let https = web_kit::https();
         Gateway {
             client: Client::builder(TokioExecutor::new()).build(https),
             url: format!("{}/{pool}/v1/chat/completions", url.trim_end_matches('/')),

@@ -14,10 +14,10 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use ring::digest::{SHA256, digest};
-use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Serialize;
 use serde_json::{Value, json};
+use web_kit::hex;
 
 use crate::limits::{ADDRESS_WINDOW_SECS, Count, Refusal};
 
@@ -109,16 +109,8 @@ fn sqlerr(e: rusqlite::Error) -> String {
     format!("store: {e}")
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 fn random() -> Result<[u8; 32], String> {
-    let mut bytes = [0; 32];
-    SystemRandom::new()
-        .fill(&mut bytes)
-        .map_err(|_| "store: no random bytes".to_owned())?;
-    Ok(bytes)
+    web_kit::random().map_err(|e| format!("store: {e}"))
 }
 
 fn sha256(parts: &[&[u8]]) -> [u8; 32] {

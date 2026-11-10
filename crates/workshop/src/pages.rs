@@ -251,20 +251,7 @@ pub fn host_asset(path: &str) -> Option<(&'static str, Bytes)> {
 }
 
 /// `s` as HTML text, safe in an element and in a quoted attribute.
-pub fn escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            c => out.push(c),
-        }
-    }
-    out
-}
+pub use web_kit::escape;
 
 /// A moment as a `<time>`, with how long ago it was: the one rendering the
 /// activity rows and the achievements cards share, so a page cannot hold two

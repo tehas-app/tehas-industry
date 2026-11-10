@@ -21,8 +21,6 @@ pub use hyper::Method;
 use hyper::Request;
 use hyper::header;
 pub use hyper::header::{AUTHORIZATION, HeaderMap, HeaderValue};
-use hyper_rustls::HttpsConnector;
-use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use serde_json::{Value, json};
 
@@ -78,7 +76,7 @@ pub enum Failure {
 /// was built for), and every answer bounded in time and size. It holds no
 /// credential; a request carries whatever its caller put on it.
 pub struct Http {
-    http: hyper_util::client::legacy::Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
+    http: hyper_util::client::legacy::Client<web_kit::Https, Full<Bytes>>,
     agent: &'static str,
 }
 
@@ -92,11 +90,7 @@ impl Http {
     /// `agent` is the program's name, sent as the user agent GitHub
     /// requires.
     pub fn new(agent: &'static str) -> Http {
-        let https = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_webpki_roots()
-            .https_or_http()
-            .enable_http1()
-            .build();
+        let https = web_kit::https();
         Http {
             http: hyper_util::client::legacy::Client::builder(TokioExecutor::new()).build(https),
             agent,
