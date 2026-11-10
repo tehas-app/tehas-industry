@@ -1,19 +1,29 @@
-//! `industry-millwright mem`: the millwright's memory, the verbs of `mw-mem`
-//! that have moved here (#850). `init`, `case` and `lesson` so far; the rest
-//! still run in the script, against the same file and tables.
+//! `industry-millwright mem`: the millwright's memory, every verb of `mw-mem`
+//! (#850). The script loads the factory's settings and hands its arguments
+//! here, against the same file and tables it kept.
 //!
 //! [`db`] holds the file and its tables, one module per verb group holds the
 //! verbs, and this one the settings they share and how a verb stops. Each
 //! verb keeps the script's arguments, output lines and exit codes: 0 done, 1
-//! a failed query or no such row, 64 a bad command, 78 a setting missing or
-//! malformed, said before anything is read or written.
+//! a failed query or no such row, 2 held (`hold free`), 64 a bad command, 78
+//! a setting missing or malformed, said before anything is read or written.
 
+pub mod ask;
+pub mod audit;
 pub mod case;
 pub mod db;
+pub mod hold;
 pub mod lesson;
+pub mod log;
+pub mod recall;
+pub mod stats;
+pub mod triage;
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
+
+use rusqlite::Connection;
+use rusqlite::types::Value;
 
 /// The verbs here, as `mw-mem`'s usage says them.
 pub const USAGE: &str = "Usage: MW_FACTORY=<name> mw-mem <command> [args]
@@ -53,50 +63,127 @@ pub const USAGE: &str = "Usage: MW_FACTORY=<name> mw-mem <command> [args]
                                           not only old ends with why
   lesson keep <id>                        reviewed and kept: off that list
                                           until it ages again
-The other commands are mw-mem's own: mw-mem with no command lists them.";
+  recall [signal] [words]                 the settings it read and where
+                                          from, the lessons in scope
+                                          (factory, trait, industry,
+                                          global) that hold under them, then
+                                          past cases and how each action ended
+  recall <issue>                          every case of the issue on this
+                                          factory, pending ones too
+  act <issue> <verb> <detail>             log a change you made (label,
+                                          body, block, comment, ...), one
+                                          short line; not checks or notes;
+                                          prints the row it recorded
+  ask add <issue> <question> [options]    a decision only the owner can make,
+                                          which holds the issue; prints its id.
+                                          options is the choices separated by
+                                          ' | ' - as few as a person can answer
+                                          and each a thing the pass can then do,
+                                          so the workshop offers them as buttons
+  ask open                                this factory's unanswered asks, one
+                                          a line: id, time, issue, question
+                                          and options, separated by a tab
+  ask stale                               those older than MW_STALE_HOURS
+  ask answer <id> <answer>                record the owner's answer
+  hold add <scope> <who> <lifts-when> <text>
+                                          a hold on the line: no ready, no
+                                          label or body change on what it
+                                          covers until it is lifted; prints
+                                          its id. scope: all (every factory
+                                          of the industry), factory (this
+                                          one), factory:<name>, or
+                                          issues:<n>[,<n>...] of this factory
+  hold lift <id> <who>                    lifted, by a person or by the
+                                          condition met (a pull request merged)
+  hold list [all]                         the live holds on this factory, or
+                                          every live hold of the industry, one
+                                          a line: id, time, scope, factory,
+                                          issues, who, lifts-when, text,
+                                          separated by a tab
+  hold free <issue>                       exits 0 when no live hold covers the
+                                          issue; 2 when one does, printed as in
+                                          list; any other exit is not read, so
+                                          held too
+  triage add <item> <verdict> <source> <filed-at> <planned> [security]
+                                          one backlog item's verdict
+                                          (millwright-triage); prints its id
+  triage apply <id> [ticket]              carried out, and the ticket it
+                                          became (tehas#931)
+  triage outcome <id> <shipped|dropped|merged> [note]
+  triage open                             items not ended yet
+  triage stats                            verdicts, sources, tickets, hours
+  audit next <target>                     the lens to audit next: none
+                                          running, oldest last run first;
+                                          exits 1 when every lens runs
+  audit start <target> <lens> <commit>    begin one; prints its id; exits 1
+                                          when that lens already runs
+  audit start <owner/name> patrol <copy-date>
+                                          the lock of a patrol (night
+                                          guard); exits 1 when one of that
+                                          repository already runs
+  audit end <id> <done|abandoned> [findings]
+  audit list [target]                     each lens: last run, running
+  observe <key> <value>                   a measurement worth comparing later
+  observed <key> [n]                      this factory's last n values of
+                                          key, newest first (default 1)
+  stats [--by-trait|--by-skills]          outcomes per signal and per
+                                          action; or per trait, industry-wide;
+                                          or per skills commit of this factory
+  widen                                   factory lessons that held in
+                                          another factory, with the traits
+                                          the two share
+  export [min-seen]                       lessons as markdown, to fold into
+                                          the skill (default: seen >= 2)";
 
-/// Why a verb stopped: its exit code and the line it says on stderr.
+/// Why a verb stopped: its exit code, the line it says on stderr, and what
+/// it still prints on standard output (`hold free`'s holds).
 #[derive(Debug, PartialEq, Eq)]
 pub struct Stop {
     pub code: u8,
     pub why: String,
+    pub out: String,
 }
 
 impl Stop {
+    fn new(code: u8, why: String) -> Stop {
+        Stop {
+            code,
+            why,
+            out: String::new(),
+        }
+    }
+
     /// A bad command: the usage, 64.
     pub fn usage() -> Stop {
-        Stop {
-            code: 64,
-            why: USAGE.into(),
-        }
+        Stop::new(64, USAGE.into())
     }
 
     /// A bad argument the message names, 64.
     pub fn bad(why: impl Into<String>) -> Stop {
-        Stop {
-            code: 64,
-            why: format!("millwright: {}", why.into()),
-        }
+        Stop::new(64, format!("millwright: {}", why.into()))
     }
 
     /// A setting missing or malformed, 78.
     pub fn setting(why: impl Into<String>) -> Stop {
-        Stop {
-            code: 78,
-            why: format!("millwright: {}", why.into()),
-        }
+        Stop::new(78, format!("millwright: {}", why.into()))
     }
 
     /// A query that failed, or found no row to change, 1.
     pub fn failed(why: impl Into<String>) -> Stop {
-        Stop {
-            code: 1,
-            why: format!("millwright: {}", why.into()),
-        }
+        Stop::new(1, format!("millwright: {}", why.into()))
     }
 
     pub fn sql(e: rusqlite::Error) -> Stop {
         Stop::failed(e.to_string())
+    }
+
+    /// Held: what holds it on standard output, 2.
+    pub fn held(out: String) -> Stop {
+        Stop {
+            code: 2,
+            why: String::new(),
+            out,
+        }
     }
 }
 
@@ -118,7 +205,16 @@ pub struct Settings {
     pub traits: Vec<String>,
     /// Each of [`LESSON_SETTINGS`] as `KEY=value` now, in that order.
     pub now: Vec<String>,
+    /// Each of them as `KEY=value (where it was read)`, as recall says it.
+    pub read_from: Vec<String>,
+    /// MW_STALE_HOURS, the window `ask stale` reads.
+    pub stale_hours: u32,
     pub memory: PathBuf,
+    /// Where each factory's settings file is, so a hold names only a
+    /// factory this machine has (MW_CONFIG_DIR).
+    pub config_dir: Option<PathBuf>,
+    /// The chat's store, whose shifts `stats --by-skills` counts.
+    pub chat_db: Option<PathBuf>,
     /// The skills commit the chat names (MW_SKILLS_COMMIT).
     pub skills_commit: Option<String>,
     /// The folder of the `mw-mem` that called, whose checkout's commit a
@@ -146,7 +242,12 @@ impl Settings {
                 "MW_TRAITS has a word outside traits/README.md: {w}"
             )));
         }
+        // MW_FROM_ENV is what `mw-mem` saw of these before it loaded the
+        // settings files, ` KEY=value` each: a value it did not see came
+        // from the files.
+        let from_env = format!("{} ", get("MW_FROM_ENV").unwrap_or_default());
         let mut now = Vec::new();
+        let mut read_from = Vec::new();
         for (key, default, allowed) in LESSON_SETTINGS {
             let v = set(key).unwrap_or_else(|| (*default).to_owned());
             if !allowed.contains(&v.as_str()) {
@@ -155,6 +256,14 @@ impl Settings {
                     allowed.join(" or ")
                 )));
             }
+            let from = if set(key).is_none() {
+                format!("unset, so {default}")
+            } else if from_env.contains(&format!(" {key}={v} ")) {
+                "the environment".to_owned()
+            } else {
+                "the factory's settings files".to_owned()
+            };
+            read_from.push(format!("{key}={v} ({from})"));
             now.push(format!("{key}={v}"));
         }
         let hours = set("MW_STALE_HOURS").unwrap_or_else(|| "12".into());
@@ -168,12 +277,19 @@ impl Settings {
             (None, Some(h)) => PathBuf::from(h).join(".local/share/millwright/memory.db"),
             (None, None) => return Err(Stop::setting("neither MW_MEMORY nor HOME is set")),
         };
+        let config_dir = set("MW_CONFIG_DIR")
+            .map(PathBuf::from)
+            .or_else(|| set("HOME").map(|h| PathBuf::from(h).join(".config/millwright")));
         Ok(Settings {
             industry,
             factory,
             traits,
             now,
+            read_from,
+            stale_hours: hours.parse().unwrap_or(12),
             memory,
+            config_dir,
+            chat_db: set("MW_CHAT_DB").map(PathBuf::from),
             skills_commit: set("MW_SKILLS_COMMIT"),
             scripts_dir: set("MW_SCRIPTS_DIR").map(PathBuf::from),
         })
@@ -232,10 +348,55 @@ fn digits(v: &str) -> Option<i64> {
     v.parse().ok()
 }
 
+/// A cell as `sqlite3` prints it: NULL as nothing, a real with its point.
+pub fn cell(v: Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::Integer(n) => n.to_string(),
+        Value::Real(f) if f.fract() == 0.0 && f.abs() < 1e15 => format!("{f:.1}"),
+        Value::Real(f) => f.to_string(),
+        Value::Text(t) => t,
+        Value::Blob(b) => String::from_utf8_lossy(&b).into_owned(),
+    }
+}
+
+/// Every row of a query, each cell as [`cell`] reads it.
+pub fn rows(
+    db: &Connection,
+    sql: &str,
+    p: impl rusqlite::Params,
+) -> Result<Vec<Vec<String>>, Stop> {
+    let mut q = db.prepare(sql).map_err(Stop::sql)?;
+    let n = q.column_count();
+    q.query_map(p, |r| {
+        (0..n)
+            .map(|i| r.get::<_, Value>(i).map(cell))
+            .collect::<Result<Vec<_>, _>>()
+    })
+    .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+    .map_err(Stop::sql)
+}
+
+/// Rows a line each, their cells `sep` apart, as `sqlite3 -separator` prints
+/// them.
+pub fn lines(rows: &[Vec<String>], sep: &str) -> String {
+    rows.iter().map(|r| format!("{}\n", r.join(sep))).collect()
+}
+
 /// Rows as `sqlite3 -header -column` prints them: each column as wide as its
 /// widest cell or header, two spaces apart, a line of dashes under the
 /// header. No rows prints nothing.
 pub fn columns(header: &[&str], rows: &[Vec<String>]) -> String {
+    table(header, rows, true)
+}
+
+/// Rows as `sqlite3 -column` prints them without `-header`: the columns as
+/// wide as with it, since the header still counts, but not printed.
+pub fn columns_bare(header: &[&str], rows: &[Vec<String>]) -> String {
+    table(header, rows, false)
+}
+
+fn table(header: &[&str], rows: &[Vec<String>], show: bool) -> String {
     if rows.is_empty() {
         return String::new();
     }
@@ -258,9 +419,12 @@ pub fn columns(header: &[&str], rows: &[Vec<String>]) -> String {
         s.push('\n');
         s
     };
-    let mut out = line(header.to_vec());
-    let dashes: Vec<String> = widths.iter().map(|w| "-".repeat(*w)).collect();
-    out.push_str(&line(dashes.iter().map(String::as_str).collect()));
+    let mut out = String::new();
+    if show {
+        out.push_str(&line(header.to_vec()));
+        let dashes: Vec<String> = widths.iter().map(|w| "-".repeat(*w)).collect();
+        out.push_str(&line(dashes.iter().map(String::as_str).collect()));
+    }
     for r in rows {
         out.push_str(&line(r.iter().map(String::as_str).collect()));
     }
@@ -276,22 +440,82 @@ pub fn run(args: &[String], settings: &Settings) -> Result<String, Stop> {
     // Every argument is checked before the memory is opened, so a refused
     // command changes nothing.
     let verb = match verb.as_str() {
-        "init" => None,
-        "case" => Some(Verb::Case(case::parse(rest)?)),
-        "lesson" => Some(Verb::Lesson(lesson::parse(rest)?)),
+        "init" => Verb::Init,
+        "case" => Verb::Case(case::parse(rest)?),
+        "lesson" => Verb::Lesson(lesson::parse(rest)?),
+        "recall" => Verb::Recall(recall::parse(rest)),
+        "export" => Verb::Export(recall::parse_export(rest)?),
+        "ask" => Verb::Ask(ask::parse(rest)?),
+        "hold" => Verb::Hold(hold::parse(rest, settings)?),
+        "triage" => Verb::Triage(triage::parse(rest)?),
+        "audit" => Verb::Audit(audit::parse(rest)?),
+        "act" | "observe" | "observed" => Verb::Log(log::parse(verb, rest)?),
+        "stats" => Verb::Stats(stats::parse(rest)?),
+        "widen" => Verb::Widen,
         _ => return Err(Stop::usage()),
     };
     let db = db::open(&settings.memory)?;
     match verb {
-        None => Ok(String::new()),
-        Some(Verb::Case(c)) => case::run(&db, settings, c),
-        Some(Verb::Lesson(l)) => lesson::run(&db, settings, l),
+        Verb::Init => Ok(String::new()),
+        Verb::Case(c) => case::run(&db, settings, c),
+        Verb::Lesson(l) => lesson::run(&db, settings, l),
+        Verb::Recall(r) => recall::run(&db, settings, &r),
+        Verb::Export(min) => recall::export(&db, settings, min),
+        Verb::Ask(a) => ask::run(&db, settings, a),
+        Verb::Hold(h) => hold::run(&db, settings, h),
+        Verb::Triage(t) => triage::run(&db, settings, t),
+        Verb::Audit(a) => audit::run(&db, settings, a),
+        Verb::Log(l) => log::run(&db, settings, l),
+        Verb::Stats(s) => stats::run(&db, settings, s),
+        Verb::Widen => stats::widen(&db),
     }
 }
 
 enum Verb {
+    Init,
     Case(case::Case),
     Lesson(lesson::Lesson),
+    Recall(recall::Recall),
+    Export(i64),
+    Ask(ask::Ask),
+    Hold(hold::Hold),
+    Triage(triage::Triage),
+    Audit(audit::Audit),
+    Log(log::Log),
+    Stats(stats::Stats),
+    Widen,
+}
+
+/// The scope test, with ?1 the industry, ?2 the factory and ?3 its traits
+/// one space apart: a lesson applies here when it is global, of this
+/// industry, of this factory, or of a trait this factory has.
+pub const IN_SCOPE: &str = "(scope = 'global' OR (scope = 'industry' AND industry = ?1)
+  OR (scope = 'factory' AND industry = ?1 AND factory = ?2)
+  OR (scope = 'trait' AND instr(' ' || ?3 || ' ', ' ' || trait || ' ') > 0))";
+
+/// A lesson's scope as `lesson add` takes it.
+pub const SCOPE_NAME: &str = "CASE scope WHEN 'trait' THEN 'trait:' || trait ELSE scope END";
+
+/// Whether a lesson holds under the settings now, with the values of
+/// [`LESSON_SETTINGS`] as `KEY=value` from parameter `?first` on: one written
+/// under another value does not.
+pub fn holds_now(first: usize) -> String {
+    let now_in = (0..LESSON_SETTINGS.len())
+        .map(|i| format!("?{}", first + i))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("(setting IS NULL OR setting IN ({now_in}))")
+}
+
+/// The parameters [`IN_SCOPE`] and [`holds_now`] (from ?4) read.
+pub fn scope_params(s: &Settings) -> Vec<Value> {
+    let mut v: Vec<Value> = vec![
+        s.industry.clone().into(),
+        s.factory.clone().into(),
+        s.case_traits().into(),
+    ];
+    v.extend(s.now.iter().cloned().map(Value::from));
+    v
 }
 
 #[cfg(test)]

@@ -13,8 +13,8 @@
 //! `file-issue` files findings in the backlog and reads it, for
 //! `scripts/file-issue`. `release` reads and edits a release's tracking
 //! issue through `gh`, for `scripts/release`.
-//! `mem` is the millwright's memory, the verbs of `mw-mem` that have moved
-//! here, run by that script as a shim.
+//! `mem` is the millwright's memory, every verb of `mw-mem`, run by that
+//! script as a shim.
 
 use std::io::Read;
 use std::process::ExitCode;
@@ -42,7 +42,7 @@ const USAGE: &str = "usage: industry-millwright factory <verb> [args]
        industry-millwright merges --repo OWNER/NAME --login FACTORY-LOGIN --hours H
        industry-millwright held --repo OWNER/NAME <issue>
        industry-millwright approvals --repo OWNER/NAME --record FILE
-       industry-millwright mem <init|case|lesson> [args]
+       industry-millwright mem <command> [args]
        industry-millwright reserved list|is|add|drop|why [args]
        industry-millwright file-issue <verb> [args]
        industry-millwright release --repo OWNER/NAME --mw-mem PATH <verb> <tracker> [args]
@@ -144,13 +144,13 @@ const USAGE: &str = "usage: industry-millwright factory <verb> [args]
         did not read, 64 bad argument, 78 FILE does not read or could not
         be written
   mem      the millwright's memory, as `mw-mem` runs it after loading the
-           factory's settings: init, case and lesson, with mw-mem's
-           arguments, output and exit codes (`industry-millwright mem` with
-           no command lists them). MW_INDUSTRY and MW_FACTORY name the
-           factory, MW_MEMORY the file ($HOME/.local/share/millwright/
-           memory.db unset).
-  exit: 0 done, 1 a failed query or no such row, 64 bad command, 78 a
-        setting missing or malformed
+           factory's settings: every verb of mw-mem, with its arguments,
+           output and exit codes (`industry-millwright mem` with no command
+           lists them). MW_INDUSTRY and MW_FACTORY name the factory,
+           MW_MEMORY the file ($HOME/.local/share/millwright/memory.db
+           unset).
+  exit: 0 done, 1 a failed query or no such row, 2 held (hold free), 64
+        bad command, 78 a setting missing or malformed
   reserved  scripts/reserved: the issues the millwright leaves alone, from
            MW_RESERVED as scripts/mw-env.sh loaded it, and a person's hold
            as held reads it. `reserved` alone prints its own usage.
@@ -451,7 +451,10 @@ fn mem_verb(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(stop) => {
-            eprintln!("{}", stop.why);
+            print!("{}", stop.out);
+            if !stop.why.is_empty() {
+                eprintln!("{}", stop.why);
+            }
             ExitCode::from(stop.code)
         }
     }
