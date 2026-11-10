@@ -784,9 +784,9 @@ async fn serve(s: Serve) -> ExitCode {
             project,
             tickets,
         } = ready;
-        // The App's own touches do not keep a ticket from going stale.
-        spec.env
-            .push(("MW_MILLWRIGHT_LOGIN".to_owned(), login.clone()));
+        // The App's own touches do not keep a ticket from going stale, and
+        // the factory's bot is the same app.
+        spec.env.extend(session::app_logins(&login));
         c.markers.insert(login.clone());
         let started = Arc::new(Session::start(
             spec,

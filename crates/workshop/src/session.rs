@@ -137,16 +137,15 @@ pub struct Reach {
     pub gh_config_dir: PathBuf,
 }
 
-/// `MW_FACTORY_LOGIN` for a factory, when its `instance.env` names its bot.
-/// Unset, the skill reads it from the factory's `millwright.env`, or the verbs
-/// that need it stop.
-fn bot_login(instance_env: &Path) -> Option<String> {
-    login_in(instance_env, "TEHAS_BOT_LOGIN")
-}
-
-fn login_in(instance_env: &Path, var: &str) -> Option<String> {
-    let text = std::fs::read_to_string(instance_env).ok()?;
-    settings::env_value(&text, var).filter(|l| !l.is_empty())
+/// The logins pi is told once the workshop knows the app's (`GET /app`):
+/// `MW_MILLWRIGHT_LOGIN`, its own, and `MW_FACTORY_LOGIN`, the factory's bot.
+/// Both are the app's: tehas acts as it too, and a factory's `instance.env`
+/// no longer names a bot.
+pub fn app_logins(login: &str) -> [(String, String); 2] {
+    [
+        ("MW_MILLWRIGHT_LOGIN".to_owned(), login.to_owned()),
+        ("MW_FACTORY_LOGIN".to_owned(), login.to_owned()),
+    ]
 }
 
 /// Where the install puts pi's skills, under pi's home.
@@ -167,7 +166,7 @@ fn pi_agent_dir() -> PathBuf {
 /// names the files that hold secrets and holds none: anything here can be
 /// printed by pi's tools.
 pub fn pi_env(factory: &str, reach: &Reach) -> Vec<(String, String)> {
-    let mut env = vec![
+    vec![
         ("MW_FACTORY".to_string(), factory.to_string()),
         ("MW_REACH".to_string(), "mcp".to_string()),
         ("MW_GRANT".to_string(), "millwright".to_string()),
@@ -186,11 +185,7 @@ pub fn pi_env(factory: &str, reach: &Reach) -> Vec<(String, String)> {
             "GH_CONFIG_DIR".to_string(),
             reach.gh_config_dir.display().to_string(),
         ),
-    ];
-    if let Some(login) = bot_login(&reach.instance_env) {
-        env.push(("MW_FACTORY_LOGIN".to_string(), login));
-    }
-    env
+    ]
 }
 
 /// A running session. Dropping it stops the session and its pi.

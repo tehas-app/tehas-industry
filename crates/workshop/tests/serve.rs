@@ -195,7 +195,7 @@ impl Setup {
         write_exe(
             &bin.join("pi"),
             &format!(
-                "#!/bin/sh\necho \"$INDUSTRY_WORKSHOP_LISTEN\" >'{log}/listen'\necho \"$MW_MILLWRIGHT_LOGIN\" >'{log}/login'\nFAKE_PI_LOG='{log}' exec '{}' \"$@\"\n",
+                "#!/bin/sh\necho \"$INDUSTRY_WORKSHOP_LISTEN\" >'{log}/listen'\necho \"$MW_MILLWRIGHT_LOGIN\" >'{log}/login'\necho \"$MW_FACTORY_LOGIN\" >'{log}/factory-login'\nFAKE_PI_LOG='{log}' exec '{}' \"$@\"\n",
                 fake_pi.display(),
                 log = self.d.0.join("log").display(),
             ),
@@ -570,6 +570,9 @@ async fn serves_a_factory_end_to_end() {
     // Its own login is the App's, as GitHub says who the App is.
     let login = std::fs::read_to_string(s.d.0.join("log/login")).unwrap();
     assert_eq!(login.trim(), "acme-industry[bot]");
+    // The factory's bot is the same app.
+    let factory = std::fs::read_to_string(s.d.0.join("log/factory-login")).unwrap();
+    assert_eq!(factory.trim(), "acme-industry[bot]");
     let hosts = std::fs::read_to_string(s.d.0.join("state/gh/hosts.yml")).unwrap();
     assert!(hosts.contains(fake_github::TOKEN));
 }

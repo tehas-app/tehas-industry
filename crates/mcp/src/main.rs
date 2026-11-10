@@ -338,19 +338,6 @@ struct Millwright {
     engineer: bool,
 }
 
-/// The bot of a factory, from its `instance.env`: `TEHAS_BOT_LOGIN` for a
-/// factory that acts as a GitHub App, `TEHAS_LOGIN` for one that acts with a
-/// token. Read from the settings, so the verb asks GitHub for nothing. The
-/// App's login carries the `[bot]` REST gives it, which a login does not: the
-/// records take it off before they compare, as the rest of the family does.
-fn bot_of(dir: &std::path::Path) -> Option<String> {
-    let env = std::fs::read_to_string(dir.join("instance.env")).ok()?;
-    ["TEHAS_BOT_LOGIN", "TEHAS_LOGIN"]
-        .into_iter()
-        .filter_map(|name| settings::env_value(&env, name))
-        .find(|v| settings::is_login(settings::login_slug(v)))
-}
-
 /// Read the millwright settings from `MW_SETTINGS_DIR`, the directory that
 /// holds `industry.toml` and `factories/`. A missing or malformed setting
 /// stops the verb before it reads a record (rule 2).
@@ -371,18 +358,6 @@ fn millwright() -> Result<Millwright, String> {
         .millwright
         .ok_or_else(|| format!("{MISSING}industry.toml has no [millwright]"))
         .map_err(|p| format!("{MISSING}{p}"))?;
-    let factories: Vec<(String, String)> = m
-        .factories
-        .keys()
-        .map(|name| {
-            let bot = settings
-                .factories
-                .get(name)
-                .and_then(|f| bot_of(&f.dir))
-                .unwrap_or_default();
-            (name.clone(), bot)
-        })
-        .collect();
     // Millwright is the app, and the workshop that resolved the app's login
     // (GitHub's `GET /app`) gives it to pi as MW_MILLWRIGHT_LOGIN. This verb
     // asks GitHub for nothing, so it reads that.
@@ -394,6 +369,15 @@ fn millwright() -> Result<Millwright, String> {
                 "{MISSING}MW_MILLWRIGHT_LOGIN is not set to the app's login (the workshop sets it)"
             )
         })?;
+    // Each factory's bot is the same app: tehas acts as it too, as the
+    // engineer reads it. A park is told from millwright's own comments by
+    // its marker, which the index reads into park_sig. The factories'
+    // `instance.env` no longer names a bot.
+    let factories: Vec<(String, String)> = m
+        .factories
+        .keys()
+        .map(|name| (name.clone(), login.clone()))
+        .collect();
     Ok(Millwright {
         db: db.unwrap_or(m.tickets),
         login,

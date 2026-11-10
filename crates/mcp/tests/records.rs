@@ -13,7 +13,9 @@ use testing::TestDir;
 const SIG: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 /// The settings directory of these tests: an `industry.toml` with one
-/// factory millwright decides for, and its `instance.env` naming the bot.
+/// factory millwright decides for, and its `instance.env` naming a bot of
+/// its own, as a factory did before it acted as the industry's app. The
+/// verbs no longer read it.
 /// `tickets.db` is written beside it by [`index`].
 fn settings_dir(name: &str) -> TestDir {
     settings_dir_as(name, "acme-bot")
@@ -351,7 +353,7 @@ fn rows(db: &Connection) {
             project: "acme-web",
             number: 7,
             id: 71,
-            author: "acme-bot",
+            author: MILLWRIGHT,
             at: "2026-10-07T02:00:00Z",
             body: &park(7),
             park_sig: Some(SIG),
@@ -578,7 +580,7 @@ fn the_inbox_is_what_is_left_to_a_person_across_the_allowed_factories() {
     assert_eq!(out[1]["title"], "Add the button");
     assert_eq!(out[1]["resolution"], "open, parked");
     // The last thing written on it is what a person reads first.
-    assert_eq!(out[1]["said"]["by"], "acme-bot");
+    assert_eq!(out[1]["said"]["by"], MILLWRIGHT);
     assert_eq!(out[1]["said"]["text"], "Parked at the gate.");
 }
 
@@ -730,10 +732,12 @@ fn a_login_of_other_case_or_the_app_form_is_still_the_same_account() {
     // the index.)
     for (author, park_author) in [
         // The control: both spelled as the settings do.
-        (MILLWRIGHT, "acme-bot"),
-        ("Acme-Millwright", "Acme-Bot"),
-        ("ACME-MILLWRIGHT", "ACME-BOT"),
-        ("acme-millwright[bot]", "acme-bot[bot]"),
+        // The factory's bot is the same app, so its parks are spelled as
+        // freely as millwright's decisions.
+        (MILLWRIGHT, MILLWRIGHT),
+        ("Acme-Millwright", "ACME-millwright"),
+        ("ACME-MILLWRIGHT", "acme-millwright[bot]"),
+        ("acme-millwright[bot]", "Acme-Millwright"),
     ] {
         let out = ok(&records("login", &["millwright-decisions"], |db| {
             ticket(
@@ -788,10 +792,12 @@ fn a_login_of_other_case_or_the_app_form_is_still_the_same_account() {
 }
 
 #[test]
-fn a_bot_of_the_app_form_is_the_same_account_as_the_token_login() {
-    // A factory that acts as a GitHub App names `TEHAS_BOT_LOGIN`, which REST
-    // spells `<slug>[bot]`, while GraphQL gives the bare slug: the park is
-    // the same bot either way.
+fn the_factorys_bot_is_the_app_whatever_its_instance_env_names() {
+    // tehas acts as the industry's app, so its parks are the app's, which
+    // the workshop names in MW_MILLWRIGHT_LOGIN. A bot an old instance.env
+    // still names is no one's: its park neither ends the decision nor
+    // gives the sig.
+    let other = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
     let out = ok(&records_as(
         "appbot",
         MILLWRIGHT,
@@ -835,6 +841,17 @@ fn a_bot_of_the_app_form_is_the_same_account_as_the_token_login() {
                     71,
                     "acme-bot",
                     "2026-10-07T02:00:00Z",
+                    Some(other),
+                ),
+            );
+            comment(
+                db,
+                park_by(
+                    "acme-web",
+                    7,
+                    72,
+                    "acme-millwright[bot]",
+                    "2026-10-07T03:00:00Z",
                     Some(SIG),
                 ),
             );
@@ -891,7 +908,7 @@ fn the_sig_printed_is_the_park_that_ended_the_decision() {
                 "acme-web",
                 7,
                 71,
-                "acme-bot",
+                MILLWRIGHT,
                 "2026-10-07T02:00:00Z",
                 Some(SIG),
             ),
@@ -904,7 +921,7 @@ fn the_sig_printed_is_the_park_that_ended_the_decision() {
                     "acme-web",
                     7,
                     72,
-                    "acme-bot",
+                    MILLWRIGHT,
                     "2026-10-07T03:00:00Z",
                     "Still waiting on the person.",
                 )
