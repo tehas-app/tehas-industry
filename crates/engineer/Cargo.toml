@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 github-app = { path = "../github-app" }
+github-client = { path = "../github-client" }
 mcp = { path = "../mcp" }
 model-client = { path = "../model-client" }
 queue = { path = "../queue" }
@@ -23,8 +24,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 settings = { path = "../settings" }
 tokio = { version = "1", features = ["macros", "rt", "time"] }
-# The App's GitHub client and the secret files, as the workshop reads them.
-workshop = { path = "../workshop" }
 
 [dev-dependencies]
 # The fakes of GitHub and of a factory's MCP server, shared with the

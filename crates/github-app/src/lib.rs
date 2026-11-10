@@ -2,8 +2,9 @@
 //! signs, the way tehas's `lib/github-app.sh` signs one (tehas
 //! `docs/specs/2026-10-24-github-app.md`, "How a token is made"), and the
 //! names industry's secrets keep an app under. GitHub trades the token for
-//! one of an installation that lasts an hour; how that request is sent is the
-//! caller's.
+//! one of an installation that lasts an hour: this names the request and
+//! reads the answer, the one mint every caller shares; how the request is
+//! sent is the caller's (`github-client` over HTTPS, or `curl`).
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -131,4 +132,77 @@ pub fn now() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or_default()
+}
+
+/// The path, under GitHub's API root, an app's JSON Web Token is posted to
+/// for a token of `installation`.
+pub fn access_tokens_path(installation: u64) -> String {
+    format!("/app/installations/{installation}/access_tokens")
+}
+
+/// A token of an installation, as GitHub's answer gave it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct InstallationToken {
+    pub value: String,
+    /// GitHub's `expires_at`, as it wrote it, when it wrote one.
+    pub expires_at: Option<String>,
+}
+
+// The token is left out, so a log line of one does not hold it (rule 5).
+impl std::fmt::Debug for InstallationToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InstallationToken")
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+impl InstallationToken {
+    /// When the token expires, in seconds since the epoch.
+    pub fn expires(&self) -> Result<u64, String> {
+        self.expires_at
+            .as_deref()
+            .and_then(epoch_of)
+            .ok_or_else(|| "GitHub's answer does not say when the token expires".to_owned())
+    }
+}
+
+/// The token in GitHub's answer to a post to [`access_tokens_path`]. A token
+/// that is empty or holds anything but visible ASCII is none: it goes into a
+/// header. No error holds the answer, so none can carry a token.
+pub fn installation_token(answer: &[u8]) -> Result<InstallationToken, String> {
+    let v: serde_json::Value = serde_json::from_slice(answer)
+        .map_err(|_| "GitHub's answer with the token could not be read".to_owned())?;
+    let value = v["token"]
+        .as_str()
+        .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic()))
+        .ok_or("GitHub's answer has no token")?
+        .to_owned();
+    Ok(InstallationToken {
+        value,
+        expires_at: v["expires_at"].as_str().map(str::to_owned),
+    })
+}
+
+/// Seconds since the epoch of a GitHub time, `YYYY-MM-DDTHH:MM:SSZ`.
+pub fn epoch_of(t: &str) -> Option<u64> {
+    let b = t.as_bytes();
+    if b.len() != 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[19] != b'Z' {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| t.get(r)?.parse::<i64>().ok();
+    let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (hh, mm, ss) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || hh > 23 || mm > 59 || ss > 60 {
+        return None;
+    }
+    // Days from the civil date, by Howard Hinnant's algorithm.
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    u64::try_from(days * 86_400 + hh * 3600 + mm * 60 + ss).ok()
 }

@@ -215,17 +215,13 @@ impl Drop for Open {
 /// writer replaces would be lost to it, so that is refused.
 pub fn path(records: &Path) -> Result<PathBuf, String> {
     let live = records.with_file_name(FILE);
-    if records == live || records == temporary(&live) {
+    if records == live {
         return Err(format!(
             "{} is the name of the in-flight file",
             records.display()
         ));
     }
     Ok(live)
-}
-
-fn temporary(live: &Path) -> PathBuf {
-    live.with_extension("json.tmp")
 }
 
 #[derive(Serialize)]
@@ -248,9 +244,10 @@ pub fn render(at: DateTime<Utc>, rows: &[Row], seconds: &Seconds) -> String {
 /// Write `text` to a temporary file and rename it over `path`, so a reader
 /// never sees half of one.
 pub async fn write_once(path: &Path, text: &str) -> io::Result<()> {
-    let tmp = temporary(path);
-    tokio::fs::write(&tmp, text).await?;
-    tokio::fs::rename(&tmp, path).await
+    let (path, text) = (path.to_owned(), text.to_owned());
+    tokio::task::spawn_blocking(move || settings::write_atomic(&path, text.as_bytes(), 0o666))
+        .await
+        .map_err(io::Error::other)?
 }
 
 /// Write what is in flight to `path` every `every`, for ever. This task alone

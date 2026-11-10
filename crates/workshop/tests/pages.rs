@@ -153,7 +153,7 @@ async fn chat_page_is_served() {
     assert_eq!(page.cache, "no-cache");
     let html = page.text();
     for want in [
-        "<script src=\"/chat.js\"",
+        "<script src=\"/kit.js\"></script>\n<script src=\"/markdown.js\"></script>\n<script src=\"/chat.js\"",
         "href=\"/theme.css\"",
         "href=\"/chat.css\"",
         "<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">",
@@ -1796,4 +1796,32 @@ fn every_disk_step_off_is_no_banner() {
     d["pause"] = serde_json::json!("off");
     assert_eq!(disk_banner(d), None);
     assert_eq!(disk_banner(serde_json::Value::Null), None);
+}
+
+#[test]
+fn no_rule_waits_on_a_mode_nothing_sets() {
+    // tehas's theme keys its dark set on `data-mode`, set by a mode button on
+    // its business page. No page here has that button, so a rule on the mode
+    // would never apply: it comes back only with the code that sets it.
+    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let mut sets = false;
+    let mut rules = Vec::new();
+    for entry in std::fs::read_dir(&assets).unwrap() {
+        let path = entry.unwrap().path();
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            continue;
+        };
+        let text = std::fs::read_to_string(&path).unwrap();
+        match ext {
+            "css" if text.contains("[data-mode") => rules.push(path),
+            "js" | "html" if text.contains("data-mode") || text.contains("dataset.mode") => {
+                sets = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        sets || rules.is_empty(),
+        "rules on data-mode nothing sets: {rules:?}"
+    );
 }

@@ -1474,8 +1474,6 @@ pub fn load(dir: &Path) -> Result<Option<Finding>, String> {
 
 /// Write the finding whole, or not at all.
 pub fn save(dir: &Path, finding: &Finding) -> std::io::Result<()> {
-    let tmp = dir.join(format!("{FINDING}.tmp"));
     let text = serde_json::to_vec_pretty(finding).map_err(std::io::Error::other)?;
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, dir.join(FINDING))
+    settings::write_atomic(&dir.join(FINDING), &text, 0o666)
 }

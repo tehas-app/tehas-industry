@@ -67,6 +67,8 @@ const BROKEN: &str = "Something went wrong here. Please try again.";
 const PAGE: &str = include_str!("../assets/concierge.html");
 const STYLE: &str = include_str!("../assets/concierge.css");
 const SCRIPT: &str = include_str!("../assets/concierge.js");
+// The helpers every page script shares, kept with the workshop's assets.
+const KIT: &str = include_str!("../../workshop/assets/kit.js");
 // The chat's look, by path at build time: no Rust dependency on the chat.
 const THEME: &str = include_str!("../../workshop/assets/theme.css");
 const FONTS: [(&str, &[u8]); 4] = [
@@ -528,6 +530,7 @@ where
             "theme.css" => answer(StatusCode::OK, CSS, self.theme.clone()),
             "concierge.css" => answer(StatusCode::OK, CSS, STYLE),
             "concierge.js" => answer(StatusCode::OK, JS, SCRIPT),
+            "kit.js" => answer(StatusCode::OK, JS, KIT),
             "IBMPlex-OFL.txt" => answer(StatusCode::OK, TEXT, FONT_LICENCE),
             _ => match FONTS.iter().find(|(name, _)| *name == file) {
                 Some((_, bytes)) => answer(StatusCode::OK, "font/woff2", *bytes),

@@ -386,7 +386,6 @@ a.ach-issue:hover { text-decoration: underline; text-underline-offset: 2px; }
 /* Its own colour, not --stage-review: that is 4.16:1 on --surface-quiet in the
    light theme, under the 4.5:1 the card's text has to hold. */
 .ach-stale { display: block; color: #7a4a12; }
-:root[data-mode="dark"] .ach-stale { color: var(--stage-review); }
 /* The cards are from the last good poll: a fetch that answered the token panel
    but not the achievements block leaves the grid on screen, and it must not
    read as current. Set by landing.js, so no server render carries it and the
@@ -399,9 +398,6 @@ a.ach-issue:hover { text-decoration: underline; text-underline-offset: 2px; }
 .ach-silver { color: #3a3f38; }
 .ach-bronze { color: #7a3f22; }
 .ach-none-mark { color: var(--text-faint); }
-:root[data-mode="dark"] .ach-gold { color: #f0c674; }
-:root[data-mode="dark"] .ach-silver { color: #dfe3dc; }
-:root[data-mode="dark"] .ach-bronze { color: #eb9b8c; }
 
 @media (max-width: 900px) {
   .layout { grid-template-columns: minmax(0, 1fr); height: auto; padding: 14px 16px 24px; gap: 14px; }

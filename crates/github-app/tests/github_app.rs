@@ -116,3 +116,50 @@ fn industrys_own_app_is_both_ids_and_the_key() {
         assert!(e.contains(says), "{text:?}: {e}");
     }
 }
+
+#[test]
+fn the_mint_is_asked_at_the_installation_path() {
+    assert_eq!(
+        github_app::access_tokens_path(174742089),
+        "/app/installations/174742089/access_tokens"
+    );
+}
+
+#[test]
+fn the_token_and_its_expiry_are_read_from_the_answer() {
+    let t = github_app::installation_token(
+        br#"{"token":"ghs_one","expires_at":"2026-10-29T12:30:05Z"}"#,
+    )
+    .unwrap();
+    assert_eq!(t.value, "ghs_one");
+    assert_eq!(t.expires(), Ok(1_793_277_005));
+    assert!(!format!("{t:?}").contains("ghs_one"));
+
+    let bare = github_app::installation_token(br#"{"token":"ghs_one"}"#).unwrap();
+    assert_eq!(bare.expires_at, None);
+    assert!(bare.expires().is_err());
+}
+
+#[test]
+fn an_answer_without_a_good_token_is_refused() {
+    for answer in [
+        &b"not json"[..],
+        br#"{}"#,
+        br#"{"token":""}"#,
+        br#"{"token":"two words"}"#,
+        br#"{"token":7}"#,
+    ] {
+        let e = github_app::installation_token(answer).unwrap_err();
+        assert!(e.starts_with("GitHub's answer"), "{e}");
+    }
+}
+
+#[test]
+fn github_times_are_read() {
+    use github_app::epoch_of;
+    assert_eq!(epoch_of("1970-01-01T00:00:00Z"), Some(0));
+    assert_eq!(epoch_of("2026-10-29T12:30:05Z"), Some(1_793_277_005));
+    assert_eq!(epoch_of("2000-02-29T00:00:00Z"), Some(951_782_400));
+    assert_eq!(epoch_of("2026-10-29 12:30:05"), None);
+    assert_eq!(epoch_of("2026-13-01T00:00:00Z"), None);
+}

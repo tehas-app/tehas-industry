@@ -5,6 +5,8 @@
 "use strict";
 
 const path = require("path");
+// The page loads kit.js before chat.js; here it is a global the same way.
+global.Kit = require(path.join(__dirname, "..", "assets", "kit.js")).Kit;
 const { Chat } = require(path.join(__dirname, "..", "assets", "chat.js"));
 
 const C = "choices:";

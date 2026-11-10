@@ -2,23 +2,13 @@
 // never as HTML, so markup in the text is shown as text. Links go to http and
 // https only. The chat page draws replies with it and the ticket page its
 // logbook; `plain` lets a page turn plain text into nodes of its own, such as
-// a #N linked to that ticket's page.
+// a #N linked to that ticket's page. It builds with kit.js, loaded first.
 "use strict";
 
 const Markdown = (() => {
   let plain = (text) => [text];
 
-  function el(tag, props, ...kids) {
-    const e = document.createElement(tag);
-    for (const [k, v] of Object.entries(props || {})) {
-      if (v === null || v === undefined || v === false) continue;
-      if (k === "class") e.className = v;
-      else if (k === "text") e.textContent = v;
-      else e.setAttribute(k, v === true ? "" : String(v));
-    }
-    for (const kid of kids) if (kid !== null && kid !== undefined) e.append(kid);
-    return e;
-  }
+  const { el } = Kit;
 
   const INLINE = new RegExp(
     [

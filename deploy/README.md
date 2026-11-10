@@ -97,8 +97,7 @@ factory's own pages and `/mcp` on that name stay as they were. A factory only
 under `[concierge]` gets no `/host/*`.
 
 The host bridge is for the tailnet names only. A proxy that publishes a
-dashboard under a public name, `front` or one an operator runs, must keep
-pointing at the factory's port 8080 and never at its tailnet name. On 8080
+dashboard under a public name must keep pointing at the factory's port 8080 and never at its tailnet name. On 8080
 tehas answers 404 under `/host/`, so a public page links its tickets to
 GitHub and no ticket page is put in front of the internet.
 
