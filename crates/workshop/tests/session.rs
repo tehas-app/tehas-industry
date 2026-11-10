@@ -728,7 +728,7 @@ fn pi_env_names_the_factorys_login_when_instance_env_does() {
 }
 
 #[test]
-fn pi_env_names_the_millwrights_own_login_when_instance_env_does() {
+fn pi_env_does_not_name_the_millwrights_login_from_instance_env() {
     let d = dir();
     let reach = Reach {
         mcp_url: "https://acme-web.example.com/mcp".into(),
@@ -747,10 +747,8 @@ fn pi_env_names_the_millwrights_own_login_when_instance_env_does() {
         "TEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\n",
     )
     .unwrap();
-    assert_eq!(
-        own(pi_env(FACTORY, &reach)).as_deref(),
-        Some("acme-millwright[bot]")
-    );
+    // The login is the app's, which serve gets from GitHub and adds.
+    assert_eq!(own(pi_env(FACTORY, &reach)), None);
 }
 
 #[test]

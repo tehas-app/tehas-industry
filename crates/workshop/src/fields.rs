@@ -259,12 +259,13 @@ pub async fn keep(gh: &Gh, repo: &str, view: &View, next: &[u64]) -> Result<Repo
     let (owner, name) = github::split_repo(repo)?;
     let data = gh
         .graphql(
+            repo,
             json!({"query": OPTIONS_QUERY, "variables": {"owner": owner, "name": name}}),
             "issue options query",
         )
         .await?;
     let org = org(&data);
-    let token = gh.token().await?;
+    let token = gh.token_for(repo, None).await?;
     let issues = gh
         .connection(
             &token,
@@ -284,18 +285,19 @@ pub async fn keep(gh: &Gh, repo: &str, view: &View, next: &[u64]) -> Result<Repo
         no_priority: org.priority.is_none(),
     };
     for w in plan(&issues, view, next, &org) {
-        write(gh, &org, &w).await?;
+        write(gh, repo, &org, &w).await?;
         report.written.push(w.issue);
     }
     Ok(report)
 }
 
-async fn write(gh: &Gh, org: &Org, w: &Write) -> Result<(), String> {
+async fn write(gh: &Gh, repo: &str, org: &Org, w: &Write) -> Result<(), String> {
     let n = w.issue;
     if let Some(t) = &w.changes.issue_type
         && let Some(type_id) = org.types.get(t)
     {
         gh.graphql(
+            repo,
             json!({"query": TYPE_MUTATION, "variables": {"issue": w.id, "type": type_id}}),
             &format!("type of #{n}"),
         )
@@ -306,6 +308,7 @@ async fn write(gh: &Gh, org: &Org, w: &Write) -> Result<(), String> {
         && let Some(option) = options.get(p)
     {
         gh.graphql(
+            repo,
             json!({"query": PRIORITY_MUTATION,
                    "variables": {"issue": w.id, "field": field, "option": option}}),
             &format!("priority of #{n}"),
@@ -314,6 +317,7 @@ async fn write(gh: &Gh, org: &Org, w: &Write) -> Result<(), String> {
     }
     for blocking in &w.blocking {
         gh.graphql(
+            repo,
             json!({"query": BLOCKED_BY_MUTATION,
                    "variables": {"issue": w.id, "blocking": blocking}}),
             &format!("blocked by link of #{n}"),

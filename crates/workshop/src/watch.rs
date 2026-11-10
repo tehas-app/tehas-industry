@@ -236,11 +236,30 @@ pub async fn queue_pass(
 }
 
 /// Keeps pi's `gh` configuration in `dir` on a fresh installation token,
-/// and tells `scrub` each one before pi can read it.
-pub async fn keep_token(gh: Arc<Gh>, dir: PathBuf, scrub: Scrub) {
+/// scoped to what an agent may do over `repos` (`owner/name`), and tells
+/// `scrub` each one before pi can read it. The token is checked every
+/// `every`; [`Gh::token_for`] renews the scoped one, never a wider one.
+pub async fn keep_token(
+    gh: Arc<Gh>,
+    dir: PathBuf,
+    scrub: Scrub,
+    repos: Vec<String>,
+    every: Duration,
+) {
+    let Some(home) = repos.first().cloned() else {
+        eprintln!("industry-workshop: no factory repository to scope pi's token to");
+        return;
+    };
+    let scope = match github::split_repo(&home) {
+        Ok((owner, _)) => github::agent_scope(&repos, owner),
+        Err(e) => {
+            eprintln!("industry-workshop: {e}");
+            return;
+        }
+    };
     let mut written = String::new();
     loop {
-        match gh.token().await {
+        match gh.token_for(&home, Some(&scope)).await {
             Ok(t) if t != written => {
                 scrub.rotate(&t);
                 match github::write_gh_config(&dir, &t) {
@@ -251,7 +270,7 @@ pub async fn keep_token(gh: Arc<Gh>, dir: PathBuf, scrub: Scrub) {
             Ok(_) => {}
             Err(e) => eprintln!("industry-workshop: the App's token: {e}"),
         }
-        tokio::time::sleep(TOKEN_EVERY).await;
+        tokio::time::sleep(every).await;
     }
 }
 

@@ -72,6 +72,8 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
   MW_MCP_KEY_FILE  a file that holds the key
   MW_SETTINGS_DIR  a directory holding industry.toml, for the two millwright
                    verbs: the index, millwright's login and the factories
+  MW_MILLWRIGHT_LOGIN  the app's login (<slug>[bot]), for the two millwright
+                   verbs; the workshop sets it in pi's environment
   MW_TICKETS_DB    millwright's tickets index, for the two millwright verbs,
                    when MW_SETTINGS_DIR does not say where it is
   MW_ENGINEER_DB   the engineer's store, for failing-scores, when it is not
@@ -381,16 +383,16 @@ fn millwright() -> Result<Millwright, String> {
             (name.clone(), bot)
         })
         .collect();
-    // Millwright's login, as its factories' instance.env still name it (the
-    // app's looked-up login replaces this).
-    let login = m
-        .factories
-        .keys()
-        .filter_map(|name| settings.factories.get(name))
-        .filter_map(|f| std::fs::read_to_string(f.dir.join("instance.env")).ok())
-        .find_map(|env| settings::env_value(&env, "TEHAS_MILLWRIGHT_LOGIN"))
+    // Millwright is the app, and the workshop that resolved the app's login
+    // (GitHub's `GET /app`) gives it to pi as MW_MILLWRIGHT_LOGIN. This verb
+    // asks GitHub for nothing, so it reads that.
+    let login = std::env::var("MW_MILLWRIGHT_LOGIN")
+        .ok()
+        .filter(|l| settings::is_login(settings::login_slug(l)))
         .ok_or_else(|| {
-            format!("{MISSING}no factory's instance.env names millwright's login (TEHAS_MILLWRIGHT_LOGIN)")
+            format!(
+                "{MISSING}MW_MILLWRIGHT_LOGIN is not set to the app's login (the workshop sets it)"
+            )
         })?;
     Ok(Millwright {
         db: db.unwrap_or(m.tickets),

@@ -34,7 +34,6 @@ pub fn factory_config(
     instance_env: &str,
     millwright_env: &str,
     lanes: u32,
-    login: &str,
 ) -> Result<FactoryConfig, Vec<String>> {
     let mut problems = Vec::new();
     let repo = env_value(instance_env, "TEHAS_REPO").unwrap_or_default();
@@ -43,12 +42,11 @@ pub fn factory_config(
             "instance.env: TEHAS_REPO {repo:?} is not owner/name"
         ));
     }
-    let mut markers: BTreeSet<String> = env_value(instance_env, "TEHAS_ALLOWED_LABELERS")
+    let markers: BTreeSet<String> = env_value(instance_env, "TEHAS_ALLOWED_LABELERS")
         .unwrap_or_default()
         .split_whitespace()
         .map(str::to_owned)
         .collect();
-    markers.insert(login.to_owned());
     let reserved = reserved(&env_value(millwright_env, "MW_RESERVED").unwrap_or_default())
         .unwrap_or_else(|e| {
             problems.push(format!("millwright.env: {e}"));

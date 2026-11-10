@@ -16,13 +16,13 @@ const SIG: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 /// factory millwright decides for, and its `instance.env` naming the bot.
 /// `tickets.db` is written beside it by [`index`].
 fn settings_dir(name: &str) -> TestDir {
-    settings_dir_as(name, MILLWRIGHT, "acme-bot")
+    settings_dir_as(name, "acme-bot")
 }
 
-/// The same settings, with millwright's login spelled `spelling` and its
-/// factory's bot spelled `bot`: a person types these into the settings and
-/// GitHub wrote the index, so the two may differ in case or in `[bot]`.
-fn settings_dir_as(name: &str, spelling: &str, bot: &str) -> TestDir {
+/// The same settings, with the factory's bot spelled `bot`: a person types it
+/// into the settings and GitHub wrote the index, so the two may differ in case
+/// or in `[bot]`.
+fn settings_dir_as(name: &str, bot: &str) -> TestDir {
     let dir = TestDir::new(&format!("industry-mcp-records-{name}"));
     let factory = dir.join("factories/acme-web");
     std::fs::create_dir_all(&factory).unwrap();
@@ -64,7 +64,6 @@ factories = ["acme-web"]
         format!(
             "TEHAS_REPO=acme/acme-web\nTEHAS_CONTROL_ISSUE=1\n\
              TEHAS_ALLOWED_LABELERS=alice\nTEHAS_LOGIN={bot}\n\
-             TEHAS_MILLWRIGHT_LOGIN={spelling}\n\
              PI_ENSEMBLE_SUBAGENT_PROVIDER=fleet\n\
              PI_ENSEMBLE_SUBAGENT_MODEL=small-model\n"
         ),
@@ -425,13 +424,14 @@ fn records_as(
     args: &[&str],
     build: impl FnOnce(&Connection),
 ) -> Output {
-    let dir = settings_dir_as(name, spelling, bot);
+    let dir = settings_dir_as(name, bot);
     build(&index(&dir));
     Command::new(env!("CARGO_BIN_EXE_industry-mcp"))
         .args(args)
         .env_remove("MW_MCP_URL")
         .env_remove("MW_MCP_KEY_FILE")
         .env("MW_SETTINGS_DIR", &dir)
+        .env("MW_MILLWRIGHT_LOGIN", spelling)
         .env_remove("MW_TICKETS_DB")
         .output()
         .unwrap()
@@ -657,6 +657,7 @@ fn a_missing_or_malformed_setting_stops_the_verb() {
         .env_remove("MW_MCP_URL")
         .env_remove("MW_MCP_KEY_FILE")
         .env("MW_SETTINGS_DIR", &dir)
+        .env("MW_MILLWRIGHT_LOGIN", MILLWRIGHT)
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1), "{out:?}");
@@ -724,9 +725,9 @@ fn a_ticket_that_carries_the_stop_label_nowhere_is_not_in_the_inbox() {
 fn a_login_of_other_case_or_the_app_form_is_still_the_same_account() {
     // The index holds what GitHub returned and the settings hold what a person
     // typed, and GitHub's logins care for neither case nor the App's `[bot]`.
-    // A record must not vanish over either. (The settings insist that a
-    // factory's `TEHAS_MILLWRIGHT_LOGIN` equal `login` byte for byte, so the
-    // millwright's side of this can only diverge in the index.)
+    // A record must not vanish over either. (The workshop gives pi the
+    // login GitHub says, so the millwright's side of this can only diverge in
+    // the index.)
     for (author, park_author) in [
         // The control: both spelled as the settings do.
         (MILLWRIGHT, "acme-bot"),
@@ -981,4 +982,27 @@ fn a_pull_request_is_not_left_to_a_person() {
     }));
     let issues: Vec<u64> = out.iter().map(|v| v["issue"].as_u64().unwrap()).collect();
     assert_eq!(issues, [6]);
+}
+
+#[test]
+fn millwright_verbs_need_the_apps_login_from_the_environment() {
+    // The login is the app's, which the workshop resolved and gave pi; the
+    // instance.env of a factory no longer names one.
+    let dir = settings_dir("nologin");
+    index(&dir);
+    let out = Command::new(env!("CARGO_BIN_EXE_industry-mcp"))
+        .args(["millwright-inbox"])
+        .env_remove("MW_MCP_URL")
+        .env_remove("MW_MCP_KEY_FILE")
+        .env_remove("MW_TICKETS_DB")
+        .env_remove("MW_MILLWRIGHT_LOGIN")
+        .env("MW_SETTINGS_DIR", &dir)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(78), "{out:?}");
+    assert_eq!(out.stdout, Vec::<u8>::new());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("MW_MILLWRIGHT_LOGIN"),
+        "{out:?}"
+    );
 }

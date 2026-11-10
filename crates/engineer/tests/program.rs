@@ -210,7 +210,7 @@ fn once_finds_a_merged_cycle_and_queues_it() {
     gh.with(|script| fake_github::Script {
         pulls: vec![
             json!({"number": 9, "html_url": url, "head": {"ref": "feature/issue-5-x"},
-                   "user": {"login": "tehas-bot[bot]"},
+                   "user": {"login": "acme-industry[bot]"},
                    "updated_at": "2099-01-01T02:00:00Z", "merged_at": "2099-01-01T01:30:00Z"}),
             json!({"number": 8, "html_url": "https://github.com/acme/acme-web/pull/8",
                    "head": {"ref": "release-bump"}, "user": {"login": "a-person"},
@@ -243,4 +243,20 @@ fn once_finds_a_merged_cycle_and_queues_it() {
         .permissions()
         .mode();
     assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn engineer_token_is_scoped() {
+    // The engineer is an agent of the host: every token it mints is narrowed
+    // to what an agent may do over the factory's repository, never the
+    // installation's whole.
+    let mcp = fake_mcp::start(fake_mcp::Script::default());
+    let gh = fake_github::start(fake_github::Script::default());
+    let s = Setup::new(&mcp.url);
+    let o = s.run("once", Some(&gh.url));
+    assert!(o.status.success(), "{}", text(&o));
+    let want = github_app::Scope::agents(&["acme-web".to_owned()]).json();
+    let bodies = gh.record.lock().unwrap().mint_bodies.clone();
+    assert!(!bodies.is_empty(), "{:?}", gh.requests());
+    assert!(bodies.iter().all(|(_, b)| *b == want), "{bodies:?}");
 }
