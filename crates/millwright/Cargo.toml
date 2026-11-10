@@ -23,6 +23,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 settings = { path = "../settings" }
 sha2 = "0.10"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+web-kit = { path = "../web-kit" }
 
 [dev-dependencies]
 testing = { path = "../testing" }

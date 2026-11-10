@@ -407,11 +407,7 @@ fn http_client(find: Find) -> HttpClient<Bounded, Full<Bytes>> {
     // The request is small and the answer follows it, so waiting for the
     // answer before the bytes are sent costs a round trip on every call.
     http.set_nodelay(true);
-    let https = hyper_rustls::HttpsConnectorBuilder::new()
-        .with_webpki_roots()
-        .https_or_http()
-        .enable_http1()
-        .wrap_connector(http);
+    let https = web_kit::https_over(http);
     HttpClient::builder(TokioExecutor::new()).build(Bounded { inner: https })
 }
 

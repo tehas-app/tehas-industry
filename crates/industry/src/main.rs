@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
 use industry::backend::Incus;
@@ -14,6 +14,7 @@ use industry::ops::Op;
 use industry::tick::{Memory, tick};
 use industry::usage;
 use settings::{Backend, Settings};
+use web_kit::now;
 
 const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
        industry status --state DIR [--records FILE] [--engineer DIR] [--json | --line]
@@ -721,12 +722,6 @@ fn edit_args(
         repo: repo?,
         change,
     })
-}
-
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 fn log(line: &str) {
