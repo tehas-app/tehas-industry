@@ -119,6 +119,9 @@ struct Synced {
     /// creation, and the cycles the factory said were running.
     created: BTreeMap<u64, i64>,
     running: u32,
+    /// Each open issue as the last sync read it: a ticket page's first view
+    /// is built from it with no call to GitHub.
+    open: BTreeMap<u64, Value>,
 }
 
 struct Tab {
@@ -145,6 +148,9 @@ enum Change {
     /// factory's tokens: every stream hears.
     Usage,
 }
+
+/// A ticket page's JSON, with the state it shows and its place in an epic.
+type PageView = (Value, queue::ticket::Ticket, Option<(u64, usize)>);
 
 /// How long an issue read for a ticket page is used again, in seconds. A
 /// press reads it afresh.
@@ -1359,6 +1365,14 @@ impl App {
         Ok(())
     }
 
+    /// The open issues the last sync of `factory` read, by number, for the
+    /// first view of a ticket page.
+    pub fn open_read(&self, factory: &str, open: BTreeMap<u64, Value>) {
+        if let Some(tab) = self.tabs.get(factory) {
+            lock(&tab.synced).open = open;
+        }
+    }
+
     /// What the last sync of `factory` read beside its view, for the line's
     /// record.
     pub fn line_read(&self, factory: &str, created: BTreeMap<u64, i64>, running: u32) {
@@ -2159,27 +2173,54 @@ impl App {
             Ok(None) => return Err(Box::new(not_found())),
             Err(e) => return Err(refuse(StatusCode::BAD_GATEWAY, &e)),
         };
+        let (mut v, now_is, epic) = self
+            .page_view(setup, n, login, &issue)
+            .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+        v["progress"] = self
+            .progress_of(&setup.factory, n, &issue, &now_is, epic)
+            .await;
+        Ok((v, issue, now_is))
+    }
+
+    /// `login`'s first view of ticket `n` of `f`, built from the issue as
+    /// the last sync read it and the local store, with no call to GitHub or
+    /// the factory. What needs them is unknown in it: the progress line,
+    /// and Withdraw and "Change it", which the full view brings. None when
+    /// the sync does not hold the issue, as a closed one.
+    fn first_view(&self, f: &str, n: u64, login: &str) -> Option<Value> {
+        let setup = self.tickets.get()?.setups.get(f)?;
+        let issue = lock(&self.tabs.get(f)?.synced).open.get(&n).cloned()?;
+        let (mut v, _, _) = self.page_view(setup, n, login, &issue).ok()?;
+        v["progress"] = Value::Null;
+        v["partial"] = json!(true);
+        Some(v)
+    }
+
+    /// The page's JSON for `login` from `issue` as it was read, with its
+    /// state and place in an epic: the one builder of the first view and
+    /// the full one, so the two cannot disagree on state.
+    fn page_view(
+        &self,
+        setup: &TicketSetup,
+        n: u64,
+        login: &str,
+        issue: &Value,
+    ) -> Result<PageView, String> {
         let f = setup.factory.as_str();
         let (waits, epic) = self.waits_of(f, n);
         let managed = setup.managed();
-        let now_is = ticket_chat::state(&issue, managed, &waits);
-        let line = self.progress_of(f, n, &issue, &now_is, epic).await;
-        let stored = |e: String| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e);
-        let own = self.store.chat(f, n, login).map_err(stored)?;
-        let presses = self.store.presses(f, n).map_err(stored)?;
+        let now_is = ticket_chat::state(issue, managed, &waits);
+        let own = self.store.chat(f, n, login)?;
+        let presses = self.store.presses(f, n)?;
         let history = if managed {
-            self.store
-                .ticket(f, n)
-                .map_err(stored)?
-                .map(|(_, h)| h)
-                .unwrap_or_default()
+            self.store.ticket(f, n)?.map(|(_, h)| h).unwrap_or_default()
         } else {
             Vec::new()
         };
-        let mut v = ticket_chat::view(&ticket_chat::Page {
+        let v = ticket_chat::view(&ticket_chat::Page {
             factory: f,
             number: n,
-            issue: &issue,
+            issue,
             managed,
             now: &now_is,
             epic,
@@ -2194,8 +2235,7 @@ impl App {
                 .get()
                 .is_some_and(|h| lock(&h.busy).contains(&(f.to_owned(), n, login.to_owned()))),
         });
-        v["progress"] = line;
-        Ok((v, issue, now_is))
+        Ok((v, now_is, epic))
     }
 
     /// The ticket page as the wizard's frame shows it in the dock: framed
@@ -2861,18 +2901,31 @@ impl App {
                     }
                 }
             };
+            // What the workshop holds already goes first, so the page
+            // paints before GitHub and the factory are read. Once it went
+            // out, a failed full read keeps it, as a later one would.
+            let mut painted = false;
+            if let Some(v) = app.first_view(&f, n, &login) {
+                if !app.frame_live(&a, &tx).await {
+                    return;
+                }
+                if tx.send(event("ticket", None, &v)).await.is_err() {
+                    return;
+                }
+                painted = true;
+            }
             let Some(first) = send(
                 Arc::clone(&app),
                 tx.clone(),
                 f.clone(),
                 Arc::clone(&a),
-                false,
+                painted,
             )
             .await
             else {
                 return;
             };
-            let mut shown = first.is_some();
+            let mut shown = painted || first.is_some();
             let mut working = first.unwrap_or(false);
             let mut tick =
                 tokio::time::interval_at(tokio::time::Instant::now() + STREAM_TICK, STREAM_TICK);
