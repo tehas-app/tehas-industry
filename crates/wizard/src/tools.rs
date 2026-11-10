@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use concierge::draft::{self, BODY_CHARS, TITLE_CHARS};
 use concierge::github::clean_words;
-use concierge::model::Call;
+use model_client::Call;
 use serde_json::{Value, json};
 use settings::WizardLimits;
 

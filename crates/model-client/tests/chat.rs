@@ -1,9 +1,12 @@
+//! The chat client against a fake gateway on 127.0.0.1: what it sends, and
+//! what it makes of the answer.
+
+#[path = "../../concierge/tests/fake/mod.rs"]
 mod fake;
 
 use std::time::Duration;
 
-use concierge::limits::USAGE_MISSING;
-use concierge::model::{Answer, Call, Failure, Gateway, Model, TIMEOUT};
+use model_client::{Answer, CALLS_KEPT, Call, Failure, Gateway, Model, TIMEOUT, USAGE_MISSING};
 use serde_json::{Value, json};
 
 const PATH: &str = "/main/v1/chat/completions";
@@ -222,8 +225,7 @@ async fn calls_are_kept_to_a_small_number() {
         .map(|i| call(&format!("c{i}"), "issue", json!("{}")))
         .collect();
     let a = asked(called(json!(many))).await;
-    assert_eq!(a.calls.len(), concierge::model::CALLS_KEPT);
-    assert!(a.calls.len() > concierge::limits::TOOLS_PER_ROUND);
+    assert_eq!(a.calls.len(), CALLS_KEPT);
 }
 
 #[tokio::test]
@@ -330,8 +332,13 @@ async fn key_is_sent_as_bearer_and_not_logged() {
     let seen = fake.seen();
     assert_eq!(seen[0].headers["authorization"], format!("Bearer {KEY}"));
     assert!(!seen[0].body.contains(KEY));
-    let source = include_str!("../src/model.rs");
-    for word in ["println!", "eprintln!", "dbg!"] {
-        assert!(!source.contains(word), "{word}");
+    for source in [
+        include_str!("../src/lib.rs"),
+        include_str!("../src/chat.rs"),
+        include_str!("../src/prompt.rs"),
+    ] {
+        for word in ["println!", "eprintln!", "dbg!"] {
+            assert!(!source.contains(word), "{word}");
+        }
     }
 }

@@ -7,7 +7,7 @@
 //! leaves the context when the turn ends. The model is given the lines that
 //! stand: those an earlier answer's change superseded are kept, not sent.
 
-use concierge::model::{Answer, Call, Model};
+use model_client::{Answer, Call, Model};
 use serde_json::{Value, json};
 
 use crate::decide::{self, DraftRow, Refusal};
