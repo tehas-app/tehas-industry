@@ -32,6 +32,7 @@ use serde_json::Value;
 use crate::bounded::{self, Kill};
 use crate::github::Gh;
 use crate::merge;
+use web_kit::now;
 
 /// What `industry-millwright` does after a factory verb: exit, or run one of
 /// its own verbs in this process, with `stdin` as its input where given.
@@ -1251,13 +1252,6 @@ impl<'a> Tehas<'a> {
             }
         }
     }
-}
-
-fn now() -> i64 {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    i64::try_from(secs).unwrap_or(i64::MAX)
 }
 
 /// The gate lines of the issue's newest run, on the host.
