@@ -8,7 +8,6 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use common::Host;
@@ -499,13 +498,7 @@ fn nothing_is_acted_on() {
 /// a stale one from a quiet host.
 #[test]
 fn the_finding_is_recorded_and_ages() {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "industry-disk-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = testing::TestDir::new("industry-disk");
     assert_eq!(disk::load(&dir).unwrap(), None);
     let f = disk::read(&at(60), &settings(), T, None);
     disk::save(&dir, &f).unwrap();
@@ -520,7 +513,6 @@ fn the_finding_is_recorded_and_ages() {
 
     std::fs::write(dir.join(disk::FINDING), "{").unwrap();
     assert!(disk::load(&dir).is_err());
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -608,8 +600,7 @@ fn df_reads_the_pool_s_line() {
 #[test]
 fn the_command_takes_once_and_fails_closed() {
     let bin = env!("CARGO_BIN_EXE_industry");
-    let dir = std::env::temp_dir().join(format!("industry-disk-cli-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = testing::TestDir::new("industry-disk-cli");
     let d = dir.display().to_string();
     let run = |args: &[&str]| {
         std::process::Command::new(bin)
@@ -629,7 +620,6 @@ fn the_command_takes_once_and_fails_closed() {
         Some(78)
     );
     assert!(!dir.join(disk::FINDING).exists());
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Each action's bound is the documented one, 1500 s inside the machine and

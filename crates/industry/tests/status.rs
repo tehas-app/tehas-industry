@@ -247,9 +247,7 @@ fn a_status_without_line_records_has_no_table() {
 
 #[test]
 fn the_status_lists_each_skills_repository_with_its_commit() {
-    let d = std::env::temp_dir().join(format!("industry-status-skills-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
+    let d = testing::TestDir::new("industry-status-skills");
     let commit = "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b";
     std::fs::write(
         d.join("REPOS"),
@@ -272,7 +270,6 @@ fn the_status_lists_each_skills_repository_with_its_commit() {
     let json = serde_json::to_value(&s).unwrap();
     assert_eq!(json["skill_repos"][0]["commit"], commit);
     assert_eq!(json["skill_repos"][0]["ref"], "v1.0.0");
-    std::fs::remove_dir_all(d).unwrap();
 }
 
 /// A store of the engineer in `dir` with three cycles of `tehas`: one

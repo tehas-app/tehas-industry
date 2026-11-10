@@ -7,6 +7,7 @@ use std::time::Duration;
 use chrono::{TimeZone, Utc};
 use gateway::live::{self, InFlight, Row, SECONDS, Seconds, SecondsRow};
 use serde_json::Value;
+use testing::TestDir;
 use tokio::time::timeout;
 
 fn row(caller: &str, pool: &str, model: &str, requests: u64) -> Row {
@@ -205,17 +206,12 @@ fn nothing_spent_is_no_rows() {
 // --- The file -------------------------------------------------------------------
 
 /// An empty directory for one test.
-fn dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("gateway-live-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
-
-/// Remove a directory a writer was running in. An abort does not stop a write
-/// already on the blocking pool, which can put a file back while it goes.
-fn remove(d: &Path) {
-    let _ = std::fs::remove_dir_all(d);
+///
+/// A writer may still be running when the test ends: an abort does not stop a
+/// write already on the blocking pool, which can put a file back while the
+/// directory goes. `TestDir` ignores that, as a removal here must.
+fn dir(name: &str) -> TestDir {
+    TestDir::new(&format!("gateway-live-{name}"))
 }
 
 const FAST: Duration = Duration::from_millis(5);
@@ -282,7 +278,6 @@ async fn a_write_replaces_the_file_and_leaves_no_temporary() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
     let names = std::fs::read_dir(&d).unwrap().count();
     assert_eq!(names, 1, "only live.json");
-    std::fs::remove_dir_all(&d).unwrap();
 }
 
 #[tokio::test]
@@ -293,7 +288,6 @@ async fn a_write_that_fails_says_so_and_leaves_the_last_file() {
     std::fs::create_dir(d.join("live.json.tmp")).unwrap();
     assert!(live::write_once(&path, "next").await.is_err());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "last");
-    std::fs::remove_dir_all(&d).unwrap();
 }
 
 #[tokio::test]
@@ -308,7 +302,6 @@ async fn the_writer_follows_the_count() {
     drop(open);
     until(&path, |v| v["in_flight"] == serde_json::json!([])).await;
     writer.abort();
-    remove(&d);
 }
 
 #[tokio::test]
@@ -321,7 +314,6 @@ async fn the_writer_outlives_a_write_that_fails() {
     std::fs::create_dir(d.join("not-yet")).unwrap();
     until(&path, |v| v["in_flight"] == serde_json::json!([])).await;
     writer.abort();
-    remove(&d);
 }
 
 #[tokio::test]
@@ -338,5 +330,4 @@ async fn a_reader_part_way_through_keeps_the_whole_of_the_old_file() {
     let mut rest = String::new();
     reader.read_to_string(&mut rest).unwrap();
     assert_eq!(rest, "whole of the first");
-    std::fs::remove_dir_all(&d).unwrap();
 }

@@ -1,8 +1,6 @@
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use queue::ticket::Ticket;
@@ -1605,20 +1603,17 @@ async fn sync_already_in_step_writes_nothing() {
 
 // --- gh's config ---
 
-fn dir() -> PathBuf {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "chat-gh-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    d
+/// A scratch directory, and a path in it that is not there yet: the config
+/// writer makes it, with its own mode.
+fn dir() -> (testing::TestDir, PathBuf) {
+    let t = testing::TestDir::new("chat-gh");
+    let d = t.join("gh");
+    (t, d)
 }
 
 #[test]
 fn gh_config_is_mode_600() {
-    let d = dir();
+    let (_t, d) = dir();
     // Not `write_exe`: production writes both files here and nothing runs
     // them, so no fork can hold one, and the modes are what is asserted.
     github::write_gh_config(&d, "ghs_one").unwrap();
@@ -1642,15 +1637,13 @@ fn gh_config_is_mode_600() {
         .collect();
     names.sort();
     assert_eq!(names, vec!["config.yml", "hosts.yml"]);
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
 fn gh_config_refuses_a_token_that_could_break_the_file() {
-    let d = dir();
+    let (_t, d) = dir();
     assert!(github::write_gh_config(&d, "ghs_x\nuser: other").is_err());
     assert!(github::write_gh_config(&d, "").is_err());
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 // --- Milestones: the bump and the tag (spec 2026-11-05-ticket-state.md) -------
