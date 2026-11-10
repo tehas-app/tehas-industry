@@ -6,17 +6,21 @@
 //!
 //! What a program reads or writes through it (the queue's issues, labels,
 //! milestones) stays the program's own; what any program would ask the same
-//! way lives here.
+//! way lives here. [`Http`] is the transport under the App's [`Client`], and
+//! holds no credential: a program that reads GitHub as a stranger does (the
+//! concierge) sends through it alone.
 
 use std::fmt;
 use std::sync::Mutex;
 use std::time::Duration;
 
 pub use bytes::Bytes;
-use http_body_util::{BodyExt, Full, Limited};
+pub use http_body_util::Full;
+use http_body_util::{BodyExt, Limited};
 pub use hyper::Method;
 use hyper::Request;
-use hyper::header::{self, HeaderValue};
+use hyper::header;
+pub use hyper::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
@@ -50,6 +54,97 @@ pub fn split_repo(repo: &str) -> Result<(&str, &str), String> {
     }
 }
 
+/// What GitHub answered to one request, read whole.
+pub struct Answer {
+    pub status: u16,
+    pub headers: HeaderMap,
+    pub body: Bytes,
+}
+
+/// Why a request got no whole answer. It names no URL and no header, so a
+/// caller words it in its own reasons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    /// GitHub could not be reached.
+    Unreached,
+    /// The answer broke off, or ran past 16 MiB.
+    BrokeOff,
+    /// No whole answer within 20 seconds.
+    Late,
+}
+
+/// The one HTTPS setup every request to GitHub goes through: TLS with the
+/// web's roots, no redirect followed (so a request reaches the one host it
+/// was built for), and every answer bounded in time and size. It holds no
+/// credential; a request carries whatever its caller put on it.
+pub struct Http {
+    http: hyper_util::client::legacy::Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
+    agent: &'static str,
+}
+
+impl fmt::Debug for Http {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Http").field("agent", &self.agent).finish()
+    }
+}
+
+impl Http {
+    /// `agent` is the program's name, sent as the user agent GitHub
+    /// requires.
+    pub fn new(agent: &'static str) -> Http {
+        let https = hyper_rustls::HttpsConnectorBuilder::new()
+            .with_webpki_roots()
+            .https_or_http()
+            .enable_http1()
+            .build();
+        Http {
+            http: hyper_util::client::legacy::Client::builder(TokioExecutor::new()).build(https),
+            agent,
+        }
+    }
+
+    /// A request at `url` with the user agent and `accept`, the media type
+    /// asked for.
+    pub fn request(
+        &self,
+        method: Method,
+        url: &str,
+        accept: &'static str,
+    ) -> hyper::http::request::Builder {
+        Request::builder()
+            .method(method)
+            .uri(url)
+            .header(header::USER_AGENT, self.agent)
+            .header(header::ACCEPT, accept)
+    }
+
+    /// Sends `req` and reads the answer whole: at most 16 MiB within 20
+    /// seconds.
+    pub async fn exchange(&self, req: Request<Full<Bytes>>) -> Result<Answer, Failure> {
+        let answer = async {
+            let resp = self
+                .http
+                .request(req)
+                .await
+                .map_err(|_| Failure::Unreached)?;
+            let (parts, body) = resp.into_parts();
+            let body = Limited::new(body, ANSWER_MAX)
+                .collect()
+                .await
+                .map_err(|_| Failure::BrokeOff)?
+                .to_bytes();
+            Ok(Answer {
+                status: parts.status.as_u16(),
+                headers: parts.headers,
+                body,
+            })
+        };
+        tokio::time::timeout(TIMEOUT, answer)
+            .await
+            .map_err(|_| Failure::Late)?
+    }
+}
+
 /// A token in hand and when GitHub says it expires.
 struct Kept {
     value: String,
@@ -58,8 +153,7 @@ struct Kept {
 
 /// GitHub as an App, through one of its installations.
 pub struct Client {
-    http: hyper_util::client::legacy::Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
-    agent: &'static str,
+    http: Http,
     api: String,
     app_id: u64,
     installation: u64,
@@ -83,14 +177,8 @@ impl Client {
     /// The App `app_id` with its key `pem`, through `installation`; `agent`
     /// is the program's name, sent as the user agent GitHub requires.
     pub fn new(agent: &'static str, app_id: u64, installation: u64, pem: String) -> Client {
-        let https = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_webpki_roots()
-            .https_or_http()
-            .enable_http1()
-            .build();
         Client {
-            http: hyper_util::client::legacy::Client::builder(TokioExecutor::new()).build(https),
-            agent,
+            http: Http::new(agent),
             api: API.to_owned(),
             app_id,
             installation,
@@ -179,33 +267,18 @@ impl Client {
         req: Request<Full<Bytes>>,
         what: &str,
     ) -> Result<(u16, Bytes), String> {
-        let answer = async {
-            let resp = self
-                .http
-                .request(req)
-                .await
-                .map_err(|_| format!("{what}: GitHub could not be reached"))?;
-            let status = resp.status().as_u16();
-            let body = Limited::new(resp.into_body(), ANSWER_MAX)
-                .collect()
-                .await
-                .map_err(|_| format!("{what}: GitHub's answer could not be read"))?
-                .to_bytes();
-            Ok((status, body))
-        };
-        tokio::time::timeout(TIMEOUT, answer)
-            .await
-            .map_err(|_| format!("{what}: GitHub did not answer in time"))?
+        match self.http.exchange(req).await {
+            Ok(a) => Ok((a.status, a.body)),
+            Err(Failure::Unreached) => Err(format!("{what}: GitHub could not be reached")),
+            Err(Failure::BrokeOff) => Err(format!("{what}: GitHub's answer could not be read")),
+            Err(Failure::Late) => Err(format!("{what}: GitHub did not answer in time")),
+        }
     }
 
     /// A request for GitHub's JSON with its user agent: for a call that is
     /// not to the API, such as the web flow of a sign-in.
     pub fn request(&self, method: Method, url: &str) -> hyper::http::request::Builder {
-        Request::builder()
-            .method(method)
-            .uri(url)
-            .header(header::USER_AGENT, self.agent)
-            .header(header::ACCEPT, "application/json")
+        self.http.request(method, url, "application/json")
     }
 
     /// One API request at `url` with `token`: its status and its body. The
@@ -222,11 +295,9 @@ impl Client {
         let mut auth = HeaderValue::from_str(&format!("Bearer {token}"))
             .map_err(|_| format!("{what}: the token is not a header value"))?;
         auth.set_sensitive(true);
-        let mut req = Request::builder()
-            .method(method)
-            .uri(url)
-            .header(header::USER_AGENT, self.agent)
-            .header(header::ACCEPT, "application/vnd.github+json")
+        let mut req = self
+            .http
+            .request(method, url, "application/vnd.github+json")
             .header("x-github-api-version", "2022-11-28")
             .header(header::AUTHORIZATION, auth);
         if body.is_some() {
