@@ -2,16 +2,9 @@
 //! download a release with. The JSON Web Token travels to `curl` on its
 //! stdin, never on a command line (AGENTS.md rule 5).
 
-use std::collections::HashMap;
-use std::sync::Mutex;
-
 use crate::create::Runner;
 
 pub use github_app::{App, Scope, jwt, key_pair, now};
-
-/// The installations found, by app and owner: one lookup per owner for the
-/// life of the process.
-static INSTALLATIONS: Mutex<Option<HashMap<(u64, String), u64>>> = Mutex::new(None);
 
 /// One call to GitHub's API as the app: `curl` with the JSON Web Token on
 /// its stdin, and the answer's body.
@@ -44,28 +37,14 @@ fn call<R: Runner>(
     Ok(out.stdout)
 }
 
-/// The installation of the app on `repo`'s owner, looked up once per owner.
+/// The installation of the app on `repo`'s owner. Asked every time: a curl
+/// caller makes one token and exits, so nothing is kept to go stale.
 fn installation<R: Runner>(r: &R, app: &App, repo: &str, now: u64) -> Result<u64, String> {
     let path = github_app::installation_path(repo)?;
     let owner = repo.split_once('/').map(|(o, _)| o).unwrap_or_default();
-    let key = (app.id, owner.to_owned());
-    if let Some(n) = INSTALLATIONS
-        .lock()
-        .map_err(|_| "the installations lock is poisoned")?
-        .as_ref()
-        .and_then(|m| m.get(&key))
-    {
-        return Ok(*n);
-    }
     let what = format!("the app's installation on {owner}");
     let body = call(r, app, now, "GET", &path, None, &what)?;
-    let n = github_app::installation_answer(&body).map_err(|e| format!("{what}: {e}"))?;
-    INSTALLATIONS
-        .lock()
-        .map_err(|_| "the installations lock is poisoned")?
-        .get_or_insert_with(HashMap::new)
-        .insert(key, n);
-    Ok(n)
+    github_app::installation_answer(&body).map_err(|e| format!("{what}: {e}"))
 }
 
 /// A token of the app's installation on `repo`'s owner (`owner/name`), made
@@ -89,7 +68,10 @@ pub fn mint<R: Runner>(
         // curl -f drops the body of a 422, so the status is read from its
         // message. GitHub refuses the token when the app is not installed on
         // a repository asked for.
-        Err(e) if scope.is_some_and(|s| !s.repositories.is_empty()) && e.contains("422") => {
+        Err(e)
+            if scope.is_some_and(|s| !s.repositories.is_empty())
+                && e.trim_end().ends_with("returned error: 422") =>
+        {
             let repos = scope.map(|s| s.repositories.join(", ")).unwrap_or_default();
             Err(format!(
                 "{what}: GitHub refused the repositories {repos}; \
