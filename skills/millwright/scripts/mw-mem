@@ -118,7 +118,8 @@
 # factory, "trait:lang=rust" to every factory with that trait in MW_TRAITS.
 # Any command first brings an older memory's tables up to date in place.
 # Exit: 0 done, 1 a failed query, 2 held (hold free), 64 a bad command, 78
-# settings missing.
+# settings missing, or industry-millwright not on PATH for the verbs it
+# holds: init, case and lesson.
 set -uo pipefail
 # shellcheck source=mw-env.sh
 . "$(dirname "$0")/mw-env.sh"
@@ -132,6 +133,15 @@ for p in $lesson_settings; do
   [ -n "${!k+x}" ] && from_env+=" $k=${!k}"
 done
 mw_load || exit
+# init, case and lesson are industry-millwright's now (#850), on the same
+# file and tables; the rest still run below until they move too.
+case "${1:-}" in
+  init | case | lesson)
+    command -v industry-millwright >/dev/null ||
+      { echo "millwright: mw-mem $1 needs industry-millwright on PATH" >&2; exit 78; }
+    MW_SCRIPTS_DIR=$(dirname "$0") exec industry-millwright mem "$@"
+    ;;
+esac
 db=${MW_MEMORY:-$HOME/.local/share/millwright/memory.db}
 mkdir -p "$(dirname "$db")" || exit 1
 

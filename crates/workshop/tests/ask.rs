@@ -461,7 +461,8 @@ fn what_ask_open_prints_is_what_the_deck_reads() {
         );
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
-    run(&["init"]);
+    // No init: ask add makes the memory itself, and init has moved to
+    // industry-millwright, which this crate's tests do not build.
     run(&[
         "ask",
         "add",

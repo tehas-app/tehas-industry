@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Tests the parts of the millwright scripts that need no factory: settings
 # loading, reserved issues, traits, the memory, the industry sweep and the
-# adapters' parsing, with gh, ssh and scripts/factory stubbed. Uses a scratch
-# home; touches nothing else.
+# adapters' parsing, with gh, ssh and scripts/factory stubbed. The memory's
+# verbs that moved to industry-millwright run the binary, built here first;
+# their cases are Rust tests too (crates/millwright/tests/mem.rs). Uses a
+# scratch home; touches nothing else but the build.
 #
 # Usage: skills/millwright/scripts/test.sh
 # Exit: 0 every case passed, 1 a case failed.
@@ -10,6 +12,12 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
+root=$(cd "$here/../../.." && pwd)
+cargo build -q --manifest-path "$root/Cargo.toml" -p millwright --bin industry-millwright || exit 1
+mkdir -p "$tmp/real"
+ln -s "${CARGO_TARGET_DIR:-$root/target}/debug/industry-millwright" "$tmp/real/industry-millwright"
+# The stubs below hand mem to it, so mw-mem's moved verbs still run.
+export PATH="$tmp/real:$PATH" MW_REAL=$tmp/real/industry-millwright
 export HOME=$tmp MW_MEMORY=$tmp/m.db
 unset MW_FACTORY MW_FACTORY_FILE
 fails=0
@@ -486,6 +494,7 @@ check "that error is one line" 1 \
 # $HELD_LIST and exits $HELD_RC for the rest, 1 unset.
 cat >"$tmp/bin/industry-millwright" <<'SH'
 #!/usr/bin/env bash
+[ "${1:-}" = mem ] && exec "$MW_REAL" "$@"
 echo "$*" >>"$HELD_LOG"
 [ "${1:-}" = held ] || exit 0
 n=${4:-}
@@ -999,6 +1008,7 @@ check "the sweep makes no merge line where no read was attempted" "" "$(grep '^m
 # counts as the binary does; what they mean has Rust tests (tests/merge.rs).
 cat >"$tmp/bin/industry-millwright" <<'SH'
 #!/usr/bin/env bash
+[ "${1:-}" = mem ] && exec "$MW_REAL" "$@"
 [ "${1:-}" = merges ] || exit 0
 [ -r "$MERGES_OUT" ] && cat "$MERGES_OUT"
 exit "${MERGES_RC:-0}"
@@ -1312,6 +1322,7 @@ check "queue with no move is the read, with the factory alone" "workshop queue m
 printf '#!/usr/bin/env bash\necho "{\\"order\\":1}"\n' >"$tmp/bin/industry-workshop"
 cat >"$tmp/bin/industry-millwright" <<'SH'
 #!/usr/bin/env bash
+[ "${1:-}" = mem ] && exec "$MW_REAL" "$@"
 echo "mw $* $(cat)"
 SH
 chmod +x "$tmp/bin/industry-millwright"
@@ -1385,6 +1396,7 @@ check "an epic with no parts read whole exits 0" "0 no parts found" "$? $(tail -
 # records its arguments and exits with $MWB_RC; its logic has Rust tests.
 cat >"$tmp/bin/industry-millwright" <<'SH'
 #!/usr/bin/env bash
+[ "${1:-}" = mem ] && exec "$MW_REAL" "$@"
 echo "$*" >>"$MWB_LOG"
 [ "${MWB_RC:-0}" -eq 1 ] && echo "running #10 lib/config.sh"
 exit "${MWB_RC:-0}"
@@ -1447,6 +1459,7 @@ check "takeover without MW_SSH_HOST exits 78" 78 $?
 printf 'MW_FACTORY_LOGIN=f-bot[bot]\n' >>"$tmp/other/t1.env"
 cat >"$tmp/bin/industry-millwright" <<'SH'
 #!/usr/bin/env bash
+[ "${1:-}" = mem ] && exec "$MW_REAL" "$@"
 echo "$* stdin=$(timeout 1 cat)" >>"$MWB_LOG"
 exit "${MWB_RC:-0}"
 SH
