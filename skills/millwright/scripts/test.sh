@@ -1435,78 +1435,8 @@ check "takeover without industry-millwright exits 78" 78 $?
 check "and says so" 1 "$(grep -c 'takeover needs industry-millwright on PATH' <<<"$err")"
 PATH="$tmp/bin:/usr/bin:/bin" MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/t1.env "$here/factory" titles >/dev/null 2>&1
 check "titles without industry-millwright exits 78" 78 $?
-# release, against a gh that keeps the tracker's body in a file and answers
-# each part's state from $REL/<n>.json.
-export REL=$tmp/rel; mkdir -p "$REL"
-cat >"$tmp/bin/gh" <<'SH'
-#!/usr/bin/env bash
-case "$1 $2" in
-  "issue view")
-    case "$*" in
-      *"-q .body"*) cat "$REL/body.$3" ;;
-      *"-q .title"*) cat "$REL/title.$3" ;;
-    esac ;;
-  "issue edit") n=$3; shift 3
-    while [ $# -gt 0 ]; do
-      case $1 in --body-file) cp "$2" "$REL/body.$n" ;; --title) printf '%s\n' "$2" >"$REL/title.$n" ;; esac
-      shift
-    done ;;
-  "api graphql") n=$(printf '%s\n' "$@" | sed -n 's/^n=//p'); cat "$REL/$n.json" 2>/dev/null || echo '{"data":{"repository":{"issueOrPullRequest":{"__typename":"Issue","state":"OPEN","title":"t","labels":{"nodes":[]},"closedByPullRequestsReferences":{"nodes":[]},"subIssues":{"nodes":[]}}}}}' ;;
-  "release list") echo v1.2.0 ;;
-  "release view") echo 2026-01-01T00:00:00Z ;;
-  "pr list") printf '%s\n' "31 21 fix a" "32 - chore b" "33 40 part of the epic" ;;
-esac
-SH
-issue() { # n state labels [subs]
-  echo "{\"data\":{\"repository\":{\"issueOrPullRequest\":{\"__typename\":\"Issue\",\"state\":\"$2\",\"title\":\"t$1\",\"labels\":{\"nodes\":[$3]},\"closedByPullRequestsReferences\":{\"nodes\":[]},\"subIssues\":{\"nodes\":[${4:-}]}}}}}" >"$REL/$1.json"
-}
-rel() { MW_FACTORY=f1 "$here/release" "$@"; }
-echo "v1.2.1 fixes" >"$REL/title.100"
-printf '%s\n' '## Parts' '' '1. [ ] the first: #21. #22 depends on it.' '2. [x] the second: #23' '' '## Done when' '' '- tagged' >"$REL/body.100"
-issue 21 CLOSED ''
-issue 23 OPEN '{"name":"tehas:running"}'
-issue 25 OPEN '{"name":"tehas:ready"}'
-issue 40 OPEN '' '{"number":41,"state":"OPEN"}'
-echo "t25" >"$REL/title.25"; echo "t40" >"$REL/title.40"
-out=$(rel show 100)
-check "show: a part's state, the first number of its line only" "part      21 done t21|part      23 running t23" \
-  "$(grep '^part' <<<"$out" | tr '\n' '|' | sed 's/|$//')"
-check "show: a merged pull request no part covers is untracked" "untracked #32 (closes -) chore b|untracked #33 (closes 40) part of the epic" \
-  "$(grep '^untracked' <<<"$out" | tr '\n' '|' | sed 's/|$//')"
-rel show 100 >/dev/null
-check "show exits 1 while a part is open" 1 $?
-rel take 100 40 "an epic" >/dev/null 2>&1
-check "take refuses an epic without --epic" 64 $?
-rel take 100 40 "an epic" --epic >/dev/null 2>&1
-check "and a patch takes no epic at all" 64 $?
-rel take 100 25 "an urgent fix" >/dev/null
-check "take adds the part after the last one" "1. [ ] the first: #21. #22 depends on it.|2. [x] the second: #23|- [ ] #25 t25||" \
-  "$(sed -n '3,6p' "$REL/body.100" | tr '\n' '|')"
-rel drop 100 23 "needs a schema change" >/dev/null
-check "drop moves the part to Moved out with its reason" "## Moved out||- #23: needs a schema change ($(date -u +%Y-%m-%d))" \
-  "$(sed -n '/^## Moved out/,$p' "$REL/body.100" | tr '\n' '|' | sed 's/|$//')"
-check "and it is no longer a part" 0 "$(grep -c '\[.\] the second' "$REL/body.100")"
-echo "t23" >"$REL/title.23"
-rel take 100 23 "the schema change was dropped" >/dev/null
-check "take brings a moved-out part back" "0 1" \
-  "$(sed -n '/^## Moved out/,$p' "$REL/body.100" | grep -c '#23') $(grep -c '^- \[ \] #23' "$REL/body.100")"
-rel tick 100 >/dev/null
-check "tick checks the parts that are done" 1 "$(grep -c '^1\. \[x\] the first' "$REL/body.100")"
-echo "v2.0.0 the big one" >"$REL/title.101"; : >"$REL/body.101"
-rel take 101 25 "x" >/dev/null 2>&1
-check "a major release is the owner's: take refuses" 64 $?
-echo "v1.3.0 minor" >"$REL/title.102"; printf '## Parts\n' >"$REL/body.102"
-rel take 102 40 "the epic" --epic >/dev/null
-check "a minor takes an epic with --epic" 1 "$(grep -c '^- \[ \] #40' "$REL/body.102")"
-echo "v1.2.4 fixes" >"$REL/title.103"
-printf '%s\n' '## Parts' '' '1. [ ] done one #21' '2. [ ] open one #25' '' '## Done when' '' '- tagged' >"$REL/body.103"
-rel shipped 103 v1.2.4 v1.2.5 >/dev/null
-check "shipped moves the done parts under their own heading" "## Shipped in v1.2.4||- [x] done one #21||" \
-  "$(sed -n '/^## Shipped/,/^## Done/p' "$REL/body.103" | sed '$d' | tr '\n' '|')"
-check "and renames the tracker to the next version" "v1.2.5 fixes" "$(cat "$REL/title.103")"
-check "and leaves the open ones in Parts" 1 "$(sed -n '/^## Parts/,/^## Shipped/p' "$REL/body.103" | grep -c '#25')"
-rel shipped 103 v1.2 v1.2.5 >/dev/null 2>&1
-check "shipped refuses a tag that is no version" 64 $?
+# release: its cases are Rust tests now, in crates/millwright/tests/release.rs,
+# run through this script's shim.
 # Pseudonyms: stable, private, numbered on a clash.
 ps() { "$here/pseudonym" "$@"; }
 p1=$(ps "Project for Corporation A")
