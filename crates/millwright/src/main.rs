@@ -7,7 +7,8 @@
 //! `merges` reads the factory's pull requests waiting for a person and those
 //! GitHub says it merged within some hours, for "Stop feeding when the line
 //! waits on merges". `held` reads whether a person holds an issue on GitHub,
-//! for `scripts/reserved is`. `approvals` reads the queue on standard input
+//! for `scripts/reserved is`. `reserved` is `scripts/reserved` itself: the
+//! reserved list in the settings `mw-env.sh` loaded, and that hold. `approvals` reads the queue on standard input
 //! and GitHub, and keeps its own record file, for one approval digest a pass.
 
 use std::io::Read;
@@ -19,6 +20,7 @@ use millwright::hold;
 use millwright::merge;
 use millwright::overlap;
 use millwright::pulls::{self, Titles};
+use millwright::reserved;
 use millwright::stale;
 use millwright::takeover::{self, Request, Ssh};
 
@@ -30,6 +32,7 @@ const USAGE: &str = "usage: industry-millwright overlap --repo OWNER/NAME <issue
        industry-millwright merges --repo OWNER/NAME --login FACTORY-LOGIN --hours H
        industry-millwright held --repo OWNER/NAME <issue>
        industry-millwright approvals --repo OWNER/NAME --record FILE
+       industry-millwright reserved list|is|add|drop|why [args]
   overlap  each running cycle, ready issue and open pull request whose
            paths meet the paths the issue names in backticks, one a line:
              running #<n> <shared paths>
@@ -123,7 +126,12 @@ const USAGE: &str = "usage: industry-millwright overlap --repo OWNER/NAME <issue
            FILE is the first digest.
   exit: 0 read, 2 GitHub could not be read, 3 the queue on standard input
         did not read, 64 bad argument, 78 FILE does not read or could not
-        be written";
+        be written
+  reserved  scripts/reserved: the issues the millwright leaves alone, from
+           MW_RESERVED as scripts/mw-env.sh loaded it, and a person's hold
+           as held reads it. `reserved` alone prints its own usage.
+  exit: 0 done, reserved or held, 1 neither, 2 the hold was not read,
+        64 bad usage, 78 MW_RESERVED or MW_REPO not set or malformed";
 
 /// A verb on one issue of one repository.
 struct OneIssue {
@@ -332,6 +340,11 @@ fn number(n: &str) -> Result<u64, String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Its own usage and exit codes, the script's: its settings come from the
+    // environment `mw-env.sh` left, not from flags.
+    if let Some(("reserved", rest)) = args.split_first().map(|(v, r)| (v.as_str(), r)) {
+        return ExitCode::from(reserved::run(rest, &|k| std::env::var(k).ok(), &held_line));
+    }
     match parse(&args) {
         Ok(Verb::Overlap(o)) => overlap_verb(&o),
         Ok(Verb::Held(o)) => held_verb(&o),
@@ -596,6 +609,14 @@ fn takeover_verb(req: &Request) -> ExitCode {
             ExitCode::from(stop.code)
         }
     }
+}
+
+/// The hold `held` prints, for `reserved`.
+fn held_line(repo: &str, issue: u64) -> Result<Option<String>, String> {
+    let hold = Gh::ambient()
+        .issue(repo, issue)
+        .and_then(|i| hold::live(&i))?;
+    Ok(hold.map(|h| hold::line(issue, &h)))
 }
 
 fn held_verb(o: &OneIssue) -> ExitCode {
