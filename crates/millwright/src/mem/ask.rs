@@ -100,15 +100,7 @@ pub fn run(db: &Connection, s: &Settings, ask: Ask) -> Result<String, Stop> {
             };
             Ok(lines(&kept, "\t") + &more_line(left.len(), "ask open", &about))
         }
-        Ask::Stale => open_rows(
-            db,
-            s,
-            &format!(
-                "AND at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-{} hours')",
-                s.stale_hours
-            ),
-        )
-        .map(|found| lines(&found, "\t")),
+        Ask::Stale => stale_rows(db, s).map(|found| lines(&found, "\t")),
         Ask::Answer { id, answer } => {
             let mine: Option<i64> = db
                 .query_row(
@@ -129,6 +121,35 @@ pub fn run(db: &Connection, s: &Settings, ask: Ask) -> Result<String, Stop> {
             Ok(String::new())
         }
     }
+}
+
+/// The issues this factory's unanswered asks hold, every one, in the order
+/// `open --all` lists them.
+pub fn open_issues(db: &Connection, s: &Settings) -> Result<Vec<String>, Stop> {
+    Ok(open_rows(db, s, "")?
+        .into_iter()
+        .map(|mut r| r.swap_remove(2))
+        .collect())
+}
+
+/// The ids of the unanswered asks older than MW_STALE_HOURS, as `stale`
+/// lists them.
+pub fn stale_ids(db: &Connection, s: &Settings) -> Result<Vec<String>, Stop> {
+    Ok(stale_rows(db, s)?
+        .into_iter()
+        .map(|mut r| r.swap_remove(0))
+        .collect())
+}
+
+fn stale_rows(db: &Connection, s: &Settings) -> Result<Vec<Vec<String>>, Stop> {
+    open_rows(
+        db,
+        s,
+        &format!(
+            "AND at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-{} hours')",
+            s.stale_hours
+        ),
+    )
 }
 
 /// This factory's unanswered asks, with `more` added to the test.

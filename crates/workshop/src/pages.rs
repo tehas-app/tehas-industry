@@ -194,26 +194,29 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
         ),
         "/chat.css" => (CSS, include_bytes!("../assets/chat.css")),
         "/theme.css" => (CSS, include_bytes!("../assets/theme.css")),
-        "/favicon.svg" => ("image/svg+xml", include_bytes!("../assets/favicon.svg")),
+        "/favicon.svg" => (
+            "image/svg+xml",
+            include_bytes!("../../../vendor/tehas/host/fun/favicon.svg"),
+        ),
         "/fonts/IBMPlexSans-400.woff2" => (
             FONT,
-            include_bytes!("../assets/fonts/IBMPlexSans-400.woff2"),
+            include_bytes!("../../../vendor/tehas/host/fun/IBMPlexSans-400.woff2"),
         ),
         "/fonts/IBMPlexSans-500.woff2" => (
             FONT,
-            include_bytes!("../assets/fonts/IBMPlexSans-500.woff2"),
+            include_bytes!("../../../vendor/tehas/host/fun/IBMPlexSans-500.woff2"),
         ),
         "/fonts/IBMPlexSans-600.woff2" => (
             FONT,
-            include_bytes!("../assets/fonts/IBMPlexSans-600.woff2"),
+            include_bytes!("../../../vendor/tehas/host/fun/IBMPlexSans-600.woff2"),
         ),
         "/fonts/IBMPlexMono-400.woff2" => (
             FONT,
-            include_bytes!("../assets/fonts/IBMPlexMono-400.woff2"),
+            include_bytes!("../../../vendor/tehas/host/fun/IBMPlexMono-400.woff2"),
         ),
         "/fonts/IBMPlex-OFL.txt" => (
             "text/plain; charset=utf-8",
-            include_bytes!("../assets/fonts/IBMPlex-OFL.txt"),
+            include_bytes!("../../../vendor/tehas/host/fun/IBMPlex-OFL.txt"),
         ),
         _ => return None,
     })
