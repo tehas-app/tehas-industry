@@ -15,62 +15,11 @@
 # pseudonyms.tsv); the salt is ${MW_CONFIG_DIR:-~/.config/millwright}/
 # pseudonym.salt, made on first use.
 #
-# Exit: 0 printed; 64 no name given; 78 the salt or table cannot be made.
+# Exit: 0 printed; 64 no name given; 78 the salt or table cannot be made, or
+#   industry-millwright not on PATH.
+#
+# The rules live in industry-millwright pseudonym, with Rust tests
+# (crates/millwright/tests/pseudonym.rs).
 set -uo pipefail
-
-adjectives=(able amber ample brave brisk bright calm cheery civil clever
-  cosmic crisp curly daring dapper eager early easy fancy fleet fond frank
-  gentle giddy glad grand happy hardy honky humble jolly keen kind lively
-  lucky lunar mellow merry mighty neat nimble noble perky plucky polite
-  proud quick quiet rapid ready rosy rustic sassy shiny snappy steady sunny
-  swift tidy upbeat vivid witty zesty)
-animals=(alpaca badger beaver bison bobcat camel cheetah condor coyote
-  crane dingo dolphin donky eagle falcon ferret finch gecko gibbon gopher
-  heron hippo ibex impala jackal kudu lemur lynx magpie marmot mink moose
-  narwhal ocelot otter panda pika pelican penguin puffin quail rabbit
-  raven seal shrew skunk sloth stork tapir tiger toucan turtle vole walrus
-  weasel wombat yak zebra)
-
-table=${MW_PSEUDONYMS:-$HOME/.local/share/millwright/pseudonyms.tsv}
-salt_file=${MW_CONFIG_DIR:-$HOME/.config/millwright}/pseudonym.salt
-
-[ "$#" -gt 0 ] || { echo "usage: pseudonym <name...> | list" >&2; exit 64; }
-
-if [ "$1" = list ]; then
-  [ -f "$table" ] && cat "$table"
-  exit 0
-fi
-
-# One name, however it was written.
-name=$(printf '%s' "$*" | tr '[:upper:]' '[:lower:]' | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')
-[ -n "$name" ] || { echo "usage: pseudonym <name...> | list" >&2; exit 64; }
-
-umask 077
-if [ ! -s "$salt_file" ]; then
-  if ! { mkdir -p "$(dirname "$salt_file")" &&
-    head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$salt_file"; }; then
-    echo "pseudonym: could not make $salt_file" >&2
-    exit 78
-  fi
-fi
-if ! { mkdir -p "$(dirname "$table")" && touch "$table"; }; then
-  echo "pseudonym: could not make $table" >&2
-  exit 78
-fi
-
-known=$(awk -F'\t' -v n="$name" '$1 == n { print $2; exit }' "$table")
-if [ -n "$known" ]; then
-  echo "$known"
-  exit 0
-fi
-
-hash=$(printf '%s\0%s' "$(cat "$salt_file")" "$name" | sha256sum | cut -c1-16)
-pick="${adjectives[$((16#${hash:0:8} % ${#adjectives[@]}))]}-${animals[$((16#${hash:8:8} % ${#animals[@]}))]}"
-# Another name already holds it: number this one.
-out=$pick n=2
-while cut -f2 "$table" | grep -qxF "$out"; do
-  out=$pick-$n
-  n=$((n + 1))
-done
-printf '%s\t%s\n' "$name" "$out" >>"$table"
-echo "$out"
+command -v industry-millwright >/dev/null || { echo "pseudonym: needs industry-millwright on PATH" >&2; exit 78; }
+exec industry-millwright pseudonym "$@"
