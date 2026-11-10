@@ -14,7 +14,8 @@
 //! `scripts/file-issue`. `release` reads and edits a release's tracking
 //! issue through `gh`, for `scripts/release`.
 //! `mem` is the millwright's memory, every verb of `mw-mem`, run by that
-//! script as a shim.
+//! script as a shim. `industry` is the industry sweep of `scripts/industry`,
+//! and `pseudonym` is `scripts/pseudonym`.
 
 use std::io::Read;
 use std::process::ExitCode;
@@ -27,10 +28,12 @@ use millwright::hold;
 use millwright::mem;
 use millwright::merge;
 use millwright::overlap;
+use millwright::pseudonym;
 use millwright::pulls::{self, Titles};
 use millwright::release;
 use millwright::reserved;
 use millwright::stale;
+use millwright::sweep;
 use millwright::takeover::{self, Request, Ssh};
 
 const USAGE: &str = "usage: industry-millwright factory <verb> [args]
@@ -46,6 +49,8 @@ const USAGE: &str = "usage: industry-millwright factory <verb> [args]
        industry-millwright reserved list|is|add|drop|why [args]
        industry-millwright file-issue <verb> [args]
        industry-millwright release --repo OWNER/NAME --mw-mem PATH <verb> <tracker> [args]
+       industry-millwright industry status [industry]
+       industry-millwright pseudonym <name...> | list
   factory  one verb of the millwright's adapter against the factory
            scripts/factory loaded the settings of; `factory` alone prints
            its verbs, their lines and their exits
@@ -167,7 +172,16 @@ const USAGE: &str = "usage: industry-millwright factory <verb> [args]
            it: show, take, drop, tick and shipped. take, drop and shipped
            log what they did through `PATH act`, the mw-mem script.
   exit: 0 done (show: can be tagged), 1 show: parts still open, or a GitHub
-        call failed, 64 bad argument or a refused take";
+        call failed, 64 bad argument or a refused take
+  industry  the industry sweep, as scripts/industry documents it: one line
+           per factory of the industry, its reasons for a pass and why.
+           MW_SCRIPTS_DIR names the skill's scripts folder, whose mw-env.sh
+           loads each factory's settings.
+  exit: 0 read a factory, 1 read none, 64 bad usage, 78 a setting missing
+        or malformed, or a settings file that does not load
+  pseudonym  scripts/pseudonym: a stable private pseudonym for a real name,
+           and the table of them.
+  exit: 0 printed, 64 no name given, 78 the salt or table cannot be made";
 
 /// A verb on one issue of one repository.
 struct OneIssue {
@@ -421,6 +435,14 @@ fn dispatch(args: &[String], stdin: Option<String>) -> ExitCode {
             return ExitCode::from(reserved::run(rest, &|k| std::env::var(k).ok(), &held_line));
         }
         Some(("file-issue", rest)) => return file_issue_verb(rest),
+        Some(("industry", rest)) => {
+            let env = std::env::vars().collect();
+            return ExitCode::from(sweep::run(rest, &env, &held_line));
+        }
+        Some(("pseudonym", rest)) => {
+            let places = pseudonym::Places::read(|k| std::env::var(k).ok());
+            return ExitCode::from(pseudonym::run(rest, &places));
+        }
         _ => {}
     }
     match parse(args) {
