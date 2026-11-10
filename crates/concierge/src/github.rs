@@ -5,15 +5,13 @@
 //! the one host it was built for.
 
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Empty, Limited};
 use hyper::header::{self, HeaderMap};
 use hyper::{Method, Request};
-use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use serde_json::{Value, json};
 
@@ -98,12 +96,6 @@ fn text_of(v: &Value) -> &str {
     v.as_str().unwrap_or("")
 }
 
-fn clock() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-}
-
 fn number(headers: &HeaderMap, name: &str) -> Option<i64> {
     headers
         .get(name)
@@ -145,7 +137,7 @@ fn is_loopback(base: &str) -> bool {
 }
 
 pub struct Anonymous {
-    http: Client<HttpsConnector<HttpConnector>, Empty<Bytes>>,
+    http: Client<web_kit::Https, Empty<Bytes>>,
     base: String,
     /// Tool reads ask GitHub nothing before this time.
     wait: Mutex<i64>,
@@ -169,11 +161,7 @@ impl Anonymous {
 
     /// The same, at another address: the tests' fake GitHub.
     pub fn new_at(base: &str) -> Anonymous {
-        let https = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_webpki_roots()
-            .https_or_http()
-            .enable_http1()
-            .build();
+        let https = web_kit::https();
         Anonymous {
             http: Client::builder(TokioExecutor::new()).build(https),
             base: base.trim_end_matches('/').to_owned(),
@@ -194,7 +182,7 @@ impl Anonymous {
     }
 
     fn waiting(&self) -> bool {
-        clock() < *self.wait.lock().unwrap_or_else(|e| e.into_inner())
+        web_kit::now() < *self.wait.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn wait_for(&self, until: i64) {
@@ -243,10 +231,10 @@ impl Anonymous {
                     && number(headers, "x-ratelimit-remaining").is_some_and(|n| n <= self.reserve);
                 let refused = matches!(status, 403 | 429);
                 if refused || at_reserve {
-                    self.wait_for(wait_until(headers, clock()));
+                    self.wait_for(wait_until(headers, web_kit::now()));
                 }
                 if ask == Ask::Gate {
-                    let renews = refused.then(|| renewal(headers, clock())).flatten();
+                    let renews = refused.then(|| renewal(headers, web_kit::now())).flatten();
                     *self.renews.lock().unwrap_or_else(|e| e.into_inner()) = renews;
                 }
             }
