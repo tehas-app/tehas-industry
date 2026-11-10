@@ -90,7 +90,7 @@ fn token_request_with_and_without_scope() {
     let (path, body) = token_request(7, None);
     assert_eq!(path, "/app/installations/7/access_tokens");
     assert_eq!(body, None);
-    let scope = Scope::settings_writer("settings");
+    let scope = Scope::agents(&["settings".to_owned()]);
     let (path, body) = token_request(7, Some(&scope));
     assert_eq!(path, "/app/installations/7/access_tokens");
     assert_eq!(body, Some(scope.json()));
@@ -146,13 +146,6 @@ fn scope_values_are_the_specs() {
                 "issues": "write", "pull_requests": "write",
                 "contents": "read", "metadata": "read"
             }
-        })
-    );
-    assert_eq!(
-        Scope::settings_writer("settings").json(),
-        serde_json::json!({
-            "repositories": ["settings"],
-            "permissions": {"contents": "write", "pull_requests": "write"}
         })
     );
 }

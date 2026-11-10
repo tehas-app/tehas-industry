@@ -1984,7 +1984,7 @@ async fn token_for_caches_per_owner_and_scope() {
     let fake = fake_github::start(fake_github::Script::default());
     let gh = one_app(&fake);
     let wide = github_app::Scope::agents(&["acme-web".to_owned()]);
-    let narrow = github_app::Scope::settings_writer("settings");
+    let narrow = github_app::Scope::agents(&["settings".to_owned()]);
     for _ in 0..2 {
         assert_eq!(
             gh.token_for("acme/acme-web", Some(&wide)).await.unwrap(),

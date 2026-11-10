@@ -17,8 +17,7 @@ const USAGE: &str = "usage: industry-front --repo DIR --env FILE
 
   --repo  the settings directory: industry.toml with its [front], and factories/
   --env   the proxy's secrets, outside the settings directory, mode 600:
-          INDUSTRY_OAUTH_CLIENT_SECRET, INDUSTRY_GITHUB_CLIENT_ID, and GH_TOKEN or the GitHub App's
-          INDUSTRY_GITHUB_APP_ID, _INSTALLATION and _KEY";
+          INDUSTRY_OAUTH_CLIENT_SECRET, INDUSTRY_GITHUB_CLIENT_ID and GH_TOKEN";
 
 fn args() -> Option<(PathBuf, PathBuf)> {
     let mut repo = None;

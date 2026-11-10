@@ -619,13 +619,12 @@ Off until the settings' `industry.toml` has `[millwright]` (see
 1. Make a GitHub account of its own for millwright: never the factory's bot,
    never one of `TEHAS_ALLOWED_LABELERS`. Give it write access to the
    product repository, so its labels and comments go through.
-2. In a pull request: `[millwright]` in `industry.toml`, and in the factory's
-   `instance.env` `TEHAS_MILLWRIGHT_LOGIN` set to millwright's login. A `change`
+2. In a pull request: `[millwright]` in `industry.toml`. Millwright acts as the
+   industry's app, so no login is set. A `change`
    reaches a cycle only where the instance sets `TEHAS_WORK_IMAGES=1` or
    `TEHAS_WORK_FILES=1`; without them millwright can retry, ask or leave to a
    person, not change.
-3. After the merge: `sudo industry init` asks for millwright's token
-   (`INDUSTRY_MILLWRIGHT_TOKEN`), generates its gateway key, writes and enables
+3. After the merge: `sudo industry init` generates millwright's gateway key, writes and enables
    its timer and restarts the gateway. Then `sudo industry factory create
    <project>` puts the new `instance.env` on the factory.
 
@@ -669,7 +668,7 @@ container, `workshop`, beside the factories. Off until `industry.toml` has
    yourself:
 
    ```
-   base64 -w0 app.pem | sudo industry secrets set INDUSTRY_WORKSHOP_APP_KEY
+   base64 -w0 app.pem | sudo industry secrets set INDUSTRY_GITHUB_APP_KEY
    ```
 
    Nothing of the workshop is served without a GitHub sign-in. In the App's
@@ -1190,10 +1189,10 @@ missing:
 | `INDUSTRY_CONCIERGE_MCP_KEY_<PROJECT>` | Each factory's dashboard key, `INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB` for `acme-web` |
 
 `concierge create` checks them and hands them to the container on standard
-input, as files of mode 640 the service cannot write. Filing with a GitHub App
-(`app_id`, `installation`, `login`, and `INDUSTRY_CONCIERGE_APP_KEY`, the
-base64 of the App's `.pem`) is a later step, pending #214. Leave those three
-fields out until then.
+input, as files of mode 640 the service cannot write. The concierge has no GitHub App of its own. The
+industry's app in `[github]` is the only one; `app_id`, `installation` and
+`login` under `[concierge]`, and `INDUSTRY_CONCIERGE_APP_KEY`, are ignored with
+a warning.
 
 For a factory that is not managed, the dashboard key must be the same on both
 sides. Make one, keep it in industry's secrets, and put the same value in that
@@ -1285,6 +1284,3 @@ No pull request does these:
    sets `address_header` itself on every request, overwriting what the client
    sent. A Cloudflare tunnel or a proxy on a public machine both do.
 7. `tehas panel set` if not managed. Watch `concierge status`.
-8. Later, pending #214: make the App, install it on the public repositories
-   only, set `INDUSTRY_CONCIERGE_APP_KEY` and `app_id`, and run `concierge
-   create`.

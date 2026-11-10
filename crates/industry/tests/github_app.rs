@@ -83,7 +83,7 @@ const TOKEN: &str = r#"{"token":"ghs_scoped","expires_at":"2026-10-24T20:00:00Z"
 #[test]
 fn mint_looks_up_then_mints() {
     let r = Fake::then(vec![(0, r#"{"id":77}"#, ""), (0, TOKEN, "")]);
-    let scope = Scope::settings_writer("w");
+    let scope = Scope::agents(&["w".to_owned()]);
     assert_eq!(
         mint(&r, &app(), "lookup-acme/w", Some(&scope), NOW).unwrap(),
         "ghs_scoped"

@@ -1,5 +1,7 @@
 # Spec: millwright chat
 
+> **Note, 2026-11-10.** Superseded where it gives the millwright a user token or an app identity of its own. The chat millwright acts as the industry's one GitHub App with a token scoped to the factory's repositories (`docs/specs/2026-11-10-one-github-app.md`).
+
 **Status**: Draft 2026-10-29, for the owner's review. Builds on
 `docs/specs/2026-10-17-industry.md` ("Millwright") and the millwright skills
 in `skills/`.

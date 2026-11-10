@@ -27,7 +27,8 @@ const USAGE: &str = "usage: industry-engineer check --settings DIR [--secrets DI
   --settings    the folder that holds industry.toml
   --state       where the store is (default /var/lib/industry-engineer)
   --secrets     the secrets as files of mode 600, each named by its
-                variable: INDUSTRY_WORKSHOP_APP_KEY (the app's key) and each factory's MCP
+                variable: INDUSTRY_GITHUB_APP_KEY (the app's key; the old
+                name INDUSTRY_WORKSHOP_APP_KEY is read if it is absent) and each factory's MCP
                 key (default <state>/secrets)
   --github-api  GitHub's API root, for a stand-in in tests
 
@@ -157,7 +158,7 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
         problems.extend(p);
         Vec::new()
     });
-    // The container still names the key file as the workshop did.
+    // The old name is read when the new one is absent.
     let key_file = if secrets.join(settings::GITHUB_APP_KEY).exists() {
         settings::GITHUB_APP_KEY
     } else {

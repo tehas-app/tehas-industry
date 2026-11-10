@@ -45,9 +45,9 @@ const USAGE: &str =
           --repo     the settings repository
           --state    where the workshop keeps the chat's lines, transcripts and gh's token
           --secrets  the secrets as files of mode 600, each named by its
-                     variable: INDUSTRY_WORKSHOP_APP_KEY, each factory's MCP
+                     variable: INDUSTRY_GITHUB_APP_KEY, each factory's MCP
                      key, INDUSTRY_WORKSHOP_GATE_KEY, and the App's
-                     INDUSTRY_WORKSHOP_CLIENT_ID and INDUSTRY_WORKSHOP_CLIENT_SECRET
+                     INDUSTRY_GITHUB_CLIENT_ID and INDUSTRY_GITHUB_CLIENT_SECRET
                      for the GitHub sign-in, each sender's
                      INDUSTRY_WORKSHOP_SENDER_<NAME>, and INDUSTRY_WIZARD_KEY
                      when [wizard] is set. The gateway key must not be
@@ -436,16 +436,13 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         }
         value
     };
-    // The container still names the key file as the workshop did.
-    let key_file = settings::WORKSHOP_APP_KEY;
-    let pem = secret(
-        if exists(&s.secrets, settings::GITHUB_APP_KEY) {
-            settings::GITHUB_APP_KEY
-        } else {
-            key_file
-        },
-        &mut problems,
-    );
+    // The old name is read when the new one is absent.
+    let key_file = if exists(&s.secrets, settings::GITHUB_APP_KEY) {
+        settings::GITHUB_APP_KEY
+    } else {
+        settings::WORKSHOP_APP_KEY
+    };
+    let pem = secret(key_file, &mut problems);
     // Nothing is served without a sign-in (spec 2026-11-05-ticket-state.md),
     // so the workshop does not start without one.
     let client_id = secret(
@@ -473,7 +470,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     if let Some(pem) = &pem
         && let Err(e) = github_app::jwt(app_id, pem, github_app::now())
     {
-        problems.push(format!("{}: {e}", settings::GITHUB_APP_KEY));
+        problems.push(format!("{key_file}: {e}"));
     }
     // Under the workshop's user pi could read it. Only the relay holds this key.
     let gateway_key = settings::gateway_key_env(settings::MILLWRIGHT);
