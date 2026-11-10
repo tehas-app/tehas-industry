@@ -1522,10 +1522,15 @@ fn workshop_secrets(
     let mut out = Vec::new();
     let missing = |name: &str| format!("{name} is not in industry's secrets");
     // The app's key is the industry's: its own name first, else the
-    // workshop's (or the foreman's) old one. The container keeps it as ever.
+    // workshop's (or the foreman's) old one. The container gets it under the
+    // name the host has it by, and the workshop reads either.
+    let mut key_name = settings::GITHUB_APP_KEY;
     let key = match value_of(tokens, settings::GITHUB_APP_KEY) {
         Some(k) => Ok(Some(k)),
-        None => renamed(tokens, settings::WORKSHOP_APP_KEY, say),
+        None => {
+            key_name = settings::WORKSHOP_APP_KEY;
+            renamed(tokens, settings::WORKSHOP_APP_KEY, say)
+        }
     };
     match key {
         Err(e) => problems.push(e),
@@ -1533,10 +1538,9 @@ fn workshop_secrets(
         Ok(Some(b64)) => match github_app::pem_of_base64(&b64)
             .and_then(|pem| github_app::jwt(app_id, &pem, github_app::now()).map(|_| pem))
         {
-            Ok(pem) => out.push((settings::WORKSHOP_APP_KEY.to_owned(), pem)),
+            Ok(pem) => out.push((key_name.to_owned(), pem)),
             Err(_) => problems.push(format!(
-                "{}: not the base64 of the App's .pem file (base64 -w0 key.pem)",
-                settings::WORKSHOP_APP_KEY
+                "{key_name}: not the base64 of the App's .pem file (base64 -w0 key.pem)"
             )),
         },
     }
@@ -1551,13 +1555,22 @@ fn workshop_secrets(
     }
     // Nothing of the workshop is served without a GitHub sign-in, which needs
     // the App's client id and secret and the url GitHub sends people back to.
-    for name in [
-        settings::WORKSHOP_CLIENT_ID,
-        settings::WORKSHOP_CLIENT_SECRET,
+    // Under the industry's own names; the workshop's old ones stand in only
+    // where the host has no new one.
+    for (new, old) in [
+        (settings::GITHUB_CLIENT_ID, settings::WORKSHOP_CLIENT_ID),
+        (
+            settings::GITHUB_CLIENT_SECRET,
+            settings::WORKSHOP_CLIENT_SECRET,
+        ),
     ] {
-        match renamed(tokens, name, say) {
+        let (name, got) = match value_of(tokens, new) {
+            Some(v) => (new, Ok(Some(v))),
+            None => (old, renamed(tokens, old, say)),
+        };
+        match got {
             Err(e) => problems.push(e),
-            Ok(None) => problems.push(missing(name)),
+            Ok(None) => problems.push(missing(new)),
             Ok(Some(v)) if !word(&v) => problems.push(format!("{name}: not one word")),
             Ok(Some(v)) => out.push((name.to_owned(), v)),
         }
@@ -1850,7 +1863,7 @@ pub fn create<R: Runner>(
     })?;
     let pem = secret_files
         .iter()
-        .find(|(n, _)| n == settings::WORKSHOP_APP_KEY)
+        .find(|(n, _)| n == settings::GITHUB_APP_KEY || n == settings::WORKSHOP_APP_KEY)
         .map(|(_, v)| v.clone())
         .unwrap_or_default();
     let models = create::relay_models(&g.models, &format!("http://{RELAY_LISTEN}"), &chat.pool)

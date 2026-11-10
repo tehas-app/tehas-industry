@@ -666,16 +666,16 @@ fn the_workshop_gets_the_industry_key_as_a_private_file() {
     let push = f
         .ran()
         .into_iter()
-        .find(|l| l.contains("/var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_APP_KEY"))
+        .find(|l| l.contains("/var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY"))
         .expect("the key is pushed");
     assert!(
         push.ends_with(
-            "put /var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_APP_KEY millwright:millwright 0600"
+            "put /var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY millwright:millwright 0600"
         ),
         "{push}"
     );
     assert!(
-        f.input_of("/var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_APP_KEY")
+        f.input_of("/var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY")
             .unwrap()
             .contains("PRIVATE KEY")
     );
@@ -1149,12 +1149,10 @@ fn a_missing_secret_is_78_before_any_step() {
         match got {
             Err(Stop::Settings(e)) => {
                 // The app's key is asked for under the industry's name.
-                let named = if missing == "INDUSTRY_WORKSHOP_APP_KEY" {
-                    "INDUSTRY_GITHUB_APP_KEY"
-                } else {
-                    missing
-                };
-                assert!(e.contains(named), "{e}")
+                let named = missing
+                    .replace("WORKSHOP_APP", "GITHUB_APP")
+                    .replace("WORKSHOP_CLIENT", "GITHUB_CLIENT");
+                assert!(e.contains(&named), "{e}")
             }
             other => panic!("{missing}: {other:?}"),
         }
@@ -2142,8 +2140,8 @@ fn the_app_key_under_the_industrys_name_alone_starts_the_workshop() {
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
     let pem = f
-        .input_of("/var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_APP_KEY")
-        .expect("the container's copy keeps its file name");
+        .input_of("/var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY")
+        .expect("the container's copy is handed the industry's name");
     assert_eq!(pem.trim_end(), APP_KEY.trim_end());
 }
 
@@ -2357,5 +2355,53 @@ fn a_patrol_rule_visudo_refuses_is_never_put_in_place() {
         !ran.iter()
             .any(|l| l.contains("/etc/sudoers.d/industry-patrol") && l.contains("mv -f")),
         "{ran:#?}"
+    );
+}
+
+#[test]
+fn the_container_gets_the_new_client_names_when_the_host_has_them() {
+    let mut s = all_secrets();
+    s[3].0 = "INDUSTRY_GITHUB_CLIENT_ID";
+    s[4].0 = "INDUSTRY_GITHUB_CLIENT_SECRET";
+    let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let w = world(true, &pairs);
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let dir = "/var/lib/industry-workshop/secrets";
+    assert_eq!(
+        f.input_of(&format!("{dir}/INDUSTRY_GITHUB_CLIENT_ID"))
+            .unwrap()
+            .trim(),
+        "Iv1.client"
+    );
+    assert!(
+        f.input_of(&format!("{dir}/INDUSTRY_GITHUB_CLIENT_SECRET"))
+            .is_some()
+    );
+    for old in [
+        "INDUSTRY_WORKSHOP_CLIENT_ID",
+        "INDUSTRY_WORKSHOP_CLIENT_SECRET",
+    ] {
+        assert!(f.input_of(&format!("{dir}/{old}")).is_none(), "{old}");
+    }
+}
+
+#[test]
+fn the_container_gets_the_old_client_names_only_when_the_host_has_no_new_ones() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let dir = "/var/lib/industry-workshop/secrets";
+    assert!(
+        f.input_of(&format!("{dir}/INDUSTRY_WORKSHOP_CLIENT_ID"))
+            .is_some()
+    );
+    assert!(
+        f.input_of(&format!("{dir}/INDUSTRY_GITHUB_CLIENT_ID"))
+            .is_none()
     );
 }
