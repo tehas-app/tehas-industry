@@ -1416,3 +1416,87 @@ fn a_later_program_the_host_has_is_kept_and_put_back() {
     );
     std::fs::remove_dir_all(r).unwrap();
 }
+
+/// The settings with a table this release does not know, as a newer
+/// release's settings are when they are merged before the upgrade.
+fn with_an_unknown_table(l: &Layout) {
+    let toml = l.settings().join("industry.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str("\n[from_a_newer_release]\nsetting = 1\n");
+    std::fs::write(&toml, text).unwrap();
+    assert!(settings::load(&l.settings()).is_err());
+}
+
+#[test]
+fn settings_this_release_cannot_read_are_judged_by_the_new_release() {
+    let (r, l, h) = host();
+    with_an_unknown_table(&l);
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets()),
+    );
+    h.answer_containing("/new/industry settings check", 1, "");
+    let mut said = Vec::new();
+    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut |s: &str| {
+        said.push(s.to_owned());
+    })
+    .unwrap_err();
+    // The release was read with the old ID secret and the key, and the new
+    // release's check was asked: its answer is what stops the upgrade.
+    assert!(
+        h.input_of(
+            "curl -fsS --max-time 30 -X POST -H @- -H Accept: application/vnd.github+json \
+             https://api.github.com/app/installations/174742089/access_tokens"
+        )
+        .is_some(),
+        "a token was minted"
+    );
+    assert!(
+        h.ran("gh release download v9.0.0"),
+        "{:#?}",
+        h.calls.borrow()
+    );
+    assert!(e.contains("v9.0.0 refuses the settings"), "{e}");
+    assert!(
+        said.iter()
+            .any(|l| l.starts_with("this release cannot read the settings")),
+        "{said:#?}"
+    );
+    // What is no longer used is said only of settings this release read.
+    assert!(
+        !said
+            .iter()
+            .any(|l| l.contains("is no longer used") || l.contains("stands in until")),
+        "{said:#?}"
+    );
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn settings_the_new_release_accepts_but_this_one_cannot_read_change_nothing() {
+    let (r, l, h) = host();
+    with_an_unknown_table(&l);
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets()),
+    );
+    h.answer_containing("/new/industry settings check", 0, "");
+    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(
+        e.contains("v9.0.0 accepts the settings") && e.contains("nothing was changed"),
+        "{e}"
+    );
+    std::fs::remove_dir_all(r).unwrap();
+}
+
+#[test]
+fn unreadable_settings_without_the_old_id_cannot_read_the_release() {
+    let (r, l, h) = host();
+    with_an_unknown_table(&l);
+    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("INDUSTRY_GITHUB_APP_ID"), "{e}");
+    assert!(!h.ran("gh "), "{:#?}", h.calls.borrow());
+    std::fs::remove_dir_all(r).unwrap();
+}
