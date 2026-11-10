@@ -303,17 +303,20 @@ const PULL_FIELDS: &str = "number title url isDraft mergeable headRefName \
      closingIssuesReferences(first: 5) { nodes { number \
        labels(first: 50) { nodes { name } } } }";
 
-/// The query [`changes`] sends: every open pull request, and the newest
-/// merges the repository has, newest first, one page of each.
+/// The query [`changes`] sends: every open pull request, and the merged ones
+/// most recently updated first, one page of each.
 ///
 /// Closed unmerged pull requests are not read: one cannot answer a count of
 /// merges, and a repository's whole closed history would never finish. The
-/// window is [`line`]'s alone, on GitHub's `mergedAt`. The merged list is
-/// ordered newest first, so a page of it reaches as far back as the newest
-/// [`PAGE_MAX`] merges: a window wider than that depth is the setting's
-/// `hours` to keep short, and a repository that really merged more than
-/// [`PAGE_MAX`] times inside the window is answered by `changes` as a page
-/// too short, not as a count of what it happened to see.
+/// window is [`line`]'s alone, on GitHub's `mergedAt`. GitHub cannot order
+/// pull requests by `mergedAt` (its order fields are `CREATED_AT` and
+/// `UPDATED_AT`), so the merged list is ordered by `updatedAt`, newest first.
+/// A merge updates the pull request, so its `updatedAt` is never before its
+/// `mergedAt`: once a page reaches an `updatedAt` before the window, nothing
+/// past the page merged inside it. [`changes`] checks that reach, so a
+/// repository with a long history reads in one page, and one whose newest
+/// [`PAGE_MAX`] updates all fall inside the window is an error, not a count
+/// of what the page happened to see.
 pub fn query() -> String {
     format!(
         "query($owner: String!, $name: String!) {{
@@ -321,12 +324,23 @@ pub fn query() -> String {
     open: pullRequests(states: OPEN, first: {PAGE_MAX}) {{
       totalCount nodes {{ {PULL_FIELDS} }} }}
     merged: pullRequests(states: MERGED, first: {PAGE_MAX},
-                         orderBy: {{field: MERGED_AT, direction: DESC}}) {{
-      totalCount nodes {{ {PULL_FIELDS} mergedAt }} }}
+                         orderBy: {{field: UPDATED_AT, direction: DESC}}) {{
+      totalCount nodes {{ {PULL_FIELDS} mergedAt updatedAt }} }}
   }}
 }}
 "
     )
+}
+
+/// Whether a page of merged pull requests, newest update first, reaches back
+/// before `window`: its last one was updated before it. An `updatedAt` that
+/// does not read is no reach.
+fn reaches(list: &Value, window: i64) -> bool {
+    nodes(list)
+        .last()
+        .and_then(|p| p["updatedAt"].as_str())
+        .and_then(seconds)
+        .is_some_and(|at| at < window)
 }
 
 fn text(v: &Value, key: &str) -> String {
@@ -349,7 +363,12 @@ fn names(v: &Value) -> Vec<String> {
 /// hide a waiting pull request or a merge. A pull request that does not close
 /// the issue its branch names keeps [`Change::issue`] empty, and [`line`]
 /// leaves it a `left` line.
-pub fn changes(answer: &Value, login: &str) -> Result<Vec<Change>, String> {
+///
+/// The merged list may be longer than its page: a repository's merges only
+/// grow. It is whole for `window` when the page's last pull request was last
+/// updated before `window`, because a merge inside the window would have
+/// updated its pull request inside it too (see [`query`]).
+pub fn changes(answer: &Value, login: &str, window: i64) -> Result<Vec<Change>, String> {
     let repo = &answer["data"]["repository"];
     if repo.is_null() {
         return Err("GitHub did not answer for the repository".into());
@@ -358,7 +377,7 @@ pub fn changes(answer: &Value, login: &str) -> Result<Vec<Change>, String> {
         let total = repo[list]["totalCount"]
             .as_u64()
             .ok_or_else(|| format!("{list}: no count"))?;
-        if total > PAGE_MAX {
+        if total > PAGE_MAX && !(list == "merged" && reaches(&repo[list], window)) {
             return Err(format!("{list}: {total}, more than one page of {PAGE_MAX}"));
         }
     }
@@ -425,7 +444,7 @@ pub fn read(
     let seconds = i64::try_from(hours.saturating_mul(3600)).unwrap_or(i64::MAX);
     let window = now.saturating_sub(seconds);
     gh.merge_answer(repo)
-        .and_then(|a| changes(&a, login))
+        .and_then(|a| changes(&a, login, window))
         .map(|c| line(&c, window, now))
         .map_err(|why| Unread {
             code: 2,

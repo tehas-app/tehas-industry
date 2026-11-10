@@ -57,7 +57,7 @@ case "$1 $2" in
       *"search("*) answer stops ;;
       *subIssues*) answer epic ;;
       *issueOrPullRequest*) answer blockers ;;
-      *MERGED_AT*) answer merges ;;
+      *"merged: pullRequests"*) answer merges ;;
       *" p"[0-9]*": issue("*) answer parts ;;
       *) answer other ;;
     esac ;;
