@@ -401,85 +401,33 @@ check "a settings directory without millwright.env exits 78" 78 $?
 check "that error is one line" 1 \
   "$(load "$tmp/other/s3.env" 2>&1 | wc -l)"
 
-# Reserved issues. The hold on GitHub is read by industry-millwright, whose
-# rule has Rust tests (tests/hold.rs): this stub holds the issues in
-# $HELD_LIST and exits $HELD_RC for the rest, 1 unset.
+# Reserved issues. scripts/reserved loads the settings and hands the verb to
+# industry-millwright reserved, whose cases are Rust tests
+# (crates/millwright/tests/reserved.rs). This stub answers reserved is for
+# the industry sweep below: an issue in MW_RESERVED (plain numbers) or in
+# $HELD_LIST is reserved, the rest exit $HELD_RC, 1 unset.
 cat >"$tmp/bin/industry-millwright" <<'SH'
 #!/usr/bin/env bash
 echo "$*" >>"$HELD_LOG"
-[ "${1:-}" = held ] || exit 0
-n=${4:-}
-if grep -qx "$n" <<<"${HELD_LIST:-}"; then echo "held #$n by=alice wait for the design"; exit 0; fi
+[ "${1:-} ${2:-}" = "reserved is" ] || exit 0
+n=${3:-}
+for w in ${MW_RESERVED:-}; do [ "$w" = "$n" ] && exit 0; done
+if grep -qx "$n" <<<"${HELD_LIST:-}"; then echo "millwright: held #$n by=alice wait for the design" >&2; exit 0; fi
 exit "${HELD_RC:-1}"
 SH
 chmod +x "$tmp/bin/industry-millwright"
 export HELD_LOG=$tmp/held.log
 : >"$HELD_LOG"
 r() { MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/s1.env "$here/reserved" "$@"; }
-check "reserved list expands ranges" "5 10 11 12" "$(r list | tr '\n' ' ' | sed 's/ $//')"
-r is 11
-check "a number in a range is reserved" 0 $?
-r is 13
-check "a number outside the list is not" 1 $?
-r is 1x >/dev/null 2>&1
-check "reserved is of a non-number exits 64" 64 $?
-check "a listed issue reads no hold" "" "$(grep ' 11$' "$HELD_LOG")"
-check "an unlisted one asks GitHub for its hold" "held --repo o/local 13" "$(tail -n 1 "$HELD_LOG")"
-# Every ready the millwright gives (a retry, a first ready, an epic's part)
-# asks reserved is first; a held issue answers as a reserved one.
-err=$(HELD_LIST=13 r is 13 2>&1 >/dev/null)
-check "a held issue is reserved" 0 $?
-check "and says who held it and why" "millwright: held #13 by=alice wait for the design" "$err"
-HELD_LIST=14 r is 13
-check "a released issue is not reserved again" 1 $?
-err=$(HELD_RC=2 r is 13 2>&1 >/dev/null)
-check "a hold not read is not \"not reserved\"" 2 $?
-check "and says so" "millwright: the hold of #13 was not read" "$err"
+r is 13 >/dev/null 2>&1
+check "reserved hands its verb to industry-millwright" "reserved is 13" "$(tail -n 1 "$HELD_LOG")"
 PATH="/usr/bin:/bin" r is 13 >/dev/null 2>&1
-check "reserved is without industry-millwright exits 78" 78 $?
+check "reserved without industry-millwright exits 78" 78 $?
 for bad in "5 x" "12-10" "0" "5,6" "1-20000"; do
   sed -i "s|^MW_RESERVED=.*|MW_RESERVED=\"$bad\"|" "$tmp/settings/s1/millwright.env"
   MW_FACTORY_FILE=$tmp/other/s1.env "$here/mw-mem" stats >/dev/null 2>&1
   check "MW_RESERVED=\"$bad\" exits 78" 78 $?
 done
-sed -i '/^MW_RESERVED=/d' "$tmp/settings/s1/millwright.env"
-r list >/dev/null 2>&1
-check "reserved without MW_RESERVED exits 78" 78 $?
-echo 'MW_RESERVED=' >>"$tmp/settings/s1/millwright.env"
-shared=$(cat "$tmp/settings/s1/millwright.env")
-r add 20 21 >/dev/null
-check "reserved add reserves the issues" "20 21" "$(r list | tr '\n' ' ' | sed 's/ $//')"
-r add 20 >/dev/null
-check "and adds one already reserved only once" 1 "$(grep -c '20' <<<"$(r list)")"
-check "it writes the local file, not the shared one" "$shared" "$(cat "$tmp/settings/s1/millwright.env")"
-r add 2x >/dev/null 2>&1
-check "reserved add of a non-number exits 64" 64 $?
-sed -i '/^MW_RESERVED=/d' "$tmp/other/s1.env"
-check "an empty MW_RESERVED reserves nothing" "0:" "$(out=$(r list); echo "$?:$out")"
-# Where a reservation comes from, and taking one back. The shared list holds 5
-# and the range 10-12; the local file sets none.
-sed -i 's|^MW_RESERVED=.*|MW_RESERVED="5 10-12"|' "$tmp/settings/s1/millwright.env"
-check "why names the shared list while the local file sets none" \
-  "shared $tmp/settings/s1/millwright.env" "$(r why 5)"
-check "why of an issue reserved nowhere is none" "none" "$(r why 7)"
-check "why names a person's hold" "held #13 by=alice wait for the design" "$(HELD_LIST=13 r why 13)"
-HELD_RC=2 r why 7 >/dev/null 2>&1
-check "why with a hold not read exits 2, not none" 2 $?
-r add 30 >/dev/null
-check "after an add the local list is the one loaded" "local $tmp/other/s1.env" "$(r why 30)"
-check "and why says the local list for a shared number too" "local $tmp/other/s1.env" "$(r why 5)"
-check "drop takes the issue off the local list" "reserved: 5 10-12" "$(r drop 30)"
-check "so it is no longer reserved" "5 10 11 12" "$(r list | tr '\n' ' ' | sed 's/ $//')"
-check "drop writes the local file, not the shared one" 'MW_RESERVED="5 10-12"' \
-  "$(grep '^MW_RESERVED=' "$tmp/settings/s1/millwright.env")"
-r drop 11 >/dev/null 2>&1
-check "drop of a number only a range covers exits 64" 64 $?
-check "and changes nothing" "5 10 11 12" "$(r list | tr '\n' ' ' | sed 's/ $//')"
-r drop 7 >/dev/null 2>&1
-check "drop of an issue not in the list exits 1" 1 $?
-r drop 7x >/dev/null 2>&1
-check "drop of a non-number exits 64" 64 $?
-sed -i '/^MW_RESERVED=/d' "$tmp/other/s1.env"
 sed -i 's|^MW_RESERVED=.*|MW_RESERVED=|' "$tmp/settings/s1/millwright.env"
 
 # Traits.
