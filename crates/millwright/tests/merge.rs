@@ -391,7 +391,7 @@ fn the_read_keeps_only_the_factorys_cycle_pull_requests() {
         ]),
         json!([]),
     );
-    let found = changes(&a, BOT).unwrap();
+    let found = changes(&a, BOT, WINDOW).unwrap();
     assert_eq!(
         found
             .iter()
@@ -419,8 +419,8 @@ fn the_read_knows_a_factorys_bot_by_either_of_its_names() {
         )]),
         json!([]),
     );
-    assert_eq!(changes(&a, BOT).unwrap().len(), 1);
-    assert_eq!(changes(&a, "factory-bot[bot]").unwrap().len(), 1);
+    assert_eq!(changes(&a, BOT, WINDOW).unwrap().len(), 1);
+    assert_eq!(changes(&a, "factory-bot[bot]", WINDOW).unwrap().len(), 1);
 }
 
 #[test]
@@ -429,7 +429,7 @@ fn a_pull_request_that_does_not_close_its_issue_is_a_left_line() {
         json!([pull(7, "feature/issue-5-a", BOT, json!([]), None)]),
         json!([]),
     );
-    let found = changes(&a, BOT).unwrap();
+    let found = changes(&a, BOT, WINDOW).unwrap();
     assert_eq!(found[0].issue, None, "its state is not known");
     // The issue's labels are not mixed in when the branch's issue is absent.
     assert!(found[0].labels.is_empty(), "{:?}", found[0].labels);
@@ -444,17 +444,53 @@ fn a_list_past_one_page_is_an_error_not_half_an_answer() {
             json!([]),
         );
         a["data"]["repository"][list]["totalCount"] = json!(101);
-        let why = changes(&a, BOT).unwrap_err();
+        let why = changes(&a, BOT, WINDOW).unwrap_err();
         assert!(why.contains(list) && why.contains("101"), "{why}");
     }
     let a = answer(json!([]), json!([]));
-    assert_eq!(changes(&a, BOT).unwrap(), Vec::new());
+    assert_eq!(changes(&a, BOT, WINDOW).unwrap(), Vec::new());
+}
+
+/// A merged page of `PAGE_MAX` pull requests, newest update first, the last
+/// one updated at `last`.
+fn long_history(last: &str) -> Value {
+    let mut m = pull(9, "feature/issue-8-a", BOT, json!([]), Some(8));
+    m["mergedAt"] = json!("2026-11-02T10:00:00Z");
+    m["updatedAt"] = json!("2026-11-02T10:00:00Z");
+    let mut page = vec![m];
+    for n in 1..100 {
+        page.push(json!({"number": 1000 + n, "headRefName": "x", "updatedAt": last}));
+    }
+    let mut a = answer(json!([]), Value::Array(page));
+    a["data"]["repository"]["merged"]["totalCount"] = json!(4000);
+    a
+}
+
+#[test]
+fn a_long_merged_history_reads_when_the_page_reaches_past_the_window() {
+    // 4000 merges in all: the page of the newest updates ends before the
+    // window, so no merge inside the window is past the page.
+    let before = "2026-10-20T00:00:00Z";
+    let found = changes(&long_history(before), BOT, WINDOW).unwrap();
+    assert_eq!(found.len(), 1);
+    assert!(found[0].merged);
+}
+
+#[test]
+fn a_long_merged_history_whose_page_ends_inside_the_window_is_an_error() {
+    for last in ["2026-11-01T09:00:00Z", "", "not a time"] {
+        let why = changes(&long_history(last), BOT, WINDOW).unwrap_err();
+        assert!(
+            why.contains("merged") && why.contains("4000"),
+            "{last:?}: {why}"
+        );
+    }
 }
 
 #[test]
 fn an_answer_without_the_repository_is_an_error() {
-    assert!(changes(&json!({"data": {"repository": null}}), BOT).is_err());
-    assert!(changes(&json!({}), BOT).is_err());
+    assert!(changes(&json!({"data": {"repository": null}}), BOT, WINDOW).is_err());
+    assert!(changes(&json!({}), BOT, WINDOW).is_err());
 }
 
 #[test]
@@ -462,7 +498,7 @@ fn the_read_keeps_a_merge_and_its_time_for_the_rule_to_bound() {
     let mut m = pull(9, "feature/issue-8-a", BOT, json!([]), Some(8));
     m["mergedAt"] = json!("2026-11-02T11:00:00Z");
     m["mergeable"] = Value::Null;
-    let found = changes(&answer(json!([]), json!([m])), BOT).unwrap();
+    let found = changes(&answer(json!([]), json!([m])), BOT, WINDOW).unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(
         found[0].merged_at.as_ref().unwrap().0,
@@ -479,7 +515,7 @@ fn the_read_names_the_list_a_pull_request_came_from() {
     let open = pull(7, "feature/issue-5-a", BOT, json!([]), Some(5));
     let mut m = pull(9, "feature/issue-8-a", BOT, json!([]), Some(8));
     m["mergedAt"] = json!(iso(3600));
-    let found = changes(&answer(json!([open]), json!([m])), BOT).unwrap();
+    let found = changes(&answer(json!([open]), json!([m])), BOT, WINDOW).unwrap();
     assert_eq!(
         found
             .iter()
@@ -502,7 +538,7 @@ fn a_merged_pull_request_whose_time_the_read_did_not_care_is_counted_nowhere() {
                 m.as_object_mut().unwrap().remove("mergedAt");
             }
         }
-        let found = changes(&answer(json!([]), json!([m])), BOT).unwrap();
+        let found = changes(&answer(json!([]), json!([m])), BOT, WINDOW).unwrap();
         assert_eq!(found.len(), 1);
         assert!(
             found[0]
@@ -523,7 +559,7 @@ fn a_merged_pull_request_whose_time_the_read_did_not_care_is_counted_nowhere() {
 fn the_read_keeps_what_github_says_a_draft_is() {
     let mut d = pull(9, "feature/issue-8-a", BOT, json!([]), Some(8));
     d["isDraft"] = json!(true);
-    let found = changes(&answer(json!([d]), json!([])), BOT).unwrap();
+    let found = changes(&answer(json!([d]), json!([])), BOT, WINDOW).unwrap();
     assert!(found[0].draft);
     assert!(
         line(&found, WINDOW, NOW)[3].contains("draft=yes"),
@@ -623,9 +659,11 @@ fn the_query_asks_github_for_open_pull_requests_and_merges_newest_first() {
     let q = query();
     assert!(q.contains("pullRequests(states: OPEN, first: 100)"), "{q}");
     assert!(
-        q.contains("orderBy: {field: MERGED_AT, direction: DESC}"),
-        "{q}: the newest merges, so the window is asked of what was read"
+        q.contains("orderBy: {field: UPDATED_AT, direction: DESC}"),
+        "{q}: GitHub has no MERGED_AT order; the newest updates reach the window"
     );
+    assert!(!q.contains("MERGED_AT"), "{q}: GitHub rejects it");
+    assert!(q.contains("mergedAt updatedAt"), "{q}");
     for field in [
         "mergeable",
         "isDraft",
