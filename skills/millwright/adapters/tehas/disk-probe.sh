@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # What a tehas factory's disk holds. It reads and changes nothing. Runs on the
-# factory's machine as its user, sent over SSH by factory.sh and through
+# factory's machine as its user, sent over SSH by `industry-millwright factory` and through
 # industry's gate by crates/industry/src/backend.rs, so both get one text.
 #
 # Usage: disk-probe.sh <home> <brief|full>
