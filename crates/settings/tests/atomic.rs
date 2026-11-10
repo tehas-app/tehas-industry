@@ -45,8 +45,7 @@ fn a_name_already_taken_is_not_written_through() {
     let path = d.join("state.json");
     // A leftover under the first staging name this process picks is left
     // alone, and the write goes on under another.
-    let planted =
-        d.join(format!(".state.json.tmp.{}.0", std::process::id()));
+    let planted = d.join(format!(".state.json.tmp.{}.0", std::process::id()));
     std::fs::write(&planted, "not mine").unwrap();
     write_atomic(&path, b"mine", 0o600).unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
