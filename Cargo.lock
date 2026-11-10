@@ -136,7 +136,6 @@ name = "concierge"
 version = "0.1.0"
 dependencies = [
  "bytes",
- "comrak",
  "http-body-util",
  "hyper",
  "hyper-rustls",
@@ -149,6 +148,7 @@ dependencies = [
  "serde_json",
  "settings",
  "testing",
+ "ticket-text",
  "tokio",
 ]
 
@@ -1290,6 +1290,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ticket-text"
+version = "0.1.0"
+dependencies = [
+ "comrak",
+]
+
+[[package]]
 name = "tinyvec"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1705,6 +1712,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "ticket-text",
  "tokio",
 ]
 
