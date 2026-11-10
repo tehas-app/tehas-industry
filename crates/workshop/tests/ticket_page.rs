@@ -1382,6 +1382,7 @@ async fn the_page_and_its_files_are_served_and_cannot_be_framed() {
     let s = server().await;
     for (path, kind) in [
         ("/ticket.js", "text/javascript; charset=utf-8"),
+        ("/kit.js", "text/javascript; charset=utf-8"),
         ("/stream.js", "text/javascript; charset=utf-8"),
         ("/ticket.css", "text/css; charset=utf-8"),
     ] {
@@ -1959,6 +1960,7 @@ async fn the_page_names_its_home_on_each_site() {
         "data-api=\"/host/api/ticket/398\"",
         "data-tickets=\"/host/ticket/\"",
         "src=\"/host/ticket.js\"",
+        "src=\"/host/kit.js\"",
         "src=\"/host/stream.js\"",
         "href=\"/host/theme.css\"",
         "href=\"/host/ticket.css\"",
@@ -2010,6 +2012,10 @@ async fn the_page_reads_its_ticket_from_one_stream_alone() {
     let page = pages::ticket(MANAGED, 398, None);
     let stream = page.find("src=\"/stream.js\"").unwrap();
     assert!(stream < page.find("src=\"/ticket.js\"").unwrap(), "{page}");
+    // The shared helpers come first of all, and the page keeps no copy.
+    let kit = page.find("src=\"/kit.js\"").unwrap();
+    assert!(kit < page.find("src=\"/markdown.js\"").unwrap(), "{page}");
+    assert!(js.contains("= Kit;") && !js.contains("function el("));
 }
 
 #[tokio::test]
@@ -2105,6 +2111,7 @@ async fn without_a_session_a_factory_site_hands_off_and_its_data_is_401() {
     // The page's files need none.
     for (path, kind) in [
         ("/host/ticket.js", "text/javascript; charset=utf-8"),
+        ("/host/kit.js", "text/javascript; charset=utf-8"),
         ("/host/stream.js", "text/javascript; charset=utf-8"),
         ("/host/ticket.css", "text/css; charset=utf-8"),
         ("/host/chat.css", "text/css; charset=utf-8"),
