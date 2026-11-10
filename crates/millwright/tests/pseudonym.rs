@@ -70,7 +70,11 @@ fn a_name_keeps_the_pseudonym_the_bash_script_gave_it() {
         "case and spaces do not make another name"
     );
     assert_eq!(ok(&dir, &["Acme Corp"]), "eager-heron\n");
-    assert_eq!(ok(&dir, &["TEHAS"]), "mighty-tiger\n", "the same name again");
+    assert_eq!(
+        ok(&dir, &["TEHAS"]),
+        "mighty-tiger\n",
+        "the same name again"
+    );
     assert_eq!(
         std::fs::read_to_string(table(&dir)).unwrap(),
         "tehas\tmighty-tiger\ntehas lab\tvivid-moose\nacme corp\teager-heron\n"
@@ -93,11 +97,7 @@ fn the_table_wins_over_the_pick() {
 fn a_pick_another_name_holds_is_numbered() {
     let dir = salted();
     std::fs::create_dir_all(table(&dir).parent().unwrap()).unwrap();
-    std::fs::write(
-        table(&dir),
-        "other\tmighty-tiger\nthird\tmighty-tiger-2\n",
-    )
-    .unwrap();
+    std::fs::write(table(&dir), "other\tmighty-tiger\nthird\tmighty-tiger-2\n").unwrap();
     assert_eq!(ok(&dir, &["tehas"]), "mighty-tiger-3\n");
 }
 
@@ -108,7 +108,10 @@ fn the_salt_and_table_are_made_private_on_first_use() {
     let salt = dir.join(".config/millwright/pseudonym.salt");
     let s = std::fs::read_to_string(&salt).unwrap();
     assert_eq!(s.len(), 64, "{s:?}");
-    assert!(s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+    assert!(
+        s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    );
     for p in [&salt, &table(&dir)] {
         let mode = std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "{}", p.display());

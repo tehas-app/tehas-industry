@@ -185,7 +185,11 @@ fn three(dir: &Path) {
         "f1",
         "health pass\nfree 2\nqueued 1\nstopped 12 2026-01-01T00:00:00Z\n",
     );
-    sweep_file(dir, "f2", "health warn The factory is paused.\nfree 0\nqueued 3\n");
+    sweep_file(
+        dir,
+        "f2",
+        "health warn The factory is paused.\nfree 0\nqueued 3\n",
+    );
     sweep_file(dir, "f3", "health pass\nfree 1\nqueued 2\n");
 }
 
@@ -273,7 +277,10 @@ fn an_mcp_refusal_after_another_line_is_still_a_refusal() {
     std::fs::remove_file(dir.join("stub/f2.sweep")).unwrap();
     let refused = "industry-mcp: factory_status: the MCP server refused the request: 403";
     let out = status_with(&dir, &[("SWEEP_ERR", &format!("warning: x\n{refused}"))]);
-    assert_eq!(line_of(&out, "f2"), format!("f2 unreadable | refused: {refused}"));
+    assert_eq!(
+        line_of(&out, "f2"),
+        format!("f2 unreadable | refused: {refused}")
+    );
     assert_eq!(swept(&dir, "f2"), "0");
 }
 
@@ -314,7 +321,11 @@ fn a_settings_file_that_does_not_load_exits_78_and_the_rest_are_swept() {
     let o = sweep_with(&dir, &[], &["status"]);
     assert_eq!(code(&o), 78);
     assert_eq!(out(&o).lines().count(), 2);
-    assert!(err(&o).contains("f3.env does not load; not swept"), "{}", err(&o));
+    assert!(
+        err(&o).contains("f3.env does not load; not swept"),
+        "{}",
+        err(&o)
+    );
 }
 
 #[test]
@@ -484,7 +495,10 @@ fn a_line_waiting_on_merges_is_merges() {
             "health pass\nfree 0\nqueued 1\nmerges unknown\n",
             "f1 ok | free 0, queued 1; merges unknown",
         ),
-        ("health pass\nfree 0\nqueued 1\n", "f1 ok | free 0, queued 1"),
+        (
+            "health pass\nfree 0\nqueued 1\n",
+            "f1 ok | free 0, queued 1",
+        ),
     ];
     for (sweep, want) in cases {
         sweep_file(&dir, "f1", sweep);
