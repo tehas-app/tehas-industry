@@ -9,7 +9,6 @@ members = [
     "crates/engineer",
     "crates/factory-api",
     "crates/fleet",
-    "crates/front",
     "crates/gateway",
     "crates/github-app",
     "crates/industry",
