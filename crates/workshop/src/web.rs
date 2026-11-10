@@ -2052,7 +2052,7 @@ impl App {
         setup: &TicketSetup,
         n: u64,
         login: &str,
-    ) -> Result<Value, Box<Response<Out>>> {
+    ) -> Result<(Value, Value, queue::ticket::Ticket), Box<Response<Out>>> {
         let issue = match self.read_issue(t, setup, n, false).await {
             Ok(Some(i)) => i,
             Ok(None) => return Err(Box::new(not_found())),
@@ -2094,7 +2094,7 @@ impl App {
                 .is_some_and(|h| lock(&h.busy).contains(&(f.to_owned(), n, login.to_owned()))),
         });
         v["progress"] = line;
-        Ok(v)
+        Ok((v, issue, now_is))
     }
 
     /// The ticket page as the wizard's frame shows it in the dock: framed
@@ -2209,10 +2209,12 @@ impl App {
         n: u64,
         a: &Asker,
     ) -> Result<Value, Box<Response<Out>>> {
-        let mut v = self.ticket_view(t, setup, n, &a.person.login).await?;
+        let (mut v, issue, now_is) = self.ticket_view(t, setup, n, &a.person.login).await?;
         if self.wizard.get().is_some_and(|w| w.serves(&setup.factory)) {
             let free = v["lock"].is_null();
-            let (withdraw, change) = self.may_walk_back(&a.person, &setup.factory, n).await;
+            let (withdraw, change) = self
+                .may_walk_back(&a.person, &setup.factory, &issue, &now_is)
+                .await;
             let helped = self.assistant.get().is_some();
             v["walk"] = json!({
                 "may_withdraw": withdraw && free,
@@ -2222,10 +2224,16 @@ impl App {
         Ok(v)
     }
 
-    /// Whether `person` may withdraw ticket `n` of `f`, and change it, as
-    /// the workshop's `who` says it to the wizard. Fail closed: what GitHub could
-    /// not tell is not offered.
-    async fn may_walk_back(&self, person: &auth::Person, f: &str, n: u64) -> (bool, bool) {
+    /// Whether `person` may withdraw `issue` of `f`, and change it, from the
+    /// issue the page already read and the state it derived. Fail closed:
+    /// what GitHub could not tell is not offered. A press reads again.
+    async fn may_walk_back(
+        &self,
+        person: &auth::Person,
+        f: &str,
+        issue: &Value,
+        now_is: &queue::ticket::Ticket,
+    ) -> (bool, bool) {
         let (Some(auth), Some(w)) = (self.auth.get(), self.wizard.get()) else {
             return (false, false);
         };
@@ -2238,7 +2246,7 @@ impl App {
             access: w,
             now: now(),
         };
-        wizard_api::may(&env, person, f, n)
+        wizard_api::may(&env, person, f, issue, now_is)
             .await
             .unwrap_or((false, false))
     }
@@ -2473,11 +2481,9 @@ impl App {
             return;
         };
         let reply = match self.ticket_view(t, setup, n, login).await {
-            Ok(mut view) => {
+            Ok((mut view, i, _)) => {
                 // The ticket's whole text, so a proposed change starts from it.
-                if let Ok(Some(i)) = self.read_issue(t, setup, n, false).await {
-                    view["text"] = json!(issue_text(&i));
-                }
+                view["text"] = json!(issue_text(&i));
                 let reads = PageReads {
                     app: self,
                     t,
