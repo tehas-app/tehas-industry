@@ -154,9 +154,9 @@ impl Setup {
             "not a real key",
             0o600,
         );
-        write_mode(&s.join("INDUSTRY_WORKSHOP_CLIENT_ID"), "client-id", 0o600);
+        write_mode(&s.join("INDUSTRY_GITHUB_CLIENT_ID"), "client-id", 0o600);
         write_mode(
-            &s.join("INDUSTRY_WORKSHOP_CLIENT_SECRET"),
+            &s.join("INDUSTRY_GITHUB_CLIENT_SECRET"),
             "client-secret",
             0o600,
         );
@@ -195,7 +195,7 @@ impl Setup {
         write_exe(
             &bin.join("pi"),
             &format!(
-                "#!/bin/sh\necho \"$INDUSTRY_WORKSHOP_LISTEN\" >'{log}/listen'\nFAKE_PI_LOG='{log}' exec '{}' \"$@\"\n",
+                "#!/bin/sh\necho \"$INDUSTRY_WORKSHOP_LISTEN\" >'{log}/listen'\necho \"$MW_MILLWRIGHT_LOGIN\" >'{log}/login'\nFAKE_PI_LOG='{log}' exec '{}' \"$@\"\n",
                 fake_pi.display(),
                 log = self.d.0.join("log").display(),
             ),
@@ -567,6 +567,9 @@ async fn serves_a_factory_end_to_end() {
     // pi was told where the server is, and its gh has the App's token.
     let listen = std::fs::read_to_string(s.d.0.join("log/listen")).unwrap();
     assert_eq!(listen.trim(), format!("127.0.0.1:{}", s.port));
+    // Its own login is the App's, as GitHub says who the App is.
+    let login = std::fs::read_to_string(s.d.0.join("log/login")).unwrap();
+    assert_eq!(login.trim(), "acme-industry[bot]");
     let hosts = std::fs::read_to_string(s.d.0.join("state/gh/hosts.yml")).unwrap();
     assert!(hosts.contains(fake_github::TOKEN));
 }
@@ -801,7 +804,7 @@ async fn without_the_sign_in_s_secrets_or_url_is_78_before_pi_starts() {
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes();
     let secrets = s.secrets();
-    std::fs::remove_file(secrets.join("INDUSTRY_WORKSHOP_CLIENT_SECRET")).unwrap();
+    std::fs::remove_file(secrets.join("INDUSTRY_GITHUB_CLIENT_SECRET")).unwrap();
     let toml = std::fs::read_to_string(s.repo.join("industry.toml")).unwrap();
     std::fs::write(
         s.repo.join("industry.toml"),
@@ -815,9 +818,69 @@ async fn without_the_sign_in_s_secrets_or_url_is_78_before_pi_starts() {
         .unwrap();
     assert_eq!(out.status.code(), Some(78));
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("INDUSTRY_WORKSHOP_CLIENT_SECRET"), "{err}");
+    assert!(err.contains("INDUSTRY_GITHUB_CLIENT_SECRET"), "{err}");
     assert!(err.contains("[workshop] url is needed"), "{err}");
     assert!(!s.d.0.join("log/starts").exists(), "pi was started");
+}
+
+/// The location the sign-in button sends a person to, on a workshop whose
+/// sign-in secrets are the files `names` name.
+async fn signin_location(names: [&str; 2]) -> (String, String) {
+    let gh = fake_github::start(fake_github::Script::default());
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let secrets = s.secrets();
+    for (new, old) in [
+        ("INDUSTRY_GITHUB_CLIENT_ID", names[0]),
+        ("INDUSTRY_GITHUB_CLIENT_SECRET", names[1]),
+    ] {
+        std::fs::rename(secrets.join(new), secrets.join(old)).unwrap();
+    }
+    let mut child = s.command(&secrets, &gh.url).spawn().unwrap();
+    s.up().await;
+    let (status, headers, _) = s
+        .request(
+            "GET",
+            "industry.example.org",
+            "/auth/signin?back=%2F",
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, 303);
+    let to = headers["location"].to_str().unwrap().to_owned();
+    child.kill().await.unwrap();
+    let mut err = String::new();
+    if let Some(mut e) = child.stderr.take() {
+        use tokio::io::AsyncReadExt as _;
+        let _ = e.read_to_string(&mut err).await;
+    }
+    (to, err)
+}
+
+#[tokio::test]
+async fn sign_in_uses_client_secrets() {
+    // The sign-in's secrets are the industry's, under their own names.
+    let (to, err) =
+        signin_location(["INDUSTRY_GITHUB_CLIENT_ID", "INDUSTRY_GITHUB_CLIENT_SECRET"]).await;
+    assert!(to.contains("client_id=client-id"), "{to}");
+    assert!(!err.contains("CLIENT"), "{err}");
+}
+
+#[tokio::test]
+async fn sign_in_reads_the_workshop_s_old_client_names_with_a_warning() {
+    let (to, err) = signin_location([
+        "INDUSTRY_WORKSHOP_CLIENT_ID",
+        "INDUSTRY_WORKSHOP_CLIENT_SECRET",
+    ])
+    .await;
+    assert!(to.contains("client_id=client-id"), "{to}");
+    for old in [
+        "INDUSTRY_WORKSHOP_CLIENT_ID",
+        "INDUSTRY_WORKSHOP_CLIENT_SECRET",
+    ] {
+        assert!(err.contains(&format!("{old} is no longer used")), "{err}");
+    }
 }
 
 #[tokio::test]

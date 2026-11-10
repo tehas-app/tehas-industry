@@ -63,7 +63,11 @@ fn none() -> BTreeSet<u64> {
 }
 
 fn gh(fake: &fake_github::Fake) -> Gh {
-    Gh::with_installation(12345, 678, PEM.to_owned()).with_api(&fake.url)
+    Gh::new(github_app::App {
+        id: 12345,
+        pem: PEM.to_owned(),
+    })
+    .with_api(&fake.url)
 }
 
 fn status_running_one() -> Value {
@@ -807,12 +811,15 @@ fn view_leaves_out_parts_that_are_not_open() {
 async fn token_is_reused_until_near_expiry() {
     let fake = fake_github::start(fake_github::Script::default());
     let g = gh(&fake);
-    assert_eq!(g.token().await.unwrap(), fake_github::TOKEN);
-    assert_eq!(g.token().await.unwrap(), fake_github::TOKEN);
+    assert_eq!(g.token_for(REPO, None).await.unwrap(), fake_github::TOKEN);
+    assert_eq!(g.token_for(REPO, None).await.unwrap(), fake_github::TOKEN);
     assert_eq!(fake.mints(), 1);
     assert_eq!(
         fake.requests(),
-        vec!["POST /app/installations/678/access_tokens"]
+        vec![
+            "GET /repos/acme/acme-web/installation",
+            "POST /app/installations/77/access_tokens"
+        ]
     );
 }
 
@@ -823,8 +830,8 @@ async fn token_near_expiry_is_minted_again() {
         ..Default::default()
     });
     let g = gh(&fake);
-    g.token().await.unwrap();
-    g.token().await.unwrap();
+    g.token_for(REPO, None).await.unwrap();
+    g.token_for(REPO, None).await.unwrap();
     assert_eq!(fake.mints(), 2);
 }
 
@@ -832,7 +839,7 @@ async fn token_near_expiry_is_minted_again() {
 async fn debug_of_gh_holds_no_key_or_token() {
     let fake = fake_github::start(fake_github::Script::default());
     let g = gh(&fake);
-    g.token().await.unwrap();
+    g.token_for(REPO, None).await.unwrap();
     let shown = format!("{g:?}");
     assert!(!shown.contains(fake_github::TOKEN), "{shown}");
     assert!(!shown.contains("PRIVATE KEY"), "{shown}");
@@ -1973,24 +1980,6 @@ fn one_app(fake: &fake_github::Fake) -> Gh {
 }
 
 #[tokio::test]
-async fn the_token_is_of_the_installation_looked_up_on_the_home_repo() {
-    let fake = fake_github::start(fake_github::Script::default());
-    let gh = one_app(&fake).at_home("acme/acme-web");
-    assert_eq!(gh.token().await.unwrap(), fake_github::TOKEN);
-    gh.token().await.unwrap();
-    assert_eq!(fake.mints(), 1, "kept until it nears its end");
-    let installs = fake
-        .requests()
-        .into_iter()
-        .filter(|r| r.ends_with("/installation"))
-        .collect::<Vec<_>>();
-    assert_eq!(installs, ["GET /repos/acme/acme-web/installation"]);
-    // Without one, as before: the settings name no installation.
-    let e = one_app(&fake).token().await.unwrap_err();
-    assert!(e.contains("installation is not named"), "{e}");
-}
-
-#[tokio::test]
 async fn token_for_caches_per_owner_and_scope() {
     let fake = fake_github::start(fake_github::Script::default());
     let gh = one_app(&fake);
@@ -2049,4 +2038,32 @@ async fn login_is_the_slug_and_bot_and_debug_shows_no_key() {
     assert_eq!(gh.login().await.unwrap(), "acme-industry[bot]");
     let shown = format!("{gh:?}");
     assert!(!shown.contains("PRIVATE"), "{shown}");
+}
+
+// --- an agent's Gh ---
+
+#[test]
+fn agent_scope_names_the_repositories_of_the_owner() {
+    let repos = [
+        "acme/acme-web".to_owned(),
+        "other-owner/x".to_owned(),
+        "acme/acme-api".to_owned(),
+        "acme/acme-web".to_owned(),
+    ];
+    assert_eq!(
+        github::agent_scope(&repos, "acme").json(),
+        github_app::Scope::agents(&["acme-api".to_owned(), "acme-web".to_owned()]).json()
+    );
+}
+
+#[tokio::test]
+async fn an_agent_gh_reads_with_the_scoped_token_and_a_plain_one_does_not() {
+    let fake = fake_github::start(fake_github::Script::default());
+    let agent = one_app(&fake).as_agent(&[REPO.to_owned()]);
+    agent.merged_pulls(REPO, 0).await.unwrap();
+    let plain = one_app(&fake);
+    plain.merged_pulls(REPO, 0).await.unwrap();
+    let bodies = fake.record.lock().unwrap().mint_bodies.clone();
+    let want = github_app::Scope::agents(&["acme-web".to_owned()]).json();
+    assert_eq!(bodies, [(77, want), (77, serde_json::Value::Null)]);
 }

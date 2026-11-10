@@ -71,12 +71,7 @@ fn settings_dir(name: &str, engineer: bool) -> TestDir {
         r#"{"providers":{"fleet":{"baseUrl":"http://192.0.2.1:8480/v1","apiKey":"$TEHAS_MODEL_KEY_FLEET","models":[{"id":"small-model","contextWindow":262144},{"id":"check-model"}]}}}"#,
     )
     .unwrap();
-    // The workshop runs acme-api's millwright as its App, and millwright
-    // decides for acme-web with its own login.
-    for (f, login) in [
-        ("acme-web", "acme-millwright"),
-        ("acme-api", "acme-millwright[bot]"),
-    ] {
+    for f in ["acme-web", "acme-api"] {
         let at = dir.join(format!("factories/{f}"));
         std::fs::create_dir_all(&at).unwrap();
         std::fs::write(
@@ -84,7 +79,6 @@ fn settings_dir(name: &str, engineer: bool) -> TestDir {
             format!(
                 "TEHAS_REPO=acme/{f}\nTEHAS_CONTROL_ISSUE=1\n\
                  TEHAS_ALLOWED_LABELERS=alice\nTEHAS_LOGIN=acme-bot\n\
-                 TEHAS_MILLWRIGHT_LOGIN={login}\n\
                  PI_ENSEMBLE_SUBAGENT_PROVIDER=fleet\n\
                  PI_ENSEMBLE_SUBAGENT_MODEL=small-model\n"
             ),
@@ -158,6 +152,7 @@ fn run(dir: &TestDir, args: &[&str], db: Option<&Path>) -> Output {
         .env_remove("MW_MCP_URL")
         .env_remove("MW_MCP_KEY_FILE")
         .env_remove("MW_TICKETS_DB")
+        .env("MW_MILLWRIGHT_LOGIN", "acme-millwright[bot]")
         .env("MW_SETTINGS_DIR", dir.path());
     match db {
         Some(p) => cmd.env("MW_ENGINEER_DB", p),

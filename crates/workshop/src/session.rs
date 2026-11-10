@@ -190,10 +190,6 @@ pub fn pi_env(factory: &str, reach: &Reach) -> Vec<(String, String)> {
     if let Some(login) = bot_login(&reach.instance_env) {
         env.push(("MW_FACTORY_LOGIN".to_string(), login));
     }
-    // The millwright's own touches do not keep a ticket from going stale.
-    if let Some(login) = login_in(&reach.instance_env, "TEHAS_MILLWRIGHT_LOGIN") {
-        env.push(("MW_MILLWRIGHT_LOGIN".to_string(), login));
-    }
     env
 }
 

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use engineer::config::{self, Setup};
 use engineer::decide::{self, Pull, Run};
-use engineer::finder::{self, FactoryApi, Github};
+use engineer::finder::{self, FactoryApi, Github, Target};
 use engineer::store::Store;
 use serde_json::json;
 use workshop::github::Gh;
@@ -27,7 +27,7 @@ const USAGE: &str = "usage: industry-engineer check --settings DIR [--secrets DI
   --settings    the folder that holds industry.toml
   --state       where the store is (default /var/lib/industry-engineer)
   --secrets     the secrets as files of mode 600, each named by its
-                variable: INDUSTRY_WORKSHOP_APP_KEY and each factory's MCP
+                variable: INDUSTRY_WORKSHOP_APP_KEY (the app's key) and each factory's MCP
                 key (default <state>/secrets)
   --github-api  GitHub's API root, for a stand-in in tests
 
@@ -157,13 +157,19 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
         problems.extend(p);
         Vec::new()
     });
-    let pem = workshop::config::secret(&secrets.join(settings::WORKSHOP_APP_KEY))
+    // The container still names the key file as the workshop did.
+    let key_file = if secrets.join(settings::GITHUB_APP_KEY).exists() {
+        settings::GITHUB_APP_KEY
+    } else {
+        settings::WORKSHOP_APP_KEY
+    };
+    let pem = workshop::config::secret(&secrets.join(key_file))
         .map_err(|e| problems.push(e))
         .ok();
     if let Some(pem) = &pem
         && let Err(e) = github_app_check(app_id, pem)
     {
-        problems.push(format!("{}: {e}", settings::WORKSHOP_APP_KEY));
+        problems.push(format!("{key_file}: {e}"));
     }
     let mut with_keys = Vec::new();
     for setup in setups {
@@ -196,13 +202,19 @@ fn now() -> i64 {
 
 /// One pass over every factory. A factory that fails is said and the others
 /// go on; the pass fails when any did.
-async fn pass(store: &mut Store, r: &Ready, gh: &AppGithub, clients: &[Mcp]) -> bool {
+async fn pass(
+    store: &mut Store,
+    r: &Ready,
+    gh: &AppGithub,
+    targets: &[Target],
+    clients: &[Mcp],
+) -> bool {
     let mut ok = true;
-    for ((setup, _), api) in r.setups.iter().zip(clients) {
-        match finder::pass(store, gh, api, &setup.target, now()).await {
+    for (target, api) in targets.iter().zip(clients) {
+        match finder::pass(store, gh, api, target, now()).await {
             Ok(rep) => println!(
                 "{}: merged {} found {} queued {} unscored {} waiting {}",
-                setup.target.name, rep.merged, rep.found, rep.queued, rep.unscored, rep.waiting
+                target.name, rep.merged, rep.found, rep.queued, rep.unscored, rep.waiting
             ),
             Err(e) => {
                 eprintln!("industry-engineer: {e}");
@@ -231,13 +243,27 @@ fn store_at(state: &Path) -> Result<Store, String> {
 async fn serve(a: &Args, r: &Ready) -> Result<(), String> {
     let mut store = store_at(&a.state)?;
     let (id, pem) = r.app.clone().ok_or("no App key")?;
-    let mut gh = Gh::new(github_app::App { id, pem });
-    if let Some((setup, _)) = r.setups.first() {
-        gh = gh.at_home(&setup.target.repo);
-    }
+    // The engineer is an agent of the host: its token is narrowed to what an
+    // agent may do over the factories it scores.
+    let repos: Vec<String> = r
+        .setups
+        .iter()
+        .map(|(s, _)| s.target.repo.clone())
+        .collect();
+    let mut gh = Gh::new(github_app::App { id, pem }).as_agent(&repos);
     if let Some(api) = &a.github_api {
         gh = gh.with_api(api);
     }
+    // The factories' cycles open pull requests as the App itself.
+    let login = gh.login().await?;
+    let targets: Vec<Target> = r
+        .setups
+        .iter()
+        .map(|(s, _)| Target {
+            login: Some(login.clone()),
+            ..s.target.clone()
+        })
+        .collect();
     let gh = AppGithub(gh);
     let clients = r
         .setups
@@ -249,7 +275,7 @@ async fn serve(a: &Args, r: &Ready) -> Result<(), String> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     loop {
-        let ok = pass(&mut store, r, &gh, &clients).await;
+        let ok = pass(&mut store, r, &gh, &targets, &clients).await;
         if a.verb == "once" {
             for (state, n) in store.counts()? {
                 println!("{state}: {n}");

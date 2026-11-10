@@ -311,7 +311,11 @@ async fn rig() -> Rig {
         vec![(FACTORY.to_string(), sink)],
     );
     let ghc = Arc::new(
-        workshop::github::Gh::with_installation(1, 2, APP_KEY.to_owned()).with_api(&gh.url),
+        workshop::github::Gh::new(github_app::App {
+            id: 1,
+            pem: APP_KEY.to_owned(),
+        })
+        .with_api(&gh.url),
     );
     let auth = Arc::new(Auth::new(
         Oauth {

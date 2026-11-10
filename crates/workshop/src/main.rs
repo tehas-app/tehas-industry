@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -368,9 +368,6 @@ struct ReadyFactory {
 /// Everything serve needs, read and checked before anything starts.
 struct Ready {
     workshop: settings::Workshop,
-    /// The App's login, as the factories' instance.env still names it (the
-    /// looked-up login replaces this).
-    login: String,
     known: Known,
     factories: Vec<ReadyFactory>,
     shift: Shift,
@@ -387,6 +384,24 @@ struct Ready {
     /// passes its session tells of.
     lines: BTreeMap<String, record::Setup>,
     passed: mpsc::UnboundedReceiver<Passed>,
+}
+
+/// Whether the secret `name` is in `dir`.
+fn exists(dir: &Path, name: &str) -> bool {
+    std::fs::symlink_metadata(dir.join(name)).is_ok()
+}
+
+/// The file the GitHub sign-in's `new` secret is in: its own name, else the
+/// workshop's old one, which is said to be no longer used.
+fn client_name<'a>(dir: &Path, new: &'a str, old: &'a str) -> &'a str {
+    if !exists(dir, new) && exists(dir, old) {
+        eprintln!(
+            "industry-workshop: {old} is no longer used: industry acts as the app in [github]; \
+             read as {new}"
+        );
+        return old;
+    }
+    new
 }
 
 fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
@@ -411,7 +426,6 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         },
         |g| g.app_id,
     );
-    let mut login = String::new();
     let scrub = Scrub::default();
     let secret = |name: &str, problems: &mut Vec<String>| {
         let value = config::secret(&s.secrets.join(name))
@@ -422,11 +436,34 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         }
         value
     };
-    let pem = secret(settings::WORKSHOP_APP_KEY, &mut problems);
+    // The container still names the key file as the workshop did.
+    let key_file = settings::WORKSHOP_APP_KEY;
+    let pem = secret(
+        if exists(&s.secrets, settings::GITHUB_APP_KEY) {
+            settings::GITHUB_APP_KEY
+        } else {
+            key_file
+        },
+        &mut problems,
+    );
     // Nothing is served without a sign-in (spec 2026-11-05-ticket-state.md),
     // so the workshop does not start without one.
-    let client_id = secret(settings::WORKSHOP_CLIENT_ID, &mut problems);
-    let client_secret = secret(settings::WORKSHOP_CLIENT_SECRET, &mut problems);
+    let client_id = secret(
+        client_name(
+            &s.secrets,
+            settings::GITHUB_CLIENT_ID,
+            settings::WORKSHOP_CLIENT_ID,
+        ),
+        &mut problems,
+    );
+    let client_secret = secret(
+        client_name(
+            &s.secrets,
+            settings::GITHUB_CLIENT_SECRET,
+            settings::WORKSHOP_CLIENT_SECRET,
+        ),
+        &mut problems,
+    );
     if workshop.url.is_none() {
         problems.push(
             "industry.toml: [workshop] url is needed: GitHub sends people back to <url>/auth/callback"
@@ -436,7 +473,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     if let Some(pem) = &pem
         && let Err(e) = github_app::jwt(app_id, pem, github_app::now())
     {
-        problems.push(format!("{}: {e}", settings::WORKSHOP_APP_KEY));
+        problems.push(format!("{}: {e}", settings::GITHUB_APP_KEY));
     }
     // Under the workshop's user pi could read it. Only the relay holds this key.
     let gateway_key = settings::gateway_key_env(settings::MILLWRIGHT);
@@ -535,10 +572,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             problems.push(p);
             0
         });
-        if login.is_empty() {
-            login = settings::env_value(&instance, "TEHAS_MILLWRIGHT_LOGIN").unwrap_or_default();
-        }
-        let c = match config::factory_config(name, &instance, &millwright, lanes, &login) {
+        let c = match config::factory_config(name, &instance, &millwright, lanes) {
             Ok(c) => c,
             Err(p) => {
                 problems.extend(p);
@@ -619,9 +653,6 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         id: app_id,
         pem: pem.unwrap_or_default(),
     });
-    if let Some(home) = known.repos.values().next() {
-        gh = gh.at_home(home);
-    }
     if let Some(api) = &s.github_api {
         gh = gh.with_api(api);
     }
@@ -643,7 +674,6 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         gh,
         shift,
         workshop,
-        login,
         known,
         factories,
         gate,
@@ -692,10 +722,20 @@ async fn serve(s: Serve) -> ExitCode {
         }
     };
     let gh = Arc::new(r.gh);
+    // The workshop acts as the App, whose login is what GitHub says it is.
+    let login = match gh.login().await {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("industry-workshop: who the App is: {e}");
+            return ExitCode::from(1);
+        }
+    };
     tokio::spawn(watch::keep_token(
         Arc::clone(&gh),
         s.state.join("gh"),
         r.scrub.clone(),
+        r.factories.iter().map(|f| f.c.repo.clone()).collect(),
+        watch::TOKEN_EVERY,
     ));
     // The gate is asked for the status, the token use, the live stream and
     // each factory's history: one handle, cloned for each loop that needs it.
@@ -708,13 +748,17 @@ async fn serve(s: Serve) -> ExitCode {
     let of = r.factories.len();
     for (index, ready) in r.factories.into_iter().enumerate() {
         let ReadyFactory {
-            c,
-            spec,
+            mut c,
+            mut spec,
             schedule,
             mcp_key,
             project,
             tickets,
         } = ready;
+        // The App's own touches do not keep a ticket from going stale.
+        spec.env
+            .push(("MW_MILLWRIGHT_LOGIN".to_owned(), login.clone()));
+        c.markers.insert(login.clone());
         let started = Arc::new(Session::start(
             spec,
             Arc::clone(&store),
@@ -741,7 +785,7 @@ async fn serve(s: Serve) -> ExitCode {
                 reserved: c.reserved,
                 markers: c.markers,
                 tickets,
-                login: r.login.clone(),
+                login: login.clone(),
                 mcp,
                 index,
                 of,

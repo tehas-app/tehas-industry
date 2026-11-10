@@ -28,7 +28,6 @@ fn factory_config_from_the_settings() {
         INSTANCE,
         "MW_REPO=acme/acme-web\nMW_RESERVED=\"5 10-11\"\n",
         2,
-        "acme-millwright[bot]",
     )
     .unwrap();
     assert_eq!(c.repo, "acme/acme-web");
@@ -36,11 +35,7 @@ fn factory_config_from_the_settings() {
     assert_eq!(c.reserved, BTreeSet::from([5, 10, 11]));
     assert_eq!(
         c.markers,
-        BTreeSet::from([
-            "alice".to_string(),
-            "bob".to_string(),
-            "acme-millwright[bot]".to_string()
-        ])
+        BTreeSet::from(["alice".to_string(), "bob".to_string(),])
     );
     assert_eq!(c.mcp_url, "http://acme-web.example.org/mcp");
 }
@@ -52,7 +47,6 @@ fn mcp_url_from_millwright_env_wins() {
         INSTANCE,
         "MW_MCP_URL=http://192.0.2.7:8082/mcp\n",
         1,
-        "acme-millwright[bot]",
     )
     .unwrap();
     assert_eq!(c.mcp_url, "http://192.0.2.7:8082/mcp");
@@ -65,7 +59,6 @@ fn factory_config_fails_closed() {
         "TEHAS_ALLOWED_LABELERS=\n",
         "MW_RESERVED=\"x\"\n",
         0,
-        "acme-millwright[bot]",
     )
     .unwrap_err();
     let all = problems.join("\n");
