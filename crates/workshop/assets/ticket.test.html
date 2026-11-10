@@ -829,6 +829,42 @@ check("a_hidden_status_box_stays_hidden_on_a_redraw_and_a_reload", async () => {
   boxInCard(again.root);
 });
 
+// The page with a stream that has sent nothing yet.
+async function waitingPage() {
+  const { root, streams } = await page(null);
+  return { root, streams };
+}
+
+check("the_page_is_a_busy_skeleton_before_any_view", async () => {
+  const { root } = await waitingPage();
+  assert(root.getAttribute("aria-busy") === "true", "the page is not busy");
+  assert(root.querySelector(".tk-head h1").textContent === "#398", "no number in the head");
+  assert(root.querySelector(".tk-progress.tk-pending[aria-busy=true]"), "no place for the line");
+  assert(root.querySelectorAll(".tk-pane.tk-pending").length === 2, "the two panes are not there");
+});
+
+check("a_first_view_paints_and_the_full_view_takes_its_place", async () => {
+  const { root, streams } = await waitingPage();
+  streams.all[0].send("ticket", view({ partial: true, progress: null }));
+  await settle();
+  assert(root.getAttribute("aria-busy") === "true", "the first view is not busy");
+  assert(root.querySelector(".tk-head h1").textContent.includes("Ticket view page"), "no title");
+  assert(root.querySelectorAll(".tk-logbook li").length === 3, "no logbook");
+  assert(root.querySelector(".tk-progress.tk-pending") && !root.querySelector(".tk-sn"), "the line is not held open");
+  streams.all[0].send("ticket", view({ progress: STOPPED }));
+  await settle();
+  assert(!root.hasAttribute("aria-busy"), "the full view is still busy");
+  assert(!root.querySelector(".tk-pending") && root.querySelectorAll(".tk-sn").length === 6, "the line did not come");
+});
+
+check("a_first_view_never_replaces_a_full_one", async () => {
+  const { root, streams } = await page(view({ progress: STOPPED }));
+  streams.all[0].send("ticket", view({ partial: true, progress: null, title: "older" }));
+  await settle();
+  assert(!root.hasAttribute("aria-busy") && root.querySelectorAll(".tk-sn").length === 6, "the full view was replaced");
+  assert(!root.querySelector(".tk-head h1").textContent.includes("older"), "the first view drew over the full one");
+});
+
 check("storage_that_throws_shows_the_box_and_still_toggles", async () => {
   const broken = { getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("blocked"); } };
   const { root } = await page(view({ progress: STOPPED }), {}, broken);
