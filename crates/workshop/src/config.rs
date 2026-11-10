@@ -20,36 +20,9 @@ pub struct FactoryConfig {
     pub mcp_url: String,
 }
 
-/// The largest range `MW_RESERVED` may hold, as the skill's `mw-env.sh`
-/// allows: a typo should fail, not reserve millions.
-const RANGE_MAX: u64 = 10_000;
-
-fn number(w: &str) -> Option<u64> {
-    let ok =
-        (1..=9).contains(&w.len()) && !w.starts_with('0') && w.bytes().all(|b| b.is_ascii_digit());
-    ok.then(|| w.parse().ok()).flatten()
-}
-
-/// `MW_RESERVED` expanded: numbers and ranges `a-b`, space separated, read
-/// as the skill's `mw_reserved_expand` reads them.
-pub fn reserved(words: &str) -> Result<BTreeSet<u64>, String> {
-    let mut out = BTreeSet::new();
-    for w in words.split_whitespace() {
-        if let Some(n) = number(w) {
-            out.insert(n);
-            continue;
-        }
-        let range = w
-            .split_once('-')
-            .and_then(|(a, b)| Some((number(a)?, number(b)?)))
-            .filter(|(a, b)| a <= b && b - a < RANGE_MAX);
-        match range {
-            Some((a, b)) => out.extend(a..=b),
-            None => return Err(format!("MW_RESERVED: {w:?} is not a number or a range a-b")),
-        }
-    }
-    Ok(out)
-}
+/// `MW_RESERVED` expanded, as the skill reads it: one parser for the chat
+/// and `industry-millwright reserved`.
+pub use settings::reserved;
 
 /// One factory's settings for the chat, from its `instance.env` and
 /// `millwright.env`, with every problem listed. The MCP URL is
