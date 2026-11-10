@@ -230,6 +230,7 @@ pub async fn queue_pass(
         }
     }
     let kept = (r.view.clone(), r.next.clone());
+    app.open_read(&f.name, r.open);
     app.synced(&f.name, r.view, r.next, r.notes).await?;
     app.line_read(&f.name, r.created, r.running);
     Ok(kept)
