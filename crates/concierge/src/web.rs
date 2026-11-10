@@ -27,11 +27,11 @@ use crate::config::Config;
 use crate::draft;
 use crate::gate::State;
 use crate::limits::{self, CALLS_AT_ONCE, Refusal, TURNS_WAITING};
-use crate::model::Model;
 use crate::reach::{Facts, Gated};
 use crate::store::{self, Conversation, Kind, Line, Secret, Store};
 use crate::tools::Scope;
 use crate::turn::{self, Outcome};
+use model_client::Model;
 
 /// The largest request taken: a message is far smaller.
 pub const BODY_MAX: usize = 8 << 10;

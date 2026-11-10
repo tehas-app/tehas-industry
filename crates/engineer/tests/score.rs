@@ -6,9 +6,9 @@ use std::collections::VecDeque;
 use std::path::Path;
 
 use engineer::decide::Pull;
-use engineer::gateway::{Answer, Model};
 use engineer::score::{self, Keep, Part, Record};
 use engineer::store::Store;
+use model_client::{Prompt, Reply};
 use rubrics::{Rubric, RubricSet};
 use serde_json::{Value, json};
 use testing::TestDir;
@@ -44,21 +44,22 @@ impl FakeModel {
     }
 }
 
-impl Model for FakeModel {
+impl Prompt for FakeModel {
     fn name(&self) -> &str {
         self.name
     }
 
-    async fn ask(&self, ask: &str, schema: &Value) -> Result<Answer, String> {
-        self.asked
-            .borrow_mut()
-            .push((ask.to_owned(), schema.clone()));
+    async fn ask(&self, ask: &str, schema: Option<&Value>) -> Result<Reply, String> {
+        let schema = schema
+            .expect("the engineer constrains every answer")
+            .clone();
+        self.asked.borrow_mut().push((ask.to_owned(), schema));
         let next = self
             .answers
             .borrow_mut()
             .pop_front()
             .expect("the model was asked more than the test gave");
-        next.map(|text| Answer { text, tokens: 100 })
+        next.map(|text| Reply { text, tokens: 100 })
     }
 }
 

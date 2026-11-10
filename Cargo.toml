@@ -15,6 +15,7 @@ members = [
     "crates/industry",
     "crates/mcp",
     "crates/millwright",
+    "crates/model-client",
     "crates/patrol",
     "crates/queue",
     "crates/remanufacture",
