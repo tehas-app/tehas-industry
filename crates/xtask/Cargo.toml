@@ -13,5 +13,8 @@ minisign-verify = "0.2"
 sha2 = "0.10"
 tar = { version = "0.4", default-features = false }
 
+[dev-dependencies]
+testing = { path = "../testing" }
+
 [lints]
 workspace = true

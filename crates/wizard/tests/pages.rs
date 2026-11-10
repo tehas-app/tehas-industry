@@ -27,11 +27,11 @@ struct Served {
 
 struct Site {
     app: Arc<App<Shared>>,
-    _dir: common::Tmp,
+    _dir: testing::TestDir,
 }
 
 fn site() -> Site {
-    let dir = common::tmp("pages");
+    let dir = testing::TestDir::new("wizard-pages");
     let github = fake::start();
     let f = Workshop::new("http://127.0.0.1:9", LANDING, Secret::new("k")).unwrap();
     let mut app = App::new(
@@ -379,7 +379,7 @@ async fn the_page_takes_a_code_only_from_the_landing_origin() {
 #[tokio::test]
 async fn a_landing_origin_is_written_into_the_page_escaped() {
     // The config checks it is an origin. The page escapes it all the same.
-    let dir = common::tmp("pages-escape");
+    let dir = testing::TestDir::new("wizard-pages-escape");
     let github = fake::start();
     let odd = "http://a.example.org:8\"x<y>";
     let f = Workshop::new("http://127.0.0.1:9", odd, Secret::new("k")).unwrap();

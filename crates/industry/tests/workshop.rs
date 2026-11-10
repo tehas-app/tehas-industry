@@ -7,12 +7,12 @@ use std::collections::BTreeMap;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use base64::Engine;
 use industry::backend::Output;
 use industry::create::Runner;
 use industry::host::layout::Layout;
+use industry::toolchain;
 use industry::workshop::{self, Stop};
 
 const APP_KEY: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
@@ -25,6 +25,20 @@ const GATE_PUBLIC: &str =
 /// engines go.
 const RUKAS_PACKAGE: &str =
     r#"{"name":"@trail-openers/pi-rukas","engines":{"bun":">=1.2.20","npm":">=11.10.0"}}"#;
+/// The commit of the newest pi-rukas release in [`RUKAS_TAGS`].
+const RUKAS_COMMIT: &str = "1111111111111111111111111111111111111111";
+/// pi-rukas's `git ls-remote --tags`: the newest of line 0 is v0.14.50, an
+/// annotated tag, and neither the release candidate nor v1 is taken.
+const RUKAS_TAGS: &str = "\
+2222222222222222222222222222222222222222\trefs/tags/v0.14.9
+3333333333333333333333333333333333333333\trefs/tags/v0.14.50
+1111111111111111111111111111111111111111\trefs/tags/v0.14.50^{}
+4444444444444444444444444444444444444444\trefs/tags/v0.15.0-rc1
+5555555555555555555555555555555555555555\trefs/tags/v1.0.0
+";
+/// How the container's user asks for pi-rukas's tags.
+const RUKAS_TAGS_ASK: &str = "incus exec workshop --cwd /home/millwright --env HOME=/home/millwright \
+     --env USER=millwright -- runuser -u millwright -- git ls-remote --tags";
 /// How the run reads the digest the container has applied.
 const APPLIED_READ: &str = "incus exec workshop -- cat /var/lib/industry-workshop/applied";
 const HOST_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyOfTheIndustryHost root@host\n";
@@ -184,17 +198,11 @@ fn write_mode(path: &Path, text: &str, mode: u32) {
 /// A host under a directory of its own: the example settings with a
 /// `[workshop]`, the programs, the skills, its host key and industry's secrets.
 struct World {
-    root: PathBuf,
+    root: testing::TestDir,
     l: Layout,
     repo: PathBuf,
     secrets: PathBuf,
     skills: PathBuf,
-}
-
-impl Drop for World {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
 }
 
 const CHAT: &str = "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
@@ -203,13 +211,7 @@ const CHAT: &str = "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme
                     url = \"http://industry.lan\"\n";
 
 fn world(chat: bool, secrets: &[(&str, &str)]) -> World {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let root = std::env::temp_dir().join(format!(
-        "industry-workshop-create-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = testing::TestDir::new("industry-workshop-create");
     let l = Layout::under(&root);
     let repo = l.settings();
     copy(
@@ -322,6 +324,7 @@ fn host_answers(f: &Fake) {
         0,
         RUKAS_PACKAGE,
     );
+    f.answer(RUKAS_TAGS_ASK, 0, RUKAS_TAGS);
     f.answer(
         "curl",
         0,
@@ -384,16 +387,29 @@ fn steps_in_order() {
         !ran[launch].contains("nesting"),
         "no nesting: the chat runs no Docker"
     );
+    let t = toolchain::vendored().unwrap();
+    let node = format!("https://nodejs.org/dist/v{}/", t.node);
+    let bun = format!(
+        "https://github.com/oven-sh/bun/releases/download/bun-v{}/",
+        t.bun
+    );
+    let pi = format!(
+        "npm install -g --ignore-scripts @earendil-works/pi-coding-agent@{}",
+        t.pi
+    );
+    let rukas = format!("git clone --quiet {}", t.rukas_repo);
+    let checkout = format!("checkout -q --detach {RUKAS_COMMIT}");
     let order = [
         "incus launch",
         "useradd --create-home --shell /bin/bash millwright",
         "install -d -m 0750 -o millwright -g millwright /var/lib/industry-workshop",
         "install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/tmp",
         "apt-get install",
-        "https://nodejs.org/dist/v22.22.1/node-v22.22.1-linux-",
-        "https://github.com/oven-sh/bun/releases/download/bun-v1.4.2/bun-linux-",
-        "npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.3.0",
-        "git clone --quiet https://github.com/trail-openers/pi-rukas.git",
+        node.as_str(),
+        bun.as_str(),
+        pi.as_str(),
+        rukas.as_str(),
+        checkout.as_str(),
         "./install.sh",
         "ssh-keygen",
         "/var/lib/industry-workshop/gh/hosts.yml",
@@ -1429,49 +1445,166 @@ fn node_is_pinned_by_its_sha256_and_checked() {
         !apt.contains("nodejs") && !apt.contains(" npm"),
         "the distro's node is not the pinned one: {apt}"
     );
-    let node = &ran[position(&ran, "https://nodejs.org/dist/v22.22.1/")];
-    let (tarball, sha) = workshop::node_tarball(std::env::consts::ARCH).unwrap();
-    assert!(node.contains(tarball) && node.contains(sha), "{node}");
+    let t = toolchain::vendored().unwrap();
+    let (tarball, sha) = t.node_tarball("x86_64").unwrap();
+    let node = &ran[position(&ran, &tarball)];
+    assert!(node.contains(&sha), "{node}");
     assert!(node.contains("sha256sum -c"), "{node}");
     assert!(
-        node.contains("test \"$(node --version)\" = v22.22.1"),
+        node.contains(&format!("test \"$(node --version)\" = v{}", t.node)),
         "the install fails when node is not the pinned one: {node}"
     );
-    assert_eq!(
-        workshop::node_tarball("x86_64").unwrap(),
-        (
-            "https://nodejs.org/dist/v22.22.1/node-v22.22.1-linux-x64.tar.gz",
-            "07c8aafa60644fb81adefa1ee7da860eb1920851ffdc9a37020ab0be47fbc10e"
-        )
-    );
-    assert!(workshop::node_tarball("riscv64").is_none());
 
     let bun = &ran[position(&ran, "install -m 0755 /tmp/bun/bun /usr/local/bin/bun")];
-    let (zip, sha) = workshop::bun_zip(std::env::consts::ARCH).unwrap();
-    assert!(bun.contains(zip) && bun.contains(sha), "{bun}");
+    let (zip, sha) = t.bun_zip("x86_64").unwrap();
+    assert!(bun.contains(&zip) && bun.contains(&sha), "{bun}");
     assert!(bun.contains("sha256sum -c"), "{bun}");
     assert!(
-        bun.contains("test \"$(bun --version)\" = 1.4.2"),
+        bun.contains(&format!("test \"$(bun --version)\" = {}", t.bun)),
         "the install fails when bun is not the pinned one: {bun}"
     );
+}
+
+/// The factory's versions.env is the one source: nothing in industry
+/// names a version or a checksum of its own.
+#[test]
+fn versions_are_the_vendored_factory_files() {
+    let t = toolchain::vendored().unwrap();
+    let env = toolchain::VENDORED;
+    for (key, value) in [
+        ("NODE_VERSION", &t.node),
+        ("BUN_VERSION", &t.bun),
+        ("PI_VERSION", &t.pi),
+        ("PI_RUKAS_REPO", &t.rukas_repo),
+    ] {
+        assert!(env.contains(&format!("\n{key}={value}\n")), "{key}");
+    }
+    let (tarball, sha) = t.node_tarball("x86_64").unwrap();
     assert_eq!(
-        workshop::bun_zip("x86_64").unwrap(),
-        (
-            "https://github.com/oven-sh/bun/releases/download/bun-v1.4.2/bun-linux-x64.zip",
-            "36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913"
-        ),
-        "the bun tehas pins for the factories"
+        tarball,
+        format!(
+            "https://nodejs.org/dist/v{0}/node-v{0}-linux-x64.tar.gz",
+            t.node
+        )
     );
-    assert!(workshop::bun_zip("riscv64").is_none());
+    assert!(env.contains(&format!("\nNODE_SHA256={sha}\n")));
+    let (zip, sha) = t.bun_zip("x86_64").unwrap();
+    assert_eq!(
+        zip,
+        format!(
+            "https://github.com/oven-sh/bun/releases/download/bun-v{}/bun-linux-x64.zip",
+            t.bun
+        )
+    );
+    assert!(env.contains(&format!("\nBUN_SHA256={sha}\n")));
+    let source = include_str!("../src/workshop.rs");
+    for v in [&t.node, &t.bun, &t.pi] {
+        assert!(!source.contains(v.as_str()), "workshop.rs names {v}");
+    }
+}
+
+#[test]
+fn checksums_are_for_x86_64_only() {
+    let t = toolchain::vendored().unwrap();
+    for arch in ["aarch64", "riscv64"] {
+        assert!(t.node_tarball(arch).is_none(), "{arch}");
+        assert!(t.bun_zip(arch).is_none(), "{arch}");
+    }
+}
+
+#[test]
+fn pi_rukas_follows_the_newest_release_of_its_line() {
+    let t = toolchain::vendored().unwrap();
+    assert!(t.rukas_needs_tags());
+    assert_eq!(
+        t.rukas_target(RUKAS_TAGS),
+        Some((RUKAS_COMMIT.to_owned(), "release v0.14.50".to_owned()))
+    );
+    let line = |follow: &str, refs: &str| {
+        let env = toolchain::VENDORED.replace(
+            "PI_RUKAS_FOLLOW=release:0",
+            &format!("PI_RUKAS_FOLLOW={follow}"),
+        );
+        toolchain::parse(&env).map(|t| t.rukas_target(refs).map(|(c, _)| c))
+    };
+    assert_eq!(
+        line("release", RUKAS_TAGS).unwrap().as_deref(),
+        Some("5555555555555555555555555555555555555555")
+    );
+    assert_eq!(
+        line("release:0.14", RUKAS_TAGS).unwrap().as_deref(),
+        Some(RUKAS_COMMIT)
+    );
+    assert_eq!(line("release:0.16", RUKAS_TAGS).unwrap(), None);
+    assert_eq!(line("release:0", "").unwrap(), None);
+    let pinned = "6666666666666666666666666666666666666666";
+    assert_eq!(
+        line(&format!("commit:{pinned}"), "").unwrap().as_deref(),
+        Some(pinned)
+    );
+    for refused in ["branch:main", "release:x", "commit:abc", "newest"] {
+        assert!(line(refused, RUKAS_TAGS).is_err(), "{refused}");
+    }
+    // A tag listed with two commits is no answer.
+    let twice = "\
+1111111111111111111111111111111111111111\trefs/tags/v0.1.0
+2222222222222222222222222222222222222222\trefs/tags/v0.1.0
+";
+    assert_eq!(line("release:0", twice).unwrap(), None);
+}
+
+/// A missing or misshapen value stops before anything is made.
+#[test]
+fn a_bad_versions_env_is_refused() {
+    let env = toolchain::VENDORED;
+    assert!(toolchain::parse(env).is_ok());
+    for (from, to) in [
+        ("NODE_VERSION=", "NODE_VERSIONX="),
+        ("NODE_SHA256=", "NODE_SHA256X="),
+        ("BUN_VERSION=", "BUN_VERSIONX="),
+        ("BUN_SHA256=", "BUN_SHA256X="),
+        ("PI_VERSION=", "PI_VERSIONX="),
+        ("PI_RUKAS_REPO=", "PI_RUKAS_REPOX="),
+        ("PI_RUKAS_FOLLOW=", "PI_RUKAS_FOLLOWX="),
+        ("PI_RUKAS_REPO=https://", "PI_RUKAS_REPO=http://"),
+        ("NODE_VERSION=", "NODE_VERSION=v"),
+        ("BUN_SHA256=", "BUN_SHA256=zz"),
+    ] {
+        let broken = env.replacen(from, to, 1);
+        assert_ne!(broken, env, "{from}");
+        assert!(toolchain::parse(&broken).is_err(), "{from} -> {to}");
+    }
+}
+
+#[test]
+fn no_answer_from_pi_rukas_stops_before_its_install() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    f.answer(RUKAS_TAGS_ASK, 128, "");
+    let Err(Stop::Failed(e)) = run(&f, &w) else {
+        panic!("no tags answered, and the run went on");
+    };
+    assert!(e.contains("ls-remote"), "{e}");
+    let ran = f.ran();
+    assert!(
+        !ran.iter()
+            .any(|l| l.contains("checkout") || l.contains("./install.sh")),
+        "{ran:#?}"
+    );
 }
 
 #[test]
 fn pinned_bun_meets_pi_rukas() {
-    workshop::bun_engine_met(RUKAS_PACKAGE).unwrap();
-    workshop::bun_engine_met(r#"{"engines":{"bun":">= 1.4.2"}}"#).unwrap();
-    workshop::bun_engine_met(r#"{"engines":{"node":">=20"}}"#).unwrap();
-    workshop::bun_engine_met(r#"{"name":"x"}"#).unwrap();
-    let newer = workshop::bun_engine_met(r#"{"engines":{"bun":">=1.10.0"}}"#).unwrap_err();
+    let met = |p: &str| workshop::bun_engine_met(p, "1.4.2", "release v0.14.50");
+    met(RUKAS_PACKAGE).unwrap();
+    met(r#"{"engines":{"bun":">= 1.4.2"}}"#).unwrap();
+    met(r#"{"engines":{"node":">=20"}}"#).unwrap();
+    met(r#"{"name":"x"}"#).unwrap();
+    let t = toolchain::vendored().unwrap();
+    workshop::bun_engine_met(RUKAS_PACKAGE, &t.bun, "release v0.14.50").unwrap();
+    let newer = met(r#"{"engines":{"bun":">=1.10.0"}}"#).unwrap_err();
     assert!(
         newer.contains("bun >=1.10.0") || newer.contains("1.10.0"),
         "{newer}"
@@ -1482,7 +1615,7 @@ fn pinned_bun_meets_pi_rukas() {
         r#"{"engines":{"bun":1}}"#,
         "not json",
     ] {
-        assert!(workshop::bun_engine_met(unread).is_err(), "{unread}");
+        assert!(met(unread).is_err(), "{unread}");
     }
 }
 
@@ -1500,7 +1633,9 @@ fn a_bun_too_old_for_pi_rukas_stops_before_its_install() {
     let Err(Stop::Failed(e)) = run(&f, &w) else {
         panic!("a bun pi-rukas refuses is not installed against");
     };
-    assert!(e.contains(">=9.0.0") && e.contains("1.4.2"), "{e}");
+    let t = toolchain::vendored().unwrap();
+    assert!(e.contains(">=9.0.0") && e.contains(&t.bun), "{e}");
+    assert!(e.contains("release v0.14.50"), "{e}");
     let ran = f.ran();
     assert!(
         !ran.iter().any(|l| l.contains("./install.sh")),
@@ -1735,9 +1870,7 @@ fn put_writes_its_standard_input() {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    let dir = std::env::temp_dir().join(format!("industry-put-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = testing::TestDir::new("industry-put");
     let at = dir.join("secret");
     std::fs::write(&at, "the old value, longer than the new one\n").unwrap();
     let id = |flag: &str| {
@@ -1771,7 +1904,6 @@ fn put_writes_its_standard_input() {
         .map(|e| e.unwrap().file_name())
         .collect();
     assert_eq!(names, ["secret"], "nothing left beside it");
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 // --- The rename (docs/plans/2026-11-07-workshop-rename.md) -------------------

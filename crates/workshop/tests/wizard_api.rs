@@ -4,9 +4,6 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::process;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
@@ -17,6 +14,7 @@ use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 use queue::ticket::Ticket;
 use serde_json::{Value, json};
+use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::auth::{Auth, Oauth, Person, WizardAccess, challenge};
@@ -254,14 +252,6 @@ async fn answer(
 
 // --- the workshop under test -----------------------------------------------------
 
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[derive(Default)]
 struct Quiet;
 
@@ -270,7 +260,7 @@ impl Sink for Quiet {
 }
 
 struct Rig {
-    _dir: Dir,
+    _dir: TestDir,
     addr: SocketAddr,
     gh: Fake,
     session: String,
@@ -286,15 +276,8 @@ fn now() -> i64 {
 }
 
 async fn rig() -> Rig {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "wizard-api-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    let dir = Dir(d.clone());
+    let dir = TestDir::new("wizard-api");
+    let d = dir.to_path_buf();
     let gh = fake();
     let store = Arc::new(Store::open(&d.join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(8);

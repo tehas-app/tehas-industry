@@ -4,10 +4,9 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use testing::write_exe;
+use testing::{TestDir, write_exe};
 use tokio::sync::broadcast;
 use workshop::line::Kind;
 use workshop::pacer::{Input, Schedule};
@@ -19,24 +18,10 @@ use workshop::store::Store;
 
 const FACTORY: &str = "acme-web";
 
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "workshop-bounds-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
+fn dir() -> TestDir {
+    let d = TestDir::new("workshop-bounds");
     std::fs::create_dir_all(d.join("log")).unwrap();
-    Dir(d)
+    d
 }
 
 /// A pi that starts a process in the background and writes its pid and its
@@ -59,20 +44,20 @@ done
 "#;
 
 struct Running {
-    dir: Dir,
+    dir: TestDir,
     store: Arc<Store>,
     session: Session,
 }
 
 impl Running {
     fn log(&self, name: &str) -> String {
-        std::fs::read_to_string(self.dir.0.join("log").join(name)).unwrap_or_default()
+        std::fs::read_to_string(self.dir.path().join("log").join(name)).unwrap_or_default()
     }
 
     fn transcript(&self) -> String {
         std::fs::read_to_string(
             self.dir
-                .0
+                .path()
                 .join("state/transcripts")
                 .join(format!("{FACTORY}.jsonl")),
         )
@@ -94,11 +79,11 @@ impl Running {
     }
 }
 
-fn start(d: Dir, shell: Option<PiShell>, pass_max_age: Option<u32>) -> Running {
-    let program = d.0.join("stuck-pi");
+fn start(d: TestDir, shell: Option<PiShell>, pass_max_age: Option<u32>) -> Running {
+    let program = d.path().join("stuck-pi");
     write_exe(&program, STUCK_PI);
-    let store = Arc::new(Store::open(&d.0.join("chat.db")).unwrap());
-    let state = d.0.join("state");
+    let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
+    let state = d.path().join("state");
     let spec = Spec {
         factory: FACTORY.to_string(),
         program,
@@ -106,10 +91,10 @@ fn start(d: Dir, shell: Option<PiShell>, pass_max_age: Option<u32>) -> Running {
         args: pi_args(&state, "example-model"),
         env: vec![(
             "FAKE_PI_LOG".to_string(),
-            d.0.join("log").display().to_string(),
+            d.path().join("log").display().to_string(),
         )],
         state,
-        skills: d.0.join("skills"),
+        skills: d.path().join("skills"),
         scrub: Scrub::default(),
         passed: None,
         shell,
@@ -171,7 +156,7 @@ async fn what_a_stopped_pi_left_running_is_killed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn pi_settings_name_the_shell_before_pi_starts() {
     let d = dir();
-    let settings = d.0.join("agent/settings.json");
+    let settings = d.path().join("agent/settings.json");
     let shell = PiShell {
         settings: settings.clone(),
         program: PathBuf::from("/usr/local/bin/industry-workshop"),
@@ -187,7 +172,7 @@ async fn pi_settings_name_the_shell_before_pi_starts() {
 #[tokio::test(flavor = "multi_thread")]
 async fn no_pi_starts_when_its_settings_cannot_name_the_shell() {
     let d = dir();
-    let settings = d.0.join("settings.json");
+    let settings = d.path().join("settings.json");
     std::fs::write(&settings, "{not json").unwrap();
     let shell = PiShell {
         settings,

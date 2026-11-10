@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
-use std::process;
 
 use workshop::config::{factory_config, loopback, reserved, secret, sender_keys};
 
@@ -93,8 +92,7 @@ fn loopback_for_an_unspecified_listen() {
 
 #[test]
 fn secrets_are_private_and_not_empty() {
-    let d = std::env::temp_dir().join(format!("chat-config-{}", process::id()));
-    std::fs::create_dir_all(&d).unwrap();
+    let d = testing::TestDir::new("chat-config");
     let f = d.join("KEY");
     // Not `write_exe`: this file is read by `secret`, never exec'd, so no
     // fork can hold it, and the mode is the answer the test reads back.
@@ -108,13 +106,11 @@ fn secrets_are_private_and_not_empty() {
     std::fs::write(&f, "\n").unwrap();
     assert!(secret(&f).is_err());
     assert!(secret(&d.join("missing")).is_err());
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
 fn sender_keys_are_read_and_a_missing_or_open_one_stops_the_start() {
-    let d = std::env::temp_dir().join(format!("chat-senders-{}", process::id()));
-    std::fs::create_dir_all(&d).unwrap();
+    let d = testing::TestDir::new("chat-senders");
     let names = ["work-session".to_owned()];
     let f = d.join("INDUSTRY_WORKSHOP_SENDER_WORK_SESSION");
 
@@ -131,5 +127,4 @@ fn sender_keys_are_read_and_a_missing_or_open_one_stops_the_start() {
     std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
     let keys = sender_keys(&d, &names).unwrap();
     assert_eq!(keys["work-session"], "sender-key-value");
-    let _ = std::fs::remove_dir_all(&d);
 }

@@ -1497,8 +1497,9 @@ async fn forward_beside_the_writer(path: std::path::PathBuf) -> tokio::task::Joi
 
 #[tokio::test]
 async fn forwarding_is_unchanged_beside_the_writer() {
-    let dir = std::env::temp_dir().join(format!("gateway-beside-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    // A writer may still put a file back after its abort; the directory's
+    // removal ignores that.
+    let dir = testing::TestDir::new("gateway-beside");
     let path = dir.join("live.json");
     let writer = forward_beside_the_writer(path.clone()).await;
     // The traffic can finish before the writer's first rename.
@@ -1509,16 +1510,12 @@ async fn forwarding_is_unchanged_beside_the_writer() {
     });
     assert!(written.await.is_ok(), "{} never written", path.display());
     writer.abort();
-    // An abort does not stop a write already on the blocking pool, which can
-    // put a file back while the directory goes.
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
 async fn a_live_file_that_cannot_be_written_does_not_touch_a_request() {
-    let dir = std::env::temp_dir().join(format!("gateway-no-such-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let path = dir.join("live.json");
+    let dir = testing::TestDir::new("gateway-no-such");
+    let path = dir.join("missing").join("live.json");
     let writer = forward_beside_the_writer(path.clone()).await;
     writer.abort();
     assert!(!path.exists());
@@ -1526,10 +1523,8 @@ async fn a_live_file_that_cannot_be_written_does_not_touch_a_request() {
 
 #[tokio::test]
 async fn records_are_written_as_lines() {
-    let dir = std::env::temp_dir().join(format!("gateway-records-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = testing::TestDir::new("gateway-records");
     let path = dir.join("records.jsonl");
-    let _ = std::fs::remove_file(&path);
     let (tx, rx) = mpsc::unbounded_channel();
     let writer = tokio::spawn({
         let path = path.clone();
@@ -1557,7 +1552,6 @@ async fn records_are_written_as_lines() {
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
     assert_eq!(lines, vec![r.clone(), r]);
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 fn a_record() -> Record {
@@ -1576,11 +1570,8 @@ fn a_record() -> Record {
 }
 
 /// A directory of its own for one test, empty.
-fn records_dir(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("gateway-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn records_dir(name: &str) -> testing::TestDir {
+    testing::TestDir::new(&format!("gateway-{name}"))
 }
 
 #[tokio::test]
@@ -1620,7 +1611,6 @@ async fn a_full_records_file_is_rotated_and_no_line_is_split() {
     // Rotated files are named by when, so they sort by age.
     assert!(files[0].starts_with("records-") && files[0].ends_with(".jsonl"));
     assert!(files[1].starts_with("records-") && files[1] > files[0]);
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -1636,7 +1626,6 @@ fn a_rotated_name_that_is_taken_moves_on_and_still_sorts_by_age() {
     let second = gateway::records::rotated_name(&path, at);
     assert_eq!(second, dir.join("records-20261103T120007.001Z.jsonl"));
     assert!(second > first);
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
@@ -1671,5 +1660,4 @@ async fn a_records_file_that_cannot_be_written_is_said_once_and_kept_trying() {
     assert_eq!(said.len(), 2, "one failure and one recovery: {said:?}");
     assert!(said[0].starts_with("cannot open"), "{said:?}");
     assert!(said[1].starts_with("writing"), "{said:?}");
-    std::fs::remove_dir_all(&dir).unwrap();
 }

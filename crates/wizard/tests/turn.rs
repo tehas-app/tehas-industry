@@ -12,7 +12,7 @@ const NOW: i64 = 1_800_000_000;
 
 #[tokio::test]
 async fn a_turn_reads_memory_before_proposing() {
-    let dir = common::tmp("turn-memory");
+    let dir = testing::TestDir::new("wizard-turn-memory");
     let github = fake::start();
     let (tools, log) = common::tools(&dir, &github.url);
     let store = common::store(&dir);
@@ -46,7 +46,7 @@ async fn a_turn_reads_memory_before_proposing() {
 
 #[tokio::test]
 async fn propose_ticket_writes_only_the_store() {
-    let dir = common::tmp("turn-store");
+    let dir = testing::TestDir::new("wizard-turn-store");
     let github = fake::start();
     let (tools, _) = common::tools(&dir, &github.url);
     let store = common::store(&dir);
@@ -70,7 +70,7 @@ async fn propose_ticket_writes_only_the_store() {
 
 #[tokio::test]
 async fn a_tool_past_three_rounds_is_not_run() {
-    let dir = common::tmp("turn-rounds");
+    let dir = testing::TestDir::new("wizard-turn-rounds");
     let github = fake::start();
     github.set("/search/issues", 200, &json!({"items": []}));
     let (tools, _) = common::tools(&dir, &github.url);
@@ -103,7 +103,7 @@ async fn a_tool_past_three_rounds_is_not_run() {
 
 #[tokio::test]
 async fn the_last_round_has_no_reading_tools() {
-    let dir = common::tmp("turn-last");
+    let dir = testing::TestDir::new("wizard-turn-last");
     let github = fake::start();
     let (tools, _) = common::tools(&dir, &github.url);
     let store = common::store(&dir);
@@ -137,7 +137,7 @@ async fn the_last_round_has_no_reading_tools() {
 
 #[tokio::test]
 async fn a_model_that_fails_leaves_a_note_and_the_draft() {
-    let dir = common::tmp("turn-fail");
+    let dir = testing::TestDir::new("wizard-turn-fail");
     let github = fake::start();
     let (tools, _) = common::tools(&dir, &github.url);
     let store = common::store(&dir);
@@ -153,7 +153,7 @@ async fn a_model_that_fails_leaves_a_note_and_the_draft() {
 
 #[tokio::test]
 async fn offered_choices_reach_the_reply_line() {
-    let dir = common::tmp("turn-choices");
+    let dir = testing::TestDir::new("wizard-turn-choices");
     let github = fake::start();
     let (tools, _) = common::tools(&dir, &github.url);
     let store = common::store(&dir);
@@ -191,7 +191,7 @@ async fn offered_choices_reach_the_reply_line() {
 
 #[tokio::test]
 async fn choices_beside_the_last_words_are_kept() {
-    let dir = common::tmp("turn-choices-last");
+    let dir = testing::TestDir::new("wizard-turn-choices-last");
     let github = fake::start();
     let (tools, _) = common::tools(&dir, &github.url);
     let store = common::store(&dir);
@@ -217,7 +217,7 @@ async fn choices_beside_the_last_words_are_kept() {
 
 #[tokio::test]
 async fn an_offered_issue_must_be_open_here_and_reaches_the_reply_line() {
-    let dir = common::tmp("turn-offer-issue");
+    let dir = testing::TestDir::new("wizard-turn-offer-issue");
     let github = fake::start();
     let issue = |n: u64, state: &str, pr: bool| {
         let mut v = json!({"number": n, "title": "The chat jumps", "state": state, "comments": 0});
@@ -285,7 +285,7 @@ async fn an_offered_issue_must_be_open_here_and_reaches_the_reply_line() {
 
 #[tokio::test]
 async fn issues_are_read_with_the_workshop_s_token_once_it_gives_one() {
-    let dir = common::tmp("turn-public-token");
+    let dir = testing::TestDir::new("wizard-turn-public-token");
     let github = fake::start();
     github.set("/search/issues", 200, &json!({"items": []}));
     let workshop = fake::start();
@@ -327,7 +327,7 @@ async fn issues_are_read_with_the_workshop_s_token_once_it_gives_one() {
 
 #[tokio::test]
 async fn a_proposed_title_with_a_control_character_is_refused() {
-    let dir = common::tmp("turn-control");
+    let dir = testing::TestDir::new("wizard-turn-control");
     let github = fake::start();
     let (tools, _) = common::tools(&dir, &github.url);
     let store = common::store(&dir);

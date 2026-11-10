@@ -22,34 +22,16 @@ use serde_json::{Value, json};
 use crate::line::{Kind, Line};
 use crate::tickets::{self, LabelEvent, Read};
 
-/// The one label the queue sets and clears.
-pub const NEXT: &str = "tehas:next";
-const READY: &str = "tehas:ready";
-const RUNNING: &str = "tehas:running";
-const PLANNING: &str = "tehas:planning";
-const BLOCKED: &str = "tehas:blocked";
-const EPIC: &str = "epic";
+pub use queue::ticket::label::NEXT;
+use queue::ticket::label::{self, BLOCKED, EPIC, PLANNING, READY, RUNNING};
+
 /// What follows `tehas:blocked` in a marker, before its list.
 const BY: &str = " by=";
 /// The HTML comment a marker may be written in. It is not required.
 const WRAP: &str = "<!-- ";
 const WRAP_END: &str = " -->";
-/// What the dispatcher's `blocked_ok` looks for to count a comment as a
-/// hold: a wrapped marker.
-const COUNTED: &str = "<!-- tehas:blocked";
 /// tehas reads up to 20 numbers from a marker.
 const MARKER_MAX: usize = 20;
-/// Labels of the flows the dispatcher keeps a tehas:blocked issue out of
-/// its ready list for.
-const FLOWS: [&str; 7] = [
-    RUNNING,
-    "tehas:awaiting-merge",
-    "tehas:question",
-    PLANNING,
-    "tehas:refreshing",
-    "tehas:plan",
-    "tehas:refine",
-];
 
 const AGENT: &str = "tehas-industry-workshop";
 /// The dispatcher reads the newest marker among an issue's last 100
@@ -275,9 +257,12 @@ fn held_by(issue: &Value, markers: &BTreeSet<String>) -> Held {
     fn login(v: &Value) -> Option<&str> {
         v["login"].as_str()
     }
+    // What the dispatcher's `blocked_ok` looks for to count a comment as a
+    // hold: a wrapped marker.
+    let counted = format!("{WRAP}{BLOCKED}");
     let Some(newest) = nodes(&issue["comments"])
         .filter(|c| {
-            c["body"].as_str().is_some_and(|b| b.contains(COUNTED))
+            c["body"].as_str().is_some_and(|b| b.contains(&counted))
                 && login(&c["author"])
                     .is_some_and(|a| markers.iter().any(|m| settings::same_login(m, a)))
         })
@@ -404,10 +389,7 @@ pub fn state(
             }
         }
     }
-    // The dispatcher starts an issue labelled tehas:blocked in no other flow
-    // once its blockers are closed, as if it carried tehas:ready.
-    let blocked_alone = labels.contains(BLOCKED) && !FLOWS.iter().any(|f| labels.contains(f));
-    if labels.contains(READY) || blocked_alone {
+    if label::starts(|l| labels.contains(l)) {
         State::CanStart
     } else {
         State::NeedsApproval

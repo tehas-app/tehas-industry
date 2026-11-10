@@ -2,9 +2,7 @@
 //! time, each record counted once whatever happens to a call.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::process;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::path::Path;
 
 use chrono::{DateTime, TimeZone, Utc};
 use gateway::records::{Record, Tokens};
@@ -13,36 +11,10 @@ use industry::usage::Group;
 use industry::usage_db::{self, MAX_READ_BYTES, Store};
 use rusqlite::Connection;
 use serde_json::json;
+use testing::TestDir;
 
-/// A directory of its own, removed when the test is done.
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "industry-usage-db-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
-}
-
-impl Dir {
-    fn records(&self) -> PathBuf {
-        self.0.join("records.jsonl")
-    }
-
-    fn db(&self) -> PathBuf {
-        self.0.join("usage.db")
-    }
+fn dir() -> TestDir {
+    TestDir::new("industry-usage-db")
 }
 
 fn now() -> DateTime<Utc> {
@@ -84,8 +56,8 @@ fn append(path: &Path, text: &str) {
         .unwrap();
 }
 
-fn today(d: &Dir) -> Group {
-    let mut days = Store::open(&d.db())
+fn today(d: &TestDir) -> Group {
+    let mut days = Store::open(&d.join("usage.db"))
         .unwrap()
         .stored(now(), "acme-web")
         .unwrap()
@@ -100,11 +72,18 @@ fn today(d: &Dir) -> Group {
 #[test]
 fn a_first_read_counts_every_whole_line_and_a_second_adds_nothing() {
     let d = dir();
-    append(&d.records(), &format!("{}{}", line(10), line(20)));
-    let mut store = Store::open(&d.db()).unwrap();
-    let read = store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    append(
+        &d.join("records.jsonl"),
+        &format!("{}{}", line(10), line(20)),
+    );
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    let read = store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
     assert_eq!(read.behind_bytes, 0);
-    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
     let day = today(&d);
     assert_eq!((day.requests, day.input, day.output), (2, 30, 2));
 }
@@ -112,11 +91,15 @@ fn a_first_read_counts_every_whole_line_and_a_second_adds_nothing() {
 #[test]
 fn only_the_new_bytes_are_read() {
     let d = dir();
-    append(&d.records(), &line(10));
-    let mut store = Store::open(&d.db()).unwrap();
-    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
-    append(&d.records(), &line(5));
-    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    append(&d.join("records.jsonl"), &line(10));
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
+    append(&d.join("records.jsonl"), &line(5));
+    store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
     assert_eq!(today(&d).input, 15);
 }
 
@@ -125,9 +108,11 @@ fn a_partial_last_line_waits_for_the_next_call() {
     let d = dir();
     let second = line(20);
     let (head, tail) = second.split_at(second.len() / 2);
-    append(&d.records(), &format!("{}{head}", line(10)));
-    let mut store = Store::open(&d.db()).unwrap();
-    let read = store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    append(&d.join("records.jsonl"), &format!("{}{head}", line(10)));
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    let read = store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
     assert_eq!(read.unreadable, 0, "half a line is not a bad line");
     assert_eq!(
         read.behind_bytes, 0,
@@ -135,8 +120,10 @@ fn a_partial_last_line_waits_for_the_next_call() {
     );
     assert_eq!(today(&d).requests, 1);
 
-    append(&d.records(), tail);
-    let read = store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    append(&d.join("records.jsonl"), tail);
+    let read = store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
     assert_eq!(read.unreadable, 0);
     let day = today(&d);
     assert_eq!((day.requests, day.input), (2, 30));
@@ -153,11 +140,13 @@ fn a_line_without_ended_falls_in_the_span_of_its_time() {
     })
     .unwrap();
     append(
-        &d.records(),
+        &d.join("records.jsonl"),
         &format!("{}{with}\n", line_at(earlier, "m", 1)),
     );
-    let mut store = Store::open(&d.db()).unwrap();
-    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
     let stored = store.stored(now(), "acme-web").unwrap();
     let hours: Vec<(&str, u64)> = stored
         .hours
@@ -170,18 +159,24 @@ fn a_line_without_ended_falls_in_the_span_of_its_time() {
 #[test]
 fn unreadable_lines_are_counted_once_and_the_first_is_kept() {
     let d = dir();
-    append(&d.records(), &format!("not json\n{}", line(1)));
-    let mut store = Store::open(&d.db()).unwrap();
-    let read = store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    append(&d.join("records.jsonl"), &format!("not json\n{}", line(1)));
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    let read = store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
     assert_eq!(read.unreadable, 1);
     let first = read.first_error.clone().unwrap();
     assert!(first.starts_with("byte 0:"), "{first}");
 
-    append(&d.records(), "also not\n");
-    let read = store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    append(&d.join("records.jsonl"), "also not\n");
+    let read = store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
     assert_eq!(read.unreadable, 2);
     assert_eq!(read.first_error, Some(first));
-    let read = store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    let read = store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
     assert_eq!(read.unreadable, 2, "kept, not counted again");
 }
 
@@ -198,12 +193,12 @@ const DIE_ON_THE_OFFSET: &str = "
 #[test]
 fn a_call_that_dies_before_it_commits_counts_nothing() {
     let d = dir();
-    append(&d.records(), &line(10));
-    let mut store = Store::open(&d.db()).unwrap();
-    let side = Connection::open(d.db()).unwrap();
+    append(&d.join("records.jsonl"), &line(10));
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    let side = Connection::open(d.join("usage.db")).unwrap();
     side.execute_batch(DIE_ON_THE_OFFSET).unwrap();
     let e = store
-        .catch_up(&d.records(), MAX_READ_BYTES, now())
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
         .unwrap_err();
     assert!(e.contains("died"), "{e}");
     assert!(
@@ -213,7 +208,9 @@ fn a_call_that_dies_before_it_commits_counts_nothing() {
 
     side.execute_batch("DROP TRIGGER die_i; DROP TRIGGER die_u;")
         .unwrap();
-    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
     assert_eq!(today(&d).requests, 1);
 }
 
@@ -222,14 +219,14 @@ fn two_calls_at_once_count_each_record_once() {
     let d = dir();
     let lines = 2000;
     let text: String = (0..lines).map(|_| line(1)).collect();
-    append(&d.records(), &text);
+    append(&d.join("records.jsonl"), &text);
     let cap = 4096;
     std::thread::scope(|s| {
         for _ in 0..4 {
             s.spawn(|| {
-                let mut store = Store::open(&d.db()).unwrap();
+                let mut store = Store::open(&d.join("usage.db")).unwrap();
                 while store
-                    .catch_up(&d.records(), cap, now())
+                    .catch_up(&d.join("records.jsonl"), cap, now())
                     .unwrap()
                     .behind_bytes
                     > 0
@@ -237,9 +234,9 @@ fn two_calls_at_once_count_each_record_once() {
             });
         }
     });
-    let mut store = Store::open(&d.db()).unwrap();
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
     while store
-        .catch_up(&d.records(), cap, now())
+        .catch_up(&d.join("records.jsonl"), cap, now())
         .unwrap()
         .behind_bytes
         > 0
@@ -256,7 +253,7 @@ fn first_calls_on_a_new_database_all_open() {
             for _ in 0..6 {
                 s.spawn(|| {
                     start.wait();
-                    Store::open(&d.db()).unwrap();
+                    Store::open(&d.join("usage.db")).unwrap();
                 });
             }
         });
@@ -273,18 +270,20 @@ fn a_file_far_larger_than_one_call_catches_up() {
     let model = "m".repeat(1024 * 1024);
     let one = line_at(now(), &model, 1);
     let lines = (2 * MAX_READ_BYTES + MAX_READ_BYTES / 2) / one.len() as u64;
-    let mut file = std::fs::File::create(d.records()).unwrap();
+    let mut file = std::fs::File::create(d.join("records.jsonl")).unwrap();
     for _ in 0..lines {
         file.write_all(one.as_bytes()).unwrap();
     }
     drop(file);
-    let size = std::fs::metadata(d.records()).unwrap().len();
+    let size = std::fs::metadata(d.join("records.jsonl")).unwrap().len();
     assert!(size > 2 * MAX_READ_BYTES);
 
-    let mut store = Store::open(&d.db()).unwrap();
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
     let mut behind = Vec::new();
     loop {
-        let read = store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+        let read = store
+            .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+            .unwrap();
         behind.push(read.behind_bytes);
         if read.behind_bytes == 0 {
             break;
@@ -301,15 +300,19 @@ fn a_file_far_larger_than_one_call_catches_up() {
 fn a_call_commits_what_it_read_before_it_answers() {
     let d = dir();
     let text: String = (0..100).map(|_| line(1)).collect();
-    append(&d.records(), &text);
-    let mut store = Store::open(&d.db()).unwrap();
-    let read = store.catch_up(&d.records(), 1024, now()).unwrap();
+    append(&d.join("records.jsonl"), &text);
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    let read = store
+        .catch_up(&d.join("records.jsonl"), 1024, now())
+        .unwrap();
     assert!(read.behind_bytes > 0);
     let first = today(&d).requests;
     assert!(first > 0 && first < 100, "{first}");
     drop(store);
-    let mut store = Store::open(&d.db()).unwrap();
-    store.catch_up(&d.records(), 1024, now()).unwrap();
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    store
+        .catch_up(&d.join("records.jsonl"), 1024, now())
+        .unwrap();
     assert!(
         today(&d).requests > first,
         "the next call starts where it stopped"
@@ -321,13 +324,15 @@ fn a_line_longer_than_a_call_cannot_stop_the_read() {
     let d = dir();
     let cap = 1024;
     append(
-        &d.records(),
+        &d.join("records.jsonl"),
         &format!("{}\n{}", "x".repeat(10 * 1024), line(1)),
     );
-    let mut store = Store::open(&d.db()).unwrap();
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
     let mut calls = 0;
     let read = loop {
-        let read = store.catch_up(&d.records(), cap, now()).unwrap();
+        let read = store
+            .catch_up(&d.join("records.jsonl"), cap, now())
+            .unwrap();
         if read.behind_bytes == 0 {
             break read;
         }
@@ -343,43 +348,56 @@ fn a_line_longer_than_a_call_cannot_stop_the_read() {
 #[test]
 fn a_shorter_records_file_adds_nothing_and_is_reported() {
     let d = dir();
-    append(&d.records(), &format!("{}{}", line(10), line(20)));
-    let mut store = Store::open(&d.db()).unwrap();
-    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    append(
+        &d.join("records.jsonl"),
+        &format!("{}{}", line(10), line(20)),
+    );
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
 
-    std::fs::write(d.records(), line(99)).unwrap();
+    std::fs::write(d.join("records.jsonl"), line(99)).unwrap();
     for _ in 0..2 {
-        let read = store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+        let read = store
+            .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+            .unwrap();
         let e = read.first_error.expect("reported");
         assert!(e.contains("usage.db"), "names what the owner decides: {e}");
         assert_eq!(read.behind_bytes, 0);
     }
     let day = today(&d);
     assert_eq!((day.requests, day.input), (2, 30), "the totals are kept");
-    assert!(d.db().exists(), "never deleted");
+    assert!(d.join("usage.db").exists(), "never deleted");
 }
 
 #[test]
 fn a_shorter_file_that_grows_past_the_offset_stays_replaced() {
     let d = dir();
     let (one, two) = (line(10), line(20));
-    append(&d.records(), &format!("{one}{two}"));
+    append(&d.join("records.jsonl"), &format!("{one}{two}"));
     let read_at_first = (one.len() + two.len()) as u64;
-    let mut store = Store::open(&d.db()).unwrap();
-    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
 
-    std::fs::write(d.records(), line(99)).unwrap();
-    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    std::fs::write(d.join("records.jsonl"), line(99)).unwrap();
+    store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
     drop(store);
 
     // The gateway keeps appending to the new file. Each call opens the
     // database anew, as the gate does.
-    while std::fs::metadata(d.records()).unwrap().len() <= read_at_first {
-        append(&d.records(), &line(1000));
+    while std::fs::metadata(d.join("records.jsonl")).unwrap().len() <= read_at_first {
+        append(&d.join("records.jsonl"), &line(1000));
     }
     for _ in 0..2 {
-        let mut store = Store::open(&d.db()).unwrap();
-        let read = store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+        let mut store = Store::open(&d.join("usage.db")).unwrap();
+        let read = store
+            .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+            .unwrap();
         let e = read.first_error.expect("still reported");
         assert!(e.contains("usage.db"), "{e}");
         assert_eq!((read.unreadable, read.behind_bytes), (0, 0));
@@ -392,10 +410,12 @@ fn a_shorter_file_that_grows_past_the_offset_stays_replaced() {
     );
 
     for name in ["usage.db", "usage.db-wal", "usage.db-shm"] {
-        let _ = std::fs::remove_file(d.0.join(name));
+        let _ = std::fs::remove_file(d.path().join(name));
     }
-    let mut store = Store::open(&d.db()).unwrap();
-    let read = store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    let read = store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
     assert_eq!(read.first_error, None, "the owner decided");
     assert!(today(&d).input >= 99 + 1000, "rebuilt from the new file");
 }
@@ -403,11 +423,15 @@ fn a_shorter_file_that_grows_past_the_offset_stays_replaced() {
 #[test]
 fn a_shorter_file_is_reported_over_an_earlier_unreadable_line() {
     let d = dir();
-    append(&d.records(), &format!("not json\n{}", line(10)));
-    let mut store = Store::open(&d.db()).unwrap();
-    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
-    std::fs::write(d.records(), "").unwrap();
-    let read = store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    append(&d.join("records.jsonl"), &format!("not json\n{}", line(10)));
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
+    std::fs::write(d.join("records.jsonl"), "").unwrap();
+    let read = store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
     assert_eq!(read.unreadable, 1);
     assert!(read.first_error.unwrap().contains("usage.db"));
 }
@@ -415,11 +439,15 @@ fn a_shorter_file_is_reported_over_an_earlier_unreadable_line() {
 #[test]
 fn a_records_file_that_went_away_is_a_shorter_one() {
     let d = dir();
-    append(&d.records(), &line(10));
-    let mut store = Store::open(&d.db()).unwrap();
-    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
-    std::fs::remove_file(d.records()).unwrap();
-    let read = store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    append(&d.join("records.jsonl"), &line(10));
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
+    std::fs::remove_file(d.join("records.jsonl")).unwrap();
+    let read = store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
     assert!(read.first_error.unwrap().contains("usage.db"));
     assert_eq!(today(&d).requests, 1);
 }
@@ -427,16 +455,23 @@ fn a_records_file_that_went_away_is_a_shorter_one() {
 #[test]
 fn deleting_the_database_rebuilds_from_the_file_there_is() {
     let d = dir();
-    append(&d.records(), &format!("{}{}", line(10), line(20)));
-    let mut store = Store::open(&d.db()).unwrap();
-    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    append(
+        &d.join("records.jsonl"),
+        &format!("{}{}", line(10), line(20)),
+    );
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
     drop(store);
-    std::fs::write(d.records(), line(7)).unwrap();
+    std::fs::write(d.join("records.jsonl"), line(7)).unwrap();
     for name in ["usage.db", "usage.db-wal", "usage.db-shm"] {
-        let _ = std::fs::remove_file(d.0.join(name));
+        let _ = std::fs::remove_file(d.path().join(name));
     }
-    let mut store = Store::open(&d.db()).unwrap();
-    let read = store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    let read = store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
     assert_eq!(read.first_error, None);
     assert_eq!(today(&d).input, 7);
 }
@@ -444,10 +479,14 @@ fn deleting_the_database_rebuilds_from_the_file_there_is() {
 #[test]
 fn a_call_that_fails_leaves_the_database_where_it_is() {
     let d = dir();
-    std::fs::write(d.db(), "this is not a database, and it is the owner's").unwrap();
-    assert!(Store::open(&d.db()).is_err());
+    std::fs::write(
+        d.join("usage.db"),
+        "this is not a database, and it is the owner's",
+    )
+    .unwrap();
+    assert!(Store::open(&d.join("usage.db")).is_err());
     assert_eq!(
-        std::fs::read_to_string(d.db()).unwrap(),
+        std::fs::read_to_string(d.join("usage.db")).unwrap(),
         "this is not a database, and it is the owner's"
     );
 }
@@ -464,12 +503,14 @@ fn minutes_last_a_day_hours_400_days_and_days_for_ever() {
     let text: String = [long_ago, last_year, two_days, an_hour]
         .map(|t| line_at(t, "m", 1))
         .concat();
-    append(&d.records(), &text);
-    let mut store = Store::open(&d.db()).unwrap();
-    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    append(&d.join("records.jsonl"), &text);
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
     drop(store);
 
-    let side = Connection::open(d.db()).unwrap();
+    let side = Connection::open(d.join("usage.db")).unwrap();
     let count = |span: &str| -> i64 {
         side.query_row("SELECT COUNT(*) FROM totals WHERE span = ?1", [span], |r| {
             r.get(0)
@@ -481,8 +522,10 @@ fn minutes_last_a_day_hours_400_days_and_days_for_ever() {
     assert_eq!(count("day"), 4, "every one");
 
     let later = now() + chrono::TimeDelta::days(2);
-    let mut store = Store::open(&d.db()).unwrap();
-    store.catch_up(&d.records(), MAX_READ_BYTES, later).unwrap();
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, later)
+        .unwrap();
     assert_eq!(count("minute"), 0, "a call with nothing new still prunes");
 }
 
@@ -490,21 +533,27 @@ fn minutes_last_a_day_hours_400_days_and_days_for_ever() {
 fn a_totals_row_reads_past_the_range_of_the_database_as_the_largest_count() {
     let d = dir();
     let text = format!("{}{}", line(u64::MAX), line(u64::MAX));
-    append(&d.records(), &text);
-    let mut store = Store::open(&d.db()).unwrap();
-    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
-    append(&d.records(), &line(i64::MAX as u64));
-    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    append(&d.join("records.jsonl"), &text);
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
+    append(&d.join("records.jsonl"), &line(i64::MAX as u64));
+    store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
     assert_eq!(today(&d).input, i64::MAX as u64);
 }
 
 #[test]
 fn a_count_below_zero_refuses_its_row_by_name() {
     let d = dir();
-    append(&d.records(), &line(5));
-    let mut store = Store::open(&d.db()).unwrap();
-    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
-    Connection::open(d.db())
+    append(&d.join("records.jsonl"), &line(5));
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
+    Connection::open(d.join("usage.db"))
         .unwrap()
         .execute("UPDATE totals SET input = -1 WHERE span = 'day'", [])
         .unwrap();
@@ -525,8 +574,8 @@ fn a_count_below_zero_refuses_its_row_by_name() {
 #[test]
 fn the_database_has_the_designs_tables_wal_and_a_version() {
     let d = dir();
-    Store::open(&d.db()).unwrap();
-    let side = Connection::open(d.db()).unwrap();
+    Store::open(&d.join("usage.db")).unwrap();
+    let side = Connection::open(d.join("usage.db")).unwrap();
     let version: i64 = side
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
@@ -548,12 +597,12 @@ fn the_database_has_the_designs_tables_wal_and_a_version() {
 #[test]
 fn a_database_from_a_later_version_does_not_open() {
     let d = dir();
-    Store::open(&d.db()).unwrap();
-    Connection::open(d.db())
+    Store::open(&d.join("usage.db")).unwrap();
+    Connection::open(d.join("usage.db"))
         .unwrap()
         .pragma_update(None, "user_version", 5)
         .unwrap();
-    let e = Store::open(&d.db()).err().expect("refused");
+    let e = Store::open(&d.join("usage.db")).err().expect("refused");
     assert!(e.contains("version"), "{e}");
 }
 
@@ -561,7 +610,7 @@ fn a_database_from_a_later_version_does_not_open() {
 fn a_database_of_version_1_moves_up_and_keeps_every_total() {
     let d = dir();
     {
-        let old = Connection::open(d.db()).unwrap();
+        let old = Connection::open(d.join("usage.db")).unwrap();
         old.execute_batch(
             "CREATE TABLE totals (
                span TEXT NOT NULL, at TEXT NOT NULL, factory TEXT NOT NULL,
@@ -589,15 +638,17 @@ fn a_database_of_version_1_moves_up_and_keeps_every_total() {
         ),
         ("acme-web", "-", 3, 1, 40, 5, 2)
     );
-    let version: i64 = Connection::open(d.db())
+    let version: i64 = Connection::open(d.join("usage.db"))
         .unwrap()
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
     assert_eq!(version, 4);
     // Reading on adds to the same row.
-    append(&d.records(), &line(10));
-    let mut store = Store::open(&d.db()).unwrap();
-    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    append(&d.join("records.jsonl"), &line(10));
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
     assert_eq!(today(&d).input, 50);
 }
 
@@ -605,7 +656,7 @@ fn a_database_of_version_1_moves_up_and_keeps_every_total() {
 fn a_database_of_version_2_keeps_every_total_and_has_no_speed_before() {
     let d = dir();
     {
-        let old = Connection::open(d.db()).unwrap();
+        let old = Connection::open(d.join("usage.db")).unwrap();
         old.execute_batch(
             "CREATE TABLE totals (
                span TEXT NOT NULL, at TEXT NOT NULL, factory TEXT NOT NULL,
@@ -625,9 +676,11 @@ fn a_database_of_version_2_keeps_every_total_and_has_no_speed_before() {
         (day.requests, day.input, day.cached, day.timed, day.rate_sum),
         (3, 40, 2, 0, 0)
     );
-    append(&d.records(), &streamed(now(), 100, 2_000));
-    let mut store = Store::open(&d.db()).unwrap();
-    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    append(&d.join("records.jsonl"), &streamed(now(), 100, 2_000));
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
     let day = today(&d);
     assert_eq!((day.requests, day.timed, day.rate_sum), (4, 1, 50_000));
 }
@@ -660,12 +713,14 @@ fn each_streamed_request_adds_its_own_speed() {
     let d = dir();
     // 100 tokens in 2 s and 300 in 1 s: a mean of 175 per second, where the
     // tokens over the time would say 133.
-    append(&d.records(), &streamed(now(), 100, 2_000));
-    append(&d.records(), &streamed(now(), 300, 1_000));
+    append(&d.join("records.jsonl"), &streamed(now(), 100, 2_000));
+    append(&d.join("records.jsonl"), &streamed(now(), 300, 1_000));
     // A whole answer has no speed.
-    append(&d.records(), &line(10));
-    let mut store = Store::open(&d.db()).unwrap();
-    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    append(&d.join("records.jsonl"), &line(10));
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
     let day = today(&d);
     assert_eq!((day.requests, day.timed, day.rate_sum), (3, 2, 350_000));
 }
@@ -677,9 +732,11 @@ fn a_persons_record_is_kept_under_the_project_and_apart() {
         "\"caller\":\"acme-web\"",
         "\"caller\":\"alice\",\"project\":\"acme-web\"",
     );
-    append(&d.records(), &format!("{}{theirs}", line(10)));
-    let mut store = Store::open(&d.db()).unwrap();
-    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    append(&d.join("records.jsonl"), &format!("{}{theirs}", line(10)));
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
     let days = store.stored(now(), "acme-web").unwrap().days;
     let rows: Vec<(&str, &str, u64)> = days
         .iter()
@@ -691,24 +748,30 @@ fn a_persons_record_is_kept_under_the_project_and_apart() {
 #[test]
 fn a_database_of_something_else_does_not_open() {
     let d = dir();
-    Connection::open(d.db())
+    Connection::open(d.join("usage.db"))
         .unwrap()
         .execute_batch("CREATE TABLE totals (x)")
         .unwrap();
-    assert!(Store::open(&d.db()).is_err());
+    assert!(Store::open(&d.join("usage.db")).is_err());
 }
 
 #[test]
 fn a_broken_offset_fails_rather_than_counting_again() {
     let d = dir();
-    append(&d.records(), &line(1));
-    let mut store = Store::open(&d.db()).unwrap();
-    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
-    Connection::open(d.db())
+    append(&d.join("records.jsonl"), &line(1));
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
+    Connection::open(d.join("usage.db"))
         .unwrap()
         .execute("UPDATE kv SET value = 'lots' WHERE key = 'offset'", [])
         .unwrap();
-    assert!(store.catch_up(&d.records(), MAX_READ_BYTES, now()).is_err());
+    assert!(
+        store
+            .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+            .is_err()
+    );
     assert_eq!(today(&d).requests, 1);
 }
 
@@ -716,7 +779,7 @@ fn a_broken_offset_fails_rather_than_counting_again() {
 fn a_database_of_version_3_keeps_every_total_and_has_no_issue_before() {
     let d = dir();
     {
-        let old = Connection::open(d.db()).unwrap();
+        let old = Connection::open(d.join("usage.db")).unwrap();
         old.execute_batch(
             "CREATE TABLE totals (
                span TEXT NOT NULL, at TEXT NOT NULL, factory TEXT NOT NULL,
@@ -766,17 +829,19 @@ fn a_database_of_version_3_keeps_every_total_and_has_no_issue_before() {
         ("acme-web", "-", None, 3, 1, 40, 5, 2, 1, 50_000),
         "every total of the row kept, and no issue known for it"
     );
-    let version: i64 = Connection::open(d.db())
+    let version: i64 = Connection::open(d.join("usage.db"))
         .unwrap()
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
     assert_eq!(version, 4);
     // Reading on adds to the row that is there, and makes a row of its own
     // for the issue the new record names.
-    append(&d.records(), &line(10));
-    append(&d.records(), &issue_line(now(), 378, 100, 20));
-    let mut store = Store::open(&d.db()).unwrap();
-    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    append(&d.join("records.jsonl"), &line(10));
+    append(&d.join("records.jsonl"), &issue_line(now(), 378, 100, 20));
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
     assert_eq!(today(&d).input, 50, "the row of no issue");
     let rows = store.issue_days("2026-11-01", "acme-web").unwrap();
     assert_eq!(rows.len(), 1, "the new record's row");
@@ -793,7 +858,7 @@ fn a_database_of_version_3_keeps_every_total_and_has_no_issue_before() {
 fn a_database_of_version_3_as_released_keeps_every_total() {
     let d = dir();
     {
-        let old = Connection::open(d.db()).unwrap();
+        let old = Connection::open(d.join("usage.db")).unwrap();
         old.execute_batch(
             "CREATE TABLE totals (
                span TEXT NOT NULL, at TEXT NOT NULL, factory TEXT NOT NULL,
@@ -821,14 +886,16 @@ fn a_database_of_version_3_as_released_keeps_every_total() {
         ),
         (None, 3, 40, 2, 1, 50_000)
     );
-    let version: i64 = Connection::open(d.db())
+    let version: i64 = Connection::open(d.join("usage.db"))
         .unwrap()
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
     assert_eq!(version, 4);
-    append(&d.records(), &line(10));
-    let mut store = Store::open(&d.db()).unwrap();
-    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    append(&d.join("records.jsonl"), &line(10));
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
     assert_eq!(today(&d).input, 50);
 }
 
@@ -864,12 +931,14 @@ fn issue_line(time: DateTime<Utc>, issue: u64, input: u64, output: u64) -> Strin
 #[test]
 fn a_records_issue_makes_its_own_row_and_two_of_them_add_up() {
     let d = dir();
-    append(&d.records(), &line(10));
-    append(&d.records(), &issue_line(now(), 378, 100, 20));
-    append(&d.records(), &issue_line(now(), 378, 1, 2));
-    append(&d.records(), &issue_line(now(), 101, 5, 6));
-    let mut store = Store::open(&d.db()).unwrap();
-    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    append(&d.join("records.jsonl"), &line(10));
+    append(&d.join("records.jsonl"), &issue_line(now(), 378, 100, 20));
+    append(&d.join("records.jsonl"), &issue_line(now(), 378, 1, 2));
+    append(&d.join("records.jsonl"), &issue_line(now(), 101, 5, 6));
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
     // The row of no issue keeps the factory's rows that name none, and is not
     // the sum of the issues: a record that names none belongs to no ticket.
     assert_eq!((today(&d).input, today(&d).issue), (10, None));
@@ -891,10 +960,12 @@ fn a_persons_record_never_becomes_a_row_of_an_issue() {
         "\"caller\":\"acme-web\"",
         "\"caller\":\"alice\",\"project\":\"acme-web\"",
     );
-    append(&d.records(), &theirs);
-    append(&d.records(), &issue_line(now(), 378, 10, 2));
-    let mut store = Store::open(&d.db()).unwrap();
-    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    append(&d.join("records.jsonl"), &theirs);
+    append(&d.join("records.jsonl"), &issue_line(now(), 378, 10, 2));
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
     let rows = store.issue_days("2026-10-01", "acme-web").unwrap();
     assert_eq!(
         rows.iter()
@@ -916,12 +987,14 @@ fn a_persons_record_never_becomes_a_row_of_an_issue() {
 fn issue_days_reads_only_the_day_rows_at_or_after_the_day_it_is_given() {
     let d = dir();
     append(
-        &d.records(),
+        &d.join("records.jsonl"),
         &issue_line_at(now() - chrono::TimeDelta::days(9), 7, 1, 1),
     );
-    append(&d.records(), &issue_line(now(), 8, 2, 2));
-    let mut store = Store::open(&d.db()).unwrap();
-    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    append(&d.join("records.jsonl"), &issue_line(now(), 8, 2, 2));
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
     let rows = store.issue_days("2026-10-25", "acme-web").unwrap();
     assert_eq!(
         rows.iter()
@@ -940,10 +1013,12 @@ fn issue_days_reads_one_factorys_rows_and_no_other_names() {
     // factory would answer with both, which is what `by_issue` must never do.
     let other =
         issue_line(now(), 7, 40, 5).replace("\"caller\":\"acme-web\"", "\"caller\":\"acme-api\"");
-    append(&d.records(), &other);
-    append(&d.records(), &issue_line(now(), 9, 3, 4));
-    let mut store = Store::open(&d.db()).unwrap();
-    store.catch_up(&d.records(), MAX_READ_BYTES, now()).unwrap();
+    append(&d.join("records.jsonl"), &other);
+    append(&d.join("records.jsonl"), &issue_line(now(), 9, 3, 4));
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    store
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
+        .unwrap();
     let rows = store.issue_days("2026-10-01", "acme-web").unwrap();
     assert_eq!(
         rows.iter()
@@ -967,7 +1042,7 @@ fn issue_days_reads_one_factorys_rows_and_no_other_names() {
 #[test]
 fn an_answer_of_a_state_directory_with_no_records_file_is_empty() {
     let d = dir();
-    let a = usage_db::answer_at(&d.records(), now(), "acme-web").unwrap();
+    let a = usage_db::answer_at(&d.join("records.jsonl"), now(), "acme-web").unwrap();
     assert_eq!(
         (a.behind_bytes, a.hours.len(), a.days.len(), a.unreadable),
         (0, 0, 0, 0)
@@ -979,13 +1054,13 @@ fn an_answer_of_a_state_directory_with_no_records_file_is_empty() {
 #[test]
 fn an_answer_reads_the_live_file_beside_the_records() {
     let d = dir();
-    append(&d.records(), &line(10));
+    append(&d.join("records.jsonl"), &line(10));
     std::fs::write(
-        d.0.join("live.json"),
+        d.path().join("live.json"),
         r#"{"at":"2026-11-01T12:00:05Z","in_flight":[{"caller":"acme-web","pool":"main","model":"m","requests":3}]}"#,
     )
     .unwrap();
-    let a = usage_db::answer_at(&d.records(), now(), "acme-web").unwrap();
+    let a = usage_db::answer_at(&d.join("records.jsonl"), now(), "acme-web").unwrap();
     assert_eq!(a.live_at.as_deref(), Some("2026-11-01T12:00:05Z"));
     assert_eq!(a.in_flight.unwrap()[0].requests, 3);
     assert_eq!(a.last_5m[0].input, 10);
@@ -1001,15 +1076,15 @@ fn an_answer_names_no_factory_the_caller_did_not_ask_about() {
     let other = line(10).replace("\"caller\":\"acme-web\"", "\"caller\":\"acme-api\"");
     let of_other =
         issue_line(now(), 7, 40, 5).replace("\"caller\":\"acme-web\"", "\"caller\":\"acme-api\"");
-    append(&d.records(), &format!("{}{}", other, of_other));
-    append(&d.records(), &line(10));
-    append(&d.records(), &issue_line(now(), 9, 3, 4));
+    append(&d.join("records.jsonl"), &format!("{}{}", other, of_other));
+    append(&d.join("records.jsonl"), &line(10));
+    append(&d.join("records.jsonl"), &issue_line(now(), 9, 3, 4));
     std::fs::write(
-        d.0.join("live.json"),
+        d.path().join("live.json"),
         r#"{"at":"2026-11-01T12:00:05Z","in_flight":[{"caller":"acme-api","pool":"main","model":"m","requests":3},{"caller":"acme-web","pool":"main","model":"m","requests":1}]}"#,
     )
     .unwrap();
-    let a = usage_db::answer_at(&d.records(), now(), "acme-web").unwrap();
+    let a = usage_db::answer_at(&d.join("records.jsonl"), now(), "acme-web").unwrap();
     // The rows the answer is made of are the factory's, which is the setting
     // the request is about. What is in flight comes from the gateway's own
     // live file, which names the whole mesh, so it is not narrowed here: the
@@ -1048,33 +1123,40 @@ fn a_request_with_unknown_usage_stays_apart_through_the_whole_call() {
         ..serde_json::from_str(line(0).trim()).unwrap()
     })
     .unwrap();
-    append(&d.records(), &format!("{unknown}\n{}", line(10)));
+    append(
+        &d.join("records.jsonl"),
+        &format!("{unknown}\n{}", line(10)),
+    );
     // The second call adds to rows that are already there.
     for (requests, unknowns) in [(2, 1), (3, 2)] {
-        let a = usage_db::answer_at(&d.records(), now(), "acme-web").unwrap();
+        let a = usage_db::answer_at(&d.join("records.jsonl"), now(), "acme-web").unwrap();
         let flow = &a.last_5m[0];
         let want = (requests, unknowns, 10);
         assert_eq!((flow.requests, flow.unknown, flow.input), want);
         for g in [&a.hours[0], &a.days[0]] {
             assert_eq!((g.requests, g.unknown, g.input), want, "{}", g.at);
         }
-        append(&d.records(), &format!("{unknown}\n"));
+        append(&d.join("records.jsonl"), &format!("{unknown}\n"));
     }
 }
 
 #[test]
 fn a_missing_state_directory_is_a_failure() {
     let d = dir();
-    let e = usage_db::answer_at(&d.0.join("gone/records.jsonl"), now(), "acme-web").unwrap_err();
+    let e =
+        usage_db::answer_at(&d.path().join("gone/records.jsonl"), now(), "acme-web").unwrap_err();
     assert!(e.contains("gone"), "{e}");
-    assert!(!d.0.join("gone").exists(), "nothing is made in its place");
+    assert!(
+        !d.path().join("gone").exists(),
+        "nothing is made in its place"
+    );
 }
 
 #[test]
 fn a_records_path_that_is_a_directory_is_a_failure() {
     let d = dir();
-    std::fs::create_dir(d.records()).unwrap();
-    assert!(usage_db::answer_at(&d.records(), now(), "acme-web").is_err());
+    std::fs::create_dir(d.join("records.jsonl")).unwrap();
+    assert!(usage_db::answer_at(&d.join("records.jsonl"), now(), "acme-web").is_err());
 }
 
 /// A line of its own time, as each of the gateway's is: `input` sets it
@@ -1087,28 +1169,28 @@ fn unique(input: u64) -> String {
     )
 }
 
-fn catch_up(d: &Dir) -> usage_db::Reading {
-    Store::open(&d.db())
+fn catch_up(d: &TestDir) -> usage_db::Reading {
+    Store::open(&d.join("usage.db"))
         .unwrap()
-        .catch_up(&d.records(), MAX_READ_BYTES, now())
+        .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
         .unwrap()
 }
 
 /// The gateway's rotation: the file is renamed, and a new one started.
-fn rotate(d: &Dir, name: &str) {
-    std::fs::rename(d.records(), d.0.join(name)).unwrap();
-    append(&d.records(), "");
+fn rotate(d: &TestDir, name: &str) {
+    std::fs::rename(d.join("records.jsonl"), d.path().join(name)).unwrap();
+    append(&d.join("records.jsonl"), "");
 }
 
 #[test]
 fn a_rotated_file_is_read_to_its_end_and_then_the_new_one() {
     let d = dir();
-    append(&d.records(), &unique(1));
+    append(&d.join("records.jsonl"), &unique(1));
     catch_up(&d);
     // More is written, then the file is rotated before the gate reads it.
-    append(&d.records(), &unique(10));
+    append(&d.join("records.jsonl"), &unique(10));
     rotate(&d, "records-20261101T115900.000Z.jsonl");
-    append(&d.records(), &unique(100));
+    append(&d.join("records.jsonl"), &unique(100));
 
     let r = catch_up(&d);
     assert_eq!(today(&d).input, 11, "the rest of the rotated file");
@@ -1129,13 +1211,13 @@ fn a_rotated_file_is_read_to_its_end_and_then_the_new_one() {
 #[test]
 fn two_rotations_between_reads_skip_no_file() {
     let d = dir();
-    append(&d.records(), &unique(1));
+    append(&d.join("records.jsonl"), &unique(1));
     catch_up(&d);
-    append(&d.records(), &unique(10));
+    append(&d.join("records.jsonl"), &unique(10));
     rotate(&d, "records-20261101T115800.000Z.jsonl");
-    append(&d.records(), &unique(100));
+    append(&d.join("records.jsonl"), &unique(100));
     rotate(&d, "records-20261101T115900.000Z.jsonl");
-    append(&d.records(), &unique(1000));
+    append(&d.join("records.jsonl"), &unique(1000));
     for _ in 0..3 {
         catch_up(&d);
     }
@@ -1145,12 +1227,12 @@ fn two_rotations_between_reads_skip_no_file() {
 #[test]
 fn a_rotated_file_gone_before_it_was_read_is_a_replacement() {
     let d = dir();
-    append(&d.records(), &unique(1));
+    append(&d.join("records.jsonl"), &unique(1));
     catch_up(&d);
-    append(&d.records(), &unique(10));
+    append(&d.join("records.jsonl"), &unique(10));
     rotate(&d, "records-20261101T115900.000Z.jsonl");
-    std::fs::remove_file(d.0.join("records-20261101T115900.000Z.jsonl")).unwrap();
-    append(&d.records(), &unique(100));
+    std::fs::remove_file(d.path().join("records-20261101T115900.000Z.jsonl")).unwrap();
+    append(&d.join("records.jsonl"), &unique(100));
     let r = catch_up(&d);
     assert!(
         r.first_error.as_deref().unwrap().contains("is gone"),
@@ -1162,12 +1244,12 @@ fn a_rotated_file_gone_before_it_was_read_is_a_replacement() {
 #[test]
 fn a_new_file_larger_than_the_offset_is_a_replacement_too() {
     let d = dir();
-    append(&d.records(), &unique(1));
+    append(&d.join("records.jsonl"), &unique(1));
     catch_up(&d);
     // A new file, not a rotation: nothing beside it has the old inode.
-    std::fs::remove_file(d.records()).unwrap();
-    append(&d.records(), &unique(10));
-    append(&d.records(), &unique(100));
+    std::fs::remove_file(d.join("records.jsonl")).unwrap();
+    append(&d.join("records.jsonl"), &unique(10));
+    append(&d.join("records.jsonl"), &unique(100));
     let r = catch_up(&d);
     assert!(r.first_error.is_some(), "{r:?}");
     assert_eq!(today(&d).input, 1);
@@ -1176,13 +1258,13 @@ fn a_new_file_larger_than_the_offset_is_a_replacement_too() {
 #[test]
 fn a_database_from_before_rotation_takes_the_file_it_finds() {
     let d = dir();
-    append(&d.records(), &unique(1));
+    append(&d.join("records.jsonl"), &unique(1));
     catch_up(&d);
-    Connection::open(d.db())
+    Connection::open(d.join("usage.db"))
         .unwrap()
         .execute("DELETE FROM kv WHERE key = 'head'", [])
         .unwrap();
-    append(&d.records(), &unique(10));
+    append(&d.join("records.jsonl"), &unique(10));
     let r = catch_up(&d);
     assert_eq!(r.first_error, None);
     assert_eq!(today(&d).input, 11);
@@ -1191,11 +1273,11 @@ fn a_database_from_before_rotation_takes_the_file_it_finds() {
 #[test]
 fn a_line_cut_off_at_rotation_is_counted_as_unreadable() {
     let d = dir();
-    append(&d.records(), &unique(1));
+    append(&d.join("records.jsonl"), &unique(1));
     catch_up(&d);
-    append(&d.records(), "{\"time\":");
+    append(&d.join("records.jsonl"), "{\"time\":");
     rotate(&d, "records-20261101T115900.000Z.jsonl");
-    append(&d.records(), &unique(10));
+    append(&d.join("records.jsonl"), &unique(10));
     catch_up(&d);
     let r = catch_up(&d);
     assert_eq!(r.unreadable, 1, "{r:?}");

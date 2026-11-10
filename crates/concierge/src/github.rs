@@ -1,28 +1,20 @@
 //! GitHub, read as a stranger reads it. `Anonymous` holds no token: the gate's
 //! question is what a stranger can see, and a credential could see more. The
 //! `_as` reads take a bearer for one call, for a caller that reads a private
-//! repository (the ticket wizard); the plain reads never send one. No redirect is followed, so a request reaches
-//! the one host it was built for.
+//! repository (the ticket wizard); the plain reads never send one. Requests go
+//! through `github-client`'s transport, which follows no redirect, so a
+//! request reaches the one host it was built for.
 
 use std::sync::Mutex;
-use std::time::Duration;
 
-use bytes::Bytes;
-use http_body_util::{BodyExt, Empty, Limited};
-use hyper::header::{self, HeaderMap};
-use hyper::{Method, Request};
-use hyper_util::client::legacy::Client;
-use hyper_util::rt::TokioExecutor;
+use github_client::{Bytes, Failure, Full, HeaderMap, Http, Method};
 use serde_json::{Value, json};
 
 use crate::draft::encoded;
 use crate::gate::Seen;
 
-const API: &str = "https://api.github.com";
 const AGENT: &str = "industry-concierge";
 const ACCEPT: &str = "application/vnd.github+json";
-const TIMEOUT: Duration = Duration::from_secs(20);
-const ANSWER_MAX: usize = 16 << 20;
 const BODY_CHARS: usize = 4000;
 const COMMENT_CHARS: usize = 1000;
 const COMMENTS: usize = 5;
@@ -137,7 +129,7 @@ fn is_loopback(base: &str) -> bool {
 }
 
 pub struct Anonymous {
-    http: Client<web_kit::Https, Empty<Bytes>>,
+    http: Http,
     base: String,
     /// Tool reads ask GitHub nothing before this time.
     wait: Mutex<i64>,
@@ -156,14 +148,13 @@ impl Default for Anonymous {
 
 impl Anonymous {
     pub fn new() -> Anonymous {
-        Anonymous::new_at(API)
+        Anonymous::new_at(github_client::API)
     }
 
     /// The same, at another address: the tests' fake GitHub.
     pub fn new_at(base: &str) -> Anonymous {
-        let https = web_kit::https();
         Anonymous {
-            http: Client::builder(TokioExecutor::new()).build(https),
+            http: Http::new(AGENT),
             base: base.trim_end_matches('/').to_owned(),
             wait: Mutex::new(0),
             reserve: gate_reserve(1),
@@ -203,50 +194,45 @@ impl Anonymous {
         if bearer.is_none() && ask != Ask::Gate && self.waiting() {
             return Err("GitHub's allowance has run out for now".to_owned());
         }
-        let mut req = Request::builder()
-            .method(Method::GET)
-            .uri(format!("{}{target}", self.base))
-            .header(header::USER_AGENT, AGENT)
-            .header(header::ACCEPT, ACCEPT);
+        let mut req = self
+            .http
+            .request(Method::GET, &format!("{}{target}", self.base), ACCEPT);
         if let Some(token) = bearer {
             // A token goes out over TLS, or to this machine in a test.
             if !(self.base.starts_with("https://") || is_loopback(&self.base)) {
                 return Err("a token is not sent over plain http".to_owned());
             }
-            req = req.header(header::AUTHORIZATION, format!("Bearer {token}"));
+            let mut auth = github_client::HeaderValue::from_str(&format!("Bearer {token}"))
+                .map_err(|_| "the token is not a header value".to_owned())?;
+            auth.set_sensitive(true);
+            req = req.header(github_client::AUTHORIZATION, auth);
         }
         let req = req
-            .body(Empty::new())
+            .body(Full::new(Bytes::new()))
             .map_err(|_| "GitHub could not be asked".to_owned())?;
-        tokio::time::timeout(TIMEOUT, async {
-            let res = self
-                .http
-                .request(req)
-                .await
-                .map_err(|_| "GitHub could not be reached".to_owned())?;
-            let status = res.status().as_u16();
-            if bearer.is_none() {
-                let headers = res.headers();
-                let at_reserve = ask != Ask::Search
-                    && number(headers, "x-ratelimit-remaining").is_some_and(|n| n <= self.reserve);
-                let refused = matches!(status, 403 | 429);
-                if refused || at_reserve {
-                    self.wait_for(wait_until(headers, web_kit::now()));
-                }
-                if ask == Ask::Gate {
-                    let renews = refused.then(|| renewal(headers, web_kit::now())).flatten();
-                    *self.renews.lock().unwrap_or_else(|e| e.into_inner()) = renews;
-                }
+        let answer = self.http.exchange(req).await.map_err(|f| {
+            match f {
+                Failure::Unreached => "GitHub could not be reached",
+                Failure::BrokeOff => "GitHub's answer broke off",
+                Failure::Late => "GitHub did not answer in time",
             }
-            let bytes = Limited::new(res.into_body(), ANSWER_MAX)
-                .collect()
-                .await
-                .map_err(|_| "GitHub's answer broke off".to_owned())?
-                .to_bytes();
-            Ok((status, bytes))
-        })
-        .await
-        .map_err(|_| "GitHub did not answer in time".to_owned())?
+            .to_owned()
+        })?;
+        let status = answer.status;
+        if bearer.is_none() {
+            let headers = &answer.headers;
+            let at_reserve = ask != Ask::Search
+                && number(headers, "x-ratelimit-remaining").is_some_and(|n| n <= self.reserve);
+            let refused = matches!(status, 403 | 429);
+            if refused || at_reserve {
+                self.wait_for(wait_until(headers, web_kit::now()));
+            }
+            if ask == Ask::Gate {
+                let renews = refused.then(|| renewal(headers, web_kit::now())).flatten();
+                *self.renews.lock().unwrap_or_else(|e| e.into_inner()) = renews;
+            }
+        }
+        Ok((status, answer.body))
     }
 
     async fn read(&self, target: &str, ask: Ask, bearer: Option<&str>) -> Result<Value, String> {

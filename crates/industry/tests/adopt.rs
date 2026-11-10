@@ -89,9 +89,8 @@ fn bad_source_exits_78() {
         assert!(valid_source(good), "{good:?}");
     }
 
-    let root = std::env::temp_dir().join(format!("industry-adopt-test-{}", process::id()));
+    let root = testing::TestDir::new("industry-adopt-test");
     let repo = root.join("repo");
-    let _ = std::fs::remove_dir_all(&root);
     copy_tree(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
         &repo,
@@ -111,7 +110,6 @@ fn bad_source_exits_78() {
     assert!(err.contains("boss@host;rm"), "{err}");
     let out = run("boss@192.0.2.7", "no-such-factory");
     assert_eq!(out.status.code(), Some(78), "a factory not in the settings");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 fn copy_tree(from: &Path, to: &Path) {
@@ -185,9 +183,7 @@ fn steps_stop_the_units_then_pipe() {
 
 #[test]
 fn the_pipe_fails_when_pack_fails() {
-    let dir = std::env::temp_dir().join(format!("industry-adopt-pipe-{}", process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = testing::TestDir::new("industry-adopt-pipe");
     let script = &adopt_steps(&machine(), IDS, "boss@192.0.2.7", false)[1].args[1];
     let run = |ssh: i32, incus: i32| {
         for (name, code) in [("ssh", ssh), ("incus", incus)] {
@@ -207,7 +203,6 @@ fn the_pipe_fails_when_pack_fails() {
     assert_eq!(run(1, 0), Some(1), "pack fails");
     assert_eq!(run(0, 1), Some(1), "unpack fails");
     assert_eq!(run(0, 0), Some(0));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -266,9 +261,8 @@ fn the_stop_step_names_no_glob_that_matches_a_cycle() {
 
 #[test]
 fn the_host_form_parses_and_reaches_adopt() {
-    let root = std::env::temp_dir().join(format!("industry-adopt-form-{}", process::id()));
+    let root = testing::TestDir::new("industry-adopt-form");
     let repo = root.join("repo");
-    let _ = std::fs::remove_dir_all(&root);
     copy_tree(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
         &repo,
@@ -285,7 +279,6 @@ fn the_host_form_parses_and_reaches_adopt() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(78), "{err}");
     assert!(err.contains("no-at-sign"), "{err}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
