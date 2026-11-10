@@ -1966,8 +1966,9 @@ const MATE_TOKEN: &str = "gho_mate";
 /// The labels of each issue, which both GitHub fakes below read.
 type Labels = Arc<Mutex<BTreeMap<u64, Vec<String>>>>;
 
-/// GitHub as the ticket page reads an issue.
-struct FramedIssues(Labels);
+/// GitHub as the ticket page reads an issue, each read taking the time
+/// given.
+struct FramedIssues(Labels, Duration);
 
 fn graph_issue(n: u64, labels: &[String]) -> Value {
     json!({
@@ -1992,7 +1993,11 @@ impl workshop::ticket_chat::Issues for FramedIssues {
         n: u64,
     ) -> workshop::ticket_chat::Fut<'a, Option<Value>> {
         let got = self.0.lock().unwrap().get(&n).map(|l| graph_issue(n, l));
-        Box::pin(async move { Ok(got) })
+        let slow = self.1;
+        Box::pin(async move {
+            tokio::time::sleep(slow).await;
+            Ok(got)
+        })
     }
 
     fn write<'a>(
@@ -2011,9 +2016,10 @@ impl workshop::ticket_chat::Issues for FramedIssues {
 /// with its method, path and authorization.
 type Rest = Arc<Mutex<Vec<(String, String, String)>>>;
 
-/// `late` holds labels only the REST API shows: what GitHub says to a press
-/// that the App's read the page made does not hold yet.
-async fn rest_github(labels: Labels, late: Labels) -> (String, Rest) {
+/// The fake behind `Rest`, each answer taking `slow`. `late` holds labels
+/// only the REST API shows: what GitHub says to a press that the App's read
+/// the page made does not hold yet.
+async fn rest_github(labels: Labels, late: Labels, slow: Duration) -> (String, Rest) {
     let calls: Rest = Arc::default();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -2027,6 +2033,7 @@ async fn rest_github(labels: Labels, late: Labels) -> (String, Rest) {
                     let (labels, late, kept) =
                         (Arc::clone(&labels), Arc::clone(&late), Arc::clone(&kept));
                     async move {
+                        tokio::time::sleep(slow).await;
                         let method = req.method().to_string();
                         let path = req.uri().path().to_owned();
                         let auth = req
@@ -2147,6 +2154,12 @@ struct Framed {
 /// `FACTORY` when `wizard_on`. Issues #398 to #401 are open; #399 is being
 /// planned, #400 worked on and #401 refreshed.
 async fn framed(wizard_on: bool) -> Framed {
+    framed_slow(wizard_on, Duration::ZERO, Duration::ZERO).await
+}
+
+/// `framed`, with each GraphQL read of an issue taking `issue` and each
+/// REST answer, of the person's permission reads, taking `rest`.
+async fn framed_slow(wizard_on: bool, issue: Duration, rest: Duration) -> Framed {
     let s = server().await;
     let labels: Labels = Arc::new(Mutex::new(BTreeMap::from([
         (398, Vec::new()),
@@ -2164,7 +2177,7 @@ async fn framed(wizard_on: bool) -> Framed {
         ),
     ])));
     let late: Labels = Arc::default();
-    let (url, rest) = rest_github(Arc::clone(&labels), Arc::clone(&late)).await;
+    let (url, calls) = rest_github(Arc::clone(&labels), Arc::clone(&late), rest).await;
     let gh = Arc::new(workshop::github::Gh::new(1, 2, String::new()).with_api(&url));
     let auth = Arc::new(Auth::new(
         Oauth {
@@ -2195,7 +2208,7 @@ async fn framed(wizard_on: bool) -> Framed {
             tickets: settings::Tickets::Managed,
             markers: ["janit".to_owned()].into(),
         }],
-        Arc::new(FramedIssues(Arc::clone(&labels))),
+        Arc::new(FramedIssues(Arc::clone(&labels), issue)),
     );
     s.app.keep_assistant(
         Arc::new(Proposer),
@@ -2224,7 +2237,7 @@ async fn framed(wizard_on: bool) -> Framed {
         mate: format!("industry_session={mate}"),
         labels,
         late,
-        rest,
+        rest: calls,
     }
 }
 
@@ -2464,6 +2477,60 @@ async fn the_framed_ticket_page_refuses_a_cookie_alone() {
     let (status, got) = f.ask("GET", &api, &cookie, None).await;
     assert_eq!(status, 200, "{got}");
     assert!(f.writes().is_empty());
+}
+
+/// The factory as the gate reads it for the progress line, each read taking
+/// the time given: nothing running, and no history.
+struct SlowFloor(Duration);
+
+impl workshop::watch::Floor for SlowFloor {
+    fn status<'a>(&'a self, _: &'a str) -> workshop::ticket_chat::Fut<'a, factory_api::Status> {
+        let slow = self.0;
+        Box::pin(async move {
+            tokio::time::sleep(slow).await;
+            let at = chrono::DateTime::from_timestamp(now_secs(), 0)
+                .unwrap()
+                .to_rfc3339();
+            factory_api::Status::parse(
+                &json!({
+                    "api": 1, "time": at, "age": 1, "stale": false, "state": "pass",
+                    "reasons": [], "paused": {"local": false, "label": false},
+                    "limit": {"state": "none"}, "running": [], "planning": [],
+                })
+                .to_string(),
+            )
+            .map_err(|e| e.to_string())
+        })
+    }
+
+    fn history<'a>(
+        &'a self,
+        _: &'a str,
+        _: u64,
+    ) -> workshop::ticket_chat::Fut<'a, factory_api::History> {
+        let slow = self.0;
+        Box::pin(async move {
+            tokio::time::sleep(slow).await;
+            factory_api::History::parse(&json!({"api": 1, "cycles": []}).to_string())
+                .map_err(|e| e.to_string())
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_cold_open_waits_for_its_slowest_read_not_their_sum() {
+    const SLOW: Duration = Duration::from_millis(800);
+    // The issue's GraphQL read, the factory's status and history, and the
+    // person's permission read, one REST answer, each take about SLOW.
+    let f = framed_slow(true, SLOW, SLOW).await;
+    f.s.app.keep_floor(Arc::new(SlowFloor(SLOW)));
+    let start = tokio::time::Instant::now();
+    let v = f.view(398).await;
+    let took = start.elapsed();
+    assert_eq!(v["walk"]["may_withdraw"], true, "{v}");
+    assert!(took >= SLOW, "{took:?}");
+    // One after another they would take at least twice SLOW.
+    assert!(took < SLOW * 2, "a cold open took {took:?}");
 }
 
 #[tokio::test]

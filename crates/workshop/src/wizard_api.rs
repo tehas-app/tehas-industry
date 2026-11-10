@@ -492,22 +492,14 @@ async fn who(env: &Env<'_>, query: &str, person: &Person) -> Reply {
     ok(out)
 }
 
-/// Whether the person may withdraw `issue` of `factory`, and change it, for
-/// the ticket page: [`walk_back`] on the issue the page read, with what
-/// GitHub says of the person kept for [`KEEP`]. No read of the issue itself.
-pub async fn may(
-    env: &Env<'_>,
-    person: &Person,
-    factory: &str,
-    issue: &Value,
-    now: &Ticket,
-) -> Result<(bool, bool), Reply> {
+/// Whether the person may triage `factory`'s repository, for [`walk_back`]
+/// on the ticket page: None when they may not read it. What GitHub says of
+/// the person is kept for [`KEEP`]. It needs no read of the issue, so the
+/// page reads it alongside the issue.
+pub async fn triage(env: &Env<'_>, person: &Person, factory: &str) -> Result<Option<bool>, Reply> {
     let repo = repo_of(env, factory)?;
     let s = standing(env, person, factory, repo).await?;
-    if !s.can_read {
-        return Ok((false, false));
-    }
-    Ok(walk_back(issue, now, &person.login, s.triage))
+    Ok(s.can_read.then_some(s.triage))
 }
 
 async fn may_walk_back(
