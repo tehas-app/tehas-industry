@@ -521,6 +521,24 @@ pub fn newer(a: &str, b: &str) -> bool {
     }
 }
 
+/// What `industry settings check` says of each factory whose tag is older
+/// than [`factory_api::LOWEST`], in name order. Empty when every factory is
+/// in the supported range.
+pub fn unsupported(s: &settings::Settings) -> Vec<String> {
+    s.factories
+        .iter()
+        .filter(|(_, f)| newer(factory_api::LOWEST, &f.tag))
+        .map(|(name, f)| {
+            format!(
+                "factories/{name}/factory.toml: tag {:?} is older than tehas {}, the lowest release industry supports; move it to {} or later",
+                f.tag,
+                factory_api::LOWEST,
+                factory_api::LOWEST
+            )
+        })
+        .collect()
+}
+
 /// Move the factory to the tag in its `factory.toml`: drain, run the archive
 /// job when the settings have `[archive]`, move tehas to that tag, run tehas's install again as `create` does, check the factory
 /// reports the tag, then undrain. From a release the move is tehas's own
