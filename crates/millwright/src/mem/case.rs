@@ -6,7 +6,7 @@
 use rusqlite::{Connection, params};
 
 use super::db::NOW;
-use super::{Settings, Stop, columns, num, slot};
+use super::{Bound, Settings, Stop, columns, last_first, more_line, num, slot};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Case {
@@ -23,7 +23,7 @@ pub enum Case {
         pr: Option<i64>,
         note: String,
     },
-    Open,
+    Open(Bound),
 }
 
 const OUTCOMES: &[&str] = &["shipped", "parked-again", "abandoned", "moot"];
@@ -67,7 +67,10 @@ pub fn parse(args: &[String]) -> Result<Case, Stop> {
                 note: arg(4).into(),
             })
         }
-        "open" => Ok(Case::Open),
+        "open" => match Bound::parse(&args[1..])? {
+            (b, rest) if rest.is_empty() => Ok(Case::Open(b)),
+            _ => Err(Stop::usage()),
+        },
         _ => Err(Stop::usage()),
     }
 }
@@ -122,7 +125,7 @@ pub fn run(db: &Connection, s: &Settings, case: Case) -> Result<String, Stop> {
             }
             Ok(String::new())
         }
-        Case::Open => {
+        Case::Open(bound) => {
             let mut q = db
                 .prepare(
                     "SELECT id, at, issue, signal, action FROM cases
@@ -141,7 +144,10 @@ pub fn run(db: &Connection, s: &Settings, case: Case) -> Result<String, Stop> {
                 })
                 .and_then(Iterator::collect::<Result<Vec<_>, _>>)
                 .map_err(Stop::sql)?;
-            Ok(columns(&["id", "at", "issue", "signal", "action"], &rows))
+            let order = last_first(rows.len());
+            let (rows, left) = bound.apply(rows, &order, &[3, 4]);
+            Ok(columns(&["id", "at", "issue", "signal", "action"], &rows)
+                + &more_line(left.len(), "case open", ""))
         }
     }
 }
@@ -175,6 +181,9 @@ mod tests {
             "millwright: case outcome: <pr (the pull request's number, as 5)> wants an integer, not 'owner/repo#5'"
         );
         assert_eq!(parse(&v(&["outcome", "3", "merged"])), Err(Stop::usage()));
+        assert_eq!(parse(&v(&["open", "x"])), Err(Stop::usage()));
+        assert_eq!(parse(&v(&["open", "--limit", "0"])).unwrap_err().code, 64);
+        assert_eq!(parse(&v(&["open", "--all"])), Ok(Case::Open(Bound::All)));
         assert_eq!(
             parse(&v(&["outcome", "3", "moot", ""])),
             Ok(Case::Outcome {
