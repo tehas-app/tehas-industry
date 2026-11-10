@@ -110,6 +110,8 @@ fn issue(n: u64, labels: &[&str], comments: Vec<Value>) -> Value {
 struct Fake {
     issues: Mutex<BTreeMap<u64, Value>>,
     writes: Mutex<Vec<(u64, Step, String)>>,
+    /// How long each issue read takes.
+    slow: Mutex<Duration>,
     reads: Mutex<BTreeMap<u64, u32>>,
     held: tokio::sync::watch::Sender<bool>,
 }
@@ -202,8 +204,10 @@ fn login_of(token: &str) -> &str {
 impl Issues for Fake {
     fn issue<'a>(&'a self, _repo: &'a str, n: u64) -> Fut<'a, Option<Value>> {
         *self.reads.lock().unwrap().entry(n).or_default() += 1;
+        let slow = *self.slow.lock().unwrap();
         let mut held = self.held.subscribe();
         Box::pin(async move {
+            tokio::time::sleep(slow).await;
             let _ = held.wait_for(|h| !*h).await;
             Ok(self.issues.lock().unwrap().get(&n).cloned())
         })
@@ -1262,6 +1266,29 @@ async fn a_labels_factory_shows_the_page_without_actions() {
     assert!(s.fake.writes().is_empty());
     let running = s.view(&s.janit, LABELS, 400).await;
     assert!(running["lock"].is_string());
+}
+
+#[tokio::test]
+async fn a_kept_issue_is_served_at_once_and_its_stream_gets_the_newer_read() {
+    let s = server().await;
+    let first = s.view(&s.janit, MANAGED, 398).await;
+    let ready = first["state"]["says"].clone();
+    let mut stream = s.stream(&s.janit, 398).await;
+    assert_eq!(stream.next().await["state"]["says"], ready);
+    // GitHub moves on and answers slowly; the kept read is now old.
+    const SLOW: Duration = Duration::from_secs(2);
+    s.fake.set_labels(398, &["tehas:ready", "tehas:planning"]);
+    *s.fake.slow.lock().unwrap() = SLOW;
+    s.app.issues_fresh_for(0);
+    let start = tokio::time::Instant::now();
+    let kept = s.view(&s.janit, MANAGED, 398).await;
+    let took = start.elapsed();
+    assert!(took < SLOW / 2, "the kept issue took {took:?}");
+    assert_eq!(kept["state"]["says"], ready, "{kept}");
+    // The read behind the page lands, and the stream sends what it says.
+    let newer = stream.next().await;
+    assert_ne!(newer["state"]["says"], ready, "{newer}");
+    assert_eq!(newer["state"]["tone"], "run", "{newer}");
 }
 
 #[tokio::test]

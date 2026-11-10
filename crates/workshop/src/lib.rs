@@ -12,6 +12,7 @@ pub mod config;
 pub mod feed;
 pub mod fields;
 pub mod github;
+pub mod issues_kept;
 pub mod leftovers;
 pub mod line;
 pub mod liveness;
