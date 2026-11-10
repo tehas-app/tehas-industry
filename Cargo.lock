@@ -297,6 +297,7 @@ dependencies = [
  "bytes",
  "chrono",
  "github-app",
+ "github-client",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -310,7 +311,6 @@ dependencies = [
  "settings",
  "testing",
  "tokio",
- "workshop",
 ]
 
 [[package]]
@@ -376,7 +376,6 @@ name = "fleet"
 version = "0.1.0"
 dependencies = [
  "factory-api",
- "front",
  "industry",
  "regex",
  "ring",
@@ -396,23 +395,6 @@ name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
-
-[[package]]
-name = "front"
-version = "0.1.0"
-dependencies = [
- "base64",
- "bytes",
- "github-app",
- "http-body-util",
- "hyper",
- "hyper-rustls",
- "hyper-util",
- "ring",
- "serde_json",
- "settings",
- "tokio",
-]
 
 [[package]]
 name = "futures-channel"
@@ -509,6 +491,21 @@ dependencies = [
  "base64",
  "ring",
  "serde_json",
+]
+
+[[package]]
+name = "github-client"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "bytes",
+ "github-app",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -673,7 +670,7 @@ dependencies = [
 
 [[package]]
 name = "industry"
-version = "0.20.8"
+version = "0.21.0"
 dependencies = [
  "base64",
  "chrono",
@@ -754,6 +751,7 @@ dependencies = [
  "hyper",
  "hyper-rustls",
  "hyper-util",
+ "queue",
  "rusqlite",
  "serde_json",
  "settings",
@@ -1670,6 +1668,7 @@ dependencies = [
  "chrono",
  "factory-api",
  "github-app",
+ "github-client",
  "http-body-util",
  "hyper",
  "hyper-rustls",

@@ -105,7 +105,5 @@ pub fn read_mark(path: &Path, now: i64) -> i64 {
 
 /// Keeps `mark` in `path`, moved into place whole.
 pub fn write_mark(path: &Path, mark: i64) -> std::io::Result<()> {
-    let tmp = path.with_extension("new");
-    std::fs::write(&tmp, format!("{mark}\n"))?;
-    std::fs::rename(&tmp, path)
+    settings::write_atomic(path, format!("{mark}\n").as_bytes(), 0o666)
 }

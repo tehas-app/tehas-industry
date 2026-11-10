@@ -368,7 +368,7 @@ async function run() {
   main.dataset.issue = "http://acme.test/host/ticket/{n}";
   document.body.prepend(main);
   // The stream reader is the workshop's, which the ticket page shares.
-  for (const src of ["../../workshop/assets/stream.js", "wizard.js"]) {
+  for (const src of ["../../workshop/assets/kit.js", "../../workshop/assets/stream.js", "wizard.js"]) {
     const script = document.createElement("script");
     script.src = src;
     await new Promise((ok) => {

@@ -804,31 +804,6 @@ fn view_leaves_out_parts_that_are_not_open() {
 // --- the client ---
 
 #[tokio::test]
-async fn token_is_reused_until_near_expiry() {
-    let fake = fake_github::start(fake_github::Script::default());
-    let g = gh(&fake);
-    assert_eq!(g.token().await.unwrap(), fake_github::TOKEN);
-    assert_eq!(g.token().await.unwrap(), fake_github::TOKEN);
-    assert_eq!(fake.mints(), 1);
-    assert_eq!(
-        fake.requests(),
-        vec!["POST /app/installations/678/access_tokens"]
-    );
-}
-
-#[tokio::test]
-async fn token_near_expiry_is_minted_again() {
-    let fake = fake_github::start(fake_github::Script {
-        expires_at: "2000-01-01T00:00:00Z".into(),
-        ..Default::default()
-    });
-    let g = gh(&fake);
-    g.token().await.unwrap();
-    g.token().await.unwrap();
-    assert_eq!(fake.mints(), 2);
-}
-
-#[tokio::test]
 async fn debug_of_gh_holds_no_key_or_token() {
     let fake = fake_github::start(fake_github::Script::default());
     let g = gh(&fake);
@@ -1926,38 +1901,4 @@ async fn an_absent_building_count_reads_the_cycles() {
     let (idle, _) = sync_with(status).await;
     let (busy, _) = sync_with(status_running_one()).await;
     assert_ne!(idle.unwrap().next, busy.unwrap().next);
-}
-
-#[tokio::test]
-async fn merged_pulls_keeps_the_merged_ones_since_and_stops_at_older() {
-    let pull = |n: u64, updated: &str, merged: Option<&str>| json!({"number": n, "updated_at": updated, "merged_at": merged});
-    let fake = fake_github::start(fake_github::Script {
-        pulls: vec![
-            pull(9, "2026-11-09T10:00:00Z", Some("2026-11-09T09:00:00Z")),
-            // Closed without a merge.
-            pull(8, "2026-11-09T09:30:00Z", None),
-            // Merged before the cursor, updated after it.
-            pull(7, "2026-11-09T09:10:00Z", Some("2026-11-01T00:00:00Z")),
-            // Merged at the cursor itself: kept.
-            pull(6, "2026-11-09T08:00:00Z", Some("2026-11-09T08:00:00Z")),
-            // Updated before the cursor: the list stops here.
-            pull(5, "2026-11-09T07:59:59Z", Some("2026-11-09T07:59:59Z")),
-            pull(4, "2026-11-10T00:00:00Z", Some("2026-11-10T00:00:00Z")),
-        ],
-        ..fake_github::Script::default()
-    });
-    // 2026-11-09T08:00:00Z.
-    let got = gh(&fake)
-        .merged_pulls("acme/acme-web", 1_794_211_200)
-        .await
-        .unwrap();
-    let numbers: Vec<u64> = got.iter().filter_map(|p| p["number"].as_u64()).collect();
-    assert_eq!(numbers, [9, 6]);
-    assert!(
-        fake.requests()
-            .iter()
-            .all(|r| r.starts_with("POST /app/") || r.starts_with("GET ")),
-        "{:?}",
-        fake.requests()
-    );
 }

@@ -20,35 +20,15 @@
 "use strict";
 
 const Ticket = (() => {
-  // An issue named in text, made a link to its own ticket page.
-  const ISSUE = /#([1-9][0-9]{0,8})\b/g;
   const GITHUB = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(issues|pull)\/[0-9]+(#[A-Za-z0-9_-]+)?$/;
 
-  function el(tag, props, ...kids) {
-    const e = document.createElement(tag);
-    for (const [k, v] of Object.entries(props || {})) {
-      if (v === null || v === undefined || v === false) continue;
-      if (k === "class") e.className = v;
-      else if (k === "text") e.textContent = v;
-      else if (k === "on") for (const [ev, fn] of Object.entries(v)) e.addEventListener(ev, fn);
-      else e.setAttribute(k, v === true ? "" : String(v));
-    }
-    for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) e.append(kid);
-    return e;
-  }
+  // Elements, the #N linker and time-ago come from kit.js, loaded first.
+  const { el, ago } = Kit;
 
   // `text` with each #N a link to that ticket's page of this factory, at
   // `tickets` followed by the number.
   function linked(text, tickets) {
-    const out = [];
-    let last = 0;
-    for (const m of String(text).matchAll(ISSUE)) {
-      out.push(document.createTextNode(text.slice(last, m.index)));
-      out.push(el("a", { href: tickets + m[1], text: m[0] }));
-      last = m.index + m[0].length;
-    }
-    out.push(document.createTextNode(String(text).slice(last)));
-    return out;
+    return Kit.linked(text, (n, label) => el("a", { href: tickets + n, text: label }));
   }
 
   function when(at) {
@@ -80,15 +60,6 @@ const Ticket = (() => {
     if (h < 24) return h + " h" + (m % 60 ? " " + (m % 60) + " min" : "");
     const d = Math.floor(h / 24);
     return d + " d" + (h % 24 ? " " + (h % 24) + " h" : "");
-  }
-
-  // How long ago, roughly: 5 min ago, 2 h ago, 3 d ago.
-  function ago(at, now) {
-    const m = Math.floor(Math.max(0, now - at) / 60);
-    if (m < 1) return "just now";
-    if (m < 60) return m + " min ago";
-    if (m < 60 * 24) return Math.floor(m / 60) + " h ago";
-    return Math.floor(m / 60 / 24) + " d ago";
   }
 
   // A number of tokens: 950, 12.4 k, 1.8 M.
@@ -314,6 +285,8 @@ const Ticket = (() => {
     function take(v) {
       // Once signed out in the frame, nothing more is drawn over that.
       if (frame && !state.session) return;
+      // A first view, from what the workshop held, never replaces a full one.
+      if (v && v.partial === true && state.view && state.view.partial !== true) return;
       if (v && typeof v === "object" && v.issue !== undefined) {
         state.view = v;
         state.said = "";
@@ -764,9 +737,35 @@ const Ticket = (() => {
       );
     }
 
+    // Where the progress line will be, while it is not known: the first
+    // view and the page before any view hold its place, so nothing moves
+    // when it comes.
+    function pendingLine() {
+      return el("section", { class: "tk-progress tk-pending", "aria-label": "Where the ticket is in the factory", "aria-busy": "true" });
+    }
+
+    // The page before its first view: the same layout, empty, and busy. A
+    // closed ticket, which the workshop does not hold, shows this until
+    // GitHub has been read.
+    function skeleton() {
+      root.setAttribute("aria-busy", "true");
+      root.replaceChildren(
+        el("div", { class: "tk-head" }, el("h1", { text: "#" + issue })),
+        pendingLine(),
+        el(
+          "div",
+          { class: "tk-grid" },
+          el("section", { class: "tk-pane tk-chat tk-pending", "aria-label": "Your chat" }, el("div", { class: "tk-ph" }, el("h2", { text: "Your chat about #" + issue }))),
+          el("section", { class: "tk-pane tk-logbook tk-pending", "aria-label": "Logbook" }, el("div", { class: "tk-ph" }, el("h2", { text: "Logbook" }))),
+        ),
+      );
+    }
+
     function draw() {
       const v = state.view;
       if (!v) return;
+      if (v.partial === true) root.setAttribute("aria-busy", "true");
+      else root.removeAttribute("aria-busy");
       // Keep where the person was in the chat and what they were typing.
       const old = root.querySelector(".tk-thread");
       const atEnd = !old || old.scrollTop + old.clientHeight >= old.scrollHeight - 8;
@@ -784,7 +783,7 @@ const Ticket = (() => {
           }),
         ),
       );
-      const line = progressLine(v.progress, tickets, clock(), state.statusHidden, toggleStatus);
+      const line = v.partial === true ? pendingLine() : progressLine(v.progress, tickets, clock(), state.statusHidden, toggleStatus);
       root.replaceChildren(head(v), line || "", switcher, el("div", { class: "tk-grid", "data-show": state.show }, chat(v), logbook(v)));
       placeBox(root, narrow());
       if (state.pending) {
@@ -819,6 +818,7 @@ const Ticket = (() => {
     }
 
     function fail(message) {
+      root.removeAttribute("aria-busy");
       root.replaceChildren(el("p", { class: "tk-error", role: "alert", text: message }));
     }
 
@@ -900,6 +900,7 @@ const Ticket = (() => {
       return null;
     }
 
+    skeleton();
     if (!frame) {
       follow();
       return { state, press, say };

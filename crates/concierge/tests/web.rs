@@ -1770,7 +1770,8 @@ async fn page_assets_are_a_fixed_list() {
 
 #[tokio::test]
 async fn page_script_has_no_way_to_make_html() {
-    let script = asset("concierge.js");
+    // The page's own script and the helpers it loads first (kit.js).
+    let script = asset("concierge.js") + &asset("../../workshop/assets/kit.js");
     for sink in [
         "innerHTML",
         "outerHTML",

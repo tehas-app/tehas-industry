@@ -18,6 +18,7 @@ chrono = { version = "0.4", default-features = false, features = ["serde", "std"
 model-client = { path = "../model-client" }
 factory-api = { path = "../factory-api" }
 github-app = { path = "../github-app" }
+github-client = { path = "../github-client" }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12", "webpki-tokio"] }
