@@ -45,7 +45,10 @@ const USAGE: &str =
           --repo     the settings repository
           --state    where the workshop keeps the chat's lines, transcripts and gh's token
           --secrets  the secrets as files of mode 600, each named by its
-                     variable: INDUSTRY_GITHUB_APP_KEY, each factory's MCP
+                     variable: INDUSTRY_GITHUB_APP_KEY (the app's key; the
+                     old name INDUSTRY_WORKSHOP_APP_KEY is read if it is
+                     absent), INDUSTRY_GITHUB_APP_ID while industry.toml has
+                     no [github], each factory's MCP
                      key, INDUSTRY_WORKSHOP_GATE_KEY, and the App's
                      INDUSTRY_GITHUB_CLIENT_ID and INDUSTRY_GITHUB_CLIENT_SECRET
                      for the GitHub sign-in, each sender's
@@ -386,6 +389,27 @@ struct Ready {
     passed: mpsc::UnboundedReceiver<Passed>,
 }
 
+/// The settings pull's gh directory under the state, as
+/// `industry-workshop-pull.service` names it.
+const PULL_GH: &str = "pull-gh";
+
+/// The `owner/name` the settings clone at `repo` was cloned from.
+fn settings_repo(repo: &Path) -> Result<String, String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["remote", "get-url", "origin"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("git: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("{}: no origin", repo.display()));
+    }
+    let url = String::from_utf8_lossy(&out.stdout);
+    workshop::github::repo_of_remote(&url)
+        .ok_or_else(|| format!("{}: origin is not a GitHub repository", repo.display()))
+}
+
 /// Whether the secret `name` is in `dir`.
 fn exists(dir: &Path, name: &str) -> bool {
     std::fs::symlink_metadata(dir.join(name)).is_ok()
@@ -418,14 +442,13 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         ]);
     }
     let mut problems = Vec::new();
-    // The service has no old secret to fall back on: [github] it is.
-    let app_id = settings.github.map_or_else(
-        || {
-            problems.push(settings::NO_GITHUB.to_owned());
-            0
-        },
-        |g| g.app_id,
-    );
+    // [github], else the old ID `workshop create` hands the container
+    // beside the key, so a workshop runs through the upgrade and keeps its
+    // settings clone pulled until the [github] pull request is merged.
+    let app_id = config::app_id(&settings, &s.secrets).unwrap_or_else(|e| {
+        problems.push(e);
+        0
+    });
     let scrub = Scrub::default();
     let secret = |name: &str, problems: &mut Vec<String>| {
         let value = config::secret(&s.secrets.join(name))
@@ -436,12 +459,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         }
         value
     };
-    // The old name is read when the new one is absent.
-    let key_file = if exists(&s.secrets, settings::GITHUB_APP_KEY) {
-        settings::GITHUB_APP_KEY
-    } else {
-        settings::WORKSHOP_APP_KEY
-    };
+    let key_file = config::app_key_file(&s.secrets, |w| eprintln!("industry-workshop: {w}"));
     let pem = secret(key_file, &mut problems);
     // Nothing is served without a sign-in (spec 2026-11-05-ticket-state.md),
     // so the workshop does not start without one.
@@ -734,6 +752,20 @@ async fn serve(s: Serve) -> ExitCode {
         r.factories.iter().map(|f| f.c.repo.clone()).collect(),
         watch::TOKEN_EVERY,
     ));
+    // The settings pull has a gh directory and a token of its own, which only
+    // reads the settings repository: pi's token covers the factories alone.
+    match settings_repo(&s.repo) {
+        Ok(repo) => {
+            tokio::spawn(watch::keep_pull_token(
+                Arc::clone(&gh),
+                s.state.join(PULL_GH),
+                r.scrub.clone(),
+                repo,
+                watch::TOKEN_EVERY,
+            ));
+        }
+        Err(e) => eprintln!("industry-workshop: the settings pull gets no token: {e}"),
+    }
     // The gate is asked for the status, the token use, the live stream and
     // each factory's history: one handle, cloned for each loop that needs it.
     let gate = r.gate.clone();

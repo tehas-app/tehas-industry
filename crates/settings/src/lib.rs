@@ -1440,13 +1440,18 @@ pub const GITHUB_APP_KEY: &str = "INDUSTRY_GITHUB_APP_KEY";
 /// secret, for the GitHub sign-in.
 pub const GITHUB_CLIENT_ID: &str = "INDUSTRY_GITHUB_CLIENT_ID";
 pub const GITHUB_CLIENT_SECRET: &str = "INDUSTRY_GITHUB_CLIENT_SECRET";
+/// The old secret that held the app's ID. It stands in while `industry.toml`
+/// has no `[github]`, and `workshop create` hands it to the workshop's
+/// container then, so the workshop and the engineer find the ID as every
+/// command does.
+pub const GITHUB_APP_ID: &str = "INDUSTRY_GITHUB_APP_ID";
 
 /// The names in industry's secrets that are no longer used. Each is read and
 /// ignored, with a warning, except [`WORKSHOP_APP_KEY`], [`WORKSHOP_CLIENT_ID`]
 /// and [`WORKSHOP_CLIENT_SECRET`], which stand in for their new names while
 /// those are not set.
 const OBSOLETE_SECRETS: [&str; 7] = [
-    "INDUSTRY_GITHUB_APP_ID",
+    GITHUB_APP_ID,
     "INDUSTRY_GITHUB_APP_INSTALLATION",
     WORKSHOP_APP_KEY,
     WORKSHOP_CLIENT_ID,

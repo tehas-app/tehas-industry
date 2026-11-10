@@ -28,8 +28,9 @@ const USAGE: &str = "usage: industry-engineer check --settings DIR [--secrets DI
   --state       where the store is (default /var/lib/industry-engineer)
   --secrets     the secrets as files of mode 600, each named by its
                 variable: INDUSTRY_GITHUB_APP_KEY (the app's key; the old
-                name INDUSTRY_WORKSHOP_APP_KEY is read if it is absent) and each factory's MCP
-                key (default <state>/secrets)
+                name INDUSTRY_WORKSHOP_APP_KEY is read if it is absent),
+                INDUSTRY_GITHUB_APP_ID while industry.toml has no [github],
+                and each factory's MCP key (default <state>/secrets)
   --github-api  GitHub's API root, for a stand-in in tests
 
 Nothing is scored yet: the scoring and its model calls come later.
@@ -145,25 +146,18 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
         ]);
     }
     let mut problems = Vec::new();
-    // The service has no old secret to fall back on: [github] it is.
-    let app_id = s.github.map_or_else(
-        || {
-            problems.push(settings::NO_GITHUB.to_owned());
-            0
-        },
-        |g| g.app_id,
-    );
     let secrets = a.secrets.clone().unwrap_or_else(|| a.state.join("secrets"));
+    // [github], else the old ID beside the key, as the workshop finds it.
+    let app_id = workshop::config::app_id(&s, &secrets).unwrap_or_else(|e| {
+        problems.push(e);
+        0
+    });
     let setups = config::setups(&s, &engineer).unwrap_or_else(|p| {
         problems.extend(p);
         Vec::new()
     });
-    // The old name is read when the new one is absent.
-    let key_file = if secrets.join(settings::GITHUB_APP_KEY).exists() {
-        settings::GITHUB_APP_KEY
-    } else {
-        settings::WORKSHOP_APP_KEY
-    };
+    let key_file =
+        workshop::config::app_key_file(&secrets, |w| eprintln!("industry-engineer: {w}"));
     let pem = workshop::config::secret(&secrets.join(key_file))
         .map_err(|e| problems.push(e))
         .ok();

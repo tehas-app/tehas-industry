@@ -1028,30 +1028,59 @@ async fn minted(fake: &fake_github::Fake, n: u32) {
 
 #[tokio::test]
 async fn chat_agent_token_is_scoped() {
+    // One check, awaited: no timer and no abort to race the write.
     let fake = fake_github::start(fake_github::Script::default());
     let d = dir();
-    let task = tokio::spawn(watch::keep_token(
-        app_gh(&fake),
-        d.0.join("gh"),
-        Scrub::default(),
-        vec!["acme/acme-web".into(), "acme/acme-api".into()],
-        Duration::from_millis(10),
-    ));
-    minted(&fake, 1).await;
-    task.abort();
+    let gh = app_gh(&fake);
+    let (home, scope) = watch::pi_scope(&["acme/acme-web".into(), "acme/acme-api".into()]).unwrap();
+    let t = watch::token_once(&gh, &d.0.join("gh"), &Scrub::default(), &home, &scope, "")
+        .await
+        .unwrap();
+    assert_eq!(t, fake_github::TOKEN);
     let want = github_app::Scope::agents(&["acme-api".to_owned(), "acme-web".to_owned()]);
     let bodies = fake.record.lock().unwrap().mint_bodies.clone();
-    assert_eq!(bodies[0], (77, want.json()));
+    assert_eq!(bodies, vec![(77, want.json())]);
     // The scoped token is what pi's gh holds.
-    for _ in 0..200 {
-        if std::fs::read_to_string(d.0.join("gh/hosts.yml"))
-            .is_ok_and(|h| h.contains(fake_github::TOKEN))
-        {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+    let hosts = std::fs::read_to_string(d.0.join("gh/hosts.yml")).unwrap();
+    assert!(hosts.contains(fake_github::TOKEN), "{hosts}");
+}
+
+#[tokio::test]
+async fn the_settings_pull_gets_a_token_of_its_own_that_reads_the_settings() {
+    let fake = fake_github::start(fake_github::Script::default());
+    let d = dir();
+    let gh = app_gh(&fake);
+    let scrub = Scrub::default();
+    let (home, scope) = watch::pi_scope(&["acme/acme-web".into()]).unwrap();
+    watch::token_once(&gh, &d.0.join("gh"), &scrub, &home, &scope, "")
+        .await
+        .unwrap();
+    let (home, scope) = watch::pull_scope("acme/industry-settings").unwrap();
+    watch::token_once(&gh, &d.0.join("pull-gh"), &scrub, &home, &scope, "")
+        .await
+        .unwrap();
+    let bodies = fake.record.lock().unwrap().mint_bodies.clone();
+    // pi's directory has the agents' token over the factory alone; the
+    // pull's reads the settings repository and nothing else.
+    assert_eq!(
+        bodies,
+        vec![
+            (
+                77,
+                github_app::Scope::agents(&["acme-web".to_owned()]).json()
+            ),
+            (
+                77,
+                json!({"repositories": ["industry-settings"],
+                       "permissions": {"contents": "read"}})
+            ),
+        ]
+    );
+    for sub in ["gh", "pull-gh"] {
+        let hosts = std::fs::read_to_string(d.0.join(sub).join("hosts.yml")).unwrap();
+        assert!(hosts.contains(fake_github::TOKEN), "{sub}: {hosts}");
     }
-    panic!("pi's gh has no token");
+    assert!(watch::pull_scope("not a repo").is_err());
 }
 
 #[tokio::test]

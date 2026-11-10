@@ -246,29 +246,85 @@ pub async fn keep_token(
     repos: Vec<String>,
     every: Duration,
 ) {
-    let Some(home) = repos.first().cloned() else {
-        eprintln!("industry-workshop: no factory repository to scope pi's token to");
-        return;
-    };
-    let scope = match github::split_repo(&home) {
-        Ok((owner, _)) => github::agent_scope(&repos, owner),
-        Err(e) => {
-            eprintln!("industry-workshop: {e}");
-            return;
-        }
-    };
+    match pi_scope(&repos) {
+        Ok((home, scope)) => keep(&gh, &dir, &scrub, &home, &scope, every).await,
+        Err(e) => eprintln!("industry-workshop: {e}"),
+    }
+}
+
+/// Keeps the settings pull's own `gh` configuration in `dir` on a fresh
+/// token that only reads `settings_repo` (`owner/name`). The pull timer
+/// uses this directory, never pi's, whose token covers the factories only.
+/// pi runs as the same user, so `scrub` is told each token too.
+pub async fn keep_pull_token(
+    gh: Arc<Gh>,
+    dir: PathBuf,
+    scrub: Scrub,
+    settings_repo: String,
+    every: Duration,
+) {
+    match pull_scope(&settings_repo) {
+        Ok((home, scope)) => keep(&gh, &dir, &scrub, &home, &scope, every).await,
+        Err(e) => eprintln!("industry-workshop: the settings repository: {e}"),
+    }
+}
+
+/// The repository pi's token is minted on and its scope: what an agent may
+/// do over `repos` of the first one's owner, whose installation it is.
+pub fn pi_scope(repos: &[String]) -> Result<(String, github_app::Scope), String> {
+    let home = repos
+        .first()
+        .cloned()
+        .ok_or_else(|| "no factory repository to scope pi's token to".to_owned())?;
+    let (owner, _) = github::split_repo(&home)?;
+    let scope = github::agent_scope(repos, owner);
+    Ok((home, scope))
+}
+
+/// The settings pull's: code read over `settings_repo` alone.
+pub fn pull_scope(settings_repo: &str) -> Result<(String, github_app::Scope), String> {
+    let (_, name) = github::split_repo(settings_repo)?;
+    Ok((
+        settings_repo.to_owned(),
+        github_app::Scope::read(&[name.to_owned()]),
+    ))
+}
+
+/// One check of the token in `dir`: a token of `scope` on `home`'s
+/// installation, written when it is not `written` (the one written last),
+/// and told to `scrub` first. Returns the token the directory holds now.
+pub async fn token_once(
+    gh: &Gh,
+    dir: &Path,
+    scrub: &Scrub,
+    home: &str,
+    scope: &github_app::Scope,
+    written: &str,
+) -> Result<String, String> {
+    let t = gh
+        .token_for(home, Some(scope))
+        .await
+        .map_err(|e| format!("the App's token: {e}"))?;
+    if t != written {
+        scrub.rotate(&t);
+        github::write_gh_config(dir, &t).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    Ok(t)
+}
+
+async fn keep(
+    gh: &Gh,
+    dir: &Path,
+    scrub: &Scrub,
+    home: &str,
+    scope: &github_app::Scope,
+    every: Duration,
+) {
     let mut written = String::new();
     loop {
-        match gh.token_for(&home, Some(&scope)).await {
-            Ok(t) if t != written => {
-                scrub.rotate(&t);
-                match github::write_gh_config(&dir, &t) {
-                    Ok(()) => written = t,
-                    Err(e) => eprintln!("industry-workshop: {}: {e}", dir.display()),
-                }
-            }
-            Ok(_) => {}
-            Err(e) => eprintln!("industry-workshop: the App's token: {e}"),
+        match token_once(gh, dir, scrub, home, scope, &written).await {
+            Ok(t) => written = t,
+            Err(e) => eprintln!("industry-workshop: {e}"),
         }
         tokio::time::sleep(every).await;
     }
