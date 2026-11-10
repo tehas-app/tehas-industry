@@ -21,6 +21,7 @@ members = [
     "crates/rubrics",
     "crates/settings",
     "crates/testing",
+    "crates/wire",
     "crates/wizard",
     "crates/workshop",
 ]

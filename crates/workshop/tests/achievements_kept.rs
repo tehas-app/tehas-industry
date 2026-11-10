@@ -16,7 +16,7 @@ fn issue(n: u64) -> Value {
 }
 
 /// The gate printed the lines of the window, oldest first, and workshop keeps
-/// them as it printed them.
+/// them in that order, each read as a line of tehas history.
 #[test]
 fn the_gate_answer_of_a_factory_with_history_is_its_lines() {
     let answer = history_fixture();
@@ -24,8 +24,9 @@ fn the_gate_answer_of_a_factory_with_history_is_its_lines() {
     assert_eq!(kept.lines().len(), 5);
     assert!(!kept.none(), "a factory with history is not one without");
     assert_eq!(kept.failure(), None);
-    assert_eq!(kept.lines()[0]["issue"], 21);
-    assert_eq!(kept.lines()[3]["kind"], "plan");
+    assert_eq!(kept.unreadable(), 0);
+    assert_eq!(kept.lines()[0].issue, 21);
+    assert_eq!(kept.lines()[3].kind, factory_api::CycleKind::Plan);
 }
 
 /// A factory whose tehas has no `history` feature, or whose history did not
@@ -114,7 +115,7 @@ fn both_reads_of_a_pass_are_kept_with_their_moment() {
     );
     kept.set_history(
         "acme-web",
-        Lines::read(vec![json!({"issue": 1})], false),
+        Lines::read(vec![json!({"kind": "work", "issue": 1})], false),
         1005,
     );
     let f = kept.factories["acme-web"].clone();
@@ -170,7 +171,7 @@ fn the_two_reads_fail_apart() {
     kept.set_closed("acme-web", Closed::read(vec![issue(1)], 500), 1000);
     kept.set_history(
         "acme-web",
-        Lines::read(vec![json!({"issue": 1})], false),
+        Lines::read(vec![json!({"kind": "work", "issue": 1})], false),
         1000,
     );
 

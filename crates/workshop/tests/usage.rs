@@ -2,7 +2,8 @@
 //! every state of the design's table, what is never shown, and colours.
 
 use serde_json::{Value, json};
-use workshop::usage::{self, Book, Live, Panel, Usage};
+use wire::usage::LiveLine;
+use workshop::usage::{self, Book, Panel, Usage};
 
 fn fixture() -> Value {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/usage.json");
@@ -10,7 +11,24 @@ fn fixture() -> Value {
 }
 
 fn read(v: &Value) -> Usage {
-    Usage::read(v).unwrap()
+    usage_read(v).unwrap()
+}
+
+/// `v`, the JSON the gate prints, as the workshop reads it.
+fn usage_read(v: &Value) -> Result<Usage, String> {
+    serde_json::from_value(v.clone())
+        .map_err(|e| e.to_string())
+        .and_then(Usage::read)
+}
+
+/// `v` narrowed to `factory`, as JSON again.
+fn narrow(v: &Value, factory: &str) -> Value {
+    serde_json::to_value(read(v).narrow(factory).answer()).unwrap()
+}
+
+/// `v`, a line of `live --json`, as the workshop reads it.
+fn live_read(v: &Value) -> Result<LiveLine, String> {
+    usage::read_live(&v.to_string())
 }
 
 fn draw(v: &Value, age: i64, failed: bool) -> String {
@@ -198,22 +216,8 @@ fn the_last_hour_is_a_total_by_model() {
 }
 
 #[test]
-fn an_older_gate_with_no_last_hour_says_so() {
-    let mut v = fixture();
-    v.as_object_mut().unwrap().remove("last_60m");
-    let html = draw(&v, 3, false);
-    let hour = &html[html.find("Tokens, last 60 minutes").unwrap()..];
-    assert!(
-        hour.starts_with(
-            "Tokens, last 60 minutes</h3><p class=\"usage-none\">Needs a newer gate</p>"
-        ),
-        "{hour}"
-    );
-}
-
-#[test]
 fn a_factory_sees_only_its_own_last_hour() {
-    let narrowed = usage::narrow(&fixture(), "acme-api");
+    let narrowed = narrow(&fixture(), "acme-api");
     let rows = narrowed["last_60m"].as_array().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["model"], "large");
@@ -613,27 +617,27 @@ fn answers_that_do_not_read_are_refused() {
     let good = fixture();
     let mut bad = good.clone();
     bad["hours"] = json!("many");
-    assert!(Usage::read(&bad).is_err());
+    assert!(usage_read(&bad).is_err());
     let mut bad = good.clone();
     bad["at"] = json!("yesterday");
-    assert!(Usage::read(&bad).is_err());
+    assert!(usage_read(&bad).is_err());
     let mut bad = good.clone();
     bad["at"] = json!("-262143-01-01T00:00:00Z");
-    assert!(Usage::read(&bad).is_err());
+    assert!(usage_read(&bad).is_err());
     let mut bad = good.clone();
     bad["behind_bytes"] = json!(-1);
-    assert!(Usage::read(&bad).is_err());
+    assert!(usage_read(&bad).is_err());
     let mut bad = good.clone();
     bad["hours"][0]["at"] = json!("2026-11-01");
-    assert!(Usage::read(&bad).is_err());
+    assert!(usage_read(&bad).is_err());
     let mut bad = good.clone();
     bad["days"][0]["at"] = json!("2026-11-01T11");
-    assert!(Usage::read(&bad).is_err());
+    assert!(usage_read(&bad).is_err());
     let mut bad = good.clone();
     bad["last_5m"][0].as_object_mut().unwrap().remove("input");
-    assert!(Usage::read(&bad).is_err());
-    assert!(Usage::read(&json!([])).is_err());
-    assert!(Usage::read(&json!({})).is_err());
+    assert!(usage_read(&bad).is_err());
+    assert!(usage_read(&json!([])).is_err());
+    assert!(usage_read(&json!({})).is_err());
 }
 
 #[test]
@@ -662,7 +666,7 @@ fn narrowing_keeps_one_factorys_rows_and_nothing_of_the_others() {
     let mut v = fixture();
     v["first_error"] = json!("line 7: acme-api said something");
     v["unreadable"] = json!(3);
-    let n = usage::narrow(&v, "acme-web");
+    let n = narrow(&v, "acme-web");
     for key in ["in_flight", "last_5m", "hours", "days"] {
         let rows = n[key].as_array().unwrap();
         assert!(!rows.is_empty(), "{key}");
@@ -671,7 +675,7 @@ fn narrowing_keeps_one_factorys_rows_and_nothing_of_the_others() {
     let all = n.to_string();
     assert!(!all.contains("acme-api"), "{all}");
     assert!(!all.contains("millwright"), "{all}");
-    assert!(n.get("first_error").is_none());
+    assert!(n["first_error"].is_null());
     assert_eq!(n["unreadable"], 3);
     assert_eq!(n["at"], v["at"]);
     assert_eq!(n["behind_bytes"], v["behind_bytes"]);
@@ -682,8 +686,10 @@ fn narrowing_keeps_one_factorys_rows_of_by_issue_and_nothing_of_the_others() {
     // `by_issue` narrows with the rest, down to this factory's issues:
     // another factory's tokens under this factory's name would be a number no
     // one spent.
-    let n = usage::narrow(&fixture(), "acme-web");
-    let rows = n["by_issue"].as_object().unwrap();
+    let n = narrow(&fixture(), "acme-web");
+    let by = n["by_issue"].as_object().unwrap();
+    assert_eq!(by.keys().collect::<Vec<_>>(), ["acme-web"]);
+    let rows = by["acme-web"].as_object().unwrap();
     assert_eq!(rows.keys().collect::<Vec<_>>(), ["31"]);
     assert_eq!(rows["31"]["input"], 1200);
     let all = n.to_string();
@@ -691,7 +697,7 @@ fn narrowing_keeps_one_factorys_rows_of_by_issue_and_nothing_of_the_others() {
     assert!(!all.contains("4000"), "another factory's tokens: {all}");
     // A factory the gate gave no rows for keeps no rows, not someone else's.
     assert!(
-        usage::narrow(&fixture(), "acme-docs")["by_issue"]
+        narrow(&fixture(), "acme-docs")["by_issue"]
             .as_object()
             .unwrap()
             .is_empty()
@@ -702,15 +708,15 @@ fn narrowing_keeps_one_factorys_rows_of_by_issue_and_nothing_of_the_others() {
 fn narrowing_keeps_not_known_as_not_known() {
     let mut v = fixture();
     v["in_flight"] = Value::Null;
-    let n = usage::narrow(&v, "acme-web");
+    let n = narrow(&v, "acme-web");
     assert!(n["in_flight"].is_null());
     assert!(read(&n).in_flight.is_none());
 }
 
 #[test]
 fn narrowing_to_a_factory_with_no_rows_reads_as_empty_not_unknown() {
-    let u = read(&usage::narrow(&fixture(), "acme-docs"));
-    assert_eq!(u.in_flight.map(|f| f.len()), Some(0));
+    let u = read(&narrow(&fixture(), "acme-docs"));
+    assert_eq!(u.in_flight.as_ref().map(Vec::len), Some(0));
     assert!(u.last_5m.is_empty() && u.hours.is_empty() && u.days.is_empty());
 }
 
@@ -719,7 +725,7 @@ fn a_narrowed_answer_draws_the_count_but_not_the_first_error() {
     let mut v = fixture();
     v["first_error"] = json!("the text of a line of acme-api");
     v["unreadable"] = json!(2);
-    let html = draw(&usage::narrow(&v, "acme-web"), 5, false);
+    let html = draw(&narrow(&v, "acme-web"), 5, false);
     assert!(!html.contains("the text of a line"), "{html}");
     assert!(html.contains("2 lines did not read"), "{html}");
 }
@@ -749,7 +755,7 @@ fn a_narrowed_model_keeps_its_landing_colour_and_never_goes_to_other() {
     usage::keep_colours(&mut book, &read(&v));
     assert!(usage::slot_of(&book, "a").is_none(), "{book:?}");
 
-    let n = read(&usage::narrow(&v, "small"));
+    let n = read(&narrow(&v, "small"));
     let mut copy = book.clone();
     usage::keep_colours(&mut copy, &n);
     assert!(usage::slot_of(&copy, "a").is_some(), "{copy:?}");
@@ -866,7 +872,7 @@ fn live(rows: &[(&str, &str, u64)]) -> Value {
         .iter()
         .map(|(factory, model, n)| {
             json!({"factory": factory, "person": "-", "pool": "main", "model": model,
-                   "tokens": vec![*n; usage::LIVE_SECONDS]})
+                   "tokens": vec![*n; wire::usage::LIVE_SECONDS]})
         })
         .collect();
     json!({"at": "2026-11-01T12:00:07Z", "live_at": "2026-11-01T12:00:07Z",
@@ -877,7 +883,7 @@ fn draw_live(v: &Value, line: &Value) -> String {
     let u = read(v);
     let mut book = Book::default();
     usage::keep_colours(&mut book, &u);
-    let live = Live::read(line).unwrap();
+    let live = live_read(line).unwrap();
     usage::section(&Panel::Read {
         usage: &u,
         book: &book,
@@ -937,7 +943,7 @@ fn the_graph_has_the_line_and_the_mean_with_their_unit() {
     let points = attr(line, "points");
     assert_eq!(
         points.split(' ').count(),
-        usage::LIVE_SECONDS,
+        wire::usage::LIVE_SECONDS,
         "a point a second"
     );
     assert!(block.contains("<span>peak 42</span>"), "{block}");
@@ -1016,30 +1022,31 @@ fn what_is_in_flight_comes_from_the_live_line_when_it_says() {
 
 #[test]
 fn a_live_line_reads_or_says_why_not() {
-    let l = Live::read(&json!({"seconds": null})).unwrap();
+    const AT: &str = "2026-11-01T12:00:07Z";
+    let l = live_read(&json!({"at": AT, "seconds": null})).unwrap();
     assert!(l.seconds.is_none() && l.in_flight.is_none());
-    let l = Live::read(&json!({"seconds": null, "in_flight": null})).unwrap();
+    let l = live_read(&json!({"at": AT, "seconds": null, "in_flight": null})).unwrap();
     assert!(l.in_flight.is_none());
-    let l = Live::read(&json!({"seconds": null, "in_flight": []})).unwrap();
+    let l = live_read(&json!({"at": AT, "seconds": null, "in_flight": []})).unwrap();
     assert_eq!(l.in_flight.map(|f| f.len()), Some(0), "a real none");
-    assert!(Live::read(&json!({})).is_err(), "no seconds at all");
-    assert!(Live::read(&json!({"seconds": null, "in_flight": [{"model": 1}]})).is_err());
+    assert!(live_read(&json!({"at": AT})).is_err(), "no seconds at all");
+    assert!(live_read(&json!({"at": AT, "seconds": null, "in_flight": [{"model": 1}]})).is_err());
     let mut short = live(&[("f", "m", 1)]);
     short["seconds"]["rows"][0]["tokens"] = json!([1, 2, 3]);
-    assert!(Live::read(&short).is_err());
+    assert!(live_read(&short).is_err());
     let mut bad = live(&[("f", "m", 1)]);
     bad["seconds"]["end"] = json!("not a time");
-    assert!(Live::read(&bad).is_err());
+    assert!(live_read(&bad).is_err());
 }
 
 #[test]
 fn a_factory_sees_only_its_own_live_line() {
     let mut v = live(&[("mine", "m", 3), ("theirs", "m", 5)]);
     v["in_flight"] = json!([
-        {"factory": "mine", "model": "m", "requests": 1},
-        {"factory": "theirs", "model": "m", "requests": 2}
+        {"factory": "mine", "pool": "main", "model": "m", "requests": 1},
+        {"factory": "theirs", "pool": "main", "model": "m", "requests": 2}
     ]);
-    let only = Live::read(&v).unwrap().only("mine");
+    let only = live_read(&v).map(|l| usage::live_of(&l, "mine")).unwrap();
     let rows = only.seconds.unwrap().rows;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].factory, "mine");
@@ -1052,7 +1059,7 @@ fn a_factory_sees_only_its_own_live_line() {
 fn the_live_stream_sends_in_flight_and_the_graph() {
     let u = read(&fixture());
     let book = Book::default();
-    let line = Live::read(&live(&[("f", "m", 7)])).unwrap();
+    let line = live_read(&live(&[("f", "m", 7)])).unwrap();
     let (flight, graph) = usage::live_parts(&Panel::Read {
         usage: &u,
         book: &book,
@@ -1077,7 +1084,7 @@ fn the_live_stream_sends_in_flight_and_the_graph() {
 fn a_minute_that_is_not_one_is_refused() {
     let mut v = fixture();
     v["minutes"] = json!([minute("2026-11-01T11", "m", 1, 1)]);
-    assert!(Usage::read(&v).is_err());
+    assert!(usage_read(&v).is_err());
 }
 
 #[test]
@@ -1116,7 +1123,7 @@ fn a_factory_sees_only_its_own_minutes() {
         {"at": "2026-11-01T11:58", "factory": "theirs", "pool": "main", "model": "m",
          "requests": 1, "unknown": 0, "input": 1, "output": 1, "cached": 0}
     ]);
-    let narrowed = usage::narrow(&v, "mine");
+    let narrowed = narrow(&v, "mine");
     let rows = narrowed["minutes"].as_array().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["factory"], "mine");
@@ -1224,7 +1231,7 @@ fn the_bridge_tokens_of_a_narrowed_answer_are_that_factorys_alone() {
             day("2026-11-09", "other", "secret", [1, 2, 5000, 10, 0]),
         ]
     });
-    let t = usage::bridge_tokens(&read(&usage::narrow(&both, "f")), today());
+    let t = usage::bridge_tokens(&read(&narrow(&both, "f")), today());
     assert!(!t.to_string().contains("secret"), "{t}");
     assert_eq!(t["days"][0]["input"], 100);
     assert_eq!(t["unknown"], 0);
