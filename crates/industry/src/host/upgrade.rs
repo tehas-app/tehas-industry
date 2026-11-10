@@ -150,6 +150,9 @@ fn output<R: Runner>(
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
+/// The secret that named industry's app before `[github]` did.
+const OLD_APP_ID: &str = "INDUSTRY_GITHUB_APP_ID";
+
 /// The app industry acts as: `[github] app_id` and the key in the shared
 /// secrets (`INDUSTRY_GITHUB_APP_KEY`, else the workshop's old name for it).
 fn app(tokens: &str, app_id: Option<u64>) -> Result<github_app::App, String> {
@@ -182,6 +185,15 @@ pub fn run<R: Runner>(
     // release has had its say; here they only mean no app and no skills to
     // compare.
     let loaded = settings_phase::load(&dir);
+    // The first upgrade after the one-app release runs before the settings
+    // name `[github]`: the old ID secret stands in for it (and `obsolete`
+    // says so once).
+    let old_id =
+        settings::envfile::value_of(&tokens, OLD_APP_ID).and_then(|v| v.trim().parse::<u64>().ok());
+    let loaded = match (loaded, old_id) {
+        (Err(_), Some(id)) => settings::load_with_app(&dir, Some(id)).map_err(|p| p.to_string()),
+        (loaded, _) => loaded,
+    };
     if let Ok(s) = &loaded {
         for line in settings::obsolete(s, &tokens) {
             say(&line);
@@ -308,7 +320,7 @@ pub fn run<R: Runner>(
         ));
     }
 
-    let s = settings_phase::load(&dir)?;
+    let s = loaded?;
     let before_rename = before_rename(&new);
     if before_rename {
         // That release's create knows the container only as foreman, and
