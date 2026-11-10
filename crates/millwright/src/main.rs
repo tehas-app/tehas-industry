@@ -13,6 +13,8 @@
 //! `file-issue` files findings in the backlog and reads it, for
 //! `scripts/file-issue`. `release` reads and edits a release's tracking
 //! issue through `gh`, for `scripts/release`.
+//! `mem` is the millwright's memory, the verbs of `mw-mem` that have moved
+//! here, run by that script as a shim.
 
 use std::io::Read;
 use std::process::ExitCode;
@@ -21,6 +23,7 @@ use millwright::approvals;
 use millwright::file_issue;
 use millwright::github::{Gh, GitHub, TrackerGh};
 use millwright::hold;
+use millwright::mem;
 use millwright::merge;
 use millwright::overlap;
 use millwright::pulls::{self, Titles};
@@ -37,6 +40,7 @@ const USAGE: &str = "usage: industry-millwright overlap --repo OWNER/NAME <issue
        industry-millwright merges --repo OWNER/NAME --login FACTORY-LOGIN --hours H
        industry-millwright held --repo OWNER/NAME <issue>
        industry-millwright approvals --repo OWNER/NAME --record FILE
+       industry-millwright mem <init|case|lesson> [args]
        industry-millwright reserved list|is|add|drop|why [args]
        industry-millwright file-issue <verb> [args]
        industry-millwright release --repo OWNER/NAME --mw-mem PATH <verb> <tracker> [args]
@@ -134,6 +138,14 @@ const USAGE: &str = "usage: industry-millwright overlap --repo OWNER/NAME <issue
   exit: 0 read, 2 GitHub could not be read, 3 the queue on standard input
         did not read, 64 bad argument, 78 FILE does not read or could not
         be written
+  mem      the millwright's memory, as `mw-mem` runs it after loading the
+           factory's settings: init, case and lesson, with mw-mem's
+           arguments, output and exit codes (`industry-millwright mem` with
+           no command lists them). MW_INDUSTRY and MW_FACTORY name the
+           factory, MW_MEMORY the file ($HOME/.local/share/millwright/
+           memory.db unset).
+  exit: 0 done, 1 a failed query or no such row, 64 bad command, 78 a
+        setting missing or malformed
   reserved  scripts/reserved: the issues the millwright leaves alone, from
            MW_RESERVED as scripts/mw-env.sh loaded it, and a person's hold
            as held reads it. `reserved` alone prints its own usage.
@@ -384,13 +396,15 @@ fn number(n: &str) -> Result<u64, String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // Its own usage and exit codes, the script's: its settings come from the
-    // environment `mw-env.sh` left, not from flags.
-    if let Some(("reserved", rest)) = args.split_first().map(|(v, r)| (v.as_str(), r)) {
-        return ExitCode::from(reserved::run(rest, &|k| std::env::var(k).ok(), &held_line));
-    }
-    if let Some(("file-issue", rest)) = args.split_first().map(|(v, r)| (v.as_str(), r)) {
-        return file_issue_verb(rest);
+    // Their own usage and exit codes, the scripts': their settings come from
+    // the environment `mw-env.sh` left, not from flags.
+    match args.split_first().map(|(v, r)| (v.as_str(), r)) {
+        Some(("mem", rest)) => return mem_verb(rest),
+        Some(("reserved", rest)) => {
+            return ExitCode::from(reserved::run(rest, &|k| std::env::var(k).ok(), &held_line));
+        }
+        Some(("file-issue", rest)) => return file_issue_verb(rest),
+        _ => {}
     }
     match parse(&args) {
         Ok(Verb::Overlap(o)) => overlap_verb(&o),
@@ -405,6 +419,23 @@ fn main() -> ExitCode {
         Err(why) => {
             eprintln!("industry-millwright: {why}");
             ExitCode::from(64)
+        }
+    }
+}
+
+/// Settings first, so a missing or malformed one stops the verb before the
+/// memory is opened (rule 2); then the verb, whose arguments are all checked
+/// before it writes.
+fn mem_verb(args: &[String]) -> ExitCode {
+    let done = mem::Settings::read(|k| std::env::var(k).ok()).and_then(|s| mem::run(args, &s));
+    match done {
+        Ok(out) => {
+            print!("{out}");
+            ExitCode::SUCCESS
+        }
+        Err(stop) => {
+            eprintln!("{}", stop.why);
+            ExitCode::from(stop.code)
         }
     }
 }
