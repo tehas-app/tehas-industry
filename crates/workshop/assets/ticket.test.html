@@ -23,6 +23,7 @@
 <div id="stage"></div>
 <pre id="report"></pre>
 <script src="markdown.js"></script>
+<script src="stream.js"></script>
 <script src="ticket.js"></script>
 <script>
 "use strict";
@@ -42,23 +43,28 @@ function fakeServer(routes) {
   return { fetch, calls, posts: (path) => calls.filter((c) => c.method === "POST" && c.url === path) };
 }
 
+// Stand-ins for the ticket's event streams, as `fetch` reads them: each
+// opened stream is kept, and a test sends events on it.
 function fakeStreams() {
   const all = [];
-  class FakeEventSource {
-    constructor(url) {
-      this.url = url;
-      this.on = {};
-      all.push(this);
-    }
-    addEventListener(name, fn) {
-      (this.on[name] = this.on[name] || []).push(fn);
-    }
-    close() {}
-    send(name, data) {
-      for (const fn of this.on[name] || []) fn({ data: JSON.stringify(data) });
-    }
+  const enc = new TextEncoder();
+  function open(url, opts) {
+    let out = null;
+    const body = new ReadableStream({ start: (c) => (out = c) });
+    const s = {
+      url,
+      opts,
+      send(name, data) {
+        out.enqueue(enc.encode("event: " + name + "\ndata: " + JSON.stringify(data) + "\n\n"));
+      },
+      end() {
+        out.close();
+      },
+    };
+    all.push(s);
+    return { s, response: new Response(body, { status: 200 }) };
   }
-  return { EventSource: FakeEventSource, all };
+  return { open, all };
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 0)).then(() => new Promise((r) => setTimeout(r, 0)));
@@ -106,7 +112,10 @@ function memoryStorage() {
   return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), m };
 }
 
-async function page(v, routes, local) {
+// The page, opened: its stream's first event is the view `v`. `stream`
+// answers the stream's request instead, when given: a [status, body] of a
+// refusal.
+async function page(v, routes, local, stream) {
   const stage = document.getElementById("stage");
   stage.replaceChildren();
   const root = document.createElement("main");
@@ -115,9 +124,17 @@ async function page(v, routes, local) {
   root.dataset.issue = "398";
   root.dataset.login = "janit";
   stage.append(root);
-  const server = fakeServer(Object.assign({ ["GET " + BASE]: [200, v], ["POST " + BASE + "/act"]: [200, v], ["POST " + BASE + "/say"]: [200, v] }, routes || {}));
+  const server = fakeServer(Object.assign({ ["POST " + BASE + "/act"]: [200, v], ["POST " + BASE + "/say"]: [200, v] }, routes || {}));
   const streams = fakeStreams();
-  const t = Ticket.start({ root, fetch: server.fetch, EventSource: streams.EventSource, now: () => NOW, local: local || memoryStorage() });
+  const fetch = (url, opts = {}) => {
+    if (url !== BASE + "/events") return server.fetch(url, opts);
+    server.calls.push({ method: (opts.method || "GET").toUpperCase(), url });
+    if (stream) return Promise.resolve(new Response(JSON.stringify(stream[1]), { status: stream[0] }));
+    const { s, response } = streams.open(url, opts);
+    if (v) s.send("ticket", v);
+    return Promise.resolve(response);
+  };
+  const t = Ticket.start({ root, fetch, now: () => NOW, local: local || memoryStorage() });
   await settle();
   return { root, server, streams, t };
 }
@@ -240,7 +257,9 @@ check("a_refused_post_keeps_the_dialog_and_its_text", async () => {
   assert(dialog() === d && d.open, "the dialog closed on a refusal");
   assert(d.querySelector("textarea").value === "edited", "the text was lost");
   assert(d.textContent.includes("in the logbook already"), "the refusal is not shown");
+  // Gone now, not when its close event comes: the next check finds its own.
   d.close();
+  d.remove();
 });
 
 check("a_blank_dialog_posts_nothing", async () => {
@@ -254,6 +273,7 @@ check("a_blank_dialog_posts_nothing", async () => {
   assert(server.posts(BASE + "/act").length === 0, "a blank comment was sent");
   assert(d.textContent.includes("nothing to add"), "no word why");
   d.close();
+  d.remove();
 });
 
 check("a_locked_ticket_offers_no_logging", async () => {
@@ -344,6 +364,32 @@ check("the_stream_redraws_the_page", async () => {
   assert(root.querySelector(".tk-state").textContent === "Being worked on", "the stream did not redraw");
 });
 
+check("one_request_opens_the_page", async () => {
+  const { root, server } = await page(view());
+  assert(root.querySelector(".tk-head h1"), "the first event did not draw the page");
+  assert(server.calls.length === 1 && server.calls[0].url === BASE + "/events", "requests: " + JSON.stringify(server.calls.map((c) => c.method + " " + c.url)));
+});
+
+check("a_stream_that_could_not_read_the_ticket_says_why", async () => {
+  const { root, streams } = await page(null);
+  streams.all[0].send("failed", { status: 502, error: "GitHub did not answer" });
+  await settle();
+  assert(root.querySelector(".tk-error").textContent === "GitHub did not answer", root.textContent);
+  streams.all[0].send("ticket", view());
+  await settle();
+  assert(root.querySelector(".tk-head h1") && !root.querySelector(".tk-error"), "a later view did not draw over the error");
+  streams.all[0].send("failed", { status: 502, error: "GitHub did not answer" });
+  await settle();
+  assert(!root.querySelector(".tk-error"), "a failed read drew over the page");
+});
+
+check("a_refused_stream_says_why_and_stops", async () => {
+  const { root, server } = await page(view(), {}, null, [401, { error: "sign in first" }]);
+  assert(root.querySelector(".tk-error").textContent === "sign in first", root.textContent);
+  await new Promise((r) => setTimeout(r, 50));
+  assert(server.calls.length === 1, "asked again after a refusal");
+});
+
 check("a_labels_factory_has_no_quick_actions", async () => {
   const { root } = await page(view({ managed: false, actions: [] }));
   assert(!root.querySelector(".tk-quick"), "quick actions on a labels factory");
@@ -375,11 +421,12 @@ check("a_phone_switches_chat_and_logbook", async () => {
 // ---- in the ticket wizard's frame ----
 
 const WIZARD = "http://wizard.tehas";
-const FRAMED = BASE + "?frame=1";
 
 // The page as the wizard's frame holds it: the wizard's window that posts
-// its session, and a stream read with fetch.
-async function framed(v, routes, events) {
+// its session, and a stream read with fetch, whose first event is the view
+// `v` and then `events`. `status` answers the stream instead, when given: a
+// [status, body] of a refusal.
+async function framed(v, routes, events, status) {
   const stage = document.getElementById("stage");
   stage.replaceChildren();
   const root = document.createElement("main");
@@ -390,21 +437,21 @@ async function framed(v, routes, events) {
   root.dataset.frame = "1";
   root.dataset.parent = WIZARD;
   stage.append(root);
-  const server = fakeServer(Object.assign({ ["GET " + FRAMED]: [200, v] }, routes || {}));
+  const server = fakeServer(routes || {});
   const inits = [];
   const fetch = (url, opts = {}) => {
     inits.push({ url, opts });
     if (url === BASE + "/events?frame=1") {
-      const text = (events || []).map((e) => "event: " + e[0] + "\ndata: " + JSON.stringify(e[1]) + "\n\n").join("");
-      // Later than the page's first read, as a change comes after it.
-      return new Promise((r) => setTimeout(() => r(new Response(text, { status: 200 })), 20));
+      if (status) return Promise.resolve(new Response(JSON.stringify(status[1]), { status: status[0] }));
+      const text = [["ticket", v]].concat(events || []).map((e) => "event: " + e[0] + "\ndata: " + JSON.stringify(e[1]) + "\n\n").join("");
+      return Promise.resolve(new Response(text, { status: 200 }));
     }
     return server.fetch(url, opts);
   };
   const sent = [];
   const wizard = { postMessage: (data, origin) => sent.push({ data, origin }) };
   let listener = null;
-  const t = Ticket.start({ root, fetch, EventSource: null, parent: wizard, listen: (fn) => (listener = fn) });
+  const t = Ticket.start({ root, fetch, parent: wizard, listen: (fn) => (listener = fn) });
   const post = async (data, origin, source) => {
     listener({ data, origin: origin || WIZARD, source: source || wizard });
     await settle();
@@ -431,10 +478,9 @@ check("the_frame_takes_its_session_only_from_the_wizard", async () => {
   assert(f.inits.length === 0, "it took a session from another window or origin");
   await f.post({ session: "s1" });
   const first = f.inits[0];
-  assert(first.url === FRAMED, first.url);
+  assert(first.url === BASE + "/events?frame=1", first.url);
   assert(first.opts.headers["X-Industry-Session"] === "s1", "no session header");
   assert(first.opts.credentials === "omit", "it sends cookies");
-  assert(f.inits.some((i) => i.url === BASE + "/events?frame=1" && i.opts.headers["X-Industry-Session"] === "s1"), "no fetch stream with the header");
   assert(!JSON.stringify(f.inits.map((i) => i.url)).includes("s1"), "the session went into a URL");
 });
 
@@ -497,7 +543,7 @@ check("change_it_asks_in_the_chat_and_saves_only_on_the_press", async () => {
   await settle();
   assert(f.root.querySelector(".tk-changing"), "Change it does not ask what to change");
   assert(f.root.querySelector(".tk-row textarea").placeholder === "What should change in #398?", "the box does not ask");
-  assert(f.server.calls.every((c) => c.method === "GET"), "Change it sent something by itself");
+  assert(f.server.calls.length === 0, "Change it sent something by itself");
   const box = f.root.querySelector(".tk-row textarea");
   box.value = "Make the title clearer";
   f.root.querySelector(".tk-row button").click();
@@ -532,7 +578,7 @@ check("a_saved_or_locked_change_cannot_be_saved", async () => {
 });
 
 check("a_signed_out_frame_tells_the_wizard", async () => {
-  const f = await framed(walkView(true), { ["GET " + FRAMED]: [401, { error: "sign in first" }] });
+  const f = await framed(walkView(true), {}, [], [401, { error: "sign in first" }]);
   await f.post({ session: "s1" });
   assert(f.sent.some((m) => m.data.signed_out === true && m.origin === WIZARD), JSON.stringify(f.sent));
   assert(f.root.textContent === "Signed out. Sign in again in the wizard.", "the sign-out is not what the page says: " + f.root.textContent);
