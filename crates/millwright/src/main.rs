@@ -451,7 +451,7 @@ fn merges_verb(s: &Merges) -> ExitCode {
     let window = merges_window(hours, now);
     let found = Gh::ambient()
         .merge_answer(&s.repo)
-        .and_then(|a| merge::changes(&a, &s.login));
+        .and_then(|a| merge::changes(&a, &s.login, window));
     match found {
         Ok(changes) => {
             for line in merge::line(&changes, window, now) {
