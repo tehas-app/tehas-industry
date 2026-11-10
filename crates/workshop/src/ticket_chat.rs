@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
 
-use queue::ticket::{self, Action, Step, Ticket};
+use queue::ticket::{self, Action, Step, Ticket, label};
 use queue::{State, View};
 use serde_json::{Value, json};
 
@@ -608,11 +608,11 @@ pub fn milestone(issue: &Value) -> Option<String> {
 /// Whether a done ticket shipped: the factory said so with its shipped
 /// label, or a merged pull request closed it.
 pub fn shipped(issue: &Value, pr: Option<&crate::progress::Pr>) -> bool {
-    github::labels_of(issue).contains("tehas:shipped") || pr.is_some_and(|p| p.merged_at.is_some())
+    github::labels_of(issue).contains(label::SHIPPED) || pr.is_some_and(|p| p.merged_at.is_some())
 }
 
 /// Whether a planning flow's label is on the ticket.
 pub fn planning_labels(issue: &Value) -> bool {
     let labels = github::labels_of(issue);
-    labels.contains("tehas:plan") || labels.contains("tehas:refine")
+    labels.contains(label::PLAN) || labels.contains(label::REFINE)
 }

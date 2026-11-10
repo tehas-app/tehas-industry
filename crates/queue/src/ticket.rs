@@ -10,20 +10,91 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-const READY: &str = "tehas:ready";
-const RUNNING: &str = "tehas:running";
-const PLANNING: &str = "tehas:planning";
-const REFRESHING: &str = "tehas:refreshing";
-const BLOCKED: &str = "tehas:blocked";
-const QUESTION: &str = "tehas:question";
-const NEEDS_PERSON: &str = "needs-human-attention";
-const AWAITING_MERGE: &str = "tehas:awaiting-merge";
-const SHIPPED: &str = "tehas:shipped";
-const PLAN: &str = "tehas:plan";
-const REFINE: &str = "tehas:refine";
-/// The flows tehas starts from a label. A lone `tehas:blocked` starts too,
-/// once its blockers close, as `github::state` reads it.
-const FLOWS: [&str; 3] = [READY, PLAN, REFINE];
+pub use label::{
+    AWAITING_MERGE, BLOCKED, NEEDS_PERSON, PLAN, PLANNING, QUESTION, READY, REFINE, REFRESHING,
+    RUNNING, SHIPPED,
+};
+
+/// tehas's labels, each named once. tehas owns them and lists them in
+/// `host/labels.tsv`, which the pull step vendors to `vendor/tehas/`; a test
+/// holds [`ALL`](label::ALL) to that file, so a label tehas adds or drops
+/// fails it until it is named or dropped here.
+pub mod label {
+    pub const READY: &str = "tehas:ready";
+    pub const URGENT: &str = "tehas:urgent";
+    pub const RUNNING: &str = "tehas:running";
+    pub const AWAITING_MERGE: &str = "tehas:awaiting-merge";
+    pub const SHIPPED: &str = "tehas:shipped";
+    /// On the control issue: stops all dispatch.
+    pub const PAUSE: &str = "tehas:pause";
+    /// A cycle parked and a person is needed.
+    pub const NEEDS_PERSON: &str = "needs-human-attention";
+    pub const QUESTION: &str = "tehas:question";
+    pub const PLAN: &str = "tehas:plan";
+    pub const REFINE: &str = "tehas:refine";
+    pub const PLANNING: &str = "tehas:planning";
+    pub const REPLACED: &str = "tehas:replaced";
+    pub const REFINED: &str = "tehas:refined";
+    /// The millwright left the issue to a person.
+    pub const ESCALATED: &str = "tehas:millwright-escalated";
+    pub const LEAN: &str = "tehas:lean";
+    /// The one label the queue sets and clears.
+    pub const NEXT: &str = "tehas:next";
+    pub const BLOCKED: &str = "tehas:blocked";
+    pub const REFRESHING: &str = "tehas:refreshing";
+    pub const ALL_HANDS: &str = "tehas:all-hands";
+    pub const EPIC: &str = "epic";
+    pub const FINISH: &str = "tehas:finish";
+
+    /// Every label above, in the order of `labels.tsv`.
+    pub const ALL: [&str; 21] = [
+        READY,
+        URGENT,
+        RUNNING,
+        AWAITING_MERGE,
+        SHIPPED,
+        PAUSE,
+        NEEDS_PERSON,
+        QUESTION,
+        PLAN,
+        REFINE,
+        PLANNING,
+        REPLACED,
+        REFINED,
+        ESCALATED,
+        LEAN,
+        NEXT,
+        BLOCKED,
+        REFRESHING,
+        ALL_HANDS,
+        EPIC,
+        FINISH,
+    ];
+
+    /// The flows the dispatcher keeps a `tehas:blocked` issue out of its
+    /// ready list for. A lone `tehas:blocked` starts once its blockers
+    /// close, as if it carried `tehas:ready`.
+    pub const FLOWS: [&str; 7] = [
+        RUNNING,
+        AWAITING_MERGE,
+        QUESTION,
+        PLANNING,
+        REFRESHING,
+        PLAN,
+        REFINE,
+    ];
+
+    /// The labels that say a cycle has run on an issue. `tehas:planning` is
+    /// not one: a ticket may be withdrawn between planning turns.
+    pub const CYCLE: [&str; 4] = [RUNNING, REFRESHING, AWAITING_MERGE, SHIPPED];
+
+    /// Whether the dispatcher starts an issue with `labels` once nothing it
+    /// waits on is open: it carries `tehas:ready`, or `tehas:blocked` in no
+    /// other flow.
+    pub fn starts(mut has: impl FnMut(&str) -> bool) -> bool {
+        has(READY) || (has(BLOCKED) && !FLOWS.iter().any(|f| has(f)))
+    }
+}
 
 /// How a hold comment begins. What follows on the line is `by=<login>` and,
 /// when it waited on tickets, `waited_on=<n>,<n>`.
@@ -166,8 +237,7 @@ pub fn read(labels: &BTreeSet<&str>, waits: &[u64], hold: Option<&Hold>) -> Tick
     if !waits.is_empty() {
         return Ticket::Waits(waits.to_vec());
     }
-    let blocked_alone = has(BLOCKED) && !FLOWS.iter().any(|f| has(f));
-    if has(READY) || blocked_alone {
+    if label::starts(has) {
         Ticket::Queued
     } else {
         Ticket::NotReady
@@ -346,13 +416,13 @@ pub fn words(label: &str, added: bool, by: Option<&str>) -> String {
         (READY, false) => format!("{who} took this off the line"),
         (PLAN, true) => format!("{who} asked for a plan"),
         (REFINE, true) => format!("{who} asked to refine this"),
-        ("tehas:urgent", true) => format!("{who} made this urgent"),
-        ("tehas:urgent", false) => format!("{who} made this no longer urgent"),
-        ("tehas:next", true) => "this is next in the queue".into(),
-        ("tehas:next", false) => "this is no longer next".into(),
+        (label::URGENT, true) => format!("{who} made this urgent"),
+        (label::URGENT, false) => format!("{who} made this no longer urgent"),
+        (label::NEXT, true) => "this is next in the queue".into(),
+        (label::NEXT, false) => "this is no longer next".into(),
         (BLOCKED, true) => format!("{who} set this to wait on other tickets"),
         (BLOCKED, false) => format!("{who} set this to wait on nothing"),
-        ("tehas:lean", true) => format!("{who} chose the lean driver"),
+        (label::LEAN, true) => format!("{who} chose the lean driver"),
         (RUNNING, true) => "the factory started work".into(),
         (RUNNING, false) => "the factory stopped work".into(),
         (PLANNING, true) => "the factory started planning".into(),
@@ -385,7 +455,7 @@ pub fn hold_comment(by: &str, reason: &str, waited_on: &[u64]) -> String {
     } else {
         format!(" It waited on {}.", tickets(waited_on))
     };
-    format!("{marker}\nHeld by {by}: {reason}{waited}\n\nAdd `tehas:ready` again to release it.")
+    format!("{marker}\nHeld by {by}: {reason}{waited}\n\nAdd `{READY}` again to release it.")
 }
 
 /// The live hold among an issue's comments, as `(at, author, body)` in any

@@ -37,6 +37,7 @@ minisign-verify = "0.2"
 github-app = { path = "../github-app" }
 rusqlite = { version = "0.41", features = ["bundled"] }
 sha2 = "0.10"
+web-kit = { path = "../web-kit" }
 
 [dev-dependencies]
 base64 = "0.22"

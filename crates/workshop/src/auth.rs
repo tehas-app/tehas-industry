@@ -38,11 +38,11 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
-use std::io::Read;
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use sha2::{Digest, Sha256};
+use web_kit::{random_id, same};
 
 use crate::github::Gh;
 
@@ -757,16 +757,6 @@ pub fn is_challenge(v: &str) -> bool {
             .is_ok_and(|b| b.len() == 32)
 }
 
-/// Whether two secrets are equal, in a time that does not say where they
-/// differ, or how long either is.
-fn same(a: &[u8], b: &[u8]) -> bool {
-    let (a, b) = (Sha256::digest(a), Sha256::digest(b));
-    a.iter()
-        .zip(b.iter())
-        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
-        == 0
-}
-
 /// What lets the wizard's service call the workshop's `/wizard/` routes, and the
 /// one origin the frame's code may be posted to.
 pub struct WizardAccess {
@@ -817,13 +807,4 @@ impl fmt::Debug for WizardAccess {
             .field("origin", &self.origin)
             .finish_non_exhaustive()
     }
-}
-
-/// 32 random bytes as hex, from the kernel.
-fn random_id() -> Result<String, String> {
-    let mut b = [0u8; 32];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut b))
-        .map_err(|e| format!("/dev/urandom: {e}"))?;
-    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }

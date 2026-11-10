@@ -10,6 +10,7 @@
 
 use std::io::Write;
 
+use queue::ticket::label;
 use serde_json::Value;
 
 pub const USAGE: &str = "Usage: MW_FACTORY=<name> release <verb> [args]
@@ -369,13 +370,13 @@ pub fn state_line(n: u64, node: &Value) -> String {
     } else if !subs.is_empty() {
         let open = subs.iter().filter(|s| text(s, "state") == "OPEN").count();
         format!("epic:{open}-of-{}-open", subs.len())
-    } else if has("tehas:running") {
+    } else if has(label::RUNNING) {
         "running".to_owned()
-    } else if has("needs-human-attention") {
+    } else if has(label::NEEDS_PERSON) {
         "stopped".to_owned()
-    } else if has("tehas:blocked") {
+    } else if has(label::BLOCKED) {
         "blocked".to_owned()
-    } else if has("tehas:ready") {
+    } else if has(label::READY) {
         "queued".to_owned()
     } else {
         "not-labelled".to_owned()

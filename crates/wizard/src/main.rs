@@ -120,9 +120,7 @@ async fn keep_up(app: Arc<App<Gateway>>) {
                 eprintln!("industry-wizard: {name}: {e}");
             }
         }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+        let now = web_kit::now();
         match app.store().sweep(now) {
             Ok(0) => {}
             Ok(n) => eprintln!("industry-wizard: {n} drafts untouched for 30 days were discarded"),
