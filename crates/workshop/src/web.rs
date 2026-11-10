@@ -177,12 +177,17 @@ struct FloorRead {
 type Lines = Vec<factory_api::Cycle>;
 
 /// The ticket pages of the factories of `[workshop]`: what each needs, GitHub
-/// to read and write a ticket, and the issues read lately.
+/// to read and write a ticket, the issues read lately, and the reads on
+/// their way, one lock per issue so two callers never read it at once.
 struct Tickets {
     issues: Arc<dyn Issues>,
     setups: BTreeMap<String, TicketSetup>,
     read: Mutex<BTreeMap<(String, u64), (i64, Value)>>,
+    reading: Mutex<BTreeMap<(String, u64), Turn>>,
 }
+
+/// The lock a read of one issue holds while it is on its way.
+type Turn = Arc<tokio::sync::Mutex<()>>;
 
 /// How many assistant turns run at once, across every chat.
 const ASSISTANT_PLACES: usize = 2;
@@ -517,12 +522,52 @@ const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; i
      form-action 'self'; frame-ancestors 'none'";
 
 fn page(body: String) -> Response<Out> {
+    let tag = tag_of(body.as_bytes());
     let mut r = full(StatusCode::OK, "text/html; charset=utf-8", body);
     r.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(POLICY),
     );
+    r.headers_mut().insert(header::ETAG, tag);
     r
+}
+
+/// A page's entity tag: a hash of its bytes, so `no-cache` costs a 304 and
+/// no body while the page reads the same. The page is built per request, so
+/// the tag comes from what was built, not from a version.
+fn tag_of(body: &[u8]) -> HeaderValue {
+    use base64::Engine;
+    use sha2::Digest;
+    let hash = sha2::Sha256::digest(body);
+    let tag = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&hash[..16]);
+    HeaderValue::from_str(&format!("\"{tag}\"")).unwrap_or(HeaderValue::from_static("\"\""))
+}
+
+/// Whether `if_none_match` names `tag`, by the weak comparison the header
+/// takes (RFC 9110, 13.1.2): a proxy that compresses may mark it weak.
+fn names_tag(if_none_match: &HeaderValue, tag: &HeaderValue) -> bool {
+    let (Ok(list), Ok(tag)) = (if_none_match.to_str(), tag.to_str()) else {
+        return false;
+    };
+    let tag = tag.trim_start_matches("W/");
+    list.split(',')
+        .map(str::trim)
+        .any(|t| t == "*" || t.trim_start_matches("W/") == tag)
+}
+
+/// `r`, or a 304 with no body when it is a page the client already holds.
+fn unless_held(if_none_match: Option<&HeaderValue>, r: Response<Out>) -> Response<Out> {
+    let held = r.status() == StatusCode::OK
+        && if_none_match
+            .zip(r.headers().get(header::ETAG))
+            .is_some_and(|(asked, tag)| names_tag(asked, tag));
+    if !held {
+        return r;
+    }
+    let (mut parts, _) = r.into_parts();
+    parts.status = StatusCode::NOT_MODIFIED;
+    parts.headers.remove(header::CONTENT_TYPE);
+    Response::from_parts(parts, Full::new(Bytes::new()).boxed())
 }
 
 /// `s` as a JavaScript string, with nothing that could end the script.
@@ -577,6 +622,23 @@ fn error(status: StatusCode, why: &str) -> Response<Out> {
 /// `error`, boxed: what a helper returns when it refuses the request.
 fn refuse(status: StatusCode, why: &str) -> Box<Response<Out>> {
     Box::new(error(status, why))
+}
+
+/// A refused answer as an event's data: its status, and its error, or what
+/// the status says when the answer holds none.
+async fn refusal(r: Response<Out>) -> Value {
+    let status = r.status().as_u16();
+    let body = r
+        .into_body()
+        .collect()
+        .await
+        .map(|b| b.to_bytes())
+        .unwrap_or_default();
+    let error = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|v| v["error"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| format!("The server answered {status}."));
+    json!({ "status": status, "error": error })
 }
 
 /// A 303 to `to`, with the cookies to set.
@@ -696,6 +758,7 @@ impl App {
             issues,
             setups: setups.into_iter().map(|s| (s.factory.clone(), s)).collect(),
             read: Mutex::new(BTreeMap::new()),
+            reading: Mutex::new(BTreeMap::new()),
         });
     }
 
@@ -1243,8 +1306,14 @@ impl App {
             };
             let app = Arc::clone(&self);
             tokio::spawn(async move {
-                let service =
-                    hyper::service::service_fn(move |req| Arc::clone(&app).handle(req, peer));
+                let service = hyper::service::service_fn(move |req: Request<Incoming>| {
+                    let app = Arc::clone(&app);
+                    let asked = req.headers().get(header::IF_NONE_MATCH).cloned();
+                    async move {
+                        let r = app.handle(req, peer).await?;
+                        Ok::<_, Infallible>(unless_held(asked.as_ref(), r))
+                    }
+                });
                 // A window that went away is not the server's error.
                 let _ = hyper::server::conn::http1::Builder::new()
                     .serve_connection(TokioIo::new(stream), service)
@@ -1995,7 +2064,11 @@ impl App {
     }
 
     /// Issue `n` of `setup`'s repository: the one read in the last
-    /// [`ISSUE_FRESH`] seconds unless `fresh`, else read now.
+    /// [`ISSUE_FRESH`] seconds unless `fresh`, else read now. One read of an
+    /// issue runs at a time: a caller that finds one on its way waits for it
+    /// and takes what it read, so two streams opened together cost one
+    /// query. `fresh` waits too but reads again, since what it follows may
+    /// have been written after that read began.
     async fn read_issue(
         &self,
         t: &Tickets,
@@ -2004,13 +2077,41 @@ impl App {
         fresh: bool,
     ) -> Result<Option<Value>, String> {
         let key = (setup.factory.clone(), n);
-        let at = now();
-        if !fresh
-            && let Some((when, v)) = lock(&t.read).get(&key)
-            && at - when < ISSUE_FRESH
-        {
-            return Ok(Some(v.clone()));
+        let kept = |at: i64| {
+            lock(&t.read)
+                .get(&key)
+                .filter(|(when, _)| at - when < ISSUE_FRESH)
+                .map(|(_, v)| v.clone())
+        };
+        if !fresh && let Some(v) = kept(now()) {
+            return Ok(Some(v));
         }
+        let one = Arc::clone(lock(&t.reading).entry(key.clone()).or_default());
+        let got = {
+            let _turn = one.lock().await;
+            match kept(now()).filter(|_| !fresh) {
+                Some(v) => Ok(Some(v)),
+                None => self.read_now(t, setup, n).await,
+            }
+        };
+        // The last one out takes the lock away; a caller still waiting holds
+        // its own handle to it.
+        let mut reading = lock(&t.reading);
+        if Arc::strong_count(&one) <= 2 {
+            reading.remove(&key);
+        }
+        got
+    }
+
+    /// Issue `n` read from GitHub now, and kept for [`ISSUE_FRESH`] seconds.
+    async fn read_now(
+        &self,
+        t: &Tickets,
+        setup: &TicketSetup,
+        n: u64,
+    ) -> Result<Option<Value>, String> {
+        let key = (setup.factory.clone(), n);
+        let at = now();
         let got = t.issues.issue(&setup.repo, n).await?;
         let mut read = lock(&t.read);
         match &got {
@@ -2706,7 +2807,9 @@ impl App {
     /// One person's stream of a ticket: their view of it now, and again
     /// each time it may have changed: a press on this ticket, their own
     /// message, a sync of the factory. Nothing of another ticket or another
-    /// person's chat is sent.
+    /// person's chat is sent. The first view is the page's only read of it,
+    /// so while none was sent a failed read is sent as `failed`, with the
+    /// status and the error the JSON route would answer.
     fn ticket_events(self: Arc<Self>, f: &str, n: &str, req: &Request<Incoming>) -> Response<Out> {
         let n = match self.ticket_of(f, n) {
             Ok((_, _, n)) => n,
@@ -2723,10 +2826,16 @@ impl App {
         let login = a.person.login.clone();
         let a = Arc::new(a);
         tokio::spawn(async move {
-            // Whether the stream goes on, and whether the factory works on
-            // the ticket now: then its progress line moves without a change
-            // anyone made, and each tick sends the page again.
-            let send = |app: Arc<App>, tx: mpsc::Sender<Bytes>, f: String, a: Arc<Asker>| async move {
+            // Whether the stream goes on (None ends it), and whether a view
+            // went out and the factory works on the ticket now: then its
+            // progress line moves without a change anyone made, and each
+            // tick sends the page again. `shown` is whether a view went out
+            // before.
+            let send = |app: Arc<App>,
+                        tx: mpsc::Sender<Bytes>,
+                        f: String,
+                        a: Arc<Asker>,
+                        shown: bool| async move {
                 let t = app.tickets.get()?;
                 let setup = t.setups.get(&f)?;
                 if !app.frame_live(&a, &tx).await {
@@ -2738,18 +2847,33 @@ impl App {
                         tx.send(event("ticket", None, &v))
                             .await
                             .ok()
-                            .map(|()| working)
+                            .map(|()| Some(working))
                     }
                     // A failed read keeps what the page has; the next change
                     // tries again.
-                    Err(_) => (!tx.is_closed()).then_some(false),
+                    Err(_) if shown => (!tx.is_closed()).then_some(None),
+                    Err(r) => {
+                        let why = refusal(*r).await;
+                        tx.send(event("failed", None, &why))
+                            .await
+                            .ok()
+                            .map(|()| None)
+                    }
                 }
             };
-            let Some(mut working) =
-                send(Arc::clone(&app), tx.clone(), f.clone(), Arc::clone(&a)).await
+            let Some(first) = send(
+                Arc::clone(&app),
+                tx.clone(),
+                f.clone(),
+                Arc::clone(&a),
+                false,
+            )
+            .await
             else {
                 return;
             };
+            let mut shown = first.is_some();
+            let mut working = first.unwrap_or(false);
             let mut tick =
                 tokio::time::interval_at(tokio::time::Instant::now() + STREAM_TICK, STREAM_TICK);
             loop {
@@ -2774,8 +2898,17 @@ impl App {
                     }
                 };
                 if again {
-                    match send(Arc::clone(&app), tx.clone(), f.clone(), Arc::clone(&a)).await {
-                        Some(w) => working = w,
+                    let sent = send(
+                        Arc::clone(&app),
+                        tx.clone(),
+                        f.clone(),
+                        Arc::clone(&a),
+                        shown,
+                    )
+                    .await;
+                    match sent {
+                        Some(Some(w)) => (working, shown) = (w, true),
+                        Some(None) => working = false,
                         None => return,
                     }
                 }
@@ -3711,6 +3844,62 @@ pub fn plain_path(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_carries_a_tag_of_its_bytes() {
+        let a = page("<p>a</p>".into());
+        let tag = a.headers().get(header::ETAG).unwrap().clone();
+        let same = page("<p>a</p>".into());
+        assert_eq!(same.headers().get(header::ETAG), Some(&tag));
+        let other = page("<p>b</p>".into());
+        assert_ne!(other.headers().get(header::ETAG), Some(&tag));
+        let t = tag.to_str().unwrap();
+        assert!(t.starts_with('"') && t.ends_with('"') && t.len() > 2, "{t}");
+    }
+
+    #[test]
+    fn a_held_page_is_a_304_with_no_body() {
+        let tag = page("<p>a</p>".into())
+            .headers()
+            .get(header::ETAG)
+            .unwrap()
+            .clone();
+        let h = |v: &str| HeaderValue::from_str(v).unwrap();
+        let weak = h(&format!("W/{}", tag.to_str().unwrap()));
+        let listed = h(&format!("\"x\", {}", tag.to_str().unwrap()));
+        for asked in [tag.clone(), weak, listed, h("*")] {
+            let r = unless_held(Some(&asked), page("<p>a</p>".into()));
+            assert_eq!(r.status(), StatusCode::NOT_MODIFIED, "{asked:?}");
+            assert_eq!(r.headers().get(header::ETAG), Some(&tag));
+            assert!(r.headers().get(header::CONTENT_TYPE).is_none());
+            assert_eq!(r.body().size_hint().exact(), Some(0));
+        }
+    }
+
+    #[test]
+    fn a_changed_page_or_one_not_held_goes_out_whole() {
+        let old = page("<p>a</p>".into())
+            .headers()
+            .get(header::ETAG)
+            .unwrap()
+            .clone();
+        let r = unless_held(Some(&old), page("<p>b</p>".into()));
+        assert_eq!(r.status(), StatusCode::OK);
+        let r = unless_held(None, page("<p>a</p>".into()));
+        assert_eq!(r.status(), StatusCode::OK);
+        // Only a page has a tag: anything else goes out as it is.
+        let r = unless_held(
+            Some(&HeaderValue::from_static("*")),
+            full(StatusCode::OK, "text/plain; charset=utf-8", "ok"),
+        );
+        assert_eq!(r.status(), StatusCode::OK);
+        let mut missing = page("<p>a</p>".into());
+        *missing.status_mut() = StatusCode::NOT_FOUND;
+        assert_eq!(
+            unless_held(Some(&old), missing).status(),
+            StatusCode::NOT_FOUND
+        );
+    }
 
     const AFAR: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 7));
     const HERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
