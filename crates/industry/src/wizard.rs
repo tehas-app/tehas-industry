@@ -2,41 +2,35 @@
 //! lives" and "What it is built from"): the Incus system container `wizard`
 //! that runs `industry-wizard`. "New ticket" in each factory's menu comes
 //! from the host bridge, which the workshop answers for each factory it
-//! serves the wizard for; the panel that held it before is cleared here.
+//! serves the wizard for, so no factory is touched here.
 //!
 //! Everything that can be refused is refused first, with nothing run: the
-//! settings and secrets, each factory's repository, the panel's URL. Then,
-//! as `concierge create` does:
+//! settings and secrets, each factory's repository. Then, as `concierge
+//! create` does:
 //!
-//! 1. Each factory is asked what its tehas offers. One that is not running
-//!    is named; one whose tehas has no `panels` has no panel to clear. The
-//!    others go on.
-//! 2. With the wizard on for any factory: [`container_steps`], the container
+//! 1. With the wizard on for any factory: [`container_steps`], the container
 //!    at its fixed address on the bridge, which Caddy lets reach the workshop's
 //!    `/wizard/*` and nothing else; then [`steps`] and [`start_steps`] unless
 //!    the container says it has applied exactly them (a digest); Caddy's
 //!    names, which hold the wizard's site and its door into the workshop.
 //!    With the wizard on for no factory, a container that is there is
 //!    turned off.
-//! 3. [`panel_step`] for each factory, on every run: `tehas panel clear`,
-//!    safe to repeat. The wizard's page of a factory the workshop does not
-//!    serve yet is named, so the workshop is restarted.
+//! 2. The workshop is asked which factories it serves the wizard for. One it
+//!    does not serve yet is named, so the workshop is restarted.
 //!
 //! No `vipune` goes in, so the wizard's memory search is empty (the owner's
 //! choice, 2026-11-07). Every secret reaches the container on a command's
-//! standard input, never on its command line (AGENTS.md rule 5). A factory
-//! is reached only by `tehas` commands as its user (rule 1).
+//! standard input, never on its command line (AGENTS.md rule 5).
 
 use std::net::Ipv4Addr;
 use std::path::Path;
 
-use factory_api::{PanelSet, panel_clear};
 use serde_json::json;
 use settings::Settings;
 use settings::envfile::value_of;
 use sha2::{Digest, Sha256};
 
-use crate::create::{self, Ids, Machine, Runner, Step, as_user, run_steps};
+use crate::create::{self, Runner, Step, run_steps};
 use crate::host::layout::Layout;
 use crate::host::settings_phase::{self, wizard_address};
 use crate::host::units::wizard_units;
@@ -79,12 +73,6 @@ const STATUS_SH: &str =
 /// The wizard's checkouts need git, and its trusted roots for the clone.
 const PACKAGES: [&str; 2] = ["git", "ca-certificates"];
 const HAS_GIT: &str = "command -v git";
-/// What a factory's `tehas api --json` must list for its panel.
-pub const FEATURE: &str = "panels";
-/// The panel's id, label and path (plan part 8). The id is not the
-/// concierge's, and tehas keeps at most four.
-pub const PANEL: &str = "ticket";
-pub const LABEL: &str = "New ticket";
 
 /// What the container gets, all of it read and checked before the first
 /// step. It holds the secrets, so it has no `Debug`.
@@ -271,32 +259,7 @@ pub fn start_steps(c: &WizardMachine<'_>, address: Ipv4Addr, port: u16) -> Vec<S
     ]
 }
 
-/// The step that sets or clears factory `m`'s panel, as its user. `url` is
-/// the wizard's page of that factory when the wizard is on for it.
-pub fn panel_step(m: &Machine<'_>, ids: Ids, url: Option<&str>) -> Result<Step, Stop> {
-    let args = match url {
-        Some(url) => PanelSet {
-            id: PANEL.to_owned(),
-            label: LABEL.to_owned(),
-            url: url.to_owned(),
-        }
-        .args(),
-        None => panel_clear(PANEL),
-    }
-    .ok_or_else(|| Stop::Settings(format!("{}: tehas would refuse the panel", m.name)))?;
-    let mut cmd = vec!["tehas"];
-    cmd.extend(args.iter().map(String::as_str));
-    let what = match url {
-        Some(_) => format!("the ticket panel on {}", m.name),
-        None => format!("no ticket panel on {}", m.name),
-    };
-    Ok(Step {
-        last_error: true,
-        ..as_user(m, ids, &m.home(), &what, &cmd)
-    })
-}
-
-/// The wizard's page of `factory`, which its panel opens.
+/// The wizard's page of `factory`, which its menu item opens.
 pub fn page(w: &settings::Wizard, factory: &str) -> String {
     format!("{}/f/{factory}", w.url)
 }
@@ -357,18 +320,6 @@ pub fn config_json(s: &Settings) -> Result<String, Stop> {
         if dashboard.is_none() {
             problems.push(format!(
                 "industry.toml: [workshop] url {landing:?} does not start with industry., so {name}'s dashboard cannot be told"
-            ));
-        }
-        let panel = PanelSet {
-            id: PANEL.to_owned(),
-            label: LABEL.to_owned(),
-            url: page(w, name),
-        };
-        if panel.args().is_none() {
-            problems.push(format!(
-                "industry.toml: wizard url {:?}: tehas would refuse {} as a panel's URL",
-                w.url,
-                page(w, name)
             ));
         }
         if let (Some(repo), Some(dashboard)) = (repo, dashboard) {
@@ -710,37 +661,10 @@ fn ask_served<R: Runner>(
         .ok_or_else(|| "the workshop's answer names no factories".to_owned())
 }
 
-/// What a factory is to the panel's step: its machine and user's ids, or why
-/// it gets no panel this run.
-enum Reach<'a> {
-    Ready(Machine<'a>, Ids),
-    /// Its tehas has no `panels`: named, and the run goes on.
-    NoPanels,
-    /// It could not be asked: named, and the run fails at its end.
-    Unreached(String),
-}
-
-fn reach<'a, R: Runner>(r: &R, m: Machine<'a>) -> Reach<'a> {
-    let ids = match create::ids(r, &m) {
-        Ok(ids) => ids,
-        Err(e) => return Reach::Unreached(format!("no running machine: {e}")),
-    };
-    let probe = as_user(&m, ids, &m.home(), "", &["tehas", "api", "--json"]);
-    let out = match r.ask(probe.program, &probe.args) {
-        Ok(o) if o.ok() => o,
-        Ok(o) => return Reach::Unreached(format!("tehas api: {}", o.failure())),
-        Err(e) => return Reach::Unreached(format!("tehas api: {e}")),
-    };
-    match factory_api::Api::parse(&String::from_utf8_lossy(&out.stdout)) {
-        Ok(api) if api.has(FEATURE) => Reach::Ready(m, ids),
-        Ok(_) => Reach::NoPanels,
-        Err(e) => Reach::Unreached(format!("tehas api: {e}")),
-    }
-}
-
-/// Make the wizard's container or bring it up to date, and set or clear each
-/// factory's panel. `repo` is the settings directory, `secrets` industry's
-/// secrets (the shared layer with millwright's over it).
+/// Make the wizard's container or bring it up to date. `repo` is the settings
+/// directory, `secrets` industry's secrets (the shared layer with millwright's
+/// over it). No factory is touched: "New ticket" reaches each dashboard
+/// through the host bridge, which the workshop answers.
 pub fn create<R: Runner>(
     r: &R,
     l: &Layout,
@@ -749,7 +673,7 @@ pub fn create<R: Runner>(
     secrets: &Path,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
-    let settings::Backend::Incus { user, image, .. } = &s.backend;
+    let settings::Backend::Incus { image, .. } = &s.backend;
     let on = on(s);
     // Everything the settings and secrets can refuse, before any machine.
     let container = match (&s.wizard, on.is_empty()) {
@@ -783,98 +707,42 @@ pub fn create<R: Runner>(
         }
         _ => None,
     };
-    let mut machines = Vec::new();
-    for (name, f) in &s.factories {
-        let size = s
-            .sizes
-            .get(&f.size)
-            .ok_or_else(|| Stop::Settings(format!("{name}: no such size {}", f.size)))?;
-        let m = Machine {
-            name,
-            user,
-            image,
-            cpus: size.cpus,
-            memory_gib: size.memory_gib,
-        };
-        machines.push(m);
-    }
-    let reached: Vec<(String, Reach<'_>)> = machines
-        .into_iter()
-        .map(|m| (m.name.to_owned(), reach(r, m)))
-        .collect();
 
-    let wizard_on = container.is_some();
-    let mut served = Err(String::new());
-    if let Some((w, address, files, bin, key)) = container {
-        let up = bring_up(r, l, s, image, w, address, files, &bin, say);
-        if let Err(e) = up {
-            // No panel may point at a wizard that did not come up.
-            for (_, reach) in &reached {
-                if let Reach::Ready(m, ids) = reach {
-                    let _ = run_steps(r, &[panel_step(m, *ids, None)?], say);
-                }
-            }
-            return Err(e);
-        }
-        served = ask_served(r, s, &key);
-    }
-
-    let mut failed = Vec::new();
-    let mut unserved = Vec::new();
-    for (name, reach) in &reached {
-        match reach {
-            Reach::NoPanels => say(&format!(
-                "{name}: its tehas has no {FEATURE}, so it has no ticket panel to clear"
-            )),
-            Reach::Unreached(why) => failed.push(format!("{name}: {why}")),
-            Reach::Ready(m, ids) => {
-                let wanted = on.contains(&name.as_str());
-                // Only where the running workshop serves the wizard: its
-                // calls for any other factory are refused.
-                let ready = match &served {
-                    Ok(set) => set.contains(name.as_str()),
-                    Err(_) => false,
-                };
-                if wanted && !ready {
-                    unserved.push(match &served {
-                        Ok(_) => format!(
-                            "the workshop does not serve the wizard for {name} yet: restart \
-                             the workshop, then run this again"
-                        ),
-                        Err(e) => format!(
-                            "{name}: the workshop could not be asked which factories it \
-                             serves ({e}), so no ticket panel is set"
-                        ),
-                    });
-                }
-                // "New ticket" is in the dashboard's menu through the host
-                // bridge now, answered by the workshop where it serves the
-                // wizard; a panel left from before is cleared.
-                let step = panel_step(m, *ids, None)?;
-                if let Err(e) = run_steps(r, &[step], say) {
-                    failed.push(format!("{name}: {e}"));
-                }
+    let mut problems = Vec::new();
+    match container {
+        Some((w, address, files, bin, key)) => {
+            bring_up(r, l, s, image, w, address, files, &bin, say)?;
+            // The workshop puts "New ticket" in the menu only of a factory it
+            // serves the wizard for, which it reads when it starts.
+            match ask_served(r, s, &key) {
+                Ok(served) => problems.extend(
+                    on.iter()
+                        .filter(|name| !served.contains(**name))
+                        .map(|name| {
+                            format!(
+                                "the workshop does not serve the wizard for {name} yet: restart \
+                                 the workshop, then run this again"
+                            )
+                        }),
+                ),
+                Err(e) => problems.push(format!(
+                    "the workshop could not be asked which factories it serves the wizard \
+                     for ({e}), so whether New ticket is in their menus is not known"
+                )),
             }
         }
-    }
-    let mut problems = unserved;
-    if !failed.is_empty() {
-        problems.push(format!(
-            "the ticket panel was not set or cleared on: {}",
-            failed.join("; ")
-        ));
-    }
-    // After the panels, so none is left pointing at a wizard that is off. A
-    // container that is not there, or not running, is off already: its unit
-    // cannot run, and the next run that turns the wizard on starts it and
-    // applies again, as the digest is then asked with the unit's state.
-    if !wizard_on
-        && r.ask("incus", &exec_in(CONTAINER, &["true"]))
-            .is_ok_and(|o| o.ok())
-    {
-        say("the wizard is on for no factory");
-        if let Err(e) = run_steps(r, &off_steps(), say) {
-            problems.push(e);
+        // A container that is not there, or not running, is off already: its
+        // unit cannot run, and the next run that turns the wizard on starts it
+        // and applies again, as the digest is then asked with the unit's state.
+        None => {
+            if r.ask("incus", &exec_in(CONTAINER, &["true"]))
+                .is_ok_and(|o| o.ok())
+            {
+                say("the wizard is on for no factory");
+                if let Err(e) = run_steps(r, &off_steps(), say) {
+                    problems.push(e);
+                }
+            }
         }
     }
     if problems.is_empty() {
