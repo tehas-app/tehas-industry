@@ -10,7 +10,7 @@
 //! The crate also builds `industry-millwright`, the millwright skill's
 //! helper: the verbs that hold logic for the skill's scripts (`factory`,
 //! `overlap`, `takeover`, `stuck`, `titles`, `stale`, `merges`, `held`,
-//! `approvals`, `file-issue`). It starts no cycle;
+//! `approvals`, `file-issue`, `release`). It starts no cycle;
 //! the factory's dispatcher does.
 
 pub mod approvals;
@@ -27,6 +27,7 @@ pub mod merge;
 pub mod model;
 pub mod overlap;
 pub mod pulls;
+pub mod release;
 pub mod run;
 pub mod stale;
 pub mod takeover;
