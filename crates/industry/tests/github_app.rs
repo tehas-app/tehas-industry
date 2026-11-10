@@ -96,5 +96,5 @@ fn a_mint_github_refuses_says_why() {
     let e = mint(&Fake::new(0, "{}"), 5452597, 174742089, KEY, NOW).unwrap_err();
     assert!(e.contains("no token"), "{e}");
     let e = mint(&Fake::new(0, "not json"), 5452597, 174742089, KEY, NOW).unwrap_err();
-    assert!(e.contains("no token"), "{e}");
+    assert!(e.contains("could not be read"), "{e}");
 }

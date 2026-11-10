@@ -296,6 +296,7 @@ dependencies = [
  "bytes",
  "chrono",
  "github-app",
+ "github-client",
  "http-body-util",
  "hyper",
  "hyper-rustls",
@@ -309,7 +310,6 @@ dependencies = [
  "settings",
  "testing",
  "tokio",
- "workshop",
 ]
 
 [[package]]
@@ -508,6 +508,21 @@ dependencies = [
  "base64",
  "ring",
  "serde_json",
+]
+
+[[package]]
+name = "github-client"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "bytes",
+ "github-app",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1660,6 +1675,7 @@ dependencies = [
  "concierge",
  "factory-api",
  "github-app",
+ "github-client",
  "http-body-util",
  "hyper",
  "hyper-rustls",
