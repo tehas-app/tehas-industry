@@ -716,6 +716,7 @@ dependencies = [
  "tokio",
  "toml",
  "toml_edit",
+ "wire",
  "wizard",
 ]
 
@@ -1682,6 +1683,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wire"
+version = "0.1.0"
+dependencies = [
+ "factory-api",
+ "queue",
+ "serde",
+]
+
+[[package]]
 name = "wizard"
 version = "0.1.0"
 dependencies = [
@@ -1726,6 +1736,7 @@ dependencies = [
  "sha2",
  "testing",
  "tokio",
+ "wire",
 ]
 
 [[package]]
