@@ -74,7 +74,7 @@ const NOT_THROUGH: &[&str] = &["interrupted", "failed"];
 /// guess at which list it belongs on.
 const PLANNING: &[&str] = &["plan", "planning", "refine", "brainstorm"];
 /// The kinds of history line that are a cycle. `work` is the kind the
-/// adapter counts (`skills/millwright/adapters/tehas/factory.sh`);
+/// adapter counts (`crates/millwright/src/factory`);
 /// `cycle`, `build` and `implement` are words tehas has used for it. A kind
 /// that is neither this nor [`PLANNING`] is a flow the panel cannot name,
 /// and it counts nothing: hours and success are not guessed at, and the

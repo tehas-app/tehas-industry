@@ -14,6 +14,7 @@ use std::io::Read;
 use std::process::ExitCode;
 
 use millwright::approvals;
+use millwright::factory;
 use millwright::github::{Gh, GitHub};
 use millwright::hold;
 use millwright::merge;
@@ -22,7 +23,8 @@ use millwright::pulls::{self, Titles};
 use millwright::stale;
 use millwright::takeover::{self, Request, Ssh};
 
-const USAGE: &str = "usage: industry-millwright overlap --repo OWNER/NAME <issue>
+const USAGE: &str = "usage: industry-millwright factory <verb> [args]
+       industry-millwright overlap --repo OWNER/NAME <issue>
        industry-millwright takeover --repo OWNER/NAME <issue> [--ci-red-on RUNNER]...
        industry-millwright stuck --repo OWNER/NAME --login FACTORY-LOGIN
        industry-millwright titles --repo OWNER/NAME --login FACTORY-LOGIN --api-stdin
@@ -30,6 +32,9 @@ const USAGE: &str = "usage: industry-millwright overlap --repo OWNER/NAME <issue
        industry-millwright merges --repo OWNER/NAME --login FACTORY-LOGIN --hours H
        industry-millwright held --repo OWNER/NAME <issue>
        industry-millwright approvals --repo OWNER/NAME --record FILE
+  factory  one verb of the millwright's adapter against the factory
+           scripts/factory loaded the settings of; `factory` alone prints
+           its verbs, their lines and their exits
   overlap  each running cycle, ready issue and open pull request whose
            paths meet the paths the issue names in backticks, one a line:
              running #<n> <shared paths>
@@ -332,12 +337,24 @@ fn number(n: &str) -> Result<u64, String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match parse(&args) {
+    if args.first().is_some_and(|a| a == "factory") {
+        return match factory::run(&args[1..], &factory::Env::from_process()) {
+            factory::Next::Exit(code) => ExitCode::from(code),
+            factory::Next::Verb { args, stdin } => dispatch(&args, stdin),
+        };
+    }
+    dispatch(&args, None)
+}
+
+/// One of the verbs, with `stdin` as the input of one that reads it, where
+/// given, and standard input otherwise.
+fn dispatch(args: &[String], stdin: Option<String>) -> ExitCode {
+    match parse(args) {
         Ok(Verb::Overlap(o)) => overlap_verb(&o),
         Ok(Verb::Held(o)) => held_verb(&o),
         Ok(Verb::Takeover(r)) => takeover_verb(&r),
         Ok(Verb::Stuck(f)) => stuck_verb(&f),
-        Ok(Verb::Titles(f)) => titles_verb(&f),
+        Ok(Verb::Titles(f)) => titles_verb(&f, stdin),
         Ok(Verb::Stale(s)) => stale_verb(&s),
         Ok(Verb::Merges(s)) => merges_verb(&s),
         Ok(Verb::Approvals(a)) => approvals_verb(&a),
@@ -423,43 +440,18 @@ fn stale_verb(s: &Stale) -> ExitCode {
     }
 }
 
-/// The window's bound: `hours` before `now`, in seconds since the epoch.
-/// The same bound goes to the rule of [`merge::line`], which is where the
-/// window is kept: the read asks for the newest merges there are.
-fn merges_window(hours: u64, now: i64) -> i64 {
-    let seconds = i64::try_from(hours.saturating_mul(3600)).unwrap_or(i64::MAX);
-    now.saturating_sub(seconds)
-}
-
 fn merges_verb(s: &Merges) -> ExitCode {
-    // A malformed setting stops the verb before it reads anything (rule 2).
-    let hours = match merge::hours(&s.hours) {
-        Ok(h) => h,
-        Err(why) => {
-            eprintln!("industry-millwright: {why}");
-            return ExitCode::from(78);
-        }
-    };
-    if !pulls::is_login(&s.login) {
-        eprintln!(
-            "industry-millwright: the factory's login is <name> or <slug>[bot], not {:?}",
-            s.login
-        );
-        return ExitCode::from(78);
-    }
-    let now = now();
-    let window = merges_window(hours, now);
-    let found = Gh::ambient()
-        .merge_answer(&s.repo)
-        .and_then(|a| merge::changes(&a, &s.login));
-    match found {
-        Ok(changes) => {
-            for line in merge::line(&changes, window, now) {
+    match merge::read(&Gh::ambient(), &s.repo, &s.login, &s.hours, now()) {
+        Ok(lines) => {
+            for line in lines {
                 println!("{line}");
             }
             ExitCode::SUCCESS
         }
-        Err(why) => not_read(&s.repo, "merges", &why),
+        Err(unread) => {
+            eprintln!("industry-millwright: {}", unread.why);
+            ExitCode::from(unread.code)
+        }
     }
 }
 
@@ -539,12 +531,18 @@ fn write_record(path: &std::path::Path, text: &str) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
-fn titles_verb(f: &Factory) -> ExitCode {
+fn titles_verb(f: &Factory, stdin: Option<String>) -> ExitCode {
     if let Err(code) = login_ok(f) {
         return code;
     }
     let mut api = String::new();
-    let read = std::io::stdin().read_to_string(&mut api);
+    let read = match stdin {
+        Some(given) => {
+            api = given;
+            Ok(0)
+        }
+        None => std::io::stdin().read_to_string(&mut api),
+    };
     let keeper = match read
         .map_err(|e| e.to_string())
         .and_then(|_| pulls::keeper(&api, &f.repo))

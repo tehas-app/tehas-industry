@@ -42,7 +42,8 @@ List every part a finding can be about: the factory's repository, the agent
 (pi-rukas), the industry and its settings, and `host=-` for the machines.
 
 The scripts run only the factory's own commands as its user, plus reads of
-its logs where the API has no answer yet (marked GAP in `factory.sh`).
+its logs where the API has no answer yet (marked GAP in the adapter's code,
+`crates/millwright/src/factory`).
 `factory status --sweep` reads `tehas status --json` and, with `gh`, when
 `needs-human-attention` last went on each open issue that carries it. Its
 `queued` is what the dispatcher could start: ready issues not running or
@@ -66,8 +67,7 @@ tehas release that does not add one: `factory decisions` is where the `wait`,
 The sweep ends with three `merges` lines from the same read as `factory
 merges`: `merges waiting <n>`, `merges merged <n>` and `merges left <n>`.
 They are an addition, not one of the shared lines every adapter must answer:
-where `industry-millwright` is not on PATH, or `MW_FACTORY_LOGIN` is unset, or
-the read fails, the sweep prints no `merges` line at all rather than a zero a
+where `MW_FACTORY_LOGIN` is unset, or the read fails, the sweep prints no `merges` line at all rather than a zero a
 pass could mistake for a free line. A pass that must decide reads
 `factory merges`, which fails its verb instead of saying nothing. The rule
 that uses them is SKILL.md's "Stop feeding when the line waits on merges";
@@ -82,8 +82,9 @@ directory matches everything: read the hits against the deliverables' paths.
 A mention does not block a ready; a real shared file does. It compares against
 issues already ready, so ready them in order and overlap the next one.
 
-`factory overlap` runs `industry-millwright`, which an industry release
-installs; in a session of your own, `cargo install --path crates/millwright`
+Every verb runs `industry-millwright factory`, which holds the adapter;
+`scripts/factory` loads the settings and hands over. An industry release
+installs it; in a session of your own, `cargo install --path crates/millwright`
 from tehas-industry puts it on PATH. It reads GitHub as `gh` is logged in.
 
 ### Over MCP
@@ -153,7 +154,7 @@ say in the report what was not read.
 
 `disk` sends `disk-probe.sh`, and `clean` runs `tehasbot clean`, as the
 factory's user. Neither is in the factory API yet: both are marked GAP in
-`factory.sh`, for tehas to take over with a verb of its own. The gate has no
+the adapter's code, for tehas to take over with a verb of its own. The gate has no
 way to run anything else on the machine.
 
 #### Still read over SSH
@@ -174,7 +175,7 @@ out its `held` and `disk` lines.
 
 The SSH way in (`MW_REACH` unset) stays for a person's own session, where the
 factory's user is the only account on hand. Its reads of the factory's files
-are marked GAP in `factory.sh`.
+are marked GAP in the adapter's code.
 
 The key: `industry workshop create` points each factory's `MW_MCP_KEY_FILE` at
 industry's secret `INDUSTRY_MCP_KEY_<FACTORY>`, the key `industry init`

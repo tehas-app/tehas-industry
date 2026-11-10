@@ -1,6 +1,6 @@
 ---
 name: millwright
-description: Use when asked to keep a software factory's work moving, the millwright role of tehas-industry - keep its queue fed so no slot idles, find out why a run stopped and fix the issue so the next run can finish, watch the factory between passes, and learn from what came of each action. Runs in any agent harness that has a shell, gh, jq, sqlite3 and ssh.
+description: Use when asked to keep a software factory's work moving, the millwright role of tehas-industry - keep its queue fed so no slot idles, find out why a run stopped and fix the issue so the next run can finish, watch the factory between passes, and learn from what came of each action. Runs in any agent harness that has a shell, gh, jq, sqlite3, ssh and industry-millwright.
 ---
 
 # Millwright

@@ -398,3 +398,37 @@ pub fn changes(answer: &Value, login: &str) -> Result<Vec<Change>, String> {
     }
     Ok(found)
 }
+
+/// Why a merge read gave no lines: a setting (78) or GitHub not read (2).
+#[derive(Debug)]
+pub struct Unread {
+    pub code: u8,
+    pub why: String,
+}
+
+/// The merge read whole, as `industry-millwright merges` prints it: the
+/// settings checked first (rule 2), then GitHub's answer through `gh`.
+pub fn read(
+    gh: &crate::github::Gh,
+    repo: &str,
+    login: &str,
+    hours_text: &str,
+    now: i64,
+) -> Result<Vec<String>, Unread> {
+    let setting = |why: String| Unread { code: 78, why };
+    let hours = hours(hours_text).map_err(setting)?;
+    if !crate::pulls::is_login(login) {
+        return Err(setting(format!(
+            "the factory's login is <name> or <slug>[bot], not {login:?}"
+        )));
+    }
+    let seconds = i64::try_from(hours.saturating_mul(3600)).unwrap_or(i64::MAX);
+    let window = now.saturating_sub(seconds);
+    gh.merge_answer(repo)
+        .and_then(|a| changes(&a, login))
+        .map(|c| line(&c, window, now))
+        .map_err(|why| Unread {
+            code: 2,
+            why: format!("{repo}: merges: GitHub not read: {why}"),
+        })
+}
