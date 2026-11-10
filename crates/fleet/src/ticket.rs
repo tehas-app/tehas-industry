@@ -5,8 +5,8 @@
 //! and nothing else. `expires` rides beside it, outside what is signed. So
 //! the expiry in a ticket is never trusted: the verifier is handed the
 //! deadline the laptop computed when it showed the plan, and a ticket whose
-//! own `expires` differs from it is refused. `front::token` signs its
-//! expiry and parses it back out of the token; a copy of that shape over
+//! own `expires` differs from it is refused. A browser token that signs its
+//! expiry and parses it back out is a different shape; a copy of it over
 //! unsigned plan bytes would let anyone who can reach the ticket extend it.
 
 use ring::hmac;
@@ -16,7 +16,7 @@ use crate::hex::{hex, unhex};
 use crate::keys::Key;
 
 /// How long a person's yes holds: a rollout of several factories over ssh,
-/// not a browser session. Not `front::token::LIFE`.
+/// not a browser session.
 pub const TICKET_LIFE: Seconds = 6 * 3600;
 
 /// A signed approval. Its `Debug` leaves the tag out.
