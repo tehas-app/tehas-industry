@@ -907,11 +907,10 @@ pub fn machine_extra_steps(
 }
 
 /// The key every tehas release is signed with: tehas `host/release/minisign.pub`,
-/// the one its installer carries. The installer checks the tarball with it;
-/// industry checks the installer. Never a key from the download.
-pub const RELEASE_KEY: &str = "untrusted comment: minisign public key FE1F47199BDF1A8A
-RWSKGt+bGUcf/pFFK6N3AH4IsoKXMavxd+h5Es5pIZiM9H87h949SG12
-";
+/// the one its installer carries, as the pull step took it from the pinned
+/// release (`cargo xtask tehas pull`). The installer checks the tarball with
+/// it; industry checks the installer. Never a key from the download.
+pub const RELEASE_KEY: &str = include_str!("../../../vendor/tehas/host/release/minisign.pub");
 
 /// Where the release's files go on the machine, for the installer's `--from`.
 pub const RELEASE_DIR: &str = "/var/tmp/tehas-release";
