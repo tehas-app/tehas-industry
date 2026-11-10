@@ -6,14 +6,12 @@
 //! gateway writes them, so a field the gateway renames is a compile error
 //! here rather than a file that reads as no records.
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
-
 use chrono::{DateTime, TimeZone, Utc};
 use gateway::records::{Record, Tokens};
 use gateway::usage::Usage;
 use industry::{usage, usage_db};
 use serde_json::Value;
+use testing::TestDir;
 
 /// A moment in the hour the records below are stamped in.
 fn now() -> DateTime<Utc> {
@@ -318,12 +316,13 @@ fn the_totals_are_read_from_the_file_the_gateway_writes() {
     // The directory would read as no records at all, which is the answer
     // this command never gives: the error names the path and says it is not
     // a file.
-    let not_a_file = usage::read(&d.0, now()).unwrap_err();
-    let name =
-        d.0.file_name()
-            .expect("a dir has a name")
-            .to_string_lossy()
-            .into_owned();
+    let not_a_file = usage::read(d.path(), now()).unwrap_err();
+    let name = d
+        .path()
+        .file_name()
+        .expect("a dir has a name")
+        .to_string_lossy()
+        .into_owned();
     assert!(not_a_file.contains(&name), "{not_a_file}");
     assert!(not_a_file.contains("not a file"), "{not_a_file}");
 }
@@ -803,7 +802,7 @@ fn the_spent_read_of_a_file_says_what_did_not_read() {
 
     // A directory reads as nothing at all, which would be a budget that
     // never spends: it is said instead.
-    let e = usage_db::spending(&d.0, now()).unwrap_err();
+    let e = usage_db::spending(d.path(), now()).unwrap_err();
     assert!(e.contains("not a file"), "{e}");
 }
 
@@ -860,31 +859,8 @@ fn group(
     }
 }
 
-/// A directory of its own, removed when the test is done.
-struct Dir(PathBuf);
-
-impl Dir {
-    fn join(&self, name: &str) -> PathBuf {
-        self.0.join(name)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "industry-usage-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
+fn dir() -> TestDir {
+    TestDir::new("industry-usage")
 }
 
 /// A person's local work counts against no budget, so a laptop cannot stop

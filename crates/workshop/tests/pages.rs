@@ -3,16 +3,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::process;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
+use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::achievements;
@@ -24,24 +22,8 @@ use workshop::web::{App, Sink};
 const FACTORY: &str = "acme-web";
 const HOST: &str = "industry.example.org";
 
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "chat-pages-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
+fn dir() -> TestDir {
+    TestDir::new("chat-pages")
 }
 
 struct Nothing;
@@ -77,14 +59,14 @@ fn seconds_now() -> i64 {
 }
 
 struct Server {
-    _dir: Dir,
+    _dir: TestDir,
     addr: SocketAddr,
     app: Arc<App>,
 }
 
 async fn server() -> Server {
     let d = dir();
-    let store = Arc::new(Store::open(&d.0.join("chat.db")).unwrap());
+    let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(64);
     let sink: Arc<dyn Sink> = Arc::new(Nothing);
     let app = App::new(store, notify, vec![(FACTORY.to_string(), sink)]);
@@ -553,7 +535,7 @@ async fn a_poll_that_hangs_is_given_up_before_the_next_one() {
 fn colours_survive_a_restart() {
     let d = dir();
     let open = || {
-        let store = Arc::new(Store::open(&d.0.join("chat.db")).unwrap());
+        let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
         let (notify, _) = broadcast::channel(64);
         App::new(store, notify, Vec::new())
     };

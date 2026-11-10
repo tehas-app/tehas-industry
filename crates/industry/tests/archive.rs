@@ -9,13 +9,13 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use industry::analytics;
 use industry::archive::{self, FIRST_CURSOR, archive, check_dir};
 use industry::backend::Output;
 use industry::create::{Machine, Runner, quote};
+use testing::TestDir;
 
 /// The one shell escaper of the workspace, tested where it can be reached:
 /// adopt's steps and archive's export line are both built with it, and a
@@ -267,25 +267,8 @@ fn machine() -> Machine<'static> {
     }
 }
 
-/// A directory removed when the test ends.
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "industry-archive-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
+fn dir() -> TestDir {
+    TestDir::new("industry-archive")
 }
 
 /// A run into `dir`, with what it said. Named for what it does: `Fake::run`
@@ -382,12 +365,12 @@ fn put_cursor(dir: &Path, project: &str, text: &str) {
 fn the_archive_layout_has_one_owner() {
     let d = dir();
     assert_eq!(
-        archive::cursor_path(&d.0, "acme-web"),
-        d.0.join("history/acme-web/cursor")
+        archive::cursor_path(d.path(), "acme-web"),
+        d.path().join("history/acme-web/cursor")
     );
     assert_eq!(
-        archive::cycles_dir(&d.0, "acme-web"),
-        d.0.join("history/acme-web/cycles")
+        archive::cycles_dir(d.path(), "acme-web"),
+        d.path().join("history/acme-web/cycles")
     );
     // The names the copies go under, and the cursor beside them.
     assert_eq!(archive::CYCLES, "cycles");
@@ -400,8 +383,8 @@ fn a_name_that_is_not_a_factory_name_keeps_the_history_inside_the_archive() {
     // The command refuses such a name before it gets here; the helper still
     // composes nothing outside the archive (the same refusal as Scratch).
     assert_eq!(
-        archive::history_dir(&d.0, "../evil"),
-        d.0.join("history").join("-")
+        archive::history_dir(d.path(), "../evil"),
+        d.path().join("history").join("-")
     );
 }
 
@@ -421,29 +404,29 @@ fn a_cursor_is_three_groups_of_digits_or_nothing() {
 #[test]
 fn a_cursor_file_is_the_first_line_of_the_file() {
     let d = dir();
-    put_cursor(&d.0, "acme-web", "1731-4-9");
+    put_cursor(d.path(), "acme-web", "1731-4-9");
     let f = Fake::new();
     steps(&f, "/tmp/industry-archive.exp", "1731-5-1");
-    run_archive(&f, &d.0).unwrap();
+    run_archive(&f, d.path()).unwrap();
 
     let export = f.lines("tehas export").into_iter().next().unwrap();
     assert!(
         export.contains("--after '1731-4-9'"),
         "the run asked from the cursor's line: {export}"
     );
-    assert_eq!(cursor_file(&d.0, "acme-web").unwrap(), "1731-5-1");
+    assert_eq!(cursor_file(d.path(), "acme-web").unwrap(), "1731-5-1");
     // One line, so a reader of the archive takes the whole file as the cursor.
-    let text = std::fs::read_to_string(archive::cursor_path(&d.0, "acme-web")).unwrap();
+    let text = std::fs::read_to_string(archive::cursor_path(d.path(), "acme-web")).unwrap();
     assert_eq!(text, "1731-5-1\n");
 }
 
 #[test]
 fn no_cursor_file_starts_at_the_export_start() {
     let d = dir();
-    assert_eq!(cursor_file(&d.0, "acme-web"), None);
+    assert_eq!(cursor_file(d.path(), "acme-web"), None);
     let f = Fake::new();
     steps(&f, "/tmp/industry-archive.exp", "1-1-1");
-    run_archive(&f, &d.0).unwrap();
+    run_archive(&f, d.path()).unwrap();
 
     let export = f.lines("tehas export").into_iter().next().unwrap();
     assert!(
@@ -455,11 +438,11 @@ fn no_cursor_file_starts_at_the_export_start() {
 #[test]
 fn a_cursor_file_with_nothing_on_its_line_is_refused() {
     let d = dir();
-    put_cursor(&d.0, "acme-web", "");
+    put_cursor(d.path(), "acme-web", "");
     let f = Fake::new();
     steps(&f, "/tmp/industry-archive.exp", "1-1-1");
 
-    let e = run_archive(&f, &d.0).unwrap_err();
+    let e = run_archive(&f, d.path()).unwrap_err();
     assert!(e.contains("no cursor on its first line"), "{e}");
     assert!(
         !f.ran("mktemp"),
@@ -474,11 +457,11 @@ fn a_cursor_file_with_nothing_on_its_line_is_refused() {
 fn a_cursor_file_that_is_not_a_cursor_is_refused_by_name() {
     for bad in ["garbage", "1-1", "a-1-1", "0-1-1; rm -rf /"] {
         let d = dir();
-        put_cursor(&d.0, "acme-web", bad);
+        put_cursor(d.path(), "acme-web", bad);
         let f = Fake::new();
         steps(&f, "/tmp/industry-archive.exp", "1-1-1");
 
-        let e = run_archive(&f, &d.0).unwrap_err();
+        let e = run_archive(&f, d.path()).unwrap_err();
         assert!(e.contains("is not a cursor"), "{bad}: {e}");
         assert!(
             e.contains("history/acme-web/cursor"),
@@ -491,10 +474,10 @@ fn a_cursor_file_that_is_not_a_cursor_is_refused_by_name() {
 #[test]
 fn a_cursor_line_that_is_too_long_is_refused() {
     let d = dir();
-    put_cursor(&d.0, "acme-web", &"1".repeat(200));
+    put_cursor(d.path(), "acme-web", &"1".repeat(200));
     let f = Fake::new();
 
-    let e = run_archive(&f, &d.0).unwrap_err();
+    let e = run_archive(&f, d.path()).unwrap_err();
     assert!(e.contains("longer than"), "{e}");
     assert!(!f.ran("mktemp"), "{:?}", f.calls());
 }
@@ -504,14 +487,14 @@ fn writing_a_cursor_leaves_no_temporary_file_and_holds_only_its_cursor() {
     let d = dir();
     let f = Fake::new();
     steps(&f, "/tmp/industry-archive.one", "1-1-1");
-    run_archive(&f, &d.0).unwrap();
+    run_archive(&f, d.path()).unwrap();
     let f = Fake::new();
     steps(&f, "/tmp/industry-archive.two", "2-1-1");
-    run_archive(&f, &d.0).unwrap();
-    copied(&d.0);
+    run_archive(&f, d.path()).unwrap();
+    copied(d.path());
 
-    assert_eq!(cursor_file(&d.0, "acme-web").unwrap(), "2-1-1");
-    let mut left: Vec<String> = std::fs::read_dir(d.0.join("history/acme-web"))
+    assert_eq!(cursor_file(d.path(), "acme-web").unwrap(), "2-1-1");
+    let mut left: Vec<String> = std::fs::read_dir(d.path().join("history/acme-web"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
@@ -527,15 +510,16 @@ fn the_cursor_is_staged_under_a_name_of_its_own() {
     let d = dir();
     let f = Fake::new();
     steps(&f, "/tmp/industry-archive.exp", "1-1-1");
-    run_archive(&f, &d.0).unwrap();
+    run_archive(&f, d.path()).unwrap();
     // This is the test's own process, so the name is known: no bare
     // `cursor.tmp` is left, and no other name either.
-    let staged =
-        d.0.join("history/acme-web")
-            .join(format!("cursor.tmp.{}", process::id()));
-    assert!(staged.starts_with(d.0.join("history/acme-web")));
+    let staged = d
+        .path()
+        .join("history/acme-web")
+        .join(format!("cursor.tmp.{}", process::id()));
+    assert!(staged.starts_with(d.path().join("history/acme-web")));
     assert!(!staged.exists(), "the rename took it: {:?}", staged);
-    assert!(!d.0.join("history/acme-web/cursor.tmp").exists());
+    assert!(!d.path().join("history/acme-web/cursor.tmp").exists());
 }
 
 #[test]
@@ -544,16 +528,16 @@ fn the_archive_directories_are_not_readable_by_others() {
     // A directory opened as an example and then narrowed. Nothing is exec'd
     // from it, so there is no `ETXTBSY` here: the mode itself is what the
     // test reads back, and `write_exe` could not answer that question.
-    std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
     let f = Fake::new();
     steps(&f, "/tmp/industry-archive.exp", "1-1-1");
-    run_archive(&f, &d.0).unwrap();
+    run_archive(&f, d.path()).unwrap();
 
     let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    let history = d.0.join("history/acme-web");
+    let history = d.path().join("history/acme-web");
     assert_eq!(mode(&history), 0o750, "the copies are not world-readable");
     assert_eq!(
-        mode(&archive::cursor_path(&d.0, "acme-web")),
+        mode(&archive::cursor_path(d.path(), "acme-web")),
         0o600,
         "neither is the cursor"
     );
@@ -577,13 +561,13 @@ fn the_next_of_an_export_is_a_cursor_or_nothing() {
         let d = dir();
         let f = Fake::new();
         steps_plain(&f, "/tmp/industry-archive.exp", bad);
-        let e = match run_archive(&f, &d.0) {
+        let e = match run_archive(&f, d.path()) {
             Ok(()) => panic!("{bad}: the answer was accepted"),
             Err(e) => e,
         };
         assert!(e.contains("tehas export"), "{bad}: {e}");
         assert!(!f.ran("file pull"), "{bad}: {:?}", f.calls());
-        assert_eq!(cursor_file(&d.0, "acme-web"), None, "{bad}");
+        assert_eq!(cursor_file(d.path(), "acme-web"), None, "{bad}");
     }
 }
 
@@ -603,11 +587,11 @@ fn an_archive_that_is_not_there_is_refused_before_the_runner_is_asked() {
 #[test]
 fn one_run_of_a_project_holds_its_archive_lock() {
     let d = dir();
-    std::fs::create_dir_all(archive::history_dir(&d.0, "acme-web")).unwrap();
-    let held = industry::lock_as(&archive::history_dir(&d.0, "acme-web"), archive::LOCK)
+    std::fs::create_dir_all(archive::history_dir(d.path(), "acme-web")).unwrap();
+    let held = industry::lock_as(&archive::history_dir(d.path(), "acme-web"), archive::LOCK)
         .expect("the lock is free to start with");
 
-    match industry::lock_as(&archive::history_dir(&d.0, "acme-web"), archive::LOCK) {
+    match industry::lock_as(&archive::history_dir(d.path(), "acme-web"), archive::LOCK) {
         Err(industry::Locked::Held(path)) => {
             assert!(
                 path.ends_with("history/acme-web/archive.lock"),
@@ -622,7 +606,7 @@ fn one_run_of_a_project_holds_its_archive_lock() {
     }
     drop(held);
     assert!(
-        industry::lock_as(&archive::history_dir(&d.0, "acme-web"), archive::LOCK).is_ok(),
+        industry::lock_as(&archive::history_dir(d.path(), "acme-web"), archive::LOCK).is_ok(),
         "the lock is free again once the run ends"
     );
 }
@@ -630,7 +614,7 @@ fn one_run_of_a_project_holds_its_archive_lock() {
 #[test]
 fn an_archive_that_is_a_file_is_refused() {
     let d = dir();
-    let file = d.0.join("not-a-dir");
+    let file = d.path().join("not-a-dir");
     std::fs::write(&file, "x").unwrap();
     let e = check_dir(&file).unwrap_err();
     assert!(e.contains("not a directory"), "{e}");
@@ -644,7 +628,7 @@ fn the_cursor_moves_only_after_the_copy_has_arrived() {
     let f = Fake::new();
     steps(&f, "/tmp/industry-archive.abc", "41-2-3");
 
-    run_archive(&f, &d.0).unwrap();
+    run_archive(&f, d.path()).unwrap();
 
     let calls = f.calls();
     let at = |t: &str| {
@@ -660,12 +644,12 @@ fn the_cursor_moves_only_after_the_copy_has_arrived() {
     assert!(export < pull, "the copy follows the export: {calls:#?}");
     assert!(pull < rm, "the copy is removed after it: {calls:#?}");
     assert_eq!(
-        cursor_file(&d.0, "acme-web").unwrap(),
+        cursor_file(d.path(), "acme-web").unwrap(),
         "41-2-3",
         "the cursor is the export's next"
     );
     assert!(
-        std::fs::metadata(d.0.join("history/acme-web/cursor")).is_ok(),
+        std::fs::metadata(d.path().join("history/acme-web/cursor")).is_ok(),
         "the cursor is kept in the archive"
     );
 }
@@ -675,7 +659,7 @@ fn the_export_runs_as_the_factorys_user_outside_its_home() {
     let d = dir();
     let f = Fake::new();
     steps(&f, "/tmp/industry-archive.exp", "7-1-1");
-    run_archive(&f, &d.0).unwrap();
+    run_archive(&f, d.path()).unwrap();
 
     let export = f
         .lines("tehas export")
@@ -710,7 +694,7 @@ fn the_copy_lands_in_the_archive_by_factory() {
     let d = dir();
     let f = Fake::new();
     steps(&f, "/tmp/industry-archive.exp", "7-1-1");
-    run_archive(&f, &d.0).unwrap();
+    run_archive(&f, d.path()).unwrap();
 
     // The whole step: `timeout` bounds `incus`, so the line names the
     // wrapper, its two flags and then the pull, which is what it costs to
@@ -729,7 +713,7 @@ fn the_copy_lands_in_the_archive_by_factory() {
         "from the export's cycles: {pull}"
     );
     assert!(
-        pull.ends_with(&format!("{}/history/acme-web/cycles", d.0.display())),
+        pull.ends_with(&format!("{}/history/acme-web/cycles", d.path().display())),
         "into the factory's history: {pull}"
     );
     assert!(f.ran("file pull --recursive"), "{:?}", f.calls());
@@ -739,15 +723,15 @@ fn the_copy_lands_in_the_archive_by_factory() {
 #[test]
 fn a_failed_copy_leaves_the_cursor_as_it_was() {
     let d = dir();
-    put_cursor(&d.0, "acme-web", "10-1-1");
+    put_cursor(d.path(), "acme-web", "10-1-1");
     let f = Fake::new();
     steps(&f, "/tmp/industry-archive.exp", "99-1-1");
     f.refuse("file pull", "incus: no such file");
 
-    let e = run_archive(&f, &d.0).unwrap_err();
+    let e = run_archive(&f, d.path()).unwrap_err();
     assert!(e.contains("copy the cycles"), "{e}");
     assert_eq!(
-        cursor_file(&d.0, "acme-web").unwrap(),
+        cursor_file(d.path(), "acme-web").unwrap(),
         "10-1-1",
         "those cycles are copied again next time"
     );
@@ -763,14 +747,14 @@ fn a_failed_copy_leaves_the_cursor_as_it_was() {
 #[test]
 fn a_failed_export_leaves_the_cursor_and_removes_its_directory() {
     let d = dir();
-    put_cursor(&d.0, "acme-web", "10-1-1");
+    put_cursor(d.path(), "acme-web", "10-1-1");
     let f = Fake::new();
     mktemp_answers(&f, "/tmp/industry-archive.exp\n");
     f.refuse("tehas export", "tehas: no state database");
 
-    let e = run_archive(&f, &d.0).unwrap_err();
+    let e = run_archive(&f, d.path()).unwrap_err();
     assert!(e.contains("export the cycles"), "{e}");
-    assert_eq!(cursor_file(&d.0, "acme-web").unwrap(), "10-1-1");
+    assert_eq!(cursor_file(d.path(), "acme-web").unwrap(), "10-1-1");
     assert!(
         !f.ran("file pull"),
         "nothing is copied from a failed export: {:?}",
@@ -787,13 +771,13 @@ fn a_failed_export_leaves_the_cursor_and_removes_its_directory() {
 #[test]
 fn an_export_with_nothing_new_keeps_the_cursor() {
     let d = dir();
-    put_cursor(&d.0, "acme-web", "10-1-1");
+    put_cursor(d.path(), "acme-web", "10-1-1");
     let f = Fake::new();
     steps_plain(&f, "/tmp/industry-archive.exp", r#"{"cycles":0}"#);
 
-    run_archive(&f, &d.0).unwrap();
+    run_archive(&f, d.path()).unwrap();
 
-    assert_eq!(cursor_file(&d.0, "acme-web").unwrap(), "10-1-1");
+    assert_eq!(cursor_file(d.path(), "acme-web").unwrap(), "10-1-1");
     assert!(
         f.said().iter().any(|l| l.contains("the cursor stays")),
         "{:?}",
@@ -808,24 +792,24 @@ fn no_cursor_file_sends_the_start_of_the_history() {
     let d = dir();
     let f = Fake::new();
     steps(&f, "/tmp/industry-archive.exp", "1-1-1");
-    run_archive(&f, &d.0).unwrap();
+    run_archive(&f, d.path()).unwrap();
 
     let export = f.lines("tehas export").into_iter().next().unwrap();
     assert!(export.contains("--after '0-1-1'"), "{export}");
-    assert_eq!(cursor_file(&d.0, "acme-web").unwrap(), "1-1-1");
+    assert_eq!(cursor_file(d.path(), "acme-web").unwrap(), "1-1-1");
 }
 
 #[test]
 fn a_second_run_asks_for_only_what_the_cursor_misses() {
     let d = dir();
-    put_cursor(&d.0, "acme-web", "20-3-2");
+    put_cursor(d.path(), "acme-web", "20-3-2");
     let f = Fake::new();
     steps(&f, "/tmp/industry-archive.exp", "35-1-1");
-    run_archive(&f, &d.0).unwrap();
+    run_archive(&f, d.path()).unwrap();
 
     let export = f.lines("tehas export").into_iter().next().unwrap();
     assert!(export.contains("--after '20-3-2'"), "{export}");
-    assert_eq!(cursor_file(&d.0, "acme-web").unwrap(), "35-1-1");
+    assert_eq!(cursor_file(d.path(), "acme-web").unwrap(), "35-1-1");
 }
 
 #[test]
@@ -834,10 +818,10 @@ fn a_machine_that_is_not_up_is_said_before_the_archive_is_written() {
     let f = Fake::new();
     f.no_machine();
 
-    let e = run_archive(&f, &d.0).unwrap_err();
+    let e = run_archive(&f, d.path()).unwrap_err();
     assert!(e.contains("no running machine"), "{e}");
     assert!(
-        !std::fs::metadata(d.0.join("history")).is_ok(),
+        !std::fs::metadata(d.path().join("history")).is_ok(),
         "the archive is not made ready for a machine that is not there"
     );
 }
@@ -851,10 +835,14 @@ fn a_directory_that_mktemp_cannot_name_stops_the_run() {
         "mktemp: No space left on device",
     );
 
-    let e = run_archive(&f, &d.0).unwrap_err();
+    let e = run_archive(&f, d.path()).unwrap_err();
     assert!(e.contains("make a directory for the export"), "{e}");
     assert!(!f.ran("file pull"), "{:?}", f.calls());
-    assert_eq!(cursor_file(&d.0, "acme-web"), None, "no cursor is written");
+    assert_eq!(
+        cursor_file(d.path(), "acme-web"),
+        None,
+        "no cursor is written"
+    );
 }
 
 /// What `mktemp` prints becomes the argument of an `rm -rf` run as the
@@ -877,7 +865,7 @@ fn an_answer_of_mktemp_that_is_not_its_own_name_stops_the_run() {
         mktemp_answers(&f, answer);
         f.as_user_answer(&["bash", "-c"], exported(1, "1-1-1"));
 
-        let e = match run_archive(&f, &d.0) {
+        let e = match run_archive(&f, d.path()) {
             Ok(()) => panic!("{why}: the answer was accepted"),
             Err(e) => e,
         };
@@ -888,7 +876,7 @@ fn an_answer_of_mktemp_that_is_not_its_own_name_stops_the_run() {
             "{why}: nothing is removed: {:?}",
             f.calls()
         );
-        assert_eq!(cursor_file(&d.0, "acme-web"), None, "{why}");
+        assert_eq!(cursor_file(d.path(), "acme-web"), None, "{why}");
     }
 }
 
@@ -902,7 +890,7 @@ fn the_export_directory_mktemp_named_is_the_one_used_and_removed() {
     f.as_user_answer(&["bash", "-c"], exported(1, "1-1-1"));
     no_analytics(&f);
 
-    run_archive(&f, &d.0).unwrap();
+    run_archive(&f, d.path()).unwrap();
     assert!(
         f.ran("file pull --recursive acme-web/tmp/industry-archive.AbCdEfGh/cycles"),
         "{:?}",
@@ -921,14 +909,18 @@ fn an_answer_that_is_not_json_stops_the_run_before_the_copy() {
     let f = Fake::new();
     steps_plain(&f, "/tmp/industry-archive.exp", "tehas: written 3 cycles\n");
 
-    let e = run_archive(&f, &d.0).unwrap_err();
+    let e = run_archive(&f, d.path()).unwrap_err();
     assert!(e.contains("tehas export"), "{e}");
     assert!(
         !f.ran("file pull"),
         "nothing is copied on an answer that cannot be read: {:?}",
         f.calls()
     );
-    assert_eq!(cursor_file(&d.0, "acme-web"), None, "no cursor is written");
+    assert_eq!(
+        cursor_file(d.path(), "acme-web"),
+        None,
+        "no cursor is written"
+    );
 }
 
 /// A leftover of the removal is worth saying and not failing: the copy is
@@ -943,8 +935,8 @@ fn a_temporary_directory_left_on_the_machine_is_said_and_not_fatal() {
         "rm: Permission denied",
     );
 
-    run_archive(&f, &d.0).unwrap();
-    assert_eq!(cursor_file(&d.0, "acme-web").unwrap(), "8-1-1");
+    run_archive(&f, d.path()).unwrap();
+    assert_eq!(cursor_file(d.path(), "acme-web").unwrap(), "8-1-1");
     assert!(
         f.said()
             .iter()
@@ -959,7 +951,7 @@ fn the_export_is_asked_and_not_run_to_the_terminal() {
     let d = dir();
     let f = Fake::new();
     steps(&f, "/tmp/industry-archive.exp", "8-1-1");
-    run_archive(&f, &d.0).unwrap();
+    run_archive(&f, d.path()).unwrap();
 
     // The export is asked for its answer, so its line is recorded as a quiet
     // call; the copy's steps are the ones run_steps reports.
@@ -1022,7 +1014,7 @@ fn the_analytics_are_fetched_into_pending_after_the_export() {
     let d = dir();
     let f = Fake::new();
     analytics_steps(&f, "/tmp/industry-archive.exp");
-    run_archive(&f, &d.0).unwrap();
+    run_archive(&f, d.path()).unwrap();
 
     let calls = f.calls();
     let at = |t: &str| {
@@ -1052,17 +1044,17 @@ fn the_analytics_are_fetched_into_pending_after_the_export() {
 
     let name = "acme-web-1792800000.db";
     assert_eq!(analytics::pending_name("acme-web", NOW), name);
-    let copy = analytics::pending_dir(&d.0).join(name);
+    let copy = analytics::pending_dir(d.path()).join(name);
     assert!(copy.is_file(), "the copy waits in the archive");
     assert!(
-        !analytics::pending_dir(&d.0)
+        !analytics::pending_dir(d.path())
             .join(format!("{name}.part"))
             .exists(),
         "no partial copy is left"
     );
-    let state = analytics::read_state(&d.0, "acme-web").unwrap();
+    let state = analytics::read_state(d.path(), "acme-web").unwrap();
     assert_eq!(state.fetched, Some(NOW));
-    assert_eq!(cursor_file(&d.0, "acme-web").unwrap(), "5-1-1");
+    assert_eq!(cursor_file(d.path(), "acme-web").unwrap(), "5-1-1");
     // No warehouse: nothing is posted and that is said.
     assert!(!f.ran("curl"), "{calls:#?}");
     assert!(
@@ -1079,11 +1071,11 @@ fn a_factory_without_the_analytics_feature_is_skipped() {
     let d = dir();
     let f = Fake::new();
     steps(&f, "/tmp/industry-archive.exp", "5-1-1");
-    run_archive(&f, &d.0).unwrap();
+    run_archive(&f, d.path()).unwrap();
     assert!(!f.ran("analytics export"), "{:?}", f.calls());
-    assert!(analytics::pending(&d.0, "acme-web").unwrap().is_empty());
+    assert!(analytics::pending(d.path(), "acme-web").unwrap().is_empty());
     assert_eq!(
-        analytics::read_state(&d.0, "acme-web").unwrap().fetched,
+        analytics::read_state(d.path(), "acme-web").unwrap().fetched,
         None
     );
 }
@@ -1094,13 +1086,13 @@ fn analytics_switched_off_is_not_a_failure() {
     let f = Fake::new();
     analytics_steps(&f, "/tmp/industry-archive.exp");
     f.containing("tehas analytics export", out(69, "", "analytics: off"));
-    run_archive(&f, &d.0).unwrap();
+    run_archive(&f, d.path()).unwrap();
     assert!(
         !f.ran("analytics.db /"),
         "nothing is pulled: {:?}",
         f.calls()
     );
-    assert!(analytics::pending(&d.0, "acme-web").unwrap().is_empty());
+    assert!(analytics::pending(d.path(), "acme-web").unwrap().is_empty());
     assert!(f.said().iter().any(|l| l.contains("off on the factory")));
 }
 
@@ -1112,9 +1104,9 @@ fn a_failed_analytics_export_fails_the_run_after_the_cursor_moves() {
     let f = Fake::new();
     analytics_steps(&f, "/tmp/industry-archive.exp");
     f.containing("tehas analytics export", out(1, "", "disk full"));
-    let e = run_archive(&f, &d.0).unwrap_err();
+    let e = run_archive(&f, d.path()).unwrap_err();
     assert!(e.contains("export the analytics: exit 1: disk full"), "{e}");
-    assert_eq!(cursor_file(&d.0, "acme-web").unwrap(), "5-1-1");
+    assert_eq!(cursor_file(d.path(), "acme-web").unwrap(), "5-1-1");
     assert!(f.removed("/tmp/industry-archive.exp"), "{:?}", f.calls());
 }
 
@@ -1124,7 +1116,7 @@ fn a_tehas_api_that_does_not_answer_fails_the_run() {
     let f = Fake::new();
     analytics_steps(&f, "/tmp/industry-archive.exp");
     f.containing("tehas api --json", out(0, "not json", ""));
-    let e = run_archive(&f, &d.0).unwrap_err();
+    let e = run_archive(&f, d.path()).unwrap_err();
     assert!(e.contains("tehas api printed no answer"), "{e}");
     assert!(!f.ran("analytics export"), "{:?}", f.calls());
 }
@@ -1135,14 +1127,14 @@ fn a_failed_analytics_pull_leaves_no_copy() {
     let f = Fake::new();
     analytics_steps(&f, "/tmp/industry-archive.exp");
     f.refuse("analytics.db /", "incus: no such file");
-    let e = run_archive(&f, &d.0).unwrap_err();
+    let e = run_archive(&f, d.path()).unwrap_err();
     assert!(e.contains("copy the analytics"), "{e}");
-    let left: Vec<_> = std::fs::read_dir(analytics::pending_dir(&d.0))
+    let left: Vec<_> = std::fs::read_dir(analytics::pending_dir(d.path()))
         .unwrap()
         .collect();
     assert!(left.is_empty(), "{left:?}");
     assert_eq!(
-        analytics::read_state(&d.0, "acme-web").unwrap().fetched,
+        analytics::read_state(d.path(), "acme-web").unwrap().fetched,
         None
     );
 }
@@ -1156,7 +1148,7 @@ fn a_post_waits_as_long_as_curl_does_not_the_bound_on_a_question() {
     let f = Fake::new();
     analytics_steps(&f, "/tmp/industry-archive.exp");
     f.containing("curl", warehouse(200, "{}"));
-    run_archive_at(&f, &d.0, NOW, Some(&post())).unwrap();
+    run_archive_at(&f, d.path(), NOW, Some(&post())).unwrap();
 
     let posts = f.lines("curl");
     assert_eq!(posts.len(), 1, "{posts:#?}");
@@ -1180,12 +1172,12 @@ fn a_post_waits_as_long_as_curl_does_not_the_bound_on_a_question() {
 #[test]
 fn waiting_copies_are_posted_oldest_first_and_deleted_on_200() {
     let d = dir();
-    let older = waiting(&d.0, "acme-web", 1_792_000_000);
-    let old = waiting(&d.0, "acme-web", 1_792_400_000);
+    let older = waiting(d.path(), "acme-web", 1_792_000_000);
+    let old = waiting(d.path(), "acme-web", 1_792_400_000);
     let f = Fake::new();
     analytics_steps(&f, "/tmp/industry-archive.exp");
     f.containing("curl", warehouse(200, r#"{"runs":42}"#));
-    run_archive_at(&f, &d.0, NOW, Some(&post())).unwrap();
+    run_archive_at(&f, d.path(), NOW, Some(&post())).unwrap();
 
     let posts = f.lines("curl");
     assert_eq!(posts.len(), 3, "{posts:#?}");
@@ -1204,7 +1196,7 @@ fn waiting_copies_are_posted_oldest_first_and_deleted_on_200() {
         assert!(p.contains("Content-Type: application/octet-stream"), "{p}");
     }
     assert!(!older.exists() && !old.exists());
-    assert!(analytics::pending(&d.0, "acme-web").unwrap().is_empty());
+    assert!(analytics::pending(d.path(), "acme-web").unwrap().is_empty());
 
     let stdin = f.stdin.borrow();
     assert!(
@@ -1223,7 +1215,7 @@ fn waiting_copies_are_posted_oldest_first_and_deleted_on_200() {
 #[test]
 fn a_refused_copy_stays_with_the_warehouses_reason_and_the_rest_go() {
     let d = dir();
-    let bad = waiting(&d.0, "acme-web", 1_792_000_000);
+    let bad = waiting(d.path(), "acme-web", 1_792_000_000);
     let f = Fake::new();
     analytics_steps(&f, "/tmp/industry-archive.exp");
     f.containing("curl", warehouse(200, "{}"));
@@ -1231,12 +1223,12 @@ fn a_refused_copy_stays_with_the_warehouses_reason_and_the_rest_go() {
         "acme-web-1792000000.db",
         warehouse(422, "unknown schema version 9\nmore"),
     );
-    run_archive_at(&f, &d.0, NOW, Some(&post())).unwrap();
+    run_archive_at(&f, d.path(), NOW, Some(&post())).unwrap();
 
     assert!(bad.exists(), "the refused copy stays");
-    let left = analytics::pending(&d.0, "acme-web").unwrap();
+    let left = analytics::pending(d.path(), "acme-web").unwrap();
     assert_eq!(left.len(), 1, "the new copy went: {left:?}");
-    let state = analytics::read_state(&d.0, "acme-web").unwrap();
+    let state = analytics::read_state(d.path(), "acme-web").unwrap();
     assert_eq!(
         state.refused,
         Some(analytics::Refusal {
@@ -1244,7 +1236,7 @@ fn a_refused_copy_stays_with_the_warehouses_reason_and_the_rest_go() {
             reason: "422: unknown schema version 9".to_owned(),
         })
     );
-    let note = analytics::read_note(&d.0, "acme-web", true, NOW).unwrap();
+    let note = analytics::read_note(d.path(), "acme-web", true, NOW).unwrap();
     assert!(
         note.contains(
             "the warehouse refused acme-web-1792000000.db: 422: unknown schema version 9"
@@ -1257,11 +1249,11 @@ fn a_refused_copy_stays_with_the_warehouses_reason_and_the_rest_go() {
 #[test]
 fn a_warehouse_that_is_down_leaves_the_copies_waiting() {
     let d = dir();
-    waiting(&d.0, "acme-web", 1_792_000_000);
+    waiting(d.path(), "acme-web", 1_792_000_000);
     let f = Fake::new();
     analytics_steps(&f, "/tmp/industry-archive.exp");
     f.containing("curl", out(7, "", "curl: (7) Failed to connect"));
-    run_archive_at(&f, &d.0, NOW, Some(&post())).unwrap();
+    run_archive_at(&f, d.path(), NOW, Some(&post())).unwrap();
 
     assert_eq!(
         f.lines("curl").len(),
@@ -1269,7 +1261,7 @@ fn a_warehouse_that_is_down_leaves_the_copies_waiting() {
         "it stops at the first: {:?}",
         f.calls()
     );
-    assert_eq!(analytics::pending(&d.0, "acme-web").unwrap().len(), 2);
+    assert_eq!(analytics::pending(d.path(), "acme-web").unwrap().len(), 2);
     assert!(
         f.said()
             .iter()
@@ -1278,7 +1270,7 @@ fn a_warehouse_that_is_down_leaves_the_copies_waiting() {
         f.said()
     );
     assert_eq!(
-        analytics::read_state(&d.0, "acme-web").unwrap().refused,
+        analytics::read_state(d.path(), "acme-web").unwrap().refused,
         None
     );
 }
@@ -1287,8 +1279,8 @@ fn a_warehouse_that_is_down_leaves_the_copies_waiting() {
 #[test]
 fn other_files_in_pending_are_left_alone() {
     let d = dir();
-    let other = waiting(&d.0, "acme-site", 1_792_000_000);
-    let pending = analytics::pending_dir(&d.0);
+    let other = waiting(d.path(), "acme-site", 1_792_000_000);
+    let pending = analytics::pending_dir(d.path());
     let junk = [
         "acme-web-123.db",
         "acme-web-1792000000.db.part",
@@ -1301,7 +1293,7 @@ fn other_files_in_pending_are_left_alone() {
     let f = Fake::new();
     steps(&f, "/tmp/industry-archive.exp", "5-1-1");
     f.containing("curl", warehouse(200, "{}"));
-    run_archive_at(&f, &d.0, NOW, Some(&post())).unwrap();
+    run_archive_at(&f, d.path(), NOW, Some(&post())).unwrap();
     assert!(!f.ran("curl"), "{:?}", f.calls());
     assert!(other.exists());
     for j in junk {
@@ -1434,7 +1426,7 @@ fn secrets(d: &Path, text: &str, mode: u32) -> PathBuf {
 fn the_key_comes_from_industrys_secrets() {
     let d = dir();
     let s = secrets(
-        &d.0,
+        d.path(),
         &format!("OTHER=1\n{}={KEY}\n", analytics::KEY_ENV),
         0o600,
     );
@@ -1445,10 +1437,10 @@ fn the_key_comes_from_industrys_secrets() {
 fn a_missing_or_open_key_is_refused_without_its_value() {
     let d = dir();
     assert!(analytics::key(None).unwrap_err().contains("--secrets"));
-    let s = secrets(&d.0, "OTHER=1\n", 0o600);
+    let s = secrets(d.path(), "OTHER=1\n", 0o600);
     let e = analytics::key(Some(&s)).unwrap_err();
     assert!(e.contains("has no INDUSTRY_WAREHOUSE_ARCHIVE_KEY"), "{e}");
-    let s = secrets(&d.0, &format!("{}={KEY}\n", analytics::KEY_ENV), 0o644);
+    let s = secrets(d.path(), &format!("{}={KEY}\n", analytics::KEY_ENV), 0o644);
     let e = analytics::key(Some(&s)).unwrap_err();
     assert!(e.contains("readable by others"), "{e}");
     assert!(!e.contains(KEY), "{e}");

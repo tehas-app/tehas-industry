@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use common::Host;
 use fleet::pull_request::{PullError, PullOutcome, body, open_pull_request};
 use fleet::push::MovedFactory;
+use testing::TestDir;
 
 const REPO: &str = "tehas/settings";
 const BASE: &str = "main";
@@ -222,29 +223,11 @@ fn gh_without_a_credential_exits_78() {
     assert!(text.contains(BRANCH) && text.contains(REPO), "{text}");
 }
 
-/// A scratch directory of this process, empty before and after.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(name: &str) -> Scratch {
-        let dir = std::env::temp_dir().join(format!("fleet-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        Scratch(dir)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn the_token_is_in_no_call_env_stdin_or_file() {
     // gh holds its own credential and the run is handed none, so nothing
     // the run records may hold one.
-    let scratch = Scratch::new("pull-request-token");
+    let scratch = TestDir::new("fleet-pull-request-token");
     let h = github();
     open(&h, BRANCH, &rollout()).unwrap();
     for c in h.calls.borrow().iter() {
@@ -269,7 +252,7 @@ fn the_token_is_in_no_call_env_stdin_or_file() {
         }
     }
     // The function takes no path, so the run writes no file at all.
-    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&scratch).unwrap().count(), 0);
 }
 
 fn sources() -> Vec<(PathBuf, String)> {

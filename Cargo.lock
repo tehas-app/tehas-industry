@@ -936,6 +936,7 @@ dependencies = [
  "chrono",
  "serde",
  "serde_json",
+ "testing",
 ]
 
 [[package]]
@@ -1647,6 +1648,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "testing",
  "tokio",
 ]
 

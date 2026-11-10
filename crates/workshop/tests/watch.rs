@@ -1,12 +1,11 @@
 use std::path::PathBuf;
-use std::process;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use queue::ticket::{Source, Ticket};
 use serde_json::{Value, json};
 use settings::Tickets;
+use testing::TestDir;
 use tokio::sync::broadcast;
 use workshop::achievements;
 use workshop::github::Gh;
@@ -31,24 +30,8 @@ const FACTORY: &str = "acme-web";
 /// `acme-workshop`.
 const APP_LOGIN: &str = "acme-workshop[bot]";
 
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "chat-watch-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
+fn dir() -> TestDir {
+    TestDir::new("chat-watch")
 }
 
 #[derive(Default)]
@@ -61,7 +44,7 @@ impl Sink for Double {
 }
 
 struct Setup {
-    _dir: Dir,
+    _dir: TestDir,
     store: Arc<Store>,
     app: Arc<App>,
     session: Arc<Double>,
@@ -121,7 +104,7 @@ fn setup(script: fake_mcp::Script) -> Setup {
 /// issues query.
 fn setup_with(script: fake_mcp::Script, closed: Option<Vec<Value>>) -> Setup {
     let d = dir();
-    let store = Arc::new(Store::open(&d.0.join("chat.db")).unwrap());
+    let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(64);
     let session = Arc::new(Double::default());
     let sink: Arc<dyn Sink> = session.clone();
@@ -824,7 +807,7 @@ async fn a_good_answer_of_one_pass_stays_when_the_next_fails() {
 /// at `db` so a test can open a second one.
 fn setup_queue(tickets: Tickets, db: Option<PathBuf>) -> Setup {
     let d = dir();
-    let path = db.unwrap_or_else(|| d.0.join("chat.db"));
+    let path = db.unwrap_or_else(|| d.path().join("chat.db"));
     let store = Arc::new(Store::open(&path).unwrap());
     let (notify, _) = broadcast::channel(64);
     let session = Arc::new(Double::default());
@@ -927,7 +910,7 @@ async fn a_lost_store_is_rebuilt_from_github() {
 
     // A new store, as after the old one was lost: one sync rebuilds it.
     let lost = dir();
-    let again = setup_queue(Tickets::Managed, Some(lost.0.join("chat.db")));
+    let again = setup_queue(Tickets::Managed, Some(lost.path().join("chat.db")));
     queue_pass(&again).await;
     let rebuilt = again.store.tickets(FACTORY).unwrap();
     assert_eq!(rebuilt, first);
