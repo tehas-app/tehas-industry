@@ -222,15 +222,14 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   secrets as root's files of mode 640 that it reads through
                   its group, INDUSTRY_WIZARD_KEY in a file only root reads for
                   its unit's environment, and its unit; then Caddy's names.
-                  On every run, as each factory's user, tehas panel set
-                  ticket --label \"New ticket\" where [workshop] wizard is on
-                  for it, and tehas panel clear ticket where it is off. With
-                  it off everywhere the container is turned off. Settings or
+                  \"New ticket\" reaches each dashboard where [workshop]
+                  wizard is on through the host bridge, so no factory is
+                  touched; a factory the running workshop does not serve the
+                  wizard for yet is named and makes the exit 1. With it off
+                  everywhere the container is turned off. Settings or
                   secrets it needs missing or malformed exit 78 before any
-                  machine is touched, a missing program exits 1. A factory
-                  whose tehas has no panels is named and skipped; one that
-                  cannot be asked, or whose panel fails, is named and makes
-                  the exit 1 once the others are done. Safe to run again
+                  machine is touched, a missing program exits 1. Safe to run
+                  again
   engineer scores per factory and rubric, from the engineer's store
                   (--engineer), the pass rate and mean score of each week's
                   checked scores, with the disputed and unscored counted
