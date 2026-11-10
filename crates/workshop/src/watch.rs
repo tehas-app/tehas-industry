@@ -390,8 +390,10 @@ impl Floor for GateFloor {
 }
 
 /// Industry's status once, as the gate prints it.
-pub async fn status_once(gate: &Gate) -> Result<Value, String> {
-    ask(gate, &["status", "--json"]).await
+pub async fn status_once(gate: &Gate) -> Result<wire::status::Snapshot, String> {
+    let v = ask(gate, &["status", "--json"]).await?;
+    serde_json::from_value(v)
+        .map_err(|_| "the gate's status is not a status the workshop reads".to_owned())
 }
 
 /// The token use of one factory, as the gate prints it: `usage --json
@@ -399,8 +401,10 @@ pub async fn status_once(gate: &Gate) -> Result<Value, String> {
 /// the verb answers for one factory's settings only, so the gate cannot print
 /// a factory the caller was not asking about. An older gate refuses the form,
 /// which is a failed read like any other.
-pub async fn usage_once(gate: &Gate, factory: &str) -> Result<Value, String> {
-    ask(gate, &["usage", "--json", factory]).await
+pub async fn usage_once(gate: &Gate, factory: &str) -> Result<wire::usage::Answer, String> {
+    let v = ask(gate, &["usage", "--json", factory]).await?;
+    serde_json::from_value(v)
+        .map_err(|_| "the gate's usage is not an answer the workshop reads".to_owned())
 }
 
 /// The exit codes of the gate's `factory history <p>`: 1 when the factory
@@ -529,9 +533,7 @@ async fn live_once(app: &App, gate: &Gate) -> Result<Option<i32>, String> {
         .map_err(|e| format!("the gate's live stream: {e}"))?
     {
         let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
-        let v: Value = serde_json::from_str(&line)
-            .map_err(|_| "a line of the gate's live stream is not JSON".to_owned())?;
-        app.set_live(&v, at)?;
+        app.set_live(&line, at)?;
     }
     let status = child.wait().await.map_err(|e| e.to_string())?;
     Ok((!status.success()).then(|| status.code().unwrap_or(-1)))

@@ -25,6 +25,14 @@ fn now() -> i64 {
     at(NOW)
 }
 
+/// The start of a run that worked `seconds` up to [`NOW`].
+fn started(seconds: i64) -> String {
+    chrono::DateTime::from_timestamp(now() - seconds, 0)
+        .unwrap()
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string()
+}
+
 fn fixture() -> Value {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/achievements-panel.json");
@@ -66,7 +74,9 @@ fn reads_from(f: &Value) -> Reads {
         }
     });
     let tokens = object(&f["tokens"], |v| {
-        achievements::read_tokens(v).expect("the fixture's by_issue reads")
+        achievements::read_tokens(
+            &serde_json::from_value(v.clone()).expect("the fixture's by_issue reads"),
+        )
     });
     Reads {
         issues,
@@ -74,6 +84,12 @@ fn reads_from(f: &Value) -> Reads {
         tokens,
         at: at(f["now"].as_str().unwrap()),
     }
+}
+
+/// `runs` as one factory's read of its history, leaked so a test's map can
+/// hold it for as long as it likes.
+fn leaked(runs: &[Value]) -> &'static Lines {
+    Box::leak(Box::new(Lines::read(runs.to_vec(), false)))
 }
 
 fn object<T>(v: &Value, f: impl Fn(&Value) -> T) -> BTreeMap<String, T> {
@@ -95,7 +111,7 @@ fn fixture_cards() -> Cards {
     let lines: BTreeMap<String, achievements::History> = answered
         .iter()
         .filter(|(f, _)| fixture()["lines"][f.as_str()].is_array())
-        .map(|(f, runs)| (f.clone(), Some(runs.as_slice()) as achievements::History))
+        .map(|(f, runs)| (f.clone(), Some(leaked(runs)) as achievements::History))
         .collect();
     achievements::cards(&issues, &lines, &tokens, at)
 }
@@ -125,7 +141,6 @@ fn landing(cards: &Cards, kept: &Kept) -> String {
     achievements::section(&Panel::Read {
         cards,
         kept,
-        tokens_failed: &BTreeMap::new(),
         links: TicketLinks {
             landing: None,
             repos: &repos,
@@ -141,7 +156,6 @@ fn factory_page(cards: &Cards, kept: &Kept, name: &str) -> String {
     achievements::section(&Panel::Read {
         cards,
         kept,
-        tokens_failed: &BTreeMap::new(),
         links: TicketLinks {
             landing: None,
             repos: &BTreeMap::new(),
@@ -181,7 +195,7 @@ fn drawn_with(v: &Value) -> String {
     let lines: BTreeMap<String, achievements::History> = answered
         .iter()
         .filter(|(f, _)| v["lines"][f.as_str()].is_array())
-        .map(|(f, runs)| (f.clone(), Some(runs.as_slice()) as achievements::History))
+        .map(|(f, runs)| (f.clone(), Some(leaked(runs)) as achievements::History))
         .collect();
     let cards = achievements::cards(&issues, &lines, &tokens, at);
     let mut kept = Kept::default();
@@ -426,7 +440,6 @@ fn a_factory_the_page_has_never_read_says_so() {
     let html = achievements::section(&Panel::Read {
         cards: &cards,
         kept: &kept,
-        tokens_failed: &BTreeMap::new(),
         links: TicketLinks {
             landing: None,
             repos: &repos,
@@ -899,7 +912,7 @@ fn the_all_tab_adds_cycles_and_not_rounded_percents() {
         .collect();
     for (f, runs) in [WEB, API].iter().zip(store.iter()) {
         issues.insert(f.to_string(), vec![closed(1)]);
-        lines.insert(f.to_string(), Some(&runs[..]));
+        lines.insert(f.to_string(), Some(leaked(&runs[..])));
     }
     let cards = achievements::cards(&issues, &lines, &BTreeMap::new(), now());
     for h in &cards.heads[1..] {
@@ -910,7 +923,7 @@ fn the_all_tab_adds_cycles_and_not_rounded_percents() {
 
 /// A cycle that ended in the window with `outcome`, long enough to be a try.
 fn run_with(issue: u64, outcome: &str) -> Value {
-    json!({"kind": "work", "issue": issue, "seconds": 3_600, "outcome": outcome, "ended": NOW})
+    json!({"kind": "work", "issue": issue, "started": started(3_600), "outcome": outcome, "ended": NOW})
 }
 
 #[test]
@@ -1185,7 +1198,7 @@ fn a_cycle_that_never_started_is_no_hours_and_no_rate() {
             run(1, 3_600),
             // No `ended`: the gate is still running it, or it died before it
             // said. Either way it is not a try, and its 9 000 s are not hours.
-            json!({"kind": "work", "issue": 1, "seconds": 9_000}),
+            json!({"kind": "work", "issue": 1, "started": started(9_000)}),
         ],
     );
     let c = cards.tickets.iter().find(|c| c.issue == 1).expect("a card");
@@ -1204,7 +1217,7 @@ fn a_run_that_names_no_kind_is_no_hours_but_the_head_says_so() {
             run(1, 3_600),
             // A flow the panel has no list for: it names itself, it ended, and
             // its hours cannot be guessed at.
-            json!({"kind": "sync", "issue": 1, "seconds": 9_000, "ended": NOW}),
+            json!({"kind": "sync", "issue": 1, "started": started(9_000), "ended": NOW}),
         ],
     );
     let c = cards.tickets.iter().find(|c| c.issue == 1).expect("a card");
@@ -1220,17 +1233,17 @@ fn a_park_that_names_no_reason_is_not_a_wait_on_a_merge() {
     for (what, line) in [
         (
             "a flag with no reason",
-            json!({"kind": "work", "issue": 1, "seconds": 3_600, "ended": NOW,
+            json!({"kind": "work", "issue": 1, "started": started(3_600), "ended": NOW,
                     "parked": true}),
         ),
         (
             "an outcome of parked with no reason",
-            json!({"kind": "work", "issue": 1, "seconds": 3_600, "ended": NOW,
+            json!({"kind": "work", "issue": 1, "started": started(3_600), "ended": NOW,
                     "outcome": "parked"}),
         ),
         (
             "an empty reason",
-            json!({"kind": "work", "issue": 1, "seconds": 3_600, "ended": NOW,
+            json!({"kind": "work", "issue": 1, "started": started(3_600), "ended": NOW,
                     "parked": true, "parkReason": ""}),
         ),
     ] {
@@ -1494,7 +1507,6 @@ fn landed_with_repo(repo: &str) -> String {
     achievements::section(&Panel::Read {
         cards: &cards,
         kept: &Kept::default(),
-        tokens_failed: &BTreeMap::new(),
         links: TicketLinks {
             landing: None,
             repos: &repos,
@@ -1511,7 +1523,9 @@ fn a_ticket_below_six_minutes_shows_no_rate() {
     // the diff is real, and only the six active minutes are missing.
     let cards = built(
         vec![closed_with_pr(1, 40, 0)],
-        vec![json!({"kind": "work", "issue": 1, "seconds": 60, "outcome": "closed", "ended": NOW})],
+        vec![
+            json!({"kind": "work", "issue": 1, "started": started(60), "outcome": "closed", "ended": NOW}),
+        ],
     );
     let c = cards.tickets.iter().find(|c| c.issue == 1).expect("a card");
     assert_eq!(c.throughput, None, "no rate below six active minutes");
@@ -1523,7 +1537,7 @@ fn built(issues: Vec<Value>, runs: Vec<Value>) -> Cards {
     let mut by = BTreeMap::new();
     by.insert(WEB.to_owned(), issues);
     let mut lines = BTreeMap::new();
-    lines.insert(WEB.to_owned(), Some(&runs[..]));
+    lines.insert(WEB.to_owned(), Some(leaked(&runs[..])));
     achievements::cards(&by, &lines, &BTreeMap::new(), now())
 }
 
@@ -1533,7 +1547,7 @@ fn one_run(n: u64) -> Vec<Value> {
 
 /// A cycle that ended, and worked `s` seconds of the window.
 fn run(n: u64, s: i64) -> Value {
-    json!({"kind": "work", "issue": n, "seconds": s, "outcome": "closed", "ended": NOW})
+    json!({"kind": "work", "issue": n, "started": started(s), "outcome": "closed", "ended": NOW})
 }
 
 #[test]
@@ -1543,7 +1557,6 @@ fn with_the_landing_site_known_the_title_links_to_the_ticket_page() {
     let html = achievements::section(&Panel::Read {
         cards: &cards,
         kept: &Kept::default(),
-        tokens_failed: &BTreeMap::new(),
         links: TicketLinks {
             landing: Some("https://industry.example.org/"),
             repos: &repos,

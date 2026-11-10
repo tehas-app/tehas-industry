@@ -1,0 +1,16 @@
+[package]
+name = "wire"
+version = "0.1.0"
+description = "The JSON industry prints for its workshop: industry status --json, usage --json and live --json"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+factory-api = { path = "../factory-api" }
+queue = { path = "../queue" }
+serde = { version = "1", features = ["derive"] }
+
+[lints]
+workspace = true
