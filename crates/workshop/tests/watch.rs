@@ -968,7 +968,7 @@ async fn the_floor_reads_a_failing_factorys_status() {
     use workshop::watch::{Floor, GateFloor};
     let status = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../factory-api/tests/fixtures/tehas/status.busy.json"
+        "/../../vendor/tehas/api/status.busy.json"
     ))
     .unwrap();
     let floor = |code: i32| GateFloor {
