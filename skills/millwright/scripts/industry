@@ -111,9 +111,10 @@ for f in "$dir"/*.env; do
   queued=$(sed -n 's/^queued \([0-9]*\)$/\1/p' <<<"$out" | head -1)
   # ISO times in UTC compare as strings.
   parks=""
-  # `mw-mem ask open` prints one ask a line: id, time, issue, question and
-  # options, separated by a tab (the chat reads the same rows as buttons).
-  asked=$(as_factory "$f" "$here/mw-mem" ask open 2>/dev/null | awk -F'\t' 'NF >= 3 { print $3 }')
+  # `mw-mem ask open --all` prints every ask, one a line: id, time, issue,
+  # question and options, separated by a tab (the chat reads the same rows as
+  # buttons). Without --all it prints the newest few.
+  asked=$(as_factory "$f" "$here/mw-mem" ask open --all 2>/dev/null | awk -F'\t' 'NF >= 3 { print $3 }')
   while read -r n; do
     # A reserved issue is a person's, and one an open ask holds waits for the
     # owner: neither stop is a pass's work.

@@ -434,7 +434,7 @@ fn what_ask_open_prints_is_what_the_deck_reads() {
     ]);
     run(&["ask", "add", "1207", "Name the findings backlog."]);
 
-    let first = run(&["ask", "open"]);
+    let first = run(&["ask", "open", "--all"]);
     let rows: Vec<&str> = first.lines().collect();
     assert_eq!(rows.len(), 2, "{first}");
     let a = parse_row(rows[0]).expect("ask open's first row reads");
@@ -462,7 +462,7 @@ fn what_ask_open_prints_is_what_the_deck_reads() {
     assert_eq!(broken, Vec::<String>::new());
     assert_eq!(rows.len(), 2);
     run(&["ask", "answer", "1", "Read and merge"]);
-    assert_eq!(run(&["ask", "open"]).lines().count(), 1);
+    assert_eq!(run(&["ask", "open", "--all"]).lines().count(), 1);
 
     // A question or a choice is refused when it holds the field separator,
     // because the row of such an ask cannot be read back.
