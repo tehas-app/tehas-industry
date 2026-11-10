@@ -264,7 +264,7 @@ pub async fn run<M: Model, F: Facts>(
                     tools::past_the_round()
                 };
                 let room = TURN_RESULT_BYTES.saturating_sub(results);
-                let value = match tools::fit(&value, room) {
+                let value = match model_client::chat::fit(&value, room) {
                     Some(kept) => {
                         results += kept.to_string().len();
                         kept

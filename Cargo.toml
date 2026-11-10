@@ -22,6 +22,7 @@ members = [
     "crates/rubrics",
     "crates/settings",
     "crates/testing",
+    "crates/ticket-text",
     "crates/wire",
     "crates/wizard",
     "crates/workshop",

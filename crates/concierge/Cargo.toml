@@ -27,8 +27,9 @@ settings = { path = "../settings" }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
-comrak = { version = "0.28", default-features = false }
 testing = { path = "../testing" }
+# Old drafts in the store were made neutral this way.
+ticket-text = { path = "../ticket-text" }
 
 [lints]
 workspace = true
