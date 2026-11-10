@@ -1,7 +1,7 @@
 //! GitHub, as millwright reads and writes it: through `gh`, with the token in
 //! the environment of each call, never on a command line (rule 5).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::bounded::{self, Kill};
 use crate::facts::{Comment, Event, EventKind, Issue};
+use crate::file_issue;
 use crate::overlap::{Line, Pull, Running};
 use crate::pulls::{self, Linked, Note, Titles};
 use crate::tickets::{Ticket, TicketComment};
@@ -732,5 +733,94 @@ impl GitHub for Gh {
             ],
             None,
         );
+    }
+}
+
+impl file_issue::Tracker for Gh {
+    fn issues(
+        &self,
+        repo: &str,
+        state: &str,
+        search: &str,
+        limit: u32,
+    ) -> Result<Vec<file_issue::Found>, String> {
+        let limit = limit.to_string();
+        let v = self.json(&[
+            "issue",
+            "list",
+            "-R",
+            repo,
+            "--state",
+            state,
+            "--search",
+            search,
+            "--limit",
+            &limit,
+            "--json",
+            "number,state,title",
+        ])?;
+        let items = v
+            .as_array()
+            .ok_or_else(|| format!("{repo}: {}", not_a_list(&v)))?;
+        items
+            .iter()
+            .map(|i| {
+                Ok(file_issue::Found {
+                    number: i["number"]
+                        .as_u64()
+                        .ok_or_else(|| format!("{repo}: an issue without a number"))?,
+                    state: s(i, "state"),
+                    title: s(i, "title"),
+                })
+            })
+            .collect()
+    }
+
+    fn label(&self, repo: &str, name: &str, color: &str) -> Result<(), String> {
+        self.run(
+            &[
+                "label", "create", name, "-R", repo, "--color", color, "--force",
+            ],
+            None,
+        )
+        .map(|_| ())
+    }
+
+    fn create(
+        &self,
+        repo: &str,
+        title: &str,
+        body: &str,
+        labels: &[String],
+    ) -> Result<String, String> {
+        let mut args = vec![
+            "issue",
+            "create",
+            "-R",
+            repo,
+            "--title",
+            title,
+            "--body-file",
+            "-",
+        ];
+        for l in labels {
+            args.extend(["--label", l.as_str()]);
+        }
+        self.run(&args, Some(body))
+    }
+
+    fn comment(&self, repo: &str, issue: u64, body_file: &Path) -> Result<String, String> {
+        let n = issue.to_string();
+        let file = body_file
+            .to_str()
+            .ok_or("the body file's path is not UTF-8")?;
+        self.run(
+            &["issue", "comment", &n, "--repo", repo, "--body-file", file],
+            None,
+        )
+    }
+
+    fn repository(&self, repo: &str) -> Result<String, String> {
+        self.run(&["api", &format!("repos/{repo}")], None)
     }
 }
