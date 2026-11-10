@@ -774,7 +774,15 @@ async fn move_at<R: Runner, B: Backend>(
             // scratch directory the guard owns, and no caller holds one.
             let all = create::tokens(secrets, repo, name).map_err(|e| format!("{e}{stays}"))?;
             let app_id = settings::app_id(settings, &all).map_err(|e| format!("{e}{stays}"))?;
-            create::upgrade_files(f, size, app_id)
+            // The machine's tehas runs `tehas update` on the pushed file, and
+            // an old tag still reads the installation and the login there.
+            // Dropped in the next release, with create::OldTehas.
+            let app = settings::app_key(&all)
+                .and_then(|k| crate::github_app::App::from(app_id, &k))
+                .map_err(|e| format!("{e}{stays}"))?;
+            let old = create::OldTehas::look_up(runner, &app, &f.repo)
+                .map_err(|e| format!("{e}{stays}"))?;
+            create::upgrade_files(f, size, app_id, &old)
                 .map_err(|e| format!("{e}{stays}"))?
                 .run(runner, &m, ids, say)
                 .map_err(|e| format!("{e}{stays}"))?;

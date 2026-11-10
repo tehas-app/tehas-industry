@@ -1078,11 +1078,39 @@ pub fn check_min_tehas(tag: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// What a tehas older than [`MIN_TEHAS`] still reads in `instance.env`: the
+/// app's installation on the factory's repository and the app's login. An
+/// upgrade pushes the new file before the machine's old tehas runs `tehas
+/// update`, and that tehas refuses an app ID with no installation. tehas
+/// from [`MIN_TEHAS`] warns of both and ignores them. Dropped in the next
+/// release.
+pub struct OldTehas {
+    pub installation: u64,
+    pub login: String,
+}
+
+impl OldTehas {
+    /// Looked up as the app on `repo` (`owner/name`), the JSON Web Token on
+    /// curl's stdin.
+    pub fn look_up<R: Runner>(
+        r: &R,
+        app: &crate::github_app::App,
+        repo: &str,
+    ) -> Result<OldTehas, String> {
+        let now = crate::github_app::now();
+        Ok(OldTehas {
+            installation: crate::github_app::installation(r, app, repo, now)?,
+            login: crate::github_app::login(r, app, now)?,
+        })
+    }
+}
+
 /// `text`, a factory's `instance.env`, naming the industry's app and nothing
 /// of an app of the factory's own: the ID is `[github] app_id`, and the
-/// installation and logins are looked up. tehas sources the file as shell,
-/// so the one line is last.
-pub fn with_app_id(text: &str, app_id: u64) -> String {
+/// installation and logins are looked up. `old` is written beside it for a
+/// tehas older than [`MIN_TEHAS`] (dropped in the next release). tehas
+/// sources the file as shell, so the ID's line is last.
+pub fn with_app_id(text: &str, app_id: u64, old: &OldTehas) -> String {
     let mut out: String = text
         .lines()
         .filter(|l| {
@@ -1092,6 +1120,14 @@ pub fn with_app_id(text: &str, app_id: u64) -> String {
         })
         .map(|l| format!("{l}\n"))
         .collect();
+    // An old-tag tehas reads these while it runs `tehas update` to the new
+    // tag; the new tehas ignores them with a warning. Dropped in the next
+    // release.
+    out.push_str(&format!(
+        "# Set by industry for a tehas older than {MIN_TEHAS}: dropped in the next release.\n\
+         TEHAS_GITHUB_APP_INSTALLATION={}\nTEHAS_BOT_LOGIN={}\n",
+        old.installation, old.login
+    ));
     out.push_str(&format!(
         "# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID={app_id}\n"
     ));
@@ -1372,11 +1408,12 @@ pub fn upgrade_files(
     f: &settings::Factory,
     size: &settings::Size,
     app_id: u64,
+    old: &OldTehas,
 ) -> Result<UpgradeFiles, String> {
     let repo_env = f.dir.join("instance.env");
     let text =
         std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
-    let sized = instance_env(&with_app_id(&text, app_id), size.concurrency);
+    let sized = instance_env(&with_app_id(&text, app_id, old), size.concurrency);
     let work = Scratch::new(&f.name).map_err(|e| format!("a scratch directory: {e}"))?;
     let env_file = work.0.join("instance.env");
     std::fs::write(&env_file, &sized).map_err(|e| format!("{}: {e}", env_file.display()))?;
@@ -2507,11 +2544,17 @@ pub fn install<R: Runner>(
         .and_then(|mut file| file.write_all(app.pem.as_bytes()))
         .map_err(|e| format!("{}: {e}", app_key_file.display()))?;
     let instance_env_file = work.0.join("instance.env");
-    std::fs::write(
-        &instance_env_file,
-        instance_env(&with_app_id(&env_text, app.id), size.concurrency),
-    )
-    .map_err(|e| format!("{}: {e}", instance_env_file.display()))?;
+    // Written once the platform is at hand and before the machine is
+    // touched: the installation and login an old-tag tehas reads are looked
+    // up on GitHub (dropped in the next release, with OldTehas).
+    let write_instance_env = || {
+        let old = OldTehas::look_up(runner, &app, &f.repo)?;
+        std::fs::write(
+            &instance_env_file,
+            instance_env(&with_app_id(&env_text, app.id, &old), size.concurrency),
+        )
+        .map_err(|e| format!("{}: {e}", instance_env_file.display()))
+    };
 
     match source {
         settings::Source::Checkout { platform } => {
@@ -2534,6 +2577,7 @@ pub fn install<R: Runner>(
             if !out.ok() {
                 return Err(format!("clone the platform: {}", out.failure()));
             }
+            write_instance_env()?;
             resize(runner, &m, say)?;
             run_steps(runner, &machine_steps(&m), say)?;
             let ids = ids(runner, &m)?;
@@ -2589,6 +2633,7 @@ pub fn install<R: Runner>(
                     crate::github_app::mint(runner, &app, release_repo, None, github_app::now())?;
                 fetch_release(runner, release_repo, &f.tag, &dir, &key, Some(&token), say)?;
             }
+            write_instance_env()?;
             resize(runner, &m, say)?;
             run_steps(runner, &machine_steps(&m), say)?;
             if installed {

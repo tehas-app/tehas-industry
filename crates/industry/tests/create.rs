@@ -39,6 +39,9 @@ const MINT: &str = "input: curl -fsS --max-time 30 -X POST -H @- -H Accept: appl
 /// How industry looks up the app's installation on the release repository's owner.
 const LOOKUP: &str = "input: curl -fsS --max-time 30 -X GET -H @- -H Accept: application/vnd.github+json \
                       https://api.github.com/repos/";
+/// How industry asks GitHub who the app is.
+const APP_LOGIN: &str = "input: curl -fsS --max-time 30 -X GET -H @- -H Accept: application/vnd.github+json \
+                         https://api.github.com/app";
 const MODELS: &str = r#"{"providers":{"local":{"api":"openai-completions","baseUrl":"https://models.example/v1","apiKey":"$TEHAS_MODEL_KEY_LOCAL","models":[{"id":"small-model"}]}}}"#;
 
 /// Answers by the command line's start; anything else exits 0.
@@ -289,6 +292,9 @@ impl Fake {
                     .then(|| r#"{"id":174742089}"#.to_owned())
             })
             .or_else(|| line.starts_with(MINT).then_some(minted))
+            .or_else(|| {
+                (line == APP_LOGIN).then(|| r#"{"slug":"acme-industry","id":5452597}"#.to_owned())
+            })
             .map(String::into_bytes)
             .unwrap_or_default();
         Ok(self.answered(line).unwrap_or(Output {
@@ -475,7 +481,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         memory_gib: 8,
         concurrency: 3,
     };
-    let src = upgrade_files(&f, &size, APP_ID).unwrap();
+    let src = upgrade_files(&f, &size, APP_ID, &old_tehas()).unwrap();
     let steps = src.push_steps(
         &machine(),
         Ids {
@@ -506,11 +512,14 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         sized.ends_with("TEHAS_TICKET_CONCURRENCY=3\n") && sized.starts_with(ENV),
         "the factory's file with the size's line: {sized:?}"
     );
+    // The upgrade's file keeps what the machine's old-tag tehas reads while
+    // it runs `tehas update` (dropped in the next release).
+    assert!(sized.contains(APP_LINES), "{sized}");
     // A file the factory does not have is not pushed, and a symlink out of
     // its directory is not followed into the instance.
     std::fs::remove_file(dir.join("settings.json")).unwrap();
     std::os::unix::fs::symlink("/etc/passwd", dir.join("settings.json")).unwrap();
-    let what: Vec<String> = upgrade_files(&f, &size, APP_ID)
+    let what: Vec<String> = upgrade_files(&f, &size, APP_ID, &old_tehas())
         .unwrap()
         .push_steps(&machine(), Ids { uid: 1, gid: 1 })
         .iter()
@@ -559,7 +568,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
     };
     // The one line industry appends is allowed, and is the whole of what it
     // adds.
-    upgrade_files(&f, &size, APP_ID).expect("the plain case");
+    upgrade_files(&f, &size, APP_ID, &old_tehas()).expect("the plain case");
     // A file that sets the variable itself: the size sets it, so settings
     // would refuse the factory in the end, but the copy reaches the machine
     // first and tehas sources it as shell.
@@ -568,7 +577,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         format!("{ENV}TEHAS_TICKET_CONCURRENCY=99\n"),
     )
     .unwrap();
-    let e = match upgrade_files(&f, &size, APP_ID) {
+    let e = match upgrade_files(&f, &size, APP_ID, &old_tehas()) {
         Ok(_) => panic!("a file that sets the size's own variable is refused"),
         Err(e) => e,
     };
@@ -1895,20 +1904,30 @@ fn the_apps_key_is_never_pushed_to_a_factory_as_a_variable() {
     assert!(settings::is_industry_env(github_app::KEY));
 }
 
+/// What an old-tag tehas reads beside the ID: the installation the fake's
+/// lookup answers and the app's login.
+fn old_tehas() -> industry::create::OldTehas {
+    industry::create::OldTehas {
+        installation: 174_742_089,
+        login: "acme-industry[bot]".to_owned(),
+    }
+}
+
+/// The lines `with_app_id` writes after the factory's own.
+const APP_LINES: &str = "# Set by industry for a tehas older than v0.26.0: dropped in the next release.\n\
+                         TEHAS_GITHUB_APP_INSTALLATION=174742089\n\
+                         TEHAS_BOT_LOGIN=acme-industry[bot]\n\
+                         # Set by industry: the app it acts as.\n\
+                         TEHAS_GITHUB_APP_ID=5452597\n";
+
 #[test]
 fn the_instance_env_names_only_the_industrys_app() {
+    // The factory's own app lines go; the industry's app is written, with
+    // the installation and login an old-tag tehas still reads mid-upgrade.
     let text = format!("{ENV}{OLD_APP_ENV}");
-    let got = industry::create::with_app_id(&text, APP_ID);
-    assert!(got.starts_with(ENV), "{got}");
-    assert!(got.ends_with("TEHAS_GITHUB_APP_ID=5452597\n"), "{got}");
-    assert_eq!(got.matches("TEHAS_GITHUB_APP_ID").count(), 1, "{got}");
-    for gone in [
-        "TEHAS_GITHUB_APP_INSTALLATION",
-        "TEHAS_BOT_LOGIN",
-        "TEHAS_MILLWRIGHT_LOGIN",
-    ] {
-        assert!(!got.contains(gone), "{got}");
-    }
+    let got = industry::create::with_app_id(&text, APP_ID, &old_tehas());
+    assert_eq!(got, format!("{ENV}{APP_LINES}"));
+    assert!(!got.contains("TEHAS_MILLWRIGHT_LOGIN"), "{got}");
 }
 
 #[test]
@@ -1927,14 +1946,30 @@ fn create_writes_only_the_app_id() {
         .filter(|l| l.starts_with("TEHAS_GITHUB_APP_ID="))
         .collect();
     assert_eq!(ids, ["TEHAS_GITHUB_APP_ID=5452597"], "{env}");
+    // The factory's own app is gone; the looked-up installation of the
+    // factory's repository and the app's login stay for an old-tag tehas
+    // (dropped in the next release).
+    assert!(env.contains(APP_LINES), "{env}");
+    assert!(
+        fake.calls()
+            .iter()
+            .any(|c| c.starts_with(&format!("{LOOKUP}acme/web/installation"))),
+        "the installation of the factory's repository is looked up"
+    );
+    assert!(fake.calls().iter().any(|c| c == APP_LOGIN));
     for gone in [
-        "TEHAS_GITHUB_APP_INSTALLATION",
-        "TEHAS_BOT_LOGIN",
         "TEHAS_MILLWRIGHT_LOGIN",
         "GH_TOKEN",
+        "174742089\nTEHAS_GITHUB_APP_INSTALLATION",
     ] {
         assert!(!env.contains(gone), "{gone} in {env}");
     }
+    assert_eq!(
+        env.matches("TEHAS_GITHUB_APP_INSTALLATION").count(),
+        1,
+        "{env}"
+    );
+    assert_eq!(env.matches("TEHAS_BOT_LOGIN").count(), 1, "{env}");
     let pushed = fake.pushed.borrow();
     let (_, tokens) = pushed
         .iter()
