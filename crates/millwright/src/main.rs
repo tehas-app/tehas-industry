@@ -9,6 +9,8 @@
 //! waits on merges". `held` reads whether a person holds an issue on GitHub,
 //! for `scripts/reserved is`. `approvals` reads the queue on standard input
 //! and GitHub, and keeps its own record file, for one approval digest a pass.
+//! `file-issue` files findings in the backlog and reads it, for
+//! `scripts/file-issue`.
 //! `mem` is the millwright's memory, the verbs of `mw-mem` that have moved
 //! here, run by that script as a shim.
 
@@ -16,6 +18,7 @@ use std::io::Read;
 use std::process::ExitCode;
 
 use millwright::approvals;
+use millwright::file_issue;
 use millwright::github::{Gh, GitHub};
 use millwright::hold;
 use millwright::mem;
@@ -34,6 +37,7 @@ const USAGE: &str = "usage: industry-millwright overlap --repo OWNER/NAME <issue
        industry-millwright held --repo OWNER/NAME <issue>
        industry-millwright approvals --repo OWNER/NAME --record FILE
        industry-millwright mem <init|case|lesson> [args]
+       industry-millwright file-issue <verb> [args]
   overlap  each running cycle, ready issue and open pull request whose
            paths meet the paths the issue names in backticks, one a line:
              running #<n> <shared paths>
@@ -135,7 +139,14 @@ const USAGE: &str = "usage: industry-millwright overlap --repo OWNER/NAME <issue
            factory, MW_MEMORY the file ($HOME/.local/share/millwright/
            memory.db unset).
   exit: 0 done, 1 a failed query or no such row, 64 bad command, 78 a
-        setting missing or malformed";
+        setting missing or malformed
+  file-issue  for skills/millwright/scripts/file-issue, which loads the
+           settings first: search, new, comment and visibility on the
+           backlog (MW_BACKLOG, MW_COMPONENTS, MW_REPO, MW_FACTORY,
+           MW_INDUSTRY). Its usage is the script's.
+  exit: 0 done, 1 gh failed, 3 an open backlog issue has the title, 64 bad
+        usage, 65 the body looks like it holds a token, 78 a setting missing
+        or malformed, or the backlog is one of the components' repositories";
 
 /// A verb on one issue of one repository.
 struct OneIssue {
@@ -344,8 +355,10 @@ fn number(n: &str) -> Result<u64, String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if let Some(("mem", rest)) = args.split_first().map(|(v, r)| (v.as_str(), r)) {
-        return mem_verb(rest);
+    match args.split_first().map(|(v, r)| (v.as_str(), r)) {
+        Some(("mem", rest)) => return mem_verb(rest),
+        Some(("file-issue", rest)) => return file_issue_verb(rest),
+        _ => {}
     }
     match parse(&args) {
         Ok(Verb::Overlap(o)) => overlap_verb(&o),
@@ -378,6 +391,30 @@ fn mem_verb(args: &[String]) -> ExitCode {
             ExitCode::from(stop.code)
         }
     }
+}
+
+/// The settings come first, so a missing one stops even a malformed call
+/// before anything is read (rule 2), as the script did.
+fn file_issue_verb(args: &[String]) -> ExitCode {
+    let settings = match file_issue::Settings::read(|k| std::env::var(k).ok()) {
+        Ok(s) => s,
+        Err(why) => {
+            eprintln!("millwright: {why}");
+            return ExitCode::from(file_issue::SETTINGS);
+        }
+    };
+    let Some(verb) = file_issue::parse(args) else {
+        eprintln!("{}", file_issue::USAGE);
+        return ExitCode::from(file_issue::BAD_USAGE);
+    };
+    let code = file_issue::run(
+        &verb,
+        &settings,
+        &Gh::ambient(),
+        &mut std::io::stdout(),
+        &mut std::io::stderr(),
+    );
+    ExitCode::from(code)
 }
 
 /// A malformed setting stops a verb before it reads anything (rule 2).
@@ -483,7 +520,7 @@ fn merges_verb(s: &Merges) -> ExitCode {
     let window = merges_window(hours, now);
     let found = Gh::ambient()
         .merge_answer(&s.repo)
-        .and_then(|a| merge::changes(&a, &s.login));
+        .and_then(|a| merge::changes(&a, &s.login, window));
     match found {
         Ok(changes) => {
             for line in merge::line(&changes, window, now) {
