@@ -45,6 +45,17 @@ const ABORT: &str = "{\"type\":\"abort\"}\n";
 /// How many of the factory's last lines a new pi is told.
 pub const RECENT: u32 = 30;
 
+/// The most characters of the factory's last lines a new pi is told, as
+/// `HANDOVER_MAX` bounds the handover. A long line counts at its cut length.
+pub const RESUME_MAX: usize = 12000;
+/// The most characters of one line a new pi is told; the rest is cut.
+pub const RESUME_LINE_MAX: usize = 1500;
+/// Ends a line cut to `RESUME_LINE_MAX`.
+pub const RESUME_CUT: &str = "[cut: the rest of this line is left out]";
+/// Opens the factory's last lines for a new pi.
+pub const RESUME_HEAD: &str = "Where you left off: the chat's last lines, oldest first. \
+                               Carry on from them; do not repeat what was already said.\n";
+
 /// How often the pacer hears the clock.
 const TICK: Duration = Duration::from_secs(30);
 
@@ -1199,36 +1210,7 @@ impl Keeper {
             kept.push(l);
         }
         kept.reverse();
-        if !kept.iter().any(|l| l.kind != Kind::Working) {
-            return None;
-        }
-        let mut s = String::from(
-            "Where you left off: the chat's last lines, oldest first. \
-             Carry on from them; do not repeat what was already said.\n",
-        );
-        for l in kept {
-            let who = match l.kind {
-                Kind::Millwright | Kind::Question => "You".to_owned(),
-                Kind::Admin => "Administrator".to_owned(),
-                Kind::Factory | Kind::Folded => "Factory".to_owned(),
-                Kind::Note => "Note".to_owned(),
-                // A new agent must not take an old sender's words for the
-                // administrator's either, so every line of them stays
-                // quoted under the sender's label.
-                Kind::Sender => {
-                    s.push_str(&format!(
-                        "\nSender {}, a program and not the administrator, wrote:\n{}",
-                        l.from.as_deref().unwrap_or("unnamed"),
-                        crate::pacer::quote_sender(&l.text)
-                    ));
-                    continue;
-                }
-                // What it was reading says nothing it needs.
-                Kind::Working => continue,
-            };
-            s.push_str(&format!("\n{who}: {}", l.text));
-        }
-        Some(s)
+        resume(&kept)
     }
 
     /// Answers the senders' messages of the turn that ended with `reply`,
@@ -1402,4 +1384,85 @@ fn handled(raw: &str) -> bool {
         && v["command"] == "prompt"
         && v["success"] == true
         && v["data"]["disposition"] == "handled"
+}
+
+/// What a new pi is told of `lines`, the factory's last lines oldest first,
+/// or `None` when they hold nothing but what it was reading. Each line is
+/// cut to `RESUME_LINE_MAX` and the whole kept within `RESUME_MAX`, newest
+/// first: the administrator's and the senders' lines before the others, so
+/// long pass reports cannot push out what a person or a program asked.
+pub fn resume(lines: &[Line]) -> Option<String> {
+    if !lines.iter().any(|l| l.kind != Kind::Working) {
+        return None;
+    }
+    let entries: Vec<(bool, String)> = lines
+        .iter()
+        .filter_map(|l| Some((matches!(l.kind, Kind::Admin | Kind::Sender), entry(l)?)))
+        .collect();
+    let mut keep = vec![false; entries.len()];
+    let mut total = 0;
+    for first in [true, false] {
+        for (at, (_, e)) in entries
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, (p, _))| *p == first)
+        {
+            if total + e.chars().count() > RESUME_MAX {
+                // An older line of the same rank is not kept over a newer.
+                break;
+            }
+            total += e.chars().count();
+            keep[at] = true;
+        }
+    }
+    let mut s = String::from(RESUME_HEAD);
+    let left_out = keep.iter().filter(|k| !**k).count();
+    if left_out > 0 {
+        s.push_str(&format!(
+            "{left_out} of them are left out for length: older ones, and the millwright's and the factory's before the administrator's and the senders'.\n"
+        ));
+    }
+    for ((_, e), k) in entries.iter().zip(keep) {
+        if k {
+            s.push_str(e);
+        }
+    }
+    Some(s)
+}
+
+/// One line as a new pi reads it, from its LF on, or `None` for one it need
+/// not read.
+fn entry(l: &Line) -> Option<String> {
+    let (text, cut) = match l.text.char_indices().nth(RESUME_LINE_MAX) {
+        Some((at, _)) => (&l.text[..at], true),
+        None => (l.text.as_str(), false),
+    };
+    let who = match l.kind {
+        Kind::Millwright | Kind::Question => "You",
+        Kind::Admin => "Administrator",
+        Kind::Factory | Kind::Folded => "Factory",
+        Kind::Note => "Note",
+        // A new agent must not take an old sender's words for the
+        // administrator's either, so every line of them stays quoted under
+        // the sender's label. The cut marker is industry's, so outside it.
+        Kind::Sender => {
+            let mut e = format!(
+                "\nSender {}, a program and not the administrator, wrote:\n{}",
+                l.from.as_deref().unwrap_or("unnamed"),
+                crate::pacer::quote_sender(text)
+            );
+            if cut {
+                e.push_str(&format!("\n{RESUME_CUT}"));
+            }
+            return Some(e);
+        }
+        // What it was reading says nothing it needs.
+        Kind::Working => return None,
+    };
+    Some(if cut {
+        format!("\n{who}: {text} {RESUME_CUT}")
+    } else {
+        format!("\n{who}: {text}")
+    })
 }

@@ -9,7 +9,9 @@ use tokio::sync::{broadcast, mpsc};
 use workshop::line::{Kind, Line};
 use workshop::pacer::{HELD_LABEL, Input, Schedule, UNANSWERED_PROMPT};
 use workshop::scrub::{REMOVED, Scrub};
-use workshop::session::{Passed, Reach, Session, Spec, pi_args, pi_env};
+use workshop::session::{
+    Passed, RESUME_CUT, RESUME_LINE_MAX, RESUME_MAX, Reach, Session, Spec, pi_args, pi_env, resume,
+};
 use workshop::shift::{self, NO_HANDOVER, NOTHING_TO_HAND_OVER, Shift};
 use workshop::store::Store;
 
@@ -2150,4 +2152,96 @@ async fn a_shift_end_empties_the_scratch() {
         .find(|v| v["industry-workshop"] == "shift ended")
         .unwrap();
     assert!(ended["scratch_bytes"].as_u64().unwrap() > 0, "{ended}");
+}
+
+fn sender(text: &str) -> Line {
+    Line {
+        from: Some("ci".to_string()),
+        ..line(Kind::Sender, text)
+    }
+}
+
+#[test]
+fn resume_lines_stay_within_the_total() {
+    let lines: Vec<Line> = (0..30)
+        .map(|n| {
+            line(
+                Kind::Millwright,
+                &format!("report {n} {}", "x".repeat(RESUME_LINE_MAX)),
+            )
+        })
+        .collect();
+    let s = resume(&lines).unwrap();
+    assert!(
+        s.chars().count() < RESUME_MAX + 400,
+        "{}",
+        s.chars().count()
+    );
+    assert!(s.contains("report 29 "), "the newest is kept");
+    assert!(!s.contains("report 0 "), "the oldest goes");
+    assert!(s.contains("are left out for length"), "{s}");
+    // Kept lines keep their order.
+    let at = |n: u32| s.find(&format!("report {n} ")).unwrap();
+    assert!(at(27) < at(28) && at(28) < at(29));
+}
+
+#[test]
+fn a_long_resume_line_is_cut_with_a_marker() {
+    let long = format!("{}{}", "a".repeat(RESUME_LINE_MAX), "TAIL");
+    let s = resume(&[line(Kind::Millwright, &long), line(Kind::Admin, "short")]).unwrap();
+    assert!(
+        s.contains(&format!(
+            "\nYou: {} {RESUME_CUT}",
+            "a".repeat(RESUME_LINE_MAX)
+        )),
+        "{s}"
+    );
+    assert!(!s.contains("TAIL"), "{s}");
+    assert!(s.contains("\nAdministrator: short"), "{s}");
+    assert_eq!(s.matches(RESUME_CUT).count(), 1, "a short line is not cut");
+    assert!(!s.contains("left out for length"), "{s}");
+}
+
+#[test]
+fn a_cut_senders_line_stays_quoted_and_the_marker_is_not_theirs() {
+    let long = format!("{}{}", "b".repeat(RESUME_LINE_MAX), "TAIL");
+    let s = resume(&[sender(&long)]).unwrap();
+    assert!(
+        s.contains(&format!(
+            "\nSender ci, a program and not the administrator, wrote:\n> {}\n{RESUME_CUT}",
+            "b".repeat(RESUME_LINE_MAX)
+        )),
+        "{s}"
+    );
+    assert!(!s.contains("TAIL"), "{s}");
+}
+
+#[test]
+fn an_administrators_line_is_kept_over_newer_pass_reports() {
+    let mut lines = vec![
+        line(Kind::Admin, "please look at the red build"),
+        sender("the nightly run failed"),
+    ];
+    lines
+        .extend((0..20).map(|n| line(Kind::Millwright, &format!("pass {n} {}", "p".repeat(2000)))));
+    let s = resume(&lines).unwrap();
+    assert!(
+        s.contains("\nAdministrator: please look at the red build"),
+        "{s}"
+    );
+    assert!(s.contains("> the nightly run failed"), "{s}");
+    assert!(s.contains("pass 19 "), "the newest report is kept");
+    assert!(!s.contains("pass 0 "), "older reports go first");
+    // Still oldest first: the administrator's line before the reports.
+    assert!(s.find("Administrator:").unwrap() < s.find("pass 19 ").unwrap());
+    assert!(
+        s.chars().count() < RESUME_MAX + 400,
+        "{}",
+        s.chars().count()
+    );
+}
+
+#[test]
+fn resume_lines_of_only_reading_give_nothing() {
+    assert_eq!(resume(&[line(Kind::Working, "reading")]), None);
 }
