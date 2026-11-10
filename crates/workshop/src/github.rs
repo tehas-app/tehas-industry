@@ -72,15 +72,18 @@ const RENEW_BEFORE: u64 = 5 * 60;
 /// comments, so the same 100 are read here, with when each was made for the
 /// hold comments. The last 100 label events say who set each label and when.
 /// With them, 50 issues a page keeps a page well under GitHub's node limit.
+/// The issue's address and author and each comment's address are what a
+/// ticket page's first paint takes from this read for its logbook, as
+/// [`ISSUE_QUERY`] names them.
 const ISSUES_QUERY: &str = "query($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
     issues(first: 50, after: $after, states: OPEN, orderBy: {field: CREATED_AT, direction: ASC}) {
       pageInfo { hasNextPage endCursor }
-      nodes { __typename number title state body createdAt
+      nodes { __typename number title state url body createdAt author { login }
         milestone { number }
         labels(first: 50) { nodes { name } }
         subIssues(first: 50) { nodes { number } }
-        comments(last: 100) { nodes { createdAt author { login } editor { login } body } }
+        comments(last: 100) { nodes { createdAt url author { login } editor { login } body } }
         timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) { nodes { __typename
           ... on LabeledEvent { createdAt actor { login } label { name } }
           ... on UnlabeledEvent { createdAt actor { login } label { name } } } }
@@ -1862,6 +1865,9 @@ pub struct SyncReport {
     pub running: u32,
     /// Each open issue's creation, in seconds since the epoch.
     pub created: BTreeMap<u64, i64>,
+    /// Each open issue as read, by number: a ticket page paints first from
+    /// it, before it reads the issue again.
+    pub open: BTreeMap<u64, Value>,
 }
 
 /// What the queue of one factory is kept by.
@@ -1994,6 +2000,10 @@ pub async fn sync(
         .iter()
         .filter_map(|i| Some((i["number"].as_u64()?, created(i)?)))
         .collect();
+    let open = issues
+        .into_iter()
+        .filter_map(|i| Some((i["number"].as_u64()?, i)))
+        .collect();
     Ok(SyncReport {
         view,
         next,
@@ -2003,6 +2013,7 @@ pub async fn sync(
         tickets,
         running,
         created,
+        open,
     })
 }
 

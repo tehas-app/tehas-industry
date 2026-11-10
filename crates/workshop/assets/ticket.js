@@ -312,6 +312,8 @@ const Ticket = (() => {
     function take(v) {
       // Once signed out in the frame, nothing more is drawn over that.
       if (frame && !state.session) return;
+      // A first view, from what the workshop held, never replaces a full one.
+      if (v && v.partial === true && state.view && state.view.partial !== true) return;
       if (v && typeof v === "object" && v.issue !== undefined) {
         state.view = v;
         state.said = "";
@@ -762,9 +764,35 @@ const Ticket = (() => {
       );
     }
 
+    // Where the progress line will be, while it is not known: the first
+    // view and the page before any view hold its place, so nothing moves
+    // when it comes.
+    function pendingLine() {
+      return el("section", { class: "tk-progress tk-pending", "aria-label": "Where the ticket is in the factory", "aria-busy": "true" });
+    }
+
+    // The page before its first view: the same layout, empty, and busy. A
+    // closed ticket, which the workshop does not hold, shows this until
+    // GitHub has been read.
+    function skeleton() {
+      root.setAttribute("aria-busy", "true");
+      root.replaceChildren(
+        el("div", { class: "tk-head" }, el("h1", { text: "#" + issue })),
+        pendingLine(),
+        el(
+          "div",
+          { class: "tk-grid" },
+          el("section", { class: "tk-pane tk-chat tk-pending", "aria-label": "Your chat" }, el("div", { class: "tk-ph" }, el("h2", { text: "Your chat about #" + issue }))),
+          el("section", { class: "tk-pane tk-logbook tk-pending", "aria-label": "Logbook" }, el("div", { class: "tk-ph" }, el("h2", { text: "Logbook" }))),
+        ),
+      );
+    }
+
     function draw() {
       const v = state.view;
       if (!v) return;
+      if (v.partial === true) root.setAttribute("aria-busy", "true");
+      else root.removeAttribute("aria-busy");
       // Keep where the person was in the chat and what they were typing.
       const old = root.querySelector(".tk-thread");
       const atEnd = !old || old.scrollTop + old.clientHeight >= old.scrollHeight - 8;
@@ -782,7 +810,7 @@ const Ticket = (() => {
           }),
         ),
       );
-      const line = progressLine(v.progress, tickets, clock(), state.statusHidden, toggleStatus);
+      const line = v.partial === true ? pendingLine() : progressLine(v.progress, tickets, clock(), state.statusHidden, toggleStatus);
       root.replaceChildren(head(v), line || "", switcher, el("div", { class: "tk-grid", "data-show": state.show }, chat(v), logbook(v)));
       placeBox(root, narrow());
       if (state.pending) {
@@ -817,6 +845,7 @@ const Ticket = (() => {
     }
 
     function fail(message) {
+      root.removeAttribute("aria-busy");
       root.replaceChildren(el("p", { class: "tk-error", role: "alert", text: message }));
     }
 
@@ -828,6 +857,7 @@ const Ticket = (() => {
         });
     }
 
+    skeleton();
     if (!frame) {
       begin();
       const stream = new deps.EventSource(base + "/events");
