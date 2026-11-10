@@ -19,6 +19,7 @@ use std::path::Path;
 use decision::Seconds;
 use serde::{Deserialize, Serialize};
 use settings::Settings;
+pub use wire::liveness::{Alert, Part};
 
 use crate::alerts;
 use crate::backend::Output;
@@ -235,17 +236,6 @@ pub struct Failing {
     pub factory: Option<String>,
 }
 
-/// A part went failing or came back.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Alert {
-    pub at: Seconds,
-    pub part: String,
-    /// The factory whose chat hears of it; none for all of them.
-    pub factory: Option<String>,
-    pub failing: bool,
-    pub text: String,
-}
-
 /// What the check keeps between turns, and across restarts in
 /// [`LIVENESS`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -319,16 +309,6 @@ pub fn step(state: &mut State, verdicts: &[Verdict], now: Seconds) -> Vec<String
     let over = state.alerts.len().saturating_sub(ALERTS_KEPT);
     state.alerts.drain(..over);
     lines
-}
-
-/// One part as `industry status` and the landing page show it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Part {
-    pub name: String,
-    pub factory: Option<String>,
-    /// Since when it has failed; none while it works.
-    pub failing_since: Option<Seconds>,
-    pub why: Option<String>,
 }
 
 /// Each part checked this turn, after [`step`] took the verdicts.

@@ -62,6 +62,8 @@ fn line(kind: CycleKind, started: i64, ended: i64) -> Cycle {
         round: None,
         turn: None,
         parked: None,
+        park_reason: None,
+        failure_kind: None,
     }
 }
 
