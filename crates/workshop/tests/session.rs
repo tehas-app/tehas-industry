@@ -705,7 +705,7 @@ fn pi_env_has_the_reach_and_no_secret() {
 }
 
 #[test]
-fn pi_env_names_the_factorys_login_when_instance_env_does() {
+fn the_factorys_login_is_the_apps_never_what_instance_env_names() {
     let d = dir();
     let reach = Reach {
         mcp_url: "https://acme-web.example.com/mcp".into(),
@@ -718,13 +718,17 @@ fn pi_env_names_the_factorys_login_when_instance_env_does() {
             .find(|(k, _)| k == "MW_FACTORY_LOGIN")
             .map(|(_, v)| v)
     };
-    // Not set here, so the factory's millwright.env may still name it.
-    assert_eq!(login(pi_env(FACTORY, &reach)), None);
+    // An old instance.env still names a bot of its own: it is not read.
     std::fs::write(&reach.instance_env, "TEHAS_BOT_LOGIN=acme-bot[bot]\n").unwrap();
-    assert_eq!(
-        login(pi_env(FACTORY, &reach)).as_deref(),
-        Some("acme-bot[bot]")
-    );
+    assert_eq!(login(pi_env(FACTORY, &reach)), None);
+    // Serve adds the app's login for both, once GitHub has said it.
+    let mut env = pi_env(FACTORY, &reach);
+    env.extend(workshop::session::app_logins("acme-industry[bot]"));
+    assert_eq!(login(env.clone()).as_deref(), Some("acme-industry[bot]"));
+    assert!(env.contains(&(
+        "MW_MILLWRIGHT_LOGIN".to_owned(),
+        "acme-industry[bot]".to_owned()
+    )));
 }
 
 #[test]
