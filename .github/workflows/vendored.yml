@@ -1,0 +1,31 @@
+# The factory's files in vendor/tehas are the ones of the tehas release its
+# manifest names: `cargo xtask tehas check` pulls that tag again, checks the
+# tarball's signature with the vendored release key, and fails on any file
+# that differs. The gate (scripts/verify.sh) checks the files against the
+# manifest offline; this checks the manifest against the release.
+name: vendored
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: vendored-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  vendored:
+    # The org's own runner: rustup, cargo, curl and git on its PATH.
+    runs-on: [self-hosted, tehas]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: the cargo build kept between runs
+        run: |
+          dir=$HOME/.cache/tehas-industry-target/$RUNNER_NAME-vendored
+          mkdir -p "$dir"
+          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
+      - name: cargo xtask tehas check
+        run: cargo xtask tehas check
