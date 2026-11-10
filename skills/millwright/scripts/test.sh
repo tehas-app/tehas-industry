@@ -1,17 +1,25 @@
 #!/usr/bin/env bash
 # Tests the parts of the millwright scripts that need no factory: settings
 # loading, reserved issues, traits, the memory and the industry sweep, with
-# gh, ssh and scripts/factory stubbed. Uses a scratch home; touches nothing
-# else. The factory verbs themselves are industry-millwright's, with Rust
-# tests (crates/millwright/tests/factory.rs); the cases here that load a
-# factory's settings through scripts/factory need its build.
+# gh, ssh and scripts/factory stubbed. The factory verbs themselves are
+# industry-millwright's, with Rust tests (crates/millwright/tests/factory.rs),
+# and so are the memory's verbs that moved out of mw-mem
+# (crates/millwright/tests/mem.rs): the binary is built here first, and the
+# cases that run them run it. Uses a scratch home; touches nothing else but
+# the build.
 #
-# Usage: skills/millwright/scripts/test.sh   (after cargo build -p millwright)
+# Usage: skills/millwright/scripts/test.sh
 # Exit: 0 every case passed, 1 a case failed.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
+root=$(cd "$here/../../.." && pwd)
+cargo build -q --manifest-path "$root/Cargo.toml" -p millwright --bin industry-millwright || exit 1
+mkdir -p "$tmp/real"
+ln -s "${CARGO_TARGET_DIR:-$root/target}/debug/industry-millwright" "$tmp/real/industry-millwright"
+# The stubs below hand mem to it, so mw-mem's moved verbs still run.
+export PATH="$tmp/real:$PATH" MW_REAL=$tmp/real/industry-millwright
 export HOME=$tmp MW_MEMORY=$tmp/m.db
 unset MW_FACTORY MW_FACTORY_FILE
 fails=0
@@ -410,6 +418,7 @@ check "that error is one line" 1 \
 # $HELD_LIST is reserved, the rest exit $HELD_RC, 1 unset.
 cat >"$tmp/bin/industry-millwright" <<'SH'
 #!/usr/bin/env bash
+[ "${1:-}" = mem ] && exec "$MW_REAL" "$@"
 echo "$*" >>"$HELD_LOG"
 [ "${1:-} ${2:-}" = "reserved is" ] || exit 0
 n=${3:-}
@@ -902,6 +911,7 @@ check "queue with no move is the read, with the factory alone" "workshop queue m
 printf '#!/usr/bin/env bash\necho "{\\"order\\":1}"\n' >"$tmp/bin/industry-workshop"
 cat >"$tmp/bin/industry-millwright" <<'SH'
 #!/usr/bin/env bash
+[ "${1:-}" = mem ] && exec "$MW_REAL" "$@"
 echo "mw $* $(cat)"
 SH
 chmod +x "$tmp/bin/industry-millwright"
