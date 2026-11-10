@@ -408,8 +408,8 @@ fn a_wait_is_counted_from_the_ask_its_own_time() {
 /// can drift from the other with a fixture to agree with.
 #[test]
 fn what_ask_open_prints_is_what_the_deck_reads() {
-    let home = std::env::temp_dir().join(format!("chat-ask-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
+    let scratch = testing::TestDir::new("chat-ask");
+    let home = scratch.join("home");
     let db = home.join("m.db");
     let settings = millwright::mem::Settings::read(|k| match k {
         "MW_INDUSTRY" => Some("i1".into()),
@@ -470,5 +470,4 @@ fn what_ask_open_prints_is_what_the_deck_reads() {
         mem(&["ask", "add", "7", "a\tb?", "x"]).unwrap_err().code,
         64
     );
-    let _ = std::fs::remove_dir_all(&home);
 }

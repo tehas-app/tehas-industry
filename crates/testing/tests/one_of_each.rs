@@ -31,10 +31,16 @@ fn test_sources() -> Vec<(PathBuf, String)> {
 }
 
 /// A line that declares a type of its own for a scratch directory, the
-/// shapes the copies had.
+/// shapes the copies had, private or public.
 fn declares_a_dir(line: &str) -> bool {
-    let line = line.trim_start();
-    ["Dir", "Tmp", "TmpDir", "TempDir", "Scratch"]
+    let mut line = line.trim_start();
+    for vis in ["pub(crate) ", "pub(super) ", "pub "] {
+        if let Some(rest) = line.strip_prefix(vis) {
+            line = rest;
+            break;
+        }
+    }
+    ["Dir", "Tmp", "TmpDir", "TempDir", "TestDir", "Scratch"]
         .iter()
         .any(|name| line.starts_with(&format!("struct {name}(")))
 }
@@ -53,13 +59,38 @@ fn no_test_declares_its_own_scratch_directory() {
     assert!(copies.is_empty(), "use testing::TestDir: {copies:?}");
 }
 
+/// A line that makes a scratch path under the temp dir by hand. A path built
+/// so has no owner to remove it, and the copies that did it leaked.
+fn builds_a_temp_path(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with("let ") && line.contains("= std::env::temp_dir()")
+}
+
+#[test]
+fn no_test_builds_its_own_temp_path() {
+    let copies: Vec<String> = test_sources()
+        .iter()
+        .flat_map(|(path, text)| {
+            text.lines()
+                .enumerate()
+                .filter(|(_, l)| builds_a_temp_path(l))
+                .map(move |(n, _)| format!("{}:{}", path.display(), n + 1))
+        })
+        .collect();
+    assert!(copies.is_empty(), "use testing::TestDir: {copies:?}");
+}
+
 #[test]
 fn no_test_declares_its_own_free_port() {
     let copies: Vec<String> = test_sources()
         .iter()
         .filter(|(_, text)| {
-            text.lines()
-                .any(|l| l.trim_start().starts_with("fn free_port("))
+            text.lines().any(|l| {
+                let l = l.trim_start();
+                ["fn ", "pub fn ", "pub(crate) fn "]
+                    .iter()
+                    .any(|p| l.starts_with(&format!("{p}free_port(")))
+            })
         })
         .map(|(path, _)| path.display().to_string())
         .collect();
@@ -70,6 +101,15 @@ fn no_test_declares_its_own_free_port() {
 fn the_check_sees_a_copy() {
     assert!(declares_a_dir("struct Dir(PathBuf);"));
     assert!(declares_a_dir("    struct Tmp(std::path::PathBuf);"));
-    assert!(!declares_a_dir("pub struct TestDir(PathBuf);"));
+    assert!(declares_a_dir("pub struct Tmp(PathBuf);"));
+    assert!(declares_a_dir("pub struct Tmp(pub PathBuf);"));
+    assert!(declares_a_dir("pub(crate) struct Dir(PathBuf);"));
+    assert!(declares_a_dir("pub struct TestDir(PathBuf);"));
     assert!(!declares_a_dir("struct Directory { path: PathBuf }"));
+    assert!(builds_a_temp_path(
+        "    let d = std::env::temp_dir().join(format!(\"x-{}\", 1));"
+    ));
+    assert!(!builds_a_temp_path(
+        "        assert!(parent.starts_with(std::env::temp_dir()));"
+    ));
 }

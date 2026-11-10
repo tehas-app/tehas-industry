@@ -574,8 +574,8 @@ fn the_next_of_an_export_is_a_cursor_or_nothing() {
 #[test]
 fn an_archive_that_is_not_there_is_refused_before_the_runner_is_asked() {
     let f = Fake::new();
-    let missing = std::env::temp_dir().join(format!("industry-archive-missing-{}", process::id()));
-    let _ = std::fs::remove_dir_all(&missing);
+    let scratch = testing::TestDir::new("industry-archive-missing");
+    let missing = scratch.join("missing");
     let e = check_dir(&missing).unwrap_err();
     assert!(e.contains("no archive directory"), "{e}");
     assert!(f.calls().is_empty(), "{:?}", f.calls());

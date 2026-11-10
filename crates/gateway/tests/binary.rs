@@ -9,18 +9,15 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use testing::free_port;
+use testing::{TestDir, free_port};
 
 const KEY: &str = "sk-factory-a-0123456789-0123456789";
 /// More than `live::EVERY`, so a file has its chance to change.
 const PATIENCE: Duration = Duration::from_secs(20);
 
 /// An empty directory for one test.
-fn dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("gateway-binary-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
+fn dir(name: &str) -> TestDir {
+    TestDir::new(&format!("gateway-binary-{name}"))
 }
 
 /// A config file in `dir` naming `records`, listening on `listen` and with
@@ -111,7 +108,6 @@ fn a_records_file_of_the_in_flight_name_stops_the_gateway_and_leaves_nothing() {
         assert!(stderr.contains("in-flight"), "{stderr}");
         assert!(!records.exists(), "{name} was made");
         assert!(!d.join("live.json").exists(), "{name}: the writer ran");
-        std::fs::remove_dir_all(&d).unwrap();
     }
 }
 
@@ -141,5 +137,4 @@ fn the_gateway_writes_what_is_in_flight_beside_its_records() {
     });
 
     drop(gw);
-    std::fs::remove_dir_all(&d).unwrap();
 }

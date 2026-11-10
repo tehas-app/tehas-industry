@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use base64::Engine;
 use industry::backend::Output;
@@ -189,16 +188,10 @@ fn write_mode(path: &Path, text: &str, mode: u32) {
 }
 
 struct World {
-    root: PathBuf,
+    root: testing::TestDir,
     l: Layout,
     repo: PathBuf,
     secrets: PathBuf,
-}
-
-impl Drop for World {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
 }
 
 impl World {
@@ -218,13 +211,7 @@ impl World {
 /// A host under a directory of its own: the example settings, with
 /// `section` in `industry.toml`, and the program.
 fn world(section: &str, secrets: &[(&str, &str)]) -> World {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let root = std::env::temp_dir().join(format!(
-        "industry-concierge-create-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = testing::TestDir::new("industry-concierge-create");
     let l = Layout::under(&root);
     let repo = l.settings();
     copy(

@@ -1,9 +1,6 @@
 //! init's machine phase: what it installs and makes, in order, and that a
 //! second run finds it done.
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
-
 use industry::host::layout::Layout;
 use industry::host::machine::{steps, write_fix_files, write_units};
 use industry::host::preflight::{Fix, Report};
@@ -22,16 +19,8 @@ fn lines(fixes: &[Fix]) -> Vec<String> {
         .collect()
 }
 
-fn root() -> PathBuf {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "industry-host-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
+fn root() -> testing::TestDir {
+    testing::TestDir::new("industry-host")
 }
 
 fn position(lines: &[String], starts: &str) -> usize {
@@ -111,7 +100,6 @@ fn write_units_twice_changes_nothing() {
         write_units(&l, &l.settings(), Some(&[])).unwrap(),
         "millwright's units are new"
     );
-    std::fs::remove_dir_all(&r).unwrap();
 }
 
 #[test]
@@ -137,7 +125,6 @@ fn a_new_millwright_factory_set_rewrites_its_credential_lines() {
         "a factory no longer named loses its line: {text}"
     );
     assert!(!write_units(&l, &l.settings(), Some(&other)).unwrap());
-    std::fs::remove_dir_all(&r).unwrap();
 }
 
 #[test]
@@ -159,7 +146,6 @@ fn fix_files_never_touch_daemon_json() {
         !write_fix_files(&l, &[Fix::Ufw]).unwrap(),
         "ufw needs no file"
     );
-    std::fs::remove_dir_all(&r).unwrap();
 }
 
 #[test]

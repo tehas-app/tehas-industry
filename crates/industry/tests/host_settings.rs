@@ -3,8 +3,7 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::path::Path;
 
 use common::{Host, Script};
 use industry::host::answers::{Answers, parse};
@@ -42,14 +41,8 @@ fn copy(from: &Path, to: &Path) {
 }
 
 /// A host whose settings checkout is the example, already cloned.
-fn host() -> (PathBuf, Layout) {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let root = std::env::temp_dir().join(format!(
-        "industry-init-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+fn host() -> (testing::TestDir, Layout) {
+    let root = testing::TestDir::new("industry-init");
     let l = Layout::under(&root);
     copy(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
@@ -107,7 +100,7 @@ fn answers_refuse_unknown_keys() {
 
 #[test]
 fn bridge_comes_from_gateway_listen() {
-    let (root, l) = host();
+    let (_root, l) = host();
     let h = Host::default();
     absent_bridge(&h);
     let mut p = Script::default();
@@ -117,12 +110,11 @@ fn bridge_comes_from_gateway_listen() {
         "incus network create incusbr0 ipv4.address=192.0.2.1/24 ipv4.nat=true ipv6.address=none"
     ));
     assert!(h.ran("incus profile device add default eth0 nic network=incusbr0 name=eth0"));
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn a_bridge_at_another_address_is_not_changed() {
-    let (root, l) = host();
+    let (_root, l) = host();
     let h = Host::default();
     h.answer(
         "incus network get incusbr0 ipv4.address",
@@ -132,12 +124,11 @@ fn a_bridge_at_another_address_is_not_changed() {
     let e = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap_err();
     assert!(e.contains("198.51.100.1/24"), "{e}");
     assert!(!h.ran("incus network create"));
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn a_clash_with_the_host_stops_before_the_bridge() {
-    let (root, l) = host();
+    let (_root, l) = host();
     let h = Host::default();
     absent_bridge(&h);
     let mut f = facts();
@@ -149,12 +140,11 @@ fn a_clash_with_the_host_stops_before_the_bridge() {
     let e = run(&h, &l, &answers(), &f, &mut Never, &mut |_| {}).unwrap_err();
     assert!(e.contains("wg0"), "{e}");
     assert!(!h.ran("incus network create"));
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn missing_tokens_are_asked_hidden() {
-    let (root, l) = host();
+    let (_root, l) = host();
     let h = Host::default();
     absent_bridge(&h);
     let mut p = Script::default();
@@ -177,12 +167,11 @@ fn missing_tokens_are_asked_hidden() {
         h.calls.borrow().iter().all(|c| !c.contains("main-token")),
         "no secret in argv"
     );
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn present_tokens_are_not_asked_again() {
-    let (root, l) = host();
+    let (_root, l) = host();
     let h = Host::default();
     absent_bridge(&h);
     h.answer(
@@ -198,12 +187,11 @@ fn present_tokens_are_not_asked_again() {
         !h.ran("systemd-creds encrypt"),
         "nothing changed, nothing written"
     );
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn with_industrys_own_app_its_key_is_asked_not_a_token() {
-    let (root, l) = host();
+    let (_root, l) = host();
     let h = Host::default();
     absent_bridge(&h);
     h.answer(
@@ -216,12 +204,11 @@ fn with_industrys_own_app_its_key_is_asked_not_a_token() {
     let mut p = Script::default();
     let needs = run(&h, &l, &answers(), &facts(), &mut p, &mut |_| {}).unwrap();
     assert_eq!(needs.secrets, ["INDUSTRY_GITHUB_APP_KEY"]);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn a_pool_with_no_servers_asks_for_no_model_token() {
-    let (root, l) = host();
+    let (_root, l) = host();
     let toml = l.settings().join("industry.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
     let start = text.find("\nservers = [\n").unwrap() + 1;
@@ -235,12 +222,11 @@ fn a_pool_with_no_servers_asks_for_no_model_token() {
     absent_bridge(&h);
     let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap();
     assert_eq!(needs.secrets, ["GH_TOKEN"]);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn gateway_keys_are_generated_not_asked() {
-    let (root, l) = host();
+    let (_root, l) = host();
     let h = Host::default();
     absent_bridge(&h);
     let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap();
@@ -260,14 +246,13 @@ fn gateway_keys_are_generated_not_asked() {
         key.len() >= 32 && key.bytes().all(|b| b.is_ascii_alphanumeric()),
         "{key}"
     );
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn chat_alone_gets_millwrights_gateway_key() {
     // The chat calls the gateway with millwright's key, so the key is
     // generated for a [workshop] even with no [millwright].
-    let (root, l) = host();
+    let (_root, l) = host();
     let dir = l.settings();
     let toml = dir.join("industry.toml");
     let mut text = std::fs::read_to_string(&toml).unwrap();
@@ -293,12 +278,11 @@ fn chat_alone_gets_millwrights_gateway_key() {
         settings::envfile::value_of(&written, "INDUSTRY_GATEWAY_KEY_MILLWRIGHT").is_some(),
         "{written}"
     );
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn chat_asks_for_its_apps_key_and_generates_each_mcp_key() {
-    let (root, l) = host();
+    let (_root, l) = host();
     let dir = l.settings();
     let toml = dir.join("industry.toml");
     let mut text = std::fs::read_to_string(&toml).unwrap();
@@ -350,12 +334,11 @@ fn chat_asks_for_its_apps_key_and_generates_each_mcp_key() {
             .any(|m| m == "generated INDUSTRY_MCP_KEY_ACME_WEB"),
         "{said:?}"
     );
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn init_generates_the_wizard_s_key() {
-    let (root, l) = host();
+    let (_root, l) = host();
     let dir = l.settings();
     let toml = dir.join("industry.toml");
     let mut text = std::fs::read_to_string(&toml).unwrap();
@@ -392,7 +375,6 @@ fn init_generates_the_wizard_s_key() {
         .unwrap_or_else(|| panic!("no wizard key in {written}"));
     assert!(key.len() >= industry::wizard::KEY_MIN, "{key}");
     assert!(said.iter().any(|m| m == "generated INDUSTRY_WIZARD_KEY"));
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// `[concierge]` for acme-web, which is in factories/, and acme-site, which
@@ -419,7 +401,7 @@ fn with_concierge(l: &Layout, app: &str) {
 
 #[test]
 fn init_generates_concierge_keys() {
-    let (root, l) = host();
+    let (_root, l) = host();
     with_concierge(&l, "");
     let h = Host::default();
     absent_bridge(&h);
@@ -450,22 +432,20 @@ fn init_generates_concierge_keys() {
         );
         assert!(said.iter().any(|m| *m == format!("generated {name}")));
     }
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn init_asks_the_app_key_only_with_app() {
     let concierge_app = |needs: &[String]| needs.iter().any(|s| s == "INDUSTRY_CONCIERGE_APP_KEY");
 
-    let (root, l) = host();
+    let (_root, l) = host();
     with_concierge(&l, "");
     let h = Host::default();
     absent_bridge(&h);
     let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap();
     assert!(!concierge_app(&needs.secrets), "{:?}", needs.secrets);
-    std::fs::remove_dir_all(root).unwrap();
 
-    let (root, l) = host();
+    let (_root, l) = host();
     with_concierge(
         &l,
         "app_id = 1\ninstallation = 2\nlogin = \"acme-concierge[bot]\"\n",
@@ -474,12 +454,11 @@ fn init_asks_the_app_key_only_with_app() {
     absent_bridge(&h);
     let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap();
     assert!(concierge_app(&needs.secrets), "{:?}", needs.secrets);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn preseed_without_clone_waits() {
-    let (root, l) = host();
+    let (_root, l) = host();
     std::fs::remove_dir_all(l.settings()).unwrap();
     let h = Host::default();
     h.answer("test -d", 1, "");
@@ -493,12 +472,11 @@ fn preseed_without_clone_waits() {
     );
     assert!(h.ran("runuser -u industry -- ssh-keygen -q -t ed25519"));
     assert!(!h.calls.borrow().iter().any(|c| c.contains(" clone ")));
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn the_clone_uses_the_deploy_key_and_keeps_it() {
-    let (root, l) = host();
+    let (_root, l) = host();
     std::fs::remove_dir_all(l.settings()).unwrap();
     let h = Host::default();
     h.answer("test -d", 1, "");
@@ -522,12 +500,11 @@ fn the_clone_uses_the_deploy_key_and_keeps_it() {
         clone.contains("BatchMode=yes"),
         "ssh never asks for a password: {clone}"
     );
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn a_repository_without_a_deploy_key_that_does_not_answer_says_why() {
-    let (root, l) = host();
+    let (_root, l) = host();
     std::fs::remove_dir_all(l.settings()).unwrap();
     let h = Host::default();
     h.answer("test -d", 1, "");
@@ -543,7 +520,6 @@ fn a_repository_without_a_deploy_key_that_does_not_answer_says_why() {
         "{e}"
     );
     assert!(!h.ran("cat "), "no deploy key to show");
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -556,7 +532,7 @@ fn answers_take_a_names_suffix_that_is_a_dns_label() {
 
 #[test]
 fn with_names_the_bridge_answers_the_suffix() {
-    let (root, l) = host();
+    let (_root, l) = host();
     let h = Host::default();
     absent_bridge(&h);
     let a = Answers {
@@ -567,12 +543,11 @@ fn with_names_the_bridge_answers_the_suffix() {
     p.hidden.extend(["g".into(), "m".into(), "b".into()]);
     run(&h, &l, &a, &facts(), &mut p, &mut |_| {}).unwrap();
     assert!(h.ran("incus network create incusbr0 ipv4.address=192.0.2.1/24 ipv4.nat=true ipv6.address=none raw.dnsmasq=address=/tehas/192.0.2.1\nlocal=/tehas/"));
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn names_added_later_are_set_on_the_bridge() {
-    let (root, l) = host();
+    let (_root, l) = host();
     let h = Host::default();
     h.answer(
         "incus network get incusbr0 ipv4.address",
@@ -617,7 +592,6 @@ fn names_added_later_are_set_on_the_bridge() {
     assert!(
         h.ran("incus network set incusbr0 raw.dnsmasq=address=/tehas/192.0.2.1\nlocal=/tehas/")
     );
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// `[workshop]` for acme-web, as `chat_asks_for_its_apps_key_and_generates_each_mcp_key` sets it.
@@ -641,7 +615,7 @@ fn with_workshop(l: &Layout) {
 
 #[test]
 fn init_moves_the_workshops_app_secrets_from_their_foreman_names() {
-    let (root, l) = host();
+    let (_root, l) = host();
     with_workshop(&l);
     let h = Host::default();
     absent_bridge(&h);
@@ -693,12 +667,11 @@ fn init_moves_the_workshops_app_secrets_from_their_foreman_names() {
         );
         assert!(!p.asked_hidden.iter().any(|a| a == new), "{new} was asked");
     }
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn init_leaves_a_workshop_secret_under_both_names_differing_to_a_person() {
-    let (root, l) = host();
+    let (_root, l) = host();
     with_workshop(&l);
     let h = Host::default();
     absent_bridge(&h);
@@ -714,12 +687,11 @@ fn init_leaves_a_workshop_secret_under_both_names_differing_to_a_person() {
         "{e}"
     );
     assert!(!h.ran("systemd-creds encrypt"), "nothing is written");
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn init_refuses_a_workshop_secret_under_its_chat_era_name() {
-    let (root, l) = host();
+    let (_root, l) = host();
     with_workshop(&l);
     let h = Host::default();
     absent_bridge(&h);
@@ -732,5 +704,4 @@ fn init_refuses_a_workshop_secret_under_its_chat_era_name() {
     assert!(e.contains("INDUSTRY_CHAT_APP_KEY"), "{e}");
     assert!(e.contains("upgrade to v0.13.1 first"), "{e}");
     assert!(!h.ran("systemd-creds encrypt"), "nothing is written");
-    std::fs::remove_dir_all(root).unwrap();
 }

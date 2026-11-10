@@ -1,8 +1,7 @@
 mod facts;
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -26,8 +25,6 @@ const NOW: i64 = 20_000 * 86_400 + 100;
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; \
                    img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; \
                    frame-ancestors https://acme-web.example.org";
-
-static NEXT: AtomicU64 = AtomicU64::new(0);
 
 fn config(app: bool) -> Config {
     let app = app.then(|| json!({"id": 1, "installation": 2, "login": "acme-concierge[bot]"}));
@@ -148,7 +145,7 @@ struct Site {
     facts: Arc<FakeFacts>,
     now: Arc<AtomicI64>,
     logs: Arc<Mutex<Vec<String>>>,
-    _dir: PathBuf,
+    _dir: testing::TestDir,
 }
 
 struct Build {
@@ -169,9 +166,7 @@ impl Default for Build {
 
 impl Build {
     async fn start(self) -> Site {
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("concierge-web-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = testing::TestDir::new("concierge-web");
         let store = Arc::new(Store::open(&dir.join("concierge.db")).unwrap());
         let model = Arc::new(self.model);
         let facts = Arc::new(FakeFacts::default());
@@ -1366,8 +1361,7 @@ async fn no_wizard_no_card() {
 
 #[test]
 fn a_wizard_link_must_be_the_factory_s() {
-    let dir = std::env::temp_dir().join(format!("concierge-web-wizard-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = testing::TestDir::new("concierge-web-wizard");
     let path = dir.join("config.json");
     for (factory, link, ok) in [
         (F, WIZARD_LINK, true),
@@ -1393,7 +1387,6 @@ fn a_wizard_link_must_be_the_factory_s() {
             "{factory} {link}"
         );
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]

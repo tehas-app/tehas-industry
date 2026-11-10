@@ -8,7 +8,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use industry::backend::{Backend, Output, RUN_TIMEOUT};
@@ -855,7 +854,7 @@ fn destroy_deletes_only_a_stopped_machine() {
 
 /// A repository with one factory at `tag`, and its tokens outside it.
 struct Dirs {
-    root: PathBuf,
+    root: testing::TestDir,
     repo: PathBuf,
     secrets: PathBuf,
     settings: settings::Settings,
@@ -883,13 +882,7 @@ impl Dirs {
     }
 
     fn with(tag: &str, source: settings::Source) -> Dirs {
-        static N: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "industry-lifecycle-test-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = testing::TestDir::new("industry-lifecycle-test");
         let repo = root.join("repo");
         let secrets = root.join("secrets");
         let dir = repo.join("factories/a");
@@ -995,12 +988,6 @@ impl Dirs {
             secrets,
             settings,
         }
-    }
-}
-
-impl Drop for Dirs {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
