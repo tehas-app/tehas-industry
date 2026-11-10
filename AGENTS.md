@@ -24,6 +24,14 @@ priority between them. tehas is a separate product in its own repository.
    resources other than Secrets.
 6. **Nothing merges on its own.** Open a pull request and stop.
 
+## Questions about a factory
+
+A question about a factory's queue or a stopped run (why a factory starts
+nothing, why an issue is stuck or parked, why a run stopped) loads the
+millwright skill (`skills/millwright/SKILL.md`) and its adapter first, and
+follows `references/stuck-factory.md`'s "A person's question". It is not
+answered from the source.
+
 ## End-to-end tests
 
 tehas-app/tehas-e2e runs released parts of the tehas system together. Its
