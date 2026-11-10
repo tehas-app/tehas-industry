@@ -21,6 +21,7 @@ members = [
     "crates/rubrics",
     "crates/settings",
     "crates/testing",
+    "crates/web-kit",
     "crates/wizard",
     "crates/workshop",
 ]
