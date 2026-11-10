@@ -16,6 +16,8 @@ use industry::create::Runner;
 use industry::host::layout::Layout;
 use industry::workshop::Stop;
 
+const APP_KEY: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
+const APP_TOKEN: &str = "ghs_minted_for_the_label";
 const GATEWAY_KEY: &str = "gwkey-concierge-0123456789abcdefghijklmnop";
 const WEB_KEY: &str = "dash-acme-web-0123456789abcdefghijkl";
 const SITE_KEY: &str = "dash-acme-site-0123456789abcdefghijk";
@@ -253,7 +255,12 @@ fn world(section: &str, secrets: &[(&str, &str)]) -> World {
 }
 
 fn all_secrets() -> Vec<(&'static str, String)> {
+    use base64::Engine;
     vec![
+        (
+            "INDUSTRY_GITHUB_APP_KEY",
+            base64::engine::general_purpose::STANDARD.encode(APP_KEY),
+        ),
         ("INDUSTRY_GATEWAY_KEY_CONCIERGE", GATEWAY_KEY.to_owned()),
         ("INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB", WEB_KEY.to_owned()),
         ("INDUSTRY_CONCIERGE_MCP_KEY_ACME_SITE", SITE_KEY.to_owned()),
@@ -283,6 +290,13 @@ fn host_answers(f: &Fake) {
         "running\n",
     );
     f.answer("curl -q -sS --max-time 30 -o", 0, "201");
+    // The industry's app: the installation on the owner, then its token.
+    f.answer("/installation", 0, r#"{"id":7890123}"#);
+    f.answer(
+        "/access_tokens",
+        0,
+        &format!("{{\"token\":\"{APP_TOKEN}\",\"expires_at\":\"2030-01-01T00:00:00Z\"}}"),
+    );
 }
 
 /// A host with no container yet.
@@ -789,13 +803,10 @@ fn steps_in_order() {
     .map(|l| position(&ran, l))
     .collect();
     assert!(order.is_sorted(), "{order:?}: {ran:#?}");
-    assert!(
-        f.curls()
-            .iter()
-            .all(|l| !l.contains("/labels") && !l.contains("access_tokens")),
-        "the concierge makes no label: {:#?}",
-        f.curls()
-    );
+    let asked = f.asked.borrow().clone();
+    let label = position(&asked, "/labels");
+    let mint = position(&asked, "/access_tokens");
+    assert!(mint < label);
 }
 
 #[test]
@@ -821,7 +832,7 @@ fn secrets_go_by_stdin() {
     fresh(&f);
     run(&f, &w).unwrap();
     for line in f.every_line() {
-        for secret in [GATEWAY_KEY, WEB_KEY, SITE_KEY, "PRIVATE KEY"] {
+        for secret in [GATEWAY_KEY, WEB_KEY, SITE_KEY, APP_TOKEN, "PRIVATE KEY"] {
             assert!(!line.contains(secret), "{line}");
         }
     }
@@ -838,6 +849,27 @@ fn secrets_go_by_stdin() {
             assert!(l.contains(&format!("exec {CONTAINER} --")), "{l}");
         }
     }
+    let auth = f.input_of("/labels").unwrap();
+    assert_eq!(auth, format!("Authorization: Bearer {APP_TOKEN}\n"));
+}
+
+#[test]
+fn the_container_gets_no_app_key() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap();
+    for (l, text) in f.inputs.borrow().iter() {
+        if l.contains(CONTAINER) {
+            assert!(!text.contains("PRIVATE KEY"), "{l}");
+            assert!(!l.contains("APP_KEY"), "{l}");
+        }
+    }
+    assert!(
+        f.input_of(&format!("{SECRETS}/INDUSTRY_GITHUB_APP_KEY"))
+            .is_none()
+    );
+    assert!(!f.ran().iter().any(|l| l.contains("APP_KEY")));
 }
 
 #[test]
@@ -1050,6 +1082,79 @@ fn panel_is_set_for_managed_factories_only() {
 // --- A second run -----------------------------------------------------------
 
 #[test]
+fn concierge_create_labels_with_the_app() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap();
+    let labels: Vec<String> = f
+        .curls()
+        .into_iter()
+        .filter(|l| l.contains("/labels"))
+        .collect();
+    assert_eq!(labels.len(), 2, "every repository it files on: {labels:#?}");
+    assert!(labels[0].ends_with("/repos/example-org/acme-site/labels"));
+    assert!(labels[1].ends_with("/repos/example-org/acme-web/labels"));
+    assert!(
+        labels[0].contains("\"name\":\"concierge\""),
+        "{}",
+        labels[0]
+    );
+    // The installation is looked up for each repository's owner.
+    for repo in ["example-org/acme-site", "example-org/acme-web"] {
+        assert!(
+            f.curls()
+                .iter()
+                .any(|l| l.ends_with(&format!("/repos/{repo}/installation"))),
+            "{repo}: {:#?}",
+            f.curls()
+        );
+    }
+    let jwt = f.input_of("/access_tokens").unwrap();
+    assert!(jwt.starts_with("Authorization: Bearer "), "{jwt}");
+}
+
+#[test]
+fn a_label_that_exists_is_fine() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    f.answer("curl -q -sS --max-time 30 -o", 0, "422");
+    run(&f, &w).unwrap();
+}
+
+#[test]
+fn a_label_refused_stops_and_is_tried_again() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    f.answer("curl -q -sS --max-time 30 -o", 0, "403");
+    match run(&f, &w) {
+        Err(Stop::Failed(e)) => assert!(e.contains("403"), "{e}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        f.input_of("/var/lib/industry-concierge.applied").is_none(),
+        "not recorded as applied, so the next run makes it"
+    );
+}
+
+#[test]
+fn an_industry_without_github_makes_no_concierge() {
+    let w = full_world();
+    let mut s = w.settings();
+    s.github = None;
+    let f = Fake::default();
+    fresh(&f);
+    let mut say = |_: &str| {};
+    match concierge::create(&f, &w.l, &s, &w.repo, &w.secrets, &mut say) {
+        Err(Stop::Settings(e)) => assert!(e.contains("[github]"), "{e}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(f.ran().is_empty(), "{:#?}", f.ran());
+}
+
+#[test]
 fn a_service_that_does_not_answer_is_not_recorded_as_applied() {
     // systemctl restart says 0 for a service that exits 78 at once.
     let w = full_world();
@@ -1060,6 +1165,10 @@ fn a_service_that_does_not_answer_is_not_recorded_as_applied() {
         .push("industry-concierge answers".to_owned());
     assert!(matches!(run(&f, &w), Err(Stop::Failed(_))));
     assert!(f.input_of("/var/lib/industry-concierge.applied").is_none());
+    assert!(
+        !f.curls().iter().any(|l| l.contains("/labels")),
+        "no label for a service that is not up"
+    );
     assert!(!f.ran().iter().any(|l| l.contains("tehas panel set")));
 }
 
@@ -1182,7 +1291,10 @@ fn a_changed_secret_is_applied_again() {
     fresh(&first);
     run(&first, &w).unwrap();
     let mut s = all_secrets();
-    s[1].1 = "dash-acme-web-rotated-0123456789abcd".to_owned();
+    s.iter_mut()
+        .find(|(k, _)| *k == "INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB")
+        .unwrap()
+        .1 = "dash-acme-web-rotated-0123456789abcd".to_owned();
     w.write_secrets(&borrowed(&s));
     let again = again_after(&first);
     run(&again, &w).unwrap();

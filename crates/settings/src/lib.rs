@@ -3976,7 +3976,7 @@ pub fn is_server_url(s: &str) -> bool {
 
 /// What a factory's `instance.env` set for the app of its own, before the
 /// industry had one. Each is read and ignored, with a warning.
-const OBSOLETE_INSTANCE: [&str; 3] = [
+pub const OBSOLETE_INSTANCE: [&str; 3] = [
     "TEHAS_GITHUB_APP_INSTALLATION",
     "TEHAS_BOT_LOGIN",
     "TEHAS_MILLWRIGHT_LOGIN",

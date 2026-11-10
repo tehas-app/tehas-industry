@@ -111,17 +111,20 @@ pub fn resolve<R: Runner>(
 }
 
 /// Each repository fetched into a directory of its own under `work`, at the
-/// commit its ref names, and its skills listed. `env` carries this machine's
-/// GitHub token, when it has one: never an argument.
+/// commit its ref names, and its skills listed. `token_for` gives the token
+/// to read a repository (`owner/name`) with, which goes in `gh`'s environment,
+/// never an argument.
 pub fn fetch<R: Runner>(
     r: &R,
     repos: &[SkillRepo],
     work: &Path,
-    env: &[(String, String)],
+    token_for: &dyn Fn(&str) -> Result<String, String>,
     say: &mut impl FnMut(&str),
 ) -> Result<Vec<Fetched>, String> {
     let mut out = Vec::new();
     for (i, repo) in repos.iter().enumerate() {
+        let env = [("GH_TOKEN".to_owned(), token_for(&repo.repo)?)];
+        let env = env.as_slice();
         let commit = resolve(r, repo, env)?;
         say(&format!("fetch the skills of {} at {commit}", repo.repo));
         let got = r

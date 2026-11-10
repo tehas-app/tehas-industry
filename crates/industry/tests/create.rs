@@ -13,20 +13,23 @@ use decision::Priority;
 use industry::backend::Output;
 use industry::create::{
     Boot, From, Ids, InstancePush, LEVEL_TOOLS, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED,
-    Setup, Sources, Step, app_key, boot_state, create, endpoint, factory_tokens, fetch_steps,
-    forget_steps, gateway_models, install_steps, instance_env, instance_on_machine,
-    instance_push_steps, keep_steps, machine_extra_steps, machine_steps, memory_bytes,
-    merge_tokens, panel_note, providers, release_files, release_steps, restore_steps, run_steps,
-    slice_check, tokens, upgrade_files, with_mcp,
+    Setup, Sources, Step, boot_state, create, endpoint, factory_tokens, fetch_steps, forget_steps,
+    gateway_models, install_steps, instance_env, instance_on_machine, instance_push_steps,
+    keep_steps, machine_extra_steps, machine_steps, memory_bytes, merge_tokens, panel_note,
+    providers, release_files, release_steps, restore_steps, run_steps, slice_check, tokens,
+    upgrade_files, with_mcp,
 };
 
 const TOKEN: &str = "ghp_not_a_real_token_0123456789";
 /// What tehas requires of an instance, as a factory's instance.env sets it.
 const ENV: &str = "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"alice\"\n\
 PI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=small-model\n";
-/// The GitHub App a factory acts as, as its instance.env names it.
-const APP_ENV: &str = "TEHAS_GITHUB_APP_ID=5452597\nTEHAS_GITHUB_APP_INSTALLATION=174742089\n\
-TEHAS_BOT_LOGIN=tehas-app-bot[bot]\n";
+/// What an instance.env named for the factory's own app, before the industry
+/// had one app of its own.
+const OLD_APP_ENV: &str = "TEHAS_GITHUB_APP_ID=77\nTEHAS_GITHUB_APP_INSTALLATION=174742089\n\
+TEHAS_BOT_LOGIN=tehas-app-bot[bot]\nTEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\n";
+/// `[github].app_id` of the settings these tests use.
+const APP_ID: u64 = 5452597;
 /// A key made for these tests alone.
 const APP_KEY: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
 const APP_TOKEN: &str = "ghs_minted_installation_token";
@@ -275,10 +278,18 @@ impl Fake {
                 "6442450944\n",
             ),
         ];
+        let minted = format!(r#"{{"token":"{APP_TOKEN}","expires_at":"2030-01-01T00:00:00Z"}}"#);
         let stdout = sized
             .iter()
             .find(|(starts, _)| line.starts_with(starts))
-            .map(|(_, out)| out.as_bytes().to_vec())
+            .map(|(_, out)| (*out).to_owned())
+            // The app's installation and its token, unless a test answers otherwise.
+            .or_else(|| {
+                line.starts_with(LOOKUP)
+                    .then(|| r#"{"id":174742089}"#.to_owned())
+            })
+            .or_else(|| line.starts_with(MINT).then_some(minted))
+            .map(String::into_bytes)
             .unwrap_or_default();
         Ok(self.answered(line).unwrap_or(Output {
             status: Some(0),
@@ -464,7 +475,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         memory_gib: 8,
         concurrency: 3,
     };
-    let src = upgrade_files(&f, &size).unwrap();
+    let src = upgrade_files(&f, &size, APP_ID).unwrap();
     let steps = src.push_steps(
         &machine(),
         Ids {
@@ -499,7 +510,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
     // its directory is not followed into the instance.
     std::fs::remove_file(dir.join("settings.json")).unwrap();
     std::os::unix::fs::symlink("/etc/passwd", dir.join("settings.json")).unwrap();
-    let what: Vec<String> = upgrade_files(&f, &size)
+    let what: Vec<String> = upgrade_files(&f, &size, APP_ID)
         .unwrap()
         .push_steps(&machine(), Ids { uid: 1, gid: 1 })
         .iter()
@@ -548,7 +559,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
     };
     // The one line industry appends is allowed, and is the whole of what it
     // adds.
-    upgrade_files(&f, &size).expect("the plain case");
+    upgrade_files(&f, &size, APP_ID).expect("the plain case");
     // A file that sets the variable itself: the size sets it, so settings
     // would refuse the factory in the end, but the copy reaches the machine
     // first and tehas sources it as shell.
@@ -557,7 +568,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         format!("{ENV}TEHAS_TICKET_CONCURRENCY=99\n"),
     )
     .unwrap();
-    let e = match upgrade_files(&f, &size) {
+    let e = match upgrade_files(&f, &size, APP_ID) {
         Ok(_) => panic!("a file that sets the size's own variable is refused"),
         Err(e) => e,
     };
@@ -682,7 +693,7 @@ fn setup() -> Setup {
         },
         endpoint: "https://models.example/v1".to_owned(),
         app_key: None,
-        app: None,
+        app_id: None,
     }
 }
 
@@ -898,6 +909,11 @@ struct Dirs {
     secrets: PathBuf,
 }
 
+/// A factory's own tokens file: industry's key is all it holds.
+fn own_layer() -> String {
+    format!("INDUSTRY_GITHUB_APP_KEY={}\n", b64(APP_KEY))
+}
+
 impl Dirs {
     fn new() -> Dirs {
         static N: AtomicU32 = AtomicU32::new(0);
@@ -918,7 +934,7 @@ impl Dirs {
         let env = secrets.join("acme-web.env");
         // A secret the command reads, never runs: the 0600 is the rule being
         // checked, so it is set here rather than staged by `write_exe`.
-        std::fs::write(&env, format!("GH_TOKEN={TOKEN}\n")).unwrap();
+        std::fs::write(&env, own_layer()).unwrap();
         std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
         Dirs {
             root,
@@ -968,7 +984,7 @@ impl Dirs {
                 settings::Factory {
                     name: "acme-web".to_owned(),
                     dir: self.repo.join("factories/acme-web"),
-                    tag: "v0.8.0".to_owned(),
+                    tag: "v0.26.0".to_owned(),
                     pool: "main".to_owned(),
                     size: "small".to_owned(),
                     priority: Priority::Normal,
@@ -989,7 +1005,7 @@ impl Dirs {
             workshop: None,
             notes: Vec::new(),
             obsolete: Vec::new(),
-            github: Some(settings::Github { app_id: 1 }),
+            github: Some(settings::Github { app_id: APP_ID }),
             concierge: None,
             wizard: None,
             mcp: None,
@@ -1048,7 +1064,7 @@ fn a_fresh_factory_is_cloned_made_and_installed() {
     let calls = fake.calls();
     assert!(
         calls[0]
-            .starts_with("git clone --quiet --branch v0.8.0 -- git@github.com:janit/tehas.git "),
+            .starts_with("git clone --quiet --branch v0.26.0 -- git@github.com:janit/tehas.git "),
         "{}",
         calls[0]
     );
@@ -1147,20 +1163,24 @@ fn the_tokens_come_from_the_shared_file_the_factorys_or_both() {
     let d = Dirs::new();
     assert_eq!(
         tokens(&d.secrets, &d.repo, "acme-web").unwrap(),
-        format!("GH_TOKEN={TOKEN}\n"),
+        own_layer(),
         "the factory's own alone"
     );
     let shared = d.secrets.join(SHARED);
-    std::fs::write(&shared, "GH_TOKEN=shared\nTEHAS_MODEL_KEY_MAIN=m\n").unwrap();
+    std::fs::write(
+        &shared,
+        "INDUSTRY_GITHUB_APP_KEY=shared\nTEHAS_MODEL_KEY_MAIN=m\n",
+    )
+    .unwrap();
     std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(
         tokens(&d.secrets, &d.repo, "acme-web").unwrap(),
-        format!("TEHAS_MODEL_KEY_MAIN=m\nGH_TOKEN={TOKEN}\n"),
+        format!("TEHAS_MODEL_KEY_MAIN=m\n{}", own_layer()),
         "the factory's own over the shared"
     );
     assert_eq!(
         tokens(&d.secrets, &d.repo, "other").unwrap(),
-        "GH_TOKEN=shared\nTEHAS_MODEL_KEY_MAIN=m\n",
+        "INDUSTRY_GITHUB_APP_KEY=shared\nTEHAS_MODEL_KEY_MAIN=m\n",
         "the shared alone"
     );
 }
@@ -1539,13 +1559,13 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
             .unwrap_or_else(|| panic!("{start} not in {calls:#?}"))
     };
     let download = find(
-        "gh release download v0.8.0 -R tehas-app/tehas -p tehas-v0.8.0-linux-x86_64.tar.gz* -p install -p install.minisig -D ",
+        "gh release download v0.26.0 -R tehas-app/tehas -p tehas-v0.26.0-linux-x86_64.tar.gz* -p install -p install.minisig -D ",
     );
     let check = find("minisign -q -V -p ");
     let launch = find("incus launch");
     let push = find("incus file push --recursive ");
     let install = find(&format!(
-        "incus exec acme-web -- sh {RELEASE_DIR}/install --version v0.8.0 --from {RELEASE_DIR} tehas"
+        "incus exec acme-web -- sh {RELEASE_DIR}/install --version v0.26.0 --from {RELEASE_DIR} tehas"
     ));
     let setup = calls
         .iter()
@@ -1572,8 +1592,8 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
     );
     assert_eq!(
         fake.envs.borrow()[&calls[download]],
-        [("GH_TOKEN".to_owned(), TOKEN.to_owned())],
-        "the bot's token reaches gh in its environment"
+        [("GH_TOKEN".to_owned(), APP_TOKEN.to_owned())],
+        "the app's token reaches gh in its environment"
     );
     assert!(
         !calls.iter().any(|c| c.contains(TOKEN)),
@@ -1609,7 +1629,7 @@ fn a_machine_already_at_the_tag_is_neither_downloaded_nor_installed_again() {
     assert!(!calls.iter().any(|c| c.contains("/install --version")));
     assert!(!calls.iter().any(|c| c.starts_with("incus launch")));
     assert!(
-        said.contains(&"tehas v0.8.0 is installed".to_owned()),
+        said.contains(&"tehas v0.26.0 is installed".to_owned()),
         "{said:?}"
     );
     assert!(
@@ -1739,43 +1759,51 @@ fn a_tokens_file_readable_by_root_alone_is_private() {
 
 // --- A factory that acts as a GitHub App -----------------------------------
 
-fn app() -> industry::create::SetupApp {
-    industry::create::SetupApp {
-        id: 5452597,
-        installation: 174742089,
-    }
-}
-
 fn b64(text: &str) -> String {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.encode(text)
 }
 
 impl Dirs {
-    /// The factory names the app, and the shared secrets hold `key` as its
-    /// key, beside the factory's own tokens.
-    fn with_app(&self, key: &str) {
-        let dir = self.repo.join("factories/acme-web");
-        std::fs::write(dir.join("instance.env"), format!("{ENV}{APP_ENV}")).unwrap();
-        let shared = self.secrets.join(SHARED);
-        std::fs::write(&shared, format!("{}={key}\n", github_app::KEY)).unwrap();
-        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o600)).unwrap();
+    /// The factory's own tokens hold `key` as industry's app key.
+    fn with_key(&self, key: &str) {
+        let own = self.secrets.join("acme-web.env");
+        std::fs::write(&own, format!("{}={key}\n", github_app::KEY)).unwrap();
+        std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    /// Put `text` in a secrets layer, 0600.
+    fn layer(&self, file: &str, text: &str) {
+        let path = self.secrets.join(file);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    /// The `instance.env` the machine was given.
+    fn instance_env_pushed(fake: &Fake) -> String {
+        fake.pushed
+            .borrow()
+            .iter()
+            .find(|(k, _)| k.ends_with("/instance/instance.env"))
+            .map(|(_, v)| v.clone())
+            .expect("instance.env pushed")
     }
 }
 
 #[test]
 fn setup_is_given_the_app_and_where_its_key_is() {
     let mut s = setup();
-    s.app = Some(app());
+    s.app_id = Some(APP_ID);
     s.app_key = Some("/home/tehas/.config/tehas/github-app.pem.setup".to_owned());
     let args = s.args().join(" ");
     assert!(
         args.ends_with(
             "--endpoint https://models.example/v1 --app-id 5452597 \
-             --app-installation 174742089 --app-key-file /home/tehas/.config/tehas/github-app.pem.setup"
+             --app-key-file /home/tehas/.config/tehas/github-app.pem.setup"
         ),
         "{args}"
     );
+    assert!(!args.contains("--app-installation"), "{args}");
     assert!(!setup().args().iter().any(|a| a.starts_with("--app")));
 }
 
@@ -1783,7 +1811,7 @@ fn setup_is_given_the_app_and_where_its_key_is() {
 fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
     let files = ["instance.env".to_owned()];
     let mut setup = setup();
-    setup.app = Some(app());
+    setup.app_id = Some(APP_ID);
     setup.app_key = Some(industry::create::app_key_for_setup("tehas"));
     let mut src = sources(&files, From::Release { setup: &setup });
     src.app_key = Some(Path::new("/tmp/x/github-app.pem"));
@@ -1863,46 +1891,100 @@ fn from_a_checkout_the_apps_key_goes_where_tehas_reads_it() {
 }
 
 #[test]
-fn the_apps_key_is_the_base64_of_its_pem_file() {
-    let key = |v: &str| app_key(&format!("GH_TOKEN=x\nINDUSTRY_GITHUB_APP_KEY={v}\n"));
-    assert_eq!(app_key("GH_TOKEN=x\n").unwrap(), None);
-    assert_eq!(key(&b64(APP_KEY)).unwrap().as_deref(), Some(APP_KEY));
-    let e = key("not base64!").unwrap_err();
-    assert!(e.contains("base64 -w0"), "{e}");
-    let e = key(&b64("not a key")).unwrap_err();
-    assert!(e.contains("not an RSA private key"), "{e}");
-    assert!(
-        settings::is_industry_env(github_app::KEY),
-        "the key is never pushed to a factory as a variable"
-    );
+fn the_apps_key_is_never_pushed_to_a_factory_as_a_variable() {
+    assert!(settings::is_industry_env(github_app::KEY));
 }
 
 #[test]
-fn a_factorys_own_app_key_wins_over_the_shared_one() {
-    let merged = merge_tokens(
-        &format!("INDUSTRY_GITHUB_APP_KEY={}\n", b64("shared")),
-        &format!("INDUSTRY_GITHUB_APP_KEY={}\n", b64(APP_KEY)),
-    );
-    assert_eq!(app_key(&merged).unwrap().as_deref(), Some(APP_KEY));
+fn the_instance_env_names_only_the_industrys_app() {
+    let text = format!("{ENV}{OLD_APP_ENV}");
+    let got = industry::create::with_app_id(&text, APP_ID);
+    assert!(got.starts_with(ENV), "{got}");
+    assert!(got.ends_with("TEHAS_GITHUB_APP_ID=5452597\n"), "{got}");
+    assert_eq!(got.matches("TEHAS_GITHUB_APP_ID").count(), 1, "{got}");
+    for gone in [
+        "TEHAS_GITHUB_APP_INSTALLATION",
+        "TEHAS_BOT_LOGIN",
+        "TEHAS_MILLWRIGHT_LOGIN",
+    ] {
+        assert!(!got.contains(gone), "{got}");
+    }
 }
 
 #[test]
-fn a_factory_of_an_app_is_downloaded_with_a_minted_token_and_set_up_as_the_app() {
+fn create_writes_only_the_app_id() {
     let d = Dirs::new();
-    d.with_app(&b64(APP_KEY));
+    std::fs::write(
+        d.repo.join("factories/acme-web/instance.env"),
+        format!("{ENV}{OLD_APP_ENV}"),
+    )
+    .unwrap();
     let fake = fresh_release_machine();
-    fake.answer(LOOKUP, 0, r#"{"id":174742089}"#);
-    fake.answer(
-        MINT,
-        0,
-        &format!(r#"{{"token":"{APP_TOKEN}","expires_at":"2030-01-01T00:00:00Z"}}"#),
+    run_create(&fake, &d, &d.release()).unwrap();
+    let env = Dirs::instance_env_pushed(&fake);
+    let ids: Vec<&str> = env
+        .lines()
+        .filter(|l| l.starts_with("TEHAS_GITHUB_APP_ID="))
+        .collect();
+    assert_eq!(ids, ["TEHAS_GITHUB_APP_ID=5452597"], "{env}");
+    for gone in [
+        "TEHAS_GITHUB_APP_INSTALLATION",
+        "TEHAS_BOT_LOGIN",
+        "TEHAS_MILLWRIGHT_LOGIN",
+        "GH_TOKEN",
+    ] {
+        assert!(!env.contains(gone), "{gone} in {env}");
+    }
+    let pushed = fake.pushed.borrow();
+    let (_, tokens) = pushed
+        .iter()
+        .find(|(k, _)| k.ends_with(".config/tehas/env"))
+        .expect("the tokens");
+    assert!(!tokens.contains("GH_TOKEN"), "{tokens}");
+    let calls = fake.calls();
+    let key = calls
+        .iter()
+        .find(|c| c.starts_with("incus file push /") && c.contains("github-app.pem.setup"))
+        .expect("the key is pushed");
+    assert!(key.ends_with("--mode 0600"), "{key}");
+}
+
+#[test]
+fn create_passes_app_id_and_key_to_setup() {
+    let d = Dirs::new();
+    let fake = fresh_release_machine();
+    run_create(&fake, &d, &d.release()).unwrap();
+    let calls = fake.calls();
+    assert!(
+        calls.iter().any(|c| c.contains(
+            "tehas setup --repo acme/web --labellers alice --control-issue 1 --provider local \
+             --model small-model --endpoint https://models.example/v1 --app-id 5452597 \
+             --app-key-file /home/tehas/.config/tehas/github-app.pem.setup"
+        )),
+        "{calls:#?}"
     );
+    assert!(
+        !calls.iter().any(|c| c.contains("--app-installation")),
+        "{calls:#?}"
+    );
+}
+
+#[test]
+fn a_factory_is_downloaded_with_a_minted_token_and_set_up_as_the_app() {
+    let d = Dirs::new();
+    let fake = fresh_release_machine();
     run_create(&fake, &d, &d.release()).unwrap();
     assert!(
         fake.inputs.borrow()[MINT].starts_with("Authorization: Bearer "),
         "the app's JSON Web Token goes as a bearer on stdin"
     );
     let calls = fake.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.starts_with(&format!("{LOOKUP}tehas-app/tehas/installation"))),
+        "the installation is looked up on the release repository: {calls:#?}"
+    );
     let download = calls
         .iter()
         .find(|c| c.starts_with("gh release download"))
@@ -1910,15 +1992,7 @@ fn a_factory_of_an_app_is_downloaded_with_a_minted_token_and_set_up_as_the_app()
     assert_eq!(
         fake.envs.borrow()[download],
         [("GH_TOKEN".to_owned(), APP_TOKEN.to_owned())],
-        "the app's token, not the user token in the secrets"
-    );
-    assert!(
-        calls.iter().any(|c| c.contains(
-            "tehas setup --repo acme/web --labellers alice --control-issue 1 --provider local \
-             --model small-model --endpoint https://models.example/v1 --app-id 5452597 \
-             --app-installation 174742089 --app-key-file /home/tehas/.config/tehas/github-app.pem.setup"
-        )),
-        "{calls:#?}"
+        "the app's token"
     );
     assert!(
         !calls
@@ -1929,35 +2003,93 @@ fn a_factory_of_an_app_is_downloaded_with_a_minted_token_and_set_up_as_the_app()
 }
 
 #[test]
-fn a_factory_of_an_app_gets_no_user_token() {
-    assert_eq!(
-        industry::create::without_github_token(&format!(
-            "GH_TOKEN={TOKEN}\nexport GH_TOKEN={TOKEN}\nTEHAS_MODEL_KEY_LOCAL=k\n"
-        )),
-        "TEHAS_MODEL_KEY_LOCAL=k\n"
-    );
-}
-
-#[test]
-fn a_factory_of_an_app_without_a_good_key_touches_nothing() {
+fn a_factory_without_a_good_key_touches_nothing() {
     let d = Dirs::new();
-    d.with_app(&b64(APP_KEY));
-    std::fs::remove_file(d.secrets.join(SHARED)).unwrap();
+    d.layer("acme-web.env", "TEHAS_MODEL_KEY_MAIN=m\n");
     let fake = fresh_release_machine();
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
-    assert!(e.contains("names a GitHub App and has no key"), "{e}");
+    assert!(e.contains("INDUSTRY_GITHUB_APP_KEY"), "{e}");
     assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
 
-    d.with_app(&b64("not a key"));
+    d.with_key(&b64("not a key"));
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(e.contains("not an RSA private key"), "{e}");
     assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
 }
 
 #[test]
+fn an_industry_without_github_creates_nothing() {
+    let d = Dirs::new();
+    let mut s = d.release();
+    s.github = None;
+    let fake = fresh_release_machine();
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(e.contains("[github]"), "{e}");
+    assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
+}
+
+#[test]
+fn the_old_workshop_key_name_still_gives_the_key_and_is_warned_of_once() {
+    let d = Dirs::new();
+    d.layer(
+        "acme-web.env",
+        &format!("INDUSTRY_WORKSHOP_APP_KEY={}\n", b64(APP_KEY)),
+    );
+    d.layer(
+        SHARED,
+        &format!("INDUSTRY_WORKSHOP_APP_KEY={}\n", b64(APP_KEY)),
+    );
+    let fake = fresh_release_machine();
+    let said = run_create(&fake, &d, &d.release()).unwrap();
+    let line = "INDUSTRY_WORKSHOP_APP_KEY is no longer used: industry acts as the app in [github]";
+    assert_eq!(said.iter().filter(|l| *l == line).count(), 1, "{said:#?}");
+    assert_eq!(said.first().map(String::as_str), Some(line), "at the start");
+}
+
+#[test]
+fn a_user_token_stops_the_create_before_any_command() {
+    for (file, name) in [
+        ("acme-web.env", "GH_TOKEN"),
+        (SHARED, "GH_TOKEN"),
+        (SHARED, "INDUSTRY_MILLWRIGHT_TOKEN"),
+    ] {
+        let d = Dirs::new();
+        let text = format!("{}{name}=ghp_x\n", own_layer());
+        d.layer(file, &text);
+        let fake = fresh_release_machine();
+        let e = run_create(&fake, &d, &d.release()).unwrap_err();
+        assert!(e.contains(&format!("{name} is refused")), "{e}");
+        assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
+    }
+}
+
+#[test]
+fn a_tehas_older_than_the_minimum_is_refused_naming_both() {
+    use industry::create::{MIN_TEHAS, check_min_tehas};
+    assert_eq!(MIN_TEHAS, "v0.26.0");
+    assert!(check_min_tehas("v0.26.0").is_ok());
+    assert!(check_min_tehas("v0.26.1").is_ok());
+    assert!(check_min_tehas("v0.100.0").is_ok());
+    assert!(check_min_tehas("v1.0.0").is_ok());
+    for old in ["v0.25.9", "v0.8.0", "v0.26.0-rc.1"] {
+        let e = check_min_tehas(old).unwrap_err();
+        assert!(e.contains(old) && e.contains("v0.26.0"), "{e}");
+    }
+    // A branch of a checkout is no release; it is the owner's to place.
+    assert!(check_min_tehas("main").is_ok());
+
+    let d = Dirs::new();
+    let mut s = d.release();
+    s.factories.get_mut("acme-web").unwrap().tag = "v0.25.9".to_owned();
+    let fake = fresh_release_machine();
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(e.contains("v0.25.9") && e.contains("v0.26.0"), "{e}");
+    assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
+}
+
+#[test]
 fn a_mint_that_fails_touches_no_machine() {
     let d = Dirs::new();
-    d.with_app(&b64(APP_KEY));
     let fake = fresh_release_machine();
     fake.answer(LOOKUP, 0, r#"{"id":174742089}"#);
     fake.answer(MINT, 22, "");
@@ -2140,10 +2272,10 @@ fn create_switches_a_chat_factorys_mcp_server_on() {
     let calls = fake.calls();
     let env = fake.pushed.borrow()[ENV_AT].clone();
     assert!(
-        env.ends_with(&format!("TEHAS_MCP=1\nTEHAS_MCP_KEYS={MCP_KEY}\n")),
+        env.contains(&format!("TEHAS_MCP=1\nTEHAS_MCP_KEYS={MCP_KEY}\n")),
         "{env}"
     );
-    assert!(!env.contains("INDUSTRY_"), "{env}");
+    assert!(env.lines().all(|l| !l.starts_with("INDUSTRY_")), "{env}");
     assert!(
         !calls.iter().any(|c| c.contains(MCP_KEY)),
         "the key is in the tokens file, never a command line"
@@ -2288,12 +2420,12 @@ fn create_turns_the_server_on_for_a_concierge_factory() {
     let calls = fake.calls();
     let env = fake.pushed.borrow()[ENV_AT].clone();
     assert!(
-        env.ends_with(&format!(
+        env.contains(&format!(
             "TEHAS_MCP=1\nTEHAS_MCP_DASHBOARD_KEYS={DASHBOARD_KEY}\n"
         )),
         "{env}"
     );
-    assert!(!env.contains("INDUSTRY_"), "{env}");
+    assert!(env.lines().all(|l| !l.starts_with("INDUSTRY_")), "{env}");
     assert!(!calls.iter().any(|c| c.contains(DASHBOARD_KEY)));
     assert!(calls.iter().any(|c| c.ends_with(RESTART)), "{calls:#?}");
 }
@@ -2553,7 +2685,6 @@ fn a_failure_after_setup_accepted_the_files_keeps_them() {
 #[test]
 fn a_refused_setup_of_an_app_removes_the_key_it_was_given() {
     let d = Dirs::new();
-    d.with_app(&b64(APP_KEY));
     let fake = running_factory();
     fake.answer_err(&setup_line(), 78, REFUSED);
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
@@ -3492,17 +3623,11 @@ fn a_factory_on_an_older_or_untagged_tehas_is_not_given_the_name() {
 }
 
 #[test]
-fn create_hands_the_factory_industrys_version_only_when_its_tehas_reads_it() {
+fn create_hands_the_factory_industrys_version() {
+    // Every tehas industry creates a factory with reads the name.
     let d = Dirs::new();
     let fake = fresh_release_machine();
     run_create(&fake, &d, &d.release()).unwrap();
-    let env = fake.pushed.borrow()[ENV_AT].clone();
-    assert!(!env.contains("TEHAS_INDUSTRY_VERSION"), "{env}");
-
-    let mut s = d.release();
-    s.factories.get_mut("acme-web").unwrap().tag = "v0.25.0".to_owned();
-    let fake = fresh_release_machine();
-    run_create(&fake, &d, &s).unwrap();
     let env = fake.pushed.borrow()[ENV_AT].clone();
     assert!(
         env.ends_with(&format!(

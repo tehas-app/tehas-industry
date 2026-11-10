@@ -521,6 +521,51 @@ fn check_factory<R: Runner>(r: &R, m: &Machine<'_>) -> Result<Ids, Stop> {
     }
 }
 
+/// The concierge's label on `repo`, with a token that goes to curl on its
+/// standard input. A 422 is the label that is already there.
+fn make_label<R: Runner>(r: &R, repo: &str, token: &str) -> Result<(), Stop> {
+    let what = format!("the label on {repo}");
+    let url = format!("{API}/repos/{repo}/labels");
+    let label = json!({
+        "name": settings::CONCIERGE,
+        "description": "Filed by the concierge for an anonymous visitor",
+        "color": "ededed",
+    })
+    .to_string();
+    let args = strings(&[
+        "-q",
+        "-sS",
+        "--max-time",
+        "30",
+        "-o",
+        "/dev/null",
+        "-w",
+        "%{http_code}",
+        "-X",
+        "POST",
+        "-H",
+        "@-",
+        "-H",
+        ACCEPT,
+        "-H",
+        USER_AGENT,
+        "-d",
+        &label,
+        &url,
+    ]);
+    let header = format!("Authorization: Bearer {token}\n");
+    let out = r
+        .input("curl", &args, header.as_bytes())
+        .map_err(|e| Stop::Failed(format!("{what}: {e}")))?;
+    if !out.ok() {
+        return Err(Stop::Failed(format!("{what}: {}", out.failure())));
+    }
+    match String::from_utf8_lossy(&out.stdout).trim() {
+        "201" | "422" => Ok(()),
+        status => Err(Stop::Failed(format!("{what}: GitHub answered {status}"))),
+    }
+}
+
 /// Refused unless the container is at `address`: Caddy shuts the workshop and the
 /// dashboards to that one, so anywhere else they would be open to it.
 fn check_address<R: Runner>(r: &R, address: Ipv4Addr) -> Result<(), Stop> {
@@ -587,6 +632,16 @@ pub fn create<R: Runner>(
     let settings::Backend::Incus { user, image, .. } = &s.backend;
     let tokens = create::tokens(secrets, repo, settings::CONCIERGE).map_err(Stop::Settings)?;
     let secret_files = service_secrets(&tokens, c)?;
+    // The factories' label is made as the industry's app, from here: the
+    // key stays on the host and never goes into the container.
+    let app = s
+        .github
+        .ok_or_else(|| Stop::Settings("industry.toml has no [github]".to_owned()))
+        .and_then(|g| {
+            settings::app_key(&tokens)
+                .and_then(|key| github_app::App::from(g.app_id, &key))
+                .map_err(Stop::Settings)
+        })?;
     let (bridge, _) = settings_phase::bridge(s).map_err(Stop::Settings)?;
     let address = concierge_address(bridge);
     let bin = l.bin();
@@ -646,8 +701,11 @@ pub fn create<R: Runner>(
         if !failed.is_empty() {
             return Err(Stop::Failed(failed.join("; ")));
         }
-        // The app that made the factories' label for a filing is the
-        // industry's now; the filing is the wizard's.
+        for f in c.factories.values() {
+            let token = crate::github_app::mint(r, &app, &f.repo, None, github_app::now())
+                .map_err(Stop::Failed)?;
+            make_label(r, &f.repo, &token)?;
+        }
     } else {
         say("the concierge's files and program: already applied");
     }

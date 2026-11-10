@@ -9,9 +9,15 @@ minutes and no branch someone works on does.
 
 ```
 gh release download -R tehas-app/tehas-industry -p install
-sudo sh install --token-file ~/token    # a file only you can read; never the token itself
+sudo sh install --app-id 5452597 --app-key-file ~/app.pem   # the industry's GitHub App
 sudo industry init
 ```
+
+`install` reads the private release repository as the industry's GitHub App
+(`--app-id`, and the app's `.pem` file), the app industry acts as from then
+on. `--token-file ~/token` (a file only you can read; never the token itself)
+is for the first download of a host that has no app yet, and is the only
+use industry makes of a user's token: it keeps none.
 
 or, from a laptop with `gh` signed in, `industry bootstrap root@<host>`,
 which brings the programs over ssh and runs `init` there. `init` asks for the
