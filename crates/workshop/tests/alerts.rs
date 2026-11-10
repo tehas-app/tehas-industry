@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
+use wire::status::Snapshot;
 use workshop::alerts;
 use workshop::pacer::Input;
 use workshop::pages::{self, Known};
@@ -17,8 +18,8 @@ use workshop::web::{App, Sink};
 
 const NOW: i64 = 1_793_280_000;
 
-fn status(web: Value, api: Value) -> Value {
-    json!({
+fn status(web: Value, api: Value) -> Snapshot {
+    snapshot(json!({
         "at": NOW,
         "pools": [{"name": "main", "ceiling": 4, "max_wait": 86400, "factories": [
             {"name": "acme-web", "priority": "high", "tag": "v0.10.2", "running": 0,
@@ -26,7 +27,11 @@ fn status(web: Value, api: Value) -> Value {
             {"name": "acme-api", "priority": "low", "tag": "v0.10.2", "running": 0,
              "held": 0, "alerts": api}
         ]}]
-    })
+    }))
+}
+
+fn snapshot(v: Value) -> Snapshot {
+    serde_json::from_value(v).expect("a status")
 }
 
 fn paused() -> Value {
@@ -41,7 +46,7 @@ fn held() -> Value {
            "link": "https://github.com/acme/web/issues/9"})
 }
 
-fn landing(s: &Value) -> String {
+fn landing(s: &Snapshot) -> String {
     pages::landing(
         Some(s),
         &Known::default(),
@@ -77,7 +82,11 @@ fn no_alerts_no_banner() {
     for s in [
         status(json!([]), json!([])),
         // A loop before alerts says nothing of them.
-        json!({"at": NOW, "pools": [{"name": "main", "factories": [{"name": "acme-web"}]}]}),
+        snapshot(
+            json!({"at": NOW, "pools": [{"name": "main", "ceiling": 4, "max_wait": 3600,
+            "factories": [{"name": "acme-web", "priority": "high", "tag": "v0.10.2",
+                           "running": 0, "held": 0}]}]}),
+        ),
     ] {
         let html = landing(&s);
         assert!(!html.contains("class=\"panel alerts\""), "{html}");
@@ -113,7 +122,7 @@ fn the_chat_is_told_once_when_an_alert_starts_and_when_it_ends() {
     );
     // The same alert with a new text is not a new one.
     let mut again = one.clone();
-    again["pools"][0]["factories"][0]["alerts"][0]["text"] = json!("changed");
+    again.pools[0].factories[0].alerts[0].text = "changed".to_owned();
     assert!(alerts::said(Some(&one), &again).is_empty());
     assert_eq!(
         alerts::said(Some(&one), &none),
