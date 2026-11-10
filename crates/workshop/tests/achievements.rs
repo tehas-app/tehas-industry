@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use workshop::achievements::{self, Cards, History, IssueTokens, Mark, Tokens};
+use workshop::achievements::{self, Cards, History, IssueTokens, Lines, Mark, Tokens};
 
 /// The fixture's window: 2026-11-03T12:00:00Z.
 fn at(text: &str) -> i64 {
@@ -31,7 +31,7 @@ fn fixture() -> Value {
 /// answered with, and the rows of `by_issue`.
 type Reads = (
     BTreeMap<String, Vec<Value>>,
-    BTreeMap<String, Vec<Value>>,
+    BTreeMap<String, Lines>,
     IssueTokensByFactory,
     i64,
 );
@@ -46,15 +46,17 @@ fn fixture_reads() -> Reads {
     // A factory whose history did not answer is absent from this map: `cards`
     // takes `None` for it, which the gate's null lines and its non-zero exit
     // both fold to. `lines_of` gives the map the fixture's answers.
-    let lines: BTreeMap<String, Vec<Value>> = object(&f["lines"], |v| match v.as_array() {
-        Some(runs) => runs.clone(),
+    let lines: BTreeMap<String, Lines> = object(&f["lines"], |v| match v.as_array() {
+        Some(runs) => Lines::read(runs.clone(), false),
         None => {
             assert!(v.is_null(), "a factory's lines are a list or null");
-            Vec::new()
+            Lines::read(Vec::new(), false)
         }
     });
     let tokens: IssueTokensByFactory = object(&f["tokens"], |v| {
-        achievements::read_tokens(v).expect("the fixture's by_issue reads")
+        achievements::read_tokens(
+            &serde_json::from_value(v.clone()).expect("the fixture's by_issue reads"),
+        )
     });
     (issues, lines, tokens, at(f["now"].as_str().unwrap()))
 }
@@ -64,17 +66,12 @@ fn fixture_reads() -> Reads {
 /// is missing, which is not the same read.
 fn lines_of<'a>(
     fix: &Value,
-    answered: &'a BTreeMap<String, Vec<Value>>,
+    answered: &'a BTreeMap<String, Lines>,
 ) -> BTreeMap<String, History<'a>> {
     object_value(&fix["lines"])
         .iter()
         .filter(|(_, v)| !v.is_null())
-        .map(|(factory, _)| {
-            (
-                factory.clone(),
-                Some(answered[factory].as_slice()) as History,
-            )
-        })
+        .map(|(factory, _)| (factory.clone(), Some(&answered[factory]) as History))
         .collect()
 }
 
@@ -189,8 +186,14 @@ fn epic(n: u64, parts: &[u64]) -> Value {
 /// `cards` itself borrows the caller's lines at any lifetime, as
 /// `cards_takes_history_the_caller_owns` shows.
 fn history(runs: Vec<Value>) -> BTreeMap<String, History<'static>> {
-    let kept: &'static [Value] = Box::leak(runs.into_boxed_slice());
-    [("web".to_owned(), Some(kept))].into_iter().collect()
+    [("web".to_owned(), Some(kept(&runs)))]
+        .into_iter()
+        .collect()
+}
+
+/// `runs` as one factory's read, leaked as [`history`] leaks it.
+fn kept(runs: &[Value]) -> &'static Lines {
+    Box::leak(Box::new(Lines::read(runs.to_vec(), false)))
 }
 
 fn none_history() -> BTreeMap<String, History<'static>> {
@@ -748,19 +751,14 @@ fn card_or_none(runs: Vec<Value>) -> Option<Value> {
 }
 
 #[test]
-fn hours_come_from_seconds_when_given_and_from_the_times_otherwise() {
+fn hours_come_from_the_times() {
     let (started, ended) = ("2026-11-02T06:00:00Z", "2026-11-02T07:30:00Z");
     // `null` is no card: a cycle of no time is no work time.
     let hours = |extra: Value| {
         card_or_none(vec![run("work", 1, started, ended, extra)])
             .map_or(json!(null), |c| c["hours"].clone())
     };
-    assert_eq!(
-        hours(json!({"seconds": 60})),
-        json!(0.0),
-        "a run's own seconds are believed"
-    );
-    assert_eq!(hours(json!({})), json!(1.5), "else ended minus started");
+    assert_eq!(hours(json!({})), json!(1.5), "ended minus started");
     assert_eq!(
         hours(json!({"started": "not a time"})),
         json!(null),
@@ -771,31 +769,6 @@ fn hours_come_from_seconds_when_given_and_from_the_times_otherwise() {
         json!(null),
         "never negative: no time, so no card"
     );
-    assert_eq!(
-        hours(json!({"seconds": i64::MAX})),
-        json!(192.0),
-        "a run cannot claim more than the 8 days the read keeps"
-    );
-    // Two runs that each claim a century of work: each is clamped to the 8
-    // days the read keeps, so the card reads 384 hours and not 200 years.
-    let day = 24 * 60 * 60;
-    let c = card_of(vec![
-        run(
-            "work",
-            1,
-            "2026-11-02T06:00:00Z",
-            "2026-11-02T07:00:00Z",
-            json!({"seconds": day * 100}),
-        ),
-        run(
-            "work",
-            1,
-            "2026-11-02T08:00:00Z",
-            "2026-11-02T09:00:00Z",
-            json!({"seconds": day * 100}),
-        ),
-    ]);
-    assert_eq!(c["hours"], json!(384.0));
     assert_eq!(
         card_or_none(vec![run(
             "work",
@@ -840,17 +813,6 @@ fn a_time_that_does_not_read_gives_no_hours_to_either_card_or_head() {
         )]),
         (Some(0.0), json!(null), json!(null)),
         "a time that does not read worked no time, in both: no hours and no card"
-    );
-    assert_eq!(
-        read(vec![run(
-            "work",
-            1,
-            "2026-11-02T06:00:00Z",
-            "2026-11-02T07:00:00Z",
-            json!({"seconds": "3600", "outcome": "closed"}),
-        )]),
-        (Some(1.0), json!(3600), json!(1.0)),
-        "a `seconds` that is no number falls back to the span the design names"
     );
 }
 
@@ -898,7 +860,7 @@ fn a_run_the_panel_cannot_read_is_no_card_and_is_told() {
         now(),
     );
     assert!(cards.tickets.is_empty(), "and so is no card");
-    // A run that has not ended counts no time: `mcp::verbs::ended` is the
+    // A run that has not ended counts no time: an `ended` that reads is the
     // one predicate the card and the head share. The history lists only
     // those, so the panel never sees one; if it did, the issue would have no
     // work time and so no card.
@@ -915,37 +877,6 @@ fn a_run_the_panel_cannot_read_is_no_card_and_is_told() {
         card_or_none(vec![run("work", 1, started, "", json!({}))]),
         None,
         "the card agrees with the head: one run filter for both"
-    );
-}
-
-#[test]
-fn a_second_of_two_huge_second_counts_cannot_wrap_a_card() {
-    // Two runs that each claim more than an i64 holds together: added
-    // saturating, the card reads the window's span, never a negative number
-    // with a Gold mark on it.
-    let half = i64::MAX / 2 + 1;
-    let c = card_of(vec![
-        run(
-            "work",
-            1,
-            "2026-11-02T06:00:00Z",
-            "2026-11-02T07:00:00Z",
-            json!({"seconds": half, "outcome": "closed"}),
-        ),
-        run(
-            "work",
-            1,
-            "2026-11-02T08:00:00Z",
-            "2026-11-02T09:00:00Z",
-            json!({"seconds": half, "outcome": "closed"}),
-        ),
-    ]);
-    assert!(c["seconds"].as_i64().unwrap() > 0, "{c}");
-    assert_eq!(
-        c["hours"],
-        json!(384.0),
-        "each run clamped to the 8 days the read keeps, then added: never a
-         wrapped total with a Gold mark on it"
     );
 }
 
@@ -969,13 +900,10 @@ fn a_cycle_goes_through_when_it_failed_nothing_and_parked_only_on_a_merge() {
         (json!({"outcome": "interrupted"}), 0),
         (json!({"outcome": "failed"}), 0),
         (json!({"outcome": "interrupted", "parkReason": "merge"}), 0),
-        (json!({"parked": "merge"}), 100),
-        (json!({"parked": "false"}), 100),
         (json!({"parked": null}), 100),
         (json!({"failureKind": ""}), 100),
         (json!({"parked": true, "parkReason": "review"}), 0),
         (json!({"parked": true}), 0),
-        (json!({"parked": "waiting"}), 0),
         (
             json!({"failureKind": "review", "parked": true, "parkReason": "merge"}),
             0,
@@ -1109,9 +1037,8 @@ fn cards_takes_history_the_caller_owns() {
     // The read of #376 owns the lines it parsed, so `cards` must be callable
     // with a list borrowed for a local lifetime: no `'static` and no leak.
     let runs = vec![hour(1, json!({"outcome": "closed"}))];
-    let lines: BTreeMap<String, History> = [("web".to_owned(), Some(runs.as_slice()))]
-        .into_iter()
-        .collect();
+    let runs = Lines::read(runs, false);
+    let lines: BTreeMap<String, History> = [("web".to_owned(), Some(&runs))].into_iter().collect();
     let cards = achievements::cards(
         &one_issue(vec![closed(1, json!({}))]),
         &lines,
@@ -1243,8 +1170,8 @@ fn the_all_tab_adds_the_tabs_and_sums_the_lines_it_could_not_read() {
         json!({"seconds": 7200}),
     )];
     let lines: BTreeMap<String, History> = [
-        ("api".to_owned(), Some(api.as_slice())),
-        ("web".to_owned(), Some(web.as_slice())),
+        ("api".to_owned(), Some(kept(&api))),
+        ("web".to_owned(), Some(kept(&web))),
     ]
     .into_iter()
     .collect();
@@ -1271,8 +1198,8 @@ fn a_ticket_of_the_same_number_in_two_factories_is_two_cards_and_two_tickets() {
     .collect();
     let runs: Vec<Value> = vec![hour(7, json!({}))];
     let lines: BTreeMap<String, History> = [
-        ("api".to_owned(), Some(runs.as_slice())),
-        ("web".to_owned(), Some(runs.as_slice())),
+        ("api".to_owned(), Some(kept(&runs))),
+        ("web".to_owned(), Some(kept(&runs))),
     ]
     .into_iter()
     .collect();
@@ -1321,27 +1248,30 @@ fn tokens_that_would_wrap_are_saturated_not_wrapped_or_lost() {
 }
 
 #[test]
-fn read_tokens_refuses_a_row_that_half_reads() {
-    let good = json!({"101": {"input": 1200, "output": 300}});
+fn read_tokens_takes_the_rows_and_the_type_refuses_a_row_that_half_reads() {
+    type Rows = BTreeMap<u64, wire::usage::IssueTokens>;
+    let good: Rows =
+        serde_json::from_value(json!({"101": {"input": 1200, "output": 300}})).unwrap();
     assert_eq!(
-        achievements::read_tokens(&good).unwrap()[&101],
+        achievements::read_tokens(&good)[&101],
         Tokens {
             input: 1200,
             output: 300
         }
     );
-    assert!(
-        achievements::read_tokens(&json!([])).is_err(),
-        "not an object"
-    );
-    assert!(
-        achievements::read_tokens(&json!({"x": {"input": 1, "output": 1}})).is_err(),
-        "a key that is no issue number"
-    );
-    assert!(
-        achievements::read_tokens(&json!({"1": {"input": "1", "output": 1}})).is_err(),
-        "a count that is no number"
-    );
+    for (bad, why) in [
+        (json!([]), "not an object"),
+        (
+            json!({"x": {"input": 1, "output": 1}}),
+            "a key that is no issue number",
+        ),
+        (
+            json!({"1": {"input": "1", "output": 1}}),
+            "a count that is no number",
+        ),
+    ] {
+        assert!(serde_json::from_value::<Rows>(bad).is_err(), "{why}");
+    }
 }
 
 // --- tokens ------------------------------------------------------------
@@ -1603,8 +1533,8 @@ fn a_factorys_head_counts_only_its_own_read() {
     let api = vec![hour(2, json!({"failureKind": "review"}))];
     let web = vec![hour(1, json!({}))];
     let lines: BTreeMap<String, History> = [
-        ("api".to_owned(), Some(api.as_slice())),
-        ("web".to_owned(), Some(web.as_slice())),
+        ("api".to_owned(), Some(kept(&api))),
+        ("web".to_owned(), Some(kept(&web))),
     ]
     .into_iter()
     .collect();

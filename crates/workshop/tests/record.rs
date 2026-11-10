@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use queue::line::{Feed, Pass, Record, Shift, Slots};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
+use wire::status::Snapshot;
 use workshop::pacer::Input;
 use workshop::store::Store;
 use workshop::web::{App, Sink};
@@ -129,13 +130,15 @@ async fn the_app_takes_the_allowance_from_the_status_and_the_slots_from_the_sync
     assert_eq!(before.queue, None, "no sync read the queue yet");
     assert_eq!(before.feed, feed());
 
-    app.set_status(json!({
+    app.set_status(snapshot(json!({
         "at": NOW,
-        "pools": [{ "name": "main", "factories": [
-            { "name": "other", "cycles": 5 },
-            { "name": FACTORY, "cycles": 2 },
+        "pools": [{ "name": "main", "ceiling": 4, "max_wait": 3600, "factories": [
+            { "name": "other", "priority": "normal", "tag": "v1", "running": 0, "held": 0,
+              "cycles": 5 },
+            { "name": FACTORY, "priority": "normal", "tag": "v1", "running": 0, "held": 0,
+              "cycles": 2 },
         ] }],
-    }));
+    })));
     let issues = issues();
     let view = workshop::github::view(&issues, &BTreeSet::new(), &BTreeSet::new());
     app.synced(FACTORY, view, Vec::new(), Vec::new())
@@ -157,15 +160,19 @@ async fn the_app_takes_the_allowance_from_the_status_and_the_slots_from_the_sync
     assert_eq!(r.shift, None);
 }
 
-fn status_with(record: &Value) -> Value {
-    json!({
+fn snapshot(v: Value) -> Snapshot {
+    serde_json::from_value(v).expect("a status")
+}
+
+fn status_with(record: &Value) -> Snapshot {
+    snapshot(json!({
         "at": NOW,
         "pools": [],
         "lines": [
             { "factory": FACTORY, "record": record, "problem": null },
             { "factory": "lab", "record": null, "problem": "no line record read: cat: no such file" },
         ],
-    })
+    }))
 }
 
 #[test]
@@ -191,7 +198,7 @@ fn the_landing_page_shows_each_record_and_a_stale_one_as_stale() {
 fn a_status_without_records_draws_no_panel() {
     assert_eq!(workshop::record::panel(None, NOW), "");
     assert_eq!(
-        workshop::record::panel(Some(&json!({ "pools": [] })), NOW),
+        workshop::record::panel(Some(&snapshot(json!({ "at": NOW, "pools": [] }))), NOW),
         ""
     );
 }
