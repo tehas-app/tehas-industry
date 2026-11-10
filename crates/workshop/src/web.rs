@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin as StdPin;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -35,6 +36,7 @@ use crate::activity;
 use crate::assistant::{self, Ask, Reads, Runs};
 use crate::auth::{self, Auth};
 use crate::github::Gh;
+use crate::issues_kept::IssuesKept;
 use crate::line::{Kind, Line};
 use crate::milestones::{self, Press, Refused, Setup};
 use crate::pacer::Input;
@@ -152,8 +154,9 @@ enum Change {
 /// A ticket page's JSON, with the state it shows and its place in an epic.
 type PageView = (Value, queue::ticket::Ticket, Option<(u64, usize)>);
 
-/// How long an issue read for a ticket page is used again, in seconds. A
-/// press reads it afresh.
+/// How long an issue read for a ticket page is used again before it is read
+/// again, in seconds: behind the page for a view, before it for the
+/// assistant. A press reads it afresh.
 const ISSUE_FRESH: i64 = 15;
 /// The most issues kept read for ticket pages.
 const ISSUES_KEPT: usize = 256;
@@ -188,8 +191,20 @@ type Lines = Vec<factory_api::Cycle>;
 struct Tickets {
     issues: Arc<dyn Issues>,
     setups: BTreeMap<String, TicketSetup>,
-    read: Mutex<BTreeMap<(String, u64), (i64, Value)>>,
+    read: Arc<IssuesKept>,
     reading: Mutex<BTreeMap<(String, u64), Turn>>,
+}
+
+/// How old an issue read may be for what it is read for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Age {
+    /// Read now: a press decides from it.
+    Now,
+    /// Read in the last `issue_fresh` seconds, else now.
+    Recent,
+    /// Any age, read again behind it once older than `issue_fresh`: the
+    /// view, whose stream sends the newer read when it lands.
+    Any,
 }
 
 /// The lock a read of one issue holds while it is on its way.
@@ -221,7 +236,7 @@ struct PageReads<'a> {
 
 impl Reads for PageReads<'_> {
     fn ticket(&self, n: u64) -> Fut<'_, Option<Value>> {
-        Box::pin(self.app.read_issue(self.t, self.setup, n, false))
+        Box::pin(self.app.read_issue(self.t, self.setup, n, Age::Recent))
     }
 
     fn status(&self) -> Fut<'_, Value> {
@@ -296,6 +311,8 @@ pub struct App {
     wizard_kept: wizard_api::Kept,
     /// The ticket pages, once `serve` sets them.
     tickets: OnceLock<Tickets>,
+    /// [`ISSUE_FRESH`], unless a test shortened it.
+    issue_fresh: AtomicI64,
     /// The assistant in their chats, once `serve` sets it. Without it the
     /// chats keep messages and answer nothing.
     assistant: OnceLock<Helper>,
@@ -748,6 +765,7 @@ impl App {
             wizard: OnceLock::new(),
             wizard_kept: wizard_api::Kept::default(),
             tickets: OnceLock::new(),
+            issue_fresh: AtomicI64::new(ISSUE_FRESH),
             assistant: OnceLock::new(),
             milestones: OnceLock::new(),
             floor: OnceLock::new(),
@@ -763,9 +781,15 @@ impl App {
         let _ = self.tickets.set(Tickets {
             issues,
             setups: setups.into_iter().map(|s| (s.factory.clone(), s)).collect(),
-            read: Mutex::new(BTreeMap::new()),
+            read: Arc::new(IssuesKept::new(ISSUES_KEPT)),
             reading: Mutex::new(BTreeMap::new()),
         });
+    }
+
+    /// How long a ticket page's issue read is served before it is read
+    /// again behind the page, in seconds. Tests shorten it.
+    pub fn issues_fresh_for(&self, secs: i64) {
+        self.issue_fresh.store(secs, Ordering::Relaxed);
     }
 
     /// The assistant in the ticket chats: the model, and each factory's
@@ -866,14 +890,17 @@ impl App {
     /// `2026-11-05-ticket-state.md`, "The progress line"), from its state,
     /// the issue as read, the queue, and what the factory reports through
     /// the gate. What could not be read is left out of the line.
-    async fn progress_of(
+    /// `floor` is the factory's status and the ticket's history, as read.
+    fn progress_of(
         &self,
         f: &str,
         n: u64,
         issue: &Value,
         now_is: &queue::ticket::Ticket,
         epic: Option<(u64, usize)>,
+        floor: (Option<factory_api::Status>, Option<Lines>),
     ) -> Value {
+        let (status, history) = floor;
         use queue::ticket::Ticket;
         let past = matches!(
             now_is,
@@ -884,13 +911,7 @@ impl App {
                 | Ticket::NeedsPerson
                 | Ticket::Done
         );
-        let (status, history) = tokio::join!(self.floor_status(f), async {
-            if past {
-                self.floor_history(f, n).await
-            } else {
-                None
-            }
-        });
+        let history = history.filter(|_| past);
         // A status older than ten minutes says nothing of a run now.
         let fresh = status.as_ref().filter(|s| !s.stale);
         let run = fresh.and_then(|s| s.running.iter().find(|r| r.issue == n));
@@ -2077,33 +2098,41 @@ impl App {
         Ok((t, setup, n))
     }
 
-    /// Issue `n` of `setup`'s repository: the one read in the last
-    /// [`ISSUE_FRESH`] seconds unless `fresh`, else read now. One read of an
-    /// issue runs at a time: a caller that finds one on its way waits for it
-    /// and takes what it read, so two streams opened together cost one
-    /// query. `fresh` waits too but reads again, since what it follows may
-    /// have been written after that read began.
+    /// Issue `n` of `setup`'s repository, as old as `age` allows. One read
+    /// of an issue runs at a time: a caller that finds one on its way waits
+    /// for it and takes what it read, so two streams opened together cost
+    /// one query. [`Age::Now`] waits too but reads again, since what it
+    /// follows may have been written after that read began.
     async fn read_issue(
         &self,
         t: &Tickets,
         setup: &TicketSetup,
         n: u64,
-        fresh: bool,
+        age: Age,
     ) -> Result<Option<Value>, String> {
         let key = (setup.factory.clone(), n);
-        let kept = |at: i64| {
-            lock(&t.read)
+        let fresh_for = self.issue_fresh.load(Ordering::Relaxed);
+        let kept = || {
+            t.read
                 .get(&key)
-                .filter(|(when, _)| at - when < ISSUE_FRESH)
-                .map(|(_, v)| v.clone())
+                .filter(|(when, _)| now() - when < fresh_for)
+                .map(|(_, v)| v)
         };
-        if !fresh && let Some(v) = kept(now()) {
-            return Ok(Some(v));
+        if age != Age::Now {
+            if let Some(v) = kept() {
+                return Ok(Some(v));
+            }
+            if age == Age::Any
+                && let Some((_, v)) = t.read.get(&key)
+            {
+                self.read_behind(t, setup, n);
+                return Ok(Some(v));
+            }
         }
         let one = Arc::clone(lock(&t.reading).entry(key.clone()).or_default());
         let got = {
             let _turn = one.lock().await;
-            match kept(now()).filter(|_| !fresh) {
+            match kept().filter(|_| age != Age::Now) {
                 Some(v) => Ok(Some(v)),
                 None => self.read_now(t, setup, n).await,
             }
@@ -2117,7 +2146,7 @@ impl App {
         got
     }
 
-    /// Issue `n` read from GitHub now, and kept for [`ISSUE_FRESH`] seconds.
+    /// Issue `n` read from GitHub now, and kept.
     async fn read_now(
         &self,
         t: &Tickets,
@@ -2126,25 +2155,41 @@ impl App {
     ) -> Result<Option<Value>, String> {
         let key = (setup.factory.clone(), n);
         let at = now();
+        let started = t.read.start();
         let got = t.issues.issue(&setup.repo, n).await?;
-        let mut read = lock(&t.read);
-        match &got {
-            Some(v) => {
-                if read.len() >= ISSUES_KEPT
-                    && let Some(oldest) = read
-                        .iter()
-                        .min_by_key(|(_, (w, _))| *w)
-                        .map(|(k, _)| k.clone())
-                {
-                    read.remove(&oldest);
-                }
-                read.insert(key, (at, v.clone()));
-            }
-            None => {
-                read.remove(&key);
-            }
-        }
+        t.read.keep(started, at, key, got.clone());
         Ok(got)
+    }
+
+    /// Reads issue `n` again behind a page that was served the kept read,
+    /// and tells every stream of it when what it shows may differ. One such
+    /// read at a time for each issue; a failed one keeps the old read.
+    fn read_behind(&self, t: &Tickets, setup: &TicketSetup, n: u64) {
+        let key = (setup.factory.clone(), n);
+        if !t.read.begin_refresh(&key) {
+            return;
+        }
+        let issues = Arc::clone(&t.issues);
+        let read = Arc::clone(&t.read);
+        let repo = setup.repo.clone();
+        let changes = self.changes.clone();
+        tokio::spawn(async move {
+            let (started, at) = (read.start(), now());
+            let changed = match issues.issue(&repo, n).await {
+                Ok(got) => read.keep(started, at, key.clone(), got),
+                Err(e) => {
+                    eprintln!(
+                        "industry-workshop: {} #{n}: a read behind the page: {e}",
+                        key.0
+                    );
+                    false
+                }
+            };
+            read.end_refresh(&key);
+            if changed {
+                let _ = changes.send(Change::Ticket(key.0, n));
+            }
+        });
     }
 
     /// What `n` waits on and where it sits in an epic, as the last sync saw.
@@ -2167,8 +2212,18 @@ impl App {
         setup: &TicketSetup,
         n: u64,
         login: &str,
+        age: Age,
     ) -> Result<(Value, Value, queue::ticket::Ticket), Box<Response<Out>>> {
-        let issue = match self.read_issue(t, setup, n, false).await {
+        let f = setup.factory.as_str();
+        // The slow reads run together, so a cold open waits for the
+        // slowest of them, not their sum. The history is read whatever the
+        // state turns out to be, since the state needs the issue.
+        let (issue, status, history) = tokio::join!(
+            self.read_issue(t, setup, n, age),
+            self.floor_status(f),
+            self.floor_history(f, n),
+        );
+        let issue = match issue {
             Ok(Some(i)) => i,
             Ok(None) => return Err(Box::new(not_found())),
             Err(e) => return Err(refuse(StatusCode::BAD_GATEWAY, &e)),
@@ -2176,9 +2231,7 @@ impl App {
         let (mut v, now_is, epic) = self
             .page_view(setup, n, login, &issue)
             .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
-        v["progress"] = self
-            .progress_of(&setup.factory, n, &issue, &now_is, epic)
-            .await;
+        v["progress"] = self.progress_of(f, n, &issue, &now_is, epic, (status, history));
         Ok((v, issue, now_is))
     }
 
@@ -2350,12 +2403,25 @@ impl App {
         n: u64,
         a: &Asker,
     ) -> Result<Value, Box<Response<Out>>> {
-        let (mut v, issue, now_is) = self.ticket_view(t, setup, n, &a.person.login).await?;
-        if self.wizard.get().is_some_and(|w| w.serves(&setup.factory)) {
+        let walks = self.wizard.get().is_some_and(|w| w.serves(&setup.factory));
+        // What GitHub says of the person needs no issue, so it is read
+        // alongside the view's reads.
+        let (v, triage) = tokio::join!(
+            self.ticket_view(t, setup, n, &a.person.login, Age::Any),
+            async {
+                if walks {
+                    self.triage_of(&a.person, &setup.factory).await
+                } else {
+                    None
+                }
+            },
+        );
+        let (mut v, issue, now_is) = v?;
+        if walks {
             let free = v["lock"].is_null();
-            let (withdraw, change) = self
-                .may_walk_back(&a.person, &setup.factory, &issue, &now_is)
-                .await;
+            let (withdraw, change) = triage.map_or((false, false), |triage| {
+                wizard_api::walk_back(&issue, &now_is, &a.person.login, triage)
+            });
             let helped = self.assistant.get().is_some();
             v["walk"] = json!({
                 "may_withdraw": withdraw && free,
@@ -2365,18 +2431,13 @@ impl App {
         Ok(v)
     }
 
-    /// Whether `person` may withdraw `issue` of `f`, and change it, from the
-    /// issue the page already read and the state it derived. Fail closed:
-    /// what GitHub could not tell is not offered. A press reads again.
-    async fn may_walk_back(
-        &self,
-        person: &auth::Person,
-        f: &str,
-        issue: &Value,
-        now_is: &queue::ticket::Ticket,
-    ) -> (bool, bool) {
+    /// Whether `person` may triage `f`'s repository, for Withdraw and
+    /// "Change it" on the ticket page; None when they may not read it or
+    /// GitHub could not tell. Fail closed: None offers neither. A press
+    /// reads again.
+    async fn triage_of(&self, person: &auth::Person, f: &str) -> Option<bool> {
         let (Some(auth), Some(w)) = (self.auth.get(), self.wizard.get()) else {
-            return (false, false);
+            return None;
         };
         let repos = lock(&self.known).repos.clone();
         let env = wizard_api::Env {
@@ -2387,9 +2448,7 @@ impl App {
             access: w,
             now: now(),
         };
-        wizard_api::may(&env, person, f, issue, now_is)
-            .await
-            .unwrap_or((false, false))
+        wizard_api::triage(&env, person, f).await.ok().flatten()
     }
 
     /// Withdraw or "Change it" from the ticket page, in either form: the
@@ -2488,7 +2547,7 @@ impl App {
             eprintln!("industry-workshop: {f}: #{n}: a saved change: {e}");
         }
         // GitHub changed: the page and every stream of it read it afresh.
-        let _ = self.read_issue(t, setup, n, true).await;
+        let _ = self.read_issue(t, setup, n, Age::Now).await;
         let _ = self.changes.send(Change::Ticket(f.to_owned(), n));
         match self.view_for(t, setup, n, &a).await {
             Ok(v) => json_answer(StatusCode::OK, &v),
@@ -2533,7 +2592,7 @@ impl App {
                 &format!("a message is at most {} characters", ticket_chat::SAY_MAX),
             );
         }
-        match self.read_issue(t, setup, n, false).await {
+        match self.read_issue(t, setup, n, Age::Any).await {
             Ok(Some(_)) => {}
             Ok(None) => return not_found(),
             Err(e) => return error(StatusCode::BAD_GATEWAY, &e),
@@ -2621,7 +2680,7 @@ impl App {
         let Some(setup) = t.setups.get(f) else {
             return;
         };
-        let reply = match self.ticket_view(t, setup, n, login).await {
+        let reply = match self.ticket_view(t, setup, n, login, Age::Recent).await {
             Ok((mut view, i, _)) => {
                 // The ticket's whole text, so a proposed change starts from it.
                 view["text"] = json!(issue_text(&i));
@@ -2756,7 +2815,7 @@ impl App {
         if !setup.managed() && !matches!(action, queue::ticket::Action::Log { .. }) {
             return error(StatusCode::CONFLICT, ticket_chat::LABELS_ONLY);
         }
-        let issue = match self.read_issue(t, setup, n, true).await {
+        let issue = match self.read_issue(t, setup, n, Age::Now).await {
             Ok(Some(i)) => i,
             Ok(None) => return not_found(),
             Err(e) => return error(StatusCode::BAD_GATEWAY, &e),
@@ -2802,7 +2861,7 @@ impl App {
             // GitHub has the press; only the chat's copy of it is lost.
             eprintln!("industry-workshop: {f}: #{n}: {e}");
         }
-        lock(&t.read).remove(&(f.to_owned(), n));
+        t.read.forget(&(f.to_owned(), n));
         if let Some(tab) = self.tabs.get(f) {
             tab.sync.notify_one();
         }
