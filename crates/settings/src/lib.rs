@@ -332,9 +332,12 @@
 //! must set what tehas requires of an instance, because `create` hands those
 //! values to `tehas setup` on a command line.
 
+pub mod atomic;
 pub mod deploy_gate;
 pub mod envfile;
 pub mod release_parse;
+
+pub use atomic::write_atomic;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

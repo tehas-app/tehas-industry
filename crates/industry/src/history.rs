@@ -425,58 +425,17 @@ fn read_lines(path: &Path) -> Result<(Vec<Value>, usize), Unreadable> {
 }
 
 /// Rewrite `path` with exactly `lines`, atomically: a reader of the file sees
-/// the old window or the new one. It is a trim, not a durability point — the
-/// rename is the atomic step, and the lines were flushed by [`append`] — so it
-/// stages the file and renames it without a flush of its own. Its failure is
-/// the caller's to answer, and the caller leaves the cursor where it was when
-/// this goes wrong, so the lines are read again rather than lost.
+/// the old window or the new one. Its failure is the caller's to answer, and
+/// the caller leaves the cursor where it was when this goes wrong, so the
+/// lines are read again rather than lost.
 fn rewrite(path: &Path, lines: &[Value]) -> Result<(), Unreadable> {
-    // Staged beside the file, under a name no other read of this project is
-    // using, made new rather than truncated so a name planted by another hand
-    // is met with an error and not with its contents replaced.
-    let tmp = path.with_file_name(format!(".{}.tmp.{}", file_name(path), std::process::id()));
-    let written = (|| -> io::Result<()> {
-        let mut file = open_new(&tmp)?;
-        for line in lines {
-            serde_json::to_writer(&mut file, line)?;
-            file.write_all(b"\n")?;
-        }
-        file.flush()?;
-        drop(file);
-        match std::fs::rename(&tmp, path) {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                let _ = std::fs::remove_file(&tmp);
-                Err(e)
-            }
-        }
-    })();
-    written.map_err(|e| Unreadable(format!("{}: {e}", path.display())))
-}
-
-/// Open `path` for writing, new only: a name that is already there — a
-/// leftover of this process from a run that died before its rename, or a file
-/// another hand put there — is met with an error, so this never truncates or
-/// follows a file it did not make. A leftover of *this* pid is stale by
-/// definition (no second read of the project holds its lock beside this one)
-/// and is removed once, then made again; any other answer is the caller's to
-/// report.
-fn open_new(path: &Path) -> io::Result<File> {
-    let open = || {
-        OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(path)
-    };
-    match open() {
-        Ok(file) => Ok(file),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            std::fs::remove_file(path)?;
-            open()
-        }
-        Err(e) => Err(e),
+    let mut text = Vec::new();
+    for line in lines {
+        serde_json::to_writer(&mut text, line).expect("a JSON value is JSON");
+        text.push(b'\n');
     }
+    settings::write_atomic(path, &text, 0o600)
+        .map_err(|e| Unreadable(format!("{}: {e}", path.display())))
 }
 
 /// The directory a file's lines live in, for the sync that makes an append
@@ -490,13 +449,6 @@ fn dir_of(path: &Path) -> PathBuf {
 /// sync is answered as any other failure of the write is.
 fn sync(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
-}
-
-/// The last part of `path`, for the name of a file staged beside it.
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "history".to_owned())
 }
 
 /// What the gate prints for a factory whose history it could not read: the
