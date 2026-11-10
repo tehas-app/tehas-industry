@@ -6,9 +6,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs;
+use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -2027,29 +2027,9 @@ pub fn write_gh_config(dir: &Path, token: &str) -> io::Result<()> {
     // Version 1 tells gh the hosts file is in its current form. Without it
     // gh migrates the file, which needs the account's name, and an App's
     // installation token cannot give it.
-    replace(&dir.join("config.yml"), "version: \"1\"\n")?;
-    replace(
-        &dir.join("hosts.yml"),
-        &format!("github.com:\n    oauth_token: {token}\n    git_protocol: https\n"),
-    )
-}
-
-fn replace(path: &Path, text: &str) -> io::Result<()> {
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
-    let tmp = path.with_file_name(format!(".{name}.tmp"));
-    let _ = fs::remove_file(&tmp);
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    f.write_all(text.as_bytes())?;
-    f.sync_all()?;
-    drop(f);
-    fs::rename(&tmp, path)
+    settings::write_atomic(&dir.join("config.yml"), b"version: \"1\"\n", 0o600)?;
+    let hosts = format!("github.com:\n    oauth_token: {token}\n    git_protocol: https\n");
+    settings::write_atomic(&dir.join("hosts.yml"), hosts.as_bytes(), 0o600)
 }
 
 #[cfg(test)]

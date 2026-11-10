@@ -16,7 +16,6 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -511,12 +510,10 @@ impl Keeper {
         }
         let path = beat_path(&self.spec.state, &self.spec.factory);
         let text = serde_json::to_string(&self.beat).expect("a beat is JSON");
-        let tmp = path.with_extension("json.new");
         let written = path
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&tmp, text))
-            .and_then(|()| std::fs::rename(&tmp, &path));
+            .and_then(|()| settings::write_atomic(&path, text.as_bytes(), 0o666));
         match written {
             Ok(()) => self.beat_written = Some(self.beat),
             Err(e) => eprintln!("industry-workshop: {}: {e}", path.display()),
@@ -1302,18 +1299,9 @@ impl Keeper {
 /// over the old one. Sessions share the file, and a pi starting while
 /// another session writes it must read the whole prompt, not half of it.
 fn write_system(state: &Path) -> Result<(), String> {
-    static N: AtomicU64 = AtomicU64::new(0);
     let path = state.join("system.md");
-    let tmp = state.join(format!(
-        ".system.md.{}.{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
-    ));
-    let written = std::fs::write(&tmp, SYSTEM).and_then(|()| std::fs::rename(&tmp, &path));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written.map_err(|e| format!("{}: {e}", path.display()))
+    settings::write_atomic(&path, SYSTEM.as_bytes(), 0o666)
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The start of a message, to name it in a note.

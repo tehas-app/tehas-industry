@@ -9,8 +9,6 @@
 //! file, so the shared list stays as it is.
 
 use std::collections::BTreeSet;
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 /// The settings `reserved` reads, as `mw_load` left them in the environment.
@@ -113,26 +111,8 @@ pub fn rewritten(text: &str, words: &[String]) -> String {
 pub fn write_local(path: &Path, words: &[String]) -> Result<(), String> {
     let at = path.display();
     let text = std::fs::read_to_string(path).map_err(|e| format!("{at}: {e}"))?;
-    let name = path
-        .file_name()
-        .ok_or_else(|| format!("{at}: not a file"))?;
-    let mut tmp_name = name.to_os_string();
-    tmp_name.push(format!(".{}", std::process::id()));
-    let tmp = path.with_file_name(tmp_name);
-    let wrote = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
-        .and_then(|mut f| {
-            f.write_all(rewritten(&text, words).as_bytes())?;
-            f.sync_all()
-        })
-        .and_then(|()| std::fs::rename(&tmp, path));
-    wrote.map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("{at}: {e}")
-    })
+    settings::write_atomic(path, rewritten(&text, words).as_bytes(), 0o600)
+        .map_err(|e| format!("{at}: {e}"))
 }
 
 /// What a settings file's own `MW_RESERVED` holds: `None` when the file
