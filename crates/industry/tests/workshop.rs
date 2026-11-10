@@ -1116,7 +1116,15 @@ fn a_missing_secret_is_78_before_any_step() {
         fix_repo_answers(&f, &w);
         let got = run(&f, &w);
         match got {
-            Err(Stop::Settings(e)) => assert!(e.contains(missing), "{e}"),
+            Err(Stop::Settings(e)) => {
+                // The app's key is asked for under the industry's name.
+                let named = if missing == "INDUSTRY_WORKSHOP_APP_KEY" {
+                    "INDUSTRY_GITHUB_APP_KEY"
+                } else {
+                    missing
+                };
+                assert!(e.contains(named), "{e}")
+            }
             other => panic!("{missing}: {other:?}"),
         }
         assert!(f.ran().is_empty(), "{missing}: {:?}", f.ran());
@@ -2089,6 +2097,22 @@ fn the_app_key_under_its_old_name_is_read() {
     let pem = f
         .input_of("/var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_APP_KEY")
         .expect("the key goes in under its new name");
+    assert_eq!(pem.trim_end(), APP_KEY.trim_end());
+}
+
+#[test]
+fn the_app_key_under_the_industrys_name_alone_starts_the_workshop() {
+    let mut s = all_secrets();
+    s[0].0 = "INDUSTRY_GITHUB_APP_KEY";
+    let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let w = world(true, &pairs);
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let pem = f
+        .input_of("/var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_APP_KEY")
+        .expect("the container's copy keeps its file name");
     assert_eq!(pem.trim_end(), APP_KEY.trim_end());
 }
 
