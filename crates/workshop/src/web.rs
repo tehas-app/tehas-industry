@@ -177,12 +177,17 @@ struct FloorRead {
 type Lines = Vec<factory_api::Cycle>;
 
 /// The ticket pages of the factories of `[workshop]`: what each needs, GitHub
-/// to read and write a ticket, and the issues read lately.
+/// to read and write a ticket, the issues read lately, and the reads on
+/// their way, one lock per issue so two callers never read it at once.
 struct Tickets {
     issues: Arc<dyn Issues>,
     setups: BTreeMap<String, TicketSetup>,
     read: Mutex<BTreeMap<(String, u64), (i64, Value)>>,
+    reading: Mutex<BTreeMap<(String, u64), Turn>>,
 }
+
+/// The lock a read of one issue holds while it is on its way.
+type Turn = Arc<tokio::sync::Mutex<()>>;
 
 /// How many assistant turns run at once, across every chat.
 const ASSISTANT_PLACES: usize = 2;
@@ -579,6 +584,23 @@ fn refuse(status: StatusCode, why: &str) -> Box<Response<Out>> {
     Box::new(error(status, why))
 }
 
+/// A refused answer as an event's data: its status, and its error, or what
+/// the status says when the answer holds none.
+async fn refusal(r: Response<Out>) -> Value {
+    let status = r.status().as_u16();
+    let body = r
+        .into_body()
+        .collect()
+        .await
+        .map(|b| b.to_bytes())
+        .unwrap_or_default();
+    let error = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|v| v["error"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| format!("The server answered {status}."));
+    json!({ "status": status, "error": error })
+}
+
 /// A 303 to `to`, with the cookies to set.
 fn redirect(to: &str, cookies: &[String]) -> Response<Out> {
     let mut r = full(StatusCode::SEE_OTHER, "text/plain; charset=utf-8", "");
@@ -696,6 +718,7 @@ impl App {
             issues,
             setups: setups.into_iter().map(|s| (s.factory.clone(), s)).collect(),
             read: Mutex::new(BTreeMap::new()),
+            reading: Mutex::new(BTreeMap::new()),
         });
     }
 
@@ -1995,7 +2018,11 @@ impl App {
     }
 
     /// Issue `n` of `setup`'s repository: the one read in the last
-    /// [`ISSUE_FRESH`] seconds unless `fresh`, else read now.
+    /// [`ISSUE_FRESH`] seconds unless `fresh`, else read now. One read of an
+    /// issue runs at a time: a caller that finds one on its way waits for it
+    /// and takes what it read, so two streams opened together cost one
+    /// query. `fresh` waits too but reads again, since what it follows may
+    /// have been written after that read began.
     async fn read_issue(
         &self,
         t: &Tickets,
@@ -2004,13 +2031,41 @@ impl App {
         fresh: bool,
     ) -> Result<Option<Value>, String> {
         let key = (setup.factory.clone(), n);
-        let at = now();
-        if !fresh
-            && let Some((when, v)) = lock(&t.read).get(&key)
-            && at - when < ISSUE_FRESH
-        {
-            return Ok(Some(v.clone()));
+        let kept = |at: i64| {
+            lock(&t.read)
+                .get(&key)
+                .filter(|(when, _)| at - when < ISSUE_FRESH)
+                .map(|(_, v)| v.clone())
+        };
+        if !fresh && let Some(v) = kept(now()) {
+            return Ok(Some(v));
         }
+        let one = Arc::clone(lock(&t.reading).entry(key.clone()).or_default());
+        let got = {
+            let _turn = one.lock().await;
+            match kept(now()).filter(|_| !fresh) {
+                Some(v) => Ok(Some(v)),
+                None => self.read_now(t, setup, n).await,
+            }
+        };
+        // The last one out takes the lock away; a caller still waiting holds
+        // its own handle to it.
+        let mut reading = lock(&t.reading);
+        if Arc::strong_count(&one) <= 2 {
+            reading.remove(&key);
+        }
+        got
+    }
+
+    /// Issue `n` read from GitHub now, and kept for [`ISSUE_FRESH`] seconds.
+    async fn read_now(
+        &self,
+        t: &Tickets,
+        setup: &TicketSetup,
+        n: u64,
+    ) -> Result<Option<Value>, String> {
+        let key = (setup.factory.clone(), n);
+        let at = now();
         let got = t.issues.issue(&setup.repo, n).await?;
         let mut read = lock(&t.read);
         match &got {
@@ -2706,7 +2761,9 @@ impl App {
     /// One person's stream of a ticket: their view of it now, and again
     /// each time it may have changed: a press on this ticket, their own
     /// message, a sync of the factory. Nothing of another ticket or another
-    /// person's chat is sent.
+    /// person's chat is sent. The first view is the page's only read of it,
+    /// so while none was sent a failed read is sent as `failed`, with the
+    /// status and the error the JSON route would answer.
     fn ticket_events(self: Arc<Self>, f: &str, n: &str, req: &Request<Incoming>) -> Response<Out> {
         let n = match self.ticket_of(f, n) {
             Ok((_, _, n)) => n,
@@ -2723,10 +2780,16 @@ impl App {
         let login = a.person.login.clone();
         let a = Arc::new(a);
         tokio::spawn(async move {
-            // Whether the stream goes on, and whether the factory works on
-            // the ticket now: then its progress line moves without a change
-            // anyone made, and each tick sends the page again.
-            let send = |app: Arc<App>, tx: mpsc::Sender<Bytes>, f: String, a: Arc<Asker>| async move {
+            // Whether the stream goes on (None ends it), and whether a view
+            // went out and the factory works on the ticket now: then its
+            // progress line moves without a change anyone made, and each
+            // tick sends the page again. `shown` is whether a view went out
+            // before.
+            let send = |app: Arc<App>,
+                        tx: mpsc::Sender<Bytes>,
+                        f: String,
+                        a: Arc<Asker>,
+                        shown: bool| async move {
                 let t = app.tickets.get()?;
                 let setup = t.setups.get(&f)?;
                 if !app.frame_live(&a, &tx).await {
@@ -2738,18 +2801,33 @@ impl App {
                         tx.send(event("ticket", None, &v))
                             .await
                             .ok()
-                            .map(|()| working)
+                            .map(|()| Some(working))
                     }
                     // A failed read keeps what the page has; the next change
                     // tries again.
-                    Err(_) => (!tx.is_closed()).then_some(false),
+                    Err(_) if shown => (!tx.is_closed()).then_some(None),
+                    Err(r) => {
+                        let why = refusal(*r).await;
+                        tx.send(event("failed", None, &why))
+                            .await
+                            .ok()
+                            .map(|()| None)
+                    }
                 }
             };
-            let Some(mut working) =
-                send(Arc::clone(&app), tx.clone(), f.clone(), Arc::clone(&a)).await
+            let Some(first) = send(
+                Arc::clone(&app),
+                tx.clone(),
+                f.clone(),
+                Arc::clone(&a),
+                false,
+            )
+            .await
             else {
                 return;
             };
+            let mut shown = first.is_some();
+            let mut working = first.unwrap_or(false);
             let mut tick =
                 tokio::time::interval_at(tokio::time::Instant::now() + STREAM_TICK, STREAM_TICK);
             loop {
@@ -2774,8 +2852,17 @@ impl App {
                     }
                 };
                 if again {
-                    match send(Arc::clone(&app), tx.clone(), f.clone(), Arc::clone(&a)).await {
-                        Some(w) => working = w,
+                    let sent = send(
+                        Arc::clone(&app),
+                        tx.clone(),
+                        f.clone(),
+                        Arc::clone(&a),
+                        shown,
+                    )
+                    .await;
+                    match sent {
+                        Some(Some(w)) => (working, shown) = (w, true),
+                        Some(None) => working = false,
                         None => return,
                     }
                 }
