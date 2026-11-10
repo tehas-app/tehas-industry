@@ -734,3 +734,168 @@ impl GitHub for Gh {
         );
     }
 }
+
+/// The query [`TrackerGh::node`] sends: what a release part's state is read
+/// from, and an epic's sub-issues.
+const PART_QUERY: &str = "query($owner: String!, $name: String!, $n: Int!) {
+  repository(owner: $owner, name: $name) {
+    issueOrPullRequest(number: $n) {
+      ... on PullRequest { __typename state isDraft title }
+      ... on Issue { __typename state title labels(first: 30) { nodes { name } }
+        closedByPullRequestsReferences(first: 3, includeClosedPrs: false) { nodes { number isDraft } }
+        subIssues(first: 50) { nodes { number state } } } } } }";
+
+/// `gh` on one repository, for the release tracker.
+pub struct TrackerGh {
+    gh: Gh,
+    repo: String,
+}
+
+impl TrackerGh {
+    pub fn new(gh: Gh, repo: &str) -> TrackerGh {
+        TrackerGh {
+            gh,
+            repo: repo.to_owned(),
+        }
+    }
+
+    fn field(&self, n: u64, key: &str) -> Result<String, String> {
+        let v = self.gh.json(&[
+            "issue",
+            "view",
+            &n.to_string(),
+            "-R",
+            &self.repo,
+            "--json",
+            key,
+        ])?;
+        v[key]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("{}#{n}: no {key}", self.repo))
+    }
+
+    fn edit(&self, n: u64, args: &[&str], input: Option<&str>) -> Result<(), String> {
+        let n = n.to_string();
+        let mut all = vec!["issue", "edit", &n, "-R", &self.repo];
+        all.extend_from_slice(args);
+        self.gh.run(&all, input).map(|_| ())
+    }
+}
+
+impl crate::release::Tracker for TrackerGh {
+    fn body(&self, n: u64) -> Result<String, String> {
+        self.field(n, "body")
+    }
+
+    fn title(&self, n: u64) -> Result<String, String> {
+        self.field(n, "title")
+    }
+
+    fn set_body(&self, n: u64, body: &str) -> Result<(), String> {
+        self.edit(n, &["--body-file", "-"], Some(body))
+    }
+
+    fn set_title(&self, n: u64, title: &str) -> Result<(), String> {
+        self.edit(n, &["--title", title], None)
+    }
+
+    fn node(&self, n: u64) -> Result<Value, String> {
+        let (owner, name) = self.repo.split_once('/').ok_or("not owner/name")?;
+        let v = self.gh.json(&[
+            "api",
+            "graphql",
+            "-f",
+            &format!("owner={owner}"),
+            "-f",
+            &format!("name={name}"),
+            "-F",
+            &format!("n={n}"),
+            "-f",
+            &format!("query={PART_QUERY}"),
+        ])?;
+        let repo = &v["data"]["repository"];
+        if !repo.is_object() {
+            return Err(format!("{}#{n}: GitHub did not answer", self.repo));
+        }
+        Ok(repo["issueOrPullRequest"].clone())
+    }
+
+    fn latest_release(&self) -> Result<Option<String>, String> {
+        let v = self.gh.json(&[
+            "release",
+            "list",
+            "-R",
+            &self.repo,
+            "--limit",
+            "20",
+            "--exclude-drafts",
+            "--json",
+            "tagName,isPrerelease",
+        ])?;
+        let Value::Array(list) = &v else {
+            return Err(format!("the releases of {}: {}", self.repo, not_a_list(&v)));
+        };
+        Ok(list
+            .iter()
+            .filter(|r| r["isPrerelease"].as_bool() != Some(true))
+            .find_map(|r| r["tagName"].as_str())
+            .map(str::to_owned))
+    }
+
+    fn published_at(&self, tag: &str) -> Result<String, String> {
+        let v = self.gh.json(&[
+            "release",
+            "view",
+            tag,
+            "-R",
+            &self.repo,
+            "--json",
+            "publishedAt",
+        ])?;
+        v["publishedAt"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| format!("{} {tag}: no publishedAt", self.repo))
+    }
+
+    fn merged_since(&self, at: &str) -> Result<Vec<crate::release::Merged>, String> {
+        let search = format!("merged:>={at}");
+        let v = self.gh.json(&[
+            "pr",
+            "list",
+            "-R",
+            &self.repo,
+            "--state",
+            "merged",
+            "--limit",
+            "200",
+            "--search",
+            &search,
+            "--json",
+            "number,title,closingIssuesReferences",
+        ])?;
+        let Value::Array(list) = &v else {
+            return Err(format!(
+                "merged pull requests of {}: {}",
+                self.repo,
+                not_a_list(&v)
+            ));
+        };
+        list.iter()
+            .map(|p| {
+                Ok(crate::release::Merged {
+                    number: p["number"]
+                        .as_u64()
+                        .ok_or_else(|| format!("{}: a pull request without a number", self.repo))?,
+                    closes: p["closingIssuesReferences"]
+                        .as_array()
+                        .map(|c| c.iter().filter_map(|i| i["number"].as_u64()).collect())
+                        .unwrap_or_default(),
+                    title: s(p, "title"),
+                })
+            })
+            .collect()
+    }
+}

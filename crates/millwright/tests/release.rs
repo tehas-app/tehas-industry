@@ -15,14 +15,6 @@ printf '%s\n' "$*" >>"$R/gh.log"
 [ -e "$R/fail" ] && { echo "gh: HTTP 502" >&2; exit 1; }
 # A file's text as a JSON string, its lines joined with \n.
 enc() { sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\t/\\t/g' "$1" | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }'; }
-case "$*" in *" -q "*)
-  case "$1 $2" in
-    "issue view") case "$*" in *"-q .body"*) cat "$R/body.$3" ;; *) cat "$R/title.$3" ;; esac ;;
-    "release list") echo v1.2.0 ;;
-    "release view") echo 2026-01-01T00:00:00Z ;;
-    "pr list") printf '%s\n' "31 21 fix a" "32 - chore b" "33 40 part of the epic" ;;
-  esac; exit ;;
-esac
 case "$1 $2" in
   "issue view")
     case "$*" in
@@ -201,8 +193,14 @@ fn show_says_ready_once_every_part_is_done_and_takes_since() {
     let o = s.run(&["show", "100", "--since", "v1.1.0"]);
     assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
     let out = stdout(&o);
-    assert!(out.ends_with("tag       ready: every part is done\n"), "{out}");
-    assert!(out.contains("since     v1.1.0 (2026-01-01T00:00:00Z)\n"), "{out}");
+    assert!(
+        out.ends_with("tag       ready: every part is done\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("since     v1.1.0 (2026-01-01T00:00:00Z)\n"),
+        "{out}"
+    );
     assert!(!s.read("gh.log").contains("release list"));
 }
 
@@ -271,7 +269,11 @@ fn take_drop_and_tick_edit_only_parts_and_moved_out() {
     patch(&s);
 
     let o = s.run(&["take", "100", "40", "an epic"]);
-    assert_eq!(o.status.code(), Some(64), "take refuses an epic without --epic");
+    assert_eq!(
+        o.status.code(),
+        Some(64),
+        "take refuses an epic without --epic"
+    );
     let o = s.run(&["take", "100", "40", "an epic", "--epic"]);
     assert_eq!(o.status.code(), Some(64), "a patch takes no epic at all");
 
@@ -292,7 +294,10 @@ fn take_drop_and_tick_edit_only_parts_and_moved_out() {
     assert_eq!(stdout(&o), "moved #23 out of #100\n");
     assert_eq!(
         s.section("body.100", "## Moved out"),
-        format!("## Moved out\n\n- #23: needs a schema change ({})\n", today()),
+        format!(
+            "## Moved out\n\n- #23: needs a schema change ({})\n",
+            today()
+        ),
         "drop moves the part to Moved out with its reason"
     );
     assert!(!s.read("body.100").contains("the second"));
@@ -349,7 +354,10 @@ fn a_major_is_the_owners_and_a_minor_takes_an_epic() {
     s.put("body.105", "The plan.\n");
     let o = s.run(&["take", "105", "25", "x"]);
     assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
-    assert_eq!(s.read("body.105"), "The plan.\n\n## Parts\n\n- [ ] #25 t25\n");
+    assert_eq!(
+        s.read("body.105"),
+        "The plan.\n\n## Parts\n\n- [ ] #25 t25\n"
+    );
 }
 
 #[test]
@@ -421,4 +429,24 @@ fn a_github_call_that_fails_exits_1_and_writes_nothing() {
         assert_eq!(o.status.code(), Some(1), "{args:?}");
     }
     assert_eq!(s.read("mem.log"), "");
+}
+
+#[test]
+fn without_industry_millwright_on_path_it_stops_with_78() {
+    let s = Skill::new("nobin");
+    patch(&s);
+    let o = Command::new(s.dir.join("skill/scripts/release"))
+        .args(["show", "100"])
+        .env_clear()
+        .env("HOME", s.dir.join("home"))
+        .env("MW_FACTORY", "f1")
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", s.dir.join("bin").display()),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(78), "{}", stderr(&o));
+    assert!(stderr(&o).contains("release needs industry-millwright on PATH"));
+    assert_eq!(s.read("gh.log"), "");
 }
