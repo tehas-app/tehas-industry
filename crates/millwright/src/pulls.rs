@@ -12,7 +12,7 @@ use queue::pull::{self, Mark};
 use serde_json::Value;
 
 /// The feature `tehas api --json` lists on a release that keeps the prefixes.
-pub const FEATURE: &str = "pr-title";
+pub use factory_api::PR_TITLE as FEATURE;
 
 /// The label whose newest event is when a cycle stopped.
 pub const STOP_LABEL: &str = "needs-human-attention";
