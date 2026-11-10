@@ -780,6 +780,7 @@ dependencies = [
  "hyper-rustls",
  "hyper-util",
  "queue",
+ "rubrics",
  "rusqlite",
  "serde",
  "serde_json",
