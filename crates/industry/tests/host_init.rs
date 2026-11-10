@@ -389,7 +389,9 @@ fn check_passes_a_millwright_unit_that_matches_the_settings() {
 }
 
 #[test]
-fn check_reports_a_millwright_unit_that_still_loads_a_factory_layer() {
+fn check_reports_a_millwright_unit_without_a_factory_layer_line() {
+    // The lines stay for this release (the previous release's check wants
+    // them), so the check wants them too and never calls them stale.
     let (r, l, h) = ready();
     h.answer(
         "systemctl show --property=Result --value industry-millwright.service",
@@ -398,15 +400,20 @@ fn check_reports_a_millwright_unit_that_still_loads_a_factory_layer() {
     );
     let s = with_millwright(&l, &["acme-web"]);
     let path = l.units().join("industry-millwright.service");
-    let old = std::fs::read_to_string(&path).unwrap().replace(
-        "LoadCredentialEncrypted=millwright.env\n",
-        "LoadCredentialEncrypted=millwright.env\nLoadCredentialEncrypted=acme-web.env\n",
+    let have = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        have.contains("LoadCredentialEncrypted=acme-web.env\n"),
+        "{have}"
     );
-    std::fs::write(&path, old).unwrap();
+    std::fs::write(
+        &path,
+        have.replace("LoadCredentialEncrypted=acme-web.env\n", ""),
+    )
+    .unwrap();
     let e = check::run(&h, &l, &s, &mut quiet()).unwrap_err();
     assert!(
         e.iter()
-            .any(|x| x.contains("has LoadCredentialEncrypted=acme-web.env")),
+            .any(|x| x.contains("lacks LoadCredentialEncrypted=acme-web.env")),
         "{e:#?}"
     );
     std::fs::remove_dir_all(r).unwrap();

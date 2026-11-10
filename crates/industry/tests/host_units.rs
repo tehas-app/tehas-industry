@@ -73,19 +73,24 @@ fn millwright_units_only_when_asked() {
 }
 
 #[test]
-fn millwright_loads_no_factory_layer() {
+fn millwright_keeps_each_factory_layer_line_the_previous_check_wants() {
+    // The release before this one checks the unit for these lines after it
+    // swaps in this one's units. Dropped in the next release.
     let l = Layout::system();
-    let fs = ["acme-web".to_owned()];
+    let fs = ["acme-web".to_owned(), "acme-api".to_owned()];
     let units = units(&l, &l.settings(), Some(&fs));
     let (_, m) = units
         .iter()
         .find(|(n, _)| n == "industry-millwright.service")
         .unwrap();
-    assert!(m.contains("\nLoadCredentialEncrypted=millwright.env\n"));
     assert!(
-        !m.contains("acme-web.env"),
-        "it acts as the industry's app: {m}"
+        m.contains(
+            "\nLoadCredentialEncrypted=millwright.env\nLoadCredentialEncrypted=acme-web.env\n\
+             LoadCredentialEncrypted=acme-api.env\nStateDirectory="
+        ),
+        "{m}"
     );
+    assert!(!m.contains('@'), "a placeholder is left: {m}");
 }
 
 #[test]
