@@ -1122,6 +1122,23 @@ pub fn command_timeout(name: &str, millwright_env: &str) -> Result<u32, String> 
 
 /// The variable in industry's secrets that holds the workshop's App private key.
 pub const WORKSHOP_APP_KEY: &str = "INDUSTRY_WORKSHOP_APP_KEY";
+
+/// A secret from its file: readable by its owner only, and not empty. The
+/// error names the file, never what is in it.
+pub fn secret_file(path: &Path) -> Result<String, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let at = path.display();
+    let meta = std::fs::metadata(path).map_err(|e| format!("{at}: {e}"))?;
+    if meta.permissions().mode() & 0o077 != 0 {
+        return Err(format!("{at}: a secret's file must be mode 600"));
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{at}: {e}"))?;
+    let value = text.trim();
+    if value.is_empty() {
+        return Err(format!("{at}: empty"));
+    }
+    Ok(value.to_owned())
+}
 /// The variables in industry's secrets that hold the workshop's App's client id
 /// and secret, for the GitHub sign-in (spec `2026-11-05-ticket-state.md`).
 pub const WORKSHOP_CLIENT_ID: &str = "INDUSTRY_WORKSHOP_CLIENT_ID";
