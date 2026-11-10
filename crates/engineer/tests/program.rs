@@ -16,6 +16,9 @@ mod fake_mcp;
 const PEM: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
 
 const INDUSTRY: &str = r#"
+[github]
+app_id = 123456
+
 [backend]
 kind = "incus"
 user = "tehas"

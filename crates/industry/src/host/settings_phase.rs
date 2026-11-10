@@ -381,9 +381,9 @@ fn secrets<R: Runner, P: Prompt>(
     let before = creds::read(r, l, &layer)?;
     let mut gateway_reads: Vec<String> = Vec::new();
     let mut text = before.clone();
-    // Industry acts as its app when the secrets name one, and needs no user
-    // token then; the app's key is asked for once its IDs are set.
-    let mut asked = if envfile::value_of(&text, github_app::ID).is_some() {
+    // Industry acts as its app when the secrets still name one, and needs no
+    // user token then; the app's key is asked for once its ID is set.
+    let mut asked = if envfile::value_of(&text, "INDUSTRY_GITHUB_APP_ID").is_some() {
         vec![github_app::KEY.to_owned()]
     } else {
         vec!["GH_TOKEN".to_owned()]
@@ -413,8 +413,7 @@ fn secrets<R: Runner, P: Prompt>(
         generated.extend(workshop.factories.iter().map(|f| settings::mcp_key_env(f)));
     }
     // The concierge's keys are industry's too: factory create gives each
-    // factory its dashboard key. Filing is optional, and with it a person
-    // gives the App's key, the base64 of its .pem file.
+    // factory its dashboard key.
     if let Some(concierge) = &s.concierge {
         generated.push(settings::gateway_key_env(settings::CONCIERGE));
         generated.extend(
@@ -423,9 +422,6 @@ fn secrets<R: Runner, P: Prompt>(
                 .keys()
                 .map(|f| settings::concierge_mcp_key_env(f)),
         );
-        if concierge.app.is_some() {
-            asked.push(settings::CONCIERGE_APP_KEY.to_owned());
-        }
     }
     // The key the workshop takes the wizard's calls with: both get it, from
     // `workshop create` and `wizard create`.

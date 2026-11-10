@@ -1058,6 +1058,49 @@ pub struct Setup {
     /// Where the app's key is on the machine for `tehas setup` to install,
     /// when the instance names an app.
     pub app_key: Option<String>,
+    /// The app the instance still names (`TEHAS_GITHUB_APP_ID` and
+    /// `TEHAS_GITHUB_APP_INSTALLATION`), until `[github]` replaces them.
+    pub app: Option<SetupApp>,
+}
+
+/// The app an `instance.env` still names for the factory. The settings read
+/// none of it any more: `[github]` is the app, and the installation is looked
+/// up. This is what a factory made before keeps acting as.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetupApp {
+    pub id: u64,
+    pub installation: u64,
+}
+
+/// The app an `instance.env` names with `TEHAS_GITHUB_APP_ID`,
+/// `TEHAS_GITHUB_APP_INSTALLATION` and `TEHAS_BOT_LOGIN`, none when it sets
+/// none of them. One or two of them, or an ID that is not one, is refused.
+pub fn app_in_env(text: &str) -> Result<Option<SetupApp>, String> {
+    let get = |n: &str| settings::env_value(text, n);
+    let (id, installation) = match (
+        get("TEHAS_GITHUB_APP_ID"),
+        get("TEHAS_GITHUB_APP_INSTALLATION"),
+        get("TEHAS_BOT_LOGIN"),
+    ) {
+        (None, None, None) => return Ok(None),
+        (Some(i), Some(n), Some(_)) => (i, n),
+        _ => {
+            return Err(
+                "TEHAS_GITHUB_APP_ID, TEHAS_GITHUB_APP_INSTALLATION and TEHAS_BOT_LOGIN: all three or none"
+                    .to_owned(),
+            );
+        }
+    };
+    let number = |name: &str, v: &str| {
+        v.parse::<u64>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| format!("{name} {v:?} is not an ID"))
+    };
+    Ok(Some(SetupApp {
+        id: number("TEHAS_GITHUB_APP_ID", &id)?,
+        installation: number("TEHAS_GITHUB_APP_INSTALLATION", &installation)?,
+    }))
 }
 
 impl Setup {
@@ -1081,7 +1124,7 @@ impl Setup {
         ]
         .map(str::to_owned)
         .to_vec();
-        if let (Some(app), Some(key)) = (&i.app, &self.app_key) {
+        if let (Some(app), Some(key)) = (&self.app, &self.app_key) {
             args.extend([
                 "--app-id".to_owned(),
                 app.id.to_string(),
@@ -2427,8 +2470,7 @@ pub fn install<R: Runner>(
     let repo_env = f.dir.join("instance.env");
     let env_text =
         std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
-    let app = settings::github_app_in_env(&env_text)
-        .map_err(|p| format!("{}: {}", repo_env.display(), p.join("; ")))?;
+    let app = app_in_env(&env_text).map_err(|p| format!("{}: {p}", repo_env.display()))?;
     let all_tokens = tokens(secrets, repo, name)?;
     // The key is checked before anything is touched: a factory that names an
     // app and has no good key would stop at tehas setup, after the machine.
@@ -2558,7 +2600,8 @@ pub fn install<R: Runner>(
             };
             let setup = Setup {
                 endpoint: endpoint(&models_text, &instance.provider)?,
-                app_key: instance.app.as_ref().map(|_| app_key_for_setup(user)),
+                app_key: app.as_ref().map(|_| app_key_for_setup(user)),
+                app: app.clone(),
                 instance,
             };
             // A machine already at the tag needs no download and no
@@ -2572,14 +2615,22 @@ pub fn install<R: Runner>(
                 std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
                 let key = work.0.join("minisign.pub");
                 std::fs::write(&key, RELEASE_KEY).map_err(|e| format!("{}: {e}", key.display()))?;
+                // The installation on the release repository's owner is
+                // looked up, not read from the instance.
                 let token = match (&app, &app_pem) {
-                    (Some(app), Some(pem)) => Some(crate::github_app::mint_installation(
-                        runner,
-                        app.id,
-                        app.installation,
-                        pem,
-                        github_app::now(),
-                    )?),
+                    (Some(app), Some(pem)) => {
+                        let app = github_app::App {
+                            id: app.id,
+                            pem: pem.clone(),
+                        };
+                        Some(crate::github_app::mint(
+                            runner,
+                            &app,
+                            release_repo,
+                            None,
+                            github_app::now(),
+                        )?)
+                    }
                     _ => github_token(&all_tokens),
                 };
                 fetch_release(

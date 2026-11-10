@@ -369,7 +369,7 @@ fn millwright() -> Result<Millwright, String> {
         .millwright
         .ok_or_else(|| format!("{MISSING}industry.toml has no [millwright]"))
         .map_err(|p| format!("{MISSING}{p}"))?;
-    let factories = m
+    let factories: Vec<(String, String)> = m
         .factories
         .keys()
         .map(|name| {
@@ -381,9 +381,20 @@ fn millwright() -> Result<Millwright, String> {
             (name.clone(), bot)
         })
         .collect();
+    // Millwright's login, as its factories' instance.env still name it (the
+    // app's looked-up login replaces this).
+    let login = m
+        .factories
+        .keys()
+        .filter_map(|name| settings.factories.get(name))
+        .filter_map(|f| std::fs::read_to_string(f.dir.join("instance.env")).ok())
+        .find_map(|env| settings::env_value(&env, "TEHAS_MILLWRIGHT_LOGIN"))
+        .ok_or_else(|| {
+            format!("{MISSING}no factory's instance.env names millwright's login (TEHAS_MILLWRIGHT_LOGIN)")
+        })?;
     Ok(Millwright {
         db: db.unwrap_or(m.tickets),
-        login: m.login,
+        login,
         factories,
         engineer: settings.engineer.is_some(),
     })

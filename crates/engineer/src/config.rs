@@ -34,16 +34,9 @@ pub fn setups(settings: &Settings, engineer: &Engineer) -> Result<Vec<Setup>, Ve
         };
         // Optional: a factory the millwright does not watch has none.
         let millwright = std::fs::read_to_string(f.dir.join("millwright.env")).unwrap_or_default();
-        let login = match settings::github_app_in_env(&instance) {
-            Ok(app) => app.map(|a| a.login),
-            Err(p) => {
-                problems.extend(
-                    p.into_iter()
-                        .map(|p| format!("factories/{name}/instance.env: {p}")),
-                );
-                continue;
-            }
-        };
+        // The app's login, as the factory's instance.env still names it.
+        let login = env_value(&instance, "TEHAS_BOT_LOGIN")
+            .filter(|l| l.strip_suffix("[bot]").is_some_and(settings::is_login));
         let mcp_url = match (
             env_value(&millwright, "MW_MCP_URL").filter(|u| !u.is_empty()),
             &f.domain,

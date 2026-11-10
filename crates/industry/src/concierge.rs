@@ -17,8 +17,7 @@
 //!    digest): the secrets, the config, the program, the unit, a restart, and
 //!    the service's own answer on its port, and a look at the sandbox it runs
 //!    under.
-//! 3. The label on each repository when `[concierge]` has an App.
-//! 4. [`panel_steps`], on every run: setting a panel is safe to repeat, and a
+//! 3. [`panel_steps`], on every run: setting a panel is safe to repeat, and a
 //!    factory made again has lost it.
 //!
 //! The digest is removed first and written last of all, so a run that stopped
@@ -367,20 +366,6 @@ fn service_secrets(tokens: &str, c: &settings::Concierge) -> Result<Vec<(String,
             Some(k) => out.push((name, k)),
         }
     }
-    if let Some(app) = &c.app {
-        let name = settings::CONCIERGE_APP_KEY;
-        match value_of(tokens, name) {
-            None => problems.push(missing(name)),
-            Some(b64) => match github_app::pem_of_base64(&b64)
-                .and_then(|pem| github_app::jwt(app.id, &pem, github_app::now()).map(|_| pem))
-            {
-                Ok(pem) => out.push((name.to_owned(), pem)),
-                Err(_) => problems.push(format!(
-                    "{name}: not the base64 of the App's .pem file (base64 -w0 key.pem)"
-                )),
-            },
-        }
-    }
     if problems.is_empty() {
         Ok(out)
     } else {
@@ -536,51 +521,6 @@ fn check_factory<R: Runner>(r: &R, m: &Machine<'_>) -> Result<Ids, Stop> {
     }
 }
 
-/// The concierge's label on `repo`, with a token that goes to curl on its
-/// standard input. A 422 is the label that is already there.
-fn make_label<R: Runner>(r: &R, repo: &str, token: &str) -> Result<(), Stop> {
-    let what = format!("the label on {repo}");
-    let url = format!("{API}/repos/{repo}/labels");
-    let label = json!({
-        "name": settings::CONCIERGE,
-        "description": "Filed by the concierge for an anonymous visitor",
-        "color": "ededed",
-    })
-    .to_string();
-    let args = strings(&[
-        "-q",
-        "-sS",
-        "--max-time",
-        "30",
-        "-o",
-        "/dev/null",
-        "-w",
-        "%{http_code}",
-        "-X",
-        "POST",
-        "-H",
-        "@-",
-        "-H",
-        ACCEPT,
-        "-H",
-        USER_AGENT,
-        "-d",
-        &label,
-        &url,
-    ]);
-    let header = format!("Authorization: Bearer {token}\n");
-    let out = r
-        .input("curl", &args, header.as_bytes())
-        .map_err(|e| Stop::Failed(format!("{what}: {e}")))?;
-    if !out.ok() {
-        return Err(Stop::Failed(format!("{what}: {}", out.failure())));
-    }
-    match String::from_utf8_lossy(&out.stdout).trim() {
-        "201" | "422" => Ok(()),
-        status => Err(Stop::Failed(format!("{what}: GitHub answered {status}"))),
-    }
-}
-
 /// Refused unless the container is at `address`: Caddy shuts the workshop and the
 /// dashboards to that one, so anywhere else they would be open to it.
 fn check_address<R: Runner>(r: &R, address: Ipv4Addr) -> Result<(), Stop> {
@@ -656,10 +596,6 @@ pub fn create<R: Runner>(
             bin.join(PROGRAM).display()
         )));
     }
-    let pem = secret_files
-        .iter()
-        .find(|(n, _)| n == settings::CONCIERGE_APP_KEY)
-        .map(|(_, v)| v.clone());
 
     let mut machines = Vec::new();
     for name in c
@@ -710,19 +646,8 @@ pub fn create<R: Runner>(
         if !failed.is_empty() {
             return Err(Stop::Failed(failed.join("; ")));
         }
-        if let (Some(app), Some(pem)) = (&c.app, &pem) {
-            let token = crate::github_app::mint_installation(
-                r,
-                app.id,
-                app.installation,
-                pem,
-                github_app::now(),
-            )
-            .map_err(Stop::Failed)?;
-            for f in c.factories.values() {
-                make_label(r, &f.repo, &token)?;
-            }
-        }
+        // The app that made the factories' label for a filing is the
+        // industry's now; the filing is the wizard's.
     } else {
         say("the concierge's files and program: already applied");
     }

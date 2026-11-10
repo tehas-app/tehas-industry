@@ -8,7 +8,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use settings::{Concierge, ConciergeApp, ConciergeFactory, Limits};
+use settings::{Concierge, ConciergeFactory, Limits};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -69,9 +69,6 @@ fn problems(c: &Config) -> Vec<String> {
             && messages_per_conversation != 0,
         "a limit of 0 lets no one in",
     );
-    if let Some(app) = &s.app {
-        app_problems(app, &mut check);
-    }
     factory_problems(s, &s.factories, &mut check);
     for (name, link) in &c.wizard {
         let problem = |what: &str| format!("wizard {name:?}: {what}");
@@ -85,17 +82,6 @@ fn problems(c: &Config) -> Vec<String> {
         );
     }
     out
-}
-
-fn app_problems(app: &ConciergeApp, check: &mut impl FnMut(bool, &str)) {
-    check(app.id != 0, "app id 0 is not an ID");
-    check(app.installation != 0, "app installation 0 is not an ID");
-    check(
-        app.login
-            .strip_suffix("[bot]")
-            .is_some_and(settings::is_login),
-        "app login is not <slug>[bot]",
-    );
 }
 
 fn factory_problems(

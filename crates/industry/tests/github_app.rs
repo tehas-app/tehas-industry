@@ -5,7 +5,7 @@ use std::io;
 
 use industry::backend::Output;
 use industry::create::Runner;
-use industry::github_app::{App, Scope, jwt, login, mint, mint_installation};
+use industry::github_app::{App, Scope, jwt, login, mint};
 
 /// A key made for these tests alone.
 const KEY: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
@@ -76,42 +76,6 @@ impl Runner for Fake {
             stderr: stderr.to_owned(),
         })
     }
-}
-
-#[test]
-fn the_token_is_minted_with_the_jwt_as_a_bearer_on_stdin() {
-    let r = Fake::new(
-        0,
-        r#"{"token":"ghs_installation_token","expires_at":"2026-10-24T20:00:00Z"}"#,
-    );
-    assert_eq!(
-        mint_installation(&r, 5452597, 174742089, KEY, NOW).unwrap(),
-        "ghs_installation_token"
-    );
-    let calls = r.calls.borrow();
-    let [(line, stdin)] = calls.as_slice() else {
-        panic!("one call: {calls:?}")
-    };
-    assert_eq!(
-        line,
-        "curl -fsS --max-time 30 -X POST -H @- -H Accept: application/vnd.github+json \
-         https://api.github.com/app/installations/174742089/access_tokens"
-    );
-    // GitHub decodes an app's JSON Web Token only under `Bearer`; `gh`
-    // sends `token`, which GitHub answers with 401.
-    let jwt = jwt(5452597, KEY, NOW).unwrap();
-    assert_eq!(stdin, &format!("Authorization: Bearer {jwt}\n"));
-    assert!(!line.contains(&jwt), "no token on the command line");
-}
-
-#[test]
-fn a_mint_github_refuses_says_why() {
-    let e = mint_installation(&Fake::new(22, ""), 5452597, 174742089, KEY, NOW).unwrap_err();
-    assert!(e.contains("174742089") && e.contains("401"), "{e}");
-    let e = mint_installation(&Fake::new(0, "{}"), 5452597, 174742089, KEY, NOW).unwrap_err();
-    assert!(e.contains("no token"), "{e}");
-    let e = mint_installation(&Fake::new(0, "not json"), 5452597, 174742089, KEY, NOW).unwrap_err();
-    assert!(e.contains("no token"), "{e}");
 }
 
 const TOKEN: &str = r#"{"token":"ghs_scoped","expires_at":"2026-10-24T20:00:00Z"}"#;

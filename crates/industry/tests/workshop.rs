@@ -198,7 +198,6 @@ impl Drop for World {
 }
 
 const CHAT: &str = "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
-                    app_id = 1\ninstallation = 2\nlogin = \"acme-chat[bot]\"\n\
                     model = \"qwen3.8-flash-next\"\npool = \"main\"\n\
                     url = \"http://industry.lan\"\n";
 
@@ -325,8 +324,10 @@ fn host_answers(f: &Fake) {
     f.answer(
         "curl",
         0,
-        &format!("{{\"token\":\"{APP_TOKEN}\",\"expires_at\":\"x\"}}"),
+        &format!("{{\"token\":\"{APP_TOKEN}\",\"expires_at\":\"2030-01-01T00:00:00Z\"}}"),
     );
+    // The app's installation on the settings repository's owner.
+    f.answer("curl -fsS --max-time 30 -X GET", 0, r#"{"id":7890123}"#);
 }
 
 fn fix_repo_answers(f: &Fake, w: &World) {

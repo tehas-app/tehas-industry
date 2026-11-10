@@ -4,8 +4,8 @@
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use github_app::{
-    App, Credentials, Scope, credentials, installation_answer, installation_path, jwt, key_pair,
-    login_answer, pem_of_base64, token_answer, token_request,
+    App, Scope, installation_answer, installation_path, jwt, key_pair, login_answer, pem_of_base64,
+    token_answer, token_request,
 };
 use ring::signature::{RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
 
@@ -62,15 +62,6 @@ fn a_key_that_is_not_an_rsa_key_is_refused() {
     }
 }
 
-fn secrets(text: &str) -> impl Fn(&str) -> Option<String> + '_ {
-    move |name| {
-        text.lines()
-            .filter_map(|l| l.split_once('='))
-            .find(|(n, _)| *n == name)
-            .map(|(_, v)| v.to_owned())
-    }
-}
-
 #[test]
 fn the_key_is_the_base64_of_its_pem_file() {
     assert_eq!(pem_of_base64(&STANDARD.encode(KEY)).unwrap(), KEY);
@@ -78,46 +69,6 @@ fn the_key_is_the_base64_of_its_pem_file() {
     assert!(e.contains("base64 -w0"), "{e}");
     let e = pem_of_base64(&STANDARD.encode("not a key")).unwrap_err();
     assert!(e.contains("not an RSA private key"), "{e}");
-}
-
-#[test]
-fn industrys_own_app_is_both_ids_and_the_key() {
-    let key = STANDARD.encode(KEY);
-    let text = format!(
-        "INDUSTRY_GITHUB_APP_ID=5452597\nINDUSTRY_GITHUB_APP_INSTALLATION=174742089\nINDUSTRY_GITHUB_APP_KEY={key}\n"
-    );
-    assert_eq!(
-        credentials(secrets(&text)).unwrap(),
-        Some(Credentials {
-            id: 5452597,
-            installation: 174742089,
-            pem: KEY.to_owned(),
-        })
-    );
-    let shown = format!("{:?}", credentials(secrets(&text)).unwrap().unwrap());
-    assert!(
-        !shown.contains("PRIVATE"),
-        "the key is never shown: {shown}"
-    );
-    assert_eq!(
-        credentials(secrets(&format!("INDUSTRY_GITHUB_APP_KEY={key}\n"))).unwrap(),
-        None,
-        "a key alone is the factories'"
-    );
-    for (text, says) in [
-        ("INDUSTRY_GITHUB_APP_ID=1\n", "both or neither"),
-        (
-            "INDUSTRY_GITHUB_APP_ID=1\nINDUSTRY_GITHUB_APP_INSTALLATION=2\n",
-            "INDUSTRY_GITHUB_APP_KEY is not",
-        ),
-        (
-            "INDUSTRY_GITHUB_APP_ID=x\nINDUSTRY_GITHUB_APP_INSTALLATION=2\n",
-            "not an ID",
-        ),
-    ] {
-        let e = credentials(secrets(text)).unwrap_err();
-        assert!(e.contains(says), "{text:?}: {e}");
-    }
 }
 
 #[test]

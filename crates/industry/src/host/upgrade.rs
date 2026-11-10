@@ -151,17 +151,19 @@ fn output<R: Runner>(
 }
 
 /// What industry reads its own releases with: a token of its app's
-/// installation when the shared secrets name one, else `GH_TOKEN`.
-pub fn github_token<R: Runner>(r: &R, tokens: &str) -> Result<String, String> {
+/// installation on the releases' owner when the settings name the app
+/// (`app_id`) and the shared secrets hold its key, else `GH_TOKEN`.
+pub fn github_token<R: Runner>(r: &R, tokens: &str, app_id: Option<u64>) -> Result<String, String> {
     let get = |name: &str| settings::envfile::value_of(tokens, name);
-    match github_app::credentials(get)? {
-        Some(c) => {
-            crate::github_app::mint_installation(r, c.id, c.installation, &c.pem, github_app::now())
+    match (app_id, settings::app_key(tokens)) {
+        (Some(id), Ok(key)) => {
+            let app = github_app::App::from(id, &key)?;
+            crate::github_app::mint(r, &app, release::REPO, None, github_app::now())
         }
-        None => get("GH_TOKEN").ok_or_else(|| {
+        _ => get("GH_TOKEN").ok_or_else(|| {
             format!(
-                "neither {} nor GH_TOKEN is in industry's secrets",
-                github_app::ID
+                "neither {} nor GH_TOKEN is in industry's secrets, or [github] is not set",
+                settings::GITHUB_APP_KEY
             )
         }),
     }
@@ -181,7 +183,11 @@ pub fn run<R: Runner>(
     let a = answers::load(l)?.ok_or("init has not run on this host")?;
     let dir = settings_phase::settings_dir(l, &a);
     let tokens = creds::read(r, l, &creds::layer(None))?;
-    let token = github_token(r, &tokens)?;
+    let app_id = settings_phase::load(&dir)
+        .ok()
+        .and_then(|s| s.github)
+        .map(|g| g.app_id);
+    let token = github_token(r, &tokens, app_id)?;
     let env = vec![("GH_TOKEN".to_owned(), token)];
     // Settings this program cannot read are refused below, after the new
     // release has had its say; here they only mean no skills to compare.

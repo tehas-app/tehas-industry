@@ -29,8 +29,7 @@ const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; font
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-fn config(app: bool) -> Config {
-    let app = app.then(|| json!({"id": 1, "installation": 2, "login": "acme-concierge[bot]"}));
+fn config() -> Config {
     serde_json::from_value(json!({
         "concierge": {
             "listen": "127.0.0.1:8491",
@@ -39,7 +38,6 @@ fn config(app: bool) -> Config {
             "label": "Ask the concierge",
             "model": "a-model",
             "pool": "main",
-            "app": app,
             "limits": {
                 "tokens_per_day": 500_000,
                 "conversations_per_day": 100,
@@ -160,7 +158,7 @@ struct Build {
 impl Default for Build {
     fn default() -> Build {
         Build {
-            config: config(false),
+            config: config(),
             model: Fake::default(),
             options: Options::default(),
         }
@@ -1228,9 +1226,9 @@ async fn store_full_refuses_new_conversations_only() {
 // --- drafts and the wizard's card ----------------------------------------------
 
 /// A draft from before the wizard took filing over, as the store keeps it.
-async fn card(app: bool, body: &str) -> Value {
+async fn card(body: &str) -> Value {
     let s = Build {
-        config: config(app),
+        config: config(),
         ..Build::default()
     }
     .start()
@@ -1245,7 +1243,7 @@ async fn card(app: bool, body: &str) -> Value {
 
 #[tokio::test]
 async fn an_old_draft_line_is_still_a_card() {
-    let line = card(false, "A body.\n@alice").await;
+    let line = card("A body.\n@alice").await;
     assert_eq!(line["id"], 1);
     assert_eq!(line["title"], "A title");
     assert_eq!(line["body"], "A body.\n`@alice`");
@@ -1260,17 +1258,17 @@ async fn an_old_draft_line_is_still_a_card() {
 
 #[tokio::test]
 async fn a_long_draft_links_without_its_body() {
-    let line = card(false, &"é".repeat(2000)).await;
+    let line = card(&"é".repeat(2000)).await;
     assert_eq!(line["body"].as_str().unwrap().chars().count(), 2000);
     assert!(!line["link"].as_str().unwrap().contains("body="));
 }
 
 #[tokio::test]
-async fn file_follows_the_app_and_the_chat() {
-    assert_eq!(card(true, "A body.").await["file"], true);
+async fn no_card_offers_to_file() {
+    assert_eq!(card("A body.").await["file"], false);
 
     let s = Build {
-        config: config(true),
+        config: config(),
         ..Build::default()
     }
     .start()
@@ -1287,7 +1285,7 @@ async fn file_follows_the_app_and_the_chat() {
 const WIZARD_LINK: &str = "http://wizard.example.org/f/acme-web";
 
 fn with_wizard() -> Config {
-    let mut c = config(false);
+    let mut c = config();
     c.wizard.insert(F.to_owned(), WIZARD_LINK.to_owned());
     c
 }
@@ -1296,7 +1294,7 @@ fn with_wizard() -> Config {
 /// their own, a chat on the second, and its card links the second's page.
 #[tokio::test]
 async fn offer_wizard_links_the_same_factory() {
-    let mut config = config(false);
+    let mut config = config();
     config.wizard.insert(
         F.to_owned(),
         "http://wizard.example.org/f/acme-web".to_owned(),
@@ -1353,7 +1351,7 @@ async fn the_wizard_card_links_the_factory_s_wizard() {
 #[tokio::test]
 async fn no_wizard_no_card() {
     let s = Build {
-        config: config(false),
+        config: config(),
         model: Fake::saying(vec![Ok(calling("offer_wizard", json!({})))]),
         ..Build::default()
     }
@@ -1384,7 +1382,7 @@ fn a_wizard_link_must_be_the_factory_s() {
             false,
         ),
     ] {
-        let mut c = config(false);
+        let mut c = config();
         c.wizard.insert(factory.to_owned(), link.to_owned());
         std::fs::write(&path, serde_json::to_string(&c).unwrap()).unwrap();
         assert_eq!(

@@ -33,6 +33,9 @@ const APP_TOKEN: &str = "ghs_minted_installation_token";
 /// How industry asks GitHub for a token of the app's installation.
 const MINT: &str = "input: curl -fsS --max-time 30 -X POST -H @- -H Accept: application/vnd.github+json \
                     https://api.github.com/app/installations/174742089/access_tokens";
+/// How industry looks up the app's installation on the release repository's owner.
+const LOOKUP: &str = "input: curl -fsS --max-time 30 -X GET -H @- -H Accept: application/vnd.github+json \
+                      https://api.github.com/repos/";
 const MODELS: &str = r#"{"providers":{"local":{"api":"openai-completions","baseUrl":"https://models.example/v1","apiKey":"$TEHAS_MODEL_KEY_LOCAL","models":[{"id":"small-model"}]}}}"#;
 
 /// Answers by the command line's start; anything else exits 0.
@@ -676,10 +679,10 @@ fn setup() -> Setup {
             labellers: vec!["alice".to_owned(), "bob".to_owned()],
             provider: "local".to_owned(),
             model: "small-model".to_owned(),
-            app: None,
         },
         endpoint: "https://models.example/v1".to_owned(),
         app_key: None,
+        app: None,
     }
 }
 
@@ -985,6 +988,8 @@ impl Dirs {
             millwright: None,
             workshop: None,
             notes: Vec::new(),
+            obsolete: Vec::new(),
+            github: Some(settings::Github { app_id: 1 }),
             concierge: None,
             wizard: None,
             mcp: None,
@@ -1734,11 +1739,10 @@ fn a_tokens_file_readable_by_root_alone_is_private() {
 
 // --- A factory that acts as a GitHub App -----------------------------------
 
-fn app() -> settings::GithubApp {
-    settings::GithubApp {
+fn app() -> industry::create::SetupApp {
+    industry::create::SetupApp {
         id: 5452597,
         installation: 174742089,
-        login: "tehas-app-bot[bot]".to_owned(),
     }
 }
 
@@ -1762,7 +1766,7 @@ impl Dirs {
 #[test]
 fn setup_is_given_the_app_and_where_its_key_is() {
     let mut s = setup();
-    s.instance.app = Some(app());
+    s.app = Some(app());
     s.app_key = Some("/home/tehas/.config/tehas/github-app.pem.setup".to_owned());
     let args = s.args().join(" ");
     assert!(
@@ -1779,7 +1783,7 @@ fn setup_is_given_the_app_and_where_its_key_is() {
 fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
     let files = ["instance.env".to_owned()];
     let mut setup = setup();
-    setup.instance.app = Some(app());
+    setup.app = Some(app());
     setup.app_key = Some(industry::create::app_key_for_setup("tehas"));
     let mut src = sources(&files, From::Release { setup: &setup });
     src.app_key = Some(Path::new("/tmp/x/github-app.pem"));
@@ -1887,7 +1891,12 @@ fn a_factory_of_an_app_is_downloaded_with_a_minted_token_and_set_up_as_the_app()
     let d = Dirs::new();
     d.with_app(&b64(APP_KEY));
     let fake = fresh_release_machine();
-    fake.answer(MINT, 0, &format!(r#"{{"token":"{APP_TOKEN}"}}"#));
+    fake.answer(LOOKUP, 0, r#"{"id":174742089}"#);
+    fake.answer(
+        MINT,
+        0,
+        &format!(r#"{{"token":"{APP_TOKEN}","expires_at":"2030-01-01T00:00:00Z"}}"#),
+    );
     run_create(&fake, &d, &d.release()).unwrap();
     assert!(
         fake.inputs.borrow()[MINT].starts_with("Authorization: Bearer "),
@@ -1950,6 +1959,7 @@ fn a_mint_that_fails_touches_no_machine() {
     let d = Dirs::new();
     d.with_app(&b64(APP_KEY));
     let fake = fresh_release_machine();
+    fake.answer(LOOKUP, 0, r#"{"id":174742089}"#);
     fake.answer(MINT, 22, "");
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(e.contains("installation 174742089"), "{e}");
@@ -1971,9 +1981,6 @@ fn chat_of(factories: &[&str]) -> settings::Workshop {
         pass_minutes: 10,
         shift_hours: settings::SHIFT_HOURS_DEFAULT,
         shift_context_tokens: settings::SHIFT_CONTEXT_TOKENS_DEFAULT,
-        app_id: 1,
-        installation: 2,
-        login: "acme-chat[bot]".to_owned(),
         model: "m".to_owned(),
         pool: "main".to_owned(),
         url: None,
@@ -2244,7 +2251,6 @@ fn concierge_of(name: &str, managed: bool) -> settings::Concierge {
         label: settings::CONCIERGE_LABEL_DEFAULT.into(),
         model: "qwen3.8-flash-next".into(),
         pool: "main".into(),
-        app: None,
         limits: settings::Limits::default(),
         factories: [(
             name.to_owned(),

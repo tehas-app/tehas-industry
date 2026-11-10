@@ -17,6 +17,9 @@ use testing::TestDir;
 const NOW: Seconds = 1_800_000_000;
 
 const INDUSTRY: &str = r#"
+[github]
+app_id = 123456
+
 [backend]
 kind = "incus"
 user = "tehas"
