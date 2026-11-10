@@ -13,10 +13,10 @@ path = "src/main.rs"
 
 [dependencies]
 bytes = "1"
+github-client = { path = "../github-client" }
 http-body-util = "0.1"
-hyper = { version = "1", features = ["client", "http1", "server"] }
-hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12", "webpki-tokio"] }
-hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["http1", "tokio"] }
 mcp = { path = "../mcp" }
 model-client = { path = "../model-client" }
 ring = "0.17"

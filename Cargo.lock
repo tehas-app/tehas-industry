@@ -137,9 +137,9 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "comrak",
+ "github-client",
  "http-body-util",
  "hyper",
- "hyper-rustls",
  "hyper-util",
  "mcp",
  "model-client",
