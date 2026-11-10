@@ -29,6 +29,7 @@ tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"]
 # hyper-util's sealed `Connect` through it. A major move by either of them
 # would leave this crate implementing a trait the client does not ask for.
 tower-service = "0.3"
+web-kit = { path = "../web-kit" }
 
 [dev-dependencies]
 testing = { path = "../testing" }

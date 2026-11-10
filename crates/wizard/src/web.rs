@@ -12,11 +12,11 @@ use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::combinators::BoxBody;
-use http_body_util::{BodyExt, Full, Limited};
+use http_body_util::{BodyExt, Limited};
 use hyper::body::{Body, Frame};
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
@@ -30,6 +30,7 @@ use crate::store::{Stale, Store, Who};
 use crate::tools::Tools;
 use crate::turn;
 use crate::workshop::{self, Workshop};
+use web_kit::now;
 
 pub type Out = BoxBody<Bytes, Infallible>;
 
@@ -84,17 +85,9 @@ pub struct App<M> {
     filing: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
 }
 
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-}
-
 fn full(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Response<Out> {
-    let mut r = Response::new(Full::new(body.into()).boxed());
-    *r.status_mut() = status;
+    let mut r = web_kit::reply(status, kind, body).map(BodyExt::boxed);
     let h = r.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -142,22 +135,6 @@ const STREAM: &str = include_str!("../../workshop/assets/stream.js");
 const KIT: &str = include_str!("../../workshop/assets/kit.js");
 const STYLE: &str = include_str!("../assets/wizard.css");
 
-/// `s` as it may stand in an HTML attribute.
-fn escaped(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
 /// Where the page links an open issue the wizard offers to go to instead,
 /// with `{n}` for its number: the ticket page on the factory's own site
 /// (spec `docs/specs/2026-11-08-host-bridge.md`), as the workshop's pages
@@ -201,10 +178,10 @@ fn page(factory: &str, site: &Site, landing: &str) -> Response<Out> {
          connect-src 'self'; base-uri 'none'; form-action 'none'; {frames}frame-ancestors {ancestors}"
     );
     let html = PAGE
-        .replace("{{factory}}", &escaped(factory))
-        .replace("{{landing}}", &escaped(landing))
-        .replace("{{tickets}}", &escaped(&tickets))
-        .replace("{{issue}}", &escaped(&issue));
+        .replace("{{factory}}", &web_kit::escape(factory))
+        .replace("{{landing}}", &web_kit::escape(landing))
+        .replace("{{tickets}}", &web_kit::escape(&tickets))
+        .replace("{{issue}}", &web_kit::escape(&issue));
     let mut r = full(StatusCode::OK, "text/html; charset=utf-8", html);
     match HeaderValue::from_str(&csp) {
         Ok(v) => {

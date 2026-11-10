@@ -8,7 +8,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use mcp::Client;
 use serde_json::{Map, Value, json};
@@ -114,12 +113,6 @@ pub struct Live {
     closed: Notify,
 }
 
-fn clock() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-}
-
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -220,7 +213,7 @@ impl Live {
             tools: None,
             repo_said: None,
         };
-        gate::next(&stored, &nothing, &site.repo, clock())
+        gate::next(&stored, &nothing, &site.repo, web_kit::now())
     }
 
     /// Takes `look` for `factory`, and gives the state it comes to. What was
@@ -322,11 +315,11 @@ impl Live {
     }
 
     fn kept(&self, factory: &str, what: &str) -> Option<Value> {
-        locked(&self.kept).get(factory, what, clock())
+        locked(&self.kept).get(factory, what, web_kit::now())
     }
 
     fn keep(&self, factory: &str, what: &str, value: &Value) {
-        locked(&self.kept).put(factory, what, value.clone(), clock());
+        locked(&self.kept).put(factory, what, value.clone(), web_kit::now());
     }
 }
 

@@ -17,8 +17,6 @@ use http_body_util::{BodyExt, Full, Limited};
 pub use hyper::Method;
 use hyper::Request;
 use hyper::header::{self, HeaderValue};
-use hyper_rustls::HttpsConnector;
-use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use serde_json::{Value, json};
 
@@ -58,7 +56,7 @@ struct Kept {
 
 /// GitHub as an App, through one of its installations.
 pub struct Client {
-    http: hyper_util::client::legacy::Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
+    http: hyper_util::client::legacy::Client<web_kit::Https, Full<Bytes>>,
     agent: &'static str,
     api: String,
     app_id: u64,
@@ -83,11 +81,7 @@ impl Client {
     /// The App `app_id` with its key `pem`, through `installation`; `agent`
     /// is the program's name, sent as the user agent GitHub requires.
     pub fn new(agent: &'static str, app_id: u64, installation: u64, pem: String) -> Client {
-        let https = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_webpki_roots()
-            .https_or_http()
-            .enable_http1()
-            .build();
+        let https = web_kit::https();
         Client {
             http: hyper_util::client::legacy::Client::builder(TokioExecutor::new()).build(https),
             agent,
