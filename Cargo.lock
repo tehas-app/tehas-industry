@@ -139,7 +139,6 @@ dependencies = [
  "comrak",
  "http-body-util",
  "hyper",
- "hyper-rustls",
  "hyper-util",
  "mcp",
  "model-client",
@@ -150,6 +149,7 @@ dependencies = [
  "settings",
  "testing",
  "tokio",
+ "web-kit",
 ]
 
 [[package]]
@@ -317,6 +317,7 @@ dependencies = [
  "settings",
  "testing",
  "tokio",
+ "web-kit",
 ]
 
 [[package]]
@@ -400,6 +401,7 @@ dependencies = [
  "serde_json",
  "settings",
  "testing",
+ "web-kit",
 ]
 
 [[package]]
@@ -457,7 +459,6 @@ dependencies = [
  "http-body",
  "http-body-util",
  "hyper",
- "hyper-rustls",
  "hyper-util",
  "serde",
  "serde_json",
@@ -466,6 +467,7 @@ dependencies = [
  "testing",
  "tokio",
  "toml",
+ "web-kit",
 ]
 
 [[package]]
@@ -520,10 +522,10 @@ dependencies = [
  "github-app",
  "http-body-util",
  "hyper",
- "hyper-rustls",
  "hyper-util",
  "serde_json",
  "tokio",
+ "web-kit",
 ]
 
 [[package]]
@@ -716,6 +718,7 @@ dependencies = [
  "tokio",
  "toml",
  "toml_edit",
+ "web-kit",
  "wire",
  "wizard",
 ]
@@ -778,6 +781,7 @@ dependencies = [
  "testing",
  "tokio",
  "tower-service",
+ "web-kit",
 ]
 
 [[package]]
@@ -803,6 +807,7 @@ dependencies = [
  "sha2",
  "testing",
  "tokio",
+ "web-kit",
 ]
 
 [[package]]
@@ -839,10 +844,10 @@ dependencies = [
  "bytes",
  "http-body-util",
  "hyper",
- "hyper-rustls",
  "hyper-util",
  "serde_json",
  "tokio",
+ "web-kit",
 ]
 
 [[package]]
@@ -880,7 +885,6 @@ dependencies = [
  "chrono",
  "http-body-util",
  "hyper",
- "hyper-rustls",
  "hyper-util",
  "rusqlite",
  "serde",
@@ -890,6 +894,7 @@ dependencies = [
  "testing",
  "tokio",
  "toml",
+ "web-kit",
  "zip",
 ]
 
@@ -1522,6 +1527,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "web-kit"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "ring",
+ "serde_json",
+ "testing",
+]
+
+[[package]]
 name = "webpki-roots"
 version = "1.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1698,7 +1717,6 @@ dependencies = [
  "github-app",
  "http-body-util",
  "hyper",
- "hyper-rustls",
  "hyper-util",
  "model-client",
  "rusqlite",
@@ -1706,6 +1724,7 @@ dependencies = [
  "serde_json",
  "settings",
  "tokio",
+ "web-kit",
 ]
 
 [[package]]
@@ -1720,7 +1739,6 @@ dependencies = [
  "github-client",
  "http-body-util",
  "hyper",
- "hyper-rustls",
  "hyper-util",
  "mcp",
  "millwright",
@@ -1733,6 +1751,7 @@ dependencies = [
  "sha2",
  "testing",
  "tokio",
+ "web-kit",
  "wire",
 ]
 

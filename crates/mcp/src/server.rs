@@ -421,7 +421,7 @@ impl Server {
         if req.method() != Method::POST {
             return empty(StatusCode::METHOD_NOT_ALLOWED);
         }
-        let Some(key) = bearer(req.headers()) else {
+        let Some(key) = web_kit::bearer(req.headers()) else {
             return empty(StatusCode::UNAUTHORIZED);
         };
         if !self.config.is_caller(key) {
@@ -615,14 +615,6 @@ const VERSION_MISSING: i64 = -32022;
 /// The key an answer that is not an object is put under, so a factory that
 /// answers with a list or a word still reaches the caller whole.
 const VALUE: &str = "value";
-
-fn bearer(headers: &HeaderMap) -> Option<&str> {
-    headers
-        .get(header::AUTHORIZATION)?
-        .to_str()
-        .ok()?
-        .strip_prefix("Bearer ")
-}
 
 fn header_value(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     headers.get(name).and_then(|v| v.to_str().ok())

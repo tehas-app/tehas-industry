@@ -12,6 +12,7 @@ use engineer::decide::{self, Pull, Run};
 use engineer::finder::{self, FactoryApi, Github};
 use engineer::store::Store;
 use serde_json::json;
+use web_kit::now;
 
 const USAGE: &str = "usage: industry-engineer check --settings DIR [--secrets DIR]
        industry-engineer once  --settings DIR [--state DIR] [--secrets DIR] [--github-api URL]
@@ -176,13 +177,6 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
 
 fn github_app_check(app_id: u64, pem: &str) -> Result<(), String> {
     github_app::jwt(app_id, pem, github_app::now()).map(|_| ())
-}
-
-/// Seconds since the epoch.
-fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 /// One pass over every factory. A factory that fails is said and the others
