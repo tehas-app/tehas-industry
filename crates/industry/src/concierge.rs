@@ -84,7 +84,7 @@ const STATUS_SH: &str =
 /// `RestartSec`, so this ends with no answer from it.
 const ANSWER_WAIT: &str = "30";
 /// What a managed factory's `tehas api --json` must list.
-pub const FEATURES: [&str; 2] = ["panels", "mcp-dashboard-keys"];
+pub const FEATURES: [&str; 2] = [factory_api::PANELS, factory_api::MCP_DASHBOARD_KEYS];
 
 const API: &str = "https://api.github.com";
 const ACCEPT: &str = "Accept: application/vnd.github+json";

@@ -135,7 +135,7 @@ async fn chat_page_is_served() {
     assert_eq!(page.cache, "no-cache");
     let html = page.text();
     for want in [
-        "<script src=\"/chat.js\"",
+        "<script src=\"/kit.js\"></script>\n<script src=\"/markdown.js\"></script>\n<script src=\"/chat.js\"",
         "href=\"/theme.css\"",
         "href=\"/chat.css\"",
         "<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">",

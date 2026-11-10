@@ -1,0 +1,28 @@
+[package]
+name = "github-client"
+version = "0.1.0"
+description = "GitHub's API as a GitHub App: the one HTTPS client industry's programs reach GitHub with, and the installation token it mints and keeps"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes = "1"
+github-app = { path = "../github-app" }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12", "webpki-tokio"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+serde_json = "1"
+tokio = { version = "1", features = ["time"] }
+
+[dev-dependencies]
+# The fake GitHub is the workshop's, shared with the engineer's tests.
+base64 = "0.22"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tokio = { version = "1", features = ["macros", "net", "rt", "time"] }
+
+[lints]
+workspace = true

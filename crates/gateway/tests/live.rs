@@ -263,10 +263,9 @@ fn the_file_sits_beside_the_records() {
 
 #[test]
 fn a_records_file_the_writer_would_replace_is_refused() {
-    for records in ["/var/lib/gw/live.json", "/var/lib/gw/live.json.tmp"] {
-        let why = live::path(Path::new(records)).unwrap_err();
-        assert!(why.contains(records), "{why}");
-    }
+    let records = "/var/lib/gw/live.json";
+    let why = live::path(Path::new(records)).unwrap_err();
+    assert!(why.contains(records), "{why}");
 }
 
 #[tokio::test]
@@ -281,13 +280,15 @@ async fn a_write_replaces_the_file_and_leaves_no_temporary() {
 }
 
 #[tokio::test]
-async fn a_write_that_fails_says_so_and_leaves_the_last_file() {
+async fn a_write_that_fails_says_so_and_leaves_no_temporary() {
     let d = dir("fails");
+    // A directory where the file should be: the rename cannot replace it.
     let path = d.join("live.json");
-    live::write_once(&path, "last").await.unwrap();
-    std::fs::create_dir(d.join("live.json.tmp")).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    std::fs::write(path.join("inside"), "").unwrap();
     assert!(live::write_once(&path, "next").await.is_err());
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "last");
+    let names = std::fs::read_dir(&d).unwrap().count();
+    assert_eq!(names, 1, "only live.json");
 }
 
 #[tokio::test]
