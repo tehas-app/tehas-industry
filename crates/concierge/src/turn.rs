@@ -10,10 +10,10 @@
 use serde_json::{Value, json};
 
 use crate::limits::{self, REPLY_CHARS, Refusal, TOOL_ROUNDS, TOOLS_PER_ROUND, TURN_RESULT_BYTES};
-use crate::model::{Answer, Call, Model};
 use crate::reach::Facts;
 use crate::store::{self, Kind, Store};
 use crate::tools::{self, OFFER, Scope};
+use model_client::{Answer, Call, Model};
 
 const SYSTEM: &str = include_str!("system.md");
 

@@ -26,7 +26,6 @@ pub mod hold;
 pub mod marker;
 pub mod mem;
 pub mod merge;
-pub mod model;
 pub mod overlap;
 pub mod pulls;
 pub mod release;

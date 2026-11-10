@@ -8,7 +8,6 @@ use std::path::Path;
 
 use millwright::facts::Factory;
 use millwright::github::{Gh, GitHub};
-use millwright::model::Gateway;
 use millwright::run;
 use millwright::tickets::Index;
 use settings::Settings;
@@ -120,7 +119,7 @@ pub async fn once(
     }
 
     let mut index = Index::open(&b.tickets).map_err(Stop::Settings)?;
-    let model = Gateway::new(&g.url, &b.pool, key, &b.model);
+    let model = run::gateway(&g.url, &b.pool, key, &b.model);
     let mut all = true;
     for f in &factories {
         match run::sync(&gh, &mut index, &f.project, &f.repo) {
