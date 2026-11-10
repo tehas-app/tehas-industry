@@ -22,7 +22,7 @@ web-kit = { path = "../web-kit" }
 base64 = "0.22"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
-tokio = { version = "1", features = ["macros", "net", "rt", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "time"] }
 
 [lints]
 workspace = true
