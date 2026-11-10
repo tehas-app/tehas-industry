@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use queue::ticket::label;
 use serde_json::Value;
 
 use crate::bounded::{self, Kill};
@@ -849,7 +850,7 @@ impl<'a> Tehas<'a> {
                 "--state",
                 "open",
                 "--label",
-                "tehas:ready",
+                label::READY,
                 "--limit",
                 "200",
                 "--json",
@@ -878,8 +879,9 @@ impl<'a> Tehas<'a> {
         // A stop is the newest time the stop label went on. An issue an open
         // pull request closes is in review, not stopped.
         let q = format!(
-            "q=repo:{} is:issue is:open label:needs-human-attention",
-            self.repo
+            "q=repo:{} is:issue is:open label:{}",
+            self.repo,
+            label::NEEDS_PERSON
         );
         let query = format!("query={}", read::STOPS_QUERY);
         let answer = capture(
