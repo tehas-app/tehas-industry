@@ -1,8 +1,0 @@
-[Unit]
-Description=Tehas: one run of the fixer, decides on the parked issues
-
-[Service]
-Type=oneshot
-ExecStart=/bin/bash -c ". %h/tehas/env.sh && exec %h/tehas/bin/tehasbot fix >> %h/tehas/logs/fix.log 2>&1"
-# The model is given thirty minutes, and GitHub's calls follow it.
-TimeoutStartSec=45min
