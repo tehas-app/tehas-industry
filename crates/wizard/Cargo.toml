@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 bytes = "1"
 concierge = { path = "../concierge" }
+model-client = { path = "../model-client" }
 github-app = { path = "../github-app" }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1", "server"] }

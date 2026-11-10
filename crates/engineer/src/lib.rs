@@ -14,14 +14,13 @@
 //! the scores and the counts `industry status` shows.
 //!
 //! [`tally`] parses the two models' answers and keeps the tally, pure.
-//! [`score`] asks the models through [`gateway::Model`], so its tests use
+//! [`score`] asks the models through [`model_client::Prompt`], so its tests use
 //! fakes, and writes the scores to the store. Nothing calls it yet: the
 //! scoring model is offline, and the service scores once it is back.
 
 pub mod config;
 pub mod decide;
 pub mod finder;
-pub mod gateway;
 pub mod report;
 pub mod score;
 pub mod store;

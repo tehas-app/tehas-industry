@@ -6,9 +6,10 @@ use std::collections::BTreeMap;
 
 use millwright::facts::{self, Comment, Event, EventKind, Factory, Issue};
 use millwright::github::GitHub;
-use millwright::model::Model;
 use millwright::run;
 use millwright::tickets::{Index, Ticket, TicketComment};
+use model_client::{Prompt, Reply};
+use serde_json::Value;
 
 const SIG: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -83,13 +84,17 @@ struct Canned {
     asked: RefCell<Vec<String>>,
 }
 
-impl Model for Canned {
+impl Prompt for Canned {
     fn name(&self) -> &str {
         "test-model"
     }
-    async fn ask(&self, ask: &str) -> Result<String, String> {
+    async fn ask(&self, ask: &str, schema: Option<&Value>) -> Result<Reply, String> {
+        assert!(schema.is_none(), "millwright's answer is free text");
         self.asked.borrow_mut().push(ask.to_owned());
-        Ok(self.answer.clone())
+        Ok(Reply {
+            text: self.answer.clone(),
+            tokens: 0,
+        })
     }
 }
 

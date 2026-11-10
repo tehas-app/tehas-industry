@@ -3,7 +3,9 @@
 //! the answer and carry it out on GitHub.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
+use model_client::{Gateway, Prompt};
 use serde_json::{Value, json};
 
 use crate::check::{self, Decision, Plan};
@@ -11,7 +13,6 @@ use crate::comment;
 use crate::facts::{self, ESCALATED, Factory, Facts, Issue, READY, Read};
 use crate::github::GitHub;
 use crate::marker::Action;
-use crate::model::{self, Model};
 use crate::tickets::Index;
 
 /// The most issues the model reads in one run, per factory.
@@ -19,6 +20,27 @@ pub const READ_MAX: usize = 10;
 const PRECEDENT_PER_ISSUE: usize = 8;
 const PAST_MAX: usize = 30;
 const PROMPT: &str = include_str!("prompt.md");
+/// The model's bound. A run decides at most a handful of issues.
+pub const MODEL_TIMEOUT: Duration = Duration::from_secs(1800);
+/// The longest answer from the model read whole.
+const MODEL_ANSWER_MAX: usize = 4 << 20;
+
+/// The model, through industry's gateway at `url`, pool `pool`, under
+/// millwright's own key (spec, "Why in industry"). It has no tools, so it has
+/// no token, repository or network.
+pub fn gateway(url: &str, pool: &str, key: String, model: &str) -> Gateway {
+    Gateway::new(url, pool, key, model)
+        .timeout(MODEL_TIMEOUT)
+        .answer_max(MODEL_ANSWER_MAX)
+}
+
+/// The JSON object in a model's text: the model may wrap it in a fence or
+/// a sentence.
+pub fn object(text: &str) -> Option<&str> {
+    let start = text.find('{')?;
+    let end = text.rfind('}')?;
+    (start < end).then(|| &text[start..=end])
+}
 
 /// Bring the index up to date with `repo` of `project`, from where the last
 /// sync got to. A cursor is moved only once its rows are written.
@@ -131,7 +153,7 @@ impl Report {
 /// One run for factory `f`.
 pub async fn run(
     gh: &impl GitHub,
-    model: &impl Model,
+    model: &impl Prompt,
     index: &Index,
     f: &Factory,
 ) -> Result<Report, String> {
@@ -170,8 +192,8 @@ pub async fn run(
             PROMPT.replace("@MAX@", &check::APPLY_MAX.to_string()),
             serde_json::to_string_pretty(&given).expect("JSON")
         );
-        let answer = model.ask(&ask).await?;
-        let object = model::object(&answer).ok_or("the model's answer holds no JSON object")?;
+        let answer = model.ask(&ask, None).await?.text;
+        let object = object(&answer).ok_or("the model's answer holds no JSON object")?;
         let facts: Vec<Facts> = for_model.iter().map(|(_, x)| x.clone()).collect();
         let plan = check::check(object, &facts, |p| {
             index.holds(&f.project, p.issue, p.comment).unwrap_or(false)

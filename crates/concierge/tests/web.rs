@@ -10,10 +10,10 @@ use concierge::config::Config;
 use concierge::limits::{
     CALLS_AT_ONCE, Refusal, TURNS_WAITING, WAITS_PER_ADDRESS, WAITS_PER_FACTORY,
 };
-use concierge::model::{Answer, Call, Failure, Model};
 use concierge::store::{self, Kind, Secret, Store};
 use concierge::web::{App, BODY_MAX, CONNECTIONS, Clock, Log, Options};
 use facts::FakeFacts;
+use model_client::{Answer, Call, Failure, Model};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
