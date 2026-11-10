@@ -131,12 +131,9 @@ For every visitor:
 
 `ticketLink` only for a factory with ticket pages, which on a factory site
 is always. The answer is made per request, with `Cache-Control: no-store`.
-It is checked against tehas's samples, copied into
-`crates/workshop/tests/fixtures/tehas/` with a `SOURCE` naming the tehas
-tag or commit, as the `factory-api` fixtures are. Until tehas's build lands
-its `api/host-bridge.*.json`, the fixtures are written from the tehas spec
-with `SOURCE` naming the spec's merge (722be00c), and replaced by tehas's
-own once merged. The check parses the samples and the answer with serde and
+It is checked against tehas's samples, `api/host-bridge.*.json` in
+`vendor/tehas/`, which `cargo xtask tehas pull <tag>` takes from the
+pinned tehas release. The check parses the samples and the answer with serde and
 compares fields; no JSON Schema dependency. (A call made while writing.)
 
 ### 4b. "New ticket" in the menu (2026-11-09)
