@@ -454,17 +454,8 @@ fn init_generates_concierge_keys() {
 }
 
 #[test]
-fn init_asks_the_app_key_only_with_app() {
-    let concierge_app = |needs: &[String]| needs.iter().any(|s| s == "INDUSTRY_CONCIERGE_APP_KEY");
-
-    let (root, l) = host();
-    with_concierge(&l, "");
-    let h = Host::default();
-    absent_bridge(&h);
-    let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap();
-    assert!(!concierge_app(&needs.secrets), "{:?}", needs.secrets);
-    std::fs::remove_dir_all(root).unwrap();
-
+fn init_never_asks_the_concierge_an_app_key() {
+    // The concierge acts as the industry's app: its old settings are ignored.
     let (root, l) = host();
     with_concierge(
         &l,
@@ -473,7 +464,14 @@ fn init_asks_the_app_key_only_with_app() {
     let h = Host::default();
     absent_bridge(&h);
     let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap();
-    assert!(concierge_app(&needs.secrets), "{:?}", needs.secrets);
+    assert!(
+        !needs
+            .secrets
+            .iter()
+            .any(|s| s == "INDUSTRY_CONCIERGE_APP_KEY"),
+        "{:?}",
+        needs.secrets
+    );
     std::fs::remove_dir_all(root).unwrap();
 }
 

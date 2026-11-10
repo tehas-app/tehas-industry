@@ -122,7 +122,7 @@ impl FactoryApi for Mcp {
 struct Ready {
     engineer: settings::Engineer,
     setups: Vec<(Setup, String)>,
-    app: Option<(u64, u64, String)>,
+    app: Option<(u64, String)>,
 }
 
 /// The settings, each factory's setup with its MCP key, and the App: every
@@ -138,11 +138,12 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
         ]);
     };
     // load refuses [engineer] without [workshop].
-    let Some(workshop) = s.workshop.clone() else {
+    if s.workshop.is_none() {
         return Err(vec![
             "industry.toml: [engineer] needs a [workshop]".to_owned(),
         ]);
-    };
+    }
+    let app_id = s.github.map_or(0, |g| g.app_id);
     let secrets = a.secrets.clone().unwrap_or_else(|| a.state.join("secrets"));
     let mut problems = Vec::new();
     let setups = config::setups(&s, &engineer).unwrap_or_else(|p| {
@@ -153,7 +154,7 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
         .map_err(|e| problems.push(e))
         .ok();
     if let Some(pem) = &pem
-        && let Err(e) = github_app_check(workshop.app_id, pem)
+        && let Err(e) = github_app_check(app_id, pem)
     {
         problems.push(format!("{}: {e}", settings::WORKSHOP_APP_KEY));
     }
@@ -171,7 +172,7 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
     Ok(Ready {
         engineer,
         setups: with_keys,
-        app: pem.map(|p| (workshop.app_id, workshop.installation, p)),
+        app: pem.map(|p| (app_id, p)),
     })
 }
 
@@ -222,8 +223,11 @@ fn store_at(state: &Path) -> Result<Store, String> {
 
 async fn serve(a: &Args, r: &Ready) -> Result<(), String> {
     let mut store = store_at(&a.state)?;
-    let (id, installation, pem) = r.app.clone().ok_or("no App key")?;
-    let mut gh = Gh::with_installation(id, installation, pem);
+    let (id, pem) = r.app.clone().ok_or("no App key")?;
+    let mut gh = Gh::new(github_app::App { id, pem });
+    if let Some((setup, _)) = r.setups.first() {
+        gh = gh.at_home(&setup.target.repo);
+    }
     if let Some(api) = &a.github_api {
         gh = gh.with_api(api);
     }

@@ -365,7 +365,6 @@ fn with_millwright(l: &Layout, factories: &[&str]) -> settings::Settings {
         gives_files: false,
     };
     s.millwright = Some(settings::Millwright {
-        login: "acme-millwright".to_owned(),
         model: "small-model".to_owned(),
         pool: "main".to_owned(),
         tickets: PathBuf::from("tickets"),

@@ -904,7 +904,7 @@ impl Dirs {
         std::fs::write(
             repo.join("industry.toml"),
             format!(
-                "[backend]\nkind = \"incus\"\nuser = \"tehas\"\n{from}\n\n\
+                "[github]\napp_id = 123456\n\n[backend]\nkind = \"incus\"\nuser = \"tehas\"\n{from}\n\n\
                  [pool.main]\nceiling = 1\nmax_wait = 86400\n\n\
                  [size.small]\ncpus = 4\nmemory_gib = 8\nconcurrency = 3\n"
             ),
@@ -976,6 +976,8 @@ impl Dirs {
             millwright: None,
             workshop: None,
             notes: Vec::new(),
+            obsolete: Vec::new(),
+            github: Some(settings::Github { app_id: 1 }),
             concierge: None,
             wizard: None,
             mcp: None,
@@ -2051,7 +2053,6 @@ fn with_concierge(d: &mut Dirs) {
         label: "Ask".to_owned(),
         model: "m".to_owned(),
         pool: "main".to_owned(),
-        app: None,
         limits: settings::Limits::default(),
         factories: BTreeMap::from([(
             "a".to_owned(),

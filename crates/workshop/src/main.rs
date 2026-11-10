@@ -368,6 +368,9 @@ struct ReadyFactory {
 /// Everything serve needs, read and checked before anything starts.
 struct Ready {
     workshop: settings::Workshop,
+    /// The App's login, as the factories' instance.env still names it (the
+    /// looked-up login replaces this).
+    login: String,
     known: Known,
     factories: Vec<ReadyFactory>,
     shift: Shift,
@@ -400,6 +403,8 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         ]);
     }
     let mut problems = Vec::new();
+    let app_id = settings.github.map_or(0, |g| g.app_id);
+    let mut login = String::new();
     let scrub = Scrub::default();
     let secret = |name: &str, problems: &mut Vec<String>| {
         let value = config::secret(&s.secrets.join(name))
@@ -422,7 +427,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         );
     }
     if let Some(pem) = &pem
-        && let Err(e) = github_app::jwt(workshop.app_id, pem, github_app::now())
+        && let Err(e) = github_app::jwt(app_id, pem, github_app::now())
     {
         problems.push(format!("{}: {e}", settings::WORKSHOP_APP_KEY));
     }
@@ -523,7 +528,10 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             problems.push(p);
             0
         });
-        let c = match config::factory_config(name, &instance, &millwright, lanes, &workshop.login) {
+        if login.is_empty() {
+            login = settings::env_value(&instance, "TEHAS_MILLWRIGHT_LOGIN").unwrap_or_default();
+        }
+        let c = match config::factory_config(name, &instance, &millwright, lanes, &login) {
             Ok(c) => c,
             Err(p) => {
                 problems.extend(p);
@@ -600,11 +608,13 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             s.gate.clone(),
         ],
     };
-    let mut gh = Gh::with_installation(
-        workshop.app_id,
-        workshop.installation,
-        pem.unwrap_or_default(),
-    );
+    let mut gh = Gh::new(github_app::App {
+        id: app_id,
+        pem: pem.unwrap_or_default(),
+    });
+    if let Some(home) = known.repos.values().next() {
+        gh = gh.at_home(home);
+    }
     if let Some(api) = &s.github_api {
         gh = gh.with_api(api);
     }
@@ -626,6 +636,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         gh,
         shift,
         workshop,
+        login,
         known,
         factories,
         gate,
@@ -723,7 +734,7 @@ async fn serve(s: Serve) -> ExitCode {
                 reserved: c.reserved,
                 markers: c.markers,
                 tickets,
-                login: r.workshop.login.clone(),
+                login: r.login.clone(),
                 mcp,
                 index,
                 of,

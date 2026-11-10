@@ -30,6 +30,9 @@ fn settings_dir_as(name: &str, spelling: &str, bot: &str) -> TestDir {
     // The path is written into the settings, which require an absolute one.
     let toml = format!(
         r#"
+[github]
+app_id = 123456
+
 [backend]
 kind = "incus"
 user = "tehas"

@@ -217,6 +217,8 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
         millwright: None,
         workshop: None,
         notes: Vec::new(),
+        obsolete: Vec::new(),
+        github: Some(settings::Github { app_id: 1 }),
         concierge: None,
         wizard: None,
         mcp: None,
@@ -313,7 +315,6 @@ fn millwright_is_a_caller_with_a_key_of_its_own() {
     let dir = scratch();
     let mut s = industry(&dir);
     s.millwright = Some(settings::Millwright {
-        login: "acme-millwright".into(),
         model: "m".into(),
         pool: "main".into(),
         tickets: "/srv/tickets.db".into(),
@@ -343,9 +344,6 @@ fn chat_alone_is_a_gateway_caller() {
         pass_minutes: 15,
         shift_hours: settings::SHIFT_HOURS_DEFAULT,
         shift_context_tokens: settings::SHIFT_CONTEXT_TOKENS_DEFAULT,
-        app_id: 1,
-        installation: 2,
-        login: "acme-chat[bot]".into(),
         model: "m".into(),
         pool: "main".into(),
         url: None,
@@ -380,7 +378,6 @@ fn concierge(pool: &str) -> settings::Concierge {
         label: settings::CONCIERGE_LABEL_DEFAULT.into(),
         model: "m".into(),
         pool: pool.into(),
-        app: None,
         limits: settings::Limits::default(),
         factories: std::collections::BTreeMap::new(),
     }

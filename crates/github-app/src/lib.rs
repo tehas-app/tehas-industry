@@ -12,13 +12,8 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use ring::rand::SystemRandom;
 use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
 
-/// The app's ID, in industry's secrets: the app industry acts as itself.
-pub const ID: &str = "INDUSTRY_GITHUB_APP_ID";
-/// The installation industry's own tokens are of.
-pub const INSTALLATION: &str = "INDUSTRY_GITHUB_APP_INSTALLATION";
-/// The app's private key, as the base64 of its `.pem` file. In the shared
-/// layer it is also the key of the app every factory shares; a factory's own
-/// layer holds the key of its own app.
+/// The app's private key, as the base64 of its `.pem` file, in industry's
+/// secrets. It is the only app's key.
 pub const KEY: &str = "INDUSTRY_GITHUB_APP_KEY";
 
 /// The app industry acts as: its ID (`[github] app_id`) and the private key
@@ -189,51 +184,6 @@ pub fn epoch_of(t: &str) -> Option<u64> {
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
     u64::try_from(days * 86_400 + hh * 3600 + mm * 60 + ss).ok()
-}
-
-/// An app and one of its installations, with the app's private key. Kept
-/// until the settings stop naming an installation.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Credentials {
-    pub id: u64,
-    pub installation: u64,
-    pub pem: String,
-}
-
-impl std::fmt::Debug for Credentials {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Credentials")
-            .field("id", &self.id)
-            .field("installation", &self.installation)
-            .finish_non_exhaustive()
-    }
-}
-
-/// The app industry acts as itself, from secrets read through `get`: [`ID`],
-/// [`INSTALLATION`] and [`KEY`]. None when neither ID is set, whatever the
-/// key: a key alone is the factories'. One ID without the other, or IDs
-/// without a good key, is refused.
-pub fn credentials(get: impl Fn(&str) -> Option<String>) -> Result<Option<Credentials>, String> {
-    let (id, installation) = match (get(ID), get(INSTALLATION)) {
-        (None, None) => return Ok(None),
-        (Some(i), Some(n)) => (i, n),
-        _ => return Err(format!("{ID} and {INSTALLATION}: both or neither")),
-    };
-    let number = |name: &str, v: &str| {
-        v.parse::<u64>()
-            .ok()
-            .filter(|n| *n > 0)
-            .ok_or_else(|| format!("{name} {v:?} is not an ID"))
-    };
-    let id = number(ID, &id)?;
-    let installation = number(INSTALLATION, &installation)?;
-    let b64 = get(KEY).ok_or_else(|| format!("{ID} is set and {KEY} is not"))?;
-    let pem = pem_of_base64(&b64)?;
-    Ok(Some(Credentials {
-        id,
-        installation,
-        pem,
-    }))
 }
 
 /// The PEM file whose base64 is `b64`, checked to be an RSA key.

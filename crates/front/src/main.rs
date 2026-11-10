@@ -17,7 +17,7 @@ const USAGE: &str = "usage: industry-front --repo DIR --env FILE
 
   --repo  the settings directory: industry.toml with its [front], and factories/
   --env   the proxy's secrets, outside the settings directory, mode 600:
-          INDUSTRY_OAUTH_CLIENT_SECRET, and GH_TOKEN or the GitHub App's
+          INDUSTRY_OAUTH_CLIENT_SECRET, INDUSTRY_GITHUB_CLIENT_ID, and GH_TOKEN or the GitHub App's
           INDUSTRY_GITHUB_APP_ID, _INSTALLATION and _KEY";
 
 fn args() -> Option<(PathBuf, PathBuf)> {
@@ -58,15 +58,22 @@ async fn main() -> ExitCode {
             return ExitCode::from(78);
         }
     };
+    let client_id = match front::secrets::client_id(&env) {
+        Ok(id) => id,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(78);
+        }
+    };
     let github = Api::new(
-        &settings.client_id,
+        &client_id,
         secrets.client_secret,
         secrets.bot,
         &format!("https://{LOGIN_NAME}.{}/callback", settings.domain),
     );
     let options = Options {
         domain: settings.domain,
-        client_id: settings.client_id,
+        client_id,
         factories: settings.factories,
         dashboard_port: DASHBOARD_PORT,
         edge_port: EDGE_PORT,

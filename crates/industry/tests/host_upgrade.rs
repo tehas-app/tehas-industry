@@ -300,8 +300,7 @@ fn app_secrets() -> String {
     use base64::Engine;
     let key = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
     format!(
-        "GH_TOKEN=ghp_upgrade_secret\nINDUSTRY_GITHUB_APP_ID=5452597\n\
-         INDUSTRY_GITHUB_APP_INSTALLATION=174742089\nINDUSTRY_GITHUB_APP_KEY={}\n",
+        "GH_TOKEN=ghp_upgrade_secret\nINDUSTRY_GITHUB_APP_KEY={}\n",
         base64::engine::general_purpose::STANDARD.encode(key)
     )
 }
@@ -311,10 +310,16 @@ fn with_its_own_app_industry_downloads_with_the_apps_token() {
     let (r, l, h) = host();
     h.answer("systemd-creds decrypt", 0, &app_secrets());
     h.answer(
+        "curl -fsS --max-time 30 -X GET -H @- -H Accept: application/vnd.github+json \
+         https://api.github.com/repos/tehas-app/tehas-industry/installation",
+        0,
+        r#"{"id":174742089}"#,
+    );
+    h.answer(
         "curl -fsS --max-time 30 -X POST -H @- -H Accept: application/vnd.github+json \
          https://api.github.com/app/installations/174742089/access_tokens",
         0,
-        r#"{"token":"ghs_minted"}"#,
+        r#"{"token":"ghs_minted","expires_at":"2030-01-01T00:00:00Z"}"#,
     );
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
     let bearer = h
@@ -352,7 +357,7 @@ fn neither_an_app_nor_a_token_stops_the_upgrade() {
     h.answer("systemd-creds decrypt", 0, "INDUSTRY_MODEL_TOKEN_MAIN=m\n");
     let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(
-        e.contains("neither INDUSTRY_GITHUB_APP_ID nor GH_TOKEN"),
+        e.contains("neither INDUSTRY_GITHUB_APP_KEY nor GH_TOKEN"),
         "{e}"
     );
     assert!(!h.calls.borrow().iter().any(|c| c.starts_with("gh ")));

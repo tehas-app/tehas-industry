@@ -1510,6 +1510,7 @@ fn renamed(tokens: &str, name: &str, say: &mut impl FnMut(&str)) -> Result<Optio
 /// Every problem names the variable, never its value.
 fn workshop_secrets(
     tokens: &str,
+    app_id: u64,
     chat: &settings::Workshop,
     wizard: bool,
     say: &mut impl FnMut(&str),
@@ -1524,7 +1525,7 @@ fn workshop_secrets(
         Err(e) => problems.push(e),
         Ok(None) => problems.push(missing(settings::WORKSHOP_APP_KEY)),
         Ok(Some(b64)) => match github_app::pem_of_base64(&b64)
-            .and_then(|pem| github_app::jwt(chat.app_id, &pem, github_app::now()).map(|_| pem))
+            .and_then(|pem| github_app::jwt(app_id, &pem, github_app::now()).map(|_| pem))
         {
             Ok(pem) => out.push((settings::WORKSHOP_APP_KEY.to_owned(), pem)),
             Err(_) => problems.push(format!(
@@ -1826,7 +1827,11 @@ pub fn create<R: Runner>(
     let (bridge, _) = settings_phase::bridge(s).map_err(Stop::Settings)?;
     let settings::Backend::Incus { image, .. } = &s.backend;
     let tokens = create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
-    let secret_files = workshop_secrets(&tokens, chat, s.wizard.is_some(), say)?;
+    let app_id = s
+        .github
+        .map(|g| g.app_id)
+        .ok_or_else(|| Stop::Settings("industry.toml has no [github]".to_owned()))?;
+    let secret_files = workshop_secrets(&tokens, app_id, chat, s.wizard.is_some(), say)?;
     gate_user(r)?;
     let node = node_tarball(std::env::consts::ARCH).ok_or_else(|| {
         Stop::Failed(format!(
@@ -1991,14 +1996,14 @@ pub fn create<R: Runner>(
     if cloned {
         say("the settings clone: already there");
     } else {
-        let token = crate::github_app::mint_installation(
-            r,
-            chat.app_id,
-            chat.installation,
-            &pem,
-            github_app::now(),
-        )
-        .map_err(Stop::Failed)?;
+        let app = github_app::App { id: app_id, pem };
+        let settings_repo = c
+            .settings_url
+            .strip_prefix("https://github.com/")
+            .and_then(|p| p.strip_suffix(".git"))
+            .unwrap_or_default();
+        let token = crate::github_app::mint(r, &app, settings_repo, None, github_app::now())
+            .map_err(Stop::Failed)?;
         run_steps(r, &clone_steps(&c, &token), say).map_err(Stop::Failed)?;
     }
     let public = asked(

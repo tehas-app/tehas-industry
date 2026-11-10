@@ -17,6 +17,54 @@ use std::path::Path;
 
 pub const CLIENT_SECRET: &str = "INDUSTRY_OAUTH_CLIENT_SECRET";
 pub const BOT_TOKEN: &str = "GH_TOKEN";
+/// The proxy's own app settings, from before the industry had one app. The
+/// proxy is retired with the next release, and keeps its own copy of them.
+const APP_ID: &str = "INDUSTRY_GITHUB_APP_ID";
+const APP_INSTALLATION: &str = "INDUSTRY_GITHUB_APP_INSTALLATION";
+
+/// An app and one of its installations, with the app's private key.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Credentials {
+    pub id: u64,
+    pub installation: u64,
+    pub pem: String,
+}
+
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credentials")
+            .field("id", &self.id)
+            .field("installation", &self.installation)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The app from secrets read through `get`: [`APP_ID`], [`APP_INSTALLATION`]
+/// and the key. None when neither ID is set; one without the other, or IDs
+/// without a good key, is refused.
+fn credentials(get: impl Fn(&str) -> Option<String>) -> Result<Option<Credentials>, String> {
+    let (id, installation) = match (get(APP_ID), get(APP_INSTALLATION)) {
+        (None, None) => return Ok(None),
+        (Some(i), Some(n)) => (i, n),
+        _ => return Err(format!("{APP_ID} and {APP_INSTALLATION}: both or neither")),
+    };
+    let number = |name: &str, v: &str| {
+        v.parse::<u64>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| format!("{name} {v:?} is not an ID"))
+    };
+    let id = number(APP_ID, &id)?;
+    let installation = number(APP_INSTALLATION, &installation)?;
+    let b64 = get(github_app::KEY)
+        .ok_or_else(|| format!("{APP_ID} is set and {} is not", github_app::KEY))?;
+    let pem = github_app::pem_of_base64(&b64)?;
+    Ok(Some(Credentials {
+        id,
+        installation,
+        pem,
+    }))
+}
 
 /// A value that never prints.
 pub struct Secret(String);
@@ -42,7 +90,7 @@ pub enum Bot {
     /// A user's token.
     Token(Secret),
     /// An app, whose installation tokens the proxy makes as it needs them.
-    App(github_app::Credentials),
+    App(Credentials),
 }
 
 impl std::fmt::Debug for Bot {
@@ -66,8 +114,8 @@ pub fn parse(text: &str) -> Result<Secrets, Vec<String>> {
     const NAMES: [&str; 5] = [
         CLIENT_SECRET,
         BOT_TOKEN,
-        github_app::ID,
-        github_app::INSTALLATION,
+        APP_ID,
+        APP_INSTALLATION,
         github_app::KEY,
     ];
     let mut problems = Vec::new();
@@ -110,7 +158,7 @@ pub fn parse(text: &str) -> Result<Secrets, Vec<String>> {
         problems.push(format!("{CLIENT_SECRET}: not set"));
     }
     // A message names the variable, never its value.
-    let bot = match github_app::credentials(get) {
+    let bot = match credentials(get) {
         Ok(Some(app)) => Some(Bot::App(app)),
         Ok(None) => get(BOT_TOKEN).map(|v| Bot::Token(Secret::new(&v))),
         Err(e) => {
@@ -123,7 +171,7 @@ pub fn parse(text: &str) -> Result<Secrets, Vec<String>> {
             .iter()
             .any(|p| p.contains("GITHUB_APP") || named(BOT_TOKEN, &problems))
     {
-        problems.push(format!("{BOT_TOKEN}: not set, nor {}", github_app::ID));
+        problems.push(format!("{BOT_TOKEN}: not set, nor {APP_ID}"));
     }
     match (client, bot) {
         (Some(client_secret), Some(bot)) if problems.is_empty() => {
@@ -154,4 +202,20 @@ pub fn read(path: &Path, repo: &Path) -> Result<Secrets, Vec<String>> {
     }
     let text = std::fs::read_to_string(path).map_err(|e| vec![format!("{at}: {e}")])?;
     parse(&text).map_err(|p| p.into_iter().map(|p| format!("{at}: {p}")).collect())
+}
+
+/// The GitHub OAuth app's client id, which the env file at `path` holds as
+/// [`settings::GITHUB_CLIENT_ID`]. Not a secret, but kept where the client
+/// secret is, as `[front] client_id` is no longer a setting.
+pub fn client_id(path: &Path) -> Result<String, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    settings::envfile::value_of(&text, settings::GITHUB_CLIENT_ID)
+        .filter(|v| settings::is_client_id(v))
+        .ok_or_else(|| {
+            format!(
+                "{}: {} is not set, or not an OAuth app's client id",
+                path.display(),
+                settings::GITHUB_CLIENT_ID
+            )
+        })
 }

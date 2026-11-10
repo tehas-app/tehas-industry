@@ -633,6 +633,9 @@ pub struct Gh {
     /// The installation the settings still name, for [`Gh::token`] until the
     /// settings stop naming one.
     installation: Option<u64>,
+    /// A repository (`owner/name`) whose owner's installation [`Gh::token`]
+    /// looks up when the settings name none.
+    home: Option<String>,
     token: Mutex<Option<Token>>,
     /// The installation of each owner, looked up once.
     installations: Mutex<BTreeMap<String, u64>>,
@@ -664,6 +667,7 @@ impl Gh {
             api: API.to_owned(),
             app,
             installation: None,
+            home: None,
             token: Mutex::new(None),
             installations: Mutex::default(),
             scoped: Mutex::default(),
@@ -676,6 +680,13 @@ impl Gh {
         let mut gh = Gh::new(App { id: app_id, pem });
         gh.installation = Some(installation);
         gh
+    }
+
+    /// The same App, whose [`Gh::token`] is of its installation on `repo`'s
+    /// owner (`owner/name`), looked up.
+    pub fn at_home(mut self, repo: &str) -> Gh {
+        self.home = Some(repo.to_owned());
+        self
     }
 
     /// The same App against another API root, such as a test's fake.
@@ -696,9 +707,11 @@ impl Gh {
         {
             return Ok(t.value.clone());
         }
-        let installation = self
-            .installation
-            .ok_or("the App's installation is not named")?;
+        let installation = match (self.installation, &self.home) {
+            (Some(n), _) => n,
+            (None, Some(repo)) => self.installation_of(repo).await?,
+            (None, None) => return Err("the App's installation is not named".to_owned()),
+        };
         let t = self.mint(installation, None).await?;
         let value = t.value.clone();
         *self

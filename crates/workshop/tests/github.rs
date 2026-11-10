@@ -1973,6 +1973,24 @@ fn one_app(fake: &fake_github::Fake) -> Gh {
 }
 
 #[tokio::test]
+async fn the_token_is_of_the_installation_looked_up_on_the_home_repo() {
+    let fake = fake_github::start(fake_github::Script::default());
+    let gh = one_app(&fake).at_home("acme/acme-web");
+    assert_eq!(gh.token().await.unwrap(), fake_github::TOKEN);
+    gh.token().await.unwrap();
+    assert_eq!(fake.mints(), 1, "kept until it nears its end");
+    let installs = fake
+        .requests()
+        .into_iter()
+        .filter(|r| r.ends_with("/installation"))
+        .collect::<Vec<_>>();
+    assert_eq!(installs, ["GET /repos/acme/acme-web/installation"]);
+    // Without one, as before: the settings name no installation.
+    let e = one_app(&fake).token().await.unwrap_err();
+    assert!(e.contains("installation is not named"), "{e}");
+}
+
+#[tokio::test]
 async fn token_for_caches_per_owner_and_scope() {
     let fake = fake_github::start(fake_github::Script::default());
     let gh = one_app(&fake);

@@ -32,8 +32,9 @@ pub fn token(tokens: &str, name: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-/// The GitHub App factory `name` acts as, from its `instance.env`.
-fn factory_app(s: &Settings, name: &str) -> Result<Option<settings::GithubApp>, Stop> {
+/// The login of the GitHub App factory `name` acts as, as its `instance.env`
+/// still names it.
+fn factory_app(s: &Settings, name: &str) -> Result<Option<String>, Stop> {
     let f = s
         .factories
         .get(name)
@@ -41,8 +42,7 @@ fn factory_app(s: &Settings, name: &str) -> Result<Option<settings::GithubApp>, 
     let path = f.dir.join("instance.env");
     let text = std::fs::read_to_string(&path)
         .map_err(|e| Stop::Settings(format!("{}: {e}", path.display())))?;
-    settings::github_app_in_env(&text)
-        .map_err(|p| Stop::Settings(format!("{}: {}", path.display(), p.join("; "))))
+    Ok(settings::env_value(&text, "TEHAS_BOT_LOGIN"))
 }
 
 /// Why the run could not start: a setting or token is missing or wrong (78),
@@ -81,19 +81,12 @@ pub async fn once(
 
     let gh = Gh::new(gh_token);
     let me = gh.login().map_err(Stop::Failed)?;
-    if me != b.login {
-        return Err(Stop::Settings(format!(
-            "{} is the token of {me:?}, not of millwright's login {:?}",
-            settings::MILLWRIGHT_TOKEN,
-            b.login
-        )));
-    }
 
     let mut factories = Vec::new();
     for (name, d) in &b.factories {
         let bot = match factory_app(s, name)? {
             // An app's token cannot ask GitHub who it is; its login is set.
-            Some(app) => app.slug().to_owned(),
+            Some(login) => settings::login_slug(&login).to_owned(),
             None => {
                 let theirs = create::tokens(secrets, repo, name).map_err(Stop::Settings)?;
                 let bot_token = token(&theirs, "GH_TOKEN").ok_or_else(|| {

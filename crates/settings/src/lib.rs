@@ -14,6 +14,13 @@
 //!
 //! ```toml
 //! # industry.toml
+//! [github]
+//! app_id = 123456        # the one GitHub App industry acts as, for every
+//!                        # factory, the workshop, millwright and the engineer.
+//!                        # Its key is the secret INDUSTRY_GITHUB_APP_KEY, the
+//!                        # base64 of its .pem; the installation is looked up
+//!                        # per repository. Required once a factory is named
+//!
 //! [backend]
 //! kind = "incus"         # how factories' machines are reached; incus only, so far
 //! user = "tehas"         # the factory's user on its machine
@@ -87,14 +94,12 @@
 //! [front]
 //! domain = "example.org"         # dashboards at <project>.example.org
 //! listen = "127.0.0.1:8400"      # plain HTTP; Caddy in front holds the certificates
-//! client_id = "Ov23liExample"    # the GitHub OAuth app's id; its secret is not here
 //! ```
 //!
 //! The workshop's part is optional too: a millwright session per factory named
 //! there, read by `industry-workshop`, which also serves the chat and the
 //! landing page. Each factory it names needs
-//! `millwright.env` (and, by the skill, `millwright.md`) in its directory,
-//! and `TEHAS_MILLWRIGHT_LOGIN` set to `login` in its `instance.env`. Its
+//! `millwright.env` (and, by the skill, `millwright.md`) in its directory. Its
 //! MCP server is industry's to switch on: `TEHAS_MCP` is refused there, and
 //! `TEHAS_MCP_KEYS` and `TEHAS_MCP_DASHBOARD_KEYS` in any factory. A
 //! factory's `millwright.env` may set its schedule:
@@ -115,9 +120,6 @@
 //! shift_context_tokens = 56000   # optional, this is the default; 16000 up,
 //!                                # below the model's contextWindow less 16384;
 //!                                # that window must be at least 49491
-//! app_id = 123456                # the workshop's GitHub App; its key is a secret
-//! installation = 7890123
-//! login = "acme-millwright[bot]" # the App's login, <slug>[bot]
 //! model = "qwen3.8-flash-next"   # a model of industry's models.json
 //! pool = "main"                  # the gateway pool its model calls go through
 //! url = "http://industry.tehas"  # optional, the landing site as a browser
@@ -136,12 +138,15 @@
 //! (`INDUSTRY_WORKSHOP_SENDER_WORK_SESSION`), never a setting (spec
 //! `2026-11-01-chat-messages.md`, "Senders").
 //!
-//! `[foreman]`, the name of `[workshop]` before the rename, is read for one
-//! release with a note, in industry.toml and in a factory's `factory.toml`;
-//! beside `[workshop]` it is refused. `[chat]`, the name before that, is
-//! refused (`docs/plans/2026-11-07-workshop-rename.md`). Each
-//! `INDUSTRY_WORKSHOP_*` secret falls back to its `INDUSTRY_FOREMAN_*` name
-//! the same way ([`renamed_secret`]).
+//! `[foreman]`, the name of `[workshop]` before the rename, is ignored with a
+//! warning, in industry.toml and in a factory's `factory.toml`. `[chat]`, the
+//! name before that, is refused (`docs/plans/2026-11-07-workshop-rename.md`).
+//!
+//! Industry acts as the one app of `[github]`, so these are read and ignored,
+//! each with a warning ([`obsolete`]): `[workshop]` and `[concierge]`
+//! `app_id`, `installation` and `login`, `[millwright] login`, `[front]
+//! client_id`, a factory's `TEHAS_GITHUB_APP_INSTALLATION`, `TEHAS_BOT_LOGIN`
+//! and `TEHAS_MILLWRIGHT_LOGIN`, and the secrets of the per-role apps.
 //!
 //! A factory's `factory.toml` may hold `[workshop]` with `tickets` and
 //! `wizard` only, to set them for that factory (specs
@@ -200,10 +205,7 @@
 //! factory it names need not be in `factories/`: one that is, called managed,
 //! must have the same `repo` as its `TEHAS_REPO`, takes its `mcp_url` from
 //! `TEHAS_DOMAIN`, and leaves its MCP server to industry, so `TEHAS_MCP` is
-//! refused there too. `login`
-//! must be none of a managed factory's own accounts, and neither the workshop's
-//! nor millwright's: a label from those starts work, and this login files
-//! what strangers wrote.
+//! refused there too.
 //!
 //! ```toml
 //! [concierge]
@@ -213,9 +215,6 @@
 //! label = "Ask the concierge"           # optional, this is the default
 //! model = "qwen3.8-flash-next"          # a model of industry's models.json
 //! pool = "main"                         # the gateway pool of its model calls
-//! app_id = 123456                       # optional, the three together: filing
-//! installation = 7890123
-//! login = "acme-concierge[bot]"
 //!
 //! [concierge.limits]                    # optional, each one; these are the defaults
 //! tokens_per_day = 500000
@@ -543,6 +542,11 @@ pub struct Settings {
     /// The disk guard's lines. Always there: what `[disk]` does not set is
     /// [`Disk::default`].
     pub disk: Disk,
+    /// The GitHub App industry acts as, when `[github]` is there.
+    pub github: Option<Github>,
+    /// The settings that are no longer used, by name, once each. They loaded
+    /// and were ignored; `notes` says each, and [`obsolete`] adds the secrets.
+    pub obsolete: Vec<String>,
     /// What loaded but should change, one per line: a setting under an old
     /// name, say. Each command that loads the settings says them.
     pub notes: Vec<String>,
@@ -896,10 +900,6 @@ pub struct Workshop {
     pub shift_hours: u32,
     /// The context a shift may reach before it ends.
     pub shift_context_tokens: u64,
-    pub app_id: u64,
-    pub installation: u64,
-    /// The App's login, `<slug>[bot]`, each factory's `TEHAS_MILLWRIGHT_LOGIN`.
-    pub login: String,
     pub model: String,
     pub pool: String,
     /// The landing site as a browser reaches it, when set: an origin whose
@@ -1231,21 +1231,8 @@ pub struct Concierge {
     pub label: String,
     pub model: String,
     pub pool: String,
-    /// The GitHub App it files with. None: no filing.
-    pub app: Option<ConciergeApp>,
     pub limits: Limits,
     pub factories: BTreeMap<String, ConciergeFactory>,
-}
-
-/// The App the concierge files with. Its key is a secret,
-/// [`CONCIERGE_APP_KEY`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ConciergeApp {
-    pub id: u64,
-    pub installation: u64,
-    /// The App's login, `<slug>[bot]`.
-    pub login: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1397,7 +1384,6 @@ pub struct McpOptions {
 ///
 /// ```toml
 /// [millwright]
-/// login = "acme-millwright"         # its GitHub account, each factory's TEHAS_MILLWRIGHT_LOGIN
 /// model = "qwen3.8-flash-next"    # a model of industry's models.json
 /// pool = "main"                   # the gateway pool its model calls go through
 /// tickets = "/srv/industry/archive/tickets.db"
@@ -1408,7 +1394,6 @@ pub struct McpOptions {
 /// for the gateway `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Millwright {
-    pub login: String,
     pub model: String,
     pub pool: String,
     pub tickets: PathBuf,
@@ -1431,6 +1416,93 @@ pub struct Decides {
 pub const MILLWRIGHT: &str = "millwright";
 /// The variable in industry's secrets that holds millwright's GitHub token.
 pub const MILLWRIGHT_TOKEN: &str = "INDUSTRY_MILLWRIGHT_TOKEN";
+
+/// `[github]`: the one GitHub App industry acts as. Its private key is a
+/// secret, [`GITHUB_APP_KEY`]; the installation is looked up per repository.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Github {
+    pub app_id: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GithubFile {
+    app_id: u64,
+}
+
+/// The variable in industry's secrets that holds the app's private key, the
+/// base64 of its `.pem` file.
+pub const GITHUB_APP_KEY: &str = "INDUSTRY_GITHUB_APP_KEY";
+/// The variables in industry's secrets that hold the app's client id and
+/// secret, for the GitHub sign-in.
+pub const GITHUB_CLIENT_ID: &str = "INDUSTRY_GITHUB_CLIENT_ID";
+pub const GITHUB_CLIENT_SECRET: &str = "INDUSTRY_GITHUB_CLIENT_SECRET";
+
+/// The names in industry's secrets that are no longer used. Each is read and
+/// ignored, with a warning, except [`WORKSHOP_APP_KEY`], [`WORKSHOP_CLIENT_ID`]
+/// and [`WORKSHOP_CLIENT_SECRET`], which stand in for their new names while
+/// those are not set.
+const OBSOLETE_SECRETS: [&str; 7] = [
+    "INDUSTRY_GITHUB_APP_ID",
+    "INDUSTRY_GITHUB_APP_INSTALLATION",
+    WORKSHOP_APP_KEY,
+    WORKSHOP_CLIENT_ID,
+    WORKSHOP_CLIENT_SECRET,
+    CONCIERGE_APP_KEY,
+    "INDUSTRY_OAUTH_CLIENT_SECRET",
+];
+
+fn obsolete_line(name: &str) -> String {
+    format!("{name} is no longer used: industry acts as the app in [github]")
+}
+
+/// The warnings about what is no longer used: `s`'s own settings, and the
+/// names `secrets` (industry's shared layer as text) still holds, one line per
+/// name however often it is set.
+pub fn obsolete(s: &Settings, secrets: &str) -> Vec<String> {
+    let mut names = s.obsolete.clone();
+    let set = assignments(secrets);
+    for (name, _) in &set {
+        let old = OBSOLETE_SECRETS.contains(&name.as_str()) || name.starts_with(OLD_SECRET_PREFIX);
+        if old {
+            names.push(name.clone());
+        }
+    }
+    let mut seen = BTreeSet::new();
+    names
+        .into_iter()
+        .filter(|n| seen.insert(n.clone()))
+        .map(|n| obsolete_line(&n))
+        .collect()
+}
+
+/// What `secrets` holds that industry refuses: a token of a person or of a
+/// per-role identity, where the app is the only identity.
+pub fn refused_secrets(secrets: &str) -> Vec<String> {
+    assignments(secrets)
+        .iter()
+        .filter_map(|(name, _)| match name.as_str() {
+            MILLWRIGHT_TOKEN => Some(format!(
+                "{MILLWRIGHT_TOKEN} is refused: industry acts as the app in [github], never as a user; take it out"
+            )),
+            "GH_TOKEN" => Some(
+                "GH_TOKEN is refused: industry acts as the app in [github], never as a user; take it out"
+                    .to_owned(),
+            ),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The app's private key from `secrets` (industry's shared layer as text):
+/// [`GITHUB_APP_KEY`], else the workshop's old name for it, which [`obsolete`]
+/// then warns of.
+pub fn app_key(secrets: &str) -> Result<String, String> {
+    [GITHUB_APP_KEY, WORKSHOP_APP_KEY]
+        .iter()
+        .find_map(|n| envfile::value_of(secrets, n).filter(|v| !v.trim().is_empty()))
+        .ok_or_else(|| format!("{GITHUB_APP_KEY} is not in industry's secrets"))
+}
 
 /// The model gateway (spec, "The model gateway"): one endpoint per pool in
 /// front of that pool's model servers. The real model tokens stay in
@@ -1834,9 +1906,10 @@ struct IndustryFile {
     gateway: Option<GatewayFile>,
     millwright: Option<MillwrightFile>,
     workshop: Option<WorkshopFile>,
-    /// `[workshop]`'s name before the rename, read for one release. Both
-    /// present, or `[chat]` at all, is refused before this is read.
-    foreman: Option<WorkshopFile>,
+    /// `[workshop]`'s name before the rename: read and ignored, with a
+    /// warning. `[chat]` at all is refused before this is read.
+    foreman: Option<toml::Value>,
+    github: Option<GithubFile>,
     concierge: Option<ConciergeFile>,
     wizard: Option<WizardFile>,
     mcp: Option<McpFile>,
@@ -1969,9 +2042,10 @@ struct WorkshopFile {
     pass_minutes: Option<u32>,
     shift_hours: Option<u32>,
     shift_context_tokens: Option<u64>,
-    app_id: u64,
-    installation: u64,
-    login: String,
+    // Read and ignored, each with a warning (see `obsolete`).
+    app_id: Option<toml::Value>,
+    installation: Option<toml::Value>,
+    login: Option<toml::Value>,
     model: String,
     pool: String,
     url: Option<String>,
@@ -2033,9 +2107,10 @@ struct ConciergeFile {
     label: Option<String>,
     model: String,
     pool: String,
-    app_id: Option<u64>,
-    installation: Option<u64>,
-    login: Option<String>,
+    // Read and ignored, each with a warning (see `obsolete`).
+    app_id: Option<toml::Value>,
+    installation: Option<toml::Value>,
+    login: Option<toml::Value>,
     limits: Option<LimitsFile>,
     #[serde(default)]
     factory: BTreeMap<String, ConciergeFactoryFile>,
@@ -2061,7 +2136,7 @@ struct ConciergeFactoryFile {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MillwrightFile {
-    login: String,
+    login: Option<toml::Value>,
     model: String,
     pool: String,
     tickets: PathBuf,
@@ -2081,7 +2156,7 @@ struct GatewayFile {
 struct FrontFile {
     domain: String,
     listen: String,
-    client_id: String,
+    client_id: Option<toml::Value>,
 }
 
 #[derive(Deserialize)]
@@ -2120,8 +2195,8 @@ struct FactoryFile {
     machine: FactoryMachine,
     budget: Option<BudgetFile>,
     workshop: Option<FactoryWorkshopFile>,
-    /// `[workshop]`'s name before the rename, read for one release.
-    foreman: Option<FactoryWorkshopFile>,
+    /// `[workshop]`'s old name: read and ignored, with a warning.
+    foreman: Option<toml::Value>,
     release: Option<ReleaseFile>,
     alerts: Option<AlertsFile>,
     remanufacture: Option<RemanufactureFile>,
@@ -3000,21 +3075,13 @@ fn credential(file: &str, place: &str) -> String {
     )
 }
 
-/// The plan of the rename from foreman to the workshop, named by each note and
-/// refusal about the old names.
-const RENAME_PLAN: &str = "docs/plans/2026-11-07-workshop-rename.md";
-
-/// The refusal of industry.toml's old names for `[workshop]`, None when
+/// The refusal of industry.toml's chat-era name for `[workshop]`, None when
 /// there is none. `[chat]` is two renames back and no longer read; `[foreman]`
-/// beside `[workshop]` leaves a person to say which is real.
+/// is read and ignored, with a warning.
 fn old_workshop_tables(table: &toml::Table) -> Option<String> {
     if table.contains_key("chat") {
         Some(format!(
             "industry.toml: [chat] is [workshop]'s chat-era name and is no longer read; {CHAT_ERA_UPGRADE}"
-        ))
-    } else if table.contains_key("foreman") && table.contains_key("workshop") {
-        Some(format!(
-            "industry.toml: both [workshop] and [foreman]; [foreman] is [workshop]'s old name, keep only [workshop] ({RENAME_PLAN})"
         ))
     } else {
         None
@@ -3171,15 +3238,45 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
     };
 
     let mut notes = Vec::new();
-    let workshop_file = match (file.workshop, file.foreman) {
-        (None, Some(c)) => {
-            notes.push(format!(
-                "industry.toml: [foreman] is now [workshop]; rename it ({RENAME_PLAN})"
-            ));
-            Some(c)
+    let mut obsolete = Vec::new();
+    if file.foreman.is_some() {
+        obsolete.push("[foreman]".to_owned());
+    }
+    if let Some(w) = &file.workshop {
+        for (name, set) in [
+            ("[workshop] app_id", w.app_id.is_some()),
+            ("[workshop] installation", w.installation.is_some()),
+            ("[workshop] login", w.login.is_some()),
+        ] {
+            if set {
+                obsolete.push(name.to_owned());
+            }
         }
-        (w, _) => w,
-    };
+    }
+    if let Some(c) = &file.concierge {
+        for (name, set) in [
+            ("[concierge] app_id", c.app_id.is_some()),
+            ("[concierge] installation", c.installation.is_some()),
+            ("[concierge] login", c.login.is_some()),
+        ] {
+            if set {
+                obsolete.push(name.to_owned());
+            }
+        }
+    }
+    if file.millwright.as_ref().is_some_and(|m| m.login.is_some()) {
+        obsolete.push("[millwright] login".to_owned());
+    }
+    if file.front.as_ref().is_some_and(|f| f.client_id.is_some()) {
+        obsolete.push("[front] client_id".to_owned());
+    }
+    let github = file.github.map(|g| {
+        if g.app_id == 0 {
+            problems.push("industry.toml: github app_id 0 is not an ID".to_owned());
+        }
+        Github { app_id: g.app_id }
+    });
+    let workshop_file = file.workshop;
 
     let alerts = alerts_of(
         "industry.toml",
@@ -3257,7 +3354,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             ));
             continue;
         }
-        match factory(&name, &at, &path, &pools, &file.size, alerts, &mut notes) {
+        match factory(&name, &at, &path, &pools, &file.size, alerts, &mut obsolete) {
             Ok(f) => {
                 if gateway.is_none() && !f.has_own_models() {
                     problems.push(format!(
@@ -3270,14 +3367,18 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         }
     }
 
-    // Taken below, and a section with a problem gives nothing back. The
-    // concierge's login is compared with both either way.
-    let own_logins: Vec<(&str, String)> = file
-        .millwright
-        .iter()
-        .map(|m| (MILLWRIGHT, m.login.clone()))
-        .chain(workshop_file.iter().map(|c| (WORKSHOP, c.login.clone())))
-        .collect();
+    if github.is_none()
+        && (!factories.is_empty()
+            || workshop_file.is_some()
+            || file.millwright.is_some()
+            || file.engineer.is_some())
+    {
+        problems.push(
+            "industry.toml: no [github]: industry acts as one GitHub App, and its app_id is the \
+             setting [github] app_id; run `industry github setup`"
+                .to_owned(),
+        );
+    }
     let millwright = file
         .millwright
         .and_then(|b| millwright(b, gateway.as_ref(), &factories, &mut problems));
@@ -3296,7 +3397,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
     }
     let concierge = file
         .concierge
-        .and_then(|c| concierge(c, gateway.as_ref(), &factories, &own_logins, &mut problems));
+        .and_then(|c| concierge(c, gateway.as_ref(), &factories, &mut problems));
     let wizard = match file.wizard {
         Some(w) => wizard(w, gateway.as_ref(), workshop_given, &mut problems),
         None => {
@@ -3340,6 +3441,9 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
     let developers = developers(file.developers, &pools, &factories, &mut problems);
     let apps = apps(file.apps, &factories, &mut notes);
     let skills = skill_repos(file.skills, &mut problems);
+    let mut seen = BTreeSet::new();
+    obsolete.retain(|n| seen.insert(n.clone()));
+    notes.extend(obsolete.iter().map(|n| obsolete_line(n)));
 
     match backend {
         Some(backend) if problems.is_empty() => Ok(Settings {
@@ -3362,6 +3466,8 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             patrol,
             engineer,
             disk,
+            github,
+            obsolete,
             notes,
         }),
         _ => Err(Problems(problems)),
@@ -3629,7 +3735,7 @@ fn factory(
     pools: &BTreeMap<String, Pool>,
     sizes: &BTreeMap<String, Size>,
     industry_alerts: Alerts,
-    notes: &mut Vec<String>,
+    obsolete: &mut Vec<String>,
 ) -> Result<Factory, Vec<String>> {
     let mut problems = Vec::new();
     let mut present = Vec::new();
@@ -3668,6 +3774,11 @@ fn factory(
 
     let env = text("instance.env", &mut problems);
     if let Some(env) = &env {
+        for name in OBSOLETE_INSTANCE {
+            if assignments(env).iter().any(|(n, _)| n == name) {
+                obsolete.push((*name).to_owned());
+            }
+        }
         if !env_is_readable(env) {
             problems.push(format!("{at}/instance.env: {UNREADABLE}"));
         }
@@ -3781,21 +3892,10 @@ fn factory(
     }
     let budget = file.budget.map(|b| b.budget()).unwrap_or_default();
     problems.extend(budget_problems(&format!("{at}/factory.toml:"), &budget));
-    let own = match (file.workshop, file.foreman) {
-        (Some(_), Some(_)) => {
-            problems.push(format!(
-                "{at}/factory.toml: both [workshop] and [foreman]; [foreman] is [workshop]'s old name, keep only [workshop] ({RENAME_PLAN})"
-            ));
-            None
-        }
-        (None, Some(f)) => {
-            notes.push(format!(
-                "{at}/factory.toml: [foreman] is now [workshop]; rename it ({RENAME_PLAN})"
-            ));
-            Some(f)
-        }
-        (w, None) => w,
-    };
+    if file.foreman.is_some() {
+        obsolete.push("[foreman]".to_owned());
+    }
+    let own = file.workshop;
     let tickets = tickets_of(
         &format!("{at}/factory.toml"),
         own.as_ref().and_then(|f| f.tickets.as_deref()),
@@ -3860,6 +3960,14 @@ pub fn is_server_url(s: &str) -> bool {
         && !s.contains('#')
         && !s.chars().any(|c| c.is_whitespace() || c.is_control())
 }
+
+/// What a factory's `instance.env` set for the app of its own, before the
+/// industry had one. Each is read and ignored, with a warning.
+const OBSOLETE_INSTANCE: [&str; 3] = [
+    "TEHAS_GITHUB_APP_INSTALLATION",
+    "TEHAS_BOT_LOGIN",
+    "TEHAS_MILLWRIGHT_LOGIN",
+];
 
 /// A variable in industry's secrets: `INDUSTRY_` and upper case. Nothing
 /// named so is ever pushed to a factory.
@@ -3971,73 +4079,6 @@ pub struct Instance {
     pub provider: String,
     /// `PI_ENSEMBLE_SUBAGENT_MODEL`, a model that provider offers.
     pub model: String,
-    /// The GitHub App the factory acts as, when it names one; none for a
-    /// factory that acts with `GH_TOKEN`.
-    pub app: Option<GithubApp>,
-}
-
-/// The GitHub App a factory acts as (tehas `docs/specs/2026-10-24-github-app.md`):
-/// `TEHAS_GITHUB_APP_ID`, `TEHAS_GITHUB_APP_INSTALLATION` and `TEHAS_BOT_LOGIN`
-/// in its `instance.env`. Its private key is a secret,
-/// `INDUSTRY_GITHUB_APP_KEY` in industry's secrets (the `github-app` crate).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GithubApp {
-    pub id: u64,
-    pub installation: u64,
-    /// The app's login as REST names it, `<slug>[bot]`.
-    pub login: String,
-}
-
-impl GithubApp {
-    /// The login as GraphQL and `gh --json` name it: the slug.
-    pub fn slug(&self) -> &str {
-        login_slug(&self.login)
-    }
-}
-
-/// The app an `instance.env` names, none when it sets none of the three
-/// settings, or what is wrong. tehas refuses one or two of them, so this does.
-pub fn github_app_in_env(text: &str) -> Result<Option<GithubApp>, Vec<String>> {
-    let id = env_value(text, "TEHAS_GITHUB_APP_ID");
-    let installation = env_value(text, "TEHAS_GITHUB_APP_INSTALLATION");
-    let login = env_value(text, "TEHAS_BOT_LOGIN");
-    let (id, installation, login) = match (id, installation, login) {
-        (None, None, None) => return Ok(None),
-        (Some(i), Some(n), Some(l)) => (i, n, l),
-        _ => {
-            return Err(vec![
-                "TEHAS_GITHUB_APP_ID, TEHAS_GITHUB_APP_INSTALLATION and TEHAS_BOT_LOGIN: all three or none"
-                    .to_owned(),
-            ]);
-        }
-    };
-    let mut problems = Vec::new();
-    let number = |name: &str, v: &str, problems: &mut Vec<String>| {
-        let n = v.parse::<u64>().ok().filter(|n| *n > 0);
-        if n.is_none() {
-            problems.push(format!("{name} {v:?} is not an ID"));
-        }
-        n.unwrap_or_default()
-    };
-    let id = number("TEHAS_GITHUB_APP_ID", &id, &mut problems);
-    let installation = number(
-        "TEHAS_GITHUB_APP_INSTALLATION",
-        &installation,
-        &mut problems,
-    );
-    if !login.strip_suffix("[bot]").is_some_and(is_login) {
-        problems.push(format!(
-            "TEHAS_BOT_LOGIN {login:?} is not an app's login, <slug>[bot]"
-        ));
-    }
-    if !problems.is_empty() {
-        return Err(problems);
-    }
-    Ok(Some(GithubApp {
-        id,
-        installation,
-        login,
-    }))
 }
 
 /// A provider's name in `models.json`, as `tehas setup` takes one.
@@ -4099,10 +4140,6 @@ pub fn instance_in_env(text: &str) -> Result<Instance, Vec<String>> {
             "PI_ENSEMBLE_SUBAGENT_MODEL {model:?} is not a model id"
         ));
     }
-    let app = github_app_in_env(text).unwrap_or_else(|p| {
-        problems.extend(p);
-        None
-    });
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -4112,7 +4149,6 @@ pub fn instance_in_env(text: &str) -> Result<Instance, Vec<String>> {
         labellers,
         provider,
         model,
-        app,
     })
 }
 
@@ -4127,7 +4163,7 @@ pub fn is_login(s: &str) -> bool {
 
 /// What millwright needs of a factory, from its `instance.env`, or why it
 /// cannot decide for it.
-pub fn decides_in_env(text: &str, login: &str) -> Result<Decides, Vec<String>> {
+pub fn decides_in_env(text: &str) -> Result<Decides, Vec<String>> {
     let mut problems = Vec::new();
     let repo = env_value(text, "TEHAS_REPO").unwrap_or_default();
     if !is_repo(&repo) {
@@ -4145,11 +4181,6 @@ pub fn decides_in_env(text: &str, login: &str) -> Result<Decides, Vec<String>> {
     if allowed.is_empty() {
         problems.push("TEHAS_ALLOWED_LABELERS is empty; no person can approve work".to_owned());
     }
-    if allowed.iter().any(|a| a == login) {
-        problems.push(format!(
-            "TEHAS_ALLOWED_LABELERS has {login}; millwright works within the millwright's grant, never as a person"
-        ));
-    }
     for key in ["LOGIN", "MAX_RETRIES", "MAX_PLAN_ANSWERS"] {
         if env_value(text, &format!("TEHAS_FIXER_{key}")).is_some() {
             problems.push(format!(
@@ -4157,7 +4188,6 @@ pub fn decides_in_env(text: &str, login: &str) -> Result<Decides, Vec<String>> {
             ));
         }
     }
-    problems.extend(millwright_login_problem(text, login));
     let max_starts = match env_value(text, "TEHAS_MILLWRIGHT_MAX_RETRIES") {
         None => 2,
         Some(v) => v.parse().unwrap_or_else(|_| {
@@ -4178,19 +4208,6 @@ pub fn decides_in_env(text: &str, login: &str) -> Result<Decides, Vec<String>> {
         max_starts,
         gives_files: on("TEHAS_WORK_IMAGES") || on("TEHAS_WORK_FILES"),
     })
-}
-
-/// Why an `instance.env` does not name `login` as its millwright, if it does not.
-fn millwright_login_problem(text: &str, login: &str) -> Option<String> {
-    match env_value(text, "TEHAS_MILLWRIGHT_LOGIN") {
-        Some(l) if l == login => None,
-        Some(l) => Some(format!(
-            "TEHAS_MILLWRIGHT_LOGIN is {l:?}; set it to millwright's login {login:?}"
-        )),
-        None => Some(format!(
-            "TEHAS_MILLWRIGHT_LOGIN is not set; set it to millwright's login {login:?}"
-        )),
-    }
 }
 
 fn workshop(
@@ -4225,18 +4242,6 @@ fn workshop(
     if shift_context_tokens < SHIFT_CONTEXT_TOKENS_MIN {
         problems.push(format!(
             "industry.toml: workshop shift_context_tokens {shift_context_tokens} is below {SHIFT_CONTEXT_TOKENS_MIN}"
-        ));
-    }
-    if c.app_id == 0 {
-        problems.push("industry.toml: workshop app_id 0 is not an ID".to_owned());
-    }
-    if c.installation == 0 {
-        problems.push("industry.toml: workshop installation 0 is not an ID".to_owned());
-    }
-    if !c.login.strip_suffix("[bot]").is_some_and(is_login) {
-        problems.push(format!(
-            "industry.toml: workshop login {:?} is not an app's login, <slug>[bot]",
-            c.login
         ));
     }
     if let Some(url) = &c.url
@@ -4333,9 +4338,6 @@ fn workshop(
                         ));
                     }
                 }
-                if let Some(p) = millwright_login_problem(&text, &c.login) {
-                    problems.push(format!("{at}/instance.env: {p}"));
-                }
             }
         }
     }
@@ -4350,9 +4352,6 @@ fn workshop(
         pass_minutes,
         shift_hours,
         shift_context_tokens,
-        app_id: c.app_id,
-        installation: c.installation,
-        login: c.login,
         model: c.model,
         pool: c.pool,
         url: c.url,
@@ -4409,12 +4408,6 @@ fn millwright(
     problems: &mut Vec<String>,
 ) -> Option<Millwright> {
     let start = problems.len();
-    if !is_login(&b.login) {
-        problems.push(format!(
-            "industry.toml: millwright login {:?} is not a GitHub login",
-            b.login
-        ));
-    }
     match gateway {
         None => problems.push(
             "industry.toml: [millwright] needs a [gateway]: its model calls go through it"
@@ -4455,7 +4448,7 @@ fn millwright(
         let at = format!("factories/{name}/instance.env");
         match std::fs::read_to_string(f.dir.join("instance.env")) {
             Err(e) => problems.push(format!("{at}: {e}")),
-            Ok(text) => match decides_in_env(&text, &b.login) {
+            Ok(text) => match decides_in_env(&text) {
                 Ok(d) => {
                     decides.insert(name.clone(), d);
                 }
@@ -4464,7 +4457,6 @@ fn millwright(
         }
     }
     (problems.len() == start).then_some(Millwright {
-        login: b.login,
         model: b.model,
         pool: b.pool,
         tickets: b.tickets,
@@ -5150,41 +5142,6 @@ fn concierge_limits(l: Option<LimitsFile>, problems: &mut Vec<String>) -> Limits
     limits
 }
 
-fn concierge_app(
-    id: Option<u64>,
-    installation: Option<u64>,
-    login: Option<String>,
-    problems: &mut Vec<String>,
-) -> Option<ConciergeApp> {
-    let (id, installation, login) = match (id, installation, login) {
-        (None, None, None) => return None,
-        (Some(i), Some(n), Some(l)) => (i, n, l),
-        _ => {
-            problems.push(
-                "industry.toml: concierge app_id, installation and login: all three or none"
-                    .to_owned(),
-            );
-            return None;
-        }
-    };
-    if id == 0 {
-        problems.push("industry.toml: concierge app_id 0 is not an ID".to_owned());
-    }
-    if installation == 0 {
-        problems.push("industry.toml: concierge installation 0 is not an ID".to_owned());
-    }
-    if !login.strip_suffix("[bot]").is_some_and(is_login) {
-        problems.push(format!(
-            "industry.toml: concierge login {login:?} is not an app's login, <slug>[bot]"
-        ));
-    }
-    Some(ConciergeApp {
-        id,
-        installation,
-        login,
-    })
-}
-
 /// What `[concierge]` requires of a factory of `factories/`, from its
 /// `instance.env`. Gives the `mcp_url` its `TEHAS_DOMAIN` makes, which it
 /// needs unless `[concierge]` gave one (`has_mcp_url`).
@@ -5192,7 +5149,6 @@ fn concierge_managed(
     name: &str,
     repo: &str,
     url: &str,
-    login: Option<&str>,
     has_mcp_url: bool,
     env: &str,
     problems: &mut Vec<String>,
@@ -5209,24 +5165,6 @@ fn concierge_managed(
             problems.push(format!(
                 "{at}: {var} is set; industry sets it in the factory's ~/.config/tehas/env for the concierge, take it out"
             ));
-        }
-    }
-    if let Some(login) = login {
-        let labellers = env_value(env, "TEHAS_ALLOWED_LABELERS").unwrap_or_default();
-        let accounts = ["TEHAS_BOT_LOGIN", "TEHAS_MILLWRIGHT_LOGIN"]
-            .into_iter()
-            .filter_map(|var| Some((var, env_value(env, var)?)))
-            .chain(
-                labellers
-                    .split_whitespace()
-                    .map(|l| ("TEHAS_ALLOWED_LABELERS", l.to_owned())),
-            );
-        for (var, account) in accounts {
-            if same_login(&account, login) {
-                problems.push(format!(
-                    "{at}: {var} has {login}; the concierge files what strangers wrote, so its login stays an outsider"
-                ));
-            }
         }
     }
     let Some(domain) = env_value(env, "TEHAS_DOMAIN") else {
@@ -5253,7 +5191,6 @@ fn concierge(
     c: ConciergeFile,
     gateway: Option<&Gateway>,
     factories: &BTreeMap<String, Factory>,
-    own_logins: &[(&str, String)],
     problems: &mut Vec<String>,
 ) -> Option<Concierge> {
     let start = problems.len();
@@ -5308,13 +5245,6 @@ fn concierge(
             }
         }
     }
-    for (who, login) in own_logins {
-        if c.login.as_deref().is_some_and(|l| same_login(l, login)) {
-            problems.push(format!(
-                "industry.toml: concierge login {login:?} is {who}'s; the concierge files what strangers wrote, so its login stays an outsider"
-            ));
-        }
-    }
     if c.factory.is_empty() {
         problems.push(
             "industry.toml: [concierge] names no factory; add a [concierge.factory.<project>]"
@@ -5352,10 +5282,9 @@ fn concierge(
                 .map_err(|e| problems.push(format!("factories/{name}/instance.env: {e}")))
                 .ok()
         });
-        let login = c.login.as_deref();
         let default = env.as_deref().and_then(|env| {
             let given = f.mcp_url.is_some();
-            concierge_managed(&name, &f.repo, &c.url, login, given, env, problems)
+            concierge_managed(&name, &f.repo, &c.url, given, env, problems)
         });
         let mcp_url = match (f.mcp_url, default) {
             (Some(url), _) if is_server_url(&url) => url,
@@ -5384,7 +5313,6 @@ fn concierge(
         );
     }
     let limits = concierge_limits(c.limits, problems);
-    let app = concierge_app(c.app_id, c.installation, c.login, problems);
     if problems.len() != start {
         return None;
     }
@@ -5395,7 +5323,6 @@ fn concierge(
         label,
         model: c.model,
         pool: c.pool,
-        app,
         limits,
         factories: named,
     })
@@ -5420,8 +5347,6 @@ pub const WIZARD_NAME: &str = "wizard";
 pub struct Front {
     pub domain: String,
     pub listen: std::net::SocketAddr,
-    /// The GitHub OAuth app's client id. Not a secret: every visitor sees it.
-    pub client_id: String,
     pub factories: BTreeMap<String, Exposed>,
 }
 
@@ -5466,12 +5391,6 @@ fn front_problems(f: &FrontFile) -> Vec<String> {
         problems.push(format!(
             "industry.toml: front listen {:?} is not an address and port",
             f.listen
-        ));
-    }
-    if !is_client_id(&f.client_id) {
-        problems.push(format!(
-            "industry.toml: front client_id {:?} is not an OAuth app's client id",
-            f.client_id
         ));
     }
     problems
@@ -5602,7 +5521,6 @@ pub fn front(root: &Path) -> Result<Front, Problems> {
     Ok(Front {
         listen: f.listen.parse().expect("checked by load"),
         domain: f.domain,
-        client_id: f.client_id,
         factories,
     })
 }
