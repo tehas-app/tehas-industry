@@ -171,6 +171,22 @@ impl Runner for Fake {
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
         self.ask(program, args)
     }
+
+    /// GitHub as the app, through curl: the installation on a repository's
+    /// owner and the app's login, unless a test answers otherwise.
+    fn input(&self, program: &str, args: &[String], _stdin: &[u8]) -> io::Result<Output> {
+        let line = format!("input: {program} {}", args.join(" "));
+        let answered = self.answers.lock().unwrap().contains_key(&line);
+        if !answered && line.ends_with("/installation") {
+            self.calls.lock().unwrap().push(line);
+            return Ok(out(0, r#"{"id":174742089}"#, ""));
+        }
+        if !answered && line.ends_with(" https://api.github.com/app") {
+            self.calls.lock().unwrap().push(line);
+            return Ok(out(0, r#"{"slug":"acme-industry","id":1}"#, ""));
+        }
+        Ok(self.reply(line))
+    }
 }
 
 impl Backend for Fake {
@@ -1483,6 +1499,11 @@ async fn upgrade_from_a_release_pushes_the_instance_files_before_tehas_update() 
         &calls,
         &[
             "tehas@a drain --wait",
+            // What the machine's old tehas reads in the pushed file: the
+            // app's installation on the factory's repository and its login
+            // (dropped in the next release).
+            "/installation",
+            "https://api.github.com/app",
             "instance/instance.env",
             "tehas update --to v0.31.0",
         ],
