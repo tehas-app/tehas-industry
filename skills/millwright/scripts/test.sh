@@ -3,7 +3,7 @@
 # loading, reserved issues, traits, the memory and the industry sweep, with
 # gh, ssh and scripts/factory stubbed. The factory verbs themselves are
 # industry-millwright's, with Rust tests (crates/millwright/tests/factory.rs),
-# and so are the memory's verbs that moved out of mw-mem
+# and so are all of the memory's verbs, run through the mw-mem shim
 # (crates/millwright/tests/mem.rs): the binary is built here first, and the
 # cases that run them run it. Uses a scratch home; touches nothing else but
 # the build.
@@ -18,8 +18,8 @@ root=$(cd "$here/../../.." && pwd)
 cargo build -q --manifest-path "$root/Cargo.toml" -p millwright --bin industry-millwright || exit 1
 mkdir -p "$tmp/real"
 ln -s "${CARGO_TARGET_DIR:-$root/target}/debug/industry-millwright" "$tmp/real/industry-millwright"
-# The stubs below hand mem to it, so mw-mem's moved verbs still run.
-export PATH="$tmp/real:$PATH" MW_REAL=$tmp/real/industry-millwright
+# The stubs below hand mem to it, so mw-mem's verbs still run.
+export PATH="$tmp/real:$PATH" TEST_MILLWRIGHT_BIN=$tmp/real/industry-millwright
 export HOME=$tmp MW_MEMORY=$tmp/m.db
 unset MW_FACTORY MW_FACTORY_FILE
 fails=0
@@ -137,7 +137,7 @@ done
 out=$(sm lesson stale 14)
 check "lesson stale lists at most 20, oldest first" "20 $first" "$(grep -c . <<<"$out") $(head -1 <<<"$out" | sed 's/^#\([0-9]*\) .*/\1/')"
 check "the usage text still names every command" 1 "$(m nosuch 2>&1 | grep -c 'lesson keep')"
-check "the usage text names the last command too" 1 "$(m nosuch 2>&1 | grep -c '^#   export')"
+check "the usage text names the last command too" 1 "$(m nosuch 2>&1 | grep -c '^  export')"
 
 # Lessons written under a setting (#410), in a memory of their own.
 gm() { MW_MEMORY=$tmp/setting.db "$here/mw-mem" "$@"; }
@@ -418,7 +418,7 @@ check "that error is one line" 1 \
 # $HELD_LIST is reserved, the rest exit $HELD_RC, 1 unset.
 cat >"$tmp/bin/industry-millwright" <<'SH'
 #!/usr/bin/env bash
-[ "${1:-}" = mem ] && exec "$MW_REAL" "$@"
+[ "${1:-}" = mem ] && exec "$TEST_MILLWRIGHT_BIN" "$@"
 echo "$*" >>"$HELD_LOG"
 [ "${1:-} ${2:-}" = "reserved is" ] || exit 0
 n=${3:-}
@@ -911,7 +911,7 @@ check "queue with no move is the read, with the factory alone" "workshop queue m
 printf '#!/usr/bin/env bash\necho "{\\"order\\":1}"\n' >"$tmp/bin/industry-workshop"
 cat >"$tmp/bin/industry-millwright" <<'SH'
 #!/usr/bin/env bash
-[ "${1:-}" = mem ] && exec "$MW_REAL" "$@"
+[ "${1:-}" = mem ] && exec "$TEST_MILLWRIGHT_BIN" "$@"
 echo "mw $* $(cat)"
 SH
 chmod +x "$tmp/bin/industry-millwright"

@@ -32,6 +32,7 @@ sha2 = "0.10"
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 
 [dev-dependencies]
+millwright = { path = "../millwright" }
 testing = { path = "../testing" }
 
 [lints]
