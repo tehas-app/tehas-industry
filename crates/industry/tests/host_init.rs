@@ -45,7 +45,7 @@ fn answers() -> Answers {
     }
 }
 
-const SECRETS: &str = "GH_TOKEN=a\nINDUSTRY_MODEL_TOKEN_MAIN=b\nINDUSTRY_MODEL_TOKEN_BACKUP=c\n\
+const SECRETS: &str = "INDUSTRY_GITHUB_APP_KEY=a\nINDUSTRY_MODEL_TOKEN_MAIN=b\nINDUSTRY_MODEL_TOKEN_BACKUP=c\n\
 INDUSTRY_GATEWAY_KEY_ACME_WEB=0123456789abcdef0123456789abcdef0123\n";
 
 /// The example's main and backup endpoints, each with a token to ask for.
@@ -182,13 +182,13 @@ fn a_secret_the_gateway_does_not_read_does_not_restart_it() {
     h.answer(
         "systemd-creds decrypt",
         0,
-        &SECRETS.replace("GH_TOKEN=a\n", ""),
+        &SECRETS.replace("INDUSTRY_GITHUB_APP_KEY=a\n", ""),
     );
     h.calls.borrow_mut().clear();
     let mut p = Script::default();
     p.hidden.push_back("a-token".to_owned());
     run(&h, &l, None, &mut p, &mut quiet()).unwrap();
-    assert!(h.ran("systemd-creds encrypt"), "GH_TOKEN was written");
+    assert!(h.ran("systemd-creds encrypt"), "the app key was written");
     assert_eq!(h.count("systemctl try-restart"), 0);
     std::fs::remove_dir_all(r).unwrap();
 }

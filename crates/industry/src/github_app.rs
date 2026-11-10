@@ -4,11 +4,11 @@
 
 use crate::create::Runner;
 
-pub use github_app::{App, Scope, jwt, key_pair, now};
+pub use github_app::{App, Scope, installation_path, jwt, key_pair, login_answer, now};
 
 /// One call to GitHub's API as the app: `curl` with the JSON Web Token on
 /// its stdin, and the answer's body.
-fn call<R: Runner>(
+pub(crate) fn call<R: Runner>(
     r: &R,
     app: &App,
     now: u64,
@@ -39,7 +39,12 @@ fn call<R: Runner>(
 
 /// The installation of the app on `repo`'s owner. Asked every time: a curl
 /// caller makes one token and exits, so nothing is kept to go stale.
-fn installation<R: Runner>(r: &R, app: &App, repo: &str, now: u64) -> Result<u64, String> {
+pub(crate) fn installation<R: Runner>(
+    r: &R,
+    app: &App,
+    repo: &str,
+    now: u64,
+) -> Result<u64, String> {
     let path = github_app::installation_path(repo)?;
     let owner = repo.split_once('/').map(|(o, _)| o).unwrap_or_default();
     let what = format!("the app's installation on {owner}");
