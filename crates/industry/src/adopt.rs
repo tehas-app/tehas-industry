@@ -17,7 +17,7 @@ use crate::create::{CLEAN_TIMER, Ids, Machine, Runner, Step, as_user, ids, quote
 
 /// The feature `tehas api --json` lists on a release that has `state pack`
 /// and `state unpack`.
-pub const FEATURE: &str = "state-move";
+pub use factory_api::STATE_MOVE as FEATURE;
 
 /// Whether `from` is `user@host`, with nothing in either that ssh or a shell
 /// could read as more: letters, digits, `.`, `_` and `-`, and not a leading
