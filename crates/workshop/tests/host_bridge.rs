@@ -363,7 +363,8 @@ async fn server_full(
     let sink: Arc<dyn Sink> = Arc::new(Quiet);
     let app = App::new(store, notify, vec![(FACTORY.to_owned(), sink)]);
     if let Some(u) = usage {
-        app.set_usage(u, seconds()).unwrap();
+        app.set_usage(serde_json::from_value(u).unwrap(), seconds())
+            .unwrap();
     }
     if signin {
         app.sign_in_with(Arc::new(
