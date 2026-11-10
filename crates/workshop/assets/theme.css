@@ -1,8 +1,8 @@
 /* Copied from tehas host/fun/theme-beesknees26.css at tehas commit 20829f5e,
    so the chat does not depend on tehas at run time. Changed only where the
    files live: the fonts are served from /fonts/, and only the weights the
-   pages use are here (Sans 400, 500 and 600, Mono 400). The licence the
-   original names is fonts/IBMPlex-OFL.txt here. The dark set is left out:
+   pages serve (Sans 400, 500 and 600, Mono 400). The fonts and the licence
+   the original names, IBMPlex-OFL.txt, come from vendor/tehas/host/fun. The dark set is left out:
    it waits on the business page's mode button, and no page here has one,
    so nothing sets the `data-mode` it keys on. Bring it up to date by
    copying the file again, naming the new commit and leaving the dark set

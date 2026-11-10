@@ -75,22 +75,22 @@ const THEME: &str = include_str!("../../workshop/assets/theme.css");
 const FONTS: [(&str, &[u8]); 4] = [
     (
         "IBMPlexSans-400.woff2",
-        include_bytes!("../../workshop/assets/fonts/IBMPlexSans-400.woff2"),
+        include_bytes!("../../../vendor/tehas/host/fun/IBMPlexSans-400.woff2"),
     ),
     (
         "IBMPlexSans-500.woff2",
-        include_bytes!("../../workshop/assets/fonts/IBMPlexSans-500.woff2"),
+        include_bytes!("../../../vendor/tehas/host/fun/IBMPlexSans-500.woff2"),
     ),
     (
         "IBMPlexSans-600.woff2",
-        include_bytes!("../../workshop/assets/fonts/IBMPlexSans-600.woff2"),
+        include_bytes!("../../../vendor/tehas/host/fun/IBMPlexSans-600.woff2"),
     ),
     (
         "IBMPlexMono-400.woff2",
-        include_bytes!("../../workshop/assets/fonts/IBMPlexMono-400.woff2"),
+        include_bytes!("../../../vendor/tehas/host/fun/IBMPlexMono-400.woff2"),
     ),
 ];
-const FONT_LICENCE: &str = include_str!("../../workshop/assets/fonts/IBMPlex-OFL.txt");
+const FONT_LICENCE: &str = include_str!("../../../vendor/tehas/host/fun/IBMPlex-OFL.txt");
 const ASSET_CACHE: &str = "max-age=3600";
 const CSS: &str = "text/css; charset=utf-8";
 const JS: &str = "text/javascript; charset=utf-8";

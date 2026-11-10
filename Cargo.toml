@@ -25,6 +25,7 @@ members = [
     "crates/web-kit",
     "crates/wizard",
     "crates/workshop",
+    "crates/xtask",
 ]
 
 [workspace.package]

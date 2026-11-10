@@ -1,16 +1,18 @@
 //! `tehas status --json` as tehas itself prints it: the samples in
-//! `fixtures/tehas/`, copied from the tag or commit `fixtures/tehas/SOURCE`
-//! names. tehas makes them from its code, so a field it renames or drops
-//! fails here when the samples are copied again. Copy both files whole;
-//! never edit them.
+//! `vendor/tehas/api/`, which `cargo xtask tehas pull` takes from the tag its
+//! manifest names. tehas makes them from its code, so a field it renames or
+//! drops fails here when the step is run with a newer tag. The panel,
+//! history and freeze examples have no tehas sample yet: they stay in
+//! `fixtures/tehas/`, copied by hand from the tag `fixtures/tehas/SOURCE`
+//! names, until tehas ships one.
 //!
 //! A field read through `#[serde(default)]` parses as none when tehas
 //! renames it, so each field the loop reads is asserted to have its value.
 
 use factory_api::{CycleKind, Freeze, History, LimitState, Panels, Status};
 
-const BUSY: &str = include_str!("fixtures/tehas/status.busy.json");
-const QUIET: &str = include_str!("fixtures/tehas/status.quiet.json");
+const BUSY: &str = include_str!("../../../vendor/tehas/api/status.busy.json");
+const QUIET: &str = include_str!("../../../vendor/tehas/api/status.quiet.json");
 const PANELS: &str = include_str!("fixtures/tehas/panels.json");
 const FREEZE: &str = include_str!("fixtures/tehas/freeze.json");
 const HISTORY: &str = include_str!("fixtures/tehas/history.json");
