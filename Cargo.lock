@@ -1736,6 +1736,7 @@ dependencies = [
  "minisign-verify",
  "sha2",
  "tar",
+ "testing",
 ]
 
 [[package]]
