@@ -12,8 +12,9 @@
 //!    pi-rukas's install and the gate's key pair, made in the container so
 //!    the private key never leaves it.
 //! 2. [`clone_steps`], only while the container has no clone of the
-//!    settings: gh's files with a token of the workshop's App, and the clone.
-//!    The pull timer keeps it fresh after that with the token serve renews.
+//!    settings: the pull's gh files with a token that only reads the
+//!    settings, and the clone. The pull timer keeps it fresh after that with
+//!    the token serve renews in the pull's directory.
 //! 3. [`workshop_steps`]: the sudoers drop-in that lets the gate's user run the
 //!    gate as industry, the gate's public key as that user's one key, its
 //!    command forced, then the files, the patrol's sudoers rule, programs,
@@ -52,8 +53,12 @@ pub const STATE: &str = "/var/lib/industry-workshop";
 pub const CLONE: &str = "/var/lib/industry-workshop/settings";
 /// The secrets, as files of mode 600 named by their variables.
 pub const SECRETS: &str = "/var/lib/industry-workshop/secrets";
-/// gh's configuration, which serve keeps the App's token in.
+/// pi's gh configuration, which serve keeps the app's agent-scoped token in.
 pub const GH: &str = "/var/lib/industry-workshop/gh";
+/// The settings pull's own gh configuration, with a token that only reads
+/// the settings repository: `industry-workshop-pull.service` names it, the
+/// first clone writes it and serve keeps it fresh.
+pub const PULL_GH: &str = "/var/lib/industry-workshop/pull-gh";
 /// The millwright sessions' scratch, one directory per factory, each its
 /// pi's `TMPDIR`. On disk: the container's `/tmp` is memory.
 pub const SCRATCH: &str = "/var/lib/industry-workshop/tmp";
@@ -794,6 +799,7 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Vec<Step> {
         dir(STATE, "0750"),
         dir(SECRETS, "0700"),
         dir(GH, "0700"),
+        dir(PULL_GH, "0700"),
         dir(SCRATCH, "0700"),
         unless(
             incus(
@@ -990,19 +996,21 @@ pub fn rukas_steps() -> Vec<Step> {
     ]
 }
 
-/// gh's files with `token`, a token of the workshop's App, and the clone of the
-/// settings. git asks gh for the token, so it is in no URL and no config.
+/// The settings pull's gh files with `token`, the app's token that only
+/// reads the settings repository, and the clone of the settings. git asks gh
+/// for the token, so it is in no URL and no config. pi's gh directory is not
+/// touched: its token covers the factories only.
 pub fn clone_steps(c: &WorkshopMachine<'_>, token: &str) -> Vec<Step> {
-    let gh_env = format!("GH_CONFIG_DIR={GH}");
+    let gh_env = format!("GH_CONFIG_DIR={PULL_GH}");
     vec![
         put(&Put {
-            path: format!("{GH}/config.yml"),
+            path: format!("{PULL_GH}/config.yml"),
             owner: USER,
             mode: "0600",
             text: "version: \"1\"\n".to_owned(),
         }),
         put(&Put {
-            path: format!("{GH}/hosts.yml"),
+            path: format!("{PULL_GH}/hosts.yml"),
             owner: USER,
             mode: "0600",
             text: format!("github.com:\n    oauth_token: {token}\n    git_protocol: https\n"),
@@ -1847,7 +1855,12 @@ pub fn create<R: Runner>(
     let settings::Backend::Incus { image, .. } = &s.backend;
     let tokens = create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
     let app_id = settings::app_id(s, &tokens).map_err(Stop::Settings)?;
-    let secret_files = workshop_secrets(&tokens, app_id, chat, s.wizard.is_some(), say)?;
+    let mut secret_files = workshop_secrets(&tokens, app_id, chat, s.wizard.is_some(), say)?;
+    // Without [github] the workshop finds the ID as every command does: from
+    // the old secret, handed to it beside the key.
+    if s.github.is_none() {
+        secret_files.push((settings::GITHUB_APP_ID.to_owned(), app_id.to_string()));
+    }
     gate_user(r)?;
     let node = node_tarball(std::env::consts::ARCH).ok_or_else(|| {
         Stop::Failed(format!(
@@ -2018,8 +2031,14 @@ pub fn create<R: Runner>(
             .strip_prefix("https://github.com/")
             .and_then(|p| p.strip_suffix(".git"))
             .unwrap_or_default();
-        let token = crate::github_app::mint(r, &app, settings_repo, None, github_app::now())
-            .map_err(Stop::Failed)?;
+        let name = settings_repo
+            .split_once('/')
+            .map(|(_, n)| n)
+            .unwrap_or_default();
+        let scope = github_app::Scope::read(&[name.to_owned()]);
+        let token =
+            crate::github_app::mint(r, &app, settings_repo, Some(&scope), github_app::now())
+                .map_err(Stop::Failed)?;
         run_steps(r, &clone_steps(&c, &token), say).map_err(Stop::Failed)?;
     }
     let public = asked(

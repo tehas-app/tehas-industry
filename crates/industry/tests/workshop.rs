@@ -397,7 +397,7 @@ fn steps_in_order() {
         "git clone --quiet https://github.com/trail-openers/pi-rukas.git",
         "./install.sh",
         "ssh-keygen",
-        "/var/lib/industry-workshop/gh/hosts.yml",
+        "/var/lib/industry-workshop/pull-gh/hosts.yml",
         "git clone --quiet --config credential.helper=!gh auth git-credential",
         "/etc/sudoers.d/.industry-gate.new",
         "visudo -cf",
@@ -725,7 +725,7 @@ fn secrets_travel_on_stdin() {
         "{push}"
     );
     let hosts = f
-        .input_of("/var/lib/industry-workshop/gh/hosts.yml")
+        .input_of("/var/lib/industry-workshop/pull-gh/hosts.yml")
         .unwrap();
     assert!(
         hosts.contains(APP_TOKEN),
@@ -1390,8 +1390,13 @@ fn the_unit_runs_serve_as_millwright() {
         pull.contains("git -C /var/lib/industry-workshop/settings pull --ff-only --quiet"),
         "{pull}"
     );
+    // Its own gh directory, never pi's: pi's token covers the factories only.
     assert!(
-        pull.contains("GH_CONFIG_DIR=/var/lib/industry-workshop/gh"),
+        pull.contains("Environment=GH_CONFIG_DIR=/var/lib/industry-workshop/pull-gh\n"),
+        "{pull}"
+    );
+    assert!(
+        !pull.contains("GH_CONFIG_DIR=/var/lib/industry-workshop/gh\n"),
         "{pull}"
     );
     assert!(
@@ -2402,6 +2407,91 @@ fn the_container_gets_the_old_client_names_only_when_the_host_has_no_new_ones() 
     );
     assert!(
         f.input_of(&format!("{dir}/INDUSTRY_GITHUB_CLIENT_ID"))
+            .is_none()
+    );
+}
+
+#[test]
+fn the_first_clone_reads_the_settings_with_its_own_gh_and_leaves_pis_alone() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    // The token is minted for the settings repository, to read its code only.
+    let mint = f
+        .every_line()
+        .into_iter()
+        .find(|l| l.starts_with("curl") && l.contains("access_tokens"))
+        .expect("a token is minted for the clone");
+    assert!(
+        mint.contains(
+            r#"{"permissions":{"contents":"read"},"repositories":["industry-settings"]}"#
+        ),
+        "{mint}"
+    );
+    // It goes to the pull's gh directory, which the clone runs with.
+    let hosts = f
+        .input_of("/var/lib/industry-workshop/pull-gh/hosts.yml")
+        .unwrap();
+    assert!(hosts.contains(APP_TOKEN));
+    let clone = f
+        .ran()
+        .into_iter()
+        .find(|l| l.contains("git clone --quiet --config credential.helper"))
+        .unwrap();
+    assert!(
+        clone.contains("GH_CONFIG_DIR=/var/lib/industry-workshop/pull-gh "),
+        "{clone}"
+    );
+    // pi's gh directory gets nothing from create: serve writes it with the
+    // agents' scoped token.
+    assert!(
+        f.input_of("/var/lib/industry-workshop/gh/hosts.yml")
+            .is_none(),
+        "the clone's token must not reach pi's gh"
+    );
+    assert!(
+        f.ran().iter().any(|l| l.contains(
+            "install -d -m 0700 -o millwright -g millwright /var/lib/industry-workshop/pull-gh"
+        )),
+        "the pull's directory is made"
+    );
+}
+
+#[test]
+fn without_github_the_workshop_gets_the_old_app_id_beside_the_key() {
+    let mut s = all_secrets();
+    s.push(("INDUSTRY_GITHUB_APP_ID", "123456".to_owned()));
+    let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let w = world(true, &pairs);
+    let toml = w.repo.join("industry.toml");
+    let text = std::fs::read_to_string(&toml)
+        .unwrap()
+        .replace("[github]\napp_id = 123456\n", "");
+    assert!(!text.contains("[github]"));
+    std::fs::write(&toml, text).unwrap();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    assert_eq!(
+        f.input_of("/var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_ID")
+            .unwrap()
+            .trim(),
+        "123456"
+    );
+}
+
+#[test]
+fn with_github_the_workshop_gets_no_old_app_id() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    assert!(
+        f.input_of("/var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_ID")
             .is_none()
     );
 }

@@ -79,6 +79,12 @@ impl Scope {
         )
     }
 
+    /// What a settings clone is pulled with: code read, over `repos`
+    /// (repository names, without the owner), and nothing else.
+    pub fn read(repos: &[String]) -> Scope {
+        Scope::of(repos, &[("contents", "read")])
+    }
+
     /// The body of the request for a token of this scope.
     pub fn json(&self) -> serde_json::Value {
         let mut v = serde_json::json!({"permissions": self.permissions});

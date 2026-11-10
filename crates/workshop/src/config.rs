@@ -114,6 +114,43 @@ pub fn secret(path: &Path) -> Result<String, String> {
     Ok(value.to_owned())
 }
 
+/// The app's ID, found as every command finds it: `[github] app_id`, else
+/// the old `INDUSTRY_GITHUB_APP_ID`, which `industry workshop create` puts
+/// in `secrets` beside the key while the settings have no `[github]`.
+/// Without either it is [`settings::NO_GITHUB`]. Load has already said that
+/// the old ID stands in.
+pub fn app_id(s: &settings::Settings, secrets: &Path) -> Result<u64, String> {
+    if let Some(g) = s.github {
+        return Ok(g.app_id);
+    }
+    let file = secrets.join(settings::GITHUB_APP_ID);
+    if std::fs::symlink_metadata(&file).is_err() {
+        return Err(settings::NO_GITHUB.to_owned());
+    }
+    let text = secret(&file)?;
+    text.parse::<u64>()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| format!("{}: not an app ID", file.display()))
+}
+
+/// The file in `secrets` the app's key is in: [`settings::GITHUB_APP_KEY`],
+/// else the workshop's old name when only that one is there, which is said
+/// once (`warn`). With neither, the new name, so what is missing is named
+/// as it should be set.
+pub fn app_key_file(secrets: &Path, warn: impl FnOnce(&str)) -> &'static str {
+    let here = |n: &str| std::fs::symlink_metadata(secrets.join(n)).is_ok();
+    if !here(settings::GITHUB_APP_KEY) && here(settings::WORKSHOP_APP_KEY) {
+        warn(&format!(
+            "{} is no longer used: industry acts as the app in [github]; read as {}",
+            settings::WORKSHOP_APP_KEY,
+            settings::GITHUB_APP_KEY
+        ));
+        return settings::WORKSHOP_APP_KEY;
+    }
+    settings::GITHUB_APP_KEY
+}
+
 /// Each sender's key from `secrets`, by the sender's name. A sender with
 /// no file, or with a file anyone but its owner can read, stops the start
 /// as a missing setting does (AGENTS rule 2). Each problem names the file,

@@ -149,3 +149,14 @@ fn scope_values_are_the_specs() {
         })
     );
 }
+
+#[test]
+fn the_settings_pull_scope_only_reads_code() {
+    assert_eq!(
+        Scope::read(&["industry-settings".to_owned()]).json(),
+        serde_json::json!({
+            "repositories": ["industry-settings"],
+            "permissions": {"contents": "read"}
+        })
+    );
+}

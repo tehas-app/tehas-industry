@@ -1151,3 +1151,44 @@ async fn sigterm_stops_each_pi_in_order_and_exits_0() {
         "pi was killed, not stopped: its stdin never closed"
     );
 }
+
+/// The settings of `s` with no `[github]`, as a host has them before the
+/// `[github]` pull request is merged.
+fn without_github(s: &Setup) {
+    let toml = s.repo.join("industry.toml");
+    let text = std::fs::read_to_string(&toml)
+        .unwrap()
+        .replace("[github]\napp_id = 123456\n", "");
+    assert!(!text.contains("[github]"));
+    std::fs::write(&toml, text).unwrap();
+}
+
+#[tokio::test]
+async fn without_github_the_old_app_id_beside_the_key_starts_the_workshop() {
+    // The upgrade runs the new workshop before [github] is merged; it finds
+    // the ID as every command does, so it keeps its clone pulled meanwhile.
+    let gh = fake_github::start(fake_github::Script::default());
+    let s = setup("http://127.0.0.1:9/mcp");
+    without_github(&s);
+    s.fakes();
+    let secrets = s.secrets();
+    write_mode(&secrets.join("INDUSTRY_GITHUB_APP_ID"), "123456\n", 0o600);
+    let _child = s.command(&secrets, &gh.url).spawn().unwrap();
+    s.up().await;
+}
+
+#[tokio::test]
+async fn without_github_or_the_old_app_id_is_78_before_pi_starts() {
+    let s = setup("http://127.0.0.1:9/mcp");
+    without_github(&s);
+    s.fakes();
+    let out = s
+        .command(&s.secrets(), "http://127.0.0.1:9")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.status.code(), Some(78));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("has no [github]"), "{err}");
+    assert!(!s.d.0.join("log/starts").exists(), "pi was started");
+}

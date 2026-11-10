@@ -32,6 +32,8 @@ sha2 = "0.10"
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 
 [dev-dependencies]
+# The tests read the clock (chrono::Utc::now), which the library does not.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 millwright = { path = "../millwright" }
 testing = { path = "../testing" }
 
