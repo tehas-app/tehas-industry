@@ -19,13 +19,14 @@ on. `--token-file ~/token` (a file only you can read; never the token itself)
 is for the first download of a host that has no app yet, and is the only
 use industry makes of a user's token: it keeps none.
 
-or, from a laptop with `gh` signed in, `industry bootstrap root@<host>`,
-which brings the programs over ssh and runs `init` there. `init` asks for the
-settings repository, makes a deploy key for it, asks for each token the
-settings name, generates each factory's gateway key, starts the units and
-checks them. A second run changes nothing that is right. `init --preseed
-FILE` takes the answers from a file (`init --dump` prints one) and asks
-nothing: it finishes what needs no person and says what it waits for.
+or, from a laptop with `gh` signed in, `industry bootstrap root@<host>`, which
+brings the programs over ssh and runs `init` there. `init` asks for the
+settings repository, makes a deploy key for it, sets up the industry's GitHub
+App (see "The industry's GitHub App"), asks for each token the settings name,
+generates each factory's gateway key, starts the units and checks them. A
+second run changes nothing that is right. `init --preseed FILE` takes the
+answers from a file (`init --dump` prints one) and asks nothing: it finishes
+what needs no person and says what it waits for.
 
 `industry doctor` runs the same checks and changes nothing.
 
@@ -442,9 +443,9 @@ must reach the release repository while it is private, besides the product.
 ### The industry's GitHub App
 
 The industry has one GitHub App. Every factory, the millwright, the workshop
-(including its sign-in), the engineer, `industry upgrade`, the settings clone and
-the skills fetch act as it, so GitHub shows one `<slug>[bot]`. No user token and
-no second or per-factory app is used. The settings name it:
+(including its sign-in), the engineer, `industry upgrade`, the settings clone
+and the skills fetch act as it, so GitHub shows one `<slug>[bot]`. No user
+token and no second or per-factory app is used. The settings name it:
 
 ```toml
 [github]
@@ -465,9 +466,10 @@ installation of each repository (`GET /repos/{owner}/{repo}/installation`) and
 the bot's user id for the git identity. Hosts that run LLM agents (the chat
 millwright, the engineer, the batch millwright) give them a token scoped to the
 factory's repositories with issues and pull requests write and contents read;
-a write to the settings repository uses a token scoped to that repository.
-Unscoped tokens are used only by `factory create`, `industry upgrade`, the
-settings pull and the skills fetch.
+a write to the settings repository uses a token scoped to that repository. The
+workshop's settings clone is pulled with a token of its own that only reads
+the settings repository, kept apart from the chat millwright's. Unscoped tokens
+are used only by `factory create`, `industry upgrade` and the skills fetch.
 
 `industry init` runs the wizard, or run it by hand:
 
@@ -479,18 +481,25 @@ sudo industry github check
 ```
 
 A new app is made with GitHub's manifest flow: the wizard prints one link, you
-open it in a browser, click Create, and paste the code GitHub shows. The wizard
-stores the key, the client ID and the client secret, prints the install link, waits for
-the installation and checks that it reaches every repository the settings
-name. Until `[github] app_id` is merged, it also stores the ID as
+open it in a browser, click Create, and paste the code GitHub shows. The
+wizard stores the key, the client ID and the client secret, prints the install
+link, waits for the installation and checks that it reaches every repository
+the settings name. Until `[github] app_id` is merged, it also stores the ID as
 `INDUSTRY_GITHUB_APP_ID`; add the setting by pull request. Run again on a
 configured host, it checks reach and offers repairs; it never makes a second
-app. With `--existing` it takes the app's ID and key file. GitHub gives the client
-ID and secret only on the app's page, so when the workshop signs users in, set
-both with `industry secrets set` first or the wizard stops and says which is missing. `industry github check` mints one token and reports the login,
-the permissions and the reach of each repository as `ok` or what is missing. It
-never prints the token. Repositories under a second owner need the app
-installed there too; the check lists them with the install link.
+app.
+
+With `--existing` it takes the app's ID and key file. GitHub gives the client
+ID and secret only on the app's page, so when the settings have `[workshop]`
+the wizard asks for each of the two that the secrets hold under neither its
+`INDUSTRY_GITHUB_*` name nor its old `INDUSTRY_WORKSHOP_*` name. When it cannot
+ask, it prints the `industry secrets set` line to run. Without `[workshop]` it
+asks for neither.
+
+`industry github check` mints one token and reports the login, the permissions
+and the reach of each repository as `ok` or what is missing. It never prints
+the token. Repositories under a second owner need the app installed there too;
+the check lists them with the install link.
 
 The app's repository permissions:
 
@@ -509,47 +518,71 @@ is "Request user authorization (OAuth) during installation". Sign-in uses the
 client ID and secret, with the callback URLs given under the workshop below.
 
 A factory needs tehas v0.26.0 or later, whose `tehas setup` takes the app's ID
-and key and finds the rest itself. `factory create` hands them over, and `create` and `upgrade` stop
-with 78 on an older tag. `install` and `deploy/install`
-download as the app with `--app-id` and `--app-key-file`; `--token-file` serves
-only the first download of a host with no app yet.
+and key and finds the rest itself. `factory create` hands them over, and
+`create` and `upgrade` stop with 78 on an older tag. The batch millwright skips
+a factory on an older tag with one line naming it and its tag: there its
+cycles hold a token of the same app, so the app's comments are not
+millwright's to trust. `install` and `deploy/install` download as the app with
+`--app-id` and `--app-key-file`; `--token-file` serves only the first download
+of a host with no app yet.
 
 #### Names that are no longer used
 
-This release warns once for each of these and ignores it, with the text `<name>
-is no longer used: industry acts as the app in [github]`: `INDUSTRY_GITHUB_APP_ID`
-and `INDUSTRY_GITHUB_APP_INSTALLATION` (once `[github] app_id` is set),
-`TEHAS_GITHUB_APP_INSTALLATION`, `TEHAS_BOT_LOGIN` and `TEHAS_MILLWRIGHT_LOGIN`
-in a factory's `instance.env`, `[workshop] app_id`, `installation` and `login`,
-`[concierge] app_id`, `installation` and `login`, `INDUSTRY_CONCIERGE_APP_KEY`,
-`[millwright] login`, `[front] client_id`, `INDUSTRY_OAUTH_CLIENT_SECRET`, and
-`[foreman]` with the `INDUSTRY_FOREMAN_*` secrets. `INDUSTRY_WORKSHOP_APP_KEY`,
-`INDUSTRY_WORKSHOP_CLIENT_ID` and `INDUSTRY_WORKSHOP_CLIENT_SECRET` are still read,
-with the warning, when the `INDUSTRY_GITHUB_*` name is absent; the new name wins
-when both are set.
+This release warns once for each of these and ignores it, with the text
+`<name> is no longer used: industry acts as the app in [github]`:
+`INDUSTRY_GITHUB_APP_ID` and `INDUSTRY_GITHUB_APP_INSTALLATION` (once
+`[github] app_id` is set), `TEHAS_GITHUB_APP_INSTALLATION`, `TEHAS_BOT_LOGIN`
+and `TEHAS_MILLWRIGHT_LOGIN` in a factory's `instance.env`, `[workshop]
+app_id`, `installation` and `login`, `[concierge] app_id`, `installation` and
+`login`, `INDUSTRY_CONCIERGE_APP_KEY`, `[millwright] login`, `[front]
+client_id` and `INDUSTRY_OAUTH_CLIENT_SECRET`.
 
-These are refused: `INDUSTRY_MILLWRIGHT_TOKEN`, `GH_TOKEN` in `industry.env` or
-a factory's layer, and a settings repository with no `[github]`. A later release
-turns the warnings into refusals.
+Some are warned of and still read. `INDUSTRY_WORKSHOP_APP_KEY`,
+`INDUSTRY_WORKSHOP_CLIENT_ID` and `INDUSTRY_WORKSHOP_CLIENT_SECRET` stand in
+when the `INDUSTRY_GITHUB_*` name is absent; the new name wins when both are
+set. `[foreman]` is still read as `[workshop]`, and an `INDUSTRY_FOREMAN_*`
+secret, a sender's key among them, is still read where its
+`INDUSTRY_WORKSHOP_*` name is absent (see "From foreman to the workshop").
+Settings with no `[github]` are warned of, and `INDUSTRY_GITHUB_APP_ID` stands
+in until the setting is merged.
+
+These are refused: `INDUSTRY_MILLWRIGHT_TOKEN`, and `GH_TOKEN` in
+`industry.env` or a factory's layer. A later release turns the warnings into
+refusals.
+
+For this release only, `factory create` and `factory upgrade` still write
+`TEHAS_GITHUB_APP_INSTALLATION` and `TEHAS_BOT_LOGIN` (looked up) beside
+`TEHAS_GITHUB_APP_ID` in the factory's own copy of `instance.env`, so a
+factory's older tehas can run `tehas update` to the new tag. tehas v0.26.0
+ignores them with a warning. Millwright's unit also still loads each of its
+factories' layers, which the previous release's upgrade check expects. Both
+are dropped in the next release.
 
 #### Moving an existing industry
 
-1. Run `sudo industry github setup --existing --app-id <id> --app-key-file
-   <pem>` with the app the factories use today. It stores the key. If the workshop signs users in, open the app's settings page on GitHub,
-   generate a client secret, and store it and the client ID with `sudo industry
-   secrets set INDUSTRY_GITHUB_CLIENT_SECRET` and `INDUSTRY_GITHUB_CLIENT_ID`
-   first (values under the old `INDUSTRY_WORKSHOP_*` names are
-   accepted as they are).
-2. In a pull request to the settings, add `[github] app_id = <id>` and remove
+1. Run `sudo industry upgrade` to this release. It reads the release as the
+   app named by the old `INDUSTRY_GITHUB_APP_ID`, and the `workshop create`
+   it runs hands the workshop that ID beside the key, so the workshop starts
+   and keeps its settings clone pulled before the settings change. Until step
+   4, factories keep running on their tehas, and the batch millwright skips
+   each factory still on a tehas older than v0.26.0 with one line.
+2. Run `sudo industry github setup --existing --app-id <id> --app-key-file
+   <pem>` with the app the factories use today. It stores the key. If the
+   workshop signs users in, open the app's settings page on GitHub, generate a
+   client secret, and give it and the client ID to the wizard when it asks
+   (values under the old `INDUSTRY_WORKSHOP_*` names are accepted as they are).
+3. In a pull request to the settings, add `[github] app_id = <id>` and remove
    the names listed above from `industry.toml` and from each
    `factories/*/instance.env`.
-3. Wait for running cycles to end (`industry status` shows none running), or let
-   them finish under the old settings.
 4. After the merge reaches the host (`sudo systemctl start industry-pull`),
-   run `sudo industry factory create <project>` for each factory on tehas v0.26.0
-   or later, and recreate the workshop.
-5. `sudo industry github check` reports `ok` for each line. Uninstall and delete
-   the separate millwright or workshop apps that the industry no longer uses.
+   move each factory to tehas v0.26.0 or later with `sudo industry factory
+   upgrade <project>`, which drains it and waits for running cycles to end,
+   or recreate it with `sudo industry factory create <project>` once
+   `industry status` shows none running. Then run `sudo industry workshop
+   create`.
+5. `sudo industry github check` reports `ok` for each line. Uninstall and
+   delete the separate millwright or workshop apps that the industry no longer
+   uses.
 
 Every factory's `instance.env` sets what tehas requires of an instance:
 `TEHAS_REPO`, `TEHAS_CONTROL_ISSUE`, `TEHAS_ALLOWED_LABELERS`,
@@ -598,18 +631,18 @@ One `[[skills]]` table per repository in `industry.toml` (see
 `example/industry.toml`) installs that repository's skills beside the
 release's, for the workshop's millwright. `ref` is a tag or a full
 40-character commit, never a branch. `sudo industry upgrade` fetches each
-repository at its ref with industry's own GitHub token, in `gh`'s
-environment, and checks them before anything on the host changes: a skill
-named as one of the release's or another repository's, a repository the token
-cannot read, or a path with no skill stops it and names the repository. The
-skills go into the same directory as the release's, with `REPOS` beside them,
-and are kept and put back with them. A change of `[[skills]]` takes effect on
-the next upgrade, which goes ahead to the release in place, without
-`--force`, when only the skills repositories changed. `industry bootstrap`
-installs the release's skills alone, as the host has no settings yet: `init`
-says when the repositories still wait for an upgrade. `industry status` lists
-each repository with the commit in place. In the workshop's container these
-skills are root's and read only.
+repository at its ref as the industry's app, with a token of its installation
+on the repository's owner in `gh`'s environment, and checks them before
+anything on the host changes: a skill named as one of the release's or another
+repository's, a repository the token cannot read, or a path with no skill
+stops it and names the repository. The skills go into the same directory as
+the release's, with `REPOS` beside them, and are kept and put back with them.
+A change of `[[skills]]` takes effect on the next upgrade, which goes ahead to
+the release in place, without `--force`, when only the skills repositories
+changed. `industry bootstrap` installs the release's skills alone, as the host
+has no settings yet: `init` says when the repositories still wait for an
+upgrade. `industry status` lists each repository with the commit in place. In
+the workshop's container these skills are root's and read only.
 
 ## When something goes wrong
 
