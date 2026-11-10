@@ -1785,7 +1785,7 @@ fn no_rule_waits_on_a_mode_nothing_sets() {
     // tehas's theme keys its dark set on `data-mode`, set by a mode button on
     // its business page. No page here has that button, so a rule on the mode
     // would never apply: it comes back only with the code that sets it.
-    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let assets = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets");
     let mut sets = false;
     let mut rules = Vec::new();
     for entry in std::fs::read_dir(&assets).unwrap() {
