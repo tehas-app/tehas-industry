@@ -719,6 +719,7 @@ dependencies = [
  "toml",
  "toml_edit",
  "web-kit",
+ "wire",
  "wizard",
 ]
 
@@ -1699,6 +1700,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wire"
+version = "0.1.0"
+dependencies = [
+ "factory-api",
+ "queue",
+ "serde",
+]
+
+[[package]]
 name = "wizard"
 version = "0.1.0"
 dependencies = [
@@ -1742,6 +1752,7 @@ dependencies = [
  "testing",
  "tokio",
  "web-kit",
+ "wire",
 ]
 
 [[package]]

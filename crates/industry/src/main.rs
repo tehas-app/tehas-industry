@@ -1658,7 +1658,10 @@ fn pass_through(
 /// What `industry status --state DIR --json` prints.
 fn status_json(state: &Path) -> Result<String, String> {
     industry::load_status(state).map(|mut snapshot| {
-        snapshot.set_skill_repos(&industry::host::layout::Layout::system().skills());
+        industry::status::set_skill_repos(
+            &mut snapshot,
+            &industry::host::layout::Layout::system().skills(),
+        );
         json_value(&snapshot, None)
     })
 }
@@ -1764,7 +1767,10 @@ fn status(state: &Path, records: Option<&Path>, engineer: &Path, json: bool) -> 
     };
     // The host's own record of what is installed, which the loop does not
     // keep: on a machine that is no host there is none, and nothing shows.
-    snapshot.set_skill_repos(&industry::host::layout::Layout::system().skills());
+    industry::status::set_skill_repos(
+        &mut snapshot,
+        &industry::host::layout::Layout::system().skills(),
+    );
     let t = now();
     let stamp = match utc_of(t) {
         Ok(stamp) => stamp,

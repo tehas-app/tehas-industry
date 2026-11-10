@@ -46,10 +46,12 @@ use crate::progress;
 use crate::session::Session;
 use crate::store::{ChatKind, Store};
 use crate::ticket_chat::{self, Fut, Issues, Setup as TicketSetup};
-use crate::usage::{self, Book, Live, Panel, Usage};
+use crate::usage::{self, Book, Panel, Usage};
 use crate::watch::Floor;
 use crate::wizard_api;
 use web_kit::now;
+use wire::status::Snapshot;
+use wire::usage::LiveLine;
 
 /// The largest request body taken: a message or a move is far smaller.
 pub const BODY_MAX: usize = 64 << 10;
@@ -90,15 +92,13 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// The allowance `industry status --json` gives `factory`, when it has one.
-fn allowed_of(status: &Value, factory: &str) -> Option<u32> {
-    status["pools"]
-        .as_array()?
+fn allowed_of(status: &Snapshot, factory: &str) -> Option<u32> {
+    status
+        .pools
         .iter()
-        .filter_map(|p| p["factories"].as_array())
-        .flatten()
-        .find(|f| f["name"].as_str() == Some(factory))?["cycles"]
-        .as_u64()
-        .and_then(|c| u32::try_from(c).ok())
+        .flat_map(|p| &p.factories)
+        .find(|f| f.name == factory)?
+        .cycles
 }
 
 /// What the last sync of a factory's queue saw.
@@ -259,13 +259,13 @@ struct Milestones {
 /// The token use the landing page shows.
 #[derive(Default)]
 struct KeptUsage {
-    /// The gate's answer as it came, as read, and when, by the server's clock.
-    last: Option<(Value, Usage, i64)>,
+    /// The gate's answer as read, and when, by the server's clock.
+    last: Option<(Usage, i64)>,
     /// Whether the last time the gate was asked it gave no answer.
     failed: bool,
     book: Book,
     /// The last line of the gate's `live --json`, and when it was read.
-    live: Option<(Live, i64)>,
+    live: Option<(LiveLine, i64)>,
 }
 
 /// The oldest line of seconds still drawn, by the server's clock. The gate
@@ -273,7 +273,7 @@ struct KeptUsage {
 const LIVE_MAX_AGE: i64 = 30;
 
 impl KeptUsage {
-    fn live(&self) -> Option<&Live> {
+    fn live(&self) -> Option<&LiveLine> {
         self.live
             .as_ref()
             .filter(|(_, at)| (now() - at).abs() <= LIVE_MAX_AGE)
@@ -286,7 +286,7 @@ pub struct App {
     notify: broadcast::Sender<(String, i64)>,
     changes: broadcast::Sender<Change>,
     tabs: BTreeMap<String, Tab>,
-    status: Mutex<Option<Value>>,
+    status: Mutex<Option<Snapshot>>,
     known: Mutex<Known>,
     usage: Mutex<KeptUsage>,
     /// Each new line of seconds, for the pages' live streams.
@@ -864,10 +864,9 @@ impl App {
     /// output, when the gate's usage has a row for it.
     fn tokens_of(&self, f: &str, n: u64) -> Option<(u64, u64)> {
         let usage = lock(&self.usage);
-        let (answer, _, _) = usage.last.as_ref()?;
-        let rows = answer.get("by_issue")?.get(f)?;
-        let one = achievements::read_tokens(rows).ok()?;
-        one.get(&n).map(|t| (t.input, t.output))
+        let (answer, _) = usage.last.as_ref()?;
+        let t = answer.by_issue.get(f)?.get(&n)?;
+        Some((t.input, t.output))
     }
 
     /// Where `n` stands in `f`'s line, as the last sync saw the queue.
@@ -1446,7 +1445,7 @@ impl App {
     /// the alerts that started or ended since the last read
     /// (`alerts::said`). A factory with no chat has its alerts on the page
     /// only.
-    pub fn set_status(&self, status: Value) {
+    pub fn set_status(&self, status: Snapshot) {
         let lines = {
             let mut kept = lock(&self.status);
             let lines = crate::alerts::said(kept.as_ref(), &status);
@@ -1524,14 +1523,14 @@ impl App {
     }
 
     /// What `industry status --json` printed last, if it has been read.
-    pub fn status(&self) -> Option<Value> {
+    pub fn status(&self) -> Option<Snapshot> {
         lock(&self.status).clone()
     }
 
     /// What the gate's `usage --json` printed, read at `at`. An answer that
     /// does not read changes nothing and is the caller's failed read.
-    pub fn set_usage(&self, answer: Value, at: i64) -> Result<(), String> {
-        let read = Usage::read(&answer)?;
+    pub fn set_usage(&self, answer: wire::usage::Answer, at: i64) -> Result<(), String> {
+        let read = Usage::read(answer)?;
         let mut k = lock(&self.usage);
         let before = k.book.clone();
         usage::keep_colours(&mut k.book, &read);
@@ -1540,7 +1539,7 @@ impl App {
         {
             eprintln!("industry-workshop: {e}");
         }
-        k.last = Some((answer, read, at));
+        k.last = Some((read, at));
         k.failed = false;
         drop(k);
         let _ = self.changes.send(Change::Usage);
@@ -1549,8 +1548,8 @@ impl App {
 
     /// A line of the gate's `live --json`, read at `at`. A line that does
     /// not read changes nothing and is the caller's to report.
-    pub fn set_live(&self, line: &Value, at: i64) -> Result<(), String> {
-        let live = Live::read(line)?;
+    pub fn set_live(&self, line: &str, at: i64) -> Result<(), String> {
+        let live = usage::read_live(line)?;
         lock(&self.usage).live = Some((live, at));
         let _ = self.live.send(());
         Ok(())
@@ -1562,10 +1561,10 @@ impl App {
     }
 
     /// `then`, on the panel as it stands, with the kept answer and its age.
-    fn usage_view<T>(&self, then: impl FnOnce(&Panel<'_>, Option<(&Value, i64)>) -> T) -> T {
+    fn usage_view<T>(&self, then: impl FnOnce(&Panel<'_>, Option<(&Usage, i64)>) -> T) -> T {
         let k = lock(&self.usage);
         match &k.last {
-            Some((answer, read, at)) => {
+            Some((read, at)) => {
                 let age = now().saturating_sub(*at).max(0);
                 let view = Panel::Read {
                     usage: read,
@@ -1574,7 +1573,7 @@ impl App {
                     failed: k.failed,
                     live: k.live(),
                 };
-                then(&view, Some((answer, age)))
+                then(&view, Some((read, age)))
             }
             None if k.failed => then(&Panel::Unavailable, None),
             None => then(&Panel::Unread, None),
@@ -1588,19 +1587,17 @@ impl App {
     /// whole answer is never the way out.
     fn factory_view<T>(&self, factory: &str, then: impl FnOnce(&Panel<'_>) -> T) -> T {
         let k = lock(&self.usage);
-        let Some((answer, _, at)) = &k.last else {
+        let Some((answer, at)) = &k.last else {
             return then(if k.failed {
                 &Panel::Unavailable
             } else {
                 &Panel::Unread
             });
         };
-        let Ok(read) = Usage::read(&usage::narrow(answer, factory)) else {
-            return then(&Panel::Unavailable);
-        };
+        let read = answer.narrow(factory);
         let mut book = k.book.clone();
         usage::keep_colours(&mut book, &read);
-        let live = k.live().map(|l| l.only(factory));
+        let live = k.live().map(|l| usage::live_of(l, factory));
         then(&Panel::Read {
             usage: &read,
             book: &book,
@@ -1619,8 +1616,8 @@ impl App {
         if k.failed {
             return None;
         }
-        let (answer, _, _) = k.last.as_ref()?;
-        let read = Usage::read(&usage::narrow(answer, factory)).ok()?;
+        let (answer, _) = k.last.as_ref()?;
+        let read = answer.narrow(factory);
         let today = chrono::DateTime::from_timestamp(now(), 0)?.date_naive();
         Some(usage::bridge_tokens(&read, today))
     }
@@ -1638,23 +1635,12 @@ impl App {
     ) -> T {
         // The gate's tokens come from the usage read, not the achievements
         // reads. `by_issue` is keyed by factory, so each factory gets its own
-        // rows and no other's. A factory the gate gave no rows for has none;
-        // rows that are there and do not read are refused whole, and the note
-        // says so rather than drawing a factory that spent nothing.
+        // rows and no other's. A factory the gate gave no rows for has none.
         let mut tokens = BTreeMap::new();
-        let mut tokens_failed = BTreeMap::new();
-        if let Some((answer, _, _)) = &lock(&self.usage).last {
+        if let Some((answer, _)) = &lock(&self.usage).last {
             for factory in &factories {
-                let Some(rows) = answer.get("by_issue").and_then(|b| b.get(factory)) else {
-                    continue;
-                };
-                match achievements::read_tokens(rows) {
-                    Ok(one) => {
-                        tokens.insert(factory.clone(), one);
-                    }
-                    Err(why) => {
-                        tokens_failed.insert(factory.clone(), why);
-                    }
+                if let Some(rows) = answer.by_issue.get(factory) {
+                    tokens.insert(factory.clone(), achievements::read_tokens(rows));
                 }
             }
         }
@@ -1683,7 +1669,6 @@ impl App {
         then(&achievements::Panel::Read {
             cards: &cards,
             kept: &kept,
-            tokens_failed: &tokens_failed,
             links: pages::TicketLinks {
                 landing: landing.as_deref(),
                 repos: &known.repos,
@@ -1698,7 +1683,12 @@ impl App {
     /// read, and the panel drawn from them, which the page swaps in.
     pub fn usage_json(&self) -> Value {
         self.usage_view(|view, kept| {
-            let (mut out, age) = kept.map_or((json!({}), None), |(v, age)| (v.clone(), Some(age)));
+            let (mut out, age) = kept.map_or((json!({}), None), |(u, age)| {
+                (
+                    serde_json::to_value(u.answer()).unwrap_or_else(|_| json!({})),
+                    Some(age),
+                )
+            });
             if let Some(o) = out.as_object_mut() {
                 o.insert("age_seconds".to_owned(), json!(age));
                 o.insert("panel".to_owned(), json!(usage::body(view)));
@@ -3346,8 +3336,8 @@ impl App {
             usage
                 .last
                 .as_ref()
-                .and_then(|(answer, _, _)| answer.get("by_issue")?.get(f))
-                .and_then(|rows| achievements::read_tokens(rows).ok())
+                .and_then(|(answer, _)| answer.by_issue.get(f))
+                .map(achievements::read_tokens)
         };
         let issues: serde_json::Map<String, Value> = working
             .into_iter()
