@@ -445,3 +445,30 @@ fn tickets(on: &[u64]) -> String {
         Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
     }
 }
+
+/// How a ticket ended, in words, from the columns of a tickets index row:
+/// whether it is a pull request, its state and state reason, whether it
+/// merged, and its labels as a JSON list. A list that does not parse names
+/// no label.
+pub fn resolution(
+    pull: bool,
+    state: &str,
+    reason: Option<&str>,
+    merged: bool,
+    labels: &str,
+) -> String {
+    let has = |l: &str| {
+        serde_json::from_str::<Vec<String>>(labels).is_ok_and(|v| v.iter().any(|x| x == l))
+    };
+    match (pull, state) {
+        (true, _) if merged => "merged",
+        (true, "closed") => "closed without merging",
+        (false, "closed") if has(SHIPPED) => "shipped: a merged pull request closed it",
+        (false, "closed") if reason == Some("not_planned") => "closed as not planned",
+        (false, "closed") => "closed",
+        (_, _) if has(NEEDS_PERSON) => "open, parked",
+        (true, _) if has(AWAITING_MERGE) => "open, awaiting merge",
+        _ => "open",
+    }
+    .to_owned()
+}

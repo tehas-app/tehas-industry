@@ -132,24 +132,6 @@ fn unsigned(n: i64, field: &str, row: impl Display) -> Result<u64, String> {
     u64::try_from(n).map_err(|_| format!("tickets index: {field} {n} of {row} is below zero"))
 }
 
-/// How a ticket ended, in words.
-fn resolution(pull: bool, state: &str, reason: Option<&str>, merged: bool, labels: &str) -> String {
-    let has = |l: &str| {
-        serde_json::from_str::<Vec<String>>(labels).is_ok_and(|v| v.iter().any(|x| x == l))
-    };
-    match (pull, state) {
-        (true, _) if merged => "merged",
-        (true, "closed") => "closed without merging",
-        (false, "closed") if has("tehas:shipped") => "shipped: a merged pull request closed it",
-        (false, "closed") if reason == Some("not_planned") => "closed as not planned",
-        (false, "closed") => "closed",
-        (_, _) if has("needs-human-attention") => "open, parked",
-        (true, _) if has("tehas:awaiting-merge") => "open, awaiting merge",
-        _ => "open",
-    }
-    .to_owned()
-}
-
 /// The words of `text` as an FTS5 query that matches any of them.
 fn query(text: &str) -> Option<String> {
     let mut words: Vec<String> = Vec::new();
@@ -326,7 +308,7 @@ impl Index {
                     let labels: String = r.get(5)?;
                     Ok((
                         r.get::<_, String>(0)?,
-                        resolution(pull, &state, reason.as_deref(), merged, &labels),
+                        queue::ticket::resolution(pull, &state, reason.as_deref(), merged, &labels),
                         r.get::<_, Option<String>>(6)?,
                     ))
                 },
@@ -479,7 +461,13 @@ impl Index {
                     let then = if parked > 0 {
                         "parked again".to_owned()
                     } else {
-                        resolution(r.get(5)?, &state, reason.as_deref(), r.get(8)?, &labels)
+                        queue::ticket::resolution(
+                            r.get(5)?,
+                            &state,
+                            reason.as_deref(),
+                            r.get(8)?,
+                            &labels,
+                        )
                     };
                     let (issue, comment): (i64, i64) = (r.get(0)?, r.get(1)?);
                     Ok((issue, comment, r.get(2)?, r.get(3)?, then))
