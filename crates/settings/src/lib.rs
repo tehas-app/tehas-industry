@@ -1461,7 +1461,9 @@ fn obsolete_line(name: &str) -> String {
 
 /// The warnings about what is no longer used: `s`'s own settings, and the
 /// names `secrets` (industry's shared layer as text) still holds, one line per
-/// name however often it is set.
+/// name however often it is set. `INDUSTRY_GITHUB_APP_ID` is used while
+/// `[github]` is missing, where `industry github setup` keeps the ID until
+/// the settings have it: its line says what to add.
 pub fn obsolete(s: &Settings, secrets: &str) -> Vec<String> {
     let mut names = s.obsolete.clone();
     let set = assignments(secrets);
@@ -1475,7 +1477,17 @@ pub fn obsolete(s: &Settings, secrets: &str) -> Vec<String> {
     names
         .into_iter()
         .filter(|n| seen.insert(n.clone()))
-        .map(|n| obsolete_line(&n))
+        .map(|n| match (n.as_str(), s.github) {
+            ("INDUSTRY_GITHUB_APP_ID", None) => {
+                let id = envfile::value_of(secrets, &n).unwrap_or_default();
+                format!(
+                    "INDUSTRY_GITHUB_APP_ID stands in until industry.toml has [github] app_id: \
+                     add [github] app_id = {} in a pull request",
+                    id.trim()
+                )
+            }
+            _ => obsolete_line(&n),
+        })
         .collect()
 }
 
