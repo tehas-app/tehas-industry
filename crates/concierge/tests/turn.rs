@@ -4,11 +4,11 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use concierge::limits::{CONVERSATION_TOKENS, REPLY_CHARS, Refusal, TURN_RESULT_BYTES};
-use concierge::model::{Answer, Call, Failure, Model};
 use concierge::store::{self, Kind, Secret, Store};
 use concierge::tools::Scope;
 use concierge::turn::{self, Outcome};
 use facts::FakeFacts;
+use model_client::{Answer, Call, Failure, Model};
 use serde_json::{Value, json};
 use testing::TestDir;
 
