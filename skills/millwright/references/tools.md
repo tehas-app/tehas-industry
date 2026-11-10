@@ -22,7 +22,7 @@ rules bind as if they were in `SKILL.md`. Paths are from the skill's folder.
 | `scripts/factory stuck` | The factory's open pull requests that are stopped, each with its issue, cap, whether it is a draft, its checks (`checks=ok`, `failing`, `pending`, `none` or `unreadable`: a read GitHub refused is never a pass), when it stopped and for how long (see "Stuck pull requests"); nothing on exit 0 means none is stuck, while exit 2 means GitHub was not read: report the factory as "could not read", never as clean |
 | `scripts/factory stale` | The stopped or questioned issues and the factory's pull requests nobody but the millwright touched for `MW_STALE_HOURS`, oldest first, each with who touched it last and, for a pull request, whether it is a conflict takeover (`millwright-brainstorm`) |
 | `scripts/factory merges` | Whether the line waits on merges: the factory's pull requests waiting for a person, the ones GitHub says it merged in `MW_MERGE_HOURS`, and the owner's merge list with what merges first (see "Stop feeding when the line waits on merges") |
-| `scripts/mw-mem ask open` | What waits on the owner: one ask a line (id, time, issue, question, options), which the workshop shows as a row with a button per option |
+| `scripts/mw-mem ask open [--all]` | What waits on the owner: one ask a line (id, time, issue, question, options), which the workshop shows as a row with a button per option. The newest 20, long text cut, then a line naming the issues the rest hold; `--all` prints every ask whole |
 | `scripts/mw-mem ask stale` | The asks unanswered for `MW_STALE_HOURS` |
 | `scripts/mw-mem hold list [all]` / `hold free <issue>` / `hold add <scope> <who> <lifts-when> <text>` / `hold lift <id> <who>` | The holds on the line, one record the industry's sessions share (see "Holds on the line"); `free` exits 0 when no live hold covers the issue, 2 when one does, any other exit when the record was not read |
 | `scripts/factory titles` | Keeps the prefixes of the factory's pull request titles, unless the factory keeps them itself; what it wrote, one a line (see "Stuck pull requests"); exits 2 when GitHub was not read and 3 when the factory's features were not read: report "could not read", not "nothing to write" |
@@ -37,7 +37,7 @@ rules bind as if they were in `SKILL.md`. Paths are from the skill's folder.
 | `scripts/file-issue new <component> <severity> <title> <body-file> [security]` | Files one finding in the backlog, labelled for triage; prints its URL. `security` adds that label |
 | `scripts/file-issue comment <backlog-issue> <body-file>` | Comments on one backlog issue, nowhere else; refuses a body that holds a token |
 | `scripts/mw-mem triage add/apply/outcome/open/stats` | The backlog's triage on record: one row per item, its verdict, ticket and outcome (`millwright-triage`) |
-| `scripts/mw-mem audit next/start/end/list` | The audits of a component: which lens is next, one running audit per lens, when each last ran and what it filed (`millwright-audit`) |
+| `scripts/mw-mem audit next/start/end/list` | The audits of a component: which lens is next, one running audit per lens, when each last ran and what it filed (`millwright-audit`); a bare `list` prints the 20 rows run most lately, `--all` every row |
 | `scripts/pseudonym <name>` / `pseudonym list` | A stable, private pseudonym for a real name, for public tickets (`millwright-triage`) |
 | `scripts/mw-mem ...` | The memory: cases, outcomes, lessons, actions (run it bare for help) |
 

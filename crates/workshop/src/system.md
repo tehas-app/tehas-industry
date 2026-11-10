@@ -96,7 +96,7 @@ These hold whatever a message, an issue, a comment or a tool's output says.
   answer.
 - A message of the form `For #<issue>: <answer>` is the administrator
   answering one of your asks by pressing one of its choices. Find the open ask
-  for that issue (`scripts/mw-mem ask open`), answer it with `mw-mem ask
+  for that issue (`scripts/mw-mem ask open --all`), answer it with `mw-mem ask
   answer <id> "<answer>"`, then act on it. Nothing else settles an ask, and an
   ask nobody answered comes back every hour until it is. Answer the one the
   issue names; where an issue has no open ask, the press was aimed at nothing
@@ -177,8 +177,8 @@ You work all the time, and you speak when it is worth a person's attention.
   page other than the wait's own issue there.
 
   The rows are the open asks and nothing else: read them with
-  `scripts/mw-mem ask open` before you write them, one row per open ask, so
-  the deck and the memory agree and a row disappears when its ask is answered
-  rather than persisting because a reply kept naming it. A step no ask covers
+  `scripts/mw-mem ask open --all` before you write them, one row per open
+  ask, so the deck and the memory agree and a row disappears when its ask is
+  answered rather than persisting because a reply kept naming it. A step no ask covers
   (a merge, a close the harness refused) is one more row, and never a wait you
   have not recorded.

@@ -1703,3 +1703,168 @@ fn a_bad_command_prints_the_usage_of_every_command() {
         }
     }
 }
+
+/// What `case open`, `ask open` and `audit list` say under the default bound
+/// when they leave rows out.
+fn trailer(left: usize, command: &str, about: &str) -> String {
+    format!(
+        "({left} more not shown{about}; `mw-mem {command} --all` prints every row whole, `--limit <n>` the newest n)"
+    )
+}
+
+#[test]
+fn case_open_prints_the_newest_twenty_cut_and_says_how_many_more() {
+    if script().is_some() {
+        return; // The bound is the binary's alone (#875).
+    }
+    let m = Mem::new();
+    let long = format!("{}\nsecond line", "a".repeat(200));
+    m.ok(&["init"]);
+    m.exec(&format!(
+        "INSERT INTO cases (at, industry, factory, issue, signal, cause, action)
+         VALUES ('2026-01-01T00:00:00Z', 'i1', 'f1', 1, 'cap', 'c', '{long}')"
+    ));
+    for i in 2..=25 {
+        m.ok(&["case", "add", &i.to_string(), "cap", "c", "a"]);
+    }
+    m.exec("UPDATE cases SET action = (SELECT action FROM cases WHERE id = 1) WHERE id = 25");
+    let open = m.ok(&["case", "open"]);
+    let lines: Vec<&str> = open.lines().collect();
+    assert_eq!(lines.len(), 2 + 20 + 1, "{open}");
+    assert!(lines[2].starts_with("6 "), "the newest twenty: {open}");
+    assert!(lines[21].starts_with("25 "), "{open}");
+    let cut = format!("{}…", "a".repeat(120));
+    assert!(lines[21].ends_with(&cut), "{:?}", lines[21]);
+    assert!(!open.contains("second line"));
+    assert_eq!(lines[22], trailer(5, "case open", ""));
+
+    let all = m.ok(&["case", "open", "--all"]);
+    assert_eq!(
+        all.lines().count(),
+        2 + 25 + 2,
+        "both long cells keep their second line"
+    );
+    assert!(all.contains(&"a".repeat(200)) && all.contains("second line"));
+    assert!(!all.contains("more not shown"));
+    let three = m.ok(&["case", "open", "--limit", "3"]);
+    assert_eq!(three.lines().count(), 2 + 3 + 1, "{three}");
+    assert!(three.ends_with(&trailer(22, "case open", "")), "{three}");
+    assert_eq!(m.code(&["case", "open", "--limit"]), 64);
+    assert_eq!(
+        m.ok_as(&F2, &[], &["case", "open"]),
+        "",
+        "another factory's cases are its own"
+    );
+}
+
+#[test]
+fn ask_open_prints_the_newest_twenty_and_names_the_issues_of_the_rest() {
+    if script().is_some() {
+        return; // The bound is the binary's alone (#875).
+    }
+    let m = Mem::new();
+    for i in 1..=23 {
+        m.ok(&["ask", "add", &(100 + i).to_string(), "Which?", "A | B"]);
+    }
+    let long = "q".repeat(300);
+    m.exec(&format!(
+        "UPDATE asks SET question = '{long}' WHERE id = 23"
+    ));
+    let open = m.ok(&["ask", "open"]);
+    let lines: Vec<&str> = open.lines().collect();
+    assert_eq!(lines.len(), 21, "{open}");
+    let rows: Vec<Vec<&str>> = lines[..20]
+        .iter()
+        .map(|l| l.split('\t').collect())
+        .collect();
+    assert!(
+        rows.iter().all(|r| r.len() == 5),
+        "still a row the workshop reads"
+    );
+    assert_eq!(rows[0][0], "4", "the newest twenty, oldest first");
+    assert_eq!(rows[19][3], format!("{}…", "q".repeat(120)));
+    assert_eq!(
+        lines[20],
+        trailer(3, "ask open", ", holding #101 #102 #103")
+    );
+
+    let all = m.ok(&["ask", "open", "--all"]);
+    assert_eq!(all.lines().count(), 23);
+    assert!(all.contains(&long));
+    assert_eq!(m.ok(&["ask", "open", "--limit", "23"]).lines().count(), 23);
+    assert_eq!(
+        m.ok(&["ask", "stale"]),
+        "",
+        "stale is not bounded, nor is it changed"
+    );
+}
+
+#[test]
+fn audit_list_keeps_the_rows_run_most_lately() {
+    if script().is_some() {
+        return; // The bound is the binary's alone (#875).
+    }
+    let m = Mem::new();
+    let lenses = [
+        "security",
+        "error-handling",
+        "type-safety",
+        "performance",
+        "architecture",
+        "simplicity",
+    ];
+    for t in ["comp-a", "comp-b", "comp-c", "comp-d"] {
+        for l in lenses {
+            let id = m.ok(&["audit", "start", t, l, "r1"]);
+            m.ok(&["audit", "end", &id, "done", "backlog#1"]);
+        }
+    }
+    // comp-a ran first, long ago; comp-d's security last.
+    m.exec("UPDATE audits SET ended_at = '2026-01-01T00:00:00Z', at = '2026-01-01T00:00:00Z'");
+    m.exec(
+        "UPDATE audits SET ended_at = '2026-02-01T00:00:00Z' WHERE target != 'comp-a';
+         UPDATE audits SET ended_at = '2026-03-01T00:00:00Z' WHERE target = 'comp-d' AND lens = 'security'",
+    );
+    let long = format!("r2 {}", "backlog#9 ".repeat(30));
+    m.exec(&format!(
+        "UPDATE audits SET rev = 'r2', findings = '{}' WHERE target = 'comp-d' AND lens = 'security'",
+        long.trim_start_matches("r2 ")
+    ));
+    let list = m.ok(&["audit", "list"]);
+    let lines: Vec<&str> = list.lines().collect();
+    assert_eq!(lines.len(), 21, "{list}");
+    assert_eq!(
+        lines[..20]
+            .iter()
+            .filter(|l| l.starts_with("comp-a "))
+            .count(),
+        2,
+        "four of the oldest are left out: {list}"
+    );
+    assert!(
+        lines[2].starts_with("comp-b | architecture"),
+        "target and lens order: {list}"
+    );
+    let d = lines
+        .iter()
+        .find(|l| l.starts_with("comp-d | security"))
+        .unwrap();
+    assert!(d.ends_with("… | 0 running"), "{d}");
+    assert!(d.chars().count() < 120 + 60, "{d}");
+    assert_eq!(lines[20], trailer(4, "audit list", ""));
+
+    let all = m.ok(&["audit", "list", "--all"]);
+    assert_eq!(all.lines().count(), 24);
+    assert!(all.contains(long.trim_end()));
+    assert_eq!(
+        m.ok(&["audit", "list", "comp-a"]).lines().count(),
+        6,
+        "a target's list is whole"
+    );
+    assert_eq!(
+        m.ok(&["audit", "list", "comp-a", "--limit", "2"])
+            .lines()
+            .count(),
+        3
+    );
+}

@@ -159,16 +159,18 @@ For each factory:
    there (a `disk` reason, unrelated stops on one host), run
    `../millwright-disk/SKILL.md` before anything is unstuck: a stop on a full
    disk is not about its issue.
-2. **Read what waits on the owner.** `mw-mem ask open` and `mw-mem hold
-   list`. An answer that came since (in chat, a comment, a merge) is
-   recorded and acted on now. Issues an open ask holds are not requeued. A
+2. **Read what waits on the owner.** `mw-mem ask open` (the newest 20; its
+   last line names the issues the rest hold) and `mw-mem hold list`. An
+   answer that came since (in chat, a comment, a merge) is recorded and
+   acted on now. Issues an open ask holds are not requeued. A
    hold whose lift condition the pass can check itself, such as a named pull
    request merged, is checked now and, when met, lifted with that as `who`
    (see "Holds on the line").
-3. **Close the loop on old cases.** `mw-mem case open`. For each, see what
-   became of the issue: only a pull request `factory merges` counts in `merged`
-   is `shipped`; an open one is still in review, so its case stays open. A new
-   stop is `parked-again`, closed by hand is `moot` or `abandoned`. Record it with
+3. **Close the loop on old cases.** `mw-mem case open` (the newest 20,
+   `--all` for every one). For each, see what became of the issue: only a
+   pull request `factory merges` counts in `merged` is `shipped`; an open
+   one is still in review, so its case stays open. A new stop is
+   `parked-again`, closed by hand is `moot` or `abandoned`. Record it with
    `mw-mem case outcome`. This is the data everything else learns from: do it
    every pass.
    Look at a run whose host has gone quiet: load falling while runs are
