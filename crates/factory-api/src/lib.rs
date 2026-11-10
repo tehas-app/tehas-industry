@@ -600,6 +600,13 @@ pub struct Cycle {
     pub turn: Option<u32>,
     #[serde(default, deserialize_with = "readable")]
     pub parked: Option<bool>,
+    /// Why a parked cycle waits, as a word: `merge` for a person to merge.
+    #[serde(default, deserialize_with = "readable")]
+    pub park_reason: Option<String>,
+    /// What kind of failure ended the cycle, as a word; none when it did not
+    /// fail.
+    #[serde(default, deserialize_with = "readable")]
+    pub failure_kind: Option<String>,
 }
 
 /// `tehas freeze <issue> --json` and `tehas thaw <issue> --json`, which
