@@ -2,6 +2,8 @@
 //! its own earlier ones. The model's text goes in with every mention broken
 //! and every HTML comment shown, under a marker the dispatcher reads.
 
+use queue::ticket::label::{ESCALATED, READY};
+
 use crate::check::Decision;
 use crate::marker::{self, Action};
 
@@ -99,20 +101,17 @@ pub fn render(d: &Decision, repo: &str, model: &str) -> String {
         out.push(format!("**Precedent:** {}", refs.join(", ")));
         out.push(String::new());
     }
-    out.push(
-        match d.action {
-            Action::Retry | Action::Change => {
-                "Millwright applies `tehas:ready` now; the dispatcher starts the cycle within the millwright's grant."
-            }
-            Action::Person => {
-                "To hand it back to millwright, take `tehas:millwright-escalated` off. To start a cycle, apply `tehas:ready`."
-            }
-            Action::Ask => {
-                "Reply in a comment: an answer from an account with write access to this repository, other than the factory's bot, counts, and millwright carries it into the next cycle. Or edit the body and apply `tehas:ready` yourself."
-            }
-        }
-        .to_owned(),
-    );
+    out.push(match d.action {
+        Action::Retry | Action::Change => format!(
+            "Millwright applies `{READY}` now; the dispatcher starts the cycle within the millwright's grant."
+        ),
+        Action::Person => format!(
+            "To hand it back to millwright, take `{ESCALATED}` off. To start a cycle, apply `{READY}`."
+        ),
+        Action::Ask => format!(
+            "Reply in a comment: an answer from an account with write access to this repository, other than the factory's bot, counts, and millwright carries it into the next cycle. Or edit the body and apply `{READY}` yourself."
+        ),
+    });
     out.join("\n")
 }
 

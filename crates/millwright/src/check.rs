@@ -201,7 +201,9 @@ fn judge(d: Decision, f: &Facts) -> Decision {
         let why = if let Some(w) = &f.only_person {
             w.clone()
         } else if f.approval == REFINE && matches!(d.action, Action::Retry | Action::Change) {
-            "a person's `tehas:refine` approved it, and millwright's grant starts no planning session".into()
+            format!(
+                "a person's `{REFINE}` approved it, and millwright's grant starts no planning session"
+            )
         } else {
             match d.action {
                 Action::Retry => {
