@@ -1,7 +1,7 @@
 # One run of millwright: its tickets index, then each of its factories'
 # parked issues. It stops with 78 when [millwright] is missing or malformed,
-# before it touches GitHub. Its secrets are industry.env, millwright.env and
-# each of its factories' own layer, where there is one.
+# before it touches GitHub. Its secrets are industry.env and millwright.env: it
+# acts as the industry's GitHub App, so no factory's layer is loaded.
 [Unit]
 Description=industry: one run of millwright
 
@@ -11,5 +11,5 @@ User=industry
 SupplementaryGroups=incus-admin
 LoadCredentialEncrypted=industry.env
 LoadCredentialEncrypted=millwright.env
-@LAYERS@StateDirectory=industry/state/millwright
+StateDirectory=industry/state/millwright
 ExecStart=@BIN@/industry millwright --repo @SETTINGS@ --state @STATE@/millwright --secrets ${CREDENTIALS_DIRECTORY}
