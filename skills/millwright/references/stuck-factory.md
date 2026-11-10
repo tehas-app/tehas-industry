@@ -4,6 +4,36 @@ Part of the millwright pass, moved out of `SKILL.md` so a pass reads it
 only when its step has work (see `SKILL.md`, "Reading this skill"). Its
 rules bind as if they were in `SKILL.md`. Paths are from the skill's folder.
 
+It is also read on its own, with no pass, when a person asks about a
+factory's queue or a stopped run: start at "A person's question".
+
+## A person's question
+
+"Why does factory X sit idle with free slots", "why is issue N stuck" and
+"why did this run stop" are answered from the factory, through this skill's
+scripts. Not from industry's or tehas's source: the source says what could
+hold an issue, the factory says what does. Do not guess a command; every one
+is in `references/tools.md`.
+
+1. Settings first. Run each script with `MW_FACTORY=<factory>`; one that
+   exits 78 names a missing setting (`references/setup.md`). Read the
+   adapter's `README.md` "Words" section for what the factory calls things.
+2. Where the factory stands: `scripts/industry status`, then
+   `scripts/factory status`. A factory `held`, `unreadable`, `stale` or
+   short of `disk` answers the question already (`references/down.md`).
+3. Why nothing starts: `scripts/factory decisions 50`. Each `wait`, `skip`
+   and `hold` line names its issue and reason. Then
+   `scripts/mw-mem hold list` for holds on the line (`references/holds.md`)
+   and `scripts/mw-mem ask open` for what waits on a person. One read each:
+   do not poll the dispatcher or its lock for a change.
+4. Why a run stopped: `scripts/factory park-evidence <issue>`, and the cause
+   in the adapter's `parks.md` (`references/unstick.md` says how to read it).
+   A cause none of them names goes to `millwright-diagnose`.
+5. Answer with each issue in line and what it waits on, and the one step
+   that clears it. Change nothing unless the person asks; when they do, the
+   steps below and the grant's rules apply as in a pass.
+
+
 ## A factory reported stuck
 
 Industry's loop reports a factory stuck when it has room by its own caps,
