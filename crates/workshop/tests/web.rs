@@ -2029,7 +2029,9 @@ impl workshop::ticket_chat::Issues for FramedIssues {
 /// with its method, path and authorization.
 type Rest = Arc<Mutex<Vec<(String, String, String)>>>;
 
-async fn rest_github(labels: Labels) -> (String, Rest) {
+/// `late` holds labels only the REST API shows: what GitHub says to a press
+/// that the App's read the page made does not hold yet.
+async fn rest_github(labels: Labels, late: Labels) -> (String, Rest) {
     let calls: Rest = Arc::default();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -2037,10 +2039,11 @@ async fn rest_github(labels: Labels) -> (String, Rest) {
     tokio::spawn(async move {
         loop {
             let (stream, _) = listener.accept().await.unwrap();
-            let (labels, kept) = (Arc::clone(&labels), Arc::clone(&kept));
+            let (labels, late, kept) = (Arc::clone(&labels), Arc::clone(&late), Arc::clone(&kept));
             tokio::spawn(async move {
                 let service = hyper::service::service_fn(move |req: Request<Incoming>| {
-                    let (labels, kept) = (Arc::clone(&labels), Arc::clone(&kept));
+                    let (labels, late, kept) =
+                        (Arc::clone(&labels), Arc::clone(&late), Arc::clone(&kept));
                     async move {
                         let method = req.method().to_string();
                         let path = req.uri().path().to_owned();
@@ -2059,8 +2062,11 @@ async fn rest_github(labels: Labels) -> (String, Rest) {
                             .strip_prefix("/issues/")
                             .and_then(|r| r.split('/').next())
                             .and_then(|n| n.parse::<u64>().ok());
-                        let issue =
-                            n.and_then(|n| labels.lock().unwrap().get(&n).cloned().map(|l| (n, l)));
+                        let issue = n.and_then(|n| {
+                            let mut l = labels.lock().unwrap().get(&n).cloned()?;
+                            l.extend(late.lock().unwrap().get(&n).cloned().unwrap_or_default());
+                            Some((n, l))
+                        });
                         let (status, v) = match (method.as_str(), rest, issue) {
                             _ if auth != format!("Bearer {FRAME_TOKEN}")
                                 && auth != format!("Bearer {MATE_TOKEN}") =>
@@ -2150,6 +2156,8 @@ struct Framed {
     /// The teammate's landing cookie.
     mate: String,
     labels: Labels,
+    /// Labels only a press's own read sees.
+    late: Labels,
     rest: Rest,
 }
 
@@ -2173,7 +2181,8 @@ async fn framed(wizard_on: bool) -> Framed {
             vec!["tehas:ready".to_owned(), "tehas:refreshing".to_owned()],
         ),
     ])));
-    let (url, rest) = rest_github(Arc::clone(&labels)).await;
+    let late: Labels = Arc::default();
+    let (url, rest) = rest_github(Arc::clone(&labels), Arc::clone(&late)).await;
     let gh = Arc::new(workshop::github::Gh::new(1, 2, String::new()).with_api(&url));
     let auth = Arc::new(Auth::new(
         Oauth {
@@ -2232,6 +2241,7 @@ async fn framed(wizard_on: bool) -> Framed {
         session,
         mate: format!("industry_session={mate}"),
         labels,
+        late,
         rest,
     }
 }
@@ -2498,8 +2508,8 @@ async fn withdraw_is_not_offered_while_a_turn_runs() {
         assert_eq!(status, 409, "#{n}: {got}");
     }
     assert!(f.writes().is_empty(), "{:?}", f.writes());
-    // What GitHub says is read again for each view: a turn that starts after
-    // the page opened hides them too.
+    // A press reads GitHub again: a turn that starts after the page opened
+    // refuses it too.
     f.labels
         .lock()
         .unwrap()
@@ -2514,6 +2524,73 @@ async fn withdraw_is_not_offered_while_a_turn_runs() {
         .await;
     assert_eq!(status, 409, "{got}");
     assert!(f.writes().is_empty());
+}
+
+#[tokio::test]
+async fn a_queue_change_reads_nothing_with_the_persons_token() {
+    let f = framed(true).await;
+    let resp = f
+        .chat(
+            "GET",
+            &format!("/api/{FACTORY}/ticket/398/events?frame=1"),
+            &f.header(),
+            None,
+        )
+        .await;
+    assert_eq!(resp.status(), 200);
+    let mut stream = Stream {
+        body: resp.into_body(),
+        buf: String::new(),
+    };
+    let v = stream.next_named("ticket").await;
+    assert_eq!(v["walk"]["may_withdraw"], true, "{v}");
+    for i in 0..3 {
+        f.s.app.paused(FACTORY, format!("pause {i}"));
+        let v = stream.next_named("ticket").await;
+        assert_eq!(v["walk"]["may_withdraw"], true, "{v}");
+    }
+    // What the person may do with the repository is read once and kept; the
+    // issue is never read with their token for the page.
+    let calls = f.rest.lock().unwrap().clone();
+    let repo = format!("/repos/{REPO}");
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(
+        (calls[0].0.as_str(), calls[0].1.as_str()),
+        ("GET", repo.as_str())
+    );
+}
+
+#[tokio::test]
+async fn a_press_reads_the_issue_again_before_it_acts() {
+    let f = framed(true).await;
+    // GitHub has a planning turn the page's read does not hold yet: the page
+    // still offers Withdraw, and the press, which reads with the person's
+    // token, is refused and writes nothing.
+    f.late
+        .lock()
+        .unwrap()
+        .insert(398, vec!["tehas:planning".into()]);
+    let v = f.view(398).await;
+    assert_eq!(v["walk"]["may_withdraw"], true, "{v}");
+    let (status, got) = f
+        .ask(
+            "POST",
+            &format!("/api/{FACTORY}/ticket/398/withdraw?frame=1"),
+            &f.header(),
+            Some(json!({"reason": "not needed"})),
+        )
+        .await;
+    assert_eq!(status, 409, "{got}");
+    assert!(f.writes().is_empty(), "{:?}", f.writes());
+    let read = format!("/repos/{REPO}/issues/398");
+    assert!(
+        f.rest
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(m, p, a)| m == "GET" && *p == read && *a == format!("Bearer {FRAME_TOKEN}")),
+        "the press read the issue as the person"
+    );
 }
 
 impl Framed {
