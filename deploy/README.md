@@ -181,8 +181,8 @@ unit gets the layers it needs from systemd, decrypted for it alone, and
 nothing else on the host reads them in plain text.
 
 ```
-printf '%s' "$TOKEN" | sudo industry secrets set GH_TOKEN
-sudo industry secrets set GH_TOKEN --factory acme-web < token-file
+sudo industry secrets set INDUSTRY_GITHUB_CLIENT_SECRET < secret-file
+sudo industry secrets set ANOTHER_NAME --factory acme-web < value-file
 sudo industry secrets list
 ```
 
@@ -212,7 +212,7 @@ tokens and app key aside, as the factory's user, into
 every command, so a file it refuses would stop the factory's dispatcher and
 Protolab. When anything from the push through `tehas setup` fails, `create`
 removes what it pushed, puts the copies back and says so; its error quotes
-the line tehas printed, such as `TEHAS_MILLWRIGHT_LOGIN is not valid`. On a
+the line tehas printed, such as `TEHAS_REPO is not valid`. On a
 first create there is nothing to put back: the files pushed are removed, so
 nothing half-made is left. Once setup has taken the files the copies are
 removed. A failure after that, such as `install.sh --check`, leaves the new
@@ -435,53 +435,121 @@ next `create`. A machine with none offers no SSH and is left alone, and `adopt`
 says so, because a login that reached the source does not reach it. These are
 public keys, so they belong in the settings; a private key never does.
 
-The release is downloaded with the factory's own `GH_TOKEN` (the merged
-tokens: `<project>.env` over `industry.env`), and `tehas update --to` inside
-the factory downloads with the same token. So each factory's bot needs read
-access to the release repository while it is private, besides push on its
-product.
+The release is downloaded with a token of the industry's app, and `tehas
+update --to` inside the factory downloads as the app. So the app's installation
+must reach the release repository while it is private, besides the product.
 
-### A factory as a GitHub App
+### The industry's GitHub App
 
-A factory can act as a GitHub App instead of a user's token (tehas
-`host/docs/github-app.md`, where making one is described). Several factories
-can share one app, or each have its own.
+The industry has one GitHub App. Every factory, the millwright, the workshop
+(including its sign-in), the engineer, `industry upgrade`, the settings clone and
+the skills fetch act as it, so GitHub shows one `<slug>[bot]`. No user token and
+no second or per-factory app is used. The settings name it:
 
-- The factory's `instance.env` names the app with `TEHAS_GITHUB_APP_ID`,
-  `TEHAS_GITHUB_APP_INSTALLATION` and `TEHAS_BOT_LOGIN` (`<slug>[bot]`). All
-  three or none; the settings refuse one or two.
-- The app's private key is a secret, `INDUSTRY_GITHUB_APP_KEY`: the base64
-  of the `.pem` file GitHub gave. In `industry.env` it is the key of the app
-  every factory shares; in `<project>.env` the key of that factory's own.
-
-```
-base64 -w0 app.pem | sudo industry secrets set INDUSTRY_GITHUB_APP_KEY
-base64 -w0 own.pem | sudo industry secrets set INDUSTRY_GITHUB_APP_KEY --factory acme-web
+```toml
+[github]
+app_id = 5452597
 ```
 
-For such a factory, `create` downloads the release with a token of the app's
-installation, gives the factory no `GH_TOKEN`, and hands the key and the IDs
-to `tehas setup`, which checks them and installs the key on the machine.
-`tehas update --to` inside the factory then downloads as the app. The
-factory's tag must be a tehas release whose `tehas setup` takes an app.
+The secrets are the app's private key and, for the workshop's sign-in, its
+client ID and secret:
 
-Industry can read its own releases as an app too. With
-`INDUSTRY_GITHUB_APP_ID` and `INDUSTRY_GITHUB_APP_INSTALLATION` in
-`industry.env`, beside the key there, `industry upgrade` downloads with a token
-of that installation, and `init` asks for the key instead of `GH_TOKEN`. The
-installation must reach industry's release repository while it is private.
-The first install (`deploy/install`) still takes a token, since industry is
-not there yet to make one.
+| Secret | Value |
+| --- | --- |
+| `INDUSTRY_GITHUB_APP_KEY` | the base64 of the `.pem` file GitHub gave |
+| `INDUSTRY_GITHUB_CLIENT_ID` | the app's client ID |
+| `INDUSTRY_GITHUB_CLIENT_SECRET` | a client secret made on the app's page |
+
+Nothing else is configured. Industry looks up the login (`GET /app`), the
+installation of each repository (`GET /repos/{owner}/{repo}/installation`) and
+the bot's user id for the git identity. Hosts that run LLM agents (the chat
+millwright, the engineer, the batch millwright) give them a token scoped to the
+factory's repositories with issues and pull requests write and contents read;
+a write to the settings repository uses a token scoped to that repository.
+Unscoped tokens are used only by `factory create`, `industry upgrade`, the
+settings pull and the skills fetch.
+
+`industry init` runs the wizard, or run it by hand:
 
 ```
-printf 123456 | sudo industry secrets set INDUSTRY_GITHUB_APP_ID
-printf 7890123 | sudo industry secrets set INDUSTRY_GITHUB_APP_INSTALLATION
+sudo industry github setup                       # make a new app
+sudo industry github setup --owner acme --name acme-industry
+sudo industry github setup --existing --app-id 5452597 --app-key-file ~/app.pem
+sudo industry github check
 ```
 
-To move a running factory from a user's token to an app, set the three
-settings and the key, then `industry factory upgrade` it to such a tag. The
-upgrade's `tehas update` still runs as the factory's old token, so do it
-while that token works, or move the factory by hand first.
+A new app is made with GitHub's manifest flow: the wizard prints one link, you
+open it in a browser, click Create, and paste the code GitHub shows. The wizard
+stores the key, the client ID and the client secret, prints the install link, waits for
+the installation and checks that it reaches every repository the settings
+name. Until `[github] app_id` is merged, it also stores the ID as
+`INDUSTRY_GITHUB_APP_ID`; add the setting by pull request. Run again on a
+configured host, it checks reach and offers repairs; it never makes a second
+app. With `--existing` it takes the app's ID and key file. GitHub gives the client
+ID and secret only on the app's page, so when the workshop signs users in, set
+both with `industry secrets set` first or the wizard stops and says which is missing. `industry github check` mints one token and reports the login,
+the permissions and the reach of each repository as `ok` or what is missing. It
+never prints the token. Repositories under a second owner need the app
+installed there too; the check lists them with the install link.
+
+The app's repository permissions:
+
+| Permission | Access |
+| --- | --- |
+| Contents | Read and write |
+| Issues | Read and write |
+| Pull requests | Read and write |
+| Metadata | Read-only |
+| Actions | Read-only |
+| Checks | Read-only |
+| Commit statuses | Read-only |
+
+Workflows, Administration, organisation permissions and events are off, and so
+is "Request user authorization (OAuth) during installation". Sign-in uses the
+client ID and secret, with the callback URLs given under the workshop below.
+
+A factory needs tehas v0.26.0 or later, whose `tehas setup` takes the app's ID
+and key and finds the rest itself. `factory create` hands them over, and `create` and `upgrade` stop
+with 78 on an older tag. `install` and `deploy/install`
+download as the app with `--app-id` and `--app-key-file`; `--token-file` serves
+only the first download of a host with no app yet.
+
+#### Names that are no longer used
+
+This release warns once for each of these and ignores it, with the text `<name>
+is no longer used: industry acts as the app in [github]`: `INDUSTRY_GITHUB_APP_ID`
+and `INDUSTRY_GITHUB_APP_INSTALLATION` (once `[github] app_id` is set),
+`TEHAS_GITHUB_APP_INSTALLATION`, `TEHAS_BOT_LOGIN` and `TEHAS_MILLWRIGHT_LOGIN`
+in a factory's `instance.env`, `[workshop] app_id`, `installation` and `login`,
+`[concierge] app_id`, `installation` and `login`, `INDUSTRY_CONCIERGE_APP_KEY`,
+`[millwright] login`, `[front] client_id`, `INDUSTRY_OAUTH_CLIENT_SECRET`, and
+`[foreman]` with the `INDUSTRY_FOREMAN_*` secrets. `INDUSTRY_WORKSHOP_APP_KEY`,
+`INDUSTRY_WORKSHOP_CLIENT_ID` and `INDUSTRY_WORKSHOP_CLIENT_SECRET` are still read,
+with the warning, when the `INDUSTRY_GITHUB_*` name is absent; the new name wins
+when both are set.
+
+These are refused: `INDUSTRY_MILLWRIGHT_TOKEN`, `GH_TOKEN` in `industry.env` or
+a factory's layer, and a settings repository with no `[github]`. A later release
+turns the warnings into refusals.
+
+#### Moving an existing industry
+
+1. Run `sudo industry github setup --existing --app-id <id> --app-key-file
+   <pem>` with the app the factories use today. It stores the key. If the workshop signs users in, open the app's settings page on GitHub,
+   generate a client secret, and store it and the client ID with `sudo industry
+   secrets set INDUSTRY_GITHUB_CLIENT_SECRET` and `INDUSTRY_GITHUB_CLIENT_ID`
+   first (values under the old `INDUSTRY_WORKSHOP_*` names are
+   accepted as they are).
+2. In a pull request to the settings, add `[github] app_id = <id>` and remove
+   the names listed above from `industry.toml` and from each
+   `factories/*/instance.env`.
+3. Wait for running cycles to end (`industry status` shows none running), or let
+   them finish under the old settings.
+4. After the merge reaches the host (`sudo systemctl start industry-pull`),
+   run `sudo industry factory create <project>` for each factory on tehas v0.26.0
+   or later, and recreate the workshop.
+5. `sudo industry github check` reports `ok` for each line. Uninstall and delete
+   the separate millwright or workshop apps that the industry no longer uses.
 
 Every factory's `instance.env` sets what tehas requires of an instance:
 `TEHAS_REPO`, `TEHAS_CONTROL_ISSUE`, `TEHAS_ALLOWED_LABELERS`,
@@ -616,9 +684,9 @@ ownership. Do not add a `safe.directory` exception.
 Off until the settings' `industry.toml` has `[millwright]` (see
 `crates/settings`). To turn it on for a factory:
 
-1. Make a GitHub account of its own for millwright: never the factory's bot,
-   never one of `TEHAS_ALLOWED_LABELERS`. Give it write access to the
-   product repository, so its labels and comments go through.
+1. Millwright has no account of its own: it acts as the industry's app (see
+   "The industry's GitHub App"), which needs write access to the product
+   repository so its labels and comments go through.
 2. In a pull request: `[millwright]` in `industry.toml`. Millwright acts as the
    industry's app, so no login is set. A `change`
    reaches a cycle only where the instance sets `TEHAS_WORK_IMAGES=1` or
@@ -643,13 +711,11 @@ the landing page. It runs in one Incus system
 container, `workshop`, beside the factories. Off until `industry.toml` has
 `[workshop]` (see `crates/settings`). The chat itself stays at `chat.<suffix>`.
 
-1. Make the workshop's GitHub App and install it on each factory's repository
-   and on the settings repository (permissions in the spec, "First
-   deployment"). The container clones the settings with the App's token.
+1. The workshop acts as the industry's app (see "The industry's GitHub App"),
+   installed on each factory's repository and on the settings repository. The
+   container clones the settings with a token scoped to that repository.
 2. In a pull request to the settings: `[workshop]`, and for each of its
-   factories `millwright.env`, `millwright.md`, and
-   `TEHAS_MILLWRIGHT_LOGIN=<app-slug>[bot]` in `instance.env`. Not
-   `TEHAS_MCP` or `TEHAS_MCP_KEYS`: industry sets them, and the check
+   factories `millwright.env` and `millwright.md`. Not `TEHAS_MCP` or `TEHAS_MCP_KEYS`: industry sets them, and the check
    refuses them there. Optional, on tehas v0.18.0 or later:
    `TEHAS_MILLWRIGHT_FEED=1` lets millwright give the first `tehas:ready` to
    an issue a person wrote. The workshop reads it from its clone of the settings
@@ -662,10 +728,10 @@ container, `workshop`, beside the factories. Off until `industry.toml` has
    clone has pulled it. `industry workshop create` does not restart the workshop
    for a settings merge. The tag on the landing page needs no restart: it comes
    from `industry status --json`.
-3. After the merge, `sudo industry init` asks for the App's key, and
-   generates each factory's MCP key (`INDUSTRY_MCP_KEY_ACME_WEB`) and
-   millwright's gateway key, which the workshop shares. Or set the App's key
-   yourself:
+3. After the merge, `sudo industry init` runs the wizard if the app's key is
+   not stored, and generates each factory's MCP key (`INDUSTRY_MCP_KEY_ACME_WEB`)
+   and millwright's gateway key, which the workshop shares. Or set the app's
+   key yourself:
 
    ```
    base64 -w0 app.pem | sudo industry secrets set INDUSTRY_GITHUB_APP_KEY
@@ -678,13 +744,12 @@ container, `workshop`, beside the factories. Off until `industry.toml` has
    `http://chat.tehas/auth/callback`). `<url>` is `[workshop] url`, which is now
    required. Each site signs in for itself with a cookie of its own; once a
    person has allowed the App, the second site passes through GitHub without
-   a question. `sudo industry init`
-   asks for the App's client id and a client secret made there, or set them
+   a question. The wizard stores the app's client ID and secret, or set them
    yourself:
 
    ```
-   sudo industry secrets set INDUSTRY_WORKSHOP_CLIENT_ID
-   sudo industry secrets set INDUSTRY_WORKSHOP_CLIENT_SECRET
+   sudo industry secrets set INDUSTRY_GITHUB_CLIENT_ID
+   sudo industry secrets set INDUSTRY_GITHUB_CLIENT_SECRET
    ```
 
    Any GitHub account may sign in. What a person can change is still the
@@ -711,8 +776,8 @@ container, `workshop`, beside the factories. Off until `industry.toml` has
    gate as `industry` through sudo, and nothing else. Public key login to
    it needs sshd's `UsePAM yes`, Ubuntu's default. `workshop create` stops with
    78 while that user is missing, has no shell or is in another group.
-6. `sudo industry factory create <project>` for each factory, so it knows
-   the App's login and runs its MCP server: create writes `TEHAS_MCP=1` and
+6. `sudo industry factory create <project>` for each factory, so it runs
+   its MCP server: create writes `TEHAS_MCP=1` and
    the factory's key into its `~/.config/tehas/env` and switches
    `tehas-mcp.service` on as the factory's user. Then `sudo industry workshop
    create`.
@@ -1046,10 +1111,9 @@ pattern = 'version = "{version}"'
 ```
 
 Each file must have exactly one line that is the pattern with a version in
-place of `{version}`, or the press is refused and nothing is opened. The workshop's
-App needs "Issues: write", "Pull requests: write" and "Contents: write" on the
-repository: the bump's branch is made as the person, through the App, and the
-tag as the App.
+place of `{version}`, or the press is refused and nothing is opened. The industry's
+app needs the write permissions in its table on the repository: the bump's branch
+is made as the person, through the app, and the tag as the app.
 
 ### Local work through the gateway
 
