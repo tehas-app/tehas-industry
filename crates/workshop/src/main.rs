@@ -600,7 +600,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             s.gate.clone(),
         ],
     };
-    let mut gh = Gh::new(
+    let mut gh = Gh::with_installation(
         workshop.app_id,
         workshop.installation,
         pem.unwrap_or_default(),

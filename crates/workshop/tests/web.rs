@@ -1173,7 +1173,7 @@ const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 /// cookie.
 async fn signed_server() -> (Server, Arc<Auth>, String) {
     let s = server().await;
-    let gh = Arc::new(workshop::github::Gh::new(1, 2, String::new()));
+    let gh = Arc::new(workshop::github::Gh::with_installation(1, 2, String::new()));
     let auth = Arc::new(
         Auth::new(
             Oauth {
@@ -1467,7 +1467,7 @@ async fn a_landing_sign_out_ends_the_frame_session() {
 #[tokio::test]
 async fn without_a_wizard_there_is_no_frame_page_and_no_wizard_route() {
     let s = server().await;
-    let gh = Arc::new(workshop::github::Gh::new(1, 2, String::new()));
+    let gh = Arc::new(workshop::github::Gh::with_installation(1, 2, String::new()));
     let auth = Arc::new(Auth::new(
         Oauth {
             client_id: "Iv1.abc".into(),
@@ -1836,7 +1836,7 @@ async fn the_message_route_stands_outside_the_sign_in_and_nothing_else_does() {
             web: "https://github.com".into(),
             origin: "http://industry.example.org".into(),
         },
-        Arc::new(Gh::new(1, 1, String::new())),
+        Arc::new(Gh::with_installation(1, 1, String::new())),
     )));
     let (status, body) = s.message(Some(KEY), None, "hold #12").await;
     assert_eq!(status, 202);
@@ -1936,7 +1936,7 @@ async fn a_raw_path_that_climbs_or_hides_a_slash_is_400_before_any_route() {
 #[tokio::test]
 async fn serves_needs_the_wizard_s_key_and_names_what_is_served() {
     let s = server().await;
-    let gh = Arc::new(workshop::github::Gh::new(1, 2, String::new()));
+    let gh = Arc::new(workshop::github::Gh::with_installation(1, 2, String::new()));
     let auth = Arc::new(Auth::new(
         Oauth {
             client_id: "Iv1.abc".into(),
@@ -2174,7 +2174,7 @@ async fn framed(wizard_on: bool) -> Framed {
         ),
     ])));
     let (url, rest) = rest_github(Arc::clone(&labels)).await;
-    let gh = Arc::new(workshop::github::Gh::new(1, 2, String::new()).with_api(&url));
+    let gh = Arc::new(workshop::github::Gh::with_installation(1, 2, String::new()).with_api(&url));
     let auth = Arc::new(Auth::new(
         Oauth {
             client_id: "Iv1.abc".into(),

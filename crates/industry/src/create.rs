@@ -2573,7 +2573,7 @@ pub fn install<R: Runner>(
                 let key = work.0.join("minisign.pub");
                 std::fs::write(&key, RELEASE_KEY).map_err(|e| format!("{}: {e}", key.display()))?;
                 let token = match (&app, &app_pem) {
-                    (Some(app), Some(pem)) => Some(crate::github_app::mint(
+                    (Some(app), Some(pem)) => Some(crate::github_app::mint_installation(
                         runner,
                         app.id,
                         app.installation,

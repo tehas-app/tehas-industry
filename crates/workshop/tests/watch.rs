@@ -134,8 +134,8 @@ fn setup_with(script: fake_mcp::Script, closed: Option<Vec<Value>>) -> Setup {
         })
     });
     let gh = Arc::new(match &github {
-        Some(f) => Gh::new(1, 1, FAKE_PEM.to_owned()).with_api(&f.url),
-        None => Gh::new(1, 1, FAKE_PEM.to_owned()),
+        Some(f) => Gh::with_installation(1, 1, FAKE_PEM.to_owned()).with_api(&f.url),
+        None => Gh::with_installation(1, 1, FAKE_PEM.to_owned()),
     });
     let watched = Arc::new(Watched {
         name: FACTORY.into(),
@@ -839,7 +839,7 @@ fn setup_queue(tickets: Tickets, db: Option<PathBuf>) -> Setup {
         next: vec![5, 8],
         ..Default::default()
     });
-    let gh = Arc::new(Gh::new(1, 1, FAKE_PEM.to_owned()).with_api(&github.url));
+    let gh = Arc::new(Gh::with_installation(1, 1, FAKE_PEM.to_owned()).with_api(&github.url));
     let watched = Arc::new(Watched {
         name: FACTORY.into(),
         repo: "acme/acme-web".into(),

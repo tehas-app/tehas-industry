@@ -374,7 +374,7 @@ async fn server_full(
                     web: "https://github.com".into(),
                     origin: "http://industry.example.org".into(),
                 },
-                Arc::new(Gh::new(1, 1, String::new())),
+                Arc::new(Gh::with_installation(1, 1, String::new())),
             )
             .with_factories([FACTORY.to_owned()]),
         ));

@@ -180,7 +180,14 @@ async fn answer(
         .lock()
         .unwrap()
         .push((method.clone(), path.clone(), auth.clone(), body));
-    // The App's own call, with its JWT: an installation token.
+    // The App's own calls, with its JWT: its installation on an owner, then
+    // a token of it.
+    if method == "GET" && path.ends_with("/installation") {
+        if !auth.starts_with("Bearer ey") {
+            return Some(reply(401, json!({"message": "Bad credentials"})));
+        }
+        return Some(reply(200, json!({"id": 2})));
+    }
     if method == "POST" && path == "/app/installations/2/access_tokens" {
         if !auth.starts_with("Bearer ey") {
             return Some(reply(401, json!({"message": "Bad credentials"})));
@@ -303,7 +310,9 @@ async fn rig() -> Rig {
         notify,
         vec![(FACTORY.to_string(), sink)],
     );
-    let ghc = Arc::new(workshop::github::Gh::new(1, 2, APP_KEY.to_owned()).with_api(&gh.url));
+    let ghc = Arc::new(
+        workshop::github::Gh::with_installation(1, 2, APP_KEY.to_owned()).with_api(&gh.url),
+    );
     let auth = Arc::new(Auth::new(
         Oauth {
             client_id: "Iv1.abc".into(),
@@ -540,8 +549,10 @@ async fn the_token_is_asked_read_only_for_the_one_repository() {
             "permissions": {"contents": "read", "issues": "read", "metadata": "read"},
         })
     );
-    // Nothing else was asked of GitHub.
-    assert_eq!(r.gh.calls().len(), 1);
+    // Nothing else was asked of GitHub but the installation on the owner.
+    let calls = r.gh.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls[0].1, "/repos/acme/acme-web/installation");
 }
 
 // --- filing -----------------------------------------------------------------------
