@@ -726,7 +726,13 @@ const Ticket = (() => {
       for (const e of v.logbook) {
         const who = el("span", {}, el("b", { text: e.who }), e.kind === "opened" ? " opened the issue" : "", e.kind && e.kind !== "opened" ? " " : "", e.kind && e.kind !== "opened" ? el("span", { class: "tk-kind", text: e.kind }) : "");
         const at = e.url && GITHUB.test(e.url) ? el("a", { href: e.url, rel: "noreferrer", text: when(e.at) }) : el("span", { text: when(e.at) });
-        list.append(el("li", {}, el("div", { class: "tk-line1" }, who, at), e.text ? el("div", { class: "md tk-md" }, Markdown.render(e.text, { plain: (t) => linked(t, tickets) })) : ""));
+        // A long entry is cut on the server; say so, and where the rest is.
+        const rest = e.more > 0
+          ? el("div", { class: "tk-more" }, e.url && GITHUB.test(e.url)
+            ? el("a", { href: e.url, target: "_blank", rel: "noopener noreferrer", text: e.more + " more characters on GitHub ↗" })
+            : e.more + " more characters on GitHub")
+          : "";
+        list.append(el("li", {}, el("div", { class: "tk-line1" }, who, at), e.text ? el("div", { class: "md tk-md" }, Markdown.render(e.text, { plain: (t) => linked(t, tickets) })) : "", rest));
       }
       return el(
         "section",
