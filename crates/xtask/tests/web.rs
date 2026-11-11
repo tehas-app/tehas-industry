@@ -1,18 +1,82 @@
-//! The workshop's `assets.rs` is the one `cargo xtask web` writes from the
-//! files in `assets/` now: a script changed without the step fails the gate,
-//! and a changed script gets a new name.
+//! Each crate's `assets.rs` is the one `cargo xtask web` writes from the
+//! files now: a script changed without the step fails the gate, and a
+//! changed script gets a new name.
 
 use xtask::root;
-use xtask::web::{HASH_LEN, WORKSHOP_GENERATED, constant, generate, hashed_name, kind, workshop};
+use xtask::web::{
+    File, HASH_LEN, Source, TARGETS, Target, constant, generate, hashed_name, kind, relative,
+    target_files, text,
+};
 
 #[test]
-fn the_generated_file_is_current() {
-    let want = workshop(&root()).unwrap();
-    let have = std::fs::read_to_string(root().join(WORKSHOP_GENERATED)).unwrap();
-    assert!(
-        have == want,
-        "{WORKSHOP_GENERATED} is stale: run cargo xtask web"
+fn the_generated_files_are_current() {
+    for target in &TARGETS {
+        let want = text(&root(), target).unwrap();
+        let have = std::fs::read_to_string(root().join(target.generated)).unwrap();
+        assert!(
+            have == want,
+            "{} is stale: run cargo xtask web",
+            target.generated
+        );
+    }
+}
+
+#[test]
+fn a_shared_file_is_included_from_its_own_crate() {
+    assert_eq!(
+        relative("crates/workshop/src", "crates/workshop/assets"),
+        "../assets"
     );
+    assert_eq!(
+        relative("crates/wizard/src", "crates/workshop/assets"),
+        "../../workshop/assets"
+    );
+    let wizard = TARGETS
+        .iter()
+        .find(|t| t.generated == "crates/wizard/src/assets.rs")
+        .unwrap();
+    let files = target_files(&root(), wizard).unwrap();
+    let kit = files.iter().find(|f| f.name == "kit.js").unwrap();
+    assert_eq!(kit.include, "../../workshop/assets/kit.js");
+    assert!(
+        !files.iter().any(|f| f.name == "chat.js"),
+        "only what it names"
+    );
+    let text = text(&root(), wizard).unwrap();
+    assert!(
+        text.contains(&format!(
+            "pub const KIT_JS: &str = \"/assets/{}\";",
+            hashed_name("kit.js", &kit.bytes)
+        )),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_named_file_that_is_missing_stops_the_step() {
+    let target = Target {
+        generated: "crates/wizard/src/assets.rs",
+        prefix: "/assets/",
+        sources: &[Source {
+            dir: "crates/workshop/assets",
+            only: &["gone.js"],
+        }],
+    };
+    assert!(
+        target_files(&root(), &target)
+            .unwrap_err()
+            .contains("gone.js")
+    );
+}
+
+#[test]
+fn a_prefix_starts_and_ends_with_a_slash() {
+    let files = vec![File::local("kit.js", b"1")];
+    assert!(generate("/", &files).is_ok());
+    assert!(generate("/assets/", &files).is_ok());
+    for bad in ["", "assets/", "/assets"] {
+        assert!(generate(bad, &files).is_err(), "{bad:?}");
+    }
 }
 
 #[test]
@@ -28,9 +92,9 @@ fn a_changed_script_gets_a_new_name() {
     assert_eq!(hash.len(), HASH_LEN);
     assert!(hash.bytes().all(|b| b.is_ascii_hexdigit()), "{hash}");
 
-    let files = |body: &[u8]| vec![("chat.js".to_owned(), body.to_vec())];
-    let a = generate(&files(b"1")).unwrap();
-    let b = generate(&files(b"2")).unwrap();
+    let files = |body: &[u8]| vec![File::local("chat.js", body)];
+    let a = generate("/", &files(b"1")).unwrap();
+    let b = generate("/", &files(b"2")).unwrap();
     assert_ne!(a, b);
     assert!(
         a.contains(&format!(
@@ -54,11 +118,11 @@ fn only_scripts_and_styles_are_named_by_hash() {
         assert_eq!(kind(other), None, "{other}");
     }
     let files = vec![
-        ("chat.html".to_owned(), b"<p>".to_vec()),
-        ("ticket.parts.test.js".to_owned(), b"1".to_vec()),
-        ("theme.css".to_owned(), b"a{}".to_vec()),
+        File::local("chat.html", b"<p>"),
+        File::local("ticket.parts.test.js", b"1"),
+        File::local("theme.css", b"a{}"),
     ];
-    let text = generate(&files).unwrap();
+    let text = generate("/", &files).unwrap();
     assert!(text.contains("THEME_CSS"), "{text}");
     assert!(
         !text.contains("chat.html") && !text.contains("parts"),
@@ -70,21 +134,15 @@ fn only_scripts_and_styles_are_named_by_hash() {
 #[test]
 fn names_that_cannot_be_constants_are_refused() {
     assert_eq!(constant("ticket-page.js"), "TICKET_PAGE_JS");
-    let clash = vec![
-        ("a-b.js".to_owned(), b"1".to_vec()),
-        ("a_b.js".to_owned(), b"2".to_vec()),
-    ];
-    assert!(generate(&clash).unwrap_err().contains("A_B_JS"));
-    let odd = vec![("a b.js".to_owned(), b"1".to_vec())];
-    assert!(generate(&odd).is_err());
+    let clash = vec![File::local("a-b.js", b"1"), File::local("a_b.js", b"2")];
+    assert!(generate("/", &clash).unwrap_err().contains("A_B_JS"));
+    let odd = vec![File::local("a b.js", b"1")];
+    assert!(generate("/", &odd).is_err());
 }
 
 #[test]
 fn the_order_does_not_depend_on_the_folder() {
-    let a = vec![
-        ("kit.js".to_owned(), b"1".to_vec()),
-        ("chat.css".to_owned(), b"2".to_vec()),
-    ];
+    let a = vec![File::local("kit.js", b"1"), File::local("chat.css", b"2")];
     let b: Vec<_> = a.iter().rev().cloned().collect();
-    assert_eq!(generate(&a).unwrap(), generate(&b).unwrap());
+    assert_eq!(generate("/", &a).unwrap(), generate("/", &b).unwrap());
 }

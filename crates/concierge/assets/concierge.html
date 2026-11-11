@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Concierge</title>
-<link rel="stylesheet" href="/assets/theme.css">
-<link rel="stylesheet" href="/assets/concierge.css">
+<link rel="stylesheet" href="{{ crate::assets::THEME_CSS }}">
+<link rel="stylesheet" href="{{ crate::assets::CONCIERGE_CSS }}">
 </head>
 <body data-project="{{ project }}" data-repo="{{ repo }}" data-open="{{ open }}">
 <header class="bar">
@@ -23,7 +23,7 @@
   <textarea id="text" rows="1" aria-label="Your message" placeholder="Ask about an issue, or describe a request"></textarea>
   <button id="send" type="submit">Send</button>
 </form>
-<script src="/assets/kit.js"></script>
-<script src="/assets/concierge.js"></script>
+<script src="{{ crate::assets::KIT_JS }}"></script>
+<script src="{{ crate::assets::CONCIERGE_JS }}"></script>
 </body>
 </html>
