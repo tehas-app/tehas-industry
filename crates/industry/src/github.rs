@@ -1,0 +1,51 @@
+//! GitHub's API as industry asks it from the host: through `github-client`,
+//! the one HTTPS client industry's programs reach GitHub with. The App's JSON
+//! Web Token and the installation token travel only in a request's headers,
+//! never on a command line (AGENTS.md rule 5).
+
+use github_client::{Bytes, Client, Failure, Full, Http, Method};
+
+use crate::create::Runner;
+
+/// The user agent GitHub requires.
+pub const AGENT: &str = "industry";
+
+/// The App `id` with its key `pem`, through `installation`, at the API root
+/// `r` names.
+pub fn app<R: Runner>(r: &R, id: u64, installation: u64, pem: &str) -> Client {
+    Client::new(AGENT, id, installation, pem.to_owned()).with_api(&r.github_api())
+}
+
+/// `work` run to its end from a program that is not async.
+pub fn blocking<T: Send>(
+    work: impl Future<Output = Result<T, String>> + Send,
+) -> Result<T, String> {
+    github_client::blocking(work).unwrap_or_else(|| Err("GitHub could not be asked".to_owned()))
+}
+
+/// A token of the app's installation: to download a release with, or to
+/// clone the settings.
+pub fn mint<R: Runner>(r: &R, id: u64, installation: u64, pem: &str) -> Result<String, String> {
+    let client = app(r, id, installation, pem);
+    blocking(client.token())
+        .map_err(|e| format!("a token of the app's installation {installation}: {e}"))
+}
+
+/// An anonymous GET of `path` under the API root: its status and body. It
+/// carries no credential, so it sees what a stranger sees.
+pub fn get_anonymous<R: Runner>(r: &R, path: &str) -> Result<(u16, Bytes), String> {
+    let url = format!("{}{path}", r.github_api().trim_end_matches('/'));
+    blocking(async {
+        let http = Http::new(AGENT);
+        let req = http
+            .request(Method::GET, &url, "application/vnd.github+json")
+            .body(Full::new(Bytes::new()))
+            .map_err(|_| "the request could not be made".to_owned())?;
+        match http.exchange(req).await {
+            Ok(a) => Ok((a.status, a.body)),
+            Err(Failure::Unreached) => Err("GitHub could not be reached".to_owned()),
+            Err(Failure::BrokeOff) => Err("GitHub's answer could not be read".to_owned()),
+            Err(Failure::Late) => Err("GitHub did not answer in time".to_owned()),
+        }
+    })
+}

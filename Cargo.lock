@@ -700,6 +700,7 @@ dependencies = [
  "futures-util",
  "gateway",
  "github-app",
+ "github-client",
  "millwright",
  "minisign-verify",
  "patrol",
