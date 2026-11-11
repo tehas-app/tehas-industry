@@ -7,7 +7,9 @@
 <link rel="stylesheet" href="{{ crate::assets::THEME_BEESKNEES26_CSS }}">
 <link rel="stylesheet" href="{{ crate::assets::THEME_INDUSTRY_CSS }}">
 <link rel="stylesheet" href="{{ crate::assets::CONCIERGE_CSS }}">
-</head>
+<script type="importmap">{{ crate::web::import_map()|safe }}</script>
+{% for path in crate::assets::CONCIERGE_JS_IMPORTS %}<link rel="modulepreload" href="{{ path }}">
+{% endfor %}</head>
 <body data-project="{{ project }}" data-repo="{{ repo }}" data-open="{{ open }}">
 <header class="bar">
   <h1>{{ project }}</h1>
@@ -24,7 +26,6 @@
   <textarea id="text" rows="1" aria-label="Your message" placeholder="Ask about an issue, or describe a request"></textarea>
   <button id="send" type="submit">Send</button>
 </form>
-<script src="{{ crate::assets::KIT_JS }}"></script>
-<script src="{{ crate::assets::CONCIERGE_JS }}"></script>
+<script type="module" src="{{ crate::assets::CONCIERGE_JS }}"></script>
 </body>
 </html>

@@ -5,9 +5,11 @@
 //
 // Text from GitHub or pi is set with textContent only, so a title or a reply
 // that holds markup is shown as that text.
-"use strict";
 
-const Chat = (() => {
+import { Kit } from "./kit.js";
+import { Swap } from "./swap.js";
+
+export const Chat = (() => {
   const WARNING =
     "Someone else is using this chat. If you take control, you'll both be acting on the same factory, which can be confusing.";
   const VIEWER = /^[A-Za-z0-9_-]{1,64}$/;
@@ -1284,7 +1286,3 @@ if (typeof document !== "undefined") {
     });
   }
 }
-
-// The reading of a report's waits is checked against the Rust that reads the
-// same shape (tests/ask_report.rs), which needs it outside a browser.
-if (typeof module !== "undefined" && module.exports) module.exports = { Chat };

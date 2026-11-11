@@ -1617,6 +1617,7 @@ name = "web-kit"
 version = "0.1.0"
 dependencies = [
  "askama",
+ "base64",
  "bytes",
  "flate2",
  "http-body-util",

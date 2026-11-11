@@ -121,7 +121,15 @@ async fn the_page_is_served_with_its_files_and_no_inline_code() {
     let s = site();
     let page = s.get("/f/acme").await;
     let csp = page.headers["content-security-policy"].to_str().unwrap();
-    assert!(csp.contains("script-src 'self';"), "{csp}");
+    // The one script inside the page is its import map, by its hash alone.
+    let map = wizard::web::import_map();
+    assert!(
+        csp.contains(&format!(
+            "script-src 'self' {};",
+            web_kit::modules::hash_source(&map)
+        )),
+        "{csp}"
+    );
     assert!(csp.contains("style-src 'self';"), "{csp}");
     assert!(csp.contains("connect-src 'self';"), "{csp}");
     assert!(
@@ -130,16 +138,27 @@ async fn the_page_is_served_with_its_files_and_no_inline_code() {
     );
     assert!(!csp.contains("unsafe-inline"), "{csp}");
     let html = &page.text;
-    // Three scripts, the shared helpers and stream reader first, and the
-    // stylesheets, all from here, and nothing inline.
-    assert_eq!(html.matches("<script").count(), 3);
+    // The import map, then the shared helpers and stream reader preloaded,
+    // then the page's module, and the stylesheets, all from here, and no
+    // code inline.
+    assert_eq!(html.matches("<script").count(), 2);
     let scripts = format!(
-        "<script src=\"{}\" defer></script>\n<script src=\"{}\" defer></script>\n<script src=\"{}\" defer></script>",
+        "<script type=\"importmap\">{map}</script>\n\
+         <link rel=\"modulepreload\" href=\"{}\">\n\
+         <link rel=\"modulepreload\" href=\"{}\">\n\
+         <script type=\"module\" src=\"{}\"></script>",
         assets::KIT_JS,
         assets::STREAM_JS,
         assets::WIZARD_JS
     );
     assert!(html.contains(&scripts), "{html}");
+    assert!(
+        map.contains(&format!(
+            "\"/workshop/assets/kit.js\":\"{}\"",
+            assets::KIT_JS
+        )),
+        "{map}"
+    );
     assert!(html.contains(&format!(
         "<link rel=\"stylesheet\" href=\"{}\">",
         assets::WIZARD_CSS
@@ -182,9 +201,10 @@ async fn the_page_is_served_with_its_files_and_no_inline_code() {
             "public, max-age=31536000, immutable"
         );
     }
-    // The page names no file by a fixed name.
+    // The page names no file by a fixed name. (The import map's paths are
+    // what a script asks for, and start elsewhere.)
     for fixed in ["/assets/wizard.js", "/assets/kit.js", "/assets/wizard.css"] {
-        assert!(!html.contains(fixed), "{fixed}");
+        assert!(!html.contains(&format!("\"{fixed}")), "{fixed}");
         assert_eq!(s.get(fixed).await.status, 404, "{fixed}");
     }
     // The script sets no style attribute, which the policy would refuse.

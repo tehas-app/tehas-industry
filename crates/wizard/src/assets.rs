@@ -14,9 +14,9 @@ const JS: &str = "text/javascript; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
 
 /// `kit.js` as the pages name it.
-pub const KIT_JS: &str = "/assets/kit.3aabdf8e.js";
+pub const KIT_JS: &str = "/assets/kit.f86f0e8b.js";
 /// `stream.js` as the pages name it.
-pub const STREAM_JS: &str = "/assets/stream.84ad7c1c.js";
+pub const STREAM_JS: &str = "/assets/stream.9a99cb3b.js";
 /// `theme-beesknees26.css` as the pages name it.
 pub const THEME_BEESKNEES26_CSS: &str = "/assets/theme-beesknees26.05b6513f.css";
 /// `theme-industry.css` as the pages name it.
@@ -24,7 +24,7 @@ pub const THEME_INDUSTRY_CSS: &str = "/assets/theme-industry.e350442f.css";
 /// `wizard.css` as the pages name it.
 pub const WIZARD_CSS: &str = "/assets/wizard.98f0203f.css";
 /// `wizard.js` as the pages name it.
-pub const WIZARD_JS: &str = "/assets/wizard.2053d402.js";
+pub const WIZARD_JS: &str = "/assets/wizard.9bc78446.js";
 
 /// Every file above, for the server.
 pub const FILES: [Asset; 6] = [
@@ -59,3 +59,14 @@ pub const FILES: [Asset; 6] = [
         bytes: include_bytes!("../assets/wizard.js"),
     },
 ];
+
+/// The import map: each path a script imports another by, as a browser
+/// asks for it, and the name that holds the hash of that file.
+pub const IMPORTS: [(&str, &str); 2] = [
+    ("/workshop/assets/kit.js", KIT_JS),
+    ("/workshop/assets/stream.js", STREAM_JS),
+];
+
+/// What `wizard.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const WIZARD_JS_IMPORTS: [&str; 2] = [KIT_JS, STREAM_JS];

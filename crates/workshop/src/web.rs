@@ -578,13 +578,21 @@ const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; i
      font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; \
      form-action 'self'; frame-ancestors 'none'";
 
+/// A page with [`POLICY`], its import map allowed by its hash.
 fn page(body: String) -> Response<Out> {
+    page_under(POLICY, body)
+}
+
+/// A page with `policy`, its import map allowed by its hash. A policy that
+/// cannot be a header leaves the page with [`POLICY`] alone: its map and
+/// its modules do not run then, which is the safe side.
+fn page_under(policy: &str, body: String) -> Response<Out> {
     let tag = tag_of(body.as_bytes());
+    let policy = HeaderValue::from_str(&web_kit::modules::allow_import_map(policy, &body))
+        .unwrap_or(HeaderValue::from_static(POLICY));
     let mut r = full(StatusCode::OK, "text/html; charset=utf-8", body);
-    r.headers_mut().insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(POLICY),
-    );
+    r.headers_mut()
+        .insert(header::CONTENT_SECURITY_POLICY, policy);
     r.headers_mut().insert(header::ETAG, tag);
     r
 }
@@ -2494,16 +2502,14 @@ impl App {
             Ok(x) => x,
             Err(r) => return *r,
         };
-        let Ok(policy) = HeaderValue::from_str(&frame_policy(&dashboard, wizard)) else {
+        let policy = frame_policy(&dashboard, wizard);
+        if HeaderValue::from_str(&policy).is_err() {
             return error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "the page's policy is not a header",
             );
-        };
-        let mut r = page(pages::ticket_frame(&setup.factory, n, wizard));
-        r.headers_mut()
-            .insert(header::CONTENT_SECURITY_POLICY, policy);
-        r
+        }
+        page_under(&policy, pages::ticket_frame(&setup.factory, n, wizard))
     }
 
     fn ticket_page(&self, f: &str, n: &str, login: Option<String>) -> Response<Out> {

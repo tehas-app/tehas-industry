@@ -16,9 +16,9 @@ const CSS: &str = "text/css; charset=utf-8";
 /// `concierge.css` as the pages name it.
 pub const CONCIERGE_CSS: &str = "/assets/concierge.3ec27932.css";
 /// `concierge.js` as the pages name it.
-pub const CONCIERGE_JS: &str = "/assets/concierge.7897f2fb.js";
+pub const CONCIERGE_JS: &str = "/assets/concierge.9ecb5048.js";
 /// `kit.js` as the pages name it.
-pub const KIT_JS: &str = "/assets/kit.3aabdf8e.js";
+pub const KIT_JS: &str = "/assets/kit.f86f0e8b.js";
 /// `theme-beesknees26.css` as the pages name it.
 pub const THEME_BEESKNEES26_CSS: &str = "/assets/theme-beesknees26.05b6513f.css";
 /// `theme-industry.css` as the pages name it.
@@ -52,3 +52,11 @@ pub const FILES: [Asset; 5] = [
         bytes: include_bytes!("../../workshop/assets/theme-industry.css"),
     },
 ];
+
+/// The import map: each path a script imports another by, as a browser
+/// asks for it, and the name that holds the hash of that file.
+pub const IMPORTS: [(&str, &str); 1] = [("/workshop/assets/kit.js", KIT_JS)];
+
+/// What `concierge.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const CONCIERGE_JS_IMPORTS: [&str; 1] = [KIT_JS];

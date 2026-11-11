@@ -133,6 +133,11 @@ fn broken(e: &str) -> Response<Out> {
     )
 }
 
+/// The page's import map ([`web_kit::modules`]).
+pub fn import_map() -> String {
+    web_kit::modules::import_map("", &crate::assets::IMPORTS)
+}
+
 /// The page of one factory, an askama template under `assets/`. Each value
 /// it writes is escaped by `web_kit::Html` (`askama.toml`).
 #[derive(Template)]
@@ -191,7 +196,13 @@ fn page(factory: &str, site: &Site, landing: &str) -> Response<Out> {
         tickets: &tickets,
         issue: &issue,
     };
-    let (Ok(html), Ok(v)) = (page.render(), HeaderValue::from_str(&csp)) else {
+    let Ok(html) = page.render() else {
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the page could not be made",
+        );
+    };
+    let Ok(v) = HeaderValue::from_str(&web_kit::modules::allow_import_map(&csp, &html)) else {
         return error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "the page could not be made",

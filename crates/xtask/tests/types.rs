@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use testing::{TestDir, write_exe};
 use xtask::root;
 use xtask::types::{
-    GLOBALS, OPTIONS, TSC_VAR, TSC_VERSION, args, check, check_targets, choose, find_tsc,
-    parse_version, scripts,
+    OPTIONS, TSC_VAR, TSC_VERSION, args, check, check_targets, choose, find_tsc, parse_version,
+    scripts,
 };
 use xtask::web::{CONCIERGE, TARGETS, WIZARD, WORKSHOP};
 
@@ -55,32 +55,33 @@ fn a_type_error_in_a_script_fails_the_check() {
         return;
     };
     let dir = TestDir::new("xtask-types");
-    let good = dir.join("good.js");
-    std::fs::write(
-        &good,
-        "\"use strict\";\nconst n = Kit.ago(0, 60);\nn.length;\n",
-    )
-    .unwrap();
-    check(
-        &tsc,
-        &root(),
-        &[root().join("crates/workshop/assets/kit.js"), good],
-    )
-    .unwrap();
+    let kit = root().join("crates/workshop/assets/kit.js");
+    let import = format!("import {{ Kit }} from {:?};\n", kit.to_str().unwrap());
+    let script = |name: &str, text: String| {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    };
 
-    let bad = dir.join("bad.js");
-    std::fs::write(
-        &bad,
-        "\"use strict\";\nconst n = Kit.ago(0, 60);\nn.count();\n",
-    )
-    .unwrap();
-    let err = check(
-        &tsc,
-        &root(),
-        &[root().join("crates/workshop/assets/kit.js"), bad],
-    )
-    .unwrap_err();
+    let good = script(
+        "good.js",
+        format!("{import}const n = Kit.ago(0, 60);\nn.length;\n"),
+    );
+    check(&tsc, &root(), &[good]).unwrap();
+
+    let bad = script(
+        "bad.js",
+        format!("{import}const n = Kit.ago(0, 60);\nn.count();\n"),
+    );
+    let err = check(&tsc, &root(), &[bad]).unwrap_err();
     assert!(err.contains("bad.js(3,3): error TS2339"), "{err}");
+
+    // Each script is a module: a name it does not import is unknown, even
+    // when another script checked with it has that name.
+    let other = script("other.js", "const Kit = 1;\nKit;\n".to_owned());
+    let unknown = script("unknown.js", "Kit.ago(0, 60);\n".to_owned());
+    let err = check(&tsc, &root(), &[other, unknown]).unwrap_err();
+    assert!(err.contains("unknown.js(1,1): error TS2304"), "{err}");
 }
 
 #[test]
@@ -117,14 +118,15 @@ fn each_crate_checks_the_scripts_it_serves() {
 }
 
 #[test]
-fn the_arguments_hold_the_options_the_globals_and_the_scripts() {
+fn the_arguments_hold_the_options_and_the_scripts() {
     let scripts = [PathBuf::from("/r/a.js"), PathBuf::from("/r/b.js")];
-    let args = args(Path::new("/r"), &scripts);
+    let args = args(&scripts);
     let args: Vec<&str> = args.iter().map(|a| a.to_str().unwrap()).collect();
     assert_eq!(&args[..OPTIONS.len()], OPTIONS);
-    assert_eq!(args[OPTIONS.len()], format!("/r/{GLOBALS}"));
-    assert_eq!(&args[OPTIONS.len() + 1..], ["/r/a.js", "/r/b.js"]);
-    assert!(root().join(GLOBALS).is_file());
+    assert_eq!(&args[OPTIONS.len()..], ["/r/a.js", "/r/b.js"]);
+    // Every script is a module, so no name leaks from one into another.
+    let force = OPTIONS.iter().position(|o| *o == "--moduleDetection");
+    assert_eq!(force.map(|i| OPTIONS[i + 1]), Some("force"));
 }
 
 #[test]

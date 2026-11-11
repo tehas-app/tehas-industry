@@ -24,9 +24,12 @@
 //
 // The page names its API (`data-api`), so one script serves the chat site
 // and the factory's own site, where it lives under `/host/`.
-"use strict";
 
-const Ticket = (() => {
+import { Kit } from "./kit.js";
+import { Stream } from "./stream.js";
+import { Swap } from "./swap.js";
+
+export const Ticket = (() => {
   // Elements and time-ago come from kit.js, loaded first.
   const { el, ago } = Kit;
 

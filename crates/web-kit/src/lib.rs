@@ -2,10 +2,12 @@
 //! definition: the HTTPS connector, the reply helpers, bearer parsing, the
 //! path segments a server routes on, HTML escaping and the secret file
 //! reader, in [`util`] hex, the constant-time compare, the clock and
-//! random bytes, in [`theme`] the factory's theme, fonts and favicon, and in
-//! [`gzip`] the compressed form of the scripts and styles.
+//! random bytes, in [`theme`] the factory's theme, fonts and favicon, in
+//! [`gzip`] the compressed form of the scripts and styles, and in
+//! [`modules`] the import map of the pages' scripts.
 
 pub mod gzip;
+pub mod modules;
 pub mod theme;
 pub mod util;
 

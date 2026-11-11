@@ -1,9 +1,8 @@
 // The small helpers every page script uses, defined once. The workshop's
-// pages, the ticket wizard and the concierge each serve this file and load
-// it before their own script.
-"use strict";
+// pages, the ticket wizard and the concierge each serve this file, and their
+// scripts import it.
 
-const Kit = (() => {
+export const Kit = (() => {
   // An element built with text only: what GitHub, a model or a person wrote
   // is never read as markup. `props` sets the class, the text, listeners
   // (`on: { click: fn }`) and attributes; a null, undefined or false prop or
@@ -76,5 +75,3 @@ const Kit = (() => {
 
   return { el, linked, ago };
 })();
-
-if (typeof module !== "undefined" && module.exports) module.exports = { Kit };

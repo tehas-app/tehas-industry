@@ -2203,9 +2203,13 @@ async fn the_page_names_its_home_on_each_site() {
         "data-factory=\"acme-web\"",
         "data-issue=\"398\"",
         "data-api=\"/host/api/ticket/398\"",
-        &format!("src=\"/host{TICKET_JS}\""),
-        &format!("src=\"/host{KIT_JS}\""),
-        &format!("src=\"/host{STREAM_JS}\""),
+        &format!("<script type=\"module\" src=\"/host{TICKET_JS}\">"),
+        &format!("<link rel=\"modulepreload\" href=\"/host{KIT_JS}\">"),
+        &format!("<link rel=\"modulepreload\" href=\"/host{STREAM_JS}\">"),
+        // The import map: ticket.js, served under /host/, asks for its
+        // helpers there.
+        &format!("\"/host/kit.js\":\"/host{KIT_JS}\""),
+        &format!("\"/host/swap.js\":\"/host{SWAP_JS}\""),
         &format!("href=\"/host{THEME_BEESKNEES26_CSS}\""),
         &format!("href=\"/host{BUSINESS_CSS}\""),
         &format!("href=\"/host{THEME_INDUSTRY_CSS}\""),
@@ -2230,7 +2234,8 @@ async fn the_page_names_its_home_on_each_site() {
     for want in [
         "data-api=\"/api/acme-web/ticket/398\"",
         &format!("src=\"{TICKET_JS}\""),
-        &format!("src=\"{STREAM_JS}\""),
+        &format!("href=\"{STREAM_JS}\""),
+        &format!("\"/stream.js\":\"{STREAM_JS}\""),
         &format!("href=\"{THEME_BEESKNEES26_CSS}\""),
         "action=\"/auth/signout\"",
     ] {
@@ -2255,15 +2260,20 @@ async fn the_page_reads_its_ticket_from_one_stream_alone() {
     assert!(!js.contains("getReader("), "a stream reader of its own");
     assert_eq!(js.matches("base + \"/events\"").count(), 1);
     assert!(js.contains("Stream.read(r.body, \"\\n\\n\""));
+    // It imports the reader and the shared helpers, and its page preloads
+    // them; the page keeps no copy.
+    assert!(js.contains("import { Stream } from \"./stream.js\";"));
+    assert!(js.contains("import { Kit } from \"./kit.js\";"));
     let page = pages::ticket(MANAGED, 398, None);
-    let stream = page.find(&format!("src=\"{STREAM_JS}\"")).unwrap();
-    assert!(
-        stream < page.find(&format!("src=\"{TICKET_JS}\"")).unwrap(),
-        "{page}"
-    );
-    // The shared helpers come first of all, and the page keeps no copy.
-    let kit = page.find(&format!("src=\"{KIT_JS}\"")).unwrap();
-    assert!(kit < stream, "{page}");
+    for preload in [KIT_JS, STREAM_JS] {
+        let at = page
+            .find(&format!("<link rel=\"modulepreload\" href=\"{preload}\">"))
+            .unwrap_or_else(|| panic!("{preload}: {page}"));
+        assert!(
+            at < page.find(&format!("src=\"{TICKET_JS}\"")).unwrap(),
+            "{page}"
+        );
+    }
     assert!(js.contains("= Kit;") && !js.contains("function el("));
 }
 
