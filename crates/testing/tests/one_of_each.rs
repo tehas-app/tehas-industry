@@ -134,6 +134,24 @@ fn no_test_serves_its_own_fake_github() {
     assert!(copies.is_empty(), "use testing::fake_github: {copies:?}");
 }
 
+/// A test source that keeps answers that hold until another command has run
+/// is a copy of the fake host, the way fleet's was of industry's.
+fn keeps_a_fake_host(text: &str) -> bool {
+    text.lines()
+        .any(|l| l.trim_start().starts_with("until: RefCell<"))
+}
+
+#[test]
+fn no_test_keeps_its_own_fake_host() {
+    let copies: Vec<String> = test_sources()
+        .iter()
+        .filter(|(path, _)| !path.starts_with("crates/testing"))
+        .filter(|(_, text)| keeps_a_fake_host(text))
+        .map(|(path, _)| path.display().to_string())
+        .collect();
+    assert!(copies.is_empty(), "use testing::fake_host: {copies:?}");
+}
+
 #[test]
 fn the_check_sees_a_copy() {
     assert!(declares_a_dir("struct Dir(PathBuf);"));
@@ -157,6 +175,12 @@ fn the_check_sees_a_copy() {
     ));
     assert!(serves_a_fake_github(
         "if path.ends_with(\"/access_tokens\") {}\n.serve_connection(io, service)"
+    ));
+    assert!(keeps_a_fake_host(
+        "pub struct Host {\n    until: RefCell<Vec<(String, String, i32, String)>>,\n}"
+    ));
+    assert!(!keeps_a_fake_host(
+        "h.until(\"git push\", \"git ls-remote\", 0, \"\");"
     ));
     assert!(!serves_a_fake_github(
         "assert_eq!(asked, \"POST /app/installations/1/access_tokens\");"
