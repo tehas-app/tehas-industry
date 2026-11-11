@@ -11,7 +11,7 @@ use std::process::Output;
 use millwright::merge::{self, Change, ChangeTime, State, changes, line, query};
 use serde_json::{Value, json};
 use testing::TestDir;
-use testing::fake_http::Server;
+use testing::fake_http::Fake;
 
 /// The clock the rule is asked about. `NOW` is a fixed date so the window and
 /// the ages read as the numbers the pass names; the fixtures that compare a
@@ -575,7 +575,7 @@ fn the_read_keeps_what_github_says_a_draft_is() {
 
 struct Stub {
     dir: TestDir,
-    fake: Server,
+    fake: Fake,
 }
 
 fn stub(name: &str, graphql: Option<&Value>) -> Stub {

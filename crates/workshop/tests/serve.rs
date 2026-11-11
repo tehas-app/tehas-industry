@@ -14,9 +14,8 @@ use serde_json::{Value, json};
 use testing::{TestDir, free_port, write_exe};
 use tokio::net::TcpStream;
 
-mod fake_github;
-#[path = "../../mcp/tests/fake/mod.rs"]
-mod fake_mcp;
+use testing::fake_github;
+use testing::fake_mcp;
 
 const GATEWAY_KEY: &str = "gw-key-0123456789abcdef0123456789abcdef";
 const MCP_KEY: &str = "mcp-key-fedcba9876543210fedcba9876543210";

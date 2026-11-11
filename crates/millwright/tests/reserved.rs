@@ -13,7 +13,7 @@ use millwright::reserved::{self, NotDropped, Settings};
 use queue::ticket::hold_comment;
 use serde_json::json;
 use testing::TestDir;
-use testing::fake_http::{Answer, Server};
+use testing::fake_http::{Answer, Fake};
 
 fn script() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/millwright/scripts/reserved")
@@ -23,7 +23,7 @@ fn script() -> PathBuf {
 /// in the folder's `api`.
 struct Factory {
     dir: TestDir,
-    _fake: Server,
+    _fake: Fake,
 }
 
 impl std::ops::Deref for Factory {
@@ -62,7 +62,7 @@ fn factory() -> Factory {
     // issue from held-<n>.json when there is one, else with no comment.
     fake_github::gh_on_path(&dir.join("bin"));
     let d = dir.to_path_buf();
-    let fake = Server::start(move |a| {
+    let fake = testing::fake_http::start_with(move |a| {
         let v: serde_json::Value = serde_json::from_str(&a.body).unwrap_or_default();
         let v = &v["variables"];
         let line = format!(

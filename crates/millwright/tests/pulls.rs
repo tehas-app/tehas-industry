@@ -13,7 +13,7 @@ use millwright::pulls::{
 };
 use serde_json::{Value, json};
 use testing::TestDir;
-use testing::fake_http::{Answer, Server};
+use testing::fake_http::{Answer, Fake};
 
 const BOT: &str = "factory-bot[bot]";
 const NEEDS: &str = "needs-human-attention";
@@ -407,7 +407,7 @@ fn answer() -> Value {
 
 struct Stub {
     dir: TestDir,
-    fake: Server,
+    fake: Fake,
 }
 
 fn stub(name: &str, graphql: Option<&Value>) -> Stub {
@@ -466,7 +466,7 @@ fn writes(d: &Stub) -> String {
 /// The reads that are not GraphQL, as `METHOD path`, one per line.
 fn reads(d: &Stub) -> String {
     d.fake
-        .asked()
+        .seen()
         .iter()
         .filter(|a| a.method == "GET")
         .map(|a| format!("{}\n", a.line()))

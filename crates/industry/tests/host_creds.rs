@@ -364,14 +364,14 @@ fn the_deploy_token_travels_only_in_a_sensitive_header() {
     let r = Layers::default()
         .with("industry.env", SHARED)
         .with("acme-web.env", &format!("INDUSTRY_DEPLOY_TOKEN={SECRET}\n"));
-    let fake = testing::fake_http::Server::start(|_| {
+    let fake = testing::fake_http::start_with(|_| {
         testing::fake_http::Answer::new(200, r#"[{"name":"v1.0.0"}]"#)
     });
     let reader = deploy_reader(&r, &host(), "acme-web")
         .unwrap()
         .with_api(&fake.url);
     assert_eq!(reader.tags("acme/web").unwrap(), ["v1.0.0"]);
-    let asked = &fake.asked()[0];
+    let asked = &fake.seen()[0];
     assert!(!asked.path.contains(SECRET), "{}", asked.path);
     assert_eq!(
         asked.header("authorization"),

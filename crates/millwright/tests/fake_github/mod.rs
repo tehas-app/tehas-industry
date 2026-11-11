@@ -9,7 +9,7 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 use testing::TestDir;
-use testing::fake_http::{Answer, Asked, Server};
+use testing::fake_http::{Answer, Fake, Seen};
 
 pub const TOKEN: &str = "gho_not_a_real_token_for_tests";
 
@@ -26,7 +26,7 @@ pub fn gh_on_path(dir: &Path) {
 }
 
 /// `cmd` set to reach `fake` as `gh` in `dir` is logged in.
-pub fn reach<'a>(cmd: &'a mut Command, dir: &Path, fake: &Server) -> &'a mut Command {
+pub fn reach<'a>(cmd: &'a mut Command, dir: &Path, fake: &Fake) -> &'a mut Command {
     cmd.env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
         .env("MW_GITHUB_API", &fake.url)
 }
@@ -41,8 +41,8 @@ pub fn graphql(answer: Option<&Value>) -> Answer {
 }
 
 /// The GraphQL requests, each as its variables and its query.
-pub fn queries(fake: &Server) -> Vec<(Value, String)> {
-    fake.asked()
+pub fn queries(fake: &Fake) -> Vec<(Value, String)> {
+    fake.seen()
         .iter()
         .filter(|a| a.path == "/graphql")
         .map(|a| {
@@ -57,8 +57,8 @@ pub fn queries(fake: &Server) -> Vec<(Value, String)> {
 
 /// Every write: each request but a read and a GraphQL query, as
 /// `METHOD path` and its body, one per line.
-pub fn writes(fake: &Server) -> String {
-    fake.asked()
+pub fn writes(fake: &Fake) -> String {
+    fake.seen()
         .iter()
         .filter(|a| a.method != "GET" && a.path != "/graphql")
         .map(|a| format!("{} {}\n", a.line(), a.body))
@@ -72,6 +72,6 @@ pub fn dir(name: &str) -> TestDir {
     d
 }
 
-pub fn start(answer: impl Fn(&Asked) -> Answer + Send + Sync + 'static) -> Server {
-    Server::start(answer)
+pub fn start(answer: impl Fn(&Seen) -> Answer + Send + Sync + 'static) -> Fake {
+    testing::fake_http::start_with(answer)
 }

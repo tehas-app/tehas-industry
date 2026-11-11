@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use testing::fake_http::{Answer, Asked, Server};
+use testing::fake_http::{Answer, Fake, Seen};
 use testing::{TestDir, write_exe};
 
 const SSH: &str = r#"#!/usr/bin/env bash
@@ -98,7 +98,7 @@ esac
 /// What the binary reads of GitHub itself: the merges query answered from
 /// `gh.merges.json`, or failed with `gh.merges.err`; any other query fails.
 /// Each is logged to `gh.log` as `graphql` and its variables.
-fn github(stub: &Path, a: &Asked) -> Answer {
+fn github(stub: &Path, a: &Seen) -> Answer {
     let v: serde_json::Value = serde_json::from_str(&a.body).unwrap_or_default();
     {
         use std::io::Write;
@@ -128,7 +128,7 @@ const DISK: &str = "disk / 1024 9216 32212254720";
 
 struct F {
     dir: TestDir,
-    fake: Server,
+    fake: Fake,
 }
 
 struct Out {
@@ -161,7 +161,7 @@ impl F {
         let dir = TestDir::new("industry-millwright-factory");
         let stub = dir.to_path_buf();
         let f = F {
-            fake: Server::start(move |a| github(&stub, a)),
+            fake: testing::fake_http::start_with(move |a| github(&stub, a)),
             dir,
         };
         for d in ["home/tehas/logs", "local", "other"] {

@@ -99,7 +99,7 @@ fn blocking_get(url: &str) -> Result<github_client::Answer, Failure> {
 
 #[test]
 fn a_blocking_exchange_works_outside_any_runtime() {
-    let fake = testing::fake_http::Server::start(|_| testing::fake_http::Answer::new(200, "{}"));
+    let fake = testing::fake_http::start_with(|_| testing::fake_http::Answer::new(200, "{}"));
     let a = blocking_get(&format!("{}/user", fake.url)).unwrap();
     assert_eq!((a.status, &a.body[..]), (200, &b"{}"[..]));
     assert_eq!(fake.lines(), "GET /user\n");
@@ -107,7 +107,7 @@ fn a_blocking_exchange_works_outside_any_runtime() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_blocking_exchange_works_inside_a_runtime() {
-    let fake = testing::fake_http::Server::start(|_| testing::fake_http::Answer::new(204, ""));
+    let fake = testing::fake_http::start_with(|_| testing::fake_http::Answer::new(204, ""));
     for _ in 0..2 {
         assert_eq!(blocking_get(&fake.url).unwrap().status, 204);
     }

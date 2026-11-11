@@ -41,7 +41,7 @@ web-kit = { path = "../web-kit" }
 
 [dev-dependencies]
 base64 = "0.22"
-testing = { path = "../testing" }
+testing = { path = "../testing", features = ["fakes"] }
 # The clock a drain test pauses and moves on.
 tokio = { version = "1", features = ["test-util"] }
 concierge_service = { package = "concierge", path = "../concierge" }
