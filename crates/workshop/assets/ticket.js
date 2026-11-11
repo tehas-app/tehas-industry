@@ -306,19 +306,20 @@ const Ticket = (() => {
       framed(pane);
       // A form the workshop does not offer now is not there to open.
       if (state.open && !pane.querySelector('[data-form="' + state.open + '"]')) state.open = null;
-      for (const f of pane.querySelectorAll("[data-form]")) f.hidden = f.dataset.form !== state.open;
-      const opening = pane.querySelector(".tk-opening");
+      const forms = /** @type {NodeListOf<HTMLElement>} */ (pane.querySelectorAll("[data-form]"));
+      for (const f of forms) f.hidden = f.dataset.form !== state.open;
+      const opening = /** @type {HTMLElement | null} */ (pane.querySelector(".tk-opening"));
       if (opening) opening.hidden = !state.filed;
-      const empty = pane.querySelector(".tk-empty");
+      const empty = /** @type {HTMLElement | null} */ (pane.querySelector(".tk-empty"));
       if (empty) empty.hidden = state.filed;
-      const box = pane.querySelector(".tk-row textarea");
+      const box = /** @type {HTMLTextAreaElement | null} */ (pane.querySelector(".tk-row textarea"));
       if (box) {
         const asks = state.open === "change" && box.dataset.change ? box.dataset.change : box.dataset.ask;
         box.placeholder = asks;
         box.setAttribute("aria-label", asks);
         box.value = state.draft;
       }
-      const said = pane.querySelector(".tk-said");
+      const said = /** @type {HTMLElement | null} */ (pane.querySelector(".tk-said"));
       if (said) {
         said.textContent = state.said;
         said.hidden = !state.said;
@@ -333,7 +334,7 @@ const Ticket = (() => {
       if (thread && atEnd) thread.scrollTop = thread.scrollHeight;
       if (focused === "TEXTAREA" && box) box.focus();
       const input = state.open && state.open !== "change" ? pane.querySelector('[data-form="' + state.open + '"] input') : null;
-      if (input) input.focus();
+      if (input) /** @type {HTMLInputElement} */ (input).focus();
     }
 
     // A link followed inside the frame would leave its session behind, and

@@ -18,17 +18,17 @@ pub const BUSINESS_CSS: &str = "/business.f1aa6cca.css";
 /// `chat.css` as the pages name it.
 pub const CHAT_CSS: &str = "/chat.82bb2600.css";
 /// `chat.js` as the pages name it.
-pub const CHAT_JS: &str = "/chat.fc3c6009.js";
+pub const CHAT_JS: &str = "/chat.a483357e.js";
 /// `kit.js` as the pages name it.
-pub const KIT_JS: &str = "/kit.25fe751d.js";
+pub const KIT_JS: &str = "/kit.3aabdf8e.js";
 /// `landing.js` as the pages name it.
-pub const LANDING_JS: &str = "/landing.27d3b75a.js";
+pub const LANDING_JS: &str = "/landing.b9ac809d.js";
 /// `milestones.js` as the pages name it.
-pub const MILESTONES_JS: &str = "/milestones.4b3fc8a0.js";
+pub const MILESTONES_JS: &str = "/milestones.bf0e9741.js";
 /// `stream.js` as the pages name it.
 pub const STREAM_JS: &str = "/stream.84ad7c1c.js";
 /// `swap.js` as the pages name it.
-pub const SWAP_JS: &str = "/swap.abb12fdb.js";
+pub const SWAP_JS: &str = "/swap.5f6b9035.js";
 /// `theme-beesknees26.css` as the pages name it.
 pub const THEME_BEESKNEES26_CSS: &str = "/theme-beesknees26.05b6513f.css";
 /// `theme-industry.css` as the pages name it.
@@ -36,7 +36,7 @@ pub const THEME_INDUSTRY_CSS: &str = "/theme-industry.e350442f.css";
 /// `ticket.css` as the pages name it.
 pub const TICKET_CSS: &str = "/ticket.179cb97d.css";
 /// `ticket.js` as the pages name it.
-pub const TICKET_JS: &str = "/ticket.c6f0e043.js";
+pub const TICKET_JS: &str = "/ticket.e178621e.js";
 
 /// Every file above, for the server.
 pub const FILES: [Asset; 12] = [

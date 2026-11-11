@@ -8,6 +8,13 @@ const Kit = (() => {
   // is never read as markup. `props` sets the class, the text, listeners
   // (`on: { click: fn }`) and attributes; a null, undefined or false prop or
   // kid is left out, and arrays of kids are flattened.
+  /**
+   * @template {keyof HTMLElementTagNameMap} K
+   * @param {K} tag
+   * @param {Record<string, any> | null} [props]
+   * @param {...(Node | string | null | undefined | false | (Node | string | null | undefined | false)[])} kids
+   * @returns {HTMLElementTagNameMap[K]}
+   */
   function el(tag, props, ...kids) {
     const e = document.createElement(tag);
     for (const [k, v] of Object.entries(props || {})) {
@@ -27,8 +34,13 @@ const Kit = (() => {
   const AFTER = /[\p{L}\p{N}_/#-]/u;
 
   // `text` as text nodes, with each #N of it the node `link(n, "#N")` makes.
-  function linked(text, link) {
-    text = String(text);
+  /**
+   * @param {unknown} value
+   * @param {(n: string, label: string) => Node} link
+   * @returns {Node[]}
+   */
+  function linked(value, link) {
+    const text = String(value);
     const out = [];
     let from = 0;
     for (const m of text.matchAll(/#([1-9]\d{0,8})/g)) {
@@ -46,6 +58,11 @@ const Kit = (() => {
 
   // How long ago `at` was, at `now`, both in Unix seconds, as people say it:
   // just now, 5 min ago, 2 h ago, 3 d ago, 3 weeks ago, 4 months ago.
+  /**
+   * @param {number} at
+   * @param {number} now
+   * @returns {string}
+   */
   function ago(at, now) {
     const m = Math.floor(Math.max(0, now - at) / 60);
     if (m < 1) return "just now";

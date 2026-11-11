@@ -4,6 +4,8 @@
 //! `cargo xtask web` writes the `assets.rs` of the workshop, the wizard and
 //! the concierge, naming each script and style by a hash of its bytes;
 //! `cargo xtask web check` fails when one is not the one it would write.
+//! Both then check the scripts' types with the pinned `tsc`, when it is
+//! there.
 
 use std::process::ExitCode;
 
@@ -103,9 +105,18 @@ fn web(check: bool) -> Result<(), String> {
             println!("wrote {}", target.generated);
         }
     }
-    if stale.is_empty() {
-        Ok(())
-    } else {
-        Err(format!("{} stale: run cargo xtask web", stale.join(", ")))
+    if !stale.is_empty() {
+        return Err(format!("{} stale: run cargo xtask web", stale.join(", ")));
     }
+    use xtask::types::{TSC_VAR, TSC_VERSION, check_targets, find_tsc};
+    match find_tsc()? {
+        Some(tsc) => {
+            check_targets(&tsc, &root, &xtask::web::TARGETS)?;
+            println!("the scripts pass the type check (tsc {TSC_VERSION})");
+        }
+        None => println!(
+            "type check skipped: no tsc {TSC_VERSION}; name one in {TSC_VAR} or put it on PATH"
+        ),
+    }
+    Ok(())
 }

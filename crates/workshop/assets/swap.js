@@ -21,7 +21,7 @@ const Swap = (() => {
   // what the server held, never replaces one that is not.
   function part(root, name, markup) {
     const old = root.querySelector('[data-part="' + name + '"]');
-    const fresh = nodes(markup).firstElementChild;
+    const fresh = /** @type {HTMLElement | null} */ (nodes(markup).firstElementChild);
     if (!old || !fresh || fresh.dataset.part !== name) return null;
     if (fresh.hasAttribute("data-partial") && !old.hasAttribute("data-partial")) return null;
     old.replaceWith(fresh);
