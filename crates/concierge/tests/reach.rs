@@ -5,7 +5,8 @@ use testing::fake_http as fake;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+use web_kit::now;
 
 use concierge::config::Config;
 use concierge::gate::{Rounds, Seen, State};
@@ -27,13 +28,6 @@ const FAR: Rounds = Rounds {
     every: 3600,
     soonest: 1,
 };
-
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64
-}
 
 fn status() -> Value {
     json!({

@@ -287,7 +287,11 @@ impl Client {
 
     /// The App's JSON Web Token, now.
     fn jwt(&self) -> Result<String, String> {
-        github_app::jwt(self.app.id, &self.app.pem, github_app::now())
+        github_app::jwt(
+            self.app.id,
+            &self.app.pem,
+            u64::try_from(web_kit::now()).unwrap_or(0),
+        )
     }
 
     /// The token of this client's own work on `repo`: narrowed when it is an
@@ -314,7 +318,7 @@ impl Client {
             owner.to_owned(),
             scope.map(|s| s.json().to_string()).unwrap_or_default(),
         );
-        let now = github_app::now();
+        let now = u64::try_from(web_kit::now()).unwrap_or(0);
         if let Some(t) = self
             .tokens
             .lock()
