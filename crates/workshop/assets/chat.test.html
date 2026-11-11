@@ -21,11 +21,8 @@
 <body>
 <pre id="report"></pre>
 <div id="stage"></div>
-<script src="kit.js"></script>
-<script src="swap.js"></script>
-<script src="chat.js"></script>
-<script>
-"use strict";
+<script type="module">
+import { Chat } from "./chat.js";
 
 // A stand-in for the server: routes answer what a test set, and every
 // request is kept.

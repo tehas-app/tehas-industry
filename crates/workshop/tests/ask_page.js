@@ -5,8 +5,8 @@
 "use strict";
 
 const path = require("path");
-// The page loads kit.js before chat.js; here it is a global the same way.
-global.Kit = require(path.join(__dirname, "..", "assets", "kit.js")).Kit;
+// chat.js is a module; Node loads it with `require` as the page's browser
+// loads it with `import`.
 const { Chat } = require(path.join(__dirname, "..", "assets", "chat.js"));
 
 const C = "choices:";

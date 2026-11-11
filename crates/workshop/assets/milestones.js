@@ -1,7 +1,8 @@
 // The Milestones view: the current and the next milestone side by side, the
 // open epics in neither, and the presses. The server decides what may be
 // pressed; this only draws what it says. Every text goes in by textContent.
-"use strict";
+
+import { Kit } from "./kit.js";
 
 (function () {
   const main = /** @type {HTMLElement | null} */ (document.querySelector("main.milestones"));

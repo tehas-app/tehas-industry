@@ -7,7 +7,9 @@
 // in a frame of its own, and posts it the session when that frame asks, to its
 // exact origin. The session is never in an address, so the person does not
 // sign in twice and nothing outside the two pages sees it.
-"use strict";
+
+import { Kit } from "../../workshop/assets/kit.js";
+import { Stream } from "../../workshop/assets/stream.js";
 
 (function () {
   const root = document.getElementById("wizard");
