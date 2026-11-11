@@ -1,8 +1,6 @@
 //! A fake server on 127.0.0.1: it answers each path what the test gives it,
 //! and keeps every request it saw.
 
-#![allow(dead_code)]
-
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex};

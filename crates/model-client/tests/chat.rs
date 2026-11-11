@@ -1,8 +1,7 @@
 //! The chat client against a fake gateway on 127.0.0.1: what it sends, and
 //! what it makes of the answer.
 
-#[path = "../../concierge/tests/fake/mod.rs"]
-mod fake;
+use testing::fake_http as fake;
 
 use std::time::Duration;
 

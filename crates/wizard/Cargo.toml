@@ -28,7 +28,7 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process"
 web-kit = { path = "../web-kit" }
 
 [dev-dependencies]
-testing = { path = "../testing" }
+testing = { path = "../testing", features = ["fakes"] }
 
 [lints]
 workspace = true
