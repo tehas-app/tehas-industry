@@ -1188,14 +1188,25 @@ async fn a_crash_starts_a_shift_and_no_commit_changes_nothing_else() {
     r.session.input(Input::Admin("die".into()));
     let second = r.log_until("commit-2", |t| !t.is_empty()).await;
     assert_eq!(second.trim(), "none");
+    // The session starts pi before it opens the shift's row, so the fake can
+    // have written commit-2 a moment before the row is there.
     let db = rusqlite::Connection::open(r.dir.path().join("chat.db")).unwrap();
-    let rows: Vec<(Option<i64>, Option<String>)> = db
-        .prepare("SELECT ended, skills FROM shifts ORDER BY id")
-        .unwrap()
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
+    let read = || -> Vec<(Option<i64>, Option<String>)> {
+        db.prepare("SELECT ended, skills FROM shifts ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let mut rows = read();
+    for _ in 0..100 {
+        if rows.len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        rows = read();
+    }
     assert_eq!(
         rows,
         vec![(None, Some(SKILLS_COMMIT.to_string())), (None, None)],
