@@ -3,7 +3,10 @@ use std::os::unix::fs::PermissionsExt;
 use hyper::StatusCode;
 use hyper::header::{self, HeaderMap, HeaderValue};
 use testing::TestDir;
-use web_kit::{bearer, bearer_value, error, escape, group_mode_ok, hex, random_id, same, secret};
+use web_kit::{
+    bearer, bearer_value, error, escape, group_mode_ok, hex, not_found, random_id, same, secret,
+    segments,
+};
 
 #[test]
 fn hex_is_lowercase_pairs() {
@@ -92,4 +95,28 @@ fn group_secrets_may_be_roots_and_640() {
     assert!(group_mode_ok(0o100640, 0));
     assert!(!group_mode_ok(0o100640, 1000));
     assert!(!group_mode_ok(0o100644, 0));
+}
+
+#[test]
+fn not_found_is_plain_text() {
+    let r = not_found();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        r.headers()[header::CONTENT_TYPE],
+        "text/plain; charset=utf-8"
+    );
+}
+
+#[test]
+fn segments_split_after_the_one_leading_slash() {
+    assert_eq!(segments("/"), [""]);
+    assert_eq!(segments("/health"), ["health"]);
+    assert_eq!(segments("/f/acme/lines"), ["f", "acme", "lines"]);
+    // A trailing slash is a route of its own.
+    assert_eq!(segments("/f/"), ["f", ""]);
+    // A second leading slash is not dropped, so `//f/acme` matches no
+    // route that `/f/acme` does.
+    assert_eq!(segments("//f/acme"), ["", "f", "acme"]);
+    // A path the server has already cut, with no slash in front.
+    assert_eq!(segments("ticket/7"), ["ticket", "7"]);
 }
