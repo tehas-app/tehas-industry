@@ -85,8 +85,10 @@ issues already ready, so ready them in order and overlap the next one.
 
 The workshop's queue holds by the same reading on every sync: an issue whose
 paths meet a running or planned issue's, or one it put first, gets no
-`tehas:next`, and the chat says why. That is industry's overlap hold; the
-factory's own `TEHAS_OVERLAP_HOLD` is not needed beside it.
+`tehas:next`, and the chat says why. That is industry's overlap hold. It
+orders and does not gate: until the factory starts only what industry marks,
+a held issue can still start without `tehas:next`, so keep the factory's
+`TEHAS_OVERLAP_HOLD` on.
 
 Every verb runs `industry-millwright factory`, which holds the adapter;
 `scripts/factory` loads the settings and hands over. An industry release
