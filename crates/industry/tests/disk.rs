@@ -1,6 +1,6 @@
 //! `industry disk guard --once` against a fake host (issue #449): what it
-//! reads, what it says for each line, what it records, the two safe actions
-//! it takes when the prune step is on, their bounds, the hold the loop reads
+//! reads, what it says for each line, what it records, the factory's own
+//! cleaner it runs when the prune step is on, its bounds, the hold the loop reads
 //! from each finding, and the pause: the writer's cycle frozen with `tehas
 //! freeze` and thawed with `tehas thaw`. Every answer comes from a string.
 
@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use common::Host;
 use industry::create::Runner;
-use industry::disk::{self, Act, Finding, Frozen, Fs, Hand, Image, Move, Outcome, State, Steps};
+use industry::disk::{self, Act, Finding, Frozen, Fs, Hand, Move, Outcome, State, Steps};
 use settings::{Disk, Settings};
 
 const SOURCE: &str = "/srv/pool";
@@ -21,8 +21,9 @@ const T: i64 = 1_763_000_000;
 
 const PS: &str = "acme-web-issue-12\t2.1GB (virtual 13.6GB)\nacme-web-docs\t12MB (virtual 300MB)\n";
 const STATS: &str = "acme-web-issue-12\t1.2GB / 34.7GB\nacme-web-docs\t3MB / 120MB\n";
-const IMAGES: &str = "tehas/pi-rukas\trelease-v0.24.6\tsha256:aaa\t2026-11-04 10:00:00 +0000 UTC\t11.5GB\n\
-tehas/pi-rukas\trelease-v0.24.5\tsha256:bbb\t2026-11-03 10:00:00 +0000 UTC\t11.5GB\n";
+/// A factory's `tehas api --json` with the cleaner and the freeze.
+const API_CLEAN: &str =
+    r#"{"api": 1, "repo": "acme/web", "features": ["status", "limit", "freeze", "clean"]}"#;
 
 fn settings() -> Settings {
     let factory = |name: &str| {
@@ -108,27 +109,25 @@ fn host(total: u64, free: u64, held: u64) -> Host {
             0,
             &format!(r#"{{"status":"Running","disk":{{"root":{{"usage":{held},"total":0}}}}}}"#),
         );
-        let (ps, stats, images) = if f == "acme-web" {
-            (PS, STATS, IMAGES)
+        let (ps, stats) = if f == "acme-web" {
+            (PS, STATS)
         } else {
-            ("", "", "")
+            ("", "")
         };
         h.answer(&docker(f, "ps"), 0, ps);
-        h.answer(&docker(f, "ps -aq"), 0, "");
         h.answer(&docker(f, "stats"), 0, stats);
-        h.answer(&docker(f, "images"), 0, images);
+        h.answer(&tehas(f, "api --json"), 0, API_CLEAN);
     }
     h
 }
 
-/// The line of one action, as the guard runs it in `factory`'s machine.
-fn action(factory: &str, cmd: &str) -> String {
+/// The factory's cleaner, as the guard runs it in `factory`'s machine.
+fn cleaner(factory: &str) -> String {
     format!(
-        "incus exec {factory} --cwd /home/tehas -- runuser -u tehas -- timeout --kill-after=30s 1500 docker {cmd}"
+        "incus exec {factory} --cwd /home/tehas -- runuser -u tehas -- timeout --kill-after=30s 1500 \
+         env HOME=/home/tehas /home/tehas/tehas/bin/tehasbot clean"
     )
 }
-
-const PRUNE: &str = "builder prune --all --force";
 
 /// A disk of 1000 GiB at `percent` in use: big enough that no floor fires.
 fn at(percent: u64) -> Host {
@@ -473,10 +472,8 @@ fn nothing_is_acted_on() {
         "incus query /1.0/instances/",
         &docker("acme-web", "ps --size"),
         &docker("acme-web", "stats --no-stream"),
-        &docker("acme-web", "images --no-trunc"),
         &docker("acme-docs", "ps --size"),
         &docker("acme-docs", "stats --no-stream"),
-        &docker("acme-docs", "images --no-trunc"),
     ];
     for call in h.calls.borrow().iter().chain(h2.calls.borrow().iter()) {
         assert!(
@@ -554,11 +551,6 @@ fn docker_lines_parse_or_are_refused() {
         ]
     );
     assert!(disk::parse_stats("acme-web-issue-12\tlots\n").is_err());
-    let images = disk::parse_images(IMAGES).unwrap();
-    assert_eq!(images.len(), 2);
-    assert_eq!(images[0].tag, "release-v0.24.6");
-    assert_eq!(images[0].bytes, 11_500_000_000);
-    assert!(disk::parse_images("tehas/sandbox\tv1\n").is_err());
     assert_eq!(disk::parse_ps("").unwrap(), vec![]);
 }
 
@@ -622,7 +614,7 @@ fn the_command_takes_once_and_fails_closed() {
     assert!(!dir.join(disk::FINDING).exists());
 }
 
-/// Each action's bound is the documented one, 1500 s inside the machine and
+/// The cleaner's bound is the documented one, 1500 s inside the machine and
 /// 1800 s on the `incus` call, never the 25 s a question gets: a prune of a
 /// large build cache must not be killed at 25 seconds.
 #[test]
@@ -632,34 +624,22 @@ fn each_action_is_bounded_by_its_documented_constant() {
     assert!(disk::STEP_BOUND > disk::STEP_TIMEOUT + disk::STEP_KILL_AFTER);
 
     let h = at(80);
-    h.answer(
-        &docker("acme-web", "images"),
-        0,
-        &format!(
-            "{IMAGES}tehas/pi-rukas\trelease-v0.24.4\tsha256:ccc\t2026-11-02 10:00:00 +0000 UTC\t11.5GB\n"
-        ),
-    );
     let s = settings();
     let mut f = disk::read(&h, &s, T, None);
     assert!(disk::act(&h, &s, &mut f), "{:#?}", f.lines);
     let bounds = h.bounds.borrow();
     let acts: Vec<&(String, Duration)> = bounds.iter().collect();
-    // Two prunes and one removal, each at the step bound.
-    assert_eq!(acts.len(), 3, "{acts:#?}");
+    // One run of the cleaner in each factory, each at the step bound.
+    assert_eq!(acts.len(), 2, "{acts:#?}");
     for (line, bound) in acts {
         assert_eq!(*bound, disk::STEP_BOUND, "{line}");
-        assert_ne!(*bound, Duration::from_secs(25), "{line}");
         assert!(
-            line.contains(" timeout --kill-after=30s 1500 docker "),
+            line.contains(" timeout --kill-after=30s 1500 env "),
             "{line}"
         );
     }
-    assert!(h.ran(&action("acme-web", PRUNE)));
-    assert!(h.ran(&action("acme-docs", PRUNE)));
-    assert!(h.ran(&action(
-        "acme-web",
-        "image rm tehas/pi-rukas:release-v0.24.4"
-    )));
+    assert!(h.ran(&cleaner("acme-web")));
+    assert!(h.ran(&cleaner("acme-docs")));
 }
 
 /// The bound given reaches the child: a command past it is ended at it, not
@@ -681,130 +661,104 @@ fn the_system_runner_keeps_the_bound_it_is_given() {
     assert_eq!(out.stdout, b"done\n");
 }
 
-/// With the prune step on, each factory's build cache is pruned and its
-/// sandbox images are kept to the two newest, and the finding says so.
+/// With the prune step on, each factory runs its own cleaner as its user,
+/// and the finding says what it freed. Industry makes no Docker call of its
+/// own to clean: the only Docker calls are the reads of who writes.
 #[test]
-fn the_prune_step_prunes_and_keeps_two_images() {
+fn the_prune_step_runs_each_factory_s_cleaner() {
     let h = at(80);
     h.answer(
-        &action("acme-web", PRUNE),
+        &cleaner("acme-web"),
         0,
-        "ID\tRECLAIMABLE\nabc\ttrue\nTotal:\t6.4GB\n",
-    );
-    h.answer(
-        &docker("acme-web", "images"),
-        0,
-        &format!(
-            "{IMAGES}tehas/pi-rukas\trelease-v0.24.4\tsha256:ccc\t2026-11-02 10:00:00 +0000 UTC\t11.5GB\n\
-tehas/pi-rukas\trelease-v0.24.3\tsha256:ddd\t2026-11-01 10:00:00 +0000 UTC\t11.5GB\n\
-node\t22\tsha256:eee\t2026-10-01 10:00:00 +0000 UTC\t1GB\n"
-        ),
+        "clean: removed /home/tehas/tehas/tmp/dl/x: download, 5 bytes\nclean: freed 6400000000 bytes\n",
     );
     let s = settings();
     let mut f = disk::read(&h, &s, T, None);
     assert_eq!(f.steps, steps(On, Off, Off));
+    let before = h.calls.borrow().len();
     assert!(disk::act(&h, &s, &mut f), "{:#?}", f.lines);
     assert_eq!(f.acted, Some(T));
-    let web: Vec<_> = f
-        .actions
-        .iter()
-        .filter(|a| a.factory == "acme-web")
-        .collect();
-    assert_eq!(web[0].act, Act::Prune);
-    assert_eq!(web[0].outcome, Outcome::Done("Total:\t6.4GB".to_owned()));
-    assert_eq!(web[1].act, Act::Images);
+    assert_eq!(f.actions.len(), 2, "{:#?}", f.actions);
+    let web = f.actions.iter().find(|a| a.factory == "acme-web").unwrap();
+    assert_eq!(web.act, Act::Clean);
     assert_eq!(
-        web[1].outcome,
-        Outcome::Done(
-            "removed tehas/pi-rukas:release-v0.24.3, tehas/pi-rukas:release-v0.24.4".to_owned()
-        )
+        web.outcome,
+        Outcome::Done("clean: freed 6400000000 bytes".to_owned())
+    );
+    let docs = f.actions.iter().find(|a| a.factory == "acme-docs").unwrap();
+    assert_eq!(
+        docs.outcome,
+        Outcome::Done("the cleaner said nothing".to_owned())
     );
     assert!(
-        said(&f, "acme-web: prune the build cache: done"),
+        said(&f, "acme-web: clean (tehasbot clean): done: clean: freed"),
         "{:#?}",
         f.lines
     );
-    assert!(
-        said(
-            &f,
-            "acme-docs: keep two sandbox images: done: no sandbox image to remove"
-        ),
-        "{:#?}",
-        f.lines
+    let acted: Vec<String> = h.calls.borrow()[before..].to_vec();
+    assert_eq!(
+        acted,
+        vec![
+            tehas("acme-docs", "api --json"),
+            cleaner("acme-docs"),
+            tehas("acme-web", "api --json"),
+            cleaner("acme-web"),
+        ]
     );
-    for kept in ["release-v0.24.6", "release-v0.24.5", "node"] {
-        assert!(
-            !h.calls
-                .borrow()
-                .iter()
-                .any(|c| c.contains("image rm") && c.contains(kept)),
-            "{kept}"
-        );
-    }
-    // No work directory, volume, container, hold or pause.
     for call in h.calls.borrow().iter() {
-        for word in [
-            "volume", "clean", "pause", "limit", "drain", "stop", "kill", "rmi",
-        ] {
+        let words: Vec<&str> = call.split_whitespace().collect();
+        if words.contains(&"docker") {
             assert!(
-                !call.split_whitespace().any(|w| w == word),
-                "{word} in {call}"
+                call.starts_with(&docker("acme-web", "ps --size"))
+                    || call.starts_with(&docker("acme-web", "stats --no-stream"))
+                    || call.starts_with(&docker("acme-docs", "ps --size"))
+                    || call.starts_with(&docker("acme-docs", "stats --no-stream")),
+                "a Docker call that is no read: {call}"
             );
         }
-        assert!(!call.contains("--force") || call.contains(PRUNE), "{call}");
+        for word in [
+            "prune", "rm", "rmi", "image", "volume", "pause", "limit", "drain", "stop", "kill",
+        ] {
+            assert!(!words.contains(&word), "{word} in {call}");
+        }
     }
 }
 
-/// A prune that fails is said, the images of that factory are left alone,
-/// and the other factory, with its own Docker, is still pruned.
+/// A run that fails is said, with the cleaner's last line, and the other
+/// factory, with its own Docker, still cleans.
 #[test]
-fn a_failed_prune_stops_that_factory_s_next_step() {
+fn a_failed_clean_is_said_and_the_next_factory_still_cleans() {
     let h = at(80);
-    h.answer(&action("acme-web", PRUNE), 1, "");
     h.answer(
-        &docker("acme-web", "images"),
-        0,
-        &format!(
-            "{IMAGES}tehas/pi-rukas\trelease-v0.24.4\tsha256:ccc\t2026-11-02 10:00:00 +0000 UTC\t11.5GB\n"
-        ),
+        &cleaner("acme-docs"),
+        1,
+        "clean: warning: step 2 failed\nclean: freed 5 bytes\n",
     );
     let s = settings();
     let mut f = disk::read(&h, &s, T, None);
     assert!(!disk::act(&h, &s, &mut f));
-    let web: Vec<_> = f
-        .actions
-        .iter()
-        .filter(|a| a.factory == "acme-web")
-        .collect();
+    let docs = f.actions.iter().find(|a| a.factory == "acme-docs").unwrap();
     assert!(
-        matches!(&web[0].outcome, Outcome::Failed(l) if l.contains("exit 1")),
-        "{web:?}"
+        matches!(&docs.outcome, Outcome::Failed(l) if l.contains("exit 1") && l.ends_with("clean: freed 5 bytes")),
+        "{docs:?}"
     );
-    assert!(matches!(&web[1].outcome, Outcome::NotRun(_)), "{web:?}");
-    assert!(!h.ran(&docker("acme-web", "ps -aq")));
-    assert!(!h.calls.borrow().iter().any(|c| c.contains("image rm")));
-    assert!(h.ran(&action("acme-docs", PRUNE)));
-    assert!(
-        said(&f, "acme-web: prune the build cache: failed"),
-        "{:#?}",
-        f.lines
-    );
+    assert!(h.ran(&cleaner("acme-web")));
     assert!(
         said(
             &f,
-            "acme-web: keep two sandbox images: not run: the prune before it failed"
+            "acme-docs: clean (tehasbot clean): failed: tehasbot clean: exit 1"
         ),
         "{:#?}",
         f.lines
     );
 }
 
-/// A prune `timeout` ended says it did not finish in its bound.
+/// A run `timeout` ended says it did not finish in its bound.
 #[test]
-fn a_prune_that_outlives_its_bound_says_so() {
+fn a_clean_that_outlives_its_bound_says_so() {
     for code in [124, 137] {
         let h = at(80);
-        h.answer(&action("acme-web", PRUNE), code, "");
+        h.answer(&cleaner("acme-web"), code, "");
         let s = settings();
         let mut f = disk::read(&h, &s, T, None);
         assert!(!disk::act(&h, &s, &mut f));
@@ -812,75 +766,53 @@ fn a_prune_that_outlives_its_bound_says_so() {
     }
 }
 
-/// A removal that fails stops the rest of that factory's removals.
+/// Another run of the cleaner holding its lock, as the factory's own timer
+/// does each hour, changes nothing and is no failure.
 #[test]
-fn a_failed_removal_leaves_the_rest() {
+fn a_cleaner_already_running_is_no_failure() {
     let h = at(80);
-    h.answer(
-        &docker("acme-web", "images"),
-        0,
-        &format!(
-            "{IMAGES}tehas/pi-rukas\trelease-v0.24.4\tsha256:ccc\t2026-11-02 10:00:00 +0000 UTC\t11.5GB\n\
-tehas/pi-rukas\trelease-v0.24.3\tsha256:ddd\t2026-11-01 10:00:00 +0000 UTC\t11.5GB\n"
-        ),
-    );
-    h.answer(
-        &action("acme-web", "image rm tehas/pi-rukas:release-v0.24.3"),
-        1,
-        "",
-    );
+    h.answer(&cleaner("acme-web"), 3, "");
     let s = settings();
     let mut f = disk::read(&h, &s, T, None);
-    assert!(!disk::act(&h, &s, &mut f));
-    assert!(!h.ran(&action(
-        "acme-web",
-        "image rm tehas/pi-rukas:release-v0.24.4"
-    )));
-    assert!(said(&f, "the rest were left"), "{:#?}", f.lines);
+    assert!(disk::act(&h, &s, &mut f), "{:#?}", f.lines);
+    assert!(said(&f, "holds its lock"), "{:#?}", f.lines);
 }
 
-/// What could not be read is not guessed at: images unread, or the
-/// containers' images unread, remove nothing; the prune still runs.
+/// A factory whose tehas does not list `clean` is asked nothing but
+/// `tehas api`, and is said; one whose `tehas api` cannot be read is a
+/// failure and is not cleaned either. Neither stops the other factory.
 #[test]
-fn an_unread_listing_removes_no_image() {
+fn only_a_factory_with_the_cleaner_is_cleaned() {
     let s = settings();
     let h = at(80);
-    h.answer(&docker("acme-web", "images"), 1, "");
+    h.answer(&tehas("acme-web", "api --json"), 0, API_OLD);
     let mut f = disk::read(&h, &s, T, None);
-    assert!(!disk::act(&h, &s, &mut f));
-    assert!(h.ran(&action("acme-web", PRUNE)));
+    assert!(disk::act(&h, &s, &mut f), "{:#?}", f.lines);
+    assert!(!h.ran(&cleaner("acme-web")));
+    assert!(h.ran(&cleaner("acme-docs")));
     assert!(
         said(
             &f,
-            "acme-web: keep two sandbox images: not run: docker images could not be read"
+            r#"acme-web: clean (tehasbot clean): not run: its tehas does not list the feature "clean""#
         ),
         "{:#?}",
         f.lines
     );
 
-    let old = format!(
-        "{IMAGES}tehas/pi-rukas\trelease-v0.24.4\tsha256:ccc\t2026-11-02 10:00:00 +0000 UTC\t11.5GB\n"
-    );
     let h = at(80);
-    h.answer(&docker("acme-web", "images"), 0, &old);
-    h.answer(&docker("acme-web", "ps -aq"), 1, "");
+    h.answer(&tehas("acme-web", "api --json"), 1, "");
     let mut f = disk::read(&h, &s, T, None);
     assert!(!disk::act(&h, &s, &mut f));
-    assert!(!h.calls.borrow().iter().any(|c| c.contains("image rm")));
+    assert!(!h.ran(&cleaner("acme-web")));
+    assert!(h.ran(&cleaner("acme-docs")));
     assert!(
-        said(&f, "which images its containers use"),
+        said(
+            &f,
+            "acme-web: clean (tehasbot clean): failed: tehas api --json"
+        ),
         "{:#?}",
         f.lines
     );
-
-    // A container made from the old image keeps it.
-    let h = at(80);
-    h.answer(&docker("acme-web", "images"), 0, &old);
-    h.answer(&docker("acme-web", "ps -aq"), 0, "c1\n");
-    h.answer(&docker("acme-web", "inspect"), 0, "sha256:ccc\n");
-    let mut f = disk::read(&h, &s, T, None);
-    assert!(disk::act(&h, &s, &mut f), "{:#?}", f.lines);
-    assert!(!h.calls.borrow().iter().any(|c| c.contains("image rm")));
 }
 
 /// No action on a step that is off or unknown, and none again within the
@@ -913,71 +845,12 @@ fn the_actions_wait_for_the_step_and_the_hour() {
     assert_eq!(next.acted, Some(T));
     assert!(disk::act(&h, &s, &mut next));
     assert!(next.actions.is_empty());
-    assert!(!h.ran(&action("acme-web", PRUNE)));
-}
-
-fn image(tag: &str, id: &str, created: &str) -> Image {
-    Image {
-        repository: disk::SANDBOX.to_owned(),
-        tag: tag.to_owned(),
-        id: id.to_owned(),
-        created: created.to_owned(),
-        bytes: GIB,
-    }
-}
-
-/// Which tags go: the two newest images stay, and so do one a `uid` tag
-/// names and one a container was made from. An image with two tags counts
-/// once, and another repository is never named.
-#[test]
-fn the_two_newest_sandbox_images_and_those_in_use_stay() {
-    let day = |d: u32| format!("2026-11-0{d} 10:00:00 +0000 UTC");
-    let images = vec![
-        image("release-v0.24.6", "sha256:6", &day(6)),
-        image("uid1000", "sha256:6", &day(6)),
-        image("release-v0.24.5", "sha256:5", &day(5)),
-        image("release-v0.24.4", "sha256:4", &day(4)),
-        image("release-v0.24.3", "sha256:3", &day(3)),
-        image("release-v0.24.2", "sha256:2", &day(2)),
-        image("<none>", "sha256:1", &day(1)),
-        Image {
-            repository: "node".to_owned(),
-            ..image("22", "sha256:0", &day(1))
-        },
-    ];
-    assert_eq!(
-        disk::removals(&images, &[]).unwrap(),
-        [
-            "tehas/pi-rukas:release-v0.24.2",
-            "tehas/pi-rukas:release-v0.24.3",
-            "tehas/pi-rukas:release-v0.24.4",
-        ]
-    );
-    assert_eq!(
-        disk::removals(&images, &["sha256:3".to_owned()]).unwrap(),
-        [
-            "tehas/pi-rukas:release-v0.24.2",
-            "tehas/pi-rukas:release-v0.24.4"
-        ]
-    );
-    let mut uid_old = images.clone();
-    uid_old[1] = image("uid1000", "sha256:2", &day(2));
-    assert_eq!(
-        disk::removals(&uid_old, &[]).unwrap(),
-        [
-            "tehas/pi-rukas:release-v0.24.3",
-            "tehas/pi-rukas:release-v0.24.4"
-        ]
-    );
-    assert!(disk::removals(&images[..3], &[]).unwrap().is_empty());
-
-    let mut bad = images.clone();
-    bad[3].created = "yesterday".to_owned();
-    assert!(disk::removals(&bad, &[]).is_err());
+    assert!(!h.ran(&cleaner("acme-web")));
 }
 
 /// The actions are kept in the finding and read back; a finding written
-/// before there were actions still reads.
+/// before there were actions still reads, and so does one a guard before
+/// #828 wrote, with its own prune and image actions and image listings.
 #[test]
 fn the_actions_are_recorded() {
     let h = at(80);
@@ -985,9 +858,25 @@ fn the_actions_are_recorded() {
     let mut f = disk::read(&h, &s, T, None);
     assert!(disk::act(&h, &s, &mut f));
     let text = serde_json::to_string(&f).unwrap();
-    assert!(text.contains(r#""act":"prune""#), "{text}");
+    assert!(text.contains(r#""act":"clean""#), "{text}");
     let back: Finding = serde_json::from_str(&text).unwrap();
     assert_eq!(back, f);
+
+    let mut earlier: serde_json::Value = serde_json::from_str(&text).unwrap();
+    earlier["actions"][0]["act"] = "prune".into();
+    earlier["actions"][1]["act"] = "images".into();
+    earlier["factories"][0]["images"] = serde_json::json!([{"repository": "tehas/pi-rukas",
+        "tag": "release-v0.24.6", "id": "sha256:aaa",
+        "created": "2026-11-04 10:00:00 +0000 UTC", "bytes": 11_500_000_000_u64}]);
+    earlier["factories"][0]["images_read"] = true.into();
+    let back: Finding = serde_json::from_value(earlier).unwrap();
+    assert_eq!(back.actions[0].act, Act::Earlier);
+    assert_eq!(back.actions[1].act, Act::Earlier);
+    assert!(
+        disk::lines(&s.disk, &back)
+            .iter()
+            .any(|l| l.contains("an earlier guard's action"))
+    );
 
     let mut old: serde_json::Value = serde_json::from_str(&text).unwrap();
     let o = old.as_object_mut().unwrap();
