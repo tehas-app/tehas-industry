@@ -1877,6 +1877,7 @@ fn workshop_loads() {
             host_label: None,
             tickets: settings::Tickets::Labels,
             wizard: false,
+            terminal_chat: false,
             senders: Default::default(),
         })
     );
@@ -2018,6 +2019,19 @@ fn workshop_url_refuses_what_is_no_origin_or_not_the_industry_name() {
         );
         refused(&repo, "industry.toml: workshop url");
     }
+}
+
+#[test]
+fn workshop_terminal_chat_is_off_unless_turned_on() {
+    let chat = workshop_repo().load().unwrap().workshop.unwrap();
+    assert!(!chat.terminal_chat);
+    let repo = workshop_repo();
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\nterminal_chat = true\n",
+    );
+    assert!(repo.load().unwrap().workshop.unwrap().terminal_chat);
 }
 
 /// `workshop_repo` with `[workshop] url` and `host_label` set.

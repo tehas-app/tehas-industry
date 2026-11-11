@@ -570,3 +570,11 @@ fn an_https_host_site_reads_its_prefixed_cookie_alone() {
     a.sign_out_at(site, Some(&mine));
     assert!(a.person_at(site, Some(&mine), 1_004).is_none());
 }
+
+#[test]
+fn a_terminal_code_reads_plainly() {
+    use workshop::auth::terminal_code;
+    assert_eq!(terminal_code(&[0, 1, 2, 3, 28, 29, 30, 31]), "ABCD-6789");
+    // Each byte picks one of 32 letters, so every byte value is a letter.
+    assert_eq!(terminal_code(&[32, 255, 64, 96, 0, 0, 0, 0]), "A9AA-AAAA");
+}
