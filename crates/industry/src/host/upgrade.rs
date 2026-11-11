@@ -180,7 +180,7 @@ pub fn run<R: Runner>(
     let dir = settings_phase::settings_dir(l, &a);
     let tokens = creds::read(r, l, &creds::layer(None))?;
     let token = github_token(r, &tokens)?;
-    let env = vec![("GH_TOKEN".to_owned(), token)];
+    let env = vec![("GH_TOKEN".to_owned(), token.clone())];
     // Settings this program cannot read are refused below, after the new
     // release has had its say; here they only mean no skills to compare.
     let skills_changed = settings_phase::load(&dir)
@@ -188,22 +188,8 @@ pub fn run<R: Runner>(
 
     let tag = match wanted {
         Some(t) => t.to_owned(),
-        None => output(
-            r,
-            "the newest release",
-            "gh",
-            &s(&[
-                "release",
-                "view",
-                "-R",
-                release::REPO,
-                "--json",
-                "tagName",
-                "-q",
-                ".tagName",
-            ]),
-            &env,
-        )?,
+        None => crate::github::latest_release(r, release::REPO, Some(&token))
+            .map_err(|e| format!("the newest release: {e}"))?,
     };
     let current = release::version();
     let older = newer(&tag, current)?;
@@ -233,8 +219,6 @@ pub fn run<R: Runner>(
     let work = l.home().join("upgrade");
     let new = work.join("new");
     let bin = l.bin();
-    let mut fetch = super::bootstrap::download(&tag, arch, &work);
-    fetch.env = env.clone();
     let tarball = work.join(release::tarball(&tag, arch));
     run_steps(
         r,
@@ -257,10 +241,19 @@ pub fn run<R: Runner>(
                     new.display().to_string(),
                 ],
             ),
-            fetch,
         ],
         say,
     )?;
+    say(&format!("download {tag} for {arch}"));
+    crate::github::download_release(
+        r,
+        release::REPO,
+        &tag,
+        &release::files(&tag, arch),
+        &work,
+        Some(&token),
+    )
+    .map_err(|e| format!("download {tag} for {arch}: {e}"))?;
     verify(&work, &tag, arch)?;
     run_steps(
         r,
