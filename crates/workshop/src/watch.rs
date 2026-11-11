@@ -218,6 +218,9 @@ pub async fn queue_pass(
         managed,
     };
     let r = github::sync(gh, &f.mcp, &f.repo, &order, &rules).await?;
+    for why in &r.unlabelled {
+        eprintln!("industry-workshop: {}: {why}", f.name);
+    }
     if let Some(login) = managed {
         let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
         if let Err(e) = tickets::record(store, &f.name, &r.tickets, login, at) {

@@ -156,7 +156,7 @@ pub struct Record {
     /// The body of each mint (`null` for an unscoped one) and the
     /// installation it was asked for.
     pub mint_bodies: Vec<(u64, Value)>,
-    /// Label writes, as ("add" | "remove", issue).
+    /// Label writes, as ("add" | "remove" for `tehas:next`, "epic", issue).
     pub writes: Vec<(String, u64)>,
     /// Every request's method and path, query included.
     pub requests: Vec<String>,
@@ -569,11 +569,16 @@ fn respond(
         .and_then(|n| n.parse::<u64>().ok())
         && method == Method::POST
     {
-        if *body != json!({"labels": ["tehas:next"]}) {
+        // `tehas:next` is recorded as "add", an `epic` label as "epic".
+        let kind = if *body == json!({"labels": ["tehas:next"]}) {
+            "add"
+        } else if *body == json!({"labels": ["epic"]}) {
+            "epic"
+        } else {
             return reply(422, json!({"message": "unexpected labels"}));
-        }
-        record.lock().unwrap().writes.push(("add".into(), n));
-        return reply(200, json!([{"name": "tehas:next"}]));
+        };
+        record.lock().unwrap().writes.push((kind.into(), n));
+        return reply(200, body["labels"].clone());
     }
     if let Some(n) = rest
         .strip_prefix("issues/")
