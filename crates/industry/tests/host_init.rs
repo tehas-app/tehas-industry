@@ -37,7 +37,7 @@ fn answers() -> Answers {
     }
 }
 
-const SECRETS: &str = "GH_TOKEN=a\nINDUSTRY_MODEL_TOKEN_MAIN=b\nINDUSTRY_MODEL_TOKEN_BACKUP=c\n\
+const SECRETS: &str = "INDUSTRY_GITHUB_APP_KEY=a\nINDUSTRY_MODEL_TOKEN_MAIN=b\nINDUSTRY_MODEL_TOKEN_BACKUP=c\n\
 INDUSTRY_GATEWAY_KEY_ACME_WEB=0123456789abcdef0123456789abcdef0123\n";
 
 /// The example's main and backup endpoints, each with a token to ask for.
@@ -171,13 +171,13 @@ fn a_secret_the_gateway_does_not_read_does_not_restart_it() {
     h.answer(
         "systemd-creds decrypt",
         0,
-        &SECRETS.replace("GH_TOKEN=a\n", ""),
+        &SECRETS.replace("INDUSTRY_GITHUB_APP_KEY=a\n", ""),
     );
     h.calls.borrow_mut().clear();
     let mut p = Script::default();
     p.hidden.push_back("a-token".to_owned());
     run(&h, &l, None, &mut p, &mut quiet()).unwrap();
-    assert!(h.ran("systemd-creds encrypt"), "GH_TOKEN was written");
+    assert!(h.ran("systemd-creds encrypt"), "the app key was written");
     assert_eq!(h.count("systemctl try-restart"), 0);
 }
 
@@ -344,7 +344,6 @@ fn with_millwright(l: &Layout, factories: &[&str]) -> settings::Settings {
         gives_files: false,
     };
     s.millwright = Some(settings::Millwright {
-        login: "acme-millwright".to_owned(),
         model: "small-model".to_owned(),
         pool: "main".to_owned(),
         tickets: PathBuf::from("tickets"),
@@ -368,23 +367,31 @@ fn check_passes_a_millwright_unit_that_matches_the_settings() {
 }
 
 #[test]
-fn check_reports_millwright_credential_lines_the_settings_do_not_give() {
+fn check_reports_a_millwright_unit_without_a_factory_layer_line() {
+    // The lines stay for this release (the previous release's check wants
+    // them), so the check wants them too and never calls them stale.
     let (_r, l, h) = ready();
     h.answer(
         "systemctl show --property=Result --value industry-millwright.service",
         0,
         "success\n",
     );
-    let s = with_millwright(&l, &["acme-old"]);
+    let s = with_millwright(&l, &["acme-web"]);
+    let path = l.units().join("industry-millwright.service");
+    let have = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        have.contains("LoadCredentialEncrypted=acme-web.env\n"),
+        "{have}"
+    );
+    std::fs::write(
+        &path,
+        have.replace("LoadCredentialEncrypted=acme-web.env\n", ""),
+    )
+    .unwrap();
     let e = check::run(&h, &l, &s, &mut quiet()).unwrap_err();
     assert!(
         e.iter()
             .any(|x| x.contains("lacks LoadCredentialEncrypted=acme-web.env")),
-        "{e:#?}"
-    );
-    assert!(
-        e.iter()
-            .any(|x| x.contains("has LoadCredentialEncrypted=acme-old.env")),
         "{e:#?}"
     );
 }

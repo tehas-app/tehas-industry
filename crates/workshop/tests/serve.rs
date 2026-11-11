@@ -128,9 +128,9 @@ impl Setup {
             "not a real key",
             0o600,
         );
-        write_mode(&s.join("INDUSTRY_WORKSHOP_CLIENT_ID"), "client-id", 0o600);
+        write_mode(&s.join("INDUSTRY_GITHUB_CLIENT_ID"), "client-id", 0o600);
         write_mode(
-            &s.join("INDUSTRY_WORKSHOP_CLIENT_SECRET"),
+            &s.join("INDUSTRY_GITHUB_CLIENT_SECRET"),
             "client-secret",
             0o600,
         );
@@ -169,7 +169,7 @@ impl Setup {
         write_exe(
             &bin.join("pi"),
             &format!(
-                "#!/bin/sh\necho \"$INDUSTRY_WORKSHOP_LISTEN\" >'{log}/listen'\nFAKE_PI_LOG='{log}' exec '{}' \"$@\"\n",
+                "#!/bin/sh\necho \"$INDUSTRY_WORKSHOP_LISTEN\" >'{log}/listen'\necho \"$MW_MILLWRIGHT_LOGIN\" >'{log}/login'\necho \"$MW_FACTORY_LOGIN\" >'{log}/factory-login'\nFAKE_PI_LOG='{log}' exec '{}' \"$@\"\n",
                 fake_pi.display(),
                 log = self.d.path().join("log").display(),
             ),
@@ -541,6 +541,12 @@ async fn serves_a_factory_end_to_end() {
     // pi was told where the server is, and its gh has the App's token.
     let listen = std::fs::read_to_string(s.d.path().join("log/listen")).unwrap();
     assert_eq!(listen.trim(), format!("127.0.0.1:{}", s.port));
+    // Its own login is the App's, as GitHub says who the App is.
+    let login = std::fs::read_to_string(s.d.path().join("log/login")).unwrap();
+    assert_eq!(login.trim(), "acme-industry[bot]");
+    // The factory's bot is the same app.
+    let factory = std::fs::read_to_string(s.d.path().join("log/factory-login")).unwrap();
+    assert_eq!(factory.trim(), "acme-industry[bot]");
     let hosts = std::fs::read_to_string(s.d.path().join("state/gh/hosts.yml")).unwrap();
     assert!(hosts.contains(fake_github::TOKEN));
 }
@@ -775,7 +781,7 @@ async fn without_the_sign_in_s_secrets_or_url_is_78_before_pi_starts() {
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes();
     let secrets = s.secrets();
-    std::fs::remove_file(secrets.join("INDUSTRY_WORKSHOP_CLIENT_SECRET")).unwrap();
+    std::fs::remove_file(secrets.join("INDUSTRY_GITHUB_CLIENT_SECRET")).unwrap();
     let toml = std::fs::read_to_string(s.repo.join("industry.toml")).unwrap();
     std::fs::write(
         s.repo.join("industry.toml"),
@@ -789,9 +795,69 @@ async fn without_the_sign_in_s_secrets_or_url_is_78_before_pi_starts() {
         .unwrap();
     assert_eq!(out.status.code(), Some(78));
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("INDUSTRY_WORKSHOP_CLIENT_SECRET"), "{err}");
+    assert!(err.contains("INDUSTRY_GITHUB_CLIENT_SECRET"), "{err}");
     assert!(err.contains("[workshop] url is needed"), "{err}");
     assert!(!s.d.path().join("log/starts").exists(), "pi was started");
+}
+
+/// The location the sign-in button sends a person to, on a workshop whose
+/// sign-in secrets are the files `names` name.
+async fn signin_location(names: [&str; 2]) -> (String, String) {
+    let gh = fake_github::start(fake_github::Script::default());
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let secrets = s.secrets();
+    for (new, old) in [
+        ("INDUSTRY_GITHUB_CLIENT_ID", names[0]),
+        ("INDUSTRY_GITHUB_CLIENT_SECRET", names[1]),
+    ] {
+        std::fs::rename(secrets.join(new), secrets.join(old)).unwrap();
+    }
+    let mut child = s.command(&secrets, &gh.url).spawn().unwrap();
+    s.up().await;
+    let (status, headers, _) = s
+        .request(
+            "GET",
+            "industry.example.org",
+            "/auth/signin?back=%2F",
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, 303);
+    let to = headers["location"].to_str().unwrap().to_owned();
+    child.kill().await.unwrap();
+    let mut err = String::new();
+    if let Some(mut e) = child.stderr.take() {
+        use tokio::io::AsyncReadExt as _;
+        let _ = e.read_to_string(&mut err).await;
+    }
+    (to, err)
+}
+
+#[tokio::test]
+async fn sign_in_uses_client_secrets() {
+    // The sign-in's secrets are the industry's, under their own names.
+    let (to, err) =
+        signin_location(["INDUSTRY_GITHUB_CLIENT_ID", "INDUSTRY_GITHUB_CLIENT_SECRET"]).await;
+    assert!(to.contains("client_id=client-id"), "{to}");
+    assert!(!err.contains("CLIENT"), "{err}");
+}
+
+#[tokio::test]
+async fn sign_in_reads_the_workshop_s_old_client_names_with_a_warning() {
+    let (to, err) = signin_location([
+        "INDUSTRY_WORKSHOP_CLIENT_ID",
+        "INDUSTRY_WORKSHOP_CLIENT_SECRET",
+    ])
+    .await;
+    assert!(to.contains("client_id=client-id"), "{to}");
+    for old in [
+        "INDUSTRY_WORKSHOP_CLIENT_ID",
+        "INDUSTRY_WORKSHOP_CLIENT_SECRET",
+    ] {
+        assert!(err.contains(&format!("{old} is no longer used")), "{err}");
+    }
 }
 
 #[tokio::test]
@@ -1061,4 +1127,45 @@ async fn sigterm_stops_each_pi_in_order_and_exits_0() {
         log.join("eof-1").exists(),
         "pi was killed, not stopped: its stdin never closed"
     );
+}
+
+/// The settings of `s` with no `[github]`, as a host has them before the
+/// `[github]` pull request is merged.
+fn without_github(s: &Setup) {
+    let toml = s.repo.join("industry.toml");
+    let text = std::fs::read_to_string(&toml)
+        .unwrap()
+        .replace("[github]\napp_id = 123456\n", "");
+    assert!(!text.contains("[github]"));
+    std::fs::write(&toml, text).unwrap();
+}
+
+#[tokio::test]
+async fn without_github_the_old_app_id_beside_the_key_starts_the_workshop() {
+    // The upgrade runs the new workshop before [github] is merged; it finds
+    // the ID as every command does, so it keeps its clone pulled meanwhile.
+    let gh = fake_github::start(fake_github::Script::default());
+    let s = setup("http://127.0.0.1:9/mcp");
+    without_github(&s);
+    s.fakes();
+    let secrets = s.secrets();
+    write_mode(&secrets.join("INDUSTRY_GITHUB_APP_ID"), "123456\n", 0o600);
+    let _child = s.command(&secrets, &gh.url).spawn().unwrap();
+    s.up().await;
+}
+
+#[tokio::test]
+async fn without_github_or_the_old_app_id_is_78_before_pi_starts() {
+    let s = setup("http://127.0.0.1:9/mcp");
+    without_github(&s);
+    s.fakes();
+    let out = s
+        .command(&s.secrets(), "http://127.0.0.1:9")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.status.code(), Some(78));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("has no [github]"), "{err}");
+    assert!(!s.d.path().join("log/starts").exists(), "pi was started");
 }
