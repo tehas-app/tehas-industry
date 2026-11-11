@@ -1497,9 +1497,9 @@ fn workshop_secrets(
     match key {
         Err(e) => problems.push(e),
         Ok(None) => problems.push(missing(settings::GITHUB_APP_KEY)),
-        Ok(Some(b64)) => match github_app::pem_of_base64(&b64)
-            .and_then(|pem| github_app::jwt(app_id, &pem, github_app::now()).map(|_| pem))
-        {
+        Ok(Some(b64)) => match github_app::pem_of_base64(&b64).and_then(|pem| {
+            github_app::jwt(app_id, &pem, u64::try_from(web_kit::now()).unwrap_or(0)).map(|_| pem)
+        }) {
             Ok(pem) => out.push((key_name.to_owned(), pem)),
             Err(_) => problems.push(format!(
                 "{key_name}: not the base64 of the App's .pem file (base64 -w0 key.pem)"
