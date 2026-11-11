@@ -336,10 +336,11 @@ pub fn module_graph(prefix: &str, modules: &[&File]) -> Result<Graph, String> {
         let mut all = std::collections::BTreeSet::new();
         let mut todo: Vec<String> = deps.clone();
         while let Some(dep) = todo.pop() {
-            if dep != constant(name) && all.insert(dep.clone()) {
-                if let Some(more) = by_constant.get(&dep).and_then(|n| direct.get(n)) {
-                    todo.extend(more.iter().cloned());
-                }
+            if dep != constant(name)
+                && all.insert(dep.clone())
+                && let Some(more) = by_constant.get(&dep).and_then(|n| direct.get(n))
+            {
+                todo.extend(more.iter().cloned());
             }
         }
         if !all.is_empty() {
