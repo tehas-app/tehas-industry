@@ -173,12 +173,20 @@ pub fn signin(href: &str) -> String {
 /// styles are named by a hash of their bytes ([`crate::assets`]); the fonts
 /// and the favicon keep their names. The theme, its fonts and the favicon are
 /// the pinned tehas release's ([`web_kit::theme`]), and the theme names its
-/// fonts under `/fonts/`, where this server keeps them.
+/// fonts under `/fonts/`, where this server keeps them. The dashboard's
+/// stylesheet is served as only the rules the pages share with it, the bytes
+/// its name holds the hash of.
 pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     static THEME: std::sync::LazyLock<String> =
         std::sync::LazyLock::new(|| web_kit::theme::theme_at("/fonts/"));
+    static BUSINESS: std::sync::LazyLock<Option<String>> =
+        std::sync::LazyLock::new(|| web_kit::theme::business().ok());
     if path == crate::assets::THEME_BEESKNEES26_CSS {
         return Some(("text/css; charset=utf-8", THEME.as_bytes()));
+    }
+    if path == crate::assets::BUSINESS_CSS {
+        let css = BUSINESS.as_deref()?;
+        return Some(("text/css; charset=utf-8", css.as_bytes()));
     }
     if let Some(a) = crate::assets::FILES.iter().find(|a| a.path == path) {
         return Some((a.kind, a.bytes));
@@ -198,7 +206,8 @@ pub fn hashed(path: &str) -> bool {
 
 /// The files the ticket page loads, the only ones a host site serves: the
 /// chat site's, at the same paths.
-const TICKET_ASSETS: [&str; 8] = [
+const TICKET_ASSETS: [&str; 9] = [
+    crate::assets::BUSINESS_CSS,
     crate::assets::THEME_INDUSTRY_CSS,
     crate::assets::CHAT_CSS,
     crate::assets::TICKET_CSS,

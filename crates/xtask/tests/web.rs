@@ -60,6 +60,7 @@ fn a_named_file_that_is_missing_stops_the_step() {
         sources: &[Source {
             dir: "crates/workshop/assets",
             only: &["gone.js"],
+            pick: &[],
         }],
     };
     assert!(
@@ -207,6 +208,81 @@ fn every_page_wears_the_vendored_theme() {
             files.iter().any(|f| f.name == "theme-industry.css"),
             "{} serves the theme without industry's additions",
             target.generated
+        );
+    }
+}
+
+/// A stylesheet's top-level rules as their selector, spaces made single,
+/// and their declarations.
+fn rules(css: &str) -> Vec<(String, Vec<String>)> {
+    let squeeze = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    web_kit::theme::top_level_rules(css)
+        .unwrap()
+        .into_iter()
+        .map(|rule| {
+            let (head, body) = rule.split_once('{').unwrap();
+            let body = body.trim_end().trim_end_matches('}');
+            let decls = body
+                .split(';')
+                .map(squeeze)
+                .filter(|d| !d.is_empty())
+                .collect();
+            (squeeze(head), decls)
+        })
+        .collect()
+}
+
+/// The workshop's pages take the base, the top bar, the panels and the foot
+/// from the factory's dashboard: no stylesheet of theirs sets again what a
+/// shared rule already sets for the same selector.
+#[test]
+fn no_page_style_repeats_a_dashboard_rule() {
+    let shared = rules(&web_kit::theme::business().unwrap());
+    assert_eq!(shared.len(), web_kit::theme::SHARED.len());
+    let assets = xtask::read_folder(&root().join("crates/workshop/assets")).unwrap();
+    for (path, bytes) in &assets {
+        if !path.ends_with(".css") {
+            continue;
+        }
+        for (selector, decls) in rules(&String::from_utf8_lossy(bytes)) {
+            let Some((_, theirs)) = shared.iter().find(|(s, _)| *s == selector) else {
+                continue;
+            };
+            let again: Vec<&String> = decls.iter().filter(|d| theirs.contains(d)).collect();
+            assert!(
+                again.is_empty(),
+                "crates/workshop/assets/{path}: {selector} sets {again:?} again"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_workshop_serves_only_the_dashboard_rules_it_shares() {
+    let workshop = TARGETS
+        .iter()
+        .find(|t| t.generated == "crates/workshop/src/assets.rs")
+        .unwrap();
+    let files = target_files(&root(), workshop).unwrap();
+    let business = files.iter().find(|f| f.name == "business.css").unwrap();
+    assert!(
+        business
+            .include
+            .ends_with("vendor/tehas/host/fun/business.css"),
+        "{}",
+        business.include
+    );
+    // The name holds the hash of what is served, not of the whole file.
+    assert_eq!(
+        business.bytes,
+        web_kit::theme::business().unwrap().into_bytes()
+    );
+    for other in TARGETS.iter().filter(|t| t.generated != workshop.generated) {
+        let files = target_files(&root(), other).unwrap();
+        assert!(
+            !files.iter().any(|f| f.name == "business.css"),
+            "{}",
+            other.generated
         );
     }
 }

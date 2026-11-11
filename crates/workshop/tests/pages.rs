@@ -15,7 +15,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::achievements;
 use workshop::assets::{
-    CHAT_CSS, CHAT_JS, KIT_JS, LANDING_JS, SWAP_JS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS,
+    BUSINESS_CSS, CHAT_CSS, CHAT_JS, KIT_JS, LANDING_JS, SWAP_JS, THEME_BEESKNEES26_CSS,
+    THEME_INDUSTRY_CSS,
 };
 use workshop::pacer::Input;
 use workshop::pages::{self, Known};
@@ -184,7 +185,8 @@ async fn chat_page_is_served() {
             "<script src=\"{KIT_JS}\"></script>\n<script src=\"{SWAP_JS}\"></script>\n<script src=\"{CHAT_JS}\""
         ),
         format!(
-            "href=\"{THEME_BEESKNEES26_CSS}\">\n<link rel=\"stylesheet\" href=\"{THEME_INDUSTRY_CSS}\">"
+            "href=\"{THEME_BEESKNEES26_CSS}\">\n<link rel=\"stylesheet\" href=\"{BUSINESS_CSS}\">\n\
+             <link rel=\"stylesheet\" href=\"{THEME_INDUSTRY_CSS}\">\n<link rel=\"stylesheet\" href=\"{CHAT_CSS}\">"
         ),
         format!("href=\"{CHAT_CSS}\""),
         "<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">".to_owned(),
@@ -213,6 +215,13 @@ async fn chat_page_is_served() {
         assert_eq!(a.status, 200, "{css}");
         assert!(a.kind.starts_with("text/css"), "{css}: {}", a.kind);
     }
+    // Of the factory dashboard's stylesheet, only the rules the pages share
+    // with it, which is what its name holds the hash of.
+    let business = s.get(BUSINESS_CSS, "chat.example.org").await;
+    assert_eq!(business.cache, "public, max-age=31536000, immutable");
+    assert_eq!(business.text(), web_kit::theme::business().unwrap());
+    assert!(business.text().starts_with("* { box-sizing: border-box; }"));
+    assert!(!business.text().contains(".topbar nav"));
     // The theme is the pinned tehas release's, naming its fonts where this
     // server keeps them, and every font it names is served.
     let theme = s

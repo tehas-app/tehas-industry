@@ -13,8 +13,10 @@ pub struct Asset {
 const JS: &str = "text/javascript; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
 
+/// `business.css` as the pages name it.
+pub const BUSINESS_CSS: &str = "/business.f1aa6cca.css";
 /// `chat.css` as the pages name it.
-pub const CHAT_CSS: &str = "/chat.1af2a3db.css";
+pub const CHAT_CSS: &str = "/chat.82bb2600.css";
 /// `chat.js` as the pages name it.
 pub const CHAT_JS: &str = "/chat.fc3c6009.js";
 /// `kit.js` as the pages name it.
@@ -37,7 +39,12 @@ pub const TICKET_CSS: &str = "/ticket.dfb55f7d.css";
 pub const TICKET_JS: &str = "/ticket.84343dd0.js";
 
 /// Every file above, for the server.
-pub const FILES: [Asset; 11] = [
+pub const FILES: [Asset; 12] = [
+    Asset {
+        path: BUSINESS_CSS,
+        kind: CSS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/business.css"),
+    },
     Asset {
         path: CHAT_CSS,
         kind: CSS,
