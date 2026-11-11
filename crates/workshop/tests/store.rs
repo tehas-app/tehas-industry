@@ -442,3 +442,20 @@ fn a_ticket_keeps_its_hold_only_while_held_and_each_row_once() {
     assert_eq!(kept.get(&7), Some(&(Ticket::Queued, Some(8))));
     assert!(store.tickets("beta").unwrap().is_empty());
 }
+
+#[test]
+fn guard_holds_are_counted_by_factory_and_day_and_survive_a_reopen() {
+    let d = dir();
+    let path = d.path().join("chat.db");
+    let s = open(&path);
+    assert_eq!(s.guard_holds("tehas", "2026-11-04").unwrap(), 0);
+    s.add_guard_hold("tehas", "2026-11-04").unwrap();
+    s.add_guard_hold("tehas", "2026-11-04").unwrap();
+    s.add_guard_hold("tehas", "2026-11-05").unwrap();
+    s.add_guard_hold("lab", "2026-11-04").unwrap();
+    drop(s);
+    let s = open(&path);
+    assert_eq!(s.guard_holds("tehas", "2026-11-04").unwrap(), 2);
+    assert_eq!(s.guard_holds("tehas", "2026-11-05").unwrap(), 1);
+    assert_eq!(s.guard_holds("lab", "2026-11-04").unwrap(), 1);
+}

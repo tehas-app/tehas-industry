@@ -30,6 +30,12 @@ pub struct Setup {
     pub feed: Feed,
 }
 
+/// The UTC day of `at`, in seconds since the epoch, as `YYYY-MM-DD`: the day
+/// the merge guard's holds are counted by.
+pub fn day(at: i64) -> Option<String> {
+    chrono::DateTime::from_timestamp(at, 0).map(|t| t.format("%Y-%m-%d").to_string())
+}
+
 /// The directory under the workshop's `state` the records are kept in.
 pub fn dir(state: &Path) -> PathBuf {
     state.join("line")
@@ -62,14 +68,17 @@ pub async fn keep(
         let Some(s) = setups.get(&p.factory) else {
             continue;
         };
-        let r = app.line_record(
-            &p.factory,
-            p.at,
-            s.fresh_for,
-            s.lanes,
-            p.shift,
-            s.feed.clone(),
-        );
+        let r = queue::line::Record {
+            holds: p.holds,
+            ..app.line_record(
+                &p.factory,
+                p.at,
+                s.fresh_for,
+                s.lanes,
+                p.shift,
+                s.feed.clone(),
+            )
+        };
         if let Err(e) = write(&state, &r) {
             eprintln!("industry-workshop: {}: line record: {e}", p.factory);
         }
