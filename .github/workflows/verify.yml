@@ -9,6 +9,8 @@
 name: verify
 on:
   pull_request:
+    # labeled: adding express-lane starts a run on the speed lane.
+    types: [opened, synchronize, reopened, labeled]
   push:
     branches: [main]
 permissions:
@@ -21,8 +23,12 @@ concurrency:
 jobs:
   verify:
     # The org's own runner: rustup and cargo on its PATH, no sudo. rustup
-    # installs the version rust-toolchain.toml names on the first run.
-    runs-on: [self-hosted, tehas]
+    # installs the version rust-toolchain.toml names on the first run. A pull
+    # request with the label express-lane runs on the speed lane,
+    # [self-hosted, speedlane], the reserved runner tehas's release gate uses.
+    # Adding another label starts no run.
+    if: github.event.action != 'labeled' || github.event.label.name == 'express-lane'
+    runs-on: ${{ contains(github.event.pull_request.labels.*.name, 'express-lane') && fromJSON('["self-hosted", "speedlane"]') || fromJSON('["self-hosted", "tehas"]') }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0

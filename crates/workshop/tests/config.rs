@@ -27,7 +27,6 @@ fn factory_config_from_the_settings() {
         INSTANCE,
         "MW_REPO=acme/acme-web\nMW_RESERVED=\"5 10-11\"\n",
         2,
-        "acme-millwright[bot]",
     )
     .unwrap();
     assert_eq!(c.repo, "acme/acme-web");
@@ -35,11 +34,7 @@ fn factory_config_from_the_settings() {
     assert_eq!(c.reserved, BTreeSet::from([5, 10, 11]));
     assert_eq!(
         c.markers,
-        BTreeSet::from([
-            "alice".to_string(),
-            "bob".to_string(),
-            "acme-millwright[bot]".to_string()
-        ])
+        BTreeSet::from(["alice".to_string(), "bob".to_string(),])
     );
     assert_eq!(c.mcp_url, "http://acme-web.example.org/mcp");
 }
@@ -51,7 +46,6 @@ fn mcp_url_from_millwright_env_wins() {
         INSTANCE,
         "MW_MCP_URL=http://192.0.2.7:8082/mcp\n",
         1,
-        "acme-millwright[bot]",
     )
     .unwrap();
     assert_eq!(c.mcp_url, "http://192.0.2.7:8082/mcp");
@@ -64,7 +58,6 @@ fn factory_config_fails_closed() {
         "TEHAS_ALLOWED_LABELERS=\n",
         "MW_RESERVED=\"x\"\n",
         0,
-        "acme-millwright[bot]",
     )
     .unwrap_err();
     let all = problems.join("\n");
@@ -127,4 +120,71 @@ fn sender_keys_are_read_and_a_missing_or_open_one_stops_the_start() {
     std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
     let keys = sender_keys(&d, &names).unwrap();
     assert_eq!(keys["work-session"], "sender-key-value");
+}
+
+#[test]
+fn the_app_id_is_githubs_else_the_old_secret_beside_the_key() {
+    let d = testing::TestDir::new("chat-app-id");
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let with = settings::load(&example).unwrap();
+    let mut without = with.clone();
+    without.github = None;
+    // [github] wins, whatever the old secret says.
+    std::fs::write(d.join("INDUSTRY_GITHUB_APP_ID"), "42\n").unwrap();
+    std::fs::set_permissions(
+        d.join("INDUSTRY_GITHUB_APP_ID"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    assert_eq!(workshop::config::app_id(&with, &d).unwrap(), 123_456);
+    assert_eq!(workshop::config::app_id(&without, &d).unwrap(), 42);
+    std::fs::write(d.join("INDUSTRY_GITHUB_APP_ID"), "zero\n").unwrap();
+    assert!(workshop::config::app_id(&without, &d).is_err());
+    std::fs::remove_file(d.join("INDUSTRY_GITHUB_APP_ID")).unwrap();
+    assert_eq!(
+        workshop::config::app_id(&without, &d).unwrap_err(),
+        settings::NO_GITHUB
+    );
+    // The key: the new name, else the old one with a warning, else the new
+    // name is what is missing.
+    let mut warned = Vec::new();
+    assert_eq!(
+        workshop::config::app_key_file(&d, |w| warned.push(w.to_owned())),
+        "INDUSTRY_GITHUB_APP_KEY"
+    );
+    std::fs::write(d.join("INDUSTRY_WORKSHOP_APP_KEY"), "k").unwrap();
+    assert_eq!(
+        workshop::config::app_key_file(&d, |w| warned.push(w.to_owned())),
+        "INDUSTRY_WORKSHOP_APP_KEY"
+    );
+    std::fs::write(d.join("INDUSTRY_GITHUB_APP_KEY"), "k").unwrap();
+    assert_eq!(
+        workshop::config::app_key_file(&d, |w| warned.push(w.to_owned())),
+        "INDUSTRY_GITHUB_APP_KEY"
+    );
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(warned[0].starts_with("INDUSTRY_WORKSHOP_APP_KEY is no longer used"));
+}
+
+#[test]
+fn a_github_remote_names_its_repository() {
+    use workshop::github::repo_of_remote;
+    for url in [
+        "https://github.com/acme/industry-settings.git\n",
+        "https://github.com/acme/industry-settings",
+        "git@github.com:acme/industry-settings.git",
+    ] {
+        assert_eq!(
+            repo_of_remote(url).as_deref(),
+            Some("acme/industry-settings"),
+            "{url}"
+        );
+    }
+    for url in [
+        "https://gitlab.com/acme/s.git",
+        "https://github.com/acme",
+        "",
+    ] {
+        assert_eq!(repo_of_remote(url), None, "{url}");
+    }
 }

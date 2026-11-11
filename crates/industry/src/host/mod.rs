@@ -8,6 +8,7 @@ pub mod bootstrap;
 pub mod check;
 pub mod cli;
 pub mod creds;
+pub mod github_setup;
 pub mod init;
 pub mod layout;
 pub mod machine;

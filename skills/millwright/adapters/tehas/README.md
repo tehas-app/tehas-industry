@@ -77,10 +77,18 @@ is in line before taking it). `queued 0` is not a blocked line: there is no
 queue to clear, so the waits on merges give no reason to hold, and `industry
 status` says so by naming no `merges` reason for it.
 
-`factory overlap` reads every backticked path, Out of scope included, and a
-directory matches everything: read the hits against the deliverables' paths.
-A mention does not block a ready; a real shared file does. It compares against
+`factory overlap` reads the body's `[paths: ...]` lists when it has one, and
+every backticked path, Out of scope included, when it has none. A directory
+matches everything under it: read the hits against the deliverables' paths. A
+mention does not block a ready; a real shared file does. It compares against
 issues already ready, so ready them in order and overlap the next one.
+
+The workshop's queue holds by the same reading on every sync: an issue whose
+paths meet a running or planned issue's, or one it put first, gets no
+`tehas:next`, and the chat says why. That is industry's overlap hold. It
+orders and does not gate: until the factory starts only what industry marks,
+a held issue can still start without `tehas:next`, so keep the factory's
+`TEHAS_OVERLAP_HOLD` on.
 
 Every verb runs `industry-millwright factory`, which holds the adapter;
 `scripts/factory` loads the settings and hands over. An industry release

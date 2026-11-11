@@ -426,6 +426,31 @@ fn stuck(f: &Factory) -> String {
     )
 }
 
+/// The first tehas release whose dashboard draws the host bridge's `tokens`
+/// in Performance / Last 10 days (tehas-app/tehas#1797).
+pub const TOKENS_IN_DASHBOARD: (u64, u64, u64) = (0, 25, 7);
+
+/// Whether a factory that reports it runs `installed` draws its token use
+/// on its dashboard. A factory that reports no tag, or one that does not
+/// read as `vX.Y.Z`, does not: its row keeps the link to the page here, so
+/// no factory loses its token view. A pre-release counts as the release
+/// before it.
+pub fn draws_tokens(installed: Option<&str>) -> bool {
+    let Some(tag) = installed.and_then(|t| t.strip_prefix('v')) else {
+        return false;
+    };
+    let (core, pre) = match tag.split_once('-') {
+        Some((core, _)) => (core, true),
+        None => (tag, false),
+    };
+    let parts: Vec<Option<u64>> = core.split('.').map(|n| n.parse().ok()).collect();
+    let [Some(a), Some(b), Some(c)] = parts[..] else {
+        return false;
+    };
+    let v = (a, b, c);
+    v > TOKENS_IN_DASHBOARD || (v == TOKENS_IN_DASHBOARD && !pre)
+}
+
 fn factory_row(f: &Factory, known: &Known, chat: &[String], domain: Option<&str>) -> String {
     let name = f.name.as_str();
     let e = escape(name);
@@ -458,7 +483,22 @@ fn factory_row(f: &Factory, known: &Known, chat: &[String], domain: Option<&str>
         }
     }
     if known.factories.contains(name) {
-        let _ = write!(links, "<a href=\"/factory/{e}\">tokens</a>");
+        // A dashboard that draws token use (tehas-industry#782) is where a
+        // person looks for it. The page here stays: it holds the
+        // achievements, the milestones and a longer token history.
+        match domain.filter(|_| draws_tokens(f.installed.as_deref())) {
+            Some(d) => {
+                let _ = write!(
+                    links,
+                    "<a href=\"//{e}.{}/#period\" target=\"_blank\" rel=\"noopener\">tokens ↗</a>\
+                     <a href=\"/factory/{e}\">details</a>",
+                    escape(d)
+                );
+            }
+            None => {
+                let _ = write!(links, "<a href=\"/factory/{e}\">tokens</a>");
+            }
+        }
     }
     format!(
         "<tr><td data-label=\"Factory\"><b>{e}</b>{problem}</td><td data-label=\"Tag\">{tag}</td>\
