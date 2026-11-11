@@ -393,6 +393,7 @@ name = "fleet"
 version = "0.1.0"
 dependencies = [
  "factory-api",
+ "github-client",
  "industry",
  "regex",
  "ring",

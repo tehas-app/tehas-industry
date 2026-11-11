@@ -49,21 +49,22 @@ pub fn chat(login: Option<&str>) -> String {
 }
 
 /// Where a ticket page is served: on the chat site, `/<factory>/ticket/<n>`,
-/// or on the factory's own site under `/host/` (spec
-/// `docs/specs/2026-11-08-host-bridge.md`). The page names its files, its
+/// on the factory's own site under `/host/`, or at the root of the factory's
+/// host site (spec `docs/specs/2026-11-08-host-bridge.md`). The page names its files, its
 /// API, the base of its in-text `#N` links and its sign-out by where it is,
 /// so one script serves both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TicketHome {
     Chat,
     Factory,
+    Host,
 }
 
 impl TicketHome {
     /// The prefix of the page's files.
     fn assets(self) -> &'static str {
         match self {
-            TicketHome::Chat => "",
+            TicketHome::Chat | TicketHome::Host => "",
             TicketHome::Factory => "/host",
         }
     }
@@ -73,6 +74,7 @@ impl TicketHome {
         match self {
             TicketHome::Chat => format!("/{factory}/ticket/"),
             TicketHome::Factory => "/host/ticket/".to_owned(),
+            TicketHome::Host => "/ticket/".to_owned(),
         }
     }
 
@@ -81,12 +83,13 @@ impl TicketHome {
         match self {
             TicketHome::Chat => format!("/api/{factory}/ticket/{issue}"),
             TicketHome::Factory => format!("/host/api/ticket/{issue}"),
+            TicketHome::Host => format!("/api/ticket/{issue}"),
         }
     }
 
     fn signout(self) -> &'static str {
         match self {
-            TicketHome::Chat => "/auth/signout",
+            TicketHome::Chat | TicketHome::Host => "/auth/signout",
             TicketHome::Factory => "/host/auth/signout",
         }
     }
@@ -222,6 +225,29 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     })
 }
 
+/// The files the ticket page loads, the only ones a host site serves: the
+/// chat site's, at the same paths.
+const TICKET_ASSETS: [&str; 7] = [
+    "/chat.css",
+    "/ticket.css",
+    "/ticket.js",
+    "/kit.js",
+    "/markdown.js",
+    "/stream.js",
+    "/favicon.svg",
+];
+
+/// The ticket page's files as a host site serves them: [`TICKET_ASSETS`],
+/// the theme and its fonts, at the root, as on the chat site.
+pub fn ticket_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
+    let shown =
+        TICKET_ASSETS.contains(&path) || path == "/theme.css" || path.starts_with("/fonts/");
+    if !shown {
+        return None;
+    }
+    asset(path)
+}
+
 /// The ticket page's files as a factory site serves them, under `/host/`:
 /// the same as the chat site's, and only those the page loads. The theme
 /// names its fonts by absolute path, so here it names them under `/host/`,
@@ -234,16 +260,7 @@ pub fn host_asset(path: &str) -> Option<(&'static str, Bytes)> {
     if own == "/theme.css" {
         return Some(("text/css; charset=utf-8", Bytes::from(THEME.as_str())));
     }
-    let shown = matches!(
-        own,
-        "/chat.css"
-            | "/ticket.css"
-            | "/ticket.js"
-            | "/kit.js"
-            | "/markdown.js"
-            | "/stream.js"
-            | "/favicon.svg"
-    ) || own.starts_with("/fonts/");
+    let shown = TICKET_ASSETS.contains(&own) || own.starts_with("/fonts/");
     if !shown {
         return None;
     }

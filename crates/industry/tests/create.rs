@@ -1993,6 +1993,7 @@ fn chat_of(factories: &[&str]) -> settings::Workshop {
         model: "m".to_owned(),
         pool: "main".to_owned(),
         url: None,
+        host_label: None,
         tickets: settings::Tickets::Labels,
         wizard: false,
         senders: Default::default(),

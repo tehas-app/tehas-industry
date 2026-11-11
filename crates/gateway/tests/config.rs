@@ -349,6 +349,7 @@ fn chat_alone_is_a_gateway_caller() {
         model: "m".into(),
         pool: "main".into(),
         url: None,
+        host_label: None,
         tickets: settings::Tickets::Labels,
         wizard: false,
         senders: Default::default(),

@@ -429,3 +429,135 @@ fn a_github_sign_in_s_state_is_no_hand_off() {
             .is_err()
     );
 }
+
+// --- The host site (spec 2026-11-08-host-bridge.md, "The host site") ---------
+
+use workshop::auth::{
+    HOST_COOKIE, HOST_NONCE, clear_host_site_cookie, clear_host_site_nonce, host_names,
+    host_site_cookie, host_site_nonce_cookie,
+};
+
+fn with_host_sites() -> Auth {
+    with_sites().with_host_label(Some("-host".to_owned()))
+}
+
+#[test]
+fn a_host_site_is_a_sibling_of_its_factory_s_site() {
+    let a = with_host_sites();
+    assert!(a.host_sites() && !with_sites().host_sites());
+    assert_eq!(
+        a.host_site("acme-web").as_deref(),
+        Some("http://acme-web-host.tehas")
+    );
+    assert_eq!(a.host_site("acme-api"), None, "not in [workshop]");
+    assert_eq!(with_sites().host_site("acme-web"), None, "no label, none");
+    assert_eq!(a.host_factory("acme-web-host"), Some("acme-web"));
+    for first in [
+        "acme-web",
+        "acme-api-host",
+        "host",
+        "-host",
+        "acme-web-hostx",
+    ] {
+        assert_eq!(a.host_factory(first), None, "{first}");
+    }
+}
+
+#[test]
+fn a_host_site_s_cookies_take_the_host_prefix_on_https() {
+    let id = "a".repeat(64);
+    assert_eq!(
+        host_names("https://acme-web-host.example.org"),
+        (HOST_COOKIE, HOST_NONCE)
+    );
+    assert_eq!(host_names("http://acme-web-host.tehas"), (COOKIE, NONCE));
+    assert_eq!(HOST_COOKIE, "__Host-industry_session");
+    let c = host_site_cookie("https://acme-web-host.example.org", &id);
+    assert!(
+        c.starts_with(&format!(
+            "{HOST_COOKIE}={id}; Path=/; HttpOnly; SameSite=Lax"
+        )) && c.ends_with("; Secure")
+            && !c.contains("Domain"),
+        "{c}"
+    );
+    let n = host_site_nonce_cookie("https://acme-web-host.example.org", "n1");
+    assert!(
+        n.starts_with(&format!("{HOST_NONCE}=n1; Path=/;")) && n.contains("Secure"),
+        "{n}"
+    );
+    let site = "https://acme-web-host.example.org";
+    assert!(clear_host_site_cookie(site).starts_with(&format!("{HOST_COOKIE}=;")));
+    assert!(clear_host_site_nonce(site).contains("Max-Age=0"));
+    let c = host_site_cookie("http://acme-web-host.tehas", &id);
+    assert!(
+        c.starts_with(&format!("{COOKIE}={id}; Path=/;")) && !c.contains("Secure"),
+        "{c}"
+    );
+}
+
+#[test]
+fn with_host_sites_only_a_host_site_and_the_chat_ask_for_a_hand_off() {
+    let a = with_host_sites();
+    for site in ["http://chat.tehas", "http://acme-web-host.tehas"] {
+        assert!(a.ask(site, "/x", 1_000).is_ok(), "{site}");
+    }
+    for site in [
+        "http://acme-web.tehas",
+        "http://acme-api-host.tehas",
+        "https://acme-web-host.tehas",
+        "http://acme-web-host.tehas.evil",
+    ] {
+        assert!(a.ask(site, "/x", 1_000).is_err(), "{site}");
+    }
+}
+
+#[test]
+fn an_https_host_site_reads_its_prefixed_cookie_alone() {
+    let gh = std::sync::Arc::new(workshop::github::Gh::new(1, 2, String::new()));
+    let mut o = oauth();
+    o.origin = "https://industry.example.org".into();
+    let a = Auth::new(o, gh)
+        .with_factories(["acme-web".to_owned()])
+        .with_host_label(Some("-host".to_owned()));
+    let site = "https://acme-web-host.example.org";
+    let landing = a.session_for(janit(), 1_000).unwrap();
+    let asked = a.ask(site, "/ticket/7", 1_000).unwrap();
+    let to = a
+        .pass(
+            state_of(&asked.url),
+            Some(&format!("{COOKIE}={landing}")),
+            1_001,
+        )
+        .unwrap()
+        .unwrap();
+    let code = to
+        .strip_prefix("https://acme-web-host.example.org/auth/take?code=")
+        .unwrap_or_else(|| panic!("{to}"));
+    // The nonce without the prefix, as another name could set it, is none.
+    let plain = format!("{NONCE}={}", asked.nonce);
+    assert!(a.take(site, code, Some(&plain), 1_002).is_err());
+    let asked = a.ask(site, "/ticket/7", 1_000).unwrap();
+    let to = a
+        .pass(
+            state_of(&asked.url),
+            Some(&format!("{COOKIE}={landing}")),
+            1_001,
+        )
+        .unwrap()
+        .unwrap();
+    let code = to.split("code=").nth(1).unwrap();
+    let nonce = format!("{HOST_NONCE}={}", asked.nonce);
+    let (id, back) = a.take(site, code, Some(&nonce), 1_002).unwrap();
+    assert_eq!(back, "/ticket/7");
+    assert!(
+        a.person_at(site, Some(&format!("{COOKIE}={id}")), 1_003)
+            .is_none()
+    );
+    let mine = format!("{HOST_COOKIE}={id}");
+    assert_eq!(
+        a.person_at(site, Some(&mine), 1_003).unwrap().login,
+        "janit"
+    );
+    a.sign_out_at(site, Some(&mine));
+    assert!(a.person_at(site, Some(&mine), 1_004).is_none());
+}
