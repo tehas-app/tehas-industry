@@ -27,15 +27,8 @@ tokio = { version = "1", features = ["macros", "rt", "time"] }
 web-kit = { path = "../web-kit" }
 
 [dev-dependencies]
-# The fakes of GitHub and of a factory's MCP server, shared with the
-# workshop's and the MCP client's tests.
-base64 = "0.22"
-bytes = "1"
-http-body-util = "0.1"
-hyper = { version = "1", features = ["http1", "server"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
-testing = { path = "../testing" }
-tokio = { version = "1", features = ["macros", "net", "rt", "time"] }
+testing = { path = "../testing", features = ["fakes"] }
+tokio = { version = "1", features = ["macros", "rt", "time"] }
 
 [lints]
 workspace = true

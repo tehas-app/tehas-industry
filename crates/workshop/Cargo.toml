@@ -35,7 +35,7 @@ web-kit = { path = "../web-kit" }
 
 [dev-dependencies]
 millwright = { path = "../millwright" }
-testing = { path = "../testing" }
+testing = { path = "../testing", features = ["fakes"] }
 
 [lints]
 workspace = true

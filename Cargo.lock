@@ -300,14 +300,9 @@ dependencies = [
 name = "engineer"
 version = "0.1.0"
 dependencies = [
- "base64",
- "bytes",
  "chrono",
  "github-app",
  "github-client",
- "http-body-util",
- "hyper",
- "hyper-util",
  "mcp",
  "model-client",
  "queue",
@@ -518,13 +513,13 @@ dependencies = [
 name = "github-client"
 version = "0.1.0"
 dependencies = [
- "base64",
  "bytes",
  "github-app",
  "http-body-util",
  "hyper",
  "hyper-util",
  "serde_json",
+ "testing",
  "tokio",
  "web-kit",
 ]
@@ -847,6 +842,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "serde_json",
+ "testing",
  "tokio",
  "web-kit",
 ]
@@ -1276,6 +1272,15 @@ dependencies = [
 [[package]]
 name = "testing"
 version = "0.1.0"
+dependencies = [
+ "base64",
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "thiserror"
