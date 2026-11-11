@@ -24,6 +24,7 @@ fn chat() -> settings::Workshop {
         shift_context_tokens: settings::SHIFT_CONTEXT_TOKENS_DEFAULT,
         model: "qwen3.8-flash-next".to_owned(),
         pool: "main".to_owned(),
+        vision_model: None,
         url: None,
         host_label: None,
         tickets: settings::Tickets::Labels,

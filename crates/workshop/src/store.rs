@@ -133,6 +133,10 @@ pub enum ChatKind {
     /// `queue::ticket::Action`: a button in this person's chat that goes
     /// through the page's own press.
     Propose,
+    /// A file the person attached, read to text, as the JSON of
+    /// `attach::row_text`. Only this person's chat and their assistant
+    /// read it; it never goes to the logbook.
+    File,
 }
 
 impl ChatKind {
@@ -142,6 +146,7 @@ impl ChatKind {
             ChatKind::Press => "press",
             ChatKind::Assistant => "assistant",
             ChatKind::Propose => "propose",
+            ChatKind::File => "file",
         }
     }
 
@@ -151,6 +156,7 @@ impl ChatKind {
             "press" => Some(ChatKind::Press),
             "assistant" => Some(ChatKind::Assistant),
             "propose" => Some(ChatKind::Propose),
+            "file" => Some(ChatKind::File),
             _ => None,
         }
     }

@@ -315,6 +315,9 @@ pub struct App {
     /// The assistant in their chats, once `serve` sets it. Without it the
     /// chats keep messages and answer nothing.
     assistant: OnceLock<Helper>,
+    /// How the ticket chats read an attached image, once `serve` sets it.
+    /// Without it an image is refused; documents are read all the same.
+    images: OnceLock<crate::attach::Images>,
     /// The managed factories' milestones, once `serve` sets them.
     milestones: OnceLock<Milestones>,
     /// The factories' own reads for the progress line, once `serve` sets
@@ -827,6 +830,7 @@ impl App {
             tickets: OnceLock::new(),
             issue_fresh: AtomicI64::new(ISSUE_FRESH),
             assistant: OnceLock::new(),
+            images: OnceLock::new(),
             milestones: OnceLock::new(),
             floor: OnceLock::new(),
             floor_read: Mutex::new(FloorRead::default()),
@@ -861,6 +865,11 @@ impl App {
             busy: Mutex::new(BTreeSet::new()),
             places: tokio::sync::Semaphore::new(ASSISTANT_PLACES),
         });
+    }
+
+    /// How the ticket chats read attached images: a vision model, then OCR.
+    pub fn keep_images(&self, images: crate::attach::Images) {
+        let _ = self.images.set(images);
     }
 
     /// The factories' own reads for the ticket pages' progress line: their
@@ -2773,15 +2782,14 @@ impl App {
         if let Err(r) = self.check_origin(&req) {
             return *r;
         }
-        let body = match read_body(req).await {
+        let body = match read_body_up_to(req, SAY_BODY_MAX).await {
             Ok(b) => b,
             Err(r) => return *r,
         };
-        let text = serde_json::from_slice::<Value>(&body)
-            .ok()
-            .and_then(|v| v["text"].as_str().map(|t| t.trim().to_owned()))
-            .unwrap_or_default();
-        if text.is_empty() {
+        let v = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
+        let text = v["text"].as_str().map(str::trim).unwrap_or("").to_owned();
+        let sent = v["files"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        if text.is_empty() && sent.is_empty() {
             return error(StatusCode::BAD_REQUEST, "the message has no text");
         }
         if text.chars().count() > ticket_chat::SAY_MAX {
@@ -2790,14 +2798,34 @@ impl App {
                 &format!("a message is at most {} characters", ticket_chat::SAY_MAX),
             );
         }
+        if !sent.is_empty() && self.assistant.get().is_none() {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "files are read for the assistant, and it does not answer here",
+            );
+        }
+        let files = match self.read_files(sent).await {
+            Ok(f) => f,
+            Err(e) => return error(StatusCode::BAD_REQUEST, &e),
+        };
         match self.read_issue(t, setup, n, Age::Any).await {
             Ok(Some(_)) => {}
             Ok(None) => return not_found(),
             Err(e) => return error(StatusCode::BAD_GATEWAY, &e),
         }
-        if let Err(e) = self
-            .store
-            .chat_add(f, n, &person.login, now(), ChatKind::Say, &text)
+        let at = now();
+        for file in &files {
+            if let Err(e) = self
+                .store
+                .chat_add(f, n, &person.login, at, ChatKind::File, file)
+            {
+                return error(StatusCode::INTERNAL_SERVER_ERROR, &e);
+            }
+        }
+        if !text.is_empty()
+            && let Err(e) = self
+                .store
+                .chat_add(f, n, &person.login, at, ChatKind::Say, &text)
         {
             return error(StatusCode::INTERNAL_SERVER_ERROR, &e);
         }
@@ -2809,6 +2837,72 @@ impl App {
             Ok(v) => pressed(v),
             Err(r) => *r,
         }
+    }
+
+    /// The files of a message, each read to the text of its chat row, or
+    /// why one cannot be: every file is read before any is kept.
+    async fn read_files(&self, sent: &[Value]) -> Result<Vec<String>, String> {
+        use crate::attach::{self, Format};
+        use base64::Engine as _;
+        if sent.len() > attach::FILES_MAX {
+            return Err(format!(
+                "at most {} files on one message",
+                attach::FILES_MAX
+            ));
+        }
+        let mut total = 0usize;
+        let mut out = Vec::new();
+        for file in sent {
+            let raw_name = file["name"].as_str().unwrap_or("");
+            let Some(name) = attach::clean_name(raw_name) else {
+                return Err("a file has no name".to_owned());
+            };
+            let Some(format) = attach::format_of(&name) else {
+                return Err(format!("{name}: this kind of file is not taken"));
+            };
+            let bytes = file["data"]
+                .as_str()
+                .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())
+                .ok_or_else(|| format!("{name}: the file did not arrive whole"))?;
+            if bytes.len() > attach::FILE_MAX {
+                return Err(format!(
+                    "{name}: a file is at most {} MB",
+                    attach::FILE_MAX >> 20
+                ));
+            }
+            total += bytes.len();
+            if total > attach::FILES_TOTAL {
+                return Err(format!(
+                    "the files of one message are at most {} MB",
+                    attach::FILES_TOTAL >> 20
+                ));
+            }
+            let (text, how) = match format {
+                Format::Image(mime) => {
+                    if !attach::image_matches(mime, &bytes) {
+                        return Err(format!("{name}: is not the image its name says"));
+                    }
+                    let Some(images) = self.images.get() else {
+                        return Err(format!("{name}: images cannot be read here"));
+                    };
+                    images
+                        .read(mime, &bytes)
+                        .await
+                        .map_err(|e| format!("{name}: {e}"))?
+                }
+                _ => {
+                    let read = bytes.clone();
+                    let text =
+                        tokio::task::spawn_blocking(move || attach::read_document(format, &read))
+                            .await
+                            .map_err(|_| format!("{name}: could not be read"))?
+                            .map_err(|e| format!("{name}: {e}"))?;
+                    (text, "read")
+                }
+            };
+            out.push(attach::row_text(&name, format, bytes.len(), how, &text));
+        }
+        Ok(out)
     }
 
     /// Starts the assistant on `login`'s chat about `n`, unless it is
@@ -2830,7 +2924,7 @@ impl App {
     fn newest_say(&self, f: &str, n: u64, login: &str) -> Option<i64> {
         let rows = self.store.chat(f, n, login).ok()?;
         rows.iter()
-            .filter(|r| r.kind == ChatKind::Say)
+            .filter(|r| matches!(r.kind, ChatKind::Say | ChatKind::File))
             .map(|r| r.id)
             .max()
     }
@@ -3967,16 +4061,24 @@ impl App {
 
 /// The body, or the answer when it is too big or cannot be read.
 async fn read_body(req: Request<Incoming>) -> Result<Bytes, Box<Response<Out>>> {
+    read_body_up_to(req, BODY_MAX).await
+}
+
+/// A message of the ticket chat with its files, base64 in JSON: the files'
+/// bytes and a third more, and room for the text.
+const SAY_BODY_MAX: usize = crate::attach::FILES_TOTAL / 3 * 4 + BODY_MAX;
+
+async fn read_body_up_to(req: Request<Incoming>, max: usize) -> Result<Bytes, Box<Response<Out>>> {
     let too_big = || refuse(StatusCode::PAYLOAD_TOO_LARGE, "the request is too big");
     let declared = req
         .headers()
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<usize>().ok());
-    if declared.is_some_and(|n| n > BODY_MAX) {
+    if declared.is_some_and(|n| n > max) {
         return Err(too_big());
     }
-    match Limited::new(req.into_body(), BODY_MAX).collect().await {
+    match Limited::new(req.into_body(), max).collect().await {
         Ok(b) => Ok(b.to_bytes()),
         Err(e) if e.is::<http_body_util::LengthLimitError>() => Err(too_big()),
         Err(_) => Err(refuse(

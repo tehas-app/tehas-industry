@@ -1873,6 +1873,7 @@ fn workshop_loads() {
             shift_context_tokens: 56000,
             model: "qwen3.8-flash-next".to_owned(),
             pool: "main".to_owned(),
+            vision_model: None,
             url: None,
             host_label: None,
             tickets: settings::Tickets::Labels,
@@ -2302,6 +2303,52 @@ fn workshop_keys_are_still_exact() {
         "pass_minutes = 10\nshift_min_minutes = 30\n",
     );
     refused(&repo, "shift_min_minutes");
+}
+
+/// models.json with a model that sees images beside the workshop's.
+const VISION_MODELS: &str = r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"qwen3.8-flash-next","contextWindow":262144},{"id":"seer","input":["text","image"]},{"id":"blind","input":["text"]}]}}}"#;
+
+#[test]
+fn a_vision_model_must_see_images() {
+    let repo = workshop_repo();
+    repo.write("models.json", VISION_MODELS);
+    rewrite_industry(
+        &repo,
+        "pool = \"main\"",
+        "pool = \"main\"\nvision_model = \"seer\"",
+    );
+    let w = repo.load().unwrap().workshop.unwrap();
+    assert_eq!(w.vision_model.as_deref(), Some("seer"));
+
+    rewrite_industry(&repo, "vision_model = \"seer\"", "vision_model = \"blind\"");
+    let problems = repo.load().unwrap_err();
+    assert_eq!(
+        problems,
+        vec!["industry.toml: workshop vision_model \"blind\" has no \"image\" in its input in models.json".to_owned()]
+    );
+
+    rewrite_industry(&repo, "vision_model = \"blind\"", "vision_model = \"gone\"");
+    let problems = repo.load().unwrap_err();
+    assert_eq!(
+        problems,
+        vec![
+            "industry.toml: workshop vision_model \"gone\" is not a model in models.json"
+                .to_owned()
+        ]
+    );
+}
+
+#[test]
+fn a_vision_model_is_optional() {
+    assert_eq!(
+        workshop_repo()
+            .load()
+            .unwrap()
+            .workshop
+            .unwrap()
+            .vision_model,
+        None
+    );
 }
 
 #[test]

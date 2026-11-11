@@ -33,6 +33,14 @@ export const Ticket = (() => {
   // Elements and time-ago come from kit.js, loaded first.
   const { el, ago } = Kit;
 
+  // A file's size in plain units, as the server writes it on a chip.
+  /** @param {number} bytes */
+  function size(bytes) {
+    if (bytes < 1024) return bytes + " B";
+    if (bytes < 1024 * 1024) return Math.ceil(bytes / 1024) + " KB";
+    return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+  }
+
   function when(at) {
     if (typeof at !== "number") return "";
     const d = new Date(at * 1000);
@@ -130,7 +138,7 @@ export const Ticket = (() => {
     // `chat` is the chat part as the server last rendered it, drawn again
     // with the page's state on it; `open` the form the person opened:
     // "hold", "withdraw" or "change".
-    const state = { shown: false, chat: null, show: "chat", open: null, said: "", draft: "", session: null, filed: false, stream: null, statusHidden: readHidden(deps.local), pending: null };
+    const state = { shown: false, chat: null, show: "chat", open: null, said: "", draft: "", session: null, filed: false, stream: null, statusHidden: readHidden(deps.local), pending: null, files: /** @type {File[]} */ ([]) };
     // The page's clock, in seconds; a test may stand in for it.
     const clock = deps.now || (() => Math.floor(Date.now() / 1000));
     const narrow = () => typeof window !== "undefined" && window.matchMedia && window.matchMedia("(max-width: 700px)").matches;
@@ -216,13 +224,29 @@ export const Ticket = (() => {
       });
     }
 
+    // A file's bytes as base64, by the browser's own reader.
+    function base64(file) {
+      return new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => {
+          const url = String(r.result || "");
+          resolve(url.slice(url.indexOf(",") + 1));
+        };
+        r.onerror = () => reject(new Error(file.name + " could not be read."));
+        r.readAsDataURL(file);
+      });
+    }
+
     function say(text) {
       return pending(SEND, async () => {
-        // The text stays in the box, locked, until the server has it: on
-        // a failure it is still there to send again.
+        // The text and the files stay in the box, locked, until the server
+        // has them: on a failure they are still there to send again.
         try {
-          const v = await call("/say", { text });
+          const files = [];
+          for (const f of state.files) files.push({ name: f.name, data: await base64(f) });
+          const v = await call("/say", files.length ? { text, files } : { text });
           state.draft = "";
+          state.files = [];
           take(v);
         } catch (e) {
           if (e === SIGNED_OUT) return;
@@ -324,6 +348,7 @@ export const Ticket = (() => {
         box.setAttribute("aria-label", asks);
         box.value = state.draft;
       }
+      drawFiles(pane);
       const said = /** @type {HTMLElement | null} */ (pane.querySelector(".tk-said"));
       if (said) {
         said.textContent = state.said;
@@ -334,6 +359,8 @@ export const Ticket = (() => {
           b.disabled = true;
           if (b.textContent === state.pending) b.setAttribute("aria-busy", "true");
         }
+        const input = /** @type {HTMLInputElement | null} */ (pane.querySelector(".tk-file-input"));
+        if (input) input.disabled = true;
         // Read only, not disabled: the box keeps its focus and its text.
         if (box) {
           box.readOnly = true;
@@ -345,6 +372,43 @@ export const Ticket = (() => {
       if (focused === "TEXTAREA" && box) box.focus();
       const input = state.open && state.open !== "change" ? pane.querySelector('[data-form="' + state.open + '"] input') : null;
       if (input) /** @type {HTMLInputElement} */ (input).focus();
+    }
+
+    // The files chosen for the next message, each with its size and a
+    // button that takes it off.
+    function drawFiles(pane) {
+      const list = /** @type {HTMLElement | null} */ (pane.querySelector(".tk-files"));
+      if (!list) return;
+      list.replaceChildren(
+        ...state.files.map((f, i) =>
+          el("li", {}, el("span", { class: "tk-chip-name", text: f.name }), el("span", { class: "tk-chip-size", text: size(f.size) }), el("button", { type: "button", "data-unattach": String(i), "aria-label": "Take off " + f.name, text: "×" })),
+        ),
+      );
+      list.hidden = state.files.length === 0;
+    }
+
+    // Files chosen, dropped or pasted: each checked as the server will
+    // check it, so a refusal comes before the upload.
+    function attach(list) {
+      const input = /** @type {HTMLInputElement | null} */ (root.querySelector(".tk-file-input"));
+      if (!input || state.pending) return;
+      const accept = input.accept.split(",");
+      const max = Number(input.dataset.max);
+      const count = Number(input.dataset.count);
+      const total = Number(input.dataset.total);
+      const refused = [];
+      for (const f of Array.from(list)) {
+        const dot = f.name.lastIndexOf(".");
+        const ext = dot >= 0 ? f.name.slice(dot).toLowerCase() : "";
+        const sum = state.files.reduce((n, g) => n + g.size, 0) + f.size;
+        if (!accept.includes(ext)) refused.push(f.name + ": this kind of file is not taken.");
+        else if (f.size > max) refused.push(f.name + ": a file is at most " + size(max) + ".");
+        else if (state.files.length >= count) refused.push("At most " + count + " files on one message.");
+        else if (sum > total) refused.push("The files of one message are at most " + size(total) + ".");
+        else state.files.push(f);
+      }
+      state.said = refused.join(" ");
+      draw();
     }
 
     // A link followed inside the frame would leave its session behind, and
@@ -513,7 +577,7 @@ export const Ticket = (() => {
     function send() {
       const box = root.querySelector(".tk-row textarea");
       const t = box ? box.value.trim() : "";
-      if (t && !state.pending) say(t);
+      if ((t || state.files.length) && !state.pending) say(t);
     }
 
     // What a button of the chat does, from its data attributes.
@@ -530,6 +594,13 @@ export const Ticket = (() => {
       } else if (d.open !== undefined) open(d.open);
       else if (d.close !== undefined) open(null);
       else if (d.send !== undefined) send();
+      else if (d.attach !== undefined) {
+        const input = /** @type {HTMLInputElement | null} */ (root.querySelector(".tk-file-input"));
+        if (input) input.click();
+      } else if (d.unattach !== undefined) {
+        state.files.splice(Number(d.unattach), 1);
+        draw();
+      }
       else if (d.save !== undefined) walk("/change", { row: Number(d.save) }, b.textContent);
       else if (d.log !== undefined) openLog(Number(d.log), d.text || "", d.mine !== undefined);
     }
@@ -570,6 +641,27 @@ export const Ticket = (() => {
     });
     root.addEventListener("input", (e) => {
       if (inChat(e, ".tk-row textarea")) state.draft = e.target.value;
+    });
+    root.addEventListener("change", (e) => {
+      const input = /** @type {HTMLInputElement | null} */ (inChat(e, ".tk-file-input"));
+      if (!input || !input.files) return;
+      attach(input.files);
+      input.value = "";
+    });
+    // Files dropped on the chat, or pasted into its box, as if chosen.
+    root.addEventListener("dragover", (e) => {
+      if (inChat(e, ".tk-chat") && root.querySelector(".tk-file-input")) e.preventDefault();
+    });
+    root.addEventListener("drop", (e) => {
+      if (!inChat(e, ".tk-chat") || !e.dataTransfer || !e.dataTransfer.files.length) return;
+      e.preventDefault();
+      attach(e.dataTransfer.files);
+    });
+    root.addEventListener("paste", (e) => {
+      if (inChat(e, ".tk-row textarea") && e.clipboardData && e.clipboardData.files.length && root.querySelector(".tk-file-input")) {
+        e.preventDefault();
+        attach(e.clipboardData.files);
+      }
     });
     root.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey && inChat(e, ".tk-row textarea")) {
