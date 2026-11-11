@@ -537,7 +537,10 @@ This release warns once for each of these and ignores it, with the text
 and `TEHAS_MILLWRIGHT_LOGIN` in a factory's `instance.env`, `[workshop]
 app_id`, `installation` and `login`, `[concierge] app_id`, `installation` and
 `login`, `INDUSTRY_CONCIERGE_APP_KEY`, `[millwright] login`, `[front]
-client_id` and `INDUSTRY_OAUTH_CLIENT_SECRET`.
+client_id`, `INDUSTRY_OAUTH_CLIENT_SECRET`, and `GH_CYCLE_TOKEN`, which
+`factory create` no longer puts in a factory's tokens (tehas v0.27.0 refuses
+it there). A factory's `instance.env` must not set `TEHAS_CYCLE_LOGIN`: tehas
+v0.27.0 refuses it.
 
 Some are warned of and still read. `INDUSTRY_WORKSHOP_APP_KEY`,
 `INDUSTRY_WORKSHOP_CLIENT_ID` and `INDUSTRY_WORKSHOP_CLIENT_SECRET` stand in

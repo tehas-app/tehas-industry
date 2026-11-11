@@ -2067,7 +2067,8 @@ pub fn merge_tokens(shared: &str, own: &str) -> String {
     out
 }
 
-/// What of the tokens reaches factory `name`. Nothing named `INDUSTRY_*`:
+/// What of the tokens reaches factory `name`. Nothing named `INDUSTRY_*`,
+/// and not `GH_CYCLE_TOKEN`, which tehas no longer takes:
 /// those are industry's own, the real model tokens and every factory's
 /// gateway key among them. A factory that goes through the gateway
 /// (`gateway` names the providers of industry's `models.json`) gets its own
@@ -2084,6 +2085,8 @@ pub fn factory_tokens(
         .lines()
         .filter(|l| match sets(l) {
             Some(n) if settings::is_industry_env(n) => false,
+            // tehas from v0.27.0 refuses it, and no factory is older.
+            Some(settings::CYCLE_TOKEN) => false,
             Some(n) if gateway.is_some() && n.starts_with("TEHAS_MODEL_KEY_") => false,
             _ => true,
         })

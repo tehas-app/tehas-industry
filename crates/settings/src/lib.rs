@@ -1455,11 +1455,16 @@ pub const GITHUB_CLIENT_SECRET: &str = "INDUSTRY_GITHUB_CLIENT_SECRET";
 /// command does.
 pub const GITHUB_APP_ID: &str = "INDUSTRY_GITHUB_APP_ID";
 
+/// The token a factory's cycles used before tehas v0.27.0, which refuses it:
+/// `factory create` leaves it out of the factory's tokens.
+pub const CYCLE_TOKEN: &str = "GH_CYCLE_TOKEN";
+
 /// The names in industry's secrets that are no longer used. Each is read and
 /// ignored, with a warning, except [`WORKSHOP_APP_KEY`], [`WORKSHOP_CLIENT_ID`]
 /// and [`WORKSHOP_CLIENT_SECRET`], which stand in for their new names while
 /// those are not set.
-const OBSOLETE_SECRETS: [&str; 7] = [
+const OBSOLETE_SECRETS: [&str; 8] = [
+    CYCLE_TOKEN,
     GITHUB_APP_ID,
     "INDUSTRY_GITHUB_APP_INSTALLATION",
     WORKSHOP_APP_KEY,
