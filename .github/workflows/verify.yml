@@ -21,8 +21,11 @@ concurrency:
 jobs:
   verify:
     # The org's own runner: rustup and cargo on its PATH, no sudo. rustup
-    # installs the version rust-toolchain.toml names on the first run.
-    runs-on: [self-hosted, tehas]
+    # installs the version rust-toolchain.toml names on the first run. A pull
+    # request whose title starts with "Express Lane" runs on the speed lane,
+    # [self-hosted, speedlane], the reserved runner tehas's release gate uses,
+    # as tehas's verify.yml does.
+    runs-on: ${{ startsWith(github.event.pull_request.title, 'Express Lane') && fromJSON('["self-hosted", "speedlane"]') || fromJSON('["self-hosted", "tehas"]') }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
