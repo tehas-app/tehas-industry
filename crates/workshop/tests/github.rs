@@ -2010,6 +2010,84 @@ async fn an_absent_building_count_reads_the_cycles() {
     assert_ne!(idle.unwrap().next, busy.unwrap().next);
 }
 
+/// `pages()` with the bodies of some issues replaced.
+fn pages_with_bodies(bodies: &[(u64, &str)]) -> Vec<Value> {
+    let mut pages = pages();
+    for page in &mut pages {
+        for node in page["data"]["repository"]["issues"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+        {
+            if let Some((_, body)) = bodies.iter().find(|(n, _)| node["number"] == *n) {
+                node["body"] = json!(body);
+            }
+        }
+    }
+    pages
+}
+
+#[tokio::test]
+async fn sync_holds_an_issue_whose_paths_meet_running_work() {
+    // #6 runs and changes `lib/`; #5 carries tehas:next and says, in the
+    // factory's list form, that it changes a file under it.
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages: pages_with_bodies(&[
+            (6, "Rework `lib/`."),
+            (5, "Fix it. [paths: `lib/a.sh`, docs/x.md (new)]"),
+            (2, "Change `src/main.rs`."),
+        ]),
+        next: vec![5],
+        ..Default::default()
+    });
+    let mcp_fake =
+        fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status_running_one()));
+    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let order = Order {
+        priority: vec![Pin::Issue(5)],
+        epics: vec![1, 4],
+        loose: vec![2, 5, 8, 10],
+    };
+    let report = github::sync(
+        &gh(&gh_fake),
+        &mcp,
+        REPO,
+        &order,
+        &github::Rules {
+            lanes: 2,
+            reserved: &none(),
+            markers: &markers(),
+            managed: None,
+        },
+    )
+    .await
+    .unwrap();
+    // Pinned first, #5 is held all the same, and its lane goes to #2.
+    assert_eq!(
+        gh_fake.writes(),
+        vec![("add".to_owned(), 2), ("remove".to_owned(), 5)]
+    );
+    assert_eq!(report.next, vec![2]);
+    let held = &report.held[&5];
+    assert_eq!((held.with, held.busy), (6, true));
+    assert_eq!(held.shared, vec!["lib/a.sh".to_owned()]);
+    assert_eq!(
+        report.notes[0].text,
+        "I took tehas:next off #5: it changes lib/a.sh too, and #6 is in progress"
+    );
+}
+
+#[test]
+fn issue_paths_leave_out_bodies_that_name_none() {
+    let all = vec![
+        json!({"number": 1, "body": "Edit `a/b.rs` and `c.md`."}),
+        json!({"number": 2, "body": "Nothing named."}),
+        json!({"number": 3}),
+    ];
+    let got = github::issue_paths(&all);
+    assert_eq!(got.keys().copied().collect::<Vec<_>>(), vec![1]);
+    assert_eq!(got[&1], vec!["a/b.rs".to_owned(), "c.md".to_owned()]);
+}
+
 // --- one app, installations looked up ---
 
 fn one_app(fake: &fake_github::Fake) -> Gh {
