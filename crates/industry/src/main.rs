@@ -1931,8 +1931,11 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
     });
 
     // The App that reads the factories' pull requests awaiting review, for
-    // their `wip`. Made again on a turn after it could not be, so a secret
-    // put in place later is taken without a restart.
+    // their `wip`. Made once, and kept with what it holds across failed
+    // reads. systemd gives the unit its credentials once, at start, so a
+    // changed secret is taken by the restart `industry secrets set` does
+    // (`host::creds::readers`); until the App can be made, it is tried
+    // again each turn from the same files, with no network.
     let mut reader: Result<industry::reviews::Reader, String> =
         Err("no secrets: the loop was started without --secrets".to_owned());
 
@@ -1974,17 +1977,11 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             reader = industry::reviews::Reader::from_secrets(&current, dir, repo);
         }
         match &mut reader {
+            // At most `reviews::WITHIN`, so a GitHub that does not answer
+            // never holds the limits back long enough for them to expire.
             Ok(r) => {
-                r.read(&current, &mut memory.reviews, t).await;
-                // A read that failed makes the App again next turn, so a
-                // key or app changed in the secrets is taken then.
-                if memory
-                    .reviews
-                    .values()
-                    .any(|r| r.at == t && r.count.is_err())
-                {
-                    reader = Err("the App is made again".to_owned());
-                }
+                r.read(&current, &mut memory.reviews, &memory.running_issues, t)
+                    .await;
             }
             Err(why) => industry::reviews::unreadable(&current, &mut memory.reviews, t, why),
         }

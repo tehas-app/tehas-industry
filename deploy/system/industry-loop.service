@@ -2,7 +2,8 @@
 # Incus, so it runs with the incus-admin group. If it stops, the limits
 # expire and the factories start nothing. Its secrets are industry.env: it
 # acts as the industry's GitHub App to count each factory's pull requests
-# awaiting review against the factory's wip.
+# awaiting review against the factory's wip. systemd decrypts it once, at
+# start: `industry secrets set` restarts this unit to give it a new one.
 [Unit]
 Description=industry loop
 After=network-online.target incus.service

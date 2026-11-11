@@ -7,9 +7,18 @@
 //! A pull request awaits review when a person has to act on it: the labels
 //! of the pull request and of the issue its branch names say so, as the
 //! factory's own title marks do (`queue::pull`).
+//!
+//! A count is read every [`EVERY`], but the factory's running cycles are
+//! read every turn. A cycle that ends between two reads leaves `running`
+//! at once, while its pull request shows in the count only at the next
+//! read. So each [`Read`] keeps the issues seen running since it was made,
+//! and [`waiting`] counts each of them that no longer runs as awaiting
+//! review until the next read: the wip never shows room a finished cycle's
+//! pull request still holds (AGENTS.md rule 2).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::time::Duration;
 
 use decision::Seconds;
 use github_client::Client;
@@ -24,6 +33,10 @@ pub const EVERY: Seconds = 120;
 /// A count older than this is no count: with a `wip` set, the factory then
 /// starts nothing new until a read answers again.
 pub const STALE_AFTER: Seconds = 3 * EVERY;
+/// The longest one turn waits on GitHub for the reads, well under the
+/// loop's period: the limits go out after it, and a GitHub that does not
+/// answer must not let them expire.
+pub const WITHIN: Duration = Duration::from_secs(10);
 /// The most open pull requests one read takes. Past it nothing is counted:
 /// a half-read answer would hide a pull request awaiting review.
 pub const PAGE_MAX: u64 = 100;
@@ -34,6 +47,21 @@ pub struct Read {
     pub at: Seconds,
     /// The count, or why there is none.
     pub count: Result<u32, String>,
+    /// The factory's issues seen running since the read: those of the last
+    /// status before it, and each turn's after. One that no longer runs may
+    /// have a pull request the count has not seen yet ([`waiting`]).
+    pub ran: BTreeSet<u64>,
+}
+
+impl Read {
+    /// A read at `at` with nothing seen running yet.
+    pub fn new(at: Seconds, count: Result<u32, String>) -> Read {
+        Read {
+            at,
+            count,
+            ran: BTreeSet::new(),
+        }
+    }
 }
 
 /// The count to give the decision at `now`: None when it was never read,
@@ -44,6 +72,18 @@ pub fn fresh(read: Option<&Read>, now: Seconds) -> Option<u32> {
         return None;
     }
     r.count.as_ref().ok().copied()
+}
+
+/// The pull requests awaiting review to give the decision at `now`, with
+/// `running` the factory's issues running now: the [`fresh`] count, plus
+/// each issue seen running since the read that runs no more, whose pull
+/// request may await review unseen. One counted twice, because the read saw
+/// its pull request already, is counted so only until the next read: that
+/// errs toward no room. None when there is no fresh count.
+pub fn waiting(read: Option<&Read>, now: Seconds, running: &BTreeSet<u64>) -> Option<u32> {
+    let n = fresh(read, now)?;
+    let ended = read.map_or(0, |r| r.ran.difference(running).count());
+    Some(n.saturating_add(u32::try_from(ended).unwrap_or(u32::MAX)))
 }
 
 /// Why `read` gives the decision no count at `now`, for the log.
@@ -88,6 +128,14 @@ fn names(v: &Value) -> impl Iterator<Item = &str> {
         .filter_map(|l| l["name"].as_str())
 }
 
+/// Whether a failed read's `why` says GitHub refused the App's kept
+/// installation or token (a 401, or no installation or token given). The
+/// [`Reader`] then forgets them for that owner, to look up and mint again
+/// at the next read; any other failure keeps them.
+pub fn refused(why: &str) -> bool {
+    why.contains("answered 401") || why.contains("did not give the App's installation")
+}
+
 /// Whether a person has to act on a pull request with `labels` (its own and
 /// its issue's): a stopped cycle that needs someone, or work done whose
 /// review and merge wait on a person. One a cycle or a refresh works on is
@@ -126,11 +174,21 @@ pub fn count(data: &Value, login: &str) -> Result<u32, String> {
         let mut labels: BTreeSet<&str> = names(p).collect();
         // The issue's labels only where the branch names it, so they never
         // mix with another issue's.
-        if let Some(i) = nodes(&p["closingIssuesReferences"])
+        match nodes(&p["closingIssuesReferences"])
             .iter()
             .find(|i| i["number"].as_u64() == Some(issue))
         {
-            labels.extend(names(i));
+            Some(i) => labels.extend(names(i)),
+            // Not linked, or past the references read: the marks tehas
+            // puts on the issue (halted, awaiting) are unseen. Unless its
+            // own labels show a cycle or a refresh on it, it counts as
+            // awaiting review, never as nothing.
+            None => {
+                if !labels.contains(RUNNING) && !labels.contains(REFRESHING) {
+                    n = n.saturating_add(1);
+                }
+                continue;
+            }
         }
         if awaits_review(&labels) {
             n = n.saturating_add(1);
@@ -140,7 +198,8 @@ pub fn count(data: &Value, login: &str) -> Result<u32, String> {
 }
 
 /// The factories whose pull requests are due a read at `now`: those that
-/// set a `wip`, not read within [`EVERY`].
+/// set a `wip`, not read within [`EVERY`]. A failed read waits the same
+/// [`EVERY`] before the next, so a lasting failure costs GitHub no more.
 pub fn due<'a>(
     settings: &'a Settings,
     reads: &BTreeMap<String, Read>,
@@ -153,7 +212,7 @@ pub fn due<'a>(
         .filter(|f| {
             reads
                 .get(&f.name)
-                .is_none_or(|r| r.count.is_err() || now - r.at >= EVERY || r.at > now)
+                .is_none_or(|r| now - r.at >= EVERY || r.at > now)
         })
         .map(|f| f.name.as_str())
         .collect()
@@ -164,6 +223,7 @@ pub fn due<'a>(
 pub struct Reader {
     client: Client,
     login: Option<String>,
+    within: Duration,
 }
 
 impl Reader {
@@ -183,41 +243,66 @@ impl Reader {
         Reader {
             client,
             login: None,
+            within: WITHIN,
         }
     }
 
-    /// Read every factory that is due at `now` into `reads`.
+    /// The same, waiting at most `within` on GitHub each turn, as a test's.
+    pub fn with_within(mut self, within: Duration) -> Reader {
+        self.within = within;
+        self
+    }
+
+    /// Read every factory that is due at `now` into `reads`, waiting at most
+    /// [`WITHIN`] on GitHub. `running` holds each factory's issues seen
+    /// running on the last turn, which a new read starts from
+    /// ([`Read::ran`]). The client, with what it keeps, outlives a failed
+    /// read; only a refused installation or token is forgotten.
     pub async fn read(
         &mut self,
         settings: &Settings,
         reads: &mut BTreeMap<String, Read>,
+        running: &BTreeMap<String, BTreeSet<u64>>,
         now: Seconds,
     ) {
         let names = due(settings, reads, now);
         if names.is_empty() {
             return;
         }
+        let within = self.within;
+        let answers = match tokio::time::timeout(within, self.ask(settings, &names)).await {
+            Ok(a) => a,
+            Err(_) => {
+                let why = format!("GitHub did not answer within {within:?}");
+                names.iter().map(|_| Err(why.clone())).collect()
+            }
+        };
+        for (n, count) in names.into_iter().zip(answers) {
+            if let Err(e) = &count
+                && refused(e)
+            {
+                self.client.forget(&settings.factories[n].repo);
+            }
+            let mut read = Read::new(now, count);
+            read.ran = running.get(n).cloned().unwrap_or_default();
+            reads.insert(n.to_owned(), read);
+        }
+    }
+
+    /// The count of each of `names`, in order, or why there is none.
+    async fn ask(&mut self, settings: &Settings, names: &[&str]) -> Vec<Result<u32, String>> {
         if self.login.is_none() {
             match self.client.login().await {
                 Ok(l) => self.login = Some(l),
                 Err(e) => {
                     let why = format!("who the App is: {e}");
-                    for n in names {
-                        reads.insert(
-                            n.to_owned(),
-                            Read {
-                                at: now,
-                                count: Err(why.clone()),
-                            },
-                        );
-                    }
-                    return;
+                    return names.iter().map(|_| Err(why.clone())).collect();
                 }
             }
         }
         let login = self.login.clone().unwrap_or_default();
         let client = &self.client;
-        let answers = futures_util::future::join_all(names.iter().map(|n| {
+        futures_util::future::join_all(names.iter().map(|n| {
             let repo = settings.factories[*n].repo.clone();
             let login = login.as_str();
             async move {
@@ -228,15 +313,14 @@ impl Reader {
                 count(&data, login)
             }
         }))
-        .await;
-        for (n, count) in names.into_iter().zip(answers) {
-            reads.insert(n.to_owned(), Read { at: now, count });
-        }
+        .await
     }
 }
 
 /// Mark every factory with a `wip` unread at `now`, because no [`Reader`]
-/// could be made: `why` says what was missing.
+/// could be made: `why` says what was missing. A factory already unread for
+/// the same reason keeps the time of that mark, so a [`Reader`] made later
+/// finds it due at once.
 pub fn unreadable(
     settings: &Settings,
     reads: &mut BTreeMap<String, Read>,
@@ -244,12 +328,11 @@ pub fn unreadable(
     why: &str,
 ) {
     for f in settings.factories.values().filter(|f| f.wip.is_some()) {
-        reads.insert(
-            f.name.clone(),
-            Read {
-                at: now,
-                count: Err(why.to_owned()),
-            },
-        );
+        let same = reads
+            .get(&f.name)
+            .is_some_and(|r| r.count.as_ref().err().map(String::as_str) == Some(why));
+        if !same {
+            reads.insert(f.name.clone(), Read::new(now, Err(why.to_owned())));
+        }
     }
 }
