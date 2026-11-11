@@ -1,6 +1,6 @@
 //! What the engineer needs of each factory it scores, from the settings:
-//! the repository, the account its cycles open pull requests as, and where
-//! its MCP server is. Anything missing stops the start (AGENTS.md rule 2).
+//! the repository, the account its cycles open pull requests as, where its
+//! MCP server is, and its `MW_TRAITS`, which pick its rubrics. Anything missing stops the start (AGENTS.md rule 2).
 
 use settings::{Engineer, Settings, env_value};
 
@@ -14,6 +14,8 @@ pub struct Setup {
     /// that sets one, else its dashboard name, where tehas serves `/mcp`, as
     /// the workshop reaches it.
     pub mcp_url: String,
+    /// Its `MW_TRAITS` from `millwright.env`; none when unset.
+    pub traits: Vec<String>,
 }
 
 /// Each factory of `engineer`, or every problem found.
@@ -57,6 +59,14 @@ pub fn setups(settings: &Settings, engineer: &Engineer) -> Result<Vec<Setup>, Ve
                 continue;
             }
         };
+        let traits =
+            match rubrics::parse_traits(&env_value(&millwright, "MW_TRAITS").unwrap_or_default()) {
+                Ok(t) => t,
+                Err(e) => {
+                    problems.push(format!("factories/{name}/millwright.env: MW_TRAITS: {e}"));
+                    continue;
+                }
+            };
         out.push(Setup {
             target: Target {
                 name: name.clone(),
@@ -64,6 +74,7 @@ pub fn setups(settings: &Settings, engineer: &Engineer) -> Result<Vec<Setup>, Ve
                 login,
             },
             mcp_url,
+            traits,
         });
     }
     if problems.is_empty() {
