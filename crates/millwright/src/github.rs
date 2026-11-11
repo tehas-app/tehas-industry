@@ -683,6 +683,10 @@ impl Titles for Gh {
         )
         .map(|_| ())
     }
+
+    fn get(&self, path: &str) -> Result<Value, String> {
+        self.json(path)
+    }
 }
 
 fn since_query(since: Option<&str>) -> String {
