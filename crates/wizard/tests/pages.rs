@@ -13,6 +13,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::{HeaderMap, Request};
 use settings::WizardLimits;
 use wizard::Secret;
+use wizard::assets;
 use wizard::web::App;
 use wizard::workshop::Workshop;
 
@@ -64,8 +65,8 @@ impl Site {
     /// The page, its script and its styles, as served.
     async fn all(&self) -> (String, String, String) {
         let html = self.get("/f/acme").await;
-        let js = self.get("/assets/wizard.js").await;
-        let css = self.get("/assets/wizard.css").await;
+        let js = self.get(assets::WIZARD_JS).await;
+        let css = self.get(assets::WIZARD_CSS).await;
         for s in [&html, &js, &css] {
             assert_eq!(s.status, 200);
         }
@@ -122,10 +123,17 @@ async fn the_page_is_served_with_its_files_and_no_inline_code() {
     // Three scripts, the shared helpers and stream reader first, and one
     // stylesheet, all from here, and nothing inline.
     assert_eq!(html.matches("<script").count(), 3);
-    assert!(html.contains(
-        "<script src=\"/assets/kit.js\" defer></script>\n<script src=\"/assets/stream.js\" defer></script>\n<script src=\"/assets/wizard.js\" defer></script>"
-    ));
-    assert!(html.contains("<link rel=\"stylesheet\" href=\"/assets/wizard.css\">"));
+    let scripts = format!(
+        "<script src=\"{}\" defer></script>\n<script src=\"{}\" defer></script>\n<script src=\"{}\" defer></script>",
+        assets::KIT_JS,
+        assets::STREAM_JS,
+        assets::WIZARD_JS
+    );
+    assert!(html.contains(&scripts), "{html}");
+    assert!(html.contains(&format!(
+        "<link rel=\"stylesheet\" href=\"{}\">",
+        assets::WIZARD_CSS
+    )));
     assert!(!html.contains("<style"));
     assert!(!html.contains(" style="));
     let handler = html.match_indices(" on").any(|(at, _)| {
@@ -136,9 +144,9 @@ async fn the_page_is_served_with_its_files_and_no_inline_code() {
         !name.is_empty() && html[at + 3 + name.len()..].starts_with('=')
     });
     assert!(!handler, "an inline handler");
-    let js = s.get("/assets/wizard.js").await;
+    let js = s.get(assets::WIZARD_JS).await;
     assert_eq!(js.headers["content-type"], "text/javascript; charset=utf-8");
-    let stream = s.get("/assets/stream.js").await;
+    let stream = s.get(assets::STREAM_JS).await;
     assert_eq!(
         stream.headers["content-type"],
         "text/javascript; charset=utf-8"
@@ -147,18 +155,27 @@ async fn the_page_is_served_with_its_files_and_no_inline_code() {
     assert_eq!(stream.text, include_str!("../../workshop/assets/stream.js"));
     assert!(js.text.contains("Stream.read(") && !js.text.contains("getReader("));
     // The shared helpers, the workshop's, and no copy of them here.
-    let kit = s.get("/assets/kit.js").await;
+    let kit = s.get(assets::KIT_JS).await;
     assert_eq!(
         kit.headers["content-type"],
         "text/javascript; charset=utf-8"
     );
     assert_eq!(kit.text, include_str!("../../workshop/assets/kit.js"));
     assert!(js.text.contains("= Kit;") && !js.text.contains("function el("));
-    let css = s.get("/assets/wizard.css").await;
+    let css = s.get(assets::WIZARD_CSS).await;
     assert_eq!(css.headers["content-type"], "text/css; charset=utf-8");
     for a in [&js, &stream, &kit, &css] {
         assert_eq!(a.headers["x-content-type-options"], "nosniff");
-        assert_eq!(a.headers["cache-control"], "no-cache");
+        // Each name holds a hash of the bytes, so a browser keeps it.
+        assert_eq!(
+            a.headers["cache-control"],
+            "public, max-age=31536000, immutable"
+        );
+    }
+    // The page names no file by a fixed name.
+    for fixed in ["/assets/wizard.js", "/assets/kit.js", "/assets/wizard.css"] {
+        assert!(!html.contains(fixed), "{fixed}");
+        assert_eq!(s.get(fixed).await.status, 404, "{fixed}");
     }
     // The script sets no style attribute, which the policy would refuse.
     assert!(!js.text.contains("setAttribute(\"style\""));
@@ -417,7 +434,7 @@ async fn after_filing_the_frame_shows_the_ticket() {
         "{csp}"
     );
     assert!(page.text.contains(&format!("data-tickets=\"{TICKETS}\"")));
-    let js = s.get("/assets/wizard.js").await.text;
+    let js = s.get(assets::WIZARD_JS).await.text;
 
     // Filing draws the filed view, which holds the ticket's page in the
     // frame form, by its number, with no session in its address.
