@@ -27,8 +27,9 @@ pub mod workshop;
 
 /// The variables that hold the wizard's secrets, which no child process it
 /// runs (git, vipune) is given.
-pub const SECRET_ENV: [&str; 3] = [
+pub const SECRET_ENV: [&str; 4] = [
     settings::WIZARD_KEY,
+    settings::GITHUB_APP_KEY,
     settings::WORKSHOP_APP_KEY,
     settings::OLD_APP_KEY,
 ];

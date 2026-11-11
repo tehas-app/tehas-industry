@@ -228,7 +228,11 @@ fn page(nodes: Vec<Value>) -> Value {
 }
 
 fn gh(fake: &fake_github::Fake) -> Gh {
-    Gh::new(12345, 678, PEM.to_owned()).with_api(&fake.url)
+    Gh::new(github_app::App {
+        id: 12345,
+        pem: PEM.to_owned(),
+    })
+    .with_api(&fake.url)
 }
 
 #[tokio::test]

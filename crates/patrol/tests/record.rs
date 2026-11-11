@@ -117,6 +117,9 @@ fn the_arguments_read_strictly() {
 }
 
 const INDUSTRY: &str = r#"
+[github]
+app_id = 123456
+
 [backend]
 kind = "incus"
 user = "tehas"

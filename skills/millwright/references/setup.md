@@ -23,8 +23,8 @@ A factory's settings come from two places. Run every script with
      under which a pass frees the disk (`millwright-disk`). `30g` when unset.
    - `MW_FACTORY_LOGIN`: the login the factory opens its pull requests as,
      `<slug>[bot]` for an App. `factory stuck` and `factory titles` stop
-     with 78 without it. The chat sets it from the factory's
-     `TEHAS_BOT_LOGIN` when that is set. `factory stale` and `factory merges`
+     with 78 without it. The chat sets it to the industry's app, which the
+     factory acts as. `factory stale` and `factory merges`
      need it too, and so does the sweep's `merges` line, which the sweep
      simply omits without it.
    - `MW_MERGE_HOURS`, optional: how long a merge still counts as one, whole

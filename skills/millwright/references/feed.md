@@ -28,8 +28,9 @@ Run `factory overlap <issue>` before every ready, the requeue of a
 stopped issue too, and before naming an issue to the owner as waiting on
 their tick: a ready they give on an overlapping issue parks as surely as
 one you give. It compares against running cycles, issues already
-ready and open pull requests. An issue's paths are the backticked paths
-in its body, so a body that names the files it changes is checked. For an
+ready and open pull requests. An issue's paths are the items of its
+body's `[paths: ...]` lists, or the backticked paths in its body when it
+has no list, so a body that names the files it changes is checked. For an
 issue a planning turn wrote, the paths are in the plan's Deliverables, not
 only the body's prose: read them there and compare those too. On
 exit 3 it names none and nothing was compared: compare by hand, or add

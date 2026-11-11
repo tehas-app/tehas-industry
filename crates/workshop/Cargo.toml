@@ -35,6 +35,8 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-
 web-kit = { path = "../web-kit" }
 
 [dev-dependencies]
+# The tests read the clock (chrono::Utc::now), which the library does not.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 millwright = { path = "../millwright" }
 testing = { path = "../testing", features = ["fakes"] }
 

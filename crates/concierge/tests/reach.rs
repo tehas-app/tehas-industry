@@ -78,7 +78,6 @@ fn config(mcp_url: &str) -> Config {
             "label": "Ask the concierge",
             "model": "a-model",
             "pool": "main",
-            "app": null,
             "limits": {
                 "tokens_per_day": 500000,
                 "conversations_per_day": 100,
