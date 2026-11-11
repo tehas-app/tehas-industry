@@ -160,15 +160,15 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
   disk guard      read the disk that holds the Incus storage pool ([disk]
                   pool, by incus storage get <pool> source and df of it),
                   each factory's share of it, and in each factory's machine,
-                  as its user, docker ps --size, docker stats and docker
-                  images. Then say which of the three steps (prune, hold,
+                  as its user, docker ps --size and docker stats. Then
+                  say which of the three steps (prune, hold,
                   pause) each line of [disk] calls for, with the last
                   finding's for the undo lines, and write the finding to
                   disk.json in --state. When the prune step is on, and at
-                  most once an hour, prune each factory's build cache and
-                  keep its two newest sandbox images, as its user, each
-                  action bounded at 1500 s inside its machine; a factory
-                  whose prune failed keeps its images. The hold is the
+                  most once an hour, run each factory's own cleaner,
+                  tehasbot clean, as its user, when its tehas api lists
+                  clean, each run bounded at 1500 s inside its machine.
+                  The hold is the
                   finding's hold step: while it is on or unknown the loop
                   gives every factory a limit of 0, and running cycles go
                   on. While the pause step is on, the cycle that writes
@@ -176,10 +176,10 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   with tehas freeze, as the factory's user, when its tehas
                   api lists freeze; once the step is off, what the guard
                   froze is thawed with tehas thaw. An unknown step keeps
-                  what is frozen. No cycle is stopped, no limit set here,
-                  no work directory removed. --once is the only mode.
+                  what is frozen. No cycle is stopped and no limit set
+                  here. --once is the only mode.
                   Malformed settings exit 78 before anything is read;
-                  anything that could not be read, or an action that
+                  anything that could not be read, or a clean that
                   failed, is said and exits 1; an unread step is unknown,
                   not off, and takes no action
   workshop create  make the workshop's container, `workshop`, or bring it
