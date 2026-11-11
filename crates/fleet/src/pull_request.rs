@@ -10,11 +10,13 @@
 
 use std::fmt;
 
+use github_client::Http;
+use github_client::repo::Repo;
+use serde_json::{Value, json};
+
+use crate::github;
 use crate::push::MovedFactory;
 use crate::run::Runner;
-
-/// The exit status `gh` gives when it has no credential.
-const GH_NO_AUTH: i32 = 4;
 
 /// Whether the settings change for this factory: moved, and to a tag that
 /// is not the one it had. The push leaves the others out of the commit.
@@ -25,19 +27,19 @@ fn changed(m: &MovedFactory) -> bool {
 /// What opening the pull request came to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PullOutcome {
-    /// Opened, as `gh` printed it.
+    /// Opened, as GitHub answered it.
     Opened { number: u64, url: String },
-    /// No factory moved, so no pull request was opened and no `gh` ran.
+    /// No factory moved, so nothing was asked of `gh` or GitHub.
     NothingMoved,
 }
 
 /// Why no pull request was opened.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PullError {
-    /// `gh` is not signed in on this laptop.
+    /// `gh` is not signed in on this laptop, or GitHub refused its token.
     NoCredential { repo: String, branch: String },
-    /// `gh` ran and failed, or did not run. It is not tried again: a second
-    /// try could open a second pull request.
+    /// GitHub refused the pull request or did not answer. It is not tried
+    /// again: a second try could open a second pull request.
     Open {
         repo: String,
         branch: String,
@@ -79,7 +81,7 @@ impl fmt::Display for PullError {
         match self {
             PullError::NoCredential { repo, branch } => write!(
                 f,
-                "no pull request for {branch} on {repo}: gh has no credential, run gh auth login"
+                "no pull request for {branch} on {repo}: gh has no credential GitHub takes, run gh auth login"
             ),
             PullError::Open {
                 repo,
@@ -112,8 +114,13 @@ pub fn body(industry: &str, moved: &[MovedFactory]) -> String {
     text
 }
 
+/// How much of GitHub's own message a reason keeps.
+const MESSAGE_MAX: usize = 200;
+
 /// Opens one pull request of `branch` against `base` on `repo`, which is
-/// `owner/name`. The body goes on standard input, never in an argument.
+/// `owner/name`, through `github-client` with the token `gh` is signed in
+/// with on this laptop. The token goes in the request's header and the body
+/// in its JSON, never in an argument. The request is sent once.
 pub fn open_pull_request(
     runner: &impl Runner,
     repo: &str,
@@ -125,54 +132,71 @@ pub fn open_pull_request(
     if !moved.iter().any(changed) {
         return Ok(PullOutcome::NothingMoved);
     }
-    let args: Vec<String> = [
-        "pr",
-        "create",
-        "--repo",
-        repo,
-        "--head",
-        branch,
-        "--base",
-        base,
-        "--title",
-        &title(industry, moved),
-        "--body-file",
-        "-",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
+    let no_credential = || PullError::NoCredential {
+        repo: repo.to_owned(),
+        branch: branch.to_owned(),
+    };
     let failed = |reason: String| PullError::Open {
         repo: repo.to_owned(),
         branch: branch.to_owned(),
         reason,
     };
-    let out = runner
-        .input("gh", &args, body(industry, moved).as_bytes())
-        .map_err(|e| failed(format!("gh did not run: {e}")))?;
-    if out.status == Some(GH_NO_AUTH) {
-        return Err(PullError::NoCredential {
-            repo: repo.to_owned(),
-            branch: branch.to_owned(),
-        });
+    let token = github::ambient_token(runner).ok_or_else(no_credential)?;
+    let request = json!({
+        "title": title(industry, moved),
+        "head": branch,
+        "base": base,
+        "body": body(industry, moved),
+    });
+    let api = runner.github_api();
+    let (status, answer) = github::blocking(async {
+        let http = Http::new(github::AGENT);
+        Repo {
+            http: &http,
+            api: &api,
+            repo,
+            token: Some(&token),
+        }
+        .post("/pulls", &request, "the pull request")
+        .await
+    })
+    // The request may have reached GitHub before the answer was lost.
+    .map_err(|e| failed(format!("{e}; {LOOK}")))?;
+    if status == 401 {
+        return Err(no_credential());
     }
-    if !out.ok() {
-        return Err(failed(out.failure()));
+    if status != 201 {
+        return Err(failed(refused(status, &answer)));
     }
-    let url = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(str::trim)
-        .rfind(|l| l.starts_with("https://"))
-        .unwrap_or("")
-        .to_owned();
-    match number_of(&url) {
-        Some(number) => Ok(PullOutcome::Opened { number, url }),
-        // gh said it worked, so the pull request may be there: say so, so
+    let opened: Option<(u64, String)> = serde_json::from_slice::<Value>(&answer)
+        .ok()
+        .and_then(|v| Some((v["number"].as_u64()?, v["html_url"].as_str()?.to_owned())));
+    match opened {
+        Some((number, url)) if number_of(&url) == Some(number) => {
+            Ok(PullOutcome::Opened { number, url })
+        }
+        // GitHub said it worked, so the pull request is there: say so, so
         // nobody runs it again into a second one.
-        None => Err(failed(format!(
-            "gh printed no pull request address ({:?}); look for one on the branch before trying again",
-            String::from_utf8_lossy(&out.stdout).trim()
+        _ => Err(failed(format!(
+            "GitHub opened it but named no pull request address; {LOOK}"
         ))),
+    }
+}
+
+/// What a reason says when the pull request may exist after all.
+const LOOK: &str = "look for one on the branch before trying again";
+
+/// GitHub's refusal as a reason: its status and the start of its message.
+fn refused(status: u16, answer: &[u8]) -> String {
+    let message = serde_json::from_slice::<Value>(answer)
+        .ok()
+        .and_then(|v| v["message"].as_str().map(str::to_owned));
+    match message {
+        Some(m) if !m.trim().is_empty() => {
+            let m: String = m.trim().chars().take(MESSAGE_MAX).collect();
+            format!("GitHub answered {status}: {m}")
+        }
+        _ => format!("GitHub answered {status}"),
     }
 }
 

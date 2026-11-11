@@ -46,29 +46,46 @@ impl Releases<'_> {
         parse(&body, &what, |v| v["tag_name"].as_str().map(str::to_owned))
     }
 
-    /// The files the release at `tag` carries: each one's name and id.
-    async fn assets(&self, tag: &str) -> Result<Vec<Value>, String> {
+    /// The files the release at `tag` carries: each one's name and id. None
+    /// when there is no release at `tag`.
+    async fn assets_if_any(&self, tag: &str) -> Result<Option<Vec<Value>>, String> {
         let what = format!("the release {tag} of {}", self.repo);
         let (status, body) = self
             .get(&format!("/releases/tags/{}", encoded(tag)), &what)
             .await?;
         if status == 404 {
-            return Err(format!("{} has no release {tag}", self.repo));
+            return Ok(None);
         }
         if status != 200 {
             return Err(format!("GitHub answered {status} to {what}"));
         }
-        parse(&body, &what, |v| v["assets"].as_array().cloned())
+        parse(&body, &what, |v| v["assets"].as_array().cloned()).map(Some)
+    }
+
+    /// The files the release at `tag` carries: each one's name and id.
+    async fn assets(&self, tag: &str) -> Result<Vec<Value>, String> {
+        self.assets_if_any(tag)
+            .await?
+            .ok_or_else(|| format!("{} has no release {tag}", self.repo))
     }
 
     /// The names of the files the release at `tag` carries.
     pub async fn files(&self, tag: &str) -> Result<Vec<String>, String> {
-        Ok(self
-            .assets(tag)
+        self.files_if_any(tag)
             .await?
-            .iter()
-            .filter_map(|a| a["name"].as_str().map(str::to_owned))
-            .collect())
+            .ok_or_else(|| format!("{} has no release {tag}", self.repo))
+    }
+
+    /// The names of the files the release at `tag` carries, or None when
+    /// there is no release at `tag`: for a caller that words that case its
+    /// own way.
+    pub async fn files_if_any(&self, tag: &str) -> Result<Option<Vec<String>>, String> {
+        Ok(self.assets_if_any(tag).await?.map(|assets| {
+            assets
+                .iter()
+                .filter_map(|a| a["name"].as_str().map(str::to_owned))
+                .collect()
+        }))
     }
 
     /// The files `names` of the release at `tag`, each into `dir` under its

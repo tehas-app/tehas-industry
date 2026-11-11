@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::github::{is_token, token_read};
 use crate::run::Runner;
 
 /// One factory as the rollout left it.
@@ -148,16 +149,6 @@ pub fn factory_file(name: &str) -> String {
 
 /// The askpass script. It holds no token: it asks `gh` when git asks it.
 pub const ASKPASS: &str = "#!/bin/sh\ncase \"$1\" in\nUsername*) echo x-access-token ;;\n*) exec gh auth token ;;\nesac\n";
-
-/// The read of the push credential.
-pub fn token_read() -> Vec<String> {
-    vec!["auth".to_owned(), "token".to_owned()]
-}
-
-/// A token is one word of visible ascii.
-fn is_token(text: &str) -> bool {
-    !text.is_empty() && text.bytes().all(|b| b.is_ascii_graphic())
-}
 
 /// `text` with its top-level `tag = "<from>"` set to `to`. Fails unless
 /// exactly one such line names `from`, so a record that does not match the
