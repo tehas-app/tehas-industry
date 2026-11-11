@@ -106,7 +106,8 @@ a run that was killed leaves things no normal end would.
 
 These never go through you, whatever the disk says:
 
-- A kept workspace, a parked run's branch or worktree: a takeover needs them.
+- A kept workspace, a parked run's branch or worktree: the factory's finish
+  needs them.
   The cleaner takes their build output and keeps the rest; that is the limit.
 - A manual session's tree, the state store, logs, Docker volumes, released
   images and anything named in the factory's notes as held.

@@ -27,7 +27,7 @@ a cycle that a Rust build then fills.
 - **Taken by:** the cleaner, step 1. The workspace itself goes in the
   dispatcher's sweep, after 7 idle days.
 - **Do:** `factory clean`. It keeps the sources, `.git`, uncommitted work and
-  the agents' notes, so a takeover still has what it needs.
+  the agents' notes, so the factory's finish still has what it needs.
 - **Check first:** nothing: the cleaner holds the issue's lock. When it keeps
   one anyway, its line says why:
   - `its lock is held`: a cycle is running, which is right.

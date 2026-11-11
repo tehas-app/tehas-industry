@@ -829,7 +829,7 @@ fn a_bad_setting_stops_every_verb_before_anything_runs() {
     }
     assert_eq!(f.read("mcp.log"), "", "industry-mcp was not run");
     f.settings(&["MW_SSH_USER=u"]);
-    let o = f.run(&["takeover", "12"]);
+    let o = f.run(&["status"]);
     assert_eq!(o.code, 78);
     assert!(
         o.err.contains("the tehas adapter needs MW_SSH_HOST"),
@@ -865,7 +865,12 @@ fn an_unknown_verb_prints_the_usage() {
     let f = F::new();
     let o = f.run(&["nope"]);
     assert_eq!(o.code, 64);
-    assert!(o.err.contains("takeover <issue>"));
+    assert!(o.err.contains("overlap <issue>"));
+    assert_eq!(
+        f.run(&["takeover", "12"]).code,
+        64,
+        "the factory finishes a stopped cycle itself"
+    );
     for verb in ["stuck", "titles", "stale", "merges"] {
         assert!(
             o.err.lines().any(|l| l.starts_with(&format!("  {verb} "))),
@@ -937,9 +942,6 @@ fn over_mcp_decisions_and_park_evidence_ask_their_tools() {
         o.err
             .contains("not available over MCP until tehas has factory_")
     );
-    let o = f.run(&["takeover", "12"]);
-    assert_eq!(o.code, 69);
-    assert!(o.err.contains("ask the factory to finish the cycle"));
 }
 
 #[test]
@@ -1133,8 +1135,6 @@ fn the_github_verbs_get_the_repository_and_keep_their_exits() {
     );
     assert_eq!(f.run(&["overlap", "x"]).code, 64);
     assert_eq!(f.run(&["overlap"]).code, 64);
-    assert_eq!(f.run(&["takeover", "x"]).code, 64);
-    assert_eq!(f.run(&["takeover"]).code, 64);
     for verb in ["stuck", "titles", "stale", "merges"] {
         let o = f.run(&[verb]);
         assert_eq!(o.code, 78, "{verb} without MW_FACTORY_LOGIN");

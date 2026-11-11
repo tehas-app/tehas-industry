@@ -34,50 +34,28 @@ rules bind as if they were in `SKILL.md`. Paths are from the skill's folder.
    names it; tehas: the park's `Retry from a clean start`), never a step the
    pass takes. The stuck-pull-request rows of `parks.md` are not body fixes:
    they are read by "Stuck pull requests", not here. Otherwise decide one of:
-   - **The change is done and the failure is outside it: take it over.**
-     Outside means one of:
+   - **The change is done and the failure is outside it: ask the factory
+     to finish it.** Outside means one of:
      - the failing files are not in the branch's diffstat, and the same
-       tests pass locally on the default branch and on the change;
+       tests pass on the default branch;
      - the cap is `review-incomplete`, with lanes timed out or `ENOSPC`;
      - the cap is `child-timeout:develop`, with a commit on the branch;
      - CI is red only on one runner.
 
-     Export the work against the freshly fetched default branch, never a
-     workspace's local one, which is stale and shows merged commits as the
-     run's own. A green gate does not prove the glue: read how the real
-     caller uses the change and exercise that path. Run the project's lints
-     yourself, and format only the changed files.
-
      A failing test in the change's own files is not outside: change the
-     issue instead. Never push to the run's own branch. This path is for a
-     cycle with no pull request: when the issue already has an open one,
-     including the draft `review-incomplete` leaves, it does not apply and
-     "Feed the line" decides.
+     issue instead. Never push to the run's own branch, and never move the
+     work out of the factory's files yourself: the factory opens the pull
+     request. This path is for a cycle with no pull request: when the issue
+     already has an open one, including the draft `review-incomplete`
+     leaves, it does not apply and "Feed the line" decides.
 
-     This path is for SSH reach, the owner's session. Over MCP
-     `factory takeover` exits 69. In the chat, ask the factory to open the
-     pull request itself, only on a factory whose API lists the feature for
-     it: the adapter's marked comment with the reason, by the same rule for
+     Ask only on a factory whose API lists the feature for it: the
+     adapter's marked comment with the reason, by the rule above for
      outside, then its label (tehas: "Asking the factory to finish"). A
-     check the chat cannot make, such as running the tests itself, is not
-     met: hand the issue to the owner with its link instead.
-     From a checkout of `MW_REPO`, run `factory takeover <issue>`, with
-     `--ci-red-on <runner>` when CI is red on a runner (it reads no CI
-     itself). It leaves the work on a new branch in a new worktree, runs
-     the checks, and prints the verdict and the pull request's text. It
-     pushes nothing. On exit 0, read the output and the diff, fill in what
-     the text leaves to you (the adapter's README), push the new branch and
-     open the pull request. On exit 5 the checks passed but no rule above
-     held, or the cycle left a pull request (`open pull request:`): read
-     the output and decide, and close that draft first if you go on. On
-     exit 1 a check failed or did not run: fix it on the new branch, each
-     fix its own commit, or change the issue. On exit 2 nothing was kept:
-     settle the conflict by hand or requeue. On exit 3 the cycle still
-     runs, or there is no work to take: wait, requeue or change the issue.
-     On exit 4 fix the checkout. A second takeover of the issue exits 4
-     while `takeover/issue-<n>` or its worktree exists: after the pull
-     request is open, or when you decide against it, run `git worktree
-     remove` and `git branch -D` on them.
+     check you cannot make, such as a local run the chat cannot do, is not
+     met: hand the issue to the owner with its link instead. The factory
+     answers with a draft or with why it refused; from a draft "Feed the
+     line" and "Stuck pull requests" decide, as for any draft.
    - **Change the issue** so the next run does something different, then
      queue it. Where it goes depends on the change:
      - Guidance only, the same work run differently (no tests in explore,
