@@ -5,10 +5,11 @@
 
 use std::path::Path;
 
-use hyper::header;
+use serde_json::Value;
 
 use crate::download::Download;
-use crate::{Bytes, Failure, Full, HeaderValue, Http, Method, encoded, parse, split_repo};
+use crate::repo::Repo;
+use crate::{Bytes, Http, encoded, parse};
 
 /// One repository's releases, at the API root `api`.
 pub struct Releases<'a> {
@@ -25,27 +26,14 @@ impl Releases<'_> {
 
     /// One read of `path` under the repository: its status and body.
     async fn get(&self, path: &str, what: &str) -> Result<(u16, Bytes), String> {
-        split_repo(self.repo)?;
-        let url = format!("{}/repos/{}{path}", self.root(), self.repo);
-        let mut req = self
-            .http
-            .request(Method::GET, &url, "application/vnd.github+json")
-            .header("x-github-api-version", "2022-11-28");
-        if let Some(t) = self.token {
-            let mut auth = HeaderValue::from_str(&format!("Bearer {t}"))
-                .map_err(|_| format!("{what}: the token is not a header value"))?;
-            auth.set_sensitive(true);
-            req = req.header(header::AUTHORIZATION, auth);
+        Repo {
+            http: self.http,
+            api: self.api,
+            repo: self.repo,
+            token: self.token,
         }
-        let req = req
-            .body(Full::new(Bytes::new()))
-            .map_err(|_| format!("{what}: the request could not be made"))?;
-        match self.http.exchange(req).await {
-            Ok(a) => Ok((a.status, a.body)),
-            Err(Failure::Unreached) => Err(format!("{what}: GitHub could not be reached")),
-            Err(Failure::BrokeOff) => Err(format!("{what}: GitHub's answer could not be read")),
-            Err(Failure::Late) => Err(format!("{what}: GitHub did not answer in time")),
-        }
+        .get(path, what)
+        .await
     }
 
     /// The tag of the latest release.
@@ -58,10 +46,8 @@ impl Releases<'_> {
         parse(&body, &what, |v| v["tag_name"].as_str().map(str::to_owned))
     }
 
-    /// The files `names` of the release at `tag`, each into `dir` under its
-    /// own name. `dir` is made when it is not there. A name the release does
-    /// not carry stops it before any download.
-    pub async fn download(&self, tag: &str, names: &[String], dir: &Path) -> Result<(), String> {
+    /// The files the release at `tag` carries: each one's name and id.
+    async fn assets(&self, tag: &str) -> Result<Vec<Value>, String> {
         let what = format!("the release {tag} of {}", self.repo);
         let (status, body) = self
             .get(&format!("/releases/tags/{}", encoded(tag)), &what)
@@ -72,7 +58,24 @@ impl Releases<'_> {
         if status != 200 {
             return Err(format!("GitHub answered {status} to {what}"));
         }
-        let assets = parse(&body, &what, |v| v["assets"].as_array().cloned())?;
+        parse(&body, &what, |v| v["assets"].as_array().cloned())
+    }
+
+    /// The names of the files the release at `tag` carries.
+    pub async fn files(&self, tag: &str) -> Result<Vec<String>, String> {
+        Ok(self
+            .assets(tag)
+            .await?
+            .iter()
+            .filter_map(|a| a["name"].as_str().map(str::to_owned))
+            .collect())
+    }
+
+    /// The files `names` of the release at `tag`, each into `dir` under its
+    /// own name. `dir` is made when it is not there. A name the release does
+    /// not carry stops it before any download.
+    pub async fn download(&self, tag: &str, names: &[String], dir: &Path) -> Result<(), String> {
+        let assets = self.assets(tag).await?;
         let mut ids = Vec::with_capacity(names.len());
         for name in names {
             // The name becomes a file in `dir`, so it may not leave it.
