@@ -2043,6 +2043,29 @@ async fn a_settled_pass_is_told_with_its_shift_for_the_line_record() {
     let shift = p.shift.expect("a shift is up");
     assert_eq!(shift.last_end, None);
     assert!(r.log("records-1").contains("Run one millwright pass."));
+    let holds = p.holds.expect("the holds were counted");
+    assert_eq!(holds.count, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_the_merge_guard_held_is_counted_for_the_line_record() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let d = dir();
+    std::fs::write(d.path().join("log/guard-hold"), "").unwrap();
+    let r = start_telling(d, fake_pi(), &[], Scrub::default(), long_shift(), Some(tx));
+    r.log_until("starts", |t| t.trim() == "1").await;
+    r.session.input(Input::Tick(later(1)));
+    let p = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+        .await
+        .expect("no pass was told")
+        .expect("the session is gone");
+    let holds = p.holds.expect("the holds were counted");
+    assert_eq!(Some(holds.day.clone()), workshop::record::day(p.at));
+    assert!(holds.count >= 1, "{holds:?}");
+    assert_eq!(
+        r.store.guard_holds(FACTORY, &holds.day).unwrap(),
+        holds.count
+    );
 }
 
 /// A sender's message, kept as the web route keeps it, and handed to the

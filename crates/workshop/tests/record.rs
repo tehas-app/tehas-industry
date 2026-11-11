@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use queue::line::{Feed, Pass, Record, Shift, Slots};
+use queue::line::{Feed, Holds, Pass, Record, Shift, Slots};
 use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::sync::broadcast;
@@ -77,6 +77,10 @@ fn one_pass_over_a_fixed_queue_writes_the_expected_record() {
             last_end: Some("context".to_owned()),
         }),
         feed: feed(),
+        holds: Some(Holds {
+            day: "2026-11-04".to_owned(),
+            count: 350,
+        }),
     });
     let d = dir();
     workshop::record::write(d.path(), &record).unwrap();

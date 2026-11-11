@@ -195,3 +195,6 @@ a.mark { color: inherit; text-decoration: none; }
   .tk-msg, .tk-question, .tk-propose { max-width: 88%; }
   .topbar .mark small, .tk-links .who { display: none; }
 }
+/* The chat holds every form it may show and the page shows the one opened:
+   a hidden one stays hidden whatever its own display. */
+.tk .tk-chat [hidden] { display: none; }
