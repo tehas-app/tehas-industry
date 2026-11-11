@@ -1,4 +1,4 @@
-mod fake_github;
+mod github_reach;
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -192,13 +192,13 @@ impl std::ops::Deref for Stub {
 fn stub(name: &str, answer: Option<&Value>) -> Stub {
     let answer = answer.cloned();
     Stub {
-        dir: fake_github::dir(&format!("industry-millwright-approvals-{name}")),
-        fake: fake_github::start(move |_| fake_github::graphql(answer.as_ref())),
+        dir: github_reach::dir(&format!("industry-millwright-approvals-{name}")),
+        fake: github_reach::start(move |_| github_reach::graphql(answer.as_ref())),
     }
 }
 
 fn run(dir: &Stub, stdin: &str) -> Output {
-    let mut child = fake_github::reach(
+    let mut child = github_reach::reach(
         &mut std::process::Command::new(env!("CARGO_BIN_EXE_industry-millwright")),
         &dir.dir,
         &dir.fake,

@@ -4,7 +4,7 @@
 //! title in files and answers each part's state from `<n>.json`; `mw-mem`
 //! logs what it is asked to remember.
 
-mod fake_github;
+mod github_reach;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -102,7 +102,7 @@ impl Skill {
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$(dirname \"$0\")/../../rel/mem.log\"\necho 1\n",
         );
         write_exe(&dir.join("skill/adapters/tehas/factory.sh"), "#!/bin/sh\n");
-        fake_github::gh_on_path(&dir.join("bin"));
+        github_reach::gh_on_path(&dir.join("bin"));
         std::fs::create_dir_all(dir.join("rel")).unwrap();
         let rel = dir.join("rel");
         let fake = testing::fake_http::start_with(move |a| github(&rel, a));

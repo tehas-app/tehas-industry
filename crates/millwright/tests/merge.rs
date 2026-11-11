@@ -4,7 +4,7 @@
 //! order it should be read, and the requests of the verb against a fake
 //! GitHub of the test's own.
 
-mod fake_github;
+mod github_reach;
 
 use std::process::Output;
 
@@ -581,10 +581,10 @@ struct Stub {
 fn stub(name: &str, graphql: Option<&Value>) -> Stub {
     let graphql = graphql.cloned();
     Stub {
-        dir: fake_github::dir(&format!("industry-millwright-merge-{name}")),
-        fake: fake_github::start(move |a| {
+        dir: github_reach::dir(&format!("industry-millwright-merge-{name}")),
+        fake: github_reach::start(move |a| {
             if a.path == "/graphql" {
-                fake_github::graphql(graphql.as_ref())
+                github_reach::graphql(graphql.as_ref())
             } else {
                 testing::fake_http::Answer::new(200, "{}")
             }
@@ -593,7 +593,7 @@ fn stub(name: &str, graphql: Option<&Value>) -> Stub {
 }
 
 fn run(d: &Stub, args: &[&str]) -> Output {
-    fake_github::reach(
+    github_reach::reach(
         &mut std::process::Command::new(env!("CARGO_BIN_EXE_industry-millwright")),
         &d.dir,
         &d.fake,
@@ -608,14 +608,14 @@ fn out(o: &Output) -> String {
 }
 
 fn queries(d: &Stub) -> String {
-    fake_github::queries(&d.fake)
+    github_reach::queries(&d.fake)
         .into_iter()
         .map(|(_, q)| q)
         .collect()
 }
 
 fn writes(d: &Stub) -> String {
-    fake_github::writes(&d.fake)
+    github_reach::writes(&d.fake)
 }
 
 fn verb(dir: &Stub, hours: &str) -> Output {

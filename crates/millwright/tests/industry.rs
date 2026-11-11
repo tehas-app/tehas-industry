@@ -4,7 +4,7 @@
 //! `stub/<factory>.sweep` and `stub/<factory>.stale`, the memory in a scratch
 //! file, and a fake GitHub for a person's hold.
 
-mod fake_github;
+mod github_reach;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -68,11 +68,11 @@ fn industry() -> Industry {
     );
     // A person's hold: the issue from held-<n>.json, else no comment; fails
     // when `gh-fail` exists.
-    fake_github::gh_on_path(&dir.join("bin"));
+    github_reach::gh_on_path(&dir.join("bin"));
     let held = dir.to_path_buf();
     let fake = testing::fake_http::start_with(move |a| {
         if held.join("gh-fail").exists() {
-            return fake_github::graphql(None);
+            return github_reach::graphql(None);
         }
         let v: serde_json::Value = serde_json::from_str(&a.body).unwrap_or_default();
         let one = held.join(format!("held-{}.json", v["variables"]["n"]));
