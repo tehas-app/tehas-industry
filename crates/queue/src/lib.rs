@@ -15,10 +15,14 @@
 //!
 //! `line` is the per-pass record of one factory's line, and its table.
 //!
+//! `blocked` is the one reading of a `tehas:blocked` marker: what holds a
+//! ticket and what an epic's comments name as its parts.
+//!
 //! `fields` puts GitHub's own fields in step on a managed factory's tickets
 //! (spec `docs/specs/2026-11-05-ticket-state.md`).
 
 mod awaiting;
+pub mod blocked;
 pub mod fields;
 pub mod line;
 pub mod milestone;
