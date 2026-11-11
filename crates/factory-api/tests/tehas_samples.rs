@@ -9,7 +9,7 @@
 //! A field read through `#[serde(default)]` parses as none when tehas
 //! renames it, so each field the loop reads is asserted to have its value.
 
-use factory_api::{CycleKind, Freeze, History, LimitState, Panels, Status};
+use factory_api::{CycleKind, Freeze, History, HistoryLines, LimitState, Panels, Status};
 
 const BUSY: &str = include_str!("../../../vendor/tehas/api/status.busy.json");
 const QUIET: &str = include_str!("../../../vendor/tehas/api/status.quiet.json");
@@ -114,6 +114,7 @@ fn a_busy_factory() {
         (Some(0), Some(1), Some(2), Some(1))
     );
     assert_eq!(room.least(), Some(0));
+    assert_eq!(room.refreshes, Some(1));
 
     let v = s.versions.unwrap();
     assert_eq!(v.platform.release.as_deref(), Some("v0.11.0"));
@@ -183,12 +184,16 @@ fn the_history_sample_parses() {
     assert_eq!((work.step_number, work.step_total), (Some(9), Some(9)));
     assert_eq!(work.round, None);
     assert_eq!(work.parked, Some(true));
+    assert_eq!(work.status, Some(10));
+    assert_eq!(work.cap.as_deref(), Some("awaiting-human-merge"));
+    assert_eq!(work.provider, Some(false));
     let plan = &h.cycles[1];
     assert_eq!(
         (plan.kind, plan.issue, plan.turn),
         (CycleKind::Plan, 7, Some(3))
     );
     assert_eq!(plan.step, None);
+    assert_eq!((plan.status, plan.cap.as_deref()), (Some(0), None));
     assert_eq!(h.next.as_deref(), Some("1760700300-7-42"));
     assert!(SOURCE.contains("history.json"), "{SOURCE}");
 }
@@ -203,4 +208,17 @@ fn the_freeze_sample_parses() {
     assert!(f.asked);
     assert!(f.frozen);
     assert!(SOURCE.contains("freeze.json"), "{SOURCE}");
+}
+
+/// The lines kept whole are the sample's own, with every field it printed.
+#[test]
+fn the_history_sample_reads_as_whole_lines() {
+    let h = HistoryLines::parse(HISTORY).unwrap();
+    assert_eq!(h.cycles.len(), 2);
+    assert_eq!(h.cycles[0]["failureCause"], "findings open");
+    assert_eq!(
+        factory_api::line_ended(&h.cycles[1]).map(|t| t.timestamp()),
+        Some(unix("2026-10-17T13:25:00Z"))
+    );
+    assert_eq!(h.next.as_deref(), Some("1760700300-7-42"));
 }

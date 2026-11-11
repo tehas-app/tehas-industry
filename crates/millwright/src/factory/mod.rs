@@ -819,10 +819,7 @@ impl<'a> Tehas<'a> {
             None,
             false,
         );
-        let lines = serde_json::from_str::<Value>(&status.out)
-            .map_err(|e| e.to_string())
-            .and_then(|v| read::status_lines(&v));
-        match lines {
+        match read::status_lines(&status.out) {
             Ok(lines) => print_lines(&lines),
             Err(_) => {
                 say("no status from the factory");
@@ -907,9 +904,7 @@ impl<'a> Tehas<'a> {
                 None,
                 true,
             );
-            let refused = serde_json::from_str::<Value>(&history.out)
-                .map(|h| read::refused(&h))
-                .unwrap_or_default();
+            let refused = read::refused(&read::cycles(&history.out));
             print_lines(&read::mark_refused(&stops, &refused));
         }
         print_lines(&self.disk_line(&self.probe("brief").out));
@@ -947,8 +942,7 @@ impl<'a> Tehas<'a> {
         let lines = Some(&r)
             .filter(|r| r.ok())
             .ok_or(())
-            .and_then(|r| serde_json::from_str::<Value>(&r.out).map_err(|_| ()))
-            .and_then(|v| read::cycle_lines(&v).map_err(|_| ()));
+            .and_then(|r| read::cycle_lines(&r.out).map_err(|_| ()));
         match lines {
             Ok(lines) => {
                 print_lines(&lines);
@@ -971,7 +965,7 @@ impl<'a> Tehas<'a> {
             None,
             false,
         );
-        let history = serde_json::from_str::<Value>(&history.out).unwrap_or(Value::Null);
+        let history = read::cycles(&history.out);
         print_lines(&read::last_runs(&history));
         // A person who took tehas:ready off after the run ended took the
         // issue out of the queue on purpose (a hand build, a hold): do not
@@ -1210,17 +1204,14 @@ impl<'a> Tehas<'a> {
         );
         let Some(history) = Some(&history)
             .filter(|r| r.ok())
-            .and_then(|r| serde_json::from_str::<Value>(&r.out).ok())
-            .filter(|h| h["cycles"].is_array())
+            .and_then(|r| factory_api::History::parse(&r.out).ok())
         else {
             return exit(1);
         };
-        let work: Vec<Value> = history["cycles"]
-            .as_array()
+        let work: Vec<factory_api::Cycle> = history
+            .cycles
             .into_iter()
-            .flatten()
-            .filter(|c| c["kind"] == "work")
-            .cloned()
+            .filter(|c| c.kind == factory_api::CycleKind::Work)
             .collect();
         let images = capture(
             &mut self.on_host("docker images --format \"{{.Tag}} {{.CreatedAt}}\" tehas/pi-rukas"),
