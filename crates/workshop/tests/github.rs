@@ -2158,3 +2158,121 @@ async fn login_is_the_slug_and_bot_and_debug_shows_no_key() {
     let shown = format!("{gh:?}");
     assert!(!shown.contains("PRIVATE"), "{shown}");
 }
+
+// --- epics ---
+
+/// Issue #825: industry writes the `epic` label and decides when a part may
+/// start. An issue whose title marks it an epic is labelled, never handed
+/// to the factory, and its parts start in its place, all on the same sync.
+/// A label a person took off stays off, and an issue whose label history
+/// could not be read is not labelled.
+#[tokio::test]
+async fn sync_labels_a_marked_epic_and_starts_its_parts() {
+    let issue = |n: u64, title: &str, labels: &[&str], body: &str, timeline: Value| {
+        let labels: Vec<Value> = labels.iter().map(|l| json!({"name": l})).collect();
+        let mut i = json!({
+            "__typename": "Issue", "number": n, "title": title, "state": "OPEN",
+            "body": body, "labels": {"nodes": labels}, "subIssues": {"nodes": []},
+            "comments": {"nodes": []}, "closedByPullRequestsReferences": {"nodes": []},
+        });
+        if !timeline.is_null() {
+            i["timelineItems"] = json!({"nodes": timeline});
+        }
+        i
+    };
+    let taken_off = json!([
+        {"__typename": "LabeledEvent", "createdAt": "2026-11-01T08:00:00Z",
+         "actor": {"login": "tehas-bot"}, "label": {"name": "epic"}},
+        {"__typename": "UnlabeledEvent", "createdAt": "2026-11-02T08:00:00Z",
+         "actor": {"login": "acme-owner"}, "label": {"name": "epic"}},
+    ]);
+    let page = json!({"data": {"repository": {"issues": {
+        "pageInfo": {"hasNextPage": false, "endCursor": null},
+        "nodes": [
+            issue(40, "Epic: search", &[], "- #41\n- #42", json!([])),
+            issue(41, "Index", &["tehas:ready"], "", json!([])),
+            issue(42, "Page", &["tehas:ready"], "", json!([])),
+            issue(50, "Epic: old plan", &[], "- #51", taken_off),
+            issue(51, "Old part", &[], "", json!([])),
+            issue(60, "[Epic] unread", &[], "- #61", Value::Null),
+            issue(61, "Unread part", &[], "", json!([])),
+        ],
+    }}}});
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages: vec![page],
+        ..Default::default()
+    });
+    let mcp_fake =
+        fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status_running_one()));
+    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let report = github::sync(
+        &gh(&gh_fake),
+        &mcp,
+        REPO,
+        &Order {
+            priority: vec![Pin::Issue(40)],
+            epics: Vec::new(),
+            loose: Vec::new(),
+        },
+        &github::Rules {
+            lanes: 3,
+            reserved: &none(),
+            markers: &markers(),
+            managed: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        gh_fake.writes(),
+        vec![
+            ("epic".to_owned(), 40),
+            ("add".to_owned(), 41),
+            ("add".to_owned(), 42),
+        ]
+    );
+    assert_eq!(report.labelled, vec![40]);
+    assert!(report.unlabelled.is_empty(), "{:?}", report.unlabelled);
+    assert_eq!(report.next, vec![41, 42]);
+    let parts: Vec<u64> = report.view.epics[&40]
+        .parts
+        .iter()
+        .map(|p| p.issue)
+        .collect();
+    assert_eq!(parts, vec![41, 42]);
+    assert_eq!(
+        report.view.loose.keys().copied().collect::<Vec<_>>(),
+        vec![50, 51, 60, 61]
+    );
+}
+
+#[test]
+fn an_epic_label_is_written_only_on_an_open_issue_with_a_whole_timeline() {
+    let mut i = json!({
+        "__typename": "Issue", "number": 7, "title": "Epic: search", "state": "OPEN",
+        "labels": {"nodes": []}, "timelineItems": {"nodes": []},
+    });
+    assert!(github::epic_to_label(&i));
+    assert!(github::is_epic(&i));
+    i["state"] = json!("CLOSED");
+    assert!(!github::epic_to_label(&i));
+    i["state"] = json!("OPEN");
+    // 100 label events is as many as the read asks: an older removal of
+    // `epic` may be missing.
+    let other = json!({"__typename": "LabeledEvent", "label": {"name": "tehas:ready"}});
+    i["timelineItems"]["nodes"] = Value::Array(vec![other; 100]);
+    assert!(!github::epic_to_label(&i));
+    assert!(!github::is_epic(&i));
+    i["timelineItems"]["nodes"] = Value::Array(Vec::new());
+    i["__typename"] = json!("PullRequest");
+    assert!(!github::epic_to_label(&i));
+}
+
+#[test]
+fn the_issues_query_reads_as_many_label_events_as_the_epic_rule_counts() {
+    // `epic_read` calls a timeline of 100 events cut.
+    assert!(
+        include_str!("../src/github.rs")
+            .contains("timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT])")
+    );
+}

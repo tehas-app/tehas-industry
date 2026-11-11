@@ -269,6 +269,20 @@ work in is the order the rule above chose, carried by which issues hold
 `tehas:next`. The factory's own ordering by a Priority field, its low gate
 and its `tehas:urgent` handling are then left unused, to be deleted in tehas.
 
+**Epics** (#825). Epics are industry's. An epic is an open issue with
+sub-issues or the label `epic`. It never gets `tehas:next`: only its parts
+start, in its chain order, each when its own state says it can. Industry
+also writes the label. On each sync it puts `epic` on an open issue whose
+title starts with an epic marker (`Epic:`, `[Epic]`, `(epic)`, any case;
+`queue::epic`), and reads that issue as an epic in the same sync, so none
+of its parts starts on its own first. Industry never takes the label off,
+so any removal is a person's and is final: an issue whose timeline shows
+the label taken off is not labelled again, nor is one whose label history
+the read may have cut. The factory's own epic label, its check that never
+starts an epic and its epics panel can then go in tehas. Until the factory
+starts only what industry marks, its check stays the guard against a
+`tehas:ready` on an epic itself.
+
 **Chat and queue in step.** A request in the chat ("prioritize epic 123",
 "put #212 first") changes the queue, and the page shows it at once. A drag
 in the page posts a note in that factory's chat ("You moved #456 to
