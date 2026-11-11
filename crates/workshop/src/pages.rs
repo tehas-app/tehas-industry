@@ -75,15 +75,6 @@ impl TicketHome {
         }
     }
 
-    /// The base of `factory`'s ticket pages here: a ticket's number follows.
-    fn tickets(self, factory: &str) -> String {
-        match self {
-            TicketHome::Chat => format!("/{factory}/ticket/"),
-            TicketHome::Factory => "/host/ticket/".to_owned(),
-            TicketHome::Host => "/ticket/".to_owned(),
-        }
-    }
-
     /// The API of `factory`'s ticket `issue` here.
     fn api(self, factory: &str, issue: u64) -> String {
         match self {
@@ -103,8 +94,7 @@ impl TicketHome {
 
 /// The ticket page of `factory`'s issue `issue` on the chat site: the
 /// skeleton of its parts, which its stream fills with the parts the server
-/// renders (`ticket_parts`), and its script draws the chat from the page's
-/// JSON; `login` is who is signed in.
+/// renders (`ticket_parts`), chat included; `login` is who is signed in.
 pub fn ticket(factory: &str, issue: u64, login: Option<&str>) -> String {
     ticket_at(TicketHome::Chat, factory, issue, login)
 }
@@ -117,7 +107,6 @@ struct Ticket<'a> {
     issue: u64,
     assets: &'a str,
     api: String,
-    tickets: String,
     login: Option<&'a str>,
     signout: &'a str,
     /// In the wizard's frame, the origin of the wizard's page that signs the
@@ -132,7 +121,6 @@ pub fn ticket_at(home: TicketHome, factory: &str, issue: u64, login: Option<&str
         issue,
         assets: home.assets(),
         api: home.api(factory, issue),
-        tickets: home.tickets(factory),
         login,
         signout: home.signout(),
         frame: None,
@@ -149,7 +137,6 @@ pub fn ticket_frame(factory: &str, issue: u64, parent: &str) -> String {
         issue,
         assets: home.assets(),
         api: home.api(factory, issue),
-        tickets: home.tickets(factory),
         login: None,
         signout: home.signout(),
         frame: Some(parent),

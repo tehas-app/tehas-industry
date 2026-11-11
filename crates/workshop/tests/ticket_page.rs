@@ -488,27 +488,25 @@ struct Stream {
 }
 
 impl Stream {
-    /// The next view as the stream sends it: the parts it sent as HTML
-    /// before the next `ticket` event, by name, and that event's data.
-    async fn view(&mut self) -> (BTreeMap<String, String>, Value) {
+    /// The next whole view as the stream sends it: every part, as HTML,
+    /// by name. A stream's first view is whole, and so is a full view after
+    /// a first one, whose every part drops the first's mark.
+    async fn view(&mut self) -> BTreeMap<String, String> {
         let mut parts = BTreeMap::new();
-        loop {
+        while parts.len() < ticket_parts::PARTS.len() {
             let (name, data) = self.event().await;
-            if name == "ticket" {
-                return (parts, data);
-            }
-            if let Some(html) = data.as_str() {
-                parts.insert(name, html.to_owned());
-            }
+            let html = data.as_str().expect("a part is HTML").to_owned();
+            assert!(parts.insert(name.clone(), html).is_none(), "{name} twice");
         }
+        parts
     }
 
-    /// The next `ticket` event's data.
-    async fn next(&mut self) -> Value {
+    /// The next part named `name`, as HTML.
+    async fn part(&mut self, name: &str) -> String {
         loop {
-            let (name, data) = self.event().await;
-            if name == "ticket" {
-                return data;
+            let (n, data) = self.event().await;
+            if n == name {
+                return data.as_str().expect("a part is HTML").to_owned();
             }
         }
     }
@@ -543,7 +541,7 @@ impl Stream {
 async fn a_cold_open_reads_the_issue_once() {
     let s = server().await;
     let mut stream = s.stream(&s.janit, 398).await;
-    assert_eq!(stream.next().await["issue"], 398);
+    assert!(stream.part("head").await.contains("#398</a>"));
     assert_eq!(s.fake.reads(398), 1);
 }
 
@@ -557,8 +555,8 @@ async fn two_streams_opened_together_read_the_issue_once() {
     // Room for the second stream to reach the read the first holds.
     tokio::time::sleep(Duration::from_millis(100)).await;
     s.fake.held.send_replace(false);
-    assert_eq!(first.next().await["issue"], 398);
-    assert_eq!(second.next().await["issue"], 398);
+    assert!(first.part("head").await.contains("#398</a>"));
+    assert!(second.part("head").await.contains("#398</a>"));
     assert_eq!(s.fake.reads(398), 1);
 }
 
@@ -602,7 +600,7 @@ async fn a_chat_is_seen_only_by_its_person() {
     assert!(!other_ticket.to_string().contains("Only for me"));
     // Their stream starts from their own view too.
     let mut stream = s.stream(&s.mate, 398).await;
-    assert!(!stream.next().await.to_string().contains("Only for me"));
+    assert!(!stream.part("chat").await.contains("Only for me"));
     // A row of someone else's chat cannot be logged by naming its id.
     let id = mine["chat"][0]["id"].as_i64().unwrap();
     let (status, _) = s
@@ -616,8 +614,8 @@ async fn a_chat_is_seen_only_by_its_person() {
 async fn a_stream_for_398_carries_nothing_of_399() {
     let s = server().await;
     let mut stream = s.stream(&s.janit, 398).await;
-    let first = stream.next().await;
-    assert_eq!(first["issue"], 398);
+    let first = stream.part("chat").await;
+    assert!(first.contains("Your chat about #398"), "{first}");
     s.say(&s.janit, 399, "about the other one").await;
     s.act(
         &s.mate,
@@ -628,9 +626,12 @@ async fn a_stream_for_398_carries_nothing_of_399() {
     .await;
     s.say(&s.janit, 398, "about this one").await;
     loop {
-        let v = stream.next().await;
-        assert_eq!(v["issue"], 398);
-        let text = v.to_string();
+        let (name, data) = stream.event().await;
+        let text = data.as_str().unwrap().to_owned();
+        assert!(
+            name != "chat" || text.contains("Your chat about #398"),
+            "{text}"
+        );
         assert!(
             !text.contains("other one") && !text.contains("not yet"),
             "{text}"
@@ -663,10 +664,7 @@ async fn a_ticket_in_the_sync_paints_from_it_before_github_answers() {
     synced_as_github(&s, &[398]);
     s.fake.held.send_replace(true);
     let mut stream = s.stream(&s.janit, 398).await;
-    let (parts, first) = stream.view().await;
-    assert_eq!(first["partial"], true);
-    assert_eq!(first["title"], "Issue 398");
-    assert_eq!(first["url"], "https://github.com/acme/acme-web/issues/398");
+    let parts = stream.view().await;
     let head = &parts["head"];
     assert!(
         head.contains("data-partial") && head.contains("#398</a> Issue 398</h1>"),
@@ -681,11 +679,10 @@ async fn a_ticket_in_the_sync_paints_from_it_before_github_answers() {
     let asks = book.find("<p>What issue 398 asks for.</p>").unwrap();
     let comment = book.find("<p>A comment from GitHub.</p>").unwrap();
     assert!(janit < asks && asks < comment, "{book}");
-    assert_eq!(texts(&first), ["Kept in the workshop"]);
-    // What the parts show is not sent again in the JSON.
+    let chat = &parts["chat"];
     assert!(
-        first.get("logbook").is_none() && first.get("progress").is_none(),
-        "{first}"
+        chat.contains("data-partial") && chat.contains("<p>Kept in the workshop</p>"),
+        "{chat}"
     );
     // What needs GitHub or the factory is unknown until the full view.
     let line = &parts["progress"];
@@ -693,7 +690,7 @@ async fn a_ticket_in_the_sync_paints_from_it_before_github_answers() {
         line.contains("tk-pending") && line.contains("data-partial") && !line.contains("tk-sn"),
         "{line}"
     );
-    assert!(first.get("walk").is_none());
+    assert!(!chat.contains("data-open=\"withdraw\""), "{chat}");
 }
 
 #[tokio::test]
@@ -713,32 +710,23 @@ async fn the_first_and_the_full_view_agree_on_state() {
     let mut states = BTreeSet::new();
     for n in numbers {
         let mut stream = s.stream(&s.janit, n).await;
-        let (first_parts, first) = stream.view().await;
-        let (full_parts, full) = stream.view().await;
-        assert_eq!(first["partial"], true, "#{n}");
-        assert!(full.get("partial").is_none(), "#{n}");
-        for key in [
-            "state",
-            "lock",
-            "waits",
-            "question",
-            "actions",
-            "title",
-            "url",
-            "chat",
-            "managed",
-            "assistant",
-        ] {
-            assert_eq!(first[key], full[key], "#{n}: {key}");
-        }
-        // The head and the logbook are the same but for the first view's
-        // mark, so the full view sends them again unmarked.
-        for part in ["head", "logbook"] {
+        let first_parts = stream.view().await;
+        let full_parts = stream.view().await;
+        // The head, the chat and the logbook are the same but for the first
+        // view's mark, so the full view sends them again unmarked: the
+        // state, the lock, what waits, the question, the actions and the
+        // chat agree.
+        for part in ["head", "chat", "logbook"] {
+            assert!(first_parts[part].contains(" data-partial"), "#{n}: {part}");
             let unmarked = first_parts[part].replacen(" data-partial", "", 1);
             assert_eq!(unmarked, full_parts[part], "#{n}: {part}");
         }
         assert!(full_parts["progress"].contains("class=\"tk-sn "), "#{n}");
-        states.insert(full["state"]["says"].as_str().unwrap().to_owned());
+        let says = full_parts["head"]
+            .split("class=\"tk-state\"")
+            .nth(1)
+            .unwrap();
+        states.insert(says.split("</span>").next().unwrap().to_owned());
     }
     assert!(states.len() >= 4, "{states:?}");
 }
@@ -748,8 +736,11 @@ async fn a_ticket_the_sync_does_not_hold_waits_for_the_full_view() {
     let s = server().await;
     synced_as_github(&s, &[399]);
     let mut stream = s.stream(&s.janit, 398).await;
-    let (parts, first) = stream.view().await;
-    assert!(first.get("partial").is_none(), "{first}");
+    let parts = stream.view().await;
+    assert!(
+        parts.values().all(|p| !p.contains("data-partial")),
+        "{parts:?}"
+    );
     let line = &parts["progress"];
     assert!(
         line.contains("class=\"tk-sn ") && !line.contains("data-partial"),
@@ -758,22 +749,26 @@ async fn a_ticket_the_sync_does_not_hold_waits_for_the_full_view() {
 }
 
 /// A change re-sends only the parts it changed: a message in the person's
-/// chat sends the chat's JSON, and nothing of the head, the progress line
-/// or the logbook, which it did not change.
+/// chat sends the chat, and nothing of the head, the progress line or the
+/// logbook, which it did not change.
 #[tokio::test]
 async fn a_message_re_sends_the_chat_alone() {
     let s = server().await;
     let mut stream = s.stream(&s.janit, 398).await;
-    let (parts, _) = stream.view().await;
+    let parts = stream.view().await;
     assert_eq!(
         parts.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["head", "logbook", "progress"]
+        ["chat", "head", "logbook", "progress"]
     );
     s.say(&s.janit, 398, "only the chat moves").await;
     loop {
-        let (parts, v) = stream.view().await;
-        assert!(parts.is_empty(), "{parts:?}");
-        if texts(&v).iter().any(|t| t == "only the chat moves") {
+        let (name, data) = stream.event().await;
+        assert_eq!(name, "chat", "{data}");
+        if data
+            .as_str()
+            .unwrap()
+            .contains("<p>only the chat moves</p>")
+        {
             break;
         }
     }
@@ -797,6 +792,12 @@ async fn add_to_logbook_posts_one_comment_as_the_person() {
     let row = &after["chat"][0];
     assert_eq!(row["id"], id);
     assert!(row["logged"].as_str().unwrap().contains("/issues/398#"));
+    // The answer brings the page's parts too, which the page puts in place.
+    let chat = after["parts"]["chat"].as_str().unwrap();
+    assert!(chat.contains(">In the logbook as janit</a>"), "{chat}");
+    for part in ticket_parts::PARTS {
+        assert!(after["parts"][part].is_string(), "{part}");
+    }
     // The logbook has it, as janit's.
     let last = after["logbook"].as_array().unwrap().last().unwrap().clone();
     assert_eq!(last["who"], "janit");
@@ -1388,7 +1389,18 @@ async fn a_kept_issue_is_served_at_once_and_its_stream_gets_the_newer_read() {
     let first = s.view(&s.janit, MANAGED, 398).await;
     let ready = first["state"]["says"].clone();
     let mut stream = s.stream(&s.janit, 398).await;
-    assert_eq!(stream.next().await["state"]["says"], ready);
+    let says = |head: &str| {
+        let s = head
+            .split("class=\"tk-state\" data-tone=\"")
+            .nth(1)
+            .unwrap();
+        let (tone, rest) = s.split_once("\">").unwrap();
+        (
+            tone.to_owned(),
+            rest.split("</span>").next().unwrap().to_owned(),
+        )
+    };
+    assert_eq!(says(&stream.part("head").await).1, ready.as_str().unwrap());
     // GitHub moves on and answers slowly; the kept read is now old.
     const SLOW: Duration = Duration::from_secs(2);
     s.fake.set_labels(398, &["tehas:ready", "tehas:planning"]);
@@ -1400,9 +1412,9 @@ async fn a_kept_issue_is_served_at_once_and_its_stream_gets_the_newer_read() {
     assert!(took < SLOW / 2, "the kept issue took {took:?}");
     assert_eq!(kept["state"]["says"], ready, "{kept}");
     // The read behind the page lands, and the stream sends what it says.
-    let newer = stream.next().await;
-    assert_ne!(newer["state"]["says"], ready, "{newer}");
-    assert_eq!(newer["state"]["tone"], "run", "{newer}");
+    let (tone, newer) = says(&stream.part("head").await);
+    assert_ne!(newer, ready.as_str().unwrap());
+    assert_eq!(tone, "run");
 }
 
 #[tokio::test]
@@ -2191,7 +2203,6 @@ async fn the_page_names_its_home_on_each_site() {
         "data-factory=\"acme-web\"",
         "data-issue=\"398\"",
         "data-api=\"/host/api/ticket/398\"",
-        "data-tickets=\"/host/ticket/\"",
         &format!("src=\"/host{TICKET_JS}\""),
         &format!("src=\"/host{KIT_JS}\""),
         &format!("src=\"/host{STREAM_JS}\""),
@@ -2218,7 +2229,6 @@ async fn the_page_names_its_home_on_each_site() {
     assert_eq!(status, 200);
     for want in [
         "data-api=\"/api/acme-web/ticket/398\"",
-        "data-tickets=\"/acme-web/ticket/\"",
         &format!("src=\"{TICKET_JS}\""),
         &format!("src=\"{STREAM_JS}\""),
         &format!("href=\"{THEME_BEESKNEES26_CSS}\""),
@@ -2228,15 +2238,16 @@ async fn the_page_names_its_home_on_each_site() {
     }
     assert!(!page.contains("/host/"), "{page}");
 
-    // One script for both: it takes both bases from the page.
+    // One script for both: it takes its API from the page. Links to other
+    // tickets are relative, so they need no base.
     let js = include_str!("../assets/ticket.js");
-    assert!(js.contains("root.dataset.api") && js.contains("root.dataset.tickets"));
+    assert!(js.contains("root.dataset.api") && !js.contains("dataset.tickets"));
 }
 
 #[tokio::test]
 async fn the_page_reads_its_ticket_from_one_stream_alone() {
-    // No `GET` of the view and no EventSource: the first `ticket` event of
-    // one `fetch` stream draws the page, read by the reader the wizard
+    // No `GET` of the view and no EventSource: the first parts of
+    // one `fetch` stream draw the page, read by the reader the wizard
     // shares.
     let js = include_str!("../assets/ticket.js");
     assert!(!js.contains(".EventSource"), "a second way to follow");
@@ -2651,7 +2662,6 @@ async fn a_host_site_holds_its_session_in_a_host_prefixed_cookie_at_its_root() {
     assert_eq!(status, 200, "{page}");
     for want in [
         "data-api=\"/api/ticket/398\"",
-        "data-tickets=\"/ticket/\"",
         &format!("src=\"{TICKET_JS}\""),
         &format!("href=\"{THEME_BEESKNEES26_CSS}\""),
         "action=\"/auth/signout\"",
