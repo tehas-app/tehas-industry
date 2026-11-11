@@ -3,32 +3,30 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::{Map, Value};
+use factory_api::mcp::{Session, StageIssue, Status};
+use serde_json::Value;
 
 /// The `factory status --sweep` lines (skills/millwright/scripts/factory)
-/// from a `factory_status` answer, a `factory_issues` answer for the stage
-/// `stopped`, and the newest work run of each stopped issue where it was
-/// read (`factory_sessions`). A stop whose newest run was a refused start
-/// carries the word `refused`.
+/// from a `factory_status` answer, the issues of `factory_issues` for the
+/// stage `stopped`, and the newest work run of each stopped issue where it
+/// was read (`factory_sessions`). A stop whose newest run was a refused
+/// start carries the word `refused`.
 pub fn sweep(
-    status: &Value,
-    stopped: &Value,
-    newest: &BTreeMap<u64, Value>,
+    status: &Status,
+    stopped: &[StageIssue],
+    newest: &BTreeMap<u64, Session>,
 ) -> Result<Vec<String>, String> {
-    let health = status["status"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or("factory_status: the answer has no status")?;
-    let stale = status["stale"].as_bool() == Some(true);
+    let health = status.health()?;
+    let stale = status.is_stale();
     let mut lines = vec![if stale {
         "health stale".to_owned()
     } else {
-        match status["output"].as_str().map(str::trim) {
+        match status.output.as_deref().map(str::trim) {
             Some(why) if !why.is_empty() => format!("health {health} {why}"),
             _ => format!("health {health}"),
         }
     }];
-    let in_line = count(&status["queue"]["inLine"], "queue.inLine")?.unwrap_or(0);
+    let in_line = status.queue.in_line.unwrap_or(0);
     // The server does not say how many slots the factory has or how many
     // are free. Nothing starts while it is paused, stale or without a
     // limit it can use. With nothing building, a slot is free: inLine
@@ -36,29 +34,16 @@ pub fn sweep(
     // session), so a held issue does not mean the slot was taken. With a
     // cycle building and issues in line, the line may be waiting for that
     // slot. Otherwise a slot may be free, and one is the most that is known.
-    let blocked = stale
-        || status["paused"].as_bool() == Some(true)
-        || matches!(
-            status["limit"]["state"].as_str(),
-            Some("expired" | "unreadable")
-        );
-    let building = count(&status["queue"]["building"], "queue.building")?.unwrap_or(0) > 0
-        || status["cycles"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|c| c["running"].as_bool() == Some(true));
-    let free = u64::from(!blocked && (in_line == 0 || !building));
+    let blocked = stale || status.is_paused() || status.limit.stops();
+    let free = u64::from(!blocked && (in_line == 0 || !status.building()));
     lines.push(format!("free {free}"));
-    let waiting = count(&status["demand"]["waiting"], "demand.waiting")?.unwrap_or(0);
+    let waiting = status.demand.waiting.unwrap_or(0);
     lines.push(format!("waiting {waiting}"));
     lines.push(format!("queued {in_line}"));
-    for issue in stopped["stopped"].as_array().into_iter().flatten() {
-        let Some(n) = issue["number"].as_u64() else {
-            continue;
-        };
-        let at = issue["updatedAt"].as_str().unwrap_or("-");
-        if newest.get(&n).is_some_and(|run| refused(run, n)) {
+    for issue in stopped {
+        let n = issue.number;
+        let at = issue.updated_at.as_deref().unwrap_or("-");
+        if newest.get(&n).is_some_and(|run| run.refused_start(n)) {
             lines.push(format!("stopped {n} {at} refused"));
         } else {
             lines.push(format!("stopped {n} {at}"));
@@ -233,9 +218,9 @@ pub const HEALTH_STALE_SECONDS: i64 = 600;
 /// `stopped` lines: a caller that tracks stops must not take their absence
 /// for none.
 pub fn health_sweep(health: &Value, now: i64, refused: u16) -> Result<Vec<String>, String> {
-    let status = status_of_health(health, now)?;
+    let status = Status::read(&status_of_health(health, now)?)?;
     let mut lines = vec![format!("source health-page (mcp refused: {refused})")];
-    lines.extend(sweep(&status, &Value::Null, &BTreeMap::new())?);
+    lines.extend(sweep(&status, &[], &BTreeMap::new())?);
     Ok(lines)
 }
 
@@ -268,66 +253,4 @@ pub fn status_of_health(health: &Value, now: i64) -> Result<Value, String> {
         "cycles": checks["cycles"],
         "demand": checks["demand"],
     }))
-}
-
-/// The issue numbers of a `factory_issues` answer for the stage `stopped`.
-pub fn stopped_issues(stopped: &Value) -> Vec<u64> {
-    stopped["stopped"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|i| i["number"].as_u64())
-        .collect()
-}
-
-/// Whether a `factory_sessions` run of issue `n` is a start the factory
-/// refused before any step ran. Its cause is only in the park comment, and
-/// both retry boxes would rerun the same refusal.
-pub fn refused(run: &Value, n: u64) -> bool {
-    run["issue"].as_u64() == Some(n)
-        && run["outcome"].as_str() == Some("refused")
-        && run["failedStep"].as_str().is_none_or(str::is_empty)
-}
-
-/// A count of a `factory_status` answer, such as `queue.building`, which
-/// the server gives as a whole number or as a list of what it counts.
-/// `None` when the answer leaves it out. Anything else is an error naming
-/// `field`: a damaged count read as 0 would show a busy factory as idle.
-pub fn count(v: &Value, field: &str) -> Result<Option<u64>, String> {
-    match v {
-        Value::Null => Ok(None),
-        Value::Number(n) => n
-            .as_u64()
-            .map(Some)
-            .ok_or_else(|| format!("factory_status: {field} is {n}, not a whole number")),
-        Value::Array(a) => Ok(Some(a.len() as u64)),
-        other => Err(format!(
-            "factory_status: {field} is {other}, not a number or a list"
-        )),
-    }
-}
-
-/// One run of `factory_sessions` with the keys of the SSH path's
-/// `tehas history --json` `.cycles[]` where the two differ. The rest is kept
-/// as the server gives it. `issue` fills in the number for a run that does
-/// not carry it.
-pub fn history_line(run: &Value, issue: Option<u64>) -> Value {
-    let mut out = Map::new();
-    for (k, v) in run.as_object().into_iter().flatten() {
-        let key = match k.as_str() {
-            "prUrl" => "pr",
-            "failedStep" => "step",
-            k => k,
-        };
-        out.insert(key.to_owned(), v.clone());
-    }
-    if let Some(n) = issue {
-        out.entry("issue").or_insert(Value::from(n));
-    }
-    Value::Object(out)
-}
-
-/// Whether a run has ended: `tehas history` lists only those.
-pub fn ended(run: &Value) -> bool {
-    run["ended"].as_str().is_some_and(|s| !s.is_empty())
 }

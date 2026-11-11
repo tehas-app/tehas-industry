@@ -24,6 +24,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use factory_api::mcp as answers;
 use mcp::chat::{self, Answer, Chat, ChatError};
 use mcp::{Client, McpError, records, records::Records, verbs};
 use serde_json::{Value, json};
@@ -588,20 +589,23 @@ async fn call(client: &Client, tool: &str, args: Value) -> Result<Value, Failure
 /// The sweep's lines over `/mcp`.
 async fn status_sweep(client: &Client) -> Result<Vec<String>, Failure> {
     let status = call(client, "factory_status", json!({})).await?;
+    let status = answers::Status::read(&status).map_err(Failure::Other)?;
     let stopped = call(client, "factory_issues", json!({"stage": "stopped"})).await?;
+    let stopped = answers::Stopped::read(&stopped).map_err(Failure::Other)?;
     // The outcome adds a word to a stop and nothing else: a key the
     // sessions are closed to, or a read that fails, leaves the stop
     // as it was, which a pass reads with park-evidence anyway.
     let mut newest = std::collections::BTreeMap::new();
-    for n in verbs::stopped_issues(&stopped) {
+    for n in stopped.numbers() {
         let args = json!({"issue": n, "kind": "work", "limit": 1});
         if let Ok(page) = client.call("factory_sessions", args).await
-            && let Some(run) = page["sessions"].get(0)
+            && let Ok(page) = answers::Sessions::read(&page)
+            && let Some(run) = page.sessions.into_iter().flatten().next()
         {
-            newest.insert(n, run.clone());
+            newest.insert(n, run);
         }
     }
-    verbs::sweep(&status, &stopped, &newest).map_err(Failure::Other)
+    verbs::sweep(&status, &stopped.stopped, &newest).map_err(Failure::Other)
 }
 
 fn print_lines(lines: &[String]) {
@@ -663,15 +667,16 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
                     args["before"] = json!(b);
                 }
                 let page = call(client, "factory_sessions", args).await?;
-                runs.extend(page["sessions"].as_array().cloned().unwrap_or_default());
-                match page["next"].as_str() {
-                    Some(n) if before.as_deref() != Some(n) => before = Some(n.to_owned()),
+                let page = answers::SessionLines::read(&page).map_err(Failure::Other)?;
+                runs.extend(page.sessions);
+                match page.next {
+                    Some(n) if before.as_deref() != Some(n.as_str()) => before = Some(n),
                     _ => break,
                 }
             }
             // The server gives the newest first; `tehas history` the oldest.
-            for run in runs.iter().rev().filter(|r| verbs::ended(r)) {
-                println!("{}", verbs::history_line(run, issue));
+            for run in runs.iter().rev().filter(|r| answers::session_ended(r)) {
+                println!("{}", answers::history_line(run, issue));
             }
         }
         Command::Events { after, mark } => {
