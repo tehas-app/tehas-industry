@@ -2615,11 +2615,24 @@ async fn a_queue_change_reads_nothing_with_the_persons_token() {
     };
     let v = stream.next_named("ticket").await;
     assert_eq!(v["walk"]["may_withdraw"], true, "{v}");
+    // Each queue change builds the view again. Nothing in it changed, so
+    // nothing is sent; a message after them comes as the next view, once the
+    // stream has built it for each change before.
     for i in 0..3 {
         f.s.app.paused(FACTORY, format!("pause {i}"));
-        let v = stream.next_named("ticket").await;
-        assert_eq!(v["walk"]["may_withdraw"], true, "{v}");
     }
+    let (status, got) = f
+        .ask(
+            "POST",
+            &format!("/api/{FACTORY}/ticket/398/say?frame=1"),
+            &f.header(),
+            Some(json!({"text": "after the pauses"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{got}");
+    let v = stream.next_named("ticket").await;
+    assert!(v.to_string().contains("after the pauses"), "{v}");
+    assert_eq!(v["walk"]["may_withdraw"], true, "{v}");
     // What the person may do with the repository is read once and kept; the
     // issue is never read with their token for the page.
     let calls = f.rest.lock().unwrap().clone();

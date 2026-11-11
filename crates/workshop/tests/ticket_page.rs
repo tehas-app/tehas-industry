@@ -26,6 +26,7 @@ use workshop::pacer::Input;
 use workshop::pages;
 use workshop::store::{ChatKind, ChatRow, HistoryRow, Store};
 use workshop::ticket_chat::{self, Fut, Issues, Setup};
+use workshop::ticket_parts;
 use workshop::watch::Floor;
 use workshop::web::{self, App, Sink};
 
@@ -483,6 +484,21 @@ struct Stream {
 }
 
 impl Stream {
+    /// The next view as the stream sends it: the parts it sent as HTML
+    /// before the next `ticket` event, by name, and that event's data.
+    async fn view(&mut self) -> (BTreeMap<String, String>, Value) {
+        let mut parts = BTreeMap::new();
+        loop {
+            let (name, data) = self.event().await;
+            if name == "ticket" {
+                return (parts, data);
+            }
+            if let Some(html) = data.as_str() {
+                parts.insert(name, html.to_owned());
+            }
+        }
+    }
+
     /// The next `ticket` event's data.
     async fn next(&mut self) -> Value {
         loop {
@@ -643,18 +659,36 @@ async fn a_ticket_in_the_sync_paints_from_it_before_github_answers() {
     synced_as_github(&s, &[398]);
     s.fake.held.send_replace(true);
     let mut stream = s.stream(&s.janit, 398).await;
-    let first = stream.next().await;
+    let (parts, first) = stream.view().await;
     assert_eq!(first["partial"], true);
     assert_eq!(first["title"], "Issue 398");
     assert_eq!(first["url"], "https://github.com/acme/acme-web/issues/398");
-    let book = first["logbook"].as_array().unwrap();
-    assert_eq!(book.len(), 2, "{first}");
-    assert_eq!(book[0]["who"], "janit");
-    assert_eq!(book[0]["text"], "What issue 398 asks for.");
-    assert_eq!(book[1]["text"], "A comment from GitHub.");
+    let head = &parts["head"];
+    assert!(
+        head.contains("data-partial") && head.contains("#398</a> Issue 398</h1>"),
+        "{head}"
+    );
+    let book = &parts["logbook"];
+    assert!(
+        book.contains("data-partial") && book.contains("data-count=\"2\""),
+        "{book}"
+    );
+    let janit = book.find("<b>janit</b> opened the issue").unwrap();
+    let asks = book.find("<p>What issue 398 asks for.</p>").unwrap();
+    let comment = book.find("<p>A comment from GitHub.</p>").unwrap();
+    assert!(janit < asks && asks < comment, "{book}");
     assert_eq!(texts(&first), ["Kept in the workshop"]);
+    // What the parts show is not sent again in the JSON.
+    assert!(
+        first.get("logbook").is_none() && first.get("progress").is_none(),
+        "{first}"
+    );
     // What needs GitHub or the factory is unknown until the full view.
-    assert!(first["progress"].is_null());
+    let line = &parts["progress"];
+    assert!(
+        line.contains("tk-pending") && line.contains("data-partial") && !line.contains("tk-sn"),
+        "{line}"
+    );
     assert!(first.get("walk").is_none());
 }
 
@@ -675,8 +709,8 @@ async fn the_first_and_the_full_view_agree_on_state() {
     let mut states = BTreeSet::new();
     for n in numbers {
         let mut stream = s.stream(&s.janit, n).await;
-        let first = stream.next().await;
-        let full = stream.next().await;
+        let (first_parts, first) = stream.view().await;
+        let (full_parts, full) = stream.view().await;
         assert_eq!(first["partial"], true, "#{n}");
         assert!(full.get("partial").is_none(), "#{n}");
         for key in [
@@ -687,14 +721,19 @@ async fn the_first_and_the_full_view_agree_on_state() {
             "actions",
             "title",
             "url",
-            "logbook",
             "chat",
             "managed",
             "assistant",
         ] {
             assert_eq!(first[key], full[key], "#{n}: {key}");
         }
-        assert!(full["progress"].is_object(), "#{n}");
+        // The head and the logbook are the same but for the first view's
+        // mark, so the full view sends them again unmarked.
+        for part in ["head", "logbook"] {
+            let unmarked = first_parts[part].replacen(" data-partial", "", 1);
+            assert_eq!(unmarked, full_parts[part], "#{n}: {part}");
+        }
+        assert!(full_parts["progress"].contains("class=\"tk-sn "), "#{n}");
         states.insert(full["state"]["says"].as_str().unwrap().to_owned());
     }
     assert!(states.len() >= 4, "{states:?}");
@@ -705,9 +744,35 @@ async fn a_ticket_the_sync_does_not_hold_waits_for_the_full_view() {
     let s = server().await;
     synced_as_github(&s, &[399]);
     let mut stream = s.stream(&s.janit, 398).await;
-    let first = stream.next().await;
+    let (parts, first) = stream.view().await;
     assert!(first.get("partial").is_none(), "{first}");
-    assert!(first["progress"].is_object());
+    let line = &parts["progress"];
+    assert!(
+        line.contains("class=\"tk-sn ") && !line.contains("data-partial"),
+        "{line}"
+    );
+}
+
+/// A change re-sends only the parts it changed: a message in the person's
+/// chat sends the chat's JSON, and nothing of the head, the progress line
+/// or the logbook, which it did not change.
+#[tokio::test]
+async fn a_message_re_sends_the_chat_alone() {
+    let s = server().await;
+    let mut stream = s.stream(&s.janit, 398).await;
+    let (parts, _) = stream.view().await;
+    assert_eq!(
+        parts.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["head", "logbook", "progress"]
+    );
+    s.say(&s.janit, 398, "only the chat moves").await;
+    loop {
+        let (parts, v) = stream.view().await;
+        assert!(parts.is_empty(), "{parts:?}");
+        if texts(&v).iter().any(|t| t == "only the chat moves") {
+            break;
+        }
+    }
 }
 
 #[tokio::test]
@@ -1073,12 +1138,11 @@ async fn the_logbook_has_no_box_and_no_buttons() {
         let keys: BTreeSet<&str> = e.as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(keys, ["at", "html", "kind", "text", "url", "who"].into());
     }
-    // The script draws the logbook as a list with no form, box or button.
-    let js = include_str!("../assets/ticket.js");
-    let logbook = js.split("function logbook(v)").nth(1).unwrap();
-    let logbook = logbook.split("function draw()").next().unwrap();
-    for control in ["\"button\"", "\"textarea\"", "\"input\"", "\"form\""] {
-        assert!(!logbook.contains(control), "the logbook draws a {control}");
+    // The server renders the logbook as a list with no form, box or button.
+    let logbook = ticket_parts::logbook(&v);
+    assert_eq!(logbook.matches("<li>").count(), 2, "{logbook}");
+    for control in ["<button", "<textarea", "<input", "<form", "<select"] {
+        assert!(!logbook.contains(control), "the logbook has a {control}");
     }
 }
 
