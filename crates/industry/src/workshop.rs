@@ -186,7 +186,9 @@ pub fn bun_engine_met(package_json: &str, bun: &str, rukas: &str) -> Result<(), 
 /// What the workshop and the skills run besides node: git and gh, jq and
 /// sqlite3 for the skill's scripts, ssh for the gate, curl, xz and unzip
 /// for node and bun.
-const PACKAGES: [&str; 9] = [
+// tesseract-ocr reads the text of an image attached in a ticket chat when
+// no vision model is set or it does not answer (#970).
+const PACKAGES: [&str; 10] = [
     "git",
     "gh",
     "jq",
@@ -196,9 +198,11 @@ const PACKAGES: [&str; 9] = [
     "curl",
     "xz-utils",
     "unzip",
+    "tesseract-ocr",
 ];
 const TOOLS: &str = "command -v git && command -v gh && command -v jq && command -v sqlite3 \
-                     && command -v ssh && command -v curl && command -v xz && command -v unzip";
+                     && command -v ssh && command -v curl && command -v xz && command -v unzip \
+                     && command -v tesseract";
 
 /// With port isolation the workshop reaches the host and the outside, never a
 /// factory's machine directly: it reads a factory only through its MCP
