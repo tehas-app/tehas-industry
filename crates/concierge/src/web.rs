@@ -11,6 +11,7 @@ use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use askama::Template;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Body, Incoming};
@@ -64,7 +65,16 @@ const TOO_LARGE: &str = "That request is too large.";
 const TOO_SLOW: &str = "That request took too long.";
 const BROKEN: &str = "Something went wrong here. Please try again.";
 
-const PAGE: &str = include_str!("../assets/concierge.html");
+/// The page of one factory, an askama template under `assets/`. Each value
+/// it writes is escaped by `web_kit::Html` (`askama.toml`).
+#[derive(Template)]
+#[template(path = "concierge.html")]
+struct Page<'a> {
+    project: &'a str,
+    repo: &'a str,
+    open: bool,
+    closed: &'a str,
+}
 const STYLE: &str = include_str!("../assets/concierge.css");
 const SCRIPT: &str = include_str!("../assets/concierge.js");
 // The helpers every page script shares, kept with the workshop's assets.
@@ -513,20 +523,15 @@ where
         let Ok(csp) = policy(&factory.dashboard) else {
             return broken();
         };
-        let open = self.open(project);
-        let closed = if open {
-            String::new()
-        } else {
-            format!("<p class=\"note\">{}</p>", Refusal::Closed.text())
+        let page = Page {
+            project,
+            repo: &factory.repo,
+            open: self.open(project),
+            closed: Refusal::Closed.text(),
         };
-        // Settings, checked by `config::load`, escaped all the same: this is
-        // the one place text goes into HTML.
-        let body = PAGE
-            .replace("{project}", &web_kit::escape(project))
-            .replace("{repo}", &web_kit::escape(&factory.repo))
-            .replace("{open}", if open { "true" } else { "false" })
-            .replace("{hidden}", if open { "" } else { " hidden" })
-            .replace("{closed}", &closed);
+        let Ok(body) = page.render() else {
+            return broken();
+        };
         let mut r = reply(StatusCode::OK, "text/html; charset=utf-8", body);
         r.headers_mut().insert(header::CONTENT_SECURITY_POLICY, csp);
         r
