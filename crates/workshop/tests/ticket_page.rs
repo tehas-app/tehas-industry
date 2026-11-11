@@ -314,7 +314,10 @@ async fn server_on(
                 web: "https://github.com".into(),
                 origin: landing.into(),
             },
-            Arc::new(Gh::new(1, 1, String::new())),
+            Arc::new(Gh::new(github_app::App {
+                id: 1,
+                pem: String::new(),
+            })),
         )
         .with_factories([MANAGED.to_owned(), LABELS.to_owned()])
         .with_host_label(host_label.map(str::to_owned)),

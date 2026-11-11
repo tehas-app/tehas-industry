@@ -348,8 +348,8 @@ fn the_app_path_never_reads_the_github_app_or_the_shared_layer() {
     let src = include_str!("../src/host/creds.rs");
     let deploy = &src[src.find("pub const DEPLOY_TOKEN").unwrap()..];
     for name in [
-        github_app::ID,
-        github_app::INSTALLATION,
+        "INDUSTRY_GITHUB_APP_ID",
+        "INDUSTRY_GITHUB_APP_INSTALLATION",
         github_app::KEY,
         "github_app::",
         "ambient",

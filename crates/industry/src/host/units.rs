@@ -55,8 +55,12 @@ const MILLWRIGHT: [(&str, &str); 2] = [
 
 /// Every unit as (file name, contents). `settings` is the directory with
 /// `industry.toml`, inside the checkout or the checkout itself. With
-/// `millwright`, its factories, whose own layers its unit loads.
+/// `millwright`, its factories, whose own layers its unit still loads.
 pub fn units(l: &Layout, settings: &Path, millwright: Option<&[String]>) -> Vec<(String, String)> {
+    // Millwright acts as the industry's app and reads no factory layer, but
+    // the release before this one checks its unit for these lines after it
+    // swaps in this one's units, and rolls the upgrade back without them.
+    // Dropped in the next release.
     let layers: String = millwright
         .unwrap_or_default()
         .iter()

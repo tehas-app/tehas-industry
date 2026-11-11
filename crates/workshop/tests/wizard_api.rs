@@ -110,7 +110,13 @@ async fn rig() -> Rig {
         notify,
         vec![(FACTORY.to_string(), sink)],
     );
-    let ghc = Arc::new(workshop::github::Gh::new(1, 2, APP_KEY.to_owned()).with_api(&gh.url));
+    let ghc = Arc::new(
+        workshop::github::Gh::new(github_app::App {
+            id: 1,
+            pem: APP_KEY.to_owned(),
+        })
+        .with_api(&gh.url),
+    );
     let auth = Arc::new(Auth::new(
         Oauth {
             client_id: "Iv1.abc".into(),
@@ -338,7 +344,7 @@ async fn the_token_is_asked_read_only_for_the_one_repository() {
     assert_eq!(calls.len(), 1);
     let (method, path, auth, body) = &calls[0];
     assert_eq!(method, "POST");
-    assert_eq!(path, "/app/installations/2/access_tokens");
+    assert_eq!(path, "/app/installations/77/access_tokens");
     assert!(auth.starts_with("Bearer ey"), "the App's JWT: {auth}");
     assert_eq!(
         body,
@@ -347,8 +353,10 @@ async fn the_token_is_asked_read_only_for_the_one_repository() {
             "permissions": {"contents": "read", "issues": "read", "metadata": "read"},
         })
     );
-    // Nothing else was asked of GitHub.
-    assert_eq!(r.gh.calls().len(), 1);
+    // Nothing else was asked of GitHub but the installation on the owner.
+    let calls = r.gh.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls[0].1, "/repos/acme/acme-web/installation");
 }
 
 // --- filing -----------------------------------------------------------------------

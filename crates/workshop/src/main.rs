@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -45,9 +45,12 @@ const USAGE: &str =
           --repo     the settings repository
           --state    where the workshop keeps the chat's lines, transcripts and gh's token
           --secrets  the secrets as files of mode 600, each named by its
-                     variable: INDUSTRY_WORKSHOP_APP_KEY, each factory's MCP
+                     variable: INDUSTRY_GITHUB_APP_KEY (the app's key; the
+                     old name INDUSTRY_WORKSHOP_APP_KEY is read if it is
+                     absent), INDUSTRY_GITHUB_APP_ID while industry.toml has
+                     no [github], each factory's MCP
                      key, INDUSTRY_WORKSHOP_GATE_KEY, and the App's
-                     INDUSTRY_WORKSHOP_CLIENT_ID and INDUSTRY_WORKSHOP_CLIENT_SECRET
+                     INDUSTRY_GITHUB_CLIENT_ID and INDUSTRY_GITHUB_CLIENT_SECRET
                      for the GitHub sign-in, each sender's
                      INDUSTRY_WORKSHOP_SENDER_<NAME>, and INDUSTRY_WIZARD_KEY
                      when [wizard] is set. The gateway key must not be
@@ -386,6 +389,45 @@ struct Ready {
     passed: mpsc::UnboundedReceiver<Passed>,
 }
 
+/// The settings pull's gh directory under the state, as
+/// `industry-workshop-pull.service` names it.
+const PULL_GH: &str = "pull-gh";
+
+/// The `owner/name` the settings clone at `repo` was cloned from.
+fn settings_repo(repo: &Path) -> Result<String, String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["remote", "get-url", "origin"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("git: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("{}: no origin", repo.display()));
+    }
+    let url = String::from_utf8_lossy(&out.stdout);
+    workshop::github::repo_of_remote(&url)
+        .ok_or_else(|| format!("{}: origin is not a GitHub repository", repo.display()))
+}
+
+/// Whether the secret `name` is in `dir`.
+fn exists(dir: &Path, name: &str) -> bool {
+    std::fs::symlink_metadata(dir.join(name)).is_ok()
+}
+
+/// The file the GitHub sign-in's `new` secret is in: its own name, else the
+/// workshop's old one, which is said to be no longer used.
+fn client_name<'a>(dir: &Path, new: &'a str, old: &'a str) -> &'a str {
+    if !exists(dir, new) && exists(dir, old) {
+        eprintln!(
+            "industry-workshop: {old} is no longer used: industry acts as the app in [github]; \
+             read as {new}"
+        );
+        return old;
+    }
+    new
+}
+
 fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     let settings = settings::load(&s.repo).map_err(|p| p.0)?;
     for note in &settings.notes {
@@ -400,6 +442,13 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         ]);
     }
     let mut problems = Vec::new();
+    // [github], else the old ID `workshop create` hands the container
+    // beside the key, so a workshop runs through the upgrade and keeps its
+    // settings clone pulled until the [github] pull request is merged.
+    let app_id = config::app_id(&settings, &s.secrets).unwrap_or_else(|e| {
+        problems.push(e);
+        0
+    });
     let scrub = Scrub::default();
     let secret = |name: &str, problems: &mut Vec<String>| {
         let value = config::secret(&s.secrets.join(name))
@@ -410,11 +459,26 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         }
         value
     };
-    let pem = secret(settings::WORKSHOP_APP_KEY, &mut problems);
+    let key_file = config::app_key_file(&s.secrets, |w| eprintln!("industry-workshop: {w}"));
+    let pem = secret(key_file, &mut problems);
     // Nothing is served without a sign-in (spec 2026-11-05-ticket-state.md),
     // so the workshop does not start without one.
-    let client_id = secret(settings::WORKSHOP_CLIENT_ID, &mut problems);
-    let client_secret = secret(settings::WORKSHOP_CLIENT_SECRET, &mut problems);
+    let client_id = secret(
+        client_name(
+            &s.secrets,
+            settings::GITHUB_CLIENT_ID,
+            settings::WORKSHOP_CLIENT_ID,
+        ),
+        &mut problems,
+    );
+    let client_secret = secret(
+        client_name(
+            &s.secrets,
+            settings::GITHUB_CLIENT_SECRET,
+            settings::WORKSHOP_CLIENT_SECRET,
+        ),
+        &mut problems,
+    );
     if workshop.url.is_none() {
         problems.push(
             "industry.toml: [workshop] url is needed: GitHub sends people back to <url>/auth/callback"
@@ -422,9 +486,9 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         );
     }
     if let Some(pem) = &pem
-        && let Err(e) = github_app::jwt(workshop.app_id, pem, github_app::now())
+        && let Err(e) = github_app::jwt(app_id, pem, github_app::now())
     {
-        problems.push(format!("{}: {e}", settings::WORKSHOP_APP_KEY));
+        problems.push(format!("{key_file}: {e}"));
     }
     // Under the workshop's user pi could read it. Only the relay holds this key.
     let gateway_key = settings::gateway_key_env(settings::MILLWRIGHT);
@@ -523,7 +587,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             problems.push(p);
             0
         });
-        let c = match config::factory_config(name, &instance, &millwright, lanes, &workshop.login) {
+        let c = match config::factory_config(name, &instance, &millwright, lanes) {
             Ok(c) => c,
             Err(p) => {
                 problems.extend(p);
@@ -600,11 +664,10 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             s.gate.clone(),
         ],
     };
-    let mut gh = Gh::new(
-        workshop.app_id,
-        workshop.installation,
-        pem.unwrap_or_default(),
-    );
+    let mut gh = Gh::new(github_app::App {
+        id: app_id,
+        pem: pem.unwrap_or_default(),
+    });
     if let Some(api) = &s.github_api {
         gh = gh.with_api(api);
     }
@@ -674,11 +737,35 @@ async fn serve(s: Serve) -> ExitCode {
         }
     };
     let gh = Arc::new(r.gh);
+    // The workshop acts as the App, whose login is what GitHub says it is.
+    let login = match gh.login().await {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("industry-workshop: who the App is: {e}");
+            return ExitCode::from(1);
+        }
+    };
     tokio::spawn(watch::keep_token(
         Arc::clone(&gh),
         s.state.join("gh"),
         r.scrub.clone(),
+        r.factories.iter().map(|f| f.c.repo.clone()).collect(),
+        watch::TOKEN_EVERY,
     ));
+    // The settings pull has a gh directory and a token of its own, which only
+    // reads the settings repository: pi's token covers the factories alone.
+    match settings_repo(&s.repo) {
+        Ok(repo) => {
+            tokio::spawn(watch::keep_pull_token(
+                Arc::clone(&gh),
+                s.state.join(PULL_GH),
+                r.scrub.clone(),
+                repo,
+                watch::TOKEN_EVERY,
+            ));
+        }
+        Err(e) => eprintln!("industry-workshop: the settings pull gets no token: {e}"),
+    }
     // The gate is asked for the status, the token use, the live stream and
     // each factory's history: one handle, cloned for each loop that needs it.
     let gate = r.gate.clone();
@@ -690,13 +777,17 @@ async fn serve(s: Serve) -> ExitCode {
     let of = r.factories.len();
     for (index, ready) in r.factories.into_iter().enumerate() {
         let ReadyFactory {
-            c,
-            spec,
+            mut c,
+            mut spec,
             schedule,
             mcp_key,
             project,
             tickets,
         } = ready;
+        // The App's own touches do not keep a ticket from going stale, and
+        // the factory's bot is the same app.
+        spec.env.extend(session::app_logins(&login));
+        c.markers.insert(login.clone());
         let started = Arc::new(Session::start(
             spec,
             Arc::clone(&store),
@@ -723,7 +814,7 @@ async fn serve(s: Serve) -> ExitCode {
                 reserved: c.reserved,
                 markers: c.markers,
                 tickets,
-                login: r.workshop.login.clone(),
+                login: login.clone(),
                 mcp,
                 index,
                 of,

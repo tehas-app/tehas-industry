@@ -130,6 +130,11 @@ fn token() -> Option<&'static str> {
     Some(TOKEN)
 }
 
+/// The token each repository is read with: one, whichever it is.
+fn token_for(_: &str) -> Result<String, String> {
+    Ok(TOKEN.to_owned())
+}
+
 #[test]
 fn a_tag_resolves_through_its_annotated_tag_to_the_commit() {
     let gh = GitHub::new(Vec::new());
@@ -159,7 +164,7 @@ fn a_ref_that_is_no_tag_is_refused_naming_the_repository() {
 fn the_fixture_unpacks_to_its_skills_and_leaves_the_rest() {
     let work = scratch();
     let gh = GitHub::new(fixture());
-    let got = fetch(&gh, &[acme(Some("skills"))], &work, token(), &mut |_| {}).unwrap();
+    let got = fetch(&gh, &[acme(Some("skills"))], &work, &token_for, &mut |_| {}).unwrap();
     assert_eq!(
         got,
         vec![Fetched {
@@ -179,7 +184,7 @@ fn the_fixture_unpacks_to_its_skills_and_leaves_the_rest() {
 fn the_token_goes_to_the_api_alone_and_never_in_a_command_line() {
     let work = scratch();
     let gh = GitHub::new(fixture());
-    fetch(&gh, &[acme(Some("skills"))], &work, token(), &mut |_| {}).unwrap();
+    fetch(&gh, &[acme(Some("skills"))], &work, &token_for, &mut |_| {}).unwrap();
     assert!(gh.calls.borrow().iter().all(|c| !c.contains(TOKEN)));
     let asked = gh.api.seen();
     assert_eq!(
@@ -208,24 +213,11 @@ fn the_token_goes_to_the_api_alone_and_never_in_a_command_line() {
 }
 
 #[test]
-fn without_a_token_github_is_asked_as_a_stranger() {
-    let work = scratch();
-    let gh = GitHub::new(fixture());
-    fetch(&gh, &[acme(Some("skills"))], &work, None, &mut |_| {}).unwrap();
-    assert!(
-        gh.api
-            .seen()
-            .iter()
-            .all(|s| s.header("authorization").is_none())
-    );
-}
-
-#[test]
 fn a_repository_this_machine_cannot_read_names_it_and_no_token() {
     let work = scratch();
     let gh = GitHub::new(fixture());
     gh.readable.store(false, Ordering::SeqCst);
-    let e = fetch(&gh, &[acme(Some("skills"))], &work, token(), &mut |_| {}).unwrap_err();
+    let e = fetch(&gh, &[acme(Some("skills"))], &work, &token_for, &mut |_| {}).unwrap_err();
     assert!(e.contains("skills acme/skills"), "{e}");
     assert!(e.contains("closed repository"), "{e}");
     assert!(!e.contains(TOKEN), "{e}");
@@ -240,7 +232,7 @@ fn a_path_with_no_skill_is_refused() {
     let work = scratch();
     let gh = GitHub::new(fixture());
     // The repository's root holds skills/, not a skill.
-    let e = fetch(&gh, &[acme(None)], &work, token(), &mut |_| {}).unwrap_err();
+    let e = fetch(&gh, &[acme(None)], &work, &token_for, &mut |_| {}).unwrap_err();
     assert!(e.contains("skills acme/skills at"), "{e}");
     assert!(e.contains("no skill"), "{e}");
 }

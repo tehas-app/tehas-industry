@@ -34,8 +34,8 @@
 #                          factory's instance.env; no file needs to.
 #   MW_FACTORY_LOGIN=<login>
 #                          the login the factory opens its pull requests as,
-#                          <slug>[bot] for an App. The chat sets it from the
-#                          factory's TEHAS_BOT_LOGIN when that is set. The
+#                          <slug>[bot] for an App. The chat sets it to the
+#                          industry's app, which the factory acts as. The
 #                          verbs that need it stop with 78 without it.
 #   MW_MERGE_HOURS=<1-720>  how long a merge still counts as one, the width of
 #                          the window "Stop feeding when the line waits on

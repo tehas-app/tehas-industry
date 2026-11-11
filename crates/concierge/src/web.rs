@@ -716,13 +716,7 @@ where
         }
     }
 
-    fn line(
-        &self,
-        project: &str,
-        factory: &ConciergeFactory,
-        c: &Conversation,
-        line: &Line,
-    ) -> Value {
+    fn line(&self, project: &str, factory: &ConciergeFactory, line: &Line) -> Value {
         let mut v = json!({
             "seq": line.seq,
             "at": line.at,
@@ -734,7 +728,8 @@ where
             v["title"] = json!(d.title);
             v["body"] = json!(d.body);
             v["link"] = json!(draft::link(&factory.repo, &d.title, &d.body));
-            v["file"] = json!(self.config.concierge.app.is_some() && !c.filed);
+            // Nothing here files a draft: the wizard took filing over.
+            v["file"] = json!(false);
         }
         // The card's link is the config's, as it is now: nothing of it was
         // stored, and nothing of it came from the model.
@@ -839,7 +834,7 @@ where
         };
         let lines: Vec<Value> = lines
             .iter()
-            .map(|l| self.line(project, factory, &c, l))
+            .map(|l| self.line(project, factory, l))
             .collect();
         let state = if read_only(&c, now) {
             "read-only"

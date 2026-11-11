@@ -45,7 +45,6 @@ fn config(port: u16, gateway: &str, mcp: &str) -> Value {
             "label": "Ask the concierge",
             "model": "a-model",
             "pool": "main",
-            "app": null,
             "limits": {
                 "tokens_per_day": 500_000,
                 "conversations_per_day": 100,
