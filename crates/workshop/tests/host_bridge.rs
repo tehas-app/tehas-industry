@@ -420,7 +420,7 @@ async fn a_factory_site_serves_only_host_paths() {
     for path in [
         "/",
         "/health",
-        workshop::assets::THEME_CSS,
+        workshop::assets::THEME_BEESKNEES26_CSS,
         "/api/factories",
         "/auth/signin",
         "/auth/take?code=x",

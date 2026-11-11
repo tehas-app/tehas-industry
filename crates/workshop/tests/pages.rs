@@ -14,7 +14,9 @@ use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::achievements;
-use workshop::assets::{CHAT_CSS, CHAT_JS, KIT_JS, LANDING_JS, SWAP_JS, THEME_CSS};
+use workshop::assets::{
+    CHAT_CSS, CHAT_JS, KIT_JS, LANDING_JS, SWAP_JS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS,
+};
 use workshop::pacer::Input;
 use workshop::pages::{self, Known};
 use workshop::store::Store;
@@ -181,7 +183,9 @@ async fn chat_page_is_served() {
         format!(
             "<script src=\"{KIT_JS}\"></script>\n<script src=\"{SWAP_JS}\"></script>\n<script src=\"{CHAT_JS}\""
         ),
-        format!("href=\"{THEME_CSS}\""),
+        format!(
+            "href=\"{THEME_BEESKNEES26_CSS}\">\n<link rel=\"stylesheet\" href=\"{THEME_INDUSTRY_CSS}\">"
+        ),
         format!("href=\"{CHAT_CSS}\""),
         "<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">".to_owned(),
     ] {
@@ -204,29 +208,24 @@ async fn chat_page_is_served() {
     assert!(js.text().contains("case \"sender\":"));
     assert!(js.text().contains("class: \"msg sender\""));
 
-    for css in [CHAT_CSS, THEME_CSS] {
+    for css in [CHAT_CSS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS] {
         let a = s.get(css, "chat.example.org").await;
         assert_eq!(a.status, 200, "{css}");
         assert!(a.kind.starts_with("text/css"), "{css}: {}", a.kind);
     }
-    let theme = s.get(THEME_CSS, "chat.example.org").await.text();
-    assert!(
-        theme.contains("20829f5e"),
-        "the theme names its tehas commit"
-    );
-
-    for font in [
-        "IBMPlexSans-400",
-        "IBMPlexSans-500",
-        "IBMPlexSans-600",
-        "IBMPlexMono-400",
-    ] {
-        let a = s
-            .get(&format!("/fonts/{font}.woff2"), "chat.example.org")
-            .await;
+    // The theme is the pinned tehas release's, naming its fonts where this
+    // server keeps them, and every font it names is served.
+    let theme = s
+        .get(THEME_BEESKNEES26_CSS, "chat.example.org")
+        .await
+        .text();
+    assert_eq!(theme, web_kit::theme::theme_at("/fonts/"));
+    for (font, bytes) in web_kit::theme::FONTS {
+        assert!(theme.contains(&format!("url(\"/fonts/{font}\")")), "{font}");
+        let a = s.get(&format!("/fonts/{font}"), "chat.example.org").await;
         assert_eq!(a.status, 200, "{font}");
         assert_eq!(a.kind, "font/woff2", "{font}");
-        assert!(a.body.starts_with(b"wOF2"), "{font} is not a woff2 file");
+        assert_eq!(a.body, bytes, "{font}");
     }
     let ofl = s.get("/fonts/IBMPlex-OFL.txt", "chat.example.org").await;
     assert_eq!(ofl.status, 200);
@@ -240,7 +239,7 @@ async fn chat_page_is_served() {
     }
 
     // The landing page uses the same theme and fonts.
-    let theme = s.get(THEME_CSS, "industry.example.org").await;
+    let theme = s.get(THEME_BEESKNEES26_CSS, "industry.example.org").await;
     assert_eq!(theme.status, 200);
 
     assert_eq!(s.get("/nothing.js", "chat.example.org").await.status, 404);

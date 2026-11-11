@@ -171,39 +171,22 @@ pub fn signin(href: &str) -> String {
 
 /// A file the pages load, by its path: its type and its bytes. Scripts and
 /// styles are named by a hash of their bytes ([`crate::assets`]); the fonts
-/// and the favicon keep their names.
+/// and the favicon keep their names. The theme, its fonts and the favicon are
+/// the pinned tehas release's ([`web_kit::theme`]), and the theme names its
+/// fonts under `/fonts/`, where this server keeps them.
 pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
+    static THEME: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| web_kit::theme::theme_at("/fonts/"));
+    if path == crate::assets::THEME_BEESKNEES26_CSS {
+        return Some(("text/css; charset=utf-8", THEME.as_bytes()));
+    }
     if let Some(a) = crate::assets::FILES.iter().find(|a| a.path == path) {
         return Some((a.kind, a.bytes));
     }
-    const FONT: &str = "font/woff2";
-    Some(match path {
-        "/favicon.svg" => (
-            "image/svg+xml",
-            include_bytes!("../../../vendor/tehas/host/fun/favicon.svg"),
-        ),
-        "/fonts/IBMPlexSans-400.woff2" => (
-            FONT,
-            include_bytes!("../../../vendor/tehas/host/fun/IBMPlexSans-400.woff2"),
-        ),
-        "/fonts/IBMPlexSans-500.woff2" => (
-            FONT,
-            include_bytes!("../../../vendor/tehas/host/fun/IBMPlexSans-500.woff2"),
-        ),
-        "/fonts/IBMPlexSans-600.woff2" => (
-            FONT,
-            include_bytes!("../../../vendor/tehas/host/fun/IBMPlexSans-600.woff2"),
-        ),
-        "/fonts/IBMPlexMono-400.woff2" => (
-            FONT,
-            include_bytes!("../../../vendor/tehas/host/fun/IBMPlexMono-400.woff2"),
-        ),
-        "/fonts/IBMPlex-OFL.txt" => (
-            "text/plain; charset=utf-8",
-            include_bytes!("../../../vendor/tehas/host/fun/IBMPlex-OFL.txt"),
-        ),
-        _ => return None,
-    })
+    if path == "/favicon.svg" {
+        return Some(("image/svg+xml", web_kit::theme::FAVICON));
+    }
+    web_kit::theme::font_file(path.strip_prefix("/fonts/")?)
 }
 
 /// `path` names a file by the hash of its bytes, on any site: its bytes
@@ -215,7 +198,8 @@ pub fn hashed(path: &str) -> bool {
 
 /// The files the ticket page loads, the only ones a host site serves: the
 /// chat site's, at the same paths.
-const TICKET_ASSETS: [&str; 7] = [
+const TICKET_ASSETS: [&str; 8] = [
+    crate::assets::THEME_INDUSTRY_CSS,
     crate::assets::CHAT_CSS,
     crate::assets::TICKET_CSS,
     crate::assets::TICKET_JS,
@@ -229,7 +213,7 @@ const TICKET_ASSETS: [&str; 7] = [
 /// the theme and its fonts, at the root, as on the chat site.
 pub fn ticket_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     let shown = TICKET_ASSETS.contains(&path)
-        || path == crate::assets::THEME_CSS
+        || path == crate::assets::THEME_BEESKNEES26_CSS
         || path.starts_with("/fonts/");
     if !shown {
         return None;
@@ -242,11 +226,10 @@ pub fn ticket_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
 /// names its fonts by absolute path, so here it names them under `/host/`,
 /// where the workshop answers, rather than the factory's own `/fonts/`.
 pub fn host_asset(path: &str) -> Option<(&'static str, Bytes)> {
-    static THEME: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        include_str!("../assets/theme.css").replace("url(\"/fonts/", "url(\"/host/fonts/")
-    });
+    static THEME: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| web_kit::theme::theme_at("/host/fonts/"));
     let own = path.strip_prefix("/host")?;
-    if own == crate::assets::THEME_CSS {
+    if own == crate::assets::THEME_BEESKNEES26_CSS {
         return Some(("text/css; charset=utf-8", Bytes::from(THEME.as_str())));
     }
     let shown = TICKET_ASSETS.contains(&own) || own.starts_with("/fonts/");
