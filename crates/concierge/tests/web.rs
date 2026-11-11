@@ -1232,7 +1232,7 @@ async fn card(app: bool, body: &str) -> Value {
     .await;
     let secret = s.open().await;
     let id = s.conversation(&secret);
-    let body = concierge::draft::neutral(body, "acme/web");
+    let body = ticket_text::neutral(body, "acme/web");
     s.store.add_draft(id, "A title", &body, NOW).unwrap();
     let lines = s.lines(&secret).await;
     lines.into_iter().find(|l| l["kind"] == "draft").unwrap()

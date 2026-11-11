@@ -5,6 +5,9 @@
 //! of its tool calls and a count, each kept to a small size, and nothing in it
 //! decides anything here. A failure carries no words, so a server's text has
 //! no way to a visitor or to the model.
+//!
+//! A tool's result goes back to the model within the turn's room, cut by
+//! [`fit`] when it is longer.
 
 use std::future::Future;
 
@@ -30,6 +33,11 @@ pub const CALLS_KEPT: usize = 16;
 const ARGUMENT_BYTES: usize = 32 << 10;
 const NAME_BYTES: usize = 64;
 const ID_BYTES: usize = 64;
+/// The least room a tool's result is cut to. Less than this holds no words
+/// worth their tokens.
+pub const READ_MIN_BYTES: usize = 1_000;
+const CUT_WORDS: &str = "this was cut to fit: a long text that ends in \u{2026} goes on past that. Say so if it matters";
+const CUT_MARK: char = '\u{2026}';
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Call {
@@ -152,4 +160,58 @@ fn arguments(raw: &Value) -> Value {
     } else {
         json!({})
     }
+}
+
+/// `value` with every text past `chars` characters cut there. `source` stays
+/// whole, as it says what the result is.
+fn shortened(value: &Value, chars: usize) -> Value {
+    match value {
+        Value::String(text) => match text.char_indices().nth(chars) {
+            Some((at, _)) => json!(format!("{}{CUT_MARK}", &text[..at])),
+            None => value.clone(),
+        },
+        Value::Array(items) => items.iter().map(|v| shortened(v, chars)).collect(),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(key, v)| {
+                let kept = if key == "source" {
+                    v.clone()
+                } else {
+                    shortened(v, chars)
+                };
+                (key.clone(), kept)
+            })
+            .collect(),
+        other => other.clone(),
+    }
+}
+
+/// `value` in at most `room` bytes of JSON, or `None` when it cannot be. Past
+/// `room` its long texts are all cut to one length, so short fields stay and
+/// a long body does not eat the last comments. The limits on a read are in
+/// characters and this total is in bytes, so wide text or text full of escapes
+/// passes it alone, and to refuse such a read would leave it unreadable.
+pub fn fit(value: &Value, room: usize) -> Option<Value> {
+    if value.to_string().len() <= room {
+        return Some(value.clone());
+    }
+    if room < READ_MIN_BYTES || !value.is_object() {
+        return None;
+    }
+    let cut_to = |chars| {
+        let mut cut = shortened(value, chars);
+        cut["cut"] = json!(CUT_WORDS);
+        Some(cut).filter(|c| c.to_string().len() <= room)
+    };
+    // The size is not strictly rising, as the mark can outweigh the character
+    // it replaces, so only a length that was measured is ever given back.
+    let (mut best, mut fits, mut over) = (cut_to(0)?, 0, room);
+    while over - fits > 1 {
+        let middle = usize::midpoint(fits, over);
+        match cut_to(middle) {
+            Some(cut) => (best, fits) = (cut, middle),
+            None => over = middle,
+        }
+    }
+    Some(best)
 }

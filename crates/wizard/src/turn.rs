@@ -240,7 +240,7 @@ pub async fn run<M: Model>(
                     continue;
                 }
                 let room = TURN_RESULT_BYTES.saturating_sub(results);
-                let value = match concierge::tools::fit(&value, room) {
+                let value = match model_client::chat::fit(&value, room) {
                     Some(fitted) => {
                         results += fitted.to_string().len();
                         fitted
