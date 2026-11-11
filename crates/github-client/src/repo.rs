@@ -1,10 +1,12 @@
 //! One repository read with a token, or as a stranger without one: a path
-//! under `/repos/<owner>/<name>` read whole, and the repository's tarball at
-//! a commit downloaded through [`Http::download`].
+//! under `/repos/<owner>/<name>` read whole, a JSON write to one such path,
+//! and the repository's tarball at a commit downloaded through
+//! [`Http::download`].
 
 use std::path::Path;
 
 use hyper::header;
+use serde_json::Value;
 
 use crate::download::Download;
 use crate::{Bytes, Failure, Full, HeaderValue, Http, Method, split_repo};
@@ -25,11 +27,28 @@ impl Repo<'_> {
     /// One read of `path` under the repository: its status and body. `what`
     /// names it in a reason.
     pub async fn get(&self, path: &str, what: &str) -> Result<(u16, Bytes), String> {
+        self.send(Method::GET, path, None, what).await
+    }
+
+    /// One write of `body` as JSON to `path` under the repository: its status
+    /// and GitHub's answer. It is sent once, never again on a failure, so a
+    /// write that GitHub may have taken is not made twice.
+    pub async fn post(&self, path: &str, body: &Value, what: &str) -> Result<(u16, Bytes), String> {
+        self.send(Method::POST, path, Some(body), what).await
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        what: &str,
+    ) -> Result<(u16, Bytes), String> {
         split_repo(self.repo)?;
         let url = format!("{}/repos/{}{path}", self.root(), self.repo);
         let mut req = self
             .http
-            .request(Method::GET, &url, "application/vnd.github+json")
+            .request(method, &url, "application/vnd.github+json")
             .header("x-github-api-version", "2022-11-28");
         if let Some(t) = self.token {
             let mut auth = HeaderValue::from_str(&format!("Bearer {t}"))
@@ -37,8 +56,13 @@ impl Repo<'_> {
             auth.set_sensitive(true);
             req = req.header(header::AUTHORIZATION, auth);
         }
+        if body.is_some() {
+            req = req.header(header::CONTENT_TYPE, "application/json");
+        }
         let req = req
-            .body(Full::new(Bytes::new()))
+            .body(Full::new(Bytes::from(
+                body.map(Value::to_string).unwrap_or_default(),
+            )))
             .map_err(|_| format!("{what}: the request could not be made"))?;
         match self.http.exchange(req).await {
             Ok(a) => Ok((a.status, a.body)),
