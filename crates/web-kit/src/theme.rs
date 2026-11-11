@@ -174,12 +174,12 @@ pub fn top_level_rules(css: &str) -> Result<Vec<&str>, String> {
             }
             b'}' => {
                 depth = depth.checked_sub(1).ok_or("a brace that closes nothing")?;
-                if depth == 0 {
-                    if let Some(from) = start.take() {
-                        if !at_rule {
-                            rules.push(&css[from..=i]);
-                        }
-                    }
+                // The rule ends here, taken or not.
+                if depth == 0
+                    && let Some(from) = start.take()
+                    && !at_rule
+                {
+                    rules.push(&css[from..=i]);
                 }
             }
             _ if depth == 0 && start.is_none() && !b.is_ascii_whitespace() => start = Some(i),
