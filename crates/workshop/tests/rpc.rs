@@ -542,3 +542,24 @@ fn a_tool_result_counts_the_text_of_every_part() {
         None
     );
 }
+
+#[test]
+fn a_held_command_is_a_guard_hold() {
+    let held = r#"{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","result":{"content":[{"type":"text","text":"command held (not a merge): a `body-indirect` shape: a forge/HTTP request reads its body from a file"}]},"isError":true}"#;
+    assert!(workshop::rpc::guard_hold(held));
+}
+
+#[test]
+fn a_refused_merge_or_a_result_that_quotes_a_hold_is_not_one() {
+    // The guard read this one: a merge it refused is not a lost read.
+    let refused = r#"{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","result":{"content":[{"type":"text","text":"merge refused: the review ledger has no passing entry"}]},"isError":true}"#;
+    assert!(!workshop::rpc::guard_hold(refused));
+    // A command that ran and printed the words, say a grep of a log.
+    let printed = r#"{"type":"tool_execution_end","toolCallId":"c2","toolName":"bash","result":{"content":[{"type":"text","text":"journal: command held (not a merge)"}]},"isError":false}"#;
+    assert!(!workshop::rpc::guard_hold(printed));
+    let start = r#"{"type":"tool_execution_start","toolCallId":"c3","toolName":"bash","args":{"command":"echo command held (not a merge)"}}"#;
+    assert!(!workshop::rpc::guard_hold(start));
+    assert!(!workshop::rpc::guard_hold(
+        "command held (not a merge) tool_execution_end"
+    ));
+}

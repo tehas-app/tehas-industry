@@ -1465,6 +1465,7 @@ impl App {
         lanes: u32,
         shift: Option<queue::line::Shift>,
         feed: queue::line::Feed,
+        holds: Option<queue::line::Holds>,
     ) -> queue::line::Record {
         let allowed = lock(&self.status)
             .as_ref()
@@ -1488,6 +1489,7 @@ impl App {
             created: synced.as_ref().map_or(&empty, |s| &s.created),
             shift,
             feed,
+            holds,
         })
     }
 
