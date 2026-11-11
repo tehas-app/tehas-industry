@@ -87,6 +87,7 @@ fn chat() -> WorkshopNames {
     WorkshopNames {
         port: 8490,
         factories: vec!["acme-web".into(), "acme-api".into()],
+        host_label: None,
     }
 }
 
@@ -208,6 +209,43 @@ fn with_chat_each_of_its_factories_sends_host_to_the_workshop() {
 }
 
 #[test]
+fn with_a_host_label_each_factory_gets_a_host_site_of_the_workshop_s() {
+    let mut chat = chat();
+    // No label, no host site: what runs today is unchanged.
+    let c = caddyfile("tehas", bridge(), PREFIX, Some(&chat), None, None);
+    assert!(!c.contains("-host.tehas"), "{c}");
+    chat.host_label = Some("-host".into());
+    let c = caddyfile(
+        "tehas",
+        bridge(),
+        PREFIX,
+        Some(&chat),
+        Some(&concierge()),
+        None,
+    );
+    for f in &chat.factories {
+        let head = format!("http://{f}-host.tehas {{");
+        assert_eq!(c.matches(&head).count(), 1, "{f}: {c}");
+        let s = site(&c, &head);
+        // The workshop whole, behind the door, shut to the concierge.
+        assert!(
+            s.contains(&format!("name {CONTAINER}.incus")) && s.contains("port 8490"),
+            "{s}"
+        );
+        assert!(refuses(s), "{s}");
+        assert!(s.find("@denied") < s.find("reverse_proxy"), "{s}");
+        assert!(s.contains(GUARD), "{s}");
+        assert!(
+            !s.contains("handle /mcp") && !s.contains("port 8080"),
+            "{s}"
+        );
+        // The factory site keeps its /host/* for the bridge and the link on.
+        let (_, host, _) = handles(site(&c, &format!("http://{f}.tehas {{")));
+        assert!(host.is_some_and(refuses), "{f}");
+    }
+}
+
+#[test]
 fn a_factory_only_under_the_concierge_has_no_host() {
     let c = caddyfile(
         "tehas",
@@ -299,6 +337,7 @@ fn managed_factory_gets_mcp_once() {
     let chat = WorkshopNames {
         port: 8490,
         factories: vec!["acme-web".into(), "acme-api".into()],
+        host_label: None,
     };
     let c = caddyfile(
         "tehas",
@@ -463,6 +502,7 @@ fn the_concierge_reaches_the_mcp_of_its_own_factories_and_no_more() {
     let chat = WorkshopNames {
         port: 8490,
         factories: vec!["acme-web".to_owned(), "only-chat".to_owned()],
+        host_label: None,
     };
     let c = caddyfile(
         "tehas",
