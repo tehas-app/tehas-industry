@@ -19,11 +19,14 @@
 //! page's viewport, with the same media queries and `innerWidth`.
 //!
 //! The browser is `INDUSTRY_TEST_BROWSER` (a path) when it is set, and then
-//! it must run: CI sets it to the browser it installs. Otherwise it is the
-//! first of the usual names on `PATH`. With neither, the pages are skipped,
-//! and said so on the test's stderr past cargo's capture and in the GitHub
-//! Actions job summary: a machine without a browser, such as the release
-//! runner, still runs the rest of the gate.
+//! it must run: a browser that is not there, will not start or ends before
+//! the verdict fails the test. CI always sets it to the browser it installs,
+//! as it names its `tsc` in `INDUSTRY_TSC`, so in CI the pages run or the
+//! gate fails. Otherwise it is the first of the usual names on `PATH`. With
+//! neither, the pages are skipped, and said so on the test's stderr past
+//! cargo's capture and in the GitHub Actions job summary: a machine without
+//! a browser, such as a laptop or the release runner, still runs the rest of
+//! the gate.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -155,8 +158,9 @@ pub fn open_page(page: &str, width: u32, height: u32) -> Option<Verdict> {
 /// to the job summary in GitHub Actions, which shows on a green run too.
 fn skipped(page: &str) {
     let line = format!(
-        "SKIPPED {page}: no headless browser. Install Chromium or Chrome (one of {} \
-         on PATH) or name one in INDUSTRY_TEST_BROWSER.\n",
+        "SKIPPED {page}: no headless browser, so this page did not run and the gate \
+         is not whole. Install Chromium or Chrome (one of {} on PATH) or name one in \
+         INDUSTRY_TEST_BROWSER.\n",
         NAMES.join(", ")
     );
     let _ = std::io::stderr().write_all(line.as_bytes());
