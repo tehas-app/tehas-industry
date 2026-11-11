@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use askama::Template;
 use bytes::Bytes;
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Limited};
@@ -132,8 +133,16 @@ fn broken(e: &str) -> Response<Out> {
     )
 }
 
-/// The page of one factory, with `{{factory}}` and `{{landing}}` to fill.
-const PAGE: &str = include_str!("../assets/wizard.html");
+/// The page of one factory, an askama template under `assets/`. Each value
+/// it writes is escaped by `web_kit::Html` (`askama.toml`).
+#[derive(Template)]
+#[template(path = "wizard.html")]
+struct Page<'a> {
+    factory: &'a str,
+    landing: &'a str,
+    tickets: &'a str,
+    issue: &'a str,
+}
 const SCRIPT: &str = include_str!("../assets/wizard.js");
 /// The stream reader the ticket page shares, kept with the workshop's assets
 /// so there is one copy.
@@ -184,22 +193,21 @@ fn page(factory: &str, site: &Site, landing: &str) -> Response<Out> {
         "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
          connect-src 'self'; base-uri 'none'; form-action 'none'; {frames}frame-ancestors {ancestors}"
     );
-    let html = PAGE
-        .replace("{{factory}}", &web_kit::escape(factory))
-        .replace("{{landing}}", &web_kit::escape(landing))
-        .replace("{{tickets}}", &web_kit::escape(&tickets))
-        .replace("{{issue}}", &web_kit::escape(&issue));
-    let mut r = full(StatusCode::OK, "text/html; charset=utf-8", html);
-    match HeaderValue::from_str(&csp) {
-        Ok(v) => {
-            r.headers_mut().insert(header::CONTENT_SECURITY_POLICY, v);
-            r
-        }
-        Err(_) => error(
+    let page = Page {
+        factory,
+        landing,
+        tickets: &tickets,
+        issue: &issue,
+    };
+    let (Ok(html), Ok(v)) = (page.render(), HeaderValue::from_str(&csp)) else {
+        return error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "the page could not be made",
-        ),
-    }
+        );
+    };
+    let mut r = full(StatusCode::OK, "text/html; charset=utf-8", html);
+    r.headers_mut().insert(header::CONTENT_SECURITY_POLICY, v);
+    r
 }
 
 /// The page's script or styles. Asked again each time, so a new release

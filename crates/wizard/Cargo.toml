@@ -12,6 +12,7 @@ name = "industry-wizard"
 path = "src/main.rs"
 
 [dependencies]
+askama = { version = "0.14", default-features = false, features = ["config", "derive", "std"] }
 bytes = "1"
 model-client = { path = "../model-client" }
 github-app = { path = "../github-app" }
