@@ -134,11 +134,15 @@ fn a_refused_token_or_installation_is_told_from_other_failures() {
     assert!(refused(
         "GitHub did not give the App's installation token (404)"
     ));
-    assert!(refused("GitHub did not give the App's installation on acme (404)"));
+    assert!(refused(
+        "GitHub did not give the App's installation on acme (404)"
+    ));
     assert!(!refused(
         "GitHub answered 502 to the read of pull requests awaiting review"
     ));
-    assert!(!refused("120 open pull requests, more than one page of 100"));
+    assert!(!refused(
+        "120 open pull requests, more than one page of 100"
+    ));
 }
 
 #[test]
@@ -171,10 +175,7 @@ fn a_count_is_fresh_until_it_is_stale() {
     assert_eq!(fresh(Some(&ok), at + STALE_AFTER), Some(3));
     assert_eq!(fresh(Some(&ok), at + STALE_AFTER + 1), None);
     assert_eq!(fresh(Some(&ok), at - 1), None, "a read from the future");
-    assert_eq!(
-        fresh(Some(&Read::new(at, Err("x".into()))), at),
-        None
-    );
+    assert_eq!(fresh(Some(&Read::new(at, Err("x".into()))), at), None);
     assert_eq!(fresh(None, at), None);
 }
 
@@ -266,7 +267,12 @@ async fn a_failed_read_keeps_the_client_and_waits_the_same_interval() {
     r.read(&s, &mut reads, &none, 1_000 + EVERY).await;
     assert_eq!(fake.graphql().len(), 2);
     assert_eq!(fake.mints(), 1, "the token is kept across the failure");
-    let asked = |what: &str| fake.requests().iter().filter(|q| q.as_str() == what).count();
+    let asked = |what: &str| {
+        fake.requests()
+            .iter()
+            .filter(|q| q.as_str() == what)
+            .count()
+    };
     assert_eq!(asked("GET /app"), 1, "and the login");
     assert_eq!(asked("GET /repos/acme/acme-web/installation"), 1);
 }
@@ -310,7 +316,9 @@ async fn a_factory_without_a_wip_is_never_asked_about() {
     let fake = testing::fake_github::start(testing::fake_github::Script::default());
     let s = settings_with(None);
     let mut reads = BTreeMap::new();
-    reader(&fake).read(&s, &mut reads, &BTreeMap::new(), 1_000).await;
+    reader(&fake)
+        .read(&s, &mut reads, &BTreeMap::new(), 1_000)
+        .await;
     assert!(reads.is_empty());
     assert!(fake.requests().is_empty(), "{:?}", fake.requests());
 }
