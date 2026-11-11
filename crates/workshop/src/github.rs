@@ -11,9 +11,9 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use github_app::epoch_of;
-pub use github_client::split_repo;
+use github_app::{App, Scope, epoch_of};
 use github_client::{Bytes, Client, Method, parse};
+pub use github_client::{agent_scope, split_repo};
 use queue::blocked::{Held, Marker, held_by, last_marker};
 use queue::pull::{self, Mark};
 use queue::ticket::{self, Hold};
@@ -380,6 +380,18 @@ pub fn ticket_reads(issues: &[Value], view: &View) -> Vec<Read> {
         .collect()
 }
 
+/// The `owner/name` of a GitHub remote, as `git remote get-url` prints it:
+/// `https://github.com/owner/name(.git)` or `git@github.com:owner/name(.git)`.
+/// None for any other remote.
+pub fn repo_of_remote(url: &str) -> Option<String> {
+    let url = url.trim();
+    let path = url
+        .strip_prefix("https://github.com/")
+        .or_else(|| url.strip_prefix("git@github.com:"))?;
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    split_repo(path).ok().map(|_| path.to_owned())
+}
+
 /// A GitHub time, `YYYY-MM-DDTHH:MM:SSZ`, of seconds since the epoch: the
 /// form `since` takes, and the form [`epoch_of`] reads back. The two are
 /// each other's inverse, so a change to the shape is made in both. None for a
@@ -391,11 +403,18 @@ fn github_stamp(seconds: i64) -> Option<String> {
 
 /// What a token for the wizard may do: read the code, the issues and the
 /// repository's metadata, and nothing else.
-pub fn wizard_permissions() -> Value {
-    json!({"contents": "read", "issues": "read", "metadata": "read"})
+pub fn wizard_permissions() -> BTreeMap<String, String> {
+    [
+        ("contents", "read"),
+        ("issues", "read"),
+        ("metadata", "read"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .collect()
 }
 
-/// GitHub as the chat's App, through one of its installations.
+/// GitHub as the one App of the industry.
 pub struct Gh {
     client: Client,
 }
@@ -409,10 +428,24 @@ impl fmt::Debug for Gh {
 }
 
 impl Gh {
-    pub fn new(app_id: u64, installation: u64, pem: String) -> Gh {
+    pub fn new(app: App) -> Gh {
         Gh {
-            client: Client::new(AGENT, app_id, installation, pem),
+            client: Client::new(AGENT, app),
         }
+    }
+
+    /// The same App for a host LLM agent over `repos` (`owner/name`): its own
+    /// reads and writes use the tokens of [`agent_scope`], never a wider one.
+    pub fn as_agent(self, repos: &[String]) -> Gh {
+        Gh {
+            client: self.client.as_agent(repos),
+        }
+    }
+
+    /// The token of this `Gh`'s own work on `repo`: narrowed when it is an
+    /// agent's, else the installation's whole.
+    async fn act_token(&self, repo: &str) -> Result<String, String> {
+        self.client.act_token(repo).await
     }
 
     /// The same App against another API root, such as a test's fake.
@@ -422,24 +455,30 @@ impl Gh {
         }
     }
 
-    /// The installation token, minted with the App's JWT and kept until five
+    /// A token of the App's installation on `repo`'s owner (`owner/name`),
+    /// narrowed to `scope` when given. Kept per owner and scope until five
     /// minutes before it expires.
-    pub async fn token(&self) -> Result<String, String> {
-        self.client.token().await
+    pub async fn token_for(&self, repo: &str, scope: Option<&Scope>) -> Result<String, String> {
+        self.client.token_for(repo, scope).await
+    }
+
+    /// The login the App acts under, `<slug>[bot]`.
+    pub async fn login(&self) -> Result<String, String> {
+        self.client.login().await
     }
 
     /// A token for the ticket wizard (spec `2026-11-06-ticket-wizard.md`,
     /// "Private repositories"): for `repo` alone, and able only to read. The
     /// App may write, so the token is narrowed where the key is: the wizard
-    /// never holds the key. Not kept: the wizard keeps it until shortly
-    /// before it expires. Gives the token, GitHub's `expires_at` and that time
-    /// in seconds.
+    /// never holds the key. Gives the token, GitHub's `expires_at` and that
+    /// time in seconds.
     pub async fn read_token(&self, repo: &str) -> Result<(String, String, u64), String> {
-        let (_, name) = split_repo(repo)?;
-        self.client
-            .narrowed_token(name, wizard_permissions())
+        let t = self
+            .client
+            .narrowed_token(repo, wizard_permissions())
             .await
-            .map_err(|e| format!("the wizard's token for {repo}: {e}"))
+            .map_err(|e| format!("the wizard's token for {repo}: {e}"))?;
+        Ok((t.value, t.at, t.expires))
     }
 
     /// A person's user token for the `code` GitHub's sign-in gave, through
@@ -624,8 +663,13 @@ impl Gh {
     /// One GraphQL request, its `data` as GitHub answered it: a read that is
     /// not one answer, or a mutation, which has no connection to page. `name`
     /// names it in a reason, which never holds the request.
-    pub(crate) async fn graphql(&self, query: Value, name: &str) -> Result<Value, String> {
-        self.client.graphql(query, name).await
+    pub(crate) async fn graphql(
+        &self,
+        repo: &str,
+        query: Value,
+        name: &str,
+    ) -> Result<Value, String> {
+        self.client.graphql(repo, query, name).await
     }
 
     /// The repository's open issues, every page: number, title, state,
@@ -633,7 +677,7 @@ impl Gh {
     /// and the open pull requests that close each.
     pub async fn issues(&self, repo: &str) -> Result<Vec<Value>, String> {
         let (owner, name) = split_repo(repo)?;
-        let token = self.token().await?;
+        let token = self.act_token(repo).await?;
         self.connection(
             &token,
             |after| {
@@ -663,7 +707,7 @@ impl Gh {
         // nothing of GitHub at all.
         let start = since;
         let since = github_stamp(since).ok_or("the window's start is not a GitHub time")?;
-        let token = self.token().await?;
+        let token = self.act_token(repo).await?;
         let updated = self
             .connection(
                 &token,
@@ -696,7 +740,7 @@ impl Gh {
     /// The open issues that carry `tehas:next`.
     pub async fn next_labels(&self, repo: &str) -> Result<BTreeSet<u64>, String> {
         split_repo(repo)?;
-        let token = self.token().await?;
+        let token = self.act_token(repo).await?;
         let mut out = BTreeSet::new();
         for page in 1.. {
             let url = format!(
@@ -733,7 +777,7 @@ impl Gh {
     pub async fn issue(&self, repo: &str, n: u64) -> Result<Option<Value>, String> {
         let (owner, name) = split_repo(repo)?;
         let number = i32::try_from(n).map_err(|_| format!("#{n} is out of range"))?;
-        let token = self.token().await?;
+        let token = self.act_token(repo).await?;
         let url = format!("{}/graphql", self.client.api());
         let query = json!({
             "query": ISSUE_QUERY,
@@ -823,7 +867,7 @@ impl Gh {
 
     pub async fn add_next(&self, repo: &str, n: u64) -> Result<(), String> {
         split_repo(repo)?;
-        let token = self.token().await?;
+        let token = self.act_token(repo).await?;
         let url = format!("{}/repos/{repo}/issues/{n}/labels", self.client.api());
         let (status, _) = self
             .client
@@ -837,7 +881,7 @@ impl Gh {
 
     pub async fn remove_next(&self, repo: &str, n: u64) -> Result<(), String> {
         split_repo(repo)?;
-        let token = self.token().await?;
+        let token = self.act_token(repo).await?;
         let url = format!(
             "{}/repos/{repo}/issues/{n}/labels/tehas%3Anext",
             self.client.api()
@@ -942,9 +986,9 @@ impl Gh {
 }
 
 impl Gh {
-    async fn as_token(&self, who: crate::milestones::As<'_>) -> Result<String, String> {
+    async fn as_token(&self, repo: &str, who: crate::milestones::As<'_>) -> Result<String, String> {
         match who {
-            crate::milestones::As::App => self.token().await,
+            crate::milestones::As::App => self.act_token(repo).await,
             crate::milestones::As::Person(t) => Ok(t.to_owned()),
         }
     }
@@ -956,6 +1000,7 @@ impl crate::milestones::Forge for Gh {
         let items = self
             .client
             .list(
+                repo,
                 &format!("/repos/{repo}/milestones?state=all"),
                 "list of milestones",
             )
@@ -978,7 +1023,7 @@ impl crate::milestones::Forge for Gh {
         split_repo(repo)?;
         let items = self
             .client
-            .list(&format!("/repos/{repo}/tags?"), "list of tags")
+            .list(repo, &format!("/repos/{repo}/tags?"), "list of tags")
             .await?;
         Ok(items
             .iter()
@@ -1012,6 +1057,7 @@ impl crate::milestones::Forge for Gh {
         let items = self
             .client
             .list(
+                repo,
                 &format!("/repos/{repo}/issues?state=closed&since={stamp}"),
                 "list of closed issues",
             )
@@ -1046,6 +1092,7 @@ impl crate::milestones::Forge for Gh {
         let items = self
             .client
             .list(
+                repo,
                 &format!("/repos/{repo}/issues?state=closed&milestone={milestone}"),
                 "list of a milestone's closed issues",
             )
@@ -1060,7 +1107,7 @@ impl crate::milestones::Forge for Gh {
 
     async fn make_milestone(&self, repo: &str, title: &str) -> Result<u64, String> {
         split_repo(repo)?;
-        let token = self.token().await?;
+        let token = self.act_token(repo).await?;
         let body = self
             .client
             .call(
@@ -1084,7 +1131,7 @@ impl crate::milestones::Forge for Gh {
         open: Option<bool>,
     ) -> Result<(), String> {
         split_repo(repo)?;
-        let token = self.as_token(who).await?;
+        let token = self.as_token(repo, who).await?;
         let mut change = serde_json::Map::new();
         if let Some(t) = title {
             change.insert("title".into(), json!(t));
@@ -1113,7 +1160,7 @@ impl crate::milestones::Forge for Gh {
         milestone: u64,
     ) -> Result<(), String> {
         split_repo(repo)?;
-        let token = self.as_token(who).await?;
+        let token = self.as_token(repo, who).await?;
         self.client
             .call(
                 &token,
@@ -1130,7 +1177,7 @@ impl crate::milestones::Forge for Gh {
     async fn base(&self, repo: &str, paths: &[String]) -> Result<crate::milestones::Base, String> {
         use base64::Engine as _;
         split_repo(repo)?;
-        let token = self.token().await?;
+        let token = self.act_token(repo).await?;
         let r = self
             .client
             .call(
@@ -1316,7 +1363,7 @@ impl crate::milestones::Forge for Gh {
 
     async fn pull(&self, repo: &str, number: u64) -> Result<crate::milestones::Pull, String> {
         split_repo(repo)?;
-        let token = self.token().await?;
+        let token = self.act_token(repo).await?;
         let body = self
             .client
             .call(
@@ -1340,7 +1387,7 @@ impl crate::milestones::Forge for Gh {
 
     async fn tag(&self, repo: &str, tag: &str, sha: &str) -> Result<(), String> {
         split_repo(repo)?;
-        let token = self.token().await?;
+        let token = self.act_token(repo).await?;
         let url = format!("{}/repos/{repo}/git/refs", self.client.api());
         let body = json!({"ref": format!("refs/tags/{tag}"), "sha": sha});
         let (status, _) = self

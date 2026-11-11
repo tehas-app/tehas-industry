@@ -765,3 +765,126 @@ fn a_run_carries_out_at_most_five() {
     .unwrap();
     assert_eq!((plan.apply.len(), plan.over), (check::APPLY_MAX, 2));
 }
+
+// --- One login: the app writes the factory's comments and millwright's -------
+
+/// The factory and millwright are one account; comments tell them apart by
+/// marker.
+fn one_login() -> Factory {
+    Factory {
+        bot: "acme[bot]".into(),
+        me: "acme[bot]".into(),
+        ..factory()
+    }
+}
+
+fn decide_as_one(issue: &Issue) -> Read {
+    facts::read(issue, &one_login(), &BTreeSet::new())
+}
+
+#[test]
+fn is_millwrights_is_any_marker_line() {
+    let d = comment::render(&decision(Action::Retry), "acme/web", "m");
+    assert!(marker::is_millwrights(&d));
+    assert!(marker::is_millwrights(&format!(
+        "note\n{}",
+        marker::line(7, Action::Ask)
+    )));
+    assert!(!marker::is_millwrights(&park(7, SIG_A, false)));
+    assert!(!marker::is_millwrights(
+        "text <!-- tehas:millwright issue=7 -->"
+    ));
+}
+
+#[test]
+fn one_login_split_by_marker() {
+    let mut i = parked();
+    i.comments = vec![
+        said(100, "acme[bot]", 10, &park(7, SIG_A, false)),
+        // Millwright's comment quotes the park marker line; it stays millwright's.
+        said(
+            101,
+            "acme[bot]",
+            11,
+            &format!(
+                "{}\n{}",
+                marker::line(7, Action::Retry),
+                park(7, SIG_B, false)
+            ),
+        ),
+    ];
+    // The factory's park is the only park, and millwright's comment is its
+    // own decision, so the issue is decided.
+    assert!(matches!(decide_as_one(&i), Read::Skip(Skip::Decided)));
+    i.comments.remove(1);
+    let Read::Decide(x) = decide_as_one(&i) else {
+        panic!("decided")
+    };
+    assert_eq!(x.parks.len(), 1);
+    assert_eq!(x.parks[0].park.sig, SIG_A);
+    // A marker-less comment of the app is never a decision.
+    assert!(x.asked.is_empty() && x.last_change.is_none());
+}
+
+#[test]
+fn one_login_millwright_comment_is_not_a_park() {
+    let mut i = parked();
+    i.comments = vec![said(
+        101,
+        "acme[bot]",
+        11,
+        &format!(
+            "{}\n{}",
+            marker::line(7, Action::Person),
+            park(7, SIG_B, false)
+        ),
+    )];
+    let Read::Decide(x) = decide_as_one(&i) else {
+        panic!("decided")
+    };
+    assert!(x.parks.is_empty(), "{:?}", x.parks);
+}
+
+#[test]
+fn others_are_others() {
+    let mut i = parked();
+    i.comments = vec![
+        said(100, "acme[bot]", 10, &park(7, SIG_A, false)),
+        said(
+            101,
+            "mallory",
+            11,
+            &format!(
+                "{}\n{}",
+                marker::line(7, Action::Retry),
+                park(7, SIG_B, false)
+            ),
+        ),
+    ];
+    let Read::Decide(x) = decide_as_one(&i) else {
+        panic!("decided")
+    };
+    assert_eq!(x.parks.len(), 1);
+    assert_eq!(x.parks[0].park.sig, SIG_A);
+    assert!(x.asked.is_empty());
+    // Nor is a stranger's answer candidate the app itself.
+    let c = facts::answer_candidates(&i, &one_login());
+    assert!(c.is_empty());
+}
+
+#[test]
+fn ready_by_the_app_counts() {
+    let mut i = parked();
+    i.events.push(labeled(facts::READY, "acme[bot]", 12));
+    let Read::Decide(x) = decide_as_one(&i) else {
+        panic!("decided")
+    };
+    assert_eq!(x.starts, 1);
+    // Someone else's tehas:ready after the approval is not millwright's.
+    let mut j = parked();
+    j.events.push(labeled(facts::READY, "mallory", 12));
+    let Read::Decide(y) = decide_as_one(&j) else {
+        panic!("decided")
+    };
+    assert_eq!(y.starts, 0);
+}

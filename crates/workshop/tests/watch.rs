@@ -115,8 +115,15 @@ fn setup_with(script: fake_mcp::Script, closed: Option<Vec<Value>>) -> Setup {
         })
     });
     let gh = Arc::new(match &github {
-        Some(f) => Gh::new(1, 1, FAKE_PEM.to_owned()).with_api(&f.url),
-        None => Gh::new(1, 1, FAKE_PEM.to_owned()),
+        Some(f) => Gh::new(github_app::App {
+            id: 1,
+            pem: FAKE_PEM.to_owned(),
+        })
+        .with_api(&f.url),
+        None => Gh::new(github_app::App {
+            id: 1,
+            pem: FAKE_PEM.to_owned(),
+        }),
     });
     let watched = Arc::new(Watched {
         name: FACTORY.into(),
@@ -798,7 +805,13 @@ fn setup_queue(tickets: Tickets, db: Option<PathBuf>) -> Setup {
         next: vec![5, 8],
         ..Default::default()
     });
-    let gh = Arc::new(Gh::new(1, 1, FAKE_PEM.to_owned()).with_api(&github.url));
+    let gh = Arc::new(
+        Gh::new(github_app::App {
+            id: 1,
+            pem: FAKE_PEM.to_owned(),
+        })
+        .with_api(&github.url),
+    );
     let watched = Arc::new(Watched {
         name: FACTORY.into(),
         repo: "acme/acme-web".into(),
@@ -947,4 +960,135 @@ async fn the_floor_reads_a_failing_factorys_status() {
         "exit 1 is a failing factory's status"
     );
     assert!(floor(2).status("acme").await.is_err());
+}
+
+// --- pi's gh token ---
+
+fn app_gh(fake: &fake_github::Fake) -> Arc<Gh> {
+    Arc::new(
+        Gh::new(github_app::App {
+            id: 1,
+            pem: FAKE_PEM.to_owned(),
+        })
+        .with_api(&fake.url),
+    )
+}
+
+/// Waits until the fake has minted `n` tokens.
+async fn minted(fake: &fake_github::Fake, n: u32) {
+    for _ in 0..200 {
+        if fake.mints() >= n {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("fewer than {n} tokens were minted: {:?}", fake.requests());
+}
+
+#[tokio::test]
+async fn chat_agent_token_is_scoped() {
+    // One check, awaited: no timer and no abort to race the write.
+    let fake = fake_github::start(fake_github::Script::default());
+    let d = dir();
+    let gh = app_gh(&fake);
+    let (home, scope) = watch::pi_scope(&["acme/acme-web".into(), "acme/acme-api".into()]).unwrap();
+    let t = watch::token_once(
+        &gh,
+        &d.path().join("gh"),
+        &Scrub::default(),
+        &home,
+        &scope,
+        "",
+    )
+    .await
+    .unwrap();
+    assert_eq!(t, fake_github::TOKEN);
+    let want = github_app::Scope::agents(&["acme-api".to_owned(), "acme-web".to_owned()]);
+    let bodies = fake.record.lock().unwrap().mint_bodies.clone();
+    assert_eq!(bodies, vec![(77, want.json())]);
+    // The scoped token is what pi's gh holds.
+    let hosts = std::fs::read_to_string(d.path().join("gh/hosts.yml")).unwrap();
+    assert!(hosts.contains(fake_github::TOKEN), "{hosts}");
+}
+
+#[tokio::test]
+async fn the_settings_pull_gets_a_token_of_its_own_that_reads_the_settings() {
+    let fake = fake_github::start(fake_github::Script::default());
+    let d = dir();
+    let gh = app_gh(&fake);
+    let scrub = Scrub::default();
+    let (home, scope) = watch::pi_scope(&["acme/acme-web".into()]).unwrap();
+    watch::token_once(&gh, &d.path().join("gh"), &scrub, &home, &scope, "")
+        .await
+        .unwrap();
+    let (home, scope) = watch::pull_scope("acme/industry-settings").unwrap();
+    watch::token_once(&gh, &d.path().join("pull-gh"), &scrub, &home, &scope, "")
+        .await
+        .unwrap();
+    let bodies = fake.record.lock().unwrap().mint_bodies.clone();
+    // pi's directory has the agents' token over the factory alone; the
+    // pull's reads the settings repository and nothing else.
+    assert_eq!(
+        bodies,
+        vec![
+            (
+                77,
+                github_app::Scope::agents(&["acme-web".to_owned()]).json()
+            ),
+            (
+                77,
+                json!({"repositories": ["industry-settings"],
+                       "permissions": {"contents": "read"}})
+            ),
+        ]
+    );
+    for sub in ["gh", "pull-gh"] {
+        let hosts = std::fs::read_to_string(d.path().join(sub).join("hosts.yml")).unwrap();
+        assert!(hosts.contains(fake_github::TOKEN), "{sub}: {hosts}");
+    }
+    assert!(watch::pull_scope("not a repo").is_err());
+}
+
+#[tokio::test]
+async fn chat_agent_token_keeps_to_the_installation_of_the_first_repository() {
+    // A repository of another owner is another installation, which a scope
+    // naming it here would be refused for.
+    let fake = fake_github::start(fake_github::Script::default());
+    let d = dir();
+    let task = tokio::spawn(watch::keep_token(
+        app_gh(&fake),
+        d.path().join("gh"),
+        Scrub::default(),
+        vec!["acme/acme-web".into(), "other-owner/x".into()],
+        Duration::from_millis(10),
+    ));
+    minted(&fake, 1).await;
+    task.abort();
+    let bodies = fake.record.lock().unwrap().mint_bodies.clone();
+    let want = github_app::Scope::agents(&["acme-web".to_owned()]).json();
+    assert_eq!(bodies[0], (77, want));
+}
+
+#[tokio::test]
+async fn keep_token_refreshes_the_scoped_token() {
+    // A token that is past its time is minted again, with the same scope:
+    // never an unscoped one, which pi's gh must not hold.
+    let fake = fake_github::start(fake_github::Script {
+        expires_at: "2000-01-01T00:00:00Z".into(),
+        ..Default::default()
+    });
+    let d = dir();
+    let task = tokio::spawn(watch::keep_token(
+        app_gh(&fake),
+        d.path().join("gh"),
+        Scrub::default(),
+        vec!["acme/acme-web".into()],
+        Duration::from_millis(10),
+    ));
+    minted(&fake, 3).await;
+    task.abort();
+    let want = github_app::Scope::agents(&["acme-web".to_owned()]).json();
+    let bodies = fake.record.lock().unwrap().mint_bodies.clone();
+    assert!(bodies.len() >= 3, "{bodies:?}");
+    assert!(bodies.iter().all(|(_, b)| *b == want), "{bodies:?}");
 }

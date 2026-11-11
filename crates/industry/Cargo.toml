@@ -39,9 +39,10 @@ github-client = { path = "../github-client" }
 rusqlite = { version = "0.41", features = ["bundled"] }
 sha2 = "0.10"
 web-kit = { path = "../web-kit" }
+# `industry github setup` keeps the app's key as the base64 of its .pem.
+base64 = "0.22"
 
 [dev-dependencies]
-base64 = "0.22"
 testing = { path = "../testing", features = ["fakes"] }
 # The clock a drain test pauses and moves on.
 tokio = { version = "1", features = ["test-util"] }
