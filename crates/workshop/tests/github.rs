@@ -2182,7 +2182,7 @@ async fn sync_labels_a_marked_epic_and_starts_its_parts() {
     };
     let taken_off = json!([
         {"__typename": "LabeledEvent", "createdAt": "2026-11-01T08:00:00Z",
-         "actor": {"login": "tehas-bot"}, "label": {"name": "epic"}},
+         "actor": {"login": "acme-factory[bot]"}, "label": {"name": "epic"}},
         {"__typename": "UnlabeledEvent", "createdAt": "2026-11-02T08:00:00Z",
          "actor": {"login": "acme-owner"}, "label": {"name": "epic"}},
     ]);
