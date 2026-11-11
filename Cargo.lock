@@ -136,6 +136,7 @@ name = "concierge"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "factory-api",
  "github-client",
  "http-body-util",
  "hyper",

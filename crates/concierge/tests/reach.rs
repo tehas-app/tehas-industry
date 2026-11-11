@@ -10,9 +10,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use concierge::config::Config;
 use concierge::gate::{Rounds, Seen, State};
 use concierge::keeper::keep_gate;
-use concierge::reach::{Facts, Kept, Live, OVERVIEW, STAGES, UNKNOWN_STAGE};
+use concierge::reach::{Facts, Kept, Live};
 use concierge::store::Store;
 use concierge::web::Log;
+use factory_api::mcp::UNKNOWN_STAGE;
 use fake_mcp::Script;
 use github_client::anonymous::Anonymous;
 use serde_json::{Value, json};
@@ -492,35 +493,6 @@ async fn issue_finds_its_stage() {
         assert_eq!(v["untrusted"], true);
         assert!(v["source"].is_string());
     }
-}
-
-// Copied from tehas, console/mcp/src/tools.rs: `STAGES`, which names the
-// lists `factory_issues` gives. A stage tehas adds reads as "unknown" here
-// until this list and the test change with it.
-#[test]
-fn stages_are_the_ones_tehas_lists() {
-    assert_eq!(
-        STAGES,
-        [
-            "queued",
-            "planning",
-            "running",
-            "awaiting",
-            "stopped",
-            "completed"
-        ]
-    );
-}
-
-// Copied from tehas, console/mcp/src/tools.rs: keys `status()` gives for
-// `factory_status`. Only these go on to a visitor; a key tehas adds stays out
-// until someone decides on it here.
-#[test]
-fn overview_keys_are_the_ones_chosen() {
-    assert_eq!(
-        OVERVIEW,
-        ["paused", "planning", "queue", "stale", "hold", "repo"]
-    );
 }
 
 #[tokio::test]

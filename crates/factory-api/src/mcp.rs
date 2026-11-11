@@ -510,3 +510,80 @@ impl Event {
         self.kind.as_deref() == Some("done")
     }
 }
+
+/// The repository `factory_status` names, read alone, so a damaged count
+/// elsewhere in the answer does not hide it. None when it is left out or is
+/// not a string.
+pub fn status_repo(answer: &Value) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Repo {
+        #[serde(default, deserialize_with = "readable")]
+        repo: Option<String>,
+    }
+    serde_json::from_value::<Repo>(answer.clone())
+        .ok()
+        .and_then(|r| r.repo)
+}
+
+/// Of `factory_status`, the keys a reader that shows a stranger the factory
+/// may pass on. Copied by name, so a field tehas adds later stays out until
+/// someone decides on it.
+pub const OVERVIEW: [&str; 6] = ["paused", "planning", "queue", "stale", "hold", "repo"];
+
+/// The [`OVERVIEW`] keys of a `factory_status` answer, each as given. A key
+/// left out stays out, and an answer that is not an object gives none.
+pub fn overview(answer: &Value) -> Map<String, Value> {
+    OVERVIEW
+        .into_iter()
+        .filter_map(|k| answer.get(k).map(|v| (k.to_owned(), v.clone())))
+        .collect()
+}
+
+/// `factory_issues`'s stages, in the order the dashboard reads them. Each is
+/// a list of rows but `planning`, which holds a list of numbers under
+/// `issues`.
+pub const STAGES: [&str; 6] = [
+    "queued",
+    "planning",
+    "running",
+    "awaiting",
+    "stopped",
+    "completed",
+];
+const PLANNING: &str = "planning";
+
+/// The stage of an issue listed under a key not in [`STAGES`]: a stage tehas
+/// added later. Not none, which says the dashboard lists it nowhere.
+pub const UNKNOWN_STAGE: &str = "unknown";
+
+fn in_rows(rows: &Value, number: u64) -> bool {
+    rows.as_array()
+        .into_iter()
+        .flatten()
+        .any(|row| row["number"].as_u64() == Some(number))
+}
+
+/// The stage a whole `factory_issues` answer lists `number` under, if any.
+/// Rows under a key that is not one of [`STAGES`] give [`UNKNOWN_STAGE`].
+pub fn stage_of(issues: &Value, number: u64) -> Option<&'static str> {
+    for stage in STAGES {
+        let found = if stage == PLANNING {
+            issues[PLANNING]["issues"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|n| n.as_u64() == Some(number))
+        } else {
+            in_rows(&issues[stage], number)
+        };
+        if found {
+            return Some(stage);
+        }
+    }
+    let elsewhere = issues
+        .as_object()
+        .into_iter()
+        .flatten()
+        .any(|(key, rows)| !STAGES.contains(&key.as_str()) && in_rows(rows, number));
+    elsewhere.then_some(UNKNOWN_STAGE)
+}
