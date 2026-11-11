@@ -10,11 +10,11 @@
 
 use std::sync::Arc;
 
-use concierge::draft::{self, BODY_CHARS, TITLE_CHARS};
 use concierge::github::clean_words;
 use model_client::Call;
 use serde_json::{Value, json};
 use settings::WizardLimits;
+use ticket_text::{BODY_CHARS, TITLE_CHARS};
 
 use crate::checkout::Checkout;
 use crate::decide::Kind;
@@ -273,7 +273,7 @@ async fn offer(tools: &Tools, args: &Value) -> Value {
         let Some(c) = c.as_str() else {
             return error(BAD_CHOICES);
         };
-        let c = draft::neutral(c.trim(), &tools.repo);
+        let c = ticket_text::neutral(c.trim(), &tools.repo);
         if !(1..=CHOICE_CHARS).contains(&c.chars().count()) || c.contains('\n') {
             return error(BAD_CHOICES);
         }
@@ -364,9 +364,9 @@ fn propose(tools: &Tools, store: &Store, draft: i64, args: &Value, now: i64) -> 
     ) else {
         return error(BAD_TICKET);
     };
-    let part = draft::neutral(part.trim(), &tools.repo);
-    let title = draft::neutral(title.trim(), &tools.repo);
-    let body = draft::neutral(body.trim(), &tools.repo);
+    let part = ticket_text::neutral(part.trim(), &tools.repo);
+    let title = ticket_text::neutral(title.trim(), &tools.repo);
+    let body = ticket_text::neutral(body.trim(), &tools.repo);
     // Counted after the pass, which adds to the text: the limits hold for
     // what the person sees and what is filed.
     let fits = part.chars().count() <= PART_CHARS
