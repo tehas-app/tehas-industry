@@ -6,7 +6,9 @@
 //!
 //! Input is kept small: a line per step and per role, the pull request's
 //! title, body, files and review comments, each cut to a bound, and the end
-//! of the console in blocks of lines.
+//! of the console in blocks of lines. The cycle's tool calls and failed tool
+//! calls are read from the session when tehas serves them there, and the
+//! record says so when it does not.
 
 use serde_json::{Map, Value, json};
 
@@ -178,7 +180,62 @@ fn role_line(r: &Value) -> String {
     if let Some(ms) = num(r, "ms") {
         out.push_str(&format!(", {} s of model time", ms / 1000));
     }
+    if let Some(t) = role_tools(r) {
+        out.push_str(&format!(", {}", t.line()));
+    }
     out
+}
+
+/// A cycle's tool calls and those that ended in an error, as tehas records
+/// them in analytics from the agent harness's result (`toolCalls` and
+/// `toolErrors`, analytics schema 4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tools {
+    pub calls: u64,
+    pub errors: u64,
+}
+
+impl Tools {
+    fn line(self) -> String {
+        format!("{} tool calls, {} failed", self.calls, self.errors)
+    }
+}
+
+/// What the record says when the session names no counts: tehas before it
+/// served them, a harness that does not report them, or a planning turn.
+pub const TOOLS_MISSING: &str = "tool-call counts not recorded for this cycle";
+
+fn role_tools(r: &Value) -> Option<Tools> {
+    Some(Tools {
+        calls: num(r, "toolCalls")?,
+        errors: num(r, "toolErrors")?,
+    })
+}
+
+/// The cycle's tool-call counts: the run's own, else the sum over its roles
+/// when every role names them. None when they are not all there, so a part
+/// is never passed off as the whole.
+pub fn tools(session: &Value) -> Option<Tools> {
+    if let Some(t) = role_tools(session) {
+        return Some(t);
+    }
+    let roles = list(session, "roles");
+    if roles.is_empty() {
+        return None;
+    }
+    roles.iter().try_fold(
+        Tools {
+            calls: 0,
+            errors: 0,
+        },
+        |sum, r| {
+            let t = role_tools(r)?;
+            Some(Tools {
+                calls: sum.calls + t.calls,
+                errors: sum.errors + t.errors,
+            })
+        },
+    )
 }
 
 fn list<'a>(s: &'a Value, key: &str) -> &'a [Value] {
@@ -190,6 +247,10 @@ pub fn build(c: &Cycle) -> Record {
     let mut parts = Vec::new();
     let mut part = |id: String, text: String| parts.push(Part { id, text });
     part("cycle".to_owned(), summary(c.issue, &c.session));
+    part(
+        "tools".to_owned(),
+        tools(&c.session).map_or_else(|| TOOLS_MISSING.to_owned(), Tools::line),
+    );
     for (i, s) in list(&c.session, "steps").iter().enumerate() {
         part(format!("step.{}", i + 1), step_line(s));
     }
@@ -262,7 +323,9 @@ pub fn tokens(session: &Value) -> Option<u64> {
 /// cycle can wait in the queue for days, across an upgrade or a traits
 /// change. So those two are named for when they were read, at scoring. The
 /// skills and settings commits the spec asks for are not known to the
-/// engineer at all and are left out.
+/// engineer at all and are left out. `tool_counts` says whether the session
+/// held the cycle's tool-call counts, so a score made without them is told
+/// apart from one made with them, and the trend marks the week they came.
 pub fn context(session: &Value, traits_at_scoring: &[String], scored_by_release: &str) -> Value {
     let mut o = Map::new();
     if let Some(t) = word(session, "tehasVersion") {
@@ -273,6 +336,12 @@ pub fn context(session: &Value, traits_at_scoring: &[String], scored_by_release:
         "traits_at_scoring".to_owned(),
         json!(traits_at_scoring.join(" ")),
     );
+    let counts = if tools(session).is_some() {
+        "recorded"
+    } else {
+        "missing"
+    };
+    o.insert("tool_counts".to_owned(), json!(counts));
     Value::Object(o)
 }
 
