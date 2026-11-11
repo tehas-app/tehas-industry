@@ -1785,6 +1785,36 @@ async fn page_assets_are_all_served() {
 }
 
 #[tokio::test]
+async fn scripts_and_styles_go_out_gzip_to_a_browser_that_takes_it() {
+    let s = site().await;
+    let gzip = "Accept-Encoding: gzip\r\n";
+    let plain = include_bytes!("../assets/concierge.js");
+    let js = request(s.port, "GET", assets::CONCIERGE_JS, gzip, "").await;
+    assert_eq!(js.status, 200);
+    assert_eq!(js.header("content-encoding"), Some("gzip"));
+    assert_eq!(js.header("vary"), Some("accept-encoding"));
+    assert_eq!(
+        js.header("cache-control"),
+        Some("public, max-age=31536000, immutable")
+    );
+    let packed = web_kit::gzip::gzip(plain).unwrap();
+    assert_eq!(
+        js.header("content-length"),
+        Some(packed.len().to_string().as_str())
+    );
+
+    let js = s.get(assets::CONCIERGE_JS, None).await;
+    assert_eq!(js.header("content-encoding"), None);
+    assert_eq!(js.header("vary"), Some("accept-encoding"));
+    assert_eq!(js.body.as_bytes(), plain);
+
+    // A font is compressed already.
+    let font = request(s.port, "GET", "/assets/IBMPlexSans-400.woff2", gzip, "").await;
+    assert_eq!(font.status, 200);
+    assert_eq!(font.header("content-encoding"), None);
+}
+
+#[tokio::test]
 async fn page_assets_are_a_fixed_list() {
     let s = site().await;
     for path in [

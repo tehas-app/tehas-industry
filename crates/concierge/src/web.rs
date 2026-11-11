@@ -465,7 +465,7 @@ where
         let post = req.method() == Method::POST;
         let mut r = match parts.as_slice() {
             ["health"] if get => reply(StatusCode::OK, TEXT, "ok"),
-            ["assets", file] if get => self.asset(&path, file),
+            ["assets", file] if get => self.asset(&path, file, req.headers()),
             ["f", project] if get => self.page(project),
             ["f", project, "messages"] if post => self.message(project, req, by).await,
             ["f", project, "lines"] if get => self.lines(project, req).await,
@@ -476,16 +476,21 @@ where
     }
 
     /// A fixed list, so no path from a request reaches a file: the scripts
-    /// and styles by their hashed names, then the fonts and their licence.
-    fn asset(&self, path: &str, file: &str) -> Response<Out> {
+    /// and styles by their hashed names, gzip to a browser that takes it,
+    /// then the fonts and their licence.
+    fn asset(&self, path: &str, file: &str, request: &HeaderMap) -> Response<Out> {
+        static PACKED: web_kit::gzip::Packed = web_kit::gzip::Packed::new();
         if let Some(a) = crate::assets::FILES.iter().find(|a| a.path == path) {
             // The theme's font paths are rewritten here; its name follows
             // the source bytes, and the rewrite is fixed in the binary.
-            let mut r = if a.path == crate::assets::THEME_BEESKNEES26_CSS {
-                reply(StatusCode::OK, a.kind, self.theme.clone())
+            let plain = if a.path == crate::assets::THEME_BEESKNEES26_CSS {
+                Bytes::from(self.theme.clone())
             } else {
-                reply(StatusCode::OK, a.kind, Bytes::from_static(a.bytes))
+                Bytes::from_static(a.bytes)
             };
+            let body = PACKED.body(path, request, plain);
+            let mut r = reply(StatusCode::OK, a.kind, body.bytes.clone());
+            body.mark(r.headers_mut());
             r.headers_mut().insert(
                 header::CACHE_CONTROL,
                 HeaderValue::from_static(HASHED_CACHE),
