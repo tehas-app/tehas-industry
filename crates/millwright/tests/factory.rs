@@ -44,28 +44,13 @@ for i in $(seq 70); do echo "removed $i $*"; done
 exit "${CLEAN_RC:-0}"
 "#;
 
+// `gh` gives the ambient token and nothing else: the binary reads GitHub
+// itself, from the fake. A call that still went through `gh` is logged.
 const GH: &str = r#"#!/usr/bin/env bash
 [ "$*" = "auth token" ] && { echo gho_not_a_real_token; exit 0; }
-printf '%s\n' "$*" >>"$STUB/gh.log"
-answer() {
-  if [ -r "$STUB/gh.$1.err" ]; then cat "$STUB/gh.$1.err" >&2; exit 1; fi
-  cat "$STUB/gh.$1.json" 2>/dev/null || { echo "gh stub: no $1 answer" >&2; exit 1; }
-}
-case "$1 $2" in
-  "issue list") answer ready ;;
-  "issue view") answer comments ;;
-  "api graphql")
-    case "$*" in
-      *"search("*) answer stops ;;
-      *subIssues*) answer epic ;;
-      *issueOrPullRequest*) answer blockers ;;
-      *"merged: pullRequests"*) answer merges ;;
-      *" p"[0-9]*": issue("*) answer parts ;;
-      *) answer other ;;
-    esac ;;
-  "api repos/"*) answer events ;;
-  *) answer other ;;
-esac
+printf 'gh %s\n' "$*" >>"$STUB/gh.log"
+echo "gh stub: $*: not faked" >&2
+exit 1
 "#;
 
 const MCP: &str = r#"#!/usr/bin/env bash
@@ -95,11 +80,15 @@ case "$1" in
 esac
 "#;
 
-/// What the binary reads of GitHub itself: the merges query answered from
-/// `gh.merges.json`, or failed with `gh.merges.err`; any other query fails.
-/// Each is logged to `gh.log` as `graphql` and its variables.
+/// What the binary reads of GitHub: each read answered from
+/// `gh.<name>.json`, or refused with `gh.<name>.err` (`HTTP <status>`, then
+/// GitHub's message after `: `). Each request is logged to `gh.log`: a
+/// GraphQL query as `graphql` and its variables, any other as its line.
+/// A `gh.events.json` is a list of pages, each served with a next link to
+/// the one after.
 fn github(stub: &Path, a: &Seen) -> Answer {
     let v: serde_json::Value = serde_json::from_str(&a.body).unwrap_or_default();
+    let graphql = a.path == "/graphql";
     {
         use std::io::Write;
         let mut f = std::fs::OpenOptions::new()
@@ -107,20 +96,72 @@ fn github(stub: &Path, a: &Seen) -> Answer {
             .append(true)
             .open(stub.join("gh.log"))
             .unwrap();
-        writeln!(f, "graphql {}", v["variables"]).unwrap();
+        if graphql {
+            writeln!(f, "graphql {}", v["variables"]).unwrap();
+        } else {
+            writeln!(f, "{}", a.line()).unwrap();
+        }
     }
-    let no = || Answer::new(200, r#"{"errors":[{"message":"no answer"}]}"#);
-    if !v["query"]
-        .as_str()
-        .is_some_and(|q| q.contains("merged: pullRequests"))
-        || stub.join("gh.merges.err").exists()
-    {
-        return no();
+    let name = if graphql {
+        let q = v["query"].as_str().unwrap_or_default();
+        if q.contains("merged: pullRequests") {
+            "merges"
+        } else if q.contains("search(") {
+            "stops"
+        } else if q.contains("subIssues") {
+            "epic"
+        } else if q.contains("issueOrPullRequest") {
+            "blockers"
+        } else if q.contains(": issue(") {
+            "parts"
+        } else {
+            "other"
+        }
+    } else if a.path.ends_with("/events") {
+        "events"
+    } else if a.path.ends_with("/comments") {
+        "comments"
+    } else if a.path.ends_with("/issues") {
+        "ready"
+    } else {
+        "other"
+    };
+    if let Ok(err) = std::fs::read_to_string(stub.join(format!("gh.{name}.err"))) {
+        let line = err.lines().next().unwrap_or_default();
+        let rest = line.strip_prefix("HTTP ").unwrap_or(line);
+        let (status, message) = rest.split_once(": ").unwrap_or((rest, ""));
+        return Answer::new(
+            status.parse().unwrap_or(500),
+            serde_json::json!({"message": message}).to_string(),
+        );
     }
-    match std::fs::read_to_string(stub.join("gh.merges.json")) {
-        Ok(t) => Answer::new(200, t),
-        Err(_) => no(),
+    let Ok(text) = std::fs::read_to_string(stub.join(format!("gh.{name}.json"))) else {
+        return if graphql {
+            Answer::new(200, r#"{"errors":[{"message":"no answer"}]}"#)
+        } else {
+            Answer::new(404, r#"{"message":"Not Found"}"#)
+        };
+    };
+    if name != "events" {
+        return Answer::new(200, text);
     }
+    let pages: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap();
+    let page: usize = a
+        .query
+        .split('&')
+        .find_map(|p| p.strip_prefix("page="))
+        .map_or(1, |p| p.parse().unwrap());
+    let answer = Answer::new(200, pages[page - 1].to_string());
+    if page == pages.len() {
+        return answer;
+    }
+    let next = format!(
+        "<http://{}{}?per_page=100&page={}>; rel=\"next\"",
+        a.header("host").unwrap(),
+        a.path,
+        page + 1
+    );
+    answer.with_header("link", &next)
 }
 
 /// The disk line the df stub gives, at the default floor of 30g.
@@ -325,6 +366,43 @@ fn the_sweep_says_health_the_tightest_room_demand_queue_stops_and_disk() {
     assert_eq!(
         o.lines(),
         format!("health warn a; b|free 2|waiting 1|queued 1|stopped 5 T1|stopped 6 U6|{DISK}")
+    );
+}
+
+#[test]
+fn the_sweep_reads_the_ready_issues_and_the_stops_from_github() {
+    let f = sweep_fixture();
+    f.sweep_inputs(
+        r#"{"api":1,"stale":false,"state":"pass","reasons":[],"demand":{"waiting":0},"room":{"cycles":3,"slice":2}}"#,
+        &[],
+        STOPS,
+    );
+    // Issue 10 and a pull request with the ready label: only the issue counts.
+    f.put(
+        "gh.ready.json",
+        r#"[{"number":10,"labels":[{"name":"tehas:ready"}]},
+  {"number":11,"labels":[{"name":"tehas:ready"}],"pull_request":{"url":"u"}}]"#,
+    );
+    let o = f.run(&["status", "--sweep"]);
+    assert_eq!(o.grep("queued"), "queued 1", "{}", o.err);
+    let log = f.read("gh.log");
+    assert!(
+        log.contains("GET /repos/o/r/issues?state=open&labels=tehas%3Aready&per_page=100\n"),
+        "{log}"
+    );
+    assert!(
+        log.contains(r#"graphql {"q":"repo:o/r is:issue is:open label:needs-human-attention"}"#),
+        "{log}"
+    );
+    assert!(!log.contains("gh "), "nothing through gh: {log}");
+    f.put("gh.stops.err", "HTTP 502\n");
+    let o = f.run(&["status", "--sweep"]);
+    assert_eq!(o.code, 1);
+    assert!(
+        o.err
+            .contains("t1: the stops not read: GitHub answered 502 to POST /graphql"),
+        "{}",
+        o.err
     );
 }
 
@@ -581,7 +659,7 @@ fn park_evidence_reads_the_disk_the_runs_the_labels_and_the_comment() {
     );
     f.put(
         "gh.comments.json",
-        r#"{"comments":[{"body":"cycle stopped: first"},{"body":"a person"},{"body":"cycle stopped: newest"}]}"#,
+        r#"[{"body":"cycle stopped: first"},{"body":"a person"},{"body":"cycle stopped: newest"}]"#,
     );
     let o = f.run(&["park-evidence", "12"]);
     assert_eq!(
@@ -599,7 +677,14 @@ fn park_evidence_reads_the_disk_the_runs_the_labels_and_the_comment() {
              == uncommitted work in the kept worktree|none"
         )
     );
-    assert!(f.read("gh.log").contains("repos/o/r/issues/12/events"));
+    let log = f.read("gh.log");
+    assert!(
+        log.contains("GET /repos/o/r/issues/12/events?per_page=100\n")
+            && log.contains("GET /repos/o/r/issues/12/events?per_page=100&page=2\n")
+            && log.contains("GET /repos/o/r/issues/12/comments?per_page=100\n"),
+        "both pages of events and the comments: {log}"
+    );
+    assert!(!log.contains("gh "), "nothing through gh: {log}");
     assert_eq!(f.run(&["park-evidence"]).code, 64);
 }
 
@@ -972,6 +1057,12 @@ fn chain_lists_the_parts_where_they_are_and_the_head() {
         o.out,
         "#10 epic: E\n#11 done  a\n#12 can start [next]  b\nhead: #12 \n"
     );
+    let log = f.read("gh.log");
+    assert!(
+        log.contains(r#"graphql {"o":"o","r":"r","n":10}"#)
+            && log.contains(r#"graphql {"o":"o","r":"r"}"#),
+        "the epic by number, then the parts: {log}"
+    );
     f.put(
         "gh.blockers.json",
         r#"{"data":{"repository":{"b11":{"number":11,"state":"CLOSED"},"b30":{"number":30,"state":"OPEN"}}}}"#,
@@ -1006,7 +1097,7 @@ fn chain_says_which_read_github_refused() {
     assert_eq!((o.code, o.out.as_str()), (2, ""));
     assert_eq!(
         o.err,
-        "millwright: t1: chain #10: GitHub not read (epic): HTTP 401: Bad credentials\n"
+        "millwright: t1: chain #10: GitHub not read (epic): GitHub answered 401 to POST /graphql: Bad credentials\n"
     );
     f.rm("gh.epic.err");
     f.put("gh.epic.json", EPIC);
@@ -1014,7 +1105,8 @@ fn chain_says_which_read_github_refused() {
     let o = f.run(&["chain", "10"]);
     assert_eq!(o.code, 2);
     assert!(
-        o.err.contains("GitHub not read (parts): HTTP 502"),
+        o.err
+            .contains("GitHub not read (parts): GitHub answered 502 to POST /graphql"),
         "{}",
         o.err
     );
