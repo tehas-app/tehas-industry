@@ -1,17 +1,15 @@
-//! GitHub, read as a stranger reads it. `Anonymous` holds no token: the gate's
-//! question is what a stranger can see, and a credential could see more. The
-//! `_as` reads take a bearer for one call, for a caller that reads a private
-//! repository (the ticket wizard); the plain reads never send one. Requests go
-//! through `github-client`'s transport, which follows no redirect, so a
-//! request reaches the one host it was built for.
+//! GitHub, read as a stranger reads it. `Anonymous` holds no token: the
+//! concierge's gate asks what a stranger can see, and a credential could see
+//! more. The `_as` reads take a bearer for one call, for a caller that reads a
+//! private repository (the ticket wizard); the plain reads never send one.
+//! Requests go through [`Http`], which follows no redirect, so a request
+//! reaches the one host it was built for.
 
 use std::sync::Mutex;
 
-use github_client::{Bytes, Failure, Full, HeaderMap, Http, Method};
 use serde_json::{Value, json};
 
-use crate::draft::encoded;
-use crate::gate::Seen;
+use crate::{Bytes, Failure, Full, HeaderMap, Http, Method, encoded};
 
 const AGENT: &str = "industry-concierge";
 const ACCEPT: &str = "application/vnd.github+json";
@@ -25,6 +23,15 @@ const WORDS_MAX: usize = 80;
 const WAIT_SECS: i64 = 60;
 /// The anonymous allowance renews within the hour, so a later time is wrong.
 const WAIT_MAX_SECS: i64 = 3600;
+
+/// What a stranger sees of a repository.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seen {
+    Public,
+    Private,
+    /// An answer that could not be read, or no answer.
+    Unknown,
+}
 
 /// What is kept back from tool reads each hour for `factories` factories: the
 /// gate's six rounds of each, and four for filings. A stranger's questions
@@ -148,7 +155,7 @@ impl Default for Anonymous {
 
 impl Anonymous {
     pub fn new() -> Anonymous {
-        Anonymous::new_at(github_client::API)
+        Anonymous::new_at(crate::API)
     }
 
     /// The same, at another address: the tests' fake GitHub.
@@ -202,10 +209,10 @@ impl Anonymous {
             if !(self.base.starts_with("https://") || is_loopback(&self.base)) {
                 return Err("a token is not sent over plain http".to_owned());
             }
-            let mut auth = github_client::HeaderValue::from_str(&format!("Bearer {token}"))
+            let mut auth = crate::HeaderValue::from_str(&format!("Bearer {token}"))
                 .map_err(|_| "the token is not a header value".to_owned())?;
             auth.set_sensitive(true);
-            req = req.header(github_client::AUTHORIZATION, auth);
+            req = req.header(crate::AUTHORIZATION, auth);
         }
         let req = req
             .body(Full::new(Bytes::new()))

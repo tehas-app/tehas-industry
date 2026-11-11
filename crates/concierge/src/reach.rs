@@ -15,7 +15,7 @@ use tokio::sync::Notify;
 
 use crate::config::Config;
 use crate::gate::{self, ALLOWED, Look, Seen, State};
-use crate::github::Anonymous;
+use github_client::anonymous::Anonymous;
 
 const KEEP_SECS: i64 = 60;
 const STATUS: &str = "factory_status";
