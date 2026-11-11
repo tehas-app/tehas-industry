@@ -186,6 +186,7 @@ dependencies = [
 name = "concierge"
 version = "0.1.0"
 dependencies = [
+ "askama",
  "bytes",
  "factory-api",
  "github-client",
