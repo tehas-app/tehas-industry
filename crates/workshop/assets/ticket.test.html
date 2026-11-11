@@ -23,7 +23,7 @@
 <div id="stage"></div>
 <pre id="report"></pre>
 <script src="kit.js"></script>
-<script src="markdown.js"></script>
+<script src="swap.js"></script>
 <script src="stream.js"></script>
 <script src="ticket.js"></script>
 <script>
@@ -70,6 +70,11 @@ function fakeStreams() {
 
 const settle = () => new Promise((r) => setTimeout(r, 0)).then(() => new Promise((r) => setTimeout(r, 0)));
 const BASE = "/api/acme-web/ticket/398";
+// Text as one paragraph, the way the server's Markdown renderer
+// (src/markdown.rs) sends plain text as `html`: escaped. A stand-in for the
+// server, not a renderer.
+const para = (t) => "<p>" + t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") + "</p>";
+
 const LONG = "A very long word: " + "x".repeat(300) + " and a long line of words that goes on and on past the edge of any phone.";
 
 function view(over) {
@@ -98,9 +103,9 @@ function view(over) {
         { id: 8, at: 1762300200, kind: "press", who: "janit", text: "janit held this: waits", logged: "https://github.com/acme/acme-web/issues/398#issuecomment-2" },
       ],
       logbook: [
-        { at: 1762290000, who: "janit", kind: "opened", text: "What it asks for. " + LONG, url: "https://github.com/acme/acme-web/issues/398" },
-        { at: 1762300000, who: "teammate", kind: "", text: "<img src=x onerror=window.pwned=1>", url: "https://github.com/acme/acme-web/issues/398#issuecomment-1" },
-        { at: 1762300200, who: "janit", kind: "hold", text: "janit held this: waits", url: "https://github.com/acme/acme-web/issues/398#issuecomment-2" },
+        { at: 1762290000, who: "janit", kind: "opened", text: "What it asks for. " + LONG, html: para("What it asks for. " + LONG), url: "https://github.com/acme/acme-web/issues/398" },
+        { at: 1762300000, who: "teammate", kind: "", text: "<img src=x onerror=window.pwned=1>", html: para("<img src=x onerror=window.pwned=1>"), url: "https://github.com/acme/acme-web/issues/398#issuecomment-1" },
+        { at: 1762300200, who: "janit", kind: "hold", text: "janit held this: waits", html: para("janit held this: waits"), url: "https://github.com/acme/acme-web/issues/398#issuecomment-2" },
       ],
     },
     over || {},
@@ -166,19 +171,33 @@ check("the_logbook_has_no_box_and_no_buttons", async () => {
   assert(book.querySelectorAll("li").length === 3, "not every entry is listed");
 });
 
-check("the_logbook_is_markdown_as_github_writes_it", async () => {
+// The server renders the logbook's Markdown (src/markdown.rs, tested in
+// tests/markdown.rs) and sends it as `html`; the page puts that in place.
+check("the_logbook_shows_the_markdown_the_server_rendered", async () => {
   const text = "## Plan\n\n- **one** step, see #405\n- `code` and [a link](https://example.org/x)\n\n<img src=x onerror=window.pwned=1>";
-  const { root } = await page(view({ logbook: [{ who: "janit", at: 1, kind: "opened", text }] }));
+  const html =
+    "<h3>Plan</h3><ul><li><strong>one</strong> step, see <a href=\"405\">#405</a></li>" +
+    "<li><code>code</code> and <a href=\"https://example.org/x\" target=\"_blank\" rel=\"noopener noreferrer\">a link</a></li></ul>" +
+    "<p>&lt;img src=x onerror=window.pwned=1&gt;</p>";
+  const { root } = await page(view({ logbook: [{ who: "janit", at: 1, kind: "opened", text, html }] }));
   const entry = root.querySelector(".tk-logbook .tk-md");
   assert(entry, "no Markdown entry");
   assert(entry.querySelector("h3") && entry.querySelector("h3").textContent === "Plan", "no heading");
   assert(entry.querySelectorAll("li").length === 2, "the list is not a list");
   assert(entry.querySelector("strong") && entry.querySelector("code"), "no bold or code");
   const issue = [...entry.querySelectorAll("a")].find((a) => a.textContent === "#405");
-  assert(issue && issue.getAttribute("href").endsWith("/405"), "#405 is not a ticket link");
+  assert(issue && issue.getAttribute("href") === "405", "#405 is not a ticket link");
   assert([...entry.querySelectorAll("a")].some((a) => a.href === "https://example.org/x"), "no link");
   assert(!entry.querySelector("img") && !window.pwned, "markup became HTML");
   assert(entry.textContent.includes("<img"), "the markup is not shown as text");
+});
+
+check("the_page_renders_no_markdown_of_its_own", async () => {
+  const { root } = await page(view({ logbook: [{ who: "janit", at: 1, kind: "opened", text: "**raw**", html: "<p>as sent</p>" }] }));
+  const entry = root.querySelector(".tk-logbook .tk-md");
+  assert(entry && entry.textContent === "as sent" && !entry.querySelector("strong"), "the page rendered the text: " + (entry && entry.innerHTML));
+  const empty = await page(view({ logbook: [{ who: "janit", at: 1, kind: "opened", text: "", html: undefined }] }));
+  assert(!empty.root.querySelector(".tk-logbook .tk-md"), "an entry with no text has a body");
 });
 
 // The open "Add to logbook" dialog, or null.
@@ -206,8 +225,8 @@ check("add_to_logbook_posts_the_row", async () => {
 });
 
 check("an_answer_is_edited_in_the_dialog_before_it_posts", async () => {
-  const answer = { id: 9, at: 1762300300, kind: "assistant", text: "Four things are **missing**.", logged: null, may_log: true };
-  const failed = { id: 10, at: 1762300400, kind: "assistant", text: "The assistant could not answer just now.", logged: null, may_log: false };
+  const answer = { id: 9, at: 1762300300, kind: "assistant", text: "Four things are **missing**.", html: "<p>Four things are <strong>missing</strong>.</p>", logged: null, may_log: true };
+  const failed = { id: 10, at: 1762300400, kind: "assistant", text: "The assistant could not answer just now.", html: para("The assistant could not answer just now."), logged: null, may_log: false };
   const posted = Object.assign({}, answer, { logged: "https://github.com/acme/acme-web/issues/398#issuecomment-3" });
   const { root, server, streams } = await page(view({ chat: [answer, failed] }), { ["POST " + BASE + "/act"]: [200, view({ chat: [posted, failed] })] });
   const buttons = root.querySelectorAll(".tk-msg.them .tk-log");
@@ -336,14 +355,14 @@ check("a_question_is_answered_by_its_buttons", async () => {
 
 check("the_assistant_answers_and_its_proposal_is_a_press", async () => {
   const chat = view().chat.concat([
-    { id: 9, at: 1762300300, kind: "assistant", text: "It waits on #423. <b>bold</b> " + LONG },
+    { id: 9, at: 1762300300, kind: "assistant", text: "It waits on #423. <b>bold</b> " + LONG, html: '<p>It waits on <a href="423">#423</a>. &lt;b&gt;bold&lt;/b&gt; ' + LONG + "</p>" },
     { id: 10, at: 1762300300, kind: "propose", press: { kind: "plan" }, text: "Plan", enabled: true, why: null },
     { id: 11, at: 1762300300, kind: "propose", press: { kind: "start" }, text: "Start", enabled: false, why: "It is assigned already." },
   ]);
   const { root, server } = await page(view({ chat, assistant: { on: true, thinking: true } }));
   const them = root.querySelector(".tk-msg.them");
   assert(them && them.textContent.includes("<b>bold</b>"), "the answer is not shown as text");
-  assert(them.querySelector('a[href="/acme-web/ticket/423"]'), "the answer's #423 is not a link");
+  assert(them.querySelector('a[href="423"]'), "the answer's #423 is not a link");
   assert(!them.querySelector(".tk-log"), "an answer can be added to the logbook");
   assert(root.querySelector(".tk-thinking"), "no sign that the assistant is answering");
   const buttons = root.querySelectorAll(".tk-propose button");
