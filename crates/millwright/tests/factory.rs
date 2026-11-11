@@ -107,9 +107,7 @@ fn github(stub: &Path, a: &Seen) -> Answer {
     }
     let name = if graphql {
         let q = v["query"].as_str().unwrap_or_default();
-        if q.contains("merged: pullRequests") {
-            "merges"
-        } else if q.contains("search(") {
+        if q.contains("search(") {
             "stops"
         } else if q.contains("subIssues") {
             "epic"
@@ -348,8 +346,6 @@ const STOPS: &str = r#"{"data":{"search":{"nodes":[{"number":5,"updatedAt":"U","
 
 const NO_STOPS: &str = r#"{"data":{"search":{"nodes":[]}}}"#;
 
-const MERGES: &str = r#"{"data":{"repository":{"open":{"totalCount":0,"nodes":[]},"merged":{"totalCount":0,"nodes":[]}}}}"#;
-
 fn sweep_fixture() -> F {
     let f = F::new();
     f.put("home/tehas/logs/dispatch.log", LOG);
@@ -514,11 +510,6 @@ fn the_sweep_counts_held_from_a_log_with_a_byte_in_it() {
     );
     let o = f.run(&["status", "--sweep"]);
     assert_eq!(o.grep("queued"), "queued 1");
-    assert_eq!(
-        o.grep("merges"),
-        "",
-        "no merge line where no read was attempted"
-    );
 }
 
 #[test]
@@ -530,41 +521,6 @@ fn a_ready_list_that_is_not_read_is_no_count() {
     assert_eq!(o.code, 1);
     assert_eq!(o.grep("queued"), "");
     assert!(o.err.contains("t1: the ready issues not read"), "{}", o.err);
-}
-
-#[test]
-fn the_sweep_ends_with_the_merge_counts_when_the_login_is_set() {
-    let f = sweep_fixture();
-    f.sweep_inputs(
-        r#"{"api":1,"stale":false,"state":"pass","reasons":[],"demand":{"waiting":1},"room":{"cycles":3,"slice":2}}"#,
-        &[7, 8, 9],
-        NO_STOPS,
-    );
-    f.put("gh.merges.json", MERGES);
-    f.settings(&[
-        "MW_SSH_HOST=h",
-        "MW_SSH_USER=u",
-        "MW_FACTORY_LOGIN=f-bot[bot]",
-    ]);
-    assert_eq!(
-        f.run(&["status", "--sweep"]).lines(),
-        format!(
-            "health pass|free 2|waiting 1|queued 1|{DISK}|merges waiting 0|merges merged 0|merges left 0"
-        )
-    );
-    assert!(
-        f.read("gh.log")
-            .contains(r#"graphql {"owner":"o","name":"r"}"#),
-        "{}",
-        f.read("gh.log")
-    );
-    f.put("gh.merges.err", "HTTP 502\n");
-    let o = f.run(&["status", "--sweep"]);
-    assert_eq!(
-        (o.code, o.grep("merges")),
-        (0, String::new()),
-        "a failed read is no line, not a zero"
-    );
 }
 
 #[test]
@@ -869,7 +825,7 @@ fn an_unknown_verb_prints_the_usage() {
     let o = f.run(&["nope"]);
     assert_eq!(o.code, 64);
     assert!(o.err.contains("takeover <issue>"));
-    for verb in ["stuck", "titles", "stale", "merges"] {
+    for verb in ["stuck", "titles", "stale"] {
         assert!(
             o.err.lines().any(|l| l.starts_with(&format!("  {verb} "))),
             "{verb} is in the usage"
@@ -1182,7 +1138,7 @@ fn the_github_verbs_get_the_repository_and_keep_their_exits() {
     assert_eq!(f.run(&["overlap"]).code, 64);
     assert_eq!(f.run(&["takeover", "x"]).code, 64);
     assert_eq!(f.run(&["takeover"]).code, 64);
-    for verb in ["stuck", "titles", "stale", "merges"] {
+    for verb in ["stuck", "titles", "stale"] {
         let o = f.run(&[verb]);
         assert_eq!(o.code, 78, "{verb} without MW_FACTORY_LOGIN");
         assert!(o.err.contains("needs MW_FACTORY_LOGIN"));
@@ -1192,9 +1148,6 @@ fn the_github_verbs_get_the_repository_and_keep_their_exits() {
         "MW_SSH_USER=u",
         "MW_FACTORY_LOGIN=f-bot[bot]",
     ]);
-    f.put("gh.merges.json", MERGES);
-    let o = f.run(&["merges"]);
-    assert_eq!(o.lines(), "waiting 0 -|merged 0 -|left 0 -");
     for verb in ["stuck", "stale"] {
         assert_eq!(
             f.run(&[verb]).code,
@@ -1202,8 +1155,6 @@ fn the_github_verbs_get_the_repository_and_keep_their_exits() {
             "{verb} keeps the not-read exit, never 0"
         );
     }
-    f.put("gh.merges.err", "HTTP 502\n");
-    assert_eq!(f.run(&["merges"]).code, 2);
     // Over MCP they read GitHub the same way.
     f.mcp(&[]);
     assert_eq!(f.run(&["overlap", "12"]).code, 2);

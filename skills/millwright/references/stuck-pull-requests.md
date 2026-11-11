@@ -20,7 +20,7 @@ is left to do.
    and a `mergeable` it has not computed on a finished pull request means
    nothing. A state that was not read is not a state: say so in the report and
    leave the row on the board, and read no `mergeable` for it. A `left` line
-   from `factory stuck` or `factory merges` is such a row: its state stays
+   from `factory stuck` is such a row: its state stays
    unknown, so it is never taken off the board.
    `factory titles`. It brings the titles to the rule in the adapter's README.
    This is the only way the millwright changes a title. A `failed` line goes

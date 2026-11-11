@@ -84,7 +84,6 @@ bundled dumps started each shift more than half full (#302). So:
   | Feed the line | `references/feed.md` | before any ready, requeue, block, priority mark, draft marked ready or conflict takeover |
   | Holds, Holds on the line | `references/holds.md` | step 2 when `hold list` prints a hold or a hold was given, and before any ready |
   | Messages to a factory's chat session | `references/messages.md` | a session that is not the factory's chat session would act on its line, or a sender's message comes |
-  | Stop feeding when the line waits on merges | `references/merges.md` | step 8, before labelling |
   | A factory reported stuck, A person's question | `references/stuck-factory.md` | a stuck report, or a person's question about a factory's queue or a stopped run |
   | Epics made ready | `references/epics.md` | step 7, an epic made ready not yet taken up |
   | Grant mode | `references/grant.md` | with `MW_GRANT=millwright`, before any ready, requeue or queue move |
@@ -110,8 +109,7 @@ bundled dumps started each shift more than half full (#302). So:
 - A command the merge guard held (its result begins `command held (not a
   merge)`) did not run. What it would have read is unknown: never empty,
   never clean, never a conflict. Read it again with a verb that names no
-  forge and no merge word (`factory merges` for the line's merge state), or
-  as one plain `gh ... --json` read with no pipe, substitution, loop or body
+  forge and no merge word, or as one plain `gh ... --json` read with no pipe, substitution, loop or body
   from a file. Still held: say in the report what was not read, and act as on
   a read that failed.
 - Bound every read whose size you do not know: `gh` with `--json`, the fields
@@ -175,7 +173,8 @@ For each factory:
    (see "Holds on the line").
 3. **Close the loop on old cases.** `mw-mem case open` (the newest 20,
    `--all` for every one). For each, see what became of the issue: only a
-   pull request `factory merges` counts in `merged` is `shipped`; an open
+   pull request `gh pr view <n> --json state,mergedAt` says merged is
+   `shipped`; an open
    one is still in review, so its case stays open. A new stop is
    `parked-again`, closed by hand is `moot` or `abandoned`. Record it with
    `mw-mem case outcome`. This is the data everything else learns from: do it
@@ -192,9 +191,9 @@ For each factory:
    `mw=<ISO>` you acted on already: report it, do not act again.
 7. **Epics made ready** (`references/epics.md`), every pass.
 8. **Feed the line** (`references/feed.md`) when queued startable work is
-   below free slots plus one, after `factory merges` says the line is not
-   waiting on merges ("Stop feeding when the line waits on merges",
-   `references/merges.md`).
+   below free slots plus one. Pull requests awaiting review are not the
+   feed's to count: industry counts them against the factory's `wip` and
+   gives it fewer slots.
 9. **Approval digest.** `scripts/approvals`, once, as "One approval digest
    a pass" says (`references/approvals.md`).
 10. **Report** (`references/report.md`), with the digest in it.
@@ -210,7 +209,7 @@ change while waiting on an answer they did not need.
 
 A ready, the requeue of a stopped issue, a first ready under `MW_FEED=1` and
 an epic's part each pass every check below, as `references/feed.md`,
-`holds.md`, `merges.md` and `grant.md` say in full; read them before the
+`holds.md` and `grant.md` say in full; read them before the
 pass's first ready. Any other exit than the one named holds the ready.
 
 - `reserved is <issue>` exits 1.
@@ -218,7 +217,6 @@ pass's first ready. Any other exit than the one named holds the ready.
 - `factory overlap <issue>` exits 0, or 1 with the issue first blocked behind
   every number it prints. On 2 nothing was read: hold the ready. On 3 the
   issue names no paths: compare by hand first.
-- `factory merges` was read this pass and the line does not wait on merges.
 - With `MW_GRANT=millwright`, the grant allows it.
 
 ## The feed's value
