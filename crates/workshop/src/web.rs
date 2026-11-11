@@ -732,8 +732,8 @@ impl Body for Sse {
 }
 
 /// Sends what of the ticket page's view `v` changed since `sent`: each
-/// part the server renders, as HTML, and the JSON the chat is drawn from.
-/// Nothing when nothing changed. Err when the stream closed.
+/// part the server renders, as HTML. Nothing when nothing changed. Err when
+/// the stream closed.
 async fn send_view(
     tx: &mpsc::Sender<Bytes>,
     sent: &Mutex<ticket_parts::Sent>,
@@ -744,6 +744,13 @@ async fn send_view(
         tx.send(event(name, None, &data)).await.map_err(|_| ())?;
     }
     Ok(())
+}
+
+/// A press's answer on the ticket page: the page's view as it is now, with
+/// its parts as the server renders them, which the page puts in place.
+fn pressed(mut v: Value) -> Response<Out> {
+    v["parts"] = ticket_parts::parts_json(&v);
+    json_answer(StatusCode::OK, &v)
 }
 
 fn event(name: &str, id: Option<i64>, data: &Value) -> Bytes {
@@ -2717,7 +2724,7 @@ impl App {
         let _ = self.read_issue(t, setup, n, Age::Now).await;
         let _ = self.changes.send(Change::Ticket(f.to_owned(), n));
         match self.view_for(t, setup, n, &a).await {
-            Ok(v) => json_answer(StatusCode::OK, &v),
+            Ok(v) => pressed(v),
             Err(r) => *r,
         }
     }
@@ -2775,7 +2782,7 @@ impl App {
             .changes
             .send(Change::Chat(f.to_owned(), n, person.login.clone()));
         match self.view_for(t, setup, n, &a).await {
-            Ok(v) => json_answer(StatusCode::OK, &v),
+            Ok(v) => pressed(v),
             Err(r) => *r,
         }
     }
@@ -3034,7 +3041,7 @@ impl App {
         }
         let _ = self.changes.send(Change::Ticket(f.to_owned(), n));
         match self.view_for(t, setup, n, &a).await {
-            Ok(v) => json_answer(StatusCode::OK, &v),
+            Ok(v) => pressed(v),
             Err(r) => *r,
         }
     }
@@ -3074,10 +3081,9 @@ impl App {
     /// each time it may have changed: a press on this ticket, their own
     /// message, a sync of the factory. Nothing of another ticket or another
     /// person's chat is sent. Each view goes out as the parts the server
-    /// renders, `head`, `progress` and `logbook`, as HTML, and the JSON
-    /// the chat is drawn from as `ticket`, and only those that changed since
-    /// the stream last sent them: a queue change that moves the progress
-    /// line re-sends that part alone. The first view is the page's only read
+    /// renders, `head`, `progress`, `chat` and `logbook`, as HTML, and only
+    /// those that changed since the stream last sent them: a queue change
+    /// that moves the progress line re-sends that part alone. The first view is the page's only read
     /// of it, so while none was sent a failed read is sent as `failed`, with
     /// the status and the error the JSON route would answer.
     fn ticket_events(self: Arc<Self>, f: &str, n: &str, req: &Request<Incoming>) -> Response<Out> {
