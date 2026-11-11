@@ -19,6 +19,9 @@ use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
+use workshop::assets::{
+    CHAT_CSS, KIT_JS, LANDING_JS, STREAM_JS, SWAP_JS, THEME_CSS, TICKET_CSS, TICKET_JS,
+};
 use workshop::assistant::{self, Answer, Ask, Call, Runs};
 use workshop::auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, Oauth, Person};
 use workshop::github::Gh;
@@ -1609,11 +1612,11 @@ fn a_store_keeps_each_person_s_chat_apart() {
 async fn the_page_and_its_files_are_served_and_cannot_be_framed() {
     let s = server().await;
     for (path, kind) in [
-        ("/ticket.js", "text/javascript; charset=utf-8"),
-        ("/kit.js", "text/javascript; charset=utf-8"),
-        ("/swap.js", "text/javascript; charset=utf-8"),
-        ("/stream.js", "text/javascript; charset=utf-8"),
-        ("/ticket.css", "text/css; charset=utf-8"),
+        (TICKET_JS, "text/javascript; charset=utf-8"),
+        (KIT_JS, "text/javascript; charset=utf-8"),
+        (SWAP_JS, "text/javascript; charset=utf-8"),
+        (STREAM_JS, "text/javascript; charset=utf-8"),
+        (TICKET_CSS, "text/css; charset=utf-8"),
     ] {
         let resp = s.send("GET", path, None, None).await;
         assert_eq!(resp.status(), 200, "{path}");
@@ -2188,17 +2191,17 @@ async fn the_page_names_its_home_on_each_site() {
         "data-issue=\"398\"",
         "data-api=\"/host/api/ticket/398\"",
         "data-tickets=\"/host/ticket/\"",
-        "src=\"/host/ticket.js\"",
-        "src=\"/host/kit.js\"",
-        "src=\"/host/stream.js\"",
-        "href=\"/host/theme.css\"",
-        "href=\"/host/ticket.css\"",
+        &format!("src=\"/host{TICKET_JS}\""),
+        &format!("src=\"/host{KIT_JS}\""),
+        &format!("src=\"/host{STREAM_JS}\""),
+        &format!("href=\"/host{THEME_CSS}\""),
+        &format!("href=\"/host{TICKET_CSS}\""),
         "action=\"/host/auth/signout\"",
         "<span class=\"who\">janit</span>",
     ] {
         assert!(page.contains(want), "{want}: {page}");
     }
-    assert!(!page.contains("\"/ticket.js\"") && !page.contains("\"/auth/signout\""));
+    assert!(!page.contains(&format!("\"{TICKET_JS}\"")) && !page.contains("\"/auth/signout\""));
 
     // The chat site's page is as it was, with its own home named.
     let (status, page) = s
@@ -2213,9 +2216,9 @@ async fn the_page_names_its_home_on_each_site() {
     for want in [
         "data-api=\"/api/acme-web/ticket/398\"",
         "data-tickets=\"/acme-web/ticket/\"",
-        "src=\"/ticket.js\"",
-        "src=\"/stream.js\"",
-        "href=\"/theme.css\"",
+        &format!("src=\"{TICKET_JS}\""),
+        &format!("src=\"{STREAM_JS}\""),
+        &format!("href=\"{THEME_CSS}\""),
         "action=\"/auth/signout\"",
     ] {
         assert!(page.contains(want), "{want}: {page}");
@@ -2239,10 +2242,13 @@ async fn the_page_reads_its_ticket_from_one_stream_alone() {
     assert_eq!(js.matches("base + \"/events\"").count(), 1);
     assert!(js.contains("Stream.read(r.body, \"\\n\\n\""));
     let page = pages::ticket(MANAGED, 398, None);
-    let stream = page.find("src=\"/stream.js\"").unwrap();
-    assert!(stream < page.find("src=\"/ticket.js\"").unwrap(), "{page}");
+    let stream = page.find(&format!("src=\"{STREAM_JS}\"")).unwrap();
+    assert!(
+        stream < page.find(&format!("src=\"{TICKET_JS}\"")).unwrap(),
+        "{page}"
+    );
     // The shared helpers come first of all, and the page keeps no copy.
-    let kit = page.find("src=\"/kit.js\"").unwrap();
+    let kit = page.find(&format!("src=\"{KIT_JS}\"")).unwrap();
     assert!(kit < stream, "{page}");
     assert!(js.contains("= Kit;") && !js.contains("function el("));
 }
@@ -2274,7 +2280,7 @@ async fn the_api_on_a_factory_site_is_that_factory_s() {
         format!("/host/{MANAGED}/ticket/398"),
         "/host/api/ticket/398?frame=1".to_owned(),
         "/host/ticket/398?frame=1".to_owned(),
-        "/host/landing.js".to_owned(),
+        format!("/host{LANDING_JS}"),
         "/host/api/factories".to_owned(),
     ] {
         let (status, body) = s.here("GET", &path, &s.janit, None).await;
@@ -2339,22 +2345,37 @@ async fn without_a_session_a_factory_site_hands_off_and_its_data_is_401() {
     let s = server().await;
     // The page's files need none.
     for (path, kind) in [
-        ("/host/ticket.js", "text/javascript; charset=utf-8"),
-        ("/host/kit.js", "text/javascript; charset=utf-8"),
-        ("/host/swap.js", "text/javascript; charset=utf-8"),
-        ("/host/stream.js", "text/javascript; charset=utf-8"),
-        ("/host/ticket.css", "text/css; charset=utf-8"),
-        ("/host/chat.css", "text/css; charset=utf-8"),
-        ("/host/theme.css", "text/css; charset=utf-8"),
-        ("/host/favicon.svg", "image/svg+xml"),
-        ("/host/fonts/IBMPlexSans-400.woff2", "font/woff2"),
+        (
+            format!("/host{TICKET_JS}"),
+            "text/javascript; charset=utf-8",
+        ),
+        (format!("/host{KIT_JS}"), "text/javascript; charset=utf-8"),
+        (format!("/host{SWAP_JS}"), "text/javascript; charset=utf-8"),
+        (
+            format!("/host{STREAM_JS}"),
+            "text/javascript; charset=utf-8",
+        ),
+        (format!("/host{TICKET_CSS}"), "text/css; charset=utf-8"),
+        (format!("/host{CHAT_CSS}"), "text/css; charset=utf-8"),
+        (format!("/host{THEME_CSS}"), "text/css; charset=utf-8"),
+        ("/host/favicon.svg".to_owned(), "image/svg+xml"),
+        ("/host/fonts/IBMPlexSans-400.woff2".to_owned(), "font/woff2"),
     ] {
-        let (status, h, _) = s.on(SITE, "GET", path, &[], None).await;
+        let (status, h, _) = s.on(SITE, "GET", &path, &[], None).await;
         assert_eq!(status, 200, "{path}");
         assert_eq!(h["content-type"], kind, "{path}");
+        // Only a file named by the hash of its bytes is kept for good.
+        let kept = if path.ends_with(".js") || path.ends_with(".css") {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        };
+        assert_eq!(h["cache-control"], kept, "{path}");
     }
     // The theme names its fonts where the workshop answers on this site.
-    let (_, _, theme) = s.on(SITE, "GET", "/host/theme.css", &[], None).await;
+    let (_, _, theme) = s
+        .on(SITE, "GET", &format!("/host{THEME_CSS}"), &[], None)
+        .await;
     assert!(
         theme.contains("url(\"/host/fonts/IBMPlexSans-400.woff2\")"),
         "{theme}"
@@ -2614,8 +2635,8 @@ async fn a_host_site_holds_its_session_in_a_host_prefixed_cookie_at_its_root() {
     for want in [
         "data-api=\"/api/ticket/398\"",
         "data-tickets=\"/ticket/\"",
-        "src=\"/ticket.js\"",
-        "href=\"/theme.css\"",
+        &format!("src=\"{TICKET_JS}\""),
+        &format!("href=\"{THEME_CSS}\""),
         "action=\"/auth/signout\"",
         "<span class=\"who\">janit</span>",
     ] {
@@ -2631,11 +2652,11 @@ async fn a_host_site_holds_its_session_in_a_host_prefixed_cookie_at_its_root() {
     // The page's files need no session, the theme names its fonts at the
     // root, and nothing else of the workshop's is here.
     for path in [
-        "/ticket.js",
-        "/kit.js",
-        "/swap.js",
-        "/stream.js",
-        "/theme.css",
+        TICKET_JS,
+        KIT_JS,
+        SWAP_JS,
+        STREAM_JS,
+        THEME_CSS,
         "/fonts/IBMPlexSans-400.woff2",
     ] {
         let (status, _, _) = s.on(HOST, "GET", path, &[], None).await;
@@ -2643,7 +2664,7 @@ async fn a_host_site_holds_its_session_in_a_host_prefixed_cookie_at_its_root() {
     }
     for path in [
         "/",
-        "/landing.js",
+        LANDING_JS,
         "/api/factories",
         "/host/bridge.json",
         "/host/ticket/398",

@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>#{{issue}} · {{factory}}</title>
 <link rel="icon" type="image/svg+xml" href="{{assets}}/favicon.svg">
-<link rel="stylesheet" href="{{assets}}/theme.css">
-<link rel="stylesheet" href="{{assets}}/chat.css">
-<link rel="stylesheet" href="{{assets}}/ticket.css">
+<link rel="stylesheet" href="{{assets}}{{ crate::assets::THEME_CSS }}">
+<link rel="stylesheet" href="{{assets}}{{ crate::assets::CHAT_CSS }}">
+<link rel="stylesheet" href="{{assets}}{{ crate::assets::TICKET_CSS }}">
 </head>
 <body>
 {% if frame.is_none() %}<header class="topbar">
@@ -25,9 +25,9 @@
   </div>
 </main>
 {% if frame.is_none() %}<footer class="foot slim">tehas industry v{{ crate::pages::VERSION }}</footer>
-{% endif %}<script src="{{assets}}/kit.js"></script>
-<script src="{{assets}}/swap.js"></script>
-<script src="{{assets}}/stream.js"></script>
-<script src="{{assets}}/ticket.js"></script>
+{% endif %}<script src="{{assets}}{{ crate::assets::KIT_JS }}"></script>
+<script src="{{assets}}{{ crate::assets::SWAP_JS }}"></script>
+<script src="{{assets}}{{ crate::assets::STREAM_JS }}"></script>
+<script src="{{assets}}{{ crate::assets::TICKET_JS }}"></script>
 </body>
 </html>

@@ -14,6 +14,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+pub mod web;
+
 use minisign_verify::{PublicKey, Signature};
 use sha2::{Digest, Sha256};
 
