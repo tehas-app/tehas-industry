@@ -1,7 +1,7 @@
 [package]
 name = "testing"
 version = "0.1.0"
-description = "Helpers the crates' tests share: writing a script to run, a scratch directory, a free port, a fake host, and the fake servers"
+description = "Helpers the crates' tests share: writing a script to run, a scratch directory, a free port, a fake host, the browser page runner, and the fake servers"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
