@@ -88,3 +88,31 @@ async fn an_answer_cut_short_broke_off() {
     let f = http.exchange(get(&http, &url)).await.err().unwrap();
     assert_eq!(f, Failure::BrokeOff);
 }
+
+fn blocking_get(url: &str) -> Result<github_client::Answer, Failure> {
+    let req = Http::new("industry-test")
+        .request(Method::GET, url, "application/vnd.github+json")
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    github_client::exchange_blocking("industry-test", req)
+}
+
+#[test]
+fn a_blocking_exchange_works_outside_any_runtime() {
+    let fake = testing::fake_http::start_with(|_| testing::fake_http::Answer::new(200, "{}"));
+    let a = blocking_get(&format!("{}/user", fake.url)).unwrap();
+    assert_eq!((a.status, &a.body[..]), (200, &b"{}"[..]));
+    assert_eq!(fake.lines(), "GET /user\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blocking_exchange_works_inside_a_runtime() {
+    let fake = testing::fake_http::start_with(|_| testing::fake_http::Answer::new(204, ""));
+    for _ in 0..2 {
+        assert_eq!(blocking_get(&fake.url).unwrap().status, 204);
+    }
+    assert_eq!(
+        blocking_get("http://127.0.0.1:9/").err(),
+        Some(Failure::Unreached)
+    );
+}
