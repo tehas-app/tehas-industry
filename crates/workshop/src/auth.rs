@@ -23,6 +23,13 @@
 //! factory's own pages' requests; it does not keep it from a script there,
 //! as the site is one origin, which the owner accepted.
 //!
+//! With `[workshop] host_label`, each factory's ticket pages and their
+//! session move to a host site of their own, `<factory><label>.<suffix>`
+//! (same spec, "The host site"), a sibling of the factory's site and not a
+//! name under it. Its cookie is at `Path=/`, with the `__Host-` prefix on
+//! https, and the same hand-off fills it at its `/auth/take`. A factory site
+//! then holds no session at all.
+//!
 //! The ticket wizard is shown in a frame on each factory's dashboard, on a
 //! name of its own, where neither site's cookie reaches (spec
 //! `2026-11-06-ticket-wizard.md`, "Sign-in inside a frame"). The frame opens
@@ -55,6 +62,12 @@ pub const NONCE: &str = "industry_signin";
 pub const HOST_PATH: &str = "/host";
 /// Where a factory site's nonce goes: its hand-off alone.
 pub const HOST_AUTH_PATH: &str = "/host/auth";
+/// [`COOKIE`] on an https host site. A browser takes a `__Host-` cookie only
+/// from that origin itself, over https, at `Path=/` and with no `Domain`, so
+/// no other name under the suffix can set one the host site reads.
+pub const HOST_COOKIE: &str = "__Host-industry_session";
+/// [`NONCE`] on an https host site, for the same reason.
+pub const HOST_NONCE: &str = "__Host-industry_signin";
 /// How long a sign-in may take, from the button to GitHub's answer, in seconds.
 pub const STATE_TTL: i64 = 600;
 /// How long the chat has to take a code the landing site handed it, in seconds.
@@ -178,6 +191,9 @@ pub struct Auth {
     frames: Mutex<HashMap<String, Frame>>,
     /// The factories of `[workshop]`, whose sites may ask for a hand-off.
     factories: BTreeSet<String>,
+    /// `[workshop] host_label`: with it, each factory's ticket pages are on
+    /// its host site, and its factory site holds no session.
+    host_label: Option<String>,
 }
 
 impl fmt::Debug for Auth {
@@ -211,6 +227,54 @@ impl Auth {
             frame_codes: Mutex::new(HashMap::new()),
             frames: Mutex::new(HashMap::new()),
             factories: BTreeSet::new(),
+            host_label: None,
+        }
+    }
+
+    /// The same sign-in, with each factory's ticket pages on its host site,
+    /// `<factory><label>.<suffix>`, when `label` is given (`[workshop]
+    /// host_label`, which the settings check).
+    pub fn with_host_label(mut self, label: Option<String>) -> Auth {
+        self.host_label = label;
+        self
+    }
+
+    /// Whether ticket pages are on host sites rather than under `/host/`.
+    pub fn host_sites(&self) -> bool {
+        self.host_label.is_some()
+    }
+
+    /// The origin of `factory`'s host site, when there are host sites and it
+    /// is a factory of `[workshop]`.
+    pub fn host_site(&self, factory: &str) -> Option<String> {
+        let label = self.host_label.as_deref()?;
+        if !self.factories.contains(factory) {
+            return None;
+        }
+        settings::host_origin(&self.oauth.site(false), factory, label)
+    }
+
+    /// The factory whose host site's first label is `first`, if any.
+    pub fn host_factory(&self, first: &str) -> Option<&str> {
+        let f = first.strip_suffix(self.host_label.as_deref()?)?;
+        self.factories.get(f).map(String::as_str)
+    }
+
+    /// Whether `site` is a host site of ours.
+    fn is_host_site(&self, site: &str) -> bool {
+        site.split_once("://")
+            .and_then(|(_, rest)| rest.split(['.', ':']).next())
+            .and_then(|first| self.host_factory(first))
+            .and_then(|f| self.host_site(f))
+            .is_some_and(|h| h == site)
+    }
+
+    /// The names of the session's and the nonce's cookies on `site`.
+    pub fn names(&self, site: &str) -> (&'static str, &'static str) {
+        if self.is_host_site(site) {
+            host_names(site)
+        } else {
+            (COOKIE, NONCE)
         }
     }
 
@@ -235,8 +299,12 @@ impl Auth {
     /// site's `/auth/take`, a factory site's `/host/auth/take`. None for
     /// any other origin.
     fn take_path(&self, site: &str) -> Option<&'static str> {
-        if site == self.oauth.site(true) {
+        if site == self.oauth.site(true) || self.is_host_site(site) {
             return Some("/auth/take");
+        }
+        // With host sites, a factory site holds no session to take.
+        if self.host_sites() {
+            return None;
         }
         let (_, rest) = site.split_once("://")?;
         let name = rest.split(['.', ':']).next()?;
@@ -246,7 +314,17 @@ impl Auth {
     /// The person a request's `Cookie` header names, if their session is
     /// live; a live session's clock starts again.
     pub fn person(&self, cookie_header: Option<&str>, now: i64) -> Option<Person> {
-        let id = session_of(cookie_header?)?;
+        self.person_named(COOKIE, cookie_header, now)
+    }
+
+    /// [`Auth::person`] on `site`, by the cookie of its session's name: on
+    /// an https host site the `__Host-` one alone.
+    pub fn person_at(&self, site: &str, cookie_header: Option<&str>, now: i64) -> Option<Person> {
+        self.person_named(self.names(site).0, cookie_header, now)
+    }
+
+    fn person_named(&self, name: &str, cookie_header: Option<&str>, now: i64) -> Option<Person> {
+        let id = session_named(cookie_header?, name)?;
         let mut sessions = lock(&self.sessions);
         let kept = sessions.get_mut(id)?;
         if now - kept.last > IDLE {
@@ -392,7 +470,7 @@ impl Auth {
         let refused =
             || "the hand-off is not one this browser asked for, or it took too long".to_owned();
         let handoff = lock(&self.handoffs).remove(code).ok_or_else(refused)?;
-        let nonce = cookie_header.and_then(|h| cookie_of(h, NONCE));
+        let nonce = cookie_header.and_then(|h| cookie_of(h, self.names(site).1));
         if now - handoff.at > HANDOFF_TTL
             || handoff.site != site
             || nonce != Some(handoff.nonce.as_str())
@@ -475,7 +553,16 @@ impl Auth {
     /// frame session of its person ends too: a frame's session is not tied
     /// to one browser's cookie, so it goes with the person.
     pub fn sign_out(&self, cookie_header: Option<&str>) {
-        let Some(id) = cookie_header.and_then(session_of) else {
+        self.sign_out_named(COOKIE, cookie_header);
+    }
+
+    /// [`Auth::sign_out`] on `site`, by its session cookie's name.
+    pub fn sign_out_at(&self, site: &str, cookie_header: Option<&str>) {
+        self.sign_out_named(self.names(site).0, cookie_header);
+    }
+
+    fn sign_out_named(&self, name: &str, cookie_header: Option<&str>) {
+        let Some(id) = cookie_header.and_then(|h| session_named(h, name)) else {
             return;
         };
         let mut sessions = lock(&self.sessions);
@@ -622,7 +709,51 @@ fn is_id(v: &str) -> bool {
 
 /// The session id in a `Cookie` header, if it holds one that could be ours.
 pub fn session_of(header: &str) -> Option<&str> {
-    cookie_of(header, COOKIE).filter(|v| is_id(v))
+    session_named(header, COOKIE)
+}
+
+/// The session id in the cookie `name` of a `Cookie` header.
+fn session_named<'a>(header: &'a str, name: &str) -> Option<&'a str> {
+    cookie_of(header, name).filter(|v| is_id(v))
+}
+
+/// The names of the session's and the nonce's cookies on the host site
+/// `site`: with the `__Host-` prefix on https, where a browser keeps it to
+/// that origin. Over http a browser refuses the prefix, and the settings
+/// allow http only under a suffix of one label, where no other name can set
+/// a cookie this one is sent (`settings::host_sites_apart`).
+pub fn host_names(site: &str) -> (&'static str, &'static str) {
+    if site.starts_with("https://") {
+        (HOST_COOKIE, HOST_NONCE)
+    } else {
+        (COOKIE, NONCE)
+    }
+}
+
+/// [`set_cookie`] on a host site: at `Path=/`, host-only and `Secure` on
+/// https, as the `__Host-` prefix asks.
+pub fn host_site_cookie(site: &str, id: &str) -> String {
+    cookie(site, &format!("{}={id}", host_names(site).0), "/", IDLE)
+}
+
+/// [`clear_cookie`] on a host site.
+pub fn clear_host_site_cookie(site: &str) -> String {
+    cookie(site, &format!("{}=", host_names(site).0), "/", 0)
+}
+
+/// [`nonce_cookie`] on a host site. At `Path=/`, as the prefix asks.
+pub fn host_site_nonce_cookie(site: &str, nonce: &str) -> String {
+    cookie(
+        site,
+        &format!("{}={nonce}", host_names(site).1),
+        "/",
+        STATE_TTL,
+    )
+}
+
+/// [`clear_nonce`] on a host site.
+pub fn clear_host_site_nonce(site: &str) -> String {
+    cookie(site, &format!("{}=", host_names(site).1), "/", 0)
 }
 
 /// The `Set-Cookie` value of a new session on `site`: host-only, so it goes

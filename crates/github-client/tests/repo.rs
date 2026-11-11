@@ -83,3 +83,45 @@ async fn a_commit_that_is_no_commit_asks_nothing() {
     }
     assert!(api.seen().is_empty());
 }
+
+#[tokio::test]
+async fn a_write_carries_its_json_and_the_token_and_is_sent_once() {
+    let api = fake_http::start_with(|s| match (s.method.as_str(), s.path.as_str()) {
+        ("POST", "/repos/acme/skills/pulls") => Answer::new(201, r#"{"number":7}"#),
+        _ => Answer::new(404, ""),
+    });
+    let http = Http::new("industry-test");
+    let body = serde_json::json!({"title": "a title", "head": "b", "base": "main"});
+    let (status, answer) = repo(&http, &api.url, Some(TOKEN))
+        .post("/pulls", &body, "the pull request")
+        .await
+        .unwrap();
+    assert_eq!((status, &answer[..]), (201, &br#"{"number":7}"#[..]));
+    let seen = api.seen();
+    let [s] = seen.as_slice() else {
+        panic!("one request: {}", api.lines())
+    };
+    assert_eq!(s.line(), "POST /repos/acme/skills/pulls");
+    assert_eq!(s.header("content-type"), Some("application/json"));
+    assert_eq!(
+        s.header("authorization"),
+        Some(format!("Bearer {TOKEN}").as_str())
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&s.body).unwrap(),
+        body
+    );
+}
+
+#[tokio::test]
+async fn a_write_github_refuses_is_its_status_not_a_retry() {
+    let api = fake_http::start_with(|_| Answer::new(422, r#"{"message":"no"}"#));
+    let http = Http::new("industry-test");
+    let (status, _) = repo(&http, &api.url, None)
+        .post("/pulls", &serde_json::json!({}), "the pull request")
+        .await
+        .unwrap();
+    assert_eq!(status, 422);
+    assert_eq!(api.seen().len(), 1);
+    assert_eq!(api.seen()[0].header("authorization"), None);
+}

@@ -1,7 +1,7 @@
 //! `industry bootstrap <user@host>` from a laptop: download the release for
-//! the host's architecture with the laptop's own `gh`, check its signature
-//! here, copy the programs and the workshop's skills over ssh and run `init`
-//! there on this terminal.
+//! the host's architecture with the laptop's own `gh` sign-in, check its
+//! signature here, copy the programs and the workshop's skills over ssh and
+//! run `init` there on this terminal.
 //! The host needs no token for it, and no secret is in a command line: the
 //! questions and their answers go through the ssh session.
 
@@ -9,7 +9,8 @@ use std::path::Path;
 
 use super::layout::Layout;
 use super::release;
-use crate::create::Step;
+use crate::create::{Runner, Step};
+use crate::github;
 
 const REMOTE_PRESEED: &str = "/tmp/industry-preseed.toml";
 /// The programs of a release.
@@ -24,23 +25,21 @@ const PROGRAMS: [&str; 8] = [
     "industry-patrol",
 ];
 
-/// The download, on the laptop.
-pub fn download(tag: &str, arch: &str, dir: &Path) -> Step {
-    let mut args = vec![
-        "release".to_owned(),
-        "download".to_owned(),
-        tag.to_owned(),
-        "-R".to_owned(),
-        release::REPO.to_owned(),
-        "-D".to_owned(),
-        dir.display().to_string(),
-        "--clobber".to_owned(),
-    ];
-    for f in release::files(tag, arch) {
-        args.push("-p".to_owned());
-        args.push(f);
-    }
-    Step::new(&format!("download {tag} for {arch}"), "gh", args)
+/// The download, on the laptop: the release's tarball, hash and signature
+/// into `dir`, through `github-client` with the token the laptop's `gh` is
+/// signed in with, or as a stranger when it has none, which a public
+/// release answers. The token goes in a request's header alone.
+pub fn download<R: Runner>(r: &R, tag: &str, arch: &str, dir: &Path) -> Result<(), String> {
+    let token = github::ambient_token(r);
+    github::download_release(
+        r,
+        release::REPO,
+        tag,
+        &release::files(tag, arch),
+        dir,
+        token.as_deref(),
+    )
+    .map_err(|e| format!("download {tag} for {arch}: {e}"))
 }
 
 /// After the check: copy, unpack the programs into `/usr/local/bin` and

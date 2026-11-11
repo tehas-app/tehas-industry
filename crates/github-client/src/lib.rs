@@ -11,8 +11,8 @@
 //! as a stranger does (the concierge, and the ticket wizard's reads).
 //! [`download`] is the one path that follows a redirect, for the files
 //! GitHub keeps in its storage, [`releases`] reads and downloads a
-//! repository's releases with it, and [`repo`] reads one repository and
-//! downloads its tarball.
+//! repository's releases with it, and [`repo`] reads and writes one
+//! repository and downloads its tarball.
 
 use std::fmt;
 use std::sync::Mutex;
