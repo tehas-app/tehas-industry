@@ -1855,6 +1855,7 @@ dependencies = [
  "sha2",
  "tar",
  "testing",
+ "web-kit",
 ]
 
 [[package]]
