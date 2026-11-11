@@ -1,7 +1,8 @@
 //! What the industry's web servers and clients share, so each piece has one
-//! definition: the HTTPS connector, the reply helpers, bearer parsing, HTML
-//! escaping and the secret file reader, and in [`util`] hex, the
-//! constant-time compare, the clock and random bytes.
+//! definition: the HTTPS connector, the reply helpers, bearer parsing, the
+//! path segments a server routes on, HTML escaping and the secret file
+//! reader, and in [`util`] hex, the constant-time compare, the clock and
+//! random bytes.
 
 pub mod util;
 
@@ -71,6 +72,25 @@ pub fn json(status: StatusCode, v: &Value) -> Response<Full<Bytes>> {
 /// `{"error": why}` as a JSON reply.
 pub fn error(status: StatusCode, why: &str) -> Response<Full<Bytes>> {
     json(status, &json!({ "error": why }))
+}
+
+/// A plain 404, for a page or a call alike: a client goes by the status.
+pub fn not_found() -> Response<Full<Bytes>> {
+    reply(
+        StatusCode::NOT_FOUND,
+        "text/plain; charset=utf-8",
+        "Not found.\n",
+    )
+}
+
+/// The segments of a request's path, what a server routes on with
+/// `match (method, segments(path).as_slice())`: `/` is `[""]`, `/a/b` is
+/// `["a", "b"]` and `/a/` is `["a", ""]`, so a trailing slash is a route of
+/// its own and never matches the route without it. A pattern match is the
+/// route table: the compiler checks every arm, and a handler keeps the
+/// request it owns, which a table of boxed handlers would not.
+pub fn segments(path: &str) -> Vec<&str> {
+    path.strip_prefix('/').unwrap_or(path).split('/').collect()
 }
 
 /// The key of an `Authorization: Bearer <key>` header, trimmed, or None when

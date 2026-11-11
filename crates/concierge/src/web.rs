@@ -22,7 +22,7 @@ use settings::ConciergeFactory;
 use tokio::net::TcpListener;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
 use tokio::time::Instant;
-use web_kit::{error, json, reply};
+use web_kit::{error, json, not_found, reply};
 
 use crate::config::Config;
 use crate::draft;
@@ -55,7 +55,6 @@ const UNKNOWN: &str = "unknown";
 /// Said of a refusal that has no sentence of its own: the store is full.
 const STORE_FULL: &str = "store-full";
 
-const NOT_FOUND: &str = "Not found.";
 const NO_SECRET: &str = "This chat cannot be opened here.";
 const TURN_RUNNING: &str = "The concierge is still answering. Please wait for it.";
 const NOT_A_MESSAGE: &str = "That is not a message.";
@@ -267,10 +266,6 @@ struct Taken {
     seat: OwnedSemaphorePermit,
 }
 
-fn not_found() -> Response<Out> {
-    error(StatusCode::NOT_FOUND, NOT_FOUND)
-}
-
 fn broken() -> Response<Out> {
     error(StatusCode::INTERNAL_SERVER_ERROR, BROKEN)
 }
@@ -478,15 +473,15 @@ where
         by: Instant,
     ) -> Result<Response<Out>, Infallible> {
         let path = req.uri().path().to_owned();
-        let parts: Vec<&str> = path.split('/').collect();
+        let parts = web_kit::segments(&path);
         let get = req.method() == Method::GET;
         let post = req.method() == Method::POST;
         let mut r = match parts.as_slice() {
-            ["", "health"] if get => reply(StatusCode::OK, TEXT, "ok"),
-            ["", "assets", file] if get => self.asset(file),
-            ["", "f", project] if get => self.page(project),
-            ["", "f", project, "messages"] if post => self.message(project, req, by).await,
-            ["", "f", project, "lines"] if get => self.lines(project, req).await,
+            ["health"] if get => reply(StatusCode::OK, TEXT, "ok"),
+            ["assets", file] if get => self.asset(file),
+            ["f", project] if get => self.page(project),
+            ["f", project, "messages"] if post => self.message(project, req, by).await,
+            ["f", project, "lines"] if get => self.lines(project, req).await,
             _ => not_found(),
         };
         finish(&mut r);

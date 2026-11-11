@@ -149,7 +149,7 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
         problems.extend(p);
         Vec::new()
     });
-    let pem = settings::secret_file(&secrets.join(settings::WORKSHOP_APP_KEY))
+    let pem = web_kit::secret(&secrets.join(settings::WORKSHOP_APP_KEY))
         .map_err(|e| problems.push(e))
         .ok();
     if let Some(pem) = &pem
@@ -160,7 +160,7 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
     let mut with_keys = Vec::new();
     for setup in setups {
         let name = settings::mcp_key_env(&setup.target.name);
-        match settings::secret_file(&secrets.join(&name)) {
+        match web_kit::secret(&secrets.join(&name)) {
             Ok(key) => with_keys.push((setup, key)),
             Err(e) => problems.push(e),
         }
