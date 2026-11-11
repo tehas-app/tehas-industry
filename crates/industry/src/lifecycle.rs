@@ -738,6 +738,16 @@ async fn move_at<R: Runner, B: Backend>(
         create::pool_has_servers(settings, f)?;
         create::check_mcp_keys(settings, repo, secrets, name)?;
     }
+    // The tokens a release's `tehas update` will read, made before the
+    // drain: one industry cannot make stops the upgrade with nothing
+    // touched (AGENTS.md rule 2).
+    let pushed = match (no_drain, source) {
+        (false, settings::Source::Release { .. }) => {
+            let all = create::tokens(secrets, repo, name)?;
+            Some((create::upgrade_tokens(settings, f, &all)?, all))
+        }
+        _ => None,
+    };
     let before = if no_drain {
         Held::No
     } else {
@@ -812,20 +822,22 @@ async fn move_at<R: Runner, B: Backend>(
         // `host/docs/api.md`, `tehas update`). Only with a drain: --no-drain
         // runs `tehas update` and nothing else, and `tehas setup` under
         // running cycles is what it exists to avoid (deploy/README.md).
-        if !no_drain {
+        // The tokens go too: the factory's env from an older industry can
+        // hold a name the new tag refuses, and `tehas update` reads it
+        // (issue 972).
+        if let Some((tokens, all)) = &pushed {
             // `run` takes the pushes itself: the steps name a file in the
             // scratch directory the guard owns, and no caller holds one.
-            let all = create::tokens(secrets, repo, name).map_err(|e| format!("{e}{stays}"))?;
-            let app_id = settings::app_id(settings, &all).map_err(|e| format!("{e}{stays}"))?;
+            let app_id = settings::app_id(settings, all).map_err(|e| format!("{e}{stays}"))?;
             // The machine's tehas runs `tehas update` on the pushed file, and
             // an old tag still reads the installation and the login there.
             // Dropped in the next release, with create::OldTehas.
-            let app = settings::app_key(&all)
+            let app = settings::app_key(all)
                 .and_then(|k| crate::github::App::from(app_id, &k))
                 .map_err(|e| format!("{e}{stays}"))?;
             let old = create::OldTehas::look_up(runner, &app, &f.repo)
                 .map_err(|e| format!("{e}{stays}"))?;
-            create::upgrade_files(f, size, app_id, &old)
+            create::upgrade_files(f, size, app_id, &old, tokens)
                 .map_err(|e| format!("{e}{stays}"))?
                 .run(runner, &m, ids, say)
                 .map_err(|e| format!("{e}{stays}"))?;
