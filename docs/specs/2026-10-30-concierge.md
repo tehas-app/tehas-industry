@@ -487,7 +487,7 @@ Four. The repository is never an argument.
 | Tool | Arguments | Gives | From |
 | --- | --- | --- | --- |
 | `factory_overview` | none | paused, how many in line, building, in review, stopped, whether the data is stale, and `hold` when tehas gives it | MCP `factory_status` |
-| `issue` | `number`, 1 to 999999999 | the stage on the dashboard, or none; title, open or closed, labels, body cut to 4,000 characters, last 5 comments with author and time, each cut to 1,000 | MCP `factory_issues` and anonymous GitHub |
+| `issue` | `number`, 1 to 999999999 | the stage in the workshop's words, or none for a pull request; title, open or closed, labels, body cut to 4,000 characters, last 5 comments with author and time, each cut to 1,000 | Anonymous GitHub |
 | `search_issues` | `words`, letters, digits and spaces, 2 to 80 characters | at most 5: number, title, open or closed | GitHub search |
 | `offer_wizard` | none | "shown to the visitor". Offered only when the factory has the wizard; one card a turn | The store: a card that opens the ticket wizard |
 
@@ -497,12 +497,12 @@ Four. The repository is never an argument.
 - Every result is JSON that names its source and says it is untrusted.
 - Results are kept in memory for 60 seconds per factory and issue, so a burst
   does not reach the factory or GitHub.
-- `issue` asks `factory_issues` with no stage, and looks the number up in
-  `queued`, `planning.issues`, `running`, `awaiting`, `stopped` and `completed`, in
-  that order. An issue listed only under a key that is not one of these, a
-  stage tehas added later, has the stage `unknown`, and one listed nowhere
-  has none. It is a pull request when GitHub's answer has `pull_request`, and the
-  result says so. A 404 is "no such issue".
+- `issue` reads the stage from GitHub's answer, as the workshop's ticket page
+  does (`queue::ticket`): a closed issue is done, an open one stands where its
+  labels put it. It never reads the factory's ticket lists. Holds and
+  blockers are not read, since a stranger's answer does not carry them. It is
+  a pull request when GitHub's answer has `pull_request`, the result says so,
+  and it has no stage. A 404 is "no such issue".
 - `offer_wizard` shows one card a turn. A second call in the same turn is told
   the card is already shown.
 - Every request to GitHub sends a `User-Agent` of `industry-concierge`, which
