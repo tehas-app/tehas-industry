@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use queue::line::{Counts, Feed, Pass, Queue, Record, Shift, Slots};
+use queue::line::{Counts, Feed, Holds, Pass, Queue, Record, Shift, Slots};
 use queue::{Epic, Item, State, Unnamed, View};
 
 fn item(issue: u64, state: State) -> Item {
@@ -100,6 +100,10 @@ fn record(at: i64) -> Record {
             last_end: Some("hours".into()),
         }),
         feed: feed(),
+        holds: Some(Holds {
+            day: "2026-11-04".into(),
+            count: 212,
+        }),
     })
 }
 
@@ -114,11 +118,13 @@ fn a_pass_without_a_queue_read_records_none() {
         created: &created,
         shift: None,
         feed: feed(),
+        holds: None,
     });
     assert_eq!(r.queue, None);
     let table = queue::line::table(&[("tehas".into(), Ok(r))], 100);
     assert!(table.contains("| CanStart | not read |"), "{table}");
     assert!(table.contains("| Shift | none up |"), "{table}");
+    assert!(table.contains("| Guard holds | not counted |"), "{table}");
 }
 
 #[test]
@@ -174,7 +180,11 @@ fn the_table_has_a_column_per_factory_and_says_what_is_stale() {
         ),
         "{table}"
     );
-    assert_eq!(lines.len(), 2 + 13);
+    assert!(
+        table.contains("| Guard holds | 212 on 2026-11-04 |"),
+        "{table}"
+    );
+    assert_eq!(lines.len(), 2 + 14);
 }
 
 #[test]
@@ -182,4 +192,15 @@ fn a_record_reads_back_from_its_json() {
     let r = record(1000);
     let text = serde_json::to_string(&r).unwrap();
     assert_eq!(serde_json::from_str::<Record>(&text).unwrap(), r);
+}
+
+#[test]
+fn a_record_from_before_the_hold_count_reads_with_none() {
+    let mut old = serde_json::to_value(record(1000)).unwrap();
+    old.as_object_mut().unwrap().remove("holds");
+    let r: Record = serde_json::from_value(old).unwrap();
+    assert_eq!(r.holds, None);
+    // And one with none writes no field, as before the count.
+    let none = Record { holds: None, ..r };
+    assert!(serde_json::to_value(&none).unwrap().get("holds").is_none());
 }

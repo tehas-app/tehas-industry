@@ -99,7 +99,7 @@ fn record() -> Record {
 fn keep() -> Keep {
     Keep {
         rubric_commit: "abc123".to_owned(),
-        context: json!({"tehas": "v0.25.5", "traits": "lang=rust"}),
+        context: json!({"tehas": "v0.25.5", "traits_at_scoring": "lang=rust"}),
         run_seconds: Some(900),
         tokens: Some(40_000),
     }
