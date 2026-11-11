@@ -75,27 +75,6 @@ struct Page<'a> {
     open: bool,
     closed: &'a str,
 }
-// The chat's look, by path at build time: no Rust dependency on the chat.
-const THEME: &str = include_str!("../../workshop/assets/theme.css");
-const FONTS: [(&str, &[u8]); 4] = [
-    (
-        "IBMPlexSans-400.woff2",
-        include_bytes!("../../../vendor/tehas/host/fun/IBMPlexSans-400.woff2"),
-    ),
-    (
-        "IBMPlexSans-500.woff2",
-        include_bytes!("../../../vendor/tehas/host/fun/IBMPlexSans-500.woff2"),
-    ),
-    (
-        "IBMPlexSans-600.woff2",
-        include_bytes!("../../../vendor/tehas/host/fun/IBMPlexSans-600.woff2"),
-    ),
-    (
-        "IBMPlexMono-400.woff2",
-        include_bytes!("../../../vendor/tehas/host/fun/IBMPlexMono-400.woff2"),
-    ),
-];
-const FONT_LICENCE: &str = include_str!("../../../vendor/tehas/host/fun/IBMPlex-OFL.txt");
 const ASSET_CACHE: &str = "max-age=3600";
 /// A script or style's name holds a hash of its bytes ([`crate::assets`]),
 /// so a browser may keep it for good.
@@ -216,7 +195,8 @@ pub struct App<M, F> {
     /// seats bound what all factories together can hold of the 256. The
     /// bounds in here keep one address or one factory from taking those.
     waits: Arc<Mutex<Waits>>,
-    /// `theme.css` with its fonts where this service keeps them.
+    /// The factory's theme ([`web_kit::theme`]) with its fonts where this
+    /// service keeps them.
     theme: String,
 }
 
@@ -428,7 +408,7 @@ where
                 ended,
             }),
             waits: Arc::new(Mutex::new(Waits::default())),
-            theme: THEME.replace("url(\"/fonts/", "url(\"/assets/"),
+            theme: web_kit::theme::theme_at("/assets/"),
         })
     }
 
@@ -501,7 +481,7 @@ where
         if let Some(a) = crate::assets::FILES.iter().find(|a| a.path == path) {
             // The theme's font paths are rewritten here; its name follows
             // the source bytes, and the rewrite is fixed in the binary.
-            let mut r = if a.path == crate::assets::THEME_CSS {
+            let mut r = if a.path == crate::assets::THEME_BEESKNEES26_CSS {
                 reply(StatusCode::OK, a.kind, self.theme.clone())
             } else {
                 reply(StatusCode::OK, a.kind, Bytes::from_static(a.bytes))
@@ -512,12 +492,9 @@ where
             );
             return r;
         }
-        let mut r = match file {
-            "IBMPlex-OFL.txt" => reply(StatusCode::OK, TEXT, FONT_LICENCE),
-            _ => match FONTS.iter().find(|(name, _)| *name == file) {
-                Some((_, bytes)) => reply(StatusCode::OK, "font/woff2", *bytes),
-                None => return not_found(),
-            },
+        let mut r = match web_kit::theme::font_file(file) {
+            Some((kind, bytes)) => reply(StatusCode::OK, kind, Bytes::from_static(bytes)),
+            None => return not_found(),
         };
         r.headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static(ASSET_CACHE));

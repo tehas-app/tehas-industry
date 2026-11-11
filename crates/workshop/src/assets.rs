@@ -14,28 +14,30 @@ const JS: &str = "text/javascript; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
 
 /// `chat.css` as the pages name it.
-pub const CHAT_CSS: &str = "/chat.7cca204c.css";
+pub const CHAT_CSS: &str = "/chat.1af2a3db.css";
 /// `chat.js` as the pages name it.
-pub const CHAT_JS: &str = "/chat.18eea54a.js";
+pub const CHAT_JS: &str = "/chat.fc3c6009.js";
 /// `kit.js` as the pages name it.
 pub const KIT_JS: &str = "/kit.25fe751d.js";
 /// `landing.js` as the pages name it.
 pub const LANDING_JS: &str = "/landing.27d3b75a.js";
 /// `milestones.js` as the pages name it.
-pub const MILESTONES_JS: &str = "/milestones.f7d24bb9.js";
+pub const MILESTONES_JS: &str = "/milestones.4b3fc8a0.js";
 /// `stream.js` as the pages name it.
 pub const STREAM_JS: &str = "/stream.84ad7c1c.js";
 /// `swap.js` as the pages name it.
 pub const SWAP_JS: &str = "/swap.abb12fdb.js";
-/// `theme.css` as the pages name it.
-pub const THEME_CSS: &str = "/theme.d146afd8.css";
+/// `theme-beesknees26.css` as the pages name it.
+pub const THEME_BEESKNEES26_CSS: &str = "/theme-beesknees26.05b6513f.css";
+/// `theme-industry.css` as the pages name it.
+pub const THEME_INDUSTRY_CSS: &str = "/theme-industry.e350442f.css";
 /// `ticket.css` as the pages name it.
 pub const TICKET_CSS: &str = "/ticket.dfb55f7d.css";
 /// `ticket.js` as the pages name it.
 pub const TICKET_JS: &str = "/ticket.84343dd0.js";
 
 /// Every file above, for the server.
-pub const FILES: [Asset; 10] = [
+pub const FILES: [Asset; 11] = [
     Asset {
         path: CHAT_CSS,
         kind: CSS,
@@ -72,9 +74,14 @@ pub const FILES: [Asset; 10] = [
         bytes: include_bytes!("../assets/swap.js"),
     },
     Asset {
-        path: THEME_CSS,
+        path: THEME_BEESKNEES26_CSS,
         kind: CSS,
-        bytes: include_bytes!("../assets/theme.css"),
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/theme-beesknees26.css"),
+    },
+    Asset {
+        path: THEME_INDUSTRY_CSS,
+        kind: CSS,
+        bytes: include_bytes!("../assets/theme-industry.css"),
     },
     Asset {
         path: TICKET_CSS,

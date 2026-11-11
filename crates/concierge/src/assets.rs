@@ -14,16 +14,18 @@ const JS: &str = "text/javascript; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
 
 /// `concierge.css` as the pages name it.
-pub const CONCIERGE_CSS: &str = "/assets/concierge.2a0b6745.css";
+pub const CONCIERGE_CSS: &str = "/assets/concierge.3ec27932.css";
 /// `concierge.js` as the pages name it.
-pub const CONCIERGE_JS: &str = "/assets/concierge.a28c5285.js";
+pub const CONCIERGE_JS: &str = "/assets/concierge.7897f2fb.js";
 /// `kit.js` as the pages name it.
 pub const KIT_JS: &str = "/assets/kit.25fe751d.js";
-/// `theme.css` as the pages name it.
-pub const THEME_CSS: &str = "/assets/theme.d146afd8.css";
+/// `theme-beesknees26.css` as the pages name it.
+pub const THEME_BEESKNEES26_CSS: &str = "/assets/theme-beesknees26.05b6513f.css";
+/// `theme-industry.css` as the pages name it.
+pub const THEME_INDUSTRY_CSS: &str = "/assets/theme-industry.e350442f.css";
 
 /// Every file above, for the server.
-pub const FILES: [Asset; 4] = [
+pub const FILES: [Asset; 5] = [
     Asset {
         path: CONCIERGE_CSS,
         kind: CSS,
@@ -40,8 +42,13 @@ pub const FILES: [Asset; 4] = [
         bytes: include_bytes!("../../workshop/assets/kit.js"),
     },
     Asset {
-        path: THEME_CSS,
+        path: THEME_BEESKNEES26_CSS,
         kind: CSS,
-        bytes: include_bytes!("../../workshop/assets/theme.css"),
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/theme-beesknees26.css"),
+    },
+    Asset {
+        path: THEME_INDUSTRY_CSS,
+        kind: CSS,
+        bytes: include_bytes!("../../workshop/assets/theme-industry.css"),
     },
 ];

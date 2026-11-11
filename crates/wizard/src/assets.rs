@@ -17,13 +17,17 @@ const CSS: &str = "text/css; charset=utf-8";
 pub const KIT_JS: &str = "/assets/kit.25fe751d.js";
 /// `stream.js` as the pages name it.
 pub const STREAM_JS: &str = "/assets/stream.84ad7c1c.js";
+/// `theme-beesknees26.css` as the pages name it.
+pub const THEME_BEESKNEES26_CSS: &str = "/assets/theme-beesknees26.05b6513f.css";
+/// `theme-industry.css` as the pages name it.
+pub const THEME_INDUSTRY_CSS: &str = "/assets/theme-industry.e350442f.css";
 /// `wizard.css` as the pages name it.
-pub const WIZARD_CSS: &str = "/assets/wizard.a5e6a6ea.css";
+pub const WIZARD_CSS: &str = "/assets/wizard.98f0203f.css";
 /// `wizard.js` as the pages name it.
-pub const WIZARD_JS: &str = "/assets/wizard.4579a742.js";
+pub const WIZARD_JS: &str = "/assets/wizard.cc7f594b.js";
 
 /// Every file above, for the server.
-pub const FILES: [Asset; 4] = [
+pub const FILES: [Asset; 6] = [
     Asset {
         path: KIT_JS,
         kind: JS,
@@ -33,6 +37,16 @@ pub const FILES: [Asset; 4] = [
         path: STREAM_JS,
         kind: JS,
         bytes: include_bytes!("../../workshop/assets/stream.js"),
+    },
+    Asset {
+        path: THEME_BEESKNEES26_CSS,
+        kind: CSS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/theme-beesknees26.css"),
+    },
+    Asset {
+        path: THEME_INDUSTRY_CSS,
+        kind: CSS,
+        bytes: include_bytes!("../../workshop/assets/theme-industry.css"),
     },
     Asset {
         path: WIZARD_CSS,
