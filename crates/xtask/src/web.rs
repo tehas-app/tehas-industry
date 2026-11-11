@@ -1,6 +1,6 @@
-//! `cargo xtask web`: the workshop's scripts and styles get names that hold
-//! a hash of their bytes, written to a generated `assets.rs` the pages and
-//! the server read. A changed file gets a new name, so the server can let a
+//! `cargo xtask web`: the scripts and styles of the workshop, the wizard and
+//! the concierge get names that hold a hash of their bytes, written to a
+//! generated `assets.rs` in each crate that its pages and server read. A changed file gets a new name, so the server can let a
 //! browser keep every file for good, and a page never runs a stale script.
 //!
 //! Nothing is transformed: the bytes served are the bytes in `assets/`. The
@@ -11,11 +11,92 @@ use std::path::Path;
 
 use crate::sha256_hex;
 
+/// Where a crate's pages find their files: a folder, from the repository's
+/// root, and the names taken from it, or every file when `only` is empty.
+#[derive(Clone, Copy, Debug)]
+pub struct Source {
+    pub dir: &'static str,
+    pub only: &'static [&'static str],
+}
+
+/// One crate's generated `assets.rs`: where it is written, the path its
+/// server answers the files under, and the folders the files come from.
+#[derive(Clone, Copy, Debug)]
+pub struct Target {
+    pub generated: &'static str,
+    pub prefix: &'static str,
+    pub sources: &'static [Source],
+}
+
 /// The workshop's files, from the repository's root.
 pub const WORKSHOP_ASSETS: &str = "crates/workshop/assets";
 
-/// The generated file, from the repository's root.
-pub const WORKSHOP_GENERATED: &str = "crates/workshop/src/assets.rs";
+/// The workshop serves its files at the root of each of its sites.
+pub const WORKSHOP: Target = Target {
+    generated: "crates/workshop/src/assets.rs",
+    prefix: "/",
+    sources: &[Source {
+        dir: WORKSHOP_ASSETS,
+        only: &[],
+    }],
+};
+
+/// The wizard serves under `/assets/` its own files and the two of the
+/// workshop's its page shares.
+pub const WIZARD: Target = Target {
+    generated: "crates/wizard/src/assets.rs",
+    prefix: "/assets/",
+    sources: &[
+        Source {
+            dir: "crates/wizard/assets",
+            only: &[],
+        },
+        Source {
+            dir: WORKSHOP_ASSETS,
+            only: &["kit.js", "stream.js"],
+        },
+    ],
+};
+
+/// The concierge serves under `/assets/` its own files, the workshop's
+/// helpers and the workshop's theme, whose font paths it rewrites.
+pub const CONCIERGE: Target = Target {
+    generated: "crates/concierge/src/assets.rs",
+    prefix: "/assets/",
+    sources: &[
+        Source {
+            dir: "crates/concierge/assets",
+            only: &[],
+        },
+        Source {
+            dir: WORKSHOP_ASSETS,
+            only: &["kit.js", "theme.css"],
+        },
+    ],
+};
+
+/// Every generated file `cargo xtask web` writes.
+pub const TARGETS: [Target; 3] = [WORKSHOP, WIZARD, CONCIERGE];
+
+/// One file a page loads: its name, the path `include_bytes!` reads it by
+/// from the generated file, and its bytes.
+#[derive(Clone, Debug)]
+pub struct File {
+    pub name: String,
+    pub include: String,
+    pub bytes: Vec<u8>,
+}
+
+impl File {
+    /// A file beside the crate's own `src/`, as the workshop's are.
+    pub fn local(name: &str, bytes: &[u8]) -> File {
+        File {
+            name: name.to_owned(),
+            include: format!("../assets/{name}"),
+            bytes: bytes.to_vec(),
+        }
+    }
+}
 
 /// How many hex characters of the SHA-256 a name carries.
 pub const HASH_LEN: usize = 8;
@@ -58,12 +139,16 @@ pub fn constant(name: &str) -> String {
         .collect()
 }
 
-/// The text of `assets.rs` for `files`, each a file name in `assets/` and
-/// its bytes. Files that are not scripts or styles are left out. The text is
-/// as rustfmt writes it, since the gate checks the format too.
-pub fn generate(files: &[(String, Vec<u8>)]) -> Result<String, String> {
-    let mut named: Vec<(&str, &str, String)> = Vec::new();
-    for (name, bytes) in files {
+/// The text of `assets.rs` for `files`, each served under `prefix`. Files
+/// that are not scripts or styles are left out. The text is as rustfmt
+/// writes it, since the gate checks the format too.
+pub fn generate(prefix: &str, files: &[File]) -> Result<String, String> {
+    if !prefix.starts_with('/') || !prefix.ends_with('/') {
+        return Err(format!("{prefix:?}: a prefix starts and ends with /"));
+    }
+    let mut named: Vec<(&str, &str, &str, String)> = Vec::new();
+    for file in files {
+        let name = file.name.as_str();
         let Some(kind) = kind(name) else { continue };
         let ok = !name.is_empty()
             && name
@@ -72,11 +157,14 @@ pub fn generate(files: &[(String, Vec<u8>)]) -> Result<String, String> {
         if !ok {
             return Err(format!("{name:?}: an asset name is letters, digits, . - _"));
         }
-        named.push((name, kind, hashed_name(name, bytes)));
+        if file.include.contains(['"', '\\']) {
+            return Err(format!("{:?}: not a path to include", file.include));
+        }
+        named.push((name, kind, &file.include, hashed_name(name, &file.bytes)));
     }
     named.sort();
     let mut seen = std::collections::BTreeSet::new();
-    for (name, _, _) in &named {
+    for (name, _, _, _) in &named {
         if !seen.insert(constant(name)) {
             return Err(format!(
                 "{name}: two files give the constant {}",
@@ -85,9 +173,9 @@ pub fn generate(files: &[(String, Vec<u8>)]) -> Result<String, String> {
         }
     }
     let mut out = String::from(HEAD);
-    for (name, _, hashed) in &named {
+    for (name, _, _, hashed) in &named {
         out.push_str(&format!(
-            "/// `{name}` as the pages name it.\npub const {}: &str = \"/{hashed}\";\n",
+            "/// `{name}` as the pages name it.\npub const {}: &str = \"{prefix}{hashed}\";\n",
             constant(name)
         ));
     }
@@ -95,9 +183,9 @@ pub fn generate(files: &[(String, Vec<u8>)]) -> Result<String, String> {
         "\n/// Every file above, for the server.\npub const FILES: [Asset; {}] = [\n",
         named.len()
     ));
-    for (name, kind, _) in &named {
+    for (name, kind, include, _) in &named {
         out.push_str(&format!(
-            "    Asset {{\n        path: {},\n        kind: {kind},\n        bytes: include_bytes!(\"../assets/{name}\"),\n    }},\n",
+            "    Asset {{\n        path: {},\n        kind: {kind},\n        bytes: include_bytes!(\"{include}\"),\n    }},\n",
             constant(name)
         ));
     }
@@ -107,8 +195,8 @@ pub fn generate(files: &[(String, Vec<u8>)]) -> Result<String, String> {
 
 const HEAD: &str = "\
 //! The pages' scripts and styles by names that hold a hash of their bytes.
-//! Generated by `cargo xtask web` from `assets/`: do not edit. A changed
-//! file gets a new name, so the server lets a browser keep each one for good.
+//! Generated by `cargo xtask web`: do not edit. A changed file gets a new
+//! name, so the server lets a browser keep each one for good.
 
 /// A file the pages load: the path they name it by, its type and its bytes.
 #[derive(Clone, Copy, Debug)]
@@ -142,7 +230,46 @@ pub fn read_assets(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     Ok(files)
 }
 
-/// The text `assets.rs` should hold now, under the repository at `root`.
-pub fn workshop(root: &Path) -> Result<String, String> {
-    generate(&read_assets(&root.join(WORKSHOP_ASSETS))?)
+/// `to` as a path from the folder `from`, both from the repository's root:
+/// `crates/workshop/assets` from `crates/wizard/src` is
+/// `../../workshop/assets`.
+pub fn relative(from: &str, to: &str) -> String {
+    let from: Vec<&str> = from.split('/').filter(|p| !p.is_empty()).collect();
+    let to: Vec<&str> = to.split('/').filter(|p| !p.is_empty()).collect();
+    let common = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let mut parts: Vec<&str> = vec![".."; from.len() - common];
+    parts.extend(&to[common..]);
+    parts.join("/")
+}
+
+/// The files `target` names, read under the repository at `root`. A file
+/// `only` names that is not there stops the step.
+pub fn target_files(root: &Path, target: &Target) -> Result<Vec<File>, String> {
+    let from = target.generated.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let mut files = Vec::new();
+    for source in target.sources {
+        let found = read_assets(&root.join(source.dir))?;
+        let include = relative(from, source.dir);
+        for want in source.only {
+            if !found.iter().any(|(name, _)| name == want) {
+                return Err(format!("{}/{want}: not there", source.dir));
+            }
+        }
+        for (name, bytes) in found {
+            if source.only.is_empty() || source.only.contains(&name.as_str()) {
+                files.push(File {
+                    include: format!("{include}/{name}"),
+                    name,
+                    bytes,
+                });
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// The text `target`'s `assets.rs` should hold now, under the repository at
+/// `root`.
+pub fn text(root: &Path, target: &Target) -> Result<String, String> {
+    generate(target.prefix, &target_files(root, target)?)
 }
