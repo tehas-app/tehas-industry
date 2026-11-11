@@ -47,11 +47,6 @@ const Chat = (() => {
   // Elements come from kit.js, loaded before this file.
   const { el } = Kit;
 
-  // Replies are Markdown (markdown.js, loaded before this file).
-  function markdown(text) {
-    return Markdown.render(text);
-  }
-
   function viewerId(session) {
     try {
       const v = session.getItem("viewer");
@@ -536,7 +531,10 @@ const Chat = (() => {
       return true;
     }
 
-    function lineNode(seq, line) {
+    // What millwright, the administrator or a sender wrote is Markdown, and
+    // the server sends it rendered as `html` (line.rs); the page puts that
+    // in place and never renders the text itself.
+    function lineNode(seq, line, html) {
       const text = String(line.text || "");
       const stamp = () => stampNode(seq, Number(line.at));
       switch (line.kind) {
@@ -545,7 +543,7 @@ const Chat = (() => {
             "div",
             { class: "msg mw" },
             el("div", { class: "who", text: "Millwright" }),
-            el("div", { class: "body md" }, markdown(text)),
+            el("div", { class: "body md" }, Swap.nodes(html)),
             stamp(),
           );
         case "question": {
@@ -559,13 +557,13 @@ const Chat = (() => {
             "div",
             { class: "msg mw ask" },
             el("div", { class: "who", text: "Millwright · needs you" }),
-            el("div", { class: "body md" }, markdown(text)),
+            el("div", { class: "body md" }, Swap.nodes(html)),
             buttons.length ? el("div", { class: "btns" }, ...buttons) : null,
             stamp(),
           );
         }
         case "admin":
-          return el("div", { class: "msg me" }, el("div", { class: "body md" }, markdown(text)), stamp());
+          return el("div", { class: "msg me" }, el("div", { class: "body md" }, Swap.nodes(html)), stamp());
         // A program with a key: on the other side from the administrator, and
         // named, so it is never read as theirs.
         case "sender":
@@ -573,7 +571,7 @@ const Chat = (() => {
             "div",
             { class: "msg sender" },
             el("div", { class: "who", text: String(line.from || "A sender") + " · a program, not the administrator" }),
-            el("div", { class: "body md" }, markdown(text)),
+            el("div", { class: "body md" }, Swap.nodes(html)),
             stamp(),
           );
         case "factory":
@@ -587,7 +585,7 @@ const Chat = (() => {
       }
     }
 
-    function showLine(seq, line) {
+    function showLine(seq, line, html) {
       if (seq <= lastSeq) return;
       lastSeq = seq;
       if (line.kind === "question" || line.kind === "admin") {
@@ -600,7 +598,7 @@ const Chat = (() => {
       if (line.kind === "admin") thinking.hidden = false;
       else if (["millwright", "question", "working"].includes(line.kind)) thinking.hidden = true;
       else if (line.kind === "note" && NO_ANSWER.test(String(line.text || ""))) thinking.hidden = true;
-      const node = lineNode(seq, line);
+      const node = lineNode(seq, line, html);
       if (!node) return;
       node.id = "l" + seq;
       add(node);
@@ -1152,7 +1150,7 @@ const Chat = (() => {
       };
       s.addEventListener(
         "line",
-        mine((d) => showLine(Number(d.seq), d.line || {})),
+        mine((d) => showLine(Number(d.seq), d.line || {}, d.html)),
       );
       s.addEventListener(
         "queue",
