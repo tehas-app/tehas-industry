@@ -14,8 +14,9 @@
 //!    pi-rukas's install and the gate's key pair, made in the container so
 //!    the private key never leaves it.
 //! 2. [`clone_steps`], only while the container has no clone of the
-//!    settings: gh's files with a token of the workshop's App, and the clone.
-//!    The pull timer keeps it fresh after that with the token serve renews.
+//!    settings: the pull's gh files with a token that only reads the
+//!    settings, and the clone. The pull timer keeps it fresh after that with
+//!    the token serve renews in the pull's directory.
 //! 3. [`workshop_steps`]: the sudoers drop-in that lets the gate's user run the
 //!    gate as industry, the gate's public key as that user's one key, its
 //!    command forced, then the files, the patrol's sudoers rule, programs,
@@ -55,8 +56,12 @@ pub const STATE: &str = "/var/lib/industry-workshop";
 pub const CLONE: &str = "/var/lib/industry-workshop/settings";
 /// The secrets, as files of mode 600 named by their variables.
 pub const SECRETS: &str = "/var/lib/industry-workshop/secrets";
-/// gh's configuration, which serve keeps the App's token in.
+/// pi's gh configuration, which serve keeps the app's agent-scoped token in.
 pub const GH: &str = "/var/lib/industry-workshop/gh";
+/// The settings pull's own gh configuration, with a token that only reads
+/// the settings repository: `industry-workshop-pull.service` names it, the
+/// first clone writes it and serve keeps it fresh.
+pub const PULL_GH: &str = "/var/lib/industry-workshop/pull-gh";
 /// The millwright sessions' scratch, one directory per factory, each its
 /// pi's `TMPDIR`. On disk: the container's `/tmp` is memory.
 pub const SCRATCH: &str = "/var/lib/industry-workshop/tmp";
@@ -179,9 +184,9 @@ pub fn bun_engine_met(package_json: &str, bun: &str, rukas: &str) -> Result<(), 
 }
 
 /// What the workshop and the skills run besides node: git and gh, jq and
-/// sqlite3 for the skill's scripts, ssh for the gate, curl and unzip for
-/// node and bun.
-const PACKAGES: [&str; 8] = [
+/// sqlite3 for the skill's scripts, ssh for the gate, curl, xz and unzip
+/// for node and bun.
+const PACKAGES: [&str; 9] = [
     "git",
     "gh",
     "jq",
@@ -189,10 +194,11 @@ const PACKAGES: [&str; 8] = [
     "openssh-client",
     "ca-certificates",
     "curl",
+    "xz-utils",
     "unzip",
 ];
 const TOOLS: &str = "command -v git && command -v gh && command -v jq && command -v sqlite3 \
-                     && command -v ssh && command -v curl && command -v unzip";
+                     && command -v ssh && command -v curl && command -v xz && command -v unzip";
 
 /// With port isolation the workshop reaches the host and the outside, never a
 /// factory's machine directly: it reads a factory only through its MCP
@@ -682,16 +688,16 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Vec<Step> {
         .rsplit('/')
         .next()
         .unwrap_or_default()
-        .trim_end_matches(".tar.gz");
+        .trim_end_matches(".tar.xz");
     // Into /usr/local, where npm then puts pi, without the tarball's own
     // notes at its top. The last test makes the step fail when node is not
     // the pinned one, whatever the image had.
     let node_install = format!(
-        "curl -fsSL --proto =https -o /tmp/node.tar.gz {node_url} \
-         && echo '{node_sha}  /tmp/node.tar.gz' | sha256sum -c --quiet \
-         && tar -xzf /tmp/node.tar.gz -C /usr/local --strip-components=1 --no-same-owner \
+        "curl -fsSL --proto =https -o /tmp/node.tar.xz {node_url} \
+         && echo '{node_sha}  /tmp/node.tar.xz' | sha256sum -c --quiet \
+         && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --no-same-owner \
          --anchored --no-wildcards --exclude={top}/CHANGELOG.md --exclude={top}/README.md \
-         --exclude={top}/LICENSE && rm -f /tmp/node.tar.gz && {node_at}"
+         --exclude={top}/LICENSE && rm -f /tmp/node.tar.xz && {node_at}"
     );
     let bun_at = format!("test \"$(bun --version)\" = {}", t.bun);
     let (bun_url, bun_sha) = c.bun;
@@ -737,6 +743,7 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Vec<Step> {
         dir(STATE, "0750"),
         dir(SECRETS, "0700"),
         dir(GH, "0700"),
+        dir(PULL_GH, "0700"),
         dir(SCRATCH, "0700"),
         unless(
             incus(
@@ -940,19 +947,21 @@ pub fn rukas_steps() -> Vec<Step> {
     ]
 }
 
-/// gh's files with `token`, a token of the workshop's App, and the clone of the
-/// settings. git asks gh for the token, so it is in no URL and no config.
+/// The settings pull's gh files with `token`, the app's token that only
+/// reads the settings repository, and the clone of the settings. git asks gh
+/// for the token, so it is in no URL and no config. pi's gh directory is not
+/// touched: its token covers the factories only.
 pub fn clone_steps(c: &WorkshopMachine<'_>, token: &str) -> Vec<Step> {
-    let gh_env = format!("GH_CONFIG_DIR={GH}");
+    let gh_env = format!("GH_CONFIG_DIR={PULL_GH}");
     vec![
         put(&Put {
-            path: format!("{GH}/config.yml"),
+            path: format!("{PULL_GH}/config.yml"),
             owner: USER,
             mode: "0600",
             text: "version: \"1\"\n".to_owned(),
         }),
         put(&Put {
-            path: format!("{GH}/hosts.yml"),
+            path: format!("{PULL_GH}/hosts.yml"),
             owner: USER,
             mode: "0600",
             text: format!("github.com:\n    oauth_token: {token}\n    git_protocol: https\n"),
@@ -1463,6 +1472,7 @@ fn renamed(tokens: &str, name: &str, say: &mut impl FnMut(&str)) -> Result<Optio
 /// Every problem names the variable, never its value.
 fn workshop_secrets(
     tokens: &str,
+    app_id: u64,
     chat: &settings::Workshop,
     wizard: bool,
     say: &mut impl FnMut(&str),
@@ -1473,16 +1483,26 @@ fn workshop_secrets(
         .collect();
     let mut out = Vec::new();
     let missing = |name: &str| format!("{name} is not in industry's secrets");
-    match renamed(tokens, settings::WORKSHOP_APP_KEY, say) {
+    // The app's key is the industry's: its own name first, else the
+    // workshop's (or the foreman's) old one. The container gets it under the
+    // name the host has it by, and the workshop reads either.
+    let mut key_name = settings::GITHUB_APP_KEY;
+    let key = match value_of(tokens, settings::GITHUB_APP_KEY) {
+        Some(k) => Ok(Some(k)),
+        None => {
+            key_name = settings::WORKSHOP_APP_KEY;
+            renamed(tokens, settings::WORKSHOP_APP_KEY, say)
+        }
+    };
+    match key {
         Err(e) => problems.push(e),
-        Ok(None) => problems.push(missing(settings::WORKSHOP_APP_KEY)),
+        Ok(None) => problems.push(missing(settings::GITHUB_APP_KEY)),
         Ok(Some(b64)) => match github_app::pem_of_base64(&b64)
-            .and_then(|pem| github_app::jwt(chat.app_id, &pem, github_app::now()).map(|_| pem))
+            .and_then(|pem| github_app::jwt(app_id, &pem, github_app::now()).map(|_| pem))
         {
-            Ok(pem) => out.push((settings::WORKSHOP_APP_KEY.to_owned(), pem)),
+            Ok(pem) => out.push((key_name.to_owned(), pem)),
             Err(_) => problems.push(format!(
-                "{}: not the base64 of the App's .pem file (base64 -w0 key.pem)",
-                settings::WORKSHOP_APP_KEY
+                "{key_name}: not the base64 of the App's .pem file (base64 -w0 key.pem)"
             )),
         },
     }
@@ -1497,13 +1517,22 @@ fn workshop_secrets(
     }
     // Nothing of the workshop is served without a GitHub sign-in, which needs
     // the App's client id and secret and the url GitHub sends people back to.
-    for name in [
-        settings::WORKSHOP_CLIENT_ID,
-        settings::WORKSHOP_CLIENT_SECRET,
+    // Under the industry's own names; the workshop's old ones stand in only
+    // where the host has no new one.
+    for (new, old) in [
+        (settings::GITHUB_CLIENT_ID, settings::WORKSHOP_CLIENT_ID),
+        (
+            settings::GITHUB_CLIENT_SECRET,
+            settings::WORKSHOP_CLIENT_SECRET,
+        ),
     ] {
-        match renamed(tokens, name, say) {
+        let (name, got) = match value_of(tokens, new) {
+            Some(v) => (new, Ok(Some(v))),
+            None => (old, renamed(tokens, old, say)),
+        };
+        match got {
             Err(e) => problems.push(e),
-            Ok(None) => problems.push(missing(name)),
+            Ok(None) => problems.push(missing(new)),
             Ok(Some(v)) if !word(&v) => problems.push(format!("{name}: not one word")),
             Ok(Some(v)) => out.push((name.to_owned(), v)),
         }
@@ -1779,7 +1808,13 @@ pub fn create<R: Runner>(
     let (bridge, _) = settings_phase::bridge(s).map_err(Stop::Settings)?;
     let settings::Backend::Incus { image, .. } = &s.backend;
     let tokens = create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
-    let secret_files = workshop_secrets(&tokens, chat, s.wizard.is_some(), say)?;
+    let app_id = settings::app_id(s, &tokens).map_err(Stop::Settings)?;
+    let mut secret_files = workshop_secrets(&tokens, app_id, chat, s.wizard.is_some(), say)?;
+    // Without [github] the workshop finds the ID as every command does: from
+    // the old secret, handed to it beside the key.
+    if s.github.is_none() {
+        secret_files.push((settings::GITHUB_APP_ID.to_owned(), app_id.to_string()));
+    }
     gate_user(r)?;
     let tools = toolchain::vendored().map_err(Stop::Failed)?;
     let arch = std::env::consts::ARCH;
@@ -1792,7 +1827,7 @@ pub fn create<R: Runner>(
     let (bun_url, bun_sha) = tools.bun_zip(arch).ok_or_else(|| pinned_for("bun"))?;
     let pem = secret_files
         .iter()
-        .find(|(n, _)| n == settings::WORKSHOP_APP_KEY)
+        .find(|(n, _)| n == settings::GITHUB_APP_KEY || n == settings::WORKSHOP_APP_KEY)
         .map(|(_, v)| v.clone())
         .unwrap_or_default();
     let models = create::relay_models(&g.models, &format!("http://{RELAY_LISTEN}"), &chat.pool)
@@ -1961,8 +1996,19 @@ pub fn create<R: Runner>(
     if cloned {
         say("the settings clone: already there");
     } else {
+        let app = github_app::App { id: app_id, pem };
+        let settings_repo = c
+            .settings_url
+            .strip_prefix("https://github.com/")
+            .and_then(|p| p.strip_suffix(".git"))
+            .unwrap_or_default();
+        let name = settings_repo
+            .split_once('/')
+            .map(|(_, n)| n)
+            .unwrap_or_default();
+        let scope = github_app::Scope::read(&[name.to_owned()]);
         let token =
-            crate::github::mint(r, chat.app_id, chat.installation, &pem).map_err(Stop::Failed)?;
+            crate::github::mint(r, &app, settings_repo, Some(&scope)).map_err(Stop::Failed)?;
         run_steps(r, &clone_steps(&c, &token), say).map_err(Stop::Failed)?;
     }
     let public = asked(
