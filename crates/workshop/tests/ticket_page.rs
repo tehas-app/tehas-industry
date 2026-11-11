@@ -19,6 +19,10 @@ use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
+use workshop::assets::{
+    BUSINESS_CSS, CHAT_CSS, KIT_JS, LANDING_JS, STREAM_JS, SWAP_JS, THEME_BEESKNEES26_CSS,
+    THEME_INDUSTRY_CSS, TICKET_CSS, TICKET_JS,
+};
 use workshop::assistant::{self, Answer, Ask, Call, Runs};
 use workshop::auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, Oauth, Person};
 use workshop::github::Gh;
@@ -26,6 +30,7 @@ use workshop::pacer::Input;
 use workshop::pages;
 use workshop::store::{ChatKind, ChatRow, HistoryRow, Store};
 use workshop::ticket_chat::{self, Fut, Issues, Setup};
+use workshop::ticket_parts;
 use workshop::watch::Floor;
 use workshop::web::{self, App, Sink};
 
@@ -483,6 +488,21 @@ struct Stream {
 }
 
 impl Stream {
+    /// The next view as the stream sends it: the parts it sent as HTML
+    /// before the next `ticket` event, by name, and that event's data.
+    async fn view(&mut self) -> (BTreeMap<String, String>, Value) {
+        let mut parts = BTreeMap::new();
+        loop {
+            let (name, data) = self.event().await;
+            if name == "ticket" {
+                return (parts, data);
+            }
+            if let Some(html) = data.as_str() {
+                parts.insert(name, html.to_owned());
+            }
+        }
+    }
+
     /// The next `ticket` event's data.
     async fn next(&mut self) -> Value {
         loop {
@@ -643,18 +663,36 @@ async fn a_ticket_in_the_sync_paints_from_it_before_github_answers() {
     synced_as_github(&s, &[398]);
     s.fake.held.send_replace(true);
     let mut stream = s.stream(&s.janit, 398).await;
-    let first = stream.next().await;
+    let (parts, first) = stream.view().await;
     assert_eq!(first["partial"], true);
     assert_eq!(first["title"], "Issue 398");
     assert_eq!(first["url"], "https://github.com/acme/acme-web/issues/398");
-    let book = first["logbook"].as_array().unwrap();
-    assert_eq!(book.len(), 2, "{first}");
-    assert_eq!(book[0]["who"], "janit");
-    assert_eq!(book[0]["text"], "What issue 398 asks for.");
-    assert_eq!(book[1]["text"], "A comment from GitHub.");
+    let head = &parts["head"];
+    assert!(
+        head.contains("data-partial") && head.contains("#398</a> Issue 398</h1>"),
+        "{head}"
+    );
+    let book = &parts["logbook"];
+    assert!(
+        book.contains("data-partial") && book.contains("data-count=\"2\""),
+        "{book}"
+    );
+    let janit = book.find("<b>janit</b> opened the issue").unwrap();
+    let asks = book.find("<p>What issue 398 asks for.</p>").unwrap();
+    let comment = book.find("<p>A comment from GitHub.</p>").unwrap();
+    assert!(janit < asks && asks < comment, "{book}");
     assert_eq!(texts(&first), ["Kept in the workshop"]);
+    // What the parts show is not sent again in the JSON.
+    assert!(
+        first.get("logbook").is_none() && first.get("progress").is_none(),
+        "{first}"
+    );
     // What needs GitHub or the factory is unknown until the full view.
-    assert!(first["progress"].is_null());
+    let line = &parts["progress"];
+    assert!(
+        line.contains("tk-pending") && line.contains("data-partial") && !line.contains("tk-sn"),
+        "{line}"
+    );
     assert!(first.get("walk").is_none());
 }
 
@@ -675,8 +713,8 @@ async fn the_first_and_the_full_view_agree_on_state() {
     let mut states = BTreeSet::new();
     for n in numbers {
         let mut stream = s.stream(&s.janit, n).await;
-        let first = stream.next().await;
-        let full = stream.next().await;
+        let (first_parts, first) = stream.view().await;
+        let (full_parts, full) = stream.view().await;
         assert_eq!(first["partial"], true, "#{n}");
         assert!(full.get("partial").is_none(), "#{n}");
         for key in [
@@ -687,14 +725,19 @@ async fn the_first_and_the_full_view_agree_on_state() {
             "actions",
             "title",
             "url",
-            "logbook",
             "chat",
             "managed",
             "assistant",
         ] {
             assert_eq!(first[key], full[key], "#{n}: {key}");
         }
-        assert!(full["progress"].is_object(), "#{n}");
+        // The head and the logbook are the same but for the first view's
+        // mark, so the full view sends them again unmarked.
+        for part in ["head", "logbook"] {
+            let unmarked = first_parts[part].replacen(" data-partial", "", 1);
+            assert_eq!(unmarked, full_parts[part], "#{n}: {part}");
+        }
+        assert!(full_parts["progress"].contains("class=\"tk-sn "), "#{n}");
         states.insert(full["state"]["says"].as_str().unwrap().to_owned());
     }
     assert!(states.len() >= 4, "{states:?}");
@@ -705,9 +748,35 @@ async fn a_ticket_the_sync_does_not_hold_waits_for_the_full_view() {
     let s = server().await;
     synced_as_github(&s, &[399]);
     let mut stream = s.stream(&s.janit, 398).await;
-    let first = stream.next().await;
+    let (parts, first) = stream.view().await;
     assert!(first.get("partial").is_none(), "{first}");
-    assert!(first["progress"].is_object());
+    let line = &parts["progress"];
+    assert!(
+        line.contains("class=\"tk-sn ") && !line.contains("data-partial"),
+        "{line}"
+    );
+}
+
+/// A change re-sends only the parts it changed: a message in the person's
+/// chat sends the chat's JSON, and nothing of the head, the progress line
+/// or the logbook, which it did not change.
+#[tokio::test]
+async fn a_message_re_sends_the_chat_alone() {
+    let s = server().await;
+    let mut stream = s.stream(&s.janit, 398).await;
+    let (parts, _) = stream.view().await;
+    assert_eq!(
+        parts.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["head", "logbook", "progress"]
+    );
+    s.say(&s.janit, 398, "only the chat moves").await;
+    loop {
+        let (parts, v) = stream.view().await;
+        assert!(parts.is_empty(), "{parts:?}");
+        if texts(&v).iter().any(|t| t == "only the chat moves") {
+            break;
+        }
+    }
 }
 
 #[tokio::test]
@@ -1073,12 +1142,11 @@ async fn the_logbook_has_no_box_and_no_buttons() {
         let keys: BTreeSet<&str> = e.as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(keys, ["at", "html", "kind", "text", "url", "who"].into());
     }
-    // The script draws the logbook as a list with no form, box or button.
-    let js = include_str!("../assets/ticket.js");
-    let logbook = js.split("function logbook(v)").nth(1).unwrap();
-    let logbook = logbook.split("function draw()").next().unwrap();
-    for control in ["\"button\"", "\"textarea\"", "\"input\"", "\"form\""] {
-        assert!(!logbook.contains(control), "the logbook draws a {control}");
+    // The server renders the logbook as a list with no form, box or button.
+    let logbook = ticket_parts::logbook(&v);
+    assert_eq!(logbook.matches("<li>").count(), 2, "{logbook}");
+    for control in ["<button", "<textarea", "<input", "<form", "<select"] {
+        assert!(!logbook.contains(control), "the logbook has a {control}");
     }
 }
 
@@ -1545,11 +1613,11 @@ fn a_store_keeps_each_person_s_chat_apart() {
 async fn the_page_and_its_files_are_served_and_cannot_be_framed() {
     let s = server().await;
     for (path, kind) in [
-        ("/ticket.js", "text/javascript; charset=utf-8"),
-        ("/kit.js", "text/javascript; charset=utf-8"),
-        ("/swap.js", "text/javascript; charset=utf-8"),
-        ("/stream.js", "text/javascript; charset=utf-8"),
-        ("/ticket.css", "text/css; charset=utf-8"),
+        (TICKET_JS, "text/javascript; charset=utf-8"),
+        (KIT_JS, "text/javascript; charset=utf-8"),
+        (SWAP_JS, "text/javascript; charset=utf-8"),
+        (STREAM_JS, "text/javascript; charset=utf-8"),
+        (TICKET_CSS, "text/css; charset=utf-8"),
     ] {
         let resp = s.send("GET", path, None, None).await;
         assert_eq!(resp.status(), 200, "{path}");
@@ -2124,17 +2192,19 @@ async fn the_page_names_its_home_on_each_site() {
         "data-issue=\"398\"",
         "data-api=\"/host/api/ticket/398\"",
         "data-tickets=\"/host/ticket/\"",
-        "src=\"/host/ticket.js\"",
-        "src=\"/host/kit.js\"",
-        "src=\"/host/stream.js\"",
-        "href=\"/host/theme.css\"",
-        "href=\"/host/ticket.css\"",
+        &format!("src=\"/host{TICKET_JS}\""),
+        &format!("src=\"/host{KIT_JS}\""),
+        &format!("src=\"/host{STREAM_JS}\""),
+        &format!("href=\"/host{THEME_BEESKNEES26_CSS}\""),
+        &format!("href=\"/host{BUSINESS_CSS}\""),
+        &format!("href=\"/host{THEME_INDUSTRY_CSS}\""),
+        &format!("href=\"/host{TICKET_CSS}\""),
         "action=\"/host/auth/signout\"",
         "<span class=\"who\">janit</span>",
     ] {
         assert!(page.contains(want), "{want}: {page}");
     }
-    assert!(!page.contains("\"/ticket.js\"") && !page.contains("\"/auth/signout\""));
+    assert!(!page.contains(&format!("\"{TICKET_JS}\"")) && !page.contains("\"/auth/signout\""));
 
     // The chat site's page is as it was, with its own home named.
     let (status, page) = s
@@ -2149,9 +2219,9 @@ async fn the_page_names_its_home_on_each_site() {
     for want in [
         "data-api=\"/api/acme-web/ticket/398\"",
         "data-tickets=\"/acme-web/ticket/\"",
-        "src=\"/ticket.js\"",
-        "src=\"/stream.js\"",
-        "href=\"/theme.css\"",
+        &format!("src=\"{TICKET_JS}\""),
+        &format!("src=\"{STREAM_JS}\""),
+        &format!("href=\"{THEME_BEESKNEES26_CSS}\""),
         "action=\"/auth/signout\"",
     ] {
         assert!(page.contains(want), "{want}: {page}");
@@ -2175,10 +2245,13 @@ async fn the_page_reads_its_ticket_from_one_stream_alone() {
     assert_eq!(js.matches("base + \"/events\"").count(), 1);
     assert!(js.contains("Stream.read(r.body, \"\\n\\n\""));
     let page = pages::ticket(MANAGED, 398, None);
-    let stream = page.find("src=\"/stream.js\"").unwrap();
-    assert!(stream < page.find("src=\"/ticket.js\"").unwrap(), "{page}");
+    let stream = page.find(&format!("src=\"{STREAM_JS}\"")).unwrap();
+    assert!(
+        stream < page.find(&format!("src=\"{TICKET_JS}\"")).unwrap(),
+        "{page}"
+    );
     // The shared helpers come first of all, and the page keeps no copy.
-    let kit = page.find("src=\"/kit.js\"").unwrap();
+    let kit = page.find(&format!("src=\"{KIT_JS}\"")).unwrap();
     assert!(kit < stream, "{page}");
     assert!(js.contains("= Kit;") && !js.contains("function el("));
 }
@@ -2210,7 +2283,7 @@ async fn the_api_on_a_factory_site_is_that_factory_s() {
         format!("/host/{MANAGED}/ticket/398"),
         "/host/api/ticket/398?frame=1".to_owned(),
         "/host/ticket/398?frame=1".to_owned(),
-        "/host/landing.js".to_owned(),
+        format!("/host{LANDING_JS}"),
         "/host/api/factories".to_owned(),
     ] {
         let (status, body) = s.here("GET", &path, &s.janit, None).await;
@@ -2275,27 +2348,56 @@ async fn without_a_session_a_factory_site_hands_off_and_its_data_is_401() {
     let s = server().await;
     // The page's files need none.
     for (path, kind) in [
-        ("/host/ticket.js", "text/javascript; charset=utf-8"),
-        ("/host/kit.js", "text/javascript; charset=utf-8"),
-        ("/host/swap.js", "text/javascript; charset=utf-8"),
-        ("/host/stream.js", "text/javascript; charset=utf-8"),
-        ("/host/ticket.css", "text/css; charset=utf-8"),
-        ("/host/chat.css", "text/css; charset=utf-8"),
-        ("/host/theme.css", "text/css; charset=utf-8"),
-        ("/host/favicon.svg", "image/svg+xml"),
-        ("/host/fonts/IBMPlexSans-400.woff2", "font/woff2"),
+        (
+            format!("/host{TICKET_JS}"),
+            "text/javascript; charset=utf-8",
+        ),
+        (format!("/host{KIT_JS}"), "text/javascript; charset=utf-8"),
+        (format!("/host{SWAP_JS}"), "text/javascript; charset=utf-8"),
+        (
+            format!("/host{STREAM_JS}"),
+            "text/javascript; charset=utf-8",
+        ),
+        (format!("/host{TICKET_CSS}"), "text/css; charset=utf-8"),
+        (format!("/host{CHAT_CSS}"), "text/css; charset=utf-8"),
+        (
+            format!("/host{THEME_BEESKNEES26_CSS}"),
+            "text/css; charset=utf-8",
+        ),
+        (
+            format!("/host{THEME_INDUSTRY_CSS}"),
+            "text/css; charset=utf-8",
+        ),
+        (format!("/host{BUSINESS_CSS}"), "text/css; charset=utf-8"),
+        ("/host/favicon.svg".to_owned(), "image/svg+xml"),
+        ("/host/fonts/IBMPlexSans-400.woff2".to_owned(), "font/woff2"),
     ] {
-        let (status, h, _) = s.on(SITE, "GET", path, &[], None).await;
+        let (status, h, _) = s.on(SITE, "GET", &path, &[], None).await;
         assert_eq!(status, 200, "{path}");
         assert_eq!(h["content-type"], kind, "{path}");
+        // Only a file named by the hash of its bytes is kept for good.
+        let kept = if path.ends_with(".js") || path.ends_with(".css") {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        };
+        assert_eq!(h["cache-control"], kept, "{path}");
     }
     // The theme names its fonts where the workshop answers on this site.
-    let (_, _, theme) = s.on(SITE, "GET", "/host/theme.css", &[], None).await;
+    let (_, _, theme) = s
+        .on(
+            SITE,
+            "GET",
+            &format!("/host{THEME_BEESKNEES26_CSS}"),
+            &[],
+            None,
+        )
+        .await;
     assert!(
         theme.contains("url(\"/host/fonts/IBMPlexSans-400.woff2\")"),
         "{theme}"
     );
-    assert!(!theme.contains("url(\"/fonts/"), "{theme}");
+    assert_eq!(theme, web_kit::theme::theme_at("/host/fonts/"));
 
     for path in ["/host/api/ticket/398", "/host/api/ticket/398/events"] {
         let (status, _, body) = s.on(SITE, "GET", path, &[], None).await;
@@ -2550,8 +2652,8 @@ async fn a_host_site_holds_its_session_in_a_host_prefixed_cookie_at_its_root() {
     for want in [
         "data-api=\"/api/ticket/398\"",
         "data-tickets=\"/ticket/\"",
-        "src=\"/ticket.js\"",
-        "href=\"/theme.css\"",
+        &format!("src=\"{TICKET_JS}\""),
+        &format!("href=\"{THEME_BEESKNEES26_CSS}\""),
         "action=\"/auth/signout\"",
         "<span class=\"who\">janit</span>",
     ] {
@@ -2567,11 +2669,12 @@ async fn a_host_site_holds_its_session_in_a_host_prefixed_cookie_at_its_root() {
     // The page's files need no session, the theme names its fonts at the
     // root, and nothing else of the workshop's is here.
     for path in [
-        "/ticket.js",
-        "/kit.js",
-        "/swap.js",
-        "/stream.js",
-        "/theme.css",
+        TICKET_JS,
+        KIT_JS,
+        SWAP_JS,
+        STREAM_JS,
+        THEME_BEESKNEES26_CSS,
+        THEME_INDUSTRY_CSS,
         "/fonts/IBMPlexSans-400.woff2",
     ] {
         let (status, _, _) = s.on(HOST, "GET", path, &[], None).await;
@@ -2579,7 +2682,7 @@ async fn a_host_site_holds_its_session_in_a_host_prefixed_cookie_at_its_root() {
     }
     for path in [
         "/",
-        "/landing.js",
+        LANDING_JS,
         "/api/factories",
         "/host/bridge.json",
         "/host/ticket/398",

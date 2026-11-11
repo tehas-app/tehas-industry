@@ -75,34 +75,10 @@ struct Page<'a> {
     open: bool,
     closed: &'a str,
 }
-const STYLE: &str = include_str!("../assets/concierge.css");
-const SCRIPT: &str = include_str!("../assets/concierge.js");
-// The helpers every page script shares, kept with the workshop's assets.
-const KIT: &str = include_str!("../../workshop/assets/kit.js");
-// The chat's look, by path at build time: no Rust dependency on the chat.
-const THEME: &str = include_str!("../../workshop/assets/theme.css");
-const FONTS: [(&str, &[u8]); 4] = [
-    (
-        "IBMPlexSans-400.woff2",
-        include_bytes!("../../../vendor/tehas/host/fun/IBMPlexSans-400.woff2"),
-    ),
-    (
-        "IBMPlexSans-500.woff2",
-        include_bytes!("../../../vendor/tehas/host/fun/IBMPlexSans-500.woff2"),
-    ),
-    (
-        "IBMPlexSans-600.woff2",
-        include_bytes!("../../../vendor/tehas/host/fun/IBMPlexSans-600.woff2"),
-    ),
-    (
-        "IBMPlexMono-400.woff2",
-        include_bytes!("../../../vendor/tehas/host/fun/IBMPlexMono-400.woff2"),
-    ),
-];
-const FONT_LICENCE: &str = include_str!("../../../vendor/tehas/host/fun/IBMPlex-OFL.txt");
 const ASSET_CACHE: &str = "max-age=3600";
-const CSS: &str = "text/css; charset=utf-8";
-const JS: &str = "text/javascript; charset=utf-8";
+/// A script or style's name holds a hash of its bytes ([`crate::assets`]),
+/// so a browser may keep it for good.
+const HASHED_CACHE: &str = "public, max-age=31536000, immutable";
 const TEXT: &str = "text/plain; charset=utf-8";
 
 /// The time as the service sees it, moved by the tests.
@@ -219,7 +195,8 @@ pub struct App<M, F> {
     /// seats bound what all factories together can hold of the 256. The
     /// bounds in here keep one address or one factory from taking those.
     waits: Arc<Mutex<Waits>>,
-    /// `theme.css` with its fonts where this service keeps them.
+    /// The factory's theme ([`web_kit::theme`]) with its fonts where this
+    /// service keeps them.
     theme: String,
 }
 
@@ -431,7 +408,7 @@ where
                 ended,
             }),
             waits: Arc::new(Mutex::new(Waits::default())),
-            theme: THEME.replace("url(\"/fonts/", "url(\"/assets/"),
+            theme: web_kit::theme::theme_at("/assets/"),
         })
     }
 
@@ -488,7 +465,7 @@ where
         let post = req.method() == Method::POST;
         let mut r = match parts.as_slice() {
             ["health"] if get => reply(StatusCode::OK, TEXT, "ok"),
-            ["assets", file] if get => self.asset(file),
+            ["assets", file] if get => self.asset(&path, file),
             ["f", project] if get => self.page(project),
             ["f", project, "messages"] if post => self.message(project, req, by).await,
             ["f", project, "lines"] if get => self.lines(project, req).await,
@@ -498,18 +475,26 @@ where
         Ok(r)
     }
 
-    /// A fixed list, so no path from a request reaches a file.
-    fn asset(&self, file: &str) -> Response<Out> {
-        let mut r = match file {
-            "theme.css" => reply(StatusCode::OK, CSS, self.theme.clone()),
-            "concierge.css" => reply(StatusCode::OK, CSS, STYLE),
-            "concierge.js" => reply(StatusCode::OK, JS, SCRIPT),
-            "kit.js" => reply(StatusCode::OK, JS, KIT),
-            "IBMPlex-OFL.txt" => reply(StatusCode::OK, TEXT, FONT_LICENCE),
-            _ => match FONTS.iter().find(|(name, _)| *name == file) {
-                Some((_, bytes)) => reply(StatusCode::OK, "font/woff2", *bytes),
-                None => return not_found(),
-            },
+    /// A fixed list, so no path from a request reaches a file: the scripts
+    /// and styles by their hashed names, then the fonts and their licence.
+    fn asset(&self, path: &str, file: &str) -> Response<Out> {
+        if let Some(a) = crate::assets::FILES.iter().find(|a| a.path == path) {
+            // The theme's font paths are rewritten here; its name follows
+            // the source bytes, and the rewrite is fixed in the binary.
+            let mut r = if a.path == crate::assets::THEME_BEESKNEES26_CSS {
+                reply(StatusCode::OK, a.kind, self.theme.clone())
+            } else {
+                reply(StatusCode::OK, a.kind, Bytes::from_static(a.bytes))
+            };
+            r.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static(HASHED_CACHE),
+            );
+            return r;
+        }
+        let mut r = match web_kit::theme::font_file(file) {
+            Some((kind, bytes)) => reply(StatusCode::OK, kind, Bytes::from_static(bytes)),
+            None => return not_found(),
         };
         r.headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static(ASSET_CACHE));

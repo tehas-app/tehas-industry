@@ -195,6 +195,7 @@ dependencies = [
  "hyper-util",
  "mcp",
  "model-client",
+ "queue",
  "ring",
  "rusqlite",
  "serde",
@@ -1854,6 +1855,7 @@ dependencies = [
  "sha2",
  "tar",
  "testing",
+ "web-kit",
 ]
 
 [[package]]

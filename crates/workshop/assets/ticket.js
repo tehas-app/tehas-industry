@@ -1,14 +1,22 @@
 // The ticket page: one person's chat about one ticket on the left, the
-// ticket's logbook on GitHub on the right. Everything shown comes from the
-// server's JSON for this ticket, over one event stream whose first event
-// draws the page; a press is sent and then drawn from the server's answer,
+// ticket's logbook on GitHub on the right, its head and its progress line
+// above. The server renders the head, the progress line and the logbook
+// (src/ticket_parts.rs) and the page's skeleton (ticket.html); its one
+// event stream sends each of them as HTML in an event named after it,
+// only when it changed, and the page puts it in place with `Swap.part`.
+// The chat is still drawn here, from the JSON the stream sends as
+// `ticket`; a press is sent and then drawn from the server's answer,
 // never from a guess. The server checks every press again, so a greyed
 // button is a courtesy, not the rule.
 //
+// What the page adds to the server's parts is behaviour: times said
+// against its own clock and time zone, hiding the status box, and the
+// switch between chat and logbook on a phone.
+//
 // Text from GitHub or a person is set with textContent only, so a title or a
-// comment that holds markup is shown as that text. The logbook and the
-// assistant's answers are Markdown, which the server renders: they come as
-// `html`, put in place as they are, and the page renders no Markdown itself.
+// comment that holds markup is shown as that text. The assistant's answers
+// are Markdown, which the server renders: they come as `html`, put in place
+// as they are, and the page renders no Markdown itself.
 //
 // In the ticket wizard's frame (`data-frame="1"`) the page holds no cookie
 // sign-in. The wizard's page that frames it posts it the frame's session,
@@ -42,16 +50,11 @@ const Ticket = (() => {
     return d.toLocaleDateString([], { day: "numeric", month: "short" }) + " " + time;
   }
 
-  // ---- the progress line ----
+  // ---- times and the status box ----
   //
-  // The stages and the box come whole from the server (spec
-  // 2026-11-05-ticket-state.md, "The progress line"); the page only draws
-  // them, and says each time against its own clock, so "this step 18 min"
-  // keeps counting between answers.
-  const STAGE_KEYS = ["proto", "line", "plan", "prod", "review", "ship"];
-  const MARKS = ["todo", "done", "now", "stop", "wait", "skip", "end"];
-  const TONES = STAGE_KEYS.concat(["stop", "idle"]);
-  const LINK = /^https?:\/\/[^\s"'<>]+$/;
+  // The server leaves times for the page to say against its own clock:
+  // `data-when` a moment, `data-took` a length, `.tk-live` a time that keeps
+  // counting, so "this step 18 min" moves between answers.
 
   // A length of time, in words: 18 min, 2 h 26 min, 3 d 4 h.
   function took(seconds) {
@@ -64,124 +67,6 @@ const Ticket = (() => {
     return d + " d" + (h % 24 ? " " + (h % 24) + " h" : "");
   }
 
-  // A number of tokens: 950, 12.4 k, 1.8 M.
-  function tokens(n) {
-    if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, "") + " M";
-    if (n >= 1e3) return (n / 1e3).toFixed(1).replace(/\.0$/, "") + " k";
-    return String(n);
-  }
-
-  // A time that keeps counting: its text is set now and again on each tick.
-  function live(kind, at, now, tag) {
-    const b = el(tag || "b", { class: "tk-live", "data-kind": kind, "data-at": at });
-    b.textContent = kind === "ago" ? ago(at, now) : took(now - at);
-    return b;
-  }
-
-  function fact(f, now) {
-    const out = [];
-    if (!f) return out;
-    if (f.text) out.push(f.text);
-    if (typeof f.ago === "number") {
-      if (f.text) out.push(", ");
-      out.push(live("ago", f.ago, now, "span"));
-    }
-    if (typeof f.at === "number") out.push(when(f.at));
-    return out;
-  }
-
-  // One part of a row of the box. Text is set as text, and a link goes out
-  // only to an address of the web.
-  function part(p, ask, tickets, now) {
-    const pre = (x) => (x ? document.createTextNode(x) : null);
-    switch (p.kind) {
-      case "what":
-        return ask ? el("b", { text: p.text }) : el("span", { class: "tk-what", text: p.text });
-      case "text":
-        return el("span", { class: "tk-q", text: p.text });
-      case "value":
-        return el("span", { class: "tk-q" }, pre(p.pre), el("b", { text: p.value }), pre(p.post));
-      case "link": {
-        const a = LINK.test(p.href || "") ? el("a", { href: p.href, rel: "noreferrer", text: p.text }) : el("span", { text: p.text });
-        return el("span", { class: "tk-q" }, pre(p.pre), a, pre(p.post));
-      }
-      case "issues": {
-        const out = el("span", { class: "tk-q" }, pre(p.pre));
-        (p.issues || []).forEach((n, i) => {
-          if (i) out.append(", ");
-          out.append(el("a", { href: tickets + n, text: "#" + n }));
-        });
-        if (p.more > 0) out.append(" and " + p.more + " more");
-        return out;
-      }
-      case "since":
-        return el("span", { class: "tk-q" }, pre(p.pre), live("since", p.at, now));
-      case "ago":
-        return el("span", { class: "tk-q" }, pre(p.pre), live("ago", p.at, now));
-      case "took":
-        return el("span", { class: "tk-q" }, pre(p.pre), el("b", { text: took(p.seconds) }));
-      case "tokens":
-        return el("span", { class: "tk-q" }, "tokens ", el("b", { text: tokens(p.count) }));
-      case "round": {
-        const known = typeof p.limit === "number";
-        const out = el("span", { class: "tk-q" }, "round ", el("b", { text: p.at + (known ? " of " + p.limit : "") }));
-        // One segment per round, only when the limit is known.
-        if (known) {
-          const segs = el("span", { class: "tk-rounds", "aria-hidden": "true" });
-          for (let i = 1; i <= p.limit; i++) segs.append(el("i", { class: i < p.at ? "d" : i === p.at ? (p.stopped ? "x" : "n") : null }));
-          out.append(segs);
-        }
-        return out;
-      }
-      default:
-        return null;
-    }
-  }
-
-  function box(d, tickets, now) {
-    const tone = TONES.includes(d.tone) ? d.tone : "idle";
-    const out = el("div", { class: "tk-detail tk-c-" + tone + (typeof d.at === "number" ? "" : " tk-free") });
-    for (const row of d.rows || []) {
-      out.append(el("div", { class: d.ask ? "tk-ask" : "tk-dl" }, row.map((p) => part(p, d.ask, tickets, now))));
-    }
-    const t = d.ticks;
-    if (t && t.total > 0 && t.at >= 1 && t.at <= t.total) {
-      const ticks = el("div", { class: "tk-ticks", "aria-hidden": "true" });
-      for (let i = 1; i <= t.total; i++) ticks.append(el("i", { class: i < t.at ? "d" : i === t.at ? "n" : null }));
-      out.append(ticks, el("div", { class: "tk-usl", text: "step " + t.at + " of " + t.total }));
-    }
-    return out;
-  }
-
-  // The line at the top of the page: each stage a dot with its name and one
-  // fact, and the box under the current stage, pointing at its dot. The
-  // person may hide the box; the line and its marks stay, so a stop still
-  // shows on its dot.
-  function progressLine(p, tickets, now, hidden, toggle) {
-    if (!p || !Array.isArray(p.stages) || p.stages.length !== STAGE_KEYS.length || !p.detail) return null;
-    const at = p.detail.at;
-    const stages = el("ol", { class: "tk-st" });
-    p.stages.forEach((s, i) => {
-      const mark = MARKS.includes(s.mark) ? s.mark : "todo";
-      const glyph = mark === "done" ? "✓" : mark === "stop" ? "!" : "";
-      stages.append(
-        el(
-          "li",
-          { class: "tk-sn tk-m-" + mark + " tk-c-" + STAGE_KEYS[i], "aria-current": i === at ? "step" : null },
-          el("span", { class: "tk-dot", "aria-hidden": "true", text: glyph }),
-          el("b", { text: s.name }),
-          el("small", {}, fact(s.fact, now).length ? fact(s.fact, now) : "\u00a0"),
-        ),
-      );
-    });
-    const detail = box(p.detail, tickets, now);
-    detail.id = STATUS_ID;
-    const button = el("button", { type: "button", class: "tk-hide", "aria-controls": STATUS_ID, on: { click: toggle } });
-    showStatus(detail, button, !hidden);
-    return el("section", { class: "tk-progress", "aria-label": "Where the ticket is in the factory" }, el("div", { class: "tk-top" }, stages, button), detail);
-  }
-
-  const STATUS_ID = "tk-status";
   function showStatus(detail, button, shown) {
     detail.hidden = !shown;
     button.setAttribute("aria-expanded", String(shown));
@@ -223,13 +108,18 @@ const Ticket = (() => {
     d.style.setProperty("--px", cx - x + "px");
   }
 
-  // Each counting time again, against the clock now.
-  function retime(root, now) {
-    for (const b of root.querySelectorAll(".tk-live")) {
+  // Each time in `within` said against the clock now.
+  function retime(within, now) {
+    for (const b of within.querySelectorAll(".tk-live")) {
       const at = Number(b.dataset.at);
       b.textContent = b.dataset.kind === "ago" ? ago(at, now) : took(now - at);
     }
+    for (const t of within.querySelectorAll("[data-took]")) t.textContent = took(Number(t.dataset.took));
+    for (const t of within.querySelectorAll("[data-when]")) t.textContent = when(Number(t.dataset.when));
   }
+
+  // The parts the server renders, each sent as an event of its name.
+  const PARTS = ["head", "progress", "logbook"];
 
   // The words the dock's chat opens with after filing, and its buttons.
   const FILED = (n) => "Filed as #" + n + ". Nothing is being worked on yet.";
@@ -290,6 +180,7 @@ const Ticket = (() => {
       // A first view, from what the workshop held, never replaces a full one.
       if (v && v.partial === true && state.view && state.view.partial !== true) return;
       if (v && typeof v === "object" && v.issue !== undefined) {
+        restore();
         state.view = v;
         state.said = "";
         draw();
@@ -370,23 +261,6 @@ const Ticket = (() => {
           draw();
         }
       });
-    }
-
-    function head(v) {
-      const h1 = el(
-        "h1",
-        {},
-        v.url && GITHUB.test(v.url) ? el("a", { href: v.url, rel: "noreferrer", text: "#" + v.issue }) : "#" + v.issue,
-        " ",
-        v.title,
-      );
-      const state = el("span", { class: "tk-state", "data-tone": v.state.tone, text: v.state.says });
-      // The way out to the record itself. A new tab, since the page may be in
-      // the wizard's frame and GitHub refuses to be framed.
-      const out = v.url && GITHUB.test(v.url)
-        ? el("a", { class: "tk-github", href: v.url, target: "_blank", rel: "noopener noreferrer", text: "Open on GitHub ↗" })
-        : null;
-      return el("div", { class: "tk-head" }, h1, state, out);
     }
 
     function banners(v) {
@@ -715,7 +589,7 @@ const Ticket = (() => {
     function chat(v) {
       return el(
         "section",
-        { class: "tk-pane tk-chat", "aria-label": "Your chat" },
+        { class: "tk-pane tk-chat", "data-chat": "", "aria-label": "Your chat" },
         el("div", { class: "tk-ph" }, el("h2", { text: "Your chat about #" + v.issue }), el("span", { text: "only you see this" })),
         banners(v),
         thread(v),
@@ -723,71 +597,19 @@ const Ticket = (() => {
       );
     }
 
-    function logbook(v) {
-      const list = el("ul", { class: "tk-book" });
-      for (const e of v.logbook) {
-        const who = el("span", {}, el("b", { text: e.who }), e.kind === "opened" ? " opened the issue" : "", e.kind && e.kind !== "opened" ? " " : "", e.kind && e.kind !== "opened" ? el("span", { class: "tk-kind", text: e.kind }) : "");
-        const at = e.url && GITHUB.test(e.url) ? el("a", { href: e.url, rel: "noreferrer", text: when(e.at) }) : el("span", { text: when(e.at) });
-        list.append(el("li", {}, el("div", { class: "tk-line1" }, who, at), e.html ? el("div", { class: "md tk-md" }, Swap.nodes(e.html)) : ""));
-      }
-      return el(
-        "section",
-        { class: "tk-pane tk-logbook", "aria-label": "Logbook" },
-        el("div", { class: "tk-ph" }, el("h2", { text: "Logbook" }), el("span", { text: "the record on GitHub · read only" })),
-        list,
-        el("div", { class: "tk-ro", text: "A reference: every entry is a comment on GitHub. Entries come from the chat, one press each." }),
-      );
-    }
-
-    // Where the progress line will be, while it is not known: the first
-    // view and the page before any view hold its place, so nothing moves
-    // when it comes.
-    function pendingLine() {
-      return el("section", { class: "tk-progress tk-pending", "aria-label": "Where the ticket is in the factory", "aria-busy": "true" });
-    }
-
-    // The page before its first view: the same layout, empty, and busy. A
-    // closed ticket, which the workshop does not hold, shows this until
-    // GitHub has been read.
-    function skeleton() {
-      root.setAttribute("aria-busy", "true");
-      root.replaceChildren(
-        el("div", { class: "tk-head" }, el("h1", { text: "#" + issue })),
-        pendingLine(),
-        el(
-          "div",
-          { class: "tk-grid" },
-          el("section", { class: "tk-pane tk-chat tk-pending", "aria-label": "Your chat" }, el("div", { class: "tk-ph" }, el("h2", { text: "Your chat about #" + issue }))),
-          el("section", { class: "tk-pane tk-logbook tk-pending", "aria-label": "Logbook" }, el("div", { class: "tk-ph" }, el("h2", { text: "Logbook" }))),
-        ),
-      );
-    }
-
+    // The chat, drawn again from the view; where the person was in it and
+    // what they were typing stay.
     function draw() {
       const v = state.view;
       if (!v) return;
       if (v.partial === true) root.setAttribute("aria-busy", "true");
       else root.removeAttribute("aria-busy");
-      // Keep where the person was in the chat and what they were typing.
       const old = root.querySelector(".tk-thread");
       const atEnd = !old || old.scrollTop + old.clientHeight >= old.scrollHeight - 8;
       const focused = document.activeElement && root.contains(document.activeElement) ? document.activeElement.tagName : null;
-      const switcher = el(
-        "div",
-        { class: "tk-switch", role: "tablist" },
-        ["chat", "logbook"].map((which) =>
-          el("button", {
-            type: "button",
-            role: "tab",
-            "aria-selected": String(state.show === which),
-            text: which === "chat" ? "Chat" : "Logbook (" + v.logbook.length + ")",
-            on: { click: () => { state.show = which; draw(); } },
-          }),
-        ),
-      );
-      const line = v.partial === true ? pendingLine() : progressLine(v.progress, tickets, clock(), state.statusHidden, toggleStatus);
-      root.replaceChildren(head(v), line || "", switcher, el("div", { class: "tk-grid", "data-show": state.show }, chat(v), logbook(v)));
-      placeBox(root, narrow());
+      const pane = root.querySelector("[data-chat]");
+      if (!pane) return;
+      pane.replaceWith(chat(v));
       if (state.pending) {
         for (const b of root.querySelectorAll(".tk-chat button")) {
           b.disabled = true;
@@ -796,17 +618,50 @@ const Ticket = (() => {
       }
       const now = root.querySelector(".tk-thread");
       if (now && atEnd) now.scrollTop = now.scrollHeight;
-      // A link followed inside the frame would leave its session behind, and
-      // no other page lets itself be framed: each opens in a tab of its own.
-      if (frame) {
-        for (const a of root.querySelectorAll("a")) {
-          a.target = "_blank";
-          a.rel = "noopener noreferrer";
-        }
-      }
+      framed(root.querySelector("[data-chat]"));
       if (focused === "TEXTAREA") root.querySelector(".tk-row textarea").focus();
       if (state.holding) root.querySelector(".tk-reason input").focus();
       else if (state.walking && root.querySelector(".tk-walk input")) root.querySelector(".tk-walk input").focus();
+    }
+
+    // A link followed inside the frame would leave its session behind, and
+    // no other page lets itself be framed: each opens in a tab of its own.
+    function framed(within) {
+      if (!frame || !within) return;
+      for (const a of within.querySelectorAll("a")) {
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+      }
+    }
+
+    // A part the server rendered, put in place, with the page's behaviour
+    // on it. A part from a first view never replaces one a full view drew
+    // (`Swap.part` keeps it).
+    function swap(name, html) {
+      restore();
+      const fresh = Swap.part(root, name, html);
+      if (!fresh) return;
+      retime(fresh, clock());
+      framed(fresh);
+      if (name === "progress") {
+        const detail = fresh.querySelector(".tk-detail");
+        const button = fresh.querySelector(".tk-hide");
+        if (detail && button) showStatus(detail, button, !state.statusHidden);
+        placeBox(root, narrow());
+      }
+      if (name === "logbook") {
+        const tab = root.querySelector('.tk-switch [data-show="logbook"]');
+        if (tab) tab.textContent = "Logbook (" + (Number(fresh.dataset.count) || 0) + ")";
+      }
+    }
+
+    // The switch between chat and logbook, which shows on a phone. It is
+    // the server's skeleton, never drawn again.
+    function show(which) {
+      state.show = which;
+      const grid = root.querySelector(".tk-grid");
+      if (grid) grid.dataset.show = which;
+      for (const b of root.querySelectorAll(".tk-switch [data-show]")) b.setAttribute("aria-selected", String(b.dataset.show === which));
     }
 
     // Shows or hides the box in place, so the button keeps its focus.
@@ -819,9 +674,18 @@ const Ticket = (() => {
       placeBox(root, narrow());
     }
 
+    // A failure takes the page's place; the page's nodes are kept, and the
+    // next view or part puts them back.
+    let kept = null;
     function fail(message) {
       root.removeAttribute("aria-busy");
+      if (!kept) kept = [...root.childNodes];
       root.replaceChildren(el("p", { class: "tk-error", role: "alert", text: message }));
+    }
+    function restore() {
+      if (!kept || (frame && !state.session)) return;
+      root.replaceChildren(...kept);
+      kept = null;
     }
 
     // The session ended: in the frame the wizard's page shows its sign-in,
@@ -846,8 +710,9 @@ const Ticket = (() => {
     }
 
     // Reads the ticket's stream, and opens it again when it ends. The
-    // server sends the page's JSON as `ticket` events, the first at once,
-    // and `failed` when it could not build the first. A refusal (sign in,
+    // server sends each part as HTML in an event of its name and the chat's
+    // JSON as `ticket`, the first view at once, and `failed` when it could
+    // not build the first. A refusal (sign in,
     // no such ticket) is shown and ends the following; a server or network
     // failure is tried again, slower each time.
     async function follow() {
@@ -897,12 +762,20 @@ const Ticket = (() => {
         // A line that does not read changes nothing.
         return null;
       }
-      if (name === "ticket") take(v);
+      if (PARTS.includes(name)) {
+        if (typeof v === "string" && !(frame && !state.session)) swap(name, v);
+      } else if (name === "ticket") take(v);
       else if (name === "failed" && !state.view) fail((v && v.error) || "The ticket could not be read.");
       return null;
     }
 
-    skeleton();
+    // The skeleton is the server's (ticket.html); its switch and the status
+    // box's button are the page's behaviour.
+    for (const b of root.querySelectorAll(".tk-switch [data-show]")) b.addEventListener("click", () => show(b.dataset.show));
+    root.addEventListener("click", (e) => {
+      const hide = e.target instanceof Element ? e.target.closest(".tk-hide") : null;
+      if (hide && root.contains(hide)) toggleStatus();
+    });
     if (!frame) {
       follow();
       return { state, press, say };

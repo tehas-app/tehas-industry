@@ -35,7 +35,7 @@
   }
 
   // A press greys every release button out until the page is read again,
-  // and the one pressed turns (theme.css).
+  // and the one pressed turns (theme-industry.css).
   async function press(body, button) {
     const was = [...document.querySelectorAll("button.btn")].map((b) => [b, b.disabled]);
     for (const [b] of was) b.disabled = true;

@@ -5,7 +5,7 @@
 //! Errors are this service's own words: a server's text never reaches the
 //! model or a visitor.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -15,12 +15,12 @@ use tokio::sync::Notify;
 
 use crate::config::Config;
 use crate::gate::{self, ALLOWED, Look, Seen, State};
-use factory_api::mcp::{overview, stage_of, status_repo};
+use factory_api::mcp::{overview, status_repo};
 use github_client::anonymous::Anonymous;
+use queue::ticket;
 
 const KEEP_SECS: i64 = 60;
 const STATUS: &str = "factory_status";
-const ISSUES: &str = "factory_issues";
 const CLOSED: &str = "the concierge is closed for this project";
 const UNREAD: &str = "the factory could not be read";
 
@@ -109,6 +109,27 @@ fn marked(v: Value, source: &str) -> Value {
     out.insert("source".to_owned(), json!(source));
     out.insert("untrusted".to_owned(), json!(true));
     Value::Object(out)
+}
+
+/// Where an issue stands, in the few words the workshop's ticket page uses,
+/// read from what GitHub gave: its state and its labels (`queue::ticket`).
+/// The factory's ticket lists are not read, so the two pages cannot tell a
+/// visitor different things. A stranger sees no holds and no blockers, so
+/// neither is read. A pull request has no stage.
+pub fn stage(issue: &Value) -> Option<String> {
+    if issue["pull_request"] == json!(true) {
+        return None;
+    }
+    if issue["state"] == "closed" {
+        return Some(ticket::says(&ticket::Ticket::Done));
+    }
+    let labels: BTreeSet<&str> = issue["labels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    Some(ticket::says(&ticket::read(&labels, &[], None)))
 }
 
 impl Live {
@@ -250,21 +271,6 @@ impl Live {
         }
     }
 
-    /// `factory_issues`, kept as a result is: it is the same for every number,
-    /// so a run of lookups costs the factory one fetch.
-    async fn stages(&self, factory: &str, site: &Site) -> Result<Value, String> {
-        if let Some(v) = self.kept(factory, ISSUES) {
-            return Ok(v);
-        }
-        let issues = site
-            .client
-            .call(ISSUES, json!({}))
-            .await
-            .map_err(|_| UNREAD.to_owned())?;
-        self.keep(factory, ISSUES, &issues);
-        Ok(issues)
-    }
-
     fn kept(&self, factory: &str, what: &str) -> Option<Value> {
         locked(&self.kept).get(factory, what, web_kit::now())
     }
@@ -304,10 +310,9 @@ impl Facts for Live {
         }
         let mut found = self.github.issue(&site.repo, number).await?;
         if found["exists"] == json!(true) {
-            let issues = self.stages(factory, site).await?;
-            found["stage"] = json!(stage_of(&issues, number));
+            found["stage"] = json!(stage(&found));
         }
-        let v = marked(found, "github and factory_issues");
+        let v = marked(found, "github");
         self.keep(factory, &what, &v);
         Ok(v)
     }
