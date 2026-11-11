@@ -2,9 +2,8 @@
 //! `host/docs/mcp-server.md` gives them.
 
 use factory_api::mcp::{
-    self, Event, Events, HEALTH_STALE_SECONDS, OVERVIEW, Planning, STAGES, Session, SessionLines,
-    Sessions, Status, StatusLines, Stopped, UNKNOWN_STAGE, count, overview, stage_of,
-    status_of_health, status_repo,
+    self, Event, Events, HEALTH_STALE_SECONDS, OVERVIEW, Planning, Session, SessionLines, Sessions,
+    Status, StatusLines, Stopped, count, overview, status_of_health, status_repo,
 };
 use serde_json::json;
 
@@ -302,24 +301,6 @@ fn an_event_reads_what_it_can() {
     assert_eq!(Event::of(&json!("x")), Event::default());
 }
 
-// Copied from tehas, console/mcp/src/tools.rs: `STAGES`, which names the
-// lists `factory_issues` gives. A stage tehas adds reads as "unknown" here
-// until this list and the test change with it.
-#[test]
-fn stages_are_the_ones_tehas_lists() {
-    assert_eq!(
-        STAGES,
-        [
-            "queued",
-            "planning",
-            "running",
-            "awaiting",
-            "stopped",
-            "completed"
-        ]
-    );
-}
-
 // Copied from tehas, console/mcp/src/tools.rs: keys `status()` gives for
 // `factory_status`. Only these go on to a visitor; a key tehas adds stays out
 // until someone decides on it here.
@@ -360,22 +341,4 @@ fn overview_keeps_only_the_chosen_keys_as_given() {
         json!({"paused": true, "queue": {"building": 1}, "repo": "acme/web"})
     );
     assert!(overview(&json!([1, 2])).is_empty());
-}
-
-#[test]
-fn stage_of_finds_rows_planning_numbers_and_unknown_stages() {
-    let issues = json!({
-        "queued": [{"number": 1}],
-        "planning": {"issues": [2]},
-        "running": [{"number": 3}],
-        "completed": [{"number": 4}],
-        "merging": [{"number": 8}],
-    });
-    assert_eq!(stage_of(&issues, 1), Some("queued"));
-    assert_eq!(stage_of(&issues, 2), Some("planning"));
-    assert_eq!(stage_of(&issues, 3), Some("running"));
-    assert_eq!(stage_of(&issues, 4), Some("completed"));
-    assert_eq!(stage_of(&issues, 8), Some(UNKNOWN_STAGE));
-    assert_eq!(stage_of(&issues, 7), None);
-    assert_eq!(stage_of(&json!("x"), 1), None);
 }
