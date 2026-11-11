@@ -10,8 +10,9 @@
 //! holds no credential: [`anonymous::Anonymous`] reads GitHub through it alone,
 //! as a stranger does (the concierge, and the ticket wizard's reads).
 //! [`download`] is the one path that follows a redirect, for the files
-//! GitHub keeps in its storage, and [`releases`] reads and downloads a
-//! repository's releases with it.
+//! GitHub keeps in its storage, [`releases`] reads and downloads a
+//! repository's releases with it, and [`repo`] reads one repository and
+//! downloads its tarball.
 
 use std::fmt;
 use std::sync::Mutex;
@@ -30,6 +31,7 @@ use serde_json::{Value, json};
 pub mod anonymous;
 pub mod download;
 pub mod releases;
+pub mod repo;
 
 /// GitHub's API root.
 pub const API: &str = "https://api.github.com";

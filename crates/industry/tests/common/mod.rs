@@ -200,6 +200,23 @@ impl GitHub {
         );
     }
 
+    /// `repo`'s tarball at `commit`, `body`, redirected to the fake storage
+    /// as GitHub's is.
+    pub fn tarball(&self, repo: &str, commit: &str, body: &str) {
+        let mut answers = self.answers.lock().unwrap();
+        answers.insert(
+            format!("GET /repos/{repo}/tarball/{commit}"),
+            fake_http::Answer::new(302, "").with_header(
+                "location",
+                &format!("{}/tarball/{repo}/{commit}", self.storage.url),
+            ),
+        );
+        answers.insert(
+            format!("STORAGE /tarball/{repo}/{commit}"),
+            fake_http::Answer::new(200, body),
+        );
+    }
+
     pub fn url(&self) -> String {
         self.fake.url.clone()
     }

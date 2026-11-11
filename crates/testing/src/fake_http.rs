@@ -17,7 +17,7 @@ use serde_json::Value;
 #[derive(Clone)]
 pub struct Answer {
     pub status: u16,
-    pub body: String,
+    pub body: Vec<u8>,
     pub headers: Vec<(String, String)>,
 }
 
@@ -26,7 +26,16 @@ impl Answer {
     pub fn new(status: u16, body: impl Into<String>) -> Answer {
         Answer {
             status,
-            body: body.into(),
+            body: body.into().into_bytes(),
+            headers: Vec::new(),
+        }
+    }
+
+    /// `status` with `body` as it is, such as a tarball.
+    pub fn bytes(status: u16, body: Vec<u8>) -> Answer {
+        Answer {
+            status,
+            body,
             headers: Vec::new(),
         }
     }
@@ -88,7 +97,7 @@ impl Fake {
             path.to_owned(),
             Answer {
                 status,
-                body: body.to_owned(),
+                body: body.as_bytes().to_vec(),
                 headers,
             },
         );
