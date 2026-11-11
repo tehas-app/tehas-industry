@@ -9,6 +9,9 @@
 //! way lives here. [`Http`] is the transport under the App's [`Client`], and
 //! holds no credential: [`anonymous::Anonymous`] reads GitHub through it alone,
 //! as a stranger does (the concierge, and the ticket wizard's reads).
+//! [`download`] is the one path that follows a redirect, for the files
+//! GitHub keeps in its storage, and [`releases`] reads and downloads a
+//! repository's releases with it.
 
 use std::fmt;
 use std::sync::Mutex;
@@ -25,6 +28,8 @@ use hyper_util::rt::TokioExecutor;
 use serde_json::{Value, json};
 
 pub mod anonymous;
+pub mod download;
+pub mod releases;
 
 /// GitHub's API root.
 pub const API: &str = "https://api.github.com";
@@ -88,8 +93,9 @@ pub enum Failure {
 
 /// The one HTTPS setup every request to GitHub goes through: TLS with the
 /// web's roots, no redirect followed (so a request reaches the one host it
-/// was built for), and every answer bounded in time and size. It holds no
-/// credential; a request carries whatever its caller put on it.
+/// was built for; only [`Http::download`] follows one), and every answer
+/// bounded in time and size. It holds no credential; a request carries
+/// whatever its caller put on it.
 pub struct Http {
     http: hyper_util::client::legacy::Client<web_kit::Https, Full<Bytes>>,
     agent: &'static str,
