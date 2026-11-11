@@ -27,7 +27,7 @@ pub const RECORDS_MAX: u64 = 50;
 
 /// The label of what is left to a person, the same one the millwright's
 /// checks put on an issue it cannot decide (`millwright::pulls::STOP_LABEL`).
-pub const STOP_LABEL: &str = "needs-human-attention";
+pub use queue::ticket::label::NEEDS_PERSON as STOP_LABEL;
 
 /// The kinds a decision may be filtered by: the words of
 /// `millwright::marker::Action`, the only action vocabulary the index holds.
@@ -287,31 +287,6 @@ pub fn has_label(labels: &str, label: &str) -> bool {
 /// The most comments read for one ticket, oldest first.
 pub const fn comments_max() -> usize {
     COMMENTS_MAX
-}
-
-/// How a ticket ended, in the index's words, from the columns of its
-/// `tickets` table. The same reading as `millwright::tickets`' own, kept here
-/// because this crate does not depend on it.
-pub fn resolution(
-    pull: bool,
-    state: &str,
-    reason: Option<&str>,
-    merged: bool,
-    labels: &str,
-) -> String {
-    match (pull, state) {
-        (true, _) if merged => "merged",
-        (true, "closed") => "closed without merging",
-        (false, "closed") if has_label(labels, "tehas:shipped") => {
-            "shipped: a merged pull request closed it"
-        }
-        (false, "closed") if reason == Some("not_planned") => "closed as not planned",
-        (false, "closed") => "closed",
-        (_, _) if has_label(labels, STOP_LABEL) => "open, parked",
-        (true, _) if has_label(labels, "tehas:awaiting-merge") => "open, awaiting merge",
-        _ => "open",
-    }
-    .to_owned()
 }
 
 /// A record whose `then` comes from a park by `bot` after the decision, or

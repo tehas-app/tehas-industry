@@ -1,8 +1,10 @@
 //! `industry-millwright`: the millwright skill's verbs that hold logic, for
-//! its scripts. `overlap` reads GitHub through `gh` as `gh` is logged in.
-//! `takeover` reads a factory's kept workspace over SSH and works beside the
-//! local checkout. `stuck` and `titles` read a factory's pull requests through
-//! `gh` too, and `titles` writes their titles. `stale` reads the stopped
+//! its scripts. The verbs reach GitHub's API over HTTPS as `gh` is logged
+//! in: `gh auth token` gives the token, and `MW_GITHUB_API` may point them at
+//! a test's fake. `overlap` reads an issue's line. `takeover` reads a
+//! factory's kept workspace over SSH and works beside the local checkout.
+//! `stuck` and `titles` read a factory's pull requests, and `titles` writes
+//! their titles. `stale` reads the stopped
 //! issues and the factory's pull requests nobody has touched for some hours.
 //! `merges` reads the factory's pull requests waiting for a person and those
 //! GitHub says it merged within some hours, for "Stop feeding when the line
@@ -12,9 +14,10 @@
 //! and GitHub, and keeps its own record file, for one approval digest a pass.
 //! `file-issue` files findings in the backlog and reads it, for
 //! `scripts/file-issue`. `release` reads and edits a release's tracking
-//! issue through `gh`, for `scripts/release`.
+//! issue, for `scripts/release`.
 //! `mem` is the millwright's memory, every verb of `mw-mem`, run by that
-//! script as a shim.
+//! script as a shim. `industry` is the industry sweep of `scripts/industry`,
+//! and `pseudonym` is `scripts/pseudonym`.
 
 use std::io::Read;
 use std::process::ExitCode;
@@ -27,11 +30,14 @@ use millwright::hold;
 use millwright::mem;
 use millwright::merge;
 use millwright::overlap;
+use millwright::pseudonym;
 use millwright::pulls::{self, Titles};
 use millwright::release;
 use millwright::reserved;
 use millwright::stale;
+use millwright::sweep;
 use millwright::takeover::{self, Request, Ssh};
+use web_kit::now;
 
 const USAGE: &str = "usage: industry-millwright factory <verb> [args]
        industry-millwright overlap --repo OWNER/NAME <issue>
@@ -46,6 +52,8 @@ const USAGE: &str = "usage: industry-millwright factory <verb> [args]
        industry-millwright reserved list|is|add|drop|why [args]
        industry-millwright file-issue <verb> [args]
        industry-millwright release --repo OWNER/NAME --mw-mem PATH <verb> <tracker> [args]
+       industry-millwright industry status [industry]
+       industry-millwright pseudonym <name...> | list
   factory  one verb of the millwright's adapter against the factory
            scripts/factory loaded the settings of; `factory` alone prints
            its verbs, their lines and their exits
@@ -160,14 +168,23 @@ const USAGE: &str = "usage: industry-millwright factory <verb> [args]
            settings first: search, new, comment and visibility on the
            backlog (MW_BACKLOG, MW_COMPONENTS, MW_REPO, MW_FACTORY,
            MW_INDUSTRY). Its usage is the script's.
-  exit: 0 done, 1 gh failed, 3 an open backlog issue has the title, 64 bad
+  exit: 0 done, 1 GitHub failed, 3 an open backlog issue has the title, 64 bad
         usage, 65 the body looks like it holds a token, 78 a setting missing
         or malformed, or the backlog is one of the components' repositories
   release  the release tracked in one issue, as scripts/release documents
            it: show, take, drop, tick and shipped. take, drop and shipped
            log what they did through `PATH act`, the mw-mem script.
   exit: 0 done (show: can be tagged), 1 show: parts still open, or a GitHub
-        call failed, 64 bad argument or a refused take";
+        call failed, 64 bad argument or a refused take
+  industry  the industry sweep, as scripts/industry documents it: one line
+           per factory of the industry, its reasons for a pass and why.
+           MW_SCRIPTS_DIR names the skill's scripts folder, whose mw-env.sh
+           loads each factory's settings.
+  exit: 0 read a factory, 1 read none, 64 bad usage, 78 a setting missing
+        or malformed, or a settings file that does not load
+  pseudonym  scripts/pseudonym: a stable private pseudonym for a real name,
+           and the table of them.
+  exit: 0 printed, 64 no name given, 78 the salt or table cannot be made";
 
 /// A verb on one issue of one repository.
 struct OneIssue {
@@ -421,6 +438,14 @@ fn dispatch(args: &[String], stdin: Option<String>) -> ExitCode {
             return ExitCode::from(reserved::run(rest, &|k| std::env::var(k).ok(), &held_line));
         }
         Some(("file-issue", rest)) => return file_issue_verb(rest),
+        Some(("industry", rest)) => {
+            let env = std::env::vars().collect();
+            return ExitCode::from(sweep::run(rest, &env, &held_line));
+        }
+        Some(("pseudonym", rest)) => {
+            let places = pseudonym::Places::read(|k| std::env::var(k).ok());
+            return ExitCode::from(pseudonym::run(rest, &places));
+        }
         _ => {}
     }
     match parse(args) {
@@ -563,13 +588,6 @@ fn release_verb(r: &Release) -> ExitCode {
     ExitCode::from(release::run(&r.args, &gh, &MwMem(r.mem.clone()), &mut io))
 }
 
-fn now() -> i64 {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    i64::try_from(secs).unwrap_or(i64::MAX)
-}
-
 fn stale_verb(s: &Stale) -> ExitCode {
     // A malformed setting stops the verb before it reads anything (rule 2).
     let hours = match stale::hours(&s.hours) {
@@ -684,10 +702,7 @@ fn write_record(path: &std::path::Path, text: &str) -> Result<(), String> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".new");
-    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    settings::write_atomic(path, text.as_bytes(), 0o666).map_err(|e| e.to_string())
 }
 
 fn titles_verb(f: &Factory, stdin: Option<String>) -> ExitCode {

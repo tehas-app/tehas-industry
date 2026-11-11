@@ -3,7 +3,6 @@
 //! name. What only a person can give (the deploy key added on GitHub, a
 //! token) it asks for, or, on a preseeded run, lists as what it waits for.
 
-use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 
@@ -302,15 +301,13 @@ fn network<R: Runner>(
     Ok(())
 }
 
-/// A gateway or MCP key: 40 letters and digits from the kernel's random
+/// A gateway or MCP key: 40 letters and digits from the system's random
 /// source, so it is one tehas takes in `TEHAS_MCP_KEYS` too.
 pub fn new_key() -> Result<String, String> {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    let mut random = std::fs::File::open("/dev/urandom").map_err(|e| e.to_string())?;
     let mut key = String::new();
-    let mut buf = [0u8; 64];
     while key.len() < 40 {
-        random.read_exact(&mut buf).map_err(|e| e.to_string())?;
+        let buf = web_kit::random::<64>()?;
         // 248 is the largest multiple of 62 below 256: no letter is likelier.
         key.extend(
             buf.iter()

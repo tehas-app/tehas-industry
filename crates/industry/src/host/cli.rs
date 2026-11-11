@@ -63,7 +63,9 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   whether it reaches every repository the settings name
   developer key   a new gateway key for a [[developer]] of the settings,
                   printed once on stdout; the old one stops working
-  settings check  load the settings as the loop would, and say what is wrong
+  settings check  load the settings as the loop would, and say what is wrong;
+                  a factory whose tag is older than the lowest tehas
+                  release industry supports is refused
   version         the release this program is, as vX.Y.Z
   fleet           industry-fleet's host side, run as industry: unlock voids
                   the rollout's ticket so a running rollout stops before its
@@ -551,8 +553,7 @@ fn github(args: &[String]) -> Option<ExitCode> {
         return code(78);
     }
     if sub == "check" {
-        return match github_setup::check(&r, &s, &dir, &a.settings_url, &secrets, github_app::now())
-        {
+        return match github_setup::check(&r, &s, &dir, &a.settings_url, &secrets) {
             Ok(report) => {
                 report.lines.iter().for_each(|l| say(l));
                 code(if report.ok() { 0 } else { 1 })
@@ -628,6 +629,11 @@ fn check_settings(args: &[String]) -> Option<ExitCode> {
     match settings::load(Path::new(dir)) {
         Ok(s) => {
             s.notes.iter().for_each(|n| say(n));
+            let unsupported = crate::lifecycle::unsupported(&s);
+            if !unsupported.is_empty() {
+                unsupported.iter().for_each(|p| say(p));
+                return code(78);
+            }
             say("the settings are good");
             code(0)
         }

@@ -7,27 +7,12 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use testing::TestDir;
 use workshop::leftovers::{self, MARK_ENV};
 use workshop::shell::{self, BOUND_ENV, PiShell};
 
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "workshop-shell-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
+fn dir() -> TestDir {
+    TestDir::new("workshop-shell")
 }
 
 /// A mark no other test's process carries.
@@ -128,7 +113,7 @@ fn a_command_that_never_returns_is_killed_with_all_it_started_at_the_bound() {
 #[test]
 fn a_bad_bound_runs_nothing() {
     let d = dir();
-    let touched = d.0.join("ran");
+    let touched = d.path().join("ran");
     let mark = unique_mark("bad-bound");
     let out = shell_command(&format!("touch {}", touched.display()), Some("1h"), &mark)
         .process_group(0)
@@ -142,7 +127,7 @@ fn a_bad_bound_runs_nothing() {
 #[test]
 fn a_shell_in_its_callers_group_runs_nothing() {
     let d = dir();
-    let touched = d.0.join("ran");
+    let touched = d.path().join("ran");
     let mark = unique_mark("no-group");
     // Killing its group would kill this test.
     let out = shell_command(&format!("touch {}", touched.display()), None, &mark)
@@ -156,7 +141,7 @@ fn a_shell_in_its_callers_group_runs_nothing() {
 #[test]
 fn pi_settings_name_the_shell_and_keep_the_rest() {
     let d = dir();
-    let settings = d.0.join("agent/settings.json");
+    let settings = d.path().join("agent/settings.json");
     let shell = PiShell {
         settings: settings.clone(),
         program: PathBuf::from("/usr/local/bin/industry-workshop"),
@@ -175,7 +160,7 @@ fn pi_settings_name_the_shell_and_keep_the_rest() {
 #[test]
 fn pi_settings_that_are_not_an_object_are_refused_and_left() {
     let d = dir();
-    let settings = d.0.join("settings.json");
+    let settings = d.path().join("settings.json");
     let shell = PiShell {
         settings: settings.clone(),
         program: PathBuf::from("/usr/local/bin/industry-workshop"),

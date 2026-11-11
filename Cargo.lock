@@ -3,6 +3,12 @@
 version = 4
 
 [[package]]
+name = "adler2"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -130,19 +136,22 @@ name = "concierge"
 version = "0.1.0"
 dependencies = [
  "bytes",
- "comrak",
+ "factory-api",
+ "github-client",
  "http-body-util",
  "hyper",
- "hyper-rustls",
  "hyper-util",
  "mcp",
+ "model-client",
  "ring",
  "rusqlite",
  "serde",
  "serde_json",
  "settings",
  "testing",
+ "ticket-text",
  "tokio",
+ "web-kit",
 ]
 
 [[package]]
@@ -292,15 +301,12 @@ dependencies = [
 name = "engineer"
 version = "0.1.0"
 dependencies = [
- "base64",
- "bytes",
  "chrono",
+ "factory-api",
  "github-app",
- "http-body-util",
- "hyper",
- "hyper-rustls",
- "hyper-util",
+ "github-client",
  "mcp",
+ "model-client",
  "queue",
  "rubrics",
  "rusqlite",
@@ -309,7 +315,7 @@ dependencies = [
  "settings",
  "testing",
  "tokio",
- "workshop",
+ "web-kit",
 ]
 
 [[package]]
@@ -356,6 +362,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
+name = "filetime"
+version = "0.2.29"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c287a33c7f0a620c38e641e7f60827713987b3c0f26e8ddc9462cc69cf75759"
+dependencies = [
+ "cfg-if",
+ "libc",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -367,6 +383,8 @@ version = "1.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
 dependencies = [
+ "crc32fast",
+ "miniz_oxide",
  "zlib-rs",
 ]
 
@@ -375,13 +393,13 @@ name = "fleet"
 version = "0.1.0"
 dependencies = [
  "factory-api",
- "front",
  "industry",
  "regex",
  "ring",
  "serde_json",
  "settings",
  "testing",
+ "web-kit",
 ]
 
 [[package]]
@@ -395,21 +413,6 @@ name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
-
-[[package]]
-name = "front"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "http-body-util",
- "hyper",
- "hyper-rustls",
- "hyper-util",
- "ring",
- "serde_json",
- "settings",
- "tokio",
-]
 
 [[package]]
 name = "futures-channel"
@@ -454,7 +457,6 @@ dependencies = [
  "http-body",
  "http-body-util",
  "hyper",
- "hyper-rustls",
  "hyper-util",
  "serde",
  "serde_json",
@@ -463,6 +465,7 @@ dependencies = [
  "testing",
  "tokio",
  "toml",
+ "web-kit",
 ]
 
 [[package]]
@@ -506,6 +509,21 @@ dependencies = [
  "base64",
  "ring",
  "serde_json",
+]
+
+[[package]]
+name = "github-client"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "github-app",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde_json",
+ "testing",
+ "tokio",
+ "web-kit",
 ]
 
 [[package]]
@@ -670,7 +688,7 @@ dependencies = [
 
 [[package]]
 name = "industry"
-version = "0.20.6"
+version = "0.21.0"
 dependencies = [
  "base64",
  "chrono",
@@ -683,6 +701,7 @@ dependencies = [
  "futures-util",
  "gateway",
  "github-app",
+ "github-client",
  "millwright",
  "minisign-verify",
  "patrol",
@@ -698,6 +717,8 @@ dependencies = [
  "tokio",
  "toml",
  "toml_edit",
+ "web-kit",
+ "wire",
  "wizard",
 ]
 
@@ -747,10 +768,12 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "chrono",
+ "factory-api",
  "http-body-util",
  "hyper",
  "hyper-rustls",
  "hyper-util",
+ "queue",
  "rusqlite",
  "serde_json",
  "settings",
@@ -758,6 +781,7 @@ dependencies = [
  "testing",
  "tokio",
  "tower-service",
+ "web-kit",
 ]
 
 [[package]]
@@ -770,13 +794,10 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 name = "millwright"
 version = "0.1.0"
 dependencies = [
- "bytes",
  "chrono",
  "factory-api",
- "http-body-util",
- "hyper",
- "hyper-rustls",
- "hyper-util",
+ "github-client",
+ "model-client",
  "queue",
  "regex",
  "rubrics",
@@ -784,8 +805,10 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "sha2",
  "testing",
  "tokio",
+ "web-kit",
 ]
 
 [[package]]
@@ -793,6 +816,16 @@ name = "minisign-verify"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "22f9645cb765ea72b8111f36c522475d2daa0d22c957a9826437e97534bc4e9e"
+
+[[package]]
+name = "miniz_oxide"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
+dependencies = [
+ "adler2",
+ "simd-adler32",
+]
 
 [[package]]
 name = "mio"
@@ -803,6 +836,20 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "model-client"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde_json",
+ "testing",
+ "tokio",
+ "web-kit",
 ]
 
 [[package]]
@@ -840,7 +887,6 @@ dependencies = [
  "chrono",
  "http-body-util",
  "hyper",
- "hyper-rustls",
  "hyper-util",
  "rusqlite",
  "serde",
@@ -850,6 +896,7 @@ dependencies = [
  "testing",
  "tokio",
  "toml",
+ "web-kit",
  "zip",
 ]
 
@@ -934,6 +981,7 @@ dependencies = [
  "chrono",
  "serde",
  "serde_json",
+ "testing",
 ]
 
 [[package]]
@@ -1103,6 +1151,7 @@ dependencies = [
  "decision",
  "serde",
  "serde_json",
+ "testing",
  "toml",
 ]
 
@@ -1216,8 +1265,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "tar"
+version = "0.4.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
+dependencies = [
+ "filetime",
+ "libc",
+]
+
+[[package]]
 name = "testing"
 version = "0.1.0"
+dependencies = [
+ "base64",
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "thiserror"
@@ -1237,6 +1305,13 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
+]
+
+[[package]]
+name = "ticket-text"
+version = "0.1.0"
+dependencies = [
+ "comrak",
 ]
 
 [[package]]
@@ -1472,6 +1547,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "web-kit"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "ring",
+ "serde_json",
+ "testing",
+]
+
+[[package]]
 name = "webpki-roots"
 version = "1.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1631,21 +1720,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "wire"
+version = "0.1.0"
+dependencies = [
+ "factory-api",
+ "queue",
+ "serde",
+]
+
+[[package]]
 name = "wizard"
 version = "0.1.0"
 dependencies = [
  "bytes",
- "concierge",
  "github-app",
+ "github-client",
  "http-body-util",
  "hyper",
- "hyper-rustls",
  "hyper-util",
+ "model-client",
  "rusqlite",
  "serde",
  "serde_json",
  "settings",
+ "testing",
+ "ticket-text",
  "tokio",
+ "web-kit",
 ]
 
 [[package]]
@@ -1655,15 +1756,15 @@ dependencies = [
  "base64",
  "bytes",
  "chrono",
- "concierge",
  "factory-api",
  "github-app",
+ "github-client",
  "http-body-util",
  "hyper",
- "hyper-rustls",
  "hyper-util",
  "mcp",
  "millwright",
+ "model-client",
  "queue",
  "rusqlite",
  "serde",
@@ -1672,6 +1773,19 @@ dependencies = [
  "sha2",
  "testing",
  "tokio",
+ "web-kit",
+ "wire",
+]
+
+[[package]]
+name = "xtask"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "minisign-verify",
+ "sha2",
+ "tar",
+ "testing",
 ]
 
 [[package]]

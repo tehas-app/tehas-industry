@@ -8,34 +8,18 @@
 //! written.
 
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use testing::write_exe;
+use testing::{TestDir, write_exe};
 
 const THREADS: usize = 32;
 const ROUNDS: usize = 200;
 
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    static N: AtomicU64 = AtomicU64::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "industry-testing-write-exe-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
+fn dir() -> TestDir {
+    TestDir::new("industry-testing-write-exe")
 }
 
 /// Keep the process busy forking, so a fork can land between any write and
@@ -68,7 +52,7 @@ fn a_script_written_and_run_under_forking_threads_always_starts() {
     };
 
     for round in 0..ROUNDS {
-        let path = d.0.join(format!("script-{round}"));
+        let path = d.path().join(format!("script-{round}"));
         write_exe(&path, "#!/bin/sh\nexit 0\n");
         let out = Command::new(&path)
             .stdin(Stdio::null())
@@ -79,7 +63,7 @@ fn a_script_written_and_run_under_forking_threads_always_starts() {
         let mode = mode(&path);
         assert_eq!(mode, 0o755, "round {round}: {mode:o}");
         // And the temporary file left nothing behind.
-        let staged = staged_beside(&d.0);
+        let staged = staged_beside(d.path());
         assert!(staged.is_empty(), "round {round}: {staged:?}");
     }
 
@@ -90,7 +74,7 @@ fn a_script_written_and_run_under_forking_threads_always_starts() {
 #[test]
 fn a_body_that_holds_a_secret_is_private_until_it_lands() {
     let d = dir();
-    let path = d.0.join("gh");
+    let path = d.path().join("gh");
     write_exe(&path, "#!/bin/sh\necho SECRET\n");
     assert_eq!(mode(&path), 0o755);
     assert_eq!(
@@ -110,7 +94,7 @@ fn a_body_that_holds_a_secret_is_private_until_it_lands() {
 #[test]
 fn it_makes_the_directory_it_writes_into() {
     let d = dir();
-    let path = d.0.join("deep/nested/bin/tehas");
+    let path = d.path().join("deep/nested/bin/tehas");
     write_exe(&path, "#!/bin/sh\nexit 0\n");
     assert_eq!(mode(&path), 0o755);
     assert!(Command::new(&path).status().unwrap().success());
@@ -119,17 +103,17 @@ fn it_makes_the_directory_it_writes_into() {
 #[test]
 fn the_staging_file_is_named_for_its_target_and_gone_afterwards() {
     let d = dir();
-    let path = d.0.join("ssh");
+    let path = d.path().join("ssh");
     write_exe(&path, "#!/bin/sh\nexit 0\n");
-    write_exe(&d.0.join("ssh.backup"), "#!/bin/sh\nexit 0\n");
+    write_exe(&d.path().join("ssh.backup"), "#!/bin/sh\nexit 0\n");
     // Two targets of the same name in different directories do not collide.
-    let other = d.0.join("bin/ssh");
+    let other = d.path().join("bin/ssh");
     write_exe(&other, "#!/bin/sh\nexit 0\n");
     assert!(other.is_file());
     assert!(path.is_file());
-    assert!(d.0.join("ssh.backup").is_file());
-    assert!(staged_beside(&d.0).is_empty());
-    assert!(staged_beside(&d.0.join("bin")).is_empty());
+    assert!(d.path().join("ssh.backup").is_file());
+    assert!(staged_beside(d.path()).is_empty());
+    assert!(staged_beside(&d.path().join("bin")).is_empty());
 }
 
 #[test]
@@ -140,7 +124,7 @@ fn nothing_of_this_process_holds_a_written_script_open_for_writing() {
     // closes, which is why this is a check on the helper and not its proof:
     // what it proves is that the helper never opens the target at all.
     let d = dir();
-    let path = d.0.join("held");
+    let path = d.path().join("held");
     for _ in 0..50 {
         write_exe(&path, "#!/bin/sh\nexit 0\n");
         let open = open_writers(&path);

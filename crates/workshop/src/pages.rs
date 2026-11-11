@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use bytes::Bytes;
-use serde_json::Value;
+use wire::status::{Factory, Pool, Snapshot};
 
 const CHAT_HTML: &str = include_str!("../assets/chat.html");
 const LANDING_HTML: &str = include_str!("../assets/landing.html");
@@ -175,6 +175,14 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
             "text/javascript; charset=utf-8",
             include_bytes!("../assets/markdown.js"),
         ),
+        "/kit.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../assets/kit.js"),
+        ),
+        "/stream.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../assets/stream.js"),
+        ),
         "/ticket.css" => (CSS, include_bytes!("../assets/ticket.css")),
         "/milestones.js" => (
             "text/javascript; charset=utf-8",
@@ -186,26 +194,29 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
         ),
         "/chat.css" => (CSS, include_bytes!("../assets/chat.css")),
         "/theme.css" => (CSS, include_bytes!("../assets/theme.css")),
-        "/favicon.svg" => ("image/svg+xml", include_bytes!("../assets/favicon.svg")),
+        "/favicon.svg" => (
+            "image/svg+xml",
+            include_bytes!("../../../vendor/tehas/host/fun/favicon.svg"),
+        ),
         "/fonts/IBMPlexSans-400.woff2" => (
             FONT,
-            include_bytes!("../assets/fonts/IBMPlexSans-400.woff2"),
+            include_bytes!("../../../vendor/tehas/host/fun/IBMPlexSans-400.woff2"),
         ),
         "/fonts/IBMPlexSans-500.woff2" => (
             FONT,
-            include_bytes!("../assets/fonts/IBMPlexSans-500.woff2"),
+            include_bytes!("../../../vendor/tehas/host/fun/IBMPlexSans-500.woff2"),
         ),
         "/fonts/IBMPlexSans-600.woff2" => (
             FONT,
-            include_bytes!("../assets/fonts/IBMPlexSans-600.woff2"),
+            include_bytes!("../../../vendor/tehas/host/fun/IBMPlexSans-600.woff2"),
         ),
         "/fonts/IBMPlexMono-400.woff2" => (
             FONT,
-            include_bytes!("../assets/fonts/IBMPlexMono-400.woff2"),
+            include_bytes!("../../../vendor/tehas/host/fun/IBMPlexMono-400.woff2"),
         ),
         "/fonts/IBMPlex-OFL.txt" => (
             "text/plain; charset=utf-8",
-            include_bytes!("../assets/fonts/IBMPlex-OFL.txt"),
+            include_bytes!("../../../vendor/tehas/host/fun/IBMPlex-OFL.txt"),
         ),
         _ => return None,
     })
@@ -225,7 +236,13 @@ pub fn host_asset(path: &str) -> Option<(&'static str, Bytes)> {
     }
     let shown = matches!(
         own,
-        "/chat.css" | "/ticket.css" | "/ticket.js" | "/markdown.js" | "/favicon.svg"
+        "/chat.css"
+            | "/ticket.css"
+            | "/ticket.js"
+            | "/kit.js"
+            | "/markdown.js"
+            | "/stream.js"
+            | "/favicon.svg"
     ) || own.starts_with("/fonts/");
     if !shown {
         return None;
@@ -234,24 +251,7 @@ pub fn host_asset(path: &str) -> Option<(&'static str, Bytes)> {
 }
 
 /// `s` as HTML text, safe in an element and in a quoted attribute.
-pub fn escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
-    v[key].as_str()
-}
+pub use web_kit::escape;
 
 /// A moment as a `<time>`, with how long ago it was: the one rendering the
 /// activity rows and the achievements cards share, so a page cannot hold two
@@ -360,13 +360,9 @@ pub(crate) fn cut_to_words(words: &[&str], limit: usize, ellipsis: bool) -> (Str
     (out, true)
 }
 
-fn number(v: &Value, key: &str) -> Option<u64> {
-    v[key].as_u64()
-}
-
 /// One factory's allowance and why, as `industry status` words it.
-fn allowance(f: &Value) -> String {
-    let decided = match (number(f, "cycles"), f["plan"].as_bool(), text(f, "why")) {
+fn allowance(f: &Factory) -> String {
+    let decided = match (f.cycles, f.plan, f.why.as_deref()) {
         (Some(c), Some(plan), Some(why)) => format!(
             "{c} {}, plan {}: {}",
             if c == 1 { "cycle" } else { "cycles" },
@@ -375,11 +371,11 @@ fn allowance(f: &Value) -> String {
         ),
         _ => "<span class=\"quiet\">not decided yet</span>".to_owned(),
     };
-    if f["stuck"].as_bool() == Some(true) {
+    if f.stuck {
         return format!("{decided} {}", stuck(f));
     }
-    match number(f, "held") {
-        Some(held) if held > 0 => format!("{decided} (held {held} s)"),
+    match f.held {
+        held if held > 0 => format!("{decided} (held {held} s)"),
         _ => decided,
     }
 }
@@ -387,14 +383,9 @@ fn allowance(f: &Value) -> String {
 /// A stuck factory: room, issues in line, and nothing started. Not held,
 /// whatever its held clock kept. Its blockers when its tehas says them, and
 /// where to find them when it does not.
-fn stuck(f: &Value) -> String {
-    let secs = number(f, "stuck_for").unwrap_or(0);
-    let blockers: Vec<&str> = f["blockers"]
-        .as_array()
-        .map_or(&[][..], Vec::as_slice)
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
+fn stuck(f: &Factory) -> String {
+    let secs = f.stuck_for;
+    let blockers = &f.blockers;
     let list = if blockers.is_empty() {
         "<span class=\"quiet\">its tehas does not say what each issue waits on: \
          <code>tehas dispatch --dry-run</code> does</span>"
@@ -411,16 +402,16 @@ fn stuck(f: &Value) -> String {
     )
 }
 
-fn factory_row(f: &Value, known: &Known, chat: &[String], domain: Option<&str>) -> String {
-    let name = text(f, "name").unwrap_or("");
+fn factory_row(f: &Factory, known: &Known, chat: &[String], domain: Option<&str>) -> String {
+    let name = f.name.as_str();
     let e = escape(name);
     // The tag is what the loop enforces. A machine that reports another one
     // is drift, and says so beside it.
-    let tag = match text(f, "tag") {
-        None => "<span class=\"quiet\">unknown</span>".to_owned(),
-        Some(t) => {
+    let tag = match f.tag.as_str() {
+        "" => "<span class=\"quiet\">unknown</span>".to_owned(),
+        t => {
             let at = format!("<span class=\"tag\">{}</span>", escape(t));
-            match text(f, "installed") {
+            match f.installed.as_deref() {
                 Some(runs) if runs != t => {
                     format!("{at}<span class=\"problem\">at {}</span>", escape(runs))
                 }
@@ -428,7 +419,7 @@ fn factory_row(f: &Value, known: &Known, chat: &[String], domain: Option<&str>) 
             }
         }
     };
-    let problem = text(f, "problem").map_or_else(String::new, |p| {
+    let problem = f.problem.as_deref().map_or_else(String::new, |p| {
         format!("<span class=\"problem\">{}</span>", escape(p))
     });
     let mut links = String::new();
@@ -449,16 +440,16 @@ fn factory_row(f: &Value, known: &Known, chat: &[String], domain: Option<&str>) 
         "<tr><td data-label=\"Factory\"><b>{e}</b>{problem}</td><td data-label=\"Tag\">{tag}</td>\
          <td data-label=\"Priority\">{}</td><td data-label=\"Running\">{}</td>\
          <td data-label=\"Allowance\">{}</td><td data-label=\"Links\">{links}</td></tr>\n",
-        escape(text(f, "priority").unwrap_or("")),
-        number(f, "running").unwrap_or(0),
+        escape(&f.priority),
+        f.running,
         allowance(f),
     )
 }
 
-fn pool_panel(p: &Value, known: &Known, chat: &[String], domain: Option<&str>) -> String {
-    let factories = p["factories"].as_array().map_or(&[][..], Vec::as_slice);
-    let running: u64 = factories.iter().filter_map(|f| number(f, "running")).sum();
-    let ceiling = number(p, "ceiling").unwrap_or(0);
+fn pool_panel(p: &Pool, known: &Known, chat: &[String], domain: Option<&str>) -> String {
+    let factories = &p.factories;
+    let running: u64 = factories.iter().map(|f| u64::from(f.running)).sum();
+    let ceiling = p.ceiling;
     let rows: String = factories
         .iter()
         .map(|f| factory_row(f, known, chat, domain))
@@ -474,8 +465,8 @@ fn pool_panel(p: &Value, known: &Known, chat: &[String], domain: Option<&str>) -
          <div class=\"table-wrap\"><table>\n\
          <thead><tr><th>Factory</th><th>Tag</th><th>Priority</th><th>Running</th>\
          <th>Allowance</th><th>Links</th></tr></thead>\n<tbody>\n{rows}</tbody></table></div>\n</section>\n",
-        number(p, "max_wait").unwrap_or(0),
-        name = escape(text(p, "name").unwrap_or("")),
+        p.max_wait,
+        name = escape(&p.name),
     )
 }
 
@@ -549,13 +540,8 @@ pub fn endpoints(list: &[settings::Endpoint]) -> String {
 /// names them under `features`. Nothing at all when it names none: a status
 /// from a loop older than the list carries none, and that does not mean
 /// everything is off. A factory's own features are its tehas's, not these.
-pub fn features(status: Option<&Value>) -> String {
-    let names: Vec<&str> = status
-        .and_then(|s| s["features"].as_array())
-        .map_or(&[][..], Vec::as_slice)
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
+pub fn features(status: Option<&Snapshot>) -> String {
+    let names = status.map_or(&[][..], |s| s.features.as_slice());
     if names.is_empty() {
         return String::new();
     }
@@ -617,151 +603,67 @@ fn human_bytes(b: u64) -> String {
     }
 }
 
-/// The disk guard's hold as the loop wrote it under `disk`, every field
-/// read, or None when one is missing or of the wrong kind. A field the loop
-/// did not know is null, which is not a field missing.
-pub(crate) struct DiskHold<'a> {
-    host: Option<&'a str>,
-    pub(crate) holding: bool,
-    why: &'a str,
-    stale: bool,
-    /// Mount, free and total of the pool's file system, when it was read.
-    fs: Option<(&'a str, u64, u64)>,
-    /// The cycles the guard holds frozen: factory, issue and container.
-    /// Empty from a loop older than the pause.
-    pub(crate) frozen: Vec<(&'a str, u64, &'a str)>,
-    /// What the guard's last turn froze and thawed, one line each.
-    freezes: Vec<&'a str>,
-    /// The pause step: `on`, `off` or `unknown`, None with no finding read.
-    /// A loop older than the step leaves it out, and that is told by what is
-    /// frozen.
-    pub(crate) pause: Option<&'a str>,
-}
-
-pub(crate) fn disk_hold(d: &Value) -> Option<DiskHold<'_>> {
-    let o = d.as_object()?;
-    let nullable_str = |key: &str| match o.get(key)? {
-        Value::Null => Some(None),
-        Value::String(s) => Some(Some(s.as_str())),
-        _ => None,
-    };
-    let fs = match o.get("fs")? {
-        Value::Null => None,
-        f => Some((text(f, "mount")?, number(f, "free")?, number(f, "total")?)),
-    };
-    // Left out by a loop older than the pause, which is none frozen; present
-    // but malformed refuses the whole block, as any other field does.
-    let frozen = match o.get("frozen") {
-        None => Vec::new(),
-        Some(v) => v
-            .as_array()?
-            .iter()
-            .map(|f| {
-                Some((
-                    text(f, "factory")?,
-                    number(f, "issue")?,
-                    text(f, "container")?,
-                ))
-            })
-            .collect::<Option<Vec<_>>>()?,
-    };
-    let freezes = match o.get("freezes") {
-        None => Vec::new(),
-        Some(v) => v
-            .as_array()?
-            .iter()
-            .map(Value::as_str)
-            .collect::<Option<Vec<_>>>()?,
-    };
-    let pause = match o.get("pause") {
-        None if frozen.is_empty() => None,
-        None => Some("on"),
-        Some(Value::Null) => None,
-        Some(Value::String(p)) if ["on", "off", "unknown"].contains(&p.as_str()) => {
-            Some(p.as_str())
-        }
-        Some(_) => return None,
-    };
-    Some(DiskHold {
-        pause,
-        frozen,
-        freezes,
-        host: nullable_str("host")?,
-        holding: o.get("holding")?.as_bool()?,
-        why: o.get("why")?.as_str()?,
-        stale: o.get("stale")?.as_bool()?,
-        fs,
-    })
-}
-
 /// The disk guard's panel: whether a hold is in force on the host, and why,
 /// and the cycles the guard froze and what its last turn froze and thawed.
 /// Nothing when the status says nothing of the disk, as from a loop older
-/// than the hold. A block that lacks a field is refused and said so: a page
-/// that guessed `holding` would say factories may start when they may not.
-/// Every value from the status is escaped, the host's name among them.
-fn disk_panel(status: &Value) -> String {
-    let d = &status["disk"];
-    if d.is_null() {
+/// than the hold. Every value from the status is escaped, the host's name
+/// among them.
+fn disk_panel(status: &Snapshot) -> String {
+    let Some(d) = &status.disk else {
         return String::new();
-    }
-    let body = match disk_hold(d) {
-        None => "<p class=\"lede pad\"><span class=\"problem\">The loop's word on the disk \
-                 hold is incomplete, so whether a hold is in force is not known. \
-                 <code>industry status</code> on the host says it.</span></p>\n"
-            .to_owned(),
-        Some(h) => {
-            let host = h.host.map_or_else(
-                || "<span class=\"quiet\">a host whose name was not read</span>".to_owned(),
-                |n| format!("<b>{}</b>", escape(n)),
-            );
-            let state = if h.holding {
-                "<span class=\"problem\">Hold in force: every factory has a limit of 0. \
-                 Running cycles go on; no new one starts.</span>"
-            } else {
-                "No hold: the factories start cycles as the pools allow."
-            };
-            let fs = h.fs.map_or_else(String::new, |(mount, free, total)| {
-                format!(
-                    " <code>{}</code>: {} free of {}.",
-                    escape(mount),
-                    human_bytes(free),
-                    human_bytes(total)
-                )
-            });
-            let stale = if h.stale {
-                " <span class=\"problem\">The guard's finding is stale.</span>"
-            } else {
-                ""
-            };
-            let mut frozen = String::new();
-            for (factory, issue, container) in &h.frozen {
-                let _ = writeln!(
-                    frozen,
-                    "<li><span class=\"problem\">Frozen by the guard:</span> <b>{}</b> #{issue} \
-                     (<code>{}</code>). It holds its slot and goes on once thawed.</li>",
-                    escape(factory),
-                    escape(container)
-                );
-            }
-            for line in &h.freezes {
-                let _ = writeln!(frozen, "<li>{}</li>", escape(line));
-            }
-            if !frozen.is_empty() {
-                frozen = format!("<ul class=\"lede pad\">\n{frozen}</ul>\n");
-            }
-            format!(
-                "<p class=\"lede pad\">{host}:{fs} {state}</p>\n\
-                 <p class=\"lede pad\">{}.{stale}</p>\n{frozen}",
-                escape(h.why)
-            )
-        }
     };
-    let head = match disk_hold(d) {
-        Some(h) if !h.frozen.is_empty() => "frozen",
-        Some(h) if h.holding => "holding",
-        Some(_) => "no hold",
-        None => "not known",
+    let h = &d.hold;
+    let host = d.host.as_deref().map_or_else(
+        || "<span class=\"quiet\">a host whose name was not read</span>".to_owned(),
+        |n| format!("<b>{}</b>", escape(n)),
+    );
+    let state = if h.holding {
+        "<span class=\"problem\">Hold in force: every factory has a limit of 0. \
+         Running cycles go on; no new one starts.</span>"
+    } else {
+        "No hold: the factories start cycles as the pools allow."
+    };
+    let fs = h.fs.as_ref().map_or_else(String::new, |f| {
+        format!(
+            " <code>{}</code>: {} free of {}.",
+            escape(&f.mount),
+            human_bytes(f.free),
+            human_bytes(f.total)
+        )
+    });
+    let stale = if h.stale {
+        " <span class=\"problem\">The guard's finding is stale.</span>"
+    } else {
+        ""
+    };
+    let mut frozen = String::new();
+    for f in &h.frozen {
+        let _ = writeln!(
+            frozen,
+            "<li><span class=\"problem\">Frozen by the guard:</span> <b>{}</b> #{} \
+             (<code>{}</code>). It holds its slot and goes on once thawed.</li>",
+            escape(&f.factory),
+            f.issue,
+            escape(&f.container)
+        );
+    }
+    for line in &h.freezes {
+        let _ = writeln!(frozen, "<li>{}</li>", escape(line));
+    }
+    if !frozen.is_empty() {
+        frozen = format!("<ul class=\"lede pad\">\n{frozen}</ul>\n");
+    }
+    let body = format!(
+        "<p class=\"lede pad\">{host}:{fs} {state}</p>\n\
+         <p class=\"lede pad\">{}.{stale}</p>\n{frozen}",
+        escape(&h.why)
+    );
+    let head = if !h.frozen.is_empty() {
+        "frozen"
+    } else if h.holding {
+        "holding"
+    } else {
+        "no hold"
     };
     format!(
         "<section class=\"panel\" id=\"disk\">\n<div class=\"panel-head\"><h2>Disk</h2>\
@@ -792,9 +694,14 @@ pub struct Landing {
     pub login: Option<String>,
 }
 
-pub fn landing(status: Option<&Value>, known: &Known, chat: &[String], opts: &Landing) -> String {
+pub fn landing(
+    status: Option<&Snapshot>,
+    known: &Known,
+    chat: &[String],
+    opts: &Landing,
+) -> String {
     let mut body = String::new();
-    if let Some(at) = status.and_then(|s| s["at"].as_i64()) {
+    if let Some(at) = status.map(|s| s.at) {
         let _ = writeln!(
             body,
             "<p class=\"lede\">Industry's last turn was {} s ago.</p>",
@@ -809,7 +716,7 @@ pub fn landing(status: Option<&Value>, known: &Known, chat: &[String], opts: &La
              It is read every 30 seconds.</p></section>\n",
         ),
         Some(s) => {
-            let pools = s["pools"].as_array().map_or(&[][..], Vec::as_slice);
+            let pools = &s.pools;
             if pools.is_empty() {
                 body.push_str("<p class=\"lede\">No pools.</p>\n");
             }

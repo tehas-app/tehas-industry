@@ -4,10 +4,9 @@
 
 mod common;
 
-use std::cell::RefCell;
 use std::io;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine;
@@ -15,13 +14,14 @@ use base64::engine::general_purpose::STANDARD;
 use common::Script;
 use industry::backend::Output;
 use industry::create::Runner;
-use industry::github_app::App;
+use industry::github::App;
 use industry::host::answers::Answers;
 use industry::host::github_setup::{
     self, Clock, Converted, Done, Options, PERMISSIONS, code_of, data_link, form_url, manifest,
 };
 use industry::host::layout::Layout;
 use industry::host::prompt::Never;
+use testing::fake_http;
 
 /// A key made for these tests alone.
 const KEY: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
@@ -34,13 +34,76 @@ type Call = (String, String);
 /// A status, stdout and stderr.
 type Answer = (i32, String, String);
 
+type Rules = Vec<(String, Vec<Answer>)>;
+
 /// Answers a command by the first rule whose text is in its line; a rule
 /// with several answers gives them in turn, the last for every call after.
-#[derive(Default)]
+/// GitHub's API is a fake whose requests are answered by the same rules,
+/// each seen as the line `GITHUB <METHOD> https://api.github.com<path>`
+/// with its authorization header as what it got: a status of 0 is a 200
+/// (201 for a mint), any other the HTTP status its stderr names.
 struct Fake {
-    rules: RefCell<Vec<(String, Vec<Answer>)>>,
-    used: RefCell<Vec<usize>>,
-    calls: RefCell<Vec<Call>>,
+    rules: Arc<Mutex<Rules>>,
+    used: Arc<Mutex<Vec<usize>>>,
+    calls: Arc<Mutex<Vec<Call>>>,
+    github: fake_http::Fake,
+}
+
+impl Default for Fake {
+    fn default() -> Fake {
+        let rules: Arc<Mutex<Rules>> = Arc::default();
+        let used: Arc<Mutex<Vec<usize>>> = Arc::default();
+        let calls: Arc<Mutex<Vec<Call>>> = Arc::default();
+        let (r, u, c) = (rules.clone(), used.clone(), calls.clone());
+        let github = fake_http::start_with(move |seen| {
+            let line = format!("GITHUB {} https://api.github.com{}", seen.method, seen.path);
+            let stdin = format!(
+                "Authorization: {}\n",
+                seen.header("authorization").unwrap_or_default()
+            );
+            let (status, stdout, stderr) = answer(&r, &u, &c, line, stdin);
+            let code = match status {
+                0 if seen.method == "POST" => 201,
+                0 => 200,
+                _ => stderr
+                    .rsplit("error: ")
+                    .next()
+                    .and_then(|n| n.trim().parse().ok())
+                    .unwrap_or(500),
+            };
+            fake_http::Answer::new(code, stdout)
+        });
+        Fake {
+            rules,
+            used,
+            calls,
+            github,
+        }
+    }
+}
+
+/// The answer of the first rule `line` (with `stdin`) matches, recorded.
+fn answer(
+    rules: &Mutex<Rules>,
+    used: &Mutex<Vec<usize>>,
+    calls: &Mutex<Vec<Call>>,
+    line: String,
+    stdin: String,
+) -> Answer {
+    let full = format!("{line}\n{stdin}");
+    calls.lock().unwrap().push((line, stdin));
+    let rules = rules.lock().unwrap();
+    let mut used = used.lock().unwrap();
+    used.resize(rules.len(), 0);
+    match rules.iter().position(|(t, _)| full.contains(t.as_str())) {
+        Some(i) => {
+            let answers = &rules[i].1;
+            let a = answers[used[i].min(answers.len() - 1)].clone();
+            used[i] += 1;
+            a
+        }
+        None => (0, String::new(), String::new()),
+    }
 }
 
 impl Fake {
@@ -49,7 +112,7 @@ impl Fake {
     }
 
     fn then(&self, text: &str, answers: Vec<(i32, &str, &str)>) -> &Fake {
-        self.rules.borrow_mut().push((
+        self.rules.lock().unwrap().push((
             text.to_owned(),
             answers
                 .into_iter()
@@ -61,7 +124,8 @@ impl Fake {
 
     fn count(&self, text: &str) -> usize {
         self.calls
-            .borrow()
+            .lock()
+            .unwrap()
             .iter()
             .filter(|(l, _)| l.contains(text))
             .count()
@@ -69,10 +133,15 @@ impl Fake {
 
     fn input_of(&self, text: &str) -> Option<String> {
         self.calls
-            .borrow()
+            .lock()
+            .unwrap()
             .iter()
             .find(|(l, _)| l.contains(text))
             .map(|(_, i)| i.clone())
+    }
+
+    fn calls(&self) -> Vec<Call> {
+        self.calls.lock().unwrap().clone()
     }
 }
 
@@ -96,28 +165,17 @@ impl Runner for Fake {
 
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
         let line = format!("{program} {}", args.join(" "));
-        let full = format!("{line}\n{}", String::from_utf8_lossy(stdin));
-        self.calls
-            .borrow_mut()
-            .push((line, String::from_utf8_lossy(stdin).into_owned()));
-        let rules = self.rules.borrow();
-        let mut used = self.used.borrow_mut();
-        used.resize(rules.len(), 0);
-        let (status, stdout, stderr) =
-            match rules.iter().position(|(t, _)| full.contains(t.as_str())) {
-                Some(i) => {
-                    let answers = &rules[i].1;
-                    let a = answers[used[i].min(answers.len() - 1)].clone();
-                    used[i] += 1;
-                    a
-                }
-                None => (0, String::new(), String::new()),
-            };
+        let stdin = String::from_utf8_lossy(stdin).into_owned();
+        let (status, stdout, stderr) = answer(&self.rules, &self.used, &self.calls, line, stdin);
         Ok(Output {
             status: Some(status),
             stdout: stdout.into_bytes(),
             stderr,
         })
+    }
+
+    fn github_api(&self) -> String {
+        self.github.url.clone()
     }
 }
 
@@ -159,14 +217,8 @@ fn copy(from: &Path, to: &Path) {
 }
 
 /// A host whose settings checkout is the example.
-fn host() -> (PathBuf, Layout) {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let root = std::env::temp_dir().join(format!(
-        "industry-github-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+fn host() -> (testing::TestDir, Layout) {
+    let root = testing::TestDir::new("industry-github");
     let l = Layout::under(&root);
     copy(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
@@ -294,18 +346,17 @@ fn code_from_url_or_bare() {
 
 #[test]
 fn conversion_stores_three_secrets_never_prints_them() {
-    let (root, l) = host();
+    let (_root, l) = host();
     let r = Fake::default();
     r.on("app-manifests", 0, &conversion(), "");
     let c = github_setup::convert(&r, "abc123").unwrap();
-    // The code goes to curl on its stdin, with no auth.
-    let (line, stdin) = r.calls.borrow()[0].clone();
-    assert!(!line.contains("abc123"), "{line}");
-    assert!(
-        stdin.contains("https://api.github.com/app-manifests/abc123/conversions"),
-        "{stdin}"
+    // The code goes to GitHub in the request's path alone, with no auth.
+    let (line, stdin) = r.calls()[0].clone();
+    assert_eq!(
+        line,
+        "GITHUB POST https://api.github.com/app-manifests/abc123/conversions"
     );
-    assert!(!stdin.contains("Authorization"), "{stdin}");
+    assert_eq!(stdin, "Authorization: \n");
     assert_eq!((c.id, c.slug.as_str()), (9, "example-org-industry"));
     let debug = format!("{c:?}");
     for bad in ["BEGIN", SECRET, &b64(KEY)] {
@@ -330,10 +381,9 @@ fn conversion_stores_three_secrets_never_prints_them() {
         }
     }
     // No value on a command line.
-    for (line, _) in r.calls.borrow().iter() {
+    for (line, _) in r.calls().iter() {
         assert!(!line.contains(SECRET) && !line.contains("BEGIN"), "{line}");
     }
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -357,10 +407,11 @@ fn poll_finds_installation() {
     assert_eq!(found, vec![(77, "example-org".to_owned())]);
     assert_eq!(r.count("/app/installations"), 3);
     assert_eq!(clock.slept, vec![Duration::from_secs(5); 2]);
-    // The JSON Web Token rides on stdin under Bearer, never on the line.
-    let (line, stdin) = r.calls.borrow()[0].clone();
-    assert!(stdin.starts_with("Authorization: Bearer "), "{stdin}");
-    assert!(line.contains("-H @-"), "{line}");
+    // The JSON Web Token rides in the header under Bearer, never on a
+    // command line.
+    let (line, stdin) = r.calls()[0].clone();
+    assert!(stdin.starts_with("Authorization: Bearer ey"), "{stdin}");
+    assert!(line.starts_with("GITHUB GET "), "{line}");
 }
 
 #[test]
@@ -386,7 +437,7 @@ fn poll_gives_up_after_ten_minutes() {
 
 #[test]
 fn check_lists_missing_repos_with_link() {
-    let (root, l) = host();
+    let (_root, l) = host();
     let env = l.settings().join("factories/acme-web/instance.env");
     let mut text = std::fs::read_to_string(&env).unwrap();
     text.push_str("TEHAS_IMPROVE_REPO=other-org/improve\n");
@@ -413,15 +464,8 @@ fn check_lists_missing_repos_with_link() {
     )
     .on("/installation", 0, r#"{"id":77}"#, "");
     let secrets = format!("INDUSTRY_GITHUB_APP_KEY={}\n", b64(KEY));
-    let report = github_setup::check(
-        &r,
-        &s,
-        &l.settings(),
-        &answers().settings_url,
-        &secrets,
-        NOW,
-    )
-    .unwrap();
+    let report =
+        github_setup::check(&r, &s, &l.settings(), &answers().settings_url, &secrets).unwrap();
     let lines = report.lines.join("\n");
     assert!(lines.contains("example-org-industry[bot]"), "{lines}");
     assert!(lines.contains("example-org/acme-web: ok"), "{lines}");
@@ -437,12 +481,11 @@ fn check_lists_missing_repos_with_link() {
     assert!(!report.ok());
     assert!(!lines.contains("ghs_secret_token"), "never the token");
     assert_eq!(r.count("access_tokens"), 1, "one mint");
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
 fn rerun_on_configured_host_does_not_create() {
-    let (root, l) = host();
+    let (_root, l) = host();
     let s = industry::host::settings_phase::load(&l.settings()).unwrap();
     let r = Fake::default();
     r.on(
@@ -488,12 +531,11 @@ fn rerun_on_configured_host_does_not_create() {
     assert_eq!(r.count("systemd-creds encrypt"), 0, "nothing written");
     assert!(!l.state("github").join("new-app.html").exists());
     assert!(r.count("/installation") >= 1, "reach was checked");
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
 fn setup_makes_a_new_app_end_to_end() {
-    let (root, l) = host();
+    let (_root, l) = host();
     without_github(&l);
     let s = industry::host::settings_phase::load(&l.settings()).unwrap();
     let r = Fake::default();
@@ -576,12 +618,11 @@ fn setup_makes_a_new_app_end_to_end() {
         p.asked.iter().any(|q| q.contains("example-org-industry"))
             || all.contains("example-org-industry")
     );
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
 fn a_pasted_url_with_another_state_is_refused() {
-    let (root, l) = host();
+    let (_root, l) = host();
     without_github(&l);
     let s = industry::host::settings_phase::load(&l.settings()).unwrap();
     let r = Fake::default();
@@ -618,7 +659,6 @@ fn a_pasted_url_with_another_state_is_refused() {
         .permissions()
         .mode();
     assert_eq!(mode & 0o777, 0o600);
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// The wizard's answers up to the paste, then `pasted`.
@@ -650,18 +690,17 @@ fn new_app_with(l: &Layout, r: &Fake, secrets: &str, pasted: &str) -> Result<Don
 
 #[test]
 fn a_pasted_url_without_a_state_is_refused() {
-    let (root, l) = host();
+    let (_root, l) = host();
     without_github(&l);
     let r = Fake::default();
     let e = new_app_with(&l, &r, "", "https://github.com/example-org?code=abc123").unwrap_err();
     assert!(e.contains("state"), "{e}");
     assert_eq!(r.count("app-manifests"), 0);
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
 fn a_rerun_after_make_without_github_only_checks() {
-    let (root, l) = host();
+    let (_root, l) = host();
     without_github(&l);
     let s = industry::host::settings_phase::load(&l.settings()).unwrap();
     let r = Fake::default();
@@ -711,12 +750,11 @@ fn a_rerun_after_make_without_github_only_checks() {
         all.contains("[github]\napp_id = 9"),
         "the lines again: {all}"
     );
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
 fn a_key_without_an_app_id_refuses_a_new_app() {
-    let (root, l) = host();
+    let (_root, l) = host();
     without_github(&l);
     let r = Fake::default();
     let e = new_app_with(
@@ -729,7 +767,6 @@ fn a_key_without_an_app_id_refuses_a_new_app() {
     assert!(e.contains("--existing --app-id"), "{e}");
     assert_eq!(r.count("app-manifests") + r.count("/users/"), 0);
     assert!(!l.state("github").join("new-app.html").exists());
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -752,7 +789,6 @@ fn a_planted_symlink_for_the_page_is_refused() {
     std::os::unix::fs::symlink(&victim, l.state("github").join("new-app.html")).unwrap();
     let _ = new_app_with(&l, &Fake::default(), "", "https://x?state=no&code=abc123");
     assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -809,7 +845,6 @@ fn setup_takes_an_existing_app() {
     assert!(all.contains("[github]\napp_id = 5452597"), "{all}");
     assert!(!all.contains("BEGIN"), "{all}");
     assert_eq!(r.count("app-manifests"), 0);
-    let _ = std::fs::remove_dir_all(root);
 }
 
 fn init_host() -> common::Host {
@@ -836,7 +871,7 @@ fn facts() -> industry::host::preflight::Facts {
 
 #[test]
 fn init_runs_the_wizard_when_github_is_absent() {
-    let (root, l) = host();
+    let (_root, l) = host();
     without_github(&l);
     let h = init_host();
     let mut p = Script::default();
@@ -867,24 +902,22 @@ fn init_runs_the_wizard_when_github_is_absent() {
         industry::host::settings_phase::run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {})
             .unwrap();
     assert!(needs.github, "{needs:?}");
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
 fn init_with_github_asks_only_the_app_key() {
-    let (root, l) = host();
+    let (_root, l) = host();
     let h = init_host();
     let needs =
         industry::host::settings_phase::run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {})
             .unwrap();
     assert_eq!(needs.secrets, ["INDUSTRY_GITHUB_APP_KEY"]);
     assert!(!needs.github);
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
 fn init_says_obsolete_names_once_and_refuses_user_tokens() {
-    let (root, l) = host();
+    let (_root, l) = host();
     let h = init_host();
     h.answer(
         "systemd-creds decrypt",
@@ -915,7 +948,6 @@ fn init_says_obsolete_names_once_and_refuses_user_tokens() {
     assert!(e.contains("GH_TOKEN is refused"), "{e}");
     assert!(e.contains("INDUSTRY_MILLWRIGHT_TOKEN is refused"), "{e}");
     assert!(!h.ran("systemd-creds encrypt"), "nothing is written");
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]

@@ -170,7 +170,7 @@ fn old_app_id(tokens: &str) -> Result<u64, String> {
 /// (`INDUSTRY_GITHUB_APP_KEY`, else the workshop's old name for it).
 pub fn github_token<R: Runner>(r: &R, tokens: &str, app_id: u64) -> Result<String, String> {
     let app = github_app::App::from(app_id, &settings::app_key(tokens)?)?;
-    crate::github_app::mint(r, &app, release::REPO, None, github_app::now())
+    crate::github::mint(r, &app, release::REPO, None)
 }
 
 /// Upgrade to `wanted`, or the newest release. `verify` checks the
@@ -214,7 +214,6 @@ pub fn run<R: Runner>(
         return Err(refused.join("\n"));
     }
     let token = github_token(r, &tokens, app_id)?;
-    let env = vec![("GH_TOKEN".to_owned(), token)];
     // Unreadable settings only mean no skills to compare, as before.
     let skills_changed = loaded
         .as_ref()
@@ -222,22 +221,8 @@ pub fn run<R: Runner>(
 
     let tag = match wanted {
         Some(t) => t.to_owned(),
-        None => output(
-            r,
-            "the newest release",
-            "gh",
-            &strs(&[
-                "release",
-                "view",
-                "-R",
-                release::REPO,
-                "--json",
-                "tagName",
-                "-q",
-                ".tagName",
-            ]),
-            &env,
-        )?,
+        None => crate::github::latest_release(r, release::REPO, Some(&token))
+            .map_err(|e| format!("the newest release: {e}"))?,
     };
     let current = release::version();
     let older = newer(&tag, current)?;
@@ -273,8 +258,6 @@ pub fn run<R: Runner>(
     let work = l.home().join("upgrade");
     let new = work.join("new");
     let bin = l.bin();
-    let mut fetch = super::bootstrap::download(&tag, arch, &work);
-    fetch.env = env.clone();
     let tarball = work.join(release::tarball(&tag, arch));
     run_steps(
         r,
@@ -297,10 +280,19 @@ pub fn run<R: Runner>(
                     new.display().to_string(),
                 ],
             ),
-            fetch,
         ],
         say,
     )?;
+    say(&format!("download {tag} for {arch}"));
+    crate::github::download_release(
+        r,
+        release::REPO,
+        &tag,
+        &release::files(&tag, arch),
+        &work,
+        Some(&token),
+    )
+    .map_err(|e| format!("download {tag} for {arch}: {e}"))?;
     verify(&work, &tag, arch)?;
     run_steps(
         r,
@@ -380,8 +372,7 @@ pub fn run<R: Runner>(
             .and_then(|k| github_app::App::from(app_id, &k))
             .map_err(|e| format!("{e}\nnothing was changed"))?;
         let mint = |repo: &str| {
-            crate::github_app::mint(r, &app, repo, None, github_app::now())
-                .map_err(|e| format!("skills {repo}: {e}"))
+            crate::github::mint(r, &app, repo, None).map_err(|e| format!("skills {repo}: {e}"))
         };
         let fetched = skill_repos::fetch(r, &s.skills, &work.join("repos"), &mint, say)
             .map_err(|e| format!("{e}\nnothing was changed"))?;

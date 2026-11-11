@@ -1,7 +1,7 @@
 //! The adapter's verbs over MCP: `status-sweep`, `history` and `events`,
 //! run as the command against the fake server.
 
-mod fake;
+use testing::fake_mcp as fake;
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -344,18 +344,6 @@ fn events_print_lines_and_keep_the_cursor() {
         .map(|s| s.body["params"]["arguments"].clone())
         .collect();
     assert_eq!(asked, [json!({"after": "c-1"})]);
-}
-
-#[test]
-fn count_reads_a_number_or_a_list_and_refuses_the_rest() {
-    use mcp::verbs::count;
-    assert_eq!(count(&json!(null), "f"), Ok(None));
-    assert_eq!(count(&json!(3), "f"), Ok(Some(3)));
-    assert_eq!(count(&json!([1, 2]), "f"), Ok(Some(2)));
-    for bad in [json!(2.5), json!(-1), json!("x"), json!(true), json!({})] {
-        let err = count(&bad, "queue.building").unwrap_err();
-        assert!(err.contains("queue.building"), "{bad}: {err}");
-    }
 }
 
 #[test]

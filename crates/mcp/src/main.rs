@@ -24,9 +24,11 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use factory_api::mcp as answers;
 use mcp::chat::{self, Answer, Chat, ChatError};
 use mcp::{Client, McpError, records, records::Records, verbs};
 use serde_json::{Value, json};
+use web_kit::now;
 
 const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
        industry-mcp status [--json]
@@ -584,27 +586,23 @@ async fn call(client: &Client, tool: &str, args: Value) -> Result<Value, Failure
 /// The sweep's lines over `/mcp`.
 async fn status_sweep(client: &Client) -> Result<Vec<String>, Failure> {
     let status = call(client, "factory_status", json!({})).await?;
+    let status = answers::Status::read(&status).map_err(Failure::Other)?;
     let stopped = call(client, "factory_issues", json!({"stage": "stopped"})).await?;
+    let stopped = answers::Stopped::read(&stopped).map_err(Failure::Other)?;
     // The outcome adds a word to a stop and nothing else: a key the
     // sessions are closed to, or a read that fails, leaves the stop
     // as it was, which a pass reads with park-evidence anyway.
     let mut newest = std::collections::BTreeMap::new();
-    for n in verbs::stopped_issues(&stopped) {
+    for n in stopped.numbers() {
         let args = json!({"issue": n, "kind": "work", "limit": 1});
         if let Ok(page) = client.call("factory_sessions", args).await
-            && let Some(run) = page["sessions"].get(0)
+            && let Ok(page) = answers::Sessions::read(&page)
+            && let Some(run) = page.sessions.into_iter().flatten().next()
         {
-            newest.insert(n, run.clone());
+            newest.insert(n, run);
         }
     }
-    verbs::sweep(&status, &stopped, &newest).map_err(Failure::Other)
-}
-
-/// Seconds since the epoch.
-fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+    verbs::sweep(&status, &stopped.stopped, &newest).map_err(Failure::Other)
 }
 
 fn print_lines(lines: &[String]) {
@@ -635,7 +633,7 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
                 if json {
                     println!("{page}");
                 } else {
-                    let status = verbs::status_of_health(&page, now()).map_err(Failure::Other)?;
+                    let status = answers::status_of_health(&page, now()).map_err(Failure::Other)?;
                     print_lines(&verbs::status_lines(&status).map_err(Failure::Other)?);
                 }
             }
@@ -666,15 +664,16 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
                     args["before"] = json!(b);
                 }
                 let page = call(client, "factory_sessions", args).await?;
-                runs.extend(page["sessions"].as_array().cloned().unwrap_or_default());
-                match page["next"].as_str() {
-                    Some(n) if before.as_deref() != Some(n) => before = Some(n.to_owned()),
+                let page = answers::SessionLines::read(&page).map_err(Failure::Other)?;
+                runs.extend(page.sessions);
+                match page.next {
+                    Some(n) if before.as_deref() != Some(n.as_str()) => before = Some(n),
                     _ => break,
                 }
             }
             // The server gives the newest first; `tehas history` the oldest.
-            for run in runs.iter().rev().filter(|r| verbs::ended(r)) {
-                println!("{}", verbs::history_line(run, issue));
+            for run in runs.iter().rev().filter(|r| answers::session_ended(r)) {
+                println!("{}", answers::history_line(run, issue));
             }
         }
         Command::Events { after, mark } => {
@@ -689,14 +688,11 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
                 None => json!({}),
             };
             let answer = call(client, "factory_events", args).await?;
-            let events = answer["events"].as_array().cloned().unwrap_or_default();
-            for event in &events {
+            let page = answers::Events::read(&answer).map_err(Failure::Other)?;
+            for event in &page.events {
                 println!("{event}");
             }
-            let next = answer["next"]
-                .as_str()
-                .or_else(|| events.last().and_then(|e| e["cursor"].as_str()));
-            if let (Some(m), Some(next)) = (&mark, next) {
+            if let (Some(m), Some(next)) = (&mark, page.cursor()) {
                 if let Some(dir) = m.parent().filter(|d| !d.as_os_str().is_empty()) {
                     let _ = std::fs::create_dir_all(dir);
                 }
@@ -1052,7 +1048,7 @@ impl records::Records for Store {
             // ticket written after the decision.
             let parks = self.parks_of_bot(&project, issue, &at, bot)?;
             let then = records::then(!parks.is_empty(), || {
-                records::resolution(pull, &state, reason.as_deref(), merged, &labels)
+                queue::ticket::resolution(pull, &state, reason.as_deref(), merged, &labels)
             });
             // The decision's own comment carries no sig: the park does.
             let sig = parks.into_iter().next();
@@ -1139,7 +1135,7 @@ impl records::Records for Store {
                         _ => None,
                     };
                     Ok(records::Left {
-                        resolution: records::resolution(
+                        resolution: queue::ticket::resolution(
                             pull,
                             &state,
                             reason.as_deref(),

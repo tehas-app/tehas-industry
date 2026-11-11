@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use queue::ticket::label;
 use serde_json::Value;
 
 /// The most issues one digest lists. Enough for the owner to clear in one
@@ -25,7 +26,7 @@ pub const READ_MAX: usize = 30;
 
 /// The labels that approve an issue as it is. One of them on the issue means
 /// the owner already answered, so it is not asked again.
-pub const APPROVED: [&str; 2] = ["tehas:ready", "tehas:refine"];
+pub const APPROVED: [&str; 2] = [label::READY, label::REFINE];
 
 /// What the record keeps for an issue that was never edited.
 pub const NEVER_EDITED: &str = "-";

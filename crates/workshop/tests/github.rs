@@ -1,8 +1,6 @@
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use queue::ticket::Ticket;
@@ -12,9 +10,8 @@ use workshop::achievements;
 use workshop::github::{self, Gh};
 use workshop::line::Kind;
 
-mod fake_github;
-#[path = "../../mcp/tests/fake/mod.rs"]
-mod fake_mcp;
+use testing::fake_github;
+use testing::fake_mcp;
 
 const PEM: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
 const REPO: &str = "acme/acme-web";
@@ -1612,20 +1609,17 @@ async fn sync_already_in_step_writes_nothing() {
 
 // --- gh's config ---
 
-fn dir() -> PathBuf {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "chat-gh-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    d
+/// A scratch directory, and a path in it that is not there yet: the config
+/// writer makes it, with its own mode.
+fn dir() -> (testing::TestDir, PathBuf) {
+    let t = testing::TestDir::new("chat-gh");
+    let d = t.join("gh");
+    (t, d)
 }
 
 #[test]
 fn gh_config_is_mode_600() {
-    let d = dir();
+    let (_t, d) = dir();
     // Not `write_exe`: production writes both files here and nothing runs
     // them, so no fork can hold one, and the modes are what is asserted.
     github::write_gh_config(&d, "ghs_one").unwrap();
@@ -1649,15 +1643,13 @@ fn gh_config_is_mode_600() {
         .collect();
     names.sort();
     assert_eq!(names, vec!["config.yml", "hosts.yml"]);
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
 fn gh_config_refuses_a_token_that_could_break_the_file() {
-    let d = dir();
+    let (_t, d) = dir();
     assert!(github::write_gh_config(&d, "ghs_x\nuser: other").is_err());
     assert!(github::write_gh_config(&d, "").is_err());
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 // --- Milestones: the bump and the tag (spec 2026-11-05-ticket-state.md) -------
@@ -1935,40 +1927,6 @@ async fn an_absent_building_count_reads_the_cycles() {
     assert_ne!(idle.unwrap().next, busy.unwrap().next);
 }
 
-#[tokio::test]
-async fn merged_pulls_keeps_the_merged_ones_since_and_stops_at_older() {
-    let pull = |n: u64, updated: &str, merged: Option<&str>| json!({"number": n, "updated_at": updated, "merged_at": merged});
-    let fake = fake_github::start(fake_github::Script {
-        pulls: vec![
-            pull(9, "2026-11-09T10:00:00Z", Some("2026-11-09T09:00:00Z")),
-            // Closed without a merge.
-            pull(8, "2026-11-09T09:30:00Z", None),
-            // Merged before the cursor, updated after it.
-            pull(7, "2026-11-09T09:10:00Z", Some("2026-11-01T00:00:00Z")),
-            // Merged at the cursor itself: kept.
-            pull(6, "2026-11-09T08:00:00Z", Some("2026-11-09T08:00:00Z")),
-            // Updated before the cursor: the list stops here.
-            pull(5, "2026-11-09T07:59:59Z", Some("2026-11-09T07:59:59Z")),
-            pull(4, "2026-11-10T00:00:00Z", Some("2026-11-10T00:00:00Z")),
-        ],
-        ..fake_github::Script::default()
-    });
-    // 2026-11-09T08:00:00Z.
-    let got = gh(&fake)
-        .merged_pulls("acme/acme-web", 1_794_211_200)
-        .await
-        .unwrap();
-    let numbers: Vec<u64> = got.iter().filter_map(|p| p["number"].as_u64()).collect();
-    assert_eq!(numbers, [9, 6]);
-    assert!(
-        fake.requests()
-            .iter()
-            .all(|r| r.starts_with("POST /app/") || r.starts_with("GET ")),
-        "{:?}",
-        fake.requests()
-    );
-}
-
 // --- one app, installations looked up ---
 
 fn one_app(fake: &fake_github::Fake) -> Gh {
@@ -2038,32 +1996,4 @@ async fn login_is_the_slug_and_bot_and_debug_shows_no_key() {
     assert_eq!(gh.login().await.unwrap(), "acme-industry[bot]");
     let shown = format!("{gh:?}");
     assert!(!shown.contains("PRIVATE"), "{shown}");
-}
-
-// --- an agent's Gh ---
-
-#[test]
-fn agent_scope_names_the_repositories_of_the_owner() {
-    let repos = [
-        "acme/acme-web".to_owned(),
-        "other-owner/x".to_owned(),
-        "acme/acme-api".to_owned(),
-        "acme/acme-web".to_owned(),
-    ];
-    assert_eq!(
-        github::agent_scope(&repos, "acme").json(),
-        github_app::Scope::agents(&["acme-api".to_owned(), "acme-web".to_owned()]).json()
-    );
-}
-
-#[tokio::test]
-async fn an_agent_gh_reads_with_the_scoped_token_and_a_plain_one_does_not() {
-    let fake = fake_github::start(fake_github::Script::default());
-    let agent = one_app(&fake).as_agent(&[REPO.to_owned()]);
-    agent.merged_pulls(REPO, 0).await.unwrap();
-    let plain = one_app(&fake);
-    plain.merged_pulls(REPO, 0).await.unwrap();
-    let bodies = fake.record.lock().unwrap().mint_bodies.clone();
-    let want = github_app::Scope::agents(&["acme-web".to_owned()]).json();
-    assert_eq!(bodies, [(77, want), (77, serde_json::Value::Null)]);
 }

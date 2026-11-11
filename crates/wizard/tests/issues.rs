@@ -1,5 +1,4 @@
-#[path = "../../concierge/tests/fake/mod.rs"]
-mod fake;
+use testing::fake_http as fake;
 
 use serde_json::json;
 use wizard::Secret;

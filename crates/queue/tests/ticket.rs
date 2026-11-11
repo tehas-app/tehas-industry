@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use queue::ticket::{
     Action, HOLD_MARKER, Hold, REASON_MAX, Ticket, act, hold_comment, hold_live, locked, read,
-    says, words,
+    resolution, says, words,
 };
 
 fn labels<'a>(l: &[&'a str]) -> BTreeSet<&'a str> {
@@ -478,4 +478,54 @@ fn a_label_s_source_is_the_app_the_factory_or_a_person() {
         Source::Person("acme-owner".into())
     );
     assert_eq!(source_of("tehas:ready", None, app), Source::Factory);
+}
+
+#[test]
+fn how_a_ticket_ended_is_the_index_s_words() {
+    for (pull, state, reason, merged, labels, want) in [
+        (true, "open", None, true, "[]", "merged"),
+        (true, "closed", None, false, "[]", "closed without merging"),
+        (
+            false,
+            "closed",
+            None,
+            false,
+            r#"["tehas:shipped"]"#,
+            "shipped: a merged pull request closed it",
+        ),
+        (
+            false,
+            "closed",
+            Some("not_planned"),
+            false,
+            "[]",
+            "closed as not planned",
+        ),
+        (false, "closed", None, false, "[]", "closed"),
+        (
+            false,
+            "open",
+            None,
+            false,
+            r#"["needs-human-attention"]"#,
+            "open, parked",
+        ),
+        (
+            true,
+            "open",
+            None,
+            false,
+            r#"["tehas:awaiting-merge"]"#,
+            "open, awaiting merge",
+        ),
+        (false, "open", None, false, "[]", "open"),
+    ] {
+        assert_eq!(
+            resolution(pull, state, reason, merged, labels),
+            want,
+            "{pull} {state} {labels}"
+        );
+    }
+    // A list of labels that does not parse names no label.
+    assert_eq!(resolution(false, "open", None, false, "{"), "open");
 }

@@ -1,6 +1,6 @@
 [package]
 name = "industry"
-version = "0.20.6"
+version = "0.21.0"
 description = "The industry command: the loop that shares a pool's model time between factories"
 edition.workspace = true
 rust-version.workspace = true
@@ -15,6 +15,7 @@ decision = { path = "../decision" }
 # read the engineer's store through its library.
 engineer = { path = "../engineer" }
 factory-api = { path = "../factory-api" }
+wire = { path = "../wire" }
 # `industry fleet`: the host side of industry-fleet's unlock and status.
 # fleet does not depend back on this crate.
 fleet = { path = "../fleet" }
@@ -34,13 +35,15 @@ toml = "0.8"
 rpassword = "7"
 minisign-verify = "0.2"
 github-app = { path = "../github-app" }
+github-client = { path = "../github-client" }
 rusqlite = { version = "0.41", features = ["bundled"] }
 sha2 = "0.10"
+web-kit = { path = "../web-kit" }
 # `industry github setup` keeps the app's key as the base64 of its .pem.
 base64 = "0.22"
 
 [dev-dependencies]
-testing = { path = "../testing" }
+testing = { path = "../testing", features = ["fakes"] }
 # The clock a drain test pauses and moves on.
 tokio = { version = "1", features = ["test-util"] }
 concierge_service = { package = "concierge", path = "../concierge" }

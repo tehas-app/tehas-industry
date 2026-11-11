@@ -2,8 +2,9 @@
 //! signs, the way tehas's `lib/github-app.sh` signs one (tehas
 //! `docs/specs/2026-10-24-github-app.md`, "How a token is made"), and the
 //! names industry's secrets keep an app under. GitHub trades the token for
-//! one of an installation that lasts an hour; how that request is sent is the
-//! caller's.
+//! one of an installation that lasts an hour: this names the request and
+//! reads the answer, the one mint every caller shares; how the request is
+//! sent is the caller's (`github-client` over HTTPS, or `curl`).
 
 use std::collections::BTreeMap;
 
@@ -109,10 +110,7 @@ pub fn token_request(
     installation: u64,
     scope: Option<&Scope>,
 ) -> (String, Option<serde_json::Value>) {
-    (
-        format!("/app/installations/{installation}/access_tokens"),
-        scope.map(Scope::json),
-    )
+    (access_tokens_path(installation), scope.map(Scope::json))
 }
 
 /// The token of GitHub's answer and when it expires (seconds since the
@@ -251,4 +249,54 @@ pub fn now() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or_default()
+}
+
+/// The path, under GitHub's API root, an app's JSON Web Token is posted to
+/// for a token of `installation`.
+pub fn access_tokens_path(installation: u64) -> String {
+    format!("/app/installations/{installation}/access_tokens")
+}
+
+/// A token of an installation, as GitHub's answer gave it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct InstallationToken {
+    pub value: String,
+    /// GitHub's `expires_at`, as it wrote it, when it wrote one.
+    pub expires_at: Option<String>,
+}
+
+// The token is left out, so a log line of one does not hold it (rule 5).
+impl std::fmt::Debug for InstallationToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InstallationToken")
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+impl InstallationToken {
+    /// When the token expires, in seconds since the epoch.
+    pub fn expires(&self) -> Result<u64, String> {
+        self.expires_at
+            .as_deref()
+            .and_then(epoch_of)
+            .ok_or_else(|| "GitHub's answer does not say when the token expires".to_owned())
+    }
+}
+
+/// The token in GitHub's answer to a post to [`access_tokens_path`]. A token
+/// that is empty or holds anything but visible ASCII is none: it goes into a
+/// header. No error holds the answer, so none can carry a token.
+pub fn installation_token(answer: &[u8]) -> Result<InstallationToken, String> {
+    let v: serde_json::Value = serde_json::from_slice(answer)
+        .map_err(|_| "GitHub's answer with the token could not be read".to_owned())?;
+    let value = v["token"]
+        .as_str()
+        .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic()))
+        .ok_or("GitHub's answer has no token")?
+        .to_owned();
+    Ok(InstallationToken {
+        value,
+        expires_at: v["expires_at"].as_str().map(str::to_owned),
+    })
 }

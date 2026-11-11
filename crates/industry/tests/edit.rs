@@ -3,7 +3,6 @@
 //! that leaves the settings malformed is put back.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use industry::edit::{FactoryChange, add, edit_factory, edit_pool, pool_set, set};
 
@@ -33,18 +32,12 @@ const API_ENV: &str = "TEHAS_REPO=acme/api\nTEHAS_CONTROL_ISSUE=2\nTEHAS_ALLOWED
 PI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=m\n";
 
 struct Repo {
-    root: PathBuf,
+    root: testing::TestDir,
 }
 
 impl Repo {
     fn new() -> Repo {
-        static N: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "industry-edit-test-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = testing::TestDir::new("industry-edit-test");
         std::fs::create_dir_all(root.join("repo/factories/acme-web")).unwrap();
         std::fs::create_dir_all(root.join("instance")).unwrap();
         let r = Repo { root };
@@ -72,12 +65,6 @@ impl Repo {
 
     fn read(&self, path: &str) -> String {
         std::fs::read_to_string(self.root.join(path)).unwrap()
-    }
-}
-
-impl Drop for Repo {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 

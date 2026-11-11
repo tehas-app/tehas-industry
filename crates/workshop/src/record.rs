@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use queue::line::{Column, Feed, Record};
-use serde_json::Value;
 use tokio::sync::mpsc;
+use wire::status::Snapshot;
 
 use crate::pages::escape;
 use crate::session::Passed;
@@ -42,9 +42,7 @@ pub fn write(state: &Path, r: &Record) -> io::Result<()> {
     std::fs::create_dir_all(&dir)?;
     let text = serde_json::to_string(r).map_err(io::Error::other)?;
     let path = dir.join(format!("{}.json", r.factory));
-    let tmp = path.with_extension("new");
-    std::fs::write(&tmp, format!("{text}\n"))?;
-    std::fs::rename(&tmp, &path)?;
+    settings::write_atomic(&path, format!("{text}\n").as_bytes(), 0o666)?;
     let mut history = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -80,26 +78,24 @@ pub async fn keep(
 
 /// The columns the status carries in `lines`: each factory with its record,
 /// or why it has none.
-pub fn columns(status: &Value) -> Vec<Column> {
-    status["lines"]
-        .as_array()
-        .map_or(&[][..], Vec::as_slice)
+pub fn columns(status: &Snapshot) -> Vec<Column> {
+    status
+        .lines
         .iter()
         .map(|l| {
-            let name = l["factory"].as_str().unwrap_or("").to_owned();
-            let record = match (&l["record"], l["problem"].as_str()) {
-                (_, Some(why)) => Err(why.to_owned()),
-                (r, None) => serde_json::from_value::<Record>(r.clone())
-                    .map_err(|e| format!("it does not read: {e}")),
+            let record = match (&l.record, &l.problem) {
+                (_, Some(why)) => Err(why.clone()),
+                (Some(r), None) => Ok(r.clone()),
+                (None, None) => Err("it has no record".to_owned()),
             };
-            (name, record)
+            (l.factory.clone(), record)
         })
         .collect()
 }
 
 /// The landing page's panel of the line, from the status read at `now`.
 /// Nothing when the status carries no records.
-pub fn panel(status: Option<&Value>, now: i64) -> String {
+pub fn panel(status: Option<&Snapshot>, now: i64) -> String {
     let columns = status.map(columns).unwrap_or_default();
     if columns.is_empty() {
         return String::new();

@@ -1,8 +1,7 @@
 mod facts;
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,10 +9,10 @@ use concierge::config::Config;
 use concierge::limits::{
     CALLS_AT_ONCE, Refusal, TURNS_WAITING, WAITS_PER_ADDRESS, WAITS_PER_FACTORY,
 };
-use concierge::model::{Answer, Call, Failure, Model};
 use concierge::store::{self, Kind, Secret, Store};
 use concierge::web::{App, BODY_MAX, CONNECTIONS, Clock, Log, Options};
 use facts::FakeFacts;
+use model_client::{Answer, Call, Failure, Model};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -26,8 +25,6 @@ const NOW: i64 = 20_000 * 86_400 + 100;
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; \
                    img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; \
                    frame-ancestors https://acme-web.example.org";
-
-static NEXT: AtomicU64 = AtomicU64::new(0);
 
 fn config() -> Config {
     serde_json::from_value(json!({
@@ -146,7 +143,7 @@ struct Site {
     facts: Arc<FakeFacts>,
     now: Arc<AtomicI64>,
     logs: Arc<Mutex<Vec<String>>>,
-    _dir: PathBuf,
+    _dir: testing::TestDir,
 }
 
 struct Build {
@@ -167,9 +164,7 @@ impl Default for Build {
 
 impl Build {
     async fn start(self) -> Site {
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("concierge-web-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = testing::TestDir::new("concierge-web");
         let store = Arc::new(Store::open(&dir.join("concierge.db")).unwrap());
         let model = Arc::new(self.model);
         let facts = Arc::new(FakeFacts::default());
@@ -1235,7 +1230,7 @@ async fn card(body: &str) -> Value {
     .await;
     let secret = s.open().await;
     let id = s.conversation(&secret);
-    let body = concierge::draft::neutral(body, "acme/web");
+    let body = ticket_text::neutral(body, "acme/web");
     s.store.add_draft(id, "A title", &body, NOW).unwrap();
     let lines = s.lines(&secret).await;
     lines.into_iter().find(|l| l["kind"] == "draft").unwrap()
@@ -1364,8 +1359,7 @@ async fn no_wizard_no_card() {
 
 #[test]
 fn a_wizard_link_must_be_the_factory_s() {
-    let dir = std::env::temp_dir().join(format!("concierge-web-wizard-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = testing::TestDir::new("concierge-web-wizard");
     let path = dir.join("config.json");
     for (factory, link, ok) in [
         (F, WIZARD_LINK, true),
@@ -1391,7 +1385,6 @@ fn a_wizard_link_must_be_the_factory_s() {
             "{factory} {link}"
         );
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -1768,7 +1761,8 @@ async fn page_assets_are_a_fixed_list() {
 
 #[tokio::test]
 async fn page_script_has_no_way_to_make_html() {
-    let script = asset("concierge.js");
+    // The page's own script and the helpers it loads first (kit.js).
+    let script = asset("concierge.js") + &asset("../../workshop/assets/kit.js");
     for sink in [
         "innerHTML",
         "outerHTML",

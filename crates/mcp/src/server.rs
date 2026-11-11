@@ -20,10 +20,10 @@
 //! the comments on [`Secret`], [`Factory::url`] and [`Config`]'s `Debug` each
 //! say which half of it the code there enforces.
 //!
-//! The accept loop here is the fifth copy of it in the workspace, after
-//! `gateway::proxy`, `workshop::relay`, `workshop::web` and `front::server`. It is
+//! The accept loop here is the fourth copy of it in the workspace, after
+//! `gateway::proxy`, `workshop::relay` and `workshop::web`. It is
 //! named so on purpose: the place a bearer is checked is the place a
-//! reviewer should not have to read five times, and lifting it is a step for
+//! reviewer should not have to read four times, and lifting it is a step for
 //! whoever touches two of them together.
 
 use std::convert::Infallible;
@@ -421,7 +421,7 @@ impl Server {
         if req.method() != Method::POST {
             return empty(StatusCode::METHOD_NOT_ALLOWED);
         }
-        let Some(key) = bearer(req.headers()) else {
+        let Some(key) = web_kit::bearer(req.headers()) else {
             return empty(StatusCode::UNAUTHORIZED);
         };
         if !self.config.is_caller(key) {
@@ -615,14 +615,6 @@ const VERSION_MISSING: i64 = -32022;
 /// The key an answer that is not an object is put under, so a factory that
 /// answers with a list or a word still reaches the caller whole.
 const VALUE: &str = "value";
-
-fn bearer(headers: &HeaderMap) -> Option<&str> {
-    headers
-        .get(header::AUTHORIZATION)?
-        .to_str()
-        .ok()?
-        .strip_prefix("Bearer ")
-}
 
 fn header_value(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     headers.get(name).and_then(|v| v.to_str().ok())

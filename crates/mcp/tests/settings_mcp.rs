@@ -4,8 +4,7 @@
 //! does not have is refused, and a section that is malformed gives nothing
 //! back.
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::path::Path;
 
 use settings::{McpOptions, Settings, load};
 
@@ -36,18 +35,11 @@ const MODELS: &str = r#"{"providers":{"local":{"baseUrl":"https://models.example
 const MCP: &str = "\n[mcp]\nlisten = \"127.0.0.1:8492\"\nkey_env = \"INDUSTRY_GATEWAY_KEY_MCP_CALLER\"\nfactories = [\"acme-web\", \"acme-api\"]\n";
 
 /// A repository in a directory of its own, removed when dropped.
-struct Repo(PathBuf);
+struct Repo(testing::TestDir);
 
 impl Repo {
     fn new() -> Repo {
-        static N: AtomicU32 = AtomicU32::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "industry-mcp-settings-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = testing::TestDir::new("industry-mcp-settings");
         let r = Repo(dir);
         r.write("industry.toml", INDUSTRY);
         r
@@ -80,12 +72,6 @@ impl Repo {
 
     fn load(&self) -> Result<Settings, Vec<String>> {
         load(&self.0).map_err(|p| p.0)
-    }
-}
-
-impl Drop for Repo {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

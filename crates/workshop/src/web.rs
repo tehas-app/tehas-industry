@@ -14,9 +14,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin as StdPin;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::task::{Context, Poll};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::combinators::BoxBody;
@@ -35,6 +36,7 @@ use crate::activity;
 use crate::assistant::{self, Ask, Reads, Runs};
 use crate::auth::{self, Auth};
 use crate::github::Gh;
+use crate::issues_kept::IssuesKept;
 use crate::line::{Kind, Line};
 use crate::milestones::{self, Press, Refused, Setup};
 use crate::pacer::Input;
@@ -44,9 +46,12 @@ use crate::progress;
 use crate::session::Session;
 use crate::store::{ChatKind, Store};
 use crate::ticket_chat::{self, Fut, Issues, Setup as TicketSetup};
-use crate::usage::{self, Book, Live, Panel, Usage};
+use crate::usage::{self, Book, Panel, Usage};
 use crate::watch::Floor;
 use crate::wizard_api;
+use web_kit::now;
+use wire::status::Snapshot;
+use wire::usage::LiveLine;
 
 /// The largest request body taken: a message or a move is far smaller.
 pub const BODY_MAX: usize = 64 << 10;
@@ -80,12 +85,6 @@ impl Sink for Session {
     }
 }
 
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-}
-
 /// A std mutex's guard, poison or not: every value behind one here is whole
 /// between statements.
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -93,15 +92,13 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// The allowance `industry status --json` gives `factory`, when it has one.
-fn allowed_of(status: &Value, factory: &str) -> Option<u32> {
-    status["pools"]
-        .as_array()?
+fn allowed_of(status: &Snapshot, factory: &str) -> Option<u32> {
+    status
+        .pools
         .iter()
-        .filter_map(|p| p["factories"].as_array())
-        .flatten()
-        .find(|f| f["name"].as_str() == Some(factory))?["cycles"]
-        .as_u64()
-        .and_then(|c| u32::try_from(c).ok())
+        .flat_map(|p| &p.factories)
+        .find(|f| f.name == factory)?
+        .cycles
 }
 
 /// What the last sync of a factory's queue saw.
@@ -119,6 +116,9 @@ struct Synced {
     /// creation, and the cycles the factory said were running.
     created: BTreeMap<u64, i64>,
     running: u32,
+    /// Each open issue as the last sync read it: a ticket page's first view
+    /// is built from it with no call to GitHub.
+    open: BTreeMap<u64, Value>,
 }
 
 struct Tab {
@@ -146,8 +146,12 @@ enum Change {
     Usage,
 }
 
-/// How long an issue read for a ticket page is used again, in seconds. A
-/// press reads it afresh.
+/// A ticket page's JSON, with the state it shows and its place in an epic.
+type PageView = (Value, queue::ticket::Ticket, Option<(u64, usize)>);
+
+/// How long an issue read for a ticket page is used again before it is read
+/// again, in seconds: behind the page for a view, before it for the
+/// assistant. A press reads it afresh.
 const ISSUE_FRESH: i64 = 15;
 /// The most issues kept read for ticket pages.
 const ISSUES_KEPT: usize = 256;
@@ -177,12 +181,29 @@ struct FloorRead {
 type Lines = Vec<factory_api::Cycle>;
 
 /// The ticket pages of the factories of `[workshop]`: what each needs, GitHub
-/// to read and write a ticket, and the issues read lately.
+/// to read and write a ticket, the issues read lately, and the reads on
+/// their way, one lock per issue so two callers never read it at once.
 struct Tickets {
     issues: Arc<dyn Issues>,
     setups: BTreeMap<String, TicketSetup>,
-    read: Mutex<BTreeMap<(String, u64), (i64, Value)>>,
+    read: Arc<IssuesKept>,
+    reading: Mutex<BTreeMap<(String, u64), Turn>>,
 }
+
+/// How old an issue read may be for what it is read for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Age {
+    /// Read now: a press decides from it.
+    Now,
+    /// Read in the last `issue_fresh` seconds, else now.
+    Recent,
+    /// Any age, read again behind it once older than `issue_fresh`: the
+    /// view, whose stream sends the newer read when it lands.
+    Any,
+}
+
+/// The lock a read of one issue holds while it is on its way.
+type Turn = Arc<tokio::sync::Mutex<()>>;
 
 /// How many assistant turns run at once, across every chat.
 const ASSISTANT_PLACES: usize = 2;
@@ -210,7 +231,7 @@ struct PageReads<'a> {
 
 impl Reads for PageReads<'_> {
     fn ticket(&self, n: u64) -> Fut<'_, Option<Value>> {
-        Box::pin(self.app.read_issue(self.t, self.setup, n, false))
+        Box::pin(self.app.read_issue(self.t, self.setup, n, Age::Recent))
     }
 
     fn status(&self) -> Fut<'_, Value> {
@@ -238,13 +259,13 @@ struct Milestones {
 /// The token use the landing page shows.
 #[derive(Default)]
 struct KeptUsage {
-    /// The gate's answer as it came, as read, and when, by the server's clock.
-    last: Option<(Value, Usage, i64)>,
+    /// The gate's answer as read, and when, by the server's clock.
+    last: Option<(Usage, i64)>,
     /// Whether the last time the gate was asked it gave no answer.
     failed: bool,
     book: Book,
     /// The last line of the gate's `live --json`, and when it was read.
-    live: Option<(Live, i64)>,
+    live: Option<(LiveLine, i64)>,
 }
 
 /// The oldest line of seconds still drawn, by the server's clock. The gate
@@ -252,7 +273,7 @@ struct KeptUsage {
 const LIVE_MAX_AGE: i64 = 30;
 
 impl KeptUsage {
-    fn live(&self) -> Option<&Live> {
+    fn live(&self) -> Option<&LiveLine> {
         self.live
             .as_ref()
             .filter(|(_, at)| (now() - at).abs() <= LIVE_MAX_AGE)
@@ -265,7 +286,7 @@ pub struct App {
     notify: broadcast::Sender<(String, i64)>,
     changes: broadcast::Sender<Change>,
     tabs: BTreeMap<String, Tab>,
-    status: Mutex<Option<Value>>,
+    status: Mutex<Option<Snapshot>>,
     known: Mutex<Known>,
     usage: Mutex<KeptUsage>,
     /// Each new line of seconds, for the pages' live streams.
@@ -285,6 +306,8 @@ pub struct App {
     wizard_kept: wizard_api::Kept,
     /// The ticket pages, once `serve` sets them.
     tickets: OnceLock<Tickets>,
+    /// [`ISSUE_FRESH`], unless a test shortened it.
+    issue_fresh: AtomicI64,
     /// The assistant in their chats, once `serve` sets it. Without it the
     /// chats keep messages and answer nothing.
     assistant: OnceLock<Helper>,
@@ -370,8 +393,7 @@ fn site(host: &str, factory: impl Fn(&str) -> bool) -> Option<Site> {
 /// on the factory's own site.
 pub const TICKET_LINK: &str = "/host/ticket/{n}";
 
-/// The menu item that opens the ticket wizard. Its id is the one the
-/// wizard's panel had, so a dashboard that still has the panel shows one.
+/// The menu item that opens the ticket wizard.
 pub const WIZARD_ITEM: &str = "ticket";
 pub const WIZARD_LABEL: &str = "New ticket";
 
@@ -496,11 +518,10 @@ fn frame_policy(dashboard: &str, wizard: &str) -> String {
     )
 }
 
-fn full(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Response<Out> {
-    let mut r = Response::new(Full::new(body.into()).boxed());
-    *r.status_mut() = status;
-    r.headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+/// `r` with the workshop's headers: checked before each use, never sniffed.
+/// The reply's shape is web-kit's.
+fn kit(r: Response<Full<Bytes>>) -> Response<Out> {
+    let mut r = r.map(BodyExt::boxed);
     r.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     r.headers_mut().insert(
@@ -510,6 +531,10 @@ fn full(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Respo
     r
 }
 
+fn full(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Response<Out> {
+    kit(web_kit::reply(status, kind, body))
+}
+
 /// A page: no script, style, connection or form target but the site's own,
 /// and no frame. The sign-out button is a form that posts to the site.
 const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; \
@@ -517,12 +542,52 @@ const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; i
      form-action 'self'; frame-ancestors 'none'";
 
 fn page(body: String) -> Response<Out> {
+    let tag = tag_of(body.as_bytes());
     let mut r = full(StatusCode::OK, "text/html; charset=utf-8", body);
     r.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(POLICY),
     );
+    r.headers_mut().insert(header::ETAG, tag);
     r
+}
+
+/// A page's entity tag: a hash of its bytes, so `no-cache` costs a 304 and
+/// no body while the page reads the same. The page is built per request, so
+/// the tag comes from what was built, not from a version.
+fn tag_of(body: &[u8]) -> HeaderValue {
+    use base64::Engine;
+    use sha2::Digest;
+    let hash = sha2::Sha256::digest(body);
+    let tag = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&hash[..16]);
+    HeaderValue::from_str(&format!("\"{tag}\"")).unwrap_or(HeaderValue::from_static("\"\""))
+}
+
+/// Whether `if_none_match` names `tag`, by the weak comparison the header
+/// takes (RFC 9110, 13.1.2): a proxy that compresses may mark it weak.
+fn names_tag(if_none_match: &HeaderValue, tag: &HeaderValue) -> bool {
+    let (Ok(list), Ok(tag)) = (if_none_match.to_str(), tag.to_str()) else {
+        return false;
+    };
+    let tag = tag.trim_start_matches("W/");
+    list.split(',')
+        .map(str::trim)
+        .any(|t| t == "*" || t.trim_start_matches("W/") == tag)
+}
+
+/// `r`, or a 304 with no body when it is a page the client already holds.
+fn unless_held(if_none_match: Option<&HeaderValue>, r: Response<Out>) -> Response<Out> {
+    let held = r.status() == StatusCode::OK
+        && if_none_match
+            .zip(r.headers().get(header::ETAG))
+            .is_some_and(|(asked, tag)| names_tag(asked, tag));
+    if !held {
+        return r;
+    }
+    let (mut parts, _) = r.into_parts();
+    parts.status = StatusCode::NOT_MODIFIED;
+    parts.headers.remove(header::CONTENT_TYPE);
+    Response::from_parts(parts, Full::new(Bytes::new()).boxed())
 }
 
 /// `s` as a JavaScript string, with nothing that could end the script.
@@ -567,16 +632,33 @@ fn frame_page(origin: &str, code: &str) -> Response<Out> {
 }
 
 fn json_answer(status: StatusCode, v: &Value) -> Response<Out> {
-    full(status, "application/json", v.to_string())
+    kit(web_kit::json(status, v))
 }
 
 fn error(status: StatusCode, why: &str) -> Response<Out> {
-    json_answer(status, &json!({ "error": why }))
+    kit(web_kit::error(status, why))
 }
 
 /// `error`, boxed: what a helper returns when it refuses the request.
 fn refuse(status: StatusCode, why: &str) -> Box<Response<Out>> {
     Box::new(error(status, why))
+}
+
+/// A refused answer as an event's data: its status, and its error, or what
+/// the status says when the answer holds none.
+async fn refusal(r: Response<Out>) -> Value {
+    let status = r.status().as_u16();
+    let body = r
+        .into_body()
+        .collect()
+        .await
+        .map(|b| b.to_bytes())
+        .unwrap_or_default();
+    let error = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|v| v["error"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| format!("The server answered {status}."));
+    json!({ "status": status, "error": error })
 }
 
 /// A 303 to `to`, with the cookies to set.
@@ -592,11 +674,7 @@ fn redirect(to: &str, cookies: &[String]) -> Response<Out> {
 }
 
 fn not_found() -> Response<Out> {
-    full(
-        StatusCode::NOT_FOUND,
-        "text/plain; charset=utf-8",
-        "Not found.\n",
-    )
+    kit(web_kit::not_found())
 }
 
 /// The first letter in lower case, so a note from `queue::describe` reads
@@ -680,6 +758,7 @@ impl App {
             wizard: OnceLock::new(),
             wizard_kept: wizard_api::Kept::default(),
             tickets: OnceLock::new(),
+            issue_fresh: AtomicI64::new(ISSUE_FRESH),
             assistant: OnceLock::new(),
             milestones: OnceLock::new(),
             floor: OnceLock::new(),
@@ -695,8 +774,15 @@ impl App {
         let _ = self.tickets.set(Tickets {
             issues,
             setups: setups.into_iter().map(|s| (s.factory.clone(), s)).collect(),
-            read: Mutex::new(BTreeMap::new()),
+            read: Arc::new(IssuesKept::new(ISSUES_KEPT)),
+            reading: Mutex::new(BTreeMap::new()),
         });
+    }
+
+    /// How long a ticket page's issue read is served before it is read
+    /// again behind the page, in seconds. Tests shorten it.
+    pub fn issues_fresh_for(&self, secs: i64) {
+        self.issue_fresh.store(secs, Ordering::Relaxed);
     }
 
     /// The assistant in the ticket chats: the model, and each factory's
@@ -779,10 +865,9 @@ impl App {
     /// output, when the gate's usage has a row for it.
     fn tokens_of(&self, f: &str, n: u64) -> Option<(u64, u64)> {
         let usage = lock(&self.usage);
-        let (answer, _, _) = usage.last.as_ref()?;
-        let rows = answer.get("by_issue")?.get(f)?;
-        let one = achievements::read_tokens(rows).ok()?;
-        one.get(&n).map(|t| (t.input, t.output))
+        let (answer, _) = usage.last.as_ref()?;
+        let t = answer.by_issue.get(f)?.get(&n)?;
+        Some((t.input, t.output))
     }
 
     /// Where `n` stands in `f`'s line, as the last sync saw the queue.
@@ -797,14 +882,17 @@ impl App {
     /// `2026-11-05-ticket-state.md`, "The progress line"), from its state,
     /// the issue as read, the queue, and what the factory reports through
     /// the gate. What could not be read is left out of the line.
-    async fn progress_of(
+    /// `floor` is the factory's status and the ticket's history, as read.
+    fn progress_of(
         &self,
         f: &str,
         n: u64,
         issue: &Value,
         now_is: &queue::ticket::Ticket,
         epic: Option<(u64, usize)>,
+        floor: (Option<factory_api::Status>, Option<Lines>),
     ) -> Value {
+        let (status, history) = floor;
         use queue::ticket::Ticket;
         let past = matches!(
             now_is,
@@ -815,13 +903,7 @@ impl App {
                 | Ticket::NeedsPerson
                 | Ticket::Done
         );
-        let (status, history) = tokio::join!(self.floor_status(f), async {
-            if past {
-                self.floor_history(f, n).await
-            } else {
-                None
-            }
-        });
+        let history = history.filter(|_| past);
         // A status older than ten minutes says nothing of a run now.
         let fresh = status.as_ref().filter(|s| !s.stale);
         let run = fresh.and_then(|s| s.running.iter().find(|r| r.issue == n));
@@ -1075,7 +1157,7 @@ impl App {
         // millwright on this machine moves the queue through
         // `industry-workshop queue`, with no window and no sign-in, as
         // `mover_of` takes it; windows never come from the loopback.
-        let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+        let parts = web_kit::segments(path);
         if *site == Site::Chat
             && matches!(parts.as_slice(), ["api", _, "queue"])
             && matches!(
@@ -1243,8 +1325,14 @@ impl App {
             };
             let app = Arc::clone(&self);
             tokio::spawn(async move {
-                let service =
-                    hyper::service::service_fn(move |req| Arc::clone(&app).handle(req, peer));
+                let service = hyper::service::service_fn(move |req: Request<Incoming>| {
+                    let app = Arc::clone(&app);
+                    let asked = req.headers().get(header::IF_NONE_MATCH).cloned();
+                    async move {
+                        let r = app.handle(req, peer).await?;
+                        Ok::<_, Infallible>(unless_held(asked.as_ref(), r))
+                    }
+                });
                 // A window that went away is not the server's error.
                 let _ = hyper::server::conn::http1::Builder::new()
                     .serve_connection(TokioIo::new(stream), service)
@@ -1288,6 +1376,14 @@ impl App {
         }
         let _ = self.changes.send(Change::Queue(factory.to_owned()));
         Ok(())
+    }
+
+    /// The open issues the last sync of `factory` read, by number, for the
+    /// first view of a ticket page.
+    pub fn open_read(&self, factory: &str, open: BTreeMap<u64, Value>) {
+        if let Some(tab) = self.tabs.get(factory) {
+            lock(&tab.synced).open = open;
+        }
     }
 
     /// What the last sync of `factory` read beside its view, for the line's
@@ -1350,7 +1446,7 @@ impl App {
     /// the alerts that started or ended since the last read
     /// (`alerts::said`). A factory with no chat has its alerts on the page
     /// only.
-    pub fn set_status(&self, status: Value) {
+    pub fn set_status(&self, status: Snapshot) {
         let lines = {
             let mut kept = lock(&self.status);
             let lines = crate::alerts::said(kept.as_ref(), &status);
@@ -1428,14 +1524,14 @@ impl App {
     }
 
     /// What `industry status --json` printed last, if it has been read.
-    pub fn status(&self) -> Option<Value> {
+    pub fn status(&self) -> Option<Snapshot> {
         lock(&self.status).clone()
     }
 
     /// What the gate's `usage --json` printed, read at `at`. An answer that
     /// does not read changes nothing and is the caller's failed read.
-    pub fn set_usage(&self, answer: Value, at: i64) -> Result<(), String> {
-        let read = Usage::read(&answer)?;
+    pub fn set_usage(&self, answer: wire::usage::Answer, at: i64) -> Result<(), String> {
+        let read = Usage::read(answer)?;
         let mut k = lock(&self.usage);
         let before = k.book.clone();
         usage::keep_colours(&mut k.book, &read);
@@ -1444,7 +1540,7 @@ impl App {
         {
             eprintln!("industry-workshop: {e}");
         }
-        k.last = Some((answer, read, at));
+        k.last = Some((read, at));
         k.failed = false;
         drop(k);
         let _ = self.changes.send(Change::Usage);
@@ -1453,8 +1549,8 @@ impl App {
 
     /// A line of the gate's `live --json`, read at `at`. A line that does
     /// not read changes nothing and is the caller's to report.
-    pub fn set_live(&self, line: &Value, at: i64) -> Result<(), String> {
-        let live = Live::read(line)?;
+    pub fn set_live(&self, line: &str, at: i64) -> Result<(), String> {
+        let live = usage::read_live(line)?;
         lock(&self.usage).live = Some((live, at));
         let _ = self.live.send(());
         Ok(())
@@ -1466,10 +1562,10 @@ impl App {
     }
 
     /// `then`, on the panel as it stands, with the kept answer and its age.
-    fn usage_view<T>(&self, then: impl FnOnce(&Panel<'_>, Option<(&Value, i64)>) -> T) -> T {
+    fn usage_view<T>(&self, then: impl FnOnce(&Panel<'_>, Option<(&Usage, i64)>) -> T) -> T {
         let k = lock(&self.usage);
         match &k.last {
-            Some((answer, read, at)) => {
+            Some((read, at)) => {
                 let age = now().saturating_sub(*at).max(0);
                 let view = Panel::Read {
                     usage: read,
@@ -1478,7 +1574,7 @@ impl App {
                     failed: k.failed,
                     live: k.live(),
                 };
-                then(&view, Some((answer, age)))
+                then(&view, Some((read, age)))
             }
             None if k.failed => then(&Panel::Unavailable, None),
             None => then(&Panel::Unread, None),
@@ -1492,19 +1588,17 @@ impl App {
     /// whole answer is never the way out.
     fn factory_view<T>(&self, factory: &str, then: impl FnOnce(&Panel<'_>) -> T) -> T {
         let k = lock(&self.usage);
-        let Some((answer, _, at)) = &k.last else {
+        let Some((answer, at)) = &k.last else {
             return then(if k.failed {
                 &Panel::Unavailable
             } else {
                 &Panel::Unread
             });
         };
-        let Ok(read) = Usage::read(&usage::narrow(answer, factory)) else {
-            return then(&Panel::Unavailable);
-        };
+        let read = answer.narrow(factory);
         let mut book = k.book.clone();
         usage::keep_colours(&mut book, &read);
-        let live = k.live().map(|l| l.only(factory));
+        let live = k.live().map(|l| usage::live_of(l, factory));
         then(&Panel::Read {
             usage: &read,
             book: &book,
@@ -1523,8 +1617,8 @@ impl App {
         if k.failed {
             return None;
         }
-        let (answer, _, _) = k.last.as_ref()?;
-        let read = Usage::read(&usage::narrow(answer, factory)).ok()?;
+        let (answer, _) = k.last.as_ref()?;
+        let read = answer.narrow(factory);
         let today = chrono::DateTime::from_timestamp(now(), 0)?.date_naive();
         Some(usage::bridge_tokens(&read, today))
     }
@@ -1542,23 +1636,12 @@ impl App {
     ) -> T {
         // The gate's tokens come from the usage read, not the achievements
         // reads. `by_issue` is keyed by factory, so each factory gets its own
-        // rows and no other's. A factory the gate gave no rows for has none;
-        // rows that are there and do not read are refused whole, and the note
-        // says so rather than drawing a factory that spent nothing.
+        // rows and no other's. A factory the gate gave no rows for has none.
         let mut tokens = BTreeMap::new();
-        let mut tokens_failed = BTreeMap::new();
-        if let Some((answer, _, _)) = &lock(&self.usage).last {
+        if let Some((answer, _)) = &lock(&self.usage).last {
             for factory in &factories {
-                let Some(rows) = answer.get("by_issue").and_then(|b| b.get(factory)) else {
-                    continue;
-                };
-                match achievements::read_tokens(rows) {
-                    Ok(one) => {
-                        tokens.insert(factory.clone(), one);
-                    }
-                    Err(why) => {
-                        tokens_failed.insert(factory.clone(), why);
-                    }
+                if let Some(rows) = answer.by_issue.get(factory) {
+                    tokens.insert(factory.clone(), achievements::read_tokens(rows));
                 }
             }
         }
@@ -1587,7 +1670,6 @@ impl App {
         then(&achievements::Panel::Read {
             cards: &cards,
             kept: &kept,
-            tokens_failed: &tokens_failed,
             links: pages::TicketLinks {
                 landing: landing.as_deref(),
                 repos: &known.repos,
@@ -1602,7 +1684,12 @@ impl App {
     /// read, and the panel drawn from them, which the page swaps in.
     pub fn usage_json(&self) -> Value {
         self.usage_view(|view, kept| {
-            let (mut out, age) = kept.map_or((json!({}), None), |(v, age)| (v.clone(), Some(age)));
+            let (mut out, age) = kept.map_or((json!({}), None), |(u, age)| {
+                (
+                    serde_json::to_value(u.answer()).unwrap_or_else(|_| json!({})),
+                    Some(age),
+                )
+            });
             if let Some(o) = out.as_object_mut() {
                 o.insert("age_seconds".to_owned(), json!(age));
                 o.insert("panel".to_owned(), json!(usage::body(view)));
@@ -1751,25 +1838,25 @@ impl App {
                 (&Method::GET, "/") => self.landing(domain.as_deref(), self.login(&req)),
                 (&Method::GET, "/usage.json") => json_answer(StatusCode::OK, &self.usage_json()),
                 (&Method::GET, "/live") => Arc::clone(&self).live_stream(None),
-                (&Method::POST, p) => match p.split('/').collect::<Vec<_>>().as_slice() {
-                    ["", "factory", name, "milestones"] => {
+                (&Method::POST, p) => match web_kit::segments(p).as_slice() {
+                    ["factory", name, "milestones"] => {
                         let name = (*name).to_owned();
                         self.press_milestone(&name, req).await
                     }
                     _ => not_found(),
                 },
-                (&Method::GET, p) => match p.split('/').collect::<Vec<_>>().as_slice() {
-                    ["", "factory", name] => self.factory_page(name),
-                    ["", "factory", name, "milestones"] => match self.milestone_setup(name) {
+                (&Method::GET, p) => match web_kit::segments(p).as_slice() {
+                    ["factory", name] => self.factory_page(name),
+                    ["factory", name, "milestones"] => match self.milestone_setup(name) {
                         Some(_) => page(pages::milestones(
                             name,
                             self.factory_origin(name).as_deref(),
                         )),
                         None => not_found(),
                     },
-                    ["", "factory", name, "milestones.json"] => self.milestones_json(name),
-                    ["", "factory", name, "usage.json"] => self.factory_usage(name),
-                    ["", "factory", name, "live"] => {
+                    ["factory", name, "milestones.json"] => self.milestones_json(name),
+                    ["factory", name, "usage.json"] => self.factory_usage(name),
+                    ["factory", name, "live"] => {
                         if !lock(&self.known).factories.contains(*name) {
                             return Ok(not_found());
                         }
@@ -1780,7 +1867,7 @@ impl App {
                 _ => not_found(),
             });
         }
-        let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+        let parts = web_kit::segments(&path);
         Ok(match (&method, parts.as_slice()) {
             (&Method::GET, [""]) => self.chat_page(self.login(&req)),
             (&Method::GET, ["api", "factories"]) => self.factories(),
@@ -1877,7 +1964,7 @@ impl App {
         if framed(query) {
             return not_found();
         }
-        let parts: Vec<&str> = rest.split('/').collect();
+        let parts = web_kit::segments(rest);
         match (method, parts.as_slice()) {
             (&Method::GET, ["ticket", n]) => {
                 let login = self.login(&req);
@@ -1994,42 +2081,98 @@ impl App {
         Ok((t, setup, n))
     }
 
-    /// Issue `n` of `setup`'s repository: the one read in the last
-    /// [`ISSUE_FRESH`] seconds unless `fresh`, else read now.
+    /// Issue `n` of `setup`'s repository, as old as `age` allows. One read
+    /// of an issue runs at a time: a caller that finds one on its way waits
+    /// for it and takes what it read, so two streams opened together cost
+    /// one query. [`Age::Now`] waits too but reads again, since what it
+    /// follows may have been written after that read began.
     async fn read_issue(
         &self,
         t: &Tickets,
         setup: &TicketSetup,
         n: u64,
-        fresh: bool,
+        age: Age,
+    ) -> Result<Option<Value>, String> {
+        let key = (setup.factory.clone(), n);
+        let fresh_for = self.issue_fresh.load(Ordering::Relaxed);
+        let kept = || {
+            t.read
+                .get(&key)
+                .filter(|(when, _)| now() - when < fresh_for)
+                .map(|(_, v)| v)
+        };
+        if age != Age::Now {
+            if let Some(v) = kept() {
+                return Ok(Some(v));
+            }
+            if age == Age::Any
+                && let Some((_, v)) = t.read.get(&key)
+            {
+                self.read_behind(t, setup, n);
+                return Ok(Some(v));
+            }
+        }
+        let one = Arc::clone(lock(&t.reading).entry(key.clone()).or_default());
+        let got = {
+            let _turn = one.lock().await;
+            match kept().filter(|_| age != Age::Now) {
+                Some(v) => Ok(Some(v)),
+                None => self.read_now(t, setup, n).await,
+            }
+        };
+        // The last one out takes the lock away; a caller still waiting holds
+        // its own handle to it.
+        let mut reading = lock(&t.reading);
+        if Arc::strong_count(&one) <= 2 {
+            reading.remove(&key);
+        }
+        got
+    }
+
+    /// Issue `n` read from GitHub now, and kept.
+    async fn read_now(
+        &self,
+        t: &Tickets,
+        setup: &TicketSetup,
+        n: u64,
     ) -> Result<Option<Value>, String> {
         let key = (setup.factory.clone(), n);
         let at = now();
-        if !fresh
-            && let Some((when, v)) = lock(&t.read).get(&key)
-            && at - when < ISSUE_FRESH
-        {
-            return Ok(Some(v.clone()));
-        }
+        let started = t.read.start();
         let got = t.issues.issue(&setup.repo, n).await?;
-        let mut read = lock(&t.read);
-        match &got {
-            Some(v) => {
-                if read.len() >= ISSUES_KEPT
-                    && let Some(oldest) = read
-                        .iter()
-                        .min_by_key(|(_, (w, _))| *w)
-                        .map(|(k, _)| k.clone())
-                {
-                    read.remove(&oldest);
-                }
-                read.insert(key, (at, v.clone()));
-            }
-            None => {
-                read.remove(&key);
-            }
-        }
+        t.read.keep(started, at, key, got.clone());
         Ok(got)
+    }
+
+    /// Reads issue `n` again behind a page that was served the kept read,
+    /// and tells every stream of it when what it shows may differ. One such
+    /// read at a time for each issue; a failed one keeps the old read.
+    fn read_behind(&self, t: &Tickets, setup: &TicketSetup, n: u64) {
+        let key = (setup.factory.clone(), n);
+        if !t.read.begin_refresh(&key) {
+            return;
+        }
+        let issues = Arc::clone(&t.issues);
+        let read = Arc::clone(&t.read);
+        let repo = setup.repo.clone();
+        let changes = self.changes.clone();
+        tokio::spawn(async move {
+            let (started, at) = (read.start(), now());
+            let changed = match issues.issue(&repo, n).await {
+                Ok(got) => read.keep(started, at, key.clone(), got),
+                Err(e) => {
+                    eprintln!(
+                        "industry-workshop: {} #{n}: a read behind the page: {e}",
+                        key.0
+                    );
+                    false
+                }
+            };
+            read.end_refresh(&key);
+            if changed {
+                let _ = changes.send(Change::Ticket(key.0, n));
+            }
+        });
     }
 
     /// What `n` waits on and where it sits in an epic, as the last sync saw.
@@ -2052,33 +2195,68 @@ impl App {
         setup: &TicketSetup,
         n: u64,
         login: &str,
-    ) -> Result<Value, Box<Response<Out>>> {
-        let issue = match self.read_issue(t, setup, n, false).await {
+        age: Age,
+    ) -> Result<(Value, Value, queue::ticket::Ticket), Box<Response<Out>>> {
+        let f = setup.factory.as_str();
+        // The slow reads run together, so a cold open waits for the
+        // slowest of them, not their sum. The history is read whatever the
+        // state turns out to be, since the state needs the issue.
+        let (issue, status, history) = tokio::join!(
+            self.read_issue(t, setup, n, age),
+            self.floor_status(f),
+            self.floor_history(f, n),
+        );
+        let issue = match issue {
             Ok(Some(i)) => i,
             Ok(None) => return Err(Box::new(not_found())),
             Err(e) => return Err(refuse(StatusCode::BAD_GATEWAY, &e)),
         };
+        let (mut v, now_is, epic) = self
+            .page_view(setup, n, login, &issue)
+            .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+        v["progress"] = self.progress_of(f, n, &issue, &now_is, epic, (status, history));
+        Ok((v, issue, now_is))
+    }
+
+    /// `login`'s first view of ticket `n` of `f`, built from the issue as
+    /// the last sync read it and the local store, with no call to GitHub or
+    /// the factory. What needs them is unknown in it: the progress line,
+    /// and Withdraw and "Change it", which the full view brings. None when
+    /// the sync does not hold the issue, as a closed one.
+    fn first_view(&self, f: &str, n: u64, login: &str) -> Option<Value> {
+        let setup = self.tickets.get()?.setups.get(f)?;
+        let issue = lock(&self.tabs.get(f)?.synced).open.get(&n).cloned()?;
+        let (mut v, _, _) = self.page_view(setup, n, login, &issue).ok()?;
+        v["progress"] = Value::Null;
+        v["partial"] = json!(true);
+        Some(v)
+    }
+
+    /// The page's JSON for `login` from `issue` as it was read, with its
+    /// state and place in an epic: the one builder of the first view and
+    /// the full one, so the two cannot disagree on state.
+    fn page_view(
+        &self,
+        setup: &TicketSetup,
+        n: u64,
+        login: &str,
+        issue: &Value,
+    ) -> Result<PageView, String> {
         let f = setup.factory.as_str();
         let (waits, epic) = self.waits_of(f, n);
         let managed = setup.managed();
-        let now_is = ticket_chat::state(&issue, managed, &waits);
-        let line = self.progress_of(f, n, &issue, &now_is, epic).await;
-        let stored = |e: String| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e);
-        let own = self.store.chat(f, n, login).map_err(stored)?;
-        let presses = self.store.presses(f, n).map_err(stored)?;
+        let now_is = ticket_chat::state(issue, managed, &waits);
+        let own = self.store.chat(f, n, login)?;
+        let presses = self.store.presses(f, n)?;
         let history = if managed {
-            self.store
-                .ticket(f, n)
-                .map_err(stored)?
-                .map(|(_, h)| h)
-                .unwrap_or_default()
+            self.store.ticket(f, n)?.map(|(_, h)| h).unwrap_or_default()
         } else {
             Vec::new()
         };
-        let mut v = ticket_chat::view(&ticket_chat::Page {
+        let v = ticket_chat::view(&ticket_chat::Page {
             factory: f,
             number: n,
-            issue: &issue,
+            issue,
             managed,
             now: &now_is,
             epic,
@@ -2093,8 +2271,7 @@ impl App {
                 .get()
                 .is_some_and(|h| lock(&h.busy).contains(&(f.to_owned(), n, login.to_owned()))),
         });
-        v["progress"] = line;
-        Ok(v)
+        Ok((v, now_is, epic))
     }
 
     /// The ticket page as the wizard's frame shows it in the dock: framed
@@ -2209,10 +2386,25 @@ impl App {
         n: u64,
         a: &Asker,
     ) -> Result<Value, Box<Response<Out>>> {
-        let mut v = self.ticket_view(t, setup, n, &a.person.login).await?;
-        if self.wizard.get().is_some_and(|w| w.serves(&setup.factory)) {
+        let walks = self.wizard.get().is_some_and(|w| w.serves(&setup.factory));
+        // What GitHub says of the person needs no issue, so it is read
+        // alongside the view's reads.
+        let (v, triage) = tokio::join!(
+            self.ticket_view(t, setup, n, &a.person.login, Age::Any),
+            async {
+                if walks {
+                    self.triage_of(&a.person, &setup.factory).await
+                } else {
+                    None
+                }
+            },
+        );
+        let (mut v, issue, now_is) = v?;
+        if walks {
             let free = v["lock"].is_null();
-            let (withdraw, change) = self.may_walk_back(&a.person, &setup.factory, n).await;
+            let (withdraw, change) = triage.map_or((false, false), |triage| {
+                wizard_api::walk_back(&issue, &now_is, &a.person.login, triage)
+            });
             let helped = self.assistant.get().is_some();
             v["walk"] = json!({
                 "may_withdraw": withdraw && free,
@@ -2222,12 +2414,13 @@ impl App {
         Ok(v)
     }
 
-    /// Whether `person` may withdraw ticket `n` of `f`, and change it, as
-    /// the workshop's `who` says it to the wizard. Fail closed: what GitHub could
-    /// not tell is not offered.
-    async fn may_walk_back(&self, person: &auth::Person, f: &str, n: u64) -> (bool, bool) {
+    /// Whether `person` may triage `f`'s repository, for Withdraw and
+    /// "Change it" on the ticket page; None when they may not read it or
+    /// GitHub could not tell. Fail closed: None offers neither. A press
+    /// reads again.
+    async fn triage_of(&self, person: &auth::Person, f: &str) -> Option<bool> {
         let (Some(auth), Some(w)) = (self.auth.get(), self.wizard.get()) else {
-            return (false, false);
+            return None;
         };
         let repos = lock(&self.known).repos.clone();
         let env = wizard_api::Env {
@@ -2238,9 +2431,7 @@ impl App {
             access: w,
             now: now(),
         };
-        wizard_api::may(&env, person, f, n)
-            .await
-            .unwrap_or((false, false))
+        wizard_api::triage(&env, person, f).await.ok().flatten()
     }
 
     /// Withdraw or "Change it" from the ticket page, in either form: the
@@ -2339,7 +2530,7 @@ impl App {
             eprintln!("industry-workshop: {f}: #{n}: a saved change: {e}");
         }
         // GitHub changed: the page and every stream of it read it afresh.
-        let _ = self.read_issue(t, setup, n, true).await;
+        let _ = self.read_issue(t, setup, n, Age::Now).await;
         let _ = self.changes.send(Change::Ticket(f.to_owned(), n));
         match self.view_for(t, setup, n, &a).await {
             Ok(v) => json_answer(StatusCode::OK, &v),
@@ -2384,7 +2575,7 @@ impl App {
                 &format!("a message is at most {} characters", ticket_chat::SAY_MAX),
             );
         }
-        match self.read_issue(t, setup, n, false).await {
+        match self.read_issue(t, setup, n, Age::Any).await {
             Ok(Some(_)) => {}
             Ok(None) => return not_found(),
             Err(e) => return error(StatusCode::BAD_GATEWAY, &e),
@@ -2472,12 +2663,10 @@ impl App {
         let Some(setup) = t.setups.get(f) else {
             return;
         };
-        let reply = match self.ticket_view(t, setup, n, login).await {
-            Ok(mut view) => {
+        let reply = match self.ticket_view(t, setup, n, login, Age::Recent).await {
+            Ok((mut view, i, _)) => {
                 // The ticket's whole text, so a proposed change starts from it.
-                if let Ok(Some(i)) = self.read_issue(t, setup, n, false).await {
-                    view["text"] = json!(issue_text(&i));
-                }
+                view["text"] = json!(issue_text(&i));
                 let reads = PageReads {
                     app: self,
                     t,
@@ -2609,7 +2798,7 @@ impl App {
         if !setup.managed() && !matches!(action, queue::ticket::Action::Log { .. }) {
             return error(StatusCode::CONFLICT, ticket_chat::LABELS_ONLY);
         }
-        let issue = match self.read_issue(t, setup, n, true).await {
+        let issue = match self.read_issue(t, setup, n, Age::Now).await {
             Ok(Some(i)) => i,
             Ok(None) => return not_found(),
             Err(e) => return error(StatusCode::BAD_GATEWAY, &e),
@@ -2655,7 +2844,7 @@ impl App {
             // GitHub has the press; only the chat's copy of it is lost.
             eprintln!("industry-workshop: {f}: #{n}: {e}");
         }
-        lock(&t.read).remove(&(f.to_owned(), n));
+        t.read.forget(&(f.to_owned(), n));
         if let Some(tab) = self.tabs.get(f) {
             tab.sync.notify_one();
         }
@@ -2700,7 +2889,9 @@ impl App {
     /// One person's stream of a ticket: their view of it now, and again
     /// each time it may have changed: a press on this ticket, their own
     /// message, a sync of the factory. Nothing of another ticket or another
-    /// person's chat is sent.
+    /// person's chat is sent. The first view is the page's only read of it,
+    /// so while none was sent a failed read is sent as `failed`, with the
+    /// status and the error the JSON route would answer.
     fn ticket_events(self: Arc<Self>, f: &str, n: &str, req: &Request<Incoming>) -> Response<Out> {
         let n = match self.ticket_of(f, n) {
             Ok((_, _, n)) => n,
@@ -2717,10 +2908,16 @@ impl App {
         let login = a.person.login.clone();
         let a = Arc::new(a);
         tokio::spawn(async move {
-            // Whether the stream goes on, and whether the factory works on
-            // the ticket now: then its progress line moves without a change
-            // anyone made, and each tick sends the page again.
-            let send = |app: Arc<App>, tx: mpsc::Sender<Bytes>, f: String, a: Arc<Asker>| async move {
+            // Whether the stream goes on (None ends it), and whether a view
+            // went out and the factory works on the ticket now: then its
+            // progress line moves without a change anyone made, and each
+            // tick sends the page again. `shown` is whether a view went out
+            // before.
+            let send = |app: Arc<App>,
+                        tx: mpsc::Sender<Bytes>,
+                        f: String,
+                        a: Arc<Asker>,
+                        shown: bool| async move {
                 let t = app.tickets.get()?;
                 let setup = t.setups.get(&f)?;
                 if !app.frame_live(&a, &tx).await {
@@ -2732,18 +2929,46 @@ impl App {
                         tx.send(event("ticket", None, &v))
                             .await
                             .ok()
-                            .map(|()| working)
+                            .map(|()| Some(working))
                     }
                     // A failed read keeps what the page has; the next change
                     // tries again.
-                    Err(_) => (!tx.is_closed()).then_some(false),
+                    Err(_) if shown => (!tx.is_closed()).then_some(None),
+                    Err(r) => {
+                        let why = refusal(*r).await;
+                        tx.send(event("failed", None, &why))
+                            .await
+                            .ok()
+                            .map(|()| None)
+                    }
                 }
             };
-            let Some(mut working) =
-                send(Arc::clone(&app), tx.clone(), f.clone(), Arc::clone(&a)).await
+            // What the workshop holds already goes first, so the page
+            // paints before GitHub and the factory are read. Once it went
+            // out, a failed full read keeps it, as a later one would.
+            let mut painted = false;
+            if let Some(v) = app.first_view(&f, n, &login) {
+                if !app.frame_live(&a, &tx).await {
+                    return;
+                }
+                if tx.send(event("ticket", None, &v)).await.is_err() {
+                    return;
+                }
+                painted = true;
+            }
+            let Some(first) = send(
+                Arc::clone(&app),
+                tx.clone(),
+                f.clone(),
+                Arc::clone(&a),
+                painted,
+            )
+            .await
             else {
                 return;
             };
+            let mut shown = painted || first.is_some();
+            let mut working = first.unwrap_or(false);
             let mut tick =
                 tokio::time::interval_at(tokio::time::Instant::now() + STREAM_TICK, STREAM_TICK);
             loop {
@@ -2768,8 +2993,17 @@ impl App {
                     }
                 };
                 if again {
-                    match send(Arc::clone(&app), tx.clone(), f.clone(), Arc::clone(&a)).await {
-                        Some(w) => working = w,
+                    let sent = send(
+                        Arc::clone(&app),
+                        tx.clone(),
+                        f.clone(),
+                        Arc::clone(&a),
+                        shown,
+                    )
+                    .await;
+                    match sent {
+                        Some(Some(w)) => (working, shown) = (w, true),
+                        Some(None) => working = false,
                         None => return,
                     }
                 }
@@ -3103,8 +3337,8 @@ impl App {
             usage
                 .last
                 .as_ref()
-                .and_then(|(answer, _, _)| answer.get("by_issue")?.get(f))
-                .and_then(|rows| achievements::read_tokens(rows).ok())
+                .and_then(|(answer, _)| answer.by_issue.get(f))
+                .map(achievements::read_tokens)
         };
         let issues: serde_json::Map<String, Value> = working
             .into_iter()
@@ -3309,10 +3543,10 @@ impl App {
     /// The sender whose key `req` carries. Every key is compared, in
     /// constant time, so the time taken says nothing of which one is near.
     fn sender_of(&self, req: &Request<Incoming>) -> Option<&Sender> {
-        let key = bearer(req.headers().get(header::AUTHORIZATION))?;
+        let key = web_kit::bearer(req.headers())?;
         let mut found = None;
         for s in self.senders.get()? {
-            if same_key(s.key.as_bytes(), key.as_bytes()) {
+            if web_kit::same(s.key.as_bytes(), key.as_bytes()) {
                 found.get_or_insert(s);
             }
         }
@@ -3513,22 +3747,6 @@ impl App {
 }
 
 /// The body, or the answer when it is too big or cannot be read.
-/// The key of an `Authorization: Bearer <key>` header.
-fn bearer(header: Option<&HeaderValue>) -> Option<&str> {
-    let key = header?.to_str().ok()?.strip_prefix("Bearer ")?.trim();
-    (!key.is_empty()).then_some(key)
-}
-
-/// Whether two keys are the same, in a time that depends on their lengths
-/// only and not on where they first differ.
-fn same_key(a: &[u8], b: &[u8]) -> bool {
-    let mut diff = u8::from(a.len() != b.len());
-    for i in 0..a.len().max(b.len()) {
-        diff |= a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0);
-    }
-    std::hint::black_box(diff) == 0
-}
-
 async fn read_body(req: Request<Incoming>) -> Result<Bytes, Box<Response<Out>>> {
     let too_big = || refuse(StatusCode::PAYLOAD_TOO_LARGE, "the request is too big");
     let declared = req
@@ -3706,26 +3924,64 @@ pub fn plain_path(path: &str) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_page_carries_a_tag_of_its_bytes() {
+        let a = page("<p>a</p>".into());
+        let tag = a.headers().get(header::ETAG).unwrap().clone();
+        let same = page("<p>a</p>".into());
+        assert_eq!(same.headers().get(header::ETAG), Some(&tag));
+        let other = page("<p>b</p>".into());
+        assert_ne!(other.headers().get(header::ETAG), Some(&tag));
+        let t = tag.to_str().unwrap();
+        assert!(t.starts_with('"') && t.ends_with('"') && t.len() > 2, "{t}");
+    }
+
+    #[test]
+    fn a_held_page_is_a_304_with_no_body() {
+        let tag = page("<p>a</p>".into())
+            .headers()
+            .get(header::ETAG)
+            .unwrap()
+            .clone();
+        let h = |v: &str| HeaderValue::from_str(v).unwrap();
+        let weak = h(&format!("W/{}", tag.to_str().unwrap()));
+        let listed = h(&format!("\"x\", {}", tag.to_str().unwrap()));
+        for asked in [tag.clone(), weak, listed, h("*")] {
+            let r = unless_held(Some(&asked), page("<p>a</p>".into()));
+            assert_eq!(r.status(), StatusCode::NOT_MODIFIED, "{asked:?}");
+            assert_eq!(r.headers().get(header::ETAG), Some(&tag));
+            assert!(r.headers().get(header::CONTENT_TYPE).is_none());
+            assert_eq!(r.body().size_hint().exact(), Some(0));
+        }
+    }
+
+    #[test]
+    fn a_changed_page_or_one_not_held_goes_out_whole() {
+        let old = page("<p>a</p>".into())
+            .headers()
+            .get(header::ETAG)
+            .unwrap()
+            .clone();
+        let r = unless_held(Some(&old), page("<p>b</p>".into()));
+        assert_eq!(r.status(), StatusCode::OK);
+        let r = unless_held(None, page("<p>a</p>".into()));
+        assert_eq!(r.status(), StatusCode::OK);
+        // Only a page has a tag: anything else goes out as it is.
+        let r = unless_held(
+            Some(&HeaderValue::from_static("*")),
+            full(StatusCode::OK, "text/plain; charset=utf-8", "ok"),
+        );
+        assert_eq!(r.status(), StatusCode::OK);
+        let mut missing = page("<p>a</p>".into());
+        *missing.status_mut() = StatusCode::NOT_FOUND;
+        assert_eq!(
+            unless_held(Some(&old), missing).status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+
     const AFAR: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 7));
     const HERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
-
-    #[test]
-    fn a_key_is_the_same_only_when_every_byte_and_the_length_are() {
-        assert!(same_key(b"abc", b"abc"));
-        assert!(!same_key(b"abc", b"abd"));
-        assert!(!same_key(b"abc", b"abcd"));
-        assert!(!same_key(b"abc\0", b"abc"));
-        assert!(!same_key(b"", b"a"));
-    }
-
-    #[test]
-    fn a_bearer_key_is_read_from_its_header_only() {
-        let h = |v: &str| HeaderValue::from_str(v).unwrap();
-        assert_eq!(bearer(Some(&h("Bearer k-1"))), Some("k-1"));
-        assert_eq!(bearer(Some(&h("Bearer "))), None);
-        assert_eq!(bearer(Some(&h("Basic k-1"))), None);
-        assert_eq!(bearer(None), None);
-    }
 
     #[test]
     fn domain_is_the_host_after_its_first_label() {
@@ -3747,7 +4003,7 @@ mod tests {
     #[test]
     fn only_a_tickets_page_and_routes_have_a_frame_form() {
         let form = |path: &str, query: &str| {
-            let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+            let parts = web_kit::segments(path);
             is_frame_form(&parts, query)
         };
         for path in [

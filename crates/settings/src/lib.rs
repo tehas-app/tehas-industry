@@ -334,9 +334,12 @@
 //! must set what tehas requires of an instance, because `create` hands those
 //! values to `tehas setup` on a command line.
 
+pub mod atomic;
 pub mod deploy_gate;
 pub mod envfile;
 pub mod release_parse;
+
+pub use atomic::write_atomic;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -1125,6 +1128,7 @@ pub fn command_timeout(name: &str, millwright_env: &str) -> Result<u32, String> 
 
 /// The variable in industry's secrets that holds the workshop's App private key.
 pub const WORKSHOP_APP_KEY: &str = "INDUSTRY_WORKSHOP_APP_KEY";
+
 /// The variables in industry's secrets that hold the workshop's App's client id
 /// and secret, for the GitHub sign-in (spec `2026-11-05-ticket-state.md`).
 pub const WORKSHOP_CLIENT_ID: &str = "INDUSTRY_WORKSHOP_CLIENT_ID";
@@ -1519,6 +1523,46 @@ const NO_GITHUB_NOTE: &str = "industry.toml has no [github]: add [github] app_id
 
 /// What a command that acts as the app says when it has no app ID.
 pub const NO_GITHUB: &str = "industry.toml has no [github]: industry acts as one GitHub App, and its app_id is the setting [github] app_id; run `industry github setup`";
+
+/// The app's ID, found as every command finds it: `[github] app_id`, else
+/// the old `INDUSTRY_GITHUB_APP_ID`, which `industry workshop create` puts
+/// in `secrets` beside the key while the settings have no `[github]`.
+/// Without either it is [`NO_GITHUB`]. Load has already said that the old
+/// ID stands in. `secret` reads a secret's file, its mode checked.
+pub fn app_id_in(
+    s: &Settings,
+    secrets: &Path,
+    secret: impl FnOnce(&Path) -> Result<String, String>,
+) -> Result<u64, String> {
+    if let Some(g) = s.github {
+        return Ok(g.app_id);
+    }
+    let file = secrets.join(GITHUB_APP_ID);
+    if std::fs::symlink_metadata(&file).is_err() {
+        return Err(NO_GITHUB.to_owned());
+    }
+    let text = secret(&file)?;
+    text.parse::<u64>()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| format!("{}: not an app ID", file.display()))
+}
+
+/// The file in `secrets` the app's key is in: [`GITHUB_APP_KEY`],
+/// else the workshop's old name when only that one is there, which is said
+/// once (`warn`). With neither, the new name, so what is missing is named
+/// as it should be set.
+pub fn app_key_file(secrets: &Path, warn: impl FnOnce(&str)) -> &'static str {
+    let here = |n: &str| std::fs::symlink_metadata(secrets.join(n)).is_ok();
+    if !here(GITHUB_APP_KEY) && here(WORKSHOP_APP_KEY) {
+        warn(&format!(
+            "{} is no longer used: industry acts as the app in [github]; read as {}",
+            WORKSHOP_APP_KEY, GITHUB_APP_KEY
+        ));
+        return WORKSHOP_APP_KEY;
+    }
+    GITHUB_APP_KEY
+}
 
 /// The ID of the app industry acts as: `[github] app_id`, else the
 /// `INDUSTRY_GITHUB_APP_ID` secret (in `secrets`, industry's shared layer as

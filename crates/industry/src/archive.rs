@@ -21,9 +21,9 @@
 //! The export and `mktemp` are asked quietly, because what matters is their
 //! answer and not their progress; the copy and the cleanup are said.
 
-use std::fs::{File, OpenOptions, Permissions};
-use std::io::{self, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs::{File, Permissions};
+use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::analytics;
@@ -186,30 +186,14 @@ fn write_cursor(dir: &Path, project: &str, cursor: &Cursor) -> Result<(), String
 }
 
 /// Write `cursor` to `name` in `history`: the directory made and put at
-/// [`HISTORY_DIR_MODE`], the file staged under a name of this process alone at
-/// mode 600, then renamed onto the name. A reader sees the old line or the new
-/// one, never half of either, and two writers never stage into the same file.
-/// The caller holds the project's lock for its own cursor; the unique name is
-/// what makes the promise need no such assumption.
+/// [`HISTORY_DIR_MODE`], the file replaced whole at mode 600. A reader sees
+/// the old line or the new one, never half of either.
 pub fn write_cursor_at(history: &Path, name: &str, cursor: &Cursor) -> Result<(), String> {
     std::fs::create_dir_all(history).map_err(|e| format!("{}: {e}", history.display()))?;
     set_mode(history, HISTORY_DIR_MODE)?;
-    let tmp = history.join(format!("{name}.tmp.{}", std::process::id()));
     let path = history.join(name);
-    let text = cursor.text();
-    let written = (|| -> io::Result<()> {
-        let mut file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&tmp, &path)
-    })();
-    written.map_err(|e| format!("{}: {e}", path.display()))
+    settings::write_atomic(&path, cursor.text().as_bytes(), 0o600)
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The mode of `path`, said rather than failed: an archive on a filesystem

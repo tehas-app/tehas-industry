@@ -10,7 +10,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::db::NOW;
-use super::{Settings, Stop, lines, num, rows};
+use super::{Bound, Settings, Stop, lines, more_line, num, rows};
 
 /// The lenses, in the order `next` breaks ties in.
 pub const LENSES: &[&str] = &[
@@ -40,6 +40,7 @@ pub enum Audit {
     },
     List {
         target: Option<String>,
+        bound: Bound,
     },
 }
 
@@ -126,15 +127,23 @@ pub fn parse(args: &[String]) -> Result<Audit, Stop> {
             })
         }
         "list" => {
-            let t = arg(1);
-            if t.is_empty() {
-                return Ok(Audit::List { target: None });
-            }
+            let (bound, rest) = Bound::parse(&args[1..])?;
+            let t = match rest.as_slice() {
+                [] => {
+                    return Ok(Audit::List {
+                        target: None,
+                        bound,
+                    });
+                }
+                [t] => t.as_str(),
+                _ => return Err(Stop::usage()),
+            };
             if !repository(t) {
                 word(t)?;
             }
             Ok(Audit::List {
                 target: Some(t.into()),
+                bound,
             })
         }
         _ => Err(Stop::usage()),
@@ -170,7 +179,7 @@ pub fn run(db: &Connection, s: &Settings, a: Audit) -> Result<String, Stop> {
             .map_err(Stop::sql)?;
             Ok(String::new())
         }
-        Audit::List { target } => {
+        Audit::List { target, bound } => {
             let (test, p): (&str, Vec<String>) = match target {
                 None => ("industry = ?1", vec![s.industry.clone()]),
                 Some(t) => ("industry = ?1 AND target = ?2", vec![s.industry.clone(), t]),
@@ -184,12 +193,25 @@ pub fn run(db: &Connection, s: &Settings, a: Audit) -> Result<String, Stop> {
                           WHERE a2.industry = a.industry AND a2.target = a.target
                             AND a2.lens = a.lens AND a2.status = 'done'
                           ORDER BY a2.ended_at DESC LIMIT 1), '-'),
-                        sum(status = 'running') || ' running'
+                        sum(status = 'running') || ' running',
+                        max(coalesce(ended_at, at))
                      FROM audits a WHERE {test} GROUP BY target, lens ORDER BY target, lens"
                 ),
                 rusqlite::params_from_iter(&p),
             )?;
-            Ok(lines(&found, " | "))
+            // The rows run or ended most lately are the ones kept; the list
+            // stays in its target and lens order.
+            let mut order: Vec<usize> = (0..found.len()).collect();
+            order.sort_by(|&i, &j| found[j][5].cmp(&found[i][5]).then(i.cmp(&j)));
+            let found = found
+                .into_iter()
+                .map(|mut r| {
+                    r.truncate(5);
+                    r
+                })
+                .collect();
+            let (kept, left) = bound.apply(found, &order, &[3]);
+            Ok(lines(&kept, " | ") + &more_line(left.len(), "audit list", ""))
         }
     }
 }
@@ -314,7 +336,21 @@ mod tests {
         assert!(parse(&v(&["list", "o/tools"])).is_ok());
         assert!(parse(&v(&["list", "comp-a"])).is_ok());
         assert_eq!(parse(&v(&["list", "Comp"])).unwrap_err().code, 64);
-        assert_eq!(parse(&v(&["list"])), Ok(Audit::List { target: None }));
+        assert_eq!(
+            parse(&v(&["list"])),
+            Ok(Audit::List {
+                target: None,
+                bound: Bound::Newest(20)
+            })
+        );
+        assert_eq!(
+            parse(&v(&["list", "--all", "comp-a"])),
+            Ok(Audit::List {
+                target: Some("comp-a".into()),
+                bound: Bound::All
+            })
+        );
+        assert_eq!(parse(&v(&["list", "a", "b"])), Err(Stop::usage()));
     }
 
     #[test]

@@ -102,3 +102,38 @@ fn the_core_names_its_files_and_the_rules_of_reading() {
         assert!(core.contains(want), "{want:?} not in SKILL.md");
     }
 }
+
+/// A person's question about a stuck factory loads the skill, not the source
+/// (#787): the description matches it, AGENTS.md sends it there, and
+/// `stuck-factory.md` answers it without a pass.
+#[test]
+fn a_persons_question_about_a_stuck_factory_finds_the_skill() {
+    let dir = skill_dir();
+    let core = read(&dir.join("SKILL.md"));
+    let description = core
+        .lines()
+        .find_map(|l| l.strip_prefix("description: "))
+        .expect("SKILL.md has a description");
+    assert!(
+        description.contains("a person asks why a factory starts nothing"),
+        "{description}"
+    );
+    assert!(description.len() <= 600, "the description stays short");
+
+    let agents = read(&dir.join("../../AGENTS.md"))
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for want in [
+        "## Questions about a factory",
+        "loads the millwright skill",
+        "It is not answered from the source.",
+    ] {
+        assert!(agents.contains(want), "{want:?} not in AGENTS.md");
+    }
+
+    let stuck = read(&dir.join("references/stuck-factory.md"));
+    assert!(stuck.contains("\n## A person's question\n"));
+    assert!(stuck.contains("read on its own, with no pass"));
+    assert!(stuck.contains("`scripts/factory decisions"));
+}

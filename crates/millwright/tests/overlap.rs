@@ -1,13 +1,15 @@
 //! Overlap: the paths an issue names, where they meet a change's, and the
-//! command against a `gh` of the test's own.
+//! command against a fake GitHub of the test's own.
 
-use std::path::Path;
+mod github_reach;
+
 use std::process::{Command, Output};
 
 use millwright::github::{LINE_MAX, line_query};
 use millwright::overlap::{Found, Kind, Line, Pull, Running, meets, overlap, paths, shared};
 use serde_json::{Value, json};
-use testing::{TestDir, write_exe};
+use testing::TestDir;
+use testing::fake_http::Fake;
 
 fn v(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_owned()).collect()
@@ -172,31 +174,30 @@ fn the_issue_itself_and_a_body_without_paths_overlap_nothing() {
     assert!(overlap(12, &l).is_empty());
 }
 
-// The command, with a `gh` that answers from a file or fails.
+// The command, with a fake GitHub that answers from a value or fails.
 
-fn stub(name: &str, answer: Option<&Value>) -> TestDir {
-    let dir = TestDir::new(&format!("industry-millwright-overlap-{name}"));
-    let script = match answer {
-        Some(a) => {
-            std::fs::write(dir.join("answer.json"), a.to_string()).unwrap();
-            format!(
-                "#!/bin/sh\necho \"$*\" >>'{d}/args'\ncat '{d}/answer.json'\n",
-                d = dir.display()
-            )
-        }
-        None => "#!/bin/sh\necho 'GraphQL: Could not resolve to an Issue' >&2\nexit 1\n".into(),
-    };
-    let gh = dir.join("gh");
-    write_exe(&gh, &script);
-    dir
+struct Stub {
+    dir: TestDir,
+    fake: Fake,
 }
 
-fn run(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_industry-millwright"))
-        .args(args)
-        .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
-        .output()
-        .unwrap()
+fn stub(name: &str, answer: Option<&Value>) -> Stub {
+    let answer = answer.cloned();
+    Stub {
+        dir: github_reach::dir(&format!("industry-millwright-overlap-{name}")),
+        fake: github_reach::start(move |_| github_reach::graphql(answer.as_ref())),
+    }
+}
+
+fn run(d: &Stub, args: &[&str]) -> Output {
+    github_reach::reach(
+        &mut Command::new(env!("CARGO_BIN_EXE_industry-millwright")),
+        &d.dir,
+        &d.fake,
+    )
+    .args(args)
+    .output()
+    .unwrap()
 }
 
 fn answer(running: Value, pulls: Value) -> Value {
@@ -230,8 +231,8 @@ fn no_overlap_exits_0() {
     let out = run(&d, &["overlap", "--repo", "o/r", "12"]);
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert!(out.stdout.is_empty());
-    let args = std::fs::read_to_string(d.join("args")).unwrap();
-    assert!(args.contains("owner=o") && args.contains("name=r") && args.contains("n=12"));
+    let (vars, _) = &github_reach::queries(&d.fake)[0];
+    assert_eq!(vars, &json!({"owner": "o", "name": "r", "n": 12}));
 }
 
 #[test]
@@ -359,5 +360,8 @@ fn bad_arguments_exit_64() {
         let out = run(&d, args);
         assert_eq!(out.status.code(), Some(64), "{args:?}: {out:?}");
     }
-    assert!(!d.join("args").exists(), "gh ran on a bad argument");
+    assert!(
+        d.fake.seen().is_empty(),
+        "GitHub was asked on a bad argument"
+    );
 }

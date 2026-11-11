@@ -360,30 +360,26 @@ fn the_app_path_never_reads_the_github_app_or_the_shared_layer() {
 }
 
 #[test]
-fn the_deploy_token_travels_only_in_gh_s_environment() {
+fn the_deploy_token_travels_only_in_a_sensitive_header() {
     let r = Layers::default()
         .with("industry.env", SHARED)
         .with("acme-web.env", &format!("INDUSTRY_DEPLOY_TOKEN={SECRET}\n"));
-    let dir = testing::TestDir::new("host-creds-deploy");
-    let gh = dir.join("gh");
-    testing::write_exe(
-        &gh,
-        &format!(
-            "#!/bin/bash\nprintf '%s\\n' \"$@\" >'{args}'\nprintf '%s' \"$GH_TOKEN\" >'{env}'\necho '[[{{\"name\":\"v1.0.0\"}}]]'\n",
-            args = dir.join("args").display(),
-            env = dir.join("env").display(),
-        ),
-    );
+    let fake = testing::fake_http::start_with(|_| {
+        testing::fake_http::Answer::new(200, r#"[{"name":"v1.0.0"}]"#)
+    });
     let reader = deploy_reader(&r, &host(), "acme-web")
         .unwrap()
-        .with_program(gh, std::time::Duration::from_secs(10));
+        .with_api(&fake.url);
     assert_eq!(reader.tags("acme/web").unwrap(), ["v1.0.0"]);
-    let args = std::fs::read_to_string(dir.join("args")).unwrap();
-    assert!(!args.contains(SECRET), "{args}");
+    let asked = &fake.seen()[0];
+    assert!(!asked.path.contains(SECRET), "{}", asked.path);
+    assert_eq!(
+        asked.header("authorization"),
+        Some(format!("Bearer {SECRET}").as_str())
+    );
     assert!(
         r.argv.borrow().iter().all(|a| !a.contains(SECRET)),
         "{}",
         r.argv()
     );
-    assert_eq!(std::fs::read_to_string(dir.join("env")).unwrap(), SECRET);
 }

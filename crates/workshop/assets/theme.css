@@ -1,9 +1,12 @@
 /* Copied from tehas host/fun/theme-beesknees26.css at tehas commit 20829f5e,
    so the chat does not depend on tehas at run time. Changed only where the
    files live: the fonts are served from /fonts/, and only the weights the
-   pages use are here (Sans 400, 500 and 600, Mono 400). The licence the
-   original names is fonts/IBMPlex-OFL.txt here. Bring it up to date by
-   copying the file again and naming the new commit. */
+   pages serve (Sans 400, 500 and 600, Mono 400). The fonts and the licence
+   the original names, IBMPlex-OFL.txt, come from vendor/tehas/host/fun. The dark set is left out:
+   it waits on the business page's mode button, and no page here has one,
+   so nothing sets the `data-mode` it keys on. Bring it up to date by
+   copying the file again, naming the new commit and leaving the dark set
+   out again. */
 
 /* Beesknees26: the business look as redrawn in 2026. Ink and one muted green
    on a near-white ground, white panels with faint edges and soft shadows,
@@ -112,44 +115,6 @@
   --game-ball: #e9ebe6;
   --game-paddle: #77ba8d;
   --game-flash: #e9ebe6;
-}
-
-/* The dark set, only where the viewer picked it. */
-:root[data-mode="dark"] {
-  color-scheme: dark;
-  --field: #141915;
-  --surface: #1b211c;
-  --surface-quiet: #141915;
-  --surface-head: #1b211c;
-  --accent: #213829;
-  --accent-soft: #213829;
-  --text: #e9ebe6;
-  --text-quiet: #bbc2b8;
-  --text-faint: #919a90;
-  --text-cool: #a3d7b0;
-  --text-warm: #ea8b78;
-  --text-on-good: #141915;
-  --text-on-bad: #141915;
-  --line: #394139;
-  --rule: #2b332d;
-  --screen: #060908;
-  --bar: #1b211c;
-  --bar-text: #e9ebe6;
-  --bar-quiet: #bbc2b8;
-  --good: #77ba8d;
-  --bad: #ea8b78;
-  --stage-proto: #c0b1ea;
-  --stage-proto-soft: #302a42;
-  --stage-line: #a0b6d4;
-  --stage-line-soft: #25303c;
-  --stage-build: #83c9a1;
-  --stage-build-soft: #20382b;
-  --stage-review: #e4b777;
-  --stage-review-soft: #3a2e21;
-  --stage-stop: #eb9b8c;
-  --stage-stop-soft: #3b2926;
-  --stage-ship: #a9bce4;
-  --stage-ship-soft: #273247;
 }
 
 /* No motion: nothing pops in, blinks or lifts. */

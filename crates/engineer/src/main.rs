@@ -11,8 +11,9 @@ use engineer::config::{self, Setup};
 use engineer::decide::{self, Pull, Run};
 use engineer::finder::{self, FactoryApi, Github, Target};
 use engineer::store::Store;
+use factory_api::mcp::Sessions;
 use serde_json::json;
-use workshop::github::Gh;
+use web_kit::now;
 
 const USAGE: &str = "usage: industry-engineer check --settings DIR [--secrets DIR]
        industry-engineer once  --settings DIR [--state DIR] [--secrets DIR] [--github-api URL]
@@ -80,7 +81,7 @@ fn args() -> Result<Args, String> {
 }
 
 /// GitHub as the workshop's App.
-struct AppGithub(Gh);
+struct AppGithub(github_client::Client);
 
 impl Github for AppGithub {
     async fn merged_since(&self, repo: &str, since: i64) -> Result<Vec<Pull>, String> {
@@ -106,12 +107,13 @@ impl FactoryApi for Mcp {
                 .call("factory_sessions", args)
                 .await
                 .map_err(|e| e.to_string())?;
-            let sessions = page["sessions"]
-                .as_array()
+            let page = Sessions::read(&page)?;
+            let sessions = page
+                .sessions
                 .ok_or("factory_sessions: the answer has no sessions")?;
             runs.extend(sessions.iter().filter_map(Run::from_session));
-            match page["next"].as_str() {
-                Some(n) if before.as_deref() != Some(n) => before = Some(n.to_owned()),
+            match page.next {
+                Some(n) if before.as_deref() != Some(n.as_str()) => before = Some(n),
                 _ => return Ok(runs),
             }
         }
@@ -148,7 +150,7 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
     let mut problems = Vec::new();
     let secrets = a.secrets.clone().unwrap_or_else(|| a.state.join("secrets"));
     // [github], else the old ID beside the key, as the workshop finds it.
-    let app_id = workshop::config::app_id(&s, &secrets).unwrap_or_else(|e| {
+    let app_id = settings::app_id_in(&s, &secrets, web_kit::secret).unwrap_or_else(|e| {
         problems.push(e);
         0
     });
@@ -156,9 +158,8 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
         problems.extend(p);
         Vec::new()
     });
-    let key_file =
-        workshop::config::app_key_file(&secrets, |w| eprintln!("industry-engineer: {w}"));
-    let pem = workshop::config::secret(&secrets.join(key_file))
+    let key_file = settings::app_key_file(&secrets, |w| eprintln!("industry-engineer: {w}"));
+    let pem = web_kit::secret(&secrets.join(key_file))
         .map_err(|e| problems.push(e))
         .ok();
     if let Some(pem) = &pem
@@ -169,7 +170,7 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
     let mut with_keys = Vec::new();
     for setup in setups {
         let name = settings::mcp_key_env(&setup.target.name);
-        match workshop::config::secret(&secrets.join(&name)) {
+        match web_kit::secret(&secrets.join(&name)) {
             Ok(key) => with_keys.push((setup, key)),
             Err(e) => problems.push(e),
         }
@@ -186,13 +187,6 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
 
 fn github_app_check(app_id: u64, pem: &str) -> Result<(), String> {
     github_app::jwt(app_id, pem, github_app::now()).map(|_| ())
-}
-
-/// Seconds since the epoch.
-fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 /// One pass over every factory. A factory that fails is said and the others
@@ -245,7 +239,8 @@ async fn serve(a: &Args, r: &Ready) -> Result<(), String> {
         .iter()
         .map(|(s, _)| s.target.repo.clone())
         .collect();
-    let mut gh = Gh::new(github_app::App { id, pem }).as_agent(&repos);
+    let mut gh = github_client::Client::new("industry-engineer", github_app::App { id, pem })
+        .as_agent(&repos);
     if let Some(api) = &a.github_api {
         gh = gh.with_api(api);
     }

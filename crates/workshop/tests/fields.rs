@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use workshop::fields::{self, Org};
 use workshop::github::Gh;
 
-mod fake_github;
+use testing::fake_github;
 
 const PEM: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
 const REPO: &str = "acme/acme-web";

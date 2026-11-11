@@ -3,12 +3,12 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::path::Path;
 
 use common::Host;
 use industry::host::answers::{Answers, save};
 use industry::host::layout::Layout;
+use industry::host::release;
 use industry::host::upgrade::{newer, run};
 
 fn copy(from: &Path, to: &Path) {
@@ -24,14 +24,8 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
-fn host() -> (PathBuf, Layout, Host) {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let r = std::env::temp_dir().join(format!(
-        "industry-upgrade-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&r);
+fn host() -> (testing::TestDir, Layout, Host) {
+    let r = testing::TestDir::new("industry-upgrade");
     let l = Layout::under(&r);
     copy(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
@@ -49,21 +43,27 @@ fn host() -> (PathBuf, Layout, Host) {
     let h = Host::default();
     h.answer("uname -m", 0, "x86_64\n");
     h.answer("systemd-creds decrypt", 0, &app_secrets());
-    // The industry's app: its installation on the owner of the repository
-    // asked about, and a token for it.
-    h.answer(
-        "curl -fsS --max-time 30 -X GET -H @- -H Accept: application/vnd.github+json \
-         https://api.github.com/repos/tehas-app/tehas-industry/installation",
-        0,
-        r#"{"id":174742089}"#,
-    );
-    h.answer(
-        "curl -fsS --max-time 30 -X POST -H @- -H Accept: application/vnd.github+json \
-         https://api.github.com/app/installations/174742089/access_tokens",
-        0,
-        r#"{"token":"ghs_minted","expires_at":"2030-01-01T00:00:00Z"}"#,
-    );
+    let same = format!("v{}", industry::host::release::version());
+    for tag in ["v9.0.0", "v0.0.1", "v0.13.1", &same] {
+        released(&h, tag);
+    }
     (r, l, h)
+}
+
+/// The release `tag` on the fake GitHub, carrying the files for x86_64.
+fn released(h: &Host, tag: &str) {
+    let files = release::files(tag, "x86_64");
+    let bodies: Vec<(&str, &str)> = files.iter().map(|f| (f.as_str(), "a file")).collect();
+    h.1.release(release::REPO, tag, &bodies);
+}
+
+/// The `METHOD path` lines of the downloads of `tag`'s files.
+fn downloads(h: &Host, tag: &str) -> Vec<String> {
+    h.1.stored()
+        .iter()
+        .map(testing::fake_http::Seen::line)
+        .filter(|l| l.starts_with(&format!("GET /{tag}/")))
+        .collect()
 }
 
 fn signed(_: &Path, _: &str, _: &str) -> Result<(), String> {
@@ -96,30 +96,28 @@ fn a_release_candidate_comes_before_its_version() {
 
 #[test]
 fn downgrade_needs_force() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     let e = run(&h, &l, Some("v0.0.1"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("--force"), "{e}");
     assert!(
         e.contains("roll back only by renaming the container back by hand"),
         "{e}"
     );
-    assert!(!h.ran("gh release download"));
-    std::fs::remove_dir_all(r).unwrap();
+    assert!(downloads(&h, "v0.0.1").is_empty());
 }
 
 #[test]
 fn the_same_release_needs_force_and_no_rollback_note() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     let same = format!("v{}", industry::host::release::version());
     let e = run(&h, &l, Some(&same), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("--force"), "{e}");
     assert!(!e.contains("roll back"), "{e}");
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn a_forced_downgrade_says_how_to_roll_back_the_rename() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     let mut said = Vec::new();
     let _ = run(&h, &l, Some("v0.0.1"), true, signed, &mut |s: &str| {
         said.push(s.to_owned());
@@ -130,21 +128,32 @@ fn a_forced_downgrade_says_how_to_roll_back_the_rename() {
                 && s.contains("From foreman to the workshop")),
         "{said:#?}"
     );
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn the_newest_release_is_asked_for_when_none_is_given() {
-    let (r, l, h) = host();
-    h.answer("gh release view", 0, "v0.0.1\n");
+    let (_r, l, h) = host();
+    h.1.set(
+        "GET /repos/tehas-app/tehas-industry/releases/latest",
+        200,
+        r#"{"tag_name":"v0.0.1"}"#,
+    );
     let e = run(&h, &l, None, false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("v0.0.1"), "{e}");
-    std::fs::remove_dir_all(r).unwrap();
+    let seen = h.1.seen();
+    let latest = seen
+        .iter()
+        .find(|s| s.line() == "GET /repos/tehas-app/tehas-industry/releases/latest")
+        .expect("the latest release is asked of GitHub");
+    assert_eq!(
+        latest.header("authorization"),
+        Some(format!("Bearer {}", common::MINTED).as_str())
+    );
 }
 
 #[test]
 fn settings_the_new_release_refuses_stop_before_any_change() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     h.answer_containing("/new/industry settings check", 78, "");
     let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("settings"), "{e}");
@@ -153,12 +162,11 @@ fn settings_the_new_release_refuses_stop_before_any_change() {
         "{:#?}",
         h.calls.borrow()
     );
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn a_good_upgrade_keeps_prev_and_rewrites_the_units() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
     let bin = l.bin().display().to_string();
     assert!(h.ran(&format!("cp -p {bin}/industry {bin}/industry.prev")));
@@ -168,7 +176,6 @@ fn a_good_upgrade_keeps_prev_and_rewrites_the_units() {
         !h.ran(&format!("install -m 0755 {bin}/industry.prev")),
         "no rollback"
     );
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 /// A host from a release before the disk guard's timer: `init --units-only`
@@ -186,7 +193,7 @@ fn without_disk_timer(h: &Host) {
 
 #[test]
 fn an_upgrade_enables_a_unit_the_release_adds() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     without_disk_timer(&h);
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
     let bin = l.bin().display().to_string();
@@ -211,12 +218,11 @@ fn an_upgrade_enables_a_unit_the_release_adds() {
         "no rollback"
     );
     drop(calls);
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn a_rollback_turns_off_the_unit_the_release_turned_on() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     without_disk_timer(&h);
     h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
     let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
@@ -245,12 +251,11 @@ fn a_rollback_turns_off_the_unit_the_release_turned_on() {
         "a unit that was enabled stays so"
     );
     drop(calls);
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn failed_check_rolls_back() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
     let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("industry-loop.service"), "{e}");
@@ -266,30 +271,64 @@ fn failed_check_rolls_back() {
         .unwrap();
     assert!(back < units, "the old program writes its own units back");
     drop(calls);
-    std::fs::remove_dir_all(r).unwrap();
+}
+
+/// The bearer each request for a file of the release carried, and whether
+/// any request to the storage it redirects to carried one.
+fn download_bearers(h: &Host) -> (Vec<Option<String>>, bool) {
+    let seen = h.1.seen();
+    let api = seen
+        .iter()
+        .filter(|s| {
+            s.path
+                .starts_with("/repos/tehas-app/tehas-industry/releases/assets/")
+        })
+        .map(|s| s.header("authorization").map(str::to_owned))
+        .collect();
+    let storage =
+        h.1.stored()
+            .iter()
+            .any(|s| s.header("authorization").is_some());
+    (api, storage)
 }
 
 #[test]
-fn token_travels_in_env() {
-    let (r, l, h) = host();
+fn the_token_travels_in_a_header_to_github_alone() {
+    let (_r, l, h) = host();
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
-    assert!(h.calls.borrow().iter().all(|c| !c.contains("ghs_minted")));
-    let envs = h.envs.borrow();
-    let (_, env) = envs
-        .iter()
-        .find(|(l, _)| l.starts_with("gh release download"))
-        .unwrap();
-    assert!(
-        env.iter()
-            .any(|(k, v)| k == "GH_TOKEN" && v == "ghs_minted")
+    assert!(h.calls.borrow().iter().all(|c| !c.contains(common::MINTED)));
+    let (api, storage) = download_bearers(&h);
+    assert_eq!(
+        api,
+        vec![Some(format!("Bearer {}", common::MINTED)); 3],
+        "{:#?}",
+        h.1.lines()
     );
-    drop(envs);
-    std::fs::remove_dir_all(r).unwrap();
+    assert!(!storage, "no token goes to the storage host");
+    assert_eq!(downloads(&h, "v9.0.0").len(), 3);
+    let work = l.home().join("upgrade");
+    for f in release::files("v9.0.0", "x86_64") {
+        assert_eq!(std::fs::read_to_string(work.join(&f)).unwrap(), "a file");
+    }
+}
+
+#[test]
+fn a_release_missing_a_file_stops_before_any_change() {
+    let (_r, l, h) = host();
+    let files = release::files("v9.1.0", "x86_64");
+    h.1.release(release::REPO, "v9.1.0", &[(files[0].as_str(), "a file")]);
+    let e = run(&h, &l, Some("v9.1.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(
+        e.contains(&format!("the release v9.1.0 has no {}", files[1])),
+        "{e}"
+    );
+    assert!(downloads(&h, "v9.1.0").is_empty());
+    assert!(!h.ran("tar -xzf"));
 }
 
 #[test]
 fn a_swap_that_fails_halfway_puts_the_first_program_back() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     let bin = l.bin().display().to_string();
     h.answer_containing("/new/industry-gateway ", 1, "");
     let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
@@ -301,7 +340,6 @@ fn a_swap_that_fails_halfway_puts_the_first_program_back() {
         "{:#?}",
         h.calls.borrow()
     );
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 /// The shared secrets, naming industry's own app.
@@ -316,43 +354,38 @@ fn app_secrets() -> String {
 
 #[test]
 fn upgrade_mints_for_the_release_repo() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    let seen = h.1.seen();
     assert!(
-        h.input_of(
-            "curl -fsS --max-time 30 -X GET -H @- -H Accept: application/vnd.github+json \
-             https://api.github.com/repos/tehas-app/tehas-industry/installation"
-        )
-        .is_some(),
-        "the installation is looked up on the release repository's owner"
+        seen.iter()
+            .any(|s| s.line() == "GET /repos/tehas-app/tehas-industry/installation"),
+        "the installation is looked up on the release repository's owner: {:#?}",
+        h.1.lines()
     );
-    let bearer = h
-        .input_of("curl -fsS --max-time 30 -X POST -H @-")
+    let mint = seen
+        .iter()
+        .find(|s| s.line() == "POST /app/installations/174742089/access_tokens")
         .expect("a token of industry's installation is asked for");
     assert!(
-        bearer
-            .strip_prefix("Authorization: Bearer ")
-            .is_some_and(|jwt| jwt.trim_end().split('.').count() == 3),
-        "the app's JSON Web Token travels as a bearer on stdin"
+        mint.header("authorization")
+            .and_then(|a| a.strip_prefix("Bearer "))
+            .is_some_and(|jwt| jwt.split('.').count() == 3),
+        "the app's JSON Web Token travels as a bearer"
     );
-    let envs = h.envs.borrow();
-    let (_, download) = envs
-        .iter()
-        .find(|(l, _)| l.starts_with("gh release download"))
-        .unwrap();
+    let (api, storage) = download_bearers(&h);
     assert_eq!(
-        download.as_slice(),
-        [("GH_TOKEN".to_owned(), "ghs_minted".to_owned())],
+        api,
+        vec![Some(format!("Bearer {}", common::MINTED)); 3],
         "the app's token, not the user token beside it"
     );
-    drop(envs);
-    assert!(h.calls.borrow().iter().all(|c| !c.contains("ghs_minted")));
-    std::fs::remove_dir_all(r).unwrap();
+    assert!(!storage);
+    assert!(h.calls.borrow().iter().all(|c| !c.contains(common::MINTED)));
 }
 
 #[test]
 fn no_app_key_stops_the_upgrade() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     h.answer("systemd-creds decrypt", 0, "INDUSTRY_MODEL_TOKEN_MAIN=m\n");
     let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(
@@ -360,13 +393,12 @@ fn no_app_key_stops_the_upgrade() {
         "{e}"
     );
     assert!(!h.calls.borrow().iter().any(|c| c.starts_with("gh ")));
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn a_user_token_stops_the_upgrade_before_any_command() {
     for name in ["GH_TOKEN", "INDUSTRY_MILLWRIGHT_TOKEN"] {
-        let (r, l, h) = host();
+        let (_r, l, h) = host();
         h.answer(
             "systemd-creds decrypt",
             0,
@@ -374,14 +406,13 @@ fn a_user_token_stops_the_upgrade_before_any_command() {
         );
         let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
         assert!(e.contains(&format!("{name} is refused")), "{e}");
-        assert!(!h.ran("curl") && !h.ran("gh "), "{:#?}", h.calls.borrow());
-        std::fs::remove_dir_all(r).unwrap();
+        assert!(h.1.seen().is_empty() && !h.ran("gh "), "{:#?}", h.1.lines());
     }
 }
 
 #[test]
 fn an_upgrade_says_once_what_is_no_longer_used() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     let old = format!(
         "INDUSTRY_WORKSHOP_APP_KEY=x\nINDUSTRY_GITHUB_APP_ID=1\n{}",
         app_secrets()
@@ -396,7 +427,6 @@ fn an_upgrade_says_once_what_is_no_longer_used() {
         let line = format!("{name} is no longer used: industry acts as the app in [github]");
         assert_eq!(said.iter().filter(|l| **l == line).count(), 1, "{said:#?}");
     }
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 /// The settings as they are before the settings pull adds `[github]`.
@@ -410,7 +440,7 @@ fn without_github(l: &Layout) {
 
 #[test]
 fn without_github_the_old_app_id_secret_stands_in_and_warns_once() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     without_github(&l);
     h.answer(
         "systemd-creds decrypt",
@@ -429,35 +459,31 @@ fn without_github_the_old_app_id_secret_stands_in_and_warns_once() {
     })
     .unwrap();
     assert!(
-        h.input_of(
-            "curl -fsS --max-time 30 -X POST -H @- -H Accept: application/vnd.github+json \
-             https://api.github.com/app/installations/174742089/access_tokens"
-        )
-        .is_some(),
-        "a token was minted"
+        h.1.lines()
+            .iter()
+            .any(|l| l == "POST /app/installations/174742089/access_tokens"),
+        "a token was minted: {:#?}",
+        h.1.lines()
     );
     let line = "INDUSTRY_GITHUB_APP_ID stands in until industry.toml has [github] app_id: add [github] app_id = 123456 in a pull request";
     assert_eq!(said.iter().filter(|l| *l == line).count(), 1, "{said:#?}");
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn without_github_and_without_the_old_id_the_upgrade_is_refused() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     without_github(&l);
     let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("industry github setup"), "{e}");
     assert!(!h.ran("gh "), "{:#?}", h.calls.borrow());
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn the_old_workshop_key_name_still_upgrades() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     let key = app_secrets().replace("INDUSTRY_GITHUB_APP_KEY", "INDUSTRY_WORKSHOP_APP_KEY");
     h.answer("systemd-creds decrypt", 0, &key);
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 const CHAT: [&str; 4] = [
@@ -487,7 +513,7 @@ fn paths(l: &Layout) -> (String, String, String) {
 
 #[test]
 fn an_upgrade_puts_the_chats_programs_and_skills_in_place() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
     let (bin, skills, new) = paths(&l);
     for p in [
@@ -522,12 +548,11 @@ fn an_upgrade_puts_the_chats_programs_and_skills_in_place() {
     assert!(!calls.iter().any(|c| c.contains("industry-workshop.prev")));
     assert!(!calls.iter().any(|c| c.contains("skills.prev")));
     drop(calls);
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn an_upgrade_keeps_the_chats_programs_and_skills_as_prev() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_the_chat(&l);
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
     let (bin, skills, _) = paths(&l);
@@ -540,12 +565,11 @@ fn an_upgrade_keeps_the_chats_programs_and_skills_as_prev() {
     assert!(at(&format!("rm -rf {skills}.prev")) < kept);
     assert!(kept < at(&format!("rm -rf {skills}")));
     drop(calls);
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn a_failed_check_puts_the_chats_programs_and_skills_back() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_the_chat(&l);
     h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
@@ -572,12 +596,11 @@ fn a_failed_check_puts_the_chats_programs_and_skills_back() {
         .expect("the old skills back");
     assert!(cleared < restored);
     drop(calls);
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn a_failed_check_takes_away_what_the_host_did_not_have() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     let (bin, skills, new) = paths(&l);
@@ -593,12 +616,11 @@ fn a_failed_check_takes_away_what_the_host_did_not_have() {
     assert!(back.contains(&format!("rm -rf {skills}")), "{back:#?}");
     assert!(!back.iter().any(|c| c.contains("skills.prev")), "{back:#?}");
     drop(calls);
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn a_release_without_the_skills_puts_the_old_one_back() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_the_chat(&l);
     let (bin, skills, new) = paths(&l);
     h.answer(&format!("cp -a {new}/skills"), 1, "");
@@ -618,12 +640,11 @@ fn a_release_without_the_skills_puts_the_old_one_back() {
         );
     }
     assert!(h.ran(&format!("cp -a {skills}.prev {skills}")));
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn skills_that_cannot_be_kept_are_left_as_they_are() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_the_chat(&l);
     let (bin, skills, _) = paths(&l);
     h.answer(&format!("cp -a {skills} {skills}.prev"), 1, "");
@@ -640,12 +661,11 @@ fn skills_that_cannot_be_kept_are_left_as_they_are() {
             .any(|c| c.starts_with("install -m 0755") && c.ends_with(&format!("{bin}/industry")))
     );
     drop(calls);
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn what_an_earlier_upgrade_left_is_cleared_before_the_unpack() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     // An earlier upgrade that stopped after its unpack leaves its release
     // here; a skill file it had must not reach the new skills.
     let (_, _, new) = paths(&l);
@@ -662,10 +682,8 @@ fn what_an_earlier_upgrade_left_is_cleared_before_the_unpack() {
     };
     let cleared = at(&format!("rm -rf {work}"));
     assert!(cleared < at(&format!("install -d -m 0700 {new}")));
-    assert!(cleared < at("gh release download"));
     assert!(cleared < at("tar -xzf"));
     drop(calls);
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 /// The settings with a `[workshop]` for acme-web.
@@ -712,7 +730,7 @@ fn workshop_create_line(h: &Host) -> Option<String> {
 
 #[test]
 fn an_upgrade_brings_the_workshops_container_up_to_date_after_the_check() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_workshop_settings(&l);
     containers(&h, &["workshop"]);
     let mut said = Vec::new();
@@ -737,12 +755,11 @@ fn an_upgrade_brings_the_workshops_container_up_to_date_after_the_check() {
     assert!(at("incus info workshop") < at("systemd-run"));
     drop(calls);
     assert!(said.iter().any(|s| s == "upgraded to v9.0.0"), "{said:#?}");
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn without_a_workshop_in_the_settings_the_upgrade_leaves_incus_alone() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
     for c in [
         "incus info workshop",
@@ -752,12 +769,11 @@ fn without_a_workshop_in_the_settings_the_upgrade_leaves_incus_alone() {
         assert!(!h.ran(c), "{:#?}", h.calls.borrow());
     }
     assert!(workshop_create_line(&h).is_none());
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn a_workshop_whose_container_is_not_there_is_not_made_by_an_upgrade() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_workshop_settings(&l);
     containers(&h, &[]);
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
@@ -766,13 +782,12 @@ fn a_workshop_whose_container_is_not_there_is_not_made_by_an_upgrade() {
         "{:#?}",
         h.calls.borrow()
     );
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn a_container_under_the_old_name_is_brought_up_to_date_too() {
     // workshop create renames it; the upgrade only has to find it.
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_workshop_settings(&l);
     containers(&h, &["foreman"]);
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
@@ -781,12 +796,11 @@ fn a_container_under_the_old_name_is_brought_up_to_date_too() {
         "{:#?}",
         h.calls.borrow()
     );
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn a_container_under_the_chat_era_name_is_refused_before_any_change() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_workshop_settings(&l);
     containers(&h, &["millwright"]);
     let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
@@ -795,7 +809,6 @@ fn a_container_under_the_chat_era_name_is_refused_before_any_change() {
     assert!(e.contains("nothing was changed"), "{e}");
     assert!(!h.ran("install -m 0755"), "{:#?}", h.calls.borrow());
     assert!(workshop_create_line(&h).is_none());
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
@@ -806,7 +819,7 @@ fn two_of_the_workshops_containers_are_refused_before_any_change() {
         &["millwright", "foreman"],
         &["millwright", "foreman", "workshop"],
     ] {
-        let (r, l, h) = host();
+        let (_r, l, h) = host();
         with_workshop_settings(&l);
         containers(&h, there);
         let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
@@ -816,13 +829,12 @@ fn two_of_the_workshops_containers_are_refused_before_any_change() {
             "{there:?}: {:#?}",
             h.calls.borrow()
         );
-        std::fs::remove_dir_all(r).unwrap();
     }
 }
 
 #[test]
 fn a_failed_check_leaves_the_workshops_container_alone() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_workshop_settings(&l);
     containers(&h, &["workshop"]);
     h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
@@ -832,12 +844,11 @@ fn a_failed_check_leaves_the_workshops_container_alone() {
         "{:#?}",
         h.calls.borrow()
     );
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn a_workshop_that_does_not_take_the_release_says_so_and_keeps_the_host_upgraded() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_workshop_settings(&l);
     containers(&h, &["workshop"]);
     h.answer("systemd-run", 1, "");
@@ -850,7 +861,6 @@ fn a_workshop_that_does_not_take_the_release_says_so_and_keeps_the_host_upgraded
         "the host's upgrade passed its check and stays: {:#?}",
         h.calls.borrow()
     );
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 /// A release from before the workshop rename, unpacked: it carries the
@@ -863,7 +873,7 @@ fn before_the_rename(l: &Layout) {
 
 #[test]
 fn a_rollback_from_before_the_rename_puts_its_industry_foreman_in_place() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_workshop_settings(&l);
     containers(&h, &["foreman"]);
     before_the_rename(&l);
@@ -893,12 +903,11 @@ fn a_rollback_from_before_the_rename_puts_its_industry_foreman_in_place() {
             .any(|s| s.contains("sudo industry foreman create")),
         "{said:#?}"
     );
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn a_chat_era_host_can_go_back_to_a_release_from_before_the_rename() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_workshop_settings(&l);
     containers(&h, &["millwright"]);
     before_the_rename(&l);
@@ -907,12 +916,11 @@ fn a_chat_era_host_can_go_back_to_a_release_from_before_the_rename() {
     assert!(h.ran(&format!(
         "install -m 0755 {new}/industry-foreman {bin}/industry-foreman"
     )));
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn a_rollback_from_before_the_rename_is_refused_while_the_workshop_container_is_here() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_workshop_settings(&l);
     containers(&h, &["workshop"]);
     before_the_rename(&l);
@@ -922,12 +930,11 @@ fn a_rollback_from_before_the_rename_is_refused_while_the_workshop_container_is_
     assert!(e.contains("nothing was changed"), "{e}");
     assert!(!h.ran("cp -p"), "{:#?}", h.calls.borrow());
     assert!(!h.ran("install -m 0755"), "{:#?}", h.calls.borrow());
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn a_failed_rollback_from_before_the_rename_puts_industry_foreman_back() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_the_chat(&l);
     std::fs::write(l.bin().join("industry-foreman"), "new").unwrap();
     containers(&h, &[]);
@@ -941,12 +948,11 @@ fn a_failed_rollback_from_before_the_rename_puts_industry_foreman_back() {
     assert!(h.ran(&format!(
         "install -m 0755 {bin}/industry-foreman.prev {bin}/industry-foreman"
     )));
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn a_chat_era_secret_is_refused_before_any_change() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     h.answer(
         "systemd-creds decrypt",
         0,
@@ -960,12 +966,11 @@ fn a_chat_era_secret_is_refused_before_any_change() {
     assert!(e.contains("upgrade to v0.13.1 first"), "{e}");
     assert!(e.contains("nothing was changed"), "{e}");
     assert!(!h.ran("install -m 0755"), "{:#?}", h.calls.borrow());
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn the_chat_eras_gate_line_is_refused_before_any_change() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     let keys = l.home().join(".ssh/authorized_keys");
     std::fs::create_dir_all(keys.parent().unwrap()).unwrap();
     std::fs::write(
@@ -977,12 +982,11 @@ fn the_chat_eras_gate_line_is_refused_before_any_change() {
     assert!(e.contains("industry-chat-gate"), "{e}");
     assert!(e.contains("nothing was changed"), "{e}");
     assert!(!h.ran("install -m 0755"), "{:#?}", h.calls.borrow());
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn the_chat_eras_names_in_a_running_container_are_refused_before_any_change() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_workshop_settings(&l);
     containers(&h, &["foreman"]);
     h.answer("incus info foreman", 0, "Status: RUNNING\n");
@@ -998,7 +1002,6 @@ fn the_chat_eras_names_in_a_running_container_are_refused_before_any_change() {
     );
     assert!(e.contains("nothing was changed"), "{e}");
     assert!(!h.ran("install -m 0755"), "{:#?}", h.calls.borrow());
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 /// The example's settings with `[millwright]` over acme-web, and its unit
@@ -1031,7 +1034,7 @@ fn with_millwright(l: &Layout) {
 
 #[test]
 fn a_failed_millwright_run_before_the_upgrade_does_not_roll_it_back() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_millwright(&l);
     h.answer(
         "systemctl show --property=Result --value industry-millwright.service",
@@ -1054,7 +1057,6 @@ fn a_failed_millwright_run_before_the_upgrade_does_not_roll_it_back() {
         !h.ran(&format!("install -m 0755 {bin}/industry.prev")),
         "no rollback"
     );
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 // --- Skills from other repositories ---------------------------------------------
@@ -1070,23 +1072,18 @@ fn with_skills_repo(l: &Layout, h: &Host) {
     std::fs::write(&toml, text).unwrap();
     // The app's installation on the skills repository's owner is a different
     // one from the release repository's.
-    h.answer(
-        "curl -fsS --max-time 30 -X GET -H @- -H Accept: application/vnd.github+json \
-         https://api.github.com/repos/acme/skills/installation",
-        0,
-        r#"{"id":222}"#,
-    );
-    h.answer(
-        "curl -fsS --max-time 30 -X POST -H @- -H Accept: application/vnd.github+json \
-         https://api.github.com/app/installations/222/access_tokens",
-        0,
+    h.1.set("GET /repos/acme/skills/installation", 200, r#"{"id":222}"#);
+    h.1.set(
+        "POST /app/installations/222/access_tokens",
+        201,
         r#"{"token":"ghs_skills","expires_at":"2030-01-01T00:00:00Z"}"#,
     );
-    h.answer(
-        "gh api repos/acme/skills/git/ref/tags/v1.0.0",
-        0,
+    h.1.set(
+        "GET /repos/acme/skills/git/ref/tags/v1.0.0",
+        200,
         &format!("{{\"object\":{{\"type\":\"commit\",\"sha\":\"{SKILLS_COMMIT}\"}}}}"),
     );
+    h.1.tarball("acme/skills", SKILLS_COMMIT, "a tarball");
     let (_, _, new) = paths(l);
     std::fs::create_dir_all(format!("{new}/skills/millwright")).unwrap();
     std::fs::write(format!("{new}/skills/millwright/SKILL.md"), "release").unwrap();
@@ -1101,7 +1098,7 @@ fn with_skills_repo(l: &Layout, h: &Host) {
 
 #[test]
 fn an_upgrade_puts_a_repositorys_skills_beside_the_releases() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_skills_repo(&l, &h);
     let mut said = Vec::new();
     run(&h, &l, Some("v9.0.0"), false, signed, &mut |s: &str| {
@@ -1148,37 +1145,39 @@ fn an_upgrade_puts_a_repositorys_skills_beside_the_releases() {
             && s.contains("deploy, review")),
         "{said:#?}"
     );
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
-fn a_repositorys_skills_are_fetched_with_a_minted_token_in_env_alone() {
-    let (r, l, h) = host();
+fn a_repositorys_skills_are_fetched_with_a_minted_token_in_a_header_alone() {
+    let (_r, l, h) = host();
     with_skills_repo(&l, &h);
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
-    assert!(
-        h.calls
-            .borrow()
-            .iter()
-            .all(|c| !c.contains("ghs_skills") && !c.contains("ghs_minted"))
-    );
-    let envs = h.envs.borrow();
+    assert!(h.calls.borrow().iter().all(|c| !c.contains("ghs_skills")
+        && !c.contains(common::MINTED)
+        && !c.starts_with("gh ")));
+    let seen = h.1.seen();
     for asked in [
-        "gh api repos/acme/skills/git/ref/tags/v1.0.0",
-        &format!("gh api repos/acme/skills/tarball/{SKILLS_COMMIT}"),
+        "GET /repos/acme/skills/git/ref/tags/v1.0.0".to_owned(),
+        format!("GET /repos/acme/skills/tarball/{SKILLS_COMMIT}"),
     ] {
-        let (_, env) = envs
+        let s = seen
             .iter()
-            .find(|(l, _)| l == asked)
-            .unwrap_or_else(|| panic!("{asked}: {envs:#?}"));
-        assert!(
-            env.iter()
-                .any(|(k, v)| k == "GH_TOKEN" && v == "ghs_skills"),
+            .find(|s| s.line() == asked)
+            .unwrap_or_else(|| panic!("{asked}: {:#?}", h.1.lines()));
+        assert_eq!(
+            s.header("authorization"),
+            Some("Bearer ghs_skills"),
             "the token of the installation on the skills repository's owner: {asked}"
         );
     }
-    drop(envs);
-    std::fs::remove_dir_all(r).unwrap();
+    let stored = h.1.stored();
+    let tarball = stored
+        .iter()
+        .find(|s| s.path.starts_with("/tarball/"))
+        .expect("the tarball from the storage");
+    assert_eq!(tarball.header("authorization"), None);
+    let kept = l.home().join("upgrade/repos/0.tar.gz");
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), "a tarball");
 }
 
 fn nothing_changed(h: &Host, l: &Layout) {
@@ -1194,9 +1193,9 @@ fn nothing_changed(h: &Host, l: &Layout) {
 
 #[test]
 fn a_repository_this_machine_cannot_read_stops_before_any_change() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_skills_repo(&l, &h);
-    h.answer("gh api repos/acme/skills/git/ref/tags/v1.0.0", 1, "");
+    h.1.set("GET /repos/acme/skills/git/ref/tags/v1.0.0", 404, "");
     let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("skills acme/skills"), "{e}");
     assert!(e.contains("nothing was changed"), "{e}");
@@ -1205,23 +1204,25 @@ fn a_repository_this_machine_cannot_read_stops_before_any_change() {
         "{e}"
     );
     nothing_changed(&h, &l);
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn a_tarball_that_does_not_come_stops_before_any_change() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_skills_repo(&l, &h);
-    h.answer("gh api repos/acme/skills/tarball", 1, "");
+    h.1.set(
+        &format!("GET /repos/acme/skills/tarball/{SKILLS_COMMIT}"),
+        404,
+        "",
+    );
     let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("skills acme/skills"), "{e}");
     nothing_changed(&h, &l);
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn a_repository_skill_named_as_a_release_skill_stops_before_any_change() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_skills_repo(&l, &h);
     let repo = l.home().join("upgrade/repos/0/skills/millwright");
     std::fs::create_dir_all(&repo).unwrap();
@@ -1233,12 +1234,11 @@ fn a_repository_skill_named_as_a_release_skill_stops_before_any_change() {
     );
     assert!(e.contains("nothing was changed"), "{e}");
     nothing_changed(&h, &l);
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn a_skill_in_two_repositories_stops_before_any_change() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_skills_repo(&l, &h);
     let toml = l.settings().join("industry.toml");
     let mut text = std::fs::read_to_string(&toml).unwrap();
@@ -1246,18 +1246,13 @@ fn a_skill_in_two_repositories_stops_before_any_change() {
         "\n[[skills]]\nrepo = \"other/more\"\nref = \"{SKILLS_COMMIT}\"\n"
     ));
     std::fs::write(&toml, text).unwrap();
-    h.answer(
-        "curl -fsS --max-time 30 -X GET -H @- -H Accept: application/vnd.github+json \
-         https://api.github.com/repos/other/more/installation",
-        0,
-        r#"{"id":333}"#,
-    );
-    h.answer(
-        "curl -fsS --max-time 30 -X POST -H @- -H Accept: application/vnd.github+json \
-         https://api.github.com/app/installations/333/access_tokens",
-        0,
+    h.1.set("GET /repos/other/more/installation", 200, r#"{"id":333}"#);
+    h.1.set(
+        "POST /app/installations/333/access_tokens",
+        201,
         r#"{"token":"ghs_other","expires_at":"2030-01-01T00:00:00Z"}"#,
     );
+    h.1.tarball("other/more", SKILLS_COMMIT, "theirs");
     let other = l.home().join("upgrade/repos/1/deploy");
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(other.join("SKILL.md"), "theirs").unwrap();
@@ -1267,24 +1262,29 @@ fn a_skill_in_two_repositories_stops_before_any_change() {
         "{e}"
     );
     // Pinned by commit: no tag is asked for.
-    assert!(!h.ran("gh api repos/other/more/git/ref"));
+    assert!(
+        !h.1.lines()
+            .iter()
+            .any(|l| l.starts_with("GET /repos/other/more/git/ref"))
+    );
     nothing_changed(&h, &l);
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn a_changed_skills_repository_upgrades_the_release_in_place_without_force() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_skills_repo(&l, &h);
     let same = format!("v{}", industry::host::release::version());
     run(&h, &l, Some(&same), false, signed, &mut quiet()).unwrap();
-    assert!(h.ran(&format!("gh api repos/acme/skills/tarball/{SKILLS_COMMIT}")));
-    std::fs::remove_dir_all(r).unwrap();
+    assert!(
+        h.1.lines()
+            .contains(&format!("GET /repos/acme/skills/tarball/{SKILLS_COMMIT}"))
+    );
 }
 
 #[test]
 fn skills_in_place_as_the_settings_name_them_need_force_for_the_same_release() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_skills_repo(&l, &h);
     std::fs::create_dir_all(l.skills()).unwrap();
     std::fs::write(
@@ -1295,12 +1295,11 @@ fn skills_in_place_as_the_settings_name_them_need_force_for_the_same_release() {
     let same = format!("v{}", industry::host::release::version());
     let e = run(&h, &l, Some(&same), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("--force"), "{e}");
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn a_failed_check_puts_the_repositories_skills_of_before_back() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_the_chat(&l);
     with_skills_repo(&l, &h);
     h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
@@ -1326,7 +1325,6 @@ fn a_failed_check_puts_the_repositories_skills_of_before_back() {
         .unwrap();
     assert!(record < back);
     drop(calls);
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 /// A release that carries a program this upgrade's lists do not name, as
@@ -1350,7 +1348,7 @@ fn with_a_later_program(l: &Layout) {
 
 #[test]
 fn a_program_this_upgrade_does_not_name_is_put_in_place_from_the_release() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_a_later_program(&l);
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
     let (bin, _, new) = paths(&l);
@@ -1377,12 +1375,11 @@ fn a_program_this_upgrade_does_not_name_is_put_in_place_from_the_release() {
     assert!(!h.ran(&format!(
         "cp -p {bin}/industry-later {bin}/industry-later.prev"
     )));
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn a_failed_check_takes_away_a_later_program_the_host_did_not_have() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_a_later_program(&l);
     h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
@@ -1392,12 +1389,11 @@ fn a_failed_check_takes_away_a_later_program_the_host_did_not_have() {
         "{:#?}",
         h.calls.borrow()
     );
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn a_later_program_the_host_has_is_kept_and_put_back() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_a_later_program(&l);
     std::fs::create_dir_all(l.bin()).unwrap();
     std::fs::write(l.bin().join("industry-later"), "old").unwrap();
@@ -1414,7 +1410,6 @@ fn a_later_program_the_host_has_is_kept_and_put_back() {
         "{:#?}",
         h.calls.borrow()
     );
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 /// The settings with a table this release does not know, as a newer
@@ -1429,7 +1424,7 @@ fn with_an_unknown_table(l: &Layout) {
 
 #[test]
 fn settings_this_release_cannot_read_are_judged_by_the_new_release() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_an_unknown_table(&l);
     h.answer(
         "systemd-creds decrypt",
@@ -1445,18 +1440,13 @@ fn settings_this_release_cannot_read_are_judged_by_the_new_release() {
     // The release was read with the old ID secret and the key, and the new
     // release's check was asked: its answer is what stops the upgrade.
     assert!(
-        h.input_of(
-            "curl -fsS --max-time 30 -X POST -H @- -H Accept: application/vnd.github+json \
-             https://api.github.com/app/installations/174742089/access_tokens"
-        )
-        .is_some(),
-        "a token was minted"
+        h.1.lines()
+            .iter()
+            .any(|l| l == "POST /app/installations/174742089/access_tokens"),
+        "a token was minted: {:#?}",
+        h.1.lines()
     );
-    assert!(
-        h.ran("gh release download v9.0.0"),
-        "{:#?}",
-        h.calls.borrow()
-    );
+    assert_eq!(downloads(&h, "v9.0.0").len(), 3, "{:#?}", h.1.lines());
     assert!(e.contains("v9.0.0 refuses the settings"), "{e}");
     assert!(
         said.iter()
@@ -1470,12 +1460,11 @@ fn settings_this_release_cannot_read_are_judged_by_the_new_release() {
             .any(|l| l.contains("is no longer used") || l.contains("stands in until")),
         "{said:#?}"
     );
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn settings_the_new_release_accepts_but_this_one_cannot_read_change_nothing() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_an_unknown_table(&l);
     h.answer(
         "systemd-creds decrypt",
@@ -1488,15 +1477,13 @@ fn settings_the_new_release_accepts_but_this_one_cannot_read_change_nothing() {
         e.contains("v9.0.0 accepts the settings") && e.contains("nothing was changed"),
         "{e}"
     );
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn unreadable_settings_without_the_old_id_cannot_read_the_release() {
-    let (r, l, h) = host();
+    let (_r, l, h) = host();
     with_an_unknown_table(&l);
     let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("INDUSTRY_GITHUB_APP_ID"), "{e}");
     assert!(!h.ran("gh "), "{:#?}", h.calls.borrow());
-    std::fs::remove_dir_all(r).unwrap();
 }

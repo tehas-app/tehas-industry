@@ -5,7 +5,8 @@
 //!
 //! The tehas adapter talks to the factory only as the factory API allows
 //! (AGENTS.md rule 1): its own commands as its user over SSH, or its
-//! read-only MCP server through `industry-mcp`, and GitHub through `gh`.
+//! read-only MCP server through `industry-mcp`, and GitHub through
+//! `github-client` as `gh` is logged in.
 //! The reads of the factory's files where the API has no answer yet are
 //! marked GAP: each is a thing to propose for the factory API, not a habit
 //! to spread.
@@ -27,11 +28,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use serde_json::Value;
+use queue::ticket::label;
+use serde_json::{Value, json};
 
 use crate::bounded::{self, Kill};
-use crate::github::Gh;
+use crate::github::{self, Gh};
 use crate::merge;
+use web_kit::now;
 
 /// What `industry-millwright` does after a factory verb: exit, or run one of
 /// its own verbs in this process, with `stdin` as its input where given.
@@ -414,6 +417,7 @@ struct Tehas<'a> {
     mcp: bool,
     factory: &'a str,
     repo: &'a str,
+    gh: Gh,
 }
 
 impl<'a> Tehas<'a> {
@@ -451,6 +455,7 @@ impl<'a> Tehas<'a> {
             mcp,
             factory: env.get("MW_FACTORY"),
             repo: env.get("MW_REPO"),
+            gh: Gh::ambient(),
         })
     }
 
@@ -817,10 +822,7 @@ impl<'a> Tehas<'a> {
             None,
             false,
         );
-        let lines = serde_json::from_str::<Value>(&status.out)
-            .map_err(|e| e.to_string())
-            .and_then(|v| read::status_lines(&v));
-        match lines {
+        match read::status_lines(&status.out) {
             Ok(lines) => print_lines(&lines),
             Err(_) => {
                 say("no status from the factory");
@@ -839,28 +841,24 @@ impl<'a> Tehas<'a> {
             false,
         );
         let held = read::held(&log.out);
-        let ready = capture(
-            Command::new("gh").args([
-                "issue",
-                "list",
-                "-R",
+        // GitHub's issue list holds pull requests too; the first 200 issues,
+        // as `gh issue list --limit 200` read them.
+        let queued = self
+            .gh
+            .pages(&format!(
+                "repos/{}/issues?state=open&labels={}&per_page=100",
                 self.repo,
-                "--state",
-                "open",
-                "--label",
-                "tehas:ready",
-                "--limit",
-                "200",
-                "--json",
-                "number,labels",
-            ]),
-            None,
-            false,
-        );
-        let queued = Some(&ready)
-            .filter(|r| r.ok())
-            .ok_or_else(|| format!("gh issue list: exit {}", ready.code))
-            .and_then(|r| serde_json::from_str::<Value>(&r.out).map_err(|e| e.to_string()))
+                github::escape(label::READY, false)
+            ))
+            .map(|items| {
+                Value::Array(
+                    items
+                        .into_iter()
+                        .filter(|i| i.get("pull_request").is_none())
+                        .take(200)
+                        .collect(),
+                )
+            })
             .and_then(|v| read::queued(&v, &held));
         match queued {
             Ok(n) => print_lines(&[format!("queued {n}")]),
@@ -877,22 +875,20 @@ impl<'a> Tehas<'a> {
         // A stop is the newest time the stop label went on. An issue an open
         // pull request closes is in review, not stopped.
         let q = format!(
-            "q=repo:{} is:issue is:open label:needs-human-attention",
-            self.repo
+            "repo:{} is:issue is:open label:{}",
+            self.repo,
+            label::NEEDS_PERSON
         );
-        let query = format!("query={}", read::STOPS_QUERY);
-        let answer = capture(
-            Command::new("gh").args(["api", "graphql", "-f", &q, "-f", &query]),
-            None,
-            false,
-        );
-        let stops = Some(&answer)
-            .filter(|r| r.ok())
-            .ok_or(())
-            .and_then(|r| serde_json::from_str::<Value>(&r.out).map_err(|_| ()))
-            .and_then(|v| read::stops(&v).map_err(|_| ()));
-        let Ok(stops) = stops else {
-            return exit(1);
+        let stops = self
+            .gh
+            .graphql(read::STOPS_QUERY, json!({"q": q}))
+            .and_then(|v| read::stops(&v));
+        let stops = match stops {
+            Ok(s) => s,
+            Err(why) => {
+                say(format!("{}: the stops not read: {why}", self.factory));
+                return exit(1);
+            }
         };
         if !stops.is_empty() {
             // A stop whose newest work run was a start the factory refused
@@ -904,9 +900,7 @@ impl<'a> Tehas<'a> {
                 None,
                 true,
             );
-            let refused = serde_json::from_str::<Value>(&history.out)
-                .map(|h| read::refused(&h))
-                .unwrap_or_default();
+            let refused = read::refused(&read::cycles(&history.out));
             print_lines(&read::mark_refused(&stops, &refused));
         }
         print_lines(&self.disk_line(&self.probe("brief").out));
@@ -924,7 +918,7 @@ impl<'a> Tehas<'a> {
                 "" => "48",
                 h => h,
             };
-            if let Ok(lines) = merge::read(&Gh::ambient(), self.repo, login, hours, now()) {
+            if let Ok(lines) = merge::read(&self.gh, self.repo, login, hours, now()) {
                 print_lines(&read::merge_counts(&lines));
             }
         }
@@ -944,8 +938,7 @@ impl<'a> Tehas<'a> {
         let lines = Some(&r)
             .filter(|r| r.ok())
             .ok_or(())
-            .and_then(|r| serde_json::from_str::<Value>(&r.out).map_err(|_| ()))
-            .and_then(|v| read::cycle_lines(&v).map_err(|_| ()));
+            .and_then(|r| read::cycle_lines(&r.out).map_err(|_| ()));
         match lines {
             Ok(lines) => {
                 print_lines(&lines);
@@ -968,41 +961,29 @@ impl<'a> Tehas<'a> {
             None,
             false,
         );
-        let history = serde_json::from_str::<Value>(&history.out).unwrap_or(Value::Null);
+        let history = read::cycles(&history.out);
         print_lines(&read::last_runs(&history));
         // A person who took tehas:ready off after the run ended took the
         // issue out of the queue on purpose (a hand build, a hold): do not
         // requeue it.
         print_lines(&["== label changes by a person since the last end"]);
         let end = read::last_end(&history).unwrap_or_else(|| "0".into());
-        let events = capture(
-            Command::new("gh").args([
-                "api",
-                &format!("repos/{}/issues/{n}/events?per_page=100", self.repo),
-                "--paginate",
-                "--slurp",
-            ]),
-            None,
-            true,
-        );
-        let events = serde_json::from_str::<Value>(&events.out).unwrap_or(Value::Null);
+        // As one page: label_changes reads the pages `gh --slurp` gave.
+        let events = self
+            .gh
+            .pages(&format!(
+                "repos/{}/issues/{n}/events?per_page=100",
+                self.repo
+            ))
+            .map_or(Value::Null, |items| json!([items]));
         print_lines(&read::label_changes(&events, &end));
         print_lines(&["== park comment"]);
-        let issue = capture(
-            Command::new("gh").args([
-                "issue",
-                "view",
-                &n.to_string(),
-                "-R",
-                self.repo,
-                "--json",
-                "comments",
-            ]),
-            None,
-            false,
-        );
-        if let Ok(v) = serde_json::from_str::<Value>(&issue.out) {
-            print_lines(&[read::park_comment(&v)]);
+        match self.gh.pages(&format!(
+            "repos/{}/issues/{n}/comments?per_page=100",
+            self.repo
+        )) {
+            Ok(comments) => print_lines(&[read::park_comment(&json!({"comments": comments}))]),
+            Err(why) => say(format!("{}: the comments not read: {why}", self.factory)),
         }
         // The newest run only: an older run's failures under a new park
         // mislead.
@@ -1023,26 +1004,11 @@ impl<'a> Tehas<'a> {
     /// A GraphQL read for chain. A read GitHub refuses says so on one line
     /// and exits 2: an epic with no parts is also an answer, and the two must
     /// not look alike.
-    fn graphql(&self, epic: u64, what: &str, vars: &[String], query: &str) -> Result<Value, Next> {
-        let mut c = Command::new("gh");
-        c.args(["api", "graphql"]);
-        for v in vars {
-            c.args(["-F", v]);
-        }
-        c.args(["-f", &format!("query={query}")]);
-        let name = "gh api";
-        let why = match bounded::run(name, &mut c, None, READ_BOUND, Kill::Child) {
-            Ok(ran) if ran.status.success() => match serde_json::from_slice::<Value>(&ran.stdout) {
-                Ok(v) if v.get("data").is_some_and(|d| !d.is_null()) => return Ok(v),
-                _ => "the answer has no data".to_owned(),
-            },
-            Ok(ran) => String::from_utf8_lossy(&ran.stderr)
-                .lines()
-                .next()
-                .filter(|l| !l.is_empty())
-                .unwrap_or("gh failed")
-                .to_owned(),
-            Err(fail) => fail.why,
+    fn graphql(&self, epic: u64, what: &str, vars: Value, query: &str) -> Result<Value, Next> {
+        let why = match self.gh.graphql(query, vars) {
+            Ok(v) if v.get("data").is_some_and(|d| !d.is_null()) => return Ok(v),
+            Ok(_) => "the answer has no data".to_owned(),
+            Err(why) => why,
         };
         say(format!(
             "{}: chain #{epic}: GitHub not read ({what}): {why}",
@@ -1056,12 +1022,10 @@ impl<'a> Tehas<'a> {
         // for. A part's blockers are the last tehas:blocked marker in its
         // comments, as the dispatcher reads them.
         let (owner, name) = self.repo.split_once('/').unwrap_or((self.repo, ""));
-        let vars = |extra: &[String]| {
-            let mut v = vec![format!("o={owner}"), format!("r={name}")];
-            v.extend_from_slice(extra);
-            v
-        };
-        let answer = match self.graphql(n, "epic", &vars(&[format!("n={n}")]), read::EPIC_QUERY) {
+        let vars = || json!({"o": owner, "r": name});
+        let mut epic = vars();
+        epic["n"] = json!(n);
+        let answer = match self.graphql(n, "epic", epic, read::EPIC_QUERY) {
             Ok(a) => a,
             Err(next) => return next,
         };
@@ -1077,7 +1041,7 @@ impl<'a> Tehas<'a> {
             print_lines(&["no parts found"]);
             return exit(0);
         }
-        let info = match self.graphql(n, "parts", &vars(&[]), &read::parts_query(&parts)) {
+        let info = match self.graphql(n, "parts", vars(), &read::parts_query(&parts)) {
             Ok(a) => a,
             Err(next) => return next,
         };
@@ -1085,11 +1049,11 @@ impl<'a> Tehas<'a> {
         let states = if blockers.is_empty() {
             HashMap::new()
         } else {
-            let answer =
-                match self.graphql(n, "blockers", &vars(&[]), &read::blockers_query(&blockers)) {
-                    Ok(a) => a,
-                    Err(next) => return next,
-                };
+            let answer = match self.graphql(n, "blockers", vars(), &read::blockers_query(&blockers))
+            {
+                Ok(a) => a,
+                Err(next) => return next,
+            };
             match read::states(&answer) {
                 Ok(s) => s,
                 Err(_) => return exit(1),
@@ -1207,17 +1171,14 @@ impl<'a> Tehas<'a> {
         );
         let Some(history) = Some(&history)
             .filter(|r| r.ok())
-            .and_then(|r| serde_json::from_str::<Value>(&r.out).ok())
-            .filter(|h| h["cycles"].is_array())
+            .and_then(|r| factory_api::History::parse(&r.out).ok())
         else {
             return exit(1);
         };
-        let work: Vec<Value> = history["cycles"]
-            .as_array()
+        let work: Vec<factory_api::Cycle> = history
+            .cycles
             .into_iter()
-            .flatten()
-            .filter(|c| c["kind"] == "work")
-            .cloned()
+            .filter(|c| c.kind == factory_api::CycleKind::Work)
             .collect();
         let images = capture(
             &mut self.on_host("docker images --format \"{{.Tag}} {{.CreatedAt}}\" tehas/pi-rukas"),
@@ -1251,13 +1212,6 @@ impl<'a> Tehas<'a> {
             }
         }
     }
-}
-
-fn now() -> i64 {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    i64::try_from(secs).unwrap_or(i64::MAX)
 }
 
 /// The gate lines of the issue's newest run, on the host.

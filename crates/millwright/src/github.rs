@@ -1,11 +1,16 @@
-//! GitHub, as millwright reads and writes it: through `gh`, with the token in
-//! the environment of each call, never on a command line (rule 5).
+//! GitHub, as millwright reads and writes it: through `github-client`'s one
+//! HTTPS setup, with the token in a sensitive header, never on a command line
+//! or in a reason (rule 5). With no token of its own it asks `gh auth token`
+//! for the login `gh` has, and keeps it for the life of the value.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::time::Duration;
 
-use serde_json::Value;
+use github_client::{AUTHORIZATION, Bytes, Full, HeaderMap, HeaderValue, Method};
+use queue::ticket::label;
+use serde_json::{Value, json};
 
 use crate::bounded::{self, Kill};
 use crate::facts::{Comment, Event, EventKind, Issue};
@@ -32,20 +37,43 @@ pub trait GitHub {
     fn make_label(&self, repo: &str, label: &str, color: &str, description: &str);
 }
 
-/// `gh`, as the account `token` is of, or as `gh` is logged in.
-pub struct Gh {
-    token: Option<String>,
-    program: PathBuf,
-    bound: Duration,
-}
+/// The user agent GitHub requires.
+const AGENT: &str = "industry-millwright";
 
-/// How long one `gh` call waits. A GitHub read answers in seconds; a
-/// paginated one in tens of them at worst.
+/// The setting that points the program at another API root: a test's fake
+/// GitHub. Only `https://` or plain HTTP to this machine is taken.
+pub const API_SETTING: &str = "MW_GITHUB_API";
+
+/// How long `gh auth token` may take to answer.
 pub const GH_BOUND: Duration = Duration::from_secs(30);
 
-/// The stderr lines a failed `gh` call keeps. gh prints the cause last,
-/// after any lines of context.
+/// The stderr lines a failed `gh auth token` keeps. gh prints the cause
+/// last, after any lines of context.
 const CAUSE_LINES: usize = 3;
+
+/// How many pages of one REST list are read before the read fails: a
+/// hundred pages of a hundred is more than a pass needs.
+pub const PAGES_MAX: usize = 100;
+
+/// Where the token comes from.
+enum Token {
+    /// Given by the caller.
+    Given(String),
+    /// The login `gh` has, asked of `program` once and kept.
+    Ambient {
+        program: PathBuf,
+        bound: Duration,
+        got: OnceLock<Result<String, String>>,
+    },
+}
+
+/// GitHub's API, as the account a token is of.
+pub struct Gh {
+    token: Token,
+    /// The API root with no trailing `/`, or why the one asked for was not
+    /// taken.
+    api: Result<String, String>,
+}
 
 /// The last `n` non-empty lines of `bytes`, joined on one line.
 fn last_lines(bytes: &[u8], n: usize) -> String {
@@ -69,7 +97,7 @@ fn not_a_list(v: &Value) -> String {
 
 /// `s` percent-encoded for a URL: every byte but the unreserved ones, and
 /// `/` kept as it is when `slash`.
-fn escape(s: &str, slash: bool) -> String {
+pub(crate) fn escape(s: &str, slash: bool) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || b"-._~".contains(&b) || (slash && b == b'/') {
@@ -79,6 +107,43 @@ fn escape(s: &str, slash: bool) -> String {
         }
     }
     out
+}
+
+/// `api` as an API root: `https://`, or plain HTTP to this machine for a
+/// test's fake. Anything else is refused, so a token never travels in clear
+/// to another host.
+pub fn api_root(api: &str) -> Result<String, String> {
+    let api = api.trim().trim_end_matches('/');
+    let local = ["http://127.0.0.1:", "http://localhost:", "http://[::1]:"]
+        .iter()
+        .any(|p| api.starts_with(p));
+    if (api.starts_with("https://") && api.len() > "https://".len()) || local {
+        Ok(api.to_owned())
+    } else {
+        Err(format!(
+            "{API_SETTING} {api:?}: not https:// or http:// to this machine"
+        ))
+    }
+}
+
+/// The URL of the next page, from a `Link` header.
+fn next_page(headers: &HeaderMap) -> Option<String> {
+    let link = headers.get("link")?.to_str().ok()?;
+    link.split(',').find_map(|part| {
+        let (url, rel) = part.split_once(';')?;
+        rel.contains("rel=\"next\"").then(|| {
+            url.trim()
+                .trim_start_matches('<')
+                .trim_end_matches('>')
+                .to_owned()
+        })
+    })
+}
+
+/// GitHub's message in an answer, when it gave one.
+fn message_of(body: &Bytes) -> Option<String> {
+    let v: Value = serde_json::from_slice(body).ok()?;
+    v.get("message").and_then(Value::as_str).map(str::to_owned)
 }
 
 const ISSUE_QUERY: &str = "query($owner: String!, $name: String!, $n: Int!) {
@@ -104,13 +169,15 @@ pub fn line_query() -> String {
         "query($owner: String!, $name: String!, $n: Int!) {{
   repository(owner: $owner, name: $name) {{
     issue(number: $n) {{ body }}
-    running: issues(states: OPEN, labels: [\"tehas:running\"], first: {LINE_MAX}) {{
+    running: issues(states: OPEN, labels: [\"{running}\"], first: {LINE_MAX}) {{
       totalCount nodes {{ number body }} }}
-    ready: issues(states: OPEN, labels: [\"tehas:ready\"], first: {LINE_MAX}) {{
+    ready: issues(states: OPEN, labels: [\"{ready}\"], first: {LINE_MAX}) {{
       totalCount nodes {{ number body }} }}
     pullRequests(states: OPEN, first: {LINE_MAX}) {{ totalCount nodes {{ number
       files(first: 100) {{ totalCount nodes {{ path }} }}
-      closingIssuesReferences(first: 50) {{ nodes {{ number }} }} }} }} }} }}"
+      closingIssuesReferences(first: 50) {{ nodes {{ number }} }} }} }} }} }}",
+        running = label::RUNNING,
+        ready = label::READY,
     )
 }
 
@@ -133,91 +200,202 @@ pub fn pulls_query() -> String {
     )
 }
 
+/// What a request GitHub took got: its headers and body.
+struct Got {
+    headers: HeaderMap,
+    body: Bytes,
+}
+
 impl Gh {
     pub fn new(token: String) -> Gh {
-        Gh::of(Some(token))
-    }
-
-    /// `gh` with the login it has: the person's in a session, the chat's in
-    /// its container.
-    pub fn ambient() -> Gh {
-        Gh::of(None)
-    }
-
-    fn of(token: Option<String>) -> Gh {
         Gh {
-            token,
-            program: PathBuf::from("gh"),
-            bound: GH_BOUND,
+            token: Token::Given(token),
+            api: Ok(github_client::API.to_owned()),
         }
     }
 
-    /// The same, run as `program` and bounded by `bound`: a `gh` that is not
-    /// the one on PATH, or a test's.
-    pub fn with_program(self, program: impl Into<PathBuf>, bound: Duration) -> Gh {
+    /// GitHub as `gh` is logged in: the person's in a session, the chat's in
+    /// its container. The API root is [`API_SETTING`] when it is set.
+    pub fn ambient() -> Gh {
         Gh {
-            program: program.into(),
-            bound,
+            token: Token::Ambient {
+                program: PathBuf::from("gh"),
+                bound: GH_BOUND,
+                got: OnceLock::new(),
+            },
+            api: match std::env::var(API_SETTING) {
+                Ok(a) => api_root(&a),
+                Err(_) => Ok(github_client::API.to_owned()),
+            },
+        }
+    }
+
+    /// The same, with the ambient token asked of `program` within `bound`: a
+    /// `gh` that is not the one on PATH, or a test's. A given token is kept.
+    pub fn with_program(self, program: impl Into<PathBuf>, bound: Duration) -> Gh {
+        match self.token {
+            Token::Given(_) => self,
+            Token::Ambient { .. } => Gh {
+                token: Token::Ambient {
+                    program: program.into(),
+                    bound,
+                    got: OnceLock::new(),
+                },
+                ..self
+            },
+        }
+    }
+
+    /// The same against another API root, such as a test's fake.
+    pub fn with_api(self, api: &str) -> Gh {
+        Gh {
+            api: api_root(api),
             ..self
         }
     }
 
-    fn run(&self, args: &[&str], input: Option<&str>) -> Result<String, String> {
-        let name = format!("gh {}", args.first().copied().unwrap_or(""));
-        let mut cmd = Command::new(&self.program);
-        cmd.args(args);
-        if let Some(token) = &self.token {
-            cmd.env("GH_TOKEN", token).env_remove("GITHUB_TOKEN");
+    fn api(&self) -> Result<&str, String> {
+        self.api.as_deref().map_err(Clone::clone)
+    }
+
+    /// The token, asking `gh` for it the first time when none was given.
+    fn token(&self) -> Result<String, String> {
+        match &self.token {
+            Token::Given(t) => Ok(t.clone()),
+            Token::Ambient {
+                program,
+                bound,
+                got,
+            } => got.get_or_init(|| ask_gh(program, *bound)).clone(),
         }
-        cmd.env("GH_PROMPT_DISABLED", "1").env("NO_COLOR", "1");
-        let out = bounded::run(
-            &name,
-            &mut cmd,
-            input.map(str::as_bytes),
-            self.bound,
-            Kill::Child,
-        )
-        .map_err(|f| f.why)?;
-        if !out.status.success() {
-            let status = match out.status.code() {
-                Some(code) => format!("exit {code}"),
-                None => "killed".to_owned(),
+    }
+
+    /// One request at `url` with `accept` and `body`, as the token.
+    fn send(
+        &self,
+        method: Method,
+        url: &str,
+        accept: &'static str,
+        body: Option<&Value>,
+    ) -> Result<Got, String> {
+        let api = self.api()?;
+        let what = format!("{method} {}", url.strip_prefix(api).unwrap_or(url));
+        let token = self.token()?;
+        let mut auth = HeaderValue::from_str(&format!("Bearer {}", token.trim()))
+            .map_err(|_| format!("{what}: the token is not a header value"))?;
+        auth.set_sensitive(true);
+        let mut req = github_client::Http::new(AGENT)
+            .request(method, url, accept)
+            .header("x-github-api-version", "2022-11-28")
+            .header(AUTHORIZATION, auth);
+        if body.is_some() {
+            req = req.header("content-type", "application/json");
+        }
+        let req = req
+            .body(Full::new(Bytes::from(
+                body.map(Value::to_string).unwrap_or_default(),
+            )))
+            .map_err(|_| format!("{what}: the request could not be made"))?;
+        match github_client::exchange_blocking(AGENT, req) {
+            Ok(a) if (200..300).contains(&a.status) => Ok(Got {
+                headers: a.headers,
+                body: a.body,
+            }),
+            Ok(a) => Err(match message_of(&a.body) {
+                Some(m) => format!("GitHub answered {} to {what}: {m}", a.status),
+                None => format!("GitHub answered {} to {what}", a.status),
+            }),
+            Err(github_client::Failure::Unreached) => {
+                Err(format!("{what}: GitHub could not be reached"))
+            }
+            Err(github_client::Failure::BrokeOff) => {
+                Err(format!("{what}: GitHub's answer could not be read"))
+            }
+            Err(github_client::Failure::Late) => {
+                Err(format!("{what}: GitHub did not answer in time"))
+            }
+        }
+    }
+
+    /// One request at `path` under the API root.
+    fn rest(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Got, String> {
+        let url = format!("{}/{path}", self.api()?);
+        self.send(method, &url, "application/vnd.github+json", body)
+    }
+
+    /// The JSON at `path`.
+    fn json(&self, path: &str) -> Result<Value, String> {
+        let got = self.rest(Method::GET, path, None)?;
+        serde_json::from_slice(&got.body).map_err(|_| format!("GET /{path}: not JSON"))
+    }
+
+    /// The JSON GitHub answered to `body` written to `path` with `method`.
+    fn write(&self, method: Method, path: &str, body: &Value) -> Result<Value, String> {
+        let got = self.rest(method, path, Some(body))?;
+        if got.body.is_empty() {
+            return Ok(Value::Null);
+        }
+        serde_json::from_slice(&got.body).map_err(|_| format!("/{path}: not JSON"))
+    }
+
+    /// Every page of a REST list, as one list, following GitHub's `next`
+    /// links on the same API root. A page that is not a list is an error,
+    /// never an empty list.
+    pub(crate) fn pages(&self, path: &str) -> Result<Vec<Value>, String> {
+        let api = self.api()?.to_owned();
+        let mut url = format!("{api}/{path}");
+        let mut out = Vec::new();
+        for _ in 0..PAGES_MAX {
+            let got = self.send(Method::GET, &url, "application/vnd.github+json", None)?;
+            let v: Value =
+                serde_json::from_slice(&got.body).map_err(|_| format!("GET /{path}: not JSON"))?;
+            let Value::Array(items) = v else {
+                return Err(format!("GET /{path}: {}", not_a_list(&v)));
             };
-            let cause = last_lines(&out.stderr, CAUSE_LINES);
-            return Err(if cause.is_empty() {
-                format!("{name}: {status}")
-            } else {
-                format!("{name}: {status}: {cause}")
-            });
+            out.extend(items);
+            match next_page(&got.headers) {
+                Some(next) if next.starts_with(&format!("{api}/")) => url = next,
+                Some(_) => return Err(format!("GET /{path}: a next page on another host")),
+                None => return Ok(out),
+            }
         }
-        String::from_utf8(out.stdout).map_err(|_| format!("{name}: not UTF-8"))
+        Err(format!("GET /{path}: more than {PAGES_MAX} pages"))
     }
 
-    fn json(&self, args: &[&str]) -> Result<Value, String> {
-        let text = self.run(args, None)?;
-        serde_json::from_str(&text).map_err(|e| format!("gh {}: {e}", args.join(" ")))
+    /// One GraphQL request with `variables`, GitHub's whole answer. An
+    /// answer with errors is an error, as `gh` had it.
+    pub(crate) fn graphql(&self, query: &str, variables: Value) -> Result<Value, String> {
+        let got = self.rest(
+            Method::POST,
+            "graphql",
+            Some(&json!({"query": query, "variables": variables})),
+        )?;
+        let v: Value =
+            serde_json::from_slice(&got.body).map_err(|_| "GraphQL: not JSON".to_owned())?;
+        if let Some(e) = v["errors"].as_array().and_then(|e| e.first()) {
+            let why = e["message"].as_str().unwrap_or("no message");
+            return Err(format!("GraphQL: {why}"));
+        }
+        Ok(v)
     }
 
-    /// Every page of a REST list, as one list.
-    fn pages(&self, path: &str) -> Result<Vec<Value>, String> {
-        match self.json(&["api", "--paginate", "--slurp", path])? {
-            Value::Array(pages) => Ok(pages
-                .into_iter()
-                .flat_map(|p| match p {
-                    Value::Array(items) => items,
-                    _ => Vec::new(),
-                })
-                .collect()),
-            _ => Err(format!("gh api {path}: not a list")),
+    /// A query on `repo` alone, with `$owner` and `$name`.
+    fn on_repo(&self, repo: &str, query: &str, more: Value) -> Result<Value, String> {
+        let (owner, name) = repo.split_once('/').ok_or("not owner/name")?;
+        let mut vars = json!({"owner": owner, "name": name});
+        if let (Some(v), Value::Object(m)) = (vars.as_object_mut(), more) {
+            v.extend(m);
         }
+        self.graphql(query, vars)
     }
 
     /// A deploy's reads go only as the app's own token. The ambient `gh` is
     /// the caller's own login, so a reader without a token, or with an empty
-    /// one, is refused before `gh` runs.
+    /// one, is refused before anything is sent.
     fn own_token(&self, repo: &str) -> Result<(), String> {
-        if self.token.as_deref().is_none_or(|t| t.trim().is_empty()) {
-            return Err(format!("{repo}: a deploy read needs the app's own token"));
+        match &self.token {
+            Token::Given(t) if !t.trim().is_empty() => {}
+            _ => return Err(format!("{repo}: a deploy read needs the app's own token")),
         }
         if !settings::is_repo(repo) {
             return Err(format!("{repo:?} is not owner/name"));
@@ -232,30 +410,16 @@ impl Gh {
     pub fn tags(&self, repo: &str) -> Result<Vec<String>, String> {
         self.own_token(repo)?;
         let of = |e: String| format!("the tags of {repo}: {e}");
-        let v = self
-            .json(&[
-                "api",
-                "--paginate",
-                "--slurp",
-                &format!("repos/{repo}/tags?per_page=100"),
-            ])
+        let items = self
+            .pages(&format!("repos/{repo}/tags?per_page=100"))
             .map_err(of)?;
-        let Value::Array(pages) = v else {
-            return Err(of(not_a_list(&v)));
-        };
-        let mut names = Vec::new();
-        for page in pages {
-            let Value::Array(items) = page else {
-                return Err(of(not_a_list(&page)));
-            };
-            for item in items {
-                match item.get("name").and_then(Value::as_str) {
-                    Some(name) => names.push(name.to_owned()),
-                    None => return Err(of("a tag without a name".to_owned())),
-                }
-            }
-        }
-        Ok(names)
+        items
+            .iter()
+            .map(|item| match item.get("name").and_then(Value::as_str) {
+                Some(name) => Ok(name.to_owned()),
+                None => Err(of("a tag without a name".to_owned())),
+            })
+            .collect()
     }
 
     /// The text of `path` in `repo` at `tag`, read through the contents API
@@ -269,35 +433,23 @@ impl Gh {
         if tag.is_empty() {
             return Err(of("no tag".to_owned()));
         }
-        let at = format!(
-            "repos/{repo}/contents/{}?ref={}",
+        let url = format!(
+            "{}/repos/{repo}/contents/{}?ref={}",
+            self.api().map_err(of)?,
             escape(path, true),
             escape(tag, false)
         );
-        self.run(
-            &["api", "-H", "Accept: application/vnd.github.raw", &at],
-            None,
-        )
-        .map_err(of)
+        let got = self
+            .send(Method::GET, &url, "application/vnd.github.raw", None)
+            .map_err(of)?;
+        String::from_utf8(got.body.to_vec()).map_err(|_| of("not UTF-8".to_owned()))
     }
 
     /// What [`crate::overlap::overlap`] reads: the issue's body, the running
     /// and readied issues and the open pull requests with their changed files. An issue
     /// that is not there is an error, as is a line too long to read whole.
     pub fn line(&self, repo: &str, number: u64) -> Result<Line, String> {
-        let (owner, name) = repo.split_once('/').ok_or("not owner/name")?;
-        let v = self.json(&[
-            "api",
-            "graphql",
-            "-f",
-            &format!("owner={owner}"),
-            "-f",
-            &format!("name={name}"),
-            "-F",
-            &format!("n={number}"),
-            "-f",
-            &format!("query={}", line_query()),
-        ])?;
+        let v = self.on_repo(repo, &line_query(), json!({"n": number}))?;
         let r = &v["data"]["repository"];
         let body = r["issue"]["body"]
             .as_str()
@@ -362,6 +514,35 @@ impl Gh {
     }
 }
 
+/// The token `gh` has, from `gh auth token`: it comes back on stdout, never
+/// through a command line.
+fn ask_gh(program: &Path, bound: Duration) -> Result<String, String> {
+    let name = "gh auth";
+    let mut cmd = Command::new(program);
+    cmd.args(["auth", "token"])
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("NO_COLOR", "1");
+    let out = bounded::run(name, &mut cmd, None, bound, Kill::Child).map_err(|f| f.why)?;
+    if !out.status.success() {
+        let status = match out.status.code() {
+            Some(code) => format!("exit {code}"),
+            None => "killed".to_owned(),
+        };
+        let cause = last_lines(&out.stderr, CAUSE_LINES);
+        return Err(if cause.is_empty() {
+            format!("{name}: {status}")
+        } else {
+            format!("{name}: {status}: {cause}")
+        });
+    }
+    let token = String::from_utf8(out.stdout).map_err(|_| format!("{name}: not UTF-8"))?;
+    let token = token.trim();
+    if token.is_empty() {
+        return Err(format!("{name}: no token"));
+    }
+    Ok(token.to_owned())
+}
+
 fn s(v: &Value, key: &str) -> String {
     v[key].as_str().unwrap_or_default().to_owned()
 }
@@ -421,48 +602,18 @@ fn linked_of(i: &Value) -> Option<Linked> {
 impl Gh {
     /// GitHub's answer to [`crate::stale::query`] for `repo`.
     pub fn stale_answer(&self, repo: &str) -> Result<Value, String> {
-        let (owner, name) = repo.split_once('/').ok_or("not owner/name")?;
-        self.json(&[
-            "api",
-            "graphql",
-            "-f",
-            &format!("owner={owner}"),
-            "-f",
-            &format!("name={name}"),
-            "-f",
-            &format!("query={}", crate::stale::query()),
-        ])
+        self.on_repo(repo, &crate::stale::query(), json!({}))
     }
 
     /// GitHub's answer to [`crate::approvals::query`] for `numbers` of `repo`.
     pub fn approvals_answer(&self, repo: &str, numbers: &[u64]) -> Result<Value, String> {
-        let (owner, name) = repo.split_once('/').ok_or("not owner/name")?;
-        self.json(&[
-            "api",
-            "graphql",
-            "-f",
-            &format!("owner={owner}"),
-            "-f",
-            &format!("name={name}"),
-            "-f",
-            &format!("query={}", crate::approvals::query(numbers)),
-        ])
+        self.on_repo(repo, &crate::approvals::query(numbers), json!({}))
     }
 
     /// GitHub's answer to [`crate::merge::query`] for `repo`: its open pull
     /// requests, and the newest it says it merged.
     pub fn merge_answer(&self, repo: &str) -> Result<Value, String> {
-        let (owner, name) = repo.split_once('/').ok_or("not owner/name")?;
-        self.json(&[
-            "api",
-            "graphql",
-            "-f",
-            &format!("owner={owner}"),
-            "-f",
-            &format!("name={name}"),
-            "-f",
-            &format!("query={}", crate::merge::query()),
-        ])
+        self.on_repo(repo, &crate::merge::query(), json!({}))
     }
 }
 
@@ -474,11 +625,10 @@ impl Gh {
         if sha.is_empty() || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
             return pulls::Checks::Unreadable;
         }
-        let runs = self.json(&[
-            "api",
-            &format!("repos/{repo}/commits/{sha}/check-runs?per_page=100"),
-        ]);
-        let status = self.json(&["api", &format!("repos/{repo}/commits/{sha}/status")]);
+        let runs = self.json(&format!(
+            "repos/{repo}/commits/{sha}/check-runs?per_page=100"
+        ));
+        let status = self.json(&format!("repos/{repo}/commits/{sha}/status"));
         match (runs, status) {
             (Ok(r), Ok(s)) => pulls::checks_of(&r, &s),
             _ => pulls::Checks::Unreadable,
@@ -488,17 +638,7 @@ impl Gh {
 
 impl Titles for Gh {
     fn pulls(&self, repo: &str) -> Result<Vec<pulls::Pull>, String> {
-        let (owner, name) = repo.split_once('/').ok_or("not owner/name")?;
-        let v = self.json(&[
-            "api",
-            "graphql",
-            "-f",
-            &format!("owner={owner}"),
-            "-f",
-            &format!("name={name}"),
-            "-f",
-            &format!("query={}", pulls_query()),
-        ])?;
+        let v = self.on_repo(repo, &pulls_query(), json!({}))?;
         let found = &v["data"]["repository"]["pullRequests"];
         match found["totalCount"].as_u64() {
             Some(n) if n <= LINE_MAX => {}
@@ -533,23 +673,27 @@ impl Titles for Gh {
             .collect())
     }
 
-    /// REST, not `gh pr edit`, which asks a GraphQL question a bot's token
-    /// may not answer (tehas#120).
+    /// REST, not GraphQL, which a bot's token may not answer for a title
+    /// (tehas#120).
     fn set_title(&self, repo: &str, number: u64, title: &str) -> Result<(), String> {
-        let body = serde_json::json!({ "title": title }).to_string();
-        let path = format!("repos/{repo}/pulls/{number}");
-        self.run(&["api", "-X", "PATCH", &path, "--input", "-"], Some(&body))
-            .map(|_| ())
+        self.write(
+            Method::PATCH,
+            &format!("repos/{repo}/pulls/{number}"),
+            &json!({ "title": title }),
+        )
+        .map(|_| ())
     }
 }
 
 fn since_query(since: Option<&str>) -> String {
-    since.map(|t| format!("&since={t}")).unwrap_or_default()
+    since
+        .map(|t| format!("&since={}", escape(t, false)))
+        .unwrap_or_default()
 }
 
 impl GitHub for Gh {
     fn login(&self) -> Result<String, String> {
-        let v = self.json(&["api", "user"])?;
+        let v = self.json("user")?;
         let l = login_of(&v);
         if l.is_empty() {
             return Err("GitHub did not say whose token it is".into());
@@ -559,7 +703,8 @@ impl GitHub for Gh {
 
     fn parked(&self, repo: &str) -> Result<Vec<u64>, String> {
         let items = self.pages(&format!(
-            "repos/{repo}/issues?state=open&labels=needs-human-attention&per_page=100"
+            "repos/{repo}/issues?state=open&labels={}&per_page=100",
+            escape(label::NEEDS_PERSON, false)
         ))?;
         Ok(items
             .iter()
@@ -569,19 +714,7 @@ impl GitHub for Gh {
     }
 
     fn issue(&self, repo: &str, number: u64) -> Result<Issue, String> {
-        let (owner, name) = repo.split_once('/').ok_or("not owner/name")?;
-        let v = self.json(&[
-            "api",
-            "graphql",
-            "-f",
-            &format!("owner={owner}"),
-            "-f",
-            &format!("name={name}"),
-            "-F",
-            &format!("n={number}"),
-            "-f",
-            &format!("query={ISSUE_QUERY}"),
-        ])?;
+        let v = self.on_repo(repo, ISSUE_QUERY, json!({"n": number}))?;
         let i = &v["data"]["repository"]["issue"];
         if i.is_null() {
             return Err(format!("{repo}#{number}: no such issue"));
@@ -640,10 +773,10 @@ impl GitHub for Gh {
     }
 
     fn can_write(&self, repo: &str, login: &str) -> bool {
-        self.json(&[
-            "api",
-            &format!("repos/{repo}/collaborators/{login}/permission"),
-        ])
+        self.json(&format!(
+            "repos/{repo}/collaborators/{}/permission",
+            escape(login, false)
+        ))
         .is_ok_and(|v| matches!(v["permission"].as_str(), Some("admin" | "write")))
     }
 
@@ -700,38 +833,29 @@ impl GitHub for Gh {
     }
 
     fn comment(&self, repo: &str, number: u64, body: &str) -> Result<(), String> {
-        let n = number.to_string();
-        self.run(
-            &["issue", "comment", &n, "--repo", repo, "--body-file", "-"],
-            Some(body),
+        self.write(
+            Method::POST,
+            &format!("repos/{repo}/issues/{number}/comments"),
+            &json!({ "body": body }),
         )
         .map(|_| ())
     }
 
     fn add_label(&self, repo: &str, number: u64, label: &str) -> Result<(), String> {
-        let n = number.to_string();
-        self.run(
-            &["issue", "edit", &n, "--repo", repo, "--add-label", label],
-            None,
+        self.write(
+            Method::POST,
+            &format!("repos/{repo}/issues/{number}/labels"),
+            &json!({ "labels": [label] }),
         )
         .map(|_| ())
     }
 
     fn make_label(&self, repo: &str, label: &str, color: &str, description: &str) {
         // It fails when the label is there already, which is fine.
-        let _ = self.run(
-            &[
-                "label",
-                "create",
-                label,
-                "--repo",
-                repo,
-                "--color",
-                color,
-                "--description",
-                description,
-            ],
-            None,
+        let _ = self.write(
+            Method::POST,
+            &format!("repos/{repo}/labels"),
+            &json!({ "name": label, "color": color, "description": description }),
         );
     }
 }
@@ -746,7 +870,46 @@ const PART_QUERY: &str = "query($owner: String!, $name: String!, $n: Int!) {
         closedByPullRequestsReferences(first: 3, includeClosedPrs: false) { nodes { number isDraft } }
         subIssues(first: 50) { nodes { number state } } } } } }";
 
-/// `gh` on one repository, for the release tracker.
+/// The search [`TrackerGh::merged_since`] and the issue list of
+/// [`file_issue::Tracker`] send: issues or pull requests that match `$q`.
+const SEARCH_QUERY: &str = "query($q: String!, $first: Int!, $after: String) {
+  search(query: $q, type: ISSUE, first: $first, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      ... on PullRequest { number title closingIssuesReferences(first: 50) { nodes { number } } }
+      ... on Issue { number state title } } } }";
+
+/// The most pull requests [`TrackerGh::merged_since`] reads.
+pub const MERGED_MAX: usize = 200;
+
+impl Gh {
+    /// At most `limit` matches of the search `q`, in GitHub's order.
+    fn search(&self, q: &str, limit: usize) -> Result<Vec<Value>, String> {
+        let mut out: Vec<Value> = Vec::new();
+        let mut after = Value::Null;
+        while out.len() < limit {
+            let first = (limit - out.len()).min(100);
+            let v = self.graphql(
+                SEARCH_QUERY,
+                json!({"q": q, "first": first, "after": after}),
+            )?;
+            let found = &v["data"]["search"];
+            let Some(nodes) = found["nodes"].as_array() else {
+                return Err(format!("the search {q:?}: GitHub gave no list"));
+            };
+            out.extend(nodes.iter().take(limit - out.len()).cloned());
+            match found["pageInfo"]["endCursor"].as_str() {
+                Some(c) if found["pageInfo"]["hasNextPage"].as_bool() == Some(true) => {
+                    after = json!(c);
+                }
+                _ => break,
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// GitHub on one repository, for the release tracker.
 pub struct TrackerGh {
     gh: Gh,
     repo: String,
@@ -760,27 +923,24 @@ impl TrackerGh {
         }
     }
 
+    /// The issue's `key`: an issue with no body has an empty one.
     fn field(&self, n: u64, key: &str) -> Result<String, String> {
-        let v = self.gh.json(&[
-            "issue",
-            "view",
-            &n.to_string(),
-            "-R",
-            &self.repo,
-            "--json",
-            key,
-        ])?;
-        v[key]
-            .as_str()
-            .map(str::to_owned)
-            .ok_or_else(|| format!("{}#{n}: no {key}", self.repo))
+        let v = self.gh.json(&format!("repos/{}/issues/{n}", self.repo))?;
+        match &v[key] {
+            Value::String(s) => Ok(s.clone()),
+            Value::Null if key == "body" && v.is_object() => Ok(String::new()),
+            _ => Err(format!("{}#{n}: no {key}", self.repo)),
+        }
     }
 
-    fn edit(&self, n: u64, args: &[&str], input: Option<&str>) -> Result<(), String> {
-        let n = n.to_string();
-        let mut all = vec!["issue", "edit", &n, "-R", &self.repo];
-        all.extend_from_slice(args);
-        self.gh.run(&all, input).map(|_| ())
+    fn edit(&self, n: u64, body: &Value) -> Result<(), String> {
+        self.gh
+            .write(
+                Method::PATCH,
+                &format!("repos/{}/issues/{n}", self.repo),
+                body,
+            )
+            .map(|_| ())
     }
 }
 
@@ -794,27 +954,15 @@ impl crate::release::Tracker for TrackerGh {
     }
 
     fn set_body(&self, n: u64, body: &str) -> Result<(), String> {
-        self.edit(n, &["--body-file", "-"], Some(body))
+        self.edit(n, &json!({ "body": body }))
     }
 
     fn set_title(&self, n: u64, title: &str) -> Result<(), String> {
-        self.edit(n, &["--title", title], None)
+        self.edit(n, &json!({ "title": title }))
     }
 
     fn node(&self, n: u64) -> Result<Value, String> {
-        let (owner, name) = self.repo.split_once('/').ok_or("not owner/name")?;
-        let v = self.gh.json(&[
-            "api",
-            "graphql",
-            "-f",
-            &format!("owner={owner}"),
-            "-f",
-            &format!("name={name}"),
-            "-F",
-            &format!("n={n}"),
-            "-f",
-            &format!("query={PART_QUERY}"),
-        ])?;
+        let v = self.gh.on_repo(&self.repo, PART_QUERY, json!({"n": n}))?;
         let repo = &v["data"]["repository"];
         if !repo.is_object() {
             return Err(format!("{}#{n}: GitHub did not answer", self.repo));
@@ -822,39 +970,30 @@ impl crate::release::Tracker for TrackerGh {
         Ok(repo["issueOrPullRequest"].clone())
     }
 
+    /// The newest of the last twenty releases that is not a draft or a
+    /// prerelease. GitHub lists them newest first.
     fn latest_release(&self) -> Result<Option<String>, String> {
-        let v = self.gh.json(&[
-            "release",
-            "list",
-            "-R",
-            &self.repo,
-            "--limit",
-            "20",
-            "--exclude-drafts",
-            "--json",
-            "tagName,isPrerelease",
-        ])?;
+        let v = self
+            .gh
+            .json(&format!("repos/{}/releases?per_page=20", self.repo))?;
         let Value::Array(list) = &v else {
             return Err(format!("the releases of {}: {}", self.repo, not_a_list(&v)));
         };
         Ok(list
             .iter()
-            .filter(|r| r["isPrerelease"].as_bool() != Some(true))
-            .find_map(|r| r["tagName"].as_str())
+            .filter(|r| r["draft"].as_bool() != Some(true))
+            .filter(|r| r["prerelease"].as_bool() != Some(true))
+            .find_map(|r| r["tag_name"].as_str())
             .map(str::to_owned))
     }
 
     fn published_at(&self, tag: &str) -> Result<String, String> {
-        let v = self.gh.json(&[
-            "release",
-            "view",
-            tag,
-            "-R",
-            &self.repo,
-            "--json",
-            "publishedAt",
-        ])?;
-        v["publishedAt"]
+        let v = self.gh.json(&format!(
+            "repos/{}/releases/tags/{}",
+            self.repo,
+            escape(tag, false)
+        ))?;
+        v["published_at"]
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
@@ -862,38 +1001,19 @@ impl crate::release::Tracker for TrackerGh {
     }
 
     fn merged_since(&self, at: &str) -> Result<Vec<crate::release::Merged>, String> {
-        let search = format!("merged:>={at}");
-        let v = self.gh.json(&[
-            "pr",
-            "list",
-            "-R",
-            &self.repo,
-            "--state",
-            "merged",
-            "--limit",
-            "200",
-            "--search",
-            &search,
-            "--json",
-            "number,title,closingIssuesReferences",
-        ])?;
-        let Value::Array(list) = &v else {
-            return Err(format!(
-                "merged pull requests of {}: {}",
-                self.repo,
-                not_a_list(&v)
-            ));
-        };
-        list.iter()
+        let q = format!("repo:{} is:pr is:merged merged:>={at}", self.repo);
+        self.gh
+            .search(&q, MERGED_MAX)?
+            .iter()
             .map(|p| {
                 Ok(crate::release::Merged {
                     number: p["number"]
                         .as_u64()
                         .ok_or_else(|| format!("{}: a pull request without a number", self.repo))?,
-                    closes: p["closingIssuesReferences"]
-                        .as_array()
-                        .map(|c| c.iter().filter_map(|i| i["number"].as_u64()).collect())
-                        .unwrap_or_default(),
+                    closes: list(&p["closingIssuesReferences"])
+                        .iter()
+                        .filter_map(|i| i["number"].as_u64())
+                        .collect(),
                     title: s(p, "title"),
                 })
             })
@@ -909,25 +1029,14 @@ impl file_issue::Tracker for Gh {
         search: &str,
         limit: u32,
     ) -> Result<Vec<file_issue::Found>, String> {
-        let limit = limit.to_string();
-        let v = self.json(&[
-            "issue",
-            "list",
-            "-R",
-            repo,
-            "--state",
-            state,
-            "--search",
-            search,
-            "--limit",
-            &limit,
-            "--json",
-            "number,state,title",
-        ])?;
-        let items = v
-            .as_array()
-            .ok_or_else(|| format!("{repo}: {}", not_a_list(&v)))?;
-        items
+        let state = match state {
+            "open" => " is:open",
+            "closed" => " is:closed",
+            _ => "",
+        };
+        let q = format!("repo:{repo} is:issue{state} {search}");
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        self.search(&q, limit)?
             .iter()
             .map(|i| {
                 Ok(file_issue::Found {
@@ -941,16 +1050,26 @@ impl file_issue::Tracker for Gh {
             .collect()
     }
 
+    /// Made, or its color set when it is there already.
     fn label(&self, repo: &str, name: &str, color: &str) -> Result<(), String> {
-        self.run(
-            &[
-                "label", "create", name, "-R", repo, "--color", color, "--force",
-            ],
-            None,
-        )
-        .map(|_| ())
+        let made = self.write(
+            Method::POST,
+            &format!("repos/{repo}/labels"),
+            &json!({ "name": name, "color": color }),
+        );
+        match made {
+            Ok(_) => Ok(()),
+            Err(_) => self
+                .write(
+                    Method::PATCH,
+                    &format!("repos/{repo}/labels/{}", escape(name, false)),
+                    &json!({ "color": color }),
+                )
+                .map(|_| ()),
+        }
     }
 
+    /// The new issue's address, on a line of its own.
     fn create(
         &self,
         repo: &str,
@@ -958,34 +1077,36 @@ impl file_issue::Tracker for Gh {
         body: &str,
         labels: &[String],
     ) -> Result<String, String> {
-        let mut args = vec![
-            "issue",
-            "create",
-            "-R",
-            repo,
-            "--title",
-            title,
-            "--body-file",
-            "-",
-        ];
-        for l in labels {
-            args.extend(["--label", l.as_str()]);
-        }
-        self.run(&args, Some(body))
+        let v = self.write(
+            Method::POST,
+            &format!("repos/{repo}/issues"),
+            &json!({ "title": title, "body": body, "labels": labels }),
+        )?;
+        address(&v, repo)
     }
 
+    /// The comment's address, on a line of its own.
     fn comment(&self, repo: &str, issue: u64, body_file: &Path) -> Result<String, String> {
-        let n = issue.to_string();
-        let file = body_file
-            .to_str()
-            .ok_or("the body file's path is not UTF-8")?;
-        self.run(
-            &["issue", "comment", &n, "--repo", repo, "--body-file", file],
-            None,
-        )
+        let body = std::fs::read_to_string(body_file)
+            .map_err(|e| format!("{}: {e}", body_file.display()))?;
+        let v = self.write(
+            Method::POST,
+            &format!("repos/{repo}/issues/{issue}/comments"),
+            &json!({ "body": body }),
+        )?;
+        address(&v, repo)
     }
 
     fn repository(&self, repo: &str) -> Result<String, String> {
-        self.run(&["api", &format!("repos/{repo}")], None)
+        let got = self.rest(Method::GET, &format!("repos/{repo}"), None)?;
+        String::from_utf8(got.body.to_vec()).map_err(|_| format!("{repo}: not UTF-8"))
     }
+}
+
+/// The `html_url` of what GitHub made, with a newline, as `gh` printed it.
+fn address(v: &Value, repo: &str) -> Result<String, String> {
+    v["html_url"]
+        .as_str()
+        .map(|u| format!("{u}\n"))
+        .ok_or_else(|| format!("{repo}: GitHub gave no address"))
 }

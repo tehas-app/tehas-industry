@@ -11,10 +11,8 @@
 //! why on stderr, which pi hands the session, and kills the group, itself
 //! included.
 
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -167,24 +165,8 @@ impl PiShell {
 /// Writes `path` into a file of its own, then moves it over the old one, so
 /// a pi starting meanwhile reads the old file or the new one, whole.
 fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
-    static N: AtomicU64 = AtomicU64::new(0);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension(format!(
-        "json.{}.{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
-    ));
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
-        .and_then(|mut f| std::io::Write::write_all(&mut f, format!("{text}\n").as_bytes()))
-        .and_then(|()| std::fs::rename(&tmp, path));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written
+    settings::write_atomic(path, format!("{text}\n").as_bytes(), 0o600)
 }

@@ -28,7 +28,7 @@ use super::prompt::Prompt;
 use super::release;
 use super::settings_phase;
 use crate::create::Runner;
-use crate::github_app::{self, App};
+use crate::github::{self, App};
 
 /// The app's repository permissions (spec, "App permissions"): the same
 /// seven a standalone factory's app holds. No workflows, no administration,
@@ -289,38 +289,22 @@ impl std::fmt::Debug for Converted {
 }
 
 /// Trade the code for the app: `POST /app-manifests/{code}/conversions`,
-/// which takes no auth. The URL goes to curl on its stdin, so the code is on
-/// no command line either.
+/// which takes no auth. The code goes in a request's path alone, never on a
+/// command line.
 pub fn convert<R: Runner>(r: &R, code: &str) -> Result<Converted, String> {
     if !is_code(code) {
         return Err("that is not a code GitHub gives".to_owned());
     }
-    let config = format!("url = \"https://api.github.com/app-manifests/{code}/conversions\"\n");
-    let args: Vec<String> = [
-        "-fsS",
-        "--max-time",
-        "30",
-        "-X",
-        "POST",
-        "-H",
-        "Accept: application/vnd.github+json",
-        "-K",
-        "-",
-    ]
-    .map(str::to_owned)
-    .to_vec();
     let what = "the app from the code";
-    let out = r
-        .input("curl", &args, config.as_bytes())
+    let (status, body) = github::post_anonymous(r, &format!("/app-manifests/{code}/conversions"))
         .map_err(|e| format!("{what}: {e}"))?;
-    if !out.ok() {
+    if status != 201 {
         return Err(format!(
-            "{what}: {}. A code works once and lasts an hour: run sudo industry github setup again",
-            out.failure()
+            "{what}: GitHub answered {status}. A code works once and lasts an hour: run sudo industry github setup again"
         ));
     }
     // The answer holds the key: what goes wrong is said without it.
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+    let v: serde_json::Value = serde_json::from_slice(&body)
         .map_err(|_| format!("{what}: GitHub's answer could not be read"))?;
     let text = |k: &str| {
         v[k].as_str()
@@ -395,9 +379,9 @@ pub fn install_link(slug: &str) -> String {
 }
 
 /// The app's installations, each ID with the account it is on.
-fn installations<R: Runner>(r: &R, app: &App, now: u64) -> Result<Vec<(u64, String)>, String> {
+fn installations<R: Runner>(r: &R, app: &App) -> Result<Vec<(u64, String)>, String> {
     let what = "the app's installations";
-    let body = github_app::call(r, app, now, "GET", "/app/installations", None, what)?;
+    let body = github::get_as_app(r, app, "/app/installations", what)?;
     let v: serde_json::Value = serde_json::from_slice(&body)
         .map_err(|_| format!("{what}: GitHub's answer could not be read"))?;
     let list = v
@@ -426,7 +410,7 @@ pub fn poll<R: Runner>(
     let mut said = false;
     loop {
         let now = clock.now();
-        let found = installations(r, app, now)?;
+        let found = installations(r, app)?;
         if !found.is_empty() {
             return Ok(found);
         }
@@ -512,10 +496,9 @@ impl Report {
 fn app_info<R: Runner>(
     r: &R,
     app: &App,
-    now: u64,
 ) -> Result<(String, serde_json::Map<String, serde_json::Value>), String> {
     let what = "the app";
-    let body = github_app::call(r, app, now, "GET", "/app", None, what)?;
+    let body = github::get_as_app(r, app, "/app", what)?;
     let login = github_app::login_answer(&body).map_err(|e| format!("{what}: {e}"))?;
     let slug = login.trim_end_matches("[bot]").to_owned();
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
@@ -532,10 +515,9 @@ fn check_app<R: Runner>(
     s: &Settings,
     dir: &Path,
     settings_url: &str,
-    now: u64,
 ) -> Result<Report, String> {
     let mut report = Report::default();
-    let (slug, have) = app_info(r, app, now)?;
+    let (slug, have) = app_info(r, app)?;
     report
         .lines
         .push(format!("the app: {slug}[bot], ID {}", app.id));
@@ -560,12 +542,13 @@ fn check_app<R: Runner>(
     }
     let mut reached = None;
     for repo in repos(s, dir, settings_url) {
-        match github_app::installation(r, app, &repo, now) {
+        match github::installation(r, app, &repo) {
             Ok(_) => {
                 report.lines.push(format!("{repo}: ok"));
                 reached.get_or_insert(repo);
             }
-            Err(e) if e.trim_end().ends_with("returned error: 404") => report.bad(format!(
+            // GitHub answers 404 for an owner the app is not installed on.
+            Err(e) if e.trim_end().ends_with("(404)") => report.bad(format!(
                 "{repo}: missing — install: {}",
                 install_link(&slug)
             )),
@@ -573,7 +556,7 @@ fn check_app<R: Runner>(
         }
     }
     match reached {
-        Some(repo) => match github_app::mint(r, app, &repo, None, now) {
+        Some(repo) => match github::mint(r, app, &repo, None) {
             Ok(_) => report.lines.push("a token of the app: made".to_owned()),
             Err(e) => report.bad(e),
         },
@@ -593,10 +576,9 @@ pub fn check<R: Runner>(
     dir: &Path,
     settings_url: &str,
     secrets: &str,
-    now: u64,
 ) -> Result<Report, String> {
     let app = App::from(settings::app_id(s, secrets)?, &settings::app_key(secrets)?)?;
-    check_app(r, &app, s, dir, settings_url, now)
+    check_app(r, &app, s, dir, settings_url)
 }
 
 /// The lines that name the app in `industry.toml`. init clones the settings
@@ -628,17 +610,14 @@ fn default_owner(s: &Settings, settings_url: &str) -> Option<String> {
 /// Whether `owner` is an organisation, by GitHub's public answer; None when
 /// it could not say.
 fn is_org<R: Runner>(r: &R, owner: &str) -> Option<bool> {
-    let args: Vec<String> = [
-        "-fsS".to_owned(),
-        "--max-time".to_owned(),
-        "30".to_owned(),
-        "-H".to_owned(),
-        "Accept: application/vnd.github+json".to_owned(),
-        format!("https://api.github.com/users/{owner}"),
-    ]
-    .to_vec();
-    let out = r.ask("curl", &args).ok().filter(|o| o.ok())?;
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    if !is_login(owner) {
+        return None;
+    }
+    let (status, body) = github::get_anonymous(r, &format!("/users/{owner}")).ok()?;
+    if status != 200 {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_slice(&body).ok()?;
     match v["type"].as_str()? {
         "Organization" => Some(true),
         "User" => Some(false),
@@ -677,7 +656,7 @@ pub fn setup<R: Runner, P: Prompt>(
         {
             say_app_id(id, say);
         }
-        let report = check(r, s, dir, settings_url, &secrets, clock.now()).map_err(failed)?;
+        let report = check(r, s, dir, settings_url, &secrets).map_err(failed)?;
         say_report(&report, say);
         return Ok(Done::Checked);
     }
@@ -723,19 +702,7 @@ pub fn setup<R: Runner, P: Prompt>(
         )));
     }
     match existing {
-        Some((id, key)) => take(
-            r,
-            l,
-            s,
-            dir,
-            settings_url,
-            id,
-            &key,
-            &secrets,
-            p,
-            clock,
-            say,
-        ),
+        Some((id, key)) => take(r, l, s, dir, settings_url, id, &key, &secrets, p, say),
         None => make(r, l, s, dir, settings_url, o, p, clock, say),
     }
 }
@@ -752,7 +719,6 @@ fn take<R: Runner, P: Prompt>(
     key: &Path,
     secrets: &str,
     p: &mut P,
-    clock: &mut impl Clock,
     say: &mut impl FnMut(&str),
 ) -> Result<Done, Stop> {
     let pem =
@@ -760,7 +726,7 @@ fn take<R: Runner, P: Prompt>(
     let b64 = STANDARD.encode(pem.as_bytes());
     let app = App::from(id, &b64).map_err(failed)?;
     // The key and the ID belong together only if GitHub says so.
-    let (slug, _) = app_info(r, &app, clock.now()).map_err(failed)?;
+    let (slug, _) = app_info(r, &app).map_err(failed)?;
     let mut pairs: Vec<(&str, String)> =
         vec![(APP_ID, id.to_string()), (settings::GITHUB_APP_KEY, b64)];
     if s.workshop.is_some() {
@@ -790,7 +756,7 @@ fn take<R: Runner, P: Prompt>(
         "took the app {slug}[bot], ID {id}: its ID and key are in industry.env"
     ));
     say_app_id(id, say);
-    let report = check_app(r, &app, s, dir, settings_url, clock.now()).map_err(failed)?;
+    let report = check_app(r, &app, s, dir, settings_url).map_err(failed)?;
     say_report(&report, say);
     Ok(Done::Taken(id))
 }
@@ -913,7 +879,7 @@ fn make<R: Runner, P: Prompt>(
         say(&format!("installed on {account}: installation {id}"));
     }
     say_app_id(c.id, say);
-    let report = check_app(r, &app, s, dir, settings_url, clock.now()).map_err(failed)?;
+    let report = check_app(r, &app, s, dir, settings_url).map_err(failed)?;
     say_report(&report, say);
     Ok(Done::Made(c.id))
 }

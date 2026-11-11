@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
 use industry::backend::Incus;
@@ -14,6 +14,7 @@ use industry::ops::Op;
 use industry::tick::{Memory, tick};
 use industry::usage;
 use settings::{Backend, Settings};
+use web_kit::now;
 
 const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
        industry status --state DIR [--records FILE] [--engineer DIR] [--json | --line]
@@ -61,9 +62,9 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   install.sh --check does not pass, the release's
                   bootstrap.sh user runs before it is checked again. Safe
                   to run again
-  factory upgrade move the factory to the newest release, or to the tag in
-                  its factory.toml when that is newer or the factory is from
-                  a checkout: drain, factory archive when industry.toml has
+  factory upgrade move the factory to the newest release it names when it
+                  runs the tag in its factory.toml and says it is behind, or
+                  else to that tag: drain, factory archive when industry.toml has
                   [archive] (a run that fails stops the upgrade before the
                   move), tehas update --to that tag (or a checkout at it put
                   in place), install again, check the tag, undrain. A factory drained before stays drained, and
@@ -221,15 +222,14 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   secrets as root's files of mode 640 that it reads through
                   its group, INDUSTRY_WIZARD_KEY in a file only root reads for
                   its unit's environment, and its unit; then Caddy's names.
-                  On every run, as each factory's user, tehas panel set
-                  ticket --label \"New ticket\" where [workshop] wizard is on
-                  for it, and tehas panel clear ticket where it is off. With
-                  it off everywhere the container is turned off. Settings or
+                  \"New ticket\" reaches each dashboard where [workshop]
+                  wizard is on through the host bridge, so no factory is
+                  touched; a factory the running workshop does not serve the
+                  wizard for yet is named and makes the exit 1. With it off
+                  everywhere the container is turned off. Settings or
                   secrets it needs missing or malformed exit 78 before any
-                  machine is touched, a missing program exits 1. A factory
-                  whose tehas has no panels is named and skipped; one that
-                  cannot be asked, or whose panel fails, is named and makes
-                  the exit 1 once the others are done. Safe to run again
+                  machine is touched, a missing program exits 1. Safe to run
+                  again
   engineer scores per factory and rubric, from the engineer's store
                   (--engineer), the pass rate and mean score of each week's
                   checked scores, with the disputed and unscored counted
@@ -721,12 +721,6 @@ fn edit_args(
         repo: repo?,
         change,
     })
-}
-
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 fn log(line: &str) {
@@ -1663,7 +1657,10 @@ fn pass_through(
 /// What `industry status --state DIR --json` prints.
 fn status_json(state: &Path) -> Result<String, String> {
     industry::load_status(state).map(|mut snapshot| {
-        snapshot.set_skill_repos(&industry::host::layout::Layout::system().skills());
+        industry::status::set_skill_repos(
+            &mut snapshot,
+            &industry::host::layout::Layout::system().skills(),
+        );
         json_value(&snapshot, None)
     })
 }
@@ -1769,7 +1766,10 @@ fn status(state: &Path, records: Option<&Path>, engineer: &Path, json: bool) -> 
     };
     // The host's own record of what is installed, which the loop does not
     // keep: on a machine that is no host there is none, and nothing shows.
-    snapshot.set_skill_repos(&industry::host::layout::Layout::system().skills());
+    industry::status::set_skill_repos(
+        &mut snapshot,
+        &industry::host::layout::Layout::system().skills(),
+    );
     let t = now();
     let stamp = match utc_of(t) {
         Ok(stamp) => stamp,

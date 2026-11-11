@@ -9,13 +9,12 @@ use std::path::Path;
 
 use millwright::facts::Factory;
 use millwright::github::Gh;
-use millwright::model::Gateway;
 use millwright::run;
 use millwright::tickets::Index;
 use settings::Settings;
 
 use crate::create::{self, Runner};
-use crate::github_app::{self, App, Scope};
+use crate::github::{self, App, Scope};
 
 /// The lock that lets only one run go at a time.
 pub const LOCK: &str = "millwright.lock";
@@ -52,13 +51,8 @@ pub struct Acts {
 /// The app's login, and an installation token of it over the repositories of
 /// `b`'s factories, nothing wider. The `MW_MILLWRIGHT_LOGIN` that mcp verbs
 /// need is `me`; the batch run asks no mcp verb itself.
-pub fn act_as<R: Runner>(
-    r: &R,
-    b: &settings::Millwright,
-    app: &App,
-    now: u64,
-) -> Result<Acts, Stop> {
-    let me = github_app::login(r, app, now).map_err(Stop::Failed)?;
+pub fn act_as<R: Runner>(r: &R, b: &settings::Millwright, app: &App) -> Result<Acts, Stop> {
+    let me = github::login(r, app).map_err(Stop::Failed)?;
     let repos: Vec<&str> = b.factories.values().map(|d| d.repo.as_str()).collect();
     let anchor = repos
         .first()
@@ -72,8 +66,7 @@ pub fn act_as<R: Runner>(
         .collect();
     names.sort();
     names.dedup();
-    let token = github_app::mint(r, app, anchor, Some(&Scope::agents(&names)), now)
-        .map_err(Stop::Failed)?;
+    let token = github::mint(r, app, anchor, Some(&Scope::agents(&names))).map_err(Stop::Failed)?;
     Ok(Acts { me, token })
 }
 
@@ -135,12 +128,12 @@ pub async fn once(
     let app = settings::app_id(s, &own)
         .and_then(|id| App::from(id, &settings::app_key(&own)?))
         .map_err(Stop::Settings)?;
-    let acts = act_as(&create::System, b, &app, github_app::now())?;
+    let acts = act_as(&create::System, b, &app)?;
     let gh = Gh::new(acts.token);
     let factories = factories(b, &acts.me);
 
     let mut index = Index::open(&b.tickets).map_err(Stop::Settings)?;
-    let model = Gateway::new(&g.url, &b.pool, key, &b.model);
+    let model = run::gateway(&g.url, &b.pool, key, &b.model);
     let mut all = true;
     for f in &factories {
         if let Some(line) = skipped(s, &f.project) {

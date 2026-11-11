@@ -19,17 +19,19 @@ pub const WAITS_PER_ADDRESS: usize = 4;
 pub const WAITS_PER_FACTORY: usize = 8;
 pub const TOOL_ROUNDS: usize = 3;
 pub const TOOLS_PER_ROUND: usize = 3;
+// A call past the round is answered with a short error, so the client keeps
+// more calls than a round runs.
+const _: () = assert!(model_client::CALLS_KEPT > TOOLS_PER_ROUND);
 pub const REPLY_CHARS: usize = 2000;
 /// What an answer without a usage figure counts as: a count that cannot be
-/// read is never zero.
-pub const USAGE_MISSING: u64 = 4000;
+/// read is never zero. The model client counts it.
+pub use model_client::USAGE_MISSING;
 /// All of a turn's reads, as JSON. Bytes and not characters: the model was
 /// measured at up to one token for each byte. A whole `issue` in plain English
 /// fits, and a second does not. A read that would pass it is cut to fit.
 pub const TURN_RESULT_BYTES: usize = 12_000;
-/// The least room a read is cut to. Less than this holds no words worth their
-/// tokens.
-pub const READ_MIN_BYTES: usize = 1_000;
+/// The least room a read is cut to. The model client cuts it.
+pub use model_client::chat::READ_MIN_BYTES;
 
 /// What has been used, as the store counted it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

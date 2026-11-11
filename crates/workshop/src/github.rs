@@ -6,22 +6,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs;
+use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::sync::Mutex;
-use std::time::Duration;
 
-use bytes::Bytes;
-use github_app::{App, Scope};
-use http_body_util::{BodyExt, Full, Limited};
-use hyper::header::{self, HeaderValue};
-use hyper::{Method, Request};
-use hyper_rustls::HttpsConnector;
-use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::rt::TokioExecutor;
+use github_app::{App, Scope, epoch_of};
+use github_client::{Bytes, Client, Method, parse};
+pub use github_client::{agent_scope, split_repo};
 use queue::pull::{self, Mark};
 use queue::ticket::{self, Hold};
 use queue::{Epic, Item, Order, Pin, State, Unnamed, View};
@@ -30,58 +22,34 @@ use serde_json::{Value, json};
 use crate::line::{Kind, Line};
 use crate::tickets::{self, LabelEvent, Read};
 
-/// The one label the queue sets and clears.
-pub const NEXT: &str = "tehas:next";
-const READY: &str = "tehas:ready";
-const RUNNING: &str = "tehas:running";
-const PLANNING: &str = "tehas:planning";
-const BLOCKED: &str = "tehas:blocked";
-const EPIC: &str = "epic";
+pub use queue::ticket::label::NEXT;
+use queue::ticket::label::{self, BLOCKED, EPIC, PLANNING, READY, RUNNING};
+
 /// What follows `tehas:blocked` in a marker, before its list.
 const BY: &str = " by=";
 /// The HTML comment a marker may be written in. It is not required.
 const WRAP: &str = "<!-- ";
 const WRAP_END: &str = " -->";
-/// What the dispatcher's `blocked_ok` looks for to count a comment as a
-/// hold: a wrapped marker.
-const COUNTED: &str = "<!-- tehas:blocked";
 /// tehas reads up to 20 numbers from a marker.
 const MARKER_MAX: usize = 20;
-/// Labels of the flows the dispatcher keeps a tehas:blocked issue out of
-/// its ready list for.
-const FLOWS: [&str; 7] = [
-    RUNNING,
-    "tehas:awaiting-merge",
-    "tehas:question",
-    PLANNING,
-    "tehas:refreshing",
-    "tehas:plan",
-    "tehas:refine",
-];
 
-const API: &str = "https://api.github.com";
-/// The most pages of 100 closed pull requests [`Gh::merged_pulls`] reads at
-/// once: far more than a factory merges between two reads.
-const MERGED_PAGES_MAX: u32 = 20;
 const AGENT: &str = "tehas-industry-workshop";
-const TIMEOUT: Duration = Duration::from_secs(20);
-const ANSWER_MAX: usize = 16 << 20;
-/// A token is minted again this long before GitHub says it expires, so none
-/// runs out in the middle of a pass.
-const RENEW_BEFORE: u64 = 5 * 60;
 /// The dispatcher reads the newest marker among an issue's last 100
 /// comments, so the same 100 are read here, with when each was made for the
 /// hold comments. The last 100 label events say who set each label and when.
 /// With them, 50 issues a page keeps a page well under GitHub's node limit.
+/// The issue's address and author and each comment's address are what a
+/// ticket page's first paint takes from this read for its logbook, as
+/// [`ISSUE_QUERY`] names them.
 const ISSUES_QUERY: &str = "query($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
     issues(first: 50, after: $after, states: OPEN, orderBy: {field: CREATED_AT, direction: ASC}) {
       pageInfo { hasNextPage endCursor }
-      nodes { __typename number title state body createdAt
+      nodes { __typename number title state url body createdAt author { login }
         milestone { number }
         labels(first: 50) { nodes { name } }
         subIssues(first: 50) { nodes { number } }
-        comments(last: 100) { nodes { createdAt author { login } editor { login } body } }
+        comments(last: 100) { nodes { createdAt url author { login } editor { login } body } }
         timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) { nodes { __typename
           ... on LabeledEvent { createdAt actor { login } label { name } }
           ... on UnlabeledEvent { createdAt actor { login } label { name } } } }
@@ -93,6 +61,8 @@ const ISSUES_QUERY: &str = "query($owner: String!, $name: String!, $after: Strin
 /// in the same shape so the same readers take it, with the issue's own text,
 /// author and time, and each comment's address, for the logbook; and its
 /// milestone, its pull requests and who closed it, for the progress line.
+/// `refs` are the pull requests that name or are linked to it, which keep a
+/// ticket from being withdrawn.
 const ISSUE_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     issue(number: $number) { __typename number title state url createdAt closedAt body author { login }
@@ -104,6 +74,8 @@ const ISSUE_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!)
         ... on LabeledEvent { createdAt actor { login } label { name } }
         ... on UnlabeledEvent { createdAt actor { login } label { name } }
         ... on ClosedEvent { createdAt actor { login } } } }
+      refs: timelineItems(last: 100, itemTypes: [CROSS_REFERENCED_EVENT, CONNECTED_EVENT]) { nodes { __typename
+        ... on CrossReferencedEvent { source { __typename } } } }
     } } }";
 
 /// The achievements read: the issues closed since `$since`, with what a card
@@ -285,9 +257,12 @@ fn held_by(issue: &Value, markers: &BTreeSet<String>) -> Held {
     fn login(v: &Value) -> Option<&str> {
         v["login"].as_str()
     }
+    // What the dispatcher's `blocked_ok` looks for to count a comment as a
+    // hold: a wrapped marker.
+    let counted = format!("{WRAP}{BLOCKED}");
     let Some(newest) = nodes(&issue["comments"])
         .filter(|c| {
-            c["body"].as_str().is_some_and(|b| b.contains(COUNTED))
+            c["body"].as_str().is_some_and(|b| b.contains(&counted))
                 && login(&c["author"])
                     .is_some_and(|a| markers.iter().any(|m| settings::same_login(m, a)))
         })
@@ -414,10 +389,7 @@ pub fn state(
             }
         }
     }
-    // The dispatcher starts an issue labelled tehas:blocked in no other flow
-    // once its blockers are closed, as if it carried tehas:ready.
-    let blocked_alone = labels.contains(BLOCKED) && !FLOWS.iter().any(|f| labels.contains(f));
-    if labels.contains(READY) || blocked_alone {
+    if label::starts(|l| labels.contains(l)) {
         State::CanStart
     } else {
         State::NeedsApproval
@@ -574,21 +546,6 @@ pub fn ticket_reads(issues: &[Value], view: &View) -> Vec<Read> {
         .collect()
 }
 
-/// `owner/name`, checked before it goes into a URL or a query.
-pub fn split_repo(repo: &str) -> Result<(&str, &str), String> {
-    let ok = |s: &str| {
-        !s.is_empty()
-            && s != "."
-            && s != ".."
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-    };
-    match repo.split_once('/') {
-        Some((owner, name)) if ok(owner) && ok(name) => Ok((owner, name)),
-        _ => Err(format!("{repo:?} is not owner/name")),
-    }
-}
-
 /// The `owner/name` of a GitHub remote, as `git remote get-url` prints it:
 /// `https://github.com/owner/name(.git)` or `git@github.com:owner/name(.git)`.
 /// None for any other remote.
@@ -610,11 +567,6 @@ fn github_stamp(seconds: i64) -> Option<String> {
     chrono::DateTime::from_timestamp(seconds, 0).map(|t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string())
 }
 
-/// Seconds since the epoch of a GitHub time, `YYYY-MM-DDTHH:MM:SSZ`.
-fn epoch_of(t: &str) -> Option<u64> {
-    github_app::epoch_of(t)
-}
-
 /// What a token for the wizard may do: read the code, the issues and the
 /// repository's metadata, and nothing else.
 pub fn wizard_permissions() -> BTreeMap<String, String> {
@@ -628,205 +580,70 @@ pub fn wizard_permissions() -> BTreeMap<String, String> {
     .collect()
 }
 
-/// What a host LLM agent's token may do: [`Scope::agents`] over the names of
-/// those of `repos` (`owner/name`) that `owner` has, which are the
-/// repositories of the installation the token is of.
-pub fn agent_scope(repos: &[String], owner: &str) -> Scope {
-    let mut names: Vec<String> = repos
-        .iter()
-        .filter_map(|r| split_repo(r).ok())
-        .filter(|(o, _)| *o == owner)
-        .map(|(_, n)| n.to_owned())
-        .collect();
-    names.sort();
-    names.dedup();
-    Scope::agents(&names)
-}
-
-/// A token in hand, when GitHub says it expires (its own text, and in
-/// seconds).
-#[derive(Clone)]
-struct Token {
-    value: String,
-    at: String,
-    expires: u64,
-}
-
 /// GitHub as the one App of the industry.
 pub struct Gh {
-    client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
-    api: String,
-    app: App,
-    /// The installation of each owner, looked up once.
-    installations: Mutex<BTreeMap<String, u64>>,
-    /// The tokens of [`Gh::token_for`], by owner and scope.
-    scoped: Mutex<BTreeMap<(String, String), Token>>,
-    /// The repositories (`owner/name`) a host LLM agent may work over, when
-    /// this `Gh` is an agent's: every token it uses is then narrowed to
-    /// [`agent_scope`] and no call can write more than an agent may.
-    agent_repos: Option<Vec<String>>,
+    client: Client,
 }
 
-// The key and the tokens are left out, so a log line of a Gh holds none
-// (rule 5).
+// The client leaves out the key and the token, so a log line of a Gh holds
+// neither (rule 5).
 impl fmt::Debug for Gh {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Gh")
-            .field("api", &self.api)
-            .field("app", &self.app)
-            .finish_non_exhaustive()
+        f.debug_struct("Gh").field("client", &self.client).finish()
     }
 }
 
 impl Gh {
     pub fn new(app: App) -> Gh {
-        let https = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_webpki_roots()
-            .https_or_http()
-            .enable_http1()
-            .build();
         Gh {
-            client: Client::builder(TokioExecutor::new()).build(https),
-            api: API.to_owned(),
-            app,
-            installations: Mutex::default(),
-            scoped: Mutex::default(),
-            agent_repos: None,
+            client: Client::new(AGENT, app),
         }
     }
 
     /// The same App for a host LLM agent over `repos` (`owner/name`): its own
     /// reads and writes use the tokens of [`agent_scope`], never a wider one.
-    pub fn as_agent(mut self, repos: &[String]) -> Gh {
-        self.agent_repos = Some(repos.to_vec());
-        self
+    pub fn as_agent(self, repos: &[String]) -> Gh {
+        Gh {
+            client: self.client.as_agent(repos),
+        }
     }
 
-    /// The token of this `Gh`'s own work on `repo`: scoped when it is an
+    /// The token of this `Gh`'s own work on `repo`: narrowed when it is an
     /// agent's, else the installation's whole.
     async fn act_token(&self, repo: &str) -> Result<String, String> {
-        let scope = match (&self.agent_repos, split_repo(repo)) {
-            (Some(repos), Ok((owner, _))) => Some(agent_scope(repos, owner)),
-            _ => None,
-        };
-        self.token_for(repo, scope.as_ref()).await
+        self.client.act_token(repo).await
     }
 
     /// The same App against another API root, such as a test's fake.
-    pub fn with_api(mut self, api: &str) -> Gh {
-        api.trim_end_matches('/').clone_into(&mut self.api);
-        self
+    pub fn with_api(self, api: &str) -> Gh {
+        Gh {
+            client: self.client.with_api(api),
+        }
     }
 
     /// A token of the App's installation on `repo`'s owner (`owner/name`),
     /// narrowed to `scope` when given. Kept per owner and scope until five
     /// minutes before it expires.
     pub async fn token_for(&self, repo: &str, scope: Option<&Scope>) -> Result<String, String> {
-        self.scoped_token(repo, scope).await.map(|t| t.value)
-    }
-
-    async fn scoped_token(&self, repo: &str, scope: Option<&Scope>) -> Result<Token, String> {
-        let (owner, _) = split_repo(repo)?;
-        let key = (
-            owner.to_owned(),
-            scope.map(|s| s.json().to_string()).unwrap_or_default(),
-        );
-        let now = github_app::now();
-        if let Some(t) = self
-            .scoped
-            .lock()
-            .map_err(|_| "the token lock is poisoned")?
-            .get(&key)
-            && now + RENEW_BEFORE < t.expires
-        {
-            return Ok(t.clone());
-        }
-        let installation = self.installation_of(repo).await?;
-        let t = self.mint(installation, scope).await?;
-        self.scoped
-            .lock()
-            .map_err(|_| "the token lock is poisoned")?
-            .insert(key, t.clone());
-        Ok(t)
-    }
-
-    /// The installation of the App on `repo`'s owner, looked up once.
-    async fn installation_of(&self, repo: &str) -> Result<u64, String> {
-        let path = github_app::installation_path(repo)?;
-        let (owner, _) = split_repo(repo)?;
-        if let Some(n) = self
-            .installations
-            .lock()
-            .map_err(|_| "the installations lock is poisoned")?
-            .get(owner)
-        {
-            return Ok(*n);
-        }
-        let jwt = github_app::jwt(self.app.id, &self.app.pem, github_app::now())?;
-        let url = format!("{}{path}", self.api);
-        let (status, body) = self.ask(Method::GET, &url, &jwt, None).await?;
-        if status != 200 {
-            return Err(format!(
-                "GitHub did not give the App's installation on {owner} ({status})"
-            ));
-        }
-        let n = github_app::installation_answer(&body)?;
-        self.installations
-            .lock()
-            .map_err(|_| "the installations lock is poisoned")?
-            .insert(owner.to_owned(), n);
-        Ok(n)
-    }
-
-    async fn mint(&self, installation: u64, scope: Option<&Scope>) -> Result<Token, String> {
-        let jwt = github_app::jwt(self.app.id, &self.app.pem, github_app::now())?;
-        let (path, body) = github_app::token_request(installation, scope);
-        let url = format!("{}{path}", self.api);
-        let (status, answer) = self.ask(Method::POST, &url, &jwt, body).await?;
-        if status == 422
-            && let Some(s) = scope
-        {
-            return Err(format!(
-                "GitHub refused the repositories {}; the App is probably not installed on all of them",
-                s.repositories.join(", ")
-            ));
-        }
-        if status != 201 {
-            return Err(format!(
-                "GitHub did not give the App's installation token ({status})"
-            ));
-        }
-        let (value, expires) = github_app::token_answer(&answer)?;
-        let at = serde_json::from_slice::<Value>(&answer)
-            .ok()
-            .and_then(|v| v["expires_at"].as_str().map(str::to_owned))
-            .unwrap_or_default();
-        Ok(Token { value, at, expires })
+        self.client.token_for(repo, scope).await
     }
 
     /// The login the App acts under, `<slug>[bot]`.
     pub async fn login(&self) -> Result<String, String> {
-        let jwt = github_app::jwt(self.app.id, &self.app.pem, github_app::now())?;
-        let url = format!("{}/app", self.api);
-        let (status, body) = self.ask(Method::GET, &url, &jwt, None).await?;
-        if status != 200 {
-            return Err(format!("GitHub answered {status} to who the App is"));
-        }
-        github_app::login_answer(&body)
+        self.client.login().await
     }
 
     /// A token for the ticket wizard (spec `2026-11-06-ticket-wizard.md`,
     /// "Private repositories"): for `repo` alone, and able only to read. The
-    /// App may write, so the token is narrowed here, where the key is: the
-    /// wizard never holds the key. Gives the token, GitHub's `expires_at` and
-    /// that time in seconds.
+    /// App may write, so the token is narrowed where the key is: the wizard
+    /// never holds the key. Gives the token, GitHub's `expires_at` and that
+    /// time in seconds.
     pub async fn read_token(&self, repo: &str) -> Result<(String, String, u64), String> {
-        let (_, name) = split_repo(repo)?;
-        let scope = Scope {
-            repositories: vec![name.to_owned()],
-            permissions: wizard_permissions(),
-        };
-        let t = self.scoped_token(repo, Some(&scope)).await?;
+        let t = self
+            .client
+            .narrowed_token(repo, wizard_permissions())
+            .await
+            .map_err(|e| format!("the wizard's token for {repo}: {e}"))?;
         Ok((t.value, t.at, t.expires))
     }
 
@@ -842,15 +659,13 @@ impl Gh {
     ) -> Result<String, String> {
         let url = format!("{}/login/oauth/access_token", web.trim_end_matches('/'));
         let body = json!({"client_id": client_id, "client_secret": client_secret, "code": code});
-        let req = Request::builder()
-            .method(Method::POST)
-            .uri(&url)
-            .header(header::USER_AGENT, AGENT)
-            .header(header::ACCEPT, "application/json")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Full::new(Bytes::from(body.to_string())))
+        let req = self
+            .client
+            .request(Method::POST, &url)
+            .header("content-type", "application/json")
+            .body(Bytes::from(body.to_string()).into())
             .map_err(|_| "the sign-in request could not be made".to_owned())?;
-        let (status, answer) = self.send(req, "the sign-in").await?;
+        let (status, answer) = self.client.send(req, "the sign-in").await?;
         if status != 200 {
             return Err(format!("GitHub answered {status} to the sign-in"));
         }
@@ -874,8 +689,8 @@ impl Gh {
 
     /// The login of the person whose user token `token` is.
     pub async fn user_login(&self, token: &str) -> Result<String, String> {
-        let url = format!("{}/user", self.api);
-        let (status, body) = self.ask(Method::GET, &url, token, None).await?;
+        let url = format!("{}/user", self.client.api());
+        let (status, body) = self.client.ask(Method::GET, &url, token, None).await?;
         if status != 200 {
             return Err(format!("GitHub answered {status} to who signed in"));
         }
@@ -902,79 +717,12 @@ impl Gh {
         if !path.starts_with("/repos/") {
             return Err(format!("{path:?} is not a repository path"));
         }
-        let url = format!("{}{path}", self.api);
-        let (status, bytes) = self.ask(method, &url, token, body).await?;
+        let url = format!("{}{path}", self.client.api());
+        let (status, bytes) = self.client.ask(method, &url, token, body).await?;
         Ok((
             status,
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         ))
-    }
-
-    /// Sends `req` with the bounds every request here has.
-    async fn send(&self, req: Request<Full<Bytes>>, what: &str) -> Result<(u16, Bytes), String> {
-        let answer = async {
-            let resp = self
-                .client
-                .request(req)
-                .await
-                .map_err(|_| format!("{what}: GitHub could not be reached"))?;
-            let status = resp.status().as_u16();
-            let body = Limited::new(resp.into_body(), ANSWER_MAX)
-                .collect()
-                .await
-                .map_err(|_| format!("{what}: GitHub's answer could not be read"))?
-                .to_bytes();
-            Ok((status, body))
-        };
-        tokio::time::timeout(TIMEOUT, answer)
-            .await
-            .map_err(|_| format!("{what}: GitHub did not answer in time"))?
-    }
-
-    async fn ask(
-        &self,
-        method: Method,
-        url: &str,
-        token: &str,
-        body: Option<Value>,
-    ) -> Result<(u16, Bytes), String> {
-        // The URL holds no token, so an error may name it.
-        let what = format!("{method} {}", url.strip_prefix(&self.api).unwrap_or(url));
-        let mut auth = HeaderValue::from_str(&format!("Bearer {token}"))
-            .map_err(|_| format!("{what}: the token is not a header value"))?;
-        auth.set_sensitive(true);
-        let mut req = Request::builder()
-            .method(method)
-            .uri(url)
-            .header(header::USER_AGENT, AGENT)
-            .header(header::ACCEPT, "application/vnd.github+json")
-            .header("x-github-api-version", "2022-11-28")
-            .header(header::AUTHORIZATION, auth);
-        if body.is_some() {
-            req = req.header(header::CONTENT_TYPE, "application/json");
-        }
-        let req = req
-            .body(Full::new(Bytes::from(
-                body.map(|b| b.to_string()).unwrap_or_default(),
-            )))
-            .map_err(|_| format!("{what}: the request could not be made"))?;
-        let answer = async {
-            let resp = self
-                .client
-                .request(req)
-                .await
-                .map_err(|_| format!("{what}: GitHub could not be reached"))?;
-            let status = resp.status().as_u16();
-            let body = Limited::new(resp.into_body(), ANSWER_MAX)
-                .collect()
-                .await
-                .map_err(|_| format!("{what}: GitHub's answer could not be read"))?
-                .to_bytes();
-            Ok((status, body))
-        };
-        tokio::time::timeout(TIMEOUT, answer)
-            .await
-            .map_err(|_| format!("{what}: GitHub did not answer in time"))?
     }
 
     /// One page of a GraphQL connection: the ask, its status, its JSON, the
@@ -985,8 +733,9 @@ impl Gh {
     /// remembered to ask. `name` names the query in a reason; a reason never
     /// holds the request, so none of them can carry a token.
     async fn graphql_page(&self, token: &str, query: Value, name: &str) -> Result<Page, String> {
-        let url = format!("{}/graphql", self.api);
+        let url = format!("{}/graphql", self.client.api());
         let (status, body) = self
+            .client
             .ask(Method::POST, &url, token, Some(query))
             .await
             .map_err(|e| format!("the {name}: {e}"))?;
@@ -1086,25 +835,7 @@ impl Gh {
         query: Value,
         name: &str,
     ) -> Result<Value, String> {
-        let token = self.act_token(repo).await?;
-        let url = format!("{}/graphql", self.api);
-        let (status, body) = self
-            .ask(Method::POST, &url, &token, Some(query))
-            .await
-            .map_err(|e| format!("the {name}: {e}"))?;
-        if status != 200 {
-            return Err(format!("GitHub answered {status} to the {name}"));
-        }
-        let mut v: Value = serde_json::from_slice(&body)
-            .map_err(|_| format!("GitHub's answer to the {name} could not be read"))?;
-        if let Some(e) = v["errors"].as_array().and_then(|e| e.first()) {
-            let why = e["message"].as_str().unwrap_or("no message");
-            return Err(format!("the {name} failed: {why}"));
-        }
-        match v.get_mut("data").map(Value::take) {
-            Some(d) if d.is_object() => Ok(d),
-            _ => Err(format!("the {name} gave no data")),
-        }
+        self.client.graphql(repo, query, name).await
     }
 
     /// The repository's open issues, every page: number, title, state,
@@ -1180,9 +911,9 @@ impl Gh {
         for page in 1.. {
             let url = format!(
                 "{}/repos/{repo}/issues?state=open&labels=tehas%3Anext&per_page=100&page={page}",
-                self.api
+                self.client.api()
             );
-            let (status, body) = self.ask(Method::GET, &url, &token, None).await?;
+            let (status, body) = self.client.ask(Method::GET, &url, &token, None).await?;
             if status != 200 {
                 return Err(format!(
                     "GitHub answered {status} to the list of {NEXT} issues"
@@ -1206,58 +937,6 @@ impl Gh {
         Ok(out)
     }
 
-    /// The pull requests of `repo` merged at or after `since` (seconds since
-    /// the epoch), as REST lists them, newest update first: the industrial
-    /// engineer's read (spec `2026-11-09-cycle-scoring.md`, "The trigger").
-    /// It only reads. The list is of closed pull requests by their last
-    /// update, and a merge updates one, so the pages stop at the first one
-    /// updated before `since`. A list longer than `MERGED_PAGES_MAX` pages is
-    /// a failed read, not a part of one.
-    pub async fn merged_pulls(&self, repo: &str, since: i64) -> Result<Vec<Value>, String> {
-        split_repo(repo)?;
-        let token = self.act_token(repo).await?;
-        let since_u = u64::try_from(since).unwrap_or(0);
-        let mut out = Vec::new();
-        for page in 1..=MERGED_PAGES_MAX {
-            let url = format!(
-                "{}/repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page={page}",
-                self.api
-            );
-            let (status, body) = self.ask(Method::GET, &url, &token, None).await?;
-            if status != 200 {
-                return Err(format!(
-                    "GitHub answered {status} to the list of closed pull requests"
-                ));
-            }
-            let v: Value = serde_json::from_slice(&body)
-                .map_err(|_| "the list of closed pull requests could not be read".to_owned())?;
-            let items = v
-                .as_array()
-                .ok_or("the list of closed pull requests is not a list")?;
-            let mut older = false;
-            for p in items {
-                let updated = p["updated_at"].as_str().and_then(epoch_of);
-                if updated.is_some_and(|u| u < since_u) {
-                    older = true;
-                    break;
-                }
-                if p["merged_at"]
-                    .as_str()
-                    .and_then(epoch_of)
-                    .is_some_and(|m| m >= since_u)
-                {
-                    out.push(p.clone());
-                }
-            }
-            if older || items.len() < 100 {
-                return Ok(out);
-            }
-        }
-        Err(format!(
-            "the list of closed pull requests runs past {MERGED_PAGES_MAX} pages"
-        ))
-    }
-
     /// Issue `n` of `repo` as the App reads it, in the shape of
     /// [`ISSUE_QUERY`]; None when the repository has no such issue (a pull
     /// request's number is none).
@@ -1265,12 +944,13 @@ impl Gh {
         let (owner, name) = split_repo(repo)?;
         let number = i32::try_from(n).map_err(|_| format!("#{n} is out of range"))?;
         let token = self.act_token(repo).await?;
-        let url = format!("{}/graphql", self.api);
+        let url = format!("{}/graphql", self.client.api());
         let query = json!({
             "query": ISSUE_QUERY,
             "variables": {"owner": owner, "name": name, "number": number},
         });
         let (status, body) = self
+            .client
             .ask(Method::POST, &url, &token, Some(query))
             .await
             .map_err(|e| format!("the issue query: {e}"))?;
@@ -1307,8 +987,9 @@ impl Gh {
         token: &str,
     ) -> Result<String, String> {
         split_repo(repo)?;
-        let url = format!("{}/repos/{repo}/issues/{n}/comments", self.api);
+        let url = format!("{}/repos/{repo}/issues/{n}/comments", self.client.api());
         let (status, body) = self
+            .client
             .ask(
                 Method::POST,
                 &url,
@@ -1326,10 +1007,10 @@ impl Gh {
         for label in &step.remove {
             let url = format!(
                 "{}/repos/{repo}/issues/{n}/labels/{}",
-                self.api,
+                self.client.api(),
                 label.replace(':', "%3A")
             );
-            let (status, _) = self.ask(Method::DELETE, &url, token, None).await?;
+            let (status, _) = self.client.ask(Method::DELETE, &url, token, None).await?;
             // 404: the issue no longer has the label, which is the aim.
             if !matches!(status, 200 | 204 | 404) {
                 return Err(format!(
@@ -1338,8 +1019,9 @@ impl Gh {
             }
         }
         if !step.add.is_empty() {
-            let url = format!("{}/repos/{repo}/issues/{n}/labels", self.api);
+            let url = format!("{}/repos/{repo}/issues/{n}/labels", self.client.api());
             let (status, _) = self
+                .client
                 .ask(Method::POST, &url, token, Some(json!({"labels": step.add})))
                 .await?;
             if !matches!(status, 200 | 201) {
@@ -1352,8 +1034,9 @@ impl Gh {
     pub async fn add_next(&self, repo: &str, n: u64) -> Result<(), String> {
         split_repo(repo)?;
         let token = self.act_token(repo).await?;
-        let url = format!("{}/repos/{repo}/issues/{n}/labels", self.api);
+        let url = format!("{}/repos/{repo}/issues/{n}/labels", self.client.api());
         let (status, _) = self
+            .client
             .ask(Method::POST, &url, &token, Some(json!({"labels": [NEXT]})))
             .await?;
         match status {
@@ -1365,8 +1048,11 @@ impl Gh {
     pub async fn remove_next(&self, repo: &str, n: u64) -> Result<(), String> {
         split_repo(repo)?;
         let token = self.act_token(repo).await?;
-        let url = format!("{}/repos/{repo}/issues/{n}/labels/tehas%3Anext", self.api);
-        let (status, _) = self.ask(Method::DELETE, &url, &token, None).await?;
+        let url = format!(
+            "{}/repos/{repo}/issues/{n}/labels/tehas%3Anext",
+            self.client.api()
+        );
+        let (status, _) = self.client.ask(Method::DELETE, &url, &token, None).await?;
         match status {
             // 404: the issue no longer has the label, which is the aim.
             200 | 204 | 404 => Ok(()),
@@ -1374,10 +1060,6 @@ impl Gh {
         }
     }
 }
-
-/// How many pages of a REST list the milestones read before giving up: 10
-/// pages of 100 is more milestones, tags or closes than one pass needs.
-const REST_PAGES_MAX: usize = 10;
 
 /// `s` as one part of a URL path: anything but a letter, a digit or `-._~/`
 /// is percent-encoded.
@@ -1406,6 +1088,7 @@ impl Gh {
         bump: &crate::milestones::Bump,
     ) -> Result<bool, String> {
         let head = self
+            .client
             .call(
                 token,
                 Method::GET,
@@ -1419,6 +1102,7 @@ impl Gh {
             v["object"]["sha"].as_str().map(str::to_owned)
         })?;
         let commit = self
+            .client
             .call(
                 token,
                 Method::GET,
@@ -1444,6 +1128,7 @@ impl Gh {
             return Ok(false);
         }
         let compared = self
+            .client
             .call(
                 token,
                 Method::GET,
@@ -1466,57 +1151,11 @@ impl Gh {
     }
 }
 
-fn parse<T>(body: &Bytes, what: &str, f: impl FnOnce(&Value) -> Option<T>) -> Result<T, String> {
-    let v: Value =
-        serde_json::from_slice(body).map_err(|_| format!("GitHub's {what} could not be read"))?;
-    f(&v).ok_or_else(|| format!("GitHub's {what} is not as expected"))
-}
-
 impl Gh {
     async fn as_token(&self, repo: &str, who: crate::milestones::As<'_>) -> Result<String, String> {
         match who {
             crate::milestones::As::App => self.act_token(repo).await,
             crate::milestones::As::Person(t) => Ok(t.to_owned()),
-        }
-    }
-
-    /// Every item of a REST list whose first page is `first` (with its own
-    /// `?`), as the App.
-    async fn list(&self, repo: &str, first: &str, what: &str) -> Result<Vec<Value>, String> {
-        let token = self.act_token(repo).await?;
-        let mut out = Vec::new();
-        for page in 1..=REST_PAGES_MAX {
-            let url = format!("{}{first}&per_page=100&page={page}", self.api);
-            let (status, body) = self.ask(Method::GET, &url, &token, None).await?;
-            if status != 200 {
-                return Err(format!("GitHub answered {status} to the {what}"));
-            }
-            let items = parse(&body, what, |v| v.as_array().cloned())?;
-            let last = items.len() < 100;
-            out.extend(items);
-            if last {
-                return Ok(out);
-            }
-        }
-        Err(format!("the {what} gave more than {REST_PAGES_MAX} pages"))
-    }
-
-    /// One request that must answer one of `ok`, with its body.
-    async fn call(
-        &self,
-        token: &str,
-        method: Method,
-        path: &str,
-        body: Option<Value>,
-        ok: &[u16],
-        what: &str,
-    ) -> Result<Bytes, String> {
-        let url = format!("{}{path}", self.api);
-        let (status, answer) = self.ask(method, &url, token, body).await?;
-        if ok.contains(&status) {
-            Ok(answer)
-        } else {
-            Err(format!("GitHub answered {status} to {what}"))
         }
     }
 }
@@ -1525,6 +1164,7 @@ impl crate::milestones::Forge for Gh {
     async fn milestones(&self, repo: &str) -> Result<Vec<crate::milestones::Milestone>, String> {
         split_repo(repo)?;
         let items = self
+            .client
             .list(
                 repo,
                 &format!("/repos/{repo}/milestones?state=all"),
@@ -1548,6 +1188,7 @@ impl crate::milestones::Forge for Gh {
     async fn tags(&self, repo: &str) -> Result<Vec<String>, String> {
         split_repo(repo)?;
         let items = self
+            .client
             .list(repo, &format!("/repos/{repo}/tags?"), "list of tags")
             .await?;
         Ok(items
@@ -1580,6 +1221,7 @@ impl crate::milestones::Forge for Gh {
         split_repo(repo)?;
         let stamp = github_stamp(since).ok_or("the milestones' start is not a GitHub time")?;
         let items = self
+            .client
             .list(
                 repo,
                 &format!("/repos/{repo}/issues?state=closed&since={stamp}"),
@@ -1614,6 +1256,7 @@ impl crate::milestones::Forge for Gh {
     async fn closed_in(&self, repo: &str, milestone: u64) -> Result<Vec<(u64, String)>, String> {
         split_repo(repo)?;
         let items = self
+            .client
             .list(
                 repo,
                 &format!("/repos/{repo}/issues?state=closed&milestone={milestone}"),
@@ -1632,6 +1275,7 @@ impl crate::milestones::Forge for Gh {
         split_repo(repo)?;
         let token = self.act_token(repo).await?;
         let body = self
+            .client
             .call(
                 &token,
                 Method::POST,
@@ -1661,16 +1305,17 @@ impl crate::milestones::Forge for Gh {
         if let Some(o) = open {
             change.insert("state".into(), json!(if o { "open" } else { "closed" }));
         }
-        self.call(
-            &token,
-            Method::PATCH,
-            &format!("/repos/{repo}/milestones/{number}"),
-            Some(Value::Object(change)),
-            &[200],
-            &format!("a change of milestone {number}"),
-        )
-        .await
-        .map(|_| ())
+        self.client
+            .call(
+                &token,
+                Method::PATCH,
+                &format!("/repos/{repo}/milestones/{number}"),
+                Some(Value::Object(change)),
+                &[200],
+                &format!("a change of milestone {number}"),
+            )
+            .await
+            .map(|_| ())
     }
 
     async fn set_milestone(
@@ -1682,16 +1327,17 @@ impl crate::milestones::Forge for Gh {
     ) -> Result<(), String> {
         split_repo(repo)?;
         let token = self.as_token(repo, who).await?;
-        self.call(
-            &token,
-            Method::PATCH,
-            &format!("/repos/{repo}/issues/{issue}"),
-            Some(json!({"milestone": milestone})),
-            &[200],
-            &format!("the milestone of #{issue}"),
-        )
-        .await
-        .map(|_| ())
+        self.client
+            .call(
+                &token,
+                Method::PATCH,
+                &format!("/repos/{repo}/issues/{issue}"),
+                Some(json!({"milestone": milestone})),
+                &[200],
+                &format!("the milestone of #{issue}"),
+            )
+            .await
+            .map(|_| ())
     }
 
     async fn base(&self, repo: &str, paths: &[String]) -> Result<crate::milestones::Base, String> {
@@ -1699,6 +1345,7 @@ impl crate::milestones::Forge for Gh {
         split_repo(repo)?;
         let token = self.act_token(repo).await?;
         let r = self
+            .client
             .call(
                 &token,
                 Method::GET,
@@ -1712,6 +1359,7 @@ impl crate::milestones::Forge for Gh {
             v["default_branch"].as_str().map(str::to_owned)
         })?;
         let head = self
+            .client
             .call(
                 &token,
                 Method::GET,
@@ -1727,6 +1375,7 @@ impl crate::milestones::Forge for Gh {
         let mut files = Vec::new();
         for p in paths {
             let answer = self
+                .client
                 .call(
                     &token,
                     Method::GET,
@@ -1757,6 +1406,7 @@ impl crate::milestones::Forge for Gh {
     ) -> Result<u64, String> {
         split_repo(repo)?;
         let commit = self
+            .client
             .call(
                 token,
                 Method::GET,
@@ -1775,6 +1425,7 @@ impl crate::milestones::Forge for Gh {
             .map(|(path, text)| json!({"path": path, "mode": "100644", "type": "blob", "content": text}))
             .collect();
         let made = self
+            .client
             .call(
                 token,
                 Method::POST,
@@ -1786,6 +1437,7 @@ impl crate::milestones::Forge for Gh {
             .await?;
         let new_tree = parse(&made, "tree", |v| v["sha"].as_str().map(str::to_owned))?;
         let made = self
+            .client
             .call(
                 token,
                 Method::POST,
@@ -1796,9 +1448,14 @@ impl crate::milestones::Forge for Gh {
             )
             .await?;
         let new_commit = parse(&made, "commit", |v| v["sha"].as_str().map(str::to_owned))?;
-        let url = format!("{}/repos/{repo}/git/refs", self.api);
+        let url = format!("{}/repos/{repo}/git/refs", self.client.api());
         let made = json!({"ref": format!("refs/heads/{}", bump.branch), "sha": new_commit});
-        match self.ask(Method::POST, &url, token, Some(made)).await?.0 {
+        match self
+            .client
+            .ask(Method::POST, &url, token, Some(made))
+            .await?
+            .0
+        {
             201 => {}
             // The branch is there: GitHub keeps the branch of a pull request
             // closed unmerged, so a press of the same version again finds it.
@@ -1807,6 +1464,7 @@ impl crate::milestones::Forge for Gh {
                 let (owner, _) = split_repo(repo)?;
                 let branch = path_part(&bump.branch);
                 let open = self
+                    .client
                     .call(
                         token,
                         Method::GET,
@@ -1842,19 +1500,21 @@ impl crate::milestones::Forge for Gh {
                         bump.branch
                     ));
                 }
-                self.call(
-                    token,
-                    Method::PATCH,
-                    &format!("/repos/{repo}/git/refs/heads/{branch}"),
-                    Some(json!({"sha": new_commit, "force": true})),
-                    &[200],
-                    "the move of the bump's branch",
-                )
-                .await?;
+                self.client
+                    .call(
+                        token,
+                        Method::PATCH,
+                        &format!("/repos/{repo}/git/refs/heads/{branch}"),
+                        Some(json!({"sha": new_commit, "force": true})),
+                        &[200],
+                        "the move of the bump's branch",
+                    )
+                    .await?;
             }
             s => return Err(format!("GitHub answered {s} to the bump's branch")),
         }
         let pr = self
+            .client
             .call(
                 token,
                 Method::POST,
@@ -1871,6 +1531,7 @@ impl crate::milestones::Forge for Gh {
         split_repo(repo)?;
         let token = self.act_token(repo).await?;
         let body = self
+            .client
             .call(
                 &token,
                 Method::GET,
@@ -1893,15 +1554,19 @@ impl crate::milestones::Forge for Gh {
     async fn tag(&self, repo: &str, tag: &str, sha: &str) -> Result<(), String> {
         split_repo(repo)?;
         let token = self.act_token(repo).await?;
-        let url = format!("{}/repos/{repo}/git/refs", self.api);
+        let url = format!("{}/repos/{repo}/git/refs", self.client.api());
         let body = json!({"ref": format!("refs/tags/{tag}"), "sha": sha});
-        let (status, _) = self.ask(Method::POST, &url, &token, Some(body)).await?;
+        let (status, _) = self
+            .client
+            .ask(Method::POST, &url, &token, Some(body))
+            .await?;
         match status {
             201 => Ok(()),
             // There already: fine when it is on the same commit, as after a
             // restart between the tag and the store's write.
             422 => {
                 let there = self
+                    .client
                     .call(
                         &token,
                         Method::GET,
@@ -1942,6 +1607,9 @@ pub struct SyncReport {
     pub running: u32,
     /// Each open issue's creation, in seconds since the epoch.
     pub created: BTreeMap<u64, i64>,
+    /// Each open issue as read, by number: a ticket page paints first from
+    /// it, before it reads the issue again.
+    pub open: BTreeMap<u64, Value>,
 }
 
 /// What the queue of one factory is kept by.
@@ -1963,11 +1631,9 @@ pub struct Rules<'a> {
 /// An answer without a status, or of another repository, is refused, and
 /// the labels are left as they are.
 fn running(status: &Value, repo: &str) -> Result<u32, String> {
-    status["status"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or("factory_status: the answer has no status")?;
-    if let Some(r) = status["repo"].as_str()
+    let status = factory_api::mcp::Status::read(status)?;
+    status.health()?;
+    if let Some(r) = status.repo.as_deref()
         && !r.is_empty()
         && !r.eq_ignore_ascii_case(repo)
     {
@@ -1975,14 +1641,8 @@ fn running(status: &Value, repo: &str) -> Result<u32, String> {
             "factory_status is of {r}, not {repo}: the MCP setting names another factory"
         ));
     }
-    let cycles = status["cycles"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|c| c["running"].as_bool() == Some(true))
-        .count();
-    let building = mcp::verbs::count(&status["queue"]["building"], "queue.building")?.unwrap_or(0);
-    Ok(u32::try_from((cycles as u64).max(building)).unwrap_or(u32::MAX))
+    let building = status.queue.building.unwrap_or(0);
+    Ok(u32::try_from((status.running() as u64).max(building)).unwrap_or(u32::MAX))
 }
 
 fn names(ns: &[u64]) -> String {
@@ -2074,6 +1734,10 @@ pub async fn sync(
         .iter()
         .filter_map(|i| Some((i["number"].as_u64()?, created(i)?)))
         .collect();
+    let open = issues
+        .into_iter()
+        .filter_map(|i| Some((i["number"].as_u64()?, i)))
+        .collect();
     Ok(SyncReport {
         view,
         next,
@@ -2083,6 +1747,7 @@ pub async fn sync(
         tickets,
         running,
         created,
+        open,
     })
 }
 
@@ -2103,43 +1768,14 @@ pub fn write_gh_config(dir: &Path, token: &str) -> io::Result<()> {
     // Version 1 tells gh the hosts file is in its current form. Without it
     // gh migrates the file, which needs the account's name, and an App's
     // installation token cannot give it.
-    replace(&dir.join("config.yml"), "version: \"1\"\n")?;
-    replace(
-        &dir.join("hosts.yml"),
-        &format!("github.com:\n    oauth_token: {token}\n    git_protocol: https\n"),
-    )
-}
-
-fn replace(path: &Path, text: &str) -> io::Result<()> {
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
-    let tmp = path.with_file_name(format!(".{name}.tmp"));
-    let _ = fs::remove_file(&tmp);
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    f.write_all(text.as_bytes())?;
-    f.sync_all()?;
-    drop(f);
-    fs::rename(&tmp, path)
+    settings::write_atomic(&dir.join("config.yml"), b"version: \"1\"\n", 0o600)?;
+    let hosts = format!("github.com:\n    oauth_token: {token}\n    git_protocol: https\n");
+    settings::write_atomic(&dir.join("hosts.yml"), hosts.as_bytes(), 0o600)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn github_times_are_read() {
-        assert_eq!(epoch_of("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(epoch_of("2026-10-29T12:30:05Z"), Some(1_793_277_005));
-        assert_eq!(epoch_of("2000-02-29T00:00:00Z"), Some(951_782_400));
-        assert_eq!(epoch_of("2026-10-29 12:30:05"), None);
-        assert_eq!(epoch_of("2026-13-01T00:00:00Z"), None);
-    }
 
     #[test]
     fn markers_read_by_one_rule_set() {

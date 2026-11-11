@@ -54,6 +54,7 @@ use chrono::DateTime;
 
 use serde::{Deserialize, Serialize};
 use settings::{Disk, DiskLine, Settings};
+pub use wire::disk::{Frozen, Fs, Hold, State};
 
 use factory_api::{Api, FREEZE, Freeze};
 
@@ -98,43 +99,6 @@ pub const KEEP_IMAGES: usize = 2;
 /// factory API does not name containers, so this is read from tehas itself:
 /// `console/cycle/src/work.rs` at v0.25.4, `format!("tehas-work-{n}")`.
 pub const CYCLE_PREFIX: &str = "tehas-work-";
-
-/// The file system that holds the pool, as `df` read it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Fs {
-    /// The pool's source path, the one `df` was asked about.
-    pub source: String,
-    /// Where that file system is mounted.
-    pub mount: String,
-    pub total: u64,
-    pub free: u64,
-}
-
-impl Fs {
-    pub fn used(&self) -> u64 {
-        self.total.saturating_sub(self.free)
-    }
-
-    /// Percent in use, rounded up: a disk at 75.2% is above a 75% line. A
-    /// file system that says it has no size reads as full.
-    pub fn percent(&self) -> u8 {
-        if self.total == 0 {
-            return 100;
-        }
-        let p = (u128::from(self.used()) * 100).div_ceil(u128::from(self.total));
-        u8::try_from(p.min(100)).unwrap_or(100)
-    }
-}
-
-/// Where a step stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum State {
-    On,
-    Off,
-    /// The disk could not be read, so nobody knows. Never taken as off.
-    Unknown,
-}
 
 /// The three steps, each as its lines call it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -322,17 +286,6 @@ impl Action {
     pub fn ok(&self) -> bool {
         matches!(self.outcome, Outcome::Done(_))
     }
-}
-
-/// A cycle the guard froze.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Frozen {
-    pub factory: String,
-    pub issue: u64,
-    /// Its container, by which the guard sees the cycle has ended.
-    pub container: String,
-    /// Unix time of the turn that froze it.
-    pub at: i64,
 }
 
 /// Freeze or thaw.
@@ -1355,37 +1308,6 @@ pub fn dir_beside(loop_state: &Path) -> Option<std::path::PathBuf> {
         .map(|p| p.join("disk"))
 }
 
-/// Whether the disk guard holds every factory, as the loop read it this
-/// turn, and why. It goes to `status.json`, where `industry status` and the
-/// workshop show it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Hold {
-    /// Every factory gets a limit of 0. Running cycles go on.
-    pub holding: bool,
-    /// Why, in one line.
-    pub why: String,
-    /// When the finding read was made, or None when there was none to read.
-    pub at: Option<i64>,
-    /// The finding is older than [`STALE_AFTER`]: the guard may have stopped,
-    /// so what it says is the disk as it last was, not as it is.
-    pub stale: bool,
-    /// The pool's file system as the finding read it, or None when it could
-    /// not be read or there was no finding.
-    pub fs: Option<Fs>,
-    /// The cycles the guard holds frozen. Default, so a status written
-    /// before the pause still reads.
-    #[serde(default)]
-    pub frozen: Vec<Frozen>,
-    /// What the guard's last turn froze and thawed, one line each.
-    #[serde(default)]
-    pub freezes: Vec<String>,
-    /// The finding's pause step, so the workshop can say it is on before
-    /// anything is frozen. None with no finding to read. Default, so a status
-    /// written before this existed still reads.
-    #[serde(default)]
-    pub pause: Option<State>,
-}
-
 /// What the loop does with the last finding at `now`. Pure.
 ///
 /// The hold step on, or unknown, holds: a disk that could not be read is not
@@ -1474,8 +1396,6 @@ pub fn load(dir: &Path) -> Result<Option<Finding>, String> {
 
 /// Write the finding whole, or not at all.
 pub fn save(dir: &Path, finding: &Finding) -> std::io::Result<()> {
-    let tmp = dir.join(format!("{FINDING}.tmp"));
     let text = serde_json::to_vec_pretty(finding).map_err(std::io::Error::other)?;
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, dir.join(FINDING))
+    settings::write_atomic(&dir.join(FINDING), &text, 0o666)
 }
