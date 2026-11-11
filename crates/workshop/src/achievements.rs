@@ -706,7 +706,8 @@ fn named_epic(known: &BTreeMap<u64, &Value>, n: u64) -> bool {
 }
 
 /// Whether a node is an epic: [`github::is_epic`], the rule the queue's
-/// `view` uses — sub-issues or the `epic` label — so the same ticket cannot
+/// `view` uses — sub-issues, the `epic` label, or a marked title that
+/// industry labels — so the same ticket cannot
 /// read as an epic to the queue and as two unrelated tickets to the panel.
 fn is_epic(issue: &Value) -> bool {
     github::is_epic(issue)
