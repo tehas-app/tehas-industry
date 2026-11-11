@@ -19,7 +19,7 @@ use bytes::Bytes;
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Limited};
 use hyper::body::{Body, Frame};
-use hyper::header::{self, HeaderValue};
+use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use model_client::Model;
 use serde_json::{Value, json};
@@ -208,22 +208,34 @@ fn page(factory: &str, site: &Site, landing: &str) -> Response<Out> {
 /// sends nosniff. The theme is the pinned tehas release's
 /// ([`web_kit::theme`]); its font paths are rewritten here to `/assets/`,
 /// and its name follows the source bytes, as the rewrite is fixed in the
-/// binary.
-fn asset(path: &str) -> Option<Response<Out>> {
+/// binary. The scripts and styles go out gzip, compressed once, to a browser
+/// that takes that; the fonts are compressed already.
+fn asset(path: &str, request: &HeaderMap) -> Option<Response<Out>> {
     static THEME: std::sync::LazyLock<String> =
         std::sync::LazyLock::new(|| web_kit::theme::theme_at("/assets/"));
-    let (kind, bytes, cache) = if path == crate::assets::THEME_BEESKNEES26_CSS {
-        let css = "text/css; charset=utf-8";
-        (css, Bytes::from(THEME.as_str()), HASHED_CACHE)
-    } else if let Some(a) = crate::assets::FILES.iter().find(|a| a.path == path) {
-        (a.kind, Bytes::from_static(a.bytes), HASHED_CACHE)
+    static PACKED: web_kit::gzip::Packed = web_kit::gzip::Packed::new();
+    let hashed = if path == crate::assets::THEME_BEESKNEES26_CSS {
+        Some(("text/css; charset=utf-8", Bytes::from(THEME.as_str())))
     } else {
-        let (kind, bytes) = web_kit::theme::font_file(path.strip_prefix("/assets/")?)?;
-        (kind, Bytes::from_static(bytes), FONT_CACHE)
+        crate::assets::FILES
+            .iter()
+            .find(|a| a.path == path)
+            .map(|a| (a.kind, Bytes::from_static(a.bytes)))
     };
-    let mut r = full(StatusCode::OK, kind, bytes);
-    r.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    let Some((kind, bytes)) = hashed else {
+        let (kind, bytes) = web_kit::theme::font_file(path.strip_prefix("/assets/")?)?;
+        let mut r = full(StatusCode::OK, kind, Bytes::from_static(bytes));
+        r.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(FONT_CACHE));
+        return Some(r);
+    };
+    let body = PACKED.body(path, request, bytes);
+    let mut r = full(StatusCode::OK, kind, body.bytes.clone());
+    body.mark(r.headers_mut());
+    r.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(HASHED_CACHE),
+    );
     Some(r)
 }
 
@@ -436,7 +448,7 @@ impl<M: Model + 'static> App<M> {
                 Some(site) => page(factory, site, self.workshop.landing()),
                 None => error(StatusCode::NOT_FOUND, "There is no wizard here."),
             },
-            ["assets", _] if method == Method::GET => asset(&path)
+            ["assets", _] if method == Method::GET => asset(&path, req.headers())
                 .unwrap_or_else(|| error(StatusCode::NOT_FOUND, "There is no such page.")),
             ["api", factory, rest @ ..] => {
                 let Some(site) = self.sites.get(*factory) else {

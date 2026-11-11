@@ -549,16 +549,26 @@ fn full(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Respo
 }
 
 /// A file a page loads. One named by the hash of its bytes never changes,
-/// so a browser keeps it for a year without asking again; any other is
-/// checked before each use, as a page is.
-fn asset_reply(path: &str, kind: &'static str, bytes: Bytes) -> Response<Out> {
-    let mut r = full(StatusCode::OK, kind, bytes);
-    if pages::hashed(path) {
-        r.headers_mut().insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("public, max-age=31536000, immutable"),
-        );
+/// so a browser keeps it for a year without asking again, and it goes out
+/// gzip, compressed once, to a browser that takes that. Any other is checked
+/// before each use, as a page is.
+fn asset_reply(
+    path: &str,
+    kind: &'static str,
+    bytes: Bytes,
+    request: &hyper::HeaderMap,
+) -> Response<Out> {
+    static PACKED: web_kit::gzip::Packed = web_kit::gzip::Packed::new();
+    if !pages::hashed(path) {
+        return full(StatusCode::OK, kind, bytes);
     }
+    let body = PACKED.body(path, request, bytes);
+    let mut r = full(StatusCode::OK, kind, body.bytes.clone());
+    body.mark(r.headers_mut());
+    r.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=31536000, immutable"),
+    );
     r
 }
 
@@ -1927,7 +1937,12 @@ impl App {
         if method == Method::GET
             && let Some((kind, bytes)) = pages::asset(&path)
         {
-            return Ok(asset_reply(&path, kind, Bytes::from_static(bytes)));
+            return Ok(asset_reply(
+                &path,
+                kind,
+                Bytes::from_static(bytes),
+                req.headers(),
+            ));
         }
         // The wizard's service has no cookie: its routes hold their own gate.
         if site == Site::Industry && path.starts_with("/wizard/") {
@@ -2083,7 +2098,7 @@ impl App {
         if *method == Method::GET
             && let Some((kind, bytes)) = pages::host_asset(path)
         {
-            return asset_reply(path, kind, bytes);
+            return asset_reply(path, kind, bytes, req.headers());
         }
         if let Some(answer) = self.gate(site, method, path, query, &req, peer).await {
             return answer;
@@ -2123,7 +2138,7 @@ impl App {
         if *method == Method::GET
             && let Some((kind, bytes)) = pages::ticket_asset(path)
         {
-            return asset_reply(path, kind, Bytes::from_static(bytes));
+            return asset_reply(path, kind, Bytes::from_static(bytes), req.headers());
         }
         if let Some(answer) = self.gate(site, method, path, query, &req, peer).await {
             return answer;

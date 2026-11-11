@@ -120,4 +120,5 @@ served by names that hold a hash of their bytes, from the generated
 `src/assets.rs` in each of those crates. After changing a file in their
 `assets/` folders, run `cargo xtask web`; the gate fails while a generated
 file is stale. Pages name a script or style by its constant
-there, never by a fixed path.
+there, never by a fixed path. The servers send those files gzip,
+compressed once, through `web_kit::gzip`.
