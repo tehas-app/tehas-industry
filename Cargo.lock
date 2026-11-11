@@ -195,6 +195,7 @@ dependencies = [
  "hyper-util",
  "mcp",
  "model-client",
+ "queue",
  "ring",
  "rusqlite",
  "serde",
