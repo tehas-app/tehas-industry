@@ -22,7 +22,7 @@
 
 pub mod read;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -625,6 +625,25 @@ impl<'a> Tehas<'a> {
         })
     }
 
+    /// The `stopped` lines, from GitHub: a stop is the newest time the stop
+    /// label went on, and an issue an open pull request closes is in review,
+    /// not stopped. Stops that cannot be read fail the sweep, since none
+    /// would read as no stops (rule 2).
+    fn stops(&self) -> Result<Vec<String>, Next> {
+        let q = format!(
+            "repo:{} is:issue is:open label:{}",
+            self.repo,
+            label::NEEDS_PERSON
+        );
+        self.gh
+            .graphql(read::STOPS_QUERY, json!({"q": q}))
+            .and_then(|v| read::stops(&v))
+            .map_err(|why| {
+                say(format!("{}: the stops not read: {why}", self.factory));
+                exit(1)
+            })
+    }
+
     fn mcp_sweep(&self) -> Next {
         // A factory a person drained or stopped through industry carries a
         // hold note. It is asked first, so a stopped factory, which answers
@@ -654,6 +673,30 @@ impl<'a> Tehas<'a> {
         print_text(&held);
         if !sweep.ok() {
             return exit(if held.is_empty() { sweep.code } else { 0 });
+        }
+        // Which issues are stopped is read from GitHub, as over SSH: the
+        // factory's ticket lists are not read (#826). The factory adds only
+        // the word `refused`, and a read of it that fails leaves the stops
+        // plain.
+        let stops = match self.stops() {
+            Ok(s) => s,
+            Err(next) => return next,
+        };
+        if !stops.is_empty() {
+            let numbers: Vec<&str> = stops
+                .iter()
+                .filter_map(|l| l.split_whitespace().nth(1))
+                .collect();
+            let mut args = vec!["refused"];
+            args.extend(&numbers);
+            let r = capture(&mut self.mcp(&args), None, true);
+            let out = if r.ok() { r.out } else { String::new() };
+            let refused: HashSet<String> = out
+                .lines()
+                .filter_map(|l| l.strip_prefix("refused "))
+                .map(|n| n.trim().to_owned())
+                .collect();
+            print_lines(&read::mark_refused(&stops, &refused));
         }
         if !self.has_gate() {
             return exit(0);
@@ -870,23 +913,9 @@ impl<'a> Tehas<'a> {
                 return exit(1);
             }
         }
-        // A stop is the newest time the stop label went on. An issue an open
-        // pull request closes is in review, not stopped.
-        let q = format!(
-            "repo:{} is:issue is:open label:{}",
-            self.repo,
-            label::NEEDS_PERSON
-        );
-        let stops = self
-            .gh
-            .graphql(read::STOPS_QUERY, json!({"q": q}))
-            .and_then(|v| read::stops(&v));
-        let stops = match stops {
+        let stops = match self.stops() {
             Ok(s) => s,
-            Err(why) => {
-                say(format!("{}: the stops not read: {why}", self.factory));
-                return exit(1);
-            }
+            Err(next) => return next,
         };
         if !stops.is_empty() {
             // A stop whose newest work run was a start the factory refused

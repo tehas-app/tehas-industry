@@ -12,6 +12,7 @@ use queue::{Epic, Item, Order, Pin, State, Unnamed, View};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
+use workshop::assets::{KIT_JS, MILESTONES_JS};
 use workshop::line::{Kind, Line};
 use workshop::pacer::Input;
 use workshop::store::Store;
@@ -1584,12 +1585,17 @@ async fn the_milestones_view_is_served_for_a_managed_factory() {
         .industry("GET", "/factory/acme-web/milestones", None)
         .await;
     assert_eq!(status, 200);
-    assert!(page.contains("/milestones.js"), "{page}");
-    let kit = page.find("src=\"/kit.js\"").expect("the shared helpers");
-    assert!(kit < page.find("src=\"/milestones.js\"").unwrap(), "{page}");
+    assert!(page.contains(MILESTONES_JS), "{page}");
+    let kit = page
+        .find(&format!("src=\"{KIT_JS}\""))
+        .expect("the shared helpers");
+    assert!(
+        kit < page.find(&format!("src=\"{MILESTONES_JS}\"")).unwrap(),
+        "{page}"
+    );
     // Without a sign-in it knows no factory site, so issues link to GitHub.
     assert!(page.contains("data-origin=\"\""), "{page}");
-    for script in ["/milestones.js", "/kit.js"] {
+    for script in [MILESTONES_JS, KIT_JS] {
         let (status, _) = s.industry("GET", script, None).await;
         assert_eq!(status, 200, "{script}");
     }
@@ -2615,11 +2621,24 @@ async fn a_queue_change_reads_nothing_with_the_persons_token() {
     };
     let v = stream.next_named("ticket").await;
     assert_eq!(v["walk"]["may_withdraw"], true, "{v}");
+    // Each queue change builds the view again. Nothing in it changed, so
+    // nothing is sent; a message after them comes as the next view, once the
+    // stream has built it for each change before.
     for i in 0..3 {
         f.s.app.paused(FACTORY, format!("pause {i}"));
-        let v = stream.next_named("ticket").await;
-        assert_eq!(v["walk"]["may_withdraw"], true, "{v}");
     }
+    let (status, got) = f
+        .ask(
+            "POST",
+            &format!("/api/{FACTORY}/ticket/398/say?frame=1"),
+            &f.header(),
+            Some(json!({"text": "after the pauses"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{got}");
+    let v = stream.next_named("ticket").await;
+    assert!(v.to_string().contains("after the pauses"), "{v}");
+    assert_eq!(v["walk"]["may_withdraw"], true, "{v}");
     // What the person may do with the repository is read once and kept; the
     // issue is never read with their token for the page.
     let calls = f.rest.lock().unwrap().clone();

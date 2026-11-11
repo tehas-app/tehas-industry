@@ -6,9 +6,16 @@
 <title>ticket.js tests</title>
 <!-- Open in a browser (headless Chrome is enough), once at a phone's width
      (390px) and once at a wide one (1280px). Each check runs the page's own
-     script against a stand-in server; the title ends as PASS or FAIL and the
-     body lists every check. Not served by industry-workshop. -->
-<link rel="stylesheet" href="theme.css">
+     script against a stand-in server, on the page's skeleton and with the
+     parts the server's renderer wrote (ticket.parts.test.js, written by
+     tests/ticket_parts.rs); the title ends as PASS or FAIL and the body
+     lists every check. Not served by industry-workshop. It loads the whole
+     of the dashboard's business.css, of which the server serves only the
+     rules the pages share (web_kit::theme::SHARED).
+     tests/browser.rs runs it in the gate, at both widths. -->
+<link rel="stylesheet" href="../../../vendor/tehas/host/fun/theme-beesknees26.css">
+<link rel="stylesheet" href="../../../vendor/tehas/host/fun/business.css">
+<link rel="stylesheet" href="theme-industry.css">
 <link rel="stylesheet" href="chat.css">
 <link rel="stylesheet" href="ticket.css">
 <style>
@@ -26,6 +33,7 @@
 <script src="swap.js"></script>
 <script src="stream.js"></script>
 <script src="ticket.js"></script>
+<script src="ticket.parts.test.js"></script>
 <script>
 "use strict";
 
@@ -58,6 +66,10 @@ function fakeStreams() {
       send(name, data) {
         out.enqueue(enc.encode("event: " + name + "\ndata: " + JSON.stringify(data) + "\n\n"));
       },
+      // A view as the server sends it: its parts, then its JSON.
+      view(v) {
+        for (const [name, data] of events(v)) s.send(name, data);
+      },
       end() {
         out.close();
       },
@@ -66,6 +78,26 @@ function fakeStreams() {
     return { s, response: new Response(body, { status: 200 }) };
   }
   return { open, all };
+}
+
+// The events the server sends for the view `v`: the parts its renderer
+// wrote for the view `v._parts` names (PARTS, from ticket.parts.test.js),
+// then the JSON the chat is drawn from.
+function events(v) {
+  const parts = PARTS[v._parts || "base"];
+  const json = Object.assign({}, v);
+  delete json._parts;
+  return [["head", parts.head], ["progress", parts.progress], ["logbook", parts.logbook], ["ticket", json]];
+}
+
+// The page's `<main>` as the server's template writes it.
+function main(data) {
+  const root = document.createElement("main");
+  root.className = "tk";
+  Object.assign(root.dataset, data);
+  root.setAttribute("aria-busy", "true");
+  root.innerHTML = SKELETON;
+  return root;
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 0)).then(() => new Promise((r) => setTimeout(r, 0)));
@@ -102,11 +134,8 @@ function view(over) {
         { id: 7, at: 1762300100, kind: "say", who: "janit", text: "Should this wait for #423? " + LONG, logged: null },
         { id: 8, at: 1762300200, kind: "press", who: "janit", text: "janit held this: waits", logged: "https://github.com/acme/acme-web/issues/398#issuecomment-2" },
       ],
-      logbook: [
-        { at: 1762290000, who: "janit", kind: "opened", text: "What it asks for. " + LONG, html: para("What it asks for. " + LONG), url: "https://github.com/acme/acme-web/issues/398" },
-        { at: 1762300000, who: "teammate", kind: "", text: "<img src=x onerror=window.pwned=1>", html: para("<img src=x onerror=window.pwned=1>"), url: "https://github.com/acme/acme-web/issues/398#issuecomment-1" },
-        { at: 1762300200, who: "janit", kind: "hold", text: "janit held this: waits", html: para("janit held this: waits"), url: "https://github.com/acme/acme-web/issues/398#issuecomment-2" },
-      ],
+      // The head, the progress line and the logbook are parts the server
+      // renders: PARTS.base, unless `_parts` names others.
     },
     over || {},
   );
@@ -124,11 +153,7 @@ function memoryStorage() {
 async function page(v, routes, local, stream) {
   const stage = document.getElementById("stage");
   stage.replaceChildren();
-  const root = document.createElement("main");
-  root.className = "tk";
-  root.dataset.factory = "acme-web";
-  root.dataset.issue = "398";
-  root.dataset.login = "janit";
+  const root = main({ factory: "acme-web", issue: "398", login: "janit" });
   stage.append(root);
   const server = fakeServer(Object.assign({ ["POST " + BASE + "/act"]: [200, v], ["POST " + BASE + "/say"]: [200, v] }, routes || {}));
   const streams = fakeStreams();
@@ -137,7 +162,7 @@ async function page(v, routes, local, stream) {
     server.calls.push({ method: (opts.method || "GET").toUpperCase(), url });
     if (stream) return Promise.resolve(new Response(JSON.stringify(stream[1]), { status: stream[0] }));
     const { s, response } = streams.open(url, opts);
-    if (v) s.send("ticket", v);
+    if (v) s.view(v);
     return Promise.resolve(response);
   };
   const t = Ticket.start({ root, fetch, now: () => NOW, local: local || memoryStorage() });
@@ -157,7 +182,7 @@ function assert(ok, what) {
 }
 
 check("text_is_not_html", async () => {
-  const { root } = await page(view({ title: "<img src=x onerror=window.pwned=1>" }));
+  const { root } = await page(view({ title: "<img src=x onerror=window.pwned=1>", _parts: "title_img" }));
   assert(!root.querySelector("img"), "an img was made from text");
   assert(root.querySelector(".tk-head h1").textContent.includes("<img"), "the title is not shown as text");
   assert(!window.pwned, "markup ran");
@@ -171,15 +196,10 @@ check("the_logbook_has_no_box_and_no_buttons", async () => {
   assert(book.querySelectorAll("li").length === 3, "not every entry is listed");
 });
 
-// The server renders the logbook's Markdown (src/markdown.rs, tested in
-// tests/markdown.rs) and sends it as `html`; the page puts that in place.
+// The server renders the logbook, its Markdown by the one renderer
+// (src/markdown.rs, tested in tests/markdown.rs); the page puts it in place.
 check("the_logbook_shows_the_markdown_the_server_rendered", async () => {
-  const text = "## Plan\n\n- **one** step, see #405\n- `code` and [a link](https://example.org/x)\n\n<img src=x onerror=window.pwned=1>";
-  const html =
-    "<h3>Plan</h3><ul><li><strong>one</strong> step, see <a href=\"405\">#405</a></li>" +
-    "<li><code>code</code> and <a href=\"https://example.org/x\" target=\"_blank\" rel=\"noopener noreferrer\">a link</a></li></ul>" +
-    "<p>&lt;img src=x onerror=window.pwned=1&gt;</p>";
-  const { root } = await page(view({ logbook: [{ who: "janit", at: 1, kind: "opened", text, html }] }));
+  const { root } = await page(view({ _parts: "markdown" }));
   const entry = root.querySelector(".tk-logbook .tk-md");
   assert(entry, "no Markdown entry");
   assert(entry.querySelector("h3") && entry.querySelector("h3").textContent === "Plan", "no heading");
@@ -190,14 +210,6 @@ check("the_logbook_shows_the_markdown_the_server_rendered", async () => {
   assert([...entry.querySelectorAll("a")].some((a) => a.href === "https://example.org/x"), "no link");
   assert(!entry.querySelector("img") && !window.pwned, "markup became HTML");
   assert(entry.textContent.includes("<img"), "the markup is not shown as text");
-});
-
-check("the_page_renders_no_markdown_of_its_own", async () => {
-  const { root } = await page(view({ logbook: [{ who: "janit", at: 1, kind: "opened", text: "**raw**", html: "<p>as sent</p>" }] }));
-  const entry = root.querySelector(".tk-logbook .tk-md");
-  assert(entry && entry.textContent === "as sent" && !entry.querySelector("strong"), "the page rendered the text: " + (entry && entry.innerHTML));
-  const empty = await page(view({ logbook: [{ who: "janit", at: 1, kind: "opened", text: "", html: undefined }] }));
-  assert(!empty.root.querySelector(".tk-logbook .tk-md"), "an entry with no text has a body");
 });
 
 // The open "Add to logbook" dialog, or null.
@@ -379,7 +391,7 @@ check("the_assistant_answers_and_its_proposal_is_a_press", async () => {
 check("the_stream_redraws_the_page", async () => {
   const { root, streams } = await page(view());
   assert(streams.all.length === 1 && streams.all[0].url === BASE + "/events", "no stream of this ticket");
-  streams.all[0].send("ticket", view({ state: { says: "Being worked on", tone: "run" } }));
+  streams.all[0].view(view({ state: { says: "Being worked on", tone: "run" }, _parts: "running" }));
   await settle();
   assert(root.querySelector(".tk-state").textContent === "Being worked on", "the stream did not redraw");
 });
@@ -395,7 +407,7 @@ check("a_stream_that_could_not_read_the_ticket_says_why", async () => {
   streams.all[0].send("failed", { status: 502, error: "GitHub did not answer" });
   await settle();
   assert(root.querySelector(".tk-error").textContent === "GitHub did not answer", root.textContent);
-  streams.all[0].send("ticket", view());
+  streams.all[0].view(view());
   await settle();
   assert(root.querySelector(".tk-head h1") && !root.querySelector(".tk-error"), "a later view did not draw over the error");
   streams.all[0].send("failed", { status: 502, error: "GitHub did not answer" });
@@ -443,19 +455,13 @@ check("a_phone_switches_chat_and_logbook", async () => {
 const WIZARD = "http://wizard.tehas";
 
 // The page as the wizard's frame holds it: the wizard's window that posts
-// its session, and a stream read with fetch, whose first event is the view
-// `v` and then `events`. `status` answers the stream instead, when given: a
+// its session, and a stream read with fetch, whose first events are the view
+// `v` and then `more`. `status` answers the stream instead, when given: a
 // [status, body] of a refusal.
-async function framed(v, routes, events, status) {
+async function framed(v, routes, more, status) {
   const stage = document.getElementById("stage");
   stage.replaceChildren();
-  const root = document.createElement("main");
-  root.className = "tk";
-  root.dataset.factory = "acme-web";
-  root.dataset.issue = "398";
-  root.dataset.login = "";
-  root.dataset.frame = "1";
-  root.dataset.parent = WIZARD;
+  const root = main({ factory: "acme-web", issue: "398", login: "", frame: "1", parent: WIZARD });
   stage.append(root);
   const server = fakeServer(routes || {});
   const inits = [];
@@ -463,7 +469,7 @@ async function framed(v, routes, events, status) {
     inits.push({ url, opts });
     if (url === BASE + "/events?frame=1") {
       if (status) return Promise.resolve(new Response(JSON.stringify(status[1]), { status: status[0] }));
-      const text = [["ticket", v]].concat(events || []).map((e) => "event: " + e[0] + "\ndata: " + JSON.stringify(e[1]) + "\n\n").join("");
+      const text = events(v).concat(more || []).map((e) => "event: " + e[0] + "\ndata: " + JSON.stringify(e[1]) + "\n\n").join("");
       return Promise.resolve(new Response(text, { status: 200 }));
     }
     return server.fetch(url, opts);
@@ -609,7 +615,7 @@ check("a_signed_out_frame_tells_the_wizard", async () => {
 });
 
 check("the_fetch_stream_redraws_the_frame", async () => {
-  const f = await framed(walkView(true), {}, [["ticket", view({ walk: { may_withdraw: false, may_change: false, body: "" }, state: { says: "Being planned", tone: "run" } })]]);
+  const f = await framed(walkView(true), {}, events(view({ walk: { may_withdraw: false, may_change: false, body: "" }, state: { says: "Being planned", tone: "run" }, _parts: "planned" })));
   await f.post({ session: "s1" });
   await new Promise((r) => setTimeout(r, 80));
   assert(f.root.querySelector(".tk-state").textContent === "Being planned", "the stream did not redraw");
@@ -617,64 +623,8 @@ check("the_fetch_stream_redraws_the_frame", async () => {
 
 // ---- the progress line ----
 
-function stages(marks, facts, names) {
-  const keys = ["proto", "line", "plan", "prod", "review", "ship"];
-  const base = ["Prototype", "In line", "Planning", "Production", "Review", "Shipped"];
-  return keys.map((key, i) => ({ key, name: (names && names[i]) || base[i], mark: marks[i], fact: facts[i] || { text: "" } }));
-}
-
-const PRODUCTION = {
-  stages: stages(["skip", "done", "done", "now", "todo", "todo"], [{ text: "none" }, { text: "" }, { text: "3 turns" }, { text: "step 9 of 11" }]),
-  detail: {
-    at: 3,
-    tone: "prod",
-    ask: false,
-    rows: [[
-      { kind: "what", text: "Reviewing through lenses" },
-      { kind: "round", at: 2, limit: 3, stopped: false },
-      { kind: "since", pre: "this step ", at: NOW - 18 * 60 },
-    ]],
-    ticks: { at: 9, total: 11 },
-  },
-};
-
-const STOPPED = {
-  stages: stages(["skip", "done", "done", "stop", "todo", "todo"], [{ text: "none" }, { text: "" }, { text: "3 turns" }, { text: "at step 10 of 11", ago: NOW - 3600 }], [null, null, null, "Production · stopped"]),
-  detail: {
-    at: 3,
-    tone: "stop",
-    ask: false,
-    rows: [
-      [{ kind: "what", text: "Stopped while fixing review findings" }, { kind: "round", at: 3, limit: null, stopped: true }],
-      [{ kind: "value", pre: "", value: "Waits on a person:", post: " retry or change it from the chat" }],
-    ],
-    ticks: null,
-  },
-};
-
-const SHIPPED = {
-  stages: stages(["skip", "done", "done", "done", "done", "done"], [{ text: "none" }, { text: "" }, { text: "3 turns" }, { text: "11 steps" }, { text: "merged" }, { text: "", at: NOW - 600 }]),
-  detail: {
-    at: 5,
-    tone: "ship",
-    ask: false,
-    rows: [
-      [{ kind: "what", text: "Shipped" }, { kind: "link", pre: "merged ", text: "#461", href: "https://github.com/acme/acme-web/pull/461", post: " by janit" }, { kind: "value", pre: "in ", value: "0.9 Ripeä Ilves", post: "" }],
-      [{ kind: "took", pre: "planning ", seconds: 2460 }, { kind: "took", pre: "production ", seconds: 8760 }, { kind: "tokens", count: 1800000 }],
-    ],
-    ticks: null,
-  },
-};
-
-const IN_LINE = {
-  stages: stages(["skip", "now", "todo", "todo", "todo", "todo"], [{ text: "none" }, { text: "3rd" }]),
-  detail: { at: 1, tone: "line", ask: false, rows: [[{ kind: "what", text: "3rd in line" }, { kind: "issues", pre: "ahead: ", issues: [401, 402], more: 4 }]], ticks: null },
-};
-
-const REVIEW = {
-  stages: stages(["skip", "done", "done", "done", "wait", "todo"], [{ text: "none" }, { text: "" }, { text: "skipped" }, { text: "11 steps" }, { text: "waits on a person" }]),
-  detail: { at: 4, tone: "review", ask: true, rows: [[{ kind: "what", text: "Waiting for a person to merge" }, { kind: "link", pre: "", text: "#461", href: "https://github.com/acme/acme-web/pull/461", post: " is ready for review" }]], ticks: null },
-};
+// The lines drawn here are the server's (tests/ticket_parts.rs checks what
+// they hold): production, stopped, shipped, in_line, review and hostile.
 
 function noScroll() {
   const wide = document.documentElement.scrollWidth;
@@ -689,7 +639,7 @@ function boxInCard(root) {
 }
 
 check("the_progress_line_sits_above_chat_and_logbook", async () => {
-  const { root } = await page(view({ progress: PRODUCTION }));
+  const { root } = await page(view({ _parts: "production" }));
   const line = root.querySelector(".tk-progress");
   assert(line, "no progress line");
   const kids = [...root.children];
@@ -700,7 +650,7 @@ check("the_progress_line_sits_above_chat_and_logbook", async () => {
 });
 
 check("production_draws_the_step_its_rounds_its_time_and_its_ticks", async () => {
-  const { root } = await page(view({ progress: PRODUCTION }));
+  const { root } = await page(view({ _parts: "production" }));
   const sns = [...root.querySelectorAll(".tk-sn")];
   assert(sns[0].classList.contains("tk-m-skip") && sns[1].classList.contains("tk-m-done") && sns[3].classList.contains("tk-m-now"), "the marks are not drawn");
   assert(sns[3].getAttribute("aria-current") === "step", "the current stage is not said");
@@ -723,7 +673,7 @@ check("production_draws_the_step_its_rounds_its_time_and_its_ticks", async () =>
 });
 
 check("a_stop_is_red_never_ticked_and_without_a_tick_row", async () => {
-  const { root } = await page(view({ progress: STOPPED }));
+  const { root } = await page(view({ _parts: "stopped" }));
   const stop = root.querySelectorAll(".tk-sn")[3];
   assert(stop.classList.contains("tk-m-stop") && stop.querySelector("b").textContent === "Production · stopped", "the stop is not drawn");
   assert(stop.querySelector(".tk-dot").textContent === "!", "a stop is ticked");
@@ -736,21 +686,15 @@ check("a_stop_is_red_never_ticked_and_without_a_tick_row", async () => {
   assert(root.querySelectorAll(".tk-sn")[4].classList.contains("tk-m-todo"), "the stages after the stop are not greyed");
 });
 
-check("what_is_left_out_is_not_drawn", async () => {
-  const bare = JSON.parse(JSON.stringify(PRODUCTION));
-  bare.detail.rows = [[{ kind: "what", text: "Reviewing through lenses" }]];
-  bare.detail.ticks = null;
-  const { root } = await page(view({ progress: bare }));
-  const box = root.querySelector(".tk-detail");
-  assert(!box.querySelector(".tk-ticks") && !box.querySelector(".tk-rounds") && !box.querySelector(".tk-live"), "something was drawn that was not sent");
+check("no_line_is_drawn_from_no_data", async () => {
   const { root: none } = await page(view());
   assert(!none.querySelector(".tk-progress"), "a line from no data");
 });
 
 check("the_box_keeps_its_height_in_every_state", async () => {
   const heights = [];
-  for (const p of [IN_LINE, PRODUCTION, REVIEW, STOPPED, SHIPPED]) {
-    const { root } = await page(view({ progress: p }));
+  for (const p of ["in_line", "production", "review", "stopped", "shipped"]) {
+    const { root } = await page(view({ _parts: p }));
     heights.push(Math.round(boxInCard(root).height));
     noScroll();
   }
@@ -758,32 +702,26 @@ check("the_box_keeps_its_height_in_every_state", async () => {
 });
 
 check("shipped_and_review_say_who_and_link_out", async () => {
-  const { root } = await page(view({ progress: SHIPPED }));
+  const { root } = await page(view({ _parts: "shipped" }));
   const box = root.querySelector(".tk-detail");
   assert(box.querySelector('a[href="https://github.com/acme/acme-web/pull/461"]'), "no pull request link");
   assert(box.textContent.includes("merged #461 by janit") && box.textContent.includes("0.9 Ripeä Ilves"), box.textContent);
   assert(box.textContent.includes("planning 41 min") && box.textContent.includes("production 2 h 26 min") && box.textContent.includes("tokens 1.8 M"), box.textContent);
-  const { root: r2 } = await page(view({ progress: REVIEW }));
+  const { root: r2 } = await page(view({ _parts: "review" }));
   const ask = r2.querySelector(".tk-detail .tk-ask");
   assert(ask && ask.querySelector("b").textContent === "Waiting for a person to merge", "the review box does not ask");
   assert(r2.querySelectorAll(".tk-sn")[4].classList.contains("tk-m-wait"), "review is not paused");
 });
 
 check("the_tickets_ahead_are_links_to_their_pages", async () => {
-  const { root } = await page(view({ progress: IN_LINE }));
+  const { root } = await page(view({ _parts: "in_line" }));
   const links = [...root.querySelectorAll(".tk-detail a")].map((a) => a.getAttribute("href"));
-  assert(JSON.stringify(links) === JSON.stringify(["/acme-web/ticket/401", "/acme-web/ticket/402"]), links.join(" "));
+  assert(JSON.stringify(links) === JSON.stringify(["401", "402"]), links.join(" "));
   assert(root.querySelector(".tk-detail").textContent.includes("and 4 more"), "the rest are not counted");
 });
 
 check("the_line_is_text_and_links_go_only_to_the_web", async () => {
-  const bad = JSON.parse(JSON.stringify(SHIPPED));
-  bad.detail.rows[0][0].text = "<img src=x onerror=window.pwned=1>";
-  bad.detail.rows[0][1].href = "javascript:window.pwned=1";
-  bad.stages[2].fact.text = "<img src=x onerror=window.pwned=1>";
-  bad.stages[3].mark = "x onclick";
-  bad.detail.tone = "x onclick";
-  const { root } = await page(view({ progress: bad }));
+  const { root } = await page(view({ _parts: "hostile" }));
   assert(!root.querySelector(".tk-progress img") && !window.pwned, "markup ran");
   assert(!root.querySelector('.tk-progress a[href^="javascript"]'), "a script link was made");
   assert(root.querySelectorAll(".tk-sn")[3].classList.contains("tk-m-todo"), "an unknown mark was taken");
@@ -797,7 +735,7 @@ function statusParts(root) {
 }
 
 check("the_status_box_shows_by_default_with_a_button_that_controls_it", async () => {
-  const { root } = await page(view({ progress: STOPPED }));
+  const { root } = await page(view({ _parts: "stopped" }));
   const { box, button } = statusParts(root);
   assert(button && button.tagName === "BUTTON" && button.type === "button", "no button");
   assert(!box.hidden && box.offsetHeight > 0, "the box is not shown");
@@ -808,7 +746,7 @@ check("the_status_box_shows_by_default_with_a_button_that_controls_it", async ()
 
 check("hide_and_show_the_status_box", async () => {
   const local = memoryStorage();
-  const { root } = await page(view({ progress: STOPPED }), {}, local);
+  const { root } = await page(view({ _parts: "stopped" }), {}, local);
   const card = root.querySelector(".tk-progress");
   const tall = card.offsetHeight;
   let { box, button } = statusParts(root);
@@ -833,15 +771,15 @@ check("hide_and_show_the_status_box", async () => {
 
 check("a_hidden_status_box_stays_hidden_on_a_redraw_and_a_reload", async () => {
   const local = memoryStorage();
-  const first = await page(view({ progress: STOPPED }), {}, local);
+  const first = await page(view({ _parts: "stopped" }), {}, local);
   statusParts(first.root).button.click();
-  first.streams.all[0].send("ticket", view({ progress: REVIEW }));
+  first.streams.all[0].view(view({ _parts: "review" }));
   await settle();
   let { box, button } = statusParts(first.root);
   assert(box.querySelector(".tk-ask") && box.hidden, "a redraw brought the box back");
   assert(button.textContent === "Show status", "the redraw lost the choice");
   assert(first.root.querySelectorAll(".tk-sn")[4].classList.contains("tk-m-wait"), "the wait left the line");
-  const again = await page(view({ progress: PRODUCTION }), {}, local);
+  const again = await page(view({ _parts: "production" }), {}, local);
   ({ box, button } = statusParts(again.root));
   assert(box.hidden && button.getAttribute("aria-expanded") === "false", "a reload brought the box back");
   button.click();
@@ -865,21 +803,21 @@ check("the_page_is_a_busy_skeleton_before_any_view", async () => {
 
 check("a_first_view_paints_and_the_full_view_takes_its_place", async () => {
   const { root, streams } = await waitingPage();
-  streams.all[0].send("ticket", view({ partial: true, progress: null }));
+  streams.all[0].view(view({ partial: true, _parts: "partial" }));
   await settle();
   assert(root.getAttribute("aria-busy") === "true", "the first view is not busy");
   assert(root.querySelector(".tk-head h1").textContent.includes("Ticket view page"), "no title");
   assert(root.querySelectorAll(".tk-logbook li").length === 3, "no logbook");
   assert(root.querySelector(".tk-progress.tk-pending") && !root.querySelector(".tk-sn"), "the line is not held open");
-  streams.all[0].send("ticket", view({ progress: STOPPED }));
+  streams.all[0].view(view({ _parts: "stopped" }));
   await settle();
   assert(!root.hasAttribute("aria-busy"), "the full view is still busy");
   assert(!root.querySelector(".tk-pending") && root.querySelectorAll(".tk-sn").length === 6, "the line did not come");
 });
 
 check("a_first_view_never_replaces_a_full_one", async () => {
-  const { root, streams } = await page(view({ progress: STOPPED }));
-  streams.all[0].send("ticket", view({ partial: true, progress: null, title: "older" }));
+  const { root, streams } = await page(view({ _parts: "stopped" }));
+  streams.all[0].view(view({ partial: true, title: "older", _parts: "partial_older" }));
   await settle();
   assert(!root.hasAttribute("aria-busy") && root.querySelectorAll(".tk-sn").length === 6, "the full view was replaced");
   assert(!root.querySelector(".tk-head h1").textContent.includes("older"), "the first view drew over the full one");
@@ -887,7 +825,7 @@ check("a_first_view_never_replaces_a_full_one", async () => {
 
 check("storage_that_throws_shows_the_box_and_still_toggles", async () => {
   const broken = { getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("blocked"); } };
-  const { root } = await page(view({ progress: STOPPED }), {}, broken);
+  const { root } = await page(view({ _parts: "stopped" }), {}, broken);
   let { box, button } = statusParts(root);
   assert(!box.hidden, "storage that throws hid the box");
   button.click();
