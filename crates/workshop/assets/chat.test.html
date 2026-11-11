@@ -185,37 +185,60 @@ function check(cond, what) {
   if (!cond) throw new Error(what);
 }
 
-// Counts, until stop(), what makes the browser lay the page out (reading or
-// setting a size or a scroll position, a computed style) and the frames
-// asked for. A page that does any of these once per line does work that
-// grows with the history, which a count shows on any machine.
-function layoutSpy() {
-  const counts = new Map();
+// Counts, until stop(), what costs more as the log `log` grows: what makes
+// the browser lay the page out (reading or setting a size or a scroll
+// position, scrolling, focus, a computed style), the frames asked for, and
+// the walks of the log (a query, a list of its children, its text or
+// markup read) on the log, on a node in it or on one that holds it. A page
+// that does any of these once per line does work that grows with the
+// history, which a count shows on any machine. Call stop() in a finally:
+// the wrappers are on the prototypes the other tests use.
+function costSpy(log) {
+  const layout = new Map();
+  const walks = new Map();
   const undo = [];
   let frames = 0;
-  const count = (name) => counts.set(name, (counts.get(name) || 0) + 1);
-  const wrap = (proto, name) => {
+  const contains = Node.prototype.contains;
+  const onLog = (node) => node instanceof Node && (contains.call(node, log) || contains.call(log, node));
+  const count = (map, name) => map.set(name, (map.get(name) || 0) + 1);
+  // `only` limits the count to a receiver it holds for, `getOnly` to reads.
+  const wrap = (map, proto, name, only, getOnly) => {
     const d = Object.getOwnPropertyDescriptor(proto, name);
+    if (!d) return;
     const w = Object.assign({}, d);
-    if (d.get) w.get = function () { count(name); return d.get.call(this); };
-    if (d.set) w.set = function (v) { count(name); d.set.call(this, v); };
-    if (typeof d.value === "function") w.value = function (...a) { count(name); return d.value.apply(this, a); };
+    const hit = (self) => { if (!only || only(self)) count(map, name); };
+    if (d.get) w.get = function () { hit(this); return d.get.call(this); };
+    if (d.set && !getOnly) w.set = function (v) { hit(this); d.set.call(this, v); };
+    if (typeof d.value === "function") w.value = function (...a) { hit(this); return d.value.apply(this, a); };
     Object.defineProperty(proto, name, w);
     undo.push(() => Object.defineProperty(proto, name, d));
   };
-  for (const name of ["scrollTop", "scrollLeft", "scrollHeight", "scrollWidth", "clientHeight", "clientWidth", "getBoundingClientRect", "getClientRects", "scrollIntoView"]) {
-    wrap(Element.prototype, name);
+  for (const name of ["scrollTop", "scrollLeft", "scrollHeight", "scrollWidth", "clientHeight", "clientWidth", "getBoundingClientRect", "getClientRects", "scrollIntoView", "scrollTo", "scrollBy", "scroll"]) {
+    wrap(layout, Element.prototype, name);
   }
-  for (const name of ["offsetHeight", "offsetWidth", "offsetTop", "offsetLeft", "innerText"]) wrap(HTMLElement.prototype, name);
-  wrap(Object.prototype.hasOwnProperty.call(window, "getComputedStyle") ? window : Window.prototype, "getComputedStyle");
+  for (const name of ["offsetHeight", "offsetWidth", "offsetTop", "offsetLeft", "innerText", "outerText", "focus"]) wrap(layout, HTMLElement.prototype, name);
+  const win = (name) => (Object.prototype.hasOwnProperty.call(window, name) ? window : Window.prototype);
+  for (const name of ["getComputedStyle", "scrollTo", "scrollBy", "scroll"]) wrap(layout, win(name), name);
+  for (const proto of [Element.prototype, Document.prototype, DocumentFragment.prototype]) {
+    for (const name of ["querySelector", "querySelectorAll", "getElementsByTagName", "getElementsByClassName", "getElementsByTagNameNS", "children"]) {
+      if (Object.prototype.hasOwnProperty.call(proto, name)) wrap(walks, proto, name, onLog);
+    }
+  }
+  for (const name of ["getElementById", "getElementsByName", "evaluate", "createTreeWalker", "createNodeIterator"]) wrap(walks, Document.prototype, name, onLog);
+  wrap(walks, Node.prototype, "childNodes", onLog);
+  wrap(walks, Node.prototype, "textContent", onLog, true);
+  wrap(walks, Element.prototype, "innerHTML", onLog, true);
+  wrap(walks, Element.prototype, "outerHTML", onLog, true);
   const raf = window.requestAnimationFrame;
   window.requestAnimationFrame = (fn) => { frames += 1; return raf.call(window, fn); };
   undo.push(() => { window.requestAnimationFrame = raf; });
+  const sum = (map) => [...map.values()].reduce((a, b) => a + b, 0);
   return {
-    get reads() { return [...counts.values()].reduce((a, b) => a + b, 0); },
+    get layout() { return sum(layout); },
+    get walks() { return sum(walks); },
     get frames() { return frames; },
-    what: () => JSON.stringify(Object.fromEntries(counts)),
-    stop: () => { for (const u of undo.reverse()) u(); },
+    what: () => JSON.stringify({ ...Object.fromEntries(layout), ...Object.fromEntries(walks) }),
+    stop: () => { while (undo.length) undo.pop()(); },
   };
 }
 
@@ -248,26 +271,39 @@ const tests = {
     check(!/[?&]after=/.test(url), "the stream asks for the whole history: " + url);
     // A server that sends more than asked must still not grow the page, and
     // a line costs the same however many came before it. Counted, not
-    // timed, so a slow runner cannot fail it: each line is added to the log
-    // once, the page is not laid out once per line, and the log is moved
-    // to its end once for the whole replay.
+    // timed, so a slow runner cannot fail it: each line adds one node to
+    // the log, only the lines past the bound are taken out, and while the lines come
+    // the page lays itself out, walks the log and asks for frames a few
+    // times in all, not once per line. What is not counted here (work on
+    // the new line's own nodes, or in script alone) this does not prove.
+    // The send stops at the first count past its bound, so a page that
+    // fails fails at once with the count, not at the runner's time limit.
     const n = Chat.SHOWN_MAX + 500;
     const log = p.root.querySelector(".stream");
+    check(log.children.length === 0, "the log does not start empty: " + log.children.length);
+    const LAYOUT = 10, WALKS = 10, FRAMES = 2;
     const changes = new MutationObserver(() => {});
     changes.observe(log, { childList: true });
-    const spy = layoutSpy();
-    for (let i = 1; i <= n; i++) {
-      p.stream().send("line", { seq: i, line: { kind: i % 2 ? "millwright" : "note", text: "line " + i, links: [], at: i } });
+    const spy = costSpy(log);
+    let sent = 0;
+    try {
+      for (let i = 1; i <= n; i++) {
+        p.stream().send("line", { seq: i, line: { kind: i % 2 ? "millwright" : "note", text: "line " + i, links: [], at: i } });
+        sent = i;
+        if (spy.layout > LAYOUT || spy.walks > WALKS || spy.frames > FRAMES) break;
+      }
+    } finally {
+      spy.stop();
     }
-    spy.stop();
     const records = changes.takeRecords();
     changes.disconnect();
     const added = records.reduce((sum, r) => sum + r.addedNodes.length, 0);
     const removed = records.reduce((sum, r) => sum + r.removedNodes.length, 0);
-    check(added <= 2 * n, n + " lines added " + added + " nodes to the log");
-    check(removed <= added - log.children.length, n + " lines took " + removed + " nodes from the log");
-    check(spy.reads <= 10, n + " lines laid the page out " + spy.reads + " times: " + spy.what());
-    check(spy.frames <= 2, n + " lines asked for " + spy.frames + " frames");
+    check(spy.layout <= LAYOUT, sent + " lines laid the page out " + spy.layout + " times: " + spy.what());
+    check(spy.walks <= WALKS, sent + " lines walked the log " + spy.walks + " times: " + spy.what());
+    check(spy.frames <= FRAMES, sent + " lines asked for " + spy.frames + " frames");
+    check(added <= n, n + " lines added " + added + " nodes to the log");
+    check(removed <= n - Chat.SHOWN_MAX, n + " lines took " + removed + " nodes from the log, past the " + (n - Chat.SHOWN_MAX) + " over the bound");
     await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
     check(log.children.length <= Chat.SHOWN_MAX, "lines drawn: " + log.children.length);
     check(log.lastElementChild.textContent.includes("line " + n), "the last line is not shown");
