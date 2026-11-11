@@ -10,10 +10,7 @@
 /// `Epicurean menu` are not. The factory's poll used the same rule, so a
 /// title it labelled reads as an epic here too.
 pub fn titled(title: &str) -> bool {
-    let rest = title
-        .strip_prefix(['[', '('])
-        .unwrap_or(title)
-        .as_bytes();
+    let rest = title.strip_prefix(['[', '(']).unwrap_or(title).as_bytes();
     let Some((word, after)) = rest.split_at_checked(4) else {
         return false;
     };
