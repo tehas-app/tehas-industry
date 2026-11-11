@@ -25,9 +25,16 @@ pub fn render(text: &str, refs: Refs) -> String {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = text.split('\n').collect();
     let mut out = String::new();
-    Renderer { refs }.blocks(&lines, &mut out);
+    Renderer { refs }.blocks(&lines, 0, &mut out);
     out
 }
+
+/// How deep quotes and lists nest, and inline marks inside each other.
+/// Each level is a call, and text may hold thousands of `>`: on a worker's
+/// stack that overflows, which aborts the whole workshop, not one answer.
+/// Past this depth the rest is text, as plenty for anything written to be
+/// read.
+const DEPTH: usize = 16;
 
 struct Renderer {
     refs: Refs,
@@ -346,7 +353,11 @@ impl Renderer {
 
     /// One line's inline Markdown. Inside a link's text no other link is
     /// made, since a link cannot hold one.
-    fn inline(&self, text: &str, in_link: bool, out: &mut String) {
+    fn inline(&self, text: &str, in_link: bool, depth: usize, out: &mut String) {
+        if depth >= DEPTH {
+            self.plain(text, in_link, out);
+            return;
+        }
         let (mut from, mut i) = (0, 0);
         while i < text.len() {
             let Some((end, what)) = inline_at(text, i) else {
@@ -360,15 +371,15 @@ impl Renderer {
                     out.push_str(&escape(t));
                     out.push_str("</code>");
                 }
-                Inline::Strong(t) => self.wrap("strong", t, in_link, out),
-                Inline::Del(t) => self.wrap("del", t, in_link, out),
-                Inline::Em(t) => self.wrap("em", t, in_link, out),
+                Inline::Strong(t) => self.wrap("strong", t, in_link, depth + 1, out),
+                Inline::Del(t) => self.wrap("del", t, in_link, depth + 1, out),
+                Inline::Em(t) => self.wrap("em", t, in_link, depth + 1, out),
                 Inline::Link(t, href) if !in_link => {
                     anchor(href, out);
-                    self.inline(t, true, out);
+                    self.inline(t, true, depth + 1, out);
                     out.push_str("</a>");
                 }
-                Inline::Link(t, _) => self.inline(t, true, out),
+                Inline::Link(t, _) => self.inline(t, true, depth + 1, out),
                 Inline::Url(u) if !in_link => {
                     anchor(u, out);
                     out.push_str(&escape(u));
@@ -381,9 +392,9 @@ impl Renderer {
         self.plain(&text[from..], in_link, out);
     }
 
-    fn wrap(&self, tag: &str, text: &str, in_link: bool, out: &mut String) {
+    fn wrap(&self, tag: &str, text: &str, in_link: bool, depth: usize, out: &mut String) {
         out.push_str(&format!("<{tag}>"));
-        self.inline(text, in_link, out);
+        self.inline(text, in_link, depth, out);
         out.push_str(&format!("</{tag}>"));
     }
 
@@ -393,13 +404,14 @@ impl Renderer {
             if n > 0 {
                 out.push_str("<br>");
             }
-            self.inline(l, false, out);
+            self.inline(l, false, 0, out);
         }
     }
 
     /// A list from `lines[i]` on, its items nested by indent. Returns the
-    /// index of the first line after it.
-    fn list(&self, lines: &[&str], mut i: usize, out: &mut String) -> usize {
+    /// index of the first line after it. At the deepest list, a deeper item
+    /// goes on with the item before it, as text.
+    fn list(&self, lines: &[&str], mut i: usize, depth: usize, out: &mut String) -> usize {
         let Some(first) = item(lines[i]) else {
             return i + 1;
         };
@@ -431,8 +443,13 @@ impl Renderer {
             let m = item(line);
             if let Some(m) = &m {
                 if m.indent > indent && open {
+                    if depth + 1 >= DEPTH {
+                        text.push(line.trim());
+                        i += 1;
+                        continue;
+                    }
                     close(&mut text, open, out);
-                    i = self.list(lines, i, out);
+                    i = self.list(lines, i, depth + 1, out);
                     continue;
                 }
                 if m.indent == indent && m.ordered == ordered {
@@ -462,7 +479,9 @@ impl Renderer {
         i
     }
 
-    fn blocks(&self, lines: &[&str], out: &mut String) {
+    /// Blocks `depth` quotes and lists in. At the deepest, a quote is a
+    /// paragraph of its text, `>` and all.
+    fn blocks(&self, lines: &[&str], depth: usize, out: &mut String) {
         let mut i = 0;
         while i < lines.len() {
             let line = lines[i];
@@ -485,7 +504,7 @@ impl Renderer {
             }
             if let Some((level, text)) = heading(line) {
                 let tag = if level <= 2 { "h3" } else { "h4" };
-                self.wrap(tag, text, false, out);
+                self.wrap(tag, text, false, 0, out);
                 i += 1;
                 continue;
             }
@@ -494,26 +513,26 @@ impl Renderer {
                 i += 1;
                 continue;
             }
-            if quoted(line).is_some() {
+            if depth + 1 < DEPTH && quoted(line).is_some() {
                 let mut body = Vec::new();
                 while let Some(q) = lines.get(i).and_then(|l| quoted(l)) {
                     body.push(q);
                     i += 1;
                 }
                 out.push_str("<blockquote>");
-                self.blocks(&body, out);
+                self.blocks(&body, depth + 1, out);
                 out.push_str("</blockquote>");
                 continue;
             }
             if item(line).is_some() {
-                i = self.list(lines, i, out);
+                i = self.list(lines, i, depth + 1, out);
                 continue;
             }
             if row(line) && lines.get(i + 1).is_some_and(|l| divider(l)) {
                 let head = cells(line);
                 out.push_str("<div class=\"table\"><table><thead><tr>");
                 for c in &head {
-                    self.wrap("th", c, false, out);
+                    self.wrap("th", c, false, 0, out);
                 }
                 out.push_str("</tr></thead><tbody>");
                 i += 2;
@@ -521,7 +540,7 @@ impl Renderer {
                     let r = cells(lines[i]);
                     out.push_str("<tr>");
                     for j in 0..head.len() {
-                        self.wrap("td", r.get(j).copied().unwrap_or(""), false, out);
+                        self.wrap("td", r.get(j).copied().unwrap_or(""), false, 0, out);
                     }
                     out.push_str("</tr>");
                     i += 1;
