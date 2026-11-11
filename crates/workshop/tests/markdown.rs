@@ -230,3 +230,62 @@ fn no_page_script_renders_markdown_and_the_chat_pages_make_no_html() {
     }
     assert!(seen >= 5, "{seen} scripts");
 }
+
+/// `text` rendered on a thread with the stack of a tokio worker, 2 MiB. Too
+/// deep a recursion there is no panic: it aborts the whole workshop.
+fn on_a_worker_stack(text: String) -> String {
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || render(&text, Refs::Tickets))
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+#[test]
+fn a_quote_nested_past_the_depth_reads_as_text() {
+    let html = on_a_worker_stack(">".repeat(100_000));
+    let opened = html.matches("<blockquote>").count();
+    assert!((1..=16).contains(&opened), "{opened} quotes");
+    assert!(html.contains("&gt;&gt;&gt;"), "the rest is not text");
+
+    let html = on_a_worker_stack(format!("{} x", "> ".repeat(32_000)));
+    assert!(html.matches("<blockquote>").count() <= 16);
+    assert!(html.ends_with(&"</blockquote>".repeat(html.matches("<blockquote>").count())));
+}
+
+#[test]
+fn a_list_nested_past_the_depth_keeps_the_rest_in_its_deepest_item() {
+    // Each line one space in from the one before: 64 KiB in all.
+    let lines: Vec<String> = (0..350)
+        .map(|n| format!("{}- {n}", " ".repeat(n)))
+        .collect();
+    let text = lines.join("\n");
+    assert!(text.len() >= 60 * 1024, "{}", text.len());
+    let html = on_a_worker_stack(text);
+    let opened = html.matches("<ul>").count();
+    assert!((1..=16).contains(&opened), "{opened} lists");
+    assert!(html.contains("<br>- 349</li>"), "the last item is lost");
+    assert_eq!(opened, html.matches("</ul>").count());
+}
+
+#[test]
+fn quotes_and_lists_nested_together_stop_at_the_depth() {
+    let text: String = (0..20_000)
+        .map(|n| format!("{}- {}x\n", " ".repeat(n % 64), "> ".repeat(n % 7)))
+        .collect();
+    on_a_worker_stack(text.repeat(3));
+    on_a_worker_stack(format!("{}x", "> - ".repeat(16_000)));
+}
+
+#[test]
+fn inline_marks_nested_deep_stay_on_the_stack() {
+    for open in ["**", "__", "~~", "*", "_", "["] {
+        on_a_worker_stack(format!("{}x", open.repeat(30_000)));
+    }
+    on_a_worker_stack(format!(
+        "{}x{}",
+        "**_~~[".repeat(10_000),
+        "]~~_**".repeat(10_000)
+    ));
+}
