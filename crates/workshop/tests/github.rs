@@ -745,6 +745,89 @@ fn marker_without_the_label_holds_nothing() {
     );
 }
 
+/// Issue #823: industry decides whether a ticket is held, and hands the
+/// factory only work that may start. Every way the one reading of a marker
+/// holds a ticket keeps it from `tehas:next`, pinned or not, in an epic or
+/// loose, with every lane free; a ticket already marked is unmarked; and the
+/// one ticket nothing holds is the one handed over.
+#[test]
+fn a_held_ticket_is_never_handed_to_the_factory() {
+    let owner =
+        |body: &str| json!({"author": {"login": "acme-owner"}, "editor": null, "body": body});
+    let ticket = |n: u64, labels: &[&str], body: &str, comments: Vec<Value>| {
+        let labels: Vec<Value> = labels.iter().map(|l| json!({"name": l})).collect();
+        json!({
+            "__typename": "Issue", "number": n, "title": format!("#{n}"), "state": "OPEN",
+            "body": body, "labels": {"nodes": labels}, "comments": {"nodes": comments},
+            "closedByPullRequestsReferences": {"nodes": []},
+        })
+    };
+    let held = ["tehas:ready", "tehas:blocked", "tehas:next"];
+    let all = vec![
+        // The blocker every hold names, open and not ready.
+        ticket(1, &[], "", vec![]),
+        // Waits on an open blocker, by a counted marker.
+        ticket(11, &held, "", vec![owner("<!-- tehas:blocked by=1 -->")]),
+        // A lone tehas:blocked waits the same way.
+        ticket(
+            12,
+            &["tehas:blocked"],
+            "",
+            vec![owner("<!-- tehas:blocked by=1 -->")],
+        ),
+        // Held with no counted marker: a stranger's, a bare one, one in the
+        // body, one edited by another account.
+        ticket(
+            13,
+            &held,
+            "",
+            vec![
+                json!({"author": {"login": "stranger"}, "editor": null, "body": "<!-- tehas:blocked by=1 -->"}),
+            ],
+        ),
+        ticket(14, &held, "", vec![owner("tehas:blocked by=1")]),
+        ticket(15, &held, "<!-- tehas:blocked by=1 -->", vec![]),
+        ticket(
+            16,
+            &held,
+            "",
+            vec![
+                json!({"author": {"login": "acme-owner"}, "editor": {"login": "stranger"}, "body": "<!-- tehas:blocked by=1 -->"}),
+            ],
+        ),
+        // Held by a marker that does not read.
+        ticket(17, &held, "", vec![owner("<!-- tehas:blocked by=01 -->")]),
+        // An epic whose one part waits on the blocker.
+        ticket(30, &["epic"], "- #31", vec![]),
+        ticket(31, &held, "", vec![owner("<!-- tehas:blocked by=1 -->")]),
+        // Nothing holds it: the marker names only a closed issue.
+        ticket(
+            20,
+            &["tehas:ready", "tehas:blocked"],
+            "",
+            vec![owner("<!-- tehas:blocked by=2 -->")],
+        ),
+    ];
+    let v = github::view(&all, &none(), &markers());
+    let holds = [11, 12, 13, 14, 15, 16, 17, 31];
+    for n in holds {
+        assert_ne!(v.state(n), Some(&State::CanStart), "#{n} reads as free");
+    }
+    let mut priority: Vec<Pin> = holds.iter().map(|&n| Pin::Issue(n)).collect();
+    priority.push(Pin::Epic(30));
+    let order = Order {
+        priority,
+        epics: vec![30],
+        loose: vec![11, 12, 13, 14, 15, 16, 17, 20],
+    };
+    let want = queue::pick(&order, &v, 20, 0);
+    assert_eq!(want, vec![20]);
+    let marked = set(&[11, 13, 14, 15, 16, 17, 31]);
+    let changes = queue::labels(&want, &marked);
+    assert_eq!(changes.add, vec![20]);
+    assert_eq!(changes.remove, vec![11, 13, 14, 15, 16, 17, 31]);
+}
+
 // --- view ---
 
 #[test]
