@@ -1,7 +1,6 @@
-#[path = "../../mcp/tests/fake/mod.rs"]
-mod fake_mcp;
+use testing::fake_mcp;
 
-mod fake;
+use testing::fake_http as fake;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI64, Ordering};

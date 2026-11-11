@@ -8,10 +8,7 @@ use std::process::{Command, Output};
 use serde_json::json;
 use testing::TestDir;
 
-#[path = "../../workshop/tests/fake_github/mod.rs"]
-mod fake_github;
-#[path = "../../mcp/tests/fake/mod.rs"]
-mod fake_mcp;
+use testing::{fake_github, fake_mcp};
 
 const PEM: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
 

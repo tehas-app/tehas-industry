@@ -2,8 +2,6 @@
 //! `tools/call`, answering what the test gives it. It runs on a thread of
 //! its own, so a test of the command can use it as well as an async test.
 
-#![allow(dead_code)]
-
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex};

@@ -1,10 +1,9 @@
-//! A fake GitHub API on 127.0.0.1: the installation token, the GraphQL
-//! issues query and the GraphQL closed issues query, the REST list of
-//! `tehas:next` and the label writes, which it records in the order they came.
+//! A fake GitHub API on 127.0.0.1: the installation token, the sign-in, the
+//! GraphQL issues query and the GraphQL closed issues query, the REST list of
+//! `tehas:next` and the label writes, which it records in the order they came,
+//! a release's git writes, and the issues a person files and changes with
+//! their own token. It is the one fake GitHub of the workspace's tests.
 
-#![allow(dead_code)]
-
-use std::convert::Infallible;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -21,6 +20,10 @@ pub const TOKEN: &str = "ghs_faketoken";
 pub const USER_TOKEN: &str = "gho_fakeuser";
 /// The login of the person who signs in.
 pub const LOGIN: &str = "signed-in-person";
+
+/// One request: its method, its path with the query, its authorization
+/// header and its body.
+pub type Call = (String, String, String, Value);
 
 /// What the fake answers.
 #[derive(Clone)]
@@ -92,6 +95,51 @@ impl Default for Script {
     }
 }
 
+/// The issues a person reaches with their own token: the repository as they
+/// see it, one issue to read and change and its timeline, and the issues
+/// filed through the fake. Kept apart from [`Script`], which every request
+/// reads a copy of: filing changes this.
+pub struct Tracker {
+    /// The status `GET /repos/acme/acme-web` answers with, and its body.
+    pub repo_status: u16,
+    pub repo: Value,
+    /// The issue `GET` and `PATCH /repos/acme/acme-web/issues/<number>`
+    /// answer for, by its `number`. Null: there is none.
+    pub issue: Value,
+    /// The issue's timeline events, all on the first page.
+    pub timeline: Vec<Value>,
+    /// The number the last filed issue took; the next one takes one more.
+    pub next: u64,
+    /// The issues filed, newest first, as the list by creator gives them.
+    pub created: Vec<Value>,
+    /// Hang up on the next filing instead of answering.
+    pub drop_post: bool,
+    /// ... after making the issue: GitHub made it, the client never heard.
+    pub create_on_drop: bool,
+    /// Make the next filed issue, then answer 502.
+    pub fail_after_create: bool,
+}
+
+impl Default for Tracker {
+    fn default() -> Tracker {
+        Tracker {
+            repo_status: 200,
+            repo: json!({
+                "default_branch": "main", "private": false, "has_issues": true,
+                "archived": false,
+                "permissions": {"pull": true, "triage": false, "push": false},
+            }),
+            issue: Value::Null,
+            timeline: Vec::new(),
+            next: 41,
+            created: Vec::new(),
+            drop_post: false,
+            create_on_drop: false,
+            fail_after_create: false,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Record {
     pub mints: u32,
@@ -99,6 +147,8 @@ pub struct Record {
     pub writes: Vec<(String, u64)>,
     /// Every request's method and path, query included.
     pub requests: Vec<String>,
+    /// Every request whole, with the token it came with.
+    pub calls: Vec<Call>,
     /// Every GraphQL request body of the queue's issues query.
     pub graphql: Vec<Value>,
     /// Every GraphQL request body of the closed issues query.
@@ -118,6 +168,7 @@ pub struct Fake {
     pub url: String,
     pub record: Arc<Mutex<Record>>,
     script: Arc<Mutex<Script>>,
+    tracker: Arc<Mutex<Tracker>>,
 }
 
 impl Fake {
@@ -133,6 +184,16 @@ impl Fake {
     pub fn with(&self, change: impl FnOnce(Script) -> Script) {
         let current = self.script.lock().unwrap().clone();
         *self.script.lock().unwrap() = change(current);
+    }
+
+    /// Change the issues a person reaches, from now on.
+    pub fn tracker(&self, change: impl FnOnce(&mut Tracker)) {
+        change(&mut self.tracker.lock().unwrap());
+    }
+
+    /// Every request so far, in the order they came.
+    pub fn calls(&self) -> Vec<Call> {
+        self.record.lock().unwrap().calls.clone()
     }
 
     pub fn mints(&self) -> u32 {
@@ -191,6 +252,8 @@ pub fn start(script: Script) -> Fake {
     let shared = record.clone();
     let script = Arc::new(Mutex::new(script));
     let answers = Arc::clone(&script);
+    let tracker = Arc::new(Mutex::new(Tracker::default()));
+    let issues = Arc::clone(&tracker);
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -202,11 +265,17 @@ pub fn start(script: Script) -> Fake {
                 let (stream, _) = listener.accept().await.unwrap();
                 let script = answers.clone();
                 let record = shared.clone();
+                let tracker = issues.clone();
                 tokio::spawn(async move {
                     let service = service_fn(move |req: Request<Incoming>| {
                         let script = script.lock().unwrap().clone();
                         let record = record.clone();
-                        async move { Ok::<_, Infallible>(answer(&script, &record, req).await) }
+                        let tracker = tracker.clone();
+                        async move {
+                            answer(&script, &tracker, &record, req)
+                                .await
+                                .ok_or_else(|| std::io::Error::other("the fake hung up"))
+                        }
                     });
                     let _ = hyper::server::conn::http1::Builder::new()
                         .serve_connection(TokioIo::new(stream), service)
@@ -219,14 +288,17 @@ pub fn start(script: Script) -> Fake {
         url: format!("http://127.0.0.1:{port}"),
         record,
         script,
+        tracker,
     }
 }
 
+/// None hangs up on the client.
 async fn answer(
     script: &Script,
+    tracker: &Mutex<Tracker>,
     record: &Mutex<Record>,
     req: Request<Incoming>,
-) -> Response<Full<Bytes>> {
+) -> Option<Response<Full<Bytes>>> {
     let method = req.method().clone();
     let path = req
         .uri()
@@ -242,16 +314,34 @@ async fn answer(
     let has_agent = req.headers().contains_key(header::USER_AGENT);
     let bytes = req.into_body().collect().await.unwrap().to_bytes();
     let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    record
-        .lock()
-        .unwrap()
-        .requests
-        .push(format!("{method} {path}"));
+    {
+        let mut r = record.lock().unwrap();
+        r.requests.push(format!("{method} {path}"));
+        r.calls
+            .push((method.to_string(), path.clone(), auth.clone(), body.clone()));
+    }
     // GitHub refuses a request without a user agent.
     if !has_agent {
-        return reply(403, json!({"message": "no user agent"}));
+        return Some(reply(403, json!({"message": "no user agent"})));
     }
+    if let Some(r) = filing(&mut tracker.lock().unwrap(), &method, &path, &auth, &body) {
+        return r;
+    }
+    let repo = tracker.lock().unwrap();
+    let repo = (repo.repo_status, repo.repo.clone());
+    Some(respond(script, &repo, record, method, &path, &auth, &body))
+}
 
+/// Every route but a person's issues, which [`filing`] answers.
+fn respond(
+    script: &Script,
+    repo: &(u16, Value),
+    record: &Mutex<Record>,
+    method: Method,
+    path: &str,
+    auth: &str,
+    body: &Value,
+) -> Response<Full<Bytes>> {
     if method == Method::POST
         && path.starts_with("/app/installations/")
         && path.ends_with("/access_tokens")
@@ -288,7 +378,7 @@ async fn answer(
         }
         return reply(200, json!({"login": LOGIN}));
     }
-    if let Some(r) = release(script, record, &method, &path, &auth, &body) {
+    if let Some(r) = release(script, repo, record, &method, path, auth, body) {
         return r;
     }
     if auth != format!("Bearer {TOKEN}") {
@@ -344,7 +434,7 @@ async fn answer(
                     json!({"documentation_url": "https://docs.github.com"}),
                 );
             }
-            return closed_page(script, &body);
+            return closed_page(script, body);
         }
         record.lock().unwrap().graphql.push(body.clone());
         let page = match body["variables"]["after"].as_str() {
@@ -404,7 +494,7 @@ async fn answer(
         .and_then(|n| n.parse::<u64>().ok())
         && method == Method::POST
     {
-        if body != json!({"labels": ["tehas:next"]}) {
+        if *body != json!({"labels": ["tehas:next"]}) {
             return reply(422, json!({"message": "unexpected labels"}));
         }
         record.lock().unwrap().writes.push(("add".into(), n));
@@ -427,6 +517,7 @@ async fn answer(
 /// taken, and the record says which came.
 fn release(
     script: &Script,
+    repo: &(u16, Value),
     record: &Mutex<Record>,
     method: &Method,
     path: &str,
@@ -445,7 +536,7 @@ fn release(
     let get = method == Method::GET;
     let post = method == Method::POST;
     let answer = match rest {
-        "" if get => reply(200, json!({"default_branch": "main"})),
+        "" if get => reply(repo.0, repo.1.clone()),
         "/git/ref/heads/main" if get => reply(200, json!({"object": {"sha": "base"}})),
         p if get && p.starts_with("/contents/") && p.ends_with("?ref=base") => {
             let b64 = base64::engine::general_purpose::STANDARD.encode(&script.file);
@@ -548,6 +639,102 @@ fn release(
         .release
         .push((format!("{method} {path}"), who.to_owned(), body.clone()));
     Some(answer)
+}
+
+/// A person's issues, with their own token: the one issue the tracker holds,
+/// read, changed and commented on, its timeline, and the issues they filed.
+/// None: not one of these routes. Some(None): hang up.
+fn filing(
+    t: &mut Tracker,
+    method: &Method,
+    path: &str,
+    auth: &str,
+    body: &Value,
+) -> Option<Option<Response<Full<Bytes>>>> {
+    let rest = path.strip_prefix("/repos/acme/acme-web")?;
+    let one = t.issue["number"]
+        .as_u64()
+        .map(|n| format!("/issues/{n}"))
+        .unwrap_or_default();
+    let ours = *method == Method::POST && rest == "/issues"
+        || *method == Method::GET && rest.starts_with("/issues?creator=")
+        || !one.is_empty()
+            && (rest == one
+                || rest.starts_with(&format!("{one}/timeline"))
+                || *method == Method::POST && rest == format!("{one}/comments"));
+    if !ours {
+        return None;
+    }
+    if auth != format!("Bearer {USER_TOKEN}") {
+        return Some(Some(reply(401, json!({"message": "Bad credentials"}))));
+    }
+    let r = match *method {
+        Method::GET if rest == one => reply(200, t.issue.clone()),
+        Method::PATCH if rest == one => reply(200, json!({"number": t.issue["number"]})),
+        Method::PATCH => reply(404, json!({"message": "Not Found"})),
+        Method::GET if rest.starts_with("/issues?") => reply(200, Value::Array(t.created.clone())),
+        Method::GET => {
+            let items = if rest.ends_with("page=1") {
+                t.timeline.clone()
+            } else {
+                Vec::new()
+            };
+            reply(200, Value::Array(items))
+        }
+        Method::POST if rest == "/issues" => {
+            let hang_up = t.drop_post;
+            let fail = t.fail_after_create;
+            if hang_up && !t.create_on_drop && !fail {
+                t.drop_post = false;
+                return Some(None);
+            }
+            t.next += 1;
+            let n = t.next;
+            let url = format!("https://github.example/acme/acme-web/issues/{n}");
+            t.created.insert(
+                0,
+                json!({"number": n, "html_url": url, "title": body["title"],
+                       "body": body["body"], "user": {"login": "janit"},
+                       "created_at": now_stamp()}),
+            );
+            if fail {
+                t.fail_after_create = false;
+                return Some(Some(reply(502, json!({"message": "Bad Gateway"}))));
+            }
+            if hang_up {
+                t.drop_post = false;
+                return Some(None);
+            }
+            reply(201, json!({"number": n, "html_url": url}))
+        }
+        _ => reply(201, json!({"id": 1})),
+    };
+    Some(Some(r))
+}
+
+/// Now, as GitHub writes a time: `2026-11-11T09:00:00Z`.
+fn now_stamp() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let (days, rem) = (secs / 86_400, secs % 86_400);
+    // Howard Hinnant's days-to-civil, for days since 1970-01-01.
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 /// The page of the closed issues answer a request asks for. Two modes, and the

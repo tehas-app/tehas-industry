@@ -18,10 +18,7 @@ tokio = { version = "1", features = ["time"] }
 web-kit = { path = "../web-kit" }
 
 [dev-dependencies]
-# The fake GitHub is the workshop's, shared with the engineer's tests.
-base64 = "0.22"
-hyper = { version = "1", features = ["http1", "server"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
+testing = { path = "../testing", features = ["fakes"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "time"] }
 
 [lints]
