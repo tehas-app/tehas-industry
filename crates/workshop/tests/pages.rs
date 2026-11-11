@@ -101,7 +101,7 @@ fn usage() -> Value {
 }
 
 fn seconds_now() -> i64 {
-    i64::try_from(github_app::now()).unwrap()
+    web_kit::now()
 }
 
 struct Server {

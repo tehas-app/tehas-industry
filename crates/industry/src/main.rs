@@ -1234,9 +1234,7 @@ async fn factory(
             };
             // The export of a factory's history takes longer than a command:
             // Runner, with no bound, as move_at runs tehas update.
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs());
+            let now = u64::try_from(now()).unwrap_or(0);
             industry::archive::archive(&runner, &m, dir, now, job.post().as_ref(), &mut say)
                 .map_err(lifecycle::Stop::Failed)
         }
