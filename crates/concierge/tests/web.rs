@@ -1404,7 +1404,19 @@ async fn page_headers() {
     let s = site().await;
     let got = s.get(&format!("/f/{F}"), None).await;
     assert_eq!(got.status, 200);
-    assert_eq!(got.header("content-security-policy"), Some(CSP));
+    // The one script inside the page is its import map, allowed by its hash.
+    let map = web_kit::modules::hash_source(&concierge::web::import_map());
+    let csp = CSP.replace("script-src 'self'", &format!("script-src 'self' {map}"));
+    assert_eq!(got.header("content-security-policy"), Some(csp.as_str()));
+    assert!(
+        got.body.contains(&format!(
+            "{}{}</script>",
+            web_kit::modules::OPEN,
+            concierge::web::import_map()
+        )),
+        "{}",
+        got.body
+    );
     assert_eq!(got.header("referrer-policy"), Some("no-referrer"));
     assert_eq!(got.header("x-content-type-options"), Some("nosniff"));
 
@@ -1671,10 +1683,17 @@ async fn page_has_no_inline_script_or_style() {
     let page = s.get(&format!("/f/{F}"), None).await.body;
     let scripts = tags(&page, "script");
     assert!(!scripts.is_empty());
+    // The import map is data, not code, and the policy allows it by hash.
+    let (maps, scripts): (Vec<&str>, Vec<&str>) = scripts
+        .into_iter()
+        .partition(|t| *t == "<script type=\"importmap\"");
+    assert_eq!(maps.len(), 1, "{page}");
+    assert!(!scripts.is_empty());
     for tag in scripts {
-        assert!(tag.contains("src=\"/assets/"), "{tag}");
+        assert!(tag.contains("type=\"module\" src=\"/assets/"), "{tag}");
     }
-    assert!(page.matches("<script").count() == page.matches("></script>").count());
+    // Every other script is empty: its code is in its file.
+    assert!(page.matches("<script").count() == page.matches("></script>").count() + 1);
     assert!(!page.contains("<style"));
     assert!(!page.contains(" style="));
     for tag in tags(&page, "") {
@@ -1752,8 +1771,10 @@ async fn page_assets_are_all_served() {
 
     let mut paths: Vec<String> = Vec::new();
     for text in [page.as_str(), theme.body.as_str()] {
-        for (i, _) in text.match_indices("/assets/") {
-            let rest = &text[i..];
+        // Each path the page or the theme names, from its opening quote:
+        // the import map's paths a script asks for are names, not files.
+        for (i, _) in text.match_indices("\"/assets/") {
+            let rest = &text[i + 1..];
             let end = rest.find('"').unwrap();
             paths.push(rest[..end].to_owned());
         }

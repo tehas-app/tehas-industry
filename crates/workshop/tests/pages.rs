@@ -191,9 +191,15 @@ async fn chat_page_is_served() {
     assert_eq!(page.cache, "no-cache");
     let html = page.text();
     for want in [
+        // The import map and the modules the page's script imports, in the
+        // head, and the page's module.
         format!(
-            "<script src=\"{KIT_JS}\"></script>\n<script src=\"{SWAP_JS}\"></script>\n<script src=\"{CHAT_JS}\""
+            "<script type=\"importmap\">{}</script>\n\
+             <link rel=\"modulepreload\" href=\"{KIT_JS}\">\n\
+             <link rel=\"modulepreload\" href=\"{SWAP_JS}\">\n</head>",
+            workshop::pages::import_map("")
         ),
+        format!("<script type=\"module\" src=\"{CHAT_JS}\"></script>"),
         format!(
             "href=\"{THEME_BEESKNEES26_CSS}\">\n<link rel=\"stylesheet\" href=\"{BUSINESS_CSS}\">\n\
              <link rel=\"stylesheet\" href=\"{THEME_INDUSTRY_CSS}\">\n<link rel=\"stylesheet\" href=\"{CHAT_CSS}\">"
@@ -609,7 +615,9 @@ async fn the_panel_sits_below_the_factories_and_renders_in_the_first_page() {
     assert!(pool < panel, "{html}");
     assert!(html.contains("<svg"), "{html}");
     assert!(
-        html.contains(&format!("<script src=\"{LANDING_JS}\" defer></script>")),
+        html.contains(&format!(
+            "<script type=\"module\" src=\"{LANDING_JS}\"></script>"
+        )),
         "{html}"
     );
 }
@@ -699,7 +707,9 @@ async fn a_factorys_page_shows_only_that_factory() {
     assert_eq!(page.status, 200);
     assert!(page.kind.starts_with("text/html"), "{}", page.kind);
     let html = page.text();
-    assert!(html.contains(&format!("<script src=\"{LANDING_JS}\" defer></script>")));
+    assert!(html.contains(&format!(
+        "<script type=\"module\" src=\"{LANDING_JS}\"></script>"
+    )));
     assert!(html.contains("id=\"usage-body\""), "{html}");
     assert!(html.contains("Through the gateway"), "{html}");
     assert!(html.contains("acme-web"), "{html}");

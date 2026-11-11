@@ -18,17 +18,17 @@ pub const BUSINESS_CSS: &str = "/business.f1aa6cca.css";
 /// `chat.css` as the pages name it.
 pub const CHAT_CSS: &str = "/chat.82bb2600.css";
 /// `chat.js` as the pages name it.
-pub const CHAT_JS: &str = "/chat.a483357e.js";
+pub const CHAT_JS: &str = "/chat.be27b771.js";
 /// `kit.js` as the pages name it.
-pub const KIT_JS: &str = "/kit.3aabdf8e.js";
+pub const KIT_JS: &str = "/kit.f86f0e8b.js";
 /// `landing.js` as the pages name it.
 pub const LANDING_JS: &str = "/landing.b9ac809d.js";
 /// `milestones.js` as the pages name it.
-pub const MILESTONES_JS: &str = "/milestones.bf0e9741.js";
+pub const MILESTONES_JS: &str = "/milestones.a6fa7794.js";
 /// `stream.js` as the pages name it.
-pub const STREAM_JS: &str = "/stream.84ad7c1c.js";
+pub const STREAM_JS: &str = "/stream.9a99cb3b.js";
 /// `swap.js` as the pages name it.
-pub const SWAP_JS: &str = "/swap.5f6b9035.js";
+pub const SWAP_JS: &str = "/swap.b1820c81.js";
 /// `theme-beesknees26.css` as the pages name it.
 pub const THEME_BEESKNEES26_CSS: &str = "/theme-beesknees26.05b6513f.css";
 /// `theme-industry.css` as the pages name it.
@@ -36,7 +36,7 @@ pub const THEME_INDUSTRY_CSS: &str = "/theme-industry.e350442f.css";
 /// `ticket.css` as the pages name it.
 pub const TICKET_CSS: &str = "/ticket.179cb97d.css";
 /// `ticket.js` as the pages name it.
-pub const TICKET_JS: &str = "/ticket.e178621e.js";
+pub const TICKET_JS: &str = "/ticket.330ef6a3.js";
 
 /// Every file above, for the server.
 pub const FILES: [Asset; 12] = [
@@ -101,3 +101,23 @@ pub const FILES: [Asset; 12] = [
         bytes: include_bytes!("../assets/ticket.js"),
     },
 ];
+
+/// The import map: each path a script imports another by, as a browser
+/// asks for it, and the name that holds the hash of that file.
+pub const IMPORTS: [(&str, &str); 3] = [
+    ("/kit.js", KIT_JS),
+    ("/stream.js", STREAM_JS),
+    ("/swap.js", SWAP_JS),
+];
+
+/// What `chat.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const CHAT_JS_IMPORTS: [&str; 2] = [KIT_JS, SWAP_JS];
+
+/// What `milestones.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const MILESTONES_JS_IMPORTS: [&str; 1] = [KIT_JS];
+
+/// What `ticket.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const TICKET_JS_IMPORTS: [&str; 3] = [KIT_JS, STREAM_JS, SWAP_JS];

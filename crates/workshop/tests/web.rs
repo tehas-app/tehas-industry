@@ -1587,10 +1587,12 @@ async fn the_milestones_view_is_served_for_a_managed_factory() {
     assert_eq!(status, 200);
     assert!(page.contains(MILESTONES_JS), "{page}");
     let kit = page
-        .find(&format!("src=\"{KIT_JS}\""))
+        .find(&format!("<link rel=\"modulepreload\" href=\"{KIT_JS}\">"))
         .expect("the shared helpers");
     assert!(
-        kit < page.find(&format!("src=\"{MILESTONES_JS}\"")).unwrap(),
+        kit < page
+            .find(&format!("<script type=\"module\" src=\"{MILESTONES_JS}\">"))
+            .unwrap(),
         "{page}"
     );
     // Without a sign-in it knows no factory site, so issues link to GitHub.

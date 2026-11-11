@@ -3,6 +3,12 @@
 //! generated `assets.rs` in each crate that its pages and server read. A changed file gets a new name, so the server can let a
 //! browser keep every file for good, and a page never runs a stale script.
 //!
+//! The scripts are JavaScript modules that import each other by relative
+//! path, as the files lie in the repository, so `tsc`, Node and the test
+//! pages read them as they are. The generated file holds the import map that
+//! points each path a browser asks for at the name with the hash, and for
+//! each script what it imports, which its page preloads.
+//!
 //! Nothing is transformed: the bytes served are the bytes in `assets/`. The
 //! step runs by hand, never from `build.rs`, and the gate checks that the
 //! generated file is the one the step would write now.
@@ -112,11 +118,12 @@ pub const CONCIERGE: Target = Target {
 /// Every generated file `cargo xtask web` writes.
 pub const TARGETS: [Target; 3] = [WORKSHOP, WIZARD, CONCIERGE];
 
-/// One file a page loads: its name, the path `include_bytes!` reads it by
-/// from the generated file, and its bytes.
+/// One file a page loads: its name, the folder it lies in, the path
+/// `include_bytes!` reads it by from the generated file, and its bytes.
 #[derive(Clone, Debug)]
 pub struct File {
     pub name: String,
+    pub dir: String,
     pub include: String,
     pub bytes: Vec<u8>,
 }
@@ -126,6 +133,7 @@ impl File {
     pub fn local(name: &str, bytes: &[u8]) -> File {
         File {
             name: name.to_owned(),
+            dir: "assets".to_owned(),
             include: format!("../assets/{name}"),
             bytes: bytes.to_vec(),
         }
@@ -180,7 +188,7 @@ pub fn generate(prefix: &str, files: &[File]) -> Result<String, String> {
     if !prefix.starts_with('/') || !prefix.ends_with('/') {
         return Err(format!("{prefix:?}: a prefix starts and ends with /"));
     }
-    let mut named: Vec<(&str, &str, &str, String)> = Vec::new();
+    let mut named: Vec<(&str, &str, &File, String)> = Vec::new();
     for file in files {
         let name = file.name.as_str();
         let Some(kind) = kind(name) else { continue };
@@ -194,9 +202,9 @@ pub fn generate(prefix: &str, files: &[File]) -> Result<String, String> {
         if file.include.contains(['"', '\\']) {
             return Err(format!("{:?}: not a path to include", file.include));
         }
-        named.push((name, kind, &file.include, hashed_name(name, &file.bytes)));
+        named.push((name, kind, file, hashed_name(name, &file.bytes)));
     }
-    named.sort();
+    named.sort_by(|a, b| a.0.cmp(b.0));
     let mut seen = std::collections::BTreeSet::new();
     for (name, _, _, _) in &named {
         if !seen.insert(constant(name)) {
@@ -206,6 +214,12 @@ pub fn generate(prefix: &str, files: &[File]) -> Result<String, String> {
             ));
         }
     }
+    let modules: Vec<&File> = named
+        .iter()
+        .filter(|(_, kind, _, _)| *kind == "JS")
+        .map(|(_, _, file, _)| *file)
+        .collect();
+    let graph = module_graph(prefix, &modules)?;
     let mut out = String::from(HEAD);
     for (name, _, _, hashed) in &named {
         out.push_str(&format!(
@@ -217,14 +231,177 @@ pub fn generate(prefix: &str, files: &[File]) -> Result<String, String> {
         "\n/// Every file above, for the server.\npub const FILES: [Asset; {}] = [\n",
         named.len()
     ));
-    for (name, kind, include, _) in &named {
+    for (name, kind, file, _) in &named {
         out.push_str(&format!(
-            "    Asset {{\n        path: {},\n        kind: {kind},\n        bytes: include_bytes!(\"{include}\"),\n    }},\n",
-            constant(name)
+            "    Asset {{\n        path: {},\n        kind: {kind},\n        bytes: include_bytes!(\"{}\"),\n    }},\n",
+            constant(name),
+            file.include
         ));
     }
     out.push_str("];\n");
+    out.push_str(
+        "\n/// The import map: each path a script imports another by, as a browser\n\
+         /// asks for it, and the name that holds the hash of that file.\n",
+    );
+    let map: Vec<String> = graph
+        .map
+        .iter()
+        .map(|(path, to)| format!("(\"{path}\", {to})"))
+        .collect();
+    out.push_str(&array("IMPORTS", "(&str, &str)", &map));
+    for (name, deps) in &graph.closure {
+        out.push_str(&format!(
+            "\n/// What `{name}` imports, by itself or through another script: its\n\
+             /// page preloads them.\n"
+        ));
+        let deps: Vec<String> = deps.iter().cloned().collect();
+        out.push_str(&array(
+            &format!("{}_IMPORTS", constant(name)),
+            "&str",
+            &deps,
+        ));
+    }
     Ok(out)
+}
+
+/// A constant array as rustfmt writes it: on one line while it is short,
+/// else one item to a line.
+fn array(name: &str, item: &str, items: &[String]) -> String {
+    let head = format!("pub const {name}: [{item}; {}] = [", items.len());
+    let inner = items.join(", ");
+    if items.is_empty() || (inner.len() <= 60 && head.len() + inner.len() + 2 <= 100) {
+        return format!("{head}{inner}];\n");
+    }
+    let mut out = format!("{head}\n");
+    for i in items {
+        out.push_str(&format!("    {i},\n"));
+    }
+    out.push_str("];\n");
+    out
+}
+
+/// How a target's scripts import each other: the import map, from the path a
+/// browser asks for to the constant of the file, and for each script that
+/// imports any, the constants of all it imports, by itself or through
+/// another.
+#[derive(Debug, Default)]
+pub struct Graph {
+    pub map: std::collections::BTreeMap<String, String>,
+    pub closure: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+}
+
+/// The [`Graph`] of `modules`, served under `prefix`. Every script is served
+/// from the same folder, `prefix`, whatever folder it lies in, so an import
+/// is asked for at its path from `prefix`. A script that imports a file the
+/// site does not serve, or two files asked for at one path, stop the step:
+/// the page would break in a browser.
+pub fn module_graph(prefix: &str, modules: &[&File]) -> Result<Graph, String> {
+    let mut graph = Graph::default();
+    let mut direct: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
+    let mut asked: std::collections::BTreeMap<String, String> = Default::default();
+    for module in modules {
+        let text = std::str::from_utf8(&module.bytes)
+            .map_err(|e| format!("{}/{}: {e}", module.dir, module.name))?;
+        let mut deps = Vec::new();
+        for spec in imports(text).map_err(|e| format!("{}/{}: {e}", module.dir, module.name))? {
+            if !spec.starts_with("./") && !spec.starts_with("../") {
+                return Err(format!(
+                    "{}/{}: imports {spec:?}; a script imports a file by its relative path",
+                    module.dir, module.name
+                ));
+            }
+            let file = resolve(&module.dir, &spec);
+            let Some(to) = modules.iter().find(|m| resolve(&m.dir, &m.name) == file) else {
+                return Err(format!(
+                    "{}/{}: imports {spec}, which this site does not serve",
+                    module.dir, module.name
+                ));
+            };
+            let path = format!("/{}", resolve(prefix, &spec));
+            if let Some(was) = asked.get(&path).filter(|was| **was != file) {
+                return Err(format!("{path} is asked for as both {was} and {file}"));
+            }
+            asked.insert(path.clone(), file);
+            let to = constant(&to.name);
+            graph.map.insert(path, to.clone());
+            deps.push(to);
+        }
+        direct.insert(module.name.as_str(), deps);
+    }
+    let by_constant: std::collections::BTreeMap<String, &str> = modules
+        .iter()
+        .map(|m| (constant(&m.name), m.name.as_str()))
+        .collect();
+    for (name, deps) in &direct {
+        let mut all = std::collections::BTreeSet::new();
+        let mut todo: Vec<String> = deps.clone();
+        while let Some(dep) = todo.pop() {
+            if dep != constant(name) && all.insert(dep.clone()) {
+                if let Some(more) = by_constant.get(&dep).and_then(|n| direct.get(n)) {
+                    todo.extend(more.iter().cloned());
+                }
+            }
+        }
+        if !all.is_empty() {
+            graph.closure.insert((*name).to_owned(), all);
+        }
+    }
+    Ok(graph)
+}
+
+/// The paths `text`'s import statements name. A statement starts a line
+/// with `import` and runs to the line that ends with `;`.
+pub fn imports(text: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        let start = line.trim_start();
+        let is_import = start.starts_with("import ")
+            || start.starts_with("import{")
+            || start.starts_with("import\"");
+        if !is_import {
+            continue;
+        }
+        let mut statement = start.to_owned();
+        while !statement.trim_end().ends_with(';') {
+            let Some(next) = lines.next() else {
+                return Err(format!("{start}: an import ends with ;"));
+            };
+            statement.push(' ');
+            statement.push_str(next.trim());
+        }
+        let statement = statement.trim_end().trim_end_matches(';').trim_end();
+        let quoted = match statement.rsplit_once(" from ") {
+            Some((_, from)) => from.trim(),
+            None => statement.trim_start_matches("import").trim(),
+        };
+        let path = quoted
+            .strip_prefix('"')
+            .and_then(|q| q.strip_suffix('"'))
+            .or_else(|| quoted.strip_prefix('\'').and_then(|q| q.strip_suffix('\'')));
+        match path {
+            Some(p) if !p.is_empty() && !p.contains(['"', '\'', '\\']) => out.push(p.to_owned()),
+            _ => return Err(format!("{statement}: no path to import from")),
+        }
+    }
+    Ok(out)
+}
+
+/// `path` from the folder `dir`, as a browser resolves a relative URL: `.`
+/// stays, `..` goes up and never past the top. The answer has no leading
+/// `/`.
+pub fn resolve(dir: &str, path: &str) -> String {
+    let mut parts: Vec<&str> = dir.split('/').filter(|p| !p.is_empty()).collect();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            p => parts.push(p),
+        }
+    }
+    parts.join("/")
 }
 
 const HEAD: &str = "\
@@ -302,6 +479,7 @@ pub fn target_files(root: &Path, target: &Target) -> Result<Vec<File>, String> {
                 };
                 files.push(File {
                     include: format!("{include}/{name}"),
+                    dir: source.dir.to_owned(),
                     name,
                     bytes,
                 });

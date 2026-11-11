@@ -4,8 +4,8 @@
 
 use xtask::root;
 use xtask::web::{
-    File, HASH_LEN, Source, TARGETS, Target, constant, generate, hashed_name, kind, relative,
-    target_files, text,
+    File, HASH_LEN, Source, TARGETS, Target, constant, generate, hashed_name, imports, kind,
+    module_graph, relative, resolve, target_files, text,
 };
 
 #[test]
@@ -146,6 +146,141 @@ fn the_order_does_not_depend_on_the_folder() {
     let a = vec![File::local("kit.js", b"1"), File::local("chat.css", b"2")];
     let b: Vec<_> = a.iter().rev().cloned().collect();
     assert_eq!(generate("/", &a).unwrap(), generate("/", &b).unwrap());
+}
+
+/// A script in the folder `dir`.
+fn module(dir: &str, name: &str, text: &str) -> File {
+    File {
+        name: name.to_owned(),
+        dir: dir.to_owned(),
+        include: format!("../../{dir}/{name}"),
+        bytes: text.as_bytes().to_vec(),
+    }
+}
+
+#[test]
+fn the_paths_a_script_imports_are_read_from_its_statements() {
+    let text = "// import \"./not.js\";\n\
+        import { Kit } from \"./kit.js\";\n\
+        import {\n  a,\n  b,\n} from '../x/y.js';\n\
+        import \"./side.js\";\n\
+        const s = \"import x from 'no.js'\";\n";
+    assert_eq!(
+        imports(text).unwrap(),
+        ["./kit.js", "../x/y.js", "./side.js"]
+    );
+    assert!(imports("import { a } from \"./a.js\"\n").is_err());
+    assert!(imports("import { a } from b;\n").is_err());
+}
+
+#[test]
+fn a_path_resolves_as_a_browser_resolves_it() {
+    assert_eq!(resolve("/", "./kit.js"), "kit.js");
+    assert_eq!(
+        resolve("/assets/", "../../workshop/assets/kit.js"),
+        "workshop/assets/kit.js"
+    );
+    assert_eq!(
+        resolve("crates/wizard/assets", "../../workshop/assets/kit.js"),
+        "crates/workshop/assets/kit.js"
+    );
+    assert_eq!(resolve("/host/", "./a/../b.js"), "host/b.js");
+}
+
+#[test]
+fn the_import_map_holds_each_path_a_browser_asks_for() {
+    let kit = module(
+        "crates/workshop/assets",
+        "kit.js",
+        "export const Kit = 1;\n",
+    );
+    let stream = module(
+        "crates/workshop/assets",
+        "stream.js",
+        "import { Kit } from \"./kit.js\";\n",
+    );
+    let page = module(
+        "crates/wizard/assets",
+        "wizard.js",
+        "import { Stream } from \"../../workshop/assets/stream.js\";\n",
+    );
+    let graph = module_graph("/assets/", &[&kit, &stream, &page]).unwrap();
+    let map: Vec<(&str, &str)> = graph
+        .map
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    // Every script is served from /assets/, so stream.js asks for kit.js
+    // there, and the page asks for stream.js where its path points.
+    assert_eq!(
+        map,
+        [
+            ("/assets/kit.js", "KIT_JS"),
+            ("/workshop/assets/stream.js", "STREAM_JS"),
+        ]
+    );
+    let preload: Vec<&String> = graph.closure["wizard.js"].iter().collect();
+    assert_eq!(preload, ["KIT_JS", "STREAM_JS"], "through stream.js too");
+    assert!(!graph.closure.contains_key("kit.js"), "it imports nothing");
+
+    let text = generate("/assets/", &[kit, stream, page]).unwrap();
+    assert!(text.contains("(\"/assets/kit.js\", KIT_JS)"), "{text}");
+    assert!(
+        text.contains("pub const WIZARD_JS_IMPORTS: [&str; 2] = [KIT_JS, STREAM_JS];"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_script_that_imports_what_the_site_does_not_serve_stops_the_step() {
+    let page = module(
+        "crates/wizard/assets",
+        "wizard.js",
+        "import { Swap } from \"../../workshop/assets/swap.js\";\n",
+    );
+    let err = module_graph("/assets/", &[&page]).unwrap_err();
+    assert!(err.contains("does not serve"), "{err}");
+
+    let bare = module(
+        "crates/wizard/assets",
+        "wizard.js",
+        "import { Kit } from \"kit\";\n",
+    );
+    let err = module_graph("/assets/", &[&bare]).unwrap_err();
+    assert!(err.contains("relative path"), "{err}");
+}
+
+#[test]
+fn two_files_asked_for_at_one_path_stop_the_step() {
+    let own = module("crates/wizard/assets", "a.js", "export const A = 1;\n");
+    let shared = module("crates/workshop/assets", "a.js", "export const A = 2;\n");
+    let page = module(
+        "crates/wizard/assets",
+        "p.js",
+        "import { A } from \"./a.js\";\n",
+    );
+    let lib = module(
+        "crates/workshop/assets",
+        "q.js",
+        "import { A } from \"./a.js\";\n",
+    );
+    // Both ask for /assets/a.js, one meaning each file. (The constants
+    // clash too, which `generate` refuses first.)
+    let err = module_graph("/assets/", &[&own, &shared, &page, &lib]).unwrap_err();
+    assert!(err.contains("/assets/a.js"), "{err}");
+}
+
+#[test]
+fn every_site_serves_what_its_scripts_import() {
+    for target in &TARGETS {
+        let text = text(&root(), target).unwrap();
+        assert!(text.contains("pub const IMPORTS:"), "{}", target.generated);
+    }
+    let wizard = text(&root(), &TARGETS[1]).unwrap();
+    assert!(
+        wizard.contains("(\"/workshop/assets/kit.js\", KIT_JS)"),
+        "{wizard}"
+    );
 }
 
 /// The names the vendored theme gives its tokens: `--good`, `--font` and so on.

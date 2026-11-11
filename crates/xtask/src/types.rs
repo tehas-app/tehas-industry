@@ -3,9 +3,9 @@
 //! (`--checkJs --noEmit`). Nothing is transformed or written: the scripts
 //! stay what is served.
 //!
-//! The scripts of one crate are checked together, as the pages load them
-//! into one window, so a name one script takes from another (`Kit`, `Swap`,
-//! `Stream`) is known. `cargo xtask web` runs it, and so does a test of this
+//! The scripts are modules: each imports what it takes from another (`Kit`,
+//! `Swap`, `Stream`) by its relative path, which `tsc` follows. The scripts
+//! one crate serves are checked together. `cargo xtask web` runs it, and so does a test of this
 //! crate, when the pinned `tsc` is there: `INDUSTRY_TSC` names it, or `tsc`
 //! on `PATH` is that version. CI installs it and names it.
 
@@ -22,13 +22,11 @@ pub const TSC_VERSION: &str = "7.0.2";
 /// The variable that names the `tsc` to run.
 pub const TSC_VAR: &str = "INDUSTRY_TSC";
 
-/// What the scripts take from each other through the window, from the
-/// repository's root.
-pub const GLOBALS: &str = "crates/xtask/web/globals.d.ts";
-
-/// How `tsc` reads the scripts. Not strict yet: the scripts predate the
-/// check, and strict mode asks for a type on every parameter.
-pub const OPTIONS: [&str; 11] = [
+/// How `tsc` reads the scripts: each one a module, as the pages load them,
+/// its imports found as a browser finds them, by path. Not strict yet: the
+/// scripts predate the check, and strict mode asks for a type on every
+/// parameter.
+pub const OPTIONS: [&str; 17] = [
     "--noEmit",
     "--allowJs",
     "--checkJs",
@@ -36,6 +34,12 @@ pub const OPTIONS: [&str; 11] = [
     "false",
     "--target",
     "es2022",
+    "--module",
+    "esnext",
+    "--moduleResolution",
+    "bundler",
+    "--moduleDetection",
+    "force",
     "--lib",
     "es2023,dom,dom.iterable",
     "--pretty",
@@ -58,10 +62,9 @@ pub fn scripts(root: &Path, target: &Target) -> Result<Vec<PathBuf>, String> {
     Ok(out)
 }
 
-/// The arguments that check `scripts`, with the globals under `root`.
-pub fn args(root: &Path, scripts: &[PathBuf]) -> Vec<OsString> {
+/// The arguments that check `scripts`.
+pub fn args(scripts: &[PathBuf]) -> Vec<OsString> {
     let mut out: Vec<OsString> = OPTIONS.iter().map(OsString::from).collect();
-    out.push(root.join(GLOBALS).into_os_string());
     out.extend(scripts.iter().map(|p| p.clone().into_os_string()));
     out
 }
@@ -127,7 +130,7 @@ pub fn find_tsc() -> Result<Option<PathBuf>, String> {
 /// Checks `scripts` with the `tsc` at `tsc`. What it reports is the error.
 pub fn check(tsc: &Path, root: &Path, scripts: &[PathBuf]) -> Result<(), String> {
     let out = Command::new(tsc)
-        .args(args(root, scripts))
+        .args(args(scripts))
         .current_dir(root)
         .output()
         .map_err(|e| format!("{}: {e}", tsc.display()))?;

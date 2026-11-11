@@ -29,13 +29,9 @@
 </header>
 <div id="stage"></div>
 <pre id="report"></pre>
-<script src="kit.js"></script>
-<script src="swap.js"></script>
-<script src="stream.js"></script>
-<script src="ticket.js"></script>
 <script src="ticket.parts.test.js"></script>
-<script>
-"use strict";
+<script type="module">
+import { Ticket } from "./ticket.js";
 
 // A stand-in for the server: routes answer what a test set, and every
 // request is kept.
