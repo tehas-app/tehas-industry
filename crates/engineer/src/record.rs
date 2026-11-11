@@ -282,3 +282,29 @@ pub fn has_log(session: &Value, word: &str) -> bool {
         .iter()
         .any(|l| l["file"].as_str() == Some(word))
 }
+
+/// How far back a factory's `factory_session` reaches: tehas keeps the runs
+/// whose session started in the last 30 days.
+pub const WINDOW: i64 = 30 * 86400;
+
+/// How close to the end of the window a session that does not read counts
+/// as gone. The factory's clock, and the `started` it filters on, can be a
+/// little off the stamp in the id.
+pub const WINDOW_MARGIN: i64 = 3600;
+
+/// When the session `id` started: the stamp after its last `-`, as in
+/// `work-12-1792485967`.
+pub fn session_started(id: &str) -> Option<i64> {
+    let (_, stamp) = id.rsplit_once('-')?;
+    if stamp.is_empty() || !stamp.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    stamp.parse().ok()
+}
+
+/// Whether the session `id` is, at `now`, at or past the end of the factory's
+/// window, so `factory_session` no longer gives it. An id with no stamp is
+/// not: it is read as any other.
+pub fn aged_out(id: &str, now: i64) -> bool {
+    session_started(id).is_some_and(|t| t.saturating_add(WINDOW - WINDOW_MARGIN) <= now)
+}

@@ -131,3 +131,25 @@ fn a_pull_request_reads_from_github_rest() {
     assert_eq!(pr.comments[0].path, None);
     assert!(Pr::from_rest(&json!({}), &[], &[]).is_none());
 }
+
+#[test]
+fn a_session_ages_out_at_the_end_of_the_window() {
+    let now = 1_800_000_000;
+    assert_eq!(
+        record::session_started("work-12-1792485967"),
+        Some(1_792_485_967)
+    );
+    assert_eq!(record::session_started("plan-3-17"), Some(17));
+    for id in ["work-12-", "work-12-x1", "work", "work-12-+5"] {
+        assert_eq!(record::session_started(id), None, "{id}");
+        assert!(!record::aged_out(id, now), "{id}");
+    }
+    let edge = now - record::WINDOW + record::WINDOW_MARGIN;
+    assert!(record::aged_out(&format!("work-1-{edge}"), now));
+    assert!(!record::aged_out(&format!("work-1-{}", edge + 1), now));
+    assert!(record::aged_out(
+        &format!("work-1-{}", now - 31 * 86400),
+        now
+    ));
+    assert!(!record::aged_out(&format!("work-1-{}", now - 86400), now));
+}
