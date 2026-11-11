@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use factory_api::mcp::{Event, Events};
 use mcp::McpError;
 use serde_json::{Value, json};
 
@@ -108,24 +109,28 @@ pub async fn watch(app: Arc<App>, store: Arc<Store>, f: Arc<Watched>, sink: Arc<
                 continue;
             }
         };
-        let events = answer["events"].as_array().cloned().unwrap_or_default();
+        let page = match Events::read(&answer) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("industry-workshop: {}: {e}", f.name);
+                continue;
+            }
+        };
+        let events = &page.events;
         let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
         // Even a read that hands nothing over, so its lines are known.
         let fresh: Vec<&Value> = events.iter().filter(|e| news.is_news(e, at)).collect();
         if cursor.is_some() {
             for e in fresh {
-                sink.input(if e["kind"] == "done" {
+                sink.input(if Event::of(e).is_done() {
                     Input::Done(e.to_string())
                 } else {
                     Input::Event(e.to_string())
                 });
             }
         }
-        let next = answer["next"]
-            .as_str()
-            .or_else(|| events.last().and_then(|e| e["cursor"].as_str()));
-        if let Some(next) = next
-            && let Err(e) = store.set_cursor(&f.name, next)
+        if let Some(next) = page.cursor()
+            && let Err(e) = store.set_cursor(&f.name, &next)
         {
             eprintln!("industry-workshop: {}: {e}", f.name);
         }

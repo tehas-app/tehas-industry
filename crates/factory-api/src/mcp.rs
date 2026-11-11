@@ -1,12 +1,15 @@
 //! The answers of a factory's read-only MCP server (tehas
 //! `host/docs/mcp-server.md`, "Tools"), as industry reads them:
-//! `factory_status`, `factory_issues` for one stage and `factory_sessions`.
+//! `factory_status`, `factory_issues` for one stage, `factory_sessions` and
+//! `factory_events`, and the health page the server serves beside them
+//! (`GET /health`).
 //!
 //! These answers carry no `"api"`. A field shown to a person or used as a
 //! hint reads as none when it does not read. A count a decision rests on,
 //! such as `queue.building`, does not read at all when it is damaged: read
 //! as 0 it would show a busy factory as idle.
 
+use chrono::DateTime;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
@@ -329,4 +332,258 @@ pub fn history_line(run: &Value, issue: Option<u64>) -> Value {
         out.entry("issue").or_insert(Value::from(n));
     }
     Value::Object(out)
+}
+
+/// `factory_status` with each part kept for a reader that prints it whole,
+/// as `industry-mcp status` does. Fields shown to a person read as none
+/// when they do not read; `limit`, `queue`, `demand` and `platform` are
+/// their objects as given, or empty when not an object.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusLines {
+    /// The health. See [`StatusLines::health`].
+    #[serde(default, deserialize_with = "readable")]
+    pub status: Option<String>,
+    #[serde(default, deserialize_with = "readable")]
+    pub output: Option<String>,
+    #[serde(default, deserialize_with = "readable")]
+    pub stale: Option<bool>,
+    #[serde(default, deserialize_with = "readable")]
+    pub paused: Option<bool>,
+    #[serde(default, deserialize_with = "object_or_default")]
+    pub limit: Map<String, Value>,
+    #[serde(default, deserialize_with = "object_or_default")]
+    pub queue: Map<String, Value>,
+    /// A cycle that is not an object is left out.
+    #[serde(default, deserialize_with = "readable_items")]
+    pub cycles: Vec<StatusCycle>,
+    #[serde(default, deserialize_with = "readable_items")]
+    pub planning: Vec<Planning>,
+    #[serde(default, deserialize_with = "object_or_default")]
+    pub demand: Map<String, Value>,
+    /// Whether the factory's tehas is behind its upstream, and the like.
+    #[serde(default, deserialize_with = "object_or_default")]
+    pub platform: Map<String, Value>,
+    #[serde(default, deserialize_with = "readable")]
+    pub repo: Option<String>,
+    /// When the answer was made, RFC 3339.
+    #[serde(default, deserialize_with = "readable")]
+    pub generated_at: Option<String>,
+    /// The keys this type does not read, with their values.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
+}
+
+impl StatusLines {
+    pub fn read(answer: &Value) -> Result<Self, String> {
+        serde_json::from_value(answer.clone()).map_err(|e| format!("factory_status: {e}"))
+    }
+
+    /// The health, or an error for an answer that has none, as
+    /// [`Status::health`].
+    pub fn health(&self) -> Result<&str, String> {
+        self.status
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "factory_status: the answer has no status".to_owned())
+    }
+
+    /// The keys of the answer this type does not read, less those that say
+    /// nothing of the factory: the answer's version and its time.
+    pub fn more(&self) -> Vec<&str> {
+        self.rest
+            .keys()
+            .map(String::as_str)
+            .filter(|k| !matches!(*k, "api" | "time"))
+            .collect()
+    }
+}
+
+/// One of `factory_status` `planning`: an open planning session, given as
+/// its issue number or as an object with `issue` (or `number`) and `turn`.
+/// Anything else reads with neither.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Planning {
+    pub issue: Option<u64>,
+    pub turn: Option<u64>,
+}
+
+impl<'de> Deserialize<'de> for Planning {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Value::deserialize(d)?;
+        Ok(Planning {
+            issue: v["issue"]
+                .as_u64()
+                .or_else(|| v["number"].as_u64())
+                .or_else(|| v.as_u64()),
+            turn: v["turn"].as_u64(),
+        })
+    }
+}
+
+/// How old the health page may be and still be believed, as `tehas status`
+/// believes it: ten minutes.
+pub const HEALTH_STALE_SECONDS: i64 = 600;
+
+/// A `factory_status` answer from the factory's health page (`GET /health`,
+/// tehas `tehasbot health`), at `now`, seconds since the epoch. The page
+/// keeps the queue, the cycles, the demand, the limit and the pause under
+/// `checks`. A page whose time is missing, unreadable or more than
+/// [`HEALTH_STALE_SECONDS`] before `now` is stale. A page with no status is
+/// an error: it says nothing of the factory.
+pub fn status_of_health(page: &Value, now: i64) -> Result<Value, String> {
+    let state = page["status"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("health: the page has no status")?;
+    let checks = &page["checks"];
+    let stale = page["time"]
+        .as_str()
+        .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+        .is_none_or(|t| now - t.timestamp() > HEALTH_STALE_SECONDS);
+    let pause = &checks["pause"];
+    let paused = checks["queue"]["paused"].as_bool() == Some(true)
+        || !pause["flag"].is_null()
+        || pause["label"].as_bool() == Some(true)
+        || pause["lifted"].as_bool() == Some(true);
+    Ok(serde_json::json!({
+        "status": state,
+        "output": page["output"],
+        "stale": stale,
+        "paused": paused,
+        "limit": checks["limit"],
+        "queue": checks["queue"],
+        "cycles": checks["cycles"],
+        "demand": checks["demand"],
+    }))
+}
+
+/// A page of `factory_events`, oldest first, with each event kept as the
+/// server gave it, for a reader that passes the events on. A list left out
+/// or not a list is no events.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Events {
+    #[serde(default, deserialize_with = "list_or_empty")]
+    pub events: Vec<Value>,
+    /// Where the next read starts: pass it as `after`.
+    #[serde(default, deserialize_with = "readable")]
+    pub next: Option<String>,
+}
+
+impl Events {
+    pub fn read(answer: &Value) -> Result<Self, String> {
+        serde_json::from_value(answer.clone()).map_err(|e| format!("factory_events: {e}"))
+    }
+
+    /// Where the next read starts: `next`, or else the last event's cursor.
+    /// None when the page names neither.
+    pub fn cursor(&self) -> Option<String> {
+        self.next
+            .clone()
+            .or_else(|| self.events.last().and_then(|e| Event::of(e).cursor))
+    }
+}
+
+/// What a reader of one `factory_events` event needs of it. Each field is
+/// none when it is left out or does not read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Event {
+    /// Where this event is in the log.
+    #[serde(default, deserialize_with = "readable")]
+    pub cursor: Option<String>,
+    /// `start`, `skip`, `done` and so on.
+    #[serde(default, deserialize_with = "readable")]
+    pub kind: Option<String>,
+    /// The dispatcher's line.
+    #[serde(default, deserialize_with = "readable")]
+    pub text: Option<String>,
+}
+
+impl Event {
+    /// An event kept as the server gave it. One that is not an object has
+    /// none of the fields.
+    pub fn of(event: &Value) -> Self {
+        serde_json::from_value(event.clone()).unwrap_or_default()
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.kind.as_deref() == Some("done")
+    }
+}
+
+/// The repository `factory_status` names, read alone, so a damaged count
+/// elsewhere in the answer does not hide it. None when it is left out or is
+/// not a string.
+pub fn status_repo(answer: &Value) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Repo {
+        #[serde(default, deserialize_with = "readable")]
+        repo: Option<String>,
+    }
+    serde_json::from_value::<Repo>(answer.clone())
+        .ok()
+        .and_then(|r| r.repo)
+}
+
+/// Of `factory_status`, the keys a reader that shows a stranger the factory
+/// may pass on. Copied by name, so a field tehas adds later stays out until
+/// someone decides on it.
+pub const OVERVIEW: [&str; 6] = ["paused", "planning", "queue", "stale", "hold", "repo"];
+
+/// The [`OVERVIEW`] keys of a `factory_status` answer, each as given. A key
+/// left out stays out, and an answer that is not an object gives none.
+pub fn overview(answer: &Value) -> Map<String, Value> {
+    OVERVIEW
+        .into_iter()
+        .filter_map(|k| answer.get(k).map(|v| (k.to_owned(), v.clone())))
+        .collect()
+}
+
+/// `factory_issues`'s stages, in the order the dashboard reads them. Each is
+/// a list of rows but `planning`, which holds a list of numbers under
+/// `issues`.
+pub const STAGES: [&str; 6] = [
+    "queued",
+    "planning",
+    "running",
+    "awaiting",
+    "stopped",
+    "completed",
+];
+const PLANNING: &str = "planning";
+
+/// The stage of an issue listed under a key not in [`STAGES`]: a stage tehas
+/// added later. Not none, which says the dashboard lists it nowhere.
+pub const UNKNOWN_STAGE: &str = "unknown";
+
+fn in_rows(rows: &Value, number: u64) -> bool {
+    rows.as_array()
+        .into_iter()
+        .flatten()
+        .any(|row| row["number"].as_u64() == Some(number))
+}
+
+/// The stage a whole `factory_issues` answer lists `number` under, if any.
+/// Rows under a key that is not one of [`STAGES`] give [`UNKNOWN_STAGE`].
+pub fn stage_of(issues: &Value, number: u64) -> Option<&'static str> {
+    for stage in STAGES {
+        let found = if stage == PLANNING {
+            issues[PLANNING]["issues"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|n| n.as_u64() == Some(number))
+        } else {
+            in_rows(&issues[stage], number)
+        };
+        if found {
+            return Some(stage);
+        }
+    }
+    let elsewhere = issues
+        .as_object()
+        .into_iter()
+        .flatten()
+        .any(|(key, rows)| !STAGES.contains(&key.as_str()) && in_rows(rows, number));
+    elsewhere.then_some(UNKNOWN_STAGE)
 }
