@@ -821,7 +821,7 @@ fn usage() -> wire::usage::Answer {
 }
 
 fn seconds_now() -> i64 {
-    i64::try_from(github_app::now()).unwrap()
+    web_kit::now()
 }
 
 /// The fixture's view, with #31 running and #32 being planned.
@@ -1246,7 +1246,7 @@ async fn the_frame_page_posts_only_to_the_wizard_origin() {
     );
     assert!(page.contains("window.close()"), "{page}");
     assert!(!page.contains("gho_secret"));
-    assert!(auth.frame_take(&code, VERIFIER, now_secs()).is_some());
+    assert!(auth.frame_take(&code, VERIFIER, web_kit::now()).is_some());
 
     // Any other origin is refused before anything else.
     for other in [
@@ -1322,13 +1322,6 @@ async fn the_frame_page_is_only_on_the_landing_site() {
     let path = frame_path(WIZARD, &challenge(VERIFIER));
     let resp = s.send("GET", &path, CHAT, None, None).await;
     assert_ne!(resp.status(), 200);
-}
-
-fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64
 }
 
 /// A frame session for janit, the way the wizard gets one.
@@ -1468,7 +1461,10 @@ async fn without_a_wizard_there_is_no_frame_page_and_no_wizard_route() {
     ));
     s.app.sign_in_with(Arc::clone(&auth));
     let id = auth
-        .session_for(Person::new("janit".into(), "gho_secret".into()), now_secs())
+        .session_for(
+            Person::new("janit".into(), "gho_secret".into()),
+            web_kit::now(),
+        )
         .unwrap();
     let cookie = format!("industry_session={id}");
     let path = frame_path(WIZARD, &challenge(VERIFIER));
@@ -2252,14 +2248,14 @@ async fn framed_slow(wizard_on: bool, issue: Duration, rest: Duration) -> Framed
     let mate = auth
         .session_for(
             Person::new("teammate".into(), MATE_TOKEN.into()),
-            now_secs(),
+            web_kit::now(),
         )
         .unwrap();
-    let id = auth.session_for(janit(), now_secs()).unwrap();
+    let id = auth.session_for(janit(), web_kit::now()).unwrap();
     let code = auth
-        .frame_code(&janit(), &challenge(VERIFIER), now_secs())
+        .frame_code(&janit(), &challenge(VERIFIER), web_kit::now())
         .unwrap();
-    let session = auth.frame_take(&code, VERIFIER, now_secs()).unwrap();
+    let session = auth.frame_take(&code, VERIFIER, web_kit::now()).unwrap();
     Framed {
         s,
         cookie: format!("industry_session={id}"),
@@ -2525,7 +2521,7 @@ impl workshop::watch::Floor for SlowFloor {
         let slow = self.0;
         Box::pin(async move {
             tokio::time::sleep(slow).await;
-            let at = chrono::DateTime::from_timestamp(now_secs(), 0)
+            let at = chrono::DateTime::from_timestamp(web_kit::now(), 0)
                 .unwrap()
                 .to_rfc3339();
             factory_api::Status::parse(

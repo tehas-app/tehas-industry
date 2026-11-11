@@ -243,14 +243,6 @@ pub fn key_pair(pem: &str) -> Result<RsaKeyPair, String> {
     }
 }
 
-/// Seconds since the epoch, for [`jwt`].
-pub fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or_default()
-}
-
 /// The path, under GitHub's API root, an app's JSON Web Token is posted to
 /// for a token of `installation`.
 pub fn access_tokens_path(installation: u64) -> String {
