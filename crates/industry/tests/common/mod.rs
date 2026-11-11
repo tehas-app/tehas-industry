@@ -123,6 +123,9 @@ pub const MINTED: &str = "ghs_minted_by_the_fake";
 #[derive(Clone)]
 pub struct GitHub {
     fake: fake_http::Fake,
+    /// The storage a release's file redirects to: another origin, as
+    /// GitHub's is, so a test sees which requests carry a token.
+    storage: fake_http::Fake,
     answers: Arc<Mutex<HashMap<String, fake_http::Answer>>>,
 }
 
@@ -143,7 +146,19 @@ impl Default for GitHub {
             }
             fake_http::Answer::new(404, "")
         });
-        GitHub { fake, answers }
+        let table = answers.clone();
+        let storage = fake_http::start_with(move |s| {
+            let key = format!("STORAGE {}", s.path);
+            match table.lock().unwrap().get(&key) {
+                Some(a) => a.clone(),
+                None => fake_http::Answer::new(404, ""),
+            }
+        });
+        GitHub {
+            fake,
+            storage,
+            answers,
+        }
     }
 }
 
@@ -156,6 +171,35 @@ impl GitHub {
             .insert(line.to_owned(), fake_http::Answer::new(status, body));
     }
 
+    /// The release `tag` of `repo` carrying `files`, each a name and its
+    /// body: GitHub's answer for the tag, and each file's download, which
+    /// redirects to the fake storage as GitHub's does.
+    pub fn release(&self, repo: &str, tag: &str, files: &[(&str, &str)]) {
+        let mut answers = self.answers.lock().unwrap();
+        let mut assets = Vec::new();
+        for (name, body) in files {
+            // Unique within this fake, as GitHub's asset ids are.
+            let id = 1000 + answers.len();
+            assets.push(format!(r#"{{"id":{id},"name":"{name}"}}"#));
+            answers.insert(
+                format!("GET /repos/{repo}/releases/assets/{id}"),
+                fake_http::Answer::new(302, "")
+                    .with_header("location", &format!("{}/{tag}/{name}", self.storage.url)),
+            );
+            answers.insert(
+                format!("STORAGE /{tag}/{name}"),
+                fake_http::Answer::new(200, *body),
+            );
+        }
+        answers.insert(
+            format!("GET /repos/{repo}/releases/tags/{tag}"),
+            fake_http::Answer::new(
+                200,
+                format!(r#"{{"tag_name":"{tag}","assets":[{}]}}"#, assets.join(",")),
+            ),
+        );
+    }
+
     pub fn url(&self) -> String {
         self.fake.url.clone()
     }
@@ -163,6 +207,11 @@ impl GitHub {
     /// Every request so far.
     pub fn seen(&self) -> Vec<fake_http::Seen> {
         self.fake.seen()
+    }
+
+    /// Every request to the storage so far.
+    pub fn stored(&self) -> Vec<fake_http::Seen> {
+        self.storage.seen()
     }
 
     /// `METHOD path` of every request so far.
