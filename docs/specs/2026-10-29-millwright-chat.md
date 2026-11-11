@@ -1,5 +1,7 @@
 # Spec: millwright chat
 
+> **Note, 2026-11-10.** Superseded where it gives the millwright a user token or an app identity of its own. The chat millwright acts as the industry's one GitHub App with a token scoped to the factory's repositories (`docs/specs/2026-11-10-one-github-app.md`).
+
 **Status**: Draft 2026-10-29, for the owner's review. Builds on
 `docs/specs/2026-10-17-industry.md` ("Millwright") and the millwright skills
 in `skills/`.
@@ -246,6 +248,19 @@ and the lane count in, the issues to mark out. No network, clock or files
 inside it (as AGENTS rule 4 asks of industry's priority decision). An issue
 needs its `tehas:ready` still; the order never starts what a person has not
 approved.
+
+**Overlap hold** (#824). Industry holds overlapping work before it hands
+it over. An issue that could start gets no `tehas:next` while one of the
+paths it names meets a path named by an issue that is running or being
+planned, or by one the rule picked ahead of it; its lane goes to the next
+issue, and the chat says which issue and paths held it. An issue's paths
+are its body's `[paths: ...]` list items, or its backticked paths when it
+has no list (`queue::paths`, the reading `industry-millwright overlap`
+uses too). A body that names no paths is never held. `tehas:next` orders
+and does not gate: a ready issue without it still starts once no issue
+carrying it can. Until the factory starts only what industry marks, a held
+issue can start that way, so the factory's own hold
+(`TEHAS_OVERLAP_HOLD`) goes in tehas only after that.
 
 **One signal** (#822). `tehas:next` is the only thing industry writes for
 the factory to order by. Industry sets no Priority field, no `tehas:urgent`

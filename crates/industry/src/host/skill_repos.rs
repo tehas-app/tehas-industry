@@ -106,17 +106,20 @@ pub fn resolve<R: Runner>(r: &R, repo: &SkillRepo, token: Option<&str>) -> Resul
 }
 
 /// Each repository fetched into a directory of its own under `work`, at the
-/// commit its ref names, and its skills listed. `token` is this machine's
-/// GitHub token, when it has one: it goes in a request's header alone.
+/// commit its ref names, and its skills listed. `token_for` gives the token
+/// to read a repository (`owner/name`) with, which goes in a request's header
+/// alone.
 pub fn fetch<R: Runner>(
     r: &R,
     repos: &[SkillRepo],
     work: &Path,
-    token: Option<&str>,
+    token_for: &dyn Fn(&str) -> Result<String, String>,
     say: &mut impl FnMut(&str),
 ) -> Result<Vec<Fetched>, String> {
     let mut out = Vec::new();
     for (i, repo) in repos.iter().enumerate() {
+        let token = token_for(&repo.repo)?;
+        let token = Some(token.as_str());
         let commit = resolve(r, repo, token)?;
         say(&format!("fetch the skills of {} at {commit}", repo.repo));
         let tarball = work.join(format!("{i}.tar.gz"));

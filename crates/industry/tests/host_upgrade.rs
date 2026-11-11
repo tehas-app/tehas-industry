@@ -42,7 +42,7 @@ fn host() -> (testing::TestDir, Layout, Host) {
     .unwrap();
     let h = Host::default();
     h.answer("uname -m", 0, "x86_64\n");
-    h.answer("systemd-creds decrypt", 0, "GH_TOKEN=ghp_upgrade_secret\n");
+    h.answer("systemd-creds decrypt", 0, &app_secrets());
     let same = format!("v{}", industry::host::release::version());
     for tag in ["v9.0.0", "v0.0.1", "v0.13.1", &same] {
         released(&h, tag);
@@ -147,7 +147,7 @@ fn the_newest_release_is_asked_for_when_none_is_given() {
         .expect("the latest release is asked of GitHub");
     assert_eq!(
         latest.header("authorization"),
-        Some("Bearer ghp_upgrade_secret")
+        Some(format!("Bearer {}", common::MINTED).as_str())
     );
 }
 
@@ -296,16 +296,11 @@ fn download_bearers(h: &Host) -> (Vec<Option<String>>, bool) {
 fn the_token_travels_in_a_header_to_github_alone() {
     let (_r, l, h) = host();
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
-    assert!(
-        h.calls
-            .borrow()
-            .iter()
-            .all(|c| !c.contains("ghp_upgrade_secret"))
-    );
+    assert!(h.calls.borrow().iter().all(|c| !c.contains(common::MINTED)));
     let (api, storage) = download_bearers(&h);
     assert_eq!(
         api,
-        vec![Some("Bearer ghp_upgrade_secret".to_owned()); 3],
+        vec![Some(format!("Bearer {}", common::MINTED)); 3],
         "{:#?}",
         h.1.lines()
     );
@@ -352,18 +347,22 @@ fn app_secrets() -> String {
     use base64::Engine;
     let key = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
     format!(
-        "GH_TOKEN=ghp_upgrade_secret\nINDUSTRY_GITHUB_APP_ID=5452597\n\
-         INDUSTRY_GITHUB_APP_INSTALLATION=174742089\nINDUSTRY_GITHUB_APP_KEY={}\n",
+        "INDUSTRY_GITHUB_APP_KEY={}\n",
         base64::engine::general_purpose::STANDARD.encode(key)
     )
 }
 
 #[test]
-fn with_its_own_app_industry_downloads_with_the_apps_token() {
+fn upgrade_mints_for_the_release_repo() {
     let (_r, l, h) = host();
-    h.answer("systemd-creds decrypt", 0, &app_secrets());
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
     let seen = h.1.seen();
+    assert!(
+        seen.iter()
+            .any(|s| s.line() == "GET /repos/tehas-app/tehas-industry/installation"),
+        "the installation is looked up on the release repository's owner: {:#?}",
+        h.1.lines()
+    );
     let mint = seen
         .iter()
         .find(|s| s.line() == "POST /app/installations/174742089/access_tokens")
@@ -381,24 +380,110 @@ fn with_its_own_app_industry_downloads_with_the_apps_token() {
         "the app's token, not the user token beside it"
     );
     assert!(!storage);
-    assert!(
-        h.calls
-            .borrow()
-            .iter()
-            .all(|c| !c.contains(common::MINTED) && !c.contains("ghp_upgrade_secret"))
-    );
+    assert!(h.calls.borrow().iter().all(|c| !c.contains(common::MINTED)));
 }
 
 #[test]
-fn neither_an_app_nor_a_token_stops_the_upgrade() {
+fn no_app_key_stops_the_upgrade() {
     let (_r, l, h) = host();
     h.answer("systemd-creds decrypt", 0, "INDUSTRY_MODEL_TOKEN_MAIN=m\n");
     let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(
-        e.contains("neither INDUSTRY_GITHUB_APP_ID nor GH_TOKEN"),
+        e.contains("INDUSTRY_GITHUB_APP_KEY is not in industry's secrets"),
         "{e}"
     );
     assert!(!h.calls.borrow().iter().any(|c| c.starts_with("gh ")));
+}
+
+#[test]
+fn a_user_token_stops_the_upgrade_before_any_command() {
+    for name in ["GH_TOKEN", "INDUSTRY_MILLWRIGHT_TOKEN"] {
+        let (_r, l, h) = host();
+        h.answer(
+            "systemd-creds decrypt",
+            0,
+            &format!("{}{name}=ghp_x\n", app_secrets()),
+        );
+        let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+        assert!(e.contains(&format!("{name} is refused")), "{e}");
+        assert!(h.1.seen().is_empty() && !h.ran("gh "), "{:#?}", h.1.lines());
+    }
+}
+
+#[test]
+fn an_upgrade_says_once_what_is_no_longer_used() {
+    let (_r, l, h) = host();
+    let old = format!(
+        "INDUSTRY_WORKSHOP_APP_KEY=x\nINDUSTRY_GITHUB_APP_ID=1\n{}",
+        app_secrets()
+    );
+    h.answer("systemd-creds decrypt", 0, &old);
+    let mut said = Vec::new();
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut |s: &str| {
+        said.push(s.to_owned());
+    })
+    .unwrap();
+    for name in ["INDUSTRY_WORKSHOP_APP_KEY", "INDUSTRY_GITHUB_APP_ID"] {
+        let line = format!("{name} is no longer used: industry acts as the app in [github]");
+        assert_eq!(said.iter().filter(|l| **l == line).count(), 1, "{said:#?}");
+    }
+}
+
+/// The settings as they are before the settings pull adds `[github]`.
+fn without_github(l: &Layout) {
+    let toml = l.settings().join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let text = text.replace("[github]\napp_id = 123456\n", "");
+    assert!(!text.contains("[github]"));
+    std::fs::write(&toml, text).unwrap();
+}
+
+#[test]
+fn without_github_the_old_app_id_secret_stands_in_and_warns_once() {
+    let (_r, l, h) = host();
+    without_github(&l);
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets()),
+    );
+    // What the new release's `settings check` does is `settings::load` of
+    // the directory: it must accept settings that lack `[github]`, or this
+    // upgrade can never run on a host that has none yet.
+    let checked = settings::load(&l.settings());
+    assert!(checked.is_ok(), "{:?}", checked.err());
+    h.answer_containing("/new/industry settings check", 0, "");
+    let mut said = Vec::new();
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut |s: &str| {
+        said.push(s.to_owned());
+    })
+    .unwrap();
+    assert!(
+        h.1.lines()
+            .iter()
+            .any(|l| l == "POST /app/installations/174742089/access_tokens"),
+        "a token was minted: {:#?}",
+        h.1.lines()
+    );
+    let line = "INDUSTRY_GITHUB_APP_ID stands in until industry.toml has [github] app_id: add [github] app_id = 123456 in a pull request";
+    assert_eq!(said.iter().filter(|l| *l == line).count(), 1, "{said:#?}");
+}
+
+#[test]
+fn without_github_and_without_the_old_id_the_upgrade_is_refused() {
+    let (_r, l, h) = host();
+    without_github(&l);
+    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("industry github setup"), "{e}");
+    assert!(!h.ran("gh "), "{:#?}", h.calls.borrow());
+}
+
+#[test]
+fn the_old_workshop_key_name_still_upgrades() {
+    let (_r, l, h) = host();
+    let key = app_secrets().replace("INDUSTRY_GITHUB_APP_KEY", "INDUSTRY_WORKSHOP_APP_KEY");
+    h.answer("systemd-creds decrypt", 0, &key);
+    run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
 }
 
 const CHAT: [&str; 4] = [
@@ -871,7 +956,7 @@ fn a_chat_era_secret_is_refused_before_any_change() {
     h.answer(
         "systemd-creds decrypt",
         0,
-        "GH_TOKEN=ghp_upgrade_secret\nINDUSTRY_CHAT_APP_KEY=abc\n",
+        &format!("INDUSTRY_CHAT_APP_KEY=abc\n{}", app_secrets()),
     );
     let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(
@@ -985,6 +1070,14 @@ fn with_skills_repo(l: &Layout, h: &Host) {
     let mut text = std::fs::read_to_string(&toml).unwrap();
     text.push_str("\n[[skills]]\nrepo = \"acme/skills\"\nref = \"v1.0.0\"\npath = \"skills\"\n");
     std::fs::write(&toml, text).unwrap();
+    // The app's installation on the skills repository's owner is a different
+    // one from the release repository's.
+    h.1.set("GET /repos/acme/skills/installation", 200, r#"{"id":222}"#);
+    h.1.set(
+        "POST /app/installations/222/access_tokens",
+        201,
+        r#"{"token":"ghs_skills","expires_at":"2030-01-01T00:00:00Z"}"#,
+    );
     h.1.set(
         "GET /repos/acme/skills/git/ref/tags/v1.0.0",
         200,
@@ -1055,16 +1148,13 @@ fn an_upgrade_puts_a_repositorys_skills_beside_the_releases() {
 }
 
 #[test]
-fn a_repositorys_skills_are_fetched_with_the_token_in_a_header_alone() {
+fn a_repositorys_skills_are_fetched_with_a_minted_token_in_a_header_alone() {
     let (_r, l, h) = host();
     with_skills_repo(&l, &h);
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
-    assert!(
-        h.calls
-            .borrow()
-            .iter()
-            .all(|c| !c.contains("ghp_upgrade_secret") && !c.starts_with("gh "))
-    );
+    assert!(h.calls.borrow().iter().all(|c| !c.contains("ghs_skills")
+        && !c.contains(common::MINTED)
+        && !c.starts_with("gh ")));
     let seen = h.1.seen();
     for asked in [
         "GET /repos/acme/skills/git/ref/tags/v1.0.0".to_owned(),
@@ -1074,7 +1164,11 @@ fn a_repositorys_skills_are_fetched_with_the_token_in_a_header_alone() {
             .iter()
             .find(|s| s.line() == asked)
             .unwrap_or_else(|| panic!("{asked}: {:#?}", h.1.lines()));
-        assert_eq!(s.header("authorization"), Some("Bearer ghp_upgrade_secret"));
+        assert_eq!(
+            s.header("authorization"),
+            Some("Bearer ghs_skills"),
+            "the token of the installation on the skills repository's owner: {asked}"
+        );
     }
     let stored = h.1.stored();
     let tarball = stored
@@ -1105,7 +1199,10 @@ fn a_repository_this_machine_cannot_read_stops_before_any_change() {
     let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("skills acme/skills"), "{e}");
     assert!(e.contains("nothing was changed"), "{e}");
-    assert!(!e.contains("ghp_upgrade_secret"), "{e}");
+    assert!(
+        !e.contains("ghs_skills") && !e.contains("ghs_minted"),
+        "{e}"
+    );
     nothing_changed(&h, &l);
 }
 
@@ -1149,6 +1246,12 @@ fn a_skill_in_two_repositories_stops_before_any_change() {
         "\n[[skills]]\nrepo = \"other/more\"\nref = \"{SKILLS_COMMIT}\"\n"
     ));
     std::fs::write(&toml, text).unwrap();
+    h.1.set("GET /repos/other/more/installation", 200, r#"{"id":333}"#);
+    h.1.set(
+        "POST /app/installations/333/access_tokens",
+        201,
+        r#"{"token":"ghs_other","expires_at":"2030-01-01T00:00:00Z"}"#,
+    );
     h.1.tarball("other/more", SKILLS_COMMIT, "theirs");
     let other = l.home().join("upgrade/repos/1/deploy");
     std::fs::create_dir_all(&other).unwrap();
@@ -1307,4 +1410,80 @@ fn a_later_program_the_host_has_is_kept_and_put_back() {
         "{:#?}",
         h.calls.borrow()
     );
+}
+
+/// The settings with a table this release does not know, as a newer
+/// release's settings are when they are merged before the upgrade.
+fn with_an_unknown_table(l: &Layout) {
+    let toml = l.settings().join("industry.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str("\n[from_a_newer_release]\nsetting = 1\n");
+    std::fs::write(&toml, text).unwrap();
+    assert!(settings::load(&l.settings()).is_err());
+}
+
+#[test]
+fn settings_this_release_cannot_read_are_judged_by_the_new_release() {
+    let (_r, l, h) = host();
+    with_an_unknown_table(&l);
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets()),
+    );
+    h.answer_containing("/new/industry settings check", 1, "");
+    let mut said = Vec::new();
+    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut |s: &str| {
+        said.push(s.to_owned());
+    })
+    .unwrap_err();
+    // The release was read with the old ID secret and the key, and the new
+    // release's check was asked: its answer is what stops the upgrade.
+    assert!(
+        h.1.lines()
+            .iter()
+            .any(|l| l == "POST /app/installations/174742089/access_tokens"),
+        "a token was minted: {:#?}",
+        h.1.lines()
+    );
+    assert_eq!(downloads(&h, "v9.0.0").len(), 3, "{:#?}", h.1.lines());
+    assert!(e.contains("v9.0.0 refuses the settings"), "{e}");
+    assert!(
+        said.iter()
+            .any(|l| l.starts_with("this release cannot read the settings")),
+        "{said:#?}"
+    );
+    // What is no longer used is said only of settings this release read.
+    assert!(
+        !said
+            .iter()
+            .any(|l| l.contains("is no longer used") || l.contains("stands in until")),
+        "{said:#?}"
+    );
+}
+
+#[test]
+fn settings_the_new_release_accepts_but_this_one_cannot_read_change_nothing() {
+    let (_r, l, h) = host();
+    with_an_unknown_table(&l);
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets()),
+    );
+    h.answer_containing("/new/industry settings check", 0, "");
+    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(
+        e.contains("v9.0.0 accepts the settings") && e.contains("nothing was changed"),
+        "{e}"
+    );
+}
+
+#[test]
+fn unreadable_settings_without_the_old_id_cannot_read_the_release() {
+    let (_r, l, h) = host();
+    with_an_unknown_table(&l);
+    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("INDUSTRY_GITHUB_APP_ID"), "{e}");
+    assert!(!h.ran("gh "), "{:#?}", h.calls.borrow());
 }

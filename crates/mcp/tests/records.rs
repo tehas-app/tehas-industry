@@ -13,16 +13,18 @@ use testing::TestDir;
 const SIG: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 /// The settings directory of these tests: an `industry.toml` with one
-/// factory millwright decides for, and its `instance.env` naming the bot.
+/// factory millwright decides for, and its `instance.env` naming a bot of
+/// its own, as a factory did before it acted as the industry's app. The
+/// verbs no longer read it.
 /// `tickets.db` is written beside it by [`index`].
 fn settings_dir(name: &str) -> TestDir {
-    settings_dir_as(name, MILLWRIGHT, "acme-bot")
+    settings_dir_as(name, "acme-bot")
 }
 
-/// The same settings, with millwright's login spelled `spelling` and its
-/// factory's bot spelled `bot`: a person types these into the settings and
-/// GitHub wrote the index, so the two may differ in case or in `[bot]`.
-fn settings_dir_as(name: &str, spelling: &str, bot: &str) -> TestDir {
+/// The same settings, with the factory's bot spelled `bot`: a person types it
+/// into the settings and GitHub wrote the index, so the two may differ in case
+/// or in `[bot]`.
+fn settings_dir_as(name: &str, bot: &str) -> TestDir {
     let dir = TestDir::new(&format!("industry-mcp-records-{name}"));
     let factory = dir.join("factories/acme-web");
     std::fs::create_dir_all(&factory).unwrap();
@@ -30,6 +32,9 @@ fn settings_dir_as(name: &str, spelling: &str, bot: &str) -> TestDir {
     // The path is written into the settings, which require an absolute one.
     let toml = format!(
         r#"
+[github]
+app_id = 123456
+
 [backend]
 kind = "incus"
 user = "tehas"
@@ -61,7 +66,6 @@ factories = ["acme-web"]
         format!(
             "TEHAS_REPO=acme/acme-web\nTEHAS_CONTROL_ISSUE=1\n\
              TEHAS_ALLOWED_LABELERS=alice\nTEHAS_LOGIN={bot}\n\
-             TEHAS_MILLWRIGHT_LOGIN={spelling}\n\
              PI_ENSEMBLE_SUBAGENT_PROVIDER=fleet\n\
              PI_ENSEMBLE_SUBAGENT_MODEL=small-model\n"
         ),
@@ -349,7 +353,7 @@ fn rows(db: &Connection) {
             project: "acme-web",
             number: 7,
             id: 71,
-            author: "acme-bot",
+            author: MILLWRIGHT,
             at: "2026-10-07T02:00:00Z",
             body: &park(7),
             park_sig: Some(SIG),
@@ -422,13 +426,14 @@ fn records_as(
     args: &[&str],
     build: impl FnOnce(&Connection),
 ) -> Output {
-    let dir = settings_dir_as(name, spelling, bot);
+    let dir = settings_dir_as(name, bot);
     build(&index(&dir));
     Command::new(env!("CARGO_BIN_EXE_industry-mcp"))
         .args(args)
         .env_remove("MW_MCP_URL")
         .env_remove("MW_MCP_KEY_FILE")
         .env("MW_SETTINGS_DIR", &dir)
+        .env("MW_MILLWRIGHT_LOGIN", spelling)
         .env_remove("MW_TICKETS_DB")
         .output()
         .unwrap()
@@ -575,7 +580,7 @@ fn the_inbox_is_what_is_left_to_a_person_across_the_allowed_factories() {
     assert_eq!(out[1]["title"], "Add the button");
     assert_eq!(out[1]["resolution"], "open, parked");
     // The last thing written on it is what a person reads first.
-    assert_eq!(out[1]["said"]["by"], "acme-bot");
+    assert_eq!(out[1]["said"]["by"], MILLWRIGHT);
     assert_eq!(out[1]["said"]["text"], "Parked at the gate.");
 }
 
@@ -654,6 +659,7 @@ fn a_missing_or_malformed_setting_stops_the_verb() {
         .env_remove("MW_MCP_URL")
         .env_remove("MW_MCP_KEY_FILE")
         .env("MW_SETTINGS_DIR", &dir)
+        .env("MW_MILLWRIGHT_LOGIN", MILLWRIGHT)
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1), "{out:?}");
@@ -721,15 +727,17 @@ fn a_ticket_that_carries_the_stop_label_nowhere_is_not_in_the_inbox() {
 fn a_login_of_other_case_or_the_app_form_is_still_the_same_account() {
     // The index holds what GitHub returned and the settings hold what a person
     // typed, and GitHub's logins care for neither case nor the App's `[bot]`.
-    // A record must not vanish over either. (The settings insist that a
-    // factory's `TEHAS_MILLWRIGHT_LOGIN` equal `login` byte for byte, so the
-    // millwright's side of this can only diverge in the index.)
+    // A record must not vanish over either. (The workshop gives pi the
+    // login GitHub says, so the millwright's side of this can only diverge in
+    // the index.)
     for (author, park_author) in [
         // The control: both spelled as the settings do.
-        (MILLWRIGHT, "acme-bot"),
-        ("Acme-Millwright", "Acme-Bot"),
-        ("ACME-MILLWRIGHT", "ACME-BOT"),
-        ("acme-millwright[bot]", "acme-bot[bot]"),
+        // The factory's bot is the same app, so its parks are spelled as
+        // freely as millwright's decisions.
+        (MILLWRIGHT, MILLWRIGHT),
+        ("Acme-Millwright", "ACME-millwright"),
+        ("ACME-MILLWRIGHT", "acme-millwright[bot]"),
+        ("acme-millwright[bot]", "Acme-Millwright"),
     ] {
         let out = ok(&records("login", &["millwright-decisions"], |db| {
             ticket(
@@ -784,10 +792,12 @@ fn a_login_of_other_case_or_the_app_form_is_still_the_same_account() {
 }
 
 #[test]
-fn a_bot_of_the_app_form_is_the_same_account_as_the_token_login() {
-    // A factory that acts as a GitHub App names `TEHAS_BOT_LOGIN`, which REST
-    // spells `<slug>[bot]`, while GraphQL gives the bare slug: the park is
-    // the same bot either way.
+fn the_factorys_bot_is_the_app_whatever_its_instance_env_names() {
+    // tehas acts as the industry's app, so its parks are the app's, which
+    // the workshop names in MW_MILLWRIGHT_LOGIN. A bot an old instance.env
+    // still names is no one's: its park neither ends the decision nor
+    // gives the sig.
+    let other = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
     let out = ok(&records_as(
         "appbot",
         MILLWRIGHT,
@@ -831,6 +841,17 @@ fn a_bot_of_the_app_form_is_the_same_account_as_the_token_login() {
                     71,
                     "acme-bot",
                     "2026-10-07T02:00:00Z",
+                    Some(other),
+                ),
+            );
+            comment(
+                db,
+                park_by(
+                    "acme-web",
+                    7,
+                    72,
+                    "acme-millwright[bot]",
+                    "2026-10-07T03:00:00Z",
                     Some(SIG),
                 ),
             );
@@ -887,7 +908,7 @@ fn the_sig_printed_is_the_park_that_ended_the_decision() {
                 "acme-web",
                 7,
                 71,
-                "acme-bot",
+                MILLWRIGHT,
                 "2026-10-07T02:00:00Z",
                 Some(SIG),
             ),
@@ -900,7 +921,7 @@ fn the_sig_printed_is_the_park_that_ended_the_decision() {
                     "acme-web",
                     7,
                     72,
-                    "acme-bot",
+                    MILLWRIGHT,
                     "2026-10-07T03:00:00Z",
                     "Still waiting on the person.",
                 )
@@ -978,4 +999,27 @@ fn a_pull_request_is_not_left_to_a_person() {
     }));
     let issues: Vec<u64> = out.iter().map(|v| v["issue"].as_u64().unwrap()).collect();
     assert_eq!(issues, [6]);
+}
+
+#[test]
+fn millwright_verbs_need_the_apps_login_from_the_environment() {
+    // The login is the app's, which the workshop resolved and gave pi; the
+    // instance.env of a factory no longer names one.
+    let dir = settings_dir("nologin");
+    index(&dir);
+    let out = Command::new(env!("CARGO_BIN_EXE_industry-mcp"))
+        .args(["millwright-inbox"])
+        .env_remove("MW_MCP_URL")
+        .env_remove("MW_MCP_KEY_FILE")
+        .env_remove("MW_TICKETS_DB")
+        .env_remove("MW_MILLWRIGHT_LOGIN")
+        .env("MW_SETTINGS_DIR", &dir)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(78), "{out:?}");
+    assert_eq!(out.stdout, Vec::<u8>::new());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("MW_MILLWRIGHT_LOGIN"),
+        "{out:?}"
+    );
 }

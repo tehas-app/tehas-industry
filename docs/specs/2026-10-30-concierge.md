@@ -1,5 +1,7 @@
 # Spec: the concierge
 
+> **Note, 2026-11-10.** Superseded where it gives the concierge a GitHub App of its own (`app_id`, `installation`, `login`, `INDUSTRY_CONCIERGE_APP_KEY`). The industry has one app, set by `[github] app_id` (`docs/specs/2026-11-10-one-github-app.md`). The old settings are read, warned about and ignored.
+
 **Status**: Draft 2026-10-30, for the owner's review. Plan:
 `docs/plans/2026-10-30-concierge.md`. What this asks of tehas is drafted, not
 filed, in `docs/specs/2026-10-30-concierge/tehas-proposal.md`.
@@ -1004,7 +1006,7 @@ write:
 | --- | --- | --- |
 | `INDUSTRY_GATEWAY_KEY_CONCIERGE` | `init` | The gateway |
 | `INDUSTRY_CONCIERGE_MCP_KEY_<PROJECT>` | `init` | Each factory's dashboard key |
-| `INDUSTRY_CONCIERGE_APP_KEY` | the owner | The App, base64 of the `.pem`, only with `app_id` |
+| `INDUSTRY_CONCIERGE_APP_KEY` | no longer used | Was the concierge's own App; see the note at the top |
 
 ## The name
 
