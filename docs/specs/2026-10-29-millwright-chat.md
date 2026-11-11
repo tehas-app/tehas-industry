@@ -247,6 +247,13 @@ inside it (as AGENTS rule 4 asks of industry's priority decision). An issue
 needs its `tehas:ready` still; the order never starts what a person has not
 approved.
 
+**One signal** (#822). `tehas:next` is the only thing industry writes for
+the factory to order by. Industry sets no Priority field, no `tehas:urgent`
+and no other label or field that ranks work. The order a factory starts
+work in is the order the rule above chose, carried by which issues hold
+`tehas:next`. The factory's own ordering by a Priority field, its low gate
+and its `tehas:urgent` handling are then left unused, to be deleted in tehas.
+
 **Chat and queue in step.** A request in the chat ("prioritize epic 123",
 "put #212 first") changes the queue, and the page shows it at once. A drag
 in the page posts a note in that factory's chat ("You moved #456 to
