@@ -453,6 +453,40 @@ fn the_last_run_is_the_newest_work_run() {
     );
 }
 
+#[test]
+fn a_damaged_history_is_not_read_as_no_run() {
+    for history in [
+        r#"{"api":1}"#,
+        r#"{"api":1,"cycles":null}"#,
+        r#"{"api":1,"cycles":"x"}"#,
+        r#"{"api":1,"cycles":{"kind":"work","issue":12,"pr":"u"}}"#,
+        r#"{"api":1,"cycles":[{"issue":12,"pr":"u"}]}"#,
+        r#"{"api":1,"cycles":[{"kind":7,"issue":12,"pr":"u"}]}"#,
+        r#"{"api":1,"cycles":[
+          {"kind":"work","issue":12,"cap":"first","pr":"old"},
+          {"kind":"work","cap":"second"}]}"#,
+        r#"{"api":1,"cycles":[
+          {"kind":"work","issue":12,"cap":"first","pr":"old"},
+          {"kind":"work","issue":"12","cap":"second"}]}"#,
+    ] {
+        assert!(last_run(history).is_err(), "{history}");
+    }
+}
+
+#[test]
+fn a_line_of_another_kind_is_passed_over() {
+    let history = r#"{"api":1,"cycles":[
+      {"kind":"work","issue":12,"cap":"first","pr":"u"},
+      {"kind":"review","issue":12}]}"#;
+    assert_eq!(
+        last_run(history),
+        Ok(LastRun {
+            cap: Some("first".into()),
+            pr: Some("u".into())
+        })
+    );
+}
+
 /// `tehas status --json` with these `running` items.
 fn status(stale: bool, running: &str) -> String {
     format!(
