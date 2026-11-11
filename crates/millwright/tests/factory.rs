@@ -1,12 +1,13 @@
 //! `scripts/factory` end to end: the script loads the settings and hands
 //! over to `industry-millwright factory`, against stub `ssh`, `gh` and
-//! `industry-mcp`. The ssh stub runs the factory's command in a scratch home
+//! `industry-mcp`, and a fake GitHub for what the binary itself reads. The ssh stub runs the factory's command in a scratch home
 //! with a fake `tehas`, so the commands the adapter sends are the ones that
 //! run. What each read means has its own tests in `factory_read.rs`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use testing::fake_http::{Answer, Fake, Seen};
 use testing::{TestDir, write_exe};
 
 const SSH: &str = r#"#!/usr/bin/env bash
@@ -44,6 +45,7 @@ exit "${CLEAN_RC:-0}"
 "#;
 
 const GH: &str = r#"#!/usr/bin/env bash
+[ "$*" = "auth token" ] && { echo gho_not_a_real_token; exit 0; }
 printf '%s\n' "$*" >>"$STUB/gh.log"
 answer() {
   if [ -r "$STUB/gh.$1.err" ]; then cat "$STUB/gh.$1.err" >&2; exit 1; fi
@@ -93,11 +95,40 @@ case "$1" in
 esac
 "#;
 
+/// What the binary reads of GitHub itself: the merges query answered from
+/// `gh.merges.json`, or failed with `gh.merges.err`; any other query fails.
+/// Each is logged to `gh.log` as `graphql` and its variables.
+fn github(stub: &Path, a: &Seen) -> Answer {
+    let v: serde_json::Value = serde_json::from_str(&a.body).unwrap_or_default();
+    {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(stub.join("gh.log"))
+            .unwrap();
+        writeln!(f, "graphql {}", v["variables"]).unwrap();
+    }
+    let no = || Answer::new(200, r#"{"errors":[{"message":"no answer"}]}"#);
+    if !v["query"]
+        .as_str()
+        .is_some_and(|q| q.contains("merged: pullRequests"))
+        || stub.join("gh.merges.err").exists()
+    {
+        return no();
+    }
+    match std::fs::read_to_string(stub.join("gh.merges.json")) {
+        Ok(t) => Answer::new(200, t),
+        Err(_) => no(),
+    }
+}
+
 /// The disk line the df stub gives, at the default floor of 30g.
 const DISK: &str = "disk / 1024 9216 32212254720";
 
 struct F {
     dir: TestDir,
+    fake: Fake,
 }
 
 struct Out {
@@ -127,8 +158,11 @@ fn script() -> PathBuf {
 
 impl F {
     fn new() -> F {
+        let dir = TestDir::new("industry-millwright-factory");
+        let stub = dir.to_path_buf();
         let f = F {
-            dir: TestDir::new("industry-millwright-factory"),
+            fake: testing::fake_http::start_with(move |a| github(&stub, a)),
+            dir,
         };
         for d in ["home/tehas/logs", "local", "other"] {
             std::fs::create_dir_all(f.dir.join(d)).unwrap();
@@ -196,6 +230,7 @@ impl F {
             .env("HOME", self.dir.join("local"))
             .env("PATH", self.path())
             .env("STUB", &*self.dir)
+            .env("MW_GITHUB_API", &self.fake.url)
             .env("MW_FACTORY", "")
             .env("MW_FACTORY_FILE", self.dir.join("other/t1.env"))
             .current_dir(&*self.dir);
@@ -436,7 +471,12 @@ fn the_sweep_ends_with_the_merge_counts_when_the_login_is_set() {
             "health pass|free 2|waiting 1|queued 1|{DISK}|merges waiting 0|merges merged 0|merges left 0"
         )
     );
-    assert!(f.read("gh.log").contains("-f owner=o -f name=r"));
+    assert!(
+        f.read("gh.log")
+            .contains(r#"graphql {"owner":"o","name":"r"}"#),
+        "{}",
+        f.read("gh.log")
+    );
     f.put("gh.merges.err", "HTTP 502\n");
     let o = f.run(&["status", "--sweep"]);
     assert_eq!(

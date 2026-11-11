@@ -2,7 +2,9 @@
 //! `skills/millwright/scripts/test.sh` held, run as callers run it, against a
 //! stub `scripts/factory` (`MW_FACTORY_CMD`) that answers from
 //! `stub/<factory>.sweep` and `stub/<factory>.stale`, the memory in a scratch
-//! file, and a stub `gh` for a person's hold.
+//! file, and a fake GitHub for a person's hold.
+
+mod github_reach;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -10,14 +12,30 @@ use std::process::{Command, Output};
 use queue::ticket::hold_comment;
 use rusqlite::Connection;
 use serde_json::json;
+use testing::fake_http::{Answer, Fake};
 use testing::{TestDir, write_exe};
 
 fn scripts() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/millwright/scripts")
 }
 
+/// An industry's folder and the fake GitHub its runs reach, whose address
+/// is in the folder's `api`.
+struct Industry {
+    dir: TestDir,
+    _fake: Fake,
+}
+
+impl std::ops::Deref for Industry {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.dir
+    }
+}
+
 /// f1 and f2 of industry i1, f3 of i2, each with the tehas adapter.
-fn industry() -> TestDir {
+fn industry() -> Industry {
     let dir = TestDir::new("mw-industry");
     let conf = dir.join(".config/millwright");
     std::fs::create_dir_all(&conf).unwrap();
@@ -50,16 +68,24 @@ fn industry() -> TestDir {
     );
     // A person's hold: the issue from held-<n>.json, else no comment; fails
     // when `gh-fail` exists.
-    write_exe(
-        &dir.join("bin/gh"),
-        &format!(
-            "#!/bin/sh\n[ -e '{d}/gh-fail' ] && {{ echo 'GraphQL: no' >&2; exit 1; }}\n\
-             n=\nfor a; do case \"$a\" in n=*) n=${{a#n=}} ;; esac; done\n\
-             if [ -r \"{d}/held-$n.json\" ]; then cat \"{d}/held-$n.json\"; else cat '{d}/free.json'; fi\n"
-        ),
-    );
+    github_reach::gh_on_path(&dir.join("bin"));
+    let held = dir.to_path_buf();
+    let fake = testing::fake_http::start_with(move |a| {
+        if held.join("gh-fail").exists() {
+            return github_reach::graphql(None);
+        }
+        let v: serde_json::Value = serde_json::from_str(&a.body).unwrap_or_default();
+        let one = held.join(format!("held-{}.json", v["variables"]["n"]));
+        Answer::new(
+            200,
+            std::fs::read_to_string(one)
+                .or_else(|_| std::fs::read_to_string(held.join("free.json")))
+                .unwrap(),
+        )
+    });
+    std::fs::write(dir.join("api"), &fake.url).unwrap();
     std::fs::write(dir.join("free.json"), issue(&[]).to_string()).unwrap();
-    dir
+    Industry { dir, _fake: fake }
 }
 
 fn issue(comments: &[serde_json::Value]) -> serde_json::Value {
@@ -113,7 +139,11 @@ fn script(dir: &Path, name: &str, env: &[(&str, &str)], args: &[&str]) -> Output
         .env("MW_MEMORY", dir.join("m.db"))
         .env("MW_FACTORY_CMD", dir.join("stub/factory"))
         .env("MW_FACTORY", "f1")
-        .env("GIT_CEILING_DIRECTORIES", dir);
+        .env("GIT_CEILING_DIRECTORIES", dir)
+        .env(
+            "MW_GITHUB_API",
+            std::fs::read_to_string(dir.join("api")).unwrap_or_default(),
+        );
     for (k, v) in env {
         if v.is_empty() {
             c.env_remove(k);
