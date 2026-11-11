@@ -33,6 +33,7 @@ use web_kit::now;
 const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
        industry-mcp status [--json]
        industry-mcp status-sweep
+       industry-mcp refused <n> [<n> ...]
        industry-mcp history [--issue <n>]
        industry-mcp events [--after <cursor>] [--mark <file>]
        industry-mcp millwright-decisions [--repo <project>] [--issue <n>]
@@ -48,10 +49,14 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
                 of JSON. When /mcp refuses (exit 77 below), the health page
                 instead, after a first line
                 `source health-page (mcp refused: <status>)`
-  status-sweep  the lines of `factory status --sweep`: health, free,
-                waiting, queued, stopped; when /mcp refuses, the same
-                lines from the health page after that `source` line, and
-                no stopped lines: the page does not name them
+  status-sweep  the lines of `factory status --sweep` that the factory's
+                status gives: health, free, waiting, queued; when /mcp
+                refuses, the same lines from the health page after that
+                `source` line. No stopped lines: which issues are stopped
+                is read from GitHub's labels, not from the factory
+  refused       `refused <n>` for each issue named whose newest work run
+                was a start the factory refused before any step; an issue
+                whose run cannot be read has no line. At most 100 issues
   history       ended runs, one JSON object a line, oldest first
   events        the factory's events after the cursor, one a line; the
                 mark file keeps the cursor between calls
@@ -89,6 +94,9 @@ exit: 0 done, 1 failed, 64 bad argument, 69 the factory has no such tool,
       status-sweep, the health page did not answer either; for chat-send,
       the chat refused the key (401, 403), 78 a setting missing or wrong";
 
+/// The most issues `refused` asks about in one call: one request each.
+const REFUSED_MAX: usize = 100;
+
 /// The most pages of sessions read, so a server that keeps giving a `next`
 /// cannot keep the command going.
 const PAGES_MAX: usize = 100;
@@ -110,6 +118,9 @@ enum Command {
         json: bool,
     },
     StatusSweep,
+    Refused {
+        issues: Vec<u64>,
+    },
     History {
         issue: Option<u64>,
     },
@@ -220,6 +231,16 @@ fn parse(args: &[String]) -> Result<Command, String> {
         [verb] if verb == "status" => Ok(Command::Status { json: false }),
         [verb, flag] if verb == "status" && flag == "--json" => Ok(Command::Status { json: true }),
         [verb] if verb == "status-sweep" => Ok(Command::StatusSweep),
+        [verb, rest @ ..] if verb == "refused" && !rest.is_empty() => {
+            if rest.len() > REFUSED_MAX {
+                return Err(format!("refused takes at most {REFUSED_MAX} issues"));
+            }
+            let issues = rest
+                .iter()
+                .map(|n| checked_issue(n))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Command::Refused { issues })
+        }
         [verb] if verb == "history" => Ok(Command::History { issue: None }),
         [verb, flag, n] if verb == "history" && flag == "--issue" => {
             // Digits only, as the SSH path's check: no sign, no leading zero.
@@ -587,13 +608,15 @@ async fn call(client: &Client, tool: &str, args: Value) -> Result<Value, Failure
 async fn status_sweep(client: &Client) -> Result<Vec<String>, Failure> {
     let status = call(client, "factory_status", json!({})).await?;
     let status = answers::Status::read(&status).map_err(Failure::Other)?;
-    let stopped = call(client, "factory_issues", json!({"stage": "stopped"})).await?;
-    let stopped = answers::Stopped::read(&stopped).map_err(Failure::Other)?;
-    // The outcome adds a word to a stop and nothing else: a key the
-    // sessions are closed to, or a read that fails, leaves the stop
-    // as it was, which a pass reads with park-evidence anyway.
+    verbs::sweep(&status).map_err(Failure::Other)
+}
+
+/// The `refused` lines of `issues`. The word adds to a stop and nothing
+/// else: a key the sessions are closed to, or a read that fails, leaves the
+/// issue without a line, which a pass reads with park-evidence anyway.
+async fn refused_starts(client: &Client, issues: &[u64]) -> Vec<String> {
     let mut newest = std::collections::BTreeMap::new();
-    for n in stopped.numbers() {
+    for &n in issues {
         let args = json!({"issue": n, "kind": "work", "limit": 1});
         if let Ok(page) = client.call("factory_sessions", args).await
             && let Ok(page) = answers::Sessions::read(&page)
@@ -602,7 +625,7 @@ async fn status_sweep(client: &Client) -> Result<Vec<String>, Failure> {
             newest.insert(n, run);
         }
     }
-    verbs::sweep(&status, &stopped.stopped, &newest).map_err(Failure::Other)
+    verbs::refused(&newest)
 }
 
 fn print_lines(lines: &[String]) {
@@ -649,6 +672,7 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
             }
             got => print_lines(&got?),
         },
+        Command::Refused { issues } => print_lines(&refused_starts(client, &issues).await),
         Command::History { issue } => {
             // `factory_issue` would tell the story in one call, but it is a
             // tool error for an issue that never ran, and that would read as

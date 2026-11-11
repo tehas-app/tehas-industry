@@ -3,19 +3,15 @@
 
 use std::collections::BTreeMap;
 
-use factory_api::mcp::{Session, StageIssue, Status, StatusLines, status_of_health};
+use factory_api::mcp::{Session, Status, StatusLines, status_of_health};
 use serde_json::{Map, Value};
 
 /// The `factory status --sweep` lines (skills/millwright/scripts/factory)
-/// from a `factory_status` answer, the issues of `factory_issues` for the
-/// stage `stopped`, and the newest work run of each stopped issue where it
-/// was read (`factory_sessions`). A stop whose newest run was a refused
-/// start carries the word `refused`.
-pub fn sweep(
-    status: &Status,
-    stopped: &[StageIssue],
-    newest: &BTreeMap<u64, Session>,
-) -> Result<Vec<String>, String> {
+/// that a `factory_status` answer gives: health, free, waiting and queued.
+/// The `stopped` lines are not here: the adapter reads which issues are
+/// stopped from GitHub's labels, as its SSH path does, and the factory's
+/// ticket lists are not read (#826). [`refused`] adds the word to a stop.
+pub fn sweep(status: &Status) -> Result<Vec<String>, String> {
     let health = status.health()?;
     let stale = status.is_stale();
     let mut lines = vec![if stale {
@@ -40,16 +36,18 @@ pub fn sweep(
     let waiting = status.demand.waiting.unwrap_or(0);
     lines.push(format!("waiting {waiting}"));
     lines.push(format!("queued {in_line}"));
-    for issue in stopped {
-        let n = issue.number;
-        let at = issue.updated_at.as_deref().unwrap_or("-");
-        if newest.get(&n).is_some_and(|run| run.refused_start(n)) {
-            lines.push(format!("stopped {n} {at} refused"));
-        } else {
-            lines.push(format!("stopped {n} {at}"));
-        }
-    }
     Ok(lines)
+}
+
+/// `refused <n>` for each issue whose newest work run, where it was read
+/// (`factory_sessions`), was a start the factory refused before any step.
+/// An issue whose run was not read has no line: the word is all this adds.
+pub fn refused(newest: &BTreeMap<u64, Session>) -> Vec<String> {
+    newest
+        .iter()
+        .filter(|(n, run)| run.refused_start(**n))
+        .map(|(n, _)| format!("refused {n}"))
+        .collect()
 }
 
 /// The longest line `status_lines` prints, in characters.
@@ -186,12 +184,10 @@ fn one_line(text: &str) -> String {
 /// The sweep's lines from the factory's health page (`GET /health`, tehas
 /// `tehasbot health`), read when `/mcp` refused the request with `refused`,
 /// at `now`, seconds since the epoch. The first line says where they came
-/// from. The page names no stopped issues, only how many, so there are no
-/// `stopped` lines: a caller that tracks stops must not take their absence
-/// for none.
+/// from. Like [`sweep`], it has no `stopped` lines.
 pub fn health_sweep(health: &Value, now: i64, refused: u16) -> Result<Vec<String>, String> {
     let status = Status::read(&status_of_health(health, now)?)?;
     let mut lines = vec![format!("source health-page (mcp refused: {refused})")];
-    lines.extend(sweep(&status, &[], &BTreeMap::new())?);
+    lines.extend(sweep(&status)?);
     Ok(lines)
 }
