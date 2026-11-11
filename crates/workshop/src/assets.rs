@@ -34,9 +34,9 @@ pub const THEME_BEESKNEES26_CSS: &str = "/theme-beesknees26.05b6513f.css";
 /// `theme-industry.css` as the pages name it.
 pub const THEME_INDUSTRY_CSS: &str = "/theme-industry.e350442f.css";
 /// `ticket.css` as the pages name it.
-pub const TICKET_CSS: &str = "/ticket.dfb55f7d.css";
+pub const TICKET_CSS: &str = "/ticket.179cb97d.css";
 /// `ticket.js` as the pages name it.
-pub const TICKET_JS: &str = "/ticket.84343dd0.js";
+pub const TICKET_JS: &str = "/ticket.c6f0e043.js";
 
 /// Every file above, for the server.
 pub const FILES: [Asset; 12] = [
