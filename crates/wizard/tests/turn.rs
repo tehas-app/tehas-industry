@@ -1,6 +1,5 @@
 mod common;
-#[path = "../../concierge/tests/fake/mod.rs"]
-mod fake;
+use testing::fake_http as fake;
 
 use common::{Script, call, calls, memory_call, propose_call, says};
 use serde_json::json;

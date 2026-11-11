@@ -16,10 +16,8 @@ use workshop::store::Store;
 use workshop::watch::{self, Gate, NO_WATCH, Watched};
 use workshop::web::{App, Sink};
 
-#[path = "fake_github/mod.rs"]
-mod fake_github;
-#[path = "../../mcp/tests/fake/mod.rs"]
-mod fake_mcp;
+use testing::fake_github;
+use testing::fake_mcp;
 
 /// A well-formed App key for the fake GitHub API: it checks the JWT's shape,
 /// not its signature.

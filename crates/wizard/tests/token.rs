@@ -2,8 +2,7 @@
 //! and the wizard keeps it in memory until shortly before it expires. The
 //! wizard holds no App key.
 
-#[path = "../../concierge/tests/fake/mod.rs"]
-mod fake;
+use testing::fake_http as fake;
 
 use std::sync::Arc;
 

@@ -5,8 +5,7 @@
 //! The stub factories are the `fake` module's, run one per factory so two
 //! factories can answer differently without a change to that module.
 
-#[path = "fake/mod.rs"]
-mod fake;
+use testing::fake_mcp as fake;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
