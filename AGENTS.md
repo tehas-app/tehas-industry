@@ -122,3 +122,10 @@ served by names that hold a hash of their bytes, from the generated
 file is stale. Pages name a script or style by its constant
 there, never by a fixed path. The servers send those files gzip,
 compressed once, through `web_kit::gzip`.
+
+Those scripts carry JSDoc types, and TypeScript's native `tsc` 7.0.2 checks
+them (`--checkJs --noEmit`, not strict yet). `cargo xtask web` runs the check
+when that `tsc` is named in `INDUSTRY_TSC` or is on `PATH`, and so do the
+tests in `crates/xtask/tests/types.rs`; CI installs it, so a type error fails
+the run. A name one script takes from another through the window is declared
+in `crates/xtask/web/globals.d.ts` when the checker cannot see it.
