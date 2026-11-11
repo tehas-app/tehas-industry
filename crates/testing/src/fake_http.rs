@@ -1,52 +1,33 @@
-//! A fake HTTP server on 127.0.0.1 for a test: every request is kept, and
-//! each is answered by the test's own function. It speaks just enough
-//! HTTP/1.1 for one request per connection, the way a client that keeps no
-//! connection asks.
+//! A fake server on 127.0.0.1: it answers each path what the test gives it,
+//! or each request what the test's own function makes of it, and keeps every
+//! request it saw.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::collections::HashMap;
+use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 
-/// One request as the server read it.
-#[derive(Debug, Clone, Default)]
-pub struct Asked {
-    pub method: String,
-    /// The path with its query, as sent.
-    pub path: String,
-    /// The headers, each name in lower case.
-    pub headers: Vec<(String, String)>,
-    pub body: String,
-}
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::body::Incoming;
+use hyper::service::service_fn;
+use hyper::{Request, Response, StatusCode};
+use hyper_util::rt::TokioIo;
+use serde_json::Value;
 
-impl Asked {
-    /// The value of the header `name` (lower case), if it was sent.
-    pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, v)| v.as_str())
-    }
-
-    /// `METHOD path`.
-    pub fn line(&self) -> String {
-        format!("{} {}", self.method, self.path)
-    }
-}
-
-/// An answer: a status, extra headers and a body.
+#[derive(Clone)]
 pub struct Answer {
     pub status: u16,
+    pub body: String,
     pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
 }
 
 impl Answer {
     /// `status` with `body`.
-    pub fn new(status: u16, body: impl Into<Vec<u8>>) -> Answer {
+    pub fn new(status: u16, body: impl Into<String>) -> Answer {
         Answer {
             status,
-            headers: Vec::new(),
             body: body.into(),
+            headers: Vec::new(),
         }
     }
 
@@ -57,118 +38,155 @@ impl Answer {
     }
 }
 
-type Handler = dyn Fn(&Asked) -> Answer + Send + Sync;
-
-/// The server. It stops listening when the value drops.
-pub struct Server {
-    /// `http://127.0.0.1:<port>`, with no trailing `/`.
-    pub url: String,
-    asked: Arc<Mutex<Vec<Asked>>>,
-    stop: Arc<std::sync::atomic::AtomicBool>,
+/// One request the fake saw.
+#[derive(Clone, Debug)]
+pub struct Seen {
+    pub method: String,
+    pub path: String,
+    pub query: String,
+    pub headers: HashMap<String, String>,
+    pub body: String,
 }
 
-impl Server {
-    /// A server that answers each request with `answer` of it.
-    pub fn start(answer: impl Fn(&Asked) -> Answer + Send + Sync + 'static) -> Server {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("fake_http: cannot bind");
-        let url = format!(
-            "http://{}",
-            listener.local_addr().expect("fake_http: no address")
-        );
-        let asked = Arc::new(Mutex::new(Vec::new()));
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let answer: Arc<Handler> = Arc::new(answer);
-        {
-            let asked = Arc::clone(&asked);
-            let stop = Arc::clone(&stop);
-            std::thread::spawn(move || {
-                for conn in listener.incoming() {
-                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
-                        return;
-                    }
-                    let Ok(conn) = conn else { continue };
-                    let asked = Arc::clone(&asked);
-                    let answer = Arc::clone(&answer);
-                    std::thread::spawn(move || serve(conn, &asked, &*answer));
-                }
-            });
+impl Seen {
+    /// `METHOD path`, with the query when there is one.
+    pub fn line(&self) -> String {
+        if self.query.is_empty() {
+            format!("{} {}", self.method, self.path)
+        } else {
+            format!("{} {}?{}", self.method, self.path, self.query)
         }
-        Server { url, asked, stop }
     }
 
-    /// Every request so far, oldest first.
-    pub fn asked(&self) -> Vec<Asked> {
-        self.asked.lock().expect("fake_http: lock").clone()
+    /// The value of the header `name` (lower case), if it was sent.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).map(String::as_str)
+    }
+}
+
+type Handler = dyn Fn(&Seen) -> Answer + Send + Sync;
+
+#[derive(Clone)]
+pub struct Fake {
+    pub url: String,
+    seen: Arc<Mutex<Vec<Seen>>>,
+    answers: Arc<Mutex<HashMap<String, Answer>>>,
+    handler: Option<Arc<Handler>>,
+}
+
+impl Fake {
+    pub fn set(&self, path: &str, status: u16, body: &Value) {
+        self.set_raw(path, status, &body.to_string(), &[]);
     }
 
-    /// `METHOD path` of every request so far, one per line.
-    pub fn lines(&self) -> String {
-        self.asked()
+    pub fn set_raw(&self, path: &str, status: u16, body: &str, headers: &[(&str, &str)]) {
+        let headers = headers
             .iter()
-            .map(|a| format!("{}\n", a.line()))
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        self.answers.lock().unwrap().insert(
+            path.to_owned(),
+            Answer {
+                status,
+                body: body.to_owned(),
+                headers,
+            },
+        );
+    }
+
+    pub fn seen(&self) -> Vec<Seen> {
+        self.seen.lock().unwrap().clone()
+    }
+
+    pub fn asked(&self, path: &str) -> usize {
+        self.seen().iter().filter(|s| s.path == path).count()
+    }
+
+    /// [`Seen::line`] of every request so far, one per line.
+    pub fn lines(&self) -> String {
+        self.seen()
+            .iter()
+            .map(|s| format!("{}\n", s.line()))
             .collect()
     }
 }
 
-impl Drop for Server {
-    fn drop(&mut self) {
-        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        // Wakes the accepting thread so it sees the stop.
-        if let Some(addr) = self.url.strip_prefix("http://") {
-            let _ = TcpStream::connect(addr);
-        }
-    }
+/// A fake that answers from the table [`Fake::set`] fills.
+pub fn start() -> Fake {
+    serve(None)
 }
 
-fn serve(conn: TcpStream, asked: &Mutex<Vec<Asked>>, answer: &Handler) {
-    let Ok(read) = conn.try_clone() else { return };
-    let mut r = BufReader::new(read);
-    let mut line = String::new();
-    if r.read_line(&mut line).unwrap_or(0) == 0 {
-        return;
-    }
-    let mut parts = line.split_whitespace();
-    let mut a = Asked {
-        method: parts.next().unwrap_or_default().to_owned(),
-        path: parts.next().unwrap_or_default().to_owned(),
-        ..Asked::default()
+/// A fake that answers each request with `answer` of it, for a test whose
+/// answers depend on the request or on what came before.
+pub fn start_with(answer: impl Fn(&Seen) -> Answer + Send + Sync + 'static) -> Fake {
+    serve(Some(Arc::new(answer)))
+}
+
+fn serve(handler: Option<Arc<Handler>>) -> Fake {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let fake = Fake {
+        url: format!("http://127.0.0.1:{port}"),
+        seen: Arc::new(Mutex::new(Vec::new())),
+        answers: Arc::new(Mutex::new(HashMap::new())),
+        handler,
     };
-    let mut length = 0usize;
-    loop {
-        let mut h = String::new();
-        if r.read_line(&mut h).unwrap_or(0) == 0 {
-            break;
-        }
-        let h = h.trim_end();
-        if h.is_empty() {
-            break;
-        }
-        if let Some((n, v)) = h.split_once(':') {
-            let (n, v) = (n.trim().to_ascii_lowercase(), v.trim().to_owned());
-            if n == "content-length" {
-                length = v.parse().unwrap_or(0);
+    let shared = fake.clone();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let fake = shared.clone();
+                tokio::spawn(async move {
+                    let service = service_fn(move |req: Request<Incoming>| {
+                        let fake = fake.clone();
+                        async move { Ok::<_, Infallible>(answer(&fake, req).await) }
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                });
             }
-            a.headers.push((n, v));
-        }
+        });
+    });
+    fake
+}
+
+async fn answer(fake: &Fake, req: Request<Incoming>) -> Response<Full<Bytes>> {
+    let (parts, body) = req.into_parts();
+    let path = parts.uri.path().to_owned();
+    let body = body.collect().await.unwrap().to_bytes();
+    let seen = Seen {
+        method: parts.method.to_string(),
+        path: path.clone(),
+        query: parts.uri.query().unwrap_or("").to_owned(),
+        headers: parts
+            .headers
+            .iter()
+            .map(|(k, v)| (k.as_str().to_owned(), v.to_str().unwrap_or("").to_owned()))
+            .collect(),
+        body: String::from_utf8_lossy(&body).into_owned(),
+    };
+    fake.seen.lock().unwrap().push(seen.clone());
+    let got = match &fake.handler {
+        Some(h) => Some(h(&seen)),
+        None => fake.answers.lock().unwrap().get(&path).cloned(),
+    };
+    let Some(a) = got else {
+        return Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(Full::new(Bytes::new()))
+            .unwrap();
+    };
+    let mut res = Response::builder().status(StatusCode::from_u16(a.status).unwrap());
+    for (k, v) in &a.headers {
+        res = res.header(k, v);
     }
-    let mut body = vec![0u8; length];
-    if r.read_exact(&mut body).is_err() {
-        return;
-    }
-    a.body = String::from_utf8_lossy(&body).into_owned();
-    asked.lock().expect("fake_http: lock").push(a.clone());
-    let out = answer(&a);
-    let mut w = conn;
-    let mut head = format!(
-        "HTTP/1.1 {} Fake\r\ncontent-length: {}\r\nconnection: close\r\n",
-        out.status,
-        out.body.len()
-    );
-    for (n, v) in &out.headers {
-        head.push_str(&format!("{n}: {v}\r\n"));
-    }
-    head.push_str("\r\n");
-    let _ = w.write_all(head.as_bytes());
-    let _ = w.write_all(&out.body);
-    let _ = w.flush();
+    res.body(Full::new(Bytes::from(a.body))).unwrap()
 }

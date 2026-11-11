@@ -5,8 +5,7 @@
 use github_client::{Client, split_repo};
 use serde_json::json;
 
-#[path = "../../workshop/tests/fake_github/mod.rs"]
-mod fake_github;
+use testing::fake_github;
 
 const PEM: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
 

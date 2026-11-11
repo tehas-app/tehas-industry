@@ -1,6 +1,8 @@
 //! What the crates' tests share: the helper that writes a script and then
-//! runs it, a scratch directory that removes itself, a free port and a fake
-//! HTTP server.
+//! runs it, a scratch directory that removes itself, and a free port. With
+//! the `fakes` feature, the fake servers too: GitHub, a factory's MCP server
+//! and a plain server that answers each path what the test gives it. One of
+//! each, so a test of any crate stands GitHub in the same way.
 //!
 //! A test that writes an executable and runs it at once can fail with
 //! `ETXTBSY` (`Text file busy`). Cargo runs a crate's tests as threads of one
@@ -12,7 +14,12 @@
 //! Here the file is only ever open for writing inside the `install` child, so
 //! no fork of the test process can hold it.
 
+#[cfg(feature = "fakes")]
+pub mod fake_github;
+#[cfg(feature = "fakes")]
 pub mod fake_http;
+#[cfg(feature = "fakes")]
+pub mod fake_mcp;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

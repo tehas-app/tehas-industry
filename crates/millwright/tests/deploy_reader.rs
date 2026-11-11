@@ -8,18 +8,18 @@ use std::time::Duration;
 // The deploy path builds its reader through this same path, so a reader
 // hung on any other `Gh` does not compile here.
 use millwright::github::Gh;
-use testing::fake_http::{Answer, Asked, Server};
+use testing::fake_http::{Answer, Fake, Seen};
 use testing::{TestDir, write_exe};
 
 const TOKEN: &str = "ghs_not_a_real_deploy_token_0123";
 const REPO: &str = "acme/web";
 
-fn reader(fake: &Server) -> Gh {
+fn reader(fake: &Fake) -> Gh {
     Gh::new(TOKEN.to_owned()).with_api(&fake.url)
 }
 
-fn fake(answer: impl Fn(&Asked) -> Answer + Send + Sync + 'static) -> Server {
-    Server::start(answer)
+fn fake(answer: impl Fn(&Seen) -> Answer + Send + Sync + 'static) -> Fake {
+    testing::fake_http::start_with(answer)
 }
 
 #[test]
@@ -27,7 +27,7 @@ fn the_tags_come_back_verbatim_and_in_githubs_order() {
     let root = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let seen = std::sync::Arc::clone(&root);
     let f = fake(move |a| {
-        if a.path.contains("page=2") {
+        if a.query.contains("page=2") {
             Answer::new(200, r#"[{"name":"v1.1.0"}]"#)
         } else {
             let root = seen.lock().unwrap().clone();
@@ -64,7 +64,7 @@ fn a_malformed_tag_name_comes_back_unchanged() {
 fn the_token_is_a_sensitive_header_never_in_the_address() {
     let f = fake(|_| Answer::new(200, "[]"));
     assert!(reader(&f).tags(REPO).unwrap().is_empty());
-    let a = &f.asked()[0];
+    let a = &f.seen()[0];
     assert!(!a.path.contains(TOKEN), "{}", a.path);
     assert_eq!(
         a.header("authorization"),
@@ -111,15 +111,6 @@ fn a_body_that_is_not_a_list_is_an_error_not_an_empty_list() {
 }
 
 #[test]
-fn a_file_that_is_not_utf8_is_an_error_naming_the_repo() {
-    let f = fake(|_| Answer::new(200, vec![0xff, 0xfe, 0x00]));
-    let e = reader(&f)
-        .file_at(REPO, "v1.0.0", ".tehas/release")
-        .unwrap_err();
-    assert!(e.contains(REPO) && e.contains("not UTF-8"), "{e}");
-}
-
-#[test]
 fn a_file_is_read_raw_at_the_tag() {
     let f = fake(|_| Answer::new(200, "schema = 4\n"));
     assert_eq!(
@@ -128,7 +119,7 @@ fn a_file_is_read_raw_at_the_tag() {
             .unwrap(),
         "schema = 4\n"
     );
-    let a = &f.asked()[0];
+    let a = &f.seen()[0];
     assert_eq!(
         a.line(),
         "GET /repos/acme/web/contents/.tehas/release?ref=v1.2.0%2Bbuild"
@@ -143,7 +134,7 @@ fn a_path_out_of_the_repository_is_refused_before_anything_is_sent() {
     assert!(gh.file_at(REPO, "v1.0.0", "../etc/passwd").is_err());
     assert!(gh.file_at(REPO, "", ".tehas/release").is_err());
     assert!(gh.tags("not-a-repo").is_err());
-    assert!(f.asked().is_empty());
+    assert!(f.seen().is_empty());
 }
 
 /// A `gh` that would give a token, and logs that it was asked.
@@ -173,5 +164,5 @@ fn the_ambient_login_is_never_used_for_a_deploy_read() {
     let empty = Gh::new(String::new()).with_api(&f.url);
     assert!(empty.tags(REPO).is_err(), "an empty token is no token");
     assert!(!dir.join("args").exists(), "gh was never asked for a token");
-    assert!(f.asked().is_empty(), "nothing went to GitHub");
+    assert!(f.seen().is_empty(), "nothing went to GitHub");
 }

@@ -10,7 +10,7 @@ use millwright::approvals::{
 };
 use serde_json::{Value, json};
 use testing::TestDir;
-use testing::fake_http::Server;
+use testing::fake_http::Fake;
 
 fn w(number: u64) -> Waiting {
     Waiting {
@@ -178,7 +178,7 @@ fn github_s_answer_reads_in_queue_order_and_a_missing_issue_is_an_error() {
 
 struct Stub {
     dir: TestDir,
-    fake: Server,
+    fake: Fake,
 }
 
 impl std::ops::Deref for Stub {

@@ -11,7 +11,7 @@ use std::process::{Command, Output};
 use millwright::file_issue::{self, Settings, Verb};
 use serde_json::{Value, json};
 use testing::TestDir;
-use testing::fake_http::{Answer, Asked, Server};
+use testing::fake_http::{Answer, Fake, Seen};
 
 const BIN: &str = env!("CARGO_BIN_EXE_industry-millwright");
 
@@ -24,7 +24,7 @@ fn script() -> PathBuf {
 /// answers a search from `open`, keeps the body of a new issue in
 /// `body.out`, answers `GET /repos/...` from `repo.json` and fails every
 /// request while `fail` is there.
-fn github(d: &Path, a: &Asked) -> Answer {
+fn github(d: &Path, a: &Seen) -> Answer {
     let body: Value = serde_json::from_str(&a.body).unwrap_or_default();
     let line = match body["variables"]["q"].as_str() {
         Some(q) => format!("search {q}"),
@@ -95,7 +95,7 @@ const WAYS: [Way; 2] = [Way::Script, Way::Binary];
 
 struct Rig {
     dir: TestDir,
-    fake: Server,
+    fake: Fake,
     way: Way,
     settings: Vec<(&'static str, String)>,
 }
@@ -105,7 +105,7 @@ impl Rig {
         let dir = TestDir::new("millwright-file-issue");
         fake_github::gh_on_path(&dir.join("stub"));
         let stub = dir.join("stub");
-        let fake = Server::start(move |a| github(&stub, a));
+        let fake = testing::fake_http::start_with(move |a| github(&stub, a));
         std::fs::write(dir.join("body.md"), "a finding\n").unwrap();
         let settings = vec![
             ("MW_INDUSTRY", "i1".to_owned()),

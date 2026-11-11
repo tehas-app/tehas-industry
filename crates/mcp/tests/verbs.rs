@@ -1,7 +1,7 @@
 //! The adapter's verbs over MCP: `status-sweep`, `history` and `events`,
 //! run as the command against the fake server.
 
-mod fake;
+use testing::fake_mcp as fake;
 
 use std::path::Path;
 use std::process::{Command, Output};

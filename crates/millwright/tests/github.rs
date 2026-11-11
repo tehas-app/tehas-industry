@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use millwright::file_issue::Tracker as _;
 use millwright::github::{Gh, GitHub, TrackerGh, api_root};
 use millwright::release::Tracker as _;
-use testing::fake_http::{Answer, Server};
+use testing::fake_http::Answer;
 use testing::{TestDir, write_exe};
 
 const BOUND: Duration = Duration::from_secs(1);
@@ -105,7 +105,8 @@ fn a_failed_gh_keeps_its_exit_status_and_the_cause_line() {
 #[test]
 fn the_ambient_token_is_asked_once_and_sent_as_a_bearer() {
     let dir = TestDir::new("millwright-github-bearer");
-    let fake = Server::start(|_| Answer::new(200, r#"{"login":"tehas-bot[bot]"}"#));
+    let fake =
+        testing::fake_http::start_with(|_| Answer::new(200, r#"{"login":"tehas-bot[bot]"}"#));
     let gh = logged_in(&dir).with_api(&fake.url);
     assert_eq!(gh.login().unwrap(), "tehas-bot");
     assert_eq!(gh.login().unwrap(), "tehas-bot");
@@ -114,7 +115,7 @@ fn the_ambient_token_is_asked_once_and_sent_as_a_bearer() {
         "auth token\n",
         "gh is asked for the token once, and only for it"
     );
-    let asked = fake.asked();
+    let asked = fake.seen();
     assert_eq!(asked.len(), 2);
     assert_eq!(asked[0].line(), "GET /user");
     assert_eq!(
@@ -126,7 +127,7 @@ fn the_ambient_token_is_asked_once_and_sent_as_a_bearer() {
 
 #[test]
 fn a_refused_request_names_the_status_the_path_and_githubs_message() {
-    let fake = Server::start(|_| {
+    let fake = testing::fake_http::start_with(|_| {
         Answer::new(
             403,
             r#"{"message":"API rate limit exceeded for installation ID 1."}"#,
@@ -159,8 +160,8 @@ fn a_list_is_read_through_every_next_link_on_the_same_root() {
     // The fake knows its own address only once it listens.
     let root = Arc::new(Mutex::new(String::new()));
     let seen = Arc::clone(&root);
-    let fake = Server::start(move |a| {
-        if a.path.contains("page=2") {
+    let fake = testing::fake_http::start_with(move |a| {
+        if a.query.contains("page=2") {
             Answer::new(200, r#"[{"number":3}]"#)
         } else {
             let root = seen.lock().unwrap().clone();
@@ -173,12 +174,12 @@ fn a_list_is_read_through_every_next_link_on_the_same_root() {
     root.lock().unwrap().clone_from(&fake.url);
     let gh = Gh::new(TOKEN.to_owned()).with_api(&fake.url);
     assert_eq!(gh.parked("acme/acme-web").unwrap(), [1, 3]);
-    assert_eq!(fake.asked().len(), 2);
+    assert_eq!(fake.seen().len(), 2);
 }
 
 #[test]
 fn a_next_link_to_another_host_is_not_followed() {
-    let fake = Server::start(|_| {
+    let fake = testing::fake_http::start_with(|_| {
         Answer::new(200, "[]").with_header(
             "link",
             "<https://elsewhere.invalid/repos/acme/acme-web/issues?page=2>; rel=\"next\"",
@@ -187,12 +188,12 @@ fn a_next_link_to_another_host_is_not_followed() {
     let gh = Gh::new(TOKEN.to_owned()).with_api(&fake.url);
     let e = gh.parked("acme/acme-web").unwrap_err();
     assert!(e.contains("another host"), "{e}");
-    assert_eq!(fake.asked().len(), 1);
+    assert_eq!(fake.seen().len(), 1);
 }
 
 #[test]
 fn graphql_sends_the_variables_and_an_error_answer_is_an_error() {
-    let fake = Server::start(|_| {
+    let fake = testing::fake_http::start_with(|_| {
         Answer::new(
             200,
             r#"{"errors":[{"message":"Could not resolve to an Issue"}]}"#,
@@ -201,7 +202,7 @@ fn graphql_sends_the_variables_and_an_error_answer_is_an_error() {
     let gh = Gh::new(TOKEN.to_owned()).with_api(&fake.url);
     let e = gh.issue("acme/acme-web", 7).unwrap_err();
     assert_eq!(e, "GraphQL: Could not resolve to an Issue");
-    let asked = &fake.asked()[0];
+    let asked = &fake.seen()[0];
     assert_eq!(asked.line(), "POST /graphql");
     let body: serde_json::Value = serde_json::from_str(&asked.body).unwrap();
     assert_eq!(
@@ -212,7 +213,7 @@ fn graphql_sends_the_variables_and_an_error_answer_is_an_error() {
 
 #[test]
 fn writes_go_to_the_rest_endpoints() {
-    let fake = Server::start(|a| match a.line().as_str() {
+    let fake = testing::fake_http::start_with(|a| match a.line().as_str() {
         "POST /repos/acme/acme-web/labels" => Answer::new(422, r#"{"message":"already_exists"}"#),
         "POST /repos/acme/acme-web/issues" => Answer::new(
             201,
@@ -237,14 +238,14 @@ fn writes_go_to_the_rest_endpoints() {
          PATCH /repos/acme/acme-web/labels/area%3A%20x\n\
          POST /repos/acme/acme-web/issues\n"
     );
-    let asked = fake.asked();
+    let asked = fake.seen();
     assert_eq!(asked[0].body, r#"{"body":"a body"}"#);
     assert_eq!(asked[1].body, r#"{"labels":["tehas:ready"]}"#);
 }
 
 #[test]
 fn the_tracker_reads_releases_through_rest_and_merges_through_search() {
-    let fake = Server::start(|a| match a.line().as_str() {
+    let fake = testing::fake_http::start_with(|a| match a.line().as_str() {
         "GET /repos/acme/acme-web/releases?per_page=20" => Answer::new(
             200,
             r#"[{"tag_name":"v2.0.0-rc.1","prerelease":true},{"tag_name":"v1.9.0","draft":true},{"tag_name":"v1.8.0"}]"#,
@@ -268,7 +269,7 @@ fn the_tracker_reads_releases_through_rest_and_merges_through_search() {
     let merged = t.merged_since("2026-11-01T00:00:00Z").unwrap();
     assert_eq!(merged.len(), 1);
     assert_eq!((merged[0].number, merged[0].closes.clone()), (4, vec![2]));
-    let search = &fake.asked()[3];
+    let search = &fake.seen()[3];
     let body: serde_json::Value = serde_json::from_str(&search.body).unwrap();
     assert_eq!(
         body["variables"]["q"],

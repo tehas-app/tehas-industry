@@ -61,8 +61,8 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// A label written as its own string literal outside `ticket.rs` is a
 /// second place to change when tehas renames it. `epic` is left out: it is
-/// a plain word and a JSON key as well. Tests may spell labels out, since
-/// they check what tehas writes.
+/// a plain word and a JSON key as well. Tests, and the `testing` crate's
+/// helpers, may spell labels out, since they check what tehas writes.
 #[test]
 fn no_source_spells_a_label_out() {
     let ticket = root()
@@ -71,7 +71,12 @@ fn no_source_spells_a_label_out() {
         .unwrap();
     let mut files = Vec::new();
     for c in fs::read_dir(root().join("crates")).unwrap() {
-        let src = c.unwrap().path().join("src");
+        let c = c.unwrap().path();
+        // The tests' own helpers, whose fake GitHub answers as tehas labels.
+        if c.ends_with("testing") {
+            continue;
+        }
+        let src = c.join("src");
         if src.is_dir() {
             sources(&src, &mut files);
         }

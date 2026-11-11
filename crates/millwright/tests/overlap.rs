@@ -9,7 +9,7 @@ use millwright::github::{LINE_MAX, line_query};
 use millwright::overlap::{Found, Kind, Line, Pull, Running, meets, overlap, paths, shared};
 use serde_json::{Value, json};
 use testing::TestDir;
-use testing::fake_http::Server;
+use testing::fake_http::Fake;
 
 fn v(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_owned()).collect()
@@ -178,7 +178,7 @@ fn the_issue_itself_and_a_body_without_paths_overlap_nothing() {
 
 struct Stub {
     dir: TestDir,
-    fake: Server,
+    fake: Fake,
 }
 
 fn stub(name: &str, answer: Option<&Value>) -> Stub {
@@ -361,7 +361,7 @@ fn bad_arguments_exit_64() {
         assert_eq!(out.status.code(), Some(64), "{args:?}: {out:?}");
     }
     assert!(
-        d.fake.asked().is_empty(),
+        d.fake.seen().is_empty(),
         "GitHub was asked on a bad argument"
     );
 }

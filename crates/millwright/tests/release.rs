@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::{Value, json};
-use testing::fake_http::{Answer, Asked, Server};
+use testing::fake_http::{Answer, Fake, Seen};
 use testing::{TestDir, write_exe};
 
 const PART: &str = r#"{"data":{"repository":{"issueOrPullRequest":{"__typename":"Issue","state":"OPEN","title":"t","labels":{"nodes":[]},"closedByPullRequestsReferences":{"nodes":[]},"subIssues":{"nodes":[]}}}}}"#;
@@ -18,7 +18,7 @@ const PART: &str = r#"{"data":{"repository":{"issueOrPullRequest":{"__typename":
 /// What the fake GitHub answers, its state in the files of `rel`. Each
 /// request is logged to `gh.log` as `METHOD path`, and a search with its
 /// query too.
-fn github(rel: &Path, a: &Asked) -> Answer {
+fn github(rel: &Path, a: &Seen) -> Answer {
     let log = |line: String| {
         use std::io::Write;
         let mut f = std::fs::OpenOptions::new()
@@ -72,7 +72,7 @@ fn github(rel: &Path, a: &Asked) -> Answer {
                 .to_string(),
         );
     }
-    if a.path.starts_with("/repos/o/r/releases?") {
+    if a.path == "/repos/o/r/releases" {
         return Answer::new(
             200,
             r#"[{"tag_name":"v1.3.0-rc.1","prerelease":true},{"tag_name":"v1.2.0","prerelease":false}]"#,
@@ -86,7 +86,7 @@ fn github(rel: &Path, a: &Asked) -> Answer {
 
 struct Skill {
     dir: TestDir,
-    fake: Server,
+    fake: Fake,
 }
 
 impl Skill {
@@ -105,7 +105,7 @@ impl Skill {
         fake_github::gh_on_path(&dir.join("bin"));
         std::fs::create_dir_all(dir.join("rel")).unwrap();
         let rel = dir.join("rel");
-        let fake = Server::start(move |a| github(&rel, a));
+        let fake = testing::fake_http::start_with(move |a| github(&rel, a));
         let conf = dir.join("home/.config/millwright");
         std::fs::create_dir_all(&conf).unwrap();
         std::fs::write(

@@ -12,7 +12,7 @@ use std::process::{Command, Output};
 use queue::ticket::hold_comment;
 use rusqlite::Connection;
 use serde_json::json;
-use testing::fake_http::{Answer, Server};
+use testing::fake_http::{Answer, Fake};
 use testing::{TestDir, write_exe};
 
 fn scripts() -> PathBuf {
@@ -23,7 +23,7 @@ fn scripts() -> PathBuf {
 /// is in the folder's `api`.
 struct Industry {
     dir: TestDir,
-    _fake: Server,
+    _fake: Fake,
 }
 
 impl std::ops::Deref for Industry {
@@ -70,7 +70,7 @@ fn industry() -> Industry {
     // when `gh-fail` exists.
     fake_github::gh_on_path(&dir.join("bin"));
     let held = dir.to_path_buf();
-    let fake = Server::start(move |a| {
+    let fake = testing::fake_http::start_with(move |a| {
         if held.join("gh-fail").exists() {
             return fake_github::graphql(None);
         }
