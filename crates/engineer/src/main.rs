@@ -318,7 +318,7 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
 }
 
 fn github_app_check(app_id: u64, pem: &str) -> Result<(), String> {
-    github_app::jwt(app_id, pem, github_app::now()).map(|_| ())
+    github_app::jwt(app_id, pem, u64::try_from(now()).unwrap_or(0)).map(|_| ())
 }
 
 /// The two models through industry's gateway, under the engineer's key.

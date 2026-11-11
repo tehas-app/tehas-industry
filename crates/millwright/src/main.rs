@@ -487,10 +487,7 @@ fn stuck_verb(f: &Factory) -> ExitCode {
         Ok(p) => p,
         Err(why) => return not_read(&f.repo, "stuck", &why),
     };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let now = i64::try_from(now).unwrap_or(i64::MAX);
+    let now = now();
     for line in pulls::stuck(&found, &f.login, now, |p| gh.checks(&f.repo, &p.head_sha)) {
         println!("{line}");
     }
