@@ -1,13 +1,17 @@
 //! `cargo xtask tehas pull <tag> [--key <file>]` takes the factory's files at
 //! that tehas release into `vendor/tehas/`. `cargo xtask tehas check` pulls
 //! the tag the folder names again and fails when any file differs.
+//! `cargo xtask web` writes the workshop's `assets.rs`, naming each script
+//! and style by a hash of its bytes; `cargo xtask web check` fails when that
+//! file is not the one it would write.
 
 use std::process::ExitCode;
 
 use xtask::{KEY, MANIFEST, VENDOR, check_folder, differences, pull, root, write};
 
 const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
-       cargo xtask tehas check";
+       cargo xtask tehas check
+       cargo xtask web [check]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -16,6 +20,8 @@ fn main() -> ExitCode {
         ["tehas", "pull", tag] => pull_to_vendor(tag, None),
         ["tehas", "pull", tag, "--key", key] => pull_to_vendor(tag, Some(key)),
         ["tehas", "check"] => check(),
+        ["web"] => web(false),
+        ["web", "check"] => web(true),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -78,4 +84,25 @@ fn check() -> Result<(), String> {
             diff.join("\n")
         ))
     }
+}
+
+/// Writes the workshop's `assets.rs`, or with `check` only compares it.
+fn web(check: bool) -> Result<(), String> {
+    let root = root();
+    let want = xtask::web::workshop(&root)?;
+    let path = root.join(xtask::web::WORKSHOP_GENERATED);
+    let have = std::fs::read_to_string(&path).unwrap_or_default();
+    if have == want {
+        println!("{} is current", xtask::web::WORKSHOP_GENERATED);
+        return Ok(());
+    }
+    if check {
+        return Err(format!(
+            "{} is stale: run cargo xtask web",
+            xtask::web::WORKSHOP_GENERATED
+        ));
+    }
+    std::fs::write(&path, want).map_err(|e| format!("{}: {e}", path.display()))?;
+    println!("wrote {}", xtask::web::WORKSHOP_GENERATED);
+    Ok(())
 }
