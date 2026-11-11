@@ -108,7 +108,7 @@ function view(line, repo) {
   }
 }
 
-// A press on its way: the button greys out and turns (theme.css), and a
+// A press on its way: the button greys out and turns (theme-industry.css), and a
 // second press does nothing until the answer is back. Off, the caller
 // says whether the button may be pressed again.
 function busy(button, on) {

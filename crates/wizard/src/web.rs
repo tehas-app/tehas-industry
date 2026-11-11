@@ -143,14 +143,6 @@ struct Page<'a> {
     tickets: &'a str,
     issue: &'a str,
 }
-const SCRIPT: &str = include_str!("../assets/wizard.js");
-/// The stream reader the ticket page shares, kept with the workshop's assets
-/// so there is one copy.
-const STREAM: &str = include_str!("../../workshop/assets/stream.js");
-/// The helpers every page script shares, kept with the workshop's assets too.
-const KIT: &str = include_str!("../../workshop/assets/kit.js");
-const STYLE: &str = include_str!("../assets/wizard.css");
-
 /// Where the page links an open issue the wizard offers to go to instead,
 /// with `{n}` for its number: the ticket page on the factory's own site
 /// (spec `docs/specs/2026-11-08-host-bridge.md`), as the workshop's pages
@@ -191,7 +183,7 @@ fn page(factory: &str, site: &Site, landing: &str) -> Response<Out> {
     };
     let csp = format!(
         "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
-         connect-src 'self'; base-uri 'none'; form-action 'none'; {frames}frame-ancestors {ancestors}"
+         font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; {frames}frame-ancestors {ancestors}"
     );
     let page = Page {
         factory,
@@ -210,14 +202,35 @@ fn page(factory: &str, site: &Site, landing: &str) -> Response<Out> {
     r
 }
 
-/// The page's script or styles. Asked again each time, so a new release
-/// is taken at once; `full` already sends nosniff.
-fn asset(kind: &'static str, body: &'static str) -> Response<Out> {
-    let mut r = full(StatusCode::OK, kind, body);
+/// The page's scripts and styles ([`crate::assets`]), whose names hold a
+/// hash of their bytes, and the theme's fonts. A new release names a changed
+/// script or style anew, so a browser may keep each for good; `full` already
+/// sends nosniff. The theme is the pinned tehas release's
+/// ([`web_kit::theme`]); its font paths are rewritten here to `/assets/`,
+/// and its name follows the source bytes, as the rewrite is fixed in the
+/// binary.
+fn asset(path: &str) -> Option<Response<Out>> {
+    static THEME: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| web_kit::theme::theme_at("/assets/"));
+    let (kind, bytes, cache) = if path == crate::assets::THEME_BEESKNEES26_CSS {
+        let css = "text/css; charset=utf-8";
+        (css, Bytes::from(THEME.as_str()), HASHED_CACHE)
+    } else if let Some(a) = crate::assets::FILES.iter().find(|a| a.path == path) {
+        (a.kind, Bytes::from_static(a.bytes), HASHED_CACHE)
+    } else {
+        let (kind, bytes) = web_kit::theme::font_file(path.strip_prefix("/assets/")?)?;
+        (kind, Bytes::from_static(bytes), FONT_CACHE)
+    };
+    let mut r = full(StatusCode::OK, kind, bytes);
     r.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    r
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    Some(r)
 }
+
+/// A file named by the hash of its bytes never changes.
+const HASHED_CACHE: &str = "public, max-age=31536000, immutable";
+/// The fonts keep their names across releases.
+const FONT_CACHE: &str = "max-age=3600";
 
 /// Lines of JSON as they come, for a `fetch` stream.
 struct Lines(mpsc::Receiver<Bytes>);
@@ -423,18 +436,8 @@ impl<M: Model + 'static> App<M> {
                 Some(site) => page(factory, site, self.workshop.landing()),
                 None => error(StatusCode::NOT_FOUND, "There is no wizard here."),
             },
-            ["assets", "wizard.js"] if method == Method::GET => {
-                asset("text/javascript; charset=utf-8", SCRIPT)
-            }
-            ["assets", "kit.js"] if method == Method::GET => {
-                asset("text/javascript; charset=utf-8", KIT)
-            }
-            ["assets", "stream.js"] if method == Method::GET => {
-                asset("text/javascript; charset=utf-8", STREAM)
-            }
-            ["assets", "wizard.css"] if method == Method::GET => {
-                asset("text/css; charset=utf-8", STYLE)
-            }
+            ["assets", _] if method == Method::GET => asset(&path)
+                .unwrap_or_else(|| error(StatusCode::NOT_FOUND, "There is no such page.")),
             ["api", factory, rest @ ..] => {
                 let Some(site) = self.sites.get(*factory) else {
                     return error(StatusCode::NOT_FOUND, "There is no wizard here.");

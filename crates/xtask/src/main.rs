@@ -1,13 +1,17 @@
 //! `cargo xtask tehas pull <tag> [--key <file>]` takes the factory's files at
 //! that tehas release into `vendor/tehas/`. `cargo xtask tehas check` pulls
 //! the tag the folder names again and fails when any file differs.
+//! `cargo xtask web` writes the `assets.rs` of the workshop, the wizard and
+//! the concierge, naming each script and style by a hash of its bytes;
+//! `cargo xtask web check` fails when one is not the one it would write.
 
 use std::process::ExitCode;
 
 use xtask::{KEY, MANIFEST, VENDOR, check_folder, differences, pull, root, write};
 
 const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
-       cargo xtask tehas check";
+       cargo xtask tehas check
+       cargo xtask web [check]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -16,6 +20,8 @@ fn main() -> ExitCode {
         ["tehas", "pull", tag] => pull_to_vendor(tag, None),
         ["tehas", "pull", tag, "--key", key] => pull_to_vendor(tag, Some(key)),
         ["tehas", "check"] => check(),
+        ["web"] => web(false),
+        ["web", "check"] => web(true),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -77,5 +83,29 @@ fn check() -> Result<(), String> {
             have.tag,
             diff.join("\n")
         ))
+    }
+}
+
+/// Writes each crate's `assets.rs`, or with `check` only compares them.
+fn web(check: bool) -> Result<(), String> {
+    let root = root();
+    let mut stale = Vec::new();
+    for target in &xtask::web::TARGETS {
+        let want = xtask::web::text(&root, target)?;
+        let path = root.join(target.generated);
+        let have = std::fs::read_to_string(&path).unwrap_or_default();
+        if have == want {
+            println!("{} is current", target.generated);
+        } else if check {
+            stale.push(target.generated);
+        } else {
+            std::fs::write(&path, want).map_err(|e| format!("{}: {e}", path.display()))?;
+            println!("wrote {}", target.generated);
+        }
+    }
+    if stale.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{} stale: run cargo xtask web", stale.join(", ")))
     }
 }
