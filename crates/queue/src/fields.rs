@@ -1,26 +1,24 @@
 //! GitHub's own fields on a managed factory's tickets (spec
 //! `docs/specs/2026-11-05-ticket-state.md`, "GitHub's own fields"): the
-//! issue type, the Priority field and "blocked by" links.
+//! issue type and "blocked by" links.
+//!
+//! No Priority field: the order reaches the factory by one signal,
+//! `tehas:next` (spec `docs/specs/2026-10-29-millwright-chat.md`, "How the
+//! factory follows it"). A second one would let the factory order the queue
+//! again (#822).
 //!
 //! Not the assignee: GitHub takes no App's bot account as one (its
 //! assignable check answers 404 for `tehas-app-bot[bot]`), and the owner
 //! chose to assign nobody (#430).
 //!
 //! Pure (AGENTS.md rule 4): the caller (the workshop's `fields`) reads the issue,
-//! the organisation's issue types and the Priority field's options, and
-//! writes the changes as the App. Labels stay tehas's; nothing here changes
+//! the organisation's issue types, and writes the changes as the App. Labels stay tehas's; nothing here changes
 //! one.
 
-/// Where the ticket stands: what the factory, the queue and the epic say of
-/// it.
+/// Where the ticket stands: what the queue and the epic say of it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Place {
     pub is_epic: bool,
-    pub urgent: bool,
-    /// It carries `tehas:next`.
-    pub next: bool,
-    /// It is in the queue's order at all.
-    pub in_order: bool,
     /// The open tickets it waits on: earlier parts of its epic and those it
     /// is marked blocked on.
     pub waits_on: Vec<u64>,
@@ -32,9 +30,6 @@ pub struct Fields {
     pub issue_type: Option<String>,
     /// The type was last set by a person, not by the App.
     pub type_by_person: bool,
-    pub priority: Option<String>,
-    /// The Priority was last set by a person, not by the App.
-    pub priority_by_person: bool,
     pub blocked_by: Vec<u64>,
 }
 
@@ -43,15 +38,12 @@ pub struct Fields {
 pub struct Options {
     /// The issue types the organisation defines.
     pub types: Vec<String>,
-    /// The Priority field's options, or `None` when there is no such field.
-    pub priorities: Option<Vec<String>>,
 }
 
 /// What to write. Empty when the ticket is as it should be.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Changes {
     pub issue_type: Option<String>,
-    pub priority: Option<String>,
     pub add_blocked_by: Vec<u64>,
 }
 
@@ -62,9 +54,8 @@ impl Changes {
 }
 
 /// The changes that put `now` in step with the ticket. A person's own
-/// choices stand: a type or priority they set, the "blocked by" links they
-/// made. A type or priority option the organisation
-/// lacks is left alone, not guessed (AGENTS.md rule 2).
+/// choices stand: a type they set, the "blocked by" links they made. A type
+/// the organisation lacks is left alone, not guessed (AGENTS.md rule 2).
 pub fn fields(title: &str, place: &Place, now: &Fields, o: &Options) -> Changes {
     let mut c = Changes::default();
     if !now.type_by_person
@@ -72,13 +63,6 @@ pub fn fields(title: &str, place: &Place, now: &Fields, o: &Options) -> Changes 
         && now.issue_type.as_deref() != Some(want.as_str())
     {
         c.issue_type = Some(want);
-    }
-    if !now.priority_by_person
-        && let Some(options) = &o.priorities
-        && let Some(want) = option(options, priority_of(place))
-        && now.priority.as_deref() != Some(want.as_str())
-    {
-        c.priority = Some(want);
     }
     c.add_blocked_by = place
         .waits_on
@@ -104,19 +88,6 @@ pub fn type_of(title: &str, is_epic: bool, types: &[String]) -> &'static str {
         Some("feat") => "Feature",
         Some("fix") => "Bug",
         _ => "Task",
-    }
-}
-
-/// The Priority the queue gives: urgent, next, in the order, or not.
-pub fn priority_of(place: &Place) -> &'static str {
-    if place.urgent {
-        "Urgent"
-    } else if place.next {
-        "High"
-    } else if place.in_order {
-        "Medium"
-    } else {
-        "Low"
     }
 }
 

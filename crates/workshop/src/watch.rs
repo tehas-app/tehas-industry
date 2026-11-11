@@ -142,32 +142,22 @@ pub async fn watch(app: Arc<App>, store: Arc<Store>, f: Arc<Watched>, sink: Arc<
     }
 }
 
-/// The note for a managed factory whose organisation has no Priority field
-/// of named options: the priority is left alone, not guessed.
-pub const NO_PRIORITY: &str =
-    "GitHub's Priority field is not set up for this organisation, so the queue writes no priority";
-
 /// Keeps `tehas:next` on what the queue rule picks for `f`: now, after
 /// every move and event that asks, and every `SYNC_EVERY`. A sync that
 /// fails changes no label, and the tab says the queue is paused and why.
-/// For a managed factory, each sync that worked is followed by a pass over
-/// GitHub's own fields; one that fails is logged and leaves the queue as it
-/// is, since the labels are what tehas reads.
+/// `tehas:next` is the one signal of order the factory gets (#822). For a
+/// managed factory, each sync that worked is followed by a pass over GitHub's
+/// own fields; one that fails is logged and leaves the queue as it is, since
+/// the labels are what tehas reads.
 pub async fn keep_queue(app: Arc<App>, store: Arc<Store>, gh: Arc<Gh>, f: Arc<Watched>) {
     let Some(wanted) = app.sync_wanted(&f.name) else {
         return;
     };
-    let mut said = false;
     loop {
         match queue_pass(&app, &store, &gh, &f).await {
-            Ok((view, next)) if f.tickets == settings::Tickets::Managed => {
-                match fields::keep(&gh, &f.repo, &view, &next).await {
-                    Ok(r) if r.no_priority && !said => {
-                        app.note(&f.name, NO_PRIORITY);
-                        said = true;
-                    }
-                    Ok(_) => {}
-                    Err(why) => eprintln!("industry-workshop: {}: issue fields: {why}", f.name),
+            Ok(view) if f.tickets == settings::Tickets::Managed => {
+                if let Err(why) = fields::keep(&gh, &f.repo, &view).await {
+                    eprintln!("industry-workshop: {}: issue fields: {why}", f.name);
                 }
             }
             Ok(_) => {}
@@ -218,7 +208,7 @@ pub async fn queue_pass(
     store: &Store,
     gh: &Gh,
     f: &Watched,
-) -> Result<(queue::View, Vec<u64>), String> {
+) -> Result<queue::View, String> {
     let order = store.order(&f.name)?;
     let managed = (f.tickets == settings::Tickets::Managed).then_some(f.login.as_str());
     let rules = github::Rules {
@@ -234,7 +224,7 @@ pub async fn queue_pass(
             eprintln!("industry-workshop: {}: tickets: {e}", f.name);
         }
     }
-    let kept = (r.view.clone(), r.next.clone());
+    let kept = r.view.clone();
     app.open_read(&f.name, r.open);
     app.synced(&f.name, r.view, r.next, r.notes).await?;
     app.line_read(&f.name, r.created, r.running);
