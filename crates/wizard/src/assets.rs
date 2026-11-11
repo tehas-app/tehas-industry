@@ -14,7 +14,7 @@ const JS: &str = "text/javascript; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
 
 /// `kit.js` as the pages name it.
-pub const KIT_JS: &str = "/assets/kit.25fe751d.js";
+pub const KIT_JS: &str = "/assets/kit.3aabdf8e.js";
 /// `stream.js` as the pages name it.
 pub const STREAM_JS: &str = "/assets/stream.84ad7c1c.js";
 /// `theme-beesknees26.css` as the pages name it.
@@ -24,7 +24,7 @@ pub const THEME_INDUSTRY_CSS: &str = "/assets/theme-industry.e350442f.css";
 /// `wizard.css` as the pages name it.
 pub const WIZARD_CSS: &str = "/assets/wizard.98f0203f.css";
 /// `wizard.js` as the pages name it.
-pub const WIZARD_JS: &str = "/assets/wizard.cc7f594b.js";
+pub const WIZARD_JS: &str = "/assets/wizard.2053d402.js";
 
 /// Every file above, for the server.
 pub const FILES: [Asset; 6] = [

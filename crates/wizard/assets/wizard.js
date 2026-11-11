@@ -28,10 +28,10 @@
   const closeButton = document.getElementById("close");
   const filebar = document.getElementById("filebar");
   const backButton = document.getElementById("back");
-  const fileButton = document.getElementById("file");
+  const fileButton = /** @type {HTMLButtonElement} */ (document.getElementById("file"));
   const form = document.getElementById("box");
-  const box = document.getElementById("text");
-  const sendButton = document.getElementById("send");
+  const box = /** @type {HTMLTextAreaElement} */ (document.getElementById("text"));
+  const sendButton = /** @type {HTMLButtonElement} */ (document.getElementById("send"));
 
   const GENERIC = "Something went wrong. Your draft is kept.";
   // The line the workshop puts first in every body it files.
@@ -156,6 +156,7 @@
   async function call(method, path, body) {
     const headers = {};
     if (S.session) headers["X-Industry-Session"] = S.session;
+    /** @type {RequestInit} */
     const init = { method, headers, credentials: "omit", cache: "no-store" };
     if (body !== undefined) {
       headers["Content-Type"] = "application/json";

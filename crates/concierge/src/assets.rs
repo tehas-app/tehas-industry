@@ -18,7 +18,7 @@ pub const CONCIERGE_CSS: &str = "/assets/concierge.3ec27932.css";
 /// `concierge.js` as the pages name it.
 pub const CONCIERGE_JS: &str = "/assets/concierge.7897f2fb.js";
 /// `kit.js` as the pages name it.
-pub const KIT_JS: &str = "/assets/kit.25fe751d.js";
+pub const KIT_JS: &str = "/assets/kit.3aabdf8e.js";
 /// `theme-beesknees26.css` as the pages name it.
 pub const THEME_BEESKNEES26_CSS: &str = "/assets/theme-beesknees26.05b6513f.css";
 /// `theme-industry.css` as the pages name it.

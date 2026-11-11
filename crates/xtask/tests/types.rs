@@ -1,0 +1,190 @@
+//! The pages' scripts pass the pinned `tsc`, and a type error in a script
+//! fails the gate. The checks that need `tsc` run when it is there (CI
+//! installs it and names it in `INDUSTRY_TSC`) and say so when it is not.
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use testing::{TestDir, write_exe};
+use xtask::root;
+use xtask::types::{
+    GLOBALS, OPTIONS, TSC_VAR, TSC_VERSION, args, check, check_targets, choose, find_tsc,
+    parse_version, scripts,
+};
+use xtask::web::{CONCIERGE, TARGETS, WIZARD, WORKSHOP};
+
+/// The pinned `tsc`, or `None` after saying the check did not run: on
+/// stderr past cargo's capture, and in the GitHub Actions job summary.
+fn tsc_or_skip(test: &str) -> Option<PathBuf> {
+    let found = find_tsc().unwrap();
+    if found.is_none() {
+        let line = format!(
+            "SKIPPED {test}: no tsc {TSC_VERSION}. Name it in {TSC_VAR} or put it on PATH.\n"
+        );
+        let _ = std::io::stderr().write_all(line.as_bytes());
+        if let Some(summary) = std::env::var_os("GITHUB_STEP_SUMMARY").filter(|v| !v.is_empty()) {
+            let _ = std::fs::OpenOptions::new()
+                .append(true)
+                .open(summary)
+                .and_then(|mut f| f.write_all(line.as_bytes()));
+        }
+    }
+    found
+}
+
+fn names(paths: &[PathBuf]) -> Vec<String> {
+    paths
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn the_scripts_pass_the_type_check() {
+    let Some(tsc) = tsc_or_skip("the_scripts_pass_the_type_check") else {
+        return;
+    };
+    if let Err(e) = check_targets(&tsc, &root(), &TARGETS) {
+        panic!("{e}");
+    }
+}
+
+#[test]
+fn a_type_error_in_a_script_fails_the_check() {
+    let Some(tsc) = tsc_or_skip("a_type_error_in_a_script_fails_the_check") else {
+        return;
+    };
+    let dir = TestDir::new("xtask-types");
+    let good = dir.join("good.js");
+    std::fs::write(
+        &good,
+        "\"use strict\";\nconst n = Kit.ago(0, 60);\nn.length;\n",
+    )
+    .unwrap();
+    check(
+        &tsc,
+        &root(),
+        &[root().join("crates/workshop/assets/kit.js"), good],
+    )
+    .unwrap();
+
+    let bad = dir.join("bad.js");
+    std::fs::write(
+        &bad,
+        "\"use strict\";\nconst n = Kit.ago(0, 60);\nn.count();\n",
+    )
+    .unwrap();
+    let err = check(
+        &tsc,
+        &root(),
+        &[root().join("crates/workshop/assets/kit.js"), bad],
+    )
+    .unwrap_err();
+    assert!(err.contains("bad.js(3,3): error TS2339"), "{err}");
+}
+
+#[test]
+fn each_crate_checks_the_scripts_it_serves() {
+    let workshop = names(&scripts(&root(), &WORKSHOP).unwrap());
+    for want in [
+        "chat.js",
+        "kit.js",
+        "landing.js",
+        "stream.js",
+        "swap.js",
+        "ticket.js",
+    ] {
+        assert!(workshop.iter().any(|n| n == want), "{want}: {workshop:?}");
+    }
+    assert!(
+        !workshop.iter().any(|n| n.contains(".test.")),
+        "no test files: {workshop:?}"
+    );
+    assert!(
+        !workshop.iter().any(|n| n.ends_with(".css")),
+        "no styles: {workshop:?}"
+    );
+    let wizard = names(&scripts(&root(), &WIZARD).unwrap());
+    assert_eq!(wizard.len(), 3, "{wizard:?}");
+    for want in ["wizard.js", "kit.js", "stream.js"] {
+        assert!(wizard.iter().any(|n| n == want), "{want}: {wizard:?}");
+    }
+    let concierge = names(&scripts(&root(), &CONCIERGE).unwrap());
+    assert_eq!(concierge.len(), 2, "{concierge:?}");
+    for want in ["concierge.js", "kit.js"] {
+        assert!(concierge.iter().any(|n| n == want), "{want}: {concierge:?}");
+    }
+}
+
+#[test]
+fn the_arguments_hold_the_options_the_globals_and_the_scripts() {
+    let scripts = [PathBuf::from("/r/a.js"), PathBuf::from("/r/b.js")];
+    let args = args(Path::new("/r"), &scripts);
+    let args: Vec<&str> = args.iter().map(|a| a.to_str().unwrap()).collect();
+    assert_eq!(&args[..OPTIONS.len()], OPTIONS);
+    assert_eq!(args[OPTIONS.len()], format!("/r/{GLOBALS}"));
+    assert_eq!(&args[OPTIONS.len() + 1..], ["/r/a.js", "/r/b.js"]);
+    assert!(root().join(GLOBALS).is_file());
+}
+
+#[test]
+fn the_version_is_read_from_its_line() {
+    assert_eq!(parse_version("Version 7.0.2\n"), Some("7.0.2"));
+    assert_eq!(parse_version("Version \n"), None);
+    assert_eq!(parse_version("tsc 7.0.2"), None);
+    assert_eq!(parse_version("Version 7.0.2 extra"), None);
+}
+
+#[test]
+fn a_named_tsc_must_be_the_pinned_version() {
+    let pinned = |_: &Path| Ok(TSC_VERSION.to_owned());
+    let older = |_: &Path| Ok("5.9.3".to_owned());
+    let broken = |_: &Path| Err("no version".to_owned());
+    let named = Some(PathBuf::from("/opt/tsc"));
+    let on_path = Some(PathBuf::from("/usr/bin/tsc"));
+
+    assert_eq!(
+        choose(named.clone(), on_path.clone(), pinned).unwrap(),
+        named
+    );
+    let err = choose(named.clone(), on_path.clone(), older).unwrap_err();
+    assert!(err.contains(TSC_VAR) && err.contains("5.9.3"), "{err}");
+    assert!(choose(named, None, broken).is_err());
+
+    // One on PATH of another version is not used, and nothing fails.
+    assert_eq!(choose(None, on_path.clone(), older).unwrap(), None);
+    assert_eq!(choose(None, on_path.clone(), broken).unwrap(), None);
+    assert_eq!(choose(None, on_path.clone(), pinned).unwrap(), on_path);
+    assert_eq!(choose(None, None, pinned).unwrap(), None);
+}
+
+#[test]
+fn what_tsc_reports_is_the_error() {
+    let dir = TestDir::new("xtask-types-fake");
+    let tsc = dir.join("tsc");
+    write_exe(
+        &tsc,
+        "#!/bin/sh\necho 'a.js(1,1): error TS2304: Cannot find name x.'\nexit 2\n",
+    );
+    let err = check(&tsc, &root(), &[]).unwrap_err();
+    assert_eq!(err, "a.js(1,1): error TS2304: Cannot find name x.");
+
+    let quiet = dir.join("quiet");
+    write_exe(&quiet, "#!/bin/sh\nexit 1\n");
+    let err = check(&quiet, &root(), &[]).unwrap_err();
+    assert!(err.contains("said nothing"), "{err}");
+
+    let fine = dir.join("fine");
+    write_exe(&fine, "#!/bin/sh\nexit 0\n");
+    check(&fine, &root(), &[]).unwrap();
+}
+
+#[test]
+fn ci_installs_the_pinned_tsc() {
+    let workflow = std::fs::read_to_string(root().join(".github/workflows/verify.yml")).unwrap();
+    assert!(
+        workflow.contains(&format!("TSC_VERSION: {TSC_VERSION}\n")),
+        "verify.yml installs another tsc than {TSC_VERSION}"
+    );
+    assert!(workflow.contains("INDUSTRY_TSC=$bin"), "and names it");
+}

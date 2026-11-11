@@ -761,7 +761,7 @@ const Chat = (() => {
       chatPanel.classList.add("over");
     });
     chatPanel.addEventListener("dragleave", (e) => {
-      if (!chatPanel.contains(e.relatedTarget)) chatPanel.classList.remove("over");
+      if (!chatPanel.contains(/** @type {Node | null} */ (e.relatedTarget))) chatPanel.classList.remove("over");
     });
     chatPanel.addEventListener("drop", async (e) => {
       chatPanel.classList.remove("over");
@@ -963,6 +963,7 @@ const Chat = (() => {
     function nextText() {
       if (q.paused) return [el("b", { class: "warn", text: "The queue is paused: " }), q.paused + " No label changes until it can be read."];
       if (!q.next || q.next.length === 0) return ["Nothing is marked to go next: every lane is busy, or nothing can start."];
+      /** @type {(string | Node)[]} */
       const out = ["Next up when a slot frees: "];
       q.next.forEach((n, i) => {
         if (i) out.push(", ");
@@ -1061,7 +1062,7 @@ const Chat = (() => {
         list.classList.add("over");
       });
       list.addEventListener("dragleave", (e) => {
-        if (!list.contains(e.relatedTarget)) list.classList.remove("over");
+        if (!list.contains(/** @type {Node | null} */ (e.relatedTarget))) list.classList.remove("over");
       });
       list.addEventListener("drop", async (e) => {
         list.classList.remove("over");
