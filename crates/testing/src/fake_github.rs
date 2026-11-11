@@ -394,7 +394,7 @@ fn respond(
         // each asks for a field no other query of workshop's names.
         let query = body["query"].as_str().unwrap_or("");
         if query.trim_start().starts_with("mutation") {
-            let field = ["updateIssueIssueType", "setIssueFieldValue", "addBlockedBy"]
+            let field = ["updateIssueIssueType", "addBlockedBy"]
                 .into_iter()
                 .find(|f| query.contains(f))
                 .unwrap_or("unknown");
@@ -415,7 +415,7 @@ fn respond(
         if query.contains("issueTypes(") {
             return reply(200, json!({"data": script.options}));
         }
-        if query.contains("issueFieldValues(") {
+        if query.contains("blockedBy(") {
             let page = match body["variables"]["after"].as_str() {
                 None => 0,
                 Some(c) => c.trim_start_matches('f').parse::<usize>().unwrap_or(99),
