@@ -256,16 +256,23 @@ pub fn tokens(session: &Value) -> Option<u64> {
     (!counts.is_empty()).then(|| counts.iter().sum())
 }
 
-/// What was in place when the cycle ran, as far as the engineer knows it:
-/// the factory's tehas release from the session, the industry release that
-/// scored it and the factory's `MW_TRAITS`.
-pub fn context(session: &Value, traits: &[String], industry: &str) -> Value {
+/// The context kept with each score. Only the tehas tag comes from the
+/// cycle itself, from its session. The engineer cannot learn the industry
+/// release or the factory's `MW_TRAITS` as they were when the cycle ran: a
+/// cycle can wait in the queue for days, across an upgrade or a traits
+/// change. So those two are named for when they were read, at scoring. The
+/// skills and settings commits the spec asks for are not known to the
+/// engineer at all and are left out.
+pub fn context(session: &Value, traits_at_scoring: &[String], scored_by_release: &str) -> Value {
     let mut o = Map::new();
     if let Some(t) = word(session, "tehasVersion") {
         o.insert("tehas".to_owned(), json!(t));
     }
-    o.insert("industry".to_owned(), json!(industry));
-    o.insert("traits".to_owned(), json!(traits.join(" ")));
+    o.insert("scored_by_release".to_owned(), json!(scored_by_release));
+    o.insert(
+        "traits_at_scoring".to_owned(),
+        json!(traits_at_scoring.join(" ")),
+    );
     Value::Object(o)
 }
 

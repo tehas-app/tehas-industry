@@ -105,7 +105,7 @@ fn the_cost_and_context_come_from_the_session() {
     assert_eq!(record::tokens(&json!({"roles": []})), None);
     assert_eq!(
         record::context(&c.session, &["lang=rust".to_owned()], "0.22.0"),
-        json!({"tehas": "v0.25.6", "industry": "0.22.0", "traits": "lang=rust"})
+        json!({"tehas": "v0.25.6", "scored_by_release": "0.22.0", "traits_at_scoring": "lang=rust"})
     );
     assert!(record::has_log(
         &json!({"logs": [{"file": "console"}]}),
