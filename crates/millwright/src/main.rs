@@ -1,8 +1,7 @@
 //! `industry-millwright`: the millwright skill's verbs that hold logic, for
 //! its scripts. The verbs reach GitHub's API over HTTPS as `gh` is logged
 //! in: `gh auth token` gives the token, and `MW_GITHUB_API` may point them at
-//! a test's fake. `overlap` reads an issue's line. `takeover` reads a
-//! factory's kept workspace over SSH and works beside the local checkout.
+//! a test's fake. `overlap` reads an issue's line.
 //! `stuck` and `titles` read a factory's pull requests, and `titles` writes
 //! their titles. `stale` reads the stopped
 //! issues and the factory's pull requests nobody has touched for some hours.
@@ -36,12 +35,10 @@ use millwright::release;
 use millwright::reserved;
 use millwright::stale;
 use millwright::sweep;
-use millwright::takeover::{self, Request, Ssh};
 use web_kit::now;
 
 const USAGE: &str = "usage: industry-millwright factory <verb> [args]
        industry-millwright overlap --repo OWNER/NAME <issue>
-       industry-millwright takeover --repo OWNER/NAME <issue> [--ci-red-on RUNNER]...
        industry-millwright stuck --repo OWNER/NAME --login FACTORY-LOGIN
        industry-millwright titles --repo OWNER/NAME --login FACTORY-LOGIN --api-stdin
        industry-millwright stale --repo OWNER/NAME --login FACTORY-LOGIN --hours H [--ignore LOGIN]...
@@ -65,25 +62,6 @@ const USAGE: &str = "usage: industry-millwright factory <verb> [args]
   exit: 0 no overlap, 1 an overlap, 2 GitHub could not be read or the issue
         is not there, 3 the issue names no paths so nothing was compared,
         64 bad argument
-  takeover  from a checkout of the repository, takes the stopped cycle's work
-           from its kept workspace (MW_SSH_HOST, MW_SSH_USER, optional
-           MW_SSH_KEY) onto a new branch takeover/issue-<n> off the default
-           branch, in a new worktree beside the checkout, runs the test files
-           the failing lines name and scripts/verify.sh --changed with a
-           clean HOME, each within MW_TAKEOVER_CHECK_SECONDS (1800 unset; a
-           check past it fails), and prints the worktree, the branch, the
-           verdict and the pull request's text. It pushes nothing and opens
-           nothing.
-           --ci-red-on names a runner CI is red on: it reads no CI itself.
-  exit: 0 applied, the checks pass and the failure is outside the change,
-        1 applied but a check failed or could not run (the worktree stays),
-        2 the patch did not apply (nothing kept), 3 the cycle still runs,
-        the work could not be read, there is none, or it is already on the
-        default branch (nothing kept), 4 the checkout could not take it
-        (nothing of this run kept), 5 applied and the checks pass but the
-        failure is not shown to be outside, or the cycle left a pull request
-        (the worktree stays), 64 bad argument, 78 a setting missing or the
-        checkout is of another repository
   stuck    the factory's open pull requests that are stopped, one a line:
              stuck #<pr> issue=<n> cap=<cap> draft=<yes|no> checks=<checks> since=<ISO> for=<age> <title>
              left #<pr> <why its state was not read>
@@ -200,7 +178,6 @@ struct Factory {
 enum Verb {
     Overlap(OneIssue),
     Held(OneIssue),
-    Takeover(Request),
     Stuck(Factory),
     Titles(Factory),
     Stale(Stale),
@@ -255,19 +232,15 @@ fn parse(args: &[String]) -> Result<Verb, String> {
     if verb == "stuck" || verb == "titles" {
         return parse_factory(verb, rest);
     }
-    if verb != "overlap" && verb != "takeover" && verb != "held" {
+    if verb != "overlap" && verb != "held" {
         return Err(USAGE.into());
     }
-    let takeover = verb == "takeover";
-    let (mut repo, mut issue, mut red_on) = (None, None, Vec::new());
+    let (mut repo, mut issue) = (None, None);
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         if a == "--repo" && repo.is_none() {
             let r = it.next().ok_or("--repo needs a value")?;
             repo = Some(checked_repo(r)?);
-        } else if a == "--ci-red-on" && takeover {
-            let runner = it.next().filter(|r| !r.trim().is_empty());
-            red_on.push(runner.ok_or("--ci-red-on needs a value")?.clone());
         } else if issue.is_none() && !a.starts_with('-') {
             issue = Some(number(a)?);
         } else {
@@ -277,14 +250,7 @@ fn parse(args: &[String]) -> Result<Verb, String> {
     let (Some(repo), Some(issue)) = (repo, issue) else {
         return Err(USAGE.into());
     };
-    Ok(if takeover {
-        Verb::Takeover(Request {
-            repo,
-            issue,
-            red_on,
-            check_bound: takeover::CHECK_BOUND,
-        })
-    } else if verb == "held" {
+    Ok(if verb == "held" {
         Verb::Held(OneIssue { repo, issue })
     } else {
         Verb::Overlap(OneIssue { repo, issue })
@@ -451,7 +417,6 @@ fn dispatch(args: &[String], stdin: Option<String>) -> ExitCode {
     match parse(args) {
         Ok(Verb::Overlap(o)) => overlap_verb(&o),
         Ok(Verb::Held(o)) => held_verb(&o),
-        Ok(Verb::Takeover(r)) => takeover_verb(&r),
         Ok(Verb::Stuck(f)) => stuck_verb(&f),
         Ok(Verb::Titles(f)) => titles_verb(&f, stdin),
         Ok(Verb::Stale(s)) => stale_verb(&s),
@@ -732,38 +697,6 @@ fn titles_verb(f: &Factory, stdin: Option<String>) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(why) => not_read(&f.repo, "titles", &why),
-    }
-}
-
-fn takeover_verb(req: &Request) -> ExitCode {
-    let bound = std::env::var("MW_TAKEOVER_CHECK_SECONDS").ok();
-    let check_bound = match takeover::check_bound(bound.as_deref().filter(|v| !v.is_empty())) {
-        Ok(b) => b,
-        Err(why) => {
-            eprintln!("industry-millwright: {why}");
-            return ExitCode::from(takeover::SETTINGS);
-        }
-    };
-    let req = &Request {
-        check_bound,
-        ..req.clone()
-    };
-    let ssh = match Ssh::from_env() {
-        Ok(s) => s,
-        Err(why) => {
-            eprintln!("industry-millwright: {why}");
-            return ExitCode::from(takeover::SETTINGS);
-        }
-    };
-    match takeover::run(req, &ssh) {
-        Ok(done) => {
-            print!("{}", done.report);
-            ExitCode::from(done.code)
-        }
-        Err(stop) => {
-            eprintln!("industry-millwright: {}", stop.why);
-            ExitCode::from(stop.code)
-        }
     }
 }
 
