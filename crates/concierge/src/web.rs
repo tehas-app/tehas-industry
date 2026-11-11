@@ -65,6 +65,11 @@ const TOO_LARGE: &str = "That request is too large.";
 const TOO_SLOW: &str = "That request took too long.";
 const BROKEN: &str = "Something went wrong here. Please try again.";
 
+/// The page's import map ([`web_kit::modules`]).
+pub fn import_map() -> String {
+    web_kit::modules::import_map("", &crate::assets::IMPORTS)
+}
+
 /// The page of one factory, an askama template under `assets/`. Each value
 /// it writes is escaped by `web_kit::Html` (`askama.toml`).
 #[derive(Template)]
@@ -292,14 +297,16 @@ fn finish(r: &mut Response<Out>) {
         ));
 }
 
-/// The page's policy. A dashboard's origin was checked by `config::load`, so
-/// it holds nothing that could end the directive.
-fn policy(dashboard: &str) -> Result<HeaderValue, header::InvalidHeaderValue> {
-    HeaderValue::from_str(&format!(
+/// The policy of `page`, its import map allowed by its hash. A dashboard's
+/// origin was checked by `config::load`, so it holds nothing that could end
+/// the directive.
+fn policy(dashboard: &str, page: &str) -> Result<HeaderValue, header::InvalidHeaderValue> {
+    let policy = format!(
         "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; \
          img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; \
          frame-ancestors {dashboard}"
-    ))
+    );
+    HeaderValue::from_str(&web_kit::modules::allow_import_map(&policy, page))
 }
 
 /// What an address counts as. One person holds a whole IPv6 /64, so that is
@@ -510,9 +517,6 @@ where
         let Some(factory) = self.config.concierge.factories.get(project) else {
             return not_found();
         };
-        let Ok(csp) = policy(&factory.dashboard) else {
-            return broken();
-        };
         let page = Page {
             project,
             repo: &factory.repo,
@@ -520,6 +524,9 @@ where
             closed: Refusal::Closed.text(),
         };
         let Ok(body) = page.render() else {
+            return broken();
+        };
+        let Ok(csp) = policy(&factory.dashboard, &body) else {
             return broken();
         };
         let mut r = reply(StatusCode::OK, "text/html; charset=utf-8", body);

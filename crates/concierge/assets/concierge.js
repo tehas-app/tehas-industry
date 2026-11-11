@@ -1,8 +1,8 @@
-"use strict";
-
 // The concierge's page. What it shows comes from a model, an issue or a
 // stranger, so all of it is put in text nodes, and the one link it makes it
 // builds itself. The secret goes in a header and in storage, never a URL.
+
+import { Kit } from "../../workshop/assets/kit.js";
 
 const WARNING = "Filing this makes it public on GitHub, under the concierge's name. Anyone can read it.";
 const PASTE = "This text is too long for the link. Copy it, then paste it on GitHub.";
@@ -93,7 +93,7 @@ function wizardCard(line) {
 }
 
 // One line as DOM nodes. It reads nothing but its arguments.
-function view(line, repo) {
+export function view(line, repo) {
   switch (line.kind) {
     case "visitor":
       return bubble("msg me", line, repo);
@@ -120,7 +120,7 @@ function busy(button, on) {
   }
 }
 
-const Concierge = (() => {
+export const Concierge = (() => {
   function start(env) {
     const part = (id) => env.root.querySelector("#" + id);
     const log = part("log");

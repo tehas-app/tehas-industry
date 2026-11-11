@@ -18,10 +18,8 @@
 <body>
 <pre id="report"></pre>
 <div id="stage"></div>
-<script src="../../workshop/assets/kit.js"></script>
-<script src="concierge.js"></script>
-<script>
-"use strict";
+<script type="module">
+import { Concierge, view } from "./concierge.js";
 
 const THE_REPO = "acme/web";
 const ENDED_WORDS = "This chat has ended. Start a new one to continue.";

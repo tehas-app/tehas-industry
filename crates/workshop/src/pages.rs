@@ -184,6 +184,12 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     web_kit::theme::font_file(path.strip_prefix("/fonts/")?)
 }
 
+/// The pages' import map ([`web_kit::modules`]), its paths under `base`:
+/// `""` on a site's root, `"/host"` on a factory's site.
+pub fn import_map(base: &str) -> String {
+    web_kit::modules::import_map(base, &crate::assets::IMPORTS)
+}
+
 /// `path` names a file by the hash of its bytes, on any site: its bytes
 /// never change, so a browser may keep it for good.
 pub fn hashed(path: &str) -> bool {
