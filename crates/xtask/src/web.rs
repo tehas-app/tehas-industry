@@ -13,10 +13,14 @@ use crate::sha256_hex;
 
 /// Where a crate's pages find their files: a folder, from the repository's
 /// root, and the names taken from it, or every file when `only` is empty.
+/// With `pick`, a stylesheet is served as only its rules with those
+/// selectors ([`web_kit::theme::pick`]), and its name holds the hash of what
+/// is served.
 #[derive(Clone, Copy, Debug)]
 pub struct Source {
     pub dir: &'static str,
     pub only: &'static [&'static str],
+    pub pick: &'static [&'static str],
 }
 
 /// One crate's generated `assets.rs`: where it is written, the path its
@@ -36,10 +40,21 @@ pub const WORKSHOP_ASSETS: &str = "crates/workshop/assets";
 pub const THEME: Source = Source {
     dir: "vendor/tehas/host/fun",
     only: &["theme-beesknees26.css"],
+    pick: &[],
 };
 
-/// The workshop serves its files and the theme at the root of each of its
-/// sites.
+/// The rules of the factory dashboard's stylesheet that the workshop's pages
+/// share, as the pinned tehas release writes them: the base, the top bar, the
+/// panels and the foot. `chat.css` loads after them and keeps only what
+/// differs.
+pub const BUSINESS: Source = Source {
+    dir: "vendor/tehas/host/fun",
+    only: &[web_kit::theme::BUSINESS_NAME],
+    pick: &web_kit::theme::SHARED,
+};
+
+/// The workshop serves its files, the theme and the dashboard's stylesheet
+/// at the root of each of its sites.
 pub const WORKSHOP: Target = Target {
     generated: "crates/workshop/src/assets.rs",
     prefix: "/",
@@ -47,8 +62,10 @@ pub const WORKSHOP: Target = Target {
         Source {
             dir: WORKSHOP_ASSETS,
             only: &[],
+            pick: &[],
         },
         THEME,
+        BUSINESS,
     ],
 };
 
@@ -61,10 +78,12 @@ pub const WIZARD: Target = Target {
         Source {
             dir: "crates/wizard/assets",
             only: &[],
+            pick: &[],
         },
         Source {
             dir: WORKSHOP_ASSETS,
             only: &["kit.js", "stream.js", "theme-industry.css"],
+            pick: &[],
         },
         THEME,
     ],
@@ -79,10 +98,12 @@ pub const CONCIERGE: Target = Target {
         Source {
             dir: "crates/concierge/assets",
             only: &[],
+            pick: &[],
         },
         Source {
             dir: WORKSHOP_ASSETS,
             only: &["kit.js", "theme-industry.css"],
+            pick: &[],
         },
         THEME,
     ],
@@ -270,6 +291,15 @@ pub fn target_files(root: &Path, target: &Target) -> Result<Vec<File>, String> {
         }
         for (name, bytes) in found {
             if source.only.is_empty() || source.only.contains(&name.as_str()) {
+                let bytes = if source.pick.is_empty() {
+                    bytes
+                } else {
+                    let css = String::from_utf8(bytes)
+                        .map_err(|e| format!("{}/{name}: {e}", source.dir))?;
+                    web_kit::theme::pick(&css, source.pick)
+                        .map_err(|e| format!("{}/{name}: {e}", source.dir))?
+                        .into_bytes()
+                };
                 files.push(File {
                     include: format!("{include}/{name}"),
                     name,

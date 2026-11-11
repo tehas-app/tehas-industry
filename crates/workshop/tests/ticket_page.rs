@@ -20,8 +20,8 @@ use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::assets::{
-    CHAT_CSS, KIT_JS, LANDING_JS, STREAM_JS, SWAP_JS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS,
-    TICKET_CSS, TICKET_JS,
+    BUSINESS_CSS, CHAT_CSS, KIT_JS, LANDING_JS, STREAM_JS, SWAP_JS, THEME_BEESKNEES26_CSS,
+    THEME_INDUSTRY_CSS, TICKET_CSS, TICKET_JS,
 };
 use workshop::assistant::{self, Answer, Ask, Call, Runs};
 use workshop::auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, Oauth, Person};
@@ -2196,6 +2196,7 @@ async fn the_page_names_its_home_on_each_site() {
         &format!("src=\"/host{KIT_JS}\""),
         &format!("src=\"/host{STREAM_JS}\""),
         &format!("href=\"/host{THEME_BEESKNEES26_CSS}\""),
+        &format!("href=\"/host{BUSINESS_CSS}\""),
         &format!("href=\"/host{THEME_INDUSTRY_CSS}\""),
         &format!("href=\"/host{TICKET_CSS}\""),
         "action=\"/host/auth/signout\"",
@@ -2367,6 +2368,7 @@ async fn without_a_session_a_factory_site_hands_off_and_its_data_is_401() {
             format!("/host{THEME_INDUSTRY_CSS}"),
             "text/css; charset=utf-8",
         ),
+        (format!("/host{BUSINESS_CSS}"), "text/css; charset=utf-8"),
         ("/host/favicon.svg".to_owned(), "image/svg+xml"),
         ("/host/fonts/IBMPlexSans-400.woff2".to_owned(), "font/woff2"),
     ] {
