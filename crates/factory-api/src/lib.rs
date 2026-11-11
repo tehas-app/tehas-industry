@@ -49,12 +49,16 @@ pub const STATE_MOVE: &str = "state-move";
 pub const ANALYTICS: &str = "analytics";
 /// The factory writes its own pull request title prefixes.
 pub const PR_TITLE: &str = "pr-title";
+/// `tehasbot clean`, the factory's own cleaner (host/docs/api.md, "tehasbot
+/// clean"). The disk guard runs it rather than pruning a factory's Docker
+/// itself.
+pub const CLEAN: &str = "clean";
 
 /// What industry needs a factory to have before it manages it.
 pub const NEEDED: [&str; 2] = [STATUS, LIMIT];
 
 /// What industry uses when a factory has it.
-pub const OPTIONAL: [&str; 7] = [
+pub const OPTIONAL: [&str; 8] = [
     FREEZE,
     HISTORY,
     PANELS,
@@ -62,6 +66,7 @@ pub const OPTIONAL: [&str; 7] = [
     STATE_MOVE,
     ANALYTICS,
     PR_TITLE,
+    CLEAN,
 ];
 
 #[derive(Debug)]

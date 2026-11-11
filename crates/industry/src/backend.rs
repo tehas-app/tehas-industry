@@ -181,7 +181,8 @@ impl Incus {
         incus(&self.clean_args(factory, dry_run), CLEAN_TIMEOUT).await
     }
 
-    fn home(&self) -> String {
+    /// The factory user's home in its machine.
+    pub fn home(&self) -> String {
         format!("/home/{}", self.user)
     }
 
