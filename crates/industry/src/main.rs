@@ -196,8 +196,6 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   missing, or no industry-gate user with a shell and no
                   other group (run init) exit 78 before anything runs, a
                   missing program or skill exits 1. Safe to run again.
-                  With [workshop] url, ends by setting each factory's Tokens
-                  panel; a panel that fails is said and changes no exit.
                   A container made under the old name, foreman, is
                   renamed workshop first. foreman create is its old name
                   and does the same, for one release. A host still under
