@@ -1,13 +1,15 @@
 //! The ticket page's parts, rendered here from the page's JSON: its head,
-//! its progress line and its logbook. The server is the only renderer of
-//! them (plan `docs/plans/2026-11-09-refactoring.md`, part 4a): the page's
-//! skeleton is the template `ticket.html`, the stream sends each part as
-//! HTML in an event named after it, and the page puts it in place with
-//! `Swap.part` (assets/swap.js). [`Sent`] keeps what a stream sent, so a
-//! change re-sends only the parts it changed.
+//! its progress line, the person's chat and the logbook. The server is the
+//! only renderer of them (plan `docs/plans/2026-11-09-refactoring.md`, part
+//! 4a): the page's skeleton is the template `ticket.html`, the stream sends
+//! each part as HTML in an event named after it, a press answers with them,
+//! and the page puts each in place with `Swap.part` (assets/swap.js).
+//! [`Sent`] keeps what a stream sent, so a change re-sends only the parts it
+//! changed.
 //!
 //! Every value from GitHub, the factory or a person goes through web-kit's
-//! one escape; the logbook's Markdown is the one renderer's
+//! one escape; the Markdown of the logbook and the assistant is the one
+//! renderer's
 //! (src/markdown.rs), which escapes its text itself. A link goes out only to
 //! an address of the web, and a link to a ticket of the same factory is the
 //! relative `N`, as in the Markdown, so one part serves every site the page
@@ -21,8 +23,10 @@ use std::fmt::Write as _;
 use serde_json::Value;
 use web_kit::escape;
 
+use crate::markdown::{self, Refs};
+
 /// The parts the server renders, in the order a stream sends them.
-pub const PARTS: [&str; 3] = ["head", "progress", "logbook"];
+pub const PARTS: [&str; 4] = ["head", "progress", "chat", "logbook"];
 
 /// The stages of the progress line, by place: their colour's key.
 const STAGE_KEYS: [&str; 6] = ["proto", "line", "plan", "prod", "review", "ship"];
@@ -35,12 +39,25 @@ const TONES: [&str; 8] = [
 const STATUS_ID: &str = "tk-status";
 
 /// Each part of `v`, the page's JSON, as HTML, in the order of [`PARTS`].
-pub fn parts(v: &Value) -> [(&'static str, String); 3] {
+pub fn parts(v: &Value) -> [(&'static str, String); 4] {
     [
         ("head", head(v)),
         ("progress", progress(v)),
+        ("chat", chat(v)),
         ("logbook", logbook(v)),
     ]
+}
+
+/// Each part of `v` by name, as a JSON object: what a press answers with
+/// next to the page's JSON, so the page draws the answer as the server
+/// rendered it.
+pub fn parts_json(v: &Value) -> Value {
+    Value::Object(
+        parts(v)
+            .into_iter()
+            .map(|(name, html)| (name.to_owned(), Value::String(html)))
+            .collect(),
+    )
 }
 
 /// What a first view, built from what the workshop held, marks on its
@@ -358,6 +375,368 @@ fn part(p: &Value, ask: bool) -> String {
     }
 }
 
+// ---- the chat ----
+//
+// The person's own chat about the ticket, with everything it may show: the
+// forms for Hold, Withdraw and "Change it" and the dock's opening after
+// filing are here, hidden, and the page shows the one the person opened
+// (ticket.js). A button says what it does in data attributes the page
+// reads: `data-press` the press as JSON, `data-open` the form it opens,
+// `data-close` closes it, `data-send` sends the message, `data-save` saves
+// a proposed change, `data-log` opens "Add to logbook" on a row.
+
+/// The words the dock's chat opens with after filing, and its buttons.
+const ASK_PLAN: &str = "Ask for a plan";
+const CHANGE: &str = "Change it";
+const WITHDRAW: &str = "Withdraw";
+
+/// A button's `disabled` and `title` from whether it may be pressed and why
+/// not.
+fn barred(enabled: bool, why: &Value) -> String {
+    let mut out = String::new();
+    if !enabled {
+        out.push_str(" disabled");
+    }
+    if let Some(why) = why.as_str().filter(|w| !w.is_empty()) {
+        let _ = write!(out, " title=\"{}\"", escape(why));
+    }
+    out
+}
+
+/// Whether the workshop offers `what` of Withdraw and "Change it".
+fn offered(v: &Value, what: &str) -> bool {
+    v["walk"][what] == true
+}
+
+/// Plain text of the chat, escaped, its `#N` links to tickets.
+fn linked(text: &str) -> String {
+    markdown::text(text, Refs::Tickets)
+}
+
+/// The person's chat about the ticket: its banners, its thread and the
+/// place to write.
+pub fn chat(v: &Value) -> String {
+    let n = v["issue"].as_u64().unwrap_or(0);
+    let mut out = format!(
+        "<section class=\"tk-pane tk-chat\" data-part=\"chat\"{} aria-label=\"Your chat\"><div class=\"tk-ph\"><h2>Your chat about #{n}</h2><span>only you see this</span></div>",
+        partial(v)
+    );
+    if let Some(lock) = v["lock"].as_str() {
+        let _ = write!(
+            out,
+            "<div class=\"tk-banner lock\" role=\"status\"><b>Being worked on. </b>{} You can still talk here.</div>",
+            escape(lock)
+        );
+    }
+    if let Some(waits) = v["waits"]["text"].as_str() {
+        let _ = write!(
+            out,
+            "<div class=\"tk-banner waits\" role=\"status\"><b>Waits. </b>{}</div>",
+            linked(&format!("{waits} The logbook stays open."))
+        );
+    }
+    out.push_str(&thread(v, n));
+    out.push_str(&compose(v, n));
+    out.push_str("</section>");
+    out
+}
+
+fn actions(v: &Value) -> &[Value] {
+    v["actions"].as_array().map(Vec::as_slice).unwrap_or(&[])
+}
+
+fn thread(v: &Value, n: u64) -> String {
+    let rows = v["chat"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let mut out = String::from("<div class=\"tk-thread\" aria-live=\"polite\">");
+    out.push_str(&opening(v, n));
+    if rows.is_empty() && !v["question"].is_object() {
+        let ask = if v["assistant"]["on"] == true {
+            " Ask the assistant anything about it."
+        } else {
+            ""
+        };
+        let _ = write!(
+            out,
+            "<p class=\"tk-empty\">Only you see this chat.{ask} Write a note, then press \"Add to logbook\" on it to post it to #{n} as you.</p>"
+        );
+    }
+    for row in rows {
+        out.push_str(&match text(row, "kind") {
+            "line" => {
+                let logged = if row["logged"].is_string() {
+                    " · in the logbook"
+                } else {
+                    ""
+                };
+                format!(
+                    "<div class=\"tk-ev\">{}{logged} · {}</div>",
+                    linked(text(row, "text")),
+                    when("span", &row["at"], "")
+                )
+            }
+            "assistant" => reply(row, v),
+            "propose" => proposed(row),
+            "edit" => edited(row, v, n),
+            _ => bubble(row, v),
+        });
+    }
+    if v["assistant"]["thinking"] == true {
+        out.push_str("<div class=\"tk-thinking\" role=\"status\"><span class=\"dots\" aria-hidden=\"true\"><i></i><i></i><i></i></span><span>The assistant is reading the ticket…</span></div>");
+    }
+    let q = &v["question"];
+    if q.is_object() {
+        let why = &q["why"];
+        let barred_by = why.as_str().is_some();
+        out.push_str("<div class=\"tk-question\"><p>A question waits for an answer.</p><div class=\"tk-choices\">");
+        for c in q["choices"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            let press = serde_json::json!({"kind": "answer", "choice": c}).to_string();
+            let _ = write!(
+                out,
+                "<button class=\"tk-choice\" type=\"button\" data-press=\"{}\"{}>{}</button>",
+                escape(&press),
+                if barred_by { " disabled" } else { "" },
+                escape(c)
+            );
+        }
+        let _ = write!(
+            out,
+            "</div><div class=\"tk-note\">{}</div></div>",
+            escape(
+                why.as_str()
+                    .unwrap_or("Pressing writes the answer in the logbook as you.")
+            )
+        );
+    }
+    out.push_str("</div>");
+    out
+}
+
+/// What the dock says first after the wizard filed the ticket: what it is
+/// now, and the next steps it offers. Hidden: the page shows it when the
+/// wizard says it filed the ticket.
+fn opening(v: &Value, n: u64) -> String {
+    let mut buttons = String::new();
+    if let Some(plan) = actions(v).iter().find(|a| a["kind"] == "plan") {
+        let _ = write!(
+            buttons,
+            "<button class=\"tk-choice\" type=\"button\" data-press=\"{}\"{}>{ASK_PLAN}</button>",
+            escape("{\"kind\":\"plan\"}"),
+            barred(plan["enabled"] == true, &plan["why"])
+        );
+    }
+    if offered(v, "may_change") {
+        let _ = write!(
+            buttons,
+            "<button class=\"tk-choice\" type=\"button\" data-open=\"change\">{CHANGE}</button>"
+        );
+    }
+    if offered(v, "may_withdraw") {
+        let _ = write!(
+            buttons,
+            "<button class=\"tk-choice\" type=\"button\" data-open=\"withdraw\">{WITHDRAW}</button>"
+        );
+    }
+    let choices = if buttons.is_empty() {
+        String::new()
+    } else {
+        format!("<div class=\"tk-choices\">{buttons}</div>")
+    };
+    format!(
+        "<div class=\"tk-msg them tk-opening\" hidden><p>Filed as #{n}. Nothing is being worked on yet.</p>{choices}</div>"
+    )
+}
+
+/// Where a row went in the logbook, linked when GitHub gave its address.
+fn filed(logged: &str, who: &str) -> String {
+    let says = format!("In the logbook as {}", escape(who));
+    if github_url(logged) {
+        format!(
+            "<span class=\"tk-filed\"><a href=\"{}\" rel=\"noreferrer\">{says}</a></span>",
+            escape(logged)
+        )
+    } else {
+        format!("<span class=\"tk-filed\">{says}</span>")
+    }
+}
+
+/// "Add to logbook" on a row: its id, and its text for the dialog to edit.
+/// It is shut while the work runs.
+fn log_button(row: &Value, v: &Value) -> String {
+    let mine = if row["kind"] == "say" {
+        " data-mine"
+    } else {
+        ""
+    };
+    let lock = v["lock"].as_str();
+    format!(
+        "<button class=\"tk-log\" type=\"button\" data-log=\"{}\"{mine} data-text=\"{}\"{} title=\"{}\">Add to logbook</button>",
+        row["id"].as_i64().unwrap_or(0),
+        escape(text(row, "text")),
+        if lock.is_some() { " disabled" } else { "" },
+        escape(lock.unwrap_or("Read and edit it, then post it to the ticket on GitHub as you"))
+    )
+}
+
+/// A person's message or press, as they wrote it.
+fn bubble(row: &Value, v: &Value) -> String {
+    let mut meta = when("span", &row["at"], "");
+    if let Some(logged) = row["logged"].as_str() {
+        meta.push_str(&filed(logged, text(row, "who")));
+    } else if row["kind"] == "say" {
+        meta.push_str(&log_button(row, v));
+    }
+    format!(
+        "<div class=\"tk-msg me\"><div class=\"tk-who\">{}</div><p>{}</p><div class=\"tk-meta\">{meta}</div></div>",
+        escape(text(row, "who")),
+        linked(text(row, "text"))
+    )
+}
+
+/// The assistant's answer, its Markdown as the one renderer wrote it.
+fn reply(row: &Value, v: &Value) -> String {
+    let mut meta = when("span", &row["at"], "");
+    if let Some(logged) = row["logged"].as_str() {
+        meta.push_str(&filed(logged, text(v, "you")));
+    } else if row["may_log"] == true {
+        meta.push_str(&log_button(row, v));
+    }
+    // The one Markdown renderer's, which escaped every run of text.
+    format!(
+        "<div class=\"tk-msg them\"><div class=\"tk-who\">Assistant</div><div class=\"md tk-md\">{}</div><div class=\"tk-meta\">{meta}</div></div>",
+        text(row, "html")
+    )
+}
+
+/// A press the assistant proposed, as a button that sends the same press a
+/// quick action would; the server checks it the same way.
+fn proposed(row: &Value) -> String {
+    let why = row["why"].as_str();
+    format!(
+        "<div class=\"tk-propose\"><button type=\"button\" class=\"tk-choice\" data-press=\"{}\"{}>{}</button><div class=\"tk-note\">{}</div></div>",
+        escape(&row["press"].to_string()),
+        barred(row["enabled"] == true, &row["why"]),
+        escape(text(row, "text")),
+        escape(
+            why.unwrap_or("Proposed by the assistant. Pressing writes it in the logbook as you.")
+        )
+    )
+}
+
+/// A new title and text the assistant proposed, shown whole. Only the press
+/// on "Save to GitHub" saves it, and the server saves this row's text,
+/// never text the page sends.
+fn edited(row: &Value, v: &Value, n: u64) -> String {
+    let body = text(row, "body");
+    let mut out = format!(
+        "<div class=\"tk-msg them tk-edit\"><div class=\"tk-who\">Proposed change</div><p class=\"tk-edit-title\"><b>{}</b></p><p class=\"tk-edit-body\">{}</p>",
+        escape(text(row, "title")),
+        escape(if body.is_empty() { "(no text)" } else { body })
+    );
+    if row["saved"] == true {
+        out.push_str("<div class=\"tk-note\">Saved to GitHub.</div></div>");
+        return out;
+    }
+    let may = offered(v, "may_change");
+    let note = if may {
+        format!("Pressing saves this title and text to #{n} as you.")
+    } else {
+        "It cannot be changed now.".to_owned()
+    };
+    let _ = write!(
+        out,
+        "<button type=\"button\" class=\"tk-choice\" data-save=\"{}\"{}>Save to GitHub</button><div class=\"tk-note\">{note}</div></div>",
+        row["id"].as_i64().unwrap_or(0),
+        if may {
+            ""
+        } else {
+            " disabled title=\"It cannot be changed now.\""
+        }
+    );
+    out
+}
+
+/// The place to write: the quick actions, the forms they open, the box and
+/// what the page says about them.
+fn compose(v: &Value, n: u64) -> String {
+    let may_change = offered(v, "may_change");
+    let may_withdraw = offered(v, "may_withdraw");
+    let actions = actions(v);
+    let mut out = String::from("<div class=\"tk-compose\">");
+    if !actions.is_empty() || may_change || may_withdraw {
+        let _ = write!(
+            out,
+            "<div class=\"tk-quick\" role=\"toolbar\" aria-label=\"Actions on #{n}\">"
+        );
+        if may_change {
+            let _ = write!(
+                out,
+                "<button type=\"button\" data-kind=\"change\" data-open=\"change\">{CHANGE}</button>"
+            );
+        }
+        if may_withdraw {
+            let _ = write!(
+                out,
+                "<button type=\"button\" data-kind=\"withdraw\" data-open=\"withdraw\">{WITHDRAW}</button>"
+            );
+        }
+        for a in actions {
+            let kind = text(a, "kind");
+            let does = if kind == "hold" {
+                " data-open=\"hold\"".to_owned()
+            } else {
+                format!(
+                    " data-press=\"{}\"",
+                    escape(&serde_json::json!({ "kind": kind }).to_string())
+                )
+            };
+            let _ = write!(
+                out,
+                "<button type=\"button\" data-kind=\"{}\"{does}{}>{}</button>",
+                escape(kind),
+                barred(a["enabled"] == true, &a["why"]),
+                escape(text(a, "text"))
+            );
+        }
+        out.push_str("</div>");
+    }
+    if may_withdraw {
+        let _ = write!(
+            out,
+            "<form class=\"tk-reason tk-walk\" data-form=\"withdraw\" hidden><p class=\"tk-note\">This closes #{n} as not planned, with your reason as a comment from you.</p><input type=\"text\" maxlength=\"300\" required placeholder=\"Why withdraw it?\" aria-label=\"Why withdraw it?\"><button type=\"submit\">{WITHDRAW}</button><button type=\"button\" class=\"quiet\" data-close>Not now</button></form>"
+        );
+    }
+    if may_change {
+        out.push_str("<div class=\"tk-changing\" data-form=\"change\" role=\"status\" hidden><span>Say what to change. The assistant shows you the new title and text, and nothing is saved until you press \"Save to GitHub\".</span><button type=\"button\" class=\"quiet\" data-close>Not now</button></div>");
+    }
+    if actions.iter().any(|a| a["kind"] == "hold") {
+        out.push_str("<form class=\"tk-reason\" data-form=\"hold\" hidden><input type=\"text\" maxlength=\"300\" placeholder=\"Why is it held?\" aria-label=\"Why is it held?\"><button type=\"submit\">Hold</button><button type=\"button\" class=\"quiet\" data-close>Not now</button></form>");
+    }
+    let asks = format!("Message about #{n}");
+    let change = if may_change {
+        format!(" data-change=\"What should change in #{n}?\"")
+    } else {
+        String::new()
+    };
+    let _ = write!(
+        out,
+        "<div class=\"tk-row\"><textarea rows=\"1\" placeholder=\"{asks}\" aria-label=\"{asks}\" data-ask=\"{asks}\"{change}></textarea><button type=\"button\" data-send>Send</button></div><div class=\"tk-said\" role=\"alert\" hidden></div>"
+    );
+    let hint = if v["lock"].is_string() {
+        "Locked while the work runs: logging opens again when it stops.".to_owned()
+    } else {
+        format!(
+            "Messages stay in the chat. Press \"Add to logbook\" on one to post it to #{n} as you."
+        )
+    };
+    let _ = write!(out, "<div class=\"tk-hint\">{}</div></div>", escape(&hint));
+    out
+}
+
 /// The logbook: the issue and its comments on GitHub, read only. It says
 /// how many entries it has, for the switch that shows it on a phone.
 pub fn logbook(v: &Value) -> String {
@@ -399,8 +778,8 @@ pub fn logbook(v: &Value) -> String {
     out
 }
 
-/// What one stream sent last: each part's HTML and the page's JSON, so the
-/// next view sends only what changed.
+/// What one stream sent last: each part's HTML, so the next view sends
+/// only the parts it changed.
 #[derive(Debug, Default)]
 pub struct Sent {
     last: BTreeMap<&'static str, String>,
@@ -408,9 +787,8 @@ pub struct Sent {
 
 impl Sent {
     /// The events that bring the page from what was sent to `v`: each part
-    /// whose HTML changed, as a JSON string named after it, then `ticket`,
-    /// the JSON the page still draws its chat from, when that changed. The
-    /// JSON leaves out what the parts show.
+    /// whose HTML changed, as a JSON string named after it. Nothing when
+    /// nothing changed.
     pub fn changed(&mut self, v: &Value) -> Vec<(&'static str, Value)> {
         let mut out = Vec::new();
         for (name, html) in parts(v) {
@@ -418,16 +796,6 @@ impl Sent {
                 self.last.insert(name, html.clone());
                 out.push((name, Value::String(html)));
             }
-        }
-        let mut rest = v.clone();
-        if let Some(o) = rest.as_object_mut() {
-            o.remove("progress");
-            o.remove("logbook");
-        }
-        let json = rest.to_string();
-        if self.last.get("ticket") != Some(&json) {
-            self.last.insert("ticket", json);
-            out.push(("ticket", rest));
         }
         out
     }

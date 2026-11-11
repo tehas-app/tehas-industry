@@ -1,22 +1,20 @@
 // The ticket page: one person's chat about one ticket on the left, the
 // ticket's logbook on GitHub on the right, its head and its progress line
-// above. The server renders the head, the progress line and the logbook
-// (src/ticket_parts.rs) and the page's skeleton (ticket.html); its one
-// event stream sends each of them as HTML in an event named after it,
-// only when it changed, and the page puts it in place with `Swap.part`.
-// The chat is still drawn here, from the JSON the stream sends as
-// `ticket`; a press is sent and then drawn from the server's answer,
-// never from a guess. The server checks every press again, so a greyed
-// button is a courtesy, not the rule.
+// above. The server renders every part of it (src/ticket_parts.rs) and the
+// page's skeleton (ticket.html); its one event stream sends each part as
+// HTML in an event named after it, only when it changed, and the page puts
+// it in place with `Swap.part`. A press is sent and then drawn from the
+// parts the server answers with, never from a guess. The server checks
+// every press again, so a greyed button is a courtesy, not the rule.
 //
 // What the page adds to the server's parts is behaviour: times said
-// against its own clock and time zone, hiding the status box, and the
-// switch between chat and logbook on a phone.
-//
-// Text from GitHub or a person is set with textContent only, so a title or a
-// comment that holds markup is shown as that text. The assistant's answers
-// are Markdown, which the server renders: they come as `html`, put in place
-// as they are, and the page renders no Markdown itself.
+// against its own clock and time zone, hiding the status box, the switch
+// between chat and logbook on a phone, and in the chat which form is open,
+// what the person is typing, the press on its way and the "Add to logbook"
+// dialog. The chat holds every form it may show, hidden, and the page shows
+// the one the person opened. Its buttons say what they do in data
+// attributes (see src/ticket_parts.rs). The page renders no Markdown and
+// builds no markup from data: text it sets itself is set as text.
 //
 // In the ticket wizard's frame (`data-frame="1"`) the page holds no cookie
 // sign-in. The wizard's page that frames it posts it the frame's session,
@@ -24,22 +22,13 @@
 // sends it as a header. Both forms follow the ticket with a `fetch` stream
 // (stream.js), since EventSource sends no header.
 //
-// The page names its API (`data-api`) and where a ticket of the same factory
-// is (`data-tickets`, a number follows), so one script serves the chat site
-// and the factory's own site, where both live under `/host/`.
+// The page names its API (`data-api`), so one script serves the chat site
+// and the factory's own site, where it lives under `/host/`.
 "use strict";
 
 const Ticket = (() => {
-  const GITHUB = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(issues|pull)\/[0-9]+(#[A-Za-z0-9_-]+)?$/;
-
-  // Elements, the #N linker and time-ago come from kit.js, loaded first.
+  // Elements and time-ago come from kit.js, loaded first.
   const { el, ago } = Kit;
-
-  // `text` with each #N a link to that ticket's page of this factory, at
-  // `tickets` followed by the number.
-  function linked(text, tickets) {
-    return Kit.linked(text, (n, label) => el("a", { href: tickets + n, text: label }));
-  }
 
   function when(at) {
     if (typeof at !== "number") return "";
@@ -119,13 +108,9 @@ const Ticket = (() => {
   }
 
   // The parts the server renders, each sent as an event of its name.
-  const PARTS = ["head", "progress", "logbook"];
+  const PARTS = ["head", "progress", "chat", "logbook"];
 
-  // The words the dock's chat opens with after filing, and its buttons.
-  const FILED = (n) => "Filed as #" + n + ". Nothing is being worked on yet.";
-  const ASK_PLAN = "Ask for a plan";
   const SEND = "Send";
-  const CHANGE = "Change it";
   const WITHDRAW = "Withdraw";
   // What a refused call throws once the frame's session ended: the page
   // says so already, and nothing draws over it.
@@ -136,11 +121,13 @@ const Ticket = (() => {
     const factory = root.dataset.factory;
     const issue = root.dataset.issue;
     const base = root.dataset.api || "/api/" + encodeURIComponent(factory) + "/ticket/" + encodeURIComponent(issue);
-    const tickets = root.dataset.tickets || "/" + encodeURIComponent(factory) + "/ticket/";
     const frame = root.dataset.frame === "1";
     const parent = root.dataset.parent || "";
     const q = frame ? "?frame=1" : "";
-    const state = { view: null, show: "chat", holding: false, walking: null, changing: false, said: "", draft: "", session: null, filed: false, stream: null, statusHidden: readHidden(deps.local), pending: null };
+    // `chat` is the chat part as the server last rendered it, drawn again
+    // with the page's state on it; `open` the form the person opened:
+    // "hold", "withdraw" or "change".
+    const state = { shown: false, chat: null, show: "chat", open: null, said: "", draft: "", session: null, filed: false, stream: null, statusHidden: readHidden(deps.local), pending: null };
     // The page's clock, in seconds; a test may stand in for it.
     const clock = deps.now || (() => Math.floor(Date.now() / 1000));
     const narrow = () => typeof window !== "undefined" && window.matchMedia && window.matchMedia("(max-width: 700px)").matches;
@@ -149,7 +136,7 @@ const Ticket = (() => {
       setInterval(() => retime(root, clock()), 30000);
     }
 
-    // A press, posted; the answer is the page's view.
+    // A press, posted; the answer is the page's view, with its parts.
     async function call(path, body) {
       const headers = { "content-type": "application/json" };
       const init = { method: "POST", headers, body: JSON.stringify(body) };
@@ -174,22 +161,17 @@ const Ticket = (() => {
       return v;
     }
 
+    // The parts a press answered with, put in place.
     function take(v) {
-      // Once signed out in the frame, nothing more is drawn over that.
-      if (frame && !state.session) return;
-      // A first view, from what the workshop held, never replaces a full one.
-      if (v && v.partial === true && state.view && state.view.partial !== true) return;
-      if (v && typeof v === "object" && v.issue !== undefined) {
-        restore();
-        state.view = v;
-        state.said = "";
-        draw();
-      }
+      const parts = v && typeof v.parts === "object" ? v.parts : null;
+      if (!parts) return;
+      state.said = "";
+      for (const name of PARTS) if (typeof parts[name] === "string") swap(name, parts[name]);
     }
 
     // One press at a time. While it is on its way the chat's buttons grey
     // out and the one pressed, named by its label, turns. It lives in the
-    // state, so a fresh view from the stream draws it the same way.
+    // state, so a fresh chat from the stream is drawn the same way.
     async function pending(label, fn) {
       if (state.pending) return;
       state.pending = label;
@@ -205,13 +187,12 @@ const Ticket = (() => {
     function press(body, label) {
       return pending(label, async () => {
         try {
-          take(await call("/act", body));
-          state.holding = false;
-          draw();
+          const v = await call("/act", body);
+          if (state.open === "hold") state.open = null;
+          take(v);
         } catch (e) {
           if (e === SIGNED_OUT) return;
           state.said = e.message;
-          draw();
         }
       });
     }
@@ -222,31 +203,14 @@ const Ticket = (() => {
     function walk(path, body, label) {
       return pending(label, async () => {
         try {
-          take(await call(path, body));
-          state.walking = null;
-          state.changing = false;
-          draw();
+          const v = await call(path, body);
+          state.open = null;
+          take(v);
         } catch (e) {
           if (e === SIGNED_OUT) return;
           state.said = e.message;
-          draw();
         }
       });
-    }
-
-    function offered(v, what) {
-      return Boolean(v.walk && v.walk[what] === true);
-    }
-
-    // "Change it" asks in the chat: the person says what to change, and the
-    // assistant shows the whole new title and text to save.
-    function startChange() {
-      state.changing = true;
-      state.walking = null;
-      state.holding = false;
-      draw();
-      const box = root.querySelector(".tk-row textarea");
-      if (box) box.focus();
     }
 
     function say(text) {
@@ -258,56 +222,33 @@ const Ticket = (() => {
           if (e === SIGNED_OUT) return;
           state.draft = text;
           state.said = e.message;
-          draw();
         }
       });
     }
 
-    function banners(v) {
-      const out = [];
-      if (v.lock) out.push(el("div", { class: "tk-banner lock", role: "status" }, el("b", { text: "Being worked on. " }), v.lock + " You can still talk here."));
-      if (v.waits) out.push(el("div", { class: "tk-banner waits", role: "status" }, el("b", { text: "Waits. " }), linked(v.waits.text + " The logbook stays open.", tickets)));
-      return out;
-    }
-
-    function bubble(row, v) {
-      const meta = el("div", { class: "tk-meta" }, el("span", { text: when(row.at) }));
-      if (row.logged) {
-        const filed = el("span", { class: "tk-filed" });
-        if (GITHUB.test(row.logged)) filed.append(el("a", { href: row.logged, rel: "noreferrer", text: "In the logbook as " + row.who }));
-        else filed.textContent = "In the logbook as " + row.who;
-        meta.append(filed);
-      } else if (row.kind === "say") {
-        meta.append(logButton(row, v));
-      }
-      return el("div", { class: "tk-msg me" }, el("div", { class: "tk-who", text: row.who }), el("p", {}, linked(row.text, tickets)), meta);
-    }
-
-    function logButton(row, v) {
-      return el("button", {
-        class: "tk-log",
-        type: "button",
-        disabled: Boolean(v.lock),
-        title: v.lock || "Read and edit it, then post it to the ticket on GitHub as you",
-        text: "Add to logbook",
-        on: { click: () => openLog(row, v) },
-      });
+    // Opens a form of the chat, or closes it with null. "Change it" asks in
+    // the chat: the person says what to change, and the assistant shows the
+    // whole new title and text to save.
+    function open(which) {
+      state.open = which;
+      draw();
+      const at = which === "change" ? root.querySelector(".tk-row textarea") : root.querySelector('.tk-chat [data-form="' + which + '"] input');
+      if (at) at.focus();
     }
 
     // "Add to logbook": the message in a dialog to read and edit before it
     // posts, so the person can say why above an answer of the assistant. The
-    // dialog lives outside the page's drawing: a fresh view from the stream
-    // redraws the page, not what the person is writing.
-    function openLog(row, v) {
-      const mine = row.kind === "say";
+    // dialog lives outside the page's parts: a fresh chat from the stream
+    // redraws the chat, not what the person is writing.
+    function openLog(row, original, mine) {
       const text = el("textarea", { class: "tk-dlg-text", rows: 12, "aria-label": "The comment to post" });
-      text.value = row.text;
+      text.value = original;
       const said = el("p", { class: "tk-said", role: "alert" });
-      const post = el("button", { type: "submit", text: "Post to #" + v.issue });
+      const post = el("button", { type: "submit", text: "Post to #" + issue });
       const cancel = el("button", { type: "button", class: "quiet", text: "Cancel" });
       const note = mine
-        ? "It posts to #" + v.issue + " on GitHub as you."
-        : "These are the assistant's words. Add yours above them or change them: it posts to #" + v.issue + " on GitHub as you.";
+        ? "It posts to #" + issue + " on GitHub as you."
+        : "These are the assistant's words. Add yours above them or change them: it posts to #" + issue + " on GitHub as you.";
       const form = el(
         "form",
         { class: "tk-dlg-form" },
@@ -334,9 +275,8 @@ const Ticket = (() => {
         post.setAttribute("aria-busy", "true");
         said.textContent = "";
         try {
-          take(await call("/act", { kind: "log", row: row.id, text: text.value }));
+          take(await call("/act", { kind: "log", row, text: text.value }));
           close();
-          draw();
         } catch (e) {
           if (e === SIGNED_OUT) return close();
           said.textContent = e.message;
@@ -352,276 +292,48 @@ const Ticket = (() => {
       text.scrollTop = 0;
     }
 
-    // The assistant's answer, and each press it proposed as a button. The
-    // button sends the same press a quick action would, and the server
-    // checks it the same way.
-    function reply(row, v) {
-      const meta = el("div", { class: "tk-meta" }, el("span", { text: when(row.at) }));
-      if (row.logged) {
-        const filed = el("span", { class: "tk-filed" });
-        if (GITHUB.test(row.logged)) filed.append(el("a", { href: row.logged, rel: "noreferrer", text: "In the logbook as " + v.you }));
-        else filed.textContent = "In the logbook as " + v.you;
-        meta.append(filed);
-      } else if (row.may_log) {
-        meta.append(logButton(row, v));
-      }
-      return el("div", { class: "tk-msg them" }, el("div", { class: "tk-who", text: "Assistant" }), el("div", { class: "md tk-md" }, Swap.nodes(row.html)), meta);
-    }
-
-    function proposed(row) {
-      return el(
-        "div",
-        { class: "tk-propose" },
-        el("button", {
-          type: "button",
-          class: "tk-choice",
-          disabled: !row.enabled,
-          title: row.why || null,
-          text: row.text,
-          on: { click: () => press(row.press, row.text) },
-        }),
-        el("div", { class: "tk-note", text: row.why || "Proposed by the assistant. Pressing writes it in the logbook as you." }),
-      );
-    }
-
-    // What the dock says first after the wizard filed the ticket: what it
-    // is now, and the next steps it offers.
-    function opening(v) {
-      const buttons = el("div", { class: "tk-choices" });
-      const plan = v.actions.find((a) => a.kind === "plan");
-      if (plan) {
-        buttons.append(el("button", { class: "tk-choice", type: "button", disabled: !plan.enabled, title: plan.why || null, text: ASK_PLAN, on: { click: () => press({ kind: "plan" }, ASK_PLAN) } }));
-      }
-      if (offered(v, "may_change")) buttons.append(el("button", { class: "tk-choice", type: "button", text: CHANGE, on: { click: startChange } }));
-      if (offered(v, "may_withdraw")) buttons.append(el("button", { class: "tk-choice", type: "button", text: WITHDRAW, on: { click: () => { state.walking = "withdraw"; draw(); } } }));
-      return el("div", { class: "tk-msg them tk-opening" }, el("p", { text: FILED(v.issue) }), buttons.childElementCount ? buttons : null);
-    }
-
-    // A new title and text the assistant proposed, shown whole. Only the
-    // press on "Save to GitHub" saves it, and the server saves this row's
-    // text, never text the page sends.
-    function edited(row, v) {
-      const may = offered(v, "may_change");
-      const card = el(
-        "div",
-        { class: "tk-msg them tk-edit" },
-        el("div", { class: "tk-who", text: "Proposed change" }),
-        el("p", { class: "tk-edit-title" }, el("b", { text: row.title })),
-        el("p", { class: "tk-edit-body", text: row.body || "(no text)" }),
-      );
-      if (row.saved) {
-        card.append(el("div", { class: "tk-note", text: "Saved to GitHub." }));
-        return card;
-      }
-      card.append(
-        el("button", {
-          type: "button",
-          class: "tk-choice",
-          disabled: !may,
-          title: may ? null : "It cannot be changed now.",
-          text: "Save to GitHub",
-          on: { click: () => walk("/change", { row: row.id }, "Save to GitHub") },
-        }),
-        el("div", { class: "tk-note", text: may ? "Pressing saves this title and text to #" + v.issue + " as you." : "It cannot be changed now." }),
-      );
-      return card;
-    }
-
-    function thread(v) {
-      const box = el("div", { class: "tk-thread", "aria-live": "polite" });
-      if (state.filed) box.append(opening(v));
-      if (!v.chat.length && !v.question && !state.filed) {
-        const ask = v.assistant && v.assistant.on ? " Ask the assistant anything about it." : "";
-        box.append(el("p", { class: "tk-empty", text: "Only you see this chat." + ask + " Write a note, then press \"Add to logbook\" on it to post it to #" + v.issue + " as you." }));
-      }
-      for (const row of v.chat) {
-        if (row.kind === "line") {
-          box.append(el("div", { class: "tk-ev" }, linked(row.text, tickets), row.logged ? " · in the logbook" : "", " · " + when(row.at)));
-        } else if (row.kind === "assistant") {
-          box.append(reply(row, v));
-        } else if (row.kind === "propose") {
-          box.append(proposed(row));
-        } else if (row.kind === "edit") {
-          box.append(edited(row, v));
-        } else {
-          box.append(bubble(row, v));
-        }
-      }
-      if (v.assistant && v.assistant.thinking) {
-        box.append(
-          el(
-            "div",
-            { class: "tk-thinking", role: "status" },
-            el("span", { class: "dots", "aria-hidden": "true" }, el("i"), el("i"), el("i")),
-            el("span", { text: "The assistant is reading the ticket\u2026" }),
-          ),
-        );
-      }
-      if (v.question) {
-        const q = el("div", { class: "tk-question" }, el("p", { text: "A question waits for an answer." }));
-        const choices = el("div", { class: "tk-choices" });
-        for (const c of v.question.choices) {
-          choices.append(el("button", { class: "tk-choice", type: "button", disabled: Boolean(v.question.why), text: c, on: { click: () => press({ kind: "answer", choice: c }, c) } }));
-        }
-        q.append(choices, el("div", { class: "tk-note", text: v.question.why || "Pressing writes the answer in the logbook as you." }));
-        box.append(q);
-      }
-      return box;
-    }
-
-    // Withdraw asks why first, and is shown only while the workshop offers it.
-    function walking(v) {
-      if (state.walking !== "withdraw" || !offered(v, "may_withdraw")) return null;
-      const reason = el("input", { type: "text", maxlength: 300, required: true, placeholder: "Why withdraw it?", "aria-label": "Why withdraw it?" });
-      return el(
-        "form",
-        {
-          class: "tk-reason tk-walk",
-          on: {
-            submit: (e) => {
-              e.preventDefault();
-              const why = reason.value.trim();
-              if (!why) {
-                state.said = "Say why you withdraw it.";
-                draw();
-                return;
-              }
-              walk("/withdraw", { reason: why }, WITHDRAW);
-            },
-          },
-        },
-        el("p", { class: "tk-note", text: "This closes #" + v.issue + " as not planned, with your reason as a comment from you." }),
-        reason,
-        el("button", { type: "submit", text: WITHDRAW }),
-        el("button", { type: "button", class: "quiet", text: "Not now", on: { click: () => { state.walking = null; draw(); } } }),
-      );
-    }
-
-    function compose(v) {
-      const box = el("div", { class: "tk-compose" });
-      const walks = [];
-      if (offered(v, "may_change")) walks.push(["change", CHANGE]);
-      if (offered(v, "may_withdraw")) walks.push(["withdraw", WITHDRAW]);
-      if (v.actions.length || walks.length) {
-        const quick = el("div", { class: "tk-quick", role: "toolbar", "aria-label": "Actions on #" + v.issue });
-        for (const [kind, text] of walks) {
-          const click = kind === "change" ? startChange : () => { state.walking = kind; state.holding = false; state.changing = false; draw(); };
-          quick.append(el("button", { type: "button", "data-kind": kind, text, on: { click } }));
-        }
-        for (const a of v.actions) {
-          quick.append(
-            el("button", {
-              type: "button",
-              "data-kind": a.kind,
-              disabled: !a.enabled,
-              title: a.why || null,
-              text: a.text,
-              on: {
-                click: () => {
-                  if (a.kind === "hold") {
-                    state.holding = true;
-                    state.walking = null;
-                    draw();
-                  } else press({ kind: a.kind }, a.text);
-                },
-              },
-            }),
-          );
-        }
-        box.append(quick);
-      }
-      const w = walking(v);
-      if (w) box.append(w);
-      if (state.changing && offered(v, "may_change")) {
-        box.append(
-          el(
-            "div",
-            { class: "tk-changing", role: "status" },
-            el("span", { text: "Say what to change. The assistant shows you the new title and text, and nothing is saved until you press \"Save to GitHub\"." }),
-            el("button", { type: "button", class: "quiet", text: "Not now", on: { click: () => { state.changing = false; draw(); } } }),
-          ),
-        );
-      }
-      if (state.holding) {
-        const reason = el("input", { type: "text", maxlength: 300, placeholder: "Why is it held?", "aria-label": "Why is it held?" });
-        const form = el(
-          "form",
-          {
-            class: "tk-reason",
-            on: {
-              submit: (e) => {
-                e.preventDefault();
-                press({ kind: "hold", reason: reason.value }, "Hold");
-              },
-            },
-          },
-          reason,
-          el("button", { type: "submit", text: "Hold" }),
-          el("button", { type: "button", class: "quiet", text: "Not now", on: { click: () => { state.holding = false; draw(); } } }),
-        );
-        box.append(form);
-      }
-      const asks = state.changing && offered(v, "may_change") ? "What should change in #" + v.issue + "?" : "Message about #" + v.issue;
-      const text = el("textarea", { rows: 1, placeholder: asks, "aria-label": asks });
-      text.value = state.draft;
-      text.addEventListener("input", () => {
-        state.draft = text.value;
-      });
-      const send = () => {
-        const t = text.value.trim();
-        if (t && !state.pending) say(t);
-      };
-      text.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" && !e.shiftKey) {
-          e.preventDefault();
-          send();
-        }
-      });
-      box.append(el("div", { class: "tk-row" }, text, el("button", { type: "button", text: SEND, on: { click: send } })));
-      if (state.said) box.append(el("div", { class: "tk-said", role: "alert", text: state.said }));
-      const hint = v.lock
-        ? "Locked while the work runs: logging opens again when it stops."
-        : "Messages stay in the chat. Press \"Add to logbook\" on one to post it to #" + v.issue + " as you.";
-      box.append(el("div", { class: "tk-hint", text: hint }));
-      return box;
-    }
-
-    function chat(v) {
-      return el(
-        "section",
-        { class: "tk-pane tk-chat", "data-chat": "", "aria-label": "Your chat" },
-        el("div", { class: "tk-ph" }, el("h2", { text: "Your chat about #" + v.issue }), el("span", { text: "only you see this" })),
-        banners(v),
-        thread(v),
-        compose(v),
-      );
-    }
-
-    // The chat, drawn again from the view; where the person was in it and
-    // what they were typing stay.
+    // The chat, put in place again from what the server last rendered, with
+    // the page's state on it; where the person was in it and what they were
+    // typing stay.
     function draw() {
-      const v = state.view;
-      if (!v) return;
-      if (v.partial === true) root.setAttribute("aria-busy", "true");
-      else root.removeAttribute("aria-busy");
+      if (state.chat === null) return;
       const old = root.querySelector(".tk-thread");
       const atEnd = !old || old.scrollTop + old.clientHeight >= old.scrollHeight - 8;
       const focused = document.activeElement && root.contains(document.activeElement) ? document.activeElement.tagName : null;
-      const pane = root.querySelector("[data-chat]");
+      const pane = Swap.part(root, "chat", state.chat);
       if (!pane) return;
-      pane.replaceWith(chat(v));
+      retime(pane, clock());
+      framed(pane);
+      // A form the workshop does not offer now is not there to open.
+      if (state.open && !pane.querySelector('[data-form="' + state.open + '"]')) state.open = null;
+      for (const f of pane.querySelectorAll("[data-form]")) f.hidden = f.dataset.form !== state.open;
+      const opening = pane.querySelector(".tk-opening");
+      if (opening) opening.hidden = !state.filed;
+      const empty = pane.querySelector(".tk-empty");
+      if (empty) empty.hidden = state.filed;
+      const box = pane.querySelector(".tk-row textarea");
+      if (box) {
+        const asks = state.open === "change" && box.dataset.change ? box.dataset.change : box.dataset.ask;
+        box.placeholder = asks;
+        box.setAttribute("aria-label", asks);
+        box.value = state.draft;
+      }
+      const said = pane.querySelector(".tk-said");
+      if (said) {
+        said.textContent = state.said;
+        said.hidden = !state.said;
+      }
       if (state.pending) {
-        for (const b of root.querySelectorAll(".tk-chat button")) {
+        for (const b of pane.querySelectorAll("button")) {
           b.disabled = true;
           if (b.textContent === state.pending) b.setAttribute("aria-busy", "true");
         }
       }
-      const now = root.querySelector(".tk-thread");
-      if (now && atEnd) now.scrollTop = now.scrollHeight;
-      framed(root.querySelector("[data-chat]"));
-      if (focused === "TEXTAREA") root.querySelector(".tk-row textarea").focus();
-      if (state.holding) root.querySelector(".tk-reason input").focus();
-      else if (state.walking && root.querySelector(".tk-walk input")) root.querySelector(".tk-walk input").focus();
+      const thread = pane.querySelector(".tk-thread");
+      if (thread && atEnd) thread.scrollTop = thread.scrollHeight;
+      if (focused === "TEXTAREA" && box) box.focus();
+      const input = state.open && state.open !== "change" ? pane.querySelector('[data-form="' + state.open + '"] input') : null;
+      if (input) input.focus();
     }
 
     // A link followed inside the frame would leave its session behind, and
@@ -634,13 +346,33 @@ const Ticket = (() => {
       }
     }
 
+    // Whether the page still waits for a part of a full view.
+    function busy() {
+      if (root.querySelector("[data-part][data-partial]")) root.setAttribute("aria-busy", "true");
+      else root.removeAttribute("aria-busy");
+    }
+
     // A part the server rendered, put in place, with the page's behaviour
     // on it. A part from a first view never replaces one a full view drew
     // (`Swap.part` keeps it).
     function swap(name, html) {
+      // Once signed out in the frame, nothing more is drawn over that.
+      if (frame && !state.session) return;
       restore();
+      if (name === "chat") {
+        const fresh = Swap.nodes(html).firstElementChild;
+        const old = root.querySelector('[data-part="chat"]');
+        if (fresh && fresh.hasAttribute("data-partial") && old && !old.hasAttribute("data-partial")) return;
+        state.chat = html;
+        state.shown = true;
+        draw();
+        busy();
+        return;
+      }
       const fresh = Swap.part(root, name, html);
       if (!fresh) return;
+      state.shown = true;
+      busy();
       retime(fresh, clock());
       framed(fresh);
       if (name === "progress") {
@@ -675,7 +407,7 @@ const Ticket = (() => {
     }
 
     // A failure takes the page's place; the page's nodes are kept, and the
-    // next view or part puts them back.
+    // next part puts them back.
     let kept = null;
     function fail(message) {
       root.removeAttribute("aria-busy");
@@ -710,11 +442,10 @@ const Ticket = (() => {
     }
 
     // Reads the ticket's stream, and opens it again when it ends. The
-    // server sends each part as HTML in an event of its name and the chat's
-    // JSON as `ticket`, the first view at once, and `failed` when it could
-    // not build the first. A refusal (sign in,
-    // no such ticket) is shown and ends the following; a server or network
-    // failure is tried again, slower each time.
+    // server sends each part as HTML in an event of its name, the first
+    // view at once, and `failed` when it could not build the first. A
+    // refusal (sign in, no such ticket) is shown and ends the following; a
+    // server or network failure is tried again, slower each time.
     async function follow() {
       const ctl = new AbortController();
       state.stream = ctl;
@@ -742,7 +473,7 @@ const Ticket = (() => {
             state.stream = null;
             return fail(await why(r));
           }
-          if (r && !r.ok && !state.view) fail(await why(r));
+          if (r && !r.ok && !state.shown) fail(await why(r));
           pause = Math.min(pause * 2, 30000);
         }
         await new Promise((done) => setTimeout(done, pause));
@@ -763,18 +494,77 @@ const Ticket = (() => {
         return null;
       }
       if (PARTS.includes(name)) {
-        if (typeof v === "string" && !(frame && !state.session)) swap(name, v);
-      } else if (name === "ticket") take(v);
-      else if (name === "failed" && !state.view) fail((v && v.error) || "The ticket could not be read.");
+        if (typeof v === "string") swap(name, v);
+      } else if (name === "failed" && !state.shown) fail((v && v.error) || "The ticket could not be read.");
       return null;
     }
 
-    // The skeleton is the server's (ticket.html); its switch and the status
-    // box's button are the page's behaviour.
+    function send() {
+      const box = root.querySelector(".tk-row textarea");
+      const t = box ? box.value.trim() : "";
+      if (t && !state.pending) say(t);
+    }
+
+    // What a button of the chat does, from its data attributes.
+    function clicked(b) {
+      const d = b.dataset;
+      if (d.press !== undefined) {
+        let body = null;
+        try {
+          body = JSON.parse(d.press);
+        } catch (_) {
+          return;
+        }
+        press(body, b.textContent);
+      } else if (d.open !== undefined) open(d.open);
+      else if (d.close !== undefined) open(null);
+      else if (d.send !== undefined) send();
+      else if (d.save !== undefined) walk("/change", { row: Number(d.save) }, b.textContent);
+      else if (d.log !== undefined) openLog(Number(d.log), d.text || "", d.mine !== undefined);
+    }
+
+    function submitted(form) {
+      const input = form.querySelector("input");
+      const reason = input ? input.value : "";
+      if (form.dataset.form === "hold") press({ kind: "hold", reason }, "Hold");
+      else if (form.dataset.form === "withdraw") {
+        if (!reason.trim()) {
+          state.said = "Say why you withdraw it.";
+          draw();
+          return;
+        }
+        walk("/withdraw", { reason: reason.trim() }, WITHDRAW);
+      }
+    }
+
+    // The skeleton is the server's (ticket.html); its switch, the status
+    // box's button and the chat's buttons and forms are the page's
+    // behaviour, on whichever part is in place now.
     for (const b of root.querySelectorAll(".tk-switch [data-show]")) b.addEventListener("click", () => show(b.dataset.show));
+    const inChat = (e, sel) => {
+      const t = e.target instanceof Element ? e.target.closest(sel) : null;
+      return t && root.contains(t) && t.closest(".tk-chat") ? t : null;
+    };
     root.addEventListener("click", (e) => {
       const hide = e.target instanceof Element ? e.target.closest(".tk-hide") : null;
-      if (hide && root.contains(hide)) toggleStatus();
+      if (hide && root.contains(hide)) return toggleStatus();
+      const b = inChat(e, "button");
+      if (b && !b.disabled && b.type !== "submit") clicked(b);
+    });
+    root.addEventListener("submit", (e) => {
+      const form = inChat(e, "form[data-form]");
+      if (!form) return;
+      e.preventDefault();
+      if (!state.pending) submitted(form);
+    });
+    root.addEventListener("input", (e) => {
+      if (inChat(e, ".tk-row textarea")) state.draft = e.target.value;
+    });
+    root.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey && inChat(e, ".tk-row textarea")) {
+        e.preventDefault();
+        send();
+      }
     });
     if (!frame) {
       follow();
@@ -797,7 +587,10 @@ const Ticket = (() => {
       if (!data || typeof data !== "object" || typeof data.session !== "string" || !data.session) return;
       const first = !state.session;
       state.session = data.session;
-      if (data.filed === true) state.filed = true;
+      if (data.filed === true) {
+        state.filed = true;
+        draw();
+      }
       if (first) follow();
     });
     deps.parent.postMessage({ ready: true }, parent);
