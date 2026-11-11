@@ -1,6 +1,7 @@
+mod fake_github;
+
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::path::Path;
 use std::process::{Output, Stdio};
 
 use millwright::approvals::{
@@ -8,7 +9,8 @@ use millwright::approvals::{
     waiting,
 };
 use serde_json::{Value, json};
-use testing::{TestDir, write_exe};
+use testing::TestDir;
+use testing::fake_http::Server;
 
 fn w(number: u64) -> Waiting {
     Waiting {
@@ -172,31 +174,42 @@ fn github_s_answer_reads_in_queue_order_and_a_missing_issue_is_an_error() {
     assert!(waiting(&no_labels, &[4]).is_err());
 }
 
-// The verb, against a `gh` that answers GraphQL from a file.
+// The verb, against a fake GitHub that answers GraphQL from a value.
 
-fn stub(name: &str, answer: Option<&Value>) -> TestDir {
-    let dir = TestDir::new(&format!("industry-millwright-approvals-{name}"));
-    let read = match answer {
-        Some(a) => {
-            std::fs::write(dir.join("answer.json"), a.to_string()).unwrap();
-            format!("cat '{}/answer.json'", dir.display())
-        }
-        None => "echo 'GraphQL: no' >&2; exit 1".to_owned(),
-    };
-    write_exe(&dir.join("gh"), &format!("#!/bin/sh\n{read}\n"));
-    dir
+struct Stub {
+    dir: TestDir,
+    fake: Server,
 }
 
-fn run(dir: &Path, stdin: &str) -> Output {
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_industry-millwright"))
-        .args(["approvals", "--repo", "o/r", "--record"])
-        .arg(dir.join("mw/record"))
-        .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+impl std::ops::Deref for Stub {
+    type Target = std::path::Path;
+
+    fn deref(&self) -> &std::path::Path {
+        &self.dir
+    }
+}
+
+fn stub(name: &str, answer: Option<&Value>) -> Stub {
+    let answer = answer.cloned();
+    Stub {
+        dir: fake_github::dir(&format!("industry-millwright-approvals-{name}")),
+        fake: fake_github::start(move |_| fake_github::graphql(answer.as_ref())),
+    }
+}
+
+fn run(dir: &Stub, stdin: &str) -> Output {
+    let mut child = fake_github::reach(
+        &mut std::process::Command::new(env!("CARGO_BIN_EXE_industry-millwright")),
+        &dir.dir,
+        &dir.fake,
+    )
+    .args(["approvals", "--repo", "o/r", "--record"])
+    .arg(dir.join("mw/record"))
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
     // The verb may exit before it reads stdin, as it does when it fails
     // closed, so a broken pipe here is not the test's failure.
     match child.stdin.take().unwrap().write_all(stdin.as_bytes()) {
