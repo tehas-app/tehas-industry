@@ -6,6 +6,7 @@ pub mod achievements;
 pub mod activity;
 pub mod alerts;
 pub mod ask;
+pub mod assets;
 pub mod assistant;
 pub mod auth;
 pub mod config;

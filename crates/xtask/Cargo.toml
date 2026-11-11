@@ -1,7 +1,7 @@
 [package]
 name = "xtask"
 version = "0.1.0"
-description = "Developer steps run with cargo xtask: `tehas pull` brings the factory's files at a tag into vendor/tehas"
+description = "Developer steps run with cargo xtask: `tehas pull` brings the factory's files at a tag into vendor/tehas, `web` names the workshop's scripts and styles by hash"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

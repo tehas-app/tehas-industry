@@ -169,42 +169,15 @@ pub fn signin(href: &str) -> String {
     render(&Signin { href })
 }
 
-/// A file the pages load, by its path: its type and its bytes.
+/// A file the pages load, by its path: its type and its bytes. Scripts and
+/// styles are named by a hash of their bytes ([`crate::assets`]); the fonts
+/// and the favicon keep their names.
 pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
-    const CSS: &str = "text/css; charset=utf-8";
+    if let Some(a) = crate::assets::FILES.iter().find(|a| a.path == path) {
+        return Some((a.kind, a.bytes));
+    }
     const FONT: &str = "font/woff2";
     Some(match path {
-        "/chat.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../assets/chat.js"),
-        ),
-        "/ticket.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../assets/ticket.js"),
-        ),
-        "/kit.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../assets/kit.js"),
-        ),
-        "/swap.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../assets/swap.js"),
-        ),
-        "/stream.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../assets/stream.js"),
-        ),
-        "/ticket.css" => (CSS, include_bytes!("../assets/ticket.css")),
-        "/milestones.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../assets/milestones.js"),
-        ),
-        "/landing.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../assets/landing.js"),
-        ),
-        "/chat.css" => (CSS, include_bytes!("../assets/chat.css")),
-        "/theme.css" => (CSS, include_bytes!("../assets/theme.css")),
         "/favicon.svg" => (
             "image/svg+xml",
             include_bytes!("../../../vendor/tehas/host/fun/favicon.svg"),
@@ -233,23 +206,31 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     })
 }
 
+/// `path` names a file by the hash of its bytes, on any site: its bytes
+/// never change, so a browser may keep it for good.
+pub fn hashed(path: &str) -> bool {
+    let own = path.strip_prefix("/host").unwrap_or(path);
+    crate::assets::FILES.iter().any(|a| a.path == own)
+}
+
 /// The files the ticket page loads, the only ones a host site serves: the
 /// chat site's, at the same paths.
 const TICKET_ASSETS: [&str; 7] = [
-    "/chat.css",
-    "/ticket.css",
-    "/ticket.js",
-    "/kit.js",
-    "/swap.js",
-    "/stream.js",
+    crate::assets::CHAT_CSS,
+    crate::assets::TICKET_CSS,
+    crate::assets::TICKET_JS,
+    crate::assets::KIT_JS,
+    crate::assets::SWAP_JS,
+    crate::assets::STREAM_JS,
     "/favicon.svg",
 ];
 
 /// The ticket page's files as a host site serves them: [`TICKET_ASSETS`],
 /// the theme and its fonts, at the root, as on the chat site.
 pub fn ticket_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
-    let shown =
-        TICKET_ASSETS.contains(&path) || path == "/theme.css" || path.starts_with("/fonts/");
+    let shown = TICKET_ASSETS.contains(&path)
+        || path == crate::assets::THEME_CSS
+        || path.starts_with("/fonts/");
     if !shown {
         return None;
     }
@@ -265,7 +246,7 @@ pub fn host_asset(path: &str) -> Option<(&'static str, Bytes)> {
         include_str!("../assets/theme.css").replace("url(\"/fonts/", "url(\"/host/fonts/")
     });
     let own = path.strip_prefix("/host")?;
-    if own == "/theme.css" {
+    if own == crate::assets::THEME_CSS {
         return Some(("text/css; charset=utf-8", Bytes::from(THEME.as_str())));
     }
     let shown = TICKET_ASSETS.contains(&own) || own.starts_with("/fonts/");

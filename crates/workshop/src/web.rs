@@ -548,6 +548,20 @@ fn full(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Respo
     kit(web_kit::reply(status, kind, body))
 }
 
+/// A file a page loads. One named by the hash of its bytes never changes,
+/// so a browser keeps it for a year without asking again; any other is
+/// checked before each use, as a page is.
+fn asset_reply(path: &str, kind: &'static str, bytes: Bytes) -> Response<Out> {
+    let mut r = full(StatusCode::OK, kind, bytes);
+    if pages::hashed(path) {
+        r.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=31536000, immutable"),
+        );
+    }
+    r
+}
+
 /// A page: no script, style, connection or form target but the site's own,
 /// and no frame. The sign-out button is a form that posts to the site.
 const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; \
@@ -1903,7 +1917,7 @@ impl App {
         if method == Method::GET
             && let Some((kind, bytes)) = pages::asset(&path)
         {
-            return Ok(full(StatusCode::OK, kind, Bytes::from_static(bytes)));
+            return Ok(asset_reply(&path, kind, Bytes::from_static(bytes)));
         }
         // The wizard's service has no cookie: its routes hold their own gate.
         if site == Site::Industry && path.starts_with("/wizard/") {
@@ -2059,7 +2073,7 @@ impl App {
         if *method == Method::GET
             && let Some((kind, bytes)) = pages::host_asset(path)
         {
-            return full(StatusCode::OK, kind, bytes);
+            return asset_reply(path, kind, bytes);
         }
         if let Some(answer) = self.gate(site, method, path, query, &req, peer).await {
             return answer;
@@ -2099,7 +2113,7 @@ impl App {
         if *method == Method::GET
             && let Some((kind, bytes)) = pages::ticket_asset(path)
         {
-            return full(StatusCode::OK, kind, Bytes::from_static(bytes));
+            return asset_reply(path, kind, Bytes::from_static(bytes));
         }
         if let Some(answer) = self.gate(site, method, path, query, &req, peer).await {
             return answer;
