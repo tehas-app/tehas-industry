@@ -292,10 +292,10 @@ check("a_locked_ticket_offers_no_logging", async () => {
 check("the_box_is_locked_while_a_message_goes", async () => {
   let release = null;
   const gate = new Promise((r) => (release = r));
-  const { root, server } = await page(view(), { ["POST " + BASE + "/say"]: async () => { await gate; return [200, view()]; } });
+  const { root, server } = await page("base", { ["POST " + BASE + "/say"]: async () => { await gate; return answer("base"); } });
   const box = root.querySelector(".tk-row textarea");
   box.value = "How is it going?";
-  box.dispatchEvent(new Event("input"));
+  box.dispatchEvent(new Event("input", { bubbles: true }));
   root.querySelector(".tk-row button").click();
   await settle();
   const sending = root.querySelector(".tk-row textarea");
@@ -310,10 +310,10 @@ check("the_box_is_locked_while_a_message_goes", async () => {
 });
 
 check("a_message_that_fails_stays_in_the_box", async () => {
-  const { root } = await page(view(), { ["POST " + BASE + "/say"]: [502, { error: "the model did not answer" }] });
+  const { root } = await page("base", { ["POST " + BASE + "/say"]: [502, { error: "the model did not answer" }] });
   const box = root.querySelector(".tk-row textarea");
   box.value = "Try this";
-  box.dispatchEvent(new Event("input"));
+  box.dispatchEvent(new Event("input", { bubbles: true }));
   root.querySelector(".tk-row button").click();
   await settle();
   const after = root.querySelector(".tk-row textarea");

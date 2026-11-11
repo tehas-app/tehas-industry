@@ -335,7 +335,6 @@ export const Ticket = (() => {
           if (b.textContent === state.pending) b.setAttribute("aria-busy", "true");
         }
         // Read only, not disabled: the box keeps its focus and its text.
-        const box = root.querySelector(".tk-row textarea");
         if (box) {
           box.readOnly = true;
           if (state.pending === SEND) box.setAttribute("aria-busy", "true");
