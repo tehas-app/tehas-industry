@@ -426,7 +426,7 @@ pub struct Unread {
 }
 
 /// The merge read whole, as `industry-millwright merges` prints it: the
-/// settings checked first (rule 2), then GitHub's answer through `gh`.
+/// settings checked first (rule 2), then GitHub's answer.
 pub fn read(
     gh: &crate::github::Gh,
     repo: &str,

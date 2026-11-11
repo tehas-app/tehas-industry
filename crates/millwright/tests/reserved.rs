@@ -1,7 +1,9 @@
 //! `scripts/reserved`, the issues a factory's millwright leaves alone. The
 //! cases run the script as callers do: it loads the settings with
 //! `mw-env.sh` and hands the verb to `industry-millwright reserved`, which
-//! reads a person's hold through a stub `gh`.
+//! reads a person's hold from a fake GitHub.
+
+mod github_reach;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -10,15 +12,31 @@ use std::process::{Command, Output};
 use millwright::reserved::{self, NotDropped, Settings};
 use queue::ticket::hold_comment;
 use serde_json::json;
-use testing::{TestDir, write_exe};
+use testing::TestDir;
+use testing::fake_http::{Answer, Fake};
 
 fn script() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/millwright/scripts/reserved")
 }
 
+/// A factory's folder and the fake GitHub its runs reach, whose address is
+/// in the folder's `api`.
+struct Factory {
+    dir: TestDir,
+    _fake: Fake,
+}
+
+impl std::ops::Deref for Factory {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.dir
+    }
+}
+
 /// A factory whose local file names a shared settings folder. The shared
 /// list holds 5 and the range 10-12; the local file sets none.
-fn factory() -> TestDir {
+fn factory() -> Factory {
     let dir = TestDir::new("mw-reserved");
     std::fs::create_dir_all(dir.join("shared")).unwrap();
     std::fs::create_dir_all(dir.join("bin")).unwrap();
@@ -40,19 +58,42 @@ fn factory() -> TestDir {
         dir.join("bin/industry-millwright"),
     )
     .unwrap();
-    // Logs each call; fails when `fail` exists; answers the issue from
-    // held-<n>.json when there is one, else with no comment.
-    let d = dir.display();
-    write_exe(
-        &dir.join("bin/gh"),
-        &format!(
-            "#!/bin/sh\necho \"$*\" >>'{d}/gh.log'\n[ -e '{d}/fail' ] && {{ echo 'GraphQL: no' >&2; exit 1; }}\n\
-             n=\nfor a; do case \"$a\" in n=*) n=${{a#n=}} ;; esac; done\n\
-             if [ -r \"{d}/held-$n.json\" ]; then cat \"{d}/held-$n.json\"; else cat '{d}/free.json'; fi\n"
-        ),
-    );
+    // Logs each query's variables; fails when `fail` exists; answers the
+    // issue from held-<n>.json when there is one, else with no comment.
+    github_reach::gh_on_path(&dir.join("bin"));
+    let d = dir.to_path_buf();
+    let fake = testing::fake_http::start_with(move |a| {
+        let v: serde_json::Value = serde_json::from_str(&a.body).unwrap_or_default();
+        let v = &v["variables"];
+        let line = format!(
+            "owner={} name={} n={}\n",
+            v["owner"].as_str().unwrap_or_default(),
+            v["name"].as_str().unwrap_or_default(),
+            v["n"]
+        );
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(d.join("gh.log"))
+                .unwrap();
+            f.write_all(line.as_bytes()).unwrap();
+        }
+        if d.join("fail").exists() {
+            return github_reach::graphql(None);
+        }
+        let held = d.join(format!("held-{}.json", v["n"]));
+        Answer::new(
+            200,
+            std::fs::read_to_string(&held)
+                .or_else(|_| std::fs::read_to_string(d.join("free.json")))
+                .unwrap(),
+        )
+    });
+    std::fs::write(dir.join("api"), &fake.url).unwrap();
     std::fs::write(dir.join("free.json"), issue(&[]).to_string()).unwrap();
-    dir
+    Factory { dir, _fake: fake }
 }
 
 fn issue(comments: &[serde_json::Value]) -> serde_json::Value {
@@ -82,6 +123,10 @@ fn run_with(dir: &Path, path: &str, args: &[&str]) -> Output {
         .env("HOME", dir)
         .env("PATH", path)
         .env("MW_FACTORY_FILE", dir.join("local.env"))
+        .env(
+            "MW_GITHUB_API",
+            std::fs::read_to_string(dir.join("api")).unwrap(),
+        )
         .output()
         .unwrap()
 }
