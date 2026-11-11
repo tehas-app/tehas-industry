@@ -1,21 +1,8 @@
-use queue::fields::{Changes, Fields, Options, Place, fields, priority_of, type_of};
+use queue::fields::{Changes, Fields, Options, Place, fields, type_of};
 
 fn options() -> Options {
     Options {
         types: vec!["Task".into(), "Bug".into(), "Feature".into()],
-        priorities: Some(vec![
-            "Urgent".into(),
-            "High".into(),
-            "Medium".into(),
-            "Low".into(),
-        ]),
-    }
-}
-
-fn working() -> Place {
-    Place {
-        in_order: true,
-        ..Place::default()
     }
 }
 
@@ -73,94 +60,9 @@ fn a_type_set_by_hand_is_kept() {
 fn a_type_the_organisation_lacks_changes_nothing() {
     let o = Options {
         types: vec!["Task".into()],
-        ..options()
     };
     assert_eq!(
         fields("fix: x", &Place::default(), &Fields::default(), &o).issue_type,
-        None
-    );
-}
-
-#[test]
-fn priority_follows_the_queue() {
-    assert_eq!(
-        priority_of(&Place {
-            urgent: true,
-            next: true,
-            ..Place::default()
-        }),
-        "Urgent"
-    );
-    assert_eq!(
-        priority_of(&Place {
-            next: true,
-            in_order: true,
-            ..Place::default()
-        }),
-        "High"
-    );
-    assert_eq!(
-        priority_of(&Place {
-            in_order: true,
-            ..Place::default()
-        }),
-        "Medium"
-    );
-    assert_eq!(priority_of(&Place::default()), "Low");
-}
-
-#[test]
-fn a_missing_priority_field_changes_nothing() {
-    let o = Options {
-        priorities: None,
-        ..options()
-    };
-    assert_eq!(
-        fields("x", &working(), &Fields::default(), &o).priority,
-        None
-    );
-    let o = Options {
-        priorities: Some(vec!["P0".into(), "P1".into()]),
-        ..options()
-    };
-    assert_eq!(
-        fields("x", &working(), &Fields::default(), &o).priority,
-        None
-    );
-}
-
-#[test]
-fn a_priority_option_is_spelt_as_the_field_spells_it() {
-    let o = Options {
-        priorities: Some(vec![
-            "urgent".into(),
-            "high".into(),
-            "medium".into(),
-            "low".into(),
-        ]),
-        ..options()
-    };
-    let c = fields(
-        "x",
-        &Place {
-            in_order: true,
-            ..Place::default()
-        },
-        &Fields::default(),
-        &o,
-    );
-    assert_eq!(c.priority.as_deref(), Some("medium"));
-}
-
-#[test]
-fn a_priority_set_by_hand_is_kept() {
-    let now = Fields {
-        priority: Some("Urgent".into()),
-        priority_by_person: true,
-        ..Fields::default()
-    };
-    assert_eq!(
-        fields("x", &Place::default(), &now, &options()).priority,
         None
     );
 }
@@ -185,13 +87,9 @@ fn an_epic_s_order_becomes_blocked_by() {
 
 #[test]
 fn a_ticket_in_step_changes_nothing() {
-    let place = Place {
-        in_order: true,
-        ..Place::default()
-    };
+    let place = Place::default();
     let now = Fields {
         issue_type: Some("Feature".into()),
-        priority: Some("Medium".into()),
         ..Fields::default()
     };
     assert_eq!(
