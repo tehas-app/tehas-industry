@@ -127,25 +127,9 @@ impl Read {
 /// `next` as the answer gave it: a cursor, or None when it named none, and an
 /// error when it named something that is not one — that would be asked for as
 /// the start of the next read.
-fn next_of(answer: &Value) -> Result<Option<Cursor>, String> {
-    match &answer["next"] {
-        Value::Null => Ok(None),
-        Value::String(text) => Cursor::parse(text)
-            .map(Some)
-            .map_err(|e| format!("next {e}")),
-        other => Err(format!("next {other} is not a cursor")),
-    }
-}
-
-/// The answer's lines under `cycles`, oldest first, the key `industry-mcp
-/// history` prints the factory's own sessions under. No such key printed
-/// nothing to keep, which is what a factory with no finished cycle answers.
-fn lines_of(answer: &Value) -> Result<Vec<Value>, String> {
-    match &answer["cycles"] {
-        Value::Array(lines) => Ok(lines.clone()),
-        Value::Null => Ok(Vec::new()),
-        other => Err(format!("cycles {other} is not a list")),
-    }
+fn next_of(next: Option<&str>) -> Result<Option<Cursor>, String> {
+    next.map(|text| Cursor::parse(text).map_err(|e| format!("next {e}")))
+        .transpose()
 }
 
 /// The features a `tehas api --json` named, or why the command did not give
@@ -256,18 +240,23 @@ pub fn answer_of(out: &crate::backend::Output) -> Read {
     if !matches!(out.status, Some(0 | 1)) {
         return refused(out, trimmed);
     }
-    let Ok(answer) = serde_json::from_str::<Value>(trimmed) else {
-        return refused(out, trimmed);
-    };
-    if answer.get("api").and_then(Value::as_u64) != Some(factory_api::API) {
+    // An object at another version, or none, is what tehas said instead of
+    // an answer. One at this version whose fields do not read is no answer.
+    // The lines are kept as tehas printed them, under `cycles`, the key
+    // `industry-mcp history` prints the factory's own sessions under too; a
+    // factory with no finished cycle may leave the list out.
+    if !factory_api::speaks_v1(trimmed) {
         return refused(out, trimmed);
     }
-    let next = match next_of(&answer) {
-        Ok(next) => next,
-        Err(e) => return Read::NoAnswer(e),
+    let answer = match factory_api::HistoryLines::parse(trimmed) {
+        Ok(answer) => answer,
+        Err(e) => return Read::NoAnswer(e.to_string()),
     };
-    match lines_of(&answer) {
-        Ok(lines) => Read::Lines { lines, next },
+    match next_of(answer.next.as_deref()) {
+        Ok(next) => Read::Lines {
+            lines: answer.cycles,
+            next,
+        },
         Err(e) => Read::NoAnswer(e),
     }
 }
@@ -356,13 +345,7 @@ fn write_cursor(dir: &Path, project: &str, cursor: &Cursor) -> Result<(), Unread
 fn within_window(lines: &[Value], cutoff: DateTime<Utc>) -> Vec<Value> {
     lines
         .iter()
-        .filter(|line| match line["ended"].as_str() {
-            Some(text) => match DateTime::parse_from_rfc3339(text) {
-                Ok(ended) => ended >= cutoff,
-                Err(_) => true,
-            },
-            None => true,
-        })
+        .filter(|line| factory_api::line_ended(line).is_none_or(|ended| ended >= cutoff))
         .cloned()
         .collect()
 }
