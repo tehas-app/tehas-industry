@@ -2498,7 +2498,14 @@ async fn the_framed_ticket_page_refuses_a_cookie_alone() {
         body: resp.into_body(),
         buf: String::new(),
     };
-    assert_eq!(stream.next_named("ticket").await["issue"], 398);
+    assert!(
+        stream
+            .next_named("chat")
+            .await
+            .as_str()
+            .unwrap()
+            .contains("Your chat about #398")
+    );
     // Outside the frame form the header is nothing and the cookie is all.
     let (status, _) = f.ask("GET", &api, &f.header(), None).await;
     assert_eq!(status, 401);
@@ -2619,8 +2626,9 @@ async fn a_queue_change_reads_nothing_with_the_persons_token() {
         body: resp.into_body(),
         buf: String::new(),
     };
-    let v = stream.next_named("ticket").await;
-    assert_eq!(v["walk"]["may_withdraw"], true, "{v}");
+    let chat = stream.next_named("chat").await;
+    let chat = chat.as_str().unwrap();
+    assert!(chat.contains("data-open=\"withdraw\""), "{chat}");
     // Each queue change builds the view again. Nothing in it changed, so
     // nothing is sent; a message after them comes as the next view, once the
     // stream has built it for each change before.
@@ -2636,9 +2644,10 @@ async fn a_queue_change_reads_nothing_with_the_persons_token() {
         )
         .await;
     assert_eq!(status, 200, "{got}");
-    let v = stream.next_named("ticket").await;
-    assert!(v.to_string().contains("after the pauses"), "{v}");
-    assert_eq!(v["walk"]["may_withdraw"], true, "{v}");
+    let chat = stream.next_named("chat").await;
+    let chat = chat.as_str().unwrap();
+    assert!(chat.contains("after the pauses"), "{chat}");
+    assert!(chat.contains("data-open=\"withdraw\""), "{chat}");
     // What the person may do with the repository is read once and kept; the
     // issue is never read with their token for the page.
     let calls = f.rest.lock().unwrap().clone();
@@ -2904,7 +2913,15 @@ async fn a_landing_sign_out_ends_the_framed_stream() {
         body: resp.into_body(),
         buf: String::new(),
     };
-    assert_eq!(stream.next_named("ticket").await["issue"], 398);
+    // The logbook is the last part of a view.
+    assert!(
+        stream
+            .next_named("logbook")
+            .await
+            .as_str()
+            .unwrap()
+            .contains("data-part=\"logbook\"")
+    );
     let (status, _, _) = raw(
         &f.s,
         "POST",

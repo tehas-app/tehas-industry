@@ -91,6 +91,12 @@ CREATE TABLE IF NOT EXISTS answers (
     answer TEXT NOT NULL,
     PRIMARY KEY (factory, id)
 );
+CREATE TABLE IF NOT EXISTS guard_holds (
+    factory TEXT NOT NULL,
+    day TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (factory, day)
+);
 CREATE TABLE IF NOT EXISTS holds (
     factory TEXT NOT NULL,
     issue INTEGER NOT NULL,
@@ -281,6 +287,34 @@ impl Store {
             )
             .map_err(sqlerr)?;
         Ok(())
+    }
+
+    /// Counts one command the merge guard held in `factory`'s session on
+    /// `day`.
+    pub fn add_guard_hold(&self, factory: &str, day: &str) -> Result<(), String> {
+        self.db()
+            .execute(
+                "INSERT INTO guard_holds (factory, day, count) VALUES (?1, ?2, 1)
+                 ON CONFLICT (factory, day) DO UPDATE SET count = count + 1",
+                params![factory, day],
+            )
+            .map_err(sqlerr)?;
+        Ok(())
+    }
+
+    /// How many commands the merge guard held in `factory`'s session on
+    /// `day`.
+    pub fn guard_holds(&self, factory: &str, day: &str) -> Result<u32, String> {
+        let n: Option<i64> = self
+            .db()
+            .query_row(
+                "SELECT count FROM guard_holds WHERE factory = ?1 AND day = ?2",
+                params![factory, day],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sqlerr)?;
+        Ok(u32::try_from(n.unwrap_or(0)).unwrap_or(u32::MAX))
     }
 
     /// What `shift` read, by path, with how many times.

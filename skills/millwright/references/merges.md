@@ -35,9 +35,11 @@ in a pass, read the line's merge state once:
    `queued 0` is no queue to block: nothing waits behind anything, so the wait
    on merges is not a reason to hold, and labelling is what gives the factory
    work to start.
-3. `merges` failed, or the sweep printed no merge lines at all: the counts are
-   not known, so do not label either. A pass that cannot tell a blocked line
-   from a free one is the pass that filled three factories with parked pull
+3. `merges` failed, the merge guard held it or a read of a pull request's
+   merge state, or the sweep printed no merge lines at all: the counts are
+   not known, so do not label either. A held command answered nothing, so
+   its empty output is not "no conflicts" and not "clean". A pass that cannot
+   tell a blocked line from a free one is the pass that filled three factories with parked pull
    requests on 2026-11-02. Read `factory merges` again, and if it still fails,
    say in the report what was not read and why, and name the queue as unverified
    rather than feeding it.

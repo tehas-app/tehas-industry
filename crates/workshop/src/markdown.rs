@@ -29,6 +29,18 @@ pub fn render(text: &str, refs: Refs) -> String {
     out
 }
 
+/// A run of plain text as HTML, with no Markdown in it: escaped, and with
+/// each `#N` a link where `refs` asks for them. The ticket page's chat says
+/// a person's message and a line of the factory this way.
+pub fn text(text: &str, refs: Refs) -> String {
+    let mut out = String::new();
+    match refs {
+        Refs::Tickets => linked(text, &mut out),
+        Refs::Plain => out.push_str(&escape(text)),
+    }
+    out
+}
+
 /// How deep quotes and lists nest, and inline marks inside each other.
 /// Each level is a call, and text may hold thousands of `>`: on a worker's
 /// stack that overflows, which aborts the whole workshop, not one answer.

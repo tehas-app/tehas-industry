@@ -107,6 +107,13 @@ bundled dumps started each shift more than half full (#302). So:
   between them (`=== asks ===`, `STATUS`, `echo ---; ...`): a bundle comes back
   whole, 26 to 40 KB, where each read alone is a few lines, and the whole of it
   stays for the rest of the shift.
+- A command the merge guard held (its result begins `command held (not a
+  merge)`) did not run. What it would have read is unknown: never empty,
+  never clean, never a conflict. Read it again with a verb that names no
+  forge and no merge word (`factory merges` for the line's merge state), or
+  as one plain `gh ... --json` read with no pipe, substitution, loop or body
+  from a file. Still held: say in the report what was not read, and act as on
+  a read that failed.
 - Bound every read whose size you do not know: `gh` with `--json`, the fields
   you need and a `--limit`; `factory history <issue>`, not every run;
   `tail -n 40` on a log; a section of a file, not the file. `factory status`
