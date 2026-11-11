@@ -1,15 +1,17 @@
 //! Whether the line is blocked on merges: the waiting count from the labels
 //! and never the title, the merged count from GitHub's `mergedAt` and never a
 //! cycle outcome, the window as a passed-in bound, the owner's list in the
-//! order it should be read, and the `gh` calls of the verb against a `gh` of
-//! the test's own.
+//! order it should be read, and the requests of the verb against a fake
+//! GitHub of the test's own.
 
-use std::path::Path;
+mod fake_github;
+
 use std::process::Output;
 
 use millwright::merge::{self, Change, ChangeTime, State, changes, line, query};
 use serde_json::{Value, json};
-use testing::{TestDir, write_exe};
+use testing::TestDir;
+use testing::fake_http::Server;
 
 /// The clock the rule is asked about. `NOW` is a fixed date so the window and
 /// the ages read as the numbers the pass names; the fixtures that compare a
@@ -568,50 +570,55 @@ fn the_read_keeps_what_github_says_a_draft_is() {
     );
 }
 
-// The verb, against a `gh` that answers GraphQL from a file and logs writes.
+// The verb, against a fake GitHub that answers GraphQL from a value and
+// logs writes.
 
-fn stub(name: &str, graphql: Option<&Value>) -> TestDir {
-    let dir = TestDir::new(&format!("industry-millwright-merge-{name}"));
-    let read = match graphql {
-        Some(a) => {
-            std::fs::write(dir.join("answer.json"), a.to_string()).unwrap();
-            format!(
-                "cat '{}/answer.json'; printf '%s\\n' \"$*\" >>\"$d/queries\"",
-                dir.display()
-            )
-        }
-        None => "echo 'GraphQL: no' >&2; exit 1".to_owned(),
-    };
-    let script = format!(
-        "#!/bin/sh\nd='{d}'\ncase \"$*\" in\n  *graphql*) {read} ;;\n  *) echo \"$*\" >>\"$d/writes\"; echo '{{}}' ;;\nesac\n",
-        d = dir.display()
-    );
-    let gh = dir.join("gh");
-    write_exe(&gh, &script);
-    dir
+struct Stub {
+    dir: TestDir,
+    fake: Server,
 }
 
-fn run(dir: &Path, args: &[&str]) -> Output {
-    std::process::Command::new(env!("CARGO_BIN_EXE_industry-millwright"))
-        .args(args)
-        .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
-        .output()
-        .unwrap()
+fn stub(name: &str, graphql: Option<&Value>) -> Stub {
+    let graphql = graphql.cloned();
+    Stub {
+        dir: fake_github::dir(&format!("industry-millwright-merge-{name}")),
+        fake: fake_github::start(move |a| {
+            if a.path == "/graphql" {
+                fake_github::graphql(graphql.as_ref())
+            } else {
+                testing::fake_http::Answer::new(200, "{}")
+            }
+        }),
+    }
+}
+
+fn run(d: &Stub, args: &[&str]) -> Output {
+    fake_github::reach(
+        &mut std::process::Command::new(env!("CARGO_BIN_EXE_industry-millwright")),
+        &d.dir,
+        &d.fake,
+    )
+    .args(args)
+    .output()
+    .unwrap()
 }
 
 fn out(o: &Output) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned()
 }
 
-fn queries(dir: &Path) -> String {
-    std::fs::read_to_string(dir.join("queries")).unwrap_or_default()
+fn queries(d: &Stub) -> String {
+    fake_github::queries(&d.fake)
+        .into_iter()
+        .map(|(_, q)| q)
+        .collect()
 }
 
-fn writes(dir: &Path) -> String {
-    std::fs::read_to_string(dir.join("writes")).unwrap_or_default()
+fn writes(d: &Stub) -> String {
+    fake_github::writes(&d.fake)
 }
 
-fn verb(dir: &Path, hours: &str) -> Output {
+fn verb(dir: &Stub, hours: &str) -> Output {
     run(
         dir,
         &["merges", "--repo", "o/r", "--login", BOT, "--hours", hours],

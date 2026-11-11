@@ -1,5 +1,6 @@
 //! What the crates' tests share: the helper that writes a script and then
-//! runs it, a scratch directory that removes itself, and a free port.
+//! runs it, a scratch directory that removes itself, a free port and a fake
+//! HTTP server.
 //!
 //! A test that writes an executable and runs it at once can fail with
 //! `ETXTBSY` (`Text file busy`). Cargo runs a crate's tests as threads of one
@@ -10,6 +11,8 @@
 //!
 //! Here the file is only ever open for writing inside the `install` child, so
 //! no fork of the test process can hold it.
+
+pub mod fake_http;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

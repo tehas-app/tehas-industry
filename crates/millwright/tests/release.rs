@@ -1,45 +1,92 @@
 //! `skills/millwright/scripts/release`, the release tracker, run as the skill
 //! runs it: the script loads the factory's settings and hands the verb to
-//! `industry-millwright release`. `gh` keeps each issue's body and title in
-//! files and answers each part's state from `<n>.json`; `mw-mem` logs what it
-//! is asked to remember.
+//! `industry-millwright release`. A fake GitHub keeps each issue's body and
+//! title in files and answers each part's state from `<n>.json`; `mw-mem`
+//! logs what it is asked to remember.
+
+mod fake_github;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use serde_json::{Value, json};
+use testing::fake_http::{Answer, Asked, Server};
 use testing::{TestDir, write_exe};
 
-const GH: &str = r#"#!/usr/bin/env bash
-R=$(cd "$(dirname "$0")/../rel" && pwd)
-printf '%s\n' "$*" >>"$R/gh.log"
-[ -e "$R/fail" ] && { echo "gh: HTTP 502" >&2; exit 1; }
-# A file's text as a JSON string, its lines joined with \n.
-enc() { sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\t/\\t/g' "$1" | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }'; }
-case "$1 $2" in
-  "issue view")
-    case "$*" in
-      *"--json body"*) printf '{"body":"%s"}\n' "$(enc "$R/body.$3")" ;;
-      *"--json title"*) printf '{"title":"%s"}\n' "$(enc "$R/title.$3")" ;;
-    esac ;;
-  "issue edit") n=$3; shift 3
-    while [ $# -gt 0 ]; do
-      case $1 in
-        --body-file) if [ "$2" = - ]; then cat >"$R/body.$n"; else cp "$2" "$R/body.$n"; fi ;;
-        --title) printf '%s\n' "$2" >"$R/title.$n" ;;
-      esac
-      shift
-    done ;;
-  "api graphql") n=$(printf '%s\n' "$@" | sed -n 's/^n=//p')
-    cat "$R/$n.json" 2>/dev/null ||
-      echo '{"data":{"repository":{"issueOrPullRequest":{"__typename":"Issue","state":"OPEN","title":"t","labels":{"nodes":[]},"closedByPullRequestsReferences":{"nodes":[]},"subIssues":{"nodes":[]}}}}}' ;;
-  "release list") echo '[{"tagName":"v1.3.0-rc.1","isPrerelease":true},{"tagName":"v1.2.0","isPrerelease":false}]' ;;
-  "release view") echo '{"publishedAt":"2026-01-01T00:00:00Z"}' ;;
-  "pr list") echo '[{"number":31,"title":"fix a","closingIssuesReferences":[{"number":21}]},{"number":32,"title":"chore b","closingIssuesReferences":[]},{"number":33,"title":"part of the epic","closingIssuesReferences":[{"number":40}]}]' ;;
-esac
-"#;
+const PART: &str = r#"{"data":{"repository":{"issueOrPullRequest":{"__typename":"Issue","state":"OPEN","title":"t","labels":{"nodes":[]},"closedByPullRequestsReferences":{"nodes":[]},"subIssues":{"nodes":[]}}}}}"#;
+
+/// What the fake GitHub answers, its state in the files of `rel`. Each
+/// request is logged to `gh.log` as `METHOD path`, and a search with its
+/// query too.
+fn github(rel: &Path, a: &Asked) -> Answer {
+    let log = |line: String| {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(rel.join("gh.log"))
+            .unwrap();
+        writeln!(f, "{line}").unwrap();
+    };
+    log(a.line());
+    if rel.join("fail").exists() {
+        return Answer::new(502, r#"{"message":"Bad Gateway"}"#);
+    }
+    // A file's text, with one trailing newline taken off.
+    let text = |f: String| {
+        let t = std::fs::read_to_string(rel.join(f)).unwrap_or_default();
+        t.strip_suffix('\n').map(str::to_owned).unwrap_or(t)
+    };
+    let body: Value = serde_json::from_str(&a.body).unwrap_or_default();
+    if a.path == "/graphql" {
+        if let Some(q) = body["variables"]["q"].as_str() {
+            log(format!("search {q}"));
+            return Answer::new(
+                200,
+                r#"{"data":{"search":{"pageInfo":{"hasNextPage":false},"nodes":[
+                {"number":31,"title":"fix a","closingIssuesReferences":{"nodes":[{"number":21}]}},
+                {"number":32,"title":"chore b","closingIssuesReferences":{"nodes":[]}},
+                {"number":33,"title":"part of the epic","closingIssuesReferences":{"nodes":[{"number":40}]}}]}}}"#,
+            );
+        }
+        let n = body["variables"]["n"].as_u64().unwrap_or(0);
+        return Answer::new(
+            200,
+            std::fs::read_to_string(rel.join(format!("{n}.json")))
+                .unwrap_or_else(|_| PART.to_owned()),
+        );
+    }
+    if let Some(n) = a.path.strip_prefix("/repos/o/r/issues/") {
+        if a.method == "PATCH" {
+            if let Some(b) = body["body"].as_str() {
+                std::fs::write(rel.join(format!("body.{n}")), b).unwrap();
+            }
+            if let Some(t) = body["title"].as_str() {
+                std::fs::write(rel.join(format!("title.{n}")), format!("{t}\n")).unwrap();
+            }
+            return Answer::new(200, "{}");
+        }
+        return Answer::new(
+            200,
+            json!({"title": text(format!("title.{n}")), "body": text(format!("body.{n}"))})
+                .to_string(),
+        );
+    }
+    if a.path.starts_with("/repos/o/r/releases?") {
+        return Answer::new(
+            200,
+            r#"[{"tag_name":"v1.3.0-rc.1","prerelease":true},{"tag_name":"v1.2.0","prerelease":false}]"#,
+        );
+    }
+    if a.path.starts_with("/repos/o/r/releases/tags/") {
+        return Answer::new(200, r#"{"published_at":"2026-01-01T00:00:00Z"}"#);
+    }
+    Answer::new(404, r#"{"message":"Not Found"}"#)
+}
 
 struct Skill {
     dir: TestDir,
+    fake: Server,
 }
 
 impl Skill {
@@ -55,8 +102,10 @@ impl Skill {
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$(dirname \"$0\")/../../rel/mem.log\"\necho 1\n",
         );
         write_exe(&dir.join("skill/adapters/tehas/factory.sh"), "#!/bin/sh\n");
-        write_exe(&dir.join("bin/gh"), GH);
+        fake_github::gh_on_path(&dir.join("bin"));
         std::fs::create_dir_all(dir.join("rel")).unwrap();
+        let rel = dir.join("rel");
+        let fake = Server::start(move |a| github(&rel, a));
         let conf = dir.join("home/.config/millwright");
         std::fs::create_dir_all(&conf).unwrap();
         std::fs::write(
@@ -64,7 +113,7 @@ impl Skill {
             "MW_INDUSTRY=i1\nMW_FACTORY=f1\nMW_ADAPTER=tehas\nMW_REPO=o/r\n",
         )
         .unwrap();
-        Skill { dir }
+        Skill { dir, fake }
     }
 
     fn rel(&self, f: &str) -> PathBuf {
@@ -101,6 +150,7 @@ impl Skill {
             .env_clear()
             .env("HOME", self.dir.join("home"))
             .env("MW_FACTORY", factory)
+            .env("MW_GITHUB_API", &self.fake.url)
             .env(
                 "PATH",
                 format!(
@@ -179,7 +229,7 @@ fn show_names_each_part_by_its_first_number_and_what_ships_untracked() {
     );
     assert!(
         s.read("gh.log")
-            .contains("--search merged:>=2026-01-01T00:00:00Z"),
+            .contains("search repo:o/r is:pr is:merged merged:>=2026-01-01T00:00:00Z"),
         "{}",
         s.read("gh.log")
     );
@@ -201,7 +251,7 @@ fn show_says_ready_once_every_part_is_done_and_takes_since() {
         out.contains("since     v1.1.0 (2026-01-01T00:00:00Z)\n"),
         "{out}"
     );
-    assert!(!s.read("gh.log").contains("release list"));
+    assert!(!s.read("gh.log").contains("/releases?"));
 }
 
 #[test]

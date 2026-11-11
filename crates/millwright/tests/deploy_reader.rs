@@ -1,183 +1,177 @@
 //! The reader a deploy and a rollback use: an app's tags and one file at one
-//! of them, read through a `gh` of the test's own, only ever as the app's
+//! of them, read from a fake GitHub of the test's own, only ever as the app's
 //! own token.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 // The deploy path builds its reader through this same path, so a reader
 // hung on any other `Gh` does not compile here.
 use millwright::github::Gh;
+use testing::fake_http::{Answer, Asked, Server};
 use testing::{TestDir, write_exe};
 
 const TOKEN: &str = "ghs_not_a_real_deploy_token_0123";
 const REPO: &str = "acme/web";
-const BOUND: Duration = Duration::from_secs(10);
 
-/// A `gh` that records its arguments, one per line, and the tokens it was
-/// given, then runs `body`.
-fn fake(dir: &Path, body: &str) -> PathBuf {
-    let gh = dir.join("gh");
-    write_exe(
-        &gh,
-        &format!(
-            "#!/bin/bash\nprintf '%s\\n' \"$@\" >>'{args}'\n\
-             printf 'GH_TOKEN=%s\\nGITHUB_TOKEN=%s\\n' \"$GH_TOKEN\" \"$GITHUB_TOKEN\" >'{env}'\n{body}\n",
-            args = dir.join("args").display(),
-            env = dir.join("env").display(),
-        ),
-    );
-    gh
+fn reader(fake: &Server) -> Gh {
+    Gh::new(TOKEN.to_owned()).with_api(&fake.url)
 }
 
-fn reader(dir: &Path, body: &str) -> Gh {
-    Gh::new(TOKEN.to_owned()).with_program(fake(dir, body), BOUND)
-}
-
-fn args(dir: &Path) -> String {
-    std::fs::read_to_string(dir.join("args")).unwrap_or_default()
-}
-
-fn ran(dir: &Path) -> bool {
-    dir.join("args").exists()
+fn fake(answer: impl Fn(&Asked) -> Answer + Send + Sync + 'static) -> Server {
+    Server::start(answer)
 }
 
 #[test]
 fn the_tags_come_back_verbatim_and_in_githubs_order() {
-    let dir = TestDir::new("deploy-reader-tags");
-    let gh = reader(
-        &dir,
-        r#"echo '[[{"name":"v1.2.0"},{"name":"v1.10.0-rc.1"}],[{"name":"v1.1.0"}]]'"#,
-    );
+    let root = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let seen = std::sync::Arc::clone(&root);
+    let f = fake(move |a| {
+        if a.path.contains("page=2") {
+            Answer::new(200, r#"[{"name":"v1.1.0"}]"#)
+        } else {
+            let root = seen.lock().unwrap().clone();
+            Answer::new(200, r#"[{"name":"v1.2.0"},{"name":"v1.10.0-rc.1"}]"#).with_header(
+                "link",
+                &format!("<{root}/repositories/9/tags?per_page=100&page=2>; rel=\"next\""),
+            )
+        }
+    });
+    root.lock().unwrap().clone_from(&f.url);
     assert_eq!(
-        gh.tags(REPO).unwrap(),
+        reader(&f).tags(REPO).unwrap(),
         ["v1.2.0", "v1.10.0-rc.1", "v1.1.0"],
         "every page, unordered and unfiltered"
     );
     assert_eq!(
-        args(&dir),
-        "api\n--paginate\n--slurp\nrepos/acme/web/tags?per_page=100\n"
+        f.lines(),
+        "GET /repos/acme/web/tags?per_page=100\n\
+         GET /repositories/9/tags?per_page=100&page=2\n"
     );
 }
 
 #[test]
 fn a_malformed_tag_name_comes_back_unchanged() {
-    let dir = TestDir::new("deploy-reader-malformed");
-    let gh = reader(
-        &dir,
-        r#"echo '[[{"name":"not a tag; rm -rf"},{"name":"v1.0.0"}]]'"#,
-    );
+    let f = fake(|_| Answer::new(200, r#"[{"name":"not a tag; rm -rf"},{"name":"v1.0.0"}]"#));
     assert_eq!(
-        gh.tags(REPO).unwrap(),
+        reader(&f).tags(REPO).unwrap(),
         ["not a tag; rm -rf", "v1.0.0"],
         "the caller's filter rejects it, not the reader"
     );
 }
 
 #[test]
-fn the_token_is_in_the_environment_never_on_the_command_line() {
-    let dir = TestDir::new("deploy-reader-env");
-    let gh = reader(&dir, "echo '[[]]'");
-    assert!(gh.tags(REPO).unwrap().is_empty());
-    assert!(!args(&dir).contains(TOKEN), "{}", args(&dir));
-    let env = std::fs::read_to_string(dir.join("env")).unwrap();
-    assert!(env.contains(&format!("GH_TOKEN={TOKEN}\n")), "{env}");
-    assert!(
-        env.contains("GITHUB_TOKEN=\n"),
-        "an inherited GITHUB_TOKEN does not ride along: {env}"
+fn the_token_is_a_sensitive_header_never_in_the_address() {
+    let f = fake(|_| Answer::new(200, "[]"));
+    assert!(reader(&f).tags(REPO).unwrap().is_empty());
+    let a = &f.asked()[0];
+    assert!(!a.path.contains(TOKEN), "{}", a.path);
+    assert_eq!(
+        a.header("authorization"),
+        Some(format!("Bearer {TOKEN}").as_str())
     );
 }
 
 #[test]
 fn a_repo_that_is_not_there_is_an_error_naming_it() {
-    let dir = TestDir::new("deploy-reader-404");
-    let gh = reader(
-        &dir,
-        r#"echo '{"message":"Not Found","status":"404"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1"#,
-    );
-    let e = gh.tags(REPO).unwrap_err();
+    let f = fake(|_| Answer::new(404, r#"{"message":"Not Found","status":"404"}"#));
+    let e = reader(&f).tags(REPO).unwrap_err();
     assert!(e.contains(REPO), "{e}");
-    assert!(e.contains("HTTP 404"), "{e}");
-    let e = gh.file_at(REPO, "v1.0.0", ".tehas/release").unwrap_err();
-    assert!(e.contains(REPO) && e.contains("HTTP 404"), "{e}");
+    assert!(e.contains("404") && e.contains("Not Found"), "{e}");
+    let e = reader(&f)
+        .file_at(REPO, "v1.0.0", ".tehas/release")
+        .unwrap_err();
+    assert!(e.contains(REPO) && e.contains("404"), "{e}");
 }
 
 #[test]
 fn a_rate_limit_is_an_error_naming_the_repo() {
-    let dir = TestDir::new("deploy-reader-rate");
-    let gh = reader(
-        &dir,
-        "echo 'gh: API rate limit exceeded for installation ID 1. (HTTP 403)' >&2; exit 1",
-    );
-    let e = gh.tags(REPO).unwrap_err();
+    let f = fake(|_| {
+        Answer::new(
+            403,
+            r#"{"message":"API rate limit exceeded for installation ID 1."}"#,
+        )
+    });
+    let e = reader(&f).tags(REPO).unwrap_err();
     assert!(e.contains(REPO), "{e}");
     assert!(e.contains("rate limit"), "{e}");
 }
 
 #[test]
 fn a_body_that_is_not_a_list_is_an_error_not_an_empty_list() {
-    let dir = TestDir::new("deploy-reader-object");
-    let gh = reader(
-        &dir,
-        r#"echo '[{"message":"API rate limit exceeded","documentation_url":"x"}]'"#,
-    );
-    let e = gh.tags(REPO).unwrap_err();
-    assert!(e.contains(REPO) && e.contains("rate limit"), "{e}");
+    let f = fake(|_| Answer::new(200, r#"{"message":"Bad credentials"}"#));
+    let e = reader(&f).tags(REPO).unwrap_err();
+    assert!(e.contains(REPO) && e.contains("Bad credentials"), "{e}");
 
-    let dir = TestDir::new("deploy-reader-object-top");
-    let gh = reader(&dir, r#"echo '{"message":"Bad credentials"}'"#);
-    let e = gh.tags(REPO).unwrap_err();
-    assert!(e.contains("Bad credentials"), "{e}");
+    let f = fake(|_| Answer::new(200, r#"[{"commit":{}}]"#));
+    assert!(reader(&f).tags(REPO).is_err());
 
-    let dir = TestDir::new("deploy-reader-noname");
-    let gh = reader(&dir, r#"echo '[[{"commit":{}}]]'"#);
-    assert!(gh.tags(REPO).is_err());
+    let f = fake(|_| Answer::new(200, "not json"));
+    assert!(reader(&f).tags(REPO).is_err());
 }
 
 #[test]
-fn an_answer_that_is_not_utf8_is_an_error_naming_the_repo() {
-    let dir = TestDir::new("deploy-reader-utf8");
-    let gh = reader(&dir, r"printf '\xff\xfe\x00'");
-    let e = gh.tags(REPO).unwrap_err();
-    assert!(e.contains(REPO) && e.contains("not UTF-8"), "{e}");
-    let e = gh.file_at(REPO, "v1.0.0", ".tehas/release").unwrap_err();
+fn a_file_that_is_not_utf8_is_an_error_naming_the_repo() {
+    let f = fake(|_| Answer::new(200, vec![0xff, 0xfe, 0x00]));
+    let e = reader(&f)
+        .file_at(REPO, "v1.0.0", ".tehas/release")
+        .unwrap_err();
     assert!(e.contains(REPO) && e.contains("not UTF-8"), "{e}");
 }
 
 #[test]
 fn a_file_is_read_raw_at_the_tag() {
-    let dir = TestDir::new("deploy-reader-file");
-    let gh = reader(&dir, "printf 'schema = 4\\n'");
+    let f = fake(|_| Answer::new(200, "schema = 4\n"));
     assert_eq!(
-        gh.file_at(REPO, "v1.2.0+build", ".tehas/release").unwrap(),
+        reader(&f)
+            .file_at(REPO, "v1.2.0+build", ".tehas/release")
+            .unwrap(),
         "schema = 4\n"
     );
+    let a = &f.asked()[0];
     assert_eq!(
-        args(&dir),
-        "api\n-H\nAccept: application/vnd.github.raw\n\
-         repos/acme/web/contents/.tehas/release?ref=v1.2.0%2Bbuild\n"
+        a.line(),
+        "GET /repos/acme/web/contents/.tehas/release?ref=v1.2.0%2Bbuild"
     );
+    assert_eq!(a.header("accept"), Some("application/vnd.github.raw"));
 }
 
 #[test]
-fn a_path_out_of_the_repository_is_refused_before_gh_runs() {
-    let dir = TestDir::new("deploy-reader-path");
-    let gh = reader(&dir, "echo x");
+fn a_path_out_of_the_repository_is_refused_before_anything_is_sent() {
+    let f = fake(|_| Answer::new(200, "x"));
+    let gh = reader(&f);
     assert!(gh.file_at(REPO, "v1.0.0", "../etc/passwd").is_err());
     assert!(gh.file_at(REPO, "", ".tehas/release").is_err());
     assert!(gh.tags("not-a-repo").is_err());
-    assert!(!ran(&dir));
+    assert!(f.asked().is_empty());
+}
+
+/// A `gh` that would give a token, and logs that it was asked.
+fn logged_in(dir: &Path) -> std::path::PathBuf {
+    let gh = dir.join("gh");
+    write_exe(
+        &gh,
+        &format!(
+            "#!/bin/bash\necho \"$*\" >>'{}'\necho gho_the_callers_own\n",
+            dir.join("args").display()
+        ),
+    );
+    gh
 }
 
 #[test]
 fn the_ambient_login_is_never_used_for_a_deploy_read() {
     let dir = TestDir::new("deploy-reader-ambient");
-    let gh = Gh::ambient().with_program(fake(&dir, "echo '[[]]'"), BOUND);
+    let f = fake(|_| Answer::new(200, "[]"));
+    let gh = Gh::ambient()
+        .with_program(logged_in(&dir), Duration::from_secs(10))
+        .with_api(&f.url);
     let e = gh.tags(REPO).unwrap_err();
     assert!(e.contains("own token"), "{e}");
     assert!(gh.file_at(REPO, "v1.0.0", ".tehas/release").is_err());
 
-    let empty = Gh::new(String::new()).with_program(fake(&dir, "echo '[[]]'"), BOUND);
+    let empty = Gh::new(String::new()).with_api(&f.url);
     assert!(empty.tags(REPO).is_err(), "an empty token is no token");
-    assert!(!ran(&dir), "gh never ran as the caller's own login");
+    assert!(!dir.join("args").exists(), "gh was never asked for a token");
+    assert!(f.asked().is_empty(), "nothing went to GitHub");
 }
