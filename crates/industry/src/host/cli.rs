@@ -598,7 +598,8 @@ fn bootstrap_run(target: &str, tag: &str, preseed: Option<&Path>) -> Result<Exit
     let dir = std::env::temp_dir().join(format!("industry-bootstrap-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let done = (|| {
-        run_steps(&r, &[bootstrap::download(tag, arch, &dir)], &mut say)?;
+        say(&format!("download {tag} for {arch}"));
+        bootstrap::download(&r, tag, arch, &dir)?;
         let [tarball, _, sig] = release::files(tag, arch);
         let data = std::fs::read(dir.join(&tarball)).map_err(|e| e.to_string())?;
         let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| e.to_string())?;
