@@ -14,6 +14,9 @@ use testing::{fake_github, fake_http, fake_mcp};
 const PEM: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
 
 const INDUSTRY: &str = r#"
+[github]
+app_id = 123456
+
 [backend]
 kind = "incus"
 user = "tehas"
@@ -261,7 +264,7 @@ fn merged(gh: &fake_github::Fake) {
     gh.with(|script| fake_github::Script {
         pulls: vec![
             json!({"number": 9, "html_url": URL, "head": {"ref": "feature/issue-5-x"},
-                   "user": {"login": "tehas-bot[bot]"},
+                   "user": {"login": "acme-industry[bot]"},
                    "updated_at": "2099-01-01T02:00:00Z", "merged_at": "2099-01-01T01:30:00Z"}),
             json!({"number": 8, "html_url": "https://github.com/acme/acme-web/pull/8",
                    "head": {"ref": "release-bump"}, "user": {"login": "a-person"},
@@ -400,4 +403,20 @@ fn a_missing_gateway_key_or_a_bad_trait_stops_it() {
     let o = s.run("check", None);
     assert_eq!(o.status.code(), Some(1), "{}", text(&o));
     assert!(text(&o).contains("MW_TRAITS"), "{}", text(&o));
+}
+
+#[test]
+fn engineer_token_is_scoped() {
+    // The engineer is an agent of the host: every token it mints is narrowed
+    // to what an agent may do over the factory's repository, never the
+    // installation's whole.
+    let mcp = fake_mcp::start(fake_mcp::Script::default());
+    let gh = fake_github::start(fake_github::Script::default());
+    let s = Setup::new(&mcp.url);
+    let o = s.run("once", Some(&gh.url));
+    assert!(o.status.success(), "{}", text(&o));
+    let want = github_app::Scope::agents(&["acme-web".to_owned()]).json();
+    let bodies = gh.record.lock().unwrap().mint_bodies.clone();
+    assert!(!bodies.is_empty(), "{:?}", gh.requests());
+    assert!(bodies.iter().all(|(_, b)| *b == want), "{bodies:?}");
 }

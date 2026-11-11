@@ -33,7 +33,6 @@ pub fn factory_config(
     instance_env: &str,
     millwright_env: &str,
     lanes: u32,
-    login: &str,
 ) -> Result<FactoryConfig, Vec<String>> {
     let mut problems = Vec::new();
     let repo = env_value(instance_env, "TEHAS_REPO").unwrap_or_default();
@@ -42,12 +41,11 @@ pub fn factory_config(
             "instance.env: TEHAS_REPO {repo:?} is not owner/name"
         ));
     }
-    let mut markers: BTreeSet<String> = env_value(instance_env, "TEHAS_ALLOWED_LABELERS")
+    let markers: BTreeSet<String> = env_value(instance_env, "TEHAS_ALLOWED_LABELERS")
         .unwrap_or_default()
         .split_whitespace()
         .map(str::to_owned)
         .collect();
-    markers.insert(login.to_owned());
     let reserved = reserved(&env_value(millwright_env, "MW_RESERVED").unwrap_or_default())
         .unwrap_or_else(|e| {
             problems.push(format!("millwright.env: {e}"));
@@ -101,6 +99,14 @@ pub fn loopback(listen: SocketAddr) -> SocketAddr {
 
 /// A secret from its file: readable by its owner only, and not empty.
 pub use web_kit::secret;
+
+/// The app's ID, found as every command finds it: [`settings::app_id_in`]
+/// with the secrets read by [`secret`].
+pub fn app_id(s: &settings::Settings, secrets: &Path) -> Result<u64, String> {
+    settings::app_id_in(s, secrets, secret)
+}
+
+pub use settings::app_key_file;
 
 /// Each sender's key from `secrets`, by the sender's name. A sender with
 /// no file, or with a file anyone but its owner can read, stops the start

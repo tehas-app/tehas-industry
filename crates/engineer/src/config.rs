@@ -27,25 +27,12 @@ pub fn setups(settings: &Settings, engineer: &Engineer) -> Result<Vec<Setup>, Ve
             problems.push(format!("factories/{name}: missing"));
             continue;
         };
-        let instance = match std::fs::read_to_string(f.dir.join("instance.env")) {
-            Ok(t) => t,
-            Err(e) => {
-                problems.push(format!("factories/{name}/instance.env: {e}"));
-                continue;
-            }
-        };
+        if let Err(e) = std::fs::read_to_string(f.dir.join("instance.env")) {
+            problems.push(format!("factories/{name}/instance.env: {e}"));
+            continue;
+        }
         // Optional: a factory the millwright does not watch has none.
         let millwright = std::fs::read_to_string(f.dir.join("millwright.env")).unwrap_or_default();
-        let login = match settings::github_app_in_env(&instance) {
-            Ok(app) => app.map(|a| a.login),
-            Err(p) => {
-                problems.extend(
-                    p.into_iter()
-                        .map(|p| format!("factories/{name}/instance.env: {p}")),
-                );
-                continue;
-            }
-        };
         let mcp_url = match (
             env_value(&millwright, "MW_MCP_URL").filter(|u| !u.is_empty()),
             &f.domain,
@@ -71,7 +58,8 @@ pub fn setups(settings: &Settings, engineer: &Engineer) -> Result<Vec<Setup>, Ve
             target: Target {
                 name: name.clone(),
                 repo: f.repo.clone(),
-                login,
+                // The app's login, which GitHub gives the running engineer.
+                login: None,
             },
             mcp_url,
             traits,

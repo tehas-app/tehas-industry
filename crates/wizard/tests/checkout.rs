@@ -230,6 +230,10 @@ fn git_and_vipune_are_not_given_the_wizards_secrets() {
         removed.contains(&"INDUSTRY_WORKSHOP_APP_KEY".to_owned()),
         "{removed:?}"
     );
+    assert!(
+        removed.contains(&"INDUSTRY_GITHUB_APP_KEY".to_owned()),
+        "{removed:?}"
+    );
 }
 
 #[tokio::test]
