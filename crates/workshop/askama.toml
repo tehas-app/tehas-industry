@@ -1,0 +1,8 @@
+# The pages are templates among the files they load, and every value they
+# write goes through the one HTML escape, web-kit's.
+[general]
+dirs = ["assets"]
+
+[[escaper]]
+path = "web_kit::Html"
+extensions = ["html"]
