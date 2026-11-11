@@ -154,24 +154,31 @@ impl Http {
     }
 }
 
-/// Sends `req` and reads the answer whole, for a program that is not async:
-/// on a thread and a runtime of its own, so it may be called from inside
-/// another runtime too. Nothing is kept between calls, so a connection never
-/// outlives the runtime it was made on.
+/// Sends `req` and reads the answer whole, for a program that is not async,
+/// as [`blocking`] runs it.
 pub fn exchange_blocking(
     agent: &'static str,
     req: Request<Full<Bytes>>,
 ) -> Result<Answer, Failure> {
+    blocking(async { Http::new(agent).exchange(req).await }).unwrap_or(Err(Failure::Unreached))
+}
+
+/// Runs `work` to its end, for a program that is not async: on a thread and a
+/// runtime of its own, so it may be called from inside another runtime too.
+/// Nothing is kept between calls, so a connection never outlives the runtime
+/// it was made on. None when no runtime could be made or `work` panicked.
+pub fn blocking<T: Send>(work: impl Future<Output = T> + Send) -> Option<T> {
     std::thread::scope(|s| {
         s.spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .map_err(|_| Failure::Unreached)?;
-            rt.block_on(async { Http::new(agent).exchange(req).await })
+                .ok()?;
+            Some(rt.block_on(work))
         })
         .join()
-        .unwrap_or(Err(Failure::Unreached))
+        .ok()
+        .flatten()
     })
 }
 
