@@ -1,4 +1,4 @@
-mod fake;
+use testing::fake_mcp as fake;
 
 use std::path::PathBuf;
 use std::process::{Command, Output};

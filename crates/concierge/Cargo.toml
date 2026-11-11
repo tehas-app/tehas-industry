@@ -28,7 +28,7 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-threa
 web-kit = { path = "../web-kit" }
 
 [dev-dependencies]
-testing = { path = "../testing" }
+testing = { path = "../testing", features = ["fakes"] }
 # Old drafts in the store were made neutral this way.
 ticket-text = { path = "../ticket-text" }
 
