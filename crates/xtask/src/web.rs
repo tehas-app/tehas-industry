@@ -31,18 +31,29 @@ pub struct Target {
 /// The workshop's files, from the repository's root.
 pub const WORKSHOP_ASSETS: &str = "crates/workshop/assets";
 
-/// The workshop serves its files at the root of each of its sites.
+/// The factory's theme as the pinned tehas release ships it. No crate keeps
+/// a copy: each serves this file, naming its fonts where it keeps them.
+pub const THEME: Source = Source {
+    dir: "vendor/tehas/host/fun",
+    only: &["theme-beesknees26.css"],
+};
+
+/// The workshop serves its files and the theme at the root of each of its
+/// sites.
 pub const WORKSHOP: Target = Target {
     generated: "crates/workshop/src/assets.rs",
     prefix: "/",
-    sources: &[Source {
-        dir: WORKSHOP_ASSETS,
-        only: &[],
-    }],
+    sources: &[
+        Source {
+            dir: WORKSHOP_ASSETS,
+            only: &[],
+        },
+        THEME,
+    ],
 };
 
-/// The wizard serves under `/assets/` its own files and the two of the
-/// workshop's its page shares.
+/// The wizard serves under `/assets/` its own files, the theme, and the
+/// workshop's files its page shares.
 pub const WIZARD: Target = Target {
     generated: "crates/wizard/src/assets.rs",
     prefix: "/assets/",
@@ -53,13 +64,14 @@ pub const WIZARD: Target = Target {
         },
         Source {
             dir: WORKSHOP_ASSETS,
-            only: &["kit.js", "stream.js"],
+            only: &["kit.js", "stream.js", "theme-industry.css"],
         },
+        THEME,
     ],
 };
 
 /// The concierge serves under `/assets/` its own files, the workshop's
-/// helpers and the workshop's theme, whose font paths it rewrites.
+/// helpers and industry's additions to the theme, and the theme.
 pub const CONCIERGE: Target = Target {
     generated: "crates/concierge/src/assets.rs",
     prefix: "/assets/",
@@ -70,8 +82,9 @@ pub const CONCIERGE: Target = Target {
         },
         Source {
             dir: WORKSHOP_ASSETS,
-            only: &["kit.js", "theme.css"],
+            only: &["kit.js", "theme-industry.css"],
         },
+        THEME,
     ],
 };
 

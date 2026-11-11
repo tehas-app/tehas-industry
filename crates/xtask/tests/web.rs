@@ -146,3 +146,67 @@ fn the_order_does_not_depend_on_the_folder() {
     let b: Vec<_> = a.iter().rev().cloned().collect();
     assert_eq!(generate("/", &a).unwrap(), generate("/", &b).unwrap());
 }
+
+/// The names the vendored theme gives its tokens: `--good`, `--font` and so on.
+fn theme_tokens(css: &str) -> std::collections::BTreeSet<String> {
+    css.lines()
+        .filter_map(|l| l.trim_start().strip_prefix("--"))
+        .filter_map(|l| l.split_once(':'))
+        .map(|(name, _)| name.to_owned())
+        .collect()
+}
+
+#[test]
+fn no_theme_token_or_font_file_is_a_copy() {
+    let fun = xtask::read_folder(&root().join("vendor/tehas/host/fun")).unwrap();
+    let theme = String::from_utf8(fun["theme-beesknees26.css"].clone()).unwrap();
+    let tokens = theme_tokens(&theme);
+    assert!(
+        tokens.contains("good") && tokens.contains("font"),
+        "{tokens:?}"
+    );
+    let crates = xtask::read_folder(&root().join("crates")).unwrap();
+    for (path, bytes) in &crates {
+        for (name, original) in &fun {
+            assert!(bytes != original, "crates/{path} is a copy of {name}");
+        }
+        for ext in [".woff2", ".woff", ".ttf", ".otf"] {
+            assert!(
+                !path.ends_with(ext),
+                "crates/{path}: fonts come from the pull step"
+            );
+        }
+        if path.ends_with(".css") || path.ends_with(".html") {
+            let text = String::from_utf8_lossy(bytes);
+            let own: Vec<String> = theme_tokens(&text)
+                .into_iter()
+                .filter(|t| tokens.contains(t))
+                .collect();
+            assert!(own.is_empty(), "crates/{path} sets the theme's {own:?}");
+        }
+    }
+}
+
+#[test]
+fn every_page_wears_the_vendored_theme() {
+    for target in &TARGETS {
+        let files = target_files(&root(), target).unwrap();
+        let theme = files
+            .iter()
+            .find(|f| f.name == "theme-beesknees26.css")
+            .unwrap_or_else(|| panic!("{} serves no theme", target.generated));
+        assert!(
+            theme
+                .include
+                .ends_with("vendor/tehas/host/fun/theme-beesknees26.css"),
+            "{}: {}",
+            target.generated,
+            theme.include
+        );
+        assert!(
+            files.iter().any(|f| f.name == "theme-industry.css"),
+            "{} serves the theme without industry's additions",
+            target.generated
+        );
+    }
+}

@@ -4,16 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Wizard page test</title>
+<link rel="stylesheet" href="../../../vendor/tehas/host/fun/theme-beesknees26.css">
+<link rel="stylesheet" href="../../workshop/assets/theme-industry.css">
 <link rel="stylesheet" href="wizard.css">
 <!--
   The wizard's page in a browser, against a stand-in for its API. It is not
   served. It reads wizard.html next to it, so open it with file access:
 
     chrome --headless --allow-file-access-from-files --window-size=420,720 \
-      --virtual-time-budget=5000 --dump-dom "file://.../wizard.test.html?state=talking&theme=dark"
+      --virtual-time-budget=5000 --dump-dom "file://.../wizard.test.html?state=talking"
 
   ?state= is one of: signin, opening, drafts, discard-all, talking, choices,
-  chip-press, issue, close, review, filed, handoff, cannot, busy, behind. ?theme= is light or dark. The page drives the
+  chip-press, issue, close, review, filed, handoff, cannot, busy, behind. The page drives the
   wizard to that state, checks it, and checks the layout: the dock fills
   the width and nothing reaches past it, so there is no sideways scroll.
   The verdict is in #result: "PASS <state>" or "FAIL <state>: <reasons>".
@@ -28,7 +30,6 @@
 "use strict";
 const params = new URLSearchParams(location.search);
 const state = params.get("state") || "signin";
-document.documentElement.dataset.theme = params.get("theme") === "dark" ? "dark" : "light";
 
 const LANDING = "http://landing.test";
 const NOW = Math.floor(Date.now() / 1000);

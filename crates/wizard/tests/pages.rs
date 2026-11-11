@@ -23,6 +23,7 @@ struct Served {
     status: u16,
     headers: HeaderMap,
     text: String,
+    bytes: Bytes,
 }
 
 struct Site {
@@ -58,7 +59,8 @@ impl Site {
         Served {
             status,
             headers,
-            text: String::from_utf8(bytes.to_vec()).unwrap(),
+            text: String::from_utf8_lossy(&bytes).into_owned(),
+            bytes,
         }
     }
 
@@ -120,8 +122,8 @@ async fn the_page_is_served_with_its_files_and_no_inline_code() {
     );
     assert!(!csp.contains("unsafe-inline"), "{csp}");
     let html = &page.text;
-    // Three scripts, the shared helpers and stream reader first, and one
-    // stylesheet, all from here, and nothing inline.
+    // Three scripts, the shared helpers and stream reader first, and the
+    // stylesheets, all from here, and nothing inline.
     assert_eq!(html.matches("<script").count(), 3);
     let scripts = format!(
         "<script src=\"{}\" defer></script>\n<script src=\"{}\" defer></script>\n<script src=\"{}\" defer></script>",
@@ -181,6 +183,44 @@ async fn the_page_is_served_with_its_files_and_no_inline_code() {
     assert!(!js.text.contains("setAttribute(\"style\""));
     assert!(!js.text.contains("innerHTML"));
     assert_eq!(s.get("/assets/other.js").await.status, 404);
+}
+
+#[tokio::test]
+async fn the_page_wears_the_factory_s_theme() {
+    let s = site();
+    let page = s.get("/f/acme").await;
+    let csp = page.headers["content-security-policy"].to_str().unwrap();
+    assert!(csp.contains("font-src 'self';"), "{csp}");
+    // The theme first, industry's additions to it, then the page's own.
+    let links = format!(
+        "<link rel=\"stylesheet\" href=\"{}\">\n<link rel=\"stylesheet\" href=\"{}\">\n<link rel=\"stylesheet\" href=\"{}\">",
+        assets::THEME_BEESKNEES26_CSS,
+        assets::THEME_INDUSTRY_CSS,
+        assets::WIZARD_CSS
+    );
+    assert!(page.text.contains(&links), "{}", page.text);
+    let theme = s.get(assets::THEME_BEESKNEES26_CSS).await;
+    assert_eq!(theme.status, 200);
+    assert_eq!(theme.headers["content-type"], "text/css; charset=utf-8");
+    assert_eq!(theme.text, web_kit::theme::theme_at("/assets/"));
+    let added = s.get(assets::THEME_INDUSTRY_CSS).await;
+    assert_eq!(
+        added.text,
+        include_str!("../../workshop/assets/theme-industry.css")
+    );
+    for (name, bytes) in web_kit::theme::FONTS {
+        let font = s.get(&format!("/assets/{name}")).await;
+        assert_eq!(font.status, 200, "{name}");
+        assert_eq!(font.headers["content-type"], "font/woff2", "{name}");
+        assert_eq!(font.headers["cache-control"], "max-age=3600", "{name}");
+        assert_eq!(font.bytes, bytes, "{name}");
+    }
+    assert_eq!(s.get("/assets/IBMPlex-OFL.txt").await.status, 200);
+    // Its colours are the theme's tokens: no palette of its own.
+    let css = s.get(assets::WIZARD_CSS).await.text;
+    assert!(!css.contains(":root"), "{css}");
+    assert!(!css.contains('#'), "a colour of its own: {css}");
+    assert!(!css.contains("@keyframes"), "{css}");
 }
 
 #[tokio::test]

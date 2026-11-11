@@ -139,7 +139,7 @@ button.btn:disabled:hover { border-color: var(--line); color: var(--text); }
 .msg.is-target, .note.is-target { outline: 2px solid var(--good); outline-offset: 3px; }
 /* Millwright has a message and has not answered yet. */
 .thinking { display: flex; align-items: center; gap: 8px; padding: 0 20px 10px; font-size: max(var(--type-small), 12px); color: var(--text-quiet); }
-/* Its dots are .dots in theme.css. */
+/* Its dots are .dots in theme-industry.css. */
 .compose { display: flex; gap: 8px; padding: 12px; border-top: var(--edge) solid var(--rule); }
 .compose textarea { flex: 1; min-width: 0; max-height: 40vh; resize: none; font: inherit; padding: 9px 12px; color: var(--text); border: var(--edge) solid var(--line); border-radius: var(--radius); background: var(--field); }
 .compose textarea:focus-visible { outline: 0; border-color: var(--good); box-shadow: var(--ring); }
