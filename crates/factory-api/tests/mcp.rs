@@ -3,7 +3,7 @@
 
 use factory_api::mcp::{
     self, Event, Events, HEALTH_STALE_SECONDS, OVERVIEW, Planning, Session, SessionLines, Sessions,
-    Status, StatusLines, Stopped, count, overview, status_of_health, status_repo,
+    Status, StatusLines, count, overview, status_of_health, status_repo,
 };
 use serde_json::json;
 
@@ -97,23 +97,6 @@ fn a_limit_that_cannot_be_used_stops_every_start() {
         let s = Status::read(&json!({"limit": {"state": state}})).unwrap();
         assert_eq!(s.limit.stops(), stops, "{state}");
     }
-}
-
-#[test]
-fn stopped_issues_without_a_number_are_left_out() {
-    let s = Stopped::read(&json!({"stopped": [
-        {"number": 4, "title": "t", "url": "u", "updatedAt": "2026-11-08T10:00:00Z"},
-        {"title": "no number"},
-        {"number": 5},
-    ]}))
-    .unwrap();
-    assert_eq!(s.numbers(), [4, 5]);
-    assert_eq!(
-        s.stopped[0].updated_at.as_deref(),
-        Some("2026-11-08T10:00:00Z")
-    );
-    assert_eq!(s.stopped[1].updated_at, None);
-    assert!(Stopped::read(&json!({})).unwrap().stopped.is_empty());
 }
 
 fn session(v: serde_json::Value) -> Session {

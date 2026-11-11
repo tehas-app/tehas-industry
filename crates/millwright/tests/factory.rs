@@ -62,6 +62,9 @@ case "$1" in
   status-sweep)
     [ "${MCP_SWEEP_RC:-0}" -eq 0 ] || exit "$MCP_SWEEP_RC"
     echo "mcp $*" ;;
+  refused)
+    cat "$STUB/mcp.refused" 2>/dev/null
+    exit "${MCP_REFUSED_RC:-0}" ;;
   *) echo "mcp $*" ;;
 esac
 "#;
@@ -879,6 +882,7 @@ fn an_unknown_verb_prints_the_usage() {
 fn over_mcp_the_reads_go_through_industry_mcp() {
     let f = F::new();
     f.mcp(&[]);
+    f.put("gh.stops.json", NO_STOPS);
     assert_eq!(f.run(&["status"]).lines(), "mcp status");
     assert_eq!(f.run(&["status", "--json"]).lines(), "mcp status --json");
     assert_eq!(f.run(&["status", "--full"]).code, 64);
@@ -972,6 +976,7 @@ fn over_mcp_follow_polls_events_and_tells_a_setting_from_an_outage() {
 fn over_mcp_the_disk_and_the_hold_come_from_the_gate() {
     let f = F::new();
     f.mcp(&[]);
+    f.put("gh.stops.json", NO_STOPS);
     for args in [&["disk"][..], &["clean", "--dry-run"]] {
         assert_eq!(f.run(args).code, 69, "{args:?} without a gate");
     }
@@ -1032,6 +1037,48 @@ fn over_mcp_the_disk_and_the_hold_come_from_the_gate() {
     let o = f.run(&["status", "--sweep"]);
     assert_eq!(o.out.lines().last(), Some("disk unknown"));
     assert_eq!(o.grep("held"), "");
+}
+
+#[test]
+fn over_mcp_the_stops_come_from_github_and_the_factory_adds_refused() {
+    let f = F::new();
+    f.mcp(&[]);
+    let stops = r#"{"data":{"search":{"nodes":[{"number":5,"updatedAt":"U5","timelineItems":{"nodes":[]}},
+  {"number":6,"updatedAt":"U6","timelineItems":{"nodes":[]}}]}}}"#;
+    f.put("gh.stops.json", stops);
+    f.put("mcp.refused", "refused 6\n");
+    let o = f.run(&["status", "--sweep"]);
+    assert_eq!(o.code, 0, "{}", o.err);
+    assert_eq!(
+        o.lines(),
+        "mcp status-sweep|stopped 5 U5|stopped 6 U6 refused"
+    );
+    assert_eq!(f.read("mcp.log"), "status-sweep\nrefused 5 6\n");
+    assert!(
+        f.read("gh.log")
+            .contains(r#"graphql {"q":"repo:o/r is:issue is:open label:needs-human-attention"}"#),
+        "the same search as over SSH"
+    );
+    // An industry-mcp without the verb, or a factory that does not answer
+    // it, leaves the stops plain.
+    let o = f.run_with(&["status", "--sweep"], &[("MCP_REFUSED_RC", "64")]);
+    assert_eq!(o.code, 0, "{}", o.err);
+    assert_eq!(o.grep("stopped"), "stopped 5 U5|stopped 6 U6");
+    f.rm("mcp.refused");
+    assert_eq!(
+        f.run(&["status", "--sweep"]).grep("stopped"),
+        "stopped 5 U5|stopped 6 U6"
+    );
+    // No stops: the factory is not asked.
+    f.put("gh.stops.json", NO_STOPS);
+    f.rm("mcp.log");
+    assert_eq!(f.run(&["status", "--sweep"]).lines(), "mcp status-sweep");
+    assert_eq!(f.read("mcp.log"), "status-sweep\n");
+    // Stops that cannot be read are not no stops.
+    f.put("gh.stops.err", "HTTP 502\n");
+    let o = f.run(&["status", "--sweep"]);
+    assert_eq!(o.code, 1);
+    assert!(o.err.contains("t1: the stops not read"), "{}", o.err);
 }
 
 const EPIC: &str = r#"{"data":{"repository":{"issue":{"title":"E","body":"- one #11\n- two #12\ntext #99","subIssues":{"nodes":[]},"comments":{"nodes":[]}}}}}"#;
