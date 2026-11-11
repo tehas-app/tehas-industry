@@ -5,6 +5,7 @@ use engineer::decide::{
     Keep, Match, Pick, Pull, Queued, Run, TOO_OLD, cursor_after, epoch, keep, match_cycle, pick,
     same_pull, too_old, utc_day,
 };
+use factory_api::mcp::Session;
 use serde_json::json;
 
 const URL: &str = "https://github.com/acme/web/pull/9";
@@ -193,20 +194,35 @@ fn a_rest_pull_request_reads_and_an_unmerged_one_does_not() {
     assert_eq!(Pull::from_rest(&open), None);
 }
 
+fn session(v: serde_json::Value) -> Session {
+    serde_json::from_value(v).unwrap()
+}
+
 #[test]
 fn a_session_reads_as_a_work_run() {
     let v = json!({"id": "work-5-2", "kind": "work", "issue": 5, "prUrl": URL,
         "ended": "2026-11-09T08:00:00Z", "outcome": "finished"});
     assert_eq!(
-        Run::from_session(&v),
+        Run::from_session(&session(v)),
         Some(run("work-5-2", Some(URL), epoch("2026-11-09T08:00:00Z")))
     );
     assert_eq!(
-        Run::from_session(&json!({"id": "plan-5-0", "kind": "plan", "issue": 5})),
+        Run::from_session(&session(
+            json!({"id": "plan-5-0", "kind": "plan", "issue": 5})
+        )),
         None
     );
     assert_eq!(
-        Run::from_session(&json!({"kind": "work", "issue": 5})),
+        Run::from_session(&session(json!({"kind": "work", "issue": 5}))),
         None
+    );
+}
+
+#[test]
+fn a_session_without_a_kind_is_a_work_run_and_an_open_one_has_not_ended() {
+    let v = json!({"id": "work-5-3", "issue": 5, "prUrl": "", "ended": ""});
+    assert_eq!(
+        Run::from_session(&session(v)),
+        Some(run("work-5-3", None, None))
     );
 }

@@ -301,6 +301,7 @@ name = "engineer"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "factory-api",
  "github-app",
  "github-client",
  "mcp",
@@ -765,6 +766,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "chrono",
+ "factory-api",
  "http-body-util",
  "hyper",
  "hyper-rustls",

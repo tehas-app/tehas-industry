@@ -11,6 +11,7 @@ use engineer::config::{self, Setup};
 use engineer::decide::{self, Pull, Run};
 use engineer::finder::{self, FactoryApi, Github};
 use engineer::store::Store;
+use factory_api::mcp::Sessions;
 use serde_json::json;
 use web_kit::now;
 
@@ -104,12 +105,13 @@ impl FactoryApi for Mcp {
                 .call("factory_sessions", args)
                 .await
                 .map_err(|e| e.to_string())?;
-            let sessions = page["sessions"]
-                .as_array()
+            let page = Sessions::read(&page)?;
+            let sessions = page
+                .sessions
                 .ok_or("factory_sessions: the answer has no sessions")?;
             runs.extend(sessions.iter().filter_map(Run::from_session));
-            match page["next"].as_str() {
-                Some(n) if before.as_deref() != Some(n) => before = Some(n.to_owned()),
+            match page.next {
+                Some(n) if before.as_deref() != Some(n.as_str()) => before = Some(n),
                 _ => return Ok(runs),
             }
         }
