@@ -3429,7 +3429,7 @@ impl App {
                 &Value::Array(
                     lines
                         .into_iter()
-                        .map(|(seq, line)| json!({"seq": seq, "line": line}))
+                        .map(|(seq, line)| crate::line::shown(seq, &line))
                         .collect(),
                 ),
             ),
@@ -4059,7 +4059,7 @@ impl Stream {
             }
             for (seq, line) in got {
                 self.last = seq;
-                self.send(event("line", Some(seq), &json!({"seq": seq, "line": line})))
+                self.send(event("line", Some(seq), &crate::line::shown(seq, &line)))
                     .await?;
             }
         }
