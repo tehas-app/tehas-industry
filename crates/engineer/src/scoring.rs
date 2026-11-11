@@ -8,7 +8,9 @@
 //! use fakes.
 //!
 //! A factory whose session read fails leaves its cycles queued for the next
-//! pass, and the other factories go on. A cycle whose pull request cannot be
+//! pass, and the other factories go on. A session that fails to read because
+//! it is past the factory's 30-day window can never read again: that cycle
+//! is recorded unscored and the factory's other cycles go on. A cycle whose pull request cannot be
 //! read is left queued and the pass goes on to the next one, so one cycle
 //! that never reads does not hold back the newer cycles of its factory. A
 //! console that cannot be read is left out of the record. A model that does
@@ -163,7 +165,7 @@ pub async fn pass<A: CycleApi>(
             report.unscored += 1;
             continue;
         }
-        let cycle = match read(store, github, f, pr).await {
+        let cycle = match read(store, github, f, pr, now).await {
             Ok((c, log_error)) => {
                 if let Some(e) = log_error {
                     report.no_log.push(format!("{name} #{pr}: {e}"));
@@ -237,6 +239,7 @@ async fn read<A: CycleApi>(
     github: &impl PullApi,
     f: &Factory<'_, A>,
     pr: u64,
+    now: i64,
 ) -> Result<(Cycle, Option<String>), Unread> {
     let c = store
         .cycle(&f.target.name, pr)
@@ -245,7 +248,19 @@ async fn read<A: CycleApi>(
     let id = c.session.ok_or(Unread::Never(
         "the queued cycle names no session".to_owned(),
     ))?;
-    let session = f.api.session(&id).await.map_err(Unread::Down)?;
+    let session = match f.api.session(&id).await {
+        Ok(s) => s,
+        // A session past its window is a tool error, which reads here like
+        // a factory that does not answer. Only this cycle is gone: the
+        // factory's newer cycles still read.
+        Err(e) if record::aged_out(&id, now) => {
+            return Err(Unread::Never(format!(
+                "the session {id} is past the factory's {}-day window: {e}",
+                record::WINDOW / 86400
+            )));
+        }
+        Err(e) => return Err(Unread::Down(e)),
+    };
     if !session.is_object() {
         return Err(Unread::Cycle(format!(
             "factory_session {id}: no session in the answer"

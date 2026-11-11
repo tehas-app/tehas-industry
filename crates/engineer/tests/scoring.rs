@@ -240,7 +240,9 @@ async fn a_factory_down_waits_and_the_others_go_on() {
     let dir = TestDir::new("engineer-scoring-down");
     let mut s = Store::open(&dir.join("engineer.db")).unwrap();
     // The older cycle is the down factory's, so it would be picked first.
-    queue(&mut s, "down", 3, 900, "work-5-1");
+    // Its session started an hour before the merge, well in the window.
+    let recent = format!("work-5-{}", NOW - 4500);
+    queue(&mut s, "down", 3, 900, &recent);
     queue(&mut s, "web", 9, 600, "work-5-2");
     let gone = FakeFactory {
         down: true,
@@ -516,4 +518,56 @@ async fn a_console_that_cannot_be_read_is_left_out() {
     );
     assert_eq!(s.cycle("web", 9).unwrap().unwrap().state, "scored");
     assert!(!scorer.asked.borrow()[0].contains("[log."));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_session_past_the_window_is_unscored_and_the_factory_goes_on() {
+    let dir = TestDir::new("engineer-scoring-aged-out");
+    let mut s = Store::open(&dir.join("engineer.db")).unwrap();
+    // The oldest cycle's session started 31 days ago, so tehas no longer
+    // gives it, and it is picked first.
+    let old = format!("work-5-{}", NOW - 31 * 86400);
+    let new = format!("work-6-{}", NOW - 1200);
+    queue(&mut s, "web", 3, 900, &old);
+    queue(&mut s, "web", 9, 600, &new);
+    let api = FakeFactory {
+        sessions: HashMap::from([(new.clone(), session(&new, false))]),
+        ..FakeFactory::default()
+    };
+    let t = target("web");
+    let traits = Vec::new();
+    let factories = [Factory {
+        target: &t,
+        traits: &traits,
+        api: &api,
+    }];
+    let (scorer, checker) = (AutoModel::new("arex-2"), AutoModel::new("checker-1"));
+    let models = Models {
+        scorer: &scorer,
+        checker: &checker,
+    };
+    let set = shipped();
+    let rep = scoring::pass(
+        &mut s,
+        &FakeGithub,
+        &factories,
+        &models,
+        &set,
+        1_000_000,
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert_eq!((rep.scored, rep.unscored), (1, 1));
+    assert!(rep.failed.is_empty(), "{:?}", rep.failed);
+    let gone = s.cycle("web", 3).unwrap().unwrap();
+    assert_eq!(gone.state, "unscored");
+    assert!(
+        gone.reason
+            .as_deref()
+            .is_some_and(|r| r.contains("30-day window")),
+        "{:?}",
+        gone.reason
+    );
+    assert_eq!(s.cycle("web", 9).unwrap().unwrap().state, "scored");
 }
