@@ -177,7 +177,7 @@ async fn chat_page_is_served() {
     assert_eq!(page.cache, "no-cache");
     let html = page.text();
     for want in [
-        "<script src=\"/kit.js\"></script>\n<script src=\"/markdown.js\"></script>\n<script src=\"/chat.js\"",
+        "<script src=\"/kit.js\"></script>\n<script src=\"/swap.js\"></script>\n<script src=\"/chat.js\"",
         "href=\"/theme.css\"",
         "href=\"/chat.css\"",
         "<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">",
@@ -190,8 +190,11 @@ async fn chat_page_is_served() {
     assert!(js.kind.starts_with("text/javascript"), "{}", js.kind);
     assert_eq!(js.cache, "no-cache");
     assert!(js.text().contains("textContent"));
-    // The page sets no text from GitHub or pi as HTML.
+    // The page sets no text from GitHub or pi as HTML: the only markup it
+    // puts in place is the server's rendered Markdown, through swap.js.
     assert!(!js.text().contains("innerHTML"));
+    assert!(js.text().contains("Swap.nodes(html)"));
+    assert!(!js.text().contains("Markdown."));
     // A sender's line is drawn apart from the administrator's, with its
     // name (chat.test.html checks how).
     assert!(js.text().contains("case \"sender\":"));
@@ -237,6 +240,8 @@ async fn chat_page_is_served() {
     assert_eq!(theme.status, 200);
 
     assert_eq!(s.get("/nothing.js", "chat.example.org").await.status, 404);
+    // Markdown is rendered on the server, and the browser's renderer is gone.
+    assert_eq!(s.get("/markdown.js", "chat.example.org").await.status, 404);
     assert_eq!(
         s.get("/chat.test.html", "chat.example.org").await.status,
         404

@@ -6,7 +6,9 @@
 // button is a courtesy, not the rule.
 //
 // Text from GitHub or a person is set with textContent only, so a title or a
-// comment that holds markup is shown as that text.
+// comment that holds markup is shown as that text. The logbook and the
+// assistant's answers are Markdown, which the server renders: they come as
+// `html`, put in place as they are, and the page renders no Markdown itself.
 //
 // In the ticket wizard's frame (`data-frame="1"`) the page holds no cookie
 // sign-in. The wizard's page that frames it posts it the frame's session,
@@ -489,7 +491,7 @@ const Ticket = (() => {
       } else if (row.may_log) {
         meta.append(logButton(row, v));
       }
-      return el("div", { class: "tk-msg them" }, el("div", { class: "tk-who", text: "Assistant" }), el("div", { class: "md tk-md" }, Markdown.render(row.text, { plain: (t) => linked(t, tickets) })), meta);
+      return el("div", { class: "tk-msg them" }, el("div", { class: "tk-who", text: "Assistant" }), el("div", { class: "md tk-md" }, Swap.nodes(row.html)), meta);
     }
 
     function proposed(row) {
@@ -726,7 +728,7 @@ const Ticket = (() => {
       for (const e of v.logbook) {
         const who = el("span", {}, el("b", { text: e.who }), e.kind === "opened" ? " opened the issue" : "", e.kind && e.kind !== "opened" ? " " : "", e.kind && e.kind !== "opened" ? el("span", { class: "tk-kind", text: e.kind }) : "");
         const at = e.url && GITHUB.test(e.url) ? el("a", { href: e.url, rel: "noreferrer", text: when(e.at) }) : el("span", { text: when(e.at) });
-        list.append(el("li", {}, el("div", { class: "tk-line1" }, who, at), e.text ? el("div", { class: "md tk-md" }, Markdown.render(e.text, { plain: (t) => linked(t, tickets) })) : ""));
+        list.append(el("li", {}, el("div", { class: "tk-line1" }, who, at), e.html ? el("div", { class: "md tk-md" }, Swap.nodes(e.html)) : ""));
       }
       return el(
         "section",
