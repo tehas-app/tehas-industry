@@ -66,8 +66,8 @@ fn industry() -> Industry {
              cat '{d}/stub/'$n.sweep\n"
         ),
     );
-    // A person's hold: the issue from held-<n>.json, else no comment; fails
-    // when `gh-fail` exists.
+    // A person's hold: the issue from held-<n>.json, else no comment; no
+    // stopped issues; fails when `gh-fail` exists.
     github_reach::gh_on_path(&dir.join("bin"));
     let held = dir.to_path_buf();
     let fake = testing::fake_http::start_with(move |a| {
@@ -75,6 +75,10 @@ fn industry() -> Industry {
             return github_reach::graphql(None);
         }
         let v: serde_json::Value = serde_json::from_str(&a.body).unwrap_or_default();
+        // The adapter's search for stopped issues, over MCP: none.
+        if v["query"].as_str().is_some_and(|q| q.contains("search(")) {
+            return Answer::new(200, r#"{"data":{"search":{"nodes":[]}}}"#);
+        }
         let one = held.join(format!("held-{}.json", v["variables"]["n"]));
         Answer::new(
             200,
@@ -593,7 +597,7 @@ fn a_sweep_through_the_adapter_says_why_it_read_nothing() {
     );
     assert_eq!(swept(&dir, "w1"), "0");
     let (code, read) = run(&[("MCP_SWEEP", "health pass\nfree 1\nqueued 2")]);
-    assert_eq!(code, 0);
+    assert_eq!(code, 0, "{read}");
     assert_eq!(read.split(';').next().unwrap(), "w1 ok | free 1, queued 2");
     assert_eq!(swept(&dir, "w1"), "1");
 }

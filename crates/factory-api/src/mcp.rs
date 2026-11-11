@@ -1,6 +1,6 @@
 //! The answers of a factory's read-only MCP server (tehas
 //! `host/docs/mcp-server.md`, "Tools"), as industry reads them:
-//! `factory_status`, `factory_issues` for one stage, `factory_sessions` and
+//! `factory_status`, `factory_sessions` and
 //! `factory_events`, and the health page the server serves beside them
 //! (`GET /health`).
 //!
@@ -180,34 +180,6 @@ fn building<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
 
 fn waiting<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
     count_of(d, "demand.waiting")
-}
-
-/// `factory_issues` for the stage `stopped`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-pub struct Stopped {
-    /// An issue without a number is left out.
-    #[serde(default, deserialize_with = "readable_items")]
-    pub stopped: Vec<StageIssue>,
-}
-
-impl Stopped {
-    pub fn read(answer: &Value) -> Result<Self, String> {
-        serde_json::from_value(answer.clone()).map_err(|e| format!("factory_issues: {e}"))
-    }
-
-    pub fn numbers(&self) -> Vec<u64> {
-        self.stopped.iter().map(|i| i.number).collect()
-    }
-}
-
-/// An issue of a `factory_issues` stage.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StageIssue {
-    pub number: u64,
-    /// RFC 3339, as the server gives it.
-    #[serde(default, deserialize_with = "readable")]
-    pub updated_at: Option<String>,
 }
 
 /// A page of `factory_sessions`, newest first.
