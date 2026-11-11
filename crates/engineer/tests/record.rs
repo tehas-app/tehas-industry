@@ -38,6 +38,7 @@ fn cycle() -> Cycle {
                 additions: 40,
                 deletions: 2,
             }],
+            changed_files: 1,
             comments: vec![Comment {
                 author: "a-reviewer".to_owned(),
                 path: Some("src/export.rs".to_owned()),
@@ -86,6 +87,9 @@ fn long_parts_are_cut_and_missing_ones_said() {
     assert!(body.ends_with(" [cut]"));
     assert_eq!(body.chars().count(), record::BODY_MAX + " [cut]".len());
     assert!(text(&c, "pr.files").ends_with("\nand 3 more"));
+    // GitHub gives one page of files: the pull request's count says the rest.
+    c.pr.changed_files = 1500;
+    assert!(text(&c, "pr.files").ends_with("\nand 1440 more"));
     assert!(!ids(&c).iter().any(|i| i.starts_with("log.")));
 
     c.pr.body = "  \n".to_owned();
@@ -113,7 +117,7 @@ fn the_cost_and_context_come_from_the_session() {
 #[test]
 fn a_pull_request_reads_from_github_rest() {
     let pr = Pr::from_rest(
-        &json!({"title": "T", "body": null}),
+        &json!({"title": "T", "body": null, "changed_files": 1200}),
         &[
             json!({"filename": "a.rs", "additions": 1, "deletions": 2}),
             json!({"status": "no name"}),
@@ -123,6 +127,7 @@ fn a_pull_request_reads_from_github_rest() {
     .unwrap();
     assert_eq!(pr.body, "");
     assert_eq!(pr.files.len(), 1);
+    assert_eq!(pr.changed_files, 1200);
     assert_eq!(pr.comments[0].path, None);
     assert!(Pr::from_rest(&json!({}), &[], &[]).is_none());
 }

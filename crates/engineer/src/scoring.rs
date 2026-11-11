@@ -7,10 +7,13 @@
 //! the gate, not a host. The factory API and GitHub are traits, so the tests
 //! use fakes.
 //!
-//! A factory or GitHub that does not answer leaves that factory's cycles
-//! queued for the next pass, and the other factories go on. A model that
-//! does not answer ends the pass with the cycle still queued: the gateway is
-//! the same for every factory.
+//! A factory whose session read fails leaves its cycles queued for the next
+//! pass, and the other factories go on. A cycle whose pull request cannot be
+//! read is left queued and the pass goes on to the next one, so one cycle
+//! that never reads does not hold back the newer cycles of its factory. A
+//! console that cannot be read is left out of the record. A model that does
+//! not answer ends the pass with the cycle still queued: the gateway is the
+//! same for every factory.
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -109,8 +112,10 @@ pub struct Report {
     pub held: Option<String>,
     /// A model that did not answer, which ended the pass.
     pub stopped: Option<String>,
-    /// Factories, or GitHub for one, that could not be read, with why.
+    /// Factories, or pull requests, that could not be read, with why.
     pub failed: Vec<String>,
+    /// Cycles scored without their console, which could not be read.
+    pub no_log: Vec<String>,
 }
 
 /// The two models.
@@ -133,6 +138,7 @@ pub async fn pass<A: CycleApi>(
 ) -> Result<Report, String> {
     let mut report = Report::default();
     let mut down: BTreeSet<String> = BTreeSet::new();
+    let mut skipped: BTreeSet<(String, u64)> = BTreeSet::new();
     let keep_base = rubric_commit();
     for _ in 0..PASS_MAX {
         let spent = store.spent(decide::utc_day(now))?;
@@ -140,6 +146,7 @@ pub async fn pass<A: CycleApi>(
             .queued()?
             .into_iter()
             .filter(|q| !down.contains(&q.factory))
+            .filter(|q| !skipped.contains(&(q.factory.clone(), q.pr)))
             .filter(|q| factories.iter().any(|f| f.target.name == q.factory))
             .collect();
         let pick = decide::pick(&queue, now, spent, limit);
@@ -157,10 +164,26 @@ pub async fn pass<A: CycleApi>(
             continue;
         }
         let cycle = match read(store, github, f, pr).await {
-            Ok(c) => c,
-            Err(e) => {
+            Ok((c, log_error)) => {
+                if let Some(e) = log_error {
+                    report.no_log.push(format!("{name} #{pr}: {e}"));
+                }
+                c
+            }
+            Err(Unread::Down(e)) => {
                 report.failed.push(format!("{name} #{pr}: {e}"));
                 down.insert(name);
+                continue;
+            }
+            Err(Unread::Cycle(e)) => {
+                report.failed.push(format!("{name} #{pr}: {e}"));
+                skipped.insert((name, pr));
+                continue;
+            }
+            Err(Unread::Store(e)) => return Err(e),
+            Err(Unread::Never(e)) => {
+                store.unscored(&name, pr, &e)?;
+                report.unscored += 1;
                 continue;
             }
         };
@@ -194,35 +217,59 @@ pub async fn pass<A: CycleApi>(
     Ok(report)
 }
 
+/// Why a queued cycle was not read.
+enum Unread {
+    /// The factory did not give the session: its other cycles wait too.
+    Down(String),
+    /// This cycle could not be read: the next pass tries it again.
+    Cycle(String),
+    /// This cycle can never be read: recorded unscored with the reason.
+    Never(String),
+    /// The store failed, which ends the pass.
+    Store(String),
+}
+
 /// Reads one queued cycle: its session, the end of its console when the
-/// session still has one, and its pull request.
+/// session still has one, and its pull request. A console that cannot be
+/// read is left out, with why.
 async fn read<A: CycleApi>(
     store: &Store,
     github: &impl PullApi,
     f: &Factory<'_, A>,
     pr: u64,
-) -> Result<Cycle, String> {
+) -> Result<(Cycle, Option<String>), Unread> {
     let c = store
-        .cycle(&f.target.name, pr)?
-        .ok_or("the cycle is not in the store")?;
-    let id = c.session.ok_or("the queued cycle names no session")?;
-    let session = f.api.session(&id).await?;
+        .cycle(&f.target.name, pr)
+        .map_err(Unread::Store)?
+        .ok_or(Unread::Never("the cycle is not in the store".to_owned()))?;
+    let id = c.session.ok_or(Unread::Never(
+        "the queued cycle names no session".to_owned(),
+    ))?;
+    let session = f.api.session(&id).await.map_err(Unread::Down)?;
     if !session.is_object() {
-        return Err(format!("factory_session {id}: no session in the answer"));
+        return Err(Unread::Cycle(format!(
+            "factory_session {id}: no session in the answer"
+        )));
     }
-    let log = if record::has_log(&session, record::LOG) {
-        Some(f.api.log_tail(&id, record::LOG, record::LOG_BYTES).await?)
+    let (log, log_error) = if record::has_log(&session, record::LOG) {
+        match f.api.log_tail(&id, record::LOG, record::LOG_BYTES).await {
+            Ok(t) => (Some(t), None),
+            Err(e) => (None, Some(e)),
+        }
     } else {
-        None
+        (None, None)
     };
     let pr = github
         .pull(&f.target.repo, pr)
         .await
-        .map_err(|e| format!("GitHub: {e}"))?;
-    Ok(Cycle {
-        issue: c.issue,
-        session,
-        log,
-        pr,
-    })
+        .map_err(|e| Unread::Cycle(format!("GitHub: {e}")))?;
+    Ok((
+        Cycle {
+            issue: c.issue,
+            session,
+            log,
+            pr,
+        },
+        log_error,
+    ))
 }

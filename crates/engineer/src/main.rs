@@ -101,6 +101,24 @@ impl Github for AppGithub {
     }
 }
 
+impl AppGithub {
+    /// The first page of the REST list at `path`, up to 100 items.
+    async fn first_page(&self, token: &str, path: &str, what: &str) -> Result<Vec<Value>, String> {
+        let body = self
+            .0
+            .call(
+                token,
+                Method::GET,
+                &format!("{path}?per_page=100&page=1"),
+                None,
+                &[200],
+                what,
+            )
+            .await?;
+        serde_json::from_slice(&body).map_err(|_| format!("the {what} could not be read"))
+    }
+}
+
 impl PullApi for AppGithub {
     async fn pull(&self, repo: &str, number: u64) -> Result<Pr, String> {
         github_client::split_repo(repo)?;
@@ -119,19 +137,19 @@ impl PullApi for AppGithub {
             .await?;
         let pull: Value =
             serde_json::from_slice(&body).map_err(|_| format!("{what} could not be read"))?;
+        // One page of each: the record keeps fewer than a page, and a list
+        // past the client's page bound would fail the cycle on every pass.
         let files = self
-            .0
-            .list(
-                repo,
-                &format!("/repos/{repo}/pulls/{number}/files?"),
+            .first_page(
+                &token,
+                &format!("/repos/{repo}/pulls/{number}/files"),
                 &format!("files of {what}"),
             )
             .await?;
         let comments = self
-            .0
-            .list(
-                repo,
-                &format!("/repos/{repo}/pulls/{number}/comments?"),
+            .first_page(
+                &token,
+                &format!("/repos/{repo}/pulls/{number}/comments"),
                 &format!("review comments of {what}"),
             )
             .await?;
@@ -372,6 +390,9 @@ async fn pass(
             println!("scored {} unscored {}", rep.scored, rep.unscored);
             if let Some(why) = rep.held {
                 println!("held: {why}");
+            }
+            for e in rep.no_log {
+                println!("scored without the console: {e}");
             }
             for e in rep.failed {
                 eprintln!("industry-engineer: {e}");

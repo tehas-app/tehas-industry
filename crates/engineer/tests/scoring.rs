@@ -65,11 +65,13 @@ impl Prompt for AutoModel {
     }
 }
 
-/// A factory whose sessions are given by id; `down` answers nothing.
+/// A factory whose sessions are given by id; `down` answers nothing and
+/// `no_log` refuses every log.
 #[derive(Default)]
 struct FakeFactory {
     sessions: HashMap<String, Value>,
     down: bool,
+    no_log: bool,
     logs: RefCell<Vec<(String, String, usize)>>,
 }
 
@@ -88,6 +90,9 @@ impl CycleApi for FakeFactory {
         self.logs
             .borrow_mut()
             .push((id.to_owned(), word.to_owned(), bytes));
+        if self.no_log {
+            return Err("factory_log: the log is over 16 MiB".to_owned());
+        }
         Ok("cargo test\n12 passed\n".to_owned())
     }
 }
@@ -104,8 +109,25 @@ impl PullApi for FakeGithub {
                 additions: 10,
                 deletions: 1,
             }],
+            changed_files: 1,
             comments: Vec::new(),
         })
+    }
+}
+
+/// GitHub where one pull request never reads, and counts the asks for it.
+struct OneBroken {
+    pr: u64,
+    asked: RefCell<usize>,
+}
+
+impl PullApi for OneBroken {
+    async fn pull(&self, repo: &str, number: u64) -> Result<Pr, String> {
+        if number == self.pr {
+            *self.asked.borrow_mut() += 1;
+            return Err("GitHub answered 422 to the files of pull request".to_owned());
+        }
+        FakeGithub.pull(repo, number).await
     }
 }
 
@@ -397,4 +419,101 @@ async fn a_cycle_no_rubric_applies_to_is_unscored() {
     assert_eq!(c.state, "unscored");
     assert_eq!(c.reason.as_deref(), Some(scoring::NO_RUBRIC));
     assert!(scorer.asked.borrow().is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_cycle_that_never_reads_does_not_hold_back_newer_ones() {
+    let dir = TestDir::new("engineer-scoring-one-broken");
+    let mut s = Store::open(&dir.join("engineer.db")).unwrap();
+    // The broken cycle is the oldest, so it is picked first on every pass.
+    queue(&mut s, "web", 3, 900, "work-5-1");
+    queue(&mut s, "web", 9, 600, "work-5-1");
+    let api = FakeFactory {
+        sessions: HashMap::from([("work-5-1".to_owned(), session("work-5-1", false))]),
+        ..FakeFactory::default()
+    };
+    let t = target("web");
+    let traits = Vec::new();
+    let factories = [Factory {
+        target: &t,
+        traits: &traits,
+        api: &api,
+    }];
+    let (scorer, checker) = (AutoModel::new("arex-2"), AutoModel::new("checker-1"));
+    let models = Models {
+        scorer: &scorer,
+        checker: &checker,
+    };
+    let github = OneBroken {
+        pr: 3,
+        asked: RefCell::new(0),
+    };
+    let set = shipped();
+    let rep = scoring::pass(&mut s, &github, &factories, &models, &set, 1_000_000, NOW)
+        .await
+        .unwrap();
+    assert_eq!(rep.scored, 1);
+    assert_eq!(rep.failed.len(), 1);
+    assert!(
+        rep.failed[0].starts_with("web #3: GitHub: "),
+        "{:?}",
+        rep.failed
+    );
+    assert_eq!(s.cycle("web", 3).unwrap().unwrap().state, "queued");
+    assert_eq!(s.cycle("web", 9).unwrap().unwrap().state, "scored");
+    // Asked once in the pass, and once again in the next.
+    assert_eq!(*github.asked.borrow(), 1);
+    queue(&mut s, "web", 10, 300, "work-5-1");
+    let rep = scoring::pass(&mut s, &github, &factories, &models, &set, 1_000_000, NOW)
+        .await
+        .unwrap();
+    assert_eq!((rep.scored, rep.failed.len()), (1, 1));
+    assert_eq!(*github.asked.borrow(), 2);
+    assert_eq!(s.cycle("web", 10).unwrap().unwrap().state, "scored");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_console_that_cannot_be_read_is_left_out() {
+    let dir = TestDir::new("engineer-scoring-no-log");
+    let mut s = Store::open(&dir.join("engineer.db")).unwrap();
+    queue(&mut s, "web", 9, 600, "work-5-1");
+    let api = FakeFactory {
+        sessions: HashMap::from([("work-5-1".to_owned(), session("work-5-1", true))]),
+        no_log: true,
+        ..FakeFactory::default()
+    };
+    let t = target("web");
+    let traits = Vec::new();
+    let factories = [Factory {
+        target: &t,
+        traits: &traits,
+        api: &api,
+    }];
+    let (scorer, checker) = (AutoModel::new("arex-2"), AutoModel::new("checker-1"));
+    let models = Models {
+        scorer: &scorer,
+        checker: &checker,
+    };
+    let set = shipped();
+    let rep = scoring::pass(
+        &mut s,
+        &FakeGithub,
+        &factories,
+        &models,
+        &set,
+        1_000_000,
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rep.scored, 1);
+    assert!(rep.failed.is_empty(), "{:?}", rep.failed);
+    assert_eq!(rep.no_log.len(), 1);
+    assert!(
+        rep.no_log[0].starts_with("web #9: factory_log"),
+        "{:?}",
+        rep.no_log
+    );
+    assert_eq!(s.cycle("web", 9).unwrap().unwrap().state, "scored");
+    assert!(!scorer.asked.borrow()[0].contains("[log."));
 }

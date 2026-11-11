@@ -50,18 +50,24 @@ pub struct Comment {
 pub struct Pr {
     pub title: String,
     pub body: String,
+    /// The first files GitHub gives, at most a page of them.
     pub files: Vec<PrFile>,
+    /// How many files the pull request changed in all, which can be more
+    /// than `files` holds.
+    pub changed_files: u64,
     pub comments: Vec<Comment>,
 }
 
 impl Pr {
-    /// The pull request of GitHub's REST answers: the pull request, its
-    /// files and its review comments. A file or comment that does not read
-    /// is left out; a pull request with no title does not read.
+    /// The pull request of GitHub's REST answers: the pull request, the
+    /// first page of its files and of its review comments. A file or
+    /// comment that does not read is left out; a pull request with no title
+    /// does not read.
     pub fn from_rest(pull: &Value, files: &[Value], comments: &[Value]) -> Option<Pr> {
         Some(Pr {
             title: pull["title"].as_str()?.to_owned(),
             body: pull["body"].as_str().unwrap_or("").to_owned(),
+            changed_files: pull["changed_files"].as_u64().unwrap_or(files.len() as u64),
             files: files
                 .iter()
                 .filter_map(|f| {
@@ -204,8 +210,10 @@ pub fn build(c: &Cycle) -> Record {
                 .take(FILES_MAX)
                 .map(|f| format!("{} +{} -{}", f.path, f.additions, f.deletions))
                 .collect();
-        if c.pr.files.len() > FILES_MAX {
-            lines.push(format!("and {} more", c.pr.files.len() - FILES_MAX));
+        let listed = lines.len() as u64;
+        let all = c.pr.changed_files.max(c.pr.files.len() as u64);
+        if all > listed {
+            lines.push(format!("and {} more", all - listed));
         }
         part("pr.files".to_owned(), lines.join("\n"));
     }
