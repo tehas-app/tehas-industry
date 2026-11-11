@@ -18,9 +18,12 @@
 //! ticket page is checked at a phone's 390px; a frame of that width is the
 //! page's viewport, with the same media queries and `innerWidth`.
 //!
-//! The browser is the first of `INDUSTRY_TEST_BROWSER` (a path) and the
-//! usual names on `PATH`. None found is a failure, not a skip: the gate must
-//! not pass with its browser tests unrun.
+//! The browser is `INDUSTRY_TEST_BROWSER` (a path) when it is set, and then
+//! it must run: CI sets it to the browser it installs. Otherwise it is the
+//! first of the usual names on `PATH`. With neither, the pages are skipped,
+//! and said so on the test's stderr past cargo's capture and in the GitHub
+//! Actions job summary: a machine without a browser, such as the release
+//! runner, still runs the rest of the gate.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -86,28 +89,26 @@ impl Verdict {
 /// The page at `page` (relative to the workspace root, with any query) in a
 /// window `width` by `height`, run to its verdict.
 ///
-/// Panics with the page's report when it fails, and when no browser is
-/// found, the browser cannot start or the page gives no verdict in time.
-pub fn run_page(page: &str, width: u32, height: u32) -> Verdict {
-    let verdict = open_page(page, width, height);
+/// Panics with the page's report when it fails, and when the browser cannot
+/// start or the page gives no verdict in time. None when there is no browser
+/// to run it in, which `skipped` has told.
+pub fn run_page(page: &str, width: u32, height: u32) -> Option<Verdict> {
+    let verdict = open_page(page, width, height)?;
     assert!(
         verdict.passed(),
         "{page} at {width}x{height}: {}\n{}",
         verdict.title,
         verdict.report
     );
-    verdict
+    Some(verdict)
 }
 
 /// As `run_page`, but returns a failing verdict instead of panicking on it.
-pub fn open_page(page: &str, width: u32, height: u32) -> Verdict {
-    let browser = find_browser().unwrap_or_else(|| {
-        panic!(
-            "no headless browser: install Chromium or Chrome (one of {} on PATH), \
-             or name one in INDUSTRY_TEST_BROWSER. The browser tests do not skip.",
-            NAMES.join(", ")
-        )
-    });
+pub fn open_page(page: &str, width: u32, height: u32) -> Option<Verdict> {
+    let Some(browser) = find_browser() else {
+        skipped(page);
+        return None;
+    };
     let frame = framing(page, width, height);
     let server = Server::start(workspace_root(), frame);
     let url = format!("http://127.0.0.1:{}{FRAME}", server.port);
@@ -143,9 +144,27 @@ pub fn open_page(page: &str, width: u32, height: u32) -> Verdict {
         );
     };
     let (title, report) = text.split_once('\n').unwrap_or((&text, ""));
-    Verdict {
+    Some(Verdict {
         title: title.to_string(),
         report: report.to_string(),
+    })
+}
+
+/// Tells that `page` did not run. Straight to stderr, not through
+/// `eprintln!`, which cargo's test harness keeps for failing tests only; and
+/// to the job summary in GitHub Actions, which shows on a green run too.
+fn skipped(page: &str) {
+    let line = format!(
+        "SKIPPED {page}: no headless browser. Install Chromium or Chrome (one of {} \
+         on PATH) or name one in INDUSTRY_TEST_BROWSER.\n",
+        NAMES.join(", ")
+    );
+    let _ = std::io::stderr().write_all(line.as_bytes());
+    if let Some(summary) = std::env::var_os("GITHUB_STEP_SUMMARY").filter(|v| !v.is_empty()) {
+        let _ = std::fs::OpenOptions::new()
+            .append(true)
+            .open(summary)
+            .and_then(|mut f| f.write_all(line.as_bytes()));
     }
 }
 
