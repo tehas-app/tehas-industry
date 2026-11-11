@@ -51,16 +51,8 @@ fn status(extra: Value) -> Value {
     s
 }
 
-fn stopped() -> Value {
-    json!({"api": 1, "stopped": [
-        {"number": 12, "title": "t", "url": "u", "updatedAt": "2026-10-29T08:00:00Z"},
-    ]})
-}
-
 fn sweep_script(status: Value) -> Script {
-    Script::default()
-        .tool("factory_status", status)
-        .tool("factory_issues", stopped())
+    Script::default().tool("factory_status", status)
 }
 
 #[test]
@@ -72,15 +64,17 @@ fn status_sweep_prints_shared_words() {
     let out = stdout(&run(&fake, "sweep", &["status-sweep"]));
     assert_eq!(
         out,
-        "health warn One cycle failed.\nfree 1\nwaiting 1\nqueued 2\nstopped 12 2026-10-29T08:00:00Z\n"
+        "health warn One cycle failed.\nfree 1\nwaiting 1\nqueued 2\n"
     );
+    // Which issues are stopped is GitHub's: the factory's lists are not
+    // read (#826), and the status is the one tool asked.
     let asked: Vec<Value> = fake
         .seen()
         .iter()
-        .filter(|s| s.body["params"]["name"] == "factory_issues")
-        .map(|s| s.body["params"]["arguments"].clone())
+        .filter(|s| s.body["method"] == "tools/call")
+        .map(|s| s.body["params"]["name"].clone())
         .collect();
-    assert_eq!(asked, [json!({"stage": "stopped"})]);
+    assert_eq!(asked, [json!("factory_status")]);
 }
 
 #[test]
@@ -137,31 +131,22 @@ fn status_sweep_says_stale() {
         json!({"stale": true, "demand": null, "queue": null}),
     )));
     let out = stdout(&run(&fake, "stale", &["status-sweep"]));
-    assert_eq!(
-        out,
-        "health stale\nfree 0\nwaiting 0\nqueued 0\nstopped 12 2026-10-29T08:00:00Z\n"
-    );
+    assert_eq!(out, "health stale\nfree 0\nwaiting 0\nqueued 0\n");
 }
 
-/// A sweep whose newest work run of issue 12 is `run`.
-fn sweep_with_run(run: Value) -> fake::Fake {
-    fake::start(
-        sweep_script(status(json!({})))
-            .tool("factory_sessions", json!({"api": 1, "sessions": [run]})),
-    )
+/// A factory whose newest work run of issue 12 is `run`.
+fn with_run(run: Value) -> fake::Fake {
+    fake::start(Script::default().tool("factory_sessions", json!({"api": 1, "sessions": [run]})))
 }
 
 #[test]
-fn status_sweep_says_a_refused_start() {
+fn refused_says_a_refused_start() {
     // A start the factory refused before any step (status 78, no pull
     // request): the cause is only in the park comment, so the stop says so.
-    let fake = sweep_with_run(json!({"id": "work-12-1", "kind": "work", "issue": 12,
+    let fake = with_run(json!({"id": "work-12-1", "kind": "work", "issue": 12,
         "outcome": "refused", "seconds": 0, "ended": "2026-10-29T08:00:00Z"}));
-    let out = stdout(&run(&fake, "refused", &["status-sweep"]));
-    assert!(
-        out.ends_with("\nstopped 12 2026-10-29T08:00:00Z refused\n"),
-        "{out}"
-    );
+    let out = stdout(&run(&fake, "refused", &["refused", "12"]));
+    assert_eq!(out, "refused 12\n");
     let asked: Vec<Value> = fake
         .seen()
         .iter()
@@ -172,7 +157,7 @@ fn status_sweep_says_a_refused_start() {
 }
 
 #[test]
-fn status_sweep_leaves_other_stops_plain() {
+fn refused_leaves_other_stops_out() {
     for (name, last) in [
         (
             "parked",
@@ -184,24 +169,37 @@ fn status_sweep_leaves_other_stops_plain() {
         ),
         ("other-issue", json!({"issue": 13, "outcome": "refused"})),
     ] {
-        let fake = sweep_with_run(last);
-        let out = stdout(&run(&fake, name, &["status-sweep"]));
-        assert!(
-            out.ends_with("\nstopped 12 2026-10-29T08:00:00Z\n"),
-            "{name}: {out}"
-        );
+        let fake = with_run(last);
+        let out = stdout(&run(&fake, name, &["refused", "12"]));
+        assert_eq!(out, "", "{name}");
     }
 }
 
 #[test]
-fn status_sweep_without_the_sessions_keeps_the_stop() {
-    // A key the sessions are closed to still sweeps: the stop has no word.
-    let fake = fake::start(sweep_script(status(json!({}))));
-    let out = stdout(&run(&fake, "nosessions", &["status-sweep"]));
-    assert!(
-        out.ends_with("\nstopped 12 2026-10-29T08:00:00Z\n"),
-        "{out}"
-    );
+fn refused_without_the_sessions_says_nothing() {
+    // A key the sessions are closed to: no word, and no failure.
+    let fake = fake::start(Script::default());
+    let out = stdout(&run(&fake, "nosessions", &["refused", "12", "13"]));
+    assert_eq!(out, "");
+}
+
+#[test]
+fn refused_takes_issue_numbers_only() {
+    let fake = fake::start(Script::default());
+    for args in [
+        &["refused"][..],
+        &["refused", "0"],
+        &["refused", "x"],
+        &["refused", "12", "-3"],
+    ] {
+        let out = run(&fake, "badrefused", args);
+        assert_eq!(out.status.code(), Some(64), "{args:?}: {out:?}");
+    }
+    let many: Vec<String> = (1..=101).map(|n| n.to_string()).collect();
+    let mut args = vec!["refused"];
+    args.extend(many.iter().map(String::as_str));
+    assert_eq!(run(&fake, "toomany", &args).status.code(), Some(64));
+    assert!(fake.seen().is_empty(), "nothing asked");
 }
 
 #[test]

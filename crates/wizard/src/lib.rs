@@ -13,6 +13,7 @@
 
 use std::sync::Arc;
 
+pub mod assets;
 pub mod checkout;
 pub mod config;
 pub mod decide;

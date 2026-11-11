@@ -14,6 +14,10 @@ use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::achievements;
+use workshop::assets::{
+    BUSINESS_CSS, CHAT_CSS, CHAT_JS, KIT_JS, LANDING_JS, SWAP_JS, THEME_BEESKNEES26_CSS,
+    THEME_INDUSTRY_CSS,
+};
 use workshop::pacer::Input;
 use workshop::pages::{self, Known};
 use workshop::store::Store;
@@ -177,18 +181,24 @@ async fn chat_page_is_served() {
     assert_eq!(page.cache, "no-cache");
     let html = page.text();
     for want in [
-        "<script src=\"/kit.js\"></script>\n<script src=\"/swap.js\"></script>\n<script src=\"/chat.js\"",
-        "href=\"/theme.css\"",
-        "href=\"/chat.css\"",
-        "<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">",
+        format!(
+            "<script src=\"{KIT_JS}\"></script>\n<script src=\"{SWAP_JS}\"></script>\n<script src=\"{CHAT_JS}\""
+        ),
+        format!(
+            "href=\"{THEME_BEESKNEES26_CSS}\">\n<link rel=\"stylesheet\" href=\"{BUSINESS_CSS}\">\n\
+             <link rel=\"stylesheet\" href=\"{THEME_INDUSTRY_CSS}\">\n<link rel=\"stylesheet\" href=\"{CHAT_CSS}\">"
+        ),
+        format!("href=\"{CHAT_CSS}\""),
+        "<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">".to_owned(),
     ] {
-        assert!(html.contains(want), "{want} not in {html}");
+        assert!(html.contains(&want), "{want} not in {html}");
     }
 
-    let js = s.get("/chat.js", "chat.example.org").await;
+    let js = s.get(CHAT_JS, "chat.example.org").await;
     assert_eq!(js.status, 200);
     assert!(js.kind.starts_with("text/javascript"), "{}", js.kind);
-    assert_eq!(js.cache, "no-cache");
+    // Named by the hash of its bytes, it is kept for good.
+    assert_eq!(js.cache, "public, max-age=31536000, immutable");
     assert!(js.text().contains("textContent"));
     // The page sets no text from GitHub or pi as HTML: the only markup it
     // puts in place is the server's rendered Markdown, through swap.js.
@@ -200,29 +210,31 @@ async fn chat_page_is_served() {
     assert!(js.text().contains("case \"sender\":"));
     assert!(js.text().contains("class: \"msg sender\""));
 
-    for css in ["/chat.css", "/theme.css"] {
+    for css in [CHAT_CSS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS] {
         let a = s.get(css, "chat.example.org").await;
         assert_eq!(a.status, 200, "{css}");
         assert!(a.kind.starts_with("text/css"), "{css}: {}", a.kind);
     }
-    let theme = s.get("/theme.css", "chat.example.org").await.text();
-    assert!(
-        theme.contains("20829f5e"),
-        "the theme names its tehas commit"
-    );
-
-    for font in [
-        "IBMPlexSans-400",
-        "IBMPlexSans-500",
-        "IBMPlexSans-600",
-        "IBMPlexMono-400",
-    ] {
-        let a = s
-            .get(&format!("/fonts/{font}.woff2"), "chat.example.org")
-            .await;
+    // Of the factory dashboard's stylesheet, only the rules the pages share
+    // with it, which is what its name holds the hash of.
+    let business = s.get(BUSINESS_CSS, "chat.example.org").await;
+    assert_eq!(business.cache, "public, max-age=31536000, immutable");
+    assert_eq!(business.text(), web_kit::theme::business().unwrap());
+    assert!(business.text().starts_with("* { box-sizing: border-box; }"));
+    assert!(!business.text().contains(".topbar nav"));
+    // The theme is the pinned tehas release's, naming its fonts where this
+    // server keeps them, and every font it names is served.
+    let theme = s
+        .get(THEME_BEESKNEES26_CSS, "chat.example.org")
+        .await
+        .text();
+    assert_eq!(theme, web_kit::theme::theme_at("/fonts/"));
+    for (font, bytes) in web_kit::theme::FONTS {
+        assert!(theme.contains(&format!("url(\"/fonts/{font}\")")), "{font}");
+        let a = s.get(&format!("/fonts/{font}"), "chat.example.org").await;
         assert_eq!(a.status, 200, "{font}");
         assert_eq!(a.kind, "font/woff2", "{font}");
-        assert!(a.body.starts_with(b"wOF2"), "{font} is not a woff2 file");
+        assert_eq!(a.body, bytes, "{font}");
     }
     let ofl = s.get("/fonts/IBMPlex-OFL.txt", "chat.example.org").await;
     assert_eq!(ofl.status, 200);
@@ -236,7 +248,7 @@ async fn chat_page_is_served() {
     }
 
     // The landing page uses the same theme and fonts.
-    let theme = s.get("/theme.css", "industry.example.org").await;
+    let theme = s.get(THEME_BEESKNEES26_CSS, "industry.example.org").await;
     assert_eq!(theme.status, 200);
 
     assert_eq!(s.get("/nothing.js", "chat.example.org").await.status, 404);
@@ -546,7 +558,7 @@ async fn the_panel_sits_below_the_factories_and_renders_in_the_first_page() {
     assert!(pool < panel, "{html}");
     assert!(html.contains("<svg"), "{html}");
     assert!(
-        html.contains("<script src=\"/landing.js\" defer></script>"),
+        html.contains(&format!("<script src=\"{LANDING_JS}\" defer></script>")),
         "{html}"
     );
 }
@@ -554,7 +566,7 @@ async fn the_panel_sits_below_the_factories_and_renders_in_the_first_page() {
 #[tokio::test]
 async fn the_landing_script_is_served() {
     let s = server().await;
-    let a = s.get("/landing.js", "industry.example.org").await;
+    let a = s.get(LANDING_JS, "industry.example.org").await;
     assert_eq!(a.status, 200);
     assert!(a.kind.starts_with("text/javascript"), "{}", a.kind);
     assert!(a.text().contains("/usage.json"));
@@ -572,7 +584,7 @@ fn script_const(script: &str, name: &str) -> u64 {
 #[tokio::test]
 async fn a_poll_that_hangs_is_given_up_before_the_next_one() {
     let s = server().await;
-    let script = s.get("/landing.js", "industry.example.org").await.text();
+    let script = s.get(LANDING_JS, "industry.example.org").await.text();
     assert!(
         script.contains("signal: AbortSignal.timeout(WAIT_MS)"),
         "an unanswered read must reach the offline note"
@@ -636,7 +648,7 @@ async fn a_factorys_page_shows_only_that_factory() {
     assert_eq!(page.status, 200);
     assert!(page.kind.starts_with("text/html"), "{}", page.kind);
     let html = page.text();
-    assert!(html.contains("<script src=\"/landing.js\" defer></script>"));
+    assert!(html.contains(&format!("<script src=\"{LANDING_JS}\" defer></script>")));
     assert!(html.contains("id=\"usage-body\""), "{html}");
     assert!(html.contains("Through the gateway"), "{html}");
     assert!(html.contains("acme-web"), "{html}");
@@ -881,7 +893,7 @@ async fn a_row_the_settings_do_not_know_has_no_link_to_a_page() {
 #[tokio::test]
 async fn the_script_polls_beside_its_own_page() {
     let s = server().await;
-    let script = s.get("/landing.js", "industry.example.org").await.text();
+    let script = s.get(LANDING_JS, "industry.example.org").await.text();
     assert!(!script.contains("\"/usage.json\""), "{script}");
     assert!(script.contains("location.pathname"), "{script}");
 }

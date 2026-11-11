@@ -49,6 +49,7 @@ use crate::progress;
 use crate::session::Session;
 use crate::store::{ChatKind, Store};
 use crate::ticket_chat::{self, Fut, Issues, Setup as TicketSetup};
+use crate::ticket_parts;
 use crate::usage::{self, Book, Panel, Usage};
 use crate::watch::Floor;
 use crate::wizard_api;
@@ -547,6 +548,20 @@ fn full(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Respo
     kit(web_kit::reply(status, kind, body))
 }
 
+/// A file a page loads. One named by the hash of its bytes never changes,
+/// so a browser keeps it for a year without asking again; any other is
+/// checked before each use, as a page is.
+fn asset_reply(path: &str, kind: &'static str, bytes: Bytes) -> Response<Out> {
+    let mut r = full(StatusCode::OK, kind, bytes);
+    if pages::hashed(path) {
+        r.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=31536000, immutable"),
+        );
+    }
+    r
+}
+
 /// A page: no script, style, connection or form target but the site's own,
 /// and no frame. The sign-out button is a form that posts to the site.
 const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; \
@@ -714,6 +729,21 @@ impl Body for Sse {
     ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
         self.0.poll_recv(cx).map(|b| b.map(|b| Ok(Frame::data(b))))
     }
+}
+
+/// Sends what of the ticket page's view `v` changed since `sent`: each
+/// part the server renders, as HTML, and the JSON the chat is drawn from.
+/// Nothing when nothing changed. Err when the stream closed.
+async fn send_view(
+    tx: &mpsc::Sender<Bytes>,
+    sent: &Mutex<ticket_parts::Sent>,
+    v: &Value,
+) -> Result<(), ()> {
+    let events = lock(sent).changed(v);
+    for (name, data) in events {
+        tx.send(event(name, None, &data)).await.map_err(|_| ())?;
+    }
+    Ok(())
 }
 
 fn event(name: &str, id: Option<i64>, data: &Value) -> Bytes {
@@ -1889,7 +1919,7 @@ impl App {
         if method == Method::GET
             && let Some((kind, bytes)) = pages::asset(&path)
         {
-            return Ok(full(StatusCode::OK, kind, Bytes::from_static(bytes)));
+            return Ok(asset_reply(&path, kind, Bytes::from_static(bytes)));
         }
         // The wizard's service has no cookie: its routes hold their own gate.
         if site == Site::Industry && path.starts_with("/wizard/") {
@@ -2045,7 +2075,7 @@ impl App {
         if *method == Method::GET
             && let Some((kind, bytes)) = pages::host_asset(path)
         {
-            return full(StatusCode::OK, kind, bytes);
+            return asset_reply(path, kind, bytes);
         }
         if let Some(answer) = self.gate(site, method, path, query, &req, peer).await {
             return answer;
@@ -2085,7 +2115,7 @@ impl App {
         if *method == Method::GET
             && let Some((kind, bytes)) = pages::ticket_asset(path)
         {
-            return full(StatusCode::OK, kind, Bytes::from_static(bytes));
+            return asset_reply(path, kind, Bytes::from_static(bytes));
         }
         if let Some(answer) = self.gate(site, method, path, query, &req, peer).await {
             return answer;
@@ -3045,9 +3075,13 @@ impl App {
     /// One person's stream of a ticket: their view of it now, and again
     /// each time it may have changed: a press on this ticket, their own
     /// message, a sync of the factory. Nothing of another ticket or another
-    /// person's chat is sent. The first view is the page's only read of it,
-    /// so while none was sent a failed read is sent as `failed`, with the
-    /// status and the error the JSON route would answer.
+    /// person's chat is sent. Each view goes out as the parts the server
+    /// renders, `head`, `progress` and `logbook`, as HTML, and the JSON
+    /// the chat is drawn from as `ticket`, and only those that changed since
+    /// the stream last sent them: a queue change that moves the progress
+    /// line re-sends that part alone. The first view is the page's only read
+    /// of it, so while none was sent a failed read is sent as `failed`, with
+    /// the status and the error the JSON route would answer.
     fn ticket_events(self: Arc<Self>, f: &str, n: &str, req: &Request<Incoming>) -> Response<Out> {
         let n = match self.ticket_of(f, n) {
             Ok((_, _, n)) => n,
@@ -3069,10 +3103,12 @@ impl App {
             // progress line moves without a change anyone made, and each
             // tick sends the page again. `shown` is whether a view went out
             // before.
+            let sent = Arc::new(Mutex::new(ticket_parts::Sent::default()));
             let send = |app: Arc<App>,
                         tx: mpsc::Sender<Bytes>,
                         f: String,
                         a: Arc<Asker>,
+                        sent: Arc<Mutex<ticket_parts::Sent>>,
                         shown: bool| async move {
                 let t = app.tickets.get()?;
                 let setup = t.setups.get(&f)?;
@@ -3082,10 +3118,7 @@ impl App {
                 match app.view_for(t, setup, n, &a).await {
                     Ok(v) => {
                         let working = !v["lock"].is_null();
-                        tx.send(event("ticket", None, &v))
-                            .await
-                            .ok()
-                            .map(|()| Some(working))
+                        send_view(&tx, &sent, &v).await.ok().map(|()| Some(working))
                     }
                     // A failed read keeps what the page has; the next change
                     // tries again.
@@ -3107,7 +3140,7 @@ impl App {
                 if !app.frame_live(&a, &tx).await {
                     return;
                 }
-                if tx.send(event("ticket", None, &v)).await.is_err() {
+                if send_view(&tx, &sent, &v).await.is_err() {
                     return;
                 }
                 painted = true;
@@ -3117,6 +3150,7 @@ impl App {
                 tx.clone(),
                 f.clone(),
                 Arc::clone(&a),
+                Arc::clone(&sent),
                 painted,
             )
             .await
@@ -3149,15 +3183,16 @@ impl App {
                     }
                 };
                 if again {
-                    let sent = send(
+                    let went = send(
                         Arc::clone(&app),
                         tx.clone(),
                         f.clone(),
                         Arc::clone(&a),
+                        Arc::clone(&sent),
                         shown,
                     )
                     .await;
-                    match sent {
+                    match went {
                         Some(Some(w)) => (working, shown) = (w, true),
                         Some(None) => working = false,
                         None => return,
