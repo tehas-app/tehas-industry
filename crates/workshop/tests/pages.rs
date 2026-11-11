@@ -128,6 +128,8 @@ struct Answer {
     kind: String,
     cache: String,
     csp: String,
+    encoding: String,
+    vary: String,
     body: Bytes,
 }
 
@@ -139,16 +141,20 @@ impl Answer {
 
 impl Server {
     async fn get(&self, path: &str, host: &str) -> Answer {
+        self.get_with(path, host, &[]).await
+    }
+
+    async fn get_with(&self, path: &str, host: &str, headers: &[(&str, &str)]) -> Answer {
         let stream = TcpStream::connect(self.addr).await.unwrap();
         let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
             .unwrap();
         tokio::spawn(conn);
-        let req = Request::builder()
-            .uri(path)
-            .header("host", host)
-            .body(Full::new(Bytes::new()))
-            .unwrap();
+        let mut req = Request::builder().uri(path).header("host", host);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let req = req.body(Full::new(Bytes::new())).unwrap();
         let resp = tx.send_request(req).await.unwrap();
         let header = |name: &str| {
             resp.headers()
@@ -161,12 +167,16 @@ impl Server {
         let kind = header("content-type");
         let cache = header("cache-control");
         let csp = header("content-security-policy");
+        let encoding = header("content-encoding");
+        let vary = header("vary");
         let body = resp.into_body().collect().await.unwrap().to_bytes();
         Answer {
             status,
             kind,
             cache,
             csp,
+            encoding,
+            vary,
             body,
         }
     }
@@ -258,6 +268,47 @@ async fn chat_page_is_served() {
         s.get("/chat.test.html", "chat.example.org").await.status,
         404
     );
+}
+
+#[tokio::test]
+async fn scripts_and_styles_go_out_gzip_to_a_browser_that_takes_it() {
+    let s = server().await;
+    let gzip = [("accept-encoding", "gzip, deflate, br")];
+    let plain = include_bytes!("../assets/chat.js");
+    let js = s.get_with(CHAT_JS, "chat.example.org", &gzip).await;
+    assert_eq!(js.status, 200);
+    assert_eq!(js.encoding, "gzip");
+    assert_eq!(js.vary, "accept-encoding");
+    assert_eq!(js.cache, "public, max-age=31536000, immutable");
+    assert_eq!(js.body, web_kit::gzip::gzip(plain).unwrap());
+    // Asked again, the same bytes: compressed once.
+    let again = s.get_with(CHAT_JS, "chat.example.org", &gzip).await;
+    assert_eq!(again.body, js.body);
+
+    // A browser that does not take gzip gets the file as it is.
+    let js = s
+        .get_with(CHAT_JS, "chat.example.org", &[("accept-encoding", "br")])
+        .await;
+    assert_eq!(js.encoding, "");
+    assert_eq!(js.vary, "accept-encoding");
+    assert_eq!(&js.body[..], plain);
+
+    // The theme goes out as served, its font paths rewritten, then packed.
+    let theme = s
+        .get_with(THEME_BEESKNEES26_CSS, "chat.example.org", &gzip)
+        .await;
+    assert_eq!(theme.encoding, "gzip");
+    let rewritten = web_kit::theme::theme_at("/fonts/");
+    assert_eq!(
+        theme.body,
+        web_kit::gzip::gzip(rewritten.as_bytes()).unwrap()
+    );
+
+    // A page, a font and the favicon are not packed here.
+    for path in ["/", "/fonts/IBMPlexSans-400.woff2", "/favicon.svg"] {
+        let a = s.get_with(path, "chat.example.org", &gzip).await;
+        assert_eq!(a.encoding, "", "{path}");
+    }
 }
 
 #[tokio::test]
