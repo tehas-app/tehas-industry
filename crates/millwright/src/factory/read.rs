@@ -4,7 +4,9 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use chrono::DateTime;
+use chrono::{DateTime, SecondsFormat, Utc};
+use factory_api::{Cycle, CycleKind, HistoryLines, Status};
+use queue::ticket::label::{BLOCKED, NEEDS_PERSON, NEXT, READY, RUNNING};
 use serde_json::Value;
 
 /// A value as jq's string interpolation writes it: a string bare, null as
@@ -34,12 +36,14 @@ fn or<'a>(a: &'a Value, b: &'a Value) -> &'a Value {
     if truthy(a) { a } else { b }
 }
 
-fn f64_text(f: f64) -> String {
-    if f.fract() == 0.0 && f.abs() < 1e15 {
-        format!("{}", f as i64)
-    } else {
-        format!("{f}")
-    }
+/// A time of the factory's as tehas writes it: to the second, in UTC.
+fn time_text(t: &DateTime<Utc>) -> String {
+    t.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+/// An optional field of a history line as jq writes it: `null` when none.
+fn or_null(v: Option<impl ToString>) -> String {
+    v.map_or_else(|| "null".to_owned(), |v| v.to_string())
 }
 
 /// Seconds since the epoch of an ISO time as tehas and GitHub write it.
@@ -48,49 +52,36 @@ pub fn epoch(t: &str) -> Option<i64> {
 }
 
 /// The sweep's first three lines from `tehas status --json`: health, free
-/// and waiting. The object must carry `api`, or it is no status.
+/// and waiting. An answer that does not read as a status is no status.
 ///
 /// Free is the tightest room that is known: a full slice or an expired limit
 /// starts nothing however many slots are free. No room (paused, or no poll
 /// yet) is none. The slice's room counts the slot the refresh lane keeps
 /// (`room.refreshes`), which a cycle cannot take.
-pub fn status_lines(status: &Value) -> Result<Vec<String>, String> {
-    if !truthy(&status["api"]) {
-        return Err("no status from the factory".into());
-    }
-    let health = if truthy(&status["stale"]) {
+pub fn status_lines(status: &str) -> Result<Vec<String>, String> {
+    let status = Status::parse(status).map_err(|_| "no status from the factory")?;
+    let health = if status.stale {
         "health stale".to_owned()
     } else {
-        let reasons: Vec<String> = match &status["reasons"] {
-            Value::Array(r) => r.iter().map(text).collect(),
-            _ => Vec::new(),
-        };
-        format!("health {} {}", text(&status["state"]), reasons.join("; "))
+        format!("health {} {}", status.state, status.reasons.join("; "))
     };
-    let room = &status["room"];
-    let mut known = Vec::new();
-    if let Some(c) = room["cycles"].as_f64() {
-        known.push(c);
-    }
-    if let Some(s) = room["slice"].as_f64() {
-        known.push(s - room["refreshes"].as_f64().unwrap_or(0.0));
-    }
-    if let Some(l) = room["limit"].as_f64() {
-        known.push(l);
-    }
-    let free = known
-        .into_iter()
-        .reduce(f64::min)
-        .map_or(0.0, |m| m.max(0.0));
-    let waiting = or(&status["demand"]["waiting"], &Value::from(0)).clone();
-    Ok([
-        health,
-        format!("free {}", f64_text(free)),
-        format!("waiting {}", text(&waiting)),
-    ]
-    .into_iter()
-    .map(|l| l.strip_suffix(' ').map(str::to_owned).unwrap_or(l))
-    .collect())
+    let free = status.room.map_or(0, |room| {
+        let slice = room
+            .slice
+            .map(|s| i64::from(s) - i64::from(room.refreshes.unwrap_or(0)));
+        [room.cycles.map(i64::from), slice, room.limit.map(i64::from)]
+            .into_iter()
+            .flatten()
+            .min()
+            .map_or(0, |m| m.max(0))
+    });
+    let waiting = status.demand.map_or(0, |d| d.waiting);
+    Ok(
+        [health, format!("free {free}"), format!("waiting {waiting}")]
+            .into_iter()
+            .map(|l| l.strip_suffix(' ').map(str::to_owned).unwrap_or(l))
+            .collect(),
+    )
 }
 
 /// The issues the dispatcher's last poll held with `skip` or `wait`, from
@@ -128,11 +119,7 @@ pub fn queued(issues: &Value, held: &[String]) -> Result<usize, String> {
     let list = issues.as_array().ok_or("the ready issues are not a list")?;
     Ok(list
         .iter()
-        .filter(|i| {
-            !labels(i)
-                .iter()
-                .any(|l| l == "tehas:running" || l == "needs-human-attention")
-        })
+        .filter(|i| !labels(i).iter().any(|l| l == RUNNING || l == NEEDS_PERSON))
         .filter(|i| !held.contains(&text(&i["number"])))
         .count())
 }
@@ -177,7 +164,7 @@ pub fn stops(answer: &Value) -> Result<Vec<String>, String> {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|e| e["label"]["name"] == "needs-human-attention")
+                .filter(|e| e["label"]["name"] == NEEDS_PERSON)
                 .map(|e| &e["createdAt"])
                 .next_back()
                 .unwrap_or(&Value::Null);
@@ -191,18 +178,18 @@ pub fn stops(answer: &Value) -> Result<Vec<String>, String> {
 }
 
 /// The issues whose newest work run was a start the factory refused before
-/// any step, from `tehas history --json`.
-pub fn refused(history: &Value) -> HashSet<String> {
-    let mut newest: HashMap<String, &Value> = HashMap::new();
-    for c in cycles(history) {
-        if c["kind"] == "work" {
-            newest.insert(text(&c["issue"]), c);
-        }
+/// any step, from the cycles of `tehas history --json`.
+pub fn refused(cycles: &[Cycle]) -> HashSet<String> {
+    let mut newest: HashMap<u64, &Cycle> = HashMap::new();
+    for c in cycles.iter().filter(|c| c.kind == CycleKind::Work) {
+        newest.insert(c.issue, c);
     }
     newest
         .into_iter()
-        .filter(|(_, c)| c["outcome"] == "refused" && or(&c["step"], &Value::from("")) == "")
-        .map(|(i, _)| i)
+        .filter(|(_, c)| {
+            c.outcome.as_deref() == Some("refused") && c.step.as_deref().is_none_or(str::is_empty)
+        })
+        .map(|(i, _)| i.to_string())
         .collect()
 }
 
@@ -217,17 +204,17 @@ pub fn mark_refused(stops: &[String], refused: &HashSet<String>) -> Vec<String> 
         .collect()
 }
 
-fn cycles(history: &Value) -> &[Value] {
-    history["cycles"].as_array().map_or(&[], Vec::as_slice)
+/// The cycles of `tehas history --json`, those that read; none when the
+/// answer is no history.
+pub fn cycles(history: &str) -> Vec<Cycle> {
+    factory_api::History::parse(history).map_or_else(|_| Vec::new(), |h| h.cycles)
 }
 
-/// Each cycle of `tehas history --json`, one compact object a line. An
-/// answer with no list of cycles is not a history.
-pub fn cycle_lines(history: &Value) -> Result<Vec<String>, String> {
-    let list = history["cycles"]
-        .as_array()
-        .ok_or("no cycles in the history")?;
-    Ok(list.iter().map(Value::to_string).collect())
+/// Each line of `tehas history --json` as tehas printed it, one compact
+/// object a line. An answer that does not read as a history is an error.
+pub fn cycle_lines(history: &str) -> Result<Vec<String>, String> {
+    let h = HistoryLines::parse(history).map_err(|e| e.to_string())?;
+    Ok(h.cycles.iter().map(Value::to_string).collect())
 }
 
 /// The disk probe's reading as the sweep's lines, at the floor given in
@@ -261,31 +248,26 @@ pub fn merge_counts(lines: &[String]) -> Vec<String> {
 }
 
 /// park-evidence's "last runs": the newest three runs of the issue.
-pub fn last_runs(history: &Value) -> Vec<String> {
-    let list = cycles(history);
-    list[list.len().saturating_sub(3)..]
+pub fn last_runs(cycles: &[Cycle]) -> Vec<String> {
+    cycles[cycles.len().saturating_sub(3)..]
         .iter()
         .map(|c| {
             format!(
                 "{} {} step={} cap={} kind={} provider={}",
-                text(&c["ended"]),
-                text(&c["outcome"]),
-                text(&c["step"]),
-                text(or(&c["cap"], &Value::from("-"))),
-                text(or(&c["failureKind"], &Value::from("-"))),
-                text(&c["provider"])
+                or_null(c.ended.as_ref().map(time_text)),
+                or_null(c.outcome.as_ref()),
+                or_null(c.step.as_ref()),
+                c.cap.as_deref().unwrap_or("-"),
+                c.failure_kind.as_deref().unwrap_or("-"),
+                or_null(c.provider)
             )
         })
         .collect()
 }
 
 /// When the issue's newest run ended, if the history says.
-pub fn last_end(history: &Value) -> Option<String> {
-    cycles(history)
-        .last()
-        .map(|c| &c["ended"])
-        .filter(|e| truthy(e))
-        .map(text)
+pub fn last_end(cycles: &[Cycle]) -> Option<String> {
+    cycles.last()?.ended.as_ref().map(time_text)
 }
 
 /// The label changes a person made since `end`, from the issue's events (a
@@ -315,7 +297,7 @@ pub fn label_changes(pages: &Value, end: &str) -> Vec<String> {
             text(&e["label"]["name"]),
             text(&e["actor"]["login"])
         );
-        if line.split_whitespace().nth(2) == Some("tehas:ready") {
+        if line.split_whitespace().nth(2) == Some(READY) {
             last.clone_from(&event);
         }
         lines.push(line);
@@ -324,8 +306,9 @@ pub fn label_changes(pages: &Value, end: &str) -> Vec<String> {
         lines.push("none".into());
     }
     if last == "unlabeled" {
-        lines
-            .push("tehas:ready was taken off by a person: leave the issue out of the queue".into());
+        lines.push(format!(
+            "{READY} was taken off by a person: leave the issue out of the queue"
+        ));
     }
     lines
 }
@@ -351,7 +334,8 @@ pub fn park_comment(issue: &Value) -> String {
 
 /// The first `tehas:blocked by=<n,...>` of a comment, as its numbers.
 fn blocked_by(body: &str) -> Option<&str> {
-    let at = body.find("tehas:blocked by=")? + "tehas:blocked by=".len();
+    let marker = format!("{BLOCKED} by=");
+    let at = body.find(&marker)? + marker.len();
     let rest = &body[at..];
     let len = rest
         .bytes()
@@ -457,7 +441,7 @@ pub fn blockers(info: &Value) -> Vec<u64> {
         .into_iter()
         .flat_map(|m| m.values())
     {
-        if part["state"] != "OPEN" || !labels(part).iter().any(|l| l == "tehas:blocked") {
+        if part["state"] != "OPEN" || !labels(part).iter().any(|l| l == BLOCKED) {
             continue;
         }
         found.extend(
@@ -501,7 +485,7 @@ pub fn part_line(info: &Value, part: &str, states: &HashMap<String, String>) -> 
     }
     let l = labels(i);
     let has = |name: &str| l.iter().any(|x| x == name);
-    let blockers = if has("tehas:blocked") {
+    let blockers = if has(BLOCKED) {
         marker(&i["comments"])
     } else {
         Vec::new()
@@ -521,11 +505,11 @@ pub fn part_line(info: &Value, part: &str, states: &HashMap<String, String>) -> 
         "done".to_owned()
     } else if let Some(pr) = closing {
         format!("review #{}", text(&pr["number"]))
-    } else if has("tehas:running") {
+    } else if has(RUNNING) {
         "running".into()
-    } else if has("needs-human-attention") {
+    } else if has(NEEDS_PERSON) {
         "parked".into()
-    } else if !has("tehas:ready") {
+    } else if !has(READY) {
         "not queued".into()
     } else if !open.is_empty() {
         let named: Vec<String> = open
@@ -539,11 +523,7 @@ pub fn part_line(info: &Value, part: &str, states: &HashMap<String, String>) -> 
     } else {
         "can start".into()
     };
-    let next = if has("tehas:next") && !closed {
-        " [next]"
-    } else {
-        ""
-    };
+    let next = if has(NEXT) && !closed { " [next]" } else { "" };
     let title = match &i["title"] {
         Value::String(t) => t.chars().take(60).collect(),
         other => text(other),
@@ -653,34 +633,11 @@ pub fn image_eras(images: &str) -> Vec<String> {
         .collect()
 }
 
-/// jq's order of values, for grouping.
-fn jq_order(a: &Value, b: &Value) -> std::cmp::Ordering {
-    fn rank(v: &Value) -> u8 {
-        match v {
-            Value::Null => 0,
-            Value::Bool(false) => 1,
-            Value::Bool(true) => 2,
-            Value::Number(_) => 3,
-            Value::String(_) => 4,
-            Value::Array(_) => 5,
-            Value::Object(_) => 6,
-        }
-    }
-    rank(a).cmp(&rank(b)).then_with(|| match (a, b) {
-        (Value::Number(x), Value::Number(y)) => x
-            .as_f64()
-            .partial_cmp(&y.as_f64())
-            .unwrap_or(std::cmp::Ordering::Equal),
-        (Value::String(x), Value::String(y)) => x.cmp(y),
-        _ => a.to_string().cmp(&b.to_string()),
-    })
-}
-
 /// Run outcomes grouped by the agent image in use when each run started:
 /// the runs, those with a pull request, the median minutes and the caps.
 /// `eras` are `<ISO time> <tag>` lines in order. An interrupted run, or one
 /// the factory refused for a setting, is left out of the counts.
-pub fn eras_report(work: &[Value], eras: &[String]) -> Result<Vec<String>, String> {
+pub fn eras_report(work: &[Cycle], eras: &[String]) -> Result<Vec<String>, String> {
     let bounds: Vec<(i64, &str)> = eras
         .iter()
         .filter_map(|l| {
@@ -688,20 +645,23 @@ pub fn eras_report(work: &[Value], eras: &[String]) -> Result<Vec<String>, Strin
             Some((epoch(t)?, name))
         })
         .collect();
-    let mut groups: Vec<(String, Vec<(&Value, i64)>)> = Vec::new();
+    let mut groups: Vec<(String, Vec<(&Cycle, i64)>)> = Vec::new();
     for c in work {
-        let time = |k: &str| {
-            c[k].as_str()
-                .and_then(epoch)
-                .ok_or_else(|| format!("a run's {k} time does not read: {}", text(&c[k])))
+        let time = |t: Option<DateTime<Utc>>, k: &str| {
+            t.map(|t| t.timestamp()).ok_or_else(|| {
+                format!(
+                    "a run's {k} time does not read (#{} in the history)",
+                    c.issue
+                )
+            })
         };
-        let (started, ended) = (time("started")?, time("ended")?);
+        let (started, ended) = (time(c.started, "started")?, time(c.ended, "ended")?);
         let era = bounds
             .iter()
             .rfind(|(t, _)| *t <= started)
             .map_or("before the first known image", |(_, n)| n)
             .to_owned();
-        let mins = ((ended - started) as f64 / 60.0).floor() as i64;
+        let mins = (ended - started).div_euclid(60);
         match groups.iter_mut().find(|(e, _)| *e == era) {
             Some((_, g)) => g.push((c, mins)),
             None => groups.push((era, vec![(c, mins)])),
@@ -710,32 +670,29 @@ pub fn eras_report(work: &[Value], eras: &[String]) -> Result<Vec<String>, Strin
     groups.sort_by(|a, b| a.0.cmp(&b.0));
     let mut out = Vec::new();
     for (era, runs) in groups {
-        let r: Vec<&(&Value, i64)> = runs
+        let r: Vec<&(&Cycle, i64)> = runs
             .iter()
-            .filter(|(c, _)| c["status"] != 78 && c["outcome"] != "interrupted")
+            .filter(|(c, _)| c.status != Some(78) && c.outcome.as_deref() != Some("interrupted"))
             .collect();
-        let prs = r.iter().filter(|(c, _)| truthy(&c["pr"])).count();
+        let prs = r.iter().filter(|(c, _)| c.pr.is_some()).count();
         let mut mins: Vec<i64> = r.iter().map(|(_, m)| *m).collect();
         mins.sort_unstable();
         let median = mins
             .get(mins.len() / 2)
             .map_or_else(|| "-".to_owned(), i64::to_string);
-        let mut caps: Vec<Value> = r
+        let mut caps: Vec<&str> = r
             .iter()
-            .map(|(c, _)| or(&c["cap"], &Value::from("-")).clone())
+            .map(|(c, _)| c.cap.as_deref().unwrap_or("-"))
             .collect();
-        caps.sort_by(jq_order);
-        let mut counted: Vec<(Value, usize)> = Vec::new();
+        caps.sort_unstable();
+        let mut counted: Vec<(&str, usize)> = Vec::new();
         for cap in caps {
             match counted.last_mut() {
                 Some((v, n)) if *v == cap => *n += 1,
                 _ => counted.push((cap, 1)),
             }
         }
-        let caps: Vec<String> = counted
-            .iter()
-            .map(|(v, n)| format!("{}={n}", text(v)))
-            .collect();
+        let caps: Vec<String> = counted.iter().map(|(v, n)| format!("{v}={n}")).collect();
         out.push(format!(
             "== {era}: {} runs, {prs} PRs, median {median} min",
             r.len()

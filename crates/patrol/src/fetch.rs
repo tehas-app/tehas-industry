@@ -10,9 +10,7 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Empty};
 use hyper::Request;
 use hyper::header::{self, HeaderValue};
-use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 
 /// What a download gave.
@@ -37,7 +35,7 @@ const REDIRECTS: usize = 5;
 /// The real downloads.
 pub struct Https {
     rt: tokio::runtime::Runtime,
-    client: Client<HttpsConnector<HttpConnector>, Empty<Bytes>>,
+    client: Client<web_kit::Https, Empty<Bytes>>,
 }
 
 impl Https {
@@ -46,11 +44,7 @@ impl Https {
             .enable_all()
             .build()
             .map_err(|e| format!("a runtime for the downloads: {e}"))?;
-        let https = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_webpki_roots()
-            .https_only()
-            .enable_http1()
-            .build();
+        let https = web_kit::https_only();
         Ok(Https {
             rt,
             client: Client::builder(TokioExecutor::new()).build(https),

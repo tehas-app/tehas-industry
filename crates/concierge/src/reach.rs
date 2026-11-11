@@ -8,7 +8,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use mcp::Client;
 use serde_json::{Map, Value, json};
@@ -16,29 +15,12 @@ use tokio::sync::Notify;
 
 use crate::config::Config;
 use crate::gate::{self, ALLOWED, Look, Seen, State};
-use crate::github::Anonymous;
+use factory_api::mcp::{overview, stage_of, status_repo};
+use github_client::anonymous::Anonymous;
 
 const KEEP_SECS: i64 = 60;
 const STATUS: &str = "factory_status";
 const ISSUES: &str = "factory_issues";
-/// Of `factory_status`, the keys that may go on. Copied by name, so a field
-/// tehas adds later stays out until someone decides on it.
-pub const OVERVIEW: [&str; 6] = ["paused", "planning", "queue", "stale", "hold", "repo"];
-/// `factory_issues`'s stages, in the order the dashboard reads them. Each is
-/// a list of rows but `planning`, which holds a list of numbers.
-pub const STAGES: [&str; 6] = [
-    "queued",
-    "planning",
-    "running",
-    "awaiting",
-    "stopped",
-    "completed",
-];
-const PLANNING: &str = "planning";
-/// The stage of an issue listed under a key this service does not know: a
-/// stage tehas added later. Not `null`, which says the dashboard lists it
-/// nowhere.
-pub const UNKNOWN_STAGE: &str = "unknown";
 const CLOSED: &str = "the concierge is closed for this project";
 const UNREAD: &str = "the factory could not be read";
 
@@ -114,12 +96,6 @@ pub struct Live {
     closed: Notify,
 }
 
-fn clock() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-}
-
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -133,38 +109,6 @@ fn marked(v: Value, source: &str) -> Value {
     out.insert("source".to_owned(), json!(source));
     out.insert("untrusted".to_owned(), json!(true));
     Value::Object(out)
-}
-
-fn in_rows(rows: &Value, number: u64) -> bool {
-    rows.as_array()
-        .into_iter()
-        .flatten()
-        .any(|row| row["number"].as_u64() == Some(number))
-}
-
-/// The stage the dashboard lists `number` under, if any. Rows under a key
-/// that is not one of `STAGES` give `UNKNOWN_STAGE`.
-fn stage_of(issues: &Value, number: u64) -> Option<&'static str> {
-    for stage in STAGES {
-        let found = if stage == PLANNING {
-            issues[PLANNING]["issues"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|n| n.as_u64() == Some(number))
-        } else {
-            in_rows(&issues[stage], number)
-        };
-        if found {
-            return Some(stage);
-        }
-    }
-    let elsewhere = issues
-        .as_object()
-        .into_iter()
-        .flatten()
-        .any(|(key, rows)| !STAGES.contains(&key.as_str()) && in_rows(rows, number));
-    elsewhere.then_some(UNKNOWN_STAGE)
 }
 
 impl Live {
@@ -220,7 +164,7 @@ impl Live {
             tools: None,
             repo_said: None,
         };
-        gate::next(&stored, &nothing, &site.repo, clock())
+        gate::next(&stored, &nothing, &site.repo, web_kit::now())
     }
 
     /// Takes `look` for `factory`, and gives the state it comes to. What was
@@ -248,7 +192,7 @@ impl Live {
                 .is_some_and(|t| t.iter().all(|n| ALLOWED.contains(&n.as_str())));
             let repo_said = if scoped {
                 let status = site.client.call(STATUS, json!({})).await.ok();
-                status.and_then(|s| s["repo"].as_str().map(str::to_owned))
+                status.as_ref().and_then(status_repo)
             } else {
                 None
             };
@@ -322,11 +266,11 @@ impl Live {
     }
 
     fn kept(&self, factory: &str, what: &str) -> Option<Value> {
-        locked(&self.kept).get(factory, what, clock())
+        locked(&self.kept).get(factory, what, web_kit::now())
     }
 
     fn keep(&self, factory: &str, what: &str, value: &Value) {
-        locked(&self.kept).put(factory, what, value.clone(), clock());
+        locked(&self.kept).put(factory, what, value.clone(), web_kit::now());
     }
 }
 
@@ -347,11 +291,7 @@ impl Facts for Live {
             .call(STATUS, json!({}))
             .await
             .map_err(|_| UNREAD.to_owned())?;
-        let picked: Map<String, Value> = OVERVIEW
-            .into_iter()
-            .filter_map(|k| status.get(k).map(|v| (k.to_owned(), v.clone())))
-            .collect();
-        let v = marked(Value::Object(picked), STATUS);
+        let v = marked(Value::Object(overview(&status)), STATUS);
         self.keep(factory, "overview", &v);
         Ok(v)
     }

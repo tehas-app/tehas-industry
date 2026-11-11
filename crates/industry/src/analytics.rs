@@ -13,9 +13,9 @@
 //! reaches `curl` on its standard input as a header, never on a command line
 //! or in a line this says (AGENTS.md rule 5).
 
-use std::fs::{OpenOptions, Permissions};
-use std::io::{self, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs::Permissions;
+use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::create::Runner;
 
 /// The feature a factory's `tehas api --json` names when it has the command.
-pub const FEATURE: &str = "analytics";
+pub use factory_api::ANALYTICS as FEATURE;
 /// tehas's exit when the factory's analytics are switched off: not a failure.
 pub const OFF: i32 = 69;
 /// The secret the post sends, in industry's secrets' `industry.env`.
@@ -146,21 +146,8 @@ pub fn write_state(dir: &Path, project: &str, state: &State) -> Result<(), Strin
     let at = analytics_dir(dir);
     make_dir(&at)?;
     let path = state_path(dir, project);
-    let tmp = at.join(format!("{}.json.tmp.{}", safe(project), std::process::id()));
     let text = serde_json::to_vec(state).map_err(|e| e.to_string())?;
-    let written = (|| -> io::Result<()> {
-        let mut file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        file.write_all(&text)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&tmp, &path)
-    })();
-    written.map_err(|e| format!("{}: {e}", path.display()))
+    settings::write_atomic(&path, &text, 0o600).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Make `path` and put it at the analytics directories' mode.

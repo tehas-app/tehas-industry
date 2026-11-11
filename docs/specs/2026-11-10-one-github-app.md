@@ -275,7 +275,7 @@ missing repositories; it never makes a second app silently.
 
 ## Migration
 
-- **koala's industry** keeps `tehas-app-bot` (App ID 5452597) **(owner)**.
+- **The tehas-app industry** keeps `tehas-app-bot` (App ID 5452597) **(owner)**.
   Its permissions already match the table. It becomes the millwright and the
   workshop identity; `tehas-app-millwright` is uninstalled and deleted after
   the switch. Existing installation 174742089 covers all `tehas-app`
@@ -303,7 +303,7 @@ missing repositories; it never makes a second app silently.
   points to the wizard (call). Our deployments do not use it. Outside users
   of a standalone factory on a user token get the refusal and a CHANGELOG
   entry; there is no warning release for them.
-- Accounts (checked 2026-11-10): koala's industry is all in `tehas-app`,
+- Accounts (checked 2026-11-10): the tehas-app industry is all in `tehas-app`,
   trail-openers' in `trail-openers`. Each industry is one account, so both
   apps stay private and one installation each covers everything.
 

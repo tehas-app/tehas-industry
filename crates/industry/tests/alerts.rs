@@ -11,6 +11,7 @@ use industry::alerts::{self, Alert, Change, Kind, Links, Watch, Writer};
 use industry::backend::{ALERTS_WRITE, Incus, Output};
 use industry::tick::Memory;
 use serde_json::{Value, json};
+use testing::TestDir;
 
 /// 2026-11-05T08:00:00Z.
 const T0: i64 = 1_793_865_600;
@@ -499,26 +500,8 @@ fn the_write_runs_as_the_factory_user_with_the_fixed_script() {
     );
 }
 
-/// A directory of its own, removed when the test is done.
-struct Dir(std::path::PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "industry-alerts-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
+fn dir() -> TestDir {
+    TestDir::new("industry-alerts")
 }
 
 /// The script, run here as it runs on the machine: the home as its one
@@ -542,20 +525,20 @@ fn the_script_writes_beside_and_renames_into_place() {
     use std::os::unix::fs::PermissionsExt;
     let home = dir();
     let empty = alerts::file(&[], T0);
-    let out = write_here(&home.0, &empty);
+    let out = write_here(home.path(), &empty);
     assert!(
         out.status.success(),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let dir = home.0.join("tehas/state/industry");
+    let dir = home.path().join("tehas/state/industry");
     let path = dir.join("alerts.json");
     assert_eq!(std::fs::read(&path).unwrap(), empty);
     let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o644, "readable by the factory's user and its pages");
     // Written again over the first, with nothing left beside it.
     let later = alerts::file(&[], T0 + 30);
-    assert!(write_here(&home.0, &later).status.success());
+    assert!(write_here(home.path(), &later).status.success());
     assert_eq!(std::fs::read(&path).unwrap(), later);
     let names: Vec<String> = std::fs::read_dir(&dir)
         .unwrap()
@@ -569,12 +552,12 @@ fn a_write_that_fails_leaves_the_last_file_whole() {
     use std::os::unix::fs::PermissionsExt;
     let home = dir();
     let first = alerts::file(&[], T0);
-    assert!(write_here(&home.0, &first).status.success());
-    let dir = home.0.join("tehas/state/industry");
+    assert!(write_here(home.path(), &first).status.success());
+    let dir = home.path().join("tehas/state/industry");
     // A directory that takes no new file: the temporary cannot be made,
     // and the file that was there stays as it was.
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let out = write_here(&home.0, &alerts::file(&[], T0 + 30));
+    let out = write_here(home.path(), &alerts::file(&[], T0 + 30));
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     if out.status.success() {
         // Root writes anyway; nothing to show then.

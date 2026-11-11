@@ -76,40 +76,34 @@
   const signin = { verifier: null, popup: null };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  // Elements, built with text only: what the model or a person wrote is
-  // never read as markup.
-  function el(tag, cls, text) {
-    const e = document.createElement(tag);
-    if (cls) e.className = cls;
-    if (text !== undefined) e.textContent = text;
-    return e;
-  }
+  // Elements and time-ago come from kit.js, loaded first.
+  const { el, ago } = Kit;
 
   function button(label, cls, onClick) {
-    const b = el("button", "btn" + (cls ? " " + cls : ""), label);
+    const b = el("button", { class: "btn" + (cls ? " " + cls : ""), text: label });
     b.type = "button";
     b.addEventListener("click", onClick);
     return b;
   }
 
   function row(...items) {
-    const r = el("div", "row");
+    const r = el("div", { class: "row" });
     r.append(...items);
     return r;
   }
 
   function bot(text) {
-    return el("div", "b bot", text);
+    return el("div", { class: "b bot", text });
   }
 
   // The wizard has the message and has not answered yet: moving dots, so
   // the wait reads as work.
   function thinking(text) {
-    const b = el("div", "b bot thinking");
-    const dots = el("span", "dots");
+    const b = el("div", { class: "b bot thinking" });
+    const dots = el("span", { class: "dots" });
     dots.setAttribute("aria-hidden", "true");
     dots.append(el("i"), el("i"), el("i"));
-    b.append(dots, el("span", "", text));
+    b.append(dots, el("span", { text }));
     return b;
   }
 
@@ -127,16 +121,6 @@
 
   function drafts(n) {
     return n === 1 ? "draft" : "drafts";
-  }
-
-  // When a draft was last touched, as people say it.
-  function ago(touched, now) {
-    const days = Math.floor((now - touched) / 86400);
-    if (days < 1) return "today";
-    if (days === 1) return "yesterday";
-    if (days < 14) return days + " days ago";
-    if (days < 60) return Math.floor(days / 7) + " weeks ago";
-    return Math.floor(days / 30) + " months ago";
   }
 
   function tell(text) {
@@ -157,9 +141,9 @@
 
   // The chat's shortcut buttons. Pressing one is the same as typing it.
   function chips(items) {
-    const c = el("div", "chips");
+    const c = el("div", { class: "chips" });
     for (const [label, onClick, cls] of items) {
-      const b = el("button", "chip" + (cls ? " " + cls : ""), label);
+      const b = el("button", { class: "chip" + (cls ? " " + cls : ""), text: label });
       b.type = "button";
       b.addEventListener("click", onClick);
       c.append(b);
@@ -429,7 +413,7 @@
     if (n > 0) {
       const hi = `Hi ${me.login}. You have ${n} ${drafts(n)} here.`;
       log.append(bot(me.can_file ? hi + " Carry on with one, or start a new ticket." : hi));
-      log.append(el("h2", "sub", "Your drafts"));
+      log.append(el("h2", { class: "sub", text: "Your drafts" }));
       const now = Date.now() / 1000;
       for (const d of me.drafts) log.append(draftCard(d, now));
       const end = row(button("Discard all", "d", askDiscardAll));
@@ -439,18 +423,18 @@
     } else if (me.can_file) {
       kindChoice(true);
     }
-    if (S.pending) log.append(el("div", "b me", S.pending));
+    if (S.pending) log.append(el("div", { class: "b me", text: S.pending }));
   }
 
   function draftCard(d, now) {
-    const c = el("div", "card");
-    const head = el("p", "card-head");
-    head.append(el("b", null, d.title || "(not named yet)"), " ");
-    head.append(el("span", "muted", `${d.kind} · ${ago(d.touched, now)}`));
+    const c = el("div", { class: "card" });
+    const head = el("p", { class: "card-head" });
+    head.append(el("b", { text: d.title || "(not named yet)" }), " ");
+    head.append(el("span", { class: "muted", text: `${d.kind} · ${ago(d.touched, now)}` }));
     c.append(head);
     if (d.expiry && d.expiry.state === "soon") {
       const left = d.expiry.days_left;
-      c.append(el("p", "muted", `Untouched drafts go after 30 days. This one goes in ${left} ${left === 1 ? "day" : "days"}.`));
+      c.append(el("p", { class: "muted", text: `Untouched drafts go after 30 days. This one goes in ${left} ${left === 1 ? "day" : "days"}.` }));
     }
     c.append(row(button("Carry on", "p", () => openDraft(d.id)), button("Discard", "d", () => discard(d.id))));
     return c;
@@ -472,7 +456,7 @@
         ["Something is broken", () => start("bug")],
       ]),
     );
-    if (S.pending) log.append(el("div", "b me", S.pending));
+    if (S.pending) log.append(el("div", { class: "b me", text: S.pending }));
   }
 
   async function start(kind) {
@@ -604,7 +588,7 @@
     for (const l of live) {
       if (l.who === "person") log.append(mine(l.text, () => change(l)));
       else if (l.who === "wizard") log.append(bot(l.text));
-      else if (l.who === "note") log.append(el("p", "note", l.text));
+      else if (l.who === "note") log.append(el("p", { class: "note", text: l.text }));
       // A card walked back takes the ticket text with it: an older card
       // that still stands is not the ticket.
       else if (l.who === "card" && l === lastCard && d.title) log.append(cardLine(l));
@@ -643,7 +627,7 @@
     const c = chips(items);
     const href = issueHref(issue);
     if (href) {
-      const a = el("a", "chip go", `Go to issue #${issue} instead`);
+      const a = el("a", { class: "chip go", text: `Go to issue #${issue} instead` });
       a.href = href;
       a.target = "_blank";
       a.rel = "noopener noreferrer";
@@ -653,9 +637,9 @@
   }
 
   function mine(text, onChange) {
-    const b = el("div", "b me");
-    b.append(el("span", null, text));
-    const c = el("button", "chg", "change");
+    const b = el("div", { class: "b me" });
+    b.append(el("span", { text }));
+    const c = el("button", { class: "chg", text: "change" });
     c.type = "button";
     c.addEventListener("click", onChange);
     b.append(c);
@@ -663,8 +647,8 @@
   }
 
   function cardLine(l) {
-    const c = el("div", "card small");
-    c.append(el("span", "muted", "The ticket so far"), el("b", "card-title", l.text));
+    const c = el("div", { class: "card small" });
+    c.append(el("span", { class: "muted", text: "The ticket so far" }), el("b", { class: "card-title", text: l.text }));
     return c;
   }
 
@@ -703,19 +687,19 @@
     const audience = (S.me && S.me.audience) || "";
     const lead = ["This is exactly what would be filed.", audience, "Change anything by telling me."];
     log.append(bot(lead.filter(Boolean).join(" ")));
-    const c = el("div", "card");
-    c.append(el("b", "card-title", d.title || "(not named yet)"));
+    const c = el("div", { class: "card" });
+    c.append(el("b", { class: "card-title", text: d.title || "(not named yet)" }));
     const kind = d.kind === "bug" ? "Bug" : "Feature";
-    c.append(el("p", "muted", d.part ? `${kind} · ${d.part}` : kind));
-    c.append(el("p", "muted", SHAPED));
-    c.append(el("p", "card-body", d.body || ""));
+    c.append(el("p", { class: "muted", text: d.part ? `${kind} · ${d.part}` : kind }));
+    c.append(el("p", { class: "muted", text: SHAPED }));
+    c.append(el("p", { class: "card-body", text: d.body || "" }));
     log.append(c);
     // What was said since the review opened: the answer to a change.
     const since = [...S.lines.values()]
       .filter((l) => !l.superseded && l.seq > S.reviewFrom && (l.who === "wizard" || l.who === "note"))
       .sort((a, b) => a.seq - b.seq);
     const answer = since[since.length - 1];
-    if (answer) log.append(answer.who === "note" ? el("p", "note", answer.text) : bot(answer.text));
+    if (answer) log.append(answer.who === "note" ? el("p", { class: "note", text: answer.text }) : bot(answer.text));
     if (S.waiting) log.append(thinking("Changing the ticket…"));
     filebar.hidden = false;
     updateFile();
@@ -733,7 +717,7 @@
     log.append(bot(`Filed as #${f.number}. Nothing is being worked on yet.`));
     const end = row();
     if (f.url && /^https:\/\//.test(f.url)) {
-      const a = el("a", "btn", `Open #${f.number} on GitHub`);
+      const a = el("a", { class: "btn", text: `Open #${f.number} on GitHub` });
       a.href = f.url;
       a.target = "_blank";
       a.rel = "noopener noreferrer";
@@ -748,7 +732,7 @@
   // the page asks (`onTicket`). Gives whether it is shown.
   function showTicket(f) {
     if (!ticketsOk()) return false;
-    const frame = el("iframe", "ticket-frame");
+    const frame = el("iframe", { class: "ticket-frame" });
     frame.title = `#${f.number}`;
     frame.referrerPolicy = "no-referrer";
     frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox");
@@ -876,10 +860,10 @@
 
   function openModal(title, text, buttons, foot) {
     modal.replaceChildren();
-    const h = el("h2", "modal-title", title);
+    const h = el("h2", { class: "modal-title", text: title });
     h.id = "modal-title";
-    modal.append(h, el("p", "muted", text), row(...buttons));
-    if (foot) modal.append(el("p", "muted", foot));
+    modal.append(h, el("p", { class: "muted", text }), row(...buttons));
+    if (foot) modal.append(el("p", { class: "muted", text: foot }));
     modal.hidden = false;
     log.hidden = true;
     const last = buttons[buttons.length - 1];
@@ -949,37 +933,19 @@
     }
   }
 
-  async function readStream(body, ctl) {
-    const reader = body.getReader();
-    const dec = new TextDecoder();
-    let buf = "";
-    try {
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) return "ended";
-        buf += dec.decode(value, { stream: true });
-        let nl;
-        while ((nl = buf.indexOf("\n")) >= 0) {
-          const text = buf.slice(0, nl).trim();
-          buf = buf.slice(nl + 1);
-          if (!text) continue;
-          let frame;
-          try {
-            frame = JSON.parse(text);
-          } catch (_) {
-            continue;
-          }
-          if (S.stream !== ctl) return "stop";
-          const end = onFrame(frame);
-          if (end) {
-            reader.cancel().catch(() => {});
-            return end;
-          }
-        }
+  // The draft's stream is lines of JSON, read by stream.js.
+  function readStream(body, ctl) {
+    return Stream.read(body, "\n", () => S.stream === ctl, (line) => {
+      const text = line.trim();
+      if (!text) return null;
+      let frame;
+      try {
+        frame = JSON.parse(text);
+      } catch (_) {
+        return null;
       }
-    } catch (_) {
-      return ctl.signal.aborted ? "stop" : "ended";
-    }
+      return onFrame(frame);
+    });
   }
 
   function onFrame(f) {

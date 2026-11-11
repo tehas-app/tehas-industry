@@ -1,12 +1,11 @@
 use std::path::PathBuf;
-use std::process;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use queue::ticket::{Source, Ticket};
 use serde_json::{Value, json};
 use settings::Tickets;
+use testing::TestDir;
 use tokio::sync::broadcast;
 use workshop::achievements;
 use workshop::github::Gh;
@@ -17,10 +16,8 @@ use workshop::store::Store;
 use workshop::watch::{self, Gate, NO_WATCH, Watched};
 use workshop::web::{App, Sink};
 
-#[path = "fake_github/mod.rs"]
-mod fake_github;
-#[path = "../../mcp/tests/fake/mod.rs"]
-mod fake_mcp;
+use testing::fake_github;
+use testing::fake_mcp;
 
 /// A well-formed App key for the fake GitHub API: it checks the JWT's shape,
 /// not its signature.
@@ -31,24 +28,8 @@ const FACTORY: &str = "acme-web";
 /// `acme-workshop`.
 const APP_LOGIN: &str = "acme-workshop[bot]";
 
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "chat-watch-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
+fn dir() -> TestDir {
+    TestDir::new("chat-watch")
 }
 
 #[derive(Default)]
@@ -61,7 +42,7 @@ impl Sink for Double {
 }
 
 struct Setup {
-    _dir: Dir,
+    _dir: TestDir,
     store: Arc<Store>,
     app: Arc<App>,
     session: Arc<Double>,
@@ -121,7 +102,7 @@ fn setup(script: fake_mcp::Script) -> Setup {
 /// issues query.
 fn setup_with(script: fake_mcp::Script, closed: Option<Vec<Value>>) -> Setup {
     let d = dir();
-    let store = Arc::new(Store::open(&d.0.join("chat.db")).unwrap());
+    let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(64);
     let session = Arc::new(Double::default());
     let sink: Arc<dyn Sink> = session.clone();
@@ -318,16 +299,15 @@ async fn no_events_tool_is_one_note_and_no_event() {
 
 #[tokio::test]
 async fn gate_status_is_asked_for_as_json() {
-    let gate = Gate {
-        program: "/bin/sh".into(),
-        args: vec![
-            "-c".into(),
-            r#"printf '{"asked":"%s"}' "$*""#.into(),
-            "sh".into(),
-        ],
-    };
+    let gate = gate_running(
+        r#"[ "$*" = "status --json" ] || exit 77; echo '{"at":1793280000,"pools":[]}'"#,
+    );
     let v = watch::status_once(&gate).await.unwrap();
-    assert_eq!(v, json!({"asked": "status --json"}));
+    assert_eq!(v.at, 1_793_280_000);
+
+    // JSON that is not a status is a failed read, not an empty page.
+    let other = gate_running(r#"echo '{"asked":"status --json"}'"#);
+    assert!(watch::status_once(&other).await.is_err());
 
     let refused = Gate {
         program: "/bin/sh".into(),
@@ -368,41 +348,21 @@ async fn a_gate_that_exits_busy_on_status_or_usage_says_so_and_not_history() {
 
 #[tokio::test]
 async fn gate_usage_is_asked_for_of_one_factory() {
-    let gate = Gate {
-        program: "/bin/sh".into(),
-        args: vec![
-            "-c".into(),
-            r#"printf '{"asked":"%s %s %s"}' "$1" "$2" "$3""#.into(),
-            "sh".into(),
-        ],
-    };
     // The verb names the factory, because the gate answers for one factory's
     // settings only and cannot print a factory the caller did not ask about.
-    let v = watch::usage_once(&gate, FACTORY).await.unwrap();
-    assert_eq!(v, json!({"asked": "usage --json acme-web"}));
-
     // The three words are three arguments, not one, and nothing follows
     // them: the gate splits the request on single spaces and matches it
     // whole, so `usage --json acme-web --json` is refused with 77
     // (tehas-industry#450).
-    let one_word = Gate {
-        program: "/bin/sh".into(),
-        args: vec![
-            "-c".into(),
-            r#"printf '{"words":"%s"}' "$*""#.into(),
-            "sh".into(),
-        ],
-    };
-    let v = watch::usage_once(&one_word, FACTORY).await.unwrap();
-    assert_eq!(v, json!({"words": "usage --json acme-web"}));
-    let split = Gate {
-        program: "/bin/sh".into(),
-        args: vec!["-c".into(), r#"printf '{"n":%d}' $#"#.into(), "sh".into()],
-    };
-    assert_eq!(
-        watch::usage_once(&split, FACTORY).await.unwrap(),
-        json!({"n": 3})
-    );
+    let gate = gate_running(&format!(
+        r#"[ $# = 3 ] && [ "$1" = usage ] && [ "$2" = --json ] && [ "$3" = acme-web ] || exit 77; echo '{USAGE}'"#
+    ));
+    let v = watch::usage_once(&gate, FACTORY).await.unwrap();
+    assert_eq!(v.at, "2026-11-01T12:00:07Z");
+
+    // JSON that is not an answer is a failed read.
+    let other = gate_running(r#"echo '{"n":3}'"#);
+    assert!(watch::usage_once(&other, FACTORY).await.is_err());
 
     // A gate that does not know the form is a failed read, as an older gate is.
     let refused = Gate {
@@ -411,6 +371,9 @@ async fn gate_usage_is_asked_for_of_one_factory() {
     };
     assert!(watch::usage_once(&refused, FACTORY).await.is_err());
 }
+
+/// The least answer `usage --json` gives: nothing read yet.
+const USAGE: &str = r#"{"at":"2026-11-01T12:00:07Z","behind_bytes":0,"last_5m":[],"hours":[],"days":[],"unreadable":0}"#;
 
 fn gate_running(script: &str) -> Gate {
     Gate {
@@ -505,11 +468,7 @@ async fn gate_history_is_asked_for_by_project() {
     let v = watch::history_once(&gate, "acme-web").await.unwrap();
     // The gate was asked exactly its form, with nothing after the name, and what it printed of that
     // factory is what this read holds: an empty window, and not "no history".
-    assert_eq!(
-        v.lines(),
-        Vec::<Value>::new(),
-        "the window the gate printed"
-    );
+    assert!(v.lines().is_empty(), "the window the gate printed");
 }
 
 /// A factory whose tehas has no history answers `lines: null` with exit 1:
@@ -578,7 +537,7 @@ async fn a_history_answer_of_another_api_version_is_kept_as_a_failure() {
     let s = setup(fake_mcp::Script::default());
     s.app.history_read(
         FACTORY,
-        achievements::Lines::read(vec![json!({"issue": 7})], false),
+        achievements::Lines::read(vec![json!({"kind": "work", "issue": 7})], false),
         100,
     );
     pass_of(&s, r#"{"api":2,"lines":null}"#).await.unwrap_err();
@@ -591,7 +550,7 @@ async fn a_history_answer_of_another_api_version_is_kept_as_a_failure() {
         "a read that broke is not a factory with no history"
     );
     assert_eq!(history.lines().len(), 1, "and the last lines are kept");
-    assert_eq!(history.lines()[0]["issue"], 7);
+    assert_eq!(history.lines()[0].issue, 7);
 }
 
 #[tokio::test]
@@ -631,7 +590,7 @@ async fn keep_achievements_keeps_what_github_and_the_gate_gave() {
         kept.closed.as_ref().unwrap().since(),
         Some(achievements::since(kept.closed_at.unwrap()))
     );
-    assert_eq!(kept.history.as_ref().unwrap().lines()[0]["issue"], 21);
+    assert_eq!(kept.history.as_ref().unwrap().lines()[0].issue, 21);
     // The reads of every factory are what the landing page's panel is drawn
     // from, so they reach it as well as the per-factory view.
     assert_eq!(s.app.achievements_kept().factories[FACTORY], kept);
@@ -644,7 +603,7 @@ async fn a_failed_history_read_keeps_the_last_lines() {
     let s = setup(fake_mcp::Script::default());
     s.app.history_read(
         FACTORY,
-        achievements::Lines::read(vec![json!({"issue": 7})], false),
+        achievements::Lines::read(vec![json!({"kind": "work", "issue": 7})], false),
         100,
     );
     let task = tokio::spawn(watch::keep_achievements(
@@ -664,7 +623,7 @@ async fn a_failed_history_read_keeps_the_last_lines() {
     let kept = s.app.achievements_view(FACTORY).unwrap();
     let history = kept.history.as_ref().unwrap();
     assert_eq!(history.lines().len(), 1, "the last lines are kept");
-    assert_eq!(history.lines()[0]["issue"], 7);
+    assert_eq!(history.lines()[0].issue, 7);
     let (why, at) = history.failure().cloned().unwrap();
     assert!(why.contains("exited 77"), "{why}");
     assert!(at >= 100, "{at}");
@@ -798,7 +757,7 @@ async fn a_good_answer_of_one_pass_stays_when_the_next_fails() {
         achievements::Closed::read(vec![json!({"number": 1})], 0),
         1000,
     );
-    pass_of(&s, r#"{"api":1,"lines":[{"issue":3}]}"#)
+    pass_of(&s, r#"{"api":1,"lines":[{"kind":"work","issue":3}]}"#)
         .await
         .expect("the gate's own answer reads");
     let kept = s.app.achievements_view(FACTORY).unwrap();
@@ -831,7 +790,7 @@ async fn a_good_answer_of_one_pass_stays_when_the_next_fails() {
 /// at `db` so a test can open a second one.
 fn setup_queue(tickets: Tickets, db: Option<PathBuf>) -> Setup {
     let d = dir();
-    let path = db.unwrap_or_else(|| d.0.join("chat.db"));
+    let path = db.unwrap_or_else(|| d.path().join("chat.db"));
     let store = Arc::new(Store::open(&path).unwrap());
     let (notify, _) = broadcast::channel(64);
     let session = Arc::new(Double::default());
@@ -940,7 +899,7 @@ async fn a_lost_store_is_rebuilt_from_github() {
 
     // A new store, as after the old one was lost: one sync rebuilds it.
     let lost = dir();
-    let again = setup_queue(Tickets::Managed, Some(lost.0.join("chat.db")));
+    let again = setup_queue(Tickets::Managed, Some(lost.path().join("chat.db")));
     queue_pass(&again).await;
     let rebuilt = again.store.tickets(FACTORY).unwrap();
     assert_eq!(rebuilt, first);
@@ -981,7 +940,7 @@ async fn the_floor_reads_a_failing_factorys_status() {
     use workshop::watch::{Floor, GateFloor};
     let status = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../factory-api/tests/fixtures/tehas/status.busy.json"
+        "/../../vendor/tehas/api/status.busy.json"
     ))
     .unwrap();
     let floor = |code: i32| GateFloor {
@@ -1033,15 +992,22 @@ async fn chat_agent_token_is_scoped() {
     let d = dir();
     let gh = app_gh(&fake);
     let (home, scope) = watch::pi_scope(&["acme/acme-web".into(), "acme/acme-api".into()]).unwrap();
-    let t = watch::token_once(&gh, &d.0.join("gh"), &Scrub::default(), &home, &scope, "")
-        .await
-        .unwrap();
+    let t = watch::token_once(
+        &gh,
+        &d.path().join("gh"),
+        &Scrub::default(),
+        &home,
+        &scope,
+        "",
+    )
+    .await
+    .unwrap();
     assert_eq!(t, fake_github::TOKEN);
     let want = github_app::Scope::agents(&["acme-api".to_owned(), "acme-web".to_owned()]);
     let bodies = fake.record.lock().unwrap().mint_bodies.clone();
     assert_eq!(bodies, vec![(77, want.json())]);
     // The scoped token is what pi's gh holds.
-    let hosts = std::fs::read_to_string(d.0.join("gh/hosts.yml")).unwrap();
+    let hosts = std::fs::read_to_string(d.path().join("gh/hosts.yml")).unwrap();
     assert!(hosts.contains(fake_github::TOKEN), "{hosts}");
 }
 
@@ -1052,11 +1018,11 @@ async fn the_settings_pull_gets_a_token_of_its_own_that_reads_the_settings() {
     let gh = app_gh(&fake);
     let scrub = Scrub::default();
     let (home, scope) = watch::pi_scope(&["acme/acme-web".into()]).unwrap();
-    watch::token_once(&gh, &d.0.join("gh"), &scrub, &home, &scope, "")
+    watch::token_once(&gh, &d.path().join("gh"), &scrub, &home, &scope, "")
         .await
         .unwrap();
     let (home, scope) = watch::pull_scope("acme/industry-settings").unwrap();
-    watch::token_once(&gh, &d.0.join("pull-gh"), &scrub, &home, &scope, "")
+    watch::token_once(&gh, &d.path().join("pull-gh"), &scrub, &home, &scope, "")
         .await
         .unwrap();
     let bodies = fake.record.lock().unwrap().mint_bodies.clone();
@@ -1077,7 +1043,7 @@ async fn the_settings_pull_gets_a_token_of_its_own_that_reads_the_settings() {
         ]
     );
     for sub in ["gh", "pull-gh"] {
-        let hosts = std::fs::read_to_string(d.0.join(sub).join("hosts.yml")).unwrap();
+        let hosts = std::fs::read_to_string(d.path().join(sub).join("hosts.yml")).unwrap();
         assert!(hosts.contains(fake_github::TOKEN), "{sub}: {hosts}");
     }
     assert!(watch::pull_scope("not a repo").is_err());
@@ -1091,7 +1057,7 @@ async fn chat_agent_token_keeps_to_the_installation_of_the_first_repository() {
     let d = dir();
     let task = tokio::spawn(watch::keep_token(
         app_gh(&fake),
-        d.0.join("gh"),
+        d.path().join("gh"),
         Scrub::default(),
         vec!["acme/acme-web".into(), "other-owner/x".into()],
         Duration::from_millis(10),
@@ -1114,7 +1080,7 @@ async fn keep_token_refreshes_the_scoped_token() {
     let d = dir();
     let task = tokio::spawn(watch::keep_token(
         app_gh(&fake),
-        d.0.join("gh"),
+        d.path().join("gh"),
         Scrub::default(),
         vec!["acme/acme-web".into()],
         Duration::from_millis(10),

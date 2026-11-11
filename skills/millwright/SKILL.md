@@ -1,6 +1,6 @@
 ---
 name: millwright
-description: Use when asked to keep a software factory's work moving, the millwright role of tehas-industry - keep its queue fed so no slot idles, find out why a run stopped and fix the issue so the next run can finish, watch the factory between passes, and learn from what came of each action. Runs in any agent harness that has a shell, gh, jq, sqlite3, ssh and industry-millwright.
+description: Use when asked to keep a software factory's work moving, the millwright role of tehas-industry - keep its queue fed so no slot idles, find out why a run stopped and fix the issue so the next run can finish, watch the factory between passes, and learn from what came of each action. Also when a person asks why a factory starts nothing, why an issue is stuck or parked, or why a run stopped. Runs in any agent harness that has a shell, gh, jq, sqlite3, ssh and industry-millwright.
 ---
 
 # Millwright
@@ -57,6 +57,10 @@ its own settings: `references/setup.md` says where they come from. Run every
 script with `MW_FACTORY=<factory>`; one that exits 78 names a setting that is
 missing or malformed: fix the setting, do not work around it.
 
+A person who asks why a factory starts nothing, why an issue is stuck or
+parked, or why a run stopped gets the answer from `references/stuck-factory.md`'s
+"A person's question", with no pass around it. Never from the source.
+
 ## Reading this skill
 
 What a pass reads stays in the session's context until the shift ends, and a
@@ -81,7 +85,7 @@ bundled dumps started each shift more than half full (#302). So:
   | Holds, Holds on the line | `references/holds.md` | step 2 when `hold list` prints a hold or a hold was given, and before any ready |
   | Messages to a factory's chat session | `references/messages.md` | a session that is not the factory's chat session would act on its line, or a sender's message comes |
   | Stop feeding when the line waits on merges | `references/merges.md` | step 8, before labelling |
-  | A factory reported stuck | `references/stuck-factory.md` | a stuck report |
+  | A factory reported stuck, A person's question | `references/stuck-factory.md` | a stuck report, or a person's question about a factory's queue or a stopped run |
   | Epics made ready | `references/epics.md` | step 7, an epic made ready not yet taken up |
   | Grant mode | `references/grant.md` | with `MW_GRANT=millwright`, before any ready, requeue or queue move |
   | One approval digest a pass | `references/approvals.md` | step 9 |
@@ -155,16 +159,18 @@ For each factory:
    there (a `disk` reason, unrelated stops on one host), run
    `../millwright-disk/SKILL.md` before anything is unstuck: a stop on a full
    disk is not about its issue.
-2. **Read what waits on the owner.** `mw-mem ask open` and `mw-mem hold
-   list`. An answer that came since (in chat, a comment, a merge) is
-   recorded and acted on now. Issues an open ask holds are not requeued. A
+2. **Read what waits on the owner.** `mw-mem ask open` (the newest 20; its
+   last line names the issues the rest hold) and `mw-mem hold list`. An
+   answer that came since (in chat, a comment, a merge) is recorded and
+   acted on now. Issues an open ask holds are not requeued. A
    hold whose lift condition the pass can check itself, such as a named pull
    request merged, is checked now and, when met, lifted with that as `who`
    (see "Holds on the line").
-3. **Close the loop on old cases.** `mw-mem case open`. For each, see what
-   became of the issue: only a pull request `factory merges` counts in `merged`
-   is `shipped`; an open one is still in review, so its case stays open. A new
-   stop is `parked-again`, closed by hand is `moot` or `abandoned`. Record it with
+3. **Close the loop on old cases.** `mw-mem case open` (the newest 20,
+   `--all` for every one). For each, see what became of the issue: only a
+   pull request `factory merges` counts in `merged` is `shipped`; an open
+   one is still in review, so its case stays open. A new stop is
+   `parked-again`, closed by hand is `moot` or `abandoned`. Record it with
    `mw-mem case outcome`. This is the data everything else learns from: do it
    every pass.
    Look at a run whose host has gone quiet: load falling while runs are

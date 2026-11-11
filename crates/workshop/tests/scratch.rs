@@ -1,27 +1,10 @@
 use std::path::PathBuf;
-use std::process;
-use std::sync::atomic::{AtomicU32, Ordering};
 
+use testing::TestDir;
 use workshop::scratch::{self, Reading, TMP_WARN, Watch};
 
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "workshop-scratch-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
+fn dir() -> TestDir {
+    TestDir::new("workshop-scratch")
 }
 
 #[test]
@@ -36,7 +19,7 @@ fn a_sessions_scratch_is_under_the_state_directory() {
 #[test]
 fn empty_removes_everything_keeps_the_directory_and_says_how_much() {
     let d = dir();
-    let s = d.0.join("tmp/tehas");
+    let s = d.path().join("tmp/tehas");
     scratch::make(&s).unwrap();
     std::fs::create_dir_all(s.join("clone/.git")).unwrap();
     std::fs::write(s.join("clone/.git/pack"), vec![1u8; 100_000]).unwrap();
@@ -51,16 +34,16 @@ fn empty_removes_everything_keeps_the_directory_and_says_how_much() {
 #[test]
 fn empty_of_a_missing_directory_held_nothing() {
     let d = dir();
-    assert_eq!(scratch::empty(&d.0.join("none")).unwrap(), 0);
+    assert_eq!(scratch::empty(&d.path().join("none")).unwrap(), 0);
 }
 
 #[test]
 fn empty_removes_a_link_and_not_what_it_names() {
     let d = dir();
-    let outside = d.0.join("outside");
+    let outside = d.path().join("outside");
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(outside.join("kept"), "kept").unwrap();
-    let s = d.0.join("tmp/tehas");
+    let s = d.path().join("tmp/tehas");
     scratch::make(&s).unwrap();
     std::os::unix::fs::symlink(&outside, s.join("link")).unwrap();
     scratch::empty(&s).unwrap();
@@ -71,7 +54,7 @@ fn empty_removes_a_link_and_not_what_it_names() {
 #[test]
 fn clear_stale_removes_only_the_scratch_of_factories_not_running() {
     let d = dir();
-    let root = d.0.join("tmp");
+    let root = d.path().join("tmp");
     for f in ["tehas", "gone"] {
         scratch::make(&root.join(f)).unwrap();
         std::fs::write(root.join(f).join("file"), "x").unwrap();
@@ -88,16 +71,16 @@ fn clear_stale_removes_only_the_scratch_of_factories_not_running() {
 #[test]
 fn clear_stale_of_no_root_does_nothing() {
     let d = dir();
-    assert!(scratch::clear_stale(&d.0.join("none"), &[]).is_empty());
+    assert!(scratch::clear_stale(&d.path().join("none"), &[]).is_empty());
 }
 
 #[test]
 fn size_counts_what_the_files_take() {
     let d = dir();
-    std::fs::create_dir_all(d.0.join("a/b")).unwrap();
-    std::fs::write(d.0.join("a/b/f"), vec![1u8; 50_000]).unwrap();
-    assert!(scratch::size(&d.0) >= 50_000);
-    assert_eq!(scratch::size(&d.0.join("none")), 0);
+    std::fs::create_dir_all(d.path().join("a/b")).unwrap();
+    std::fs::write(d.path().join("a/b/f"), vec![1u8; 50_000]).unwrap();
+    assert!(scratch::size(d.path()) >= 50_000);
+    assert_eq!(scratch::size(&d.path().join("none")), 0);
 }
 
 fn reading(tmp: u64) -> Reading {

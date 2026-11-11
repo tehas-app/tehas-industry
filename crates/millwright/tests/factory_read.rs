@@ -7,12 +7,21 @@ fn v(s: &str) -> Value {
     serde_json::from_str(s).unwrap()
 }
 
+/// `tehas status --json` as tehas prints it, with `change` made to it.
+fn status(change: impl FnOnce(&mut Value)) -> String {
+    let mut s = v(include_str!("../../../vendor/tehas/api/status.quiet.json"));
+    change(&mut s);
+    s.to_string()
+}
+
+/// Cycles of `tehas history --json` from its lines.
+fn cycles(lines: Value) -> Vec<factory_api::Cycle> {
+    read::cycles(&json!({"api": 1, "cycles": lines}).to_string())
+}
+
 #[test]
 fn free_is_the_tightest_known_room_and_never_below_zero() {
-    let lines = |room: Value| {
-        read::status_lines(&json!({"api": 1, "state": "pass", "reasons": [], "room": room}))
-            .unwrap()
-    };
+    let lines = |room: Value| read::status_lines(&status(|s| s["room"] = room)).unwrap();
     assert_eq!(
         lines(json!({"cycles": 3, "slice": 2, "limit": 1}))[1],
         "free 1"
@@ -22,18 +31,35 @@ fn free_is_the_tightest_known_room_and_never_below_zero() {
         "free 0"
     );
     assert_eq!(lines(json!({"slice": null, "cycles": 4}))[1], "free 4");
+    assert_eq!(lines(json!({"cycles": -2, "slice": 3}))[1], "free 0");
     assert_eq!(lines(json!(null))[1], "free 0");
     assert_eq!(
-        read::status_lines(
-            &json!({"api": 1, "state": "pass", "reasons": ["a"], "demand": {"waiting": 2}})
-        )
+        read::status_lines(&status(|s| {
+            s["reasons"] = json!(["a", "b"]);
+            s["state"] = json!("warn");
+            s["demand"] = json!({"waiting": 2});
+        }))
         .unwrap(),
-        ["health pass a", "free 0", "waiting 2"]
+        ["health warn a; b", "free 0", "waiting 2"]
     );
-    assert!(
-        read::status_lines(&json!({"state": "pass"})).is_err(),
-        "no api is no status"
+    assert_eq!(
+        read::status_lines(&status(|s| s["stale"] = json!(true))).unwrap()[0],
+        "health stale"
     );
+    assert_eq!(
+        read::status_lines(&status(|_| {})).unwrap(),
+        ["health pass", "free 0", "waiting 0"]
+    );
+    for bad in [
+        r#"{"state": "pass"}"#.to_owned(),
+        status(|s| s["api"] = json!(2)),
+        status(|s| {
+            s.as_object_mut().unwrap().remove("stale");
+        }),
+        "not json".to_owned(),
+    ] {
+        assert!(read::status_lines(&bad).is_err(), "{bad}");
+    }
 }
 
 #[test]
@@ -216,6 +242,89 @@ fn only_dated_agent_image_tags_bound_an_era() {
 
 #[test]
 fn a_run_whose_time_does_not_read_is_an_error() {
-    assert!(read::eras_report(&[json!({"started": "x", "ended": "y"})], &[]).is_err());
+    let bad = cycles(json!([{"kind": "work", "issue": 4, "started": "x", "ended": "y"}]));
+    assert_eq!(bad.len(), 1);
+    assert!(read::eras_report(&bad, &[]).is_err());
     assert_eq!(read::eras_report(&[], &[]), Ok(Vec::new()));
+}
+
+#[test]
+fn eras_count_runs_prs_minutes_and_caps() {
+    let work = cycles(json!([
+        {"kind": "work", "issue": 1, "started": "2026-01-01T10:00:00Z",
+         "ended": "2026-01-01T10:30:59Z", "pr": "u", "cap": "merge"},
+        {"kind": "work", "issue": 2, "started": "2026-01-02T11:00:00Z",
+         "ended": "2026-01-02T11:10:00Z"},
+        {"kind": "work", "issue": 3, "started": "2026-01-02T12:00:00Z",
+         "ended": "2026-01-02T12:20:00Z", "cap": "gate"},
+        {"kind": "work", "issue": 4, "started": "2026-01-02T13:00:00Z",
+         "ended": "2026-01-02T13:01:00Z", "status": 78},
+        {"kind": "work", "issue": 5, "started": "2026-01-02T14:00:00Z",
+         "ended": "2026-01-02T14:01:00Z", "outcome": "interrupted"}
+    ]));
+    assert_eq!(
+        read::eras_report(&work, &["2026-01-02T00:00:00Z 260102-0000".to_owned()]).unwrap(),
+        [
+            "== 260102-0000: 2 runs, 0 PRs, median 20 min",
+            "   caps: -=1 gate=1",
+            "== before the first known image: 1 runs, 1 PRs, median 30 min",
+            "   caps: merge=1",
+        ]
+    );
+}
+
+#[test]
+fn a_refused_stop_is_one_whose_newest_work_run_was_refused_before_a_step() {
+    let c = cycles(json!([
+        {"kind": "work", "issue": 6, "outcome": "refused"},
+        {"kind": "work", "issue": 6, "outcome": "parked", "step": "develop"},
+        {"kind": "work", "issue": 7, "outcome": "parked", "step": "develop"},
+        {"kind": "work", "issue": 7, "outcome": "refused", "step": ""},
+        {"kind": "plan", "issue": 7, "outcome": "finished"},
+        {"kind": "work", "issue": 8, "outcome": "refused", "step": "gate"}
+    ]));
+    let refused = read::refused(&c);
+    assert_eq!(refused, ["7".to_owned()].into_iter().collect());
+}
+
+#[test]
+fn the_last_runs_are_written_as_jq_wrote_them() {
+    let c = cycles(json!([
+        {"kind": "work", "issue": 6, "ended": "2026-01-01T00:00:00Z", "outcome": "a"},
+        {"kind": "work", "issue": 6, "ended": "2026-01-02T00:00:00Z", "outcome": "done",
+         "step": "develop", "cap": "gate", "failureKind": "review", "provider": false},
+        {"kind": "work", "issue": 6, "ended": "2026-01-03T00:00:00+02:00"},
+        {"kind": "work", "issue": 6}
+    ]));
+    assert_eq!(
+        read::last_runs(&c),
+        [
+            "2026-01-02T00:00:00Z done step=develop cap=gate kind=review provider=false",
+            "2026-01-02T22:00:00Z null step=null cap=- kind=- provider=null",
+            "null null step=null cap=- kind=- provider=null",
+        ]
+    );
+    assert_eq!(read::last_end(&c), None);
+    assert_eq!(
+        read::last_end(&c[..3]).as_deref(),
+        Some("2026-01-02T22:00:00Z")
+    );
+    assert!(read::last_runs(&[]).is_empty());
+}
+
+#[test]
+fn history_lines_pass_through_as_tehas_printed_them() {
+    let history = r#"{"api": 1, "cycles": [{"kind": "refresh", "issue": 3, "x": [1]}]}"#;
+    assert_eq!(
+        read::cycle_lines(history).unwrap(),
+        [r#"{"kind":"refresh","issue":3,"x":[1]}"#]
+    );
+    assert_eq!(read::cycle_lines(r#"{"api": 1}"#), Ok(Vec::new()));
+    for bad in [
+        r#"{"api": 2, "cycles": []}"#,
+        r#"{"api": 1, "cycles": 3}"#,
+        "no",
+    ] {
+        assert!(read::cycle_lines(bad).is_err(), "{bad}");
+    }
 }

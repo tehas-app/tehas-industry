@@ -7,15 +7,14 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
-use std::process;
+use std::path::Path;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use chrono::{TimeZone, Utc};
 use industry::backend::{Backend, Output, first_line};
 use industry::history::{self, KEEP, Kept, Read, answer_of, lines_cursor_path, lines_path};
 use serde_json::{Value, json};
+use testing::TestDir;
 
 /// The factory's day, and the read's, held still so the 8 days are exact.
 fn at(seconds: i64) -> chrono::DateTime<Utc> {
@@ -131,25 +130,8 @@ impl Backend for Fake {
     }
 }
 
-/// A directory of its own, removed when the test is done.
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "industry-history-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
+fn dir() -> TestDir {
+    TestDir::new("industry-history")
 }
 
 /// A read of `acme-web` into `dir`, at a clock `now`.
@@ -224,17 +206,17 @@ fn speaks(lines: Vec<Value>, next: Option<&str>) -> Fake {
 fn the_lines_and_their_cursor_have_one_owner() {
     let d = dir();
     assert_eq!(
-        lines_path(&d.0, "acme-web"),
-        d.0.join("history/acme-web/lines.jsonl")
+        lines_path(d.path(), "acme-web"),
+        d.path().join("history/acme-web/lines.jsonl")
     );
     assert_eq!(
-        lines_cursor_path(&d.0, "acme-web"),
-        d.0.join("history/acme-web/lines.cursor")
+        lines_cursor_path(d.path(), "acme-web"),
+        d.path().join("history/acme-web/lines.cursor")
     );
     // The names of the two files are what the path helpers end with, so a
     // rename shows up here rather than in a reader outside this module.
-    assert!(lines_path(&d.0, "acme-web").ends_with("lines.jsonl"));
-    assert!(lines_cursor_path(&d.0, "acme-web").ends_with("lines.cursor"));
+    assert!(lines_path(d.path(), "acme-web").ends_with("lines.jsonl"));
+    assert!(lines_cursor_path(d.path(), "acme-web").ends_with("lines.cursor"));
     // The window is the 7 days of the panel and the day of slack the spec
     // gives a close that lands just outside it.
     assert_eq!(KEEP.num_days(), 8);
@@ -246,8 +228,8 @@ fn a_name_that_is_not_a_factory_name_keeps_the_lines_inside_the_archive() {
     // The gate refuses such a name before it gets here; the path still
     // composes nothing outside the archive, as `archive::history_dir` does.
     assert_eq!(
-        lines_path(&d.0, "../evil"),
-        d.0.join("history/-/lines.jsonl")
+        lines_path(d.path(), "../evil"),
+        d.path().join("history/-/lines.jsonl")
     );
 }
 
@@ -257,7 +239,7 @@ fn a_name_that_is_not_a_factory_name_keeps_the_lines_inside_the_archive() {
 async fn the_first_read_starts_at_the_export_start() {
     let d = dir();
     let f = speaks(vec![cycle(12, "2026-11-01T10:00:00Z")], Some("1-1-1"));
-    let kept = read(&f, &d.0, at(1_762_000_000)).await.unwrap();
+    let kept = read(&f, d.path(), at(1_762_000_000)).await.unwrap();
     assert_eq!(kept_len(&kept), 1);
     assert!(
         f.asked()
@@ -270,40 +252,40 @@ async fn the_first_read_starts_at_the_export_start() {
 #[tokio::test]
 async fn a_second_read_asks_from_the_cursor_the_last_one_kept() {
     let d = dir();
-    put_cursor(&d.0, "1731-4-9");
+    put_cursor(d.path(), "1731-4-9");
     let f = speaks(vec![], Some("1731-5-1"));
-    read(&f, &d.0, at(1_762_000_000)).await.unwrap();
+    read(&f, d.path(), at(1_762_000_000)).await.unwrap();
     assert!(
         f.asked().contains("--after 1731-4-9"),
         "the read started where the last one ended: {}",
         f.asked()
     );
-    assert_eq!(cursor_of(&d.0).as_deref(), Some("1731-5-1"));
+    assert_eq!(cursor_of(d.path()).as_deref(), Some("1731-5-1"));
 }
 
 #[tokio::test]
 async fn a_cursor_that_is_not_a_cursor_stops_the_read_before_the_factory() {
     let d = dir();
-    put_cursor(&d.0, "$(rm -rf /)");
+    put_cursor(d.path(), "$(rm -rf /)");
     let f = speaks(vec![cycle(1, "2026-11-01T10:00:00Z")], Some("1-1-1"));
-    let e = read(&f, &d.0, at(1_762_000_000)).await.unwrap_err();
+    let e = read(&f, d.path(), at(1_762_000_000)).await.unwrap_err();
     assert!(e.contains("is not a cursor"), "{e}");
     assert!(
         !f.calls().iter().any(|c| c.contains("history")),
         "nothing is asked of the factory: {:?}",
         f.calls()
     );
-    assert_eq!(cursor_of(&d.0).as_deref(), Some("$(rm -rf /)"));
+    assert_eq!(cursor_of(d.path()).as_deref(), Some("$(rm -rf /)"));
 }
 
 #[tokio::test]
 async fn a_cursor_file_with_nothing_on_its_line_is_refused() {
     let d = dir();
-    put_cursor(&d.0, "");
+    put_cursor(d.path(), "");
     let f = speaks(vec![], Some("1-1-1"));
-    let e = read(&f, &d.0, at(1_762_000_000)).await.unwrap_err();
+    let e = read(&f, d.path(), at(1_762_000_000)).await.unwrap_err();
     assert!(e.contains("no cursor on its first line"), "{e}");
-    assert_eq!(cursor_of(&d.0).as_deref(), Some(""));
+    assert_eq!(cursor_of(d.path()).as_deref(), Some(""));
 }
 
 // --- what the read keeps ---------------------------------------------------
@@ -311,7 +293,7 @@ async fn a_cursor_file_with_nothing_on_its_line_is_refused() {
 #[tokio::test]
 async fn the_lines_are_appended_and_the_cursor_moves_only_after_them() {
     let d = dir();
-    put_cursor(&d.0, "1-1-1");
+    put_cursor(d.path(), "1-1-1");
     let f = speaks(
         vec![
             cycle(12, "2026-11-01T10:00:00Z"),
@@ -319,13 +301,13 @@ async fn the_lines_are_appended_and_the_cursor_moves_only_after_them() {
         ],
         Some("2-1-1"),
     );
-    let kept = read(&f, &d.0, at(1_762_000_000)).await.unwrap();
+    let kept = read(&f, d.path(), at(1_762_000_000)).await.unwrap();
     assert_eq!(kept_len(&kept), 2);
-    assert_eq!(lines_of(&d.0).len(), 2, "both lines are on disk");
-    assert_eq!(cursor_of(&d.0).as_deref(), Some("2-1-1"));
+    assert_eq!(lines_of(d.path()).len(), 2, "both lines are on disk");
+    assert_eq!(cursor_of(d.path()).as_deref(), Some("2-1-1"));
     // One JSON object a line, so the panel reads the file the same way it
     // reads what was printed.
-    let text = std::fs::read_to_string(lines_path(&d.0, "acme-web")).unwrap();
+    let text = std::fs::read_to_string(lines_path(d.path(), "acme-web")).unwrap();
     assert!(text.ends_with('\n') && !text.ends_with("\n\n"), "{text}");
 }
 
@@ -333,9 +315,9 @@ async fn the_lines_are_appended_and_the_cursor_moves_only_after_them() {
 async fn lines_from_two_reads_are_kept_one_after_the_other() {
     let d = dir();
     let first = speaks(vec![cycle(12, "2026-11-01T10:00:00Z")], Some("2-1-1"));
-    read(&first, &d.0, at(1_762_000_000)).await.unwrap();
+    read(&first, d.path(), at(1_762_000_000)).await.unwrap();
     let second = speaks(vec![cycle(13, "2026-11-02T10:00:00Z")], Some("3-1-1"));
-    let kept = read(&second, &d.0, at(1_762_000_000)).await.unwrap();
+    let kept = read(&second, d.path(), at(1_762_000_000)).await.unwrap();
     assert_eq!(
         printed(&kept),
         [12, 13],
@@ -355,16 +337,16 @@ async fn a_line_that_ended_more_than_8_days_ago_is_dropped() {
         ],
         Some("4-1-1"),
     );
-    let kept = read(&f, &d.0, now).await.unwrap();
+    let kept = read(&f, d.path(), now).await.unwrap();
     assert_eq!(printed(&kept), [1, 2], "the 9-day-old line is gone");
     assert_eq!(
-        lines_of(&d.0).len(),
+        lines_of(d.path()).len(),
         2,
         "the file holds the window, not the factory's whole life"
     );
     // The cursor still moves past the dropped line: tehas will not give it out
     // again, which is why the file is what remembers it.
-    assert_eq!(cursor_of(&d.0).as_deref(), Some("4-1-1"));
+    assert_eq!(cursor_of(d.path()).as_deref(), Some("4-1-1"));
 }
 
 #[tokio::test]
@@ -379,13 +361,13 @@ async fn a_line_with_no_ended_is_kept() {
         ],
         Some("5-1-1"),
     );
-    let kept = read(&f, &d.0, now).await.unwrap();
+    let kept = read(&f, d.path(), now).await.unwrap();
     assert_eq!(
         kept_len(&kept),
         1,
         "a run that has not ended is not 8 days old"
     );
-    assert_eq!(lines_of(&d.0)[0]["issue"], 1);
+    assert_eq!(lines_of(d.path())[0]["issue"], 1);
 }
 
 #[tokio::test]
@@ -395,7 +377,7 @@ async fn a_line_whose_ended_this_cannot_read_is_kept() {
         vec![json!({"kind": "work", "issue": 7, "ended": "sometime"})],
         Some("6-1-1"),
     );
-    let kept = read(&f, &d.0, at(1_762_000_000)).await.unwrap();
+    let kept = read(&f, d.path(), at(1_762_000_000)).await.unwrap();
     assert_eq!(
         kept_len(&kept),
         1,
@@ -406,35 +388,35 @@ async fn a_line_whose_ended_this_cannot_read_is_kept() {
 #[tokio::test]
 async fn nothing_new_writes_no_line_and_still_moves_the_cursor() {
     let d = dir();
-    put_cursor(&d.0, "9-1-1");
+    put_cursor(d.path(), "9-1-1");
     let f = speaks(vec![], Some("9-2-1"));
-    let kept = read(&f, &d.0, at(1_762_000_000)).await.unwrap();
+    let kept = read(&f, d.path(), at(1_762_000_000)).await.unwrap();
     assert_eq!(kept_len(&kept), 0);
     assert!(
-        !lines_path(&d.0, "acme-web").exists(),
+        !lines_path(d.path(), "acme-web").exists(),
         "the file is what it was"
     );
-    assert_eq!(cursor_of(&d.0).as_deref(), Some("9-2-1"));
+    assert_eq!(cursor_of(d.path()).as_deref(), Some("9-2-1"));
 }
 
 #[tokio::test]
 async fn an_answer_with_no_next_leaves_the_cursor_where_it_was() {
     let d = dir();
-    put_cursor(&d.0, "9-1-1");
+    put_cursor(d.path(), "9-1-1");
     let f = speaks(vec![cycle(3, "2026-11-01T10:00:00Z")], None);
-    read(&f, &d.0, at(1_762_000_000)).await.unwrap();
+    read(&f, d.path(), at(1_762_000_000)).await.unwrap();
     assert_eq!(
-        cursor_of(&d.0).as_deref(),
+        cursor_of(d.path()).as_deref(),
         Some("9-1-1"),
         "the same lines are read again rather than lost"
     );
-    assert_eq!(lines_of(&d.0).len(), 1);
+    assert_eq!(lines_of(d.path()).len(), 1);
 }
 
 #[tokio::test]
 async fn a_next_that_is_not_a_cursor_is_no_answer_at_all() {
     let d = dir();
-    put_cursor(&d.0, "9-1-1");
+    put_cursor(d.path(), "9-1-1");
     let f = Fake::default();
     f.answer(
         "tehas@acme-web api --json",
@@ -444,22 +426,22 @@ async fn a_next_that_is_not_a_cursor_is_no_answer_at_all() {
         "tehas@acme-web history --json --after",
         vec![out(0, r#"{"api":1,"cycles":[],"next":"1-1"}"#, "")],
     );
-    let kept = read(&f, &d.0, at(1_762_000_000)).await.unwrap();
+    let kept = read(&f, d.path(), at(1_762_000_000)).await.unwrap();
     assert!(matches!(kept, Kept::None(_)), "{kept:?}");
-    assert_eq!(cursor_of(&d.0).as_deref(), Some("9-1-1"));
+    assert_eq!(cursor_of(d.path()).as_deref(), Some("9-1-1"));
 }
 
 #[tokio::test]
 async fn a_read_dies_before_the_cursor_moves_and_asks_those_lines_again() {
     let d = dir();
-    put_cursor(&d.0, "9-1-1");
+    put_cursor(d.path(), "9-1-1");
     // A file that cannot be read: a directory where the lines should be.
-    std::fs::create_dir_all(lines_path(&d.0, "acme-web")).unwrap();
+    std::fs::create_dir_all(lines_path(d.path(), "acme-web")).unwrap();
     let f = speaks(vec![cycle(12, "2026-11-01T10:00:00Z")], Some("10-1-1"));
-    let e = read(&f, &d.0, at(1_762_000_000)).await.unwrap_err();
+    let e = read(&f, d.path(), at(1_762_000_000)).await.unwrap_err();
     assert!(e.contains("lines.jsonl"), "{e}");
     assert_eq!(
-        cursor_of(&d.0).as_deref(),
+        cursor_of(d.path()).as_deref(),
         Some("9-1-1"),
         "the cursor never moves past lines the host does not hold"
     );
@@ -471,17 +453,17 @@ async fn a_lines_file_that_is_a_directory_stops_the_read_before_the_factory() {
     // a factory that did not answer and a host that cannot hold its lines
     // print the same to the panel and are not the same event.
     let d = dir();
-    put_cursor(&d.0, "9-1-1");
-    std::fs::create_dir_all(lines_path(&d.0, "acme-web")).unwrap();
+    put_cursor(d.path(), "9-1-1");
+    std::fs::create_dir_all(lines_path(d.path(), "acme-web")).unwrap();
     let f = speaks(vec![], Some("9-2-1"));
-    let e = read(&f, &d.0, at(1_762_000_000)).await.unwrap_err();
+    let e = read(&f, d.path(), at(1_762_000_000)).await.unwrap_err();
     assert!(e.contains("lines.jsonl"), "{e}");
     assert!(
         !f.calls().iter().any(|c| c.contains("history")),
         "nothing is asked of the factory: {:?}",
         f.calls()
     );
-    assert_eq!(cursor_of(&d.0).as_deref(), Some("9-1-1"));
+    assert_eq!(cursor_of(d.path()).as_deref(), Some("9-1-1"));
 }
 
 #[tokio::test]
@@ -491,20 +473,20 @@ async fn a_read_makes_its_own_history_directory() {
     // archive at all: the lock and the files are made by the read, not by a
     // command run before it.
     let f = speaks(vec![cycle(12, "2026-11-01T10:00:00Z")], Some("1-1-1"));
-    assert!(!d.0.join("history").exists());
-    read(&f, &d.0, at(1_762_000_000)).await.unwrap();
-    assert!(lines_path(&d.0, "acme-web").exists());
-    assert!(lines_cursor_path(&d.0, "acme-web").exists());
+    assert!(!d.path().join("history").exists());
+    read(&f, d.path(), at(1_762_000_000)).await.unwrap();
+    assert!(lines_path(d.path(), "acme-web").exists());
+    assert!(lines_cursor_path(d.path(), "acme-web").exists());
 }
 
 #[tokio::test]
 async fn the_archive_holds_its_lines_at_mode_600() {
     let d = dir();
     let f = speaks(vec![cycle(12, "2026-11-01T10:00:00Z")], Some("2-1-1"));
-    read(&f, &d.0, at(1_762_000_000)).await.unwrap();
+    read(&f, d.path(), at(1_762_000_000)).await.unwrap();
     for path in [
-        lines_path(&d.0, "acme-web"),
-        lines_cursor_path(&d.0, "acme-web"),
+        lines_path(d.path(), "acme-web"),
+        lines_cursor_path(d.path(), "acme-web"),
     ] {
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "{}: {mode:o}", path.display());
@@ -520,18 +502,18 @@ async fn the_history_directory_is_not_readable_by_others() {
     let d = dir();
     // A directory opened as an example and then narrowed, never exec'd from:
     // the mode is the thing read back, so `write_exe` does not belong here.
-    std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
     let f = speaks(vec![cycle(12, "2026-11-01T10:00:00Z")], Some("2-1-1"));
-    read(&f, &d.0, at(1_762_000_000)).await.unwrap();
-    let history = d.0.join("history/acme-web");
+    read(&f, d.path(), at(1_762_000_000)).await.unwrap();
+    let history = d.path().join("history/acme-web");
     let mode = std::fs::metadata(&history).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o750, "the lines are not world-readable");
     // And a read that only moves its cursor, which makes the directory too.
     let e = dir();
     // The same: a directory whose mode is the answer, not a script run.
-    std::fs::set_permissions(&e.0, std::fs::Permissions::from_mode(0o755)).unwrap();
-    industry::history::lock(&e.0, "acme-web").unwrap();
-    let mode = std::fs::metadata(e.0.join("history/acme-web"))
+    std::fs::set_permissions(e.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    industry::history::lock(e.path(), "acme-web").unwrap();
+    let mode = std::fs::metadata(e.path().join("history/acme-web"))
         .unwrap()
         .permissions()
         .mode()
@@ -544,9 +526,9 @@ async fn a_cursor_of_a_fantastic_length_is_refused_where_it_is_read() {
     // The file is the operator's to read, so it is read narrowly, as the
     // archive's own cursor is: the whole line never reaches the parse.
     let d = dir();
-    put_cursor(&d.0, &"1".repeat(2000));
+    put_cursor(d.path(), &"1".repeat(2000));
     let f = speaks(vec![], Some("1-1-1"));
-    let e = read(&f, &d.0, at(1_762_000_000)).await.unwrap_err();
+    let e = read(&f, d.path(), at(1_762_000_000)).await.unwrap_err();
     assert!(e.contains("longer than"), "{e}");
     assert!(
         !f.calls().iter().any(|c| c.contains("history")),
@@ -562,18 +544,18 @@ async fn a_line_that_is_not_json_stays_on_disk_until_the_window_trims() {
     // next read that trims also drop it, rather than being erased quietly by a
     // read that needed no trim at all.
     let d = dir();
-    std::fs::create_dir_all(lines_path(&d.0, "acme-web").parent().unwrap()).unwrap();
+    std::fs::create_dir_all(lines_path(d.path(), "acme-web").parent().unwrap()).unwrap();
     std::fs::write(
-        lines_path(&d.0, "acme-web"),
+        lines_path(d.path(), "acme-web"),
         "not json\n{\"issue\":1,\"ended\":\"2026-11-01T10:00:00Z\"}\n",
     )
     .unwrap();
     let now = at(1_762_000_000);
     let f = speaks(vec![], Some("2-1-1"));
-    let kept = read(&f, &d.0, now).await.unwrap();
+    let kept = read(&f, d.path(), now).await.unwrap();
     assert_eq!(printed(&kept), [1]);
     assert_eq!(
-        std::fs::read_to_string(lines_path(&d.0, "acme-web")).unwrap(),
+        std::fs::read_to_string(lines_path(d.path(), "acme-web")).unwrap(),
         "not json\n{\"issue\":1,\"ended\":\"2026-11-01T10:00:00Z\"}\n",
         "a read that appended nothing rewrote nothing"
     );
@@ -582,9 +564,9 @@ async fn a_line_that_is_not_json_stays_on_disk_until_the_window_trims() {
 #[tokio::test]
 async fn a_line_that_is_not_json_is_dropped_by_the_read_that_trims() {
     let d = dir();
-    std::fs::create_dir_all(lines_path(&d.0, "acme-web").parent().unwrap()).unwrap();
+    std::fs::create_dir_all(lines_path(d.path(), "acme-web").parent().unwrap()).unwrap();
     std::fs::write(
-        lines_path(&d.0, "acme-web"),
+        lines_path(d.path(), "acme-web"),
         format!(
             "not json\n{{\"issue\":1,\"ended\":\"{}\"}}\n",
             ended_days_before(at(1_762_000_000), 30)
@@ -593,9 +575,9 @@ async fn a_line_that_is_not_json_is_dropped_by_the_read_that_trims() {
     .unwrap();
     let now = at(1_762_000_000);
     let f = speaks(vec![cycle(2, &ended_days_before(now, 1))], Some("3-1-1"));
-    let kept = read(&f, &d.0, now).await.unwrap();
+    let kept = read(&f, d.path(), now).await.unwrap();
     assert_eq!(printed(&kept), [2], "the 30-day-old line fell out");
-    let text = std::fs::read_to_string(lines_path(&d.0, "acme-web")).unwrap();
+    let text = std::fs::read_to_string(lines_path(d.path(), "acme-web")).unwrap();
     assert!(
         !text.contains("not json"),
         "the trim that ran dropped it too: {text}"
@@ -615,9 +597,9 @@ async fn a_read_that_drops_one_line_and_adds_one_still_rewrites_the_file() {
         ],
         Some("4-1-1"),
     );
-    let kept = read(&f, &d.0, now).await.unwrap();
+    let kept = read(&f, d.path(), now).await.unwrap();
     assert_eq!(printed(&kept), [2]);
-    assert_eq!(lines_of(&d.0).len(), 1, "the old line is off the disk");
+    assert_eq!(lines_of(d.path()).len(), 1, "the old line is off the disk");
 }
 
 #[tokio::test]
@@ -626,20 +608,24 @@ async fn a_zero_new_line_read_rewrites_nothing() {
     // left exactly as it was however many unreadable lines sit in it, so a
     // poll never rewrites and fsyncs a file it did not change.
     let d = dir();
-    put_cursor(&d.0, "9-1-1");
-    std::fs::create_dir_all(lines_path(&d.0, "acme-web").parent().unwrap()).unwrap();
+    put_cursor(d.path(), "9-1-1");
+    std::fs::create_dir_all(lines_path(d.path(), "acme-web").parent().unwrap()).unwrap();
     let before = "not json\n{\"issue\":1,\"ended\":\"2026-11-01T10:00:00Z\"}\n";
-    std::fs::write(lines_path(&d.0, "acme-web"), before).unwrap();
+    std::fs::write(lines_path(d.path(), "acme-web"), before).unwrap();
     for _ in 0..3 {
         let f = speaks(vec![], Some("9-2-1"));
-        let kept = read(&f, &d.0, at(1_762_000_000)).await.unwrap();
+        let kept = read(&f, d.path(), at(1_762_000_000)).await.unwrap();
         assert_eq!(kept_len(&kept), 1);
     }
     assert_eq!(
-        std::fs::read_to_string(lines_path(&d.0, "acme-web")).unwrap(),
+        std::fs::read_to_string(lines_path(d.path(), "acme-web")).unwrap(),
         before
     );
-    assert_eq!(cursor_of(&d.0).as_deref(), Some("9-2-1"), "and it moved");
+    assert_eq!(
+        cursor_of(d.path()).as_deref(),
+        Some("9-2-1"),
+        "and it moved"
+    );
 }
 
 // --- what the factory answers ---------------------------------------------
@@ -649,7 +635,7 @@ async fn a_factory_without_the_history_feature_is_told_so() {
     let d = dir();
     let f = Fake::default();
     f.answer("tehas@acme-web api --json", vec![api(&["status", "limit"])]);
-    let kept = read(&f, &d.0, at(1_762_000_000)).await.unwrap();
+    let kept = read(&f, d.path(), at(1_762_000_000)).await.unwrap();
     assert!(why(&kept).contains("history"), "{}", why(&kept));
     assert_eq!(kept.print(), r#"{"api":1,"lines":null}"#);
     assert_eq!(kept.status(), 1);
@@ -658,7 +644,7 @@ async fn a_factory_without_the_history_feature_is_told_so() {
         "a factory that does not speak it is not asked: {:?}",
         f.calls()
     );
-    assert_eq!(cursor_of(&d.0), None, "and its cursor stays unread");
+    assert_eq!(cursor_of(d.path()), None, "and its cursor stays unread");
 }
 
 #[tokio::test]
@@ -673,10 +659,10 @@ async fn a_factory_whose_history_refuses_the_command_has_no_history() {
         "tehas@acme-web history --json --after",
         vec![out(64, "", r#"tehas: the factory lacks "history""#)],
     );
-    let kept = read(&f, &d.0, at(1_762_000_000)).await.unwrap();
+    let kept = read(&f, d.path(), at(1_762_000_000)).await.unwrap();
     assert!(why(&kept).contains("lacks"), "{}", why(&kept));
     assert_eq!(kept.status(), 1);
-    assert_eq!(cursor_of(&d.0), None);
+    assert_eq!(cursor_of(d.path()), None);
 }
 
 #[tokio::test]
@@ -694,7 +680,7 @@ async fn a_factory_that_fails_for_another_reason_is_not_said_to_lack_it() {
         "tehas@acme-web history --json --after",
         vec![out(1, "", "tehas: no state database")],
     );
-    let kept = read(&f, &d.0, at(1_762_000_000)).await.unwrap();
+    let kept = read(&f, d.path(), at(1_762_000_000)).await.unwrap();
     let why = why(&kept);
     assert!(!why.contains("lacks"), "{why}");
     assert!(why.contains("no state database"), "{why}");
@@ -717,7 +703,7 @@ async fn a_history_command_that_fails_by_the_tool_itself_is_no_history() {
         "tehas@acme-web history --json --after",
         vec![out(64, "", "tehas: no state database")],
     );
-    let kept = read(&f, &d.0, at(1_762_000_000)).await.unwrap();
+    let kept = read(&f, d.path(), at(1_762_000_000)).await.unwrap();
     assert!(why(&kept).contains("history"), "{}", why(&kept));
     assert_eq!(kept.status(), 1);
 }
@@ -735,7 +721,7 @@ async fn a_factory_whose_api_never_answers_is_still_asked_for_its_history() {
             Some("1-1-1"),
         )],
     );
-    let kept = read(&f, &d.0, at(1_762_000_000)).await.unwrap();
+    let kept = read(&f, d.path(), at(1_762_000_000)).await.unwrap();
     assert_eq!(kept_len(&kept), 1, "{:?}", f.calls());
 }
 
@@ -964,9 +950,9 @@ fn only_the_words_tehas_says_for_a_missing_command_is_no_history() {
 #[test]
 fn one_read_of_a_project_holds_the_lock() {
     let d = dir();
-    std::fs::create_dir_all(d.0.join("history/acme-web")).unwrap();
-    let held = history::lock(&d.0, "acme-web").unwrap();
-    let e = match history::lock(&d.0, "acme-web") {
+    std::fs::create_dir_all(d.path().join("history/acme-web")).unwrap();
+    let held = history::lock(d.path(), "acme-web").unwrap();
+    let e = match history::lock(d.path(), "acme-web") {
         Ok(_) => panic!("a second read took the lock"),
         Err(industry::Locked::Held(path)) => path,
         Err(industry::Locked::Failed(e)) => panic!("{e}"),
@@ -978,5 +964,5 @@ fn one_read_of_a_project_holds_the_lock() {
     // reader of its own cursor and neither waits for the other.
     assert!(e.contains("history/acme-web"), "{e}");
     drop(held);
-    assert!(history::lock(&d.0, "acme-web").is_ok());
+    assert!(history::lock(d.path(), "acme-web").is_ok());
 }

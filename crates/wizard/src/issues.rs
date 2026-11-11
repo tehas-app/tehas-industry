@@ -2,9 +2,9 @@
 //!
 //! A repository is read with the App installation token the caller hands
 //! in, on the same paths, and as a stranger reads it when there is none.
-//! Both go through `concierge::github::Anonymous`, which shapes the answers.
+//! Both go through `github_client::anonymous::Anonymous`, which shapes the answers.
 
-use concierge::github::Anonymous;
+use github_client::anonymous::Anonymous;
 use serde_json::Value;
 
 use crate::{Secret, valid_repo};

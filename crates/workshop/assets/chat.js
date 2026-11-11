@@ -44,18 +44,8 @@ const Chat = (() => {
     }
   }
 
-  function el(tag, props, ...kids) {
-    const e = document.createElement(tag);
-    for (const [k, v] of Object.entries(props || {})) {
-      if (v === null || v === undefined || v === false) continue;
-      if (k === "class") e.className = v;
-      else if (k === "text") e.textContent = v;
-      else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
-      else e.setAttribute(k, v === true ? "" : String(v));
-    }
-    for (const kid of kids) if (kid !== null && kid !== undefined) e.append(kid);
-    return e;
-  }
+  // Elements come from kit.js, loaded before this file.
+  const { el } = Kit;
 
   // Replies are Markdown (markdown.js, loaded before this file).
   function markdown(text) {
@@ -666,7 +656,7 @@ const Chat = (() => {
                       class: "btn",
                       type: "button",
                       text: o,
-                      onclick: (e) => press(r, o, e.currentTarget),
+                      on: { click: (e) => press(r, o, e.currentTarget) },
                     }),
                   ),
                 )

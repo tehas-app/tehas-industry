@@ -169,21 +169,14 @@ pub trait Runner {
         let _ = bound;
         self.ask(program, args)
     }
-    /// `ask_env`, waiting up to `bound`: for a download whose output is
-    /// needed, such as a repository's tarball. A fake keeps `ask_env`.
-    fn ask_env_within(
-        &self,
-        program: &str,
-        args: &[String],
-        env: &[(String, String)],
-        bound: Duration,
-    ) -> io::Result<Output> {
-        let _ = bound;
-        self.ask_env(program, args, env)
-    }
     /// Let `time` pass between two questions. A fake lets none pass.
     fn pause(&self, time: Duration) {
         let _ = time;
+    }
+    /// The root of GitHub's API that [`crate::github`] asks. A fake points
+    /// it at a fake GitHub.
+    fn github_api(&self) -> String {
+        github_client::API.to_owned()
     }
 }
 
@@ -235,20 +228,6 @@ impl Runner for System {
     fn ask_within(&self, program: &str, args: &[String], bound: Duration) -> io::Result<Output> {
         let mut command = Command::new(program);
         command.args(args);
-        bounded(program, command, None, bound)
-    }
-
-    fn ask_env_within(
-        &self,
-        program: &str,
-        args: &[String],
-        env: &[(String, String)],
-        bound: Duration,
-    ) -> io::Result<Output> {
-        let mut command = Command::new(program);
-        command
-            .args(args)
-            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
         bounded(program, command, None, bound)
     }
 
@@ -907,11 +886,10 @@ pub fn machine_extra_steps(
 }
 
 /// The key every tehas release is signed with: tehas `host/release/minisign.pub`,
-/// the one its installer carries. The installer checks the tarball with it;
-/// industry checks the installer. Never a key from the download.
-pub const RELEASE_KEY: &str = "untrusted comment: minisign public key FE1F47199BDF1A8A
-RWSKGt+bGUcf/pFFK6N3AH4IsoKXMavxd+h5Es5pIZiM9H87h949SG12
-";
+/// the one its installer carries, as the pull step took it from the pinned
+/// release (`cargo xtask tehas pull`). The installer checks the tarball with
+/// it; industry checks the installer. Never a key from the download.
+pub const RELEASE_KEY: &str = include_str!("../../../vendor/tehas/host/release/minisign.pub");
 
 /// Where the release's files go on the machine, for the installer's `--from`.
 pub const RELEASE_DIR: &str = "/var/tmp/tehas-release";
@@ -930,44 +908,10 @@ pub fn release_files(tag: &str) -> [String; 5] {
     ]
 }
 
-/// Download the release at `tag` from `repo` into `dir` and check the
-/// installer's signature against `key`, a file holding [`RELEASE_KEY`].
-/// `token` is the bot's, for a repository gh is not signed in to; it goes
-/// to gh in its environment, never on the command line.
-pub fn fetch_steps(
-    repo: &str,
-    tag: &str,
-    dir: &Path,
-    key: &Path,
-    token: Option<&str>,
-) -> Vec<Step> {
-    let [tarball, ..] = release_files(tag);
-    let dir_s = dir.display().to_string();
-    let mut download = Step::new(
-        &format!("download tehas {tag} from {repo}"),
-        "gh",
-        [
-            "release",
-            "download",
-            tag,
-            "-R",
-            repo,
-            "-p",
-            &format!("{tarball}*"),
-            "-p",
-            "install",
-            "-p",
-            "install.minisig",
-            "-D",
-            &dir_s,
-        ]
-        .map(str::to_owned)
-        .to_vec(),
-    );
-    if let Some(t) = token {
-        download.env.push(("GH_TOKEN".to_owned(), t.to_owned()));
-    }
-    let check = Step::new(
+/// The step that checks the installer's signature, in `dir`, against `key`,
+/// a file holding [`RELEASE_KEY`].
+pub fn check_step(dir: &Path, key: &Path) -> Step {
+    Step::new(
         "check the installer's signature",
         "minisign",
         [
@@ -982,8 +926,7 @@ pub fn fetch_steps(
         ]
         .map(str::to_owned)
         .to_vec(),
-    );
-    vec![download, check]
+    )
 }
 
 /// Put the release's files on the machine and run its installer as root: it
@@ -1064,7 +1007,7 @@ pub struct Setup {
 
 /// The first tehas release that finds its app's installation itself, which
 /// is all industry gives it: the app's ID and key.
-pub const MIN_TEHAS: &str = "v0.26.0";
+pub const MIN_TEHAS: &str = "v0.27.0";
 
 /// Refuse a tehas release older than [`MIN_TEHAS`], naming both. A tag that
 /// is no release, such as a branch of a checkout, is the owner's to place.
@@ -1090,17 +1033,16 @@ pub struct OldTehas {
 }
 
 impl OldTehas {
-    /// Looked up as the app on `repo` (`owner/name`), the JSON Web Token on
-    /// curl's stdin.
+    /// Looked up as the app on `repo` (`owner/name`), the JSON Web Token in
+    /// a request's header only.
     pub fn look_up<R: Runner>(
         r: &R,
-        app: &crate::github_app::App,
+        app: &crate::github::App,
         repo: &str,
     ) -> Result<OldTehas, String> {
-        let now = crate::github_app::now();
         Ok(OldTehas {
-            installation: crate::github_app::installation(r, app, repo, now)?,
-            login: crate::github_app::login(r, app, now)?,
+            installation: crate::github::installation(r, app, repo)?,
+            login: crate::github::login(r, app)?,
         })
     }
 }
@@ -2196,25 +2138,15 @@ fn mcp_readers(settings: &settings::Settings, name: &str) -> (bool, bool) {
 
 /// What to say of a factory the concierge manages, whose dashboard has the
 /// panel only once `concierge create` has set it: a factory made again or
-/// adopted has lost it.
-/// The same for the ticket wizard's panel, set by `wizard create`.
+/// adopted has lost it. The ticket wizard's "New ticket" needs no note: the
+/// host bridge gives it to the dashboard, whatever the factory had before.
 pub fn panel_note(settings: &settings::Settings, name: &str) -> Option<String> {
-    let concierge = mcp_readers(settings, name).1.then(|| {
+    mcp_readers(settings, name).1.then(|| {
         format!(
             "{name} is managed by the concierge: if it was made again or adopted its dashboard \
              has lost the panel, and sudo industry concierge create sets it"
         )
-    });
-    let wizard = settings.wizard(name).then(|| {
-        format!(
-            "{name} shows the ticket wizard: if it was made again or adopted its dashboard has \
-             lost the New ticket panel, and sudo industry wizard create sets it"
-        )
-    });
-    match (concierge, wizard) {
-        (Some(c), Some(w)) => Some(format!("{c}\n{w}")),
-        (c, w) => c.or(w),
-    }
+    })
 }
 
 /// Refused unless factory `name` has the MCP keys an install will write. A
@@ -2284,37 +2216,23 @@ pub fn with_mcp(
     Ok(out)
 }
 
-/// The first tehas release that reads [`INDUSTRY_VERSION`]: from it on, the
-/// factory's health and footer name the industry that runs it.
-pub const READS_INDUSTRY_VERSION: &str = "v0.25.0";
-
 /// The name in the factory's `~/.config/tehas/env` that tells it which
-/// industry runs it.
+/// industry runs it. Every supported tehas ([`factory_api::LOWEST`]) reads
+/// it: the factory's health and footer name the industry that runs it.
 pub const INDUSTRY_VERSION: &str = "TEHAS_INDUSTRY_VERSION";
 
-/// Whether a factory at `tag` reads [`INDUSTRY_VERSION`]. A tag that is no
-/// release, such as a branch of a checkout, is taken as one that does not:
-/// the name is then left out, and the factory works as before.
-pub fn reads_industry_version(tag: &str) -> bool {
-    tag == READS_INDUSTRY_VERSION || crate::lifecycle::newer(tag, READS_INDUSTRY_VERSION)
-}
-
-/// `tokens` with industry's `version` for a factory at `tag`: a line of the
-/// secrets that sets [`INDUSTRY_VERSION`] is left out, and industry's own is
-/// added when the factory's tehas reads it. An older tehas is given nothing
-/// new in its settings.
-pub fn with_industry_version(tokens: &str, tag: &str, version: &str) -> String {
+/// `tokens` with industry's `version`: a line of the secrets that sets
+/// [`INDUSTRY_VERSION`] is left out, and industry's own is added.
+pub fn with_industry_version(tokens: &str, version: &str) -> String {
     let mut out: String = tokens
         .lines()
         .filter(|l| sets(l) != Some(INDUSTRY_VERSION))
         .map(|l| format!("{l}\n"))
         .collect();
-    if reads_industry_version(tag) {
-        out.push_str(&format!(
-            "# Set by industry: the industry that runs this factory.\n\
-             {INDUSTRY_VERSION}=v{version}\n"
-        ));
-    }
+    out.push_str(&format!(
+        "# Set by industry: the industry that runs this factory.\n\
+         {INDUSTRY_VERSION}=v{version}\n"
+    ));
     out
 }
 
@@ -2503,7 +2421,7 @@ pub fn install<R: Runner>(
     if mcp {
         tokens = with_mcp(&tokens, &all_tokens, name, chat, concierge)?;
     }
-    let tokens = with_industry_version(&tokens, &f.tag, crate::host::release::version());
+    let tokens = with_industry_version(&tokens, crate::host::release::version());
     let instance_files = instance_files(f, via_gateway);
     let m = Machine {
         name,
@@ -2629,8 +2547,7 @@ pub fn install<R: Runner>(
                 std::fs::write(&key, RELEASE_KEY).map_err(|e| format!("{}: {e}", key.display()))?;
                 // The installation on the release repository's owner is
                 // looked up, not read from the instance.
-                let token =
-                    crate::github_app::mint(runner, &app, release_repo, None, github_app::now())?;
+                let token = crate::github::mint(runner, &app, release_repo, None)?;
                 fetch_release(runner, release_repo, &f.tag, &dir, &key, Some(&token), say)?;
             }
             write_instance_env()?;
@@ -2661,7 +2578,10 @@ pub fn install<R: Runner>(
 
 /// Download the release and check its installer, stopping before any
 /// machine is touched when the release lacks a file: a tag from before the
-/// installer existed cannot make a factory this way.
+/// installer existed cannot make a factory this way. `token` is the bot's,
+/// for a repository this machine's `gh` cannot read; without one, `gh`'s own
+/// sign-in reads it. Either goes in a request's header, never on a command
+/// line.
 fn fetch_release<R: Runner>(
     runner: &R,
     repo: &str,
@@ -2671,12 +2591,23 @@ fn fetch_release<R: Runner>(
     token: Option<&str>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    let [download, check] =
-        <[Step; 2]>::try_from(fetch_steps(repo, tag, dir, key, token)).expect("two steps");
-    run_steps(runner, &[download], say)?;
-    let missing: Vec<String> = release_files(tag)
-        .into_iter()
-        .filter(|f| !dir.join(f).is_file())
+    let ambient;
+    let token = match token {
+        Some(t) => Some(t),
+        None => {
+            ambient = crate::github::ambient_token(runner);
+            ambient.as_deref()
+        }
+    };
+    let what = format!("download tehas {tag} from {repo}");
+    say(&what);
+    let carried = crate::github::release_files(runner, repo, tag, token)
+        .map_err(|e| format!("{what}: {e}"))?;
+    let wanted = release_files(tag);
+    let missing: Vec<&str> = wanted
+        .iter()
+        .filter(|f| !carried.contains(f))
+        .map(String::as_str)
         .collect();
     if !missing.is_empty() {
         return Err(format!(
@@ -2684,7 +2615,9 @@ fn fetch_release<R: Runner>(
             missing.join(", ")
         ));
     }
-    run_steps(runner, &[check], say)
+    crate::github::download_release(runner, repo, tag, &wanted, dir, token)
+        .map_err(|e| format!("{what}: {e}"))?;
+    run_steps(runner, &[check_step(dir, key)], say)
 }
 
 /// A directory of this run's own, removed when dropped: the copy of

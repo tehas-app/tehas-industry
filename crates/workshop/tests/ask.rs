@@ -408,8 +408,8 @@ fn a_wait_is_counted_from_the_ask_its_own_time() {
 /// can drift from the other with a fixture to agree with.
 #[test]
 fn what_ask_open_prints_is_what_the_deck_reads() {
-    let home = std::env::temp_dir().join(format!("chat-ask-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
+    let scratch = testing::TestDir::new("chat-ask");
+    let home = scratch.join("home");
     let db = home.join("m.db");
     let settings = millwright::mem::Settings::read(|k| match k {
         "MW_INDUSTRY" => Some("i1".into()),
@@ -434,7 +434,7 @@ fn what_ask_open_prints_is_what_the_deck_reads() {
     ]);
     run(&["ask", "add", "1207", "Name the findings backlog."]);
 
-    let first = run(&["ask", "open"]);
+    let first = run(&["ask", "open", "--all"]);
     let rows: Vec<&str> = first.lines().collect();
     assert_eq!(rows.len(), 2, "{first}");
     let a = parse_row(rows[0]).expect("ask open's first row reads");
@@ -462,7 +462,7 @@ fn what_ask_open_prints_is_what_the_deck_reads() {
     assert_eq!(broken, Vec::<String>::new());
     assert_eq!(rows.len(), 2);
     run(&["ask", "answer", "1", "Read and merge"]);
-    assert_eq!(run(&["ask", "open"]).lines().count(), 1);
+    assert_eq!(run(&["ask", "open", "--all"]).lines().count(), 1);
 
     // A question or a choice is refused when it holds the field separator,
     // because the row of such an ask cannot be read back.
@@ -470,5 +470,4 @@ fn what_ask_open_prints_is_what_the_deck_reads() {
         mem(&["ask", "add", "7", "a\tb?", "x"]).unwrap_err().code,
         64
     );
-    let _ = std::fs::remove_dir_all(&home);
 }

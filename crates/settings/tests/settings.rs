@@ -2,7 +2,6 @@
 //! problem, and every problem is listed.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use decision::Priority;
 use settings::{
@@ -46,18 +45,11 @@ PI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=small-model\n# T
 const MODELS: &str = r#"{"providers":{"local":{"baseUrl":"https://models.example/main/v1","apiKey":"$TEHAS_MODEL_KEY_MAIN"}}}"#;
 
 /// A repository in a directory of its own, removed when dropped.
-struct Repo(PathBuf);
+struct Repo(testing::TestDir);
 
 impl Repo {
     fn new() -> Repo {
-        static N: AtomicU32 = AtomicU32::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "industry-settings-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = testing::TestDir::new("industry-settings");
         let r = Repo(dir);
         r.write("industry.toml", INDUSTRY);
         r
@@ -87,12 +79,6 @@ impl Repo {
 
     fn path(&self) -> &Path {
         &self.0
-    }
-}
-
-impl Drop for Repo {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

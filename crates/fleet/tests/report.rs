@@ -137,8 +137,8 @@ fn one<'a>(r: &'a Report, industry: &str, factory: &str) -> &'a Factory {
 }
 
 /// The commands a report may never run: host/check::run's `incus launch`,
-/// lifecycle::newest_release's `curl` of api.github.com, and
-/// lifecycle::checkout_is_clean's `git -C`, then anything that writes,
+/// any `curl` of api.github.com, and lifecycle::checkout_is_clean's
+/// `git -C`, then anything that writes,
 /// starts, stops or launches.
 const BANNED: &[&str] = &[
     "incus launch",

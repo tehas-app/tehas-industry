@@ -4,7 +4,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use settings::env_value;
@@ -98,58 +97,16 @@ pub fn loopback(listen: SocketAddr) -> SocketAddr {
     }
 }
 
-/// A secret from its file: readable by its owner only, and not empty. The
-/// error names the file, never what is in it.
-pub fn secret(path: &Path) -> Result<String, String> {
-    let at = path.display();
-    let meta = std::fs::metadata(path).map_err(|e| format!("{at}: {e}"))?;
-    if meta.permissions().mode() & 0o077 != 0 {
-        return Err(format!("{at}: a secret's file must be mode 600"));
-    }
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{at}: {e}"))?;
-    let value = text.trim();
-    if value.is_empty() {
-        return Err(format!("{at}: empty"));
-    }
-    Ok(value.to_owned())
-}
+/// A secret from its file: readable by its owner only, and not empty.
+pub use web_kit::secret;
 
-/// The app's ID, found as every command finds it: `[github] app_id`, else
-/// the old `INDUSTRY_GITHUB_APP_ID`, which `industry workshop create` puts
-/// in `secrets` beside the key while the settings have no `[github]`.
-/// Without either it is [`settings::NO_GITHUB`]. Load has already said that
-/// the old ID stands in.
+/// The app's ID, found as every command finds it: [`settings::app_id_in`]
+/// with the secrets read by [`secret`].
 pub fn app_id(s: &settings::Settings, secrets: &Path) -> Result<u64, String> {
-    if let Some(g) = s.github {
-        return Ok(g.app_id);
-    }
-    let file = secrets.join(settings::GITHUB_APP_ID);
-    if std::fs::symlink_metadata(&file).is_err() {
-        return Err(settings::NO_GITHUB.to_owned());
-    }
-    let text = secret(&file)?;
-    text.parse::<u64>()
-        .ok()
-        .filter(|id| *id > 0)
-        .ok_or_else(|| format!("{}: not an app ID", file.display()))
+    settings::app_id_in(s, secrets, secret)
 }
 
-/// The file in `secrets` the app's key is in: [`settings::GITHUB_APP_KEY`],
-/// else the workshop's old name when only that one is there, which is said
-/// once (`warn`). With neither, the new name, so what is missing is named
-/// as it should be set.
-pub fn app_key_file(secrets: &Path, warn: impl FnOnce(&str)) -> &'static str {
-    let here = |n: &str| std::fs::symlink_metadata(secrets.join(n)).is_ok();
-    if !here(settings::GITHUB_APP_KEY) && here(settings::WORKSHOP_APP_KEY) {
-        warn(&format!(
-            "{} is no longer used: industry acts as the app in [github]; read as {}",
-            settings::WORKSHOP_APP_KEY,
-            settings::GITHUB_APP_KEY
-        ));
-        return settings::WORKSHOP_APP_KEY;
-    }
-    settings::GITHUB_APP_KEY
-}
+pub use settings::app_key_file;
 
 /// Each sender's key from `secrets`, by the sender's name. A sender with
 /// no file, or with a file anyone but its owner can read, stops the start

@@ -34,7 +34,10 @@ pub const USAGE: &str = "Usage: MW_FACTORY=<name> mw-mem <command> [args]
                                           id: the case's number; pr: the
                                           pull request's number (5, not
                                           owner/repo#5)
-  case open                               cases still waiting for an outcome
+  case open [--all|--limit <n>]           cases still waiting for an outcome:
+                                          the newest 20, text cut to a short
+                                          line, and a last line saying how
+                                          many more; --all every one whole
   lesson add [--under <setting>] [--source <file>:<KEY>|observed]
              <scope> <topic> <rule> <why> [case-id]
                                           scope: global, industry, factory
@@ -80,9 +83,13 @@ pub const USAGE: &str = "Usage: MW_FACTORY=<name> mw-mem <command> [args]
                                           ' | ' - as few as a person can answer
                                           and each a thing the pass can then do,
                                           so the workshop offers them as buttons
-  ask open                                this factory's unanswered asks, one
+  ask open [--all|--limit <n>]            this factory's unanswered asks, one
                                           a line: id, time, issue, question
-                                          and options, separated by a tab
+                                          and options, separated by a tab.
+                                          The newest 20, text cut, and a last
+                                          line naming the issues of the rest;
+                                          --all every one whole, as the
+                                          workshop reads them
   ask stale                               those older than MW_STALE_HOURS
   ask answer <id> <answer>                record the owner's answer
   hold add <scope> <who> <lifts-when> <text>
@@ -122,7 +129,11 @@ pub const USAGE: &str = "Usage: MW_FACTORY=<name> mw-mem <command> [args]
                                           guard); exits 1 when one of that
                                           repository already runs
   audit end <id> <done|abandoned> [findings]
-  audit list [target]                     each lens: last run, running
+  audit list [target] [--all|--limit <n>]
+                                          each lens: last run, running. The
+                                          20 rows run most lately, findings
+                                          cut, and a last line saying how
+                                          many more; --all every one whole
   observe <key> <value>                   a measurement worth comparing later
   observed <key> [n]                      this factory's last n values of
                                           key, newest first (default 1)
@@ -348,6 +359,113 @@ fn digits(v: &str) -> Option<i64> {
     v.parse().ok()
 }
 
+/// How many rows `case open`, `ask open` and `audit list` print unless told
+/// otherwise (#875): a pass reads them every time, and a whole list of
+/// hundreds is most of its context.
+pub const BOUND: usize = 20;
+
+/// How many characters of a text cell a bounded reader keeps.
+pub const CELL: usize = 120;
+
+/// How many rows a reader prints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bound {
+    /// Every row, each cell whole: what a program that reads them back wants.
+    All,
+    /// The newest n, each text cell cut to one short line.
+    Newest(usize),
+}
+
+impl Bound {
+    /// Reads `[--all | --limit <n>]` from what follows a reader, and returns
+    /// the words that are not the flag. Without either, [`BOUND`].
+    pub fn parse(args: &[String]) -> Result<(Bound, Vec<String>), Stop> {
+        let mut bound = None;
+        let mut rest = Vec::new();
+        let mut it = args.iter();
+        while let Some(a) = it.next() {
+            let b = match a.as_str() {
+                "--all" => Bound::All,
+                "--limit" => {
+                    let n = it.next().map_or("", String::as_str);
+                    match digits(n) {
+                        Some(n) if n > 0 => Bound::Newest(usize::try_from(n).unwrap_or(usize::MAX)),
+                        _ => {
+                            return Err(Stop::bad(format!(
+                                "--limit wants a count of rows, not '{n}'"
+                            )));
+                        }
+                    }
+                }
+                _ => {
+                    rest.push(a.clone());
+                    continue;
+                }
+            };
+            if bound.replace(b).is_some() {
+                return Err(Stop::bad("one of --all or --limit <n>, once"));
+            }
+        }
+        Ok((bound.unwrap_or(Bound::Newest(BOUND)), rest))
+    }
+
+    /// The rows kept, oldest first as given, unless `keep` says which: the
+    /// indices of the rows newest first. Text cells (`text`) are cut under a
+    /// bound. Also returns the rows left out.
+    pub fn apply(
+        self,
+        rows: Vec<Vec<String>>,
+        newest_first: &[usize],
+        text: &[usize],
+    ) -> (Vec<Vec<String>>, Vec<Vec<String>>) {
+        let Bound::Newest(n) = self else {
+            return (rows, Vec::new());
+        };
+        let kept: Vec<usize> = newest_first.iter().copied().take(n).collect();
+        let (mut keep, mut left) = (Vec::new(), Vec::new());
+        for (i, mut r) in rows.into_iter().enumerate() {
+            if kept.contains(&i) {
+                for &c in text {
+                    if let Some(v) = r.get_mut(c) {
+                        *v = cut(v);
+                    }
+                }
+                keep.push(r);
+            } else {
+                left.push(r);
+            }
+        }
+        (keep, left)
+    }
+}
+
+/// The indices of `n` rows newest first, for rows given oldest first.
+pub fn last_first(n: usize) -> Vec<usize> {
+    (0..n).rev().collect()
+}
+
+/// A cell as a bounded reader prints it: its first line, at most [`CELL`]
+/// characters, and an ellipsis where anything was cut.
+pub fn cut(v: &str) -> String {
+    let line = v.lines().next().unwrap_or("");
+    let mut out: String = line.chars().take(CELL).collect();
+    if out.len() < v.len() {
+        out.push('…');
+    }
+    out
+}
+
+/// The last line of a bounded reader: how many rows it left out, `about`
+/// them where that helps, and the flags that show them.
+pub fn more_line(left: usize, command: &str, about: &str) -> String {
+    if left == 0 {
+        return String::new();
+    }
+    format!(
+        "({left} more not shown{about}; `mw-mem {command} --all` prints every row whole, `--limit <n>` the newest n)\n"
+    )
+}
+
 /// A cell as `sqlite3` prints it: NULL as nothing, a real with its point.
 pub fn cell(v: Value) -> String {
     match v {
@@ -533,6 +651,41 @@ mod tests {
             "id  issue  action      \n--  -----  ------------\n1   12     blocked by=9\n10  7      y           \n"
         );
         assert_eq!(columns(&["id"], &[]), "");
+    }
+
+    #[test]
+    fn a_bounded_cell_is_one_short_line() {
+        assert_eq!(cut("short"), "short");
+        assert_eq!(cut("one\ntwo"), "one…");
+        assert_eq!(cut(&"é".repeat(CELL)), "é".repeat(CELL));
+        assert_eq!(cut(&"é".repeat(CELL + 1)), format!("{}…", "é".repeat(CELL)));
+        assert_eq!(more_line(0, "case open", ""), "");
+    }
+
+    #[test]
+    fn a_reader_takes_all_or_a_limit_once() {
+        let v = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(Bound::parse(&[]), Ok((Bound::Newest(BOUND), vec![])));
+        assert_eq!(
+            Bound::parse(&v(&["t", "--limit", "3"])),
+            Ok((Bound::Newest(3), v(&["t"])))
+        );
+        assert_eq!(Bound::parse(&v(&["--all"])), Ok((Bound::All, vec![])));
+        for bad in [
+            &["--limit"][..],
+            &["--limit", "0"],
+            &["--limit", "x"],
+            &["--all", "--all"],
+        ] {
+            assert_eq!(Bound::parse(&v(bad)).unwrap_err().code, 64, "{bad:?}");
+        }
+        let rows = vec![v(&["1", "old"]), v(&["2", "new\nline"])];
+        let (kept, left) = Bound::Newest(1).apply(rows.clone(), &last_first(2), &[1]);
+        assert_eq!(
+            (kept, left),
+            (vec![v(&["2", "new…"])], vec![v(&["1", "old"])])
+        );
+        assert_eq!(Bound::All.apply(rows.clone(), &[], &[1]), (rows, vec![]));
     }
 
     #[test]

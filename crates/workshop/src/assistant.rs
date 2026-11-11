@@ -20,8 +20,8 @@
 use queue::ticket::{self, Action};
 use serde_json::{Map, Value, json};
 
-pub use concierge::model::{Answer, Call};
-use concierge::model::{Failure, Gateway, Model};
+pub use model_client::{Answer, Call};
+use model_client::{Failure, Gateway, Model};
 
 use crate::ticket_chat::{self, Fut, ISSUE_MAX, proposable};
 
@@ -300,8 +300,8 @@ pub fn ticket_summary(issue: &Value, this: u64) -> Value {
     })
 }
 
-fn seconds_of(at: &Value) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(at.as_str()?)
+fn seconds_of(at: Option<&str>) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(at?)
         .ok()
         .map(|d| d.timestamp())
 }
@@ -330,11 +330,14 @@ pub fn progress(
             "tokens": tokens,
         });
     };
-    let cycle = status["cycles"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|c| c["issue"].as_u64() == Some(n));
+    let Ok(status) = factory_api::mcp::Status::read(status) else {
+        return json!({
+            "known": false,
+            "why": "the factory's status did not read",
+            "tokens": tokens,
+        });
+    };
+    let cycle = status.cycles.iter().find(|c| c.issue == Some(n));
     let Some(c) = cycle else {
         return json!({
             "known": true,
@@ -347,14 +350,15 @@ pub fn progress(
     let mut out = Map::new();
     out.insert("known".into(), json!(true));
     out.insert("cycle".into(), json!(true));
-    out.insert("running".into(), json!(c["running"].as_bool()));
-    for key in ["status", "step"] {
-        if let Some(v) = c[key].as_str() {
-            out.insert(key.into(), json!(v));
-        }
+    out.insert("running".into(), json!(c.running));
+    if let Some(v) = &c.status {
+        out.insert("status".into(), json!(v));
     }
-    let started = seconds_of(&c["startedAt"]);
-    let reported = seconds_of(&c["time"]);
+    if let Some(v) = &c.step {
+        out.insert("step".into(), json!(v));
+    }
+    let started = seconds_of(c.started_at.as_deref());
+    let reported = seconds_of(c.time.as_deref());
     out.insert(
         "minutes_running".into(),
         started.map_or(json!("not known"), |s| json!(minutes(now - s))),

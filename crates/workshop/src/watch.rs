@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use factory_api::mcp::{Event, Events};
 use mcp::McpError;
 use serde_json::{Value, json};
 
@@ -108,24 +109,28 @@ pub async fn watch(app: Arc<App>, store: Arc<Store>, f: Arc<Watched>, sink: Arc<
                 continue;
             }
         };
-        let events = answer["events"].as_array().cloned().unwrap_or_default();
+        let page = match Events::read(&answer) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("industry-workshop: {}: {e}", f.name);
+                continue;
+            }
+        };
+        let events = &page.events;
         let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
         // Even a read that hands nothing over, so its lines are known.
         let fresh: Vec<&Value> = events.iter().filter(|e| news.is_news(e, at)).collect();
         if cursor.is_some() {
             for e in fresh {
-                sink.input(if e["kind"] == "done" {
+                sink.input(if Event::of(e).is_done() {
                     Input::Done(e.to_string())
                 } else {
                     Input::Event(e.to_string())
                 });
             }
         }
-        let next = answer["next"]
-            .as_str()
-            .or_else(|| events.last().and_then(|e| e["cursor"].as_str()));
-        if let Some(next) = next
-            && let Err(e) = store.set_cursor(&f.name, next)
+        if let Some(next) = page.cursor()
+            && let Err(e) = store.set_cursor(&f.name, &next)
         {
             eprintln!("industry-workshop: {}: {e}", f.name);
         }
@@ -230,6 +235,7 @@ pub async fn queue_pass(
         }
     }
     let kept = (r.view.clone(), r.next.clone());
+    app.open_read(&f.name, r.open);
     app.synced(&f.name, r.view, r.next, r.notes).await?;
     app.line_read(&f.name, r.created, r.running);
     Ok(kept)
@@ -464,8 +470,10 @@ impl Floor for GateFloor {
 }
 
 /// Industry's status once, as the gate prints it.
-pub async fn status_once(gate: &Gate) -> Result<Value, String> {
-    ask(gate, &["status", "--json"]).await
+pub async fn status_once(gate: &Gate) -> Result<wire::status::Snapshot, String> {
+    let v = ask(gate, &["status", "--json"]).await?;
+    serde_json::from_value(v)
+        .map_err(|_| "the gate's status is not a status the workshop reads".to_owned())
 }
 
 /// The token use of one factory, as the gate prints it: `usage --json
@@ -473,8 +481,10 @@ pub async fn status_once(gate: &Gate) -> Result<Value, String> {
 /// the verb answers for one factory's settings only, so the gate cannot print
 /// a factory the caller was not asking about. An older gate refuses the form,
 /// which is a failed read like any other.
-pub async fn usage_once(gate: &Gate, factory: &str) -> Result<Value, String> {
-    ask(gate, &["usage", "--json", factory]).await
+pub async fn usage_once(gate: &Gate, factory: &str) -> Result<wire::usage::Answer, String> {
+    let v = ask(gate, &["usage", "--json", factory]).await?;
+    serde_json::from_value(v)
+        .map_err(|_| "the gate's usage is not an answer the workshop reads".to_owned())
 }
 
 /// The exit codes of the gate's `factory history <p>`: 1 when the factory
@@ -603,9 +613,7 @@ async fn live_once(app: &App, gate: &Gate) -> Result<Option<i32>, String> {
         .map_err(|e| format!("the gate's live stream: {e}"))?
     {
         let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
-        let v: Value = serde_json::from_str(&line)
-            .map_err(|_| "a line of the gate's live stream is not JSON".to_owned())?;
-        app.set_live(&v, at)?;
+        app.set_live(&line, at)?;
     }
     let status = child.wait().await.map_err(|e| e.to_string())?;
     Ok((!status.success()).then(|| status.code().unwrap_or(-1)))

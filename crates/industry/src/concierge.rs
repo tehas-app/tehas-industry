@@ -28,12 +28,14 @@
 use std::net::Ipv4Addr;
 use std::path::Path;
 
+use github_client::Method;
 use serde_json::json;
 use settings::Settings;
 use settings::envfile::value_of;
 use sha2::{Digest, Sha256};
 
 use crate::create::{self, Ids, Machine, Runner, Step, as_user, run_steps};
+use crate::github;
 use crate::host::layout::Layout;
 use crate::host::settings_phase::{self, concierge_address};
 use crate::host::units::concierge_units;
@@ -83,12 +85,7 @@ const STATUS_SH: &str =
 /// `RestartSec`, so this ends with no answer from it.
 const ANSWER_WAIT: &str = "30";
 /// What a managed factory's `tehas api --json` must list.
-pub const FEATURES: [&str; 2] = ["panels", "mcp-dashboard-keys"];
-
-const API: &str = "https://api.github.com";
-const ACCEPT: &str = "Accept: application/vnd.github+json";
-/// GitHub refuses a request with no `User-Agent`.
-const USER_AGENT: &str = "User-Agent: industry-concierge";
+pub const FEATURES: [&str; 2] = [factory_api::PANELS, factory_api::MCP_DASHBOARD_KEYS];
 
 /// What the container gets, all of it read and checked before the first
 /// step. It holds the secrets, so it has no `Debug`.
@@ -456,36 +453,11 @@ pub fn public(body: &[u8], status: u16) -> Result<(), String> {
 }
 
 /// Refused unless a stranger can see `repo`. Asked with no credential, on
-/// purpose, and `-q` first so that no `.curlrc` can add one. The status comes
-/// on a last line of its own, so a refusal is told from a network failure.
+/// purpose: a credential could see more.
 fn check_public<R: Runner>(r: &R, repo: &str) -> Result<(), Stop> {
-    let url = format!("{API}/repos/{repo}");
-    let args = strings(&[
-        "-q",
-        "-sS",
-        "--max-time",
-        "30",
-        "-H",
-        ACCEPT,
-        "-H",
-        USER_AGENT,
-        "-w",
-        "\n%{http_code}",
-        &url,
-    ]);
-    let out = r
-        .ask("curl", &args)
+    let (status, body) = github::get_anonymous(r, &format!("/repos/{repo}"))
         .map_err(|e| Stop::Failed(format!("ask GitHub about {repo}: {e}")))?;
-    if !out.ok() {
-        return Err(Stop::Failed(format!(
-            "ask GitHub about {repo}: {}",
-            out.failure()
-        )));
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let (body, status) = text.rsplit_once('\n').unwrap_or(("", &text));
-    let status = status.trim().parse().unwrap_or(0);
-    public(body.as_bytes(), status).map_err(|why| {
+    public(&body, status).map_err(|why| {
         Stop::Settings(format!(
             "{repo}: {why}, and the concierge serves only a repository a stranger can see"
         ))
@@ -521,49 +493,36 @@ fn check_factory<R: Runner>(r: &R, m: &Machine<'_>) -> Result<Ids, Stop> {
     }
 }
 
-/// The concierge's label on `repo`, with a token that goes to curl on its
-/// standard input. A 422 is the label that is already there.
-fn make_label<R: Runner>(r: &R, repo: &str, token: &str) -> Result<(), Stop> {
-    let what = format!("the label on {repo}");
-    let url = format!("{API}/repos/{repo}/labels");
+/// The concierge's label on each of `repos`, as the industry's app. A 422 is
+/// the label that is already there.
+fn make_labels<R: Runner>(r: &R, app: &github::App, repos: &[&str]) -> Result<(), Stop> {
+    let client = github::app(r, app);
     let label = json!({
         "name": settings::CONCIERGE,
         "description": "Filed by the concierge for an anonymous visitor",
         "color": "ededed",
+    });
+    github::blocking(async {
+        for repo in repos {
+            let token = client
+                .token_for(repo, None)
+                .await
+                .map_err(|e| format!("a token of the app's installation on {repo}: {e}"))?;
+            let what = format!("the label on {repo}");
+            client
+                .call(
+                    &token,
+                    Method::POST,
+                    &format!("/repos/{repo}/labels"),
+                    Some(label.clone()),
+                    &[201, 422],
+                    &what,
+                )
+                .await?;
+        }
+        Ok(())
     })
-    .to_string();
-    let args = strings(&[
-        "-q",
-        "-sS",
-        "--max-time",
-        "30",
-        "-o",
-        "/dev/null",
-        "-w",
-        "%{http_code}",
-        "-X",
-        "POST",
-        "-H",
-        "@-",
-        "-H",
-        ACCEPT,
-        "-H",
-        USER_AGENT,
-        "-d",
-        &label,
-        &url,
-    ]);
-    let header = format!("Authorization: Bearer {token}\n");
-    let out = r
-        .input("curl", &args, header.as_bytes())
-        .map_err(|e| Stop::Failed(format!("{what}: {e}")))?;
-    if !out.ok() {
-        return Err(Stop::Failed(format!("{what}: {}", out.failure())));
-    }
-    match String::from_utf8_lossy(&out.stdout).trim() {
-        "201" | "422" => Ok(()),
-        status => Err(Stop::Failed(format!("{what}: GitHub answered {status}"))),
-    }
+    .map_err(Stop::Failed)
 }
 
 /// Refused unless the container is at `address`: Caddy shuts the workshop and the
@@ -696,11 +655,8 @@ pub fn create<R: Runner>(
         if !failed.is_empty() {
             return Err(Stop::Failed(failed.join("; ")));
         }
-        for f in c.factories.values() {
-            let token = crate::github_app::mint(r, &app, &f.repo, None, github_app::now())
-                .map_err(Stop::Failed)?;
-            make_label(r, &f.repo, &token)?;
-        }
+        let repos: Vec<&str> = c.factories.values().map(|f| f.repo.as_str()).collect();
+        make_labels(r, &app, &repos)?;
     } else {
         say("the concierge's files and program: already applied");
     }

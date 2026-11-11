@@ -1,9 +1,10 @@
 //! A factory's pull requests: which are its own, the prefixes kept by the
 //! rule when the factory does not keep them itself, what a stuck one
-//! reports, and the commands against a `gh` of the test's own.
+//! reports, and the commands against a fake GitHub of the test's own.
+
+mod github_reach;
 
 use std::io::Write;
-use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
 
@@ -11,7 +12,8 @@ use millwright::pulls::{
     Checks, Keeper, Linked, Note, Pull, Titles, ago, cap_of, checks_of, keep, keeper, stuck,
 };
 use serde_json::{Value, json};
-use testing::{TestDir, write_exe};
+use testing::TestDir;
+use testing::fake_http::{Answer, Fake};
 
 const BOT: &str = "factory-bot[bot]";
 const NEEDS: &str = "needs-human-attention";
@@ -403,50 +405,51 @@ fn answer() -> Value {
     ]}}}})
 }
 
-fn stub(name: &str, graphql: Option<&Value>) -> TestDir {
+struct Stub {
+    dir: TestDir,
+    fake: Fake,
+}
+
+fn stub(name: &str, graphql: Option<&Value>) -> Stub {
     stub_checks(name, graphql, None)
 }
 
 /// As [`stub`], and with `checks` the check runs and the status a head read
 /// answers; without it that read fails as a 403 does.
-fn stub_checks(name: &str, graphql: Option<&Value>, checks: Option<(&Value, &Value)>) -> TestDir {
-    let dir = TestDir::new(&format!("industry-millwright-pulls-{name}"));
-    let checks = match checks {
-        Some((r, st)) => {
-            std::fs::write(dir.join("runs.json"), r.to_string()).unwrap();
-            std::fs::write(dir.join("status.json"), st.to_string()).unwrap();
-            format!(
-                "  *check-runs*) echo \"$*\" >>\"$d/reads\"; cat '{d}/runs.json' ;;\n  */status) echo \"$*\" >>\"$d/reads\"; cat '{d}/status.json' ;;\n",
-                d = dir.display()
-            )
-        }
-        None => "  *check-runs* | */status) echo 'HTTP 403' >&2; exit 1 ;;\n".to_owned(),
-    };
-    let read = match graphql {
-        Some(a) => {
-            std::fs::write(dir.join("answer.json"), a.to_string()).unwrap();
-            format!("cat '{}/answer.json'", dir.display())
-        }
-        None => "echo 'GraphQL: no' >&2; exit 1".to_owned(),
-    };
-    let script = format!(
-        "#!/bin/sh\nd='{d}'\ncase \"$*\" in\n  *graphql*) {read} ;;\n{checks}  *) echo \"$*\" >>\"$d/writes\"; cat >>\"$d/writes\"; echo >>\"$d/writes\"; echo '{{}}' ;;\nesac\n",
-        d = dir.display()
-    );
-    let gh = dir.join("gh");
-    write_exe(&gh, &script);
-    dir
+fn stub_checks(name: &str, graphql: Option<&Value>, checks: Option<(&Value, &Value)>) -> Stub {
+    let graphql = graphql.cloned();
+    let checks = checks.map(|(r, st)| (r.clone(), st.clone()));
+    Stub {
+        dir: github_reach::dir(&format!("industry-millwright-pulls-{name}")),
+        fake: github_reach::start(move |a| {
+            if a.path == "/graphql" {
+                return github_reach::graphql(graphql.as_ref());
+            }
+            let read = a.path.contains("/check-runs") || a.path.ends_with("/status");
+            match (&checks, read) {
+                (Some((r, _)), true) if a.path.contains("/check-runs") => {
+                    Answer::new(200, r.to_string())
+                }
+                (Some((_, st)), true) => Answer::new(200, st.to_string()),
+                (None, true) => Answer::new(403, r#"{"message":"Resource not accessible"}"#),
+                _ => Answer::new(200, "{}"),
+            }
+        }),
+    }
 }
 
-fn run(dir: &Path, args: &[&str], stdin: &str) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_industry-millwright"))
-        .args(args)
-        .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+fn run(d: &Stub, args: &[&str], stdin: &str) -> Output {
+    let mut child = github_reach::reach(
+        &mut Command::new(env!("CARGO_BIN_EXE_industry-millwright")),
+        &d.dir,
+        &d.fake,
+    )
+    .args(args)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
     // A verb that stops early need not read its input.
     let _ = child.stdin.take().unwrap().write_all(stdin.as_bytes());
     child.wait_with_output().unwrap()
@@ -456,8 +459,18 @@ fn out(o: &Output) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned()
 }
 
-fn writes(dir: &Path) -> String {
-    std::fs::read_to_string(dir.join("writes")).unwrap_or_default()
+fn writes(d: &Stub) -> String {
+    github_reach::writes(&d.fake)
+}
+
+/// The reads that are not GraphQL, as `METHOD path`, one per line.
+fn reads(d: &Stub) -> String {
+    d.fake
+        .seen()
+        .iter()
+        .filter(|a| a.method == "GET")
+        .map(|a| format!("{}\n", a.line()))
+        .collect()
 }
 
 const TITLES: [&str; 6] = ["titles", "--repo", "o/r", "--login", BOT, "--api-stdin"];
@@ -474,8 +487,8 @@ fn titles_writes_through_the_rest_endpoint() {
     );
     assert_eq!(
         writes(&d),
-        "api -X PATCH repos/o/r/pulls/7 --input -\n{\"title\":\"HALT: a\"}\n\
-         api -X PATCH repos/o/r/pulls/8 --input -\n{\"title\":\"b \\\"quoted\\\"\"}\n"
+        "PATCH /repos/o/r/pulls/7 {\"title\":\"HALT: a\"}\n\
+         PATCH /repos/o/r/pulls/8 {\"title\":\"b \\\"quoted\\\"\"}\n"
     );
 }
 
@@ -515,7 +528,7 @@ fn a_refused_stuck_read_says_so_and_never_looks_clean() {
     assert_eq!(out(&o), "");
     let err = String::from_utf8_lossy(&o.stderr);
     assert_eq!(
-        err, "industry-millwright: o/r: stuck: GitHub not read: gh api: exit 1: GraphQL: no\n",
+        err, "industry-millwright: o/r: stuck: GitHub not read: GraphQL: no\n",
         "one line: the repository, the read and the reason"
     );
 }
@@ -566,8 +579,8 @@ fn stuck_reads_the_checks_of_the_head_through_rest() {
     assert_eq!(o.status.code(), Some(0), "{o:?}");
     assert!(out(&o).contains(" checks=failing "), "{}", out(&o));
     assert_eq!(
-        std::fs::read_to_string(d.join("reads")).unwrap(),
-        "api repos/o/r/commits/abc123/check-runs?per_page=100\napi repos/o/r/commits/abc123/status\n"
+        reads(&d),
+        "GET /repos/o/r/commits/abc123/check-runs?per_page=100\nGET /repos/o/r/commits/abc123/status\n"
     );
     assert_eq!(writes(&d), "");
 }

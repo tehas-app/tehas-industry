@@ -3,11 +3,11 @@
 //! a merge, a restart between them included.
 
 use std::future::Future;
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use queue::milestone::{Closed, Version, history, next_name, title};
+use testing::TestDir;
 use workshop::milestones::{
     As, Base, Bump, Epic, Forge, Kind, Milestone, Press, Pull, READ_MARGIN, Refused, Setup, Target,
     keep, press, view,
@@ -243,23 +243,12 @@ impl Forge for Fake {
     }
 }
 
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+fn dir(name: &str) -> TestDir {
+    TestDir::new(&format!("workshop-milestones-{name}"))
 }
 
-fn dir(name: &str) -> Dir {
-    let d = std::env::temp_dir().join(format!("workshop-milestones-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
-}
-
-fn store(d: &Dir) -> Store {
-    Store::open(&d.0.join("chat.db")).unwrap()
+fn store(d: &TestDir) -> Store {
+    Store::open(&d.path().join("chat.db")).unwrap()
 }
 
 fn setup(release: bool) -> Setup {

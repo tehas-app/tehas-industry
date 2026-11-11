@@ -3,13 +3,13 @@
 //!
 //! `open` and `stale` print one ask a line, its five fields (id, time,
 //! issue, question, options) a tab apart, so the workshop reads a row back
-//! whole. A tab is refused at `add` for that reason; a '|' is free, being
+//! whole: it asks `open --all`, since the default is the newest few, cut. A tab is refused at `add` for that reason; a '|' is free, being
 //! only the options' separator.
 
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::db::NOW;
-use super::{Settings, Stop, lines, num, rows};
+use super::{Bound, Settings, Stop, last_first, lines, more_line, num, rows};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Ask {
@@ -18,7 +18,7 @@ pub enum Ask {
         question: String,
         options: String,
     },
-    Open,
+    Open(Bound),
     Stale,
     Answer {
         id: i64,
@@ -48,7 +48,10 @@ pub fn parse(args: &[String]) -> Result<Ask, Stop> {
                 options: arg(3).into(),
             })
         }
-        "open" => Ok(Ask::Open),
+        "open" => match Bound::parse(&args[1..])? {
+            (b, rest) if rest.is_empty() => Ok(Ask::Open(b)),
+            _ => Err(Stop::usage()),
+        },
         "stale" => Ok(Ask::Stale),
         "answer" => {
             if args.len() < 3 {
@@ -80,15 +83,24 @@ pub fn run(db: &Connection, s: &Settings, ask: Ask) -> Result<String, Stop> {
             .map_err(Stop::sql)?;
             Ok(format!("{}\n", db.last_insert_rowid()))
         }
-        Ask::Open => open_rows(db, s, ""),
-        Ask::Stale => open_rows(
-            db,
-            s,
-            &format!(
-                "AND at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-{} hours')",
-                s.stale_hours
-            ),
-        ),
+        Ask::Open(bound) => {
+            let found = open_rows(db, s, "")?;
+            let order = last_first(found.len());
+            let (kept, left) = bound.apply(found, &order, &[3, 4]);
+            // An open ask holds its issue, so the issues left out are named:
+            // a pass must not requeue them, whatever it did not read.
+            let mut held: Vec<i64> = left.iter().filter_map(|r| r[2].parse().ok()).collect();
+            held.sort_unstable();
+            held.dedup();
+            let about = if held.is_empty() {
+                String::new()
+            } else {
+                let list: Vec<String> = held.iter().map(|n| format!("#{n}")).collect();
+                format!(", holding {}", list.join(" "))
+            };
+            Ok(lines(&kept, "\t") + &more_line(left.len(), "ask open", &about))
+        }
+        Ask::Stale => stale_rows(db, s).map(|found| lines(&found, "\t")),
         Ask::Answer { id, answer } => {
             let mine: Option<i64> = db
                 .query_row(
@@ -111,17 +123,45 @@ pub fn run(db: &Connection, s: &Settings, ask: Ask) -> Result<String, Stop> {
     }
 }
 
+/// The issues this factory's unanswered asks hold, every one, in the order
+/// `open --all` lists them.
+pub fn open_issues(db: &Connection, s: &Settings) -> Result<Vec<String>, Stop> {
+    Ok(open_rows(db, s, "")?
+        .into_iter()
+        .map(|mut r| r.swap_remove(2))
+        .collect())
+}
+
+/// The ids of the unanswered asks older than MW_STALE_HOURS, as `stale`
+/// lists them.
+pub fn stale_ids(db: &Connection, s: &Settings) -> Result<Vec<String>, Stop> {
+    Ok(stale_rows(db, s)?
+        .into_iter()
+        .map(|mut r| r.swap_remove(0))
+        .collect())
+}
+
+fn stale_rows(db: &Connection, s: &Settings) -> Result<Vec<Vec<String>>, Stop> {
+    open_rows(
+        db,
+        s,
+        &format!(
+            "AND at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-{} hours')",
+            s.stale_hours
+        ),
+    )
+}
+
 /// This factory's unanswered asks, with `more` added to the test.
-fn open_rows(db: &Connection, s: &Settings, more: &str) -> Result<String, Stop> {
-    let found = rows(
+fn open_rows(db: &Connection, s: &Settings, more: &str) -> Result<Vec<Vec<String>>, Stop> {
+    rows(
         db,
         &format!(
             "SELECT id, substr(at, 1, 16), issue, question, options
              FROM asks WHERE industry = ?1 AND factory = ?2 AND answer IS NULL {more} ORDER BY id"
         ),
         params![s.industry, s.factory],
-    )?;
-    Ok(lines(&found, "\t"))
+    )
 }
 
 #[cfg(test)]
@@ -154,5 +194,15 @@ mod tests {
         assert_eq!(parse(&v(&["answer", "3"])), Err(Stop::usage()));
         assert_eq!(parse(&v(&["answer", "x", "y"])).unwrap_err().code, 64);
         assert_eq!(parse(&v(&["nosuch"])), Err(Stop::usage()));
+        assert_eq!(
+            parse(&v(&["open", "--limit", "5"])),
+            Ok(Ask::Open(Bound::Newest(5)))
+        );
+        assert_eq!(
+            parse(&v(&["open", "--all", "--limit", "5"]))
+                .unwrap_err()
+                .code,
+            64
+        );
     }
 }

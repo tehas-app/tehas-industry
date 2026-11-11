@@ -1,5 +1,9 @@
 //! What the crates' tests share: the helper that writes a script and then
-//! runs it, and a scratch directory that removes itself.
+//! runs it, a scratch directory that removes itself, a free port, and a fake
+//! host that answers command lines and records them. With
+//! the `fakes` feature, the fake servers too: GitHub, a factory's MCP server
+//! and a plain server that answers each path what the test gives it. One of
+//! each, so a test of any crate stands GitHub in the same way.
 //!
 //! A test that writes an executable and runs it at once can fail with
 //! `ETXTBSY` (`Text file busy`). Cargo runs a crate's tests as threads of one
@@ -10,6 +14,14 @@
 //!
 //! Here the file is only ever open for writing inside the `install` child, so
 //! no fork of the test process can hold it.
+
+#[cfg(feature = "fakes")]
+pub mod fake_github;
+pub mod fake_host;
+#[cfg(feature = "fakes")]
+pub mod fake_http;
+#[cfg(feature = "fakes")]
+pub mod fake_mcp;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -69,6 +81,17 @@ impl Drop for TestDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// A port on 127.0.0.1 that was free a moment ago, for a program under test
+/// to listen on. Another process can take it before the program binds it, so
+/// a test that starts a server on it retries on a new port when the start
+/// fails.
+pub fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .expect("free_port: cannot bind 127.0.0.1:0")
+        .port()
 }
 
 /// `body` at `path`, mode 0755, ready to run.

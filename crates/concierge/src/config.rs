@@ -4,7 +4,6 @@
 //! here. Anything missing or malformed is refused (AGENTS rule 2).
 
 use std::collections::BTreeMap;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -152,26 +151,10 @@ fn host(origin: &str) -> &str {
 /// Whether a secret's file of mode `mode` and owner `uid` is one to use: nobody
 /// but its owner reads it, or it is root's and only its group reads it, which
 /// is how a service reads a key it cannot write.
-pub fn secret_mode_ok(mode: u32, uid: u32) -> bool {
-    mode & 0o077 == 0 || (uid == 0 && mode & 0o037 == 0)
-}
+pub use web_kit::group_mode_ok as secret_mode_ok;
 
 /// A secret from its file, which `secret_mode_ok` lets it use, and not empty:
 /// `concierge create` writes them root's and of mode 640, and the service
 /// reads them through its group. The error names the file, never what is in
 /// it.
-pub fn secret(path: &Path) -> Result<String, String> {
-    let at = path.display();
-    let meta = std::fs::metadata(path).map_err(|e| format!("{at}: {e}"))?;
-    if !secret_mode_ok(meta.permissions().mode(), meta.uid()) {
-        return Err(format!(
-            "{at}: a secret's file must be mode 600, or 640 and root's"
-        ));
-    }
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{at}: {e}"))?;
-    let value = text.trim();
-    if value.is_empty() {
-        return Err(format!("{at}: empty"));
-    }
-    Ok(value.to_owned())
-}
+pub use web_kit::group_secret as secret;

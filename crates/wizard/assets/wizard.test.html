@@ -367,12 +367,15 @@ async function run() {
   main.dataset.tickets = state === "handoff" ? location.origin : "";
   main.dataset.issue = "http://acme.test/host/ticket/{n}";
   document.body.prepend(main);
-  const script = document.createElement("script");
-  script.src = "wizard.js";
-  await new Promise((ok) => {
-    script.onload = ok;
-    document.body.append(script);
-  });
+  // The stream reader is the workshop's, which the ticket page shares.
+  for (const src of ["../../workshop/assets/kit.js", "../../workshop/assets/stream.js", "wizard.js"]) {
+    const script = document.createElement("script");
+    script.src = src;
+    await new Promise((ok) => {
+      script.onload = ok;
+      document.body.append(script);
+    });
+  }
   if (!drive[state]) problems.push("no such state");
   else await drive[state]();
   await tick(50);

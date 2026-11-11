@@ -4,18 +4,16 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::process;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
-use hyper::body::Incoming;
-use hyper::service::service_fn;
-use hyper::{Request, Response};
+use hyper::Request;
 use hyper_util::rt::TokioIo;
+use queue::ticket::Ticket;
 use serde_json::{Value, json};
+use testing::TestDir;
+use testing::fake_github::{self, Call, Fake};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::auth::{Auth, Oauth, Person, WizardAccess, challenge};
@@ -23,42 +21,22 @@ use workshop::pacer::Input;
 use workshop::pages::Known;
 use workshop::store::Store;
 use workshop::web::{App, Sink};
-use workshop::wizard_api::{SHAPED, may_close, reason_of};
+use workshop::wizard_api::{SHAPED, may_close, reason_of, walk_back};
 
 const FACTORY: &str = "acme-web";
 const REPO: &str = "acme/acme-web";
 const LANDING: &str = "industry.example.org";
 const KEY: &str = "wizard-key-not-real";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-const PERSON_TOKEN: &str = "gho_secret";
+const PERSON_TOKEN: &str = fake_github::USER_TOKEN;
 /// The App's key, for the JWT the token route mints with.
 const APP_KEY: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
-const SCOPED: &str = "ghs_scoped_read_only";
+const SCOPED: &str = fake_github::TOKEN;
 const SCOPED_EXPIRES: &str = "2099-01-01T00:00:00Z";
 /// A factory the workshop knows, whose dashboard does not show the wizard.
 const OFF: &str = "acme-api";
 
 // --- the fake GitHub ----------------------------------------------------------
-
-/// (method, path, authorization, body)
-type Call = (String, String, String, Value);
-type Calls = Arc<Mutex<Vec<Call>>>;
-
-struct Gh {
-    repo_status: u16,
-    repo: Value,
-    issue: Value,
-    timeline: Vec<Value>,
-    next: u64,
-    /// Issues the fake made, newest first.
-    created: Vec<Value>,
-    /// Hang up on the next POST of an issue instead of answering.
-    drop_post: bool,
-    /// ... after making the issue (GitHub made it, the client never heard).
-    create_on_drop: bool,
-    /// Make the issue, then answer 502.
-    fail_after_create: bool,
-}
 
 fn public_repo(triage: bool) -> Value {
     json!({"private": false, "has_issues": true, "archived": false,
@@ -76,197 +54,26 @@ fn labeled(name: &str) -> Value {
     json!({"event": "labeled", "label": {"name": name}})
 }
 
-struct Fake {
-    url: String,
-    state: Arc<Mutex<Gh>>,
-    /// (method, path, authorization, body)
-    calls: Calls,
-}
-
-impl Fake {
-    fn set(&self, f: impl FnOnce(&mut Gh)) {
-        f(&mut self.state.lock().unwrap());
-    }
-
-    fn calls(&self) -> Vec<Call> {
-        self.calls.lock().unwrap().clone()
-    }
-
-    /// The calls that write.
-    fn writes(&self) -> Vec<Call> {
-        self.calls()
-            .into_iter()
-            .filter(|(m, ..)| m != "GET")
-            .collect()
-    }
-}
-
-fn reply(status: u16, v: Value) -> Response<Full<Bytes>> {
-    Response::builder()
-        .status(status)
-        .body(Full::new(Bytes::from(v.to_string())))
-        .unwrap()
-}
-
+/// GitHub with a public repository the person cannot triage and issue #7 of
+/// theirs.
 fn fake() -> Fake {
-    let state = Arc::new(Mutex::new(Gh {
-        repo_status: 200,
-        repo: public_repo(false),
-        issue: issue("janit", &[]),
-        timeline: Vec::new(),
-        next: 41,
-        created: Vec::new(),
-        drop_post: false,
-        create_on_drop: false,
-        fail_after_create: false,
-    }));
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let (st, ca) = (Arc::clone(&state), Arc::clone(&calls));
-    std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        rt.block_on(async move {
-            let listener = tokio::net::TcpListener::from_std(listener).unwrap();
-            loop {
-                let (stream, _) = listener.accept().await.unwrap();
-                let (st, ca) = (Arc::clone(&st), Arc::clone(&ca));
-                tokio::spawn(async move {
-                    let service = service_fn(move |req: Request<Incoming>| {
-                        let (st, ca) = (Arc::clone(&st), Arc::clone(&ca));
-                        async move { github(&st, &ca, req).await }
-                    });
-                    let _ = hyper::server::conn::http1::Builder::new()
-                        .serve_connection(TokioIo::new(stream), service)
-                        .await;
-                });
-            }
-        });
+    let gh = fake_github::start(fake_github::Script::default());
+    gh.tracker(|g| {
+        g.repo = public_repo(false);
+        g.issue = issue("janit", &[]);
     });
-    Fake { url, state, calls }
+    gh
 }
 
-async fn github(
-    st: &Mutex<Gh>,
-    calls: &Mutex<Vec<Call>>,
-    req: Request<Incoming>,
-) -> Result<Response<Full<Bytes>>, std::io::Error> {
-    answer(st, calls, req)
-        .await
-        .ok_or_else(|| std::io::Error::other("the fake hung up"))
-}
-
-/// None hangs up on the client.
-async fn answer(
-    st: &Mutex<Gh>,
-    calls: &Mutex<Vec<Call>>,
-    req: Request<Incoming>,
-) -> Option<Response<Full<Bytes>>> {
-    let method = req.method().to_string();
-    let path = req.uri().path_and_query().unwrap().as_str().to_owned();
-    let auth = req
-        .headers()
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_owned();
-    let bytes = req.into_body().collect().await.unwrap().to_bytes();
-    let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    calls
-        .lock()
-        .unwrap()
-        .push((method.clone(), path.clone(), auth.clone(), body));
-    // The App's own calls, with its JWT: its installation on an owner, then
-    // a token of it.
-    if method == "GET" && path.ends_with("/installation") {
-        if !auth.starts_with("Bearer ey") {
-            return Some(reply(401, json!({"message": "Bad credentials"})));
-        }
-        return Some(reply(200, json!({"id": 2})));
-    }
-    if method == "POST" && path == "/app/installations/2/access_tokens" {
-        if !auth.starts_with("Bearer ey") {
-            return Some(reply(401, json!({"message": "Bad credentials"})));
-        }
-        return Some(reply(
-            201,
-            json!({"token": SCOPED, "expires_at": SCOPED_EXPIRES}),
-        ));
-    }
-    if auth != format!("Bearer {PERSON_TOKEN}") {
-        return Some(reply(401, json!({"message": "Bad credentials"})));
-    }
-    let mut g = st.lock().unwrap();
-    let base = format!("/repos/{REPO}");
-    let Some(rest) = path.strip_prefix(&base) else {
-        return Some(reply(404, json!({})));
-    };
-    let r = match (method.as_str(), rest) {
-        ("GET", "") => reply(g.repo_status, g.repo.clone()),
-        ("GET", "/issues/7") => reply(200, g.issue.clone()),
-        ("GET", r) if r.starts_with("/issues/7/timeline") => {
-            let items = if r.ends_with("page=1") {
-                g.timeline.clone()
-            } else {
-                Vec::new()
-            };
-            reply(200, Value::Array(items))
-        }
-        ("GET", r) if r.starts_with("/issues?") => reply(200, Value::Array(g.created.clone())),
-        ("POST", "/issues") => {
-            if g.fail_after_create {
-                g.next += 1;
-                let n = g.next;
-                let sent = calls.lock().unwrap().last().unwrap().3.clone();
-                g.created.insert(
-                    0,
-                    json!({"number": n, "html_url": format!("https://github.example/{REPO}/issues/{n}"),
-                           "title": sent["title"], "body": sent["body"],
-                           "created_at": stamp()}),
-                );
-                g.fail_after_create = false;
-                return Some(reply(502, json!({"message": "Bad Gateway"})));
-            }
-            if g.drop_post && !g.create_on_drop {
-                g.drop_post = false;
-                return None;
-            }
-            g.next += 1;
-            let n = g.next;
-            let url = format!("https://github.example/{REPO}/issues/{n}");
-            let sent = calls.lock().unwrap().last().unwrap().3.clone();
-            g.created.insert(
-                0,
-                json!({"number": n, "html_url": url, "title": sent["title"],
-                       "body": sent["body"], "user": {"login": "janit"},
-                       "created_at": stamp()}),
-            );
-            if g.drop_post {
-                g.drop_post = false;
-                return None;
-            }
-            reply(201, json!({"number": n, "html_url": url}))
-        }
-        ("POST", "/issues/7/comments") => reply(201, json!({"id": 1})),
-        ("PATCH", "/issues/7") => reply(200, json!({"number": 7})),
-        _ => reply(404, json!({})),
-    };
-    Some(r)
+/// The calls that write.
+fn writes(gh: &Fake) -> Vec<Call> {
+    gh.calls()
+        .into_iter()
+        .filter(|(m, ..)| m != "GET")
+        .collect()
 }
 
 // --- the workshop under test -----------------------------------------------------
-
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 #[derive(Default)]
 struct Quiet;
@@ -276,7 +83,7 @@ impl Sink for Quiet {
 }
 
 struct Rig {
-    _dir: Dir,
+    _dir: TestDir,
     addr: SocketAddr,
     gh: Fake,
     session: String,
@@ -292,15 +99,8 @@ fn now() -> i64 {
 }
 
 async fn rig() -> Rig {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "wizard-api-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    let dir = Dir(d.clone());
+    let dir = TestDir::new("wizard-api");
+    let d = dir.to_path_buf();
     let gh = fake();
     let store = Arc::new(Store::open(&d.join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(8);
@@ -544,7 +344,7 @@ async fn the_token_is_asked_read_only_for_the_one_repository() {
     assert_eq!(calls.len(), 1);
     let (method, path, auth, body) = &calls[0];
     assert_eq!(method, "POST");
-    assert_eq!(path, "/app/installations/2/access_tokens");
+    assert_eq!(path, "/app/installations/77/access_tokens");
     assert!(auth.starts_with("Bearer ey"), "the App's JWT: {auth}");
     assert_eq!(
         body,
@@ -573,11 +373,10 @@ async fn filing_twice_makes_one_issue() {
         first["url"],
         "https://github.example/acme/acme-web/issues/42"
     );
-    let posts =
-        r.gh.writes()
-            .into_iter()
-            .filter(|(_, p, ..)| p.ends_with("/issues"))
-            .count();
+    let posts = writes(&r.gh)
+        .into_iter()
+        .filter(|(_, p, ..)| p.ends_with("/issues"))
+        .count();
     assert_eq!(posts, 1);
     // Another draft is another issue.
     let (_, other) = r.file("draft-2").await;
@@ -588,7 +387,7 @@ async fn filing_twice_makes_one_issue() {
 async fn filing_writes_as_the_person() {
     let r = rig().await;
     r.file("d").await;
-    let w = r.gh.writes();
+    let w = writes(&r.gh);
     assert_eq!(w.len(), 1);
     let (method, path, auth, body) = &w[0];
     assert_eq!(
@@ -613,7 +412,7 @@ async fn filing_writes_as_the_person() {
 async fn filing_applies_no_label() {
     let r = rig().await;
     r.file("d").await;
-    let w = r.gh.writes();
+    let w = writes(&r.gh);
     assert_eq!(w.len(), 1, "{w:?}");
     let mut keys: Vec<&String> = w[0].3.as_object().unwrap().keys().collect();
     keys.sort();
@@ -642,7 +441,7 @@ async fn a_bad_draft_or_title_files_nothing() {
         )
         .await;
     assert_eq!(s, 404);
-    assert!(r.gh.writes().is_empty());
+    assert!(writes(&r.gh).is_empty());
 }
 
 // --- who ----------------------------------------------------------------------------
@@ -667,7 +466,7 @@ async fn who_says_what_the_person_may_do_and_keeps_it_five_minutes() {
 #[tokio::test]
 async fn who_on_a_private_repo_the_person_cannot_read_says_so() {
     let r = rig().await;
-    r.gh.set(|g| g.repo_status = 404);
+    r.gh.tracker(|g| g.repo_status = 404);
     let v = r.who("").await;
     assert_eq!(
         v,
@@ -675,13 +474,13 @@ async fn who_on_a_private_repo_the_person_cannot_read_says_so() {
     );
     let (s, _) = r.file("d").await;
     assert_eq!(s, 403);
-    assert!(r.gh.writes().is_empty());
+    assert!(writes(&r.gh).is_empty());
 }
 
 #[tokio::test]
 async fn who_names_a_private_repo_and_what_may_be_done_to_a_number() {
     let r = rig().await;
-    r.gh.set(|g| {
+    r.gh.tracker(|g| {
         g.repo = json!({"private": true, "has_issues": true, "permissions": {"pull": true}});
         g.issue = issue("janit", &["tehas:ready"]);
     });
@@ -692,7 +491,7 @@ async fn who_names_a_private_repo_and_what_may_be_done_to_a_number() {
         (v["may_withdraw"].clone(), v["may_change"].clone()),
         (json!(true), json!(true))
     );
-    r.gh.set(|g| g.issue = issue("janit", &["tehas:running"]));
+    r.gh.tracker(|g| g.issue = issue("janit", &["tehas:running"]));
     let v = r.who("&number=7").await;
     assert_eq!(
         (v["may_withdraw"].clone(), v["may_change"].clone()),
@@ -705,16 +504,16 @@ async fn who_names_a_private_repo_and_what_may_be_done_to_a_number() {
 #[tokio::test]
 async fn withdraw_while_planning_runs_is_409() {
     let r = rig().await;
-    r.gh.set(|g| g.issue = issue("janit", &["tehas:planning"]));
+    r.gh.tracker(|g| g.issue = issue("janit", &["tehas:planning"]));
     let (s, _) = r.withdraw().await;
     assert_eq!(s, 409);
-    assert!(r.gh.writes().is_empty());
+    assert!(writes(&r.gh).is_empty());
 }
 
 #[tokio::test]
 async fn withdraw_between_planning_turns_is_allowed() {
     let r = rig().await;
-    r.gh.set(|g| {
+    r.gh.tracker(|g| {
         g.issue = issue("janit", &["tehas:question"]);
         // Planning ran, and stopped on a question.
         g.timeline = vec![labeled("tehas:planning")];
@@ -726,7 +525,7 @@ async fn withdraw_between_planning_turns_is_allowed() {
 #[tokio::test]
 async fn a_held_ticket_may_be_withdrawn() {
     let r = rig().await;
-    r.gh.set(|g| {
+    r.gh.tracker(|g| {
         g.timeline = vec![json!({"event": "commented", "user": {"login": "janit"},
             "body": queue::ticket::hold_comment("janit", "later", &[])})];
     });
@@ -738,16 +537,16 @@ async fn a_held_ticket_may_be_withdrawn() {
 async fn withdraw_after_a_cycle_started_is_409() {
     let r = rig().await;
     // The cycle ran and the label is gone.
-    r.gh.set(|g| g.timeline = vec![labeled("tehas:running")]);
+    r.gh.tracker(|g| g.timeline = vec![labeled("tehas:running")]);
     assert_eq!(r.withdraw().await.0, 409);
     // A pull request links the issue.
-    r.gh.set(|g| {
+    r.gh.tracker(|g| {
         g.timeline = vec![json!({"event": "cross-referenced",
             "source": {"issue": {"number": 9, "pull_request": {"url": "x"}}}})];
     });
     assert_eq!(r.withdraw().await.0, 409);
     // A mention by an issue is not a pull request.
-    r.gh.set(|g| {
+    r.gh.tracker(|g| {
         g.timeline = vec![json!({"event": "cross-referenced",
             "source": {"issue": {"number": 9}}})];
     });
@@ -759,7 +558,7 @@ async fn withdraw_comments_then_closes_not_planned() {
     let r = rig().await;
     let (s, v) = r.withdraw().await;
     assert_eq!(s, 200, "{v}");
-    let w = r.gh.writes();
+    let w = writes(&r.gh);
     assert_eq!(w.len(), 2, "{w:?}");
     assert_eq!(
         (w[0].0.as_str(), w[0].1.as_str()),
@@ -782,7 +581,7 @@ async fn withdraw_comments_then_closes_not_planned() {
 #[tokio::test]
 async fn a_stranger_may_not_withdraw() {
     let r = rig().await;
-    r.gh.set(|g| g.issue = issue("someone-else", &[]));
+    r.gh.tracker(|g| g.issue = issue("someone-else", &[]));
     assert_eq!(r.withdraw().await.0, 403);
     assert_eq!(r.change().await.0, 403);
     let v = r.who("&number=7").await;
@@ -790,13 +589,13 @@ async fn a_stranger_may_not_withdraw() {
         (v["may_withdraw"].clone(), v["may_change"].clone()),
         (json!(false), json!(false))
     );
-    assert!(r.gh.writes().is_empty());
+    assert!(writes(&r.gh).is_empty());
 }
 
 #[tokio::test]
 async fn someone_github_lets_triage_may_withdraw_another_persons_ticket() {
     let r = rig().await;
-    r.gh.set(|g| {
+    r.gh.tracker(|g| {
         g.issue = issue("someone-else", &[]);
         g.repo = public_repo(true);
     });
@@ -806,7 +605,7 @@ async fn someone_github_lets_triage_may_withdraw_another_persons_ticket() {
 #[tokio::test]
 async fn a_closed_issue_is_409() {
     let r = rig().await;
-    r.gh.set(|g| g.issue["state"] = json!("closed"));
+    r.gh.tracker(|g| g.issue["state"] = json!("closed"));
     assert_eq!(r.withdraw().await.0, 409);
     assert_eq!(r.change().await.0, 409);
 }
@@ -817,10 +616,10 @@ async fn a_closed_issue_is_409() {
 async fn change_while_a_cycle_runs_is_409() {
     let r = rig().await;
     for label in ["tehas:running", "tehas:planning", "tehas:refreshing"] {
-        r.gh.set(|g| g.issue = issue("janit", &[label]));
+        r.gh.tracker(|g| g.issue = issue("janit", &[label]));
         assert_eq!(r.change().await.0, 409, "{label}");
     }
-    assert!(r.gh.writes().is_empty());
+    assert!(writes(&r.gh).is_empty());
 }
 
 #[tokio::test]
@@ -828,7 +627,7 @@ async fn change_edits_as_the_person_and_posts_no_comment() {
     let r = rig().await;
     let (s, v) = r.change().await;
     assert_eq!(s, 200, "{v}");
-    let w = r.gh.writes();
+    let w = writes(&r.gh);
     assert_eq!(w.len(), 1, "{w:?}");
     assert_eq!(w[0].0, "PATCH");
     assert_eq!(w[0].3["title"], "New title");
@@ -852,6 +651,83 @@ fn the_author_or_triage_may_close() {
     assert!(!may_close(false, false));
 }
 
+/// An open issue as the App's GraphQL read gives it, filed by janit.
+fn read_issue(labels: &[&str]) -> Value {
+    json!({
+        "state": "OPEN",
+        "author": {"login": "janit"},
+        "labels": {"nodes": labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()},
+        "timelineItems": {"nodes": []},
+        "closedByPullRequestsReferences": {"nodes": []},
+        "refs": {"nodes": []},
+    })
+}
+
+#[test]
+fn the_page_decides_withdraw_and_change_from_the_issue_it_read() {
+    let fresh = read_issue(&[]);
+    assert_eq!(
+        walk_back(&fresh, &Ticket::NotReady, "Janit", false),
+        (true, true)
+    );
+    // Not theirs and no triage: neither. Triage: both.
+    assert_eq!(
+        walk_back(&fresh, &Ticket::NotReady, "teammate", false),
+        (false, false)
+    );
+    assert_eq!(
+        walk_back(&fresh, &Ticket::NotReady, "teammate", true),
+        (true, true)
+    );
+    // A closed issue: neither.
+    let mut closed = fresh.clone();
+    closed["state"] = json!("CLOSED");
+    assert_eq!(
+        walk_back(&closed, &Ticket::Done, "janit", true),
+        (false, false)
+    );
+    // A turn that runs: neither.
+    assert_eq!(
+        walk_back(&fresh, &Ticket::Planning, "janit", false),
+        (false, false)
+    );
+    // An issue no read could be made of offers nothing.
+    assert_eq!(
+        walk_back(&json!({}), &Ticket::NotReady, "janit", false),
+        (false, false)
+    );
+}
+
+#[test]
+fn a_pull_request_or_a_past_cycle_stops_withdraw_but_not_change() {
+    let mut linked = read_issue(&[]);
+    linked["closedByPullRequestsReferences"]["nodes"] = json!([{"number": 9}]);
+    let mut named = read_issue(&[]);
+    named["refs"]["nodes"] = json!([{"__typename": "CrossReferencedEvent",
+                                     "source": {"__typename": "PullRequest"}}]);
+    let mut connected = read_issue(&[]);
+    connected["refs"]["nodes"] = json!([{"__typename": "ConnectedEvent"}]);
+    let mut ran = read_issue(&[]);
+    ran["timelineItems"]["nodes"] = json!([{"__typename": "LabeledEvent",
+        "createdAt": "2026-11-04T08:40:00Z", "actor": {"login": "tehas"},
+        "label": {"name": "tehas:running"}}]);
+    for issue in [linked, named, connected, ran] {
+        assert_eq!(
+            walk_back(&issue, &Ticket::Queued, "janit", false),
+            (false, true),
+            "{issue}"
+        );
+    }
+    // Another issue that names it is no pull request.
+    let mut mentioned = read_issue(&[]);
+    mentioned["refs"]["nodes"] = json!([{"__typename": "CrossReferencedEvent",
+                                         "source": {"__typename": "Issue"}}]);
+    assert_eq!(
+        walk_back(&mentioned, &Ticket::Queued, "janit", false),
+        (true, true)
+    );
+}
+
 #[test]
 fn a_reason_is_one_short_line() {
     assert_eq!(reason_of("  two\nlines\t here ").unwrap(), "two lines here");
@@ -872,14 +748,14 @@ async fn changing_to_the_same_text_writes_nothing() {
         .await;
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["changed"], false);
-    assert!(r.gh.writes().is_empty());
+    assert!(writes(&r.gh).is_empty());
     assert!(r.store.changes(FACTORY, 7).unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn a_press_whose_answer_was_lost_finds_its_issue_on_retry() {
     let r = rig().await;
-    r.gh.set(|g| {
+    r.gh.tracker(|g| {
         g.drop_post = true;
         g.create_on_drop = true;
     });
@@ -891,16 +767,15 @@ async fn a_press_whose_answer_was_lost_finds_its_issue_on_retry() {
     // Once recorded, a third press is answered without asking GitHub again.
     let (_, again) = r.file("d").await;
     assert_eq!(again, v);
-    let posts =
-        r.gh.writes()
-            .iter()
-            .filter(|(m, p, ..)| m == "POST" && p.ends_with("/issues"))
-            .count();
+    let posts = writes(&r.gh)
+        .iter()
+        .filter(|(m, p, ..)| m == "POST" && p.ends_with("/issues"))
+        .count();
     assert_eq!(posts, 1);
 }
 
 fn posts(r: &Rig) -> usize {
-    r.gh.writes()
+    writes(&r.gh)
         .iter()
         .filter(|(m, p, ..)| m == "POST" && p.ends_with("/issues"))
         .count()
@@ -909,7 +784,7 @@ fn posts(r: &Rig) -> usize {
 #[tokio::test]
 async fn a_young_lost_press_with_no_issue_found_is_409_and_files_nothing_more() {
     let r = rig().await;
-    r.gh.set(|g| g.drop_post = true);
+    r.gh.tracker(|g| g.drop_post = true);
     assert_eq!(r.file("d").await.0, 502);
     let (s, v) = r.file("d").await;
     assert_eq!(s, 409, "{v}");
@@ -969,32 +844,32 @@ async fn a_title_with_a_control_character_files_nothing() {
             .await;
         assert_eq!(s, 400, "{title:?}");
     }
-    assert!(r.gh.writes().is_empty());
+    assert!(writes(&r.gh).is_empty());
 }
 
 #[tokio::test]
 async fn a_withdraw_retried_after_its_close_failed_comments_once() {
     let r = rig().await;
     // The first try commented; its close did not reach GitHub.
-    r.gh.set(|g| {
+    r.gh.tracker(|g| {
         g.timeline = vec![json!({"event": "commented", "user": {"login": "janit"},
             "body": "Withdrawn by janit: filed twice"})];
     });
     let (s, v) = r.withdraw().await;
     assert_eq!(s, 200, "{v}");
-    let w = r.gh.writes();
+    let w = writes(&r.gh);
     assert_eq!(w.len(), 1, "{w:?}");
     assert_eq!(w[0].0, "PATCH");
     // Someone else's withdrawal comment does not count as this person's.
     let r = rig().await;
-    r.gh.set(|g| {
+    r.gh.tracker(|g| {
         g.timeline = vec![
             json!({"event": "commented", "user": {"login": "someone-else"},
             "body": "Withdrawn by janit: forged"}),
         ];
     });
     assert_eq!(r.withdraw().await.0, 200);
-    assert_eq!(r.gh.writes().len(), 2);
+    assert_eq!(writes(&r.gh).len(), 2);
 }
 
 #[tokio::test]
@@ -1045,23 +920,22 @@ async fn the_same_draft_id_from_another_person_gets_their_own_issue() {
 #[tokio::test]
 async fn a_502_after_the_issue_was_made_keeps_the_press_pending() {
     let r = rig().await;
-    r.gh.set(|g| g.fail_after_create = true);
+    r.gh.tracker(|g| g.fail_after_create = true);
     assert_eq!(r.file("d").await.0, 502);
     let (s, v) = r.file("d").await;
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["number"], 42);
-    let posts =
-        r.gh.writes()
-            .iter()
-            .filter(|(m, p, ..)| m == "POST" && p.ends_with("/issues"))
-            .count();
+    let posts = writes(&r.gh)
+        .iter()
+        .filter(|(m, p, ..)| m == "POST" && p.ends_with("/issues"))
+        .count();
     assert_eq!(posts, 1);
 }
 
 #[tokio::test]
 async fn an_older_issue_with_the_same_title_is_not_the_lost_press() {
     let r = rig().await;
-    r.gh.set(|g| {
+    r.gh.tracker(|g| {
         g.created = vec![
             json!({"number": 5, "html_url": "https://github.example/old",
             "title": "Show tokens per panel",
@@ -1073,11 +947,4 @@ async fn an_older_issue_with_the_same_title_is_not_the_lost_press() {
     assert_eq!(r.file("d").await.0, 502);
     let (s, v) = r.file("d").await;
     assert_eq!(s, 409, "{v}");
-}
-
-/// Now, as GitHub writes a time.
-fn stamp() -> String {
-    chrono::DateTime::from_timestamp(now(), 0)
-        .unwrap()
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }

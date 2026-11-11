@@ -6,14 +6,15 @@ use std::collections::BTreeMap;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
+
+mod common;
 
 use decision::Priority;
 use industry::backend::Output;
 use industry::create::{
     Boot, From, Ids, InstancePush, LEVEL_TOOLS, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED,
-    Setup, Sources, Step, boot_state, create, endpoint, factory_tokens, fetch_steps, forget_steps,
+    Setup, Sources, Step, boot_state, check_step, create, endpoint, factory_tokens, forget_steps,
     gateway_models, install_steps, instance_env, instance_on_machine, instance_push_steps,
     keep_steps, machine_extra_steps, machine_steps, memory_bytes, merge_tokens, panel_note,
     providers, release_files, release_steps, restore_steps, run_steps, slice_check, tokens,
@@ -32,16 +33,13 @@ TEHAS_BOT_LOGIN=tehas-app-bot[bot]\nTEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\
 const APP_ID: u64 = 5452597;
 /// A key made for these tests alone.
 const APP_KEY: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
-const APP_TOKEN: &str = "ghs_minted_installation_token";
+const APP_TOKEN: &str = common::MINTED;
 /// How industry asks GitHub for a token of the app's installation.
-const MINT: &str = "input: curl -fsS --max-time 30 -X POST -H @- -H Accept: application/vnd.github+json \
-                    https://api.github.com/app/installations/174742089/access_tokens";
+const MINT: &str = "POST /app/installations/174742089/access_tokens";
 /// How industry looks up the app's installation on the release repository's owner.
-const LOOKUP: &str = "input: curl -fsS --max-time 30 -X GET -H @- -H Accept: application/vnd.github+json \
-                      https://api.github.com/repos/";
+const LOOKUP: &str = "GET /repos/";
 /// How industry asks GitHub who the app is.
-const APP_LOGIN: &str = "input: curl -fsS --max-time 30 -X GET -H @- -H Accept: application/vnd.github+json \
-                         https://api.github.com/app";
+const APP_LOGIN: &str = "GET /app";
 const MODELS: &str = r#"{"providers":{"local":{"api":"openai-completions","baseUrl":"https://models.example/v1","apiKey":"$TEHAS_MODEL_KEY_LOCAL","models":[{"id":"small-model"}]}}}"#;
 
 /// Answers by the command line's start; anything else exits 0.
@@ -56,13 +54,12 @@ struct Fake {
     envs: RefCell<BTreeMap<String, Vec<(String, String)>>>,
     /// What each `input` call was given on stdin, by its line.
     inputs: RefCell<BTreeMap<String, String>>,
-    /// The fake GitHub publishes releases without an installer.
-    no_installer: std::cell::Cell<bool>,
     /// What each single-file push carried, by where it went on the machine.
     pushed: RefCell<BTreeMap<String, String>>,
     /// The machine's files by path, a directory as None: what the pushes
     /// and the factory user's file commands leave there.
     files: RefCell<BTreeMap<String, Option<String>>>,
+    github: common::GitHub,
 }
 
 impl Fake {
@@ -225,17 +222,6 @@ impl Fake {
             let path = args[3].strip_prefix("acme-web").unwrap_or(&args[3]);
             self.files.borrow_mut().insert(path.to_owned(), Some(text));
         }
-        // The download writes the release's files, as gh would.
-        if line.starts_with("gh release download") {
-            let dir = Path::new(args.last().unwrap());
-            std::fs::create_dir_all(dir)?;
-            for f in release_files(&args[2]) {
-                if self.no_installer.get() && f.starts_with("install") {
-                    continue;
-                }
-                std::fs::write(dir.join(f), "")?;
-            }
-        }
         let now: Vec<(String, Output)> = self
             .after
             .borrow()
@@ -310,6 +296,10 @@ impl Fake {
 }
 
 impl Runner for Fake {
+    fn github_api(&self) -> String {
+        self.github.url()
+    }
+
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         let line = format!("ask: {}", Fake::line(program, args));
         self.calls.borrow_mut().push(line.clone());
@@ -837,42 +827,30 @@ fn from_a_release_the_install_puts_files_in_place_then_runs_tehas_setup() {
 }
 
 #[test]
-fn the_release_is_downloaded_with_the_bots_token_in_the_environment_and_its_installer_checked() {
-    let steps = fetch_steps(
-        "tehas-app/tehas",
-        "v0.10.0",
+fn the_installer_is_checked_against_the_pinned_key() {
+    let step = check_step(
         Path::new("/tmp/x/tehas-release"),
         Path::new("/tmp/x/minisign.pub"),
-        Some(TOKEN),
     );
-    assert_eq!(steps[0].program, "gh");
+    assert_eq!(step.program, "minisign");
     assert_eq!(
-        args(&steps[0]),
-        "release download v0.10.0 -R tehas-app/tehas -p tehas-v0.10.0-linux-x86_64.tar.gz* \
-         -p install -p install.minisig -D /tmp/x/tehas-release"
-    );
-    assert_eq!(steps[0].env, [("GH_TOKEN".to_owned(), TOKEN.to_owned())]);
-    assert_eq!(steps[1].program, "minisign");
-    assert_eq!(
-        args(&steps[1]),
+        args(&step),
         "-q -V -p /tmp/x/minisign.pub -m /tmp/x/tehas-release/install \
          -x /tmp/x/tehas-release/install.minisig"
     );
-    assert!(steps[1].env.is_empty());
-    let without = fetch_steps(
-        "acme/tehas",
-        "v0.10.0",
-        Path::new("/d"),
-        Path::new("/k"),
-        None,
-    );
-    assert!(
-        without[0].env.is_empty(),
-        "gh's own login when there is no token"
-    );
-    assert!(
-        RELEASE_KEY.starts_with("untrusted comment: minisign public key FE1F47199BDF1A8A\n"),
-        "tehas's release key, by its fingerprint"
+    assert!(step.env.is_empty());
+}
+
+/// The key comes from the pull step, so a pull that brings another key fails
+/// here: a new signing key is a person's decision, never a side effect of
+/// moving the pinned tag.
+#[test]
+fn the_release_key_from_the_pull_step_is_pinned() {
+    assert_eq!(
+        RELEASE_KEY,
+        "untrusted comment: minisign public key FE1F47199BDF1A8A\n\
+         RWSKGt+bGUcf/pFFK6N3AH4IsoKXMavxd+h5Es5pIZiM9H87h949SG12\n",
+        "tehas's release key"
     );
 }
 
@@ -913,7 +891,8 @@ fn steps_already_done_are_skipped_and_the_first_failure_stops() {
 // --- The whole create -------------------------------------------------------
 
 struct Dirs {
-    root: PathBuf,
+    // Held so the directory lives as long as the paths in it.
+    _root: testing::TestDir,
     repo: PathBuf,
     secrets: PathBuf,
 }
@@ -925,13 +904,7 @@ fn own_layer() -> String {
 
 impl Dirs {
     fn new() -> Dirs {
-        static N: AtomicU32 = AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "industry-create-test-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = testing::TestDir::new("industry-create-test");
         let repo = root.join("repo");
         let secrets = root.join("secrets");
         let dir = repo.join("factories/acme-web");
@@ -946,7 +919,7 @@ impl Dirs {
         std::fs::write(&env, own_layer()).unwrap();
         std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
         Dirs {
-            root,
+            _root: root,
             repo,
             secrets,
         }
@@ -993,7 +966,7 @@ impl Dirs {
                 settings::Factory {
                     name: "acme-web".to_owned(),
                     dir: self.repo.join("factories/acme-web"),
-                    tag: "v0.26.0".to_owned(),
+                    tag: "v0.27.0".to_owned(),
                     pool: "main".to_owned(),
                     size: "small".to_owned(),
                     priority: Priority::Normal,
@@ -1028,12 +1001,6 @@ impl Dirs {
             patrol: None,
             engineer: None,
         }
-    }
-}
-
-impl Drop for Dirs {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
@@ -1073,7 +1040,7 @@ fn a_fresh_factory_is_cloned_made_and_installed() {
     let calls = fake.calls();
     assert!(
         calls[0]
-            .starts_with("git clone --quiet --branch v0.26.0 -- git@github.com:janit/tehas.git "),
+            .starts_with("git clone --quiet --branch v0.27.0 -- git@github.com:janit/tehas.git "),
         "{}",
         calls[0]
     );
@@ -1544,7 +1511,28 @@ fn a_factory_with_its_own_models_does_not_need_a_server_in_its_pool() {
 fn fresh_release_machine() -> Fake {
     let fake = fresh_machine();
     fake.answer("ask: incus exec acme-web -- sh -c test", 1, "");
+    publish(&fake, &release_files("v0.27.0"));
     fake
+}
+
+/// The release v0.27.0 of tehas-app/tehas on the fake GitHub, carrying
+/// `files`, each holding its own name.
+fn publish(fake: &Fake, files: &[String]) {
+    let files: Vec<(&str, &str)> = files.iter().map(|f| (f.as_str(), f.as_str())).collect();
+    fake.github.release("tehas-app/tehas", "v0.27.0", &files);
+}
+
+/// The requests for the release's files, which the API answers with a
+/// redirect to the storage.
+fn downloads(fake: &Fake) -> Vec<testing::fake_http::Seen> {
+    fake.github
+        .seen()
+        .into_iter()
+        .filter(|s| {
+            s.path
+                .starts_with("/repos/tehas-app/tehas/releases/assets/")
+        })
+        .collect()
 }
 
 fn run_create(fake: &Fake, d: &Dirs, s: &settings::Settings) -> Result<Vec<String>, String> {
@@ -1567,14 +1555,11 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
             .position(|c| c.starts_with(start))
             .unwrap_or_else(|| panic!("{start} not in {calls:#?}"))
     };
-    let download = find(
-        "gh release download v0.26.0 -R tehas-app/tehas -p tehas-v0.26.0-linux-x86_64.tar.gz* -p install -p install.minisig -D ",
-    );
     let check = find("minisign -q -V -p ");
     let launch = find("incus launch");
     let push = find("incus file push --recursive ");
     let install = find(&format!(
-        "incus exec acme-web -- sh {RELEASE_DIR}/install --version v0.26.0 --from {RELEASE_DIR} tehas"
+        "incus exec acme-web -- sh {RELEASE_DIR}/install --version v0.27.0 --from {RELEASE_DIR} tehas"
     ));
     let setup = calls
         .iter()
@@ -1587,8 +1572,17 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
         })
         .expect("tehas setup with the instance's values");
     assert!(
-        download < check && check < launch && launch < push && push < install && install < setup,
-        "download and check here, then the machine, then the release and the installer on it, then setup: {calls:#?}"
+        check < launch && launch < push && push < install && install < setup,
+        "check here, then the machine, then the release and the installer on it, then setup: {calls:#?}"
+    );
+    let download = said
+        .iter()
+        .position(|l| l == "download tehas v0.27.0 from tehas-app/tehas")
+        .expect("the download said");
+    assert!(
+        said.iter()
+            .position(|l| l == "check the installer's signature")
+            .is_some_and(|c| download < c)
     );
     assert!(
         calls[check].contains("/minisign.pub -m ")
@@ -1599,15 +1593,27 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
         "{}",
         calls[push]
     );
-    assert_eq!(
-        fake.envs.borrow()[&calls[download]],
-        [("GH_TOKEN".to_owned(), APP_TOKEN.to_owned())],
-        "the app's token reaches gh in its environment"
+    let got = downloads(&fake);
+    assert_eq!(got.len(), release_files("v0.27.0").len(), "every file once");
+    for s in &got {
+        assert_eq!(
+            s.header("authorization"),
+            Some(format!("Bearer {APP_TOKEN}").as_str()),
+            "the app's token goes to the API in a header"
+        );
+    }
+    assert!(
+        fake.github
+            .stored()
+            .iter()
+            .all(|s| s.header("authorization").is_none()),
+        "and never to the storage"
     );
     assert!(
         !calls.iter().any(|c| c.contains(TOKEN)),
         "never on a command line"
     );
+    assert!(!calls.iter().any(|c| c.starts_with("gh ")), "{calls:#?}");
     assert!(!calls.iter().any(|c| c.starts_with("git clone")));
     assert!(
         !calls.iter().any(|c| c.contains("bootstrap.sh")),
@@ -1638,7 +1644,7 @@ fn a_machine_already_at_the_tag_is_neither_downloaded_nor_installed_again() {
     assert!(!calls.iter().any(|c| c.contains("/install --version")));
     assert!(!calls.iter().any(|c| c.starts_with("incus launch")));
     assert!(
-        said.contains(&"tehas v0.26.0 is installed".to_owned()),
+        said.contains(&"tehas v0.27.0 is installed".to_owned()),
         "{said:?}"
     );
     assert!(
@@ -1662,8 +1668,13 @@ fn a_machine_already_at_the_tag_is_neither_downloaded_nor_installed_again() {
 #[test]
 fn a_release_without_an_installer_touches_no_machine() {
     let d = Dirs::new();
-    let fake = fresh_release_machine();
-    fake.no_installer.set(true);
+    let fake = fresh_machine();
+    fake.answer("ask: incus exec acme-web -- sh -c test", 1, "");
+    let without: Vec<String> = release_files("v0.27.0")
+        .into_iter()
+        .filter(|f| !f.starts_with("install"))
+        .collect();
+    publish(&fake, &without);
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
         e.contains("lacks install, install.minisig") && e.contains("v0.10.0"),
@@ -1914,7 +1925,7 @@ fn old_tehas() -> industry::create::OldTehas {
 }
 
 /// The lines `with_app_id` writes after the factory's own.
-const APP_LINES: &str = "# Set by industry for a tehas older than v0.26.0: dropped in the next release.\n\
+const APP_LINES: &str = "# Set by industry for a tehas older than v0.27.0: dropped in the next release.\n\
                          TEHAS_GITHUB_APP_INSTALLATION=174742089\n\
                          TEHAS_BOT_LOGIN=acme-industry[bot]\n\
                          # Set by industry: the app it acts as.\n\
@@ -1950,13 +1961,14 @@ fn create_writes_only_the_app_id() {
     // factory's repository and the app's login stay for an old-tag tehas
     // (dropped in the next release).
     assert!(env.contains(APP_LINES), "{env}");
+    let asked = fake.github.lines();
     assert!(
-        fake.calls()
+        asked
             .iter()
-            .any(|c| c.starts_with(&format!("{LOOKUP}acme/web/installation"))),
-        "the installation of the factory's repository is looked up"
+            .any(|c| c == &format!("{LOOKUP}acme/web/installation")),
+        "the installation of the factory's repository is looked up: {asked:#?}"
     );
-    assert!(fake.calls().iter().any(|c| c == APP_LOGIN));
+    assert!(asked.iter().any(|c| c == APP_LOGIN), "{asked:#?}");
     for gone in [
         "TEHAS_MILLWRIGHT_LOGIN",
         "GH_TOKEN",
@@ -2009,26 +2021,30 @@ fn a_factory_is_downloaded_with_a_minted_token_and_set_up_as_the_app() {
     let d = Dirs::new();
     let fake = fresh_release_machine();
     run_create(&fake, &d, &d.release()).unwrap();
+    let seen = fake.github.seen();
+    let mint = seen.iter().find(|s| s.line() == MINT).expect("a mint");
     assert!(
-        fake.inputs.borrow()[MINT].starts_with("Authorization: Bearer "),
-        "the app's JSON Web Token goes as a bearer on stdin"
+        mint.header("authorization")
+            .is_some_and(|a| a.starts_with("Bearer ")),
+        "the app's JSON Web Token goes as a bearer"
     );
     let calls = fake.calls();
+    let lookups = fake.github.lines();
     assert!(
-        calls
+        lookups
             .iter()
-            .any(|c| c.starts_with(&format!("{LOOKUP}tehas-app/tehas/installation"))),
-        "the installation is looked up on the release repository: {calls:#?}"
+            .any(|c| c == &format!("{LOOKUP}tehas-app/tehas/installation")),
+        "the installation is looked up on the release repository: {lookups:#?}"
     );
-    let download = calls
-        .iter()
-        .find(|c| c.starts_with("gh release download"))
-        .unwrap();
-    assert_eq!(
-        fake.envs.borrow()[download],
-        [("GH_TOKEN".to_owned(), APP_TOKEN.to_owned())],
-        "the app's token"
-    );
+    let got = downloads(&fake);
+    assert!(!got.is_empty());
+    for s in &got {
+        assert_eq!(
+            s.header("authorization"),
+            Some(format!("Bearer {APP_TOKEN}").as_str()),
+            "the app's token"
+        );
+    }
     assert!(
         !calls
             .iter()
@@ -2118,24 +2134,25 @@ fn a_user_token_stops_the_create_before_any_command() {
 #[test]
 fn a_tehas_older_than_the_minimum_is_refused_naming_both() {
     use industry::create::{MIN_TEHAS, check_min_tehas};
-    assert_eq!(MIN_TEHAS, "v0.26.0");
-    assert!(check_min_tehas("v0.26.0").is_ok());
-    assert!(check_min_tehas("v0.26.1").is_ok());
+    assert_eq!(MIN_TEHAS, "v0.27.0");
+    assert!(check_min_tehas("v0.27.0").is_ok());
+    assert!(check_min_tehas("v0.27.1").is_ok());
     assert!(check_min_tehas("v0.100.0").is_ok());
     assert!(check_min_tehas("v1.0.0").is_ok());
-    for old in ["v0.25.9", "v0.8.0", "v0.26.0-rc.1"] {
+    // v0.26.0 was released without the app work: it is older too.
+    for old in ["v0.26.0", "v0.26.9", "v0.8.0", "v0.27.0-rc.1"] {
         let e = check_min_tehas(old).unwrap_err();
-        assert!(e.contains(old) && e.contains("v0.26.0"), "{e}");
+        assert!(e.contains(old) && e.contains("v0.27.0"), "{e}");
     }
     // A branch of a checkout is no release; it is the owner's to place.
     assert!(check_min_tehas("main").is_ok());
 
     let d = Dirs::new();
     let mut s = d.release();
-    s.factories.get_mut("acme-web").unwrap().tag = "v0.25.9".to_owned();
+    s.factories.get_mut("acme-web").unwrap().tag = "v0.26.9".to_owned();
     let fake = fresh_release_machine();
     let e = run_create(&fake, &d, &s).unwrap_err();
-    assert!(e.contains("v0.25.9") && e.contains("v0.26.0"), "{e}");
+    assert!(e.contains("v0.26.9") && e.contains("v0.27.0"), "{e}");
     assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
 }
 
@@ -2143,10 +2160,13 @@ fn a_tehas_older_than_the_minimum_is_refused_naming_both() {
 fn a_mint_that_fails_touches_no_machine() {
     let d = Dirs::new();
     let fake = fresh_release_machine();
-    fake.answer(LOOKUP, 0, r#"{"id":174742089}"#);
-    fake.answer(MINT, 22, "");
+    fake.github
+        .set(MINT, 401, r#"{"message":"Bad credentials"}"#);
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
-    assert!(e.contains("installation 174742089"), "{e}");
+    assert!(
+        e.contains("installation on tehas-app/tehas") && e.contains("401"),
+        "{e}"
+    );
     assert!(
         !fake.calls().iter().any(|c| c.starts_with("incus")),
         "{:#?}",
@@ -2327,7 +2347,7 @@ fn create_switches_a_chat_factorys_mcp_server_on() {
         env.contains(&format!("TEHAS_MCP=1\nTEHAS_MCP_KEYS={MCP_KEY}\n")),
         "{env}"
     );
-    assert!(env.lines().all(|l| !l.starts_with("INDUSTRY_")), "{env}");
+    assert!(!env.lines().any(|l| l.starts_with("INDUSTRY_")), "{env}");
     assert!(
         !calls.iter().any(|c| c.contains(MCP_KEY)),
         "the key is in the tokens file, never a command line"
@@ -2477,7 +2497,7 @@ fn create_turns_the_server_on_for_a_concierge_factory() {
         )),
         "{env}"
     );
-    assert!(env.lines().all(|l| !l.starts_with("INDUSTRY_")), "{env}");
+    assert!(!env.lines().any(|l| l.starts_with("INDUSTRY_")), "{env}");
     assert!(!calls.iter().any(|c| c.contains(DASHBOARD_KEY)));
     assert!(calls.iter().any(|c| c.ends_with(RESTART)), "{calls:#?}");
 }
@@ -3190,64 +3210,78 @@ fn still_running(program: &str, arg: &str) -> usize {
         .unwrap_or(usize::MAX)
 }
 
-/// The lock the two never-answered questions take one at a time.
-///
-/// These tests run on threads of one process, and that process is the parent
-/// of every question they ask, so a count of the children cannot tell a
-/// question this test left behind from a question another test is still
-/// waiting the bound out for. Both tests here ask a `sleep 60`, both start at
-/// once and both wait [`ASK_BOUND`], so either probe saw the other's `sleep`
-/// and called it the child that had not been killed and reaped: a runner that
-/// killed and reaped everything still failed.
-///
-/// The count stays the whole one on purpose: a child left under this process
-/// is the leak, and only the whole count of it sees one. What the lock takes
-/// away is the other test's question, so an empty count says this test's
-/// question is gone.
-static UNANSWERED: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// A question that is never answered: `sleep` stands for a wedged `incus`,
-/// which prints nothing and does not exit on its own.
-#[test]
-fn a_question_that_never_answers_times_out_within_the_bound() {
-    let _alone = UNANSWERED.lock().unwrap_or_else(|e| e.into_inner());
+/// What `ask` gave, and how long it took to give it.
+fn timed(ask: impl FnOnce() -> io::Result<Output>) -> (io::Result<Output>, Duration) {
     let began = Instant::now();
-    let e = industry::create::System
-        .ask("sleep", &["60".to_owned()])
-        .unwrap_err();
-    let spent = began.elapsed();
-    assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e}");
-    assert!(e.to_string().contains("sleep: no answer in"), "{e}");
-    assert!(spent >= ASK_BOUND, "it gave up before the bound: {spent:?}");
-    assert!(spent < ASK_SLOP, "it waited {spent:?}, not {ASK_BOUND:?}");
-    assert_eq!(
-        still_running("sleep", "60"),
-        0,
-        "the child was left running"
-    );
+    let answer = ask();
+    (answer, began.elapsed())
 }
 
-/// The same through `ask_env`, which is how a question of a machine reaches
-/// the runner: with an environment, and a program that never answers.
+/// Every question without a bound of its own waits [`ASK_BOUND`], no longer,
+/// and leaves nothing behind: `ask`, `ask_env` (how a question of a machine
+/// reaches the runner, with an environment) and `input`. `sleep` stands for a
+/// wedged `incus`, which prints nothing and does not exit on its own; it ends
+/// on a timer only past the bound, so the bound is what tells an answer from
+/// none, and the bound is what this asserts, on the clock.
+///
+/// The input is more than a pipe holds, to a child that reads none of it:
+/// `tee` of the SSH rules into a wedged `incus exec`, a preseed to a daemon
+/// that never came up. `write_all` comes back only when the child has taken
+/// the last byte, so a write done on the thread that waits parks there until
+/// the child ends of its own accord, and the deadline is never looked at. Past
+/// a pipe is what makes the write block at all.
+///
+/// The three wait the one bound out at once, so the file pays for it once.
+/// This process is the parent of every question its tests ask, so each
+/// question here sleeps a length no other test asks for: the count of a child
+/// left running then sees only its own, and a test still waiting out another
+/// question cannot fail this one.
 #[test]
-fn a_question_with_an_environment_that_never_answers_times_out_too() {
-    let _alone = UNANSWERED.lock().unwrap_or_else(|e| e.into_inner());
-    let began = Instant::now();
-    let e = industry::create::System
-        .ask_env(
-            "sleep",
-            &["60".to_owned()],
-            &[(ANSWER.0.to_owned(), ANSWER.1.to_owned())],
-        )
-        .unwrap_err();
-    assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e}");
-    assert!(e.to_string().contains("sleep: no answer in"), "{e}");
-    assert!(began.elapsed() < ASK_SLOP, "{:?}", began.elapsed());
-    assert_eq!(
-        still_running("sleep", "60"),
-        0,
-        "the child was left running"
-    );
+fn a_question_that_never_answers_times_out_within_the_bound() {
+    let payload = vec![b'x'; 2 * 1024 * 1024 + 7];
+    let env = [(ANSWER.0.to_owned(), ANSWER.1.to_owned())];
+    std::thread::scope(|s| {
+        let waits = [
+            (
+                "ask",
+                "61",
+                s.spawn(|| timed(|| industry::create::System.ask("sleep", &line(&["61"])))),
+            ),
+            (
+                "ask_env",
+                "62",
+                s.spawn(|| {
+                    timed(|| industry::create::System.ask_env("sleep", &line(&["62"]), &env))
+                }),
+            ),
+            (
+                "input",
+                "63",
+                s.spawn(|| {
+                    timed(|| industry::create::System.input("sleep", &line(&["63"]), &payload))
+                }),
+            ),
+        ];
+        for (how, arg, wait) in waits {
+            let (answer, spent) = wait.join().unwrap();
+            let e = answer.unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{how}: {e}");
+            assert!(e.to_string().contains("sleep: no answer in"), "{how}: {e}");
+            assert!(
+                spent >= ASK_BOUND,
+                "{how} gave up before the bound: {spent:?}"
+            );
+            assert!(
+                spent < ASK_SLOP,
+                "{how} waited {spent:?}, not {ASK_BOUND:?}"
+            );
+            assert_eq!(
+                still_running("sleep", arg),
+                0,
+                "{how}: the child was left running"
+            );
+        }
+    });
 }
 
 #[test]
@@ -3283,43 +3317,15 @@ fn a_question_of_the_real_runner_is_still_answered() {
     assert_eq!(out.stderr, "no good");
 }
 
-/// A question given more of its standard input than a pipe holds, to a child
-/// that reads none of it: `tee` of the SSH rules into a wedged `incus exec`,
-/// a preseed to a daemon that never came up.
-///
-/// `write_all` comes back only when the child has taken the last byte, so a
-/// write done on the thread that waits parks there until the child ends of its
-/// own accord — the deadline is looked at only in the loop below the write, and
-/// the thread never reaches it. `sleep 60` ends on a timer, so the question
-/// would come back in a minute rather than never: the bound is what tells the
-/// two apart, and the bound is what this asserts, on the clock. Past a pipe
-/// is what makes the write block at all, so a payload that fits in one would
-/// pass the test without the write ever being waited for.
-#[test]
-fn a_question_given_more_than_a_pipe_holds_and_no_answer_times_out_too() {
-    let _alone = UNANSWERED.lock().unwrap_or_else(|e| e.into_inner());
-    let payload = vec![b'x'; 2 * 1024 * 1024 + 7];
-    let began = Instant::now();
-    let e = industry::create::System
-        .input("sleep", &line(&["60"]), &payload)
-        .unwrap_err();
-    let spent = began.elapsed();
-    assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e}");
-    assert!(e.to_string().contains("sleep: no answer in"), "{e}");
-    assert!(spent >= ASK_BOUND, "it gave up before the bound: {spent:?}");
-    assert!(spent < ASK_SLOP, "it waited {spent:?}, not {ASK_BOUND:?}");
-}
-
 /// `input_within` waits its own bound, not [`ASK_BOUND`]: a shorter one ends
 /// the command sooner, and a longer one lets it run past the bound on a
 /// question. The warehouse post is the command that needs the longer one.
 #[test]
 fn input_within_waits_its_own_bound() {
-    let alone = UNANSWERED.lock().unwrap_or_else(|e| e.into_inner());
     let short = Duration::from_secs(1);
     let began = Instant::now();
     let e = industry::create::System
-        .input_within("sleep", &line(&["60"]), b"", short)
+        .input_within("sleep", &line(&["65"]), b"", short)
         .unwrap_err();
     let spent = began.elapsed();
     assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e}");
@@ -3327,13 +3333,10 @@ fn input_within_waits_its_own_bound() {
     assert!(spent >= short, "it gave up before the bound: {spent:?}");
     assert!(spent < ASK_BOUND, "it waited {spent:?}, not {short:?}");
     assert_eq!(
-        still_running("sleep", "60"),
+        still_running("sleep", "65"),
         0,
         "the child was left running"
     );
-    // The rest runs no `sleep 60`, so the other never-answered tests need
-    // not wait for it.
-    drop(alone);
 
     let past = ASK_BOUND + Duration::from_secs(2);
     let began = Instant::now();
@@ -3366,25 +3369,6 @@ fn a_question_given_more_than_a_pipe_holds_is_still_answered() {
         .unwrap();
     assert_eq!(out.status, Some(0));
     assert_eq!(String::from_utf8_lossy(&out.stdout), want);
-}
-
-/// Nothing of a question given more than a pipe holds outlives it: the child
-/// is killed and reaped at the bound. The child is the leak that matters — a
-/// `tee` into a wedged `incus exec` keeps the Incus call alive with it — and
-/// it is counted apart from the runner, which is what is under test here.
-#[test]
-fn nothing_of_a_question_given_more_than_a_pipe_holds_survives_it() {
-    let _alone = UNANSWERED.lock().unwrap_or_else(|e| e.into_inner());
-    let payload = vec![b'x'; 2 * 1024 * 1024 + 7];
-    let e = industry::create::System
-        .input("sleep", &line(&["60"]), &payload)
-        .unwrap_err();
-    assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e}");
-    assert_eq!(
-        still_running("sleep", "60"),
-        0,
-        "the child of the question was left running"
-    );
 }
 
 /// A child that ends without taking what it was given still gives its own
@@ -3648,35 +3632,18 @@ fn a_create_over_a_release_at_its_pins_does_not_bootstrap() {
 // --- Industry's version in the factory's tokens ------------------------------
 
 #[test]
-fn a_factory_on_a_tehas_that_reads_it_is_given_industrys_version() {
-    use industry::create::{reads_industry_version, with_industry_version};
-    for tag in ["v0.25.0", "v0.25.1", "v1.0.0"] {
-        assert!(reads_industry_version(tag), "{tag}");
-        assert_eq!(
-            with_industry_version("GH_TOKEN=gh\nTEHAS_INDUSTRY_VERSION=v0.0.1\n", tag, "0.9.4"),
-            "GH_TOKEN=gh\n# Set by industry: the industry that runs this factory.\n\
-             TEHAS_INDUSTRY_VERSION=v0.9.4\n",
-            "industry's line alone, whatever the secrets set"
-        );
-    }
-}
-
-#[test]
-fn a_factory_on_an_older_or_untagged_tehas_is_not_given_the_name() {
-    use industry::create::{reads_industry_version, with_industry_version};
-    for tag in ["v0.24.7", "v0.25.0-rc.1", "v0.8.0", "main", "feature/x"] {
-        assert!(!reads_industry_version(tag), "{tag}");
-        assert_eq!(
-            with_industry_version("GH_TOKEN=gh\nTEHAS_INDUSTRY_VERSION=v0.0.1\n", tag, "0.9.4"),
-            "GH_TOKEN=gh\n",
-            "{tag}: a tehas that does not read the name is not given it"
-        );
-    }
+fn a_factory_is_given_industrys_version_whatever_the_secrets_set() {
+    use industry::create::with_industry_version;
+    assert_eq!(
+        with_industry_version("GH_TOKEN=gh\nTEHAS_INDUSTRY_VERSION=v0.0.1\n", "0.9.4"),
+        "GH_TOKEN=gh\n# Set by industry: the industry that runs this factory.\n\
+         TEHAS_INDUSTRY_VERSION=v0.9.4\n",
+        "industry's line alone"
+    );
 }
 
 #[test]
 fn create_hands_the_factory_industrys_version() {
-    // Every tehas industry creates a factory with reads the name.
     let d = Dirs::new();
     let fake = fresh_release_machine();
     run_create(&fake, &d, &d.release()).unwrap();

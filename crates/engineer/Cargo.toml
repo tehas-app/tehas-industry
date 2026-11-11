@@ -12,14 +12,12 @@ name = "industry-engineer"
 path = "src/main.rs"
 
 [dependencies]
-bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+factory-api = { path = "../factory-api" }
 github-app = { path = "../github-app" }
-http-body-util = "0.1"
-hyper = { version = "1", features = ["client", "http1"] }
-hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12", "webpki-tokio"] }
-hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+github-client = { path = "../github-client" }
 mcp = { path = "../mcp" }
+model-client = { path = "../model-client" }
 queue = { path = "../queue" }
 rubrics = { path = "../rubrics" }
 rusqlite = { version = "0.41", features = ["bundled"] }
@@ -27,17 +25,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 settings = { path = "../settings" }
 tokio = { version = "1", features = ["macros", "rt", "time"] }
-# The App's GitHub client and the secret files, as the workshop reads them.
-workshop = { path = "../workshop" }
+web-kit = { path = "../web-kit" }
 
 [dev-dependencies]
-# The fakes of GitHub and of a factory's MCP server, shared with the
-# workshop's and the MCP client's tests.
-base64 = "0.22"
-hyper = { version = "1", features = ["http1", "server"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
-testing = { path = "../testing" }
-tokio = { version = "1", features = ["macros", "net", "rt", "time"] }
+testing = { path = "../testing", features = ["fakes"] }
+tokio = { version = "1", features = ["macros", "rt", "time"] }
 
 [lints]
 workspace = true

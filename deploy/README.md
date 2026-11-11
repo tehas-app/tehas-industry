@@ -104,8 +104,7 @@ factory's own pages and `/mcp` on that name stay as they were. A factory only
 under `[concierge]` gets no `/host/*`.
 
 The host bridge is for the tailnet names only. A proxy that publishes a
-dashboard under a public name, `front` or one an operator runs, must keep
-pointing at the factory's port 8080 and never at its tailnet name. On 8080
+dashboard under a public name must keep pointing at the factory's port 8080 and never at its tailnet name. On 8080
 tehas answers 404 under `/host/`, so a public page links its tickets to
 GitHub and no ticket page is put in front of the internet.
 
@@ -517,7 +516,7 @@ Workflows, Administration, organisation permissions and events are off, and so
 is "Request user authorization (OAuth) during installation". Sign-in uses the
 client ID and secret, with the callback URLs given under the workshop below.
 
-A factory needs tehas v0.26.0 or later, whose `tehas setup` takes the app's ID
+A factory needs tehas v0.27.0 or later, whose `tehas setup` takes the app's ID
 and key and finds the rest itself. `factory create` hands them over, and
 `create` and `upgrade` stop with 78 on an older tag. The batch millwright skips
 a factory on an older tag with one line naming it and its tag: there its
@@ -553,7 +552,7 @@ refusals.
 For this release only, `factory create` and `factory upgrade` still write
 `TEHAS_GITHUB_APP_INSTALLATION` and `TEHAS_BOT_LOGIN` (looked up) beside
 `TEHAS_GITHUB_APP_ID` in the factory's own copy of `instance.env`, so a
-factory's older tehas can run `tehas update` to the new tag. tehas v0.26.0
+factory's older tehas can run `tehas update` to the new tag. tehas v0.27.0
 ignores them with a warning. Millwright's unit also still loads each of its
 factories' layers, which the previous release's upgrade check expects. Both
 are dropped in the next release.
@@ -565,7 +564,7 @@ are dropped in the next release.
    it runs hands the workshop that ID beside the key, so the workshop starts
    and keeps its settings clone pulled before the settings change. Until step
    4, factories keep running on their tehas, and the batch millwright skips
-   each factory still on a tehas older than v0.26.0 with one line.
+   each factory still on a tehas older than v0.27.0 with one line.
 2. Run `sudo industry github setup --existing --app-id <id> --app-key-file
    <pem>` with the app the factories use today. It stores the key. If the
    workshop signs users in, open the app's settings page on GitHub, generate a
@@ -575,7 +574,7 @@ are dropped in the next release.
    the names listed above from `industry.toml` and from each
    `factories/*/instance.env`.
 4. After the merge reaches the host (`sudo systemctl start industry-pull`),
-   move each factory to tehas v0.26.0 or later with `sudo industry factory
+   move each factory to tehas v0.27.0 or later with `sudo industry factory
    upgrade <project>`, which drains it and waits for running cycles to end,
    or recreate it with `sudo industry factory create <project>` once
    `industry status` shows none running. Then run `sudo industry workshop
@@ -1188,7 +1187,7 @@ person from the settings and restarting the gateway ends their key.
 
 With `[wizard]` and `[workshop] wizard = true` (or a factory's own
 `[workshop] wizard` in its `factory.toml`), each factory's dashboard gets a
-"New ticket" panel that opens the ticket wizard (spec
+"New ticket" item in its menu that opens the ticket wizard (spec
 `docs/specs/2026-11-06-ticket-wizard.md`). It needs `[workshop]` with `url`,
 the landing site the wizard signs people in through.
 
@@ -1221,10 +1220,11 @@ with millwright's layer, makes the container `wizard`:
 
 The workshop reads which factories the wizard is on for when it starts.
 `wizard create` asks the running workshop (`GET /wizard/serves`, with the
-wizard's key) and sets a factory's panel only where it is served. It does not
-restart the workshop, as a restart signs everyone out. A factory turned on
-since the workshop started is named ("the workshop does not serve the wizard
-for <factory> yet"), keeps no panel, and the run exits 1. Then restart the
+wizard's key). Only a factory it serves gets "New ticket": the workshop puts
+it in the menu through the host bridge. `wizard create` does not restart the
+workshop, as a restart signs everyone out. A factory turned on since the
+workshop started is named ("the workshop does not serve the wizard for
+<factory> yet"), has no "New ticket", and the run exits 1. Then restart the
 workshop, when a sign-out suits people:
 
 ```
@@ -1232,19 +1232,15 @@ sudo incus exec workshop -- systemctl restart industry-workshop.service
 sudo industry wizard create
 ```
 
-Then, on every run and as each factory's user, `tehas panel set ticket
---label "New ticket" --url <[wizard] url>/f/<factory>` where the wizard is on,
-and `tehas panel clear ticket` where it is off. A factory whose tehas has no
-`panels` is named and skipped. A run whose wizard does not come up (the
-restart, its answer or its sandbox fails) clears every ticket panel before it
-stops, so none points at a stopped wizard. A factory that cannot be asked,
-or whose panel tehas refuses, is named, and the run exits 1 once the others
-are done. With the
-wizard off for every factory, every panel is cleared first. Then a running
-container's unit is turned off and its record of what was applied is
-removed, so turning the wizard on again starts it. A container that is
-stopped or gone is left as it is. A factory made again or adopted has lost
-its panel: `wizard create` sets it again.
+`wizard create` runs nothing as a factory's user: the link to the wizard is
+the host bridge's, not a `tehas panel`. With the wizard off for every
+factory, a running container's unit is turned off and its record of what was
+applied is removed, so turning the wizard on again starts it. A container
+that is stopped or gone is left as it is.
+
+A host that ran `wizard create` before v0.20.0 set a `ticket` panel on each
+factory. Every `wizard create` from v0.20.0 on cleared it. If one is left,
+clear it as the factory's user with `tehas panel clear ticket`.
 
 The wizard never holds the App's key. It reads repositories with
 short-lived tokens that the workshop mints for it, one factory's repository
