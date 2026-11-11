@@ -92,15 +92,15 @@ const USAGE: &str = "usage: industry-millwright factory <verb> [args]
            failing, pending, none (no check on the head) or unreadable (the
            read failed or was cut short), never a pass it did not read.
   titles   with the output of `tehas api --json` on standard input, keeps
-           the title rule of the factory's pull requests through REST, unless
-           the factory lists pr-title, one a line:
+           the title rule of the factory's pull requests through REST, and
+           takes HALT: off one GitHub calls clean whose last review by the
+           login came after its head and left nothing above MEDIUM, one a line:
              titled #<pr> <title>     written
              failed #<pr> <why>       not written; the rest go on
              left #<pr> <why>         the state was not read, the title stays
-             differs #<pr> <title>    the factory keeps it, and has not yet
-  exit: 0 read, 2 GitHub could not be read, 3 (titles) the features could not
-        be read so no title was written, 64 bad argument, 78 the login is not
-        one
+  exit: 0 read, 2 GitHub could not be read, 3 (titles) tehas api could not
+        be read or is of another repository so no title was written, 64 bad
+        argument, 78 the login is not one
   stale    the stopped or questioned issues with no open pull request, and the
            factory's pull requests, that nobody but the --ignore logins has
            touched for H hours (1 to 720), oldest first, one a line:
@@ -717,17 +717,14 @@ fn titles_verb(f: &Factory, stdin: Option<String>) -> ExitCode {
         }
         None => std::io::stdin().read_to_string(&mut api),
     };
-    let keeper = match read
+    if let Err(why) = read
         .map_err(|e| e.to_string())
-        .and_then(|_| pulls::keeper(&api, &f.repo))
+        .and_then(|_| pulls::api_of(&api, &f.repo))
     {
-        Ok(k) => k,
-        Err(why) => {
-            eprintln!("industry-millwright: no title written: {why}");
-            return ExitCode::from(3);
-        }
-    };
-    match pulls::keep(&Gh::ambient(), &f.repo, &f.login, keeper) {
+        eprintln!("industry-millwright: no title written: {why}");
+        return ExitCode::from(3);
+    }
+    match pulls::keep(&Gh::ambient(), &f.repo, &f.login) {
         Ok(lines) => {
             for line in lines {
                 println!("{line}");

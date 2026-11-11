@@ -110,14 +110,12 @@ pub const USAGE: &str = "usage: MW_FACTORY=<name> scripts/factory <verb> [args]
                        with - for what GitHub does not say.
                        exit 0 read, 2 GitHub not read, 78 a setting
   titles               the title prefixes of its pull requests, by the rule
-                       in the adapter's README, written only when the
-                       factory does not keep them itself:
+                       in the adapter's README:
                          titled #<pr> <title>    written
                          failed #<pr> <why>      not written
                          left #<pr> <why>        state not read, title stays
-                         differs #<pr> <title>   the factory's to write
-                       exit 0 read, 2 GitHub not read, 3 the factory's
-                       features not read, so nothing written, 78 a setting
+                       exit 0 read, 2 GitHub not read, 3 tehas api not
+                       read, so nothing written, 78 a setting
   stale                the stopped or questioned issues with no open pull
                        request, and the factory's pull requests, that
                        nobody but MW_MILLWRIGHT_LOGIN has touched for

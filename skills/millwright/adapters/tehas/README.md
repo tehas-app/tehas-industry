@@ -126,7 +126,7 @@ when the server refuses a request.
 | `stuck` | unchanged: `industry-millwright` reads only GitHub |
 | `stale` | unchanged: `industry-millwright` reads only GitHub |
 | `merges` | unchanged: `industry-millwright` reads only GitHub, so it answers in the chat where a factory file read would exit 69 |
-| `titles` | reads `tehas api` through industry's gate, `ssh $MW_GATE factory api <project>`, with no tool on the server; without an answer it writes no title, exit 3. A `differs` line is evidence only where the factory does not keep its own prefixes; where it does, the poll mends it. While a pull request that changes the title rule is open, read and write no title |
+| `titles` | reads `tehas api` through industry's gate, `ssh $MW_GATE factory api <project>`, with no tool on the server; without an answer, or with one of another repository, it writes no title, exit 3. While a pull request that changes the title rule is open, read and write no title |
 
 The server does not say how many slots are free. The sweep's `free` is 0
 while the factory is paused, stale or without a usable limit, or while a
@@ -430,6 +430,14 @@ none:
 - no prefix otherwise. That is what ok to merge looks like, and a person
   clearing the label clears the prefix.
 
+A pull request that would be `HALT: ` has no prefix when it is proven fine to
+merge, though the label stays: GitHub calls it clean (no draft, mergeable,
+merge state `clean`), and the last review the factory's login left on it (the
+comment with the `pi-rukas:lens-residuals` marker) came at or after the head
+commit and lists no finding above `MEDIUM`. A severity not known blocks, and
+so does a full page of 100 comments, which may hide a later review. A read
+that fails here is a `left` line and the title stays.
+
 `HALT: ` was `STUCK: ` before; an old `STUCK: ` is taken off like the others.
 
 It holds only for the factory's own pull requests: head `feature/issue-<n>-*`,
@@ -437,13 +445,11 @@ author `MW_FACTORY_LOGIN`, closing issue `<n>`. A person's is never touched.
 A cycle's pull request that does not close the issue its branch names is a
 `left` line: its state is not known, so its title stays.
 
-A factory whose `tehas api` lists the feature `pr-title` keeps the prefixes
-itself. `factory titles` then writes nothing and only says where a title
-differs (`differs`), which a poll will mend. Such a factory also takes `HALT: `
-off a pull request it has proven fine to merge, on more than the labels show,
-so a title with no prefix is never a `differs` line. Without the feature the verb keeps
-them by the same rule, so the two never fight over a title. When the features
-cannot be read it writes nothing.
+Industry writes the prefixes on every factory it hosts. A factory whose
+`tehas api` lists the feature `pr-title` writes them too, by the same rule and
+the same proof, so the two agree; the factory's copy goes in a later tehas
+release. When `tehas api` cannot be read, or is of another repository, the verb
+writes nothing.
 
 The verb writes through REST, `PATCH repos/<repo>/pulls/<n>`, not `gh pr edit`,
 which asks a GraphQL question a bot's token may not answer (#120). It writes
