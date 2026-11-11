@@ -2,7 +2,8 @@
 # the name lint, rustfmt, clippy and the workspace's tests. release.yml runs
 # it again before it builds a release. The one secret it may use is
 # GENERIC_NAMES, the private list of names for scripts/check-generic.sh;
-# a run without it checks addresses only and says so.
+# a run without it checks addresses only and says so. The tests open the
+# *.test.html pages in a headless Chrome, which a step here installs.
 #
 # The org is on GitHub Free, so a private repository cannot require this
 # check: a red run warns, it does not block a merge.
@@ -48,6 +49,34 @@ jobs:
           dir=$HOME/.cache/tehas-industry-target/$RUNNER_NAME
           mkdir -p "$dir"
           echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
+      - name: the headless browser the page tests run in
+        env:
+          # A new version: one from Chrome for Testing's known-good list, and
+          # the sha256 of its chrome-headless-shell-linux64.zip.
+          BROWSER_VERSION: 157.0.8103.50
+          BROWSER_SHA256: 7bf0d41e424efd1d6281c4162993ab9dc5de92fac213c211614905a71c057d0f
+        run: |
+          # Kept between runs, like the cargo build: the archive is 128 MB.
+          dir=$HOME/.cache/tehas-industry-browser/$BROWSER_VERSION
+          bin=$dir/chrome-headless-shell-linux64/chrome-headless-shell
+          if [ ! -x "$bin" ]; then
+            rm -rf "$dir" && mkdir -p "$dir"
+            curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
+              -o "$dir/shell.zip" \
+              "https://storage.googleapis.com/chrome-for-testing-public/$BROWSER_VERSION/linux64/chrome-headless-shell-linux64.zip"
+            echo "$BROWSER_SHA256  $dir/shell.zip" | sha256sum -c -
+            if command -v unzip > /dev/null; then
+              unzip -q "$dir/shell.zip" -d "$dir"
+            else
+              python3 -m zipfile -e "$dir/shell.zip" "$dir"
+              chmod +x "$bin"
+            fi
+            rm -f "$dir/shell.zip"
+          fi
+          # It must start here; a browser that cannot fails the job, it does
+          # not leave the page tests to skip.
+          "$bin" --version
+          echo "INDUSTRY_TEST_BROWSER=$bin" >> "$GITHUB_ENV"
       - name: scripts/verify.sh
         run: scripts/verify.sh
       - name: remove the names list

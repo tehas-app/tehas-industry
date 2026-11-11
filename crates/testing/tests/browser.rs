@@ -1,29 +1,44 @@
 //! The browser runner: a page that passes passes, one that fails fails the
 //! test with its report, and every `*.test.html` of the workspace is run by
-//! some test.
+//! some test. Without a browser the first three are skipped, as the pages
+//! are.
 
 use std::process::Command;
-use testing::browser::{open_page, run_page, workspace_root};
+use testing::browser::{find_browser, open_page, run_page, workspace_root};
 
 #[test]
 fn a_passing_page_passes_at_its_window_width() {
-    let v = run_page("crates/testing/tests/fixtures/pass.test.html", 390, 700);
+    let Some(v) = run_page("crates/testing/tests/fixtures/pass.test.html", 390, 700) else {
+        return;
+    };
     assert_eq!(v.title, "PASS");
     assert_eq!(v.report, "ok    a_frame_ran at 390px");
 }
 
 #[test]
 fn a_failing_page_gives_its_report() {
-    let v = open_page("crates/testing/tests/fixtures/fail.test.html", 800, 600);
+    let Some(v) = open_page("crates/testing/tests/fixtures/fail.test.html", 800, 600) else {
+        return;
+    };
     assert!(!v.passed());
     assert_eq!(v.title, "FAIL");
     assert_eq!(v.report, "FAIL  a_check_that_fails: 1 is not 2");
 }
 
 #[test]
-#[should_panic(expected = "a_check_that_fails: 1 is not 2")]
 fn a_failing_page_fails_the_test() {
-    run_page("crates/testing/tests/fixtures/fail.test.html", 800, 600);
+    if find_browser().is_none() {
+        return;
+    }
+    let failed = std::panic::catch_unwind(|| {
+        run_page("crates/testing/tests/fixtures/fail.test.html", 800, 600);
+    })
+    .expect_err("a failing page passed");
+    let message = failed.downcast_ref::<String>().expect("a message");
+    assert!(
+        message.contains("a_check_that_fails: 1 is not 2"),
+        "{message}"
+    );
 }
 
 /// A new page that no test opens would be another page the gate never runs.
