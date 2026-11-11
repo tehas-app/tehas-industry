@@ -227,7 +227,11 @@ async fn forget_drops_only_the_owner_s_installation_and_tokens() {
     c.token_for("other/web", None).await.unwrap();
     assert_eq!(fake.mints(), 2, "another owner's token is kept");
     c.token_for("acme/web", None).await.unwrap();
-    assert_eq!(fake.mints(), 3, "the forgotten owner's token is minted again");
+    assert_eq!(
+        fake.mints(),
+        3,
+        "the forgotten owner's token is minted again"
+    );
     let lookups = fake
         .requests()
         .iter()
