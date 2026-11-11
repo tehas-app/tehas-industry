@@ -774,21 +774,28 @@ pub struct LastRun {
 }
 
 /// An issue with no work run yet has an empty [`LastRun`]; history that cannot
-/// be read is an error, as a pull request may be missing from it.
+/// be read is an error, as a pull request may be missing from it. So the list
+/// must be there, every line must say what kind it is, and the newest work
+/// line must read in full: an older run's cap and pull request are not the
+/// newest run's.
 pub fn last_run(history: &str) -> Result<LastRun, String> {
     let bad = "the run's history could not be read";
-    let history = json_of(history)
-        .and_then(|j| factory_api::History::parse(j).ok())
-        .ok_or(bad)?;
-    Ok(history
-        .cycles
-        .into_iter()
-        .rfind(|c| c.kind == factory_api::CycleKind::Work)
-        .map(|c| LastRun {
-            cap: c.cap,
-            pr: c.pr,
-        })
-        .unwrap_or_default())
+    let json = json_of(history).ok_or(bad)?;
+    let lines = factory_api::HistoryLines::parse(json).map_err(|_| bad)?;
+    let listed = serde_json::from_str::<serde_json::Value>(json)
+        .map(|v| v["cycles"].is_array())
+        .unwrap_or(false);
+    if !listed || lines.cycles.iter().any(|c| !c["kind"].is_string()) {
+        return Err(bad.to_owned());
+    }
+    let Some(newest) = lines.cycles.into_iter().rfind(|c| c["kind"] == "work") else {
+        return Ok(LastRun::default());
+    };
+    let cycle = serde_json::from_value::<factory_api::Cycle>(newest).map_err(|_| bad)?;
+    Ok(LastRun {
+        cap: cycle.cap,
+        pr: cycle.pr,
+    })
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
