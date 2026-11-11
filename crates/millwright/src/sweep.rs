@@ -15,6 +15,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use crate::bounded::{self, Kill};
+use crate::github;
 use crate::mem;
 use crate::reserved::{self, HoldRead};
 
@@ -388,13 +389,17 @@ pub fn disk_reading(r: &Reading) -> Option<String> {
 
 /// The environment the sweep runs each factory's reads in: only that
 /// factory's settings, so a value one factory sets and the next does not
-/// never carries over.
+/// never carries over. `MW_GITHUB_API` is the sweep's own, not a factory's:
+/// a factory's read of GitHub (its stops) goes where the sweep's reads go.
 fn as_factory(env: &HashMap<String, String>, file: &Path) -> HashMap<String, String> {
     let mut e: HashMap<String, String> = env
         .iter()
         .filter(|(k, _)| {
             !k.starts_with("MW_")
-                || matches!(k.as_str(), "MW_MEMORY" | "MW_CONFIG_DIR" | "MW_FACTORY_CMD")
+                || matches!(
+                    k.as_str(),
+                    "MW_MEMORY" | "MW_CONFIG_DIR" | "MW_FACTORY_CMD" | github::API_SETTING
+                )
         })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
