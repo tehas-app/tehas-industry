@@ -8,6 +8,7 @@ use std::path::Path;
 use common::Host;
 use industry::host::answers::{Answers, save};
 use industry::host::layout::Layout;
+use industry::host::release;
 use industry::host::upgrade::{newer, run};
 
 fn copy(from: &Path, to: &Path) {
@@ -42,7 +43,27 @@ fn host() -> (testing::TestDir, Layout, Host) {
     let h = Host::default();
     h.answer("uname -m", 0, "x86_64\n");
     h.answer("systemd-creds decrypt", 0, "GH_TOKEN=ghp_upgrade_secret\n");
+    let same = format!("v{}", industry::host::release::version());
+    for tag in ["v9.0.0", "v0.0.1", "v0.13.1", &same] {
+        released(&h, tag);
+    }
     (r, l, h)
+}
+
+/// The release `tag` on the fake GitHub, carrying the files for x86_64.
+fn released(h: &Host, tag: &str) {
+    let files = release::files(tag, "x86_64");
+    let bodies: Vec<(&str, &str)> = files.iter().map(|f| (f.as_str(), "a file")).collect();
+    h.1.release(release::REPO, tag, &bodies);
+}
+
+/// The `METHOD path` lines of the downloads of `tag`'s files.
+fn downloads(h: &Host, tag: &str) -> Vec<String> {
+    h.1.stored()
+        .iter()
+        .map(testing::fake_http::Seen::line)
+        .filter(|l| l.starts_with(&format!("GET /{tag}/")))
+        .collect()
 }
 
 fn signed(_: &Path, _: &str, _: &str) -> Result<(), String> {
@@ -82,7 +103,7 @@ fn downgrade_needs_force() {
         e.contains("roll back only by renaming the container back by hand"),
         "{e}"
     );
-    assert!(!h.ran("gh release download"));
+    assert!(downloads(&h, "v0.0.1").is_empty());
 }
 
 #[test]
@@ -112,9 +133,22 @@ fn a_forced_downgrade_says_how_to_roll_back_the_rename() {
 #[test]
 fn the_newest_release_is_asked_for_when_none_is_given() {
     let (_r, l, h) = host();
-    h.answer("gh release view", 0, "v0.0.1\n");
+    h.1.set(
+        "GET /repos/tehas-app/tehas-industry/releases/latest",
+        200,
+        r#"{"tag_name":"v0.0.1"}"#,
+    );
     let e = run(&h, &l, None, false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("v0.0.1"), "{e}");
+    let seen = h.1.seen();
+    let latest = seen
+        .iter()
+        .find(|s| s.line() == "GET /repos/tehas-app/tehas-industry/releases/latest")
+        .expect("the latest release is asked of GitHub");
+    assert_eq!(
+        latest.header("authorization"),
+        Some("Bearer ghp_upgrade_secret")
+    );
 }
 
 #[test]
@@ -239,8 +273,27 @@ fn failed_check_rolls_back() {
     drop(calls);
 }
 
+/// The bearer each request for a file of the release carried, and whether
+/// any request to the storage it redirects to carried one.
+fn download_bearers(h: &Host) -> (Vec<Option<String>>, bool) {
+    let seen = h.1.seen();
+    let api = seen
+        .iter()
+        .filter(|s| {
+            s.path
+                .starts_with("/repos/tehas-app/tehas-industry/releases/assets/")
+        })
+        .map(|s| s.header("authorization").map(str::to_owned))
+        .collect();
+    let storage =
+        h.1.stored()
+            .iter()
+            .any(|s| s.header("authorization").is_some());
+    (api, storage)
+}
+
 #[test]
-fn token_travels_in_env() {
+fn the_token_travels_in_a_header_to_github_alone() {
     let (_r, l, h) = host();
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
     assert!(
@@ -249,16 +302,33 @@ fn token_travels_in_env() {
             .iter()
             .all(|c| !c.contains("ghp_upgrade_secret"))
     );
-    let envs = h.envs.borrow();
-    let (_, env) = envs
-        .iter()
-        .find(|(l, _)| l.starts_with("gh release download"))
-        .unwrap();
-    assert!(
-        env.iter()
-            .any(|(k, v)| k == "GH_TOKEN" && v == "ghp_upgrade_secret")
+    let (api, storage) = download_bearers(&h);
+    assert_eq!(
+        api,
+        vec![Some("Bearer ghp_upgrade_secret".to_owned()); 3],
+        "{:#?}",
+        h.1.lines()
     );
-    drop(envs);
+    assert!(!storage, "no token goes to the storage host");
+    assert_eq!(downloads(&h, "v9.0.0").len(), 3);
+    let work = l.home().join("upgrade");
+    for f in release::files("v9.0.0", "x86_64") {
+        assert_eq!(std::fs::read_to_string(work.join(&f)).unwrap(), "a file");
+    }
+}
+
+#[test]
+fn a_release_missing_a_file_stops_before_any_change() {
+    let (_r, l, h) = host();
+    let files = release::files("v9.1.0", "x86_64");
+    h.1.release(release::REPO, "v9.1.0", &[(files[0].as_str(), "a file")]);
+    let e = run(&h, &l, Some("v9.1.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(
+        e.contains(&format!("the release v9.1.0 has no {}", files[1])),
+        "{e}"
+    );
+    assert!(downloads(&h, "v9.1.0").is_empty());
+    assert!(!h.ran("tar -xzf"));
 }
 
 #[test]
@@ -304,17 +374,13 @@ fn with_its_own_app_industry_downloads_with_the_apps_token() {
             .is_some_and(|jwt| jwt.split('.').count() == 3),
         "the app's JSON Web Token travels as a bearer"
     );
-    let envs = h.envs.borrow();
-    let (_, download) = envs
-        .iter()
-        .find(|(l, _)| l.starts_with("gh release download"))
-        .unwrap();
+    let (api, storage) = download_bearers(&h);
     assert_eq!(
-        download.as_slice(),
-        [("GH_TOKEN".to_owned(), common::MINTED.to_owned())],
+        api,
+        vec![Some(format!("Bearer {}", common::MINTED)); 3],
         "the app's token, not the user token beside it"
     );
-    drop(envs);
+    assert!(!storage);
     assert!(
         h.calls
             .borrow()
@@ -531,7 +597,6 @@ fn what_an_earlier_upgrade_left_is_cleared_before_the_unpack() {
     };
     let cleared = at(&format!("rm -rf {work}"));
     assert!(cleared < at(&format!("install -d -m 0700 {new}")));
-    assert!(cleared < at("gh release download"));
     assert!(cleared < at("tar -xzf"));
     drop(calls);
 }

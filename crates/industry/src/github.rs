@@ -3,6 +3,9 @@
 //! Web Token and the installation token travel only in a request's headers,
 //! never on a command line (AGENTS.md rule 5).
 
+use std::path::Path;
+
+use github_client::releases::Releases;
 use github_client::{Bytes, Client, Failure, Full, Http, Method};
 
 use crate::create::Runner;
@@ -47,5 +50,46 @@ pub fn get_anonymous<R: Runner>(r: &R, path: &str) -> Result<(u16, Bytes), Strin
             Err(Failure::BrokeOff) => Err("GitHub's answer could not be read".to_owned()),
             Err(Failure::Late) => Err("GitHub did not answer in time".to_owned()),
         }
+    })
+}
+
+/// The tag of `repo`'s latest release, read with `token`.
+pub fn latest_release<R: Runner>(r: &R, repo: &str, token: Option<&str>) -> Result<String, String> {
+    let api = r.github_api();
+    blocking(async {
+        let http = Http::new(AGENT);
+        Releases {
+            http: &http,
+            api: &api,
+            repo,
+            token,
+        }
+        .latest()
+        .await
+    })
+}
+
+/// The files `names` of `repo`'s release at `tag`, downloaded into `dir`
+/// with `token`. The token goes to GitHub's API alone, never to the storage
+/// it redirects a file to.
+pub fn download_release<R: Runner>(
+    r: &R,
+    repo: &str,
+    tag: &str,
+    names: &[String],
+    dir: &Path,
+    token: Option<&str>,
+) -> Result<(), String> {
+    let api = r.github_api();
+    blocking(async {
+        let http = Http::new(AGENT);
+        Releases {
+            http: &http,
+            api: &api,
+            repo,
+            token,
+        }
+        .download(tag, names, dir)
+        .await
     })
 }
