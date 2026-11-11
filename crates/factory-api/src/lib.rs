@@ -392,6 +392,9 @@ pub struct Hold {
 pub struct Room {
     #[serde(default, deserialize_with = "room_at_least_zero")]
     pub cycles: Option<u32>,
+    /// Slots of the slice the refresh lane keeps, which a cycle cannot take.
+    #[serde(default)]
+    pub refreshes: Option<u32>,
     #[serde(default, deserialize_with = "room_at_least_zero")]
     pub max_awaiting: Option<u32>,
     #[serde(default)]
@@ -562,6 +565,50 @@ impl History {
     }
 }
 
+/// `tehas history --json` with each line kept as tehas printed it, for a
+/// reader that stores or passes on the lines rather than reading them. A
+/// list left out or null is no lines; one that is not a list does not read.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct HistoryLines {
+    pub api: V1,
+    #[serde(default, deserialize_with = "list_or_none")]
+    pub cycles: Vec<Value>,
+    #[serde(default)]
+    pub next: Option<String>,
+}
+
+impl HistoryLines {
+    pub fn parse(json: &str) -> Result<Self, Error> {
+        Ok(serde_json::from_str(json)?)
+    }
+}
+
+fn list_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Value>, D::Error> {
+    Ok(Option::<Vec<Value>>::deserialize(d)?.unwrap_or_default())
+}
+
+/// When a line of [`HistoryLines`] ended: none when it leaves `ended` out
+/// or it does not read as a time.
+pub fn line_ended(line: &Value) -> Option<DateTime<Utc>> {
+    #[derive(Deserialize)]
+    struct Ended {
+        #[serde(default, deserialize_with = "readable")]
+        ended: Option<DateTime<Utc>>,
+    }
+    serde_json::from_value::<Ended>(line.clone()).ok()?.ended
+}
+
+/// Whether `json` is an object that says `"api": 1`, whatever else it holds:
+/// an answer in this version whose other fields may still not read.
+pub fn speaks_v1(json: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Speaks {
+        #[allow(dead_code)]
+        api: V1,
+    }
+    serde_json::from_str::<Speaks>(json).is_ok()
+}
+
 /// What a line of `tehas history` is: a cycle or a planning turn. A kind
 /// industry does not know leaves the line out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -582,6 +629,9 @@ pub struct Cycle {
     pub started: Option<DateTime<Utc>>,
     #[serde(default, deserialize_with = "readable")]
     pub ended: Option<DateTime<Utc>>,
+    /// The exit status of the cycle's unit.
+    #[serde(default, deserialize_with = "readable")]
+    pub status: Option<i64>,
     #[serde(default, deserialize_with = "readable")]
     pub outcome: Option<String>,
     #[serde(default, deserialize_with = "readable")]
@@ -598,6 +648,9 @@ pub struct Cycle {
     /// A planning turn's number in its session.
     #[serde(default, deserialize_with = "count")]
     pub turn: Option<u32>,
+    /// The cap a cycle stopped at, as a word.
+    #[serde(default, deserialize_with = "readable")]
+    pub cap: Option<String>,
     #[serde(default, deserialize_with = "readable")]
     pub parked: Option<bool>,
     /// Why a parked cycle waits, as a word: `merge` for a person to merge.
@@ -607,6 +660,9 @@ pub struct Cycle {
     /// fail.
     #[serde(default, deserialize_with = "readable")]
     pub failure_kind: Option<String>,
+    /// Whether the cycle's provider was asked.
+    #[serde(default, deserialize_with = "readable")]
+    pub provider: Option<bool>,
 }
 
 /// `tehas freeze <issue> --json` and `tehas thaw <issue> --json`, which

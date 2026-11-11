@@ -45,7 +45,7 @@ const STREAM_WHO: Duration = Duration::from_secs(60);
 pub const NO_READ: &str = "You can't see this project on GitHub.";
 pub const SIGN_IN: &str = "Sign in to carry on. Your drafts are kept.";
 pub const STALE: &str = "This draft changed in another tab. It has been loaded again.";
-pub const NOT_FOUND: &str = "There is no such draft.";
+pub const NO_DRAFT: &str = "There is no such draft.";
 pub const BUSY: &str = "Wait for the answer first.";
 pub const BUSY_FILE: &str = "Wait for the reply, then review the ticket again.";
 pub const FILED: &str = "This ticket was filed. It carries on on its page.";
@@ -85,8 +85,10 @@ pub struct App<M> {
     filing: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
 }
 
-fn full(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Response<Out> {
-    let mut r = web_kit::reply(status, kind, body).map(BodyExt::boxed);
+/// `r` with the wizard's headers: never kept, never sniffed, no referrer,
+/// and nothing loaded or framed. The reply's shape is web-kit's.
+fn kit(r: Response<http_body_util::Full<Bytes>>) -> Response<Out> {
+    let mut r = r.map(BodyExt::boxed);
     let h = r.headers_mut();
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(
@@ -104,16 +106,21 @@ fn full(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Respo
     r
 }
 
+fn full(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Response<Out> {
+    kit(web_kit::reply(status, kind, body))
+}
+
 fn answer(status: StatusCode, v: &Value) -> Response<Out> {
-    full(status, "application/json", v.to_string())
+    kit(web_kit::json(status, v))
 }
 
 fn error(status: StatusCode, why: &str) -> Response<Out> {
-    answer(status, &json!({ "error": why }))
+    kit(web_kit::error(status, why))
 }
 
-fn not_found() -> Response<Out> {
-    error(StatusCode::NOT_FOUND, NOT_FOUND)
+/// A draft that is not there, or not the asker's: the same answer for both.
+fn no_draft() -> Response<Out> {
+    error(StatusCode::NOT_FOUND, NO_DRAFT)
 }
 
 fn broken(e: &str) -> Response<Out> {
@@ -402,7 +409,7 @@ impl<M: Model + 'static> App<M> {
         if method == Method::GET && path == "/health" {
             return full(StatusCode::OK, "text/plain; charset=utf-8", "ok");
         }
-        let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+        let parts = web_kit::segments(&path);
         match parts.as_slice() {
             ["f", factory] if method == Method::GET => match self.sites.get(*factory) {
                 Some(site) => page(factory, site, self.workshop.landing()),
@@ -479,7 +486,7 @@ impl<M: Model + 'static> App<M> {
                     .ok()
                     .and_then(|id| self.store.owned(id, c.factory, &person.login).transpose())
                 else {
-                    return not_found();
+                    return no_draft();
                 };
                 let row = match row {
                     Ok(r) => r,
@@ -921,7 +928,7 @@ impl<M: Model + 'static> App<M> {
         // Read again under the lock: a press before this one may have filed.
         let row = match self.store.draft(draft) {
             Ok(Some(r)) => r,
-            Ok(None) => return not_found(),
+            Ok(None) => return no_draft(),
             Err(e) => return broken(&e),
         };
         if let Some(number) = row.filed_number {

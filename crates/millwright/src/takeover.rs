@@ -742,23 +742,25 @@ fn export_script(source: &Source, issue: u64, default: &str) -> String {
     with_vars(issue, default, &line)
 }
 
-/// JSON from the first `{`, so a line `env.sh` printed does not hide it.
-fn json_of(text: &str) -> Option<serde_json::Value> {
-    serde_json::from_str(&text[text.find('{')?..]).ok()
+/// The text from the first `{`, so a line `env.sh` printed does not hide the
+/// JSON after it.
+fn json_of(text: &str) -> Option<&str> {
+    text.find('{').map(|at| &text[at..])
 }
 
 /// Why the issue's workspace may not be read, from `tehas status --json`: the
 /// cycle still writes it, or what runs is not known.
 pub fn refuse_running(status: &str, issue: u64) -> Result<(), String> {
     let unknown = format!("the factory's status does not say whether #{issue} runs");
-    let v = json_of(status).ok_or(&unknown)?;
-    let running = v["running"].as_array().ok_or(&unknown)?;
-    if running.iter().any(|r| r["issue"] == issue) {
+    let status = json_of(status)
+        .and_then(|j| factory_api::Status::parse(j).ok())
+        .ok_or(&unknown)?;
+    if status.running.iter().any(|r| r.issue == issue) {
         return Err(format!(
             "the cycle of #{issue} is running: its workspace is still being written"
         ));
     }
-    if v["stale"] != false {
+    if status.stale {
         return Err(unknown);
     }
     Ok(())
@@ -772,20 +774,28 @@ pub struct LastRun {
 }
 
 /// An issue with no work run yet has an empty [`LastRun`]; history that cannot
-/// be read is an error, as a pull request may be missing from it.
+/// be read is an error, as a pull request may be missing from it. So the list
+/// must be there, every line must say what kind it is, and the newest work
+/// line must read in full: an older run's cap and pull request are not the
+/// newest run's.
 pub fn last_run(history: &str) -> Result<LastRun, String> {
     let bad = "the run's history could not be read";
-    let v = json_of(history).ok_or(bad)?;
-    let cycles = v["cycles"].as_array().ok_or(bad)?;
-    let text = |c: &serde_json::Value, key: &str| c[key].as_str().map(str::to_owned);
-    Ok(cycles
-        .iter()
-        .rfind(|c| c["kind"] == "work")
-        .map(|c| LastRun {
-            cap: text(c, "cap"),
-            pr: text(c, "pr"),
-        })
-        .unwrap_or_default())
+    let json = json_of(history).ok_or(bad)?;
+    let lines = factory_api::HistoryLines::parse(json).map_err(|_| bad)?;
+    let listed = serde_json::from_str::<serde_json::Value>(json)
+        .map(|v| v["cycles"].is_array())
+        .unwrap_or(false);
+    if !listed || lines.cycles.iter().any(|c| !c["kind"].is_string()) {
+        return Err(bad.to_owned());
+    }
+    let Some(newest) = lines.cycles.into_iter().rfind(|c| c["kind"] == "work") else {
+        return Ok(LastRun::default());
+    };
+    let cycle = serde_json::from_value::<factory_api::Cycle>(newest).map_err(|_| bad)?;
+    Ok(LastRun {
+        cap: cycle.cap,
+        pr: cycle.pr,
+    })
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
