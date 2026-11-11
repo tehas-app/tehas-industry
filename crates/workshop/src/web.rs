@@ -518,8 +518,10 @@ fn frame_policy(dashboard: &str, wizard: &str) -> String {
     )
 }
 
-fn full(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Response<Out> {
-    let mut r = web_kit::reply(status, kind, body).map(BodyExt::boxed);
+/// `r` with the workshop's headers: checked before each use, never sniffed.
+/// The reply's shape is web-kit's.
+fn kit(r: Response<Full<Bytes>>) -> Response<Out> {
+    let mut r = r.map(BodyExt::boxed);
     r.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     r.headers_mut().insert(
@@ -527,6 +529,10 @@ fn full(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Respo
         HeaderValue::from_static("nosniff"),
     );
     r
+}
+
+fn full(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Response<Out> {
+    kit(web_kit::reply(status, kind, body))
 }
 
 /// A page: no script, style, connection or form target but the site's own,
@@ -626,11 +632,11 @@ fn frame_page(origin: &str, code: &str) -> Response<Out> {
 }
 
 fn json_answer(status: StatusCode, v: &Value) -> Response<Out> {
-    full(status, "application/json", v.to_string())
+    kit(web_kit::json(status, v))
 }
 
 fn error(status: StatusCode, why: &str) -> Response<Out> {
-    json_answer(status, &json!({ "error": why }))
+    kit(web_kit::error(status, why))
 }
 
 /// `error`, boxed: what a helper returns when it refuses the request.
@@ -668,11 +674,7 @@ fn redirect(to: &str, cookies: &[String]) -> Response<Out> {
 }
 
 fn not_found() -> Response<Out> {
-    full(
-        StatusCode::NOT_FOUND,
-        "text/plain; charset=utf-8",
-        "Not found.\n",
-    )
+    kit(web_kit::not_found())
 }
 
 /// The first letter in lower case, so a note from `queue::describe` reads
@@ -1155,7 +1157,7 @@ impl App {
         // millwright on this machine moves the queue through
         // `industry-workshop queue`, with no window and no sign-in, as
         // `mover_of` takes it; windows never come from the loopback.
-        let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+        let parts = web_kit::segments(path);
         if *site == Site::Chat
             && matches!(parts.as_slice(), ["api", _, "queue"])
             && matches!(
@@ -1836,25 +1838,25 @@ impl App {
                 (&Method::GET, "/") => self.landing(domain.as_deref(), self.login(&req)),
                 (&Method::GET, "/usage.json") => json_answer(StatusCode::OK, &self.usage_json()),
                 (&Method::GET, "/live") => Arc::clone(&self).live_stream(None),
-                (&Method::POST, p) => match p.split('/').collect::<Vec<_>>().as_slice() {
-                    ["", "factory", name, "milestones"] => {
+                (&Method::POST, p) => match web_kit::segments(p).as_slice() {
+                    ["factory", name, "milestones"] => {
                         let name = (*name).to_owned();
                         self.press_milestone(&name, req).await
                     }
                     _ => not_found(),
                 },
-                (&Method::GET, p) => match p.split('/').collect::<Vec<_>>().as_slice() {
-                    ["", "factory", name] => self.factory_page(name),
-                    ["", "factory", name, "milestones"] => match self.milestone_setup(name) {
+                (&Method::GET, p) => match web_kit::segments(p).as_slice() {
+                    ["factory", name] => self.factory_page(name),
+                    ["factory", name, "milestones"] => match self.milestone_setup(name) {
                         Some(_) => page(pages::milestones(
                             name,
                             self.factory_origin(name).as_deref(),
                         )),
                         None => not_found(),
                     },
-                    ["", "factory", name, "milestones.json"] => self.milestones_json(name),
-                    ["", "factory", name, "usage.json"] => self.factory_usage(name),
-                    ["", "factory", name, "live"] => {
+                    ["factory", name, "milestones.json"] => self.milestones_json(name),
+                    ["factory", name, "usage.json"] => self.factory_usage(name),
+                    ["factory", name, "live"] => {
                         if !lock(&self.known).factories.contains(*name) {
                             return Ok(not_found());
                         }
@@ -1865,7 +1867,7 @@ impl App {
                 _ => not_found(),
             });
         }
-        let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+        let parts = web_kit::segments(&path);
         Ok(match (&method, parts.as_slice()) {
             (&Method::GET, [""]) => self.chat_page(self.login(&req)),
             (&Method::GET, ["api", "factories"]) => self.factories(),
@@ -1962,7 +1964,7 @@ impl App {
         if framed(query) {
             return not_found();
         }
-        let parts: Vec<&str> = rest.split('/').collect();
+        let parts = web_kit::segments(rest);
         match (method, parts.as_slice()) {
             (&Method::GET, ["ticket", n]) => {
                 let login = self.login(&req);
@@ -4001,7 +4003,7 @@ mod tests {
     #[test]
     fn only_a_tickets_page_and_routes_have_a_frame_form() {
         let form = |path: &str, query: &str| {
-            let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+            let parts = web_kit::segments(path);
             is_frame_form(&parts, query)
         };
         for path in [
