@@ -166,6 +166,18 @@ check("the_logbook_has_no_box_and_no_buttons", async () => {
   assert(book.querySelectorAll("li").length === 3, "not every entry is listed");
 });
 
+check("a_clipped_entry_says_how_much_is_on_github", async () => {
+  const url = "https://github.com/acme/acme-web/issues/398#issuecomment-7";
+  const { root } = await page(view({ logbook: [
+    { who: "janit", at: 1, kind: "opened", text: "whole", more: 0 },
+    { who: "teammate", at: 2, kind: "", text: "cut…", more: 3000, url },
+  ] }));
+  const notes = root.querySelectorAll(".tk-logbook .tk-more");
+  assert(notes.length === 1, "a whole entry says it was cut, or a cut one does not");
+  const a = notes[0].querySelector("a");
+  assert(a && a.href === url && a.textContent.startsWith("3000 more characters"), "the note does not link the rest");
+});
+
 check("the_logbook_is_markdown_as_github_writes_it", async () => {
   const text = "## Plan\n\n- **one** step, see #405\n- `code` and [a link](https://example.org/x)\n\n<img src=x onerror=window.pwned=1>";
   const { root } = await page(view({ logbook: [{ who: "janit", at: 1, kind: "opened", text }] }));
