@@ -51,7 +51,15 @@ fn site() -> Site {
 
 impl Site {
     async fn get(&self, path: &str) -> Served {
-        let req = Request::get(path).body(Full::new(Bytes::new())).unwrap();
+        self.get_with(path, &[]).await
+    }
+
+    async fn get_with(&self, path: &str, headers: &[(&str, &str)]) -> Served {
+        let mut req = Request::get(path);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let req = req.body(Full::new(Bytes::new())).unwrap();
         let res = Arc::clone(&self.app).handle(req).await;
         let status = res.status().as_u16();
         let headers = res.headers().clone();
@@ -183,6 +191,42 @@ async fn the_page_is_served_with_its_files_and_no_inline_code() {
     assert!(!js.text.contains("setAttribute(\"style\""));
     assert!(!js.text.contains("innerHTML"));
     assert_eq!(s.get("/assets/other.js").await.status, 404);
+}
+
+#[tokio::test]
+async fn scripts_and_styles_go_out_gzip_to_a_browser_that_takes_it() {
+    let s = site();
+    let gzip = [("accept-encoding", "gzip")];
+    let plain = include_bytes!("../assets/wizard.js");
+    let js = s.get_with(assets::WIZARD_JS, &gzip).await;
+    assert_eq!(js.status, 200);
+    assert_eq!(js.headers["content-encoding"], "gzip");
+    assert_eq!(js.headers["vary"], "accept-encoding");
+    assert_eq!(
+        js.headers["cache-control"],
+        "public, max-age=31536000, immutable"
+    );
+    assert_eq!(js.bytes, web_kit::gzip::gzip(plain).unwrap());
+
+    let theme = s.get_with(assets::THEME_BEESKNEES26_CSS, &gzip).await;
+    let rewritten = web_kit::theme::theme_at("/assets/");
+    assert_eq!(theme.headers["content-encoding"], "gzip");
+    assert_eq!(
+        theme.bytes,
+        web_kit::gzip::gzip(rewritten.as_bytes()).unwrap()
+    );
+
+    let js = s.get(assets::WIZARD_JS).await;
+    assert!(js.headers.get("content-encoding").is_none());
+    assert_eq!(js.headers["vary"], "accept-encoding");
+    assert_eq!(&js.bytes[..], plain);
+
+    // A font is compressed already, and a page is not packed here.
+    for path in ["/assets/IBMPlexSans-400.woff2", "/f/acme"] {
+        let a = s.get_with(path, &gzip).await;
+        assert_eq!(a.status, 200, "{path}");
+        assert!(a.headers.get("content-encoding").is_none(), "{path}");
+    }
 }
 
 #[tokio::test]
