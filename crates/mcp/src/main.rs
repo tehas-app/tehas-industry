@@ -636,7 +636,7 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
                 if json {
                     println!("{page}");
                 } else {
-                    let status = verbs::status_of_health(&page, now()).map_err(Failure::Other)?;
+                    let status = answers::status_of_health(&page, now()).map_err(Failure::Other)?;
                     print_lines(&verbs::status_lines(&status).map_err(Failure::Other)?);
                 }
             }
@@ -691,14 +691,11 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
                 None => json!({}),
             };
             let answer = call(client, "factory_events", args).await?;
-            let events = answer["events"].as_array().cloned().unwrap_or_default();
-            for event in &events {
+            let page = answers::Events::read(&answer).map_err(Failure::Other)?;
+            for event in &page.events {
                 println!("{event}");
             }
-            let next = answer["next"]
-                .as_str()
-                .or_else(|| events.last().and_then(|e| e["cursor"].as_str()));
-            if let (Some(m), Some(next)) = (&mark, next) {
+            if let (Some(m), Some(next)) = (&mark, page.cursor()) {
                 if let Some(dir) = m.parent().filter(|d| !d.as_os_str().is_empty()) {
                     let _ = std::fs::create_dir_all(dir);
                 }

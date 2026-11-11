@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 
+use factory_api::mcp::Event;
 use serde_json::Value;
 
 /// How long a routine line must stay away to be news again. Far longer
@@ -27,9 +28,15 @@ pub struct News {
 
 impl News {
     pub fn is_news(&mut self, event: &Value, now: i64) -> bool {
-        let (Some(kind), Some(text)) = (event["kind"].as_str(), event["text"].as_str()) else {
+        let Event {
+            kind: Some(kind),
+            text: Some(text),
+            ..
+        } = Event::of(event)
+        else {
             return true;
         };
+        let (kind, text) = (kind.as_str(), text.as_str());
         // As the skill's `follow`: a failure that repeats is the signal.
         if !ROUTINE.contains(&kind) || text.contains("failed") {
             return true;

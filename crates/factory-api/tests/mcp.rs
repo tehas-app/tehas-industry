@@ -1,7 +1,10 @@
 //! The answers of a factory's MCP server, in the shapes tehas
 //! `host/docs/mcp-server.md` gives them.
 
-use factory_api::mcp::{self, Session, SessionLines, Sessions, Status, Stopped, count};
+use factory_api::mcp::{
+    self, Event, Events, HEALTH_STALE_SECONDS, Planning, Session, SessionLines, Sessions, Status,
+    StatusLines, Stopped, count, status_of_health,
+};
 use serde_json::json;
 
 #[test]
@@ -185,4 +188,115 @@ fn a_history_line_takes_the_keys_of_tehas_history() {
     );
     let own = mcp::history_line(&json!({"issue": 6}), Some(5));
     assert_eq!(own["issue"], json!(6), "a run's own number stays");
+}
+
+#[test]
+fn status_lines_keep_the_objects_and_name_the_rest() {
+    let s = StatusLines::read(&json!({
+        "api": 1, "time": "2026-11-08T10:00:00Z", "status": "pass", "paused": "x",
+        "limit": {"state": "lasts", "until": "2026-11-09"},
+        "queue": [1, 2],
+        "platform": {"behind": false},
+        "planning": [7, {"number": 8, "turn": 2}, {"issue": 9}, "x"],
+        "generatedAt": "2026-11-08T10:01:00Z",
+        "prototypes": [], "zeta": 1,
+    }))
+    .unwrap();
+    assert_eq!(s.health().unwrap(), "pass");
+    assert_eq!(s.paused, None);
+    assert_eq!(s.limit.len(), 2);
+    assert!(s.queue.is_empty());
+    assert_eq!(s.platform["behind"], json!(false));
+    let p = |issue, turn| Planning { issue, turn };
+    assert_eq!(
+        s.planning,
+        [
+            p(Some(7), None),
+            p(Some(8), Some(2)),
+            p(Some(9), None),
+            p(None, None)
+        ]
+    );
+    assert_eq!(s.generated_at.as_deref(), Some("2026-11-08T10:01:00Z"));
+    assert_eq!(s.more(), ["prototypes", "zeta"]);
+}
+
+#[test]
+fn status_lines_without_a_health_say_nothing() {
+    let s = StatusLines::read(&json!({"status": ""})).unwrap();
+    assert!(s.health().unwrap_err().contains("no status"));
+}
+
+#[test]
+fn the_health_page_reads_as_a_status() {
+    let now = 1_800_000_000;
+    let time = |ago: i64| {
+        chrono::DateTime::from_timestamp(now - ago, 0)
+            .unwrap()
+            .to_rfc3339()
+    };
+    let page = |checks: serde_json::Value, ago: i64| json!({"status": "pass", "output": "Working.", "time": time(ago), "checks": checks});
+    let s = status_of_health(
+        &page(
+            json!({"queue": {"inLine": 2}, "demand": {"waiting": 3}, "limit": {"state": "lasts"},
+                   "cycles": [{"issue": 7, "running": true}]}),
+            10,
+        ),
+        now,
+    )
+    .unwrap();
+    let read = Status::read(&s).unwrap();
+    assert_eq!(read.health().unwrap(), "pass");
+    assert_eq!(read.output.as_deref(), Some("Working."));
+    assert!(!read.is_stale() && !read.is_paused());
+    assert_eq!(read.queue.in_line, Some(2));
+    assert_eq!(read.demand.waiting, Some(3));
+    assert_eq!(read.running(), 1);
+
+    let old = status_of_health(&page(json!({}), HEALTH_STALE_SECONDS + 1), now).unwrap();
+    assert_eq!(old["stale"], json!(true));
+    let untimed = status_of_health(&json!({"status": "pass"}), now).unwrap();
+    assert_eq!(untimed["stale"], json!(true));
+
+    for pause in [
+        json!({"queue": {"paused": true}}),
+        json!({"pause": {"flag": "2026-11-08"}}),
+        json!({"pause": {"label": true}}),
+        json!({"pause": {"lifted": true}}),
+    ] {
+        let s = status_of_health(&page(pause.clone(), 0), now).unwrap();
+        assert_eq!(s["paused"], json!(true), "{pause}");
+    }
+    let err = status_of_health(&json!({"checks": {}}), now).unwrap_err();
+    assert!(err.contains("no status"), "{err}");
+}
+
+#[test]
+fn events_keep_each_event_and_say_where_to_read_next() {
+    let page = Events::read(&json!({"api": 1, "events": [
+        {"cursor": "c-2", "kind": "start", "issue": 12},
+        {"cursor": "c-3", "kind": "done", "text": "#12 merged"},
+    ], "next": "c-4"}))
+    .unwrap();
+    assert_eq!(page.events.len(), 2);
+    assert_eq!(page.events[0]["issue"], json!(12));
+    assert_eq!(page.cursor().as_deref(), Some("c-4"));
+
+    let page = Events::read(&json!({"events": [{"cursor": "c-2"}, {"cursor": "c-3"}]})).unwrap();
+    assert_eq!(page.cursor().as_deref(), Some("c-3"));
+    let page = Events::read(&json!({"events": "x"})).unwrap();
+    assert!(page.events.is_empty());
+    assert_eq!(page.cursor(), None);
+    assert!(Events::read(&json!("x")).is_err());
+}
+
+#[test]
+fn an_event_reads_what_it_can() {
+    let e = Event::of(&json!({"cursor": "c-3", "kind": "done", "text": "#12 merged"}));
+    assert!(e.is_done());
+    assert_eq!(e.text.as_deref(), Some("#12 merged"));
+    let e = Event::of(&json!({"kind": 3, "text": "skip"}));
+    assert_eq!(e.kind, None);
+    assert!(!e.is_done());
+    assert_eq!(Event::of(&json!("x")), Event::default());
 }
