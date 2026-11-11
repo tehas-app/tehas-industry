@@ -5,6 +5,9 @@ use patrol::targets;
 use testing::TestDir;
 
 const INDUSTRY: &str = r#"
+[github]
+app_id = 123456
+
 [backend]
 kind = "incus"
 user = "tehas"

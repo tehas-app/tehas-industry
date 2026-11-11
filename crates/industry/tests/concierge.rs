@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 
 mod common;
 
-use base64::Engine;
 use industry::backend::Output;
 use industry::concierge::{self, CONFIG, CONTAINER, SECRETS, STATE, USER, public, sandbox_holds};
 use industry::create::Runner;
@@ -51,8 +50,6 @@ const ADDRESS: &str = "192.0.2.254";
 /// `/proc/<pid>/status` of a service under its sandbox, as far as it counts.
 const SANDBOXED: &str = "Name:\tindustry-concier\nNoNewPrivs:\t1\nCapEff:\t0000000000000000\n\
                          CapBnd:\t0000000000000000\n";
-const APP: &str = "app_id = 123456\ninstallation = 7890123\nlogin = \"acme-concierge[bot]\"\n\n\
-                   [concierge.factory.acme-web]";
 
 /// Answers by the text a command line has, the longest match first; anything
 /// else exits 0. Only what is asked is answered: a step that runs succeeds.
@@ -260,7 +257,12 @@ fn world(section: &str, secrets: &[(&str, &str)]) -> World {
 }
 
 fn all_secrets() -> Vec<(&'static str, String)> {
+    use base64::Engine;
     vec![
+        (
+            "INDUSTRY_GITHUB_APP_KEY",
+            base64::engine::general_purpose::STANDARD.encode(APP_KEY),
+        ),
         ("INDUSTRY_GATEWAY_KEY_CONCIERGE", GATEWAY_KEY.to_owned()),
         ("INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB", WEB_KEY.to_owned()),
         ("INDUSTRY_CONCIERGE_MCP_KEY_ACME_SITE", SITE_KEY.to_owned()),
@@ -273,21 +275,6 @@ fn borrowed<'a>(s: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)>
 
 fn full_world() -> World {
     world(CONCIERGE, &borrowed(&all_secrets()))
-}
-
-fn app_section() -> String {
-    CONCIERGE.replace("\n[concierge.factory.acme-web]", &format!("\n{APP}"))
-}
-
-fn app_secrets() -> Vec<(&'static str, String)> {
-    let b64 = base64::engine::general_purpose::STANDARD.encode(APP_KEY);
-    let mut s = all_secrets();
-    s.push(("INDUSTRY_CONCIERGE_APP_KEY", b64));
-    s
-}
-
-fn app_world() -> World {
-    world(&app_section(), &borrowed(&app_secrets()))
 }
 
 /// What a well host answers, whether or not the container is there.
@@ -409,7 +396,7 @@ fn github_out_of_reach_stops_before_anything_runs() {
 
 #[test]
 fn visibility_is_asked_anonymously() {
-    let w = app_world();
+    let w = full_world();
     let f = Fake::default();
     fresh(&f);
     run(&f, &w).unwrap();
@@ -473,13 +460,12 @@ fn missing_secret_is_named_never_shown() {
         "INDUSTRY_GATEWAY_KEY_CONCIERGE",
         "INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB",
         "INDUSTRY_CONCIERGE_MCP_KEY_ACME_SITE",
-        "INDUSTRY_CONCIERGE_APP_KEY",
     ] {
-        let s: Vec<_> = app_secrets()
+        let s: Vec<_> = all_secrets()
             .into_iter()
             .filter(|(k, _)| *k != missing)
             .collect();
-        let w = world(&app_section(), &borrowed(&s));
+        let w = world(CONCIERGE, &borrowed(&s));
         let f = Fake::default();
         fresh(&f);
         let e = refused(run(&f, &w));
@@ -497,11 +483,10 @@ fn a_bad_secret_is_named_never_shown() {
     for name in [
         "INDUSTRY_GATEWAY_KEY_CONCIERGE",
         "INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB",
-        "INDUSTRY_CONCIERGE_APP_KEY",
     ] {
-        let mut s = app_secrets();
+        let mut s = all_secrets();
         s.iter_mut().find(|(k, _)| *k == name).unwrap().1 = bad.to_owned();
-        let w = world(&app_section(), &borrowed(&s));
+        let w = world(CONCIERGE, &borrowed(&s));
         let f = Fake::default();
         fresh(&f);
         let e = refused(run(&f, &w));
@@ -644,7 +629,7 @@ fn no_file_in_the_container_stays_setuid() {
 
 #[test]
 fn a_sandbox_that_does_not_hold_turns_the_service_off_and_is_not_applied() {
-    let w = app_world();
+    let w = full_world();
     let f = Fake::default();
     fresh(&f);
     f.answer(
@@ -672,7 +657,7 @@ const STATUS: &str = "incus exec concierge -- sh -c cat /proc/";
 
 #[test]
 fn a_service_that_does_not_answer_still_has_its_sandbox_checked() {
-    let w = app_world();
+    let w = full_world();
     for failing in ["industry-concierge answers", "systemctl restart"] {
         let f = Fake::default();
         fresh(&f);
@@ -694,7 +679,7 @@ fn a_service_that_does_not_answer_still_has_its_sandbox_checked() {
 #[test]
 fn a_service_that_does_not_answer_under_its_sandbox_stays_on() {
     // Its sandbox is known, so the unit may go on trying.
-    let w = app_world();
+    let w = full_world();
     let f = Fake::default();
     fresh(&f);
     f.fails
@@ -745,7 +730,7 @@ fn sandbox_holds_only_on_all_that_it_reads() {
 
 #[test]
 fn only_its_own_container_is_touched() {
-    let w = app_world();
+    let w = full_world();
     let f = Fake::default();
     fresh(&f);
     run(&f, &w).unwrap();
@@ -773,7 +758,7 @@ fn only_its_own_container_is_touched() {
 
 #[test]
 fn no_package_is_installed() {
-    let w = app_world();
+    let w = full_world();
     let f = Fake::default();
     fresh(&f);
     run(&f, &w).unwrap();
@@ -786,7 +771,7 @@ fn no_package_is_installed() {
 
 #[test]
 fn steps_in_order() {
-    let w = app_world();
+    let w = full_world();
     let f = Fake::default();
     fresh(&f);
     run(&f, &w).unwrap();
@@ -834,7 +819,7 @@ fn the_program_is_pushed_aside_then_renamed_into_place() {
 
 #[test]
 fn secrets_go_by_stdin() {
-    let w = app_world();
+    let w = full_world();
     let f = Fake::default();
     fresh(&f);
     run(&f, &w).unwrap();
@@ -850,7 +835,6 @@ fn secrets_go_by_stdin() {
         file("INDUSTRY_CONCIERGE_MCP_KEY_ACME_SITE").trim(),
         SITE_KEY
     );
-    assert_eq!(file("INDUSTRY_CONCIERGE_APP_KEY").trim(), APP_KEY.trim());
     for (l, _) in f.inputs.borrow().iter() {
         if l.contains(SECRETS) {
             assert!(l.contains("root:concierge 0640"), "{l}");
@@ -864,8 +848,27 @@ fn secrets_go_by_stdin() {
 }
 
 #[test]
+fn the_container_gets_no_app_key() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    run(&f, &w).unwrap();
+    for (l, text) in f.inputs.borrow().iter() {
+        if l.contains(CONTAINER) {
+            assert!(!text.contains("PRIVATE KEY"), "{l}");
+            assert!(!l.contains("APP_KEY"), "{l}");
+        }
+    }
+    assert!(
+        f.input_of(&format!("{SECRETS}/INDUSTRY_GITHUB_APP_KEY"))
+            .is_none()
+    );
+    assert!(!f.ran().iter().any(|l| l.contains("APP_KEY")));
+}
+
+#[test]
 fn the_service_cannot_write_its_config_or_its_secrets() {
-    let w = app_world();
+    let w = full_world();
     let f = Fake::default();
     fresh(&f);
     run(&f, &w).unwrap();
@@ -883,7 +886,7 @@ fn the_service_cannot_write_its_config_or_its_secrets() {
 fn nothing_in_the_store_is_written_as_root() {
     // A hole in the service can write there: a link it planted must not be
     // followed by root.
-    let w = app_world();
+    let w = full_world();
     let f = Fake::default();
     fresh(&f);
     run(&f, &w).unwrap();
@@ -975,7 +978,7 @@ fn without_an_app_there_is_no_apps_key() {
 
 #[test]
 fn config_json_has_no_secret() {
-    let w = app_world();
+    let w = full_world();
     let text = concierge::config_json(&w.settings()).unwrap_or_else(|e| panic!("{e:?}"));
     for secret in [GATEWAY_KEY, WEB_KEY, SITE_KEY, "PRIVATE KEY", "KEY_"] {
         assert!(!text.contains(secret), "{text}");
@@ -988,7 +991,7 @@ fn config_json_has_no_secret() {
 
 #[test]
 fn the_service_reads_what_config_json_writes() {
-    let w = app_world();
+    let w = full_world();
     let s = w.settings();
     let text = concierge::config_json(&s).unwrap_or_else(|e| panic!("{e:?}"));
     let path = w.root.join("config.json");
@@ -1070,20 +1073,11 @@ fn panel_is_set_for_managed_factories_only() {
     );
 }
 
-#[test]
-fn label_is_made_only_with_an_app() {
-    let w = full_world();
-    let f = Fake::default();
-    fresh(&f);
-    run(&f, &w).unwrap();
-    assert!(f.github_lines().iter().all(|l| !l.contains("/labels")));
-    assert!(
-        f.github_lines()
-            .iter()
-            .all(|l| !l.contains("access_tokens"))
-    );
+// --- A second run -----------------------------------------------------------
 
-    let w = app_world();
+#[test]
+fn concierge_create_labels_with_the_app() {
+    let w = full_world();
     let f = Fake::default();
     fresh(&f);
     run(&f, &w).unwrap();
@@ -1102,11 +1096,19 @@ fn label_is_made_only_with_an_app() {
         "{}",
         labels[0].body
     );
+    // The installation is looked up once for the repositories' owner, and
+    // the token minted with the app's JSON Web Token.
+    let lookups = f.github_at("/installation");
+    assert_eq!(lookups.len(), 1, "{:#?}", f.github_lines());
+    let mints = f.github_at("/access_tokens");
+    assert_eq!(mints.len(), 1, "{:#?}", f.github_lines());
+    let jwt = mints[0].header("authorization").unwrap();
+    assert!(jwt.starts_with("Bearer ey"), "{jwt}");
 }
 
 #[test]
 fn a_label_that_exists_is_fine() {
-    let w = app_world();
+    let w = full_world();
     let f = Fake::default();
     fresh(&f);
     for repo in REPOS {
@@ -1118,7 +1120,7 @@ fn a_label_that_exists_is_fine() {
 
 #[test]
 fn a_label_refused_stops_and_is_tried_again() {
-    let w = app_world();
+    let w = full_world();
     let f = Fake::default();
     fresh(&f);
     for repo in REPOS {
@@ -1135,12 +1137,25 @@ fn a_label_refused_stops_and_is_tried_again() {
     );
 }
 
-// --- A second run -----------------------------------------------------------
+#[test]
+fn an_industry_without_github_makes_no_concierge() {
+    let w = full_world();
+    let mut s = w.settings();
+    s.github = None;
+    let f = Fake::default();
+    fresh(&f);
+    let mut say = |_: &str| {};
+    match concierge::create(&f, &w.l, &s, &w.repo, &w.secrets, &mut say) {
+        Err(Stop::Settings(e)) => assert!(e.contains("[github]"), "{e}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(f.ran().is_empty(), "{:#?}", f.ran());
+}
 
 #[test]
 fn a_service_that_does_not_answer_is_not_recorded_as_applied() {
     // systemctl restart says 0 for a service that exits 78 at once.
-    let w = app_world();
+    let w = full_world();
     let f = Fake::default();
     fresh(&f);
     f.fails
@@ -1234,7 +1249,7 @@ fn again_after(first: &Fake) -> Fake {
 
 #[test]
 fn applied_digest_leaves_it_alone() {
-    let w = app_world();
+    let w = full_world();
     let first = Fake::default();
     fresh(&first);
     run(&first, &w).unwrap();
@@ -1274,7 +1289,10 @@ fn a_changed_secret_is_applied_again() {
     fresh(&first);
     run(&first, &w).unwrap();
     let mut s = all_secrets();
-    s[1].1 = "dash-acme-web-rotated-0123456789abcd".to_owned();
+    s.iter_mut()
+        .find(|(k, _)| *k == "INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB")
+        .unwrap()
+        .1 = "dash-acme-web-rotated-0123456789abcd".to_owned();
     w.write_secrets(&borrowed(&s));
     let again = again_after(&first);
     run(&again, &w).unwrap();

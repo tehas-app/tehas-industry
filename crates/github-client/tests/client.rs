@@ -1,8 +1,10 @@
-//! The one GitHub client against a fake GitHub: the installation token is
-//! minted once and kept, a narrowed one is not kept, and a REST list is read
-//! as the App.
+//! The one GitHub client against a fake GitHub: the installation is looked
+//! up once per owner, a token is minted once per owner and scope and kept,
+//! and a REST list is read as the App.
 
-use github_client::{Client, split_repo};
+use std::collections::BTreeMap;
+
+use github_client::{App, Client, Scope, split_repo};
 use serde_json::json;
 
 use testing::fake_github;
@@ -10,7 +12,18 @@ use testing::fake_github;
 const PEM: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
 
 fn client(fake: &fake_github::Fake) -> Client {
-    Client::new("industry-test", 12345, 678, PEM.to_owned()).with_api(&format!("{}/", fake.url))
+    Client::new(
+        "industry-test",
+        App {
+            id: 12345,
+            pem: PEM.to_owned(),
+        },
+    )
+    .with_api(&format!("{}/", fake.url))
+}
+
+fn read() -> BTreeMap<String, String> {
+    [("contents".to_owned(), "read".to_owned())].into()
 }
 
 #[tokio::test]
@@ -18,13 +31,60 @@ async fn the_token_is_kept_until_near_expiry() {
     let fake = fake_github::start(fake_github::Script::default());
     let c = client(&fake);
     assert_eq!(c.api(), fake.url);
-    assert_eq!(c.token().await.unwrap(), fake_github::TOKEN);
-    assert_eq!(c.token().await.unwrap(), fake_github::TOKEN);
+    assert_eq!(
+        c.token_for("acme/web", None).await.unwrap(),
+        fake_github::TOKEN
+    );
+    assert_eq!(
+        c.token_for("acme/other", None).await.unwrap(),
+        fake_github::TOKEN
+    );
     assert_eq!(fake.mints(), 1);
     assert_eq!(
         fake.requests(),
-        vec!["POST /app/installations/678/access_tokens"]
+        vec![
+            "GET /repos/acme/web/installation",
+            "POST /app/installations/77/access_tokens"
+        ]
     );
+}
+
+#[tokio::test]
+async fn each_owner_has_its_installation_and_each_scope_its_token() {
+    let fake = fake_github::start(fake_github::Script::default());
+    let c = client(&fake);
+    c.token_for("acme/web", None).await.unwrap();
+    c.token_for("other-owner/web", None).await.unwrap();
+    c.token_for("acme/web", Some(&Scope::read(&["web".to_owned()])))
+        .await
+        .unwrap();
+    assert_eq!(fake.mints(), 3);
+    assert_eq!(
+        fake.requests()
+            .iter()
+            .filter(|r| r.ends_with("/installation"))
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn a_repository_the_app_is_not_on_is_said() {
+    let fake = fake_github::start(fake_github::Script::default());
+    let c = client(&fake);
+    let e = c
+        .token_for("acme/web", Some(&Scope::read(&["uninstalled".to_owned()])))
+        .await
+        .unwrap_err();
+    assert!(e.contains("not installed"), "{e}");
+    let e = c.token_for("nobody/web", None).await.unwrap_err();
+    assert!(e.contains("installation on nobody"), "{e}");
+}
+
+#[tokio::test]
+async fn the_login_is_the_apps_slug() {
+    let fake = fake_github::start(fake_github::Script::default());
+    assert_eq!(client(&fake).login().await.unwrap(), "acme-industry[bot]");
 }
 
 #[tokio::test]
@@ -34,8 +94,8 @@ async fn a_token_near_expiry_is_minted_again() {
         ..Default::default()
     });
     let c = client(&fake);
-    c.token().await.unwrap();
-    c.token().await.unwrap();
+    c.token_for("acme/web", None).await.unwrap();
+    c.token_for("acme/web", None).await.unwrap();
     assert_eq!(fake.mints(), 2);
 }
 
@@ -45,32 +105,29 @@ async fn a_token_with_no_expiry_is_refused() {
         expires_at: "soon".into(),
         ..Default::default()
     });
-    let e = client(&fake).token().await.unwrap_err();
+    let e = client(&fake).token_for("acme/web", None).await.unwrap_err();
     assert!(e.contains("expires"), "{e}");
 }
 
 #[tokio::test]
-async fn a_narrowed_token_is_not_kept() {
+async fn a_narrowed_token_names_one_repository() {
     let fake = fake_github::start(fake_github::Script::default());
     let c = client(&fake);
-    let (token, at, expires) = c
-        .narrowed_token("acme-web", json!({"contents": "read"}))
-        .await
-        .unwrap();
-    assert_eq!(token, fake_github::TOKEN);
-    assert_eq!(at, "2099-01-01T00:00:00Z");
-    assert_eq!(Some(expires), github_app::epoch_of(&at));
-    c.narrowed_token("acme-web", json!({"contents": "read"}))
-        .await
-        .unwrap();
-    assert_eq!(fake.mints(), 2);
+    let t = c.narrowed_token("acme/acme-web", read()).await.unwrap();
+    assert_eq!(t.value, fake_github::TOKEN);
+    assert_eq!(t.at, "2099-01-01T00:00:00Z");
+    assert_eq!(Some(t.expires), github_app::epoch_of(&t.at));
+    assert!(!format!("{t:?}").contains(fake_github::TOKEN));
+    c.narrowed_token("acme/acme-web", read()).await.unwrap();
+    assert_eq!(fake.mints(), 1);
+    assert!(c.narrowed_token("acme", read()).await.is_err());
 }
 
 #[tokio::test]
 async fn debug_holds_no_key_or_token() {
     let fake = fake_github::start(fake_github::Script::default());
     let c = client(&fake);
-    c.token().await.unwrap();
+    c.token_for("acme/web", None).await.unwrap();
     let shown = format!("{c:?}");
     assert!(!shown.contains(fake_github::TOKEN), "{shown}");
     assert!(!shown.contains("PRIVATE KEY"), "{shown}");
@@ -131,4 +188,30 @@ fn a_repo_is_owner_and_name() {
     ] {
         assert!(split_repo(bad).is_err(), "{bad}");
     }
+}
+
+#[tokio::test]
+async fn an_agent_client_reads_with_the_scoped_token_and_a_plain_one_does_not() {
+    let fake = fake_github::start(fake_github::Script::default());
+    let agent = client(&fake).as_agent(&["acme/acme-web".to_owned()]);
+    agent.merged_pulls("acme/acme-web", 0).await.unwrap();
+    let plain = client(&fake);
+    plain.merged_pulls("acme/acme-web", 0).await.unwrap();
+    let bodies = fake.record.lock().unwrap().mint_bodies.clone();
+    let want = Scope::agents(&["acme-web".to_owned()]).json();
+    assert_eq!(bodies, [(77, want), (77, serde_json::Value::Null)]);
+}
+
+#[test]
+fn agent_scope_names_the_repositories_of_the_owner() {
+    let repos = [
+        "acme/acme-web".to_owned(),
+        "other-owner/x".to_owned(),
+        "acme/acme-api".to_owned(),
+        "acme/acme-web".to_owned(),
+    ];
+    assert_eq!(
+        github_client::agent_scope(&repos, "acme").json(),
+        Scope::agents(&["acme-api".to_owned(), "acme-web".to_owned()]).json()
+    );
 }

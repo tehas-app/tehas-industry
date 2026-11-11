@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 use industry::edit::{FactoryChange, add, edit_factory, edit_pool, pool_set, set};
 
 const INDUSTRY: &str = r#"# The pools and the sizes.
+[github]
+app_id = 123456
+
 [backend]
 kind = "incus"
 user = "tehas"

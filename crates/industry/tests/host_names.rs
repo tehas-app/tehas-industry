@@ -371,7 +371,6 @@ fn concierge_settings() -> settings::Concierge {
         label: settings::CONCIERGE_LABEL_DEFAULT.into(),
         model: "qwen3.8-flash-next".into(),
         pool: "main".into(),
-        app: None,
         limits: settings::Limits::default(),
         factories: [
             ("acme-site".to_owned(), factory(false)),

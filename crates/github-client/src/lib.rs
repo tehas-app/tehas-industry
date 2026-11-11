@@ -1,7 +1,7 @@
-//! GitHub's API as a GitHub App, through one of its installations: the one
-//! HTTPS client industry's programs reach GitHub with. It mints the
-//! installation token with `github-app` and keeps it until shortly before it
-//! expires, bounds every request in time and size, and keeps the key and the
+//! GitHub's API as the industry's one GitHub App: the one HTTPS client
+//! industry's programs reach GitHub with. It looks up the App's installation
+//! on each owner, mints installation tokens with `github-app`, narrowed to a
+//! scope when asked, and keeps each until shortly before it expires, bounds every request in time and size, and keeps the key and the
 //! token out of every error and log line (AGENTS.md rule 5).
 //!
 //! What a program reads or writes through it (the queue's issues, labels,
@@ -14,6 +14,7 @@
 //! repository's releases with it, and [`repo`] reads and writes one
 //! repository and downloads its tarball.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -26,7 +27,9 @@ pub use hyper::Request;
 use hyper::header;
 pub use hyper::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use hyper_util::rt::TokioExecutor;
-use serde_json::{Value, json};
+use serde_json::Value;
+
+pub use github_app::{App, Scope};
 
 pub mod anonymous;
 pub mod download;
@@ -190,45 +193,77 @@ pub fn blocking<T: Send>(work: impl Future<Output = T> + Send) -> Option<T> {
     })
 }
 
-/// A token in hand and when GitHub says it expires.
-struct Kept {
-    value: String,
-    expires: u64,
+/// A token in hand: its value, GitHub's `expires_at` as it wrote it, and that
+/// time in seconds since the epoch.
+#[derive(Clone)]
+pub struct Token {
+    pub value: String,
+    pub at: String,
+    pub expires: u64,
 }
 
-/// GitHub as an App, through one of its installations.
+// The token is left out, so a log line of one does not hold it (rule 5).
+impl fmt::Debug for Token {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Token")
+            .field("at", &self.at)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a host LLM agent's token may do: [`Scope::agents`] over the names of
+/// those of `repos` (`owner/name`) that `owner` has, which are the
+/// repositories of the installation the token is of.
+pub fn agent_scope(repos: &[String], owner: &str) -> Scope {
+    let mut names: Vec<String> = repos
+        .iter()
+        .filter_map(|r| split_repo(r).ok())
+        .filter(|(o, _)| *o == owner)
+        .map(|(_, n)| n.to_owned())
+        .collect();
+    names.sort();
+    names.dedup();
+    Scope::agents(&names)
+}
+
+/// GitHub as the industry's one App: its installation on each owner is
+/// looked up once, and its tokens are kept per owner and scope.
 pub struct Client {
     http: Http,
     api: String,
-    app_id: u64,
-    installation: u64,
-    pem: String,
-    token: Mutex<Option<Kept>>,
+    app: App,
+    /// The installation of each owner, looked up once.
+    installations: Mutex<BTreeMap<String, u64>>,
+    /// The tokens of [`Client::token_for`], by owner and scope.
+    tokens: Mutex<BTreeMap<(String, String), Token>>,
+    /// The repositories (`owner/name`) a host LLM agent may work over, when
+    /// this client is an agent's: every token its own reads and writes use is
+    /// then narrowed to [`agent_scope`].
+    agent_repos: Option<Vec<String>>,
 }
 
-// The key and the token are left out, so a log line of a client holds
-// neither (rule 5).
+// The key and the tokens are left out, so a log line of a client holds
+// none (rule 5).
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Client")
             .field("api", &self.api)
-            .field("app_id", &self.app_id)
-            .field("installation", &self.installation)
+            .field("app", &self.app)
             .finish_non_exhaustive()
     }
 }
 
 impl Client {
-    /// The App `app_id` with its key `pem`, through `installation`; `agent`
-    /// is the program's name, sent as the user agent GitHub requires.
-    pub fn new(agent: &'static str, app_id: u64, installation: u64, pem: String) -> Client {
+    /// The App `app`; `agent` is the program's name, sent as the user agent
+    /// GitHub requires.
+    pub fn new(agent: &'static str, app: App) -> Client {
         Client {
             http: Http::new(agent),
             api: API.to_owned(),
-            app_id,
-            installation,
-            pem,
-            token: Mutex::new(None),
+            app,
+            installations: Mutex::default(),
+            tokens: Mutex::default(),
+            agent_repos: None,
         }
     }
 
@@ -238,71 +273,152 @@ impl Client {
         self
     }
 
+    /// The same App for a host LLM agent over `repos` (`owner/name`): its own
+    /// reads and writes use the tokens of [`agent_scope`], never a wider one.
+    pub fn as_agent(mut self, repos: &[String]) -> Client {
+        self.agent_repos = Some(repos.to_vec());
+        self
+    }
+
     /// The API root, with no trailing `/`.
     pub fn api(&self) -> &str {
         &self.api
     }
 
-    /// Posts the App's JSON Web Token to GitHub's mint, with `body` to narrow
-    /// the token when there is one.
-    async fn mint(&self, body: Option<Value>) -> Result<github_app::InstallationToken, String> {
-        let jwt = github_app::jwt(self.app_id, &self.pem, github_app::now())?;
-        let url = format!(
-            "{}{}",
-            self.api,
-            github_app::access_tokens_path(self.installation)
+    /// The App's JSON Web Token, now.
+    fn jwt(&self) -> Result<String, String> {
+        github_app::jwt(self.app.id, &self.app.pem, github_app::now())
+    }
+
+    /// The token of this client's own work on `repo`: narrowed when it is an
+    /// agent's, else the installation's whole.
+    pub async fn act_token(&self, repo: &str) -> Result<String, String> {
+        let scope = match (&self.agent_repos, split_repo(repo)) {
+            (Some(repos), Ok((owner, _))) => Some(agent_scope(repos, owner)),
+            _ => None,
+        };
+        self.token_for(repo, scope.as_ref()).await
+    }
+
+    /// A token of the App's installation on `repo`'s owner (`owner/name`),
+    /// narrowed to `scope` when given. Kept per owner and scope until five
+    /// minutes before it expires.
+    pub async fn token_for(&self, repo: &str, scope: Option<&Scope>) -> Result<String, String> {
+        self.scoped_token(repo, scope).await.map(|t| t.value)
+    }
+
+    /// [`Client::token_for`], with when the token expires.
+    pub async fn scoped_token(&self, repo: &str, scope: Option<&Scope>) -> Result<Token, String> {
+        let (owner, _) = split_repo(repo)?;
+        let key = (
+            owner.to_owned(),
+            scope.map(|s| s.json().to_string()).unwrap_or_default(),
         );
-        let (status, answer) = self.ask(Method::POST, &url, &jwt, body).await?;
+        let now = github_app::now();
+        if let Some(t) = self
+            .tokens
+            .lock()
+            .map_err(|_| "the token lock is poisoned")?
+            .get(&key)
+            && now + RENEW_BEFORE < t.expires
+        {
+            return Ok(t.clone());
+        }
+        let installation = self.installation_of(repo).await?;
+        let t = self.mint(installation, scope).await?;
+        self.tokens
+            .lock()
+            .map_err(|_| "the token lock is poisoned")?
+            .insert(key, t.clone());
+        Ok(t)
+    }
+
+    /// The installation of the App on `repo`'s owner, looked up once.
+    pub async fn installation_of(&self, repo: &str) -> Result<u64, String> {
+        let path = github_app::installation_path(repo)?;
+        let (owner, _) = split_repo(repo)?;
+        if let Some(n) = self
+            .installations
+            .lock()
+            .map_err(|_| "the installations lock is poisoned")?
+            .get(owner)
+        {
+            return Ok(*n);
+        }
+        let url = format!("{}{path}", self.api);
+        let (status, body) = self.ask(Method::GET, &url, &self.jwt()?, None).await?;
+        if status != 200 {
+            return Err(format!(
+                "GitHub did not give the App's installation on {owner} ({status})"
+            ));
+        }
+        let n = github_app::installation_answer(&body)?;
+        self.installations
+            .lock()
+            .map_err(|_| "the installations lock is poisoned")?
+            .insert(owner.to_owned(), n);
+        Ok(n)
+    }
+
+    /// Posts the App's JSON Web Token to GitHub's mint for `installation`,
+    /// narrowed to `scope` when given.
+    async fn mint(&self, installation: u64, scope: Option<&Scope>) -> Result<Token, String> {
+        let (path, body) = github_app::token_request(installation, scope);
+        let url = format!("{}{path}", self.api);
+        let (status, answer) = self.ask(Method::POST, &url, &self.jwt()?, body).await?;
+        if status == 422
+            && let Some(s) = scope.filter(|s| !s.repositories.is_empty())
+        {
+            return Err(format!(
+                "GitHub refused the repositories {}; the App is probably not installed on all of them",
+                s.repositories.join(", ")
+            ));
+        }
         if status != 201 {
             return Err(format!(
                 "GitHub did not give the App's installation token ({status})"
             ));
         }
-        github_app::installation_token(&answer)
-    }
-
-    /// The installation token, minted with the App's JWT and kept until five
-    /// minutes before it expires.
-    pub async fn token(&self) -> Result<String, String> {
-        let now = github_app::now();
-        if let Some(t) = &*self
-            .token
-            .lock()
-            .map_err(|_| "the token lock is poisoned")?
-            && now + RENEW_BEFORE < t.expires
-        {
-            return Ok(t.value.clone());
-        }
-        let minted = self.mint(None).await?;
+        let minted = github_app::installation_token(&answer)?;
         let expires = minted.expires()?;
-        *self
-            .token
-            .lock()
-            .map_err(|_| "the token lock is poisoned")? = Some(Kept {
-            value: minted.value.clone(),
+        Ok(Token {
+            value: minted.value,
+            at: minted.expires_at.unwrap_or_default(),
             expires,
-        });
-        Ok(minted.value)
+        })
     }
 
-    /// A token for the repository `name` alone, with `permissions` alone:
-    /// narrowed here, where the key is, so whoever is handed it never holds
-    /// the key. Not kept. Gives the token, GitHub's `expires_at` and that time
-    /// in seconds.
+    /// The login the App acts under, `<slug>[bot]`.
+    pub async fn login(&self) -> Result<String, String> {
+        let url = format!("{}/app", self.api);
+        let (status, body) = self.ask(Method::GET, &url, &self.jwt()?, None).await?;
+        if status != 200 {
+            return Err(format!("GitHub answered {status} to who the App is"));
+        }
+        github_app::login_answer(&body)
+    }
+
+    /// One request at `path` under the API root as the App itself, with its
+    /// JSON Web Token (`GET /app/installations`, say), that must answer 200.
+    pub async fn as_app(&self, method: Method, path: &str, what: &str) -> Result<Bytes, String> {
+        let jwt = self.jwt()?;
+        self.call(&jwt, method, path, None, &[200], what).await
+    }
+
+    /// A token for the repository `repo` (`owner/name`) alone, with
+    /// `permissions` alone: narrowed here, where the key is, so whoever is
+    /// handed it never holds the key. Kept as [`Client::token_for`] keeps one.
     pub async fn narrowed_token(
         &self,
-        name: &str,
-        permissions: Value,
-    ) -> Result<(String, String, u64), String> {
-        let minted = self
-            .mint(Some(json!({
-                "repositories": [name],
-                "permissions": permissions,
-            })))
-            .await?;
-        let expires = minted.expires()?;
-        let at = minted.expires_at.unwrap_or_default();
-        Ok((minted.value, at, expires))
+        repo: &str,
+        permissions: BTreeMap<String, String>,
+    ) -> Result<Token, String> {
+        let (_, name) = split_repo(repo)?;
+        let scope = Scope {
+            repositories: vec![name.to_owned()],
+            permissions,
+        };
+        self.scoped_token(repo, Some(&scope)).await
     }
 
     /// Sends `req` with the bounds every request here has: an answer of at
@@ -376,10 +492,10 @@ impl Client {
         }
     }
 
-    /// Every item of a REST list whose first page is `first` (with its own
-    /// `?`), as the App, bounded by [`REST_PAGES_MAX`].
-    pub async fn list(&self, first: &str, what: &str) -> Result<Vec<Value>, String> {
-        let token = self.token().await?;
+    /// Every item of a REST list on `repo` whose first page is `first` (with
+    /// its own `?`), as the App, bounded by [`REST_PAGES_MAX`].
+    pub async fn list(&self, repo: &str, first: &str, what: &str) -> Result<Vec<Value>, String> {
+        let token = self.act_token(repo).await?;
         let mut out = Vec::new();
         for page in 1..=REST_PAGES_MAX {
             let url = format!("{}{first}&per_page=100&page={page}", self.api);
@@ -397,10 +513,11 @@ impl Client {
         Err(format!("the {what} gave more than {REST_PAGES_MAX} pages"))
     }
 
-    /// One GraphQL request as the App, its `data` as GitHub answered it.
-    /// `name` names it in a reason, which never holds the request.
-    pub async fn graphql(&self, query: Value, name: &str) -> Result<Value, String> {
-        let token = self.token().await?;
+    /// One GraphQL request on `repo` as the App, its `data` as GitHub
+    /// answered it. `name` names it in a reason, which never holds the
+    /// request.
+    pub async fn graphql(&self, repo: &str, query: Value, name: &str) -> Result<Value, String> {
+        let token = self.act_token(repo).await?;
         let url = format!("{}/graphql", self.api);
         let (status, body) = self
             .ask(Method::POST, &url, &token, Some(query))
@@ -428,7 +545,7 @@ impl Client {
     /// [`MERGED_PAGES_MAX`] pages is a failed read, not a part of one.
     pub async fn merged_pulls(&self, repo: &str, since: i64) -> Result<Vec<Value>, String> {
         split_repo(repo)?;
-        let token = self.token().await?;
+        let token = self.act_token(repo).await?;
         let since_u = u64::try_from(since).unwrap_or(0);
         let mut out = Vec::new();
         for page in 1..=MERGED_PAGES_MAX {

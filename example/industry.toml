@@ -2,6 +2,12 @@
 # Each factory is in factories/<project>/. This directory shows the layout;
 # an industry keeps its own in a repository of its own.
 
+# The one GitHub App industry acts as, for every factory, the workshop,
+# millwright and the engineer. Its key is the secret INDUSTRY_GITHUB_APP_KEY,
+# the base64 of its .pem; the installation is looked up per repository.
+[github]
+app_id = 123456
+
 [backend]
 kind = "incus"
 user = "tehas"
@@ -126,8 +132,7 @@ url = "http://192.0.2.1:8480"
 # The concierge, a customer service bot for anonymous visitors. Optional, and
 # off until this section is here (docs/specs/2026-10-30-concierge.md). A
 # factory of factories/ takes its MCP URL from TEHAS_DOMAIN; one this industry
-# does not run names it as mcp_url. The App's three settings go together, and
-# without them the concierge files nothing. Its keys are in industry's secrets;
+# does not run names it as mcp_url. Its keys are in industry's secrets;
 # deploy/README.md, "Concierge", says how to run it and how to stop it.
 #
 # [concierge]
@@ -137,9 +142,6 @@ url = "http://192.0.2.1:8480"
 # label = "Ask the concierge"
 # model = "qwen3.8-flash-next"
 # pool = "main"
-# app_id = 123456
-# installation = 7890123
-# login = "acme-concierge[bot]"
 #
 # [concierge.limits]
 # tokens_per_day = 500000

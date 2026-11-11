@@ -998,9 +998,82 @@ pub fn at_tag(m: &Machine<'_>, tag: &str) -> Vec<String> {
 pub struct Setup {
     pub instance: settings::Instance,
     pub endpoint: String,
-    /// Where the app's key is on the machine for `tehas setup` to install,
-    /// when the instance names an app.
+    /// Where the app's key is on the machine for `tehas setup` to install.
     pub app_key: Option<String>,
+    /// The industry's app (`[github] app_id`), which `tehas setup` is told
+    /// to act as; tehas looks its installation up itself.
+    pub app_id: Option<u64>,
+}
+
+/// The first tehas release that finds its app's installation itself, which
+/// is all industry gives it: the app's ID and key.
+pub const MIN_TEHAS: &str = "v0.27.0";
+
+/// Refuse a tehas release older than [`MIN_TEHAS`], naming both. A tag that
+/// is no release, such as a branch of a checkout, is the owner's to place.
+pub fn check_min_tehas(tag: &str) -> Result<(), String> {
+    if crate::lifecycle::is_release_tag(tag) && crate::lifecycle::newer(MIN_TEHAS, tag) {
+        return Err(format!(
+            "tehas {tag} is older than {MIN_TEHAS}, the first release that acts as industry's GitHub App; \
+             set the factory's tag to {MIN_TEHAS} or later"
+        ));
+    }
+    Ok(())
+}
+
+/// What a tehas older than [`MIN_TEHAS`] still reads in `instance.env`: the
+/// app's installation on the factory's repository and the app's login. An
+/// upgrade pushes the new file before the machine's old tehas runs `tehas
+/// update`, and that tehas refuses an app ID with no installation. tehas
+/// from [`MIN_TEHAS`] warns of both and ignores them. Dropped in the next
+/// release.
+pub struct OldTehas {
+    pub installation: u64,
+    pub login: String,
+}
+
+impl OldTehas {
+    /// Looked up as the app on `repo` (`owner/name`), the JSON Web Token in
+    /// a request's header only.
+    pub fn look_up<R: Runner>(
+        r: &R,
+        app: &crate::github::App,
+        repo: &str,
+    ) -> Result<OldTehas, String> {
+        Ok(OldTehas {
+            installation: crate::github::installation(r, app, repo)?,
+            login: crate::github::login(r, app)?,
+        })
+    }
+}
+
+/// `text`, a factory's `instance.env`, naming the industry's app and nothing
+/// of an app of the factory's own: the ID is `[github] app_id`, and the
+/// installation and logins are looked up. `old` is written beside it for a
+/// tehas older than [`MIN_TEHAS`] (dropped in the next release). tehas
+/// sources the file as shell, so the ID's line is last.
+pub fn with_app_id(text: &str, app_id: u64, old: &OldTehas) -> String {
+    let mut out: String = text
+        .lines()
+        .filter(|l| {
+            sets(l).is_none_or(|n| {
+                n != "TEHAS_GITHUB_APP_ID" && !settings::OBSOLETE_INSTANCE.contains(&n)
+            })
+        })
+        .map(|l| format!("{l}\n"))
+        .collect();
+    // An old-tag tehas reads these while it runs `tehas update` to the new
+    // tag; the new tehas ignores them with a warning. Dropped in the next
+    // release.
+    out.push_str(&format!(
+        "# Set by industry for a tehas older than {MIN_TEHAS}: dropped in the next release.\n\
+         TEHAS_GITHUB_APP_INSTALLATION={}\nTEHAS_BOT_LOGIN={}\n",
+        old.installation, old.login
+    ));
+    out.push_str(&format!(
+        "# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID={app_id}\n"
+    ));
+    out
 }
 
 impl Setup {
@@ -1024,12 +1097,10 @@ impl Setup {
         ]
         .map(str::to_owned)
         .to_vec();
-        if let (Some(app), Some(key)) = (&i.app, &self.app_key) {
+        if let (Some(id), Some(key)) = (self.app_id, &self.app_key) {
             args.extend([
                 "--app-id".to_owned(),
-                app.id.to_string(),
-                "--app-installation".to_owned(),
-                app.installation.to_string(),
+                id.to_string(),
                 "--app-key-file".to_owned(),
                 key.clone(),
             ]);
@@ -1275,11 +1346,16 @@ pub struct UpgradeFiles {
 /// What the upgrade pushes, in the same steps the install uses (see
 /// [`instance_push_steps`]). An `instance.env` industry cannot read stops
 /// the upgrade here, as it does before `create` touches a machine.
-pub fn upgrade_files(f: &settings::Factory, size: &settings::Size) -> Result<UpgradeFiles, String> {
+pub fn upgrade_files(
+    f: &settings::Factory,
+    size: &settings::Size,
+    app_id: u64,
+    old: &OldTehas,
+) -> Result<UpgradeFiles, String> {
     let repo_env = f.dir.join("instance.env");
     let text =
         std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
-    let sized = instance_env(&text, size.concurrency);
+    let sized = instance_env(&with_app_id(&text, app_id, old), size.concurrency);
     let work = Scratch::new(&f.name).map_err(|e| format!("a scratch directory: {e}"))?;
     let env_file = work.0.join("instance.env");
     std::fs::write(&env_file, &sized).map_err(|e| format!("{}: {e}", env_file.display()))?;
@@ -1991,7 +2067,8 @@ pub fn merge_tokens(shared: &str, own: &str) -> String {
     out
 }
 
-/// What of the tokens reaches factory `name`. Nothing named `INDUSTRY_*`:
+/// What of the tokens reaches factory `name`. Nothing named `INDUSTRY_*`,
+/// and not `GH_CYCLE_TOKEN`, which tehas no longer takes:
 /// those are industry's own, the real model tokens and every factory's
 /// gateway key among them. A factory that goes through the gateway
 /// (`gateway` names the providers of industry's `models.json`) gets its own
@@ -2008,6 +2085,8 @@ pub fn factory_tokens(
         .lines()
         .filter(|l| match sets(l) {
             Some(n) if settings::is_industry_env(n) => false,
+            // tehas from v0.27.0 refuses it, and no factory is older.
+            Some(settings::CYCLE_TOKEN) => false,
             Some(n) if gateway.is_some() && n.starts_with("TEHAS_MODEL_KEY_") => false,
             _ => true,
         })
@@ -2160,30 +2239,6 @@ pub fn with_industry_version(tokens: &str, version: &str) -> String {
     out
 }
 
-/// The bot's token in the factory's tokens, for the release download.
-pub fn github_token(tokens: &str) -> Option<String> {
-    value_of(tokens, "GH_TOKEN")
-}
-
-/// The private key of a factory's GitHub App in its tokens: the PEM file
-/// whose base64 is [`github_app::KEY`], checked to be an RSA key. None when
-/// the tokens have none.
-pub fn app_key(tokens: &str) -> Result<Option<String>, String> {
-    value_of(tokens, github_app::KEY)
-        .map(|b64| github_app::pem_of_base64(&b64))
-        .transpose()
-}
-
-/// The tokens of a factory that acts as an app: without `GH_TOKEN`, so no
-/// user's token reaches it.
-pub fn without_github_token(tokens: &str) -> String {
-    tokens
-        .lines()
-        .filter(|l| sets(l) != Some("GH_TOKEN"))
-        .map(|l| format!("{l}\n"))
-        .collect()
-}
-
 /// The providers a `models.json` names, in its order.
 pub fn providers(models: &str) -> Result<Vec<String>, String> {
     let v: serde_json::Value =
@@ -2298,6 +2353,9 @@ pub fn create<R: Runner>(
     name: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
+    if let Some(f) = settings.factories.get(name) {
+        check_min_tehas(&f.tag).map_err(|e| format!("{name}: {e}"))?;
+    }
     install(runner, settings, repo, secrets, name, false, say)
 }
 
@@ -2346,24 +2404,21 @@ pub fn install<R: Runner>(
     let repo_env = f.dir.join("instance.env");
     let env_text =
         std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
-    let app = settings::github_app_in_env(&env_text)
-        .map_err(|p| format!("{}: {}", repo_env.display(), p.join("; ")))?;
     let all_tokens = tokens(secrets, repo, name)?;
-    // The key is checked before anything is touched: a factory that names an
-    // app and has no good key would stop at tehas setup, after the machine.
-    let app_pem = match &app {
-        None => None,
-        Some(_) => Some(app_key(&all_tokens)?.ok_or_else(|| {
-            format!(
-                "{name} names a GitHub App and has no key: set {} in industry's secrets, or in {name}'s own for an app of its own",
-                github_app::KEY
-            )
-        })?),
-    };
-    let mut tokens = factory_tokens(&all_tokens, name, gateway_providers.as_deref())?;
-    if app.is_some() {
-        tokens = without_github_token(&tokens);
+    // What is no longer used is said first, once; what is refused stops the
+    // command before it touches a machine or GitHub.
+    for line in settings::obsolete(settings, &all_tokens) {
+        say(&line);
     }
+    let refused = settings::refused_secrets(&all_tokens);
+    if !refused.is_empty() {
+        return Err(refused.join("\n"));
+    }
+    let app_id = settings::app_id(settings, &all_tokens)?;
+    // The key is checked before anything is touched: a bad one would stop at
+    // tehas setup, after the machine.
+    let app = github_app::App::from(app_id, &settings::app_key(&all_tokens)?)?;
+    let mut tokens = factory_tokens(&all_tokens, name, gateway_providers.as_deref())?;
     let (chat, concierge) = mcp_readers(settings, name);
     let mcp = chat || concierge;
     if mcp {
@@ -2401,26 +2456,26 @@ pub fn install<R: Runner>(
         }
         None => None,
     };
-    let app_key_file = match &app_pem {
-        Some(pem) => {
-            let path = work.0.join("github-app.pem");
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)
-                .and_then(|mut file| file.write_all(pem.as_bytes()))
-                .map_err(|e| format!("{}: {e}", path.display()))?;
-            Some(path)
-        }
-        None => None,
-    };
+    let app_key_file = work.0.join("github-app.pem");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&app_key_file)
+        .and_then(|mut file| file.write_all(app.pem.as_bytes()))
+        .map_err(|e| format!("{}: {e}", app_key_file.display()))?;
     let instance_env_file = work.0.join("instance.env");
-    std::fs::write(
-        &instance_env_file,
-        instance_env(&env_text, size.concurrency),
-    )
-    .map_err(|e| format!("{}: {e}", instance_env_file.display()))?;
+    // Written once the platform is at hand and before the machine is
+    // touched: the installation and login an old-tag tehas reads are looked
+    // up on GitHub (dropped in the next release, with OldTehas).
+    let write_instance_env = || {
+        let old = OldTehas::look_up(runner, &app, &f.repo)?;
+        std::fs::write(
+            &instance_env_file,
+            instance_env(&with_app_id(&env_text, app.id, &old), size.concurrency),
+        )
+        .map_err(|e| format!("{}: {e}", instance_env_file.display()))
+    };
 
     match source {
         settings::Source::Checkout { platform } => {
@@ -2443,6 +2498,7 @@ pub fn install<R: Runner>(
             if !out.ok() {
                 return Err(format!("clone the platform: {}", out.failure()));
             }
+            write_instance_env()?;
             resize(runner, &m, say)?;
             run_steps(runner, &machine_steps(&m), say)?;
             let ids = ids(runner, &m)?;
@@ -2458,7 +2514,7 @@ pub fn install<R: Runner>(
                 models: models_file.as_deref(),
                 instance_dir: &instance_dir,
                 env: &env,
-                app_key: app_key_file.as_deref(),
+                app_key: Some(&app_key_file),
                 mcp,
             };
             apply(runner, &m, ids, &src, say)
@@ -2477,7 +2533,8 @@ pub fn install<R: Runner>(
             };
             let setup = Setup {
                 endpoint: endpoint(&models_text, &instance.provider)?,
-                app_key: instance.app.as_ref().map(|_| app_key_for_setup(user)),
+                app_key: Some(app_key_for_setup(user)),
+                app_id: Some(app.id),
                 instance,
             };
             // A machine already at the tag needs no download and no
@@ -2491,22 +2548,12 @@ pub fn install<R: Runner>(
                 std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
                 let key = work.0.join("minisign.pub");
                 std::fs::write(&key, RELEASE_KEY).map_err(|e| format!("{}: {e}", key.display()))?;
-                let token = match (&app, &app_pem) {
-                    (Some(app), Some(pem)) => {
-                        Some(crate::github::mint(runner, app.id, app.installation, pem)?)
-                    }
-                    _ => github_token(&all_tokens),
-                };
-                fetch_release(
-                    runner,
-                    release_repo,
-                    &f.tag,
-                    &dir,
-                    &key,
-                    token.as_deref(),
-                    say,
-                )?;
+                // The installation on the release repository's owner is
+                // looked up, not read from the instance.
+                let token = crate::github::mint(runner, &app, release_repo, None)?;
+                fetch_release(runner, release_repo, &f.tag, &dir, &key, Some(&token), say)?;
             }
+            write_instance_env()?;
             resize(runner, &m, say)?;
             run_steps(runner, &machine_steps(&m), say)?;
             if installed {
@@ -2524,7 +2571,7 @@ pub fn install<R: Runner>(
                 models: models_file.as_deref(),
                 instance_dir: &instance_dir,
                 env: &env,
-                app_key: app_key_file.as_deref(),
+                app_key: Some(&app_key_file),
                 mcp,
             };
             apply(runner, &m, ids, &src, say)

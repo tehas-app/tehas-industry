@@ -19,7 +19,6 @@ fn good() -> Value {
             "label": "Ask the concierge",
             "model": "a-model",
             "pool": "main",
-            "app": null,
             "limits": {
                 "tokens_per_day": 500000,
                 "conversations_per_day": 100,
@@ -163,16 +162,13 @@ fn a_factory_may_not_take_the_service_s_name_or_a_bad_one() {
 }
 
 #[test]
-fn the_app_is_checked() {
-    let good_app = json!({"id": 1, "installation": 2, "login": "acme-concierge[bot]"});
-    assert!(load(&with("/concierge/app", good_app)).is_ok());
-    for app in [
-        json!({"id": 0, "installation": 2, "login": "acme-concierge[bot]"}),
-        json!({"id": 1, "installation": 0, "login": "acme-concierge[bot]"}),
-        json!({"id": 1, "installation": 2, "login": "acme-concierge"}),
-    ] {
-        assert!(load(&with("/concierge/app", app.clone())).is_err(), "{app}");
-    }
+fn an_app_of_its_own_is_not_a_setting() {
+    let mut v = good();
+    v["concierge"]["app"] = json!({"id": 1});
+    assert!(
+        load(&v).is_err(),
+        "the concierge acts as the industry's app"
+    );
 }
 
 #[test]
