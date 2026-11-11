@@ -2332,6 +2332,15 @@ fn models_at(
     Ok(text)
 }
 
+/// Industry's shared tokens alone, [`SHARED`] in `secrets`: what a program
+/// that is no factory's reads, such as the loop acting as the App.
+pub fn shared_tokens(secrets: &Path, repo: &Path) -> Result<String, String> {
+    match tokens_file(secrets, repo, SHARED)? {
+        Some(p) => std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display())),
+        None => Err(format!("no {}/{SHARED}", secrets.display())),
+    }
+}
+
 /// The factory's tokens: `<secrets>/industry.env`, which every factory
 /// gets, with `<secrets>/<project>.env` over it. At least one must be there.
 pub fn tokens(secrets: &Path, repo: &Path, name: &str) -> Result<String, String> {

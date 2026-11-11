@@ -184,6 +184,7 @@ fn every_reason_is_one_short_line_tehas_takes() {
         Why::Paused,
         Why::NothingWaiting,
         Why::AtOwnLimit,
+        Why::WipFull,
         Why::AllHands,
         Why::Given,
         Why::WaitingLimit,

@@ -32,10 +32,7 @@ pub const USAGE: &str = "usage: industry status [industry]
               when the factory's server refused it, else `| no status
               (exit N: <first line on standard error>)`), disk (a file
               system under the floor, MW_DISK_FLOOR), stale (a ticket or an
-              ask untouched for MW_STALE_HOURS), merges (a queue to clear,
-              the factory's own pull requests waiting for a person in a
-              number that queue cannot clear, and nothing merged in the
-              window, so feeding it more only parks pull requests), or ok.";
+              ask untouched for MW_STALE_HOURS), or ok.";
 
 /// Bad usage.
 pub const BAD_USAGE: u8 = 64;
@@ -58,8 +55,7 @@ pub struct Disk {
 }
 
 /// What a factory's `status --sweep` said, its lines read. Where a line comes
-/// more than once, the first counts, except the merge counts, where the last
-/// does.
+/// more than once, the first counts.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Reading {
     /// `held <note>`: a person drained or stopped it on purpose.
@@ -73,9 +69,6 @@ pub struct Reading {
     pub stops: Vec<(String, String)>,
     pub disks: Vec<Disk>,
     pub disk_unknown: bool,
-    pub waiting: Option<f64>,
-    pub merged: Option<f64>,
-    pub merges_unknown: bool,
 }
 
 /// The value after `word ` on the first line that starts so, unless empty.
@@ -129,7 +122,6 @@ pub fn read(text: &str) -> Reading {
         free: count(text, "free"),
         queued: count(text, "queued"),
         disk_unknown: text.lines().any(|l| l.starts_with("disk unknown")),
-        merges_unknown: text.lines().any(|l| l.starts_with("merges unknown")),
         ..Reading::default()
     };
     for line in text.lines() {
@@ -144,12 +136,6 @@ pub fn read(text: &str) -> Reading {
                 free: (*free).to_owned(),
                 floor: (*floor).to_owned(),
             }),
-            ["merges", "waiting", rest @ ..] => {
-                r.waiting = Some(number(rest.first().copied().unwrap_or("")));
-            }
-            ["merges", "merged", rest @ ..] => {
-                r.merged = Some(number(rest.first().copied().unwrap_or("")));
-            }
             _ => {}
         }
     }
@@ -259,15 +245,6 @@ pub struct Facts<'a> {
     pub reserved: &'a dyn Fn(&str) -> bool,
 }
 
-/// The awk way of printing a count: whole numbers without a point.
-fn shown(n: f64) -> String {
-    if n.fract() == 0.0 && n.abs() < 1e15 {
-        format!("{}", n as i64)
-    } else {
-        n.to_string()
-    }
-}
-
 /// The line of a factory that answered: its reasons for a pass, or ok, and
 /// the detail.
 pub fn verdict(factory: &str, r: &Reading, f: &Facts) -> String {
@@ -344,25 +321,6 @@ pub fn verdict(factory: &str, r: &Reading, f: &Facts) -> String {
     }
     if r.disk_unknown {
         detail.push_str("; disk unknown");
-    }
-    // Blocked on merges: the factory's own pull requests wait for a person
-    // in a number the queue cannot clear, and nothing of its own merged
-    // within the window. A queue of none is no queue to block: labelling is
-    // what fills it. `merges unknown` is named, not held against the
-    // factory: the number is not the sweep's to invent.
-    if r.waiting.is_some() || r.merged.is_some() {
-        let (w, m) = (r.waiting.unwrap_or(0.0), r.merged.unwrap_or(0.0));
-        let q = queued as f64;
-        if q > 0.0 && w > 0.0 && w >= q && m == 0.0 {
-            reasons.push("merges");
-            detail.push_str(&format!(
-                "; {} wait for a merge, none in the window",
-                shown(w)
-            ));
-        }
-    }
-    if r.merges_unknown {
-        detail.push_str("; merges unknown");
     }
     let reasons = if reasons.is_empty() {
         "ok".to_owned()
@@ -734,10 +692,6 @@ mod tests {
             judge("health pass\nfree 0\nqueued 1\ndisk / 10 100 20\ndisk /srv 30 100 20\n"),
             "f disk | free 0, queued 1; disk / 0.0 GiB free, floor 0"
         );
-        assert_eq!(
-            judge("health pass\nfree 0\nqueued 2\nmerges waiting 2 1,2\nmerges merged 0 -\n"),
-            "f merges | free 0, queued 2; 2 wait for a merge, none in the window"
-        );
     }
 
     #[test]
@@ -802,12 +756,11 @@ mod tests {
     #[test]
     fn the_lines_read_as_awk_and_sed_read_them() {
         let r = read(
-            "free \nfree 3\nqueued x\nqueued 4\nmerges waiting 2\nmerges waiting 5 a\n\
+            "free \nfree 3\nqueued x\nqueued 4\n\
              disk / 1 2\ndisk /a 1 2 3\nstopped 9\n",
         );
         assert_eq!(r.free, None, "a first free line with no digits is no count");
         assert_eq!(r.queued, Some(4));
-        assert_eq!(r.waiting, Some(5.0), "the last merge count counts");
         assert_eq!(r.disks.len(), 1, "a disk line of five fields only");
         assert_eq!(r.stops, [("9".to_owned(), String::new())]);
         assert_eq!(disk_reading(&r).as_deref(), Some("/a=1"));
