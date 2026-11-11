@@ -16,6 +16,7 @@ pub mod issues_kept;
 pub mod leftovers;
 pub mod line;
 pub mod liveness;
+pub mod markdown;
 pub mod milestones;
 pub mod news;
 pub mod pacer;

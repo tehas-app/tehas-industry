@@ -22,6 +22,7 @@ use queue::{State, View};
 use serde_json::{Value, json};
 
 use crate::github::{self, Gh};
+use crate::markdown::{self, Refs};
 use crate::store::{ChatKind, ChatRow, HistoryRow};
 
 /// The largest issue number a page is asked for: nine digits, which
@@ -531,10 +532,21 @@ pub fn view(p: &Page<'_>) -> Value {
         "waits": waits,
         "question": question,
         "actions": actions(p.now, p.managed, p.allowed, p.login),
-        "chat": proposals(thread(p.own, p.presses, p.history, p.login), p),
+        "chat": as_markdown(proposals(thread(p.own, p.presses, p.history, p.login), p), |r| r["kind"] == "assistant"),
         "assistant": { "on": p.assistant, "thinking": p.thinking },
-        "logbook": logbook(p.issue),
+        "logbook": as_markdown(logbook(p.issue), |e| e["text"] != ""),
     })
+}
+
+/// `rows` with the text of each that `shown` picks also as `html`, from the
+/// one Markdown renderer: the logbook as GitHub writes it, and the
+/// assistant's answers. `text` stays, since "Add to logbook" edits it.
+fn as_markdown(mut rows: Vec<Value>, shown: impl Fn(&Value) -> bool) -> Vec<Value> {
+    for row in rows.iter_mut().filter(|r| shown(r)) {
+        let html = markdown::render(row["text"].as_str().unwrap_or(""), Refs::Tickets);
+        row["html"] = json!(html);
+    }
+    rows
 }
 
 /// The chat with each proposed press greyed out, and why, as the quick
