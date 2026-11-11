@@ -826,7 +826,9 @@ async fn serve(s: Serve) -> ExitCode {
     let sites: Vec<String> = tabs.iter().map(|(name, _)| name.clone()).collect();
     let app = App::new(Arc::clone(&store), notify, tabs);
     app.sign_in_with(Arc::new(
-        auth::Auth::new(r.oauth, Arc::clone(&gh)).with_factories(sites),
+        auth::Auth::new(r.oauth, Arc::clone(&gh))
+            .with_factories(sites)
+            .with_host_label(r.workshop.host_label.clone()),
     ));
     app.senders_with(r.senders);
     if let Some(w) = r.wizard {

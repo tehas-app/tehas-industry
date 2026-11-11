@@ -20,7 +20,7 @@ use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::assistant::{self, Answer, Ask, Call, Runs};
-use workshop::auth::{Auth, COOKIE, Oauth, Person};
+use workshop::auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, Oauth, Person};
 use workshop::github::Gh;
 use workshop::pacer::Input;
 use workshop::pages;
@@ -278,6 +278,16 @@ async fn server() -> Server {
 /// The server, with the assistant answering through `assistant` when given:
 /// the model and the factory's status.
 async fn server_with(assistant: Option<(Arc<dyn Ask>, Arc<dyn Runs>)>) -> Server {
+    server_on(assistant, "http://industry.example.org", None).await
+}
+
+/// The server with the landing site at `landing`, and host sites named by
+/// `host_label` when given.
+async fn server_on(
+    assistant: Option<(Arc<dyn Ask>, Arc<dyn Runs>)>,
+    landing: &str,
+    host_label: Option<&str>,
+) -> Server {
     let d = dir();
     let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(64);
@@ -302,14 +312,15 @@ async fn server_with(assistant: Option<(Arc<dyn Ask>, Arc<dyn Runs>)>) -> Server
                 client_id: "client".into(),
                 client_secret: "secret".into(),
                 web: "https://github.com".into(),
-                origin: "http://industry.example.org".into(),
+                origin: landing.into(),
             },
             Arc::new(Gh::new(github_app::App {
                 id: 1,
                 pem: String::new(),
             })),
         )
-        .with_factories([MANAGED.to_owned(), LABELS.to_owned()]),
+        .with_factories([MANAGED.to_owned(), LABELS.to_owned()])
+        .with_host_label(host_label.map(str::to_owned)),
     );
     let at = seconds();
     let janit = auth
@@ -2391,4 +2402,458 @@ async fn a_factory_without_ticket_pages_has_no_site() {
             .await;
         assert_eq!(status, 404, "{host}: {body}");
     }
+}
+
+// --- on the factory's host site (spec 2026-11-08-host-bridge.md, "The host site")
+
+/// The managed factory's host site over https, with its site and a preview
+/// under it.
+const HOST: &str = "acme-web-host.example.org";
+const HOST_ORIGIN: &str = "https://acme-web-host.example.org";
+const HTTPS_SITE: &str = "acme-web.example.org";
+const HTTPS_SITE_ORIGIN: &str = "https://acme-web.example.org";
+const PREVIEW_ORIGIN: &str = "https://uat-7.acme-web.example.org";
+
+async fn host_server() -> Server {
+    server_on(None, "https://industry.example.org", Some("-host")).await
+}
+
+/// `cookies` as one `Cookie` header, each `name=value` in the header's form.
+fn jar(cookies: &[String]) -> String {
+    cookies
+        .iter()
+        .map(|c| c.split(';').next().unwrap().to_owned())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// A session on the host site through the hand-off, as a browser signed in
+/// on the landing site as `landing` gets it: the `Set-Cookie` it was given.
+async fn host_session(s: &Server, landing: &str) -> String {
+    let (status, h, _) = s.on(HOST, "GET", "/ticket/398", &[], None).await;
+    assert_eq!(status, 303);
+    let pass = h["location"].to_str().unwrap().to_owned();
+    let path = pass
+        .strip_prefix("https://industry.example.org")
+        .unwrap_or_else(|| panic!("{pass}"));
+    assert!(path.starts_with("/auth/pass?state="), "{path}");
+    let nonce = cookies(&h);
+    assert_eq!(nonce.len(), 1, "{nonce:?}");
+    assert!(
+        nonce[0].starts_with(&format!("{HOST_NONCE}="))
+            && nonce[0].contains("Path=/;")
+            && nonce[0].contains("Secure")
+            && !nonce[0].contains("Domain"),
+        "{nonce:?}"
+    );
+    let landing = format!("{COOKIE}={landing}");
+    let (status, h, body) = s
+        .on(
+            "industry.example.org",
+            "GET",
+            path,
+            &[("cookie", &landing)],
+            None,
+        )
+        .await;
+    assert_eq!(status, 303, "{body}");
+    let take = h["location"].to_str().unwrap().to_owned();
+    let take = take
+        .strip_prefix(HOST_ORIGIN)
+        .unwrap_or_else(|| panic!("{take}"));
+    assert!(take.starts_with("/auth/take?code="), "{take}");
+    let (status, h, _) = s
+        .on(HOST, "GET", take, &[("cookie", &jar(&nonce))], None)
+        .await;
+    assert_eq!(status, 303);
+    assert_eq!(
+        h["location"].to_str().unwrap(),
+        format!("{HOST_ORIGIN}/ticket/398")
+    );
+    let set = cookies(&h);
+    assert!(
+        set.iter()
+            .any(|c| c.starts_with(&format!("{HOST_NONCE}=;"))),
+        "{set:?}"
+    );
+    set.into_iter()
+        .find(|c| c.starts_with(&format!("{HOST_COOKIE}=")))
+        .unwrap_or_else(|| panic!("no session cookie"))
+}
+
+#[tokio::test]
+async fn a_host_site_holds_its_session_in_a_host_prefixed_cookie_at_its_root() {
+    let s = host_server().await;
+    let session = host_session(&s, &s.janit).await;
+    // What a browser takes only from this origin: Secure, Path=/, no Domain.
+    for want in ["Path=/;", "HttpOnly", "SameSite=Lax", "Secure"] {
+        assert!(session.contains(want), "{want}: {session}");
+    }
+    assert!(!session.contains("Domain"), "{session}");
+    let mine = jar(&[session]);
+    let (status, _, page) = s
+        .on(HOST, "GET", "/ticket/398", &[("cookie", &mine)], None)
+        .await;
+    assert_eq!(status, 200, "{page}");
+    for want in [
+        "data-api=\"/api/ticket/398\"",
+        "data-tickets=\"/ticket/\"",
+        "src=\"/ticket.js\"",
+        "href=\"/theme.css\"",
+        "action=\"/auth/signout\"",
+        "<span class=\"who\">janit</span>",
+    ] {
+        assert!(page.contains(want), "{want}: {page}");
+    }
+    assert!(!page.contains("/host/"), "{page}");
+    let (status, _, body) = s
+        .on(HOST, "GET", "/api/ticket/398", &[("cookie", &mine)], None)
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v, s.view(&s.janit, MANAGED, 398).await);
+    // The page's files need no session, the theme names its fonts at the
+    // root, and nothing else of the workshop's is here.
+    for path in [
+        "/ticket.js",
+        "/kit.js",
+        "/stream.js",
+        "/theme.css",
+        "/fonts/IBMPlexSans-400.woff2",
+    ] {
+        let (status, _, _) = s.on(HOST, "GET", path, &[], None).await;
+        assert_eq!(status, 200, "{path}");
+    }
+    for path in [
+        "/",
+        "/landing.js",
+        "/api/factories",
+        "/host/bridge.json",
+        "/host/ticket/398",
+        "/acme-web/ticket/398",
+        "/ticket/398?frame=1",
+        "/auth/pass?state=x",
+    ] {
+        let (status, _, body) = s.on(HOST, "GET", path, &[("cookie", &mine)], None).await;
+        assert_eq!(status, 404, "{path}: {body}");
+    }
+
+    // Sign out from anywhere else is refused; from the site itself it ends
+    // the session and goes to the factory's own front page.
+    for origin in [
+        HTTPS_SITE_ORIGIN,
+        PREVIEW_ORIGIN,
+        "https://chat.example.org",
+    ] {
+        let (status, _, _) = s
+            .on(
+                HOST,
+                "POST",
+                "/auth/signout",
+                &[("cookie", &mine), ("origin", origin)],
+                None,
+            )
+            .await;
+        assert_eq!(status, 403, "{origin}");
+    }
+    let (status, h, _) = s
+        .on(
+            HOST,
+            "POST",
+            "/auth/signout",
+            &[("cookie", &mine), ("origin", HOST_ORIGIN)],
+            None,
+        )
+        .await;
+    assert_eq!(status, 303);
+    assert_eq!(
+        h["location"].to_str().unwrap(),
+        format!("{HTTPS_SITE_ORIGIN}/")
+    );
+    assert!(
+        cookies(&h)
+            .iter()
+            .any(|c| c.starts_with(&format!("{HOST_COOKIE}=;")) && c.contains("Max-Age=0")),
+        "{h:?}"
+    );
+    let (status, _, _) = s
+        .on(HOST, "GET", "/api/ticket/398", &[("cookie", &mine)], None)
+        .await;
+    assert_eq!(status, 401);
+}
+
+#[tokio::test]
+async fn a_cookie_another_name_could_set_is_not_a_host_site_s_session() {
+    // A preview under the factory's name, or a factory under a suffix of
+    // more than one label, can set a cookie without the prefix for the whole
+    // suffix. Even one that holds a live session id is nothing here.
+    let s = host_server().await;
+    let tossed = format!("{COOKIE}={}", s.janit);
+    let (status, _, _) = s
+        .on(HOST, "GET", "/api/ticket/398", &[("cookie", &tossed)], None)
+        .await;
+    assert_eq!(status, 401);
+    let (status, h, _) = s
+        .on(HOST, "GET", "/ticket/398", &[("cookie", &tossed)], None)
+        .await;
+    assert_eq!(status, 303, "a hand-off, not the page");
+    assert!(
+        h["location"]
+            .to_str()
+            .unwrap()
+            .contains("/auth/pass?state=")
+    );
+    let (status, _, _) = s
+        .on(
+            HOST,
+            "POST",
+            "/api/ticket/399/act",
+            &[("cookie", &tossed), ("origin", HOST_ORIGIN)],
+            Some(json!({"kind": "top"})),
+        )
+        .await;
+    assert_eq!(status, 401);
+    assert!(s.fake.writes().is_empty());
+}
+
+#[tokio::test]
+async fn a_host_site_takes_a_press_and_lends_a_read_to_no_other_origin() {
+    let s = host_server().await;
+    let mine = jar(&[host_session(&s, &s.mate).await]);
+    let top = json!({"kind": "top"});
+    for origin in [
+        Some(HTTPS_SITE_ORIGIN),
+        Some(PREVIEW_ORIGIN),
+        Some("https://chat.example.org"),
+        Some("http://acme-web-host.example.org"),
+        None,
+    ] {
+        let mut headers = vec![("cookie", mine.as_str())];
+        if let Some(o) = origin {
+            headers.push(("origin", o));
+        }
+        let (status, _, body) = s
+            .on(
+                HOST,
+                "POST",
+                "/api/ticket/399/act",
+                &headers,
+                Some(top.clone()),
+            )
+            .await;
+        assert_eq!(status, 403, "{origin:?}: {body}");
+    }
+    assert!(s.fake.writes().is_empty());
+    // A script elsewhere reads nothing: no answer names another origin as
+    // one that may read it, and no page may be framed.
+    for (path, origin) in [
+        ("/api/ticket/398", HTTPS_SITE_ORIGIN),
+        ("/ticket/398", PREVIEW_ORIGIN),
+    ] {
+        let (status, h, _) = s
+            .on(
+                HOST,
+                "GET",
+                path,
+                &[("cookie", &mine), ("origin", origin)],
+                None,
+            )
+            .await;
+        assert_eq!(status, 200, "{path}");
+        assert!(
+            h.keys().all(|k| !k.as_str().starts_with("access-control-")),
+            "{path}: {h:?}"
+        );
+    }
+    let (_, h, _) = s
+        .on(HOST, "GET", "/ticket/398", &[("cookie", &mine)], None)
+        .await;
+    let csp = h["content-security-policy"].to_str().unwrap();
+    assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
+    let (status, body) = {
+        let (status, _, body) = s
+            .on(
+                HOST,
+                "POST",
+                "/api/ticket/399/act",
+                &[("cookie", &mine), ("origin", HOST_ORIGIN)],
+                Some(top),
+            )
+            .await;
+        (status, body)
+    };
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(s.store.order(MANAGED).unwrap().priority, [Pin::Issue(399)]);
+}
+
+#[tokio::test]
+async fn with_host_sites_a_factory_site_holds_no_session_and_links_on() {
+    let s = host_server().await;
+    // The landing session, as a script on the factory's site could carry it.
+    let cookie = format!("{COOKIE}={}", s.janit);
+    let (status, h, body) = s
+        .on(
+            HTTPS_SITE,
+            "GET",
+            "/host/ticket/398",
+            &[("cookie", &cookie)],
+            None,
+        )
+        .await;
+    assert_eq!(status, 303, "{body}");
+    assert_eq!(
+        h["location"].to_str().unwrap(),
+        format!("{HOST_ORIGIN}/ticket/398")
+    );
+    assert!(cookies(&h).is_empty() && !body.contains("acme"), "{body}");
+    // The bridge still answers, without a session and without tokens, and
+    // names the link the dashboard follows here.
+    let (status, _, body) = s
+        .on(
+            HTTPS_SITE,
+            "GET",
+            "/host/bridge.json",
+            &[("cookie", &cookie)],
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["ticketLink"], web::TICKET_LINK);
+    assert!(v.get("tokens").is_none(), "{body}");
+    for (method, path) in [
+        ("GET", "/host/ticket/abc"),
+        ("GET", "/host/ticket/"),
+        ("GET", "/host/api/ticket/398"),
+        ("GET", "/host/api/ticket/398/events"),
+        ("GET", "/host/ticket.js"),
+        ("GET", "/host/theme.css"),
+        ("GET", "/host/auth/take?code=x"),
+        ("POST", "/host/auth/signout"),
+        ("POST", "/host/api/ticket/399/act"),
+        ("POST", "/host/ticket/398"),
+    ] {
+        let (status, h, body) = s
+            .on(
+                HTTPS_SITE,
+                method,
+                path,
+                &[("cookie", &cookie), ("origin", HTTPS_SITE_ORIGIN)],
+                Some(json!({"kind": "top"})),
+            )
+            .await;
+        assert_eq!(status, 404, "{method} {path}: {body}");
+        assert!(cookies(&h).is_empty(), "{path}");
+    }
+    assert!(s.fake.writes().is_empty());
+    // The chat site is as it was.
+    let (status, _) = s
+        .ask(
+            "GET",
+            &format!("/api/{MANAGED}/ticket/398"),
+            Some(&s.janit),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200);
+}
+
+#[tokio::test]
+async fn over_http_a_host_site_s_cookie_has_no_prefix() {
+    // A browser refuses the prefix over http; the settings allow http only
+    // under a suffix of one label, where no other name sets this cookie.
+    let s = server_on(None, "http://industry.tehas", Some("-host")).await;
+    let (status, h, _) = s
+        .on("acme-web-host.tehas", "GET", "/ticket/398", &[], None)
+        .await;
+    assert_eq!(status, 303);
+    let nonce = cookies(&h);
+    assert!(
+        nonce[0].starts_with("industry_signin=")
+            && nonce[0].contains("Path=/;")
+            && !nonce[0].contains("Secure"),
+        "{nonce:?}"
+    );
+    let path = h["location"]
+        .to_str()
+        .unwrap()
+        .strip_prefix("http://industry.tehas")
+        .unwrap()
+        .to_owned();
+    let landing = format!("{COOKIE}={}", s.janit);
+    let (_, h, _) = s
+        .on(
+            "industry.tehas",
+            "GET",
+            &path,
+            &[("cookie", &landing)],
+            None,
+        )
+        .await;
+    let take = h["location"].to_str().unwrap().to_owned();
+    let take = take.strip_prefix("http://acme-web-host.tehas").unwrap();
+    let (status, h, _) = s
+        .on(
+            "acme-web-host.tehas",
+            "GET",
+            take,
+            &[("cookie", &jar(&nonce))],
+            None,
+        )
+        .await;
+    assert_eq!(status, 303);
+    let set = cookies(&h);
+    let session = set
+        .iter()
+        .find(|c| c.starts_with("industry_session="))
+        .unwrap_or_else(|| panic!("{set:?}"));
+    assert!(
+        session.contains("Path=/;") && !session.contains("Secure"),
+        "{session}"
+    );
+    let (status, _, _) = s
+        .on(
+            "acme-web-host.tehas",
+            "GET",
+            "/api/ticket/398",
+            &[("cookie", &jar(std::slice::from_ref(session)))],
+            None,
+        )
+        .await;
+    assert_eq!(status, 200);
+}
+
+#[tokio::test]
+async fn without_a_host_label_there_is_no_host_site() {
+    let s = server().await;
+    let cookie = format!("{COOKIE}={}", s.janit);
+    for path in [
+        "/ticket/398",
+        "/api/ticket/398",
+        "/ticket.js",
+        "/auth/take?code=x",
+    ] {
+        let (status, _, body) = s
+            .on(
+                "acme-web-host.example.org",
+                "GET",
+                path,
+                &[("cookie", &cookie)],
+                None,
+            )
+            .await;
+        assert_eq!(status, 404, "{path}: {body}");
+    }
+    // A host site only for a factory with ticket pages here.
+    let s = host_server().await;
+    let (status, _, _) = s
+        .on(
+            "acme-other-host.example.org",
+            "GET",
+            "/ticket.js",
+            &[],
+            None,
+        )
+        .await;
+    assert_eq!(status, 404);
 }

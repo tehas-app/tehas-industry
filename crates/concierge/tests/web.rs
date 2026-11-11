@@ -1697,6 +1697,33 @@ async fn page_tells_its_script_the_project_and_the_repository() {
     assert!(page.contains(r#"data-open="true""#), "{page}");
 }
 
+/// Settings are checked when they load, but the page escapes what it writes
+/// all the same: the template's escape, not one applied by hand.
+#[tokio::test]
+async fn page_writes_a_hostile_repository_as_text() {
+    let hostile = r#"acme/"><script>alert('x')</script>&{{ x }}{repo}"#;
+    let mut config = config();
+    config.concierge.factories.get_mut(F).unwrap().repo = hostile.to_owned();
+    let s = Build {
+        config,
+        ..Build::default()
+    }
+    .start()
+    .await;
+    let page = s.get(&format!("/f/{F}"), None).await;
+    assert_eq!(page.status, 200);
+    let body = page.body;
+    assert!(!body.contains("<script>alert"), "{body}");
+    assert!(
+        body.contains(
+            r#"data-repo="acme/&quot;&gt;&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;&amp;{{ x }}{repo}""#
+        ),
+        "{body}"
+    );
+    assert!(!body.contains("{%"), "{body}");
+    assert!(!body.contains("{{ project"), "{body}");
+}
+
 #[tokio::test]
 async fn page_of_a_closed_factory_has_no_box() {
     let s = site().await;

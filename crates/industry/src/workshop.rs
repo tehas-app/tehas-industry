@@ -258,6 +258,8 @@ pub struct WorkshopMachine<'a> {
     /// `[workshop] url`, which is in none of those files: the workshop reads it from
     /// the clone when it starts.
     pub url: Option<&'a str>,
+    /// `[workshop] host_label`, read from the clone too.
+    pub host_label: Option<&'a str>,
 }
 
 /// What the container answered once its first part was made.
@@ -1385,6 +1387,9 @@ pub fn digest(c: &WorkshopMachine<'_>) -> Result<String, String> {
     if let Some(url) = c.url {
         part("[workshop] url", url.as_bytes());
     }
+    if let Some(label) = c.host_label {
+        part("[workshop] host_label", label.as_bytes());
+    }
     for s in skill_names()
         .map(str::to_owned)
         .chain(repo_skill_names(c.skills))
@@ -1946,6 +1951,7 @@ pub fn create<R: Runner>(
             &chat.factories,
         ),
         url: chat.url.as_deref(),
+        host_label: chat.host_label.as_deref(),
     };
     let digest = digest(&c).map_err(Stop::Failed)?;
 

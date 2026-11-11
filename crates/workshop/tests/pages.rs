@@ -1831,3 +1831,57 @@ fn no_rule_waits_on_a_mode_nothing_sets() {
         "rules on data-mode nothing sets: {rules:?}"
     );
 }
+
+/// Every page is a template, and what it is given goes on the page as text,
+/// escaped as a panel built in code escapes it. Nothing of the template's
+/// own syntax is left for a browser to see.
+#[test]
+fn every_page_writes_what_it_is_given_as_text() {
+    let bad = "\"><b>'&";
+    let text = "&quot;&gt;&lt;b&gt;&#39;&amp;";
+    let opts = pages::Landing {
+        login: Some(bad.to_owned()),
+        now: 1793280030,
+        domain: Some(bad.to_owned()),
+        usage: String::new(),
+        activity: String::new(),
+        achievements: String::new(),
+    };
+    let pages = [
+        pages::chat(Some(bad)),
+        pages::signin(bad),
+        pages::ticket(bad, 7, Some(bad)),
+        pages::ticket_at(pages::TicketHome::Factory, bad, 7, Some(bad)),
+        pages::ticket_frame(bad, 7, bad),
+        pages::factory(bad, "", "", true),
+        pages::milestones(bad, Some(bad)),
+        landing_value(Some(&status()), &known(), &[FACTORY.to_owned()], &opts),
+    ];
+    for html in pages {
+        assert!(html.contains(text), "{html}");
+        assert!(!html.contains(bad), "{html}");
+        assert!(!html.contains("{{") && !html.contains("{%"), "{html}");
+        assert!(
+            html.contains(&format!("tehas industry v{}", pages::VERSION))
+                || html.contains("data-frame=\"1\""),
+            "{html}"
+        );
+    }
+}
+
+#[test]
+fn the_framed_ticket_page_has_no_top_bar_and_no_foot() {
+    let html = pages::ticket_frame(FACTORY, 7, "https://acme.example.org");
+    assert!(
+        html.contains(" data-frame=\"1\" data-parent=\"https://acme.example.org\">"),
+        "{html}"
+    );
+    assert!(!html.contains("class=\"topbar\""), "{html}");
+    assert!(!html.contains("class=\"foot"), "{html}");
+    assert!(html.contains("data-login=\"\""), "{html}");
+    let html = pages::ticket(FACTORY, 7, None);
+    assert!(html.contains("class=\"topbar\""), "{html}");
+    assert!(html.contains("<footer class=\"foot slim\">"), "{html}");
+    assert!(!html.contains("data-frame"), "{html}");
+    assert!(!html.contains("class=\"who\""), "{html}");
+}

@@ -12,6 +12,7 @@ name = "industry-concierge"
 path = "src/main.rs"
 
 [dependencies]
+askama = { version = "0.14", default-features = false, features = ["config", "derive", "std"] }
 bytes = "1"
 factory-api = { path = "../factory-api" }
 github-client = { path = "../github-client" }
