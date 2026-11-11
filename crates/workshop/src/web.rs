@@ -1494,6 +1494,8 @@ impl App {
 
     /// The line's record of `factory` for a pass that settled at `at`, from
     /// the last sync and the last status. `lanes` is its size's concurrency.
+    /// The merge guard's holds are the session's, not the app's, so the
+    /// record has none: the caller adds them.
     pub fn line_record(
         &self,
         factory: &str,
@@ -1525,6 +1527,7 @@ impl App {
             created: synced.as_ref().map_or(&empty, |s| &s.created),
             shift,
             feed,
+            holds: None,
         })
     }
 
