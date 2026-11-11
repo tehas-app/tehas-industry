@@ -101,9 +101,10 @@ impl TicketHome {
     }
 }
 
-/// The ticket page of `factory`'s issue `issue` on the chat site. Its
-/// script draws the chat and the logbook from the page's JSON; `login` is
-/// who is signed in.
+/// The ticket page of `factory`'s issue `issue` on the chat site: the
+/// skeleton of its parts, which its stream fills with the parts the server
+/// renders (`ticket_parts`), and its script draws the chat from the page's
+/// JSON; `login` is who is signed in.
 pub fn ticket(factory: &str, issue: u64, login: Option<&str>) -> String {
     ticket_at(TicketHome::Chat, factory, issue, login)
 }
