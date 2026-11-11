@@ -1,23 +1,48 @@
-//! The release check: two `gh release view` reads, nothing downloaded,
-//! nothing written, and a refusal that names what to fix.
+//! The release check: two reads of GitHub's API through `github-client`,
+//! nothing downloaded, nothing written, and a refusal that names what to
+//! fix. GitHub is a fake; `gh` is asked only for its token.
 
 mod common;
 
 use common::Host;
 use fleet::releases::{self, Checked, Refusal, check};
+use serde_json::json;
+use testing::fake_http::{self, Answer, Fake};
 
-const LATEST: &str = "gh release view -R tehas-app/tehas-industry --json tagName -q .tagName";
+const TOKEN: &str = "gho_fleetreleasetoken0123456789";
+const LATEST: &str = "/repos/tehas-app/tehas-industry/releases/latest";
+const AUTH: &str = "gh auth token";
 
 fn assets(tag: &str) -> String {
-    format!("gh release view {tag} -R tehas-app/tehas-industry --json assets -q .assets[].name")
+    format!("/repos/tehas-app/tehas-industry/releases/tags/{tag}")
 }
 
-/// A host whose latest release is `latest` and whose `tag` release carries
-/// `names`.
-fn github(latest: &str, tag: &str, names: &[String]) -> Host {
-    let h = Host::default();
-    h.answer(LATEST, 0, &format!("{latest}\n"));
-    h.answer(&assets(tag), 0, &(names.join("\n") + "\n"));
+/// A fake GitHub whose latest release is `latest` and whose `tag` release
+/// carries `names`; any other path is 404.
+fn fake(latest: &str, tag: &str, names: &[String]) -> Fake {
+    let latest = latest.to_owned();
+    let release = assets(tag);
+    let files: Vec<_> = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| json!({"id": i + 1, "name": n}))
+        .collect();
+    let body = json!({"tag_name": tag, "assets": files}).to_string();
+    fake_http::start_with(move |s| {
+        if s.path == LATEST {
+            Answer::new(200, json!({"tag_name": latest}).to_string())
+        } else if s.path == release {
+            Answer::new(200, body.clone())
+        } else {
+            Answer::new(404, "")
+        }
+    })
+}
+
+/// A laptop signed in to `gh`, against `github`.
+fn laptop(github: &Fake) -> Host {
+    let h = Host::with_github(&github.url);
+    h.answer(AUTH, 0, &format!("{TOKEN}\n"));
     h
 }
 
@@ -25,36 +50,31 @@ fn all(tag: &str, arch: &str) -> Vec<String> {
     releases::files(tag, arch).to_vec()
 }
 
-/// No line a read must never be: a download, a write, a copy, a shell.
-fn assert_only_reads(h: &Host) {
-    const BANNED: [&str; 12] = [
-        "gh release download",
-        "curl",
-        "wget",
-        "scp",
-        "ssh",
-        "tar",
-        "install",
-        "mkdir",
-        "rm",
-        "cp",
-        "mv",
-        "tee",
-    ];
+/// The paths GitHub was asked, in order.
+fn paths(github: &Fake) -> Vec<String> {
+    github.seen().iter().map(|s| s.path.clone()).collect()
+}
+
+/// Every request a read, and nothing on the laptop but the token's read.
+fn assert_only_reads(h: &Host, github: &Fake) {
+    for s in github.seen() {
+        assert_eq!(s.method, "GET", "a read that is not a read: {}", s.line());
+        assert!(
+            !s.path.contains("/assets/"),
+            "a read downloads: {}",
+            s.line()
+        );
+    }
     for c in h.calls.borrow().iter() {
-        for b in BANNED {
-            assert!(!c.starts_with(b), "a read that is not a read: {c}");
-        }
-        assert!(!c.contains("https://"), "a read carries a URL: {c}");
-        assert!(!c.contains("download"), "a read downloads: {c}");
+        assert_eq!(c, AUTH, "the check ran {c}");
     }
     assert!(h.inputs.borrow().is_empty(), "the check wrote something");
 }
 
 #[test]
 fn the_latest_tag_with_every_file_passes_naming_the_tag_it_compared_against() {
-    let h = github("v0.9.3", "v0.9.3", &all("v0.9.3", "x86_64"));
-    let c = check(&h, "v0.9.3", "amd64").unwrap();
+    let g = fake("v0.9.3", "v0.9.3", &all("v0.9.3", "x86_64"));
+    let c = check(&laptop(&g), "v0.9.3", "amd64").unwrap();
     assert_eq!(
         c,
         Checked {
@@ -67,15 +87,43 @@ fn the_latest_tag_with_every_file_passes_naming_the_tag_it_compared_against() {
 
 #[test]
 fn the_check_makes_exactly_the_two_reads_and_nothing_else() {
-    let h = github("v0.9.3", "v0.9.3", &all("v0.9.3", "aarch64"));
+    let g = fake("v0.9.3", "v0.9.3", &all("v0.9.3", "aarch64"));
+    let h = laptop(&g);
     check(&h, "v0.9.3", "arm64").unwrap();
-    assert_eq!(*h.calls.borrow(), vec![LATEST.to_owned(), assets("v0.9.3")]);
-    assert_only_reads(&h);
+    assert_eq!(paths(&g), vec![LATEST.to_owned(), assets("v0.9.3")]);
+    assert_only_reads(&h, &g);
+}
+
+#[test]
+fn the_reads_carry_gh_s_token_in_a_header_and_nowhere_else() {
+    let g = fake("v0.9.3", "v0.9.3", &all("v0.9.3", "x86_64"));
+    let h = laptop(&g);
+    check(&h, "v0.9.3", "amd64").unwrap();
+    for s in g.seen() {
+        assert_eq!(
+            s.header("authorization"),
+            Some(format!("Bearer {TOKEN}").as_str()),
+            "{}",
+            s.line()
+        );
+    }
+    h.assert_never_given(TOKEN.as_bytes());
+}
+
+#[test]
+fn without_a_gh_sign_in_the_reads_go_as_a_stranger() {
+    let g = fake("v0.9.3", "v0.9.3", &all("v0.9.3", "x86_64"));
+    let h = Host::with_github(&g.url);
+    h.answer(AUTH, 1, "");
+    check(&h, "v0.9.3", "amd64").unwrap();
+    assert_eq!(g.seen().len(), 2);
+    assert!(g.seen().iter().all(|s| s.header("authorization").is_none()));
 }
 
 #[test]
 fn a_tag_behind_the_latest_is_not_latest_naming_both_tags() {
-    let h = github("v0.9.4", "v0.9.3", &all("v0.9.3", "x86_64"));
+    let g = fake("v0.9.4", "v0.9.3", &all("v0.9.3", "x86_64"));
+    let h = laptop(&g);
     let e = check(&h, "v0.9.3", "amd64").unwrap_err();
     assert_eq!(
         e,
@@ -86,15 +134,15 @@ fn a_tag_behind_the_latest_is_not_latest_naming_both_tags() {
     );
     let text = e.to_string();
     assert!(text.contains("v0.9.3") && text.contains("v0.9.4"), "{text}");
-    assert_eq!(h.calls.borrow().len(), 2);
-    assert_only_reads(&h);
+    assert_eq!(g.seen().len(), 2);
+    assert_only_reads(&h, &g);
 }
 
 #[test]
 fn a_release_without_its_signature_is_no_asset_naming_the_signature() {
     let [tarball, sha, sig] = releases::files("v0.9.3", "x86_64");
-    let h = github("v0.9.3", "v0.9.3", &[tarball, sha]);
-    let e = check(&h, "v0.9.3", "amd64").unwrap_err();
+    let g = fake("v0.9.3", "v0.9.3", &[tarball, sha]);
+    let e = check(&laptop(&g), "v0.9.3", "amd64").unwrap_err();
     assert_eq!(
         e,
         Refusal::NoAsset {
@@ -110,9 +158,9 @@ fn each_of_the_three_files_missing_is_named() {
     for missing in 0..3 {
         let mut names = all("v0.9.3", "aarch64");
         let gone = names.remove(missing);
-        let h = github("v0.9.3", "v0.9.3", &names);
+        let g = fake("v0.9.3", "v0.9.3", &names);
         assert_eq!(
-            check(&h, "v0.9.3", "arm64").unwrap_err(),
+            check(&laptop(&g), "v0.9.3", "arm64").unwrap_err(),
             Refusal::NoAsset {
                 tag: "v0.9.3".to_owned(),
                 asset: gone,
@@ -123,8 +171,8 @@ fn each_of_the_three_files_missing_is_named() {
 
 #[test]
 fn files_of_another_architecture_do_not_count() {
-    let h = github("v0.9.3", "v0.9.3", &all("v0.9.3", "x86_64"));
-    let e = check(&h, "v0.9.3", "arm64").unwrap_err();
+    let g = fake("v0.9.3", "v0.9.3", &all("v0.9.3", "x86_64"));
+    let e = check(&laptop(&g), "v0.9.3", "arm64").unwrap_err();
     assert_eq!(
         e,
         Refusal::NoAsset {
@@ -136,10 +184,8 @@ fn files_of_another_architecture_do_not_count() {
 
 #[test]
 fn a_tag_with_no_release_is_no_asset_not_a_failed_read() {
-    let h = Host::default();
-    h.answer(LATEST, 0, "v0.9.3\n");
-    h.answer(&assets("v0.9.9"), 1, "");
-    let e = check(&h, "v0.9.9", "amd64").unwrap_err();
+    let g = fake("v0.9.3", "v0.9.3", &all("v0.9.3", "x86_64"));
+    let e = check(&laptop(&g), "v0.9.9", "amd64").unwrap_err();
     assert_eq!(
         e,
         Refusal::NoAsset {
@@ -147,70 +193,90 @@ fn a_tag_with_no_release_is_no_asset_not_a_failed_read() {
             asset: releases::tarball("v0.9.9", "x86_64"),
         }
     );
-    assert_eq!(*h.calls.borrow(), vec![LATEST.to_owned(), assets("v0.9.9")]);
+    assert_eq!(paths(&g), vec![LATEST.to_owned(), assets("v0.9.9")]);
+}
+
+#[test]
+fn a_release_read_github_refuses_is_a_failed_read_not_a_missing_file() {
+    let g = fake_http::start_with(|s| {
+        if s.path == LATEST {
+            Answer::new(200, r#"{"tag_name":"v0.9.3"}"#)
+        } else {
+            Answer::new(403, "")
+        }
+    });
+    let e = check(&laptop(&g), "v0.9.3", "amd64").unwrap_err();
+    assert!(
+        matches!(&e, Refusal::Read { what, why } if what == "the release v0.9.3" && why.contains("403")),
+        "{e:?}"
+    );
 }
 
 #[test]
 fn a_failed_latest_read_is_a_failed_read_and_stops_there() {
-    let h = Host::default();
-    h.answer(LATEST, 1, "");
-    let e = check(&h, "v0.9.3", "amd64").unwrap_err();
+    let g = fake_http::start_with(|_| Answer::new(500, ""));
+    let e = check(&laptop(&g), "v0.9.3", "amd64").unwrap_err();
     assert!(matches!(e, Refusal::Read { .. }), "{e:?}");
-    assert_eq!(*h.calls.borrow(), vec![LATEST.to_owned()]);
+    assert_eq!(paths(&g), vec![LATEST.to_owned()]);
+}
+
+#[test]
+fn an_unreachable_github_is_a_failed_read() {
+    let h = Host::default();
+    let e = check(&h, "v0.9.3", "amd64").unwrap_err();
+    assert!(
+        matches!(&e, Refusal::Read { why, .. } if why.contains("could not be reached")),
+        "{e:?}"
+    );
 }
 
 #[test]
 fn a_planned_tag_that_is_not_a_tag_is_refused_before_any_read() {
     for bad in ["0.9.3", "v0.9", "latest", "v0.9.3; rm -rf /", ""] {
-        let h = Host::default();
+        let g = fake("v0.9.3", "v0.9.3", &[]);
+        let h = laptop(&g);
         assert_eq!(
             check(&h, bad, "amd64").unwrap_err(),
             Refusal::BadTag(bad.to_owned())
         );
-        assert!(h.calls.borrow().is_empty(), "{bad}: a read was made");
+        assert!(h.calls.borrow().is_empty(), "{bad}: gh was asked");
+        assert!(g.seen().is_empty(), "{bad}: a read was made");
     }
 }
 
 #[test]
 fn a_latest_tag_that_is_not_a_tag_is_refused() {
     for bad in ["", "main", "v1.2", "not found"] {
-        let h = github(bad, "v0.9.3", &all("v0.9.3", "x86_64"));
+        let g = fake(bad, "v0.9.3", &all("v0.9.3", "x86_64"));
         assert_eq!(
-            check(&h, "v0.9.3", "amd64").unwrap_err(),
+            check(&laptop(&g), "v0.9.3", "amd64").unwrap_err(),
             Refusal::BadLatest(bad.to_owned())
         );
-        assert!(!h.ran(&assets("v0.9.3")), "{bad:?}: the assets were read");
+        assert_eq!(
+            g.asked(&assets("v0.9.3")),
+            0,
+            "{bad:?}: the assets were read"
+        );
     }
 }
 
 #[test]
 fn the_arch_maps_as_arch_does_and_anything_else_is_refused_before_any_read() {
     for (given, name) in [("amd64", "x86_64"), ("arm64", "aarch64")] {
-        let h = github("v0.9.3", "v0.9.3", &all("v0.9.3", name));
+        let g = fake("v0.9.3", "v0.9.3", &all("v0.9.3", name));
         assert_eq!(
-            check(&h, "v0.9.3", given).unwrap().files[0],
+            check(&laptop(&g), "v0.9.3", given).unwrap().files[0],
             releases::tarball("v0.9.3", name)
         );
     }
     for bad in ["riscv64", "", "i686"] {
-        let h = Host::default();
+        let g = fake("v0.9.3", "v0.9.3", &[]);
+        let h = laptop(&g);
         let e = check(&h, "v0.9.3", bad).unwrap_err();
         assert_eq!(e, Refusal::NoArch(bad.to_owned()));
         assert!(e.to_string().contains(&format!("{bad:?}")));
-        assert!(h.calls.borrow().is_empty(), "{bad}: a read was made");
+        assert!(g.seen().is_empty(), "{bad}: a read was made");
     }
-}
-
-#[test]
-fn the_latest_read_is_the_one_industry_upgrade_makes() {
-    // `industry host upgrade` asks for the newest release with this line.
-    assert_eq!(
-        releases::latest_read().join(" "),
-        format!(
-            "release view -R {} --json tagName -q .tagName",
-            industry::host::release::REPO
-        )
-    );
 }
 
 // The copies against the originals in `industry::host::release`, so a

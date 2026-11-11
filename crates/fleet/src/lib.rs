@@ -21,6 +21,7 @@
 
 pub mod approval;
 pub mod control;
+pub mod github;
 pub mod hex;
 pub mod keys;
 pub mod layout;
