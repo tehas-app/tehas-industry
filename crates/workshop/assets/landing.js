@@ -68,35 +68,51 @@ function keyMove(event) {
   all[Math.max(0, Math.min(all.length - 1, to))].focus();
 }
 
+// The value of the radio named `name` that is on in `root`.
+/**
+ * @param {ParentNode} root
+ * @param {string} name
+ * @returns {string | undefined}
+ */
+function radioOn(root, name) {
+  return /** @type {HTMLInputElement | null} */ (root.querySelector(`input[name=${name}]:checked`))?.value;
+}
+
+// The chart that `node` is part of.
+/**
+ * @param {Element} node
+ * @returns {HTMLElement}
+ */
+function spanOf(node) {
+  return /** @type {HTMLElement} */ (node.closest(".usage-span"));
+}
+
 // A redraw replaces every node, so what the viewer chose is carried across.
 function remember() {
-  const focused = document.activeElement;
+  const focused = /** @type {(HTMLElement | SVGElement) & { value?: string }} */ (document.activeElement);
   return {
-    span: body.querySelector("input[name=usage-span]:checked")?.value,
-    open: [...body.querySelectorAll(".usage-table[open]")].map(
-      (d) => d.closest(".usage-span").dataset.span,
-    ),
-    on: [...body.querySelectorAll(".bar.is-on")].map((b) => b.dataset.bar),
+    span: radioOn(body, "usage-span"),
+    open: [...body.querySelectorAll(".usage-table[open]")].map((d) => spanOf(d).dataset.span),
+    on: [.../** @type {NodeListOf<SVGElement>} */ (body.querySelectorAll(".bar.is-on"))].map((b) => b.dataset.bar),
     focus: body.contains(focused)
       ? {
           bar: focused.dataset.bar,
           radio: focused.matches("input") ? focused.value : undefined,
-          summary: focused.matches("summary")
-            ? focused.closest(".usage-span").dataset.span
-            : undefined,
+          summary: focused.matches("summary") ? spanOf(focused).dataset.span : undefined,
         }
       : undefined,
   };
 }
 
 function restore(seen) {
-  const radio = (value) => body.querySelector(`input[name=usage-span][value="${value}"]`);
+  const radio = (value) =>
+    /** @type {HTMLInputElement | null} */ (body.querySelector(`input[name=usage-span][value="${value}"]`));
   if (seen.span && radio(seen.span)) {
     radio(seen.span).checked = true;
   }
-  const spans = [...body.querySelectorAll(".usage-span")];
+  const spans = [.../** @type {NodeListOf<HTMLElement>} */ (body.querySelectorAll(".usage-span"))];
   for (const span of spans) {
-    const table = span.querySelector(".usage-table");
+    const table = /** @type {HTMLDetailsElement | null} */ (span.querySelector(".usage-table"));
     if (table && seen.open.includes(span.dataset.span)) {
       table.open = true;
     }
@@ -194,8 +210,8 @@ if (panel) {
 const activity = document.getElementById("activity");
 
 function chooseView() {
-  const on = activity.querySelector("input[name=activity]:checked")?.value ?? "";
-  for (const view of activity.querySelectorAll(".act-tab")) {
+  const on = radioOn(activity, "activity") ?? "";
+  for (const view of /** @type {NodeListOf<HTMLElement>} */ (activity.querySelectorAll(".act-tab"))) {
     view.hidden = view.dataset.tab !== on;
   }
 }
@@ -240,7 +256,7 @@ function swapAchievements(html) {
   if (!next || !now) {
     return;
   }
-  const on = achievements.querySelector("input[name=achievements]:checked")?.value ?? "";
+  const on = radioOn(achievements, "achievements") ?? "";
   now.replaceWith(next);
   achHtml = html;
   // The cards the server just drew are current, so any earlier stale mark goes.
@@ -248,7 +264,7 @@ function swapAchievements(html) {
   // The choice is kept when the redrawn panel has the switch it was made from.
   const again = next.querySelector("input[name=achievements][value=\"\"]");
   if (again && on) {
-    for (const input of next.querySelectorAll("input[name=achievements]")) {
+    for (const input of /** @type {NodeListOf<HTMLInputElement>} */ (next.querySelectorAll("input[name=achievements]"))) {
       input.checked = input.value === on;
     }
   }
@@ -264,8 +280,8 @@ function swapAchievements(html) {
 }
 
 function chooseFactory() {
-  const on = achievements.querySelector("input[name=achievements]:checked")?.value ?? "";
-  for (const view of achievements.querySelectorAll(".ach-tab")) {
+  const on = radioOn(achievements, "achievements") ?? "";
+  for (const view of /** @type {NodeListOf<HTMLElement>} */ (achievements.querySelectorAll(".ach-tab"))) {
     view.hidden = view.dataset.tab !== on;
   }
 }

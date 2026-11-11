@@ -4,7 +4,7 @@
 "use strict";
 
 (function () {
-  const main = document.querySelector("main.milestones");
+  const main = /** @type {HTMLElement | null} */ (document.querySelector("main.milestones"));
   if (!main) return;
   const factory = main.dataset.factory;
   const origin = main.dataset.origin || "";
@@ -37,7 +37,8 @@
   // A press greys every release button out until the page is read again,
   // and the one pressed turns (theme-industry.css).
   async function press(body, button) {
-    const was = [...document.querySelectorAll("button.btn")].map((b) => [b, b.disabled]);
+    const buttons = /** @type {NodeListOf<HTMLButtonElement>} */ (document.querySelectorAll("button.btn"));
+    const was = [...buttons].map((b) => /** @type {[HTMLButtonElement, boolean]} */ ([b, b.disabled]));
     for (const [b] of was) b.disabled = true;
     if (button) button.setAttribute("aria-busy", "true");
     try {

@@ -3,7 +3,8 @@
 # it again before it builds a release. The one secret it may use is
 # GENERIC_NAMES, the private list of names for scripts/check-generic.sh;
 # a run without it checks addresses only and says so. The tests open the
-# *.test.html pages in a headless Chrome, which a step here installs.
+# *.test.html pages in a headless Chrome, and check the pages' scripts with
+# TypeScript's native tsc; a step here installs each.
 #
 # The org is on GitHub Free, so a private repository cannot require this
 # check: a red run warns, it does not block a merge.
@@ -82,6 +83,28 @@ jobs:
           else
             echo "::warning title=browser pages skipped::chrome-headless-shell cannot start on $RUNNER_NAME; install the libraries in its deb.deps to run the *.test.html pages"
           fi
+      - name: the type checker the pages' scripts pass
+        env:
+          # A new version: the same as TSC_VERSION in crates/xtask/src/types.rs,
+          # and the sha256 of npm's @typescript/typescript-linux-x64 tarball of
+          # it, which holds the native tsc and the lib files it reads.
+          TSC_VERSION: 7.0.2
+          TSC_SHA256: 7ecad6f67377e831856367ab062ef394f21506a611405bf8ac0ff039348637d3
+        run: |
+          # Kept between runs, like the browser. Named in INDUSTRY_TSC, so
+          # the type check must run: a tsc that will not start fails the gate.
+          dir=$HOME/.cache/tehas-industry-tsc/$TSC_VERSION
+          bin=$dir/package/lib/tsc
+          if [ ! -x "$bin" ]; then
+            rm -rf "$dir" && mkdir -p "$dir"
+            curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
+              -o "$dir/tsc.tgz" \
+              "https://registry.npmjs.org/@typescript/typescript-linux-x64/-/typescript-linux-x64-$TSC_VERSION.tgz"
+            echo "$TSC_SHA256  $dir/tsc.tgz" | sha256sum -c -
+            tar -xzf "$dir/tsc.tgz" -C "$dir"
+            rm -f "$dir/tsc.tgz"
+          fi
+          echo "INDUSTRY_TSC=$bin" >> "$GITHUB_ENV"
       - name: scripts/verify.sh
         run: scripts/verify.sh
       - name: remove the names list
