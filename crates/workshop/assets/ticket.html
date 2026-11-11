@@ -10,10 +10,15 @@
 <link rel="stylesheet" href="{{assets}}/ticket.css">
 </head>
 <body>
-{{top}}<main id="ticket" class="tk" data-factory="{{factory}}" data-issue="{{issue}}" data-login="{{login}}" data-api="{{api}}" data-tickets="{{tickets}}"{{frame}}>
+{% if frame.is_none() %}<header class="topbar">
+  <a class="mark" href="/"><img src="{{assets}}/favicon.svg" alt="" width="26" height="26"> tehas industry <small>{{factory}}</small></a>
+  <nav class="links tk-links">{% if let Some(login) = login %}<span class="who">{{ login }}</span>{% endif %}<form class="signout" method="post" action="{{signout}}"><button type="submit">Sign out</button></form></nav>
+</header>
+{% endif %}<main id="ticket" class="tk" data-factory="{{factory}}" data-issue="{{issue}}" data-login="{{ login.unwrap_or_default() }}" data-api="{{api}}" data-tickets="{{tickets}}"{% if let Some(parent) = frame %} data-frame="1" data-parent="{{ parent }}"{% endif %}>
   <noscript><p class="noscript">The ticket page needs JavaScript.</p></noscript>
 </main>
-{{bottom}}<script src="{{assets}}/kit.js"></script>
+{% if frame.is_none() %}<footer class="foot slim">tehas industry v{{ crate::pages::VERSION }}</footer>
+{% endif %}<script src="{{assets}}/kit.js"></script>
 <script src="{{assets}}/markdown.js"></script>
 <script src="{{assets}}/stream.js"></script>
 <script src="{{assets}}/ticket.js"></script>

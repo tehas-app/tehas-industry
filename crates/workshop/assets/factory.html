@@ -12,8 +12,8 @@
 <body>
 <main class="landing">
 <h1 class="factory-name">{{name}}</h1>
-{{body}}
+{% if milestones %}<p class="lede"><a href="/factory/{{name}}/milestones">Milestones</a></p>{% endif %}{{ usage|safe }}{{ achievements|safe }}
 </main>
-<footer class="foot">{{foot}}</footer>
+<footer class="foot">tehas industry v{{ crate::pages::VERSION }}</footer>
 </body>
 </html>
