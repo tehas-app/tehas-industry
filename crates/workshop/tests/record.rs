@@ -113,7 +113,7 @@ async fn the_app_takes_the_allowance_from_the_status_and_the_slots_from_the_sync
     let sink: Arc<dyn Sink> = Arc::new(Nothing);
     let app = App::new(store, notify, vec![(FACTORY.to_owned(), sink)]);
 
-    let before = app.line_record(FACTORY, NOW, 1800, 3, None, feed(), None);
+    let before = app.line_record(FACTORY, NOW, 1800, 3, None, feed());
     assert_eq!(before.queue, None, "no sync read the queue yet");
     assert_eq!(before.feed, feed());
 
@@ -132,7 +132,7 @@ async fn the_app_takes_the_allowance_from_the_status_and_the_slots_from_the_sync
         .await
         .unwrap();
     app.line_read(FACTORY, created(&issues), 1);
-    let r = app.line_record(FACTORY, NOW, 1800, 3, None, feed(), None);
+    let r = app.line_record(FACTORY, NOW, 1800, 3, None, feed());
     let q = r.queue.expect("the sync read the queue");
     assert_eq!(
         q.slots,
