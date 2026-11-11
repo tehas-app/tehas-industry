@@ -185,6 +185,11 @@ pub trait Runner {
     fn pause(&self, time: Duration) {
         let _ = time;
     }
+    /// The root of GitHub's API that [`crate::github`] asks. A fake points
+    /// it at a fake GitHub.
+    fn github_api(&self) -> String {
+        github_client::API.to_owned()
+    }
 }
 
 pub struct System;
@@ -2548,13 +2553,9 @@ pub fn install<R: Runner>(
                 let key = work.0.join("minisign.pub");
                 std::fs::write(&key, RELEASE_KEY).map_err(|e| format!("{}: {e}", key.display()))?;
                 let token = match (&app, &app_pem) {
-                    (Some(app), Some(pem)) => Some(crate::github_app::mint(
-                        runner,
-                        app.id,
-                        app.installation,
-                        pem,
-                        github_app::now(),
-                    )?),
+                    (Some(app), Some(pem)) => {
+                        Some(crate::github::mint(runner, app.id, app.installation, pem)?)
+                    }
                     _ => github_token(&all_tokens),
                 };
                 fetch_release(

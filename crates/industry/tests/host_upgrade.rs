@@ -292,21 +292,17 @@ fn app_secrets() -> String {
 fn with_its_own_app_industry_downloads_with_the_apps_token() {
     let (_r, l, h) = host();
     h.answer("systemd-creds decrypt", 0, &app_secrets());
-    h.answer(
-        "curl -fsS --max-time 30 -X POST -H @- -H Accept: application/vnd.github+json \
-         https://api.github.com/app/installations/174742089/access_tokens",
-        0,
-        r#"{"token":"ghs_minted"}"#,
-    );
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
-    let bearer = h
-        .input_text("curl -fsS --max-time 30 -X POST -H @-")
+    let seen = h.1.seen();
+    let mint = seen
+        .iter()
+        .find(|s| s.line() == "POST /app/installations/174742089/access_tokens")
         .expect("a token of industry's installation is asked for");
     assert!(
-        bearer
-            .strip_prefix("Authorization: Bearer ")
-            .is_some_and(|jwt| jwt.trim_end().split('.').count() == 3),
-        "the app's JSON Web Token travels as a bearer on stdin"
+        mint.header("authorization")
+            .and_then(|a| a.strip_prefix("Bearer "))
+            .is_some_and(|jwt| jwt.split('.').count() == 3),
+        "the app's JSON Web Token travels as a bearer"
     );
     let envs = h.envs.borrow();
     let (_, download) = envs
@@ -315,7 +311,7 @@ fn with_its_own_app_industry_downloads_with_the_apps_token() {
         .unwrap();
     assert_eq!(
         download.as_slice(),
-        [("GH_TOKEN".to_owned(), "ghs_minted".to_owned())],
+        [("GH_TOKEN".to_owned(), common::MINTED.to_owned())],
         "the app's token, not the user token beside it"
     );
     drop(envs);
@@ -323,7 +319,7 @@ fn with_its_own_app_industry_downloads_with_the_apps_token() {
         h.calls
             .borrow()
             .iter()
-            .all(|c| !c.contains("ghs_minted") && !c.contains("ghp_upgrade_secret"))
+            .all(|c| !c.contains(common::MINTED) && !c.contains("ghp_upgrade_secret"))
     );
 }
 

@@ -1956,8 +1956,7 @@ pub fn create<R: Runner>(
         say("the settings clone: already there");
     } else {
         let token =
-            crate::github_app::mint(r, chat.app_id, chat.installation, &pem, github_app::now())
-                .map_err(Stop::Failed)?;
+            crate::github::mint(r, chat.app_id, chat.installation, &pem).map_err(Stop::Failed)?;
         run_steps(r, &clone_steps(&c, &token), say).map_err(Stop::Failed)?;
     }
     let public = asked(

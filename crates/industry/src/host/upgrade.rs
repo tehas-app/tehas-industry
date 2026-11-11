@@ -155,7 +155,7 @@ fn output<R: Runner>(
 pub fn github_token<R: Runner>(r: &R, tokens: &str) -> Result<String, String> {
     let get = |name: &str| settings::envfile::value_of(tokens, name);
     match github_app::credentials(get)? {
-        Some(c) => crate::github_app::mint(r, c.id, c.installation, &c.pem, github_app::now()),
+        Some(c) => crate::github::mint(r, c.id, c.installation, &c.pem),
         None => get("GH_TOKEN").ok_or_else(|| {
             format!(
                 "neither {} nor GH_TOKEN is in industry's secrets",
