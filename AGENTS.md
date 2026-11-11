@@ -114,3 +114,9 @@ this was written, 185 s of it the tests). A test that waits out a real
 timeout waits it once: give it a bound of its own where the code takes one,
 or wait several questions out at once. A change that goes over the budget
 says so in its pull request.
+
+The workshop's scripts and styles are served by names that hold a hash of
+their bytes, from the generated `crates/workshop/src/assets.rs`. After
+changing a file in `crates/workshop/assets/`, run `cargo xtask web`; the gate
+fails while that file is stale. Pages name a script or style by its constant
+there, never by a fixed path.
