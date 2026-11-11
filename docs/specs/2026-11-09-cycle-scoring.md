@@ -10,7 +10,12 @@ through the factory API and GitHub, and the scoring pass in
 context at the time the cycle ran. Each score keeps the tehas tag from the
 session, but the industry release and `MW_TRAITS` as read at scoring
 (`scored_by_release`, `traits_at_scoring`), and no skills or settings
-commits. Nothing has scored yet: the scoring model is offline, and until it
+commits. Build issue 6 is built on industry's side: the record reads the
+cycle's tool calls and failed tool calls from the session when tehas serves
+them there (`toolCalls` and `toolErrors` on the run and its roles), and each
+score keeps `tool_counts`, `recorded` or `missing`. tehas records them in
+analytics (schema 4) but does not yet serve them in `factory_session`, so
+every score says `missing` until it does. Nothing has scored yet: the scoring model is offline, and until it
 is back each pass leaves the cycles queued.
 The owner adopted cycle scoring on 2026-11-08; this spec says how industry
 does its part. The owner accepted the four proposals under "The owner's
@@ -159,8 +164,11 @@ per factory, as the millwright's `industry-mcp` does:
   the files under test it changed, and its review comments.
 - From the factory's analytics, once tehas records them (tehas#1793): the
   cycle's tool calls and failed tool calls, its turns and usage per role.
-  Until then the efficiency rubric scores from the session alone and the
-  score records that the counts were missing.
+  They are read from `factory_session`, as `toolCalls` and `toolErrors` on
+  the run and on each role, where tehas serves its analytics' runs, not
+  from a copy of the whole database. Until a factory serves them the
+  efficiency rubric scores from the session alone, and the score records
+  that the counts were missing (`tool_counts` in its context).
 - The factory's `MW_TRAITS`, to pick the rubrics for its kind of project.
 
 Input to the model is kept small: per cycle the issue, the outcome, the
