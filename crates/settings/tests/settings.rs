@@ -1874,6 +1874,7 @@ fn workshop_loads() {
             model: "qwen3.8-flash-next".to_owned(),
             pool: "main".to_owned(),
             url: None,
+            host_label: None,
             tickets: settings::Tickets::Labels,
             wizard: false,
             senders: Default::default(),
@@ -2017,6 +2018,102 @@ fn workshop_url_refuses_what_is_no_origin_or_not_the_industry_name() {
         );
         refused(&repo, "industry.toml: workshop url");
     }
+}
+
+/// `workshop_repo` with `[workshop] url` and `host_label` set.
+fn host_label_repo(url: &str, label: &str) -> Repo {
+    let repo = workshop_repo();
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        &format!("pass_minutes = 10\nurl = \"{url}\"\nhost_label = \"{label}\"\n"),
+    );
+    repo
+}
+
+#[test]
+fn workshop_host_label_is_unset_unless_given() {
+    let chat = workshop_repo().load().unwrap().workshop.unwrap();
+    assert_eq!(chat.host_label, None);
+    for url in [
+        "http://industry.tehas",
+        "http://industry.tehas:8490",
+        "https://industry.example.org",
+    ] {
+        let chat = host_label_repo(url, "-host")
+            .load()
+            .unwrap()
+            .workshop
+            .unwrap();
+        assert_eq!(chat.host_label.as_deref(), Some("-host"), "{url}");
+    }
+}
+
+#[test]
+fn workshop_host_label_refuses_what_is_no_label_end() {
+    for bad in ["host", "-", "--", "-Host", "-host-", "-ho.st", "-ho_st", ""] {
+        let repo = host_label_repo("http://industry.tehas", bad);
+        refused(&repo, "is not a label's end");
+    }
+}
+
+#[test]
+fn workshop_host_label_needs_the_url() {
+    let repo = workshop_repo();
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\nhost_label = \"-host\"\n",
+    );
+    refused(&repo, "needs workshop url");
+}
+
+#[test]
+fn workshop_host_label_refuses_http_under_a_suffix_of_more_than_one_label() {
+    // A preview there could set a cookie for the whole suffix, which the
+    // host site would be sent: checked in a browser while writing the spec.
+    for url in [
+        "http://industry.example.org",
+        "http://industry.tehas.lan:8490",
+    ] {
+        let repo = host_label_repo(url, "-host");
+        refused(&repo, "use https, or a suffix of one label");
+    }
+}
+
+#[test]
+fn workshop_host_label_refuses_a_host_site_that_is_a_factory_s_name() {
+    let repo = host_label_repo("http://industry.tehas", "-host");
+    repo.factory("acme-web-host");
+    refused(
+        &repo,
+        "\"acme-web-host\", the host site of \"acme-web\", is a factory's name",
+    );
+    let repo = host_label_repo("http://industry.tehas", &format!("-{}", "x".repeat(60)));
+    refused(&repo, "is not a DNS label of at most 63");
+}
+
+#[test]
+fn host_sites_are_apart_on_https_or_under_one_label() {
+    for (url, apart) in [
+        ("https://industry.example.org", true),
+        ("https://industry.tehas", true),
+        ("http://industry.tehas", true),
+        ("http://industry.tehas:8490", true),
+        ("http://industry.example.org", false),
+        ("http://industry", false),
+        ("http://chat.tehas", false),
+    ] {
+        assert_eq!(settings::host_sites_apart(url), apart, "{url}");
+    }
+    assert_eq!(
+        settings::host_origin("http://industry.tehas:8490", "acme-web", "-host").as_deref(),
+        Some("http://acme-web-host.tehas:8490")
+    );
+    assert_eq!(
+        settings::host_origin("http://chat.tehas", "acme-web", "-host"),
+        None
+    );
 }
 
 #[test]

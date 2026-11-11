@@ -911,6 +911,11 @@ pub struct Workshop {
     /// The landing site as a browser reaches it, when set: an origin whose
     /// first label is `industry`.
     pub url: Option<String>,
+    /// What follows a factory's name in the first label of its host site,
+    /// `<factory><host_label>.<suffix>`, where its ticket pages and their
+    /// session are, when set (spec `2026-11-08-host-bridge.md`, "The host
+    /// site"). Unset, they stay under `/host/` on the factory's own site.
+    pub host_label: Option<String>,
     /// How every factory's tickets are kept unless it sets its own.
     pub tickets: Tickets,
     /// Whether every factory shows the ticket wizard unless it sets its own.
@@ -2133,6 +2138,7 @@ struct WorkshopFile {
     model: String,
     pool: String,
     url: Option<String>,
+    host_label: Option<String>,
     tickets: Option<String>,
     wizard: Option<bool>,
     #[serde(default)]
@@ -4435,6 +4441,14 @@ fn workshop(
             }
         }
     }
+    if let Some(label) = &c.host_label {
+        problems.extend(host_label_problems(
+            label,
+            c.url.as_deref(),
+            &c.factories,
+            factories,
+        ));
+    }
     let tickets = tickets_of("industry.toml", c.tickets.as_deref(), problems).unwrap_or_default();
     let senders = senders(c.senders, &c.factories, problems);
     if problems.len() != start {
@@ -4449,10 +4463,93 @@ fn workshop(
         model: c.model,
         pool: c.pool,
         url: c.url,
+        host_label: c.host_label,
         tickets,
         wizard: c.wizard.unwrap_or(false),
         senders,
     })
+}
+
+/// What is wrong with `[workshop] host_label`, given `[workshop] url`, the
+/// factories of `[workshop]` and every factory. The host site must be a site
+/// of its own: a script on the factory's site or on a preview under it must
+/// not reach its cookie (spec `2026-11-08-host-bridge.md`, "The host site").
+fn host_label_problems(
+    label: &str,
+    url: Option<&str>,
+    workshop: &[String],
+    factories: &BTreeMap<String, Factory>,
+) -> Vec<String> {
+    let at = format!("industry.toml: workshop host_label {label:?}");
+    if !is_host_label(label) {
+        return vec![format!(
+            "{at} is not a label's end: a - and then lowercase letters, digits and -, \
+             ending in a letter or a digit"
+        )];
+    }
+    let Some(url) = url else {
+        return vec![format!(
+            "{at} needs workshop url: the host sites are named from it"
+        )];
+    };
+    let mut out = Vec::new();
+    if !host_sites_apart(url) {
+        out.push(format!(
+            "{at}: workshop url {url:?} is http under a suffix of more than one label, \
+             where a factory's site or a preview could set a cookie the host site takes; \
+             use https, or a suffix of one label"
+        ));
+    }
+    for f in workshop {
+        let name = format!("{f}{label}");
+        if !is_name(&name) {
+            out.push(format!(
+                "{at}: {name:?}, the host site of {f:?}, is not a DNS label of at most 63"
+            ));
+        }
+        if factories.contains_key(&name) {
+            out.push(format!(
+                "{at}: {name:?}, the host site of {f:?}, is a factory's name; \
+                 pick another host_label"
+            ));
+        }
+    }
+    out
+}
+
+/// A `[workshop] host_label`: `-` and then lowercase letters, digits and
+/// `-`, ending in a letter or a digit, so a factory's name and it are one
+/// DNS label, and the host site is a sibling of the factory's site, never a
+/// name under it.
+pub fn is_host_label(s: &str) -> bool {
+    s.len() >= 2 && s.starts_with('-') && is_name(&s[1..])
+}
+
+/// Whether a site named from `url` with a first label of its own is a site
+/// apart from the factory's site and the previews under it, for cookies. On
+/// https the host site's cookie has the `__Host-` prefix, which a browser
+/// takes from that origin alone. On http there is no prefix, and only a
+/// suffix of one label keeps a sibling from setting a cookie for the whole
+/// suffix: browsers take an unknown one-label suffix as a public one.
+pub fn host_sites_apart(url: &str) -> bool {
+    if url.starts_with("https://") {
+        return true;
+    }
+    let Some(rest) = url
+        .strip_prefix("http://")
+        .and_then(|r| r.strip_prefix(INDUSTRY_NAME))
+        .and_then(|r| r.strip_prefix('.'))
+    else {
+        return false;
+    };
+    let suffix = rest.split(':').next().unwrap_or("");
+    !suffix.is_empty() && !suffix.contains('.')
+}
+
+/// Where `factory`'s host site is: [`dashboard_origin`] of
+/// `<factory><label>`. None when `url` has no first label `industry`.
+pub fn host_origin(url: &str, factory: &str, label: &str) -> Option<String> {
+    dashboard_origin(url, &format!("{factory}{label}"))
 }
 
 /// `[workshop.senders]`, each checked: a name that can be a variable's, and

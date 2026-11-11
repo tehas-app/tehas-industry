@@ -12,6 +12,7 @@ name = "industry-workshop"
 path = "src/main.rs"
 
 [dependencies]
+askama = { version = "0.14", default-features = false, features = ["config", "derive", "std"] }
 base64 = "0.22"
 bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["serde", "std"] }
