@@ -6,6 +6,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use factory_api::{Cycle, CycleKind, HistoryLines, Status};
+use queue::blocked::{self, Marker};
 use queue::ticket::label::{BLOCKED, NEEDS_PERSON, NEXT, READY, RUNNING};
 use serde_json::Value;
 
@@ -332,34 +333,14 @@ pub fn park_comment(issue: &Value) -> String {
         )
 }
 
-/// The first `tehas:blocked by=<n,...>` of a comment, as its numbers.
-fn blocked_by(body: &str) -> Option<&str> {
-    let marker = format!("{BLOCKED} by=");
-    let at = body.find(&marker)? + marker.len();
-    let rest = &body[at..];
-    let len = rest
-        .bytes()
-        .take_while(|b| b.is_ascii_digit() || *b == b',')
-        .count();
-    (len > 0).then(|| &rest[..len])
-}
-
-/// The blockers of the newest comment that names any, as the dispatcher
-/// reads them.
-fn marker(comments: &Value) -> Vec<String> {
-    comments["nodes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|c| blocked_by(c["body"].as_str().unwrap_or("")))
-        .next_back()
-        .map(|b| {
-            b.split(',')
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default()
+/// The blockers the newest marker in an issue's comments names, by the one
+/// reading of a marker (`queue::blocked`), as text. A marker that does not
+/// read names none: [`part_line`] says so rather than guess at its list.
+fn marker(issue: &Value) -> Vec<String> {
+    match blocked::last_marker(issue, |_| true) {
+        Marker::On(on) => on.iter().map(u64::to_string).collect(),
+        Marker::None | Marker::Unreadable => Vec::new(),
+    }
 }
 
 /// The #n of a body's list items: lines that start with `- `, `* ` or
@@ -402,7 +383,7 @@ pub fn epic(answer: &Value) -> Option<(String, Vec<String>)> {
         .iter()
         .map(|n| text(&n["number"]))
         .collect();
-    let mark = marker(&e["comments"]);
+    let mark = marker(e);
     let list = listed(e["body"].as_str().unwrap_or(""));
     let parts = if !sub.is_empty() {
         sub
@@ -444,11 +425,7 @@ pub fn blockers(info: &Value) -> Vec<u64> {
         if part["state"] != "OPEN" || !labels(part).iter().any(|l| l == BLOCKED) {
             continue;
         }
-        found.extend(
-            marker(&part["comments"])
-                .iter()
-                .filter_map(|b| b.parse::<u64>().ok()),
-        );
+        found.extend(marker(part).iter().filter_map(|b| b.parse::<u64>().ok()));
     }
     found.into_iter().collect()
 }
@@ -485,11 +462,9 @@ pub fn part_line(info: &Value, part: &str, states: &HashMap<String, String>) -> 
     }
     let l = labels(i);
     let has = |name: &str| l.iter().any(|x| x == name);
-    let blockers = if has(BLOCKED) {
-        marker(&i["comments"])
-    } else {
-        Vec::new()
-    };
+    let blocked = has(BLOCKED);
+    let unreadable = blocked && blocked::last_marker(i, |_| true) == Marker::Unreadable;
+    let blockers = if blocked { marker(i) } else { Vec::new() };
     let open: Vec<&String> = blockers
         .iter()
         .filter(|b| {
@@ -511,6 +486,8 @@ pub fn part_line(info: &Value, part: &str, states: &HashMap<String, String>) -> 
         "parked".into()
     } else if !has(READY) {
         "not queued".into()
+    } else if unreadable {
+        "held: its blocked marker does not read".into()
     } else if !open.is_empty() {
         let named: Vec<String> = open
             .iter()
