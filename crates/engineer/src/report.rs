@@ -25,7 +25,8 @@ pub struct ScoreRow {
     pub state: String,
     pub score: Option<f64>,
     pub passed: Option<bool>,
-    /// What was in place when the cycle ran, as the scoring wrote it.
+    /// The context the scoring kept: the tehas tag the cycle ran on, and the
+    /// release and traits read when it was scored.
     pub context: BTreeMap<String, Value>,
 }
 

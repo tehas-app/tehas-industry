@@ -61,19 +61,19 @@ fn a_change_in_context_is_marked_in_the_week_it_shows() {
             MONDAY,
             "checked",
             Some(1.0),
-            json!({"tehas": "v0.25.4", "traits": "lang=rust"}),
+            json!({"tehas": "v0.25.4", "traits_at_scoring": "lang=rust"}),
         ),
         row(
             MONDAY + 7 * DAY,
             "checked",
             Some(1.0),
-            json!({"tehas": "v0.25.4", "traits": "lang=rust"}),
+            json!({"tehas": "v0.25.4", "traits_at_scoring": "lang=rust"}),
         ),
         row(
             MONDAY + 14 * DAY,
             "checked",
             Some(0.4),
-            json!({"tehas": "v0.25.5", "traits": "lang=rust"}),
+            json!({"tehas": "v0.25.5", "traits_at_scoring": "lang=rust"}),
         ),
     ];
     let weeks = &report::trend(&rows)[0].weeks;
