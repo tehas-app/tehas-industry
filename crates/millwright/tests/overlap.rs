@@ -1,7 +1,7 @@
 //! Overlap: the paths an issue names, where they meet a change's, and the
 //! command against a fake GitHub of the test's own.
 
-mod fake_github;
+mod github_reach;
 
 use std::process::{Command, Output};
 
@@ -184,13 +184,13 @@ struct Stub {
 fn stub(name: &str, answer: Option<&Value>) -> Stub {
     let answer = answer.cloned();
     Stub {
-        dir: fake_github::dir(&format!("industry-millwright-overlap-{name}")),
-        fake: fake_github::start(move |_| fake_github::graphql(answer.as_ref())),
+        dir: github_reach::dir(&format!("industry-millwright-overlap-{name}")),
+        fake: github_reach::start(move |_| github_reach::graphql(answer.as_ref())),
     }
 }
 
 fn run(d: &Stub, args: &[&str]) -> Output {
-    fake_github::reach(
+    github_reach::reach(
         &mut Command::new(env!("CARGO_BIN_EXE_industry-millwright")),
         &d.dir,
         &d.fake,
@@ -231,7 +231,7 @@ fn no_overlap_exits_0() {
     let out = run(&d, &["overlap", "--repo", "o/r", "12"]);
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert!(out.stdout.is_empty());
-    let (vars, _) = &fake_github::queries(&d.fake)[0];
+    let (vars, _) = &github_reach::queries(&d.fake)[0];
     assert_eq!(vars, &json!({"owner": "o", "name": "r", "n": 12}));
 }
 

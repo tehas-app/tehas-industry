@@ -3,7 +3,7 @@
 //! and against `industry-millwright file-issue` itself, with a fake GitHub
 //! of the test's own that logs what it is asked.
 
-mod fake_github;
+mod github_reach;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -103,7 +103,7 @@ struct Rig {
 impl Rig {
     fn new(way: Way) -> Rig {
         let dir = TestDir::new("millwright-file-issue");
-        fake_github::gh_on_path(&dir.join("stub"));
+        github_reach::gh_on_path(&dir.join("stub"));
         let stub = dir.join("stub");
         let fake = testing::fake_http::start_with(move |a| github(&stub, a));
         std::fs::write(dir.join("body.md"), "a finding\n").unwrap();
@@ -432,7 +432,7 @@ fn search_reads_the_backlog_and_each_component_with_a_repository() {
         assert_eq!(repos, ["repo:o/a", "repo:o/backlog"], "{way:?}");
         assert!(log.contains(" is:issue some words\n"), "{log}");
         assert_eq!(
-            fake_github::queries(&r.fake)[0].0["first"],
+            github_reach::queries(&r.fake)[0].0["first"],
             10,
             "the limit is 10"
         );

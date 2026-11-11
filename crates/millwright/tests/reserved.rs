@@ -3,7 +3,7 @@
 //! `mw-env.sh` and hands the verb to `industry-millwright reserved`, which
 //! reads a person's hold from a fake GitHub.
 
-mod fake_github;
+mod github_reach;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -60,7 +60,7 @@ fn factory() -> Factory {
     .unwrap();
     // Logs each query's variables; fails when `fail` exists; answers the
     // issue from held-<n>.json when there is one, else with no comment.
-    fake_github::gh_on_path(&dir.join("bin"));
+    github_reach::gh_on_path(&dir.join("bin"));
     let d = dir.to_path_buf();
     let fake = testing::fake_http::start_with(move |a| {
         let v: serde_json::Value = serde_json::from_str(&a.body).unwrap_or_default();
@@ -81,7 +81,7 @@ fn factory() -> Factory {
             f.write_all(line.as_bytes()).unwrap();
         }
         if d.join("fail").exists() {
-            return fake_github::graphql(None);
+            return github_reach::graphql(None);
         }
         let held = d.join(format!("held-{}.json", v["n"]));
         Answer::new(

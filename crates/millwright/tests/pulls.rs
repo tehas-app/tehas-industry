@@ -2,7 +2,7 @@
 //! rule when the factory does not keep them itself, what a stuck one
 //! reports, and the commands against a fake GitHub of the test's own.
 
-mod fake_github;
+mod github_reach;
 
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
@@ -420,10 +420,10 @@ fn stub_checks(name: &str, graphql: Option<&Value>, checks: Option<(&Value, &Val
     let graphql = graphql.cloned();
     let checks = checks.map(|(r, st)| (r.clone(), st.clone()));
     Stub {
-        dir: fake_github::dir(&format!("industry-millwright-pulls-{name}")),
-        fake: fake_github::start(move |a| {
+        dir: github_reach::dir(&format!("industry-millwright-pulls-{name}")),
+        fake: github_reach::start(move |a| {
             if a.path == "/graphql" {
-                return fake_github::graphql(graphql.as_ref());
+                return github_reach::graphql(graphql.as_ref());
             }
             let read = a.path.contains("/check-runs") || a.path.ends_with("/status");
             match (&checks, read) {
@@ -439,7 +439,7 @@ fn stub_checks(name: &str, graphql: Option<&Value>, checks: Option<(&Value, &Val
 }
 
 fn run(d: &Stub, args: &[&str], stdin: &str) -> Output {
-    let mut child = fake_github::reach(
+    let mut child = github_reach::reach(
         &mut Command::new(env!("CARGO_BIN_EXE_industry-millwright")),
         &d.dir,
         &d.fake,
@@ -460,7 +460,7 @@ fn out(o: &Output) -> String {
 }
 
 fn writes(d: &Stub) -> String {
-    fake_github::writes(&d.fake)
+    github_reach::writes(&d.fake)
 }
 
 /// The reads that are not GraphQL, as `METHOD path`, one per line.
