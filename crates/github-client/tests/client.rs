@@ -215,3 +215,24 @@ fn agent_scope_names_the_repositories_of_the_owner() {
         Scope::agents(&["acme-api".to_owned(), "acme-web".to_owned()]).json()
     );
 }
+
+#[tokio::test]
+async fn forget_drops_only_the_owner_s_installation_and_tokens() {
+    let fake = fake_github::start(fake_github::Script::default());
+    let c = client(&fake);
+    c.token_for("acme/web", None).await.unwrap();
+    c.token_for("other/web", None).await.unwrap();
+    assert_eq!(fake.mints(), 2);
+    c.forget("acme/web");
+    c.token_for("other/web", None).await.unwrap();
+    assert_eq!(fake.mints(), 2, "another owner's token is kept");
+    c.token_for("acme/web", None).await.unwrap();
+    assert_eq!(fake.mints(), 3, "the forgotten owner's token is minted again");
+    let lookups = fake
+        .requests()
+        .iter()
+        .filter(|r| r.as_str() == "GET /repos/acme/web/installation")
+        .count();
+    assert_eq!(lookups, 2, "and its installation looked up again");
+    c.forget("not-a-repo");
+}

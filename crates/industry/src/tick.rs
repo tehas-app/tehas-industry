@@ -100,6 +100,9 @@ pub struct Memory {
     /// The last read of each factory's pull requests awaiting review, for
     /// its `wip`. The caller reads them before the turn (`reviews::Reader`).
     pub reviews: BTreeMap<String, crate::reviews::Read>,
+    /// The issues each factory ran on the last status that answered: a
+    /// read of its pull requests starts its `ran` from them.
+    pub running_issues: BTreeMap<String, BTreeSet<u64>>,
     /// Why a factory with a `wip` has no count of pull requests awaiting
     /// review, said once while it lasts.
     pub reviews_said: BTreeMap<String, String>,
@@ -365,8 +368,22 @@ pub async fn tick<B: Backend + Sync>(
                 let mut seen = observe(&f.name, f.priority, answer, known, own || pool_spent);
                 seen.disk_held = disk_held;
                 seen.wip = f.wip;
+                // The issues running now; the last ones known when the
+                // factory did not answer, as `known` is for the count.
+                let issues: BTreeSet<u64> = match statuses.get(f.name.as_str()) {
+                    Some(s) => s.running.iter().map(|r| r.issue).collect(),
+                    None => memory
+                        .running_issues
+                        .get(&f.name)
+                        .cloned()
+                        .unwrap_or_default(),
+                };
+                if let Some(r) = memory.reviews.get_mut(&f.name) {
+                    r.ran.extend(issues.iter().copied());
+                }
+                memory.running_issues.insert(f.name.clone(), issues.clone());
                 let read = memory.reviews.get(&f.name);
-                seen.waiting_review = reviews::fresh(read, now);
+                seen.waiting_review = reviews::waiting(read, now, &issues);
                 let why = (f.wip.is_some() && seen.waiting_review.is_none())
                     .then(|| reviews::unread_why(read, now));
                 reviews_say(&mut log, memory, &f.name, why);
@@ -424,6 +441,7 @@ pub async fn tick<B: Backend + Sync>(
     memory.stuck.retain(|n| known(n));
     memory.reported.retain(|n, _| known(n));
     memory.reviews.retain(|n, _| known(n));
+    memory.running_issues.retain(|n, _| known(n));
     memory.reviews_said.retain(|n, _| known(n));
 
     for (name, a) in &allowances {

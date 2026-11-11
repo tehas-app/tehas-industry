@@ -280,6 +280,21 @@ impl Client {
         self
     }
 
+    /// Forget the installation and every token kept for `repo`'s owner, so
+    /// the next call looks the installation up and mints again: for after
+    /// GitHub refused a kept token or installation. Everything else stays.
+    pub fn forget(&self, repo: &str) {
+        let Ok((owner, _)) = split_repo(repo) else {
+            return;
+        };
+        if let Ok(mut i) = self.installations.lock() {
+            i.remove(owner);
+        }
+        if let Ok(mut t) = self.tokens.lock() {
+            t.retain(|(o, _), _| o != owner);
+        }
+    }
+
     /// The API root, with no trailing `/`.
     pub fn api(&self) -> &str {
         &self.api
