@@ -247,3 +247,36 @@ async fn a_releases_files_are_named_without_a_download() {
     );
     assert!(store.seen().is_empty());
 }
+
+#[tokio::test]
+async fn a_tag_with_no_release_is_none_and_a_refusal_is_a_reason() {
+    let store = storage();
+    let api = api(&store);
+    let http = Http::new("industry-test");
+    let r = Releases {
+        http: &http,
+        api: &api.url,
+        repo: REPO,
+        token: None,
+    };
+    assert_eq!(
+        r.files_if_any("v1.2.0").await.unwrap(),
+        Some(names(&["tool.tar.gz", "tool.tar.gz.sha256"]))
+    );
+    assert_eq!(r.files_if_any("v9.9.9").await.unwrap(), None);
+    let refusing = fake_http::start_with(|_| Answer::new(403, ""));
+    let r = Releases {
+        http: &http,
+        api: &refusing.url,
+        repo: REPO,
+        token: None,
+    };
+    let e = r.files_if_any("v1.2.0").await.unwrap_err();
+    assert!(e.contains("403"), "{e}");
+    assert!(
+        api.seen()
+            .iter()
+            .chain(refusing.seen().iter())
+            .all(|s| s.header("authorization").is_none())
+    );
+}
