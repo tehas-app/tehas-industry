@@ -1,7 +1,9 @@
 //! `industry disk guard --once`: read the host's disk, say what each line
 //! calls for, and take the first step when it is on (issue #449, parts 1 to
-//! 3). The first step is the two safe actions, [`act`]: prune each factory's
-//! build cache and keep its two newest sandbox images. The second, the hold,
+//! 3). The first step is the safe action, [`act`]: each factory runs its own
+//! cleaner, `tehasbot clean`, which prunes its build cache and keeps its two
+//! newest sandbox images by the factory's own rules (issue #828). Industry
+//! says when; what goes is the factory's. The second, the hold,
 //! is the finding's `hold` step, which the loop reads each turn through
 //! [`hold`]: while it is on, or unknown, every factory gets a limit of 0. The
 //! guard itself sets no limit. The third, the pause, is [`guard`]: while the
@@ -19,8 +21,9 @@
 //!    A dir pool without project quotas does not know, and then the finding
 //!    says the share is unknown rather than guessing it.
 //! 3. Inside each factory's machine, as its user: `docker ps --size` (the
-//!    containers and their writable layers), `docker stats` (what each wrote,
-//!    which names the writer) and `docker images` (what a prune could free).
+//!    containers and their writable layers) and `docker stats` (what each
+//!    wrote, which names the writer). The factory API has no reading of what
+//!    each cycle writes yet, so these two reads stay until it does.
 //!
 //! Then [`steps`], which is pure, says which step each line calls for, with
 //! the last finding's steps for the hysteresis, and [`lines`] says it. The
@@ -39,24 +42,21 @@
 //! what is frozen. A thaw goes only to what this guard froze, which each
 //! finding carries to the next in `frozen`, as `acted` is carried.
 //!
-//! An action runs only when the prune step is on, never when it is unknown.
-//! Each is bounded by [`STEP_TIMEOUT`] inside the factory's machine and by
+//! The cleaner runs only when the prune step is on, never when it is unknown,
+//! and only in a factory whose `tehas api` lists the feature `clean`. It is
+//! bounded by [`STEP_TIMEOUT`] inside the factory's machine and by
 //! [`STEP_BOUND`] on the `incus` call that carries it, not by the bound on a
-//! question. An action that fails is said, and what came after it in that
-//! factory does not run. Work directories are not touched: removing those
-//! needs a tehas command (`tehas clean --closed`) that does not exist yet.
+//! question. A run that fails is said, and the next factory still cleans.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-use chrono::DateTime;
-
 use serde::{Deserialize, Serialize};
 use settings::{Disk, DiskLine, Settings};
 pub use wire::disk::{Frozen, Fs, Hold, State};
 
-use factory_api::{Api, FREEZE, Freeze};
+use factory_api::{Api, CLEAN, FREEZE, Freeze};
 
 use crate::backend::{Incus, Output};
 use crate::create::Runner;
@@ -68,9 +68,10 @@ pub const FINDING: &str = "disk.json";
 /// missed turns is a guard that has stopped, not a quiet host.
 pub const STALE_AFTER: i64 = 300;
 
-/// What `timeout` gives one action inside a factory's machine. A prune of a
-/// build cache of tens of GiB, or the removal of an image of many layers, on
-/// a disk that is nearly full, takes minutes, not the seconds a question gets.
+/// What `timeout` gives one run of a factory's cleaner inside its machine. A
+/// prune of a build cache of tens of GiB, or the removal of an image of many
+/// layers, on a disk that is nearly full, takes minutes, not the seconds a
+/// question gets.
 pub const STEP_TIMEOUT: Duration = Duration::from_secs(1500);
 
 /// How long `timeout` waits after [`STEP_TIMEOUT`] before it kills a command
@@ -83,17 +84,10 @@ pub const STEP_KILL_AFTER: Duration = Duration::from_secs(30);
 /// daemon that never answers is ended by this one.
 pub const STEP_BOUND: Duration = Duration::from_secs(1800);
 
-/// The actions run again no sooner than this while the prune step stays on.
+/// The cleaner runs again no sooner than this while the prune step stays on.
 /// The timer runs every minute, and a disk another tenant fills stays over the
-/// line however often the factories prune.
+/// line however often the factories clean.
 pub const ACT_AGAIN: i64 = 3600;
-
-/// The sandbox image's repository in a factory's Docker.
-pub const SANDBOX: &str = "tehas/pi-rukas";
-
-/// How many sandbox images a factory keeps: the current one and the one
-/// before, to go back to.
-pub const KEEP_IMAGES: usize = 2;
 
 /// How tehas names a cycle's Docker container: `tehas-work-<issue>`. The
 /// factory API does not name containers, so this is read from tehas itself:
@@ -167,16 +161,6 @@ pub struct Container {
     pub written: Option<u64>,
 }
 
-/// One image in a factory's machine.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Image {
-    pub repository: String,
-    pub tag: String,
-    pub id: String,
-    pub created: String,
-    pub bytes: u64,
-}
-
 /// What one factory holds, as read this turn.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Factory {
@@ -184,10 +168,6 @@ pub struct Factory {
     /// Bytes its machine holds of the pool, when Incus knows.
     pub held: Option<u64>,
     pub containers: Vec<Container>,
-    pub images: Vec<Image>,
-    /// Whether `docker images` answered. Without it no image is removed.
-    #[serde(default)]
-    pub images_read: bool,
     /// Whether `docker ps` answered. Without it the containers are not
     /// known, so neither is who writes, however `docker stats` answered.
     pub ps_read: bool,
@@ -234,7 +214,7 @@ pub struct Finding {
     /// Everything that could not be read, one line each. Empty when the
     /// whole host answered.
     pub unread: Vec<String>,
-    /// What [`act`] did this turn, one entry per factory and action.
+    /// What [`act`] did this turn, one entry per factory.
     #[serde(default)]
     pub actions: Vec<Action>,
     /// Unix time of the last turn that acted, this one or one before it.
@@ -251,16 +231,18 @@ pub struct Finding {
     pub lines: Vec<String>,
 }
 
-/// The two safe actions.
+/// The safe action.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Act {
-    /// `docker builder prune --all --force`: all the build cache no build is
-    /// using. Docker makes it again on the next build.
-    Prune,
-    /// Remove every sandbox image but the [`KEEP_IMAGES`] newest and those in
-    /// use, by tag.
-    Images,
+    /// `tehasbot clean` as the factory's user: the factory's own cleaner,
+    /// which prunes its build cache and keeps its two newest sandbox images
+    /// by its own rules (tehas host/docs/api.md, "tehasbot clean").
+    Clean,
+    /// An action a guard before #828 took itself, a prune or an image
+    /// removal, read back from a finding it wrote.
+    #[serde(other)]
+    Earlier,
 }
 
 /// How one action ended.
@@ -522,29 +504,6 @@ pub fn parse_stats(text: &str) -> Result<Vec<(String, Option<u64>)>, String> {
     Ok(out)
 }
 
-/// `docker images --format
-/// '{{.Repository}}\t{{.Tag}}\t{{.ID}}\t{{.CreatedAt}}\t{{.Size}}'`.
-pub fn parse_images(text: &str) -> Result<Vec<Image>, String> {
-    let mut out = Vec::new();
-    for line in text.lines().filter(|l| !l.trim().is_empty()) {
-        let words: Vec<&str> = line.split('\t').collect();
-        let [repository, tag, id, created, size] = words.as_slice() else {
-            return Err(format!("docker images line not understood: {line:?}"));
-        };
-        let Some(b) = bytes(size) else {
-            return Err(format!("docker images line not understood: {line:?}"));
-        };
-        out.push(Image {
-            repository: (*repository).to_owned(),
-            tag: (*tag).to_owned(),
-            id: (*id).to_owned(),
-            created: (*created).to_owned(),
-            bytes: b,
-        });
-    }
-    Ok(out)
-}
-
 /// `incus query /1.0/instances/<name>/state`: the root disk's usage, when
 /// the pool reports one. A dir pool without project quotas does not.
 pub fn parse_usage(text: &str) -> Option<u64> {
@@ -675,17 +634,6 @@ pub fn lines(disk: &Disk, finding: &Finding) -> Vec<String> {
             ));
         }
     }
-    for f in &finding.factories {
-        if !f.images.is_empty() {
-            let b: u64 = f.images.iter().map(|i| i.bytes).sum();
-            out.push(format!(
-                "{}: {} images, {}",
-                f.name,
-                f.images.len(),
-                human(b)
-            ));
-        }
-    }
     let blind: Vec<(&str, &str)> = finding
         .factories
         .iter()
@@ -731,8 +679,8 @@ pub fn lines(disk: &Disk, finding: &Finding) -> Vec<String> {
     );
     for a in &finding.actions {
         let act = match a.act {
-            Act::Prune => "prune the build cache",
-            Act::Images => "keep two sandbox images",
+            Act::Clean => "clean (tehasbot clean)",
+            Act::Earlier => "an earlier guard's action",
         };
         let (word, line) = match &a.outcome {
             Outcome::Done(l) => ("done", l),
@@ -835,28 +783,10 @@ fn read_factory<R: Runner>(r: &R, incus: &Incus, name: &str, unread: &mut Vec<St
             false
         }
     };
-    let mut images_read = true;
-    let images = match docker(&[
-        "images",
-        "--no-trunc",
-        "--format",
-        "{{.Repository}}\t{{.Tag}}\t{{.ID}}\t{{.CreatedAt}}\t{{.Size}}",
-    ])
-    .and_then(|t| parse_images(&t))
-    {
-        Ok(images) => images,
-        Err(e) => {
-            unread.push(format!("{name}: docker images: {e}"));
-            images_read = false;
-            Vec::new()
-        }
-    };
     Factory {
         name: name.to_owned(),
         held,
         containers,
-        images,
-        images_read,
         ps_read,
         stats_read,
     }
@@ -928,60 +858,10 @@ pub fn read_after<R: Runner>(
     finding
 }
 
-/// Whether this turn takes the actions: only when the prune step is on, and
+/// Whether this turn runs the cleaner: only when the prune step is on, and
 /// not again within [`ACT_AGAIN`] of the last turn that did. Pure.
 pub fn due(steps: &Steps, acted: Option<i64>, at: i64) -> bool {
     steps.prune == State::On && acted.is_none_or(|t| at.saturating_sub(t) >= ACT_AGAIN)
-}
-
-/// Which sandbox tags to remove from one factory's `images`, given the ids
-/// its containers, running or stopped, were made from. Pure.
-///
-/// Each image id of [`SANDBOX`] counts once, however many tags it has. The
-/// [`KEEP_IMAGES`] newest stay, and so does any a container was made from or
-/// a `uid` tag names, since that tag is the one tehas runs. Every tag of the
-/// rest is given, by name, for `docker image rm` without force. An image whose
-/// time does not read stops the whole answer: which are the newest is then a
-/// guess.
-pub fn removals(images: &[Image], held: &[String]) -> Result<Vec<String>, String> {
-    let mut by_id: BTreeMap<&str, (i64, Vec<&str>)> = BTreeMap::new();
-    for i in images.iter().filter(|i| i.repository == SANDBOX) {
-        let created = created(&i.created).ok_or_else(|| {
-            format!(
-                "the time of {SANDBOX}:{} does not read: {:?}",
-                i.tag, i.created
-            )
-        })?;
-        let entry = by_id.entry(i.id.as_str()).or_insert((created, Vec::new()));
-        if i.tag != "<none>" {
-            entry.1.push(i.tag.as_str());
-        }
-    }
-    let mut ids: Vec<(&str, i64, Vec<&str>)> = by_id
-        .into_iter()
-        .map(|(id, (t, tags))| (id, t, tags))
-        .collect();
-    ids.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(a.0)));
-    let mut out = Vec::new();
-    for (n, (id, _, tags)) in ids.iter().enumerate() {
-        let kept = n < KEEP_IMAGES
-            || held.iter().any(|h| h == id)
-            || tags.iter().any(|t| t.starts_with("uid"));
-        if !kept {
-            out.extend(tags.iter().map(|t| format!("{SANDBOX}:{t}")));
-        }
-    }
-    out.sort();
-    Ok(out)
-}
-
-/// Docker's `CreatedAt`, such as `2026-11-04 10:00:00 +0000 UTC`, in Unix
-/// time.
-fn created(text: &str) -> Option<i64> {
-    let words: Vec<&str> = text.split_whitespace().take(3).collect();
-    DateTime::parse_from_str(&words.join(" "), "%Y-%m-%d %H:%M:%S %z")
-        .ok()
-        .map(|t| t.timestamp())
 }
 
 /// The arguments after `incus` for one action as the factory's user, with
@@ -997,138 +877,77 @@ pub fn step_args(incus: &Incus, factory: &str, cmd: &[&str]) -> Vec<String> {
 /// How `timeout` exits when it ended the command, by TERM or by KILL.
 const TIMED_OUT: [i32; 2] = [124, 137];
 
-/// One action's command, bounded by [`STEP_BOUND`]: its last line, or why
-/// it did not finish.
-fn run_step<R: Runner>(
-    r: &R,
-    incus: &Incus,
-    factory: &str,
-    cmd: &[&str],
-) -> Result<String, String> {
-    let shown = cmd.join(" ");
-    let out = r
-        .ask_within("incus", &step_args(incus, factory, cmd), STEP_BOUND)
-        .map_err(|e| format!("{shown}: {e}"))?;
+/// How `tehasbot clean` exits when another run holds the cleaner's lock,
+/// which changes nothing.
+const CLEAN_HELD: i32 = 3;
+
+/// One run of the factory's cleaner, bounded by [`STEP_BOUND`].
+fn clean<R: Runner>(r: &R, incus: &Incus, factory: &str) -> Outcome {
+    let home = incus.home();
+    let env_home = format!("HOME={home}");
+    let bin = format!("{home}/tehas/bin/tehasbot");
+    // `runuser` keeps root's `HOME`, and the cleaner reads its settings from
+    // under the factory user's.
+    let cmd = ["env", env_home.as_str(), bin.as_str(), "clean"];
+    let shown = "tehasbot clean";
+    let out = match r.ask_within("incus", &step_args(incus, factory, &cmd), STEP_BOUND) {
+        Ok(out) => out,
+        Err(e) => return Outcome::Failed(format!("{shown}: {e}")),
+    };
+    let last = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+        .to_owned();
     match out.status {
-        Some(0) => Ok(String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .rev()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("")
-            .trim()
-            .to_owned()),
-        Some(c) if TIMED_OUT.contains(&c) => Err(format!(
+        Some(0) if last.is_empty() => Outcome::Done("the cleaner said nothing".to_owned()),
+        Some(0) => Outcome::Done(last),
+        Some(CLEAN_HELD) => Outcome::Done(
+            "another run of the factory's cleaner holds its lock, so this one changed nothing"
+                .to_owned(),
+        ),
+        Some(c) if TIMED_OUT.contains(&c) => Outcome::Failed(format!(
             "{shown}: did not finish in {} s",
             STEP_TIMEOUT.as_secs()
         )),
-        _ => Err(format!("{shown}: {}", out.failure())),
+        _ if last.is_empty() => Outcome::Failed(format!("{shown}: {}", out.failure())),
+        _ => Outcome::Failed(format!("{shown}: {}: {last}", out.failure())),
     }
 }
 
-/// The image ids the factory's containers, running or stopped, were made
-/// from. Read at the bound on a question: it is a read.
-fn images_held<R: Runner>(r: &R, incus: &Incus, factory: &str) -> Result<Vec<String>, String> {
-    let ids = ask(
-        r,
-        "incus",
-        &incus.command_args(factory, &["docker", "ps", "-aq", "--no-trunc"]),
-    )
-    .map_err(|e| format!("docker ps -aq: {e}"))?;
-    let ids: Vec<&str> = ids.split_whitespace().collect();
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut cmd = vec!["docker", "inspect", "--format", "{{.Image}}"];
-    cmd.extend(ids.iter().copied());
-    let text = ask(r, "incus", &incus.command_args(factory, &cmd))
-        .map_err(|e| format!("docker inspect: {e}"))?;
-    let held: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
-    if held.len() != ids.len() {
-        return Err(format!(
-            "docker inspect named {} images for {} containers",
-            held.len(),
-            ids.len()
-        ));
-    }
-    Ok(held)
-}
-
-/// Keep the two newest sandbox images of one factory.
-fn keep_images<R: Runner>(r: &R, incus: &Incus, f: &Factory) -> Outcome {
-    if !f.images_read {
-        return Outcome::NotRun("docker images could not be read".to_owned());
-    }
-    let held = match images_held(r, incus, &f.name) {
-        Ok(h) => h,
-        Err(e) => return Outcome::Failed(format!("which images its containers use: {e}")),
-    };
-    let gone = match removals(&f.images, &held) {
-        Ok(g) => g,
-        Err(e) => return Outcome::Failed(e),
-    };
-    if gone.is_empty() {
-        return Outcome::Done("no sandbox image to remove".to_owned());
-    }
-    let mut removed = Vec::new();
-    for tag in &gone {
-        if let Err(e) = run_step(r, incus, &f.name, &["docker", "image", "rm", tag]) {
-            let before = if removed.is_empty() {
-                String::new()
-            } else {
-                format!(" after removing {}", removed.join(", "))
-            };
-            return Outcome::Failed(format!("{e}{before}; the rest were left"));
-        }
-        removed.push(tag.as_str());
-    }
-    Outcome::Done(format!("removed {}", removed.join(", ")))
-}
-
-/// The two safe actions on every factory, when [`due`]: prune its build
-/// cache, then keep its two newest sandbox images. A factory whose prune
-/// failed has its images left alone, and the next factory is still pruned:
-/// each has its own Docker. Nothing removes a work directory, a volume or a
-/// container. Each action is put in the finding, and the turn's time in
-/// `acted`. Gives whether every action that was due was done.
+/// The safe action on every factory, when [`due`]: its own cleaner, in a
+/// factory whose `tehas api` lists `clean`. One that does not is said and
+/// left; one whose `tehas api` cannot be read is a failure. Each factory has
+/// its own Docker, so one that fails does not stop the next. Industry makes
+/// no Docker call here. Each run is put in the finding, and the turn's time
+/// in `acted`. Gives whether every run that was due was done.
 pub fn act<R: Runner>(r: &R, s: &Settings, finding: &mut Finding) -> bool {
     if !due(&finding.steps, finding.acted, finding.at) {
         return true;
     }
     let settings::Backend::Incus { user, .. } = &s.backend;
     let incus = Incus { user: user.clone() };
+    let mut ok = true;
     let mut actions = Vec::new();
     for f in &finding.factories {
-        let prune = match run_step(
-            r,
-            &incus,
-            &f.name,
-            &["docker", "builder", "prune", "--all", "--force"],
-        ) {
-            Ok(line) if line.is_empty() => Outcome::Done("docker said nothing".to_owned()),
-            Ok(line) => Outcome::Done(line),
-            Err(e) => Outcome::Failed(e),
+        let outcome = match can(r, &incus, &f.name, CLEAN) {
+            Ok(()) => clean(r, &incus, &f.name),
+            Err((true, e)) => Outcome::Failed(e),
+            Err((false, e)) => Outcome::NotRun(e),
         };
-        let pruned = matches!(prune, Outcome::Done(_));
+        ok &= !matches!(outcome, Outcome::Failed(_));
         actions.push(Action {
             factory: f.name.clone(),
-            act: Act::Prune,
-            outcome: prune,
-        });
-        let images = if pruned {
-            keep_images(r, &incus, f)
-        } else {
-            Outcome::NotRun("the prune before it failed".to_owned())
-        };
-        actions.push(Action {
-            factory: f.name.clone(),
-            act: Act::Images,
-            outcome: images,
+            act: Act::Clean,
+            outcome,
         });
     }
     finding.acted = Some(finding.at);
     finding.actions = actions;
     finding.lines = lines(&s.disk, finding);
-    finding.actions.iter().all(Action::ok)
+    ok
 }
 
 /// `tehas <args>` as the factory's user, at the bound on a question: its
@@ -1144,19 +963,25 @@ fn tehas<R: Runner>(
     ask(r, "incus", &incus.args(factory, args)).map_err(|e| format!("{shown}: {e}"))
 }
 
-/// Whether the factory has `tehas freeze`: Ok, or the line that says why
-/// not and whether that is a failure to read (true) or a factory without it.
-fn can_freeze<R: Runner>(r: &R, incus: &Incus, factory: &str) -> Result<(), (bool, String)> {
+/// Whether the factory has `feature` in `tehas api`: Ok, or the line that
+/// says why not and whether that is a failure to read (true) or a factory
+/// without it.
+fn can<R: Runner>(
+    r: &R,
+    incus: &Incus,
+    factory: &str,
+    feature: &str,
+) -> Result<(), (bool, String)> {
     let args = ["api", "--json"].map(str::to_owned);
     let text = tehas(r, incus, factory, &args).map_err(|e| (true, e))?;
     let api = Api::parse(&text).map_err(|e| (true, format!("tehas api --json: {e}")))?;
-    if api.has(FREEZE) {
+    if api.has(feature) {
         Ok(())
     } else {
         Err((
             false,
             format!(
-                "its tehas does not list the feature {FREEZE:?} in tehas api, so it was not asked"
+                "its tehas does not list the feature {feature:?} in tehas api, so it was not asked"
             ),
         ))
     }
@@ -1236,7 +1061,7 @@ pub fn guard<R: Runner>(r: &R, s: &Settings, finding: &mut Finding) -> bool {
         };
         let can = checked
             .entry(factory.clone())
-            .or_insert_with(|| can_freeze(r, &incus, &factory))
+            .or_insert_with(|| can(r, &incus, &factory, FREEZE))
             .clone();
         let outcome = match can {
             Err((true, e)) => {
