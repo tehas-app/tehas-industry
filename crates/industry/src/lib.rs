@@ -11,7 +11,7 @@ pub mod create;
 pub mod disk;
 pub mod edit;
 pub mod gate;
-pub mod github_app;
+pub mod github;
 pub mod history;
 pub mod hold;
 pub mod host;

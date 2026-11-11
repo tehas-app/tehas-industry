@@ -8,6 +8,8 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+mod common;
+
 use base64::Engine;
 use industry::backend::Output;
 use industry::create::Runner;
@@ -18,7 +20,7 @@ use industry::workshop::{self, Stop};
 const APP_KEY: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
 const GATEWAY_KEY: &str = "gwkey0123456789abcdefghijklmnopqrstuvwxyz";
 const MCP_KEY: &str = "mcpkey-acme-web-0123456789abcdef";
-const APP_TOKEN: &str = "ghs_minted_for_the_clone";
+const APP_TOKEN: &str = common::MINTED;
 const GATE_PUBLIC: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGatePublicKeyOfTheChat industry-workshop-gate";
 /// pi-rukas's extension/package.json at the pinned release, as far as the
@@ -61,6 +63,8 @@ struct Fake {
     /// Commands that cannot be started when asked, by the start of their
     /// command line.
     unstarted: RefCell<Vec<String>>,
+    /// The GitHub the token for the clone is minted at.
+    github: common::GitHub,
 }
 
 impl Fake {
@@ -78,8 +82,8 @@ impl Fake {
             .insert(starts.to_owned(), stderr.to_owned());
     }
 
-    /// What a command answers. Only what is asked, and the token minted on
-    /// curl's stdin, is answered from the table: a step that runs succeeds.
+    /// What a command answers. Only what is asked is answered from the
+    /// table: a step that runs succeeds.
     fn reply(&self, line: &str, asked: bool) -> Output {
         if !asked {
             let failed = self.fails.borrow().iter().any(|f| line.starts_with(f));
@@ -137,6 +141,10 @@ fn line(program: &str, args: &[String]) -> String {
 }
 
 impl Runner for Fake {
+    fn github_api(&self) -> String {
+        self.github.url()
+    }
+
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         let l = line(program, args);
         self.asked.borrow_mut().push(l.clone());
@@ -164,16 +172,11 @@ impl Runner for Fake {
 
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
         let l = line(program, args);
-        // The token minted for the clone is asked for, not a change.
-        if program == "curl" {
-            self.asked.borrow_mut().push(l.clone());
-        } else {
-            self.ran.borrow_mut().push(l.clone());
-        }
+        self.ran.borrow_mut().push(l.clone());
         self.inputs
             .borrow_mut()
             .push((l.clone(), String::from_utf8_lossy(stdin).into_owned()));
-        Ok(self.reply(&l, program == "curl"))
+        Ok(self.reply(&l, false))
     }
 }
 
@@ -325,11 +328,6 @@ fn host_answers(f: &Fake) {
         RUKAS_PACKAGE,
     );
     f.answer(RUKAS_TAGS_ASK, 0, RUKAS_TAGS);
-    f.answer(
-        "curl",
-        0,
-        &format!("{{\"token\":\"{APP_TOKEN}\",\"expires_at\":\"x\"}}"),
-    );
 }
 
 fn fix_repo_answers(f: &Fake, w: &World) {
@@ -555,7 +553,7 @@ fn second_run_changes_nothing() {
     let ran = again.ran();
     assert!(ran.is_empty(), "a second run made or changed: {ran:#?}");
     assert!(
-        !again.asked.borrow().iter().any(|l| l.starts_with("curl")),
+        again.github.seen().is_empty(),
         "no token is minted when the clone is there"
     );
 }
