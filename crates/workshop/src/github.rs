@@ -17,7 +17,7 @@ use github_client::{Bytes, Client, Method, parse};
 use queue::blocked::{Held, Marker, held_by, last_marker};
 use queue::pull::{self, Mark};
 use queue::ticket::{self, Hold};
-use queue::{Epic, Item, Order, Pin, State, View};
+use queue::{Epic, Item, Order, Overlap, Picked, Pin, State, View};
 use serde_json::{Value, json};
 
 use crate::line::{Kind, Line};
@@ -1383,6 +1383,8 @@ pub struct SyncReport {
     pub view: View,
     /// What the rule picked: the issues that carry `tehas:next` now.
     pub next: Vec<u64>,
+    /// What the overlap hold kept from `tehas:next`, and why.
+    pub held: BTreeMap<u64, Overlap>,
     pub added: Vec<u64>,
     pub removed: Vec<u64>,
     /// One note per `tehas:next` taken off, for the factory's chat.
@@ -1432,6 +1434,32 @@ fn running(status: &Value, repo: &str) -> Result<u32, String> {
     Ok(u32::try_from((status.running() as u64).max(building)).unwrap_or(u32::MAX))
 }
 
+/// Why an issue is held for an overlap, in a clause for the chat.
+pub fn overlap_says(o: &Overlap) -> String {
+    let what = if o.busy {
+        "is in progress"
+    } else {
+        "goes first"
+    };
+    format!(
+        "it changes {} too, and #{} {what}",
+        o.shared.join(", "),
+        o.with
+    )
+}
+
+/// The paths each open issue's body names, for the overlap hold.
+pub fn issue_paths(issues: &[Value]) -> BTreeMap<u64, Vec<String>> {
+    issues
+        .iter()
+        .filter_map(|i| {
+            let n = i["number"].as_u64()?;
+            let named = queue::paths::paths(i["body"].as_str().unwrap_or(""));
+            (!named.is_empty()).then_some((n, named))
+        })
+        .collect()
+}
+
 fn names(ns: &[u64]) -> String {
     ns.iter()
         .map(|n| format!("#{n}"))
@@ -1442,7 +1470,11 @@ fn names(ns: &[u64]) -> String {
 /// Why `tehas:next` came off `n`, for the chat, or `None` when that is no
 /// news. tehas leaves the label on an issue it starts, so a running issue
 /// loses it on the next sync, and a reserved one never had a turn.
-fn why_off(n: u64, view: &View, want: &[u64]) -> Option<String> {
+fn why_off(n: u64, view: &View, picked: &Picked) -> Option<String> {
+    let want = &picked.next;
+    if let Some(o) = picked.held.get(&n) {
+        return Some(overlap_says(o));
+    }
     match view.state(n) {
         Some(State::Running | State::Planning | State::Reserved | State::Stuck(_)) => None,
         Some(State::CanStart) if want.is_empty() => Some("no slot is free for it now".to_owned()),
@@ -1489,7 +1521,8 @@ pub async fn sync(
         order.priority.retain(|p| !pins.contains(p));
         order.priority.splice(0..0, pins);
     }
-    let want = queue::pick(&order, &view, rules.lanes, running);
+    let picked = queue::pick_apart(&order, &view, rules.lanes, running, &issue_paths(&issues));
+    let want = picked.next.clone();
     let mut changes = queue::labels(&want, &marked);
     changes.remove.retain(|n| !by_hand.contains(n));
 
@@ -1500,7 +1533,7 @@ pub async fn sync(
     let mut notes = Vec::new();
     for &n in &changes.remove {
         gh.remove_next(repo, n).await?;
-        if let Some(why) = why_off(n, &view, &want) {
+        if let Some(why) = why_off(n, &view, &picked) {
             notes.push(Line {
                 kind: Kind::Note,
                 text: format!("I took {NEXT} off #{n}: {why}"),
@@ -1528,6 +1561,7 @@ pub async fn sync(
     Ok(SyncReport {
         view,
         next,
+        held: picked.held,
         added: changes.add,
         removed: changes.remove,
         notes,
