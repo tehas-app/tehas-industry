@@ -18,7 +18,7 @@
 //! `<config>/<factory>.eras`). With `mcp`, `industry-mcp` on PATH,
 //! `MW_MCP_URL`, `MW_MCP_KEY_FILE`, `MW_FOLLOW_EVERY` (seconds between
 //! follow's polls, 15 unset) and `MW_GATE` for the reads that go through
-//! industry's gate. `MW_FACTORY_LOGIN` for stuck, titles, stale and merges.
+//! industry's gate. `MW_FACTORY_LOGIN` for stuck, titles and stale.
 
 pub mod read;
 
@@ -33,8 +33,6 @@ use serde_json::{Value, json};
 
 use crate::bounded::{self, Kill};
 use crate::github::{self, Gh};
-use crate::merge;
-use web_kit::now;
 
 /// What `industry-millwright` does after a factory verb: exit, or run one of
 /// its own verbs in this process, with `stdin` as its input where given.
@@ -132,32 +130,13 @@ pub const USAGE: &str = "usage: MW_FACTORY=<name> scripts/factory <verb> [args]
                        refresh is queued and no other pull request closes
                        the issue, so the factory's refresh declined it.
                        exit 0 read, 2 GitHub not read, 78 a setting
-  merges               whether the line is blocked on merges, for \"Feed the
-                       line\": the factory's open pull requests waiting for a
-                       person, and its own pull requests GitHub says it
-                       merged within MW_MERGE_HOURS (48 unset):
-                         waiting <n> <pr,...|->
-                         merged <n> <pr,...|->
-                         left <n> <pr,...|->
-                         merge #<pr> issue=<n|-> mergeable=<yes|no|unknown>
-                           draft=<yes|no> url=<url> <title>
-                       The word is the label, never the title, and the time
-                       is GitHub's mergedAt, so no cycle outcome is read: a
-                       pull request GitHub puts among the merged counts as a
-                       merge only on a mergedAt that reads, never as one to
-                       do. The merge rows are the waiting ones: what GitHub
-                       says merges goes first, then a state it has not
-                       computed or a draft, and a conflict last, so the list
-                       is the owner's to work down. A pull request whose
-                       state was not read is a left line and counts nowhere.
-                       exit 0 read, 2 GitHub not read, 78 a setting
   disk [--full]        the disk: free and total per file system, and with
                        --full where the space went
   clean [--dry-run]    one run of the factory's own cleaner, or what it
                        would take
 exit: the adapter's; 78 settings missing; 64 an unknown verb; 69 a verb
 the adapter cannot reach this factory for (MW_REACH=mcp, no tool yet).
-For chain, overlap, stuck, titles, stale and merges, 2 is a read that
+For chain, overlap, stuck, titles and stale, 2 is a read that
 failed, with one line on stderr naming the factory or its repository, the
 read and why: never take it for \"nothing found\", which exits 0.
 The tehas adapter's own exits: 0 done, 1 the host did not answer, 77 the
@@ -177,7 +156,6 @@ const VERBS: &[&str] = &[
     "stuck",
     "titles",
     "stale",
-    "merges",
     "disk",
     "clean",
 ];
@@ -792,7 +770,7 @@ impl<'a> Tehas<'a> {
                 own.extend(args[1..].iter().map(String::as_str));
                 self.own(&own, None)
             }
-            "stuck" | "titles" | "stale" | "merges" => self.pulls(verb),
+            "stuck" | "titles" | "stale" => self.pulls(verb),
             "follow" => self.follow(),
             "disk" => {
                 // GAP: the factory reports no disk reading of its own.
@@ -931,24 +909,6 @@ impl<'a> Tehas<'a> {
             print_lines(&read::mark_refused(&stops, &refused));
         }
         print_lines(&self.disk_line(&self.probe("brief").out));
-        // Whether the line is blocked on merges, so a pass learns it from the
-        // sweep alone (SKILL.md, "Stop feeding when the line waits on
-        // merges"). The same read as `factory merges`, over GitHub. It is an
-        // addition to the sweep, not one of its shared lines: a sweep that
-        // cannot make the read prints no line at all, so that no pass takes a
-        // missing count for a free line (rule 2). A pass that must decide
-        // reads `factory merges`, which fails its verb rather than saying
-        // nothing.
-        let login = self.env.get("MW_FACTORY_LOGIN");
-        if !login.is_empty() {
-            let hours = match self.env.get("MW_MERGE_HOURS") {
-                "" => "48",
-                h => h,
-            };
-            if let Ok(lines) = merge::read(&self.gh, self.repo, login, hours, now()) {
-                print_lines(&read::merge_counts(&lines));
-            }
-        }
         exit(0)
     }
 
@@ -1109,10 +1069,6 @@ impl<'a> Tehas<'a> {
             h => h,
         };
         match verb {
-            "merges" => {
-                own.extend(["--hours", hours("MW_MERGE_HOURS", "48")]);
-                self.own(&own, None)
-            }
             "stale" => {
                 own.extend(["--hours", hours("MW_STALE_HOURS", "12")]);
                 let mw = self.env.get("MW_MILLWRIGHT_LOGIN");

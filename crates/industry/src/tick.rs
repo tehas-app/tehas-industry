@@ -20,6 +20,7 @@ use settings::{Budget, Settings};
 
 use crate::alerts;
 use crate::backend::{Backend, Output};
+use crate::reviews;
 use crate::usage;
 
 /// What one factory or pool spent, and what was said when it could not be
@@ -96,6 +97,12 @@ pub struct Memory {
     pub answered: BTreeSet<String>,
     /// The last problem writing each factory's alerts, said once.
     pub unwritten: BTreeMap<String, String>,
+    /// The last read of each factory's pull requests awaiting review, for
+    /// its `wip`. The caller reads them before the turn (`reviews::Reader`).
+    pub reviews: BTreeMap<String, crate::reviews::Read>,
+    /// Why a factory with a `wip` has no count of pull requests awaiting
+    /// review, said once while it lasts.
+    pub reviews_said: BTreeMap<String, String>,
 }
 
 /// What survives a restart of the loop.
@@ -357,6 +364,12 @@ pub async fn tick<B: Backend + Sync>(
                 pool_holds(&mut log, memory, &f.name, pool_name, pool_spent);
                 let mut seen = observe(&f.name, f.priority, answer, known, own || pool_spent);
                 seen.disk_held = disk_held;
+                seen.wip = f.wip;
+                let read = memory.reviews.get(&f.name);
+                seen.waiting_review = reviews::fresh(read, now);
+                let why = (f.wip.is_some() && seen.waiting_review.is_none())
+                    .then(|| reviews::unread_why(read, now));
+                reviews_say(&mut log, memory, &f.name, why);
                 seen
             })
             .collect();
@@ -410,6 +423,8 @@ pub async fn tick<B: Backend + Sync>(
     memory.pool_held.retain(|n| known(n));
     memory.stuck.retain(|n| known(n));
     memory.reported.retain(|n, _| known(n));
+    memory.reviews.retain(|n, _| known(n));
+    memory.reviews_said.retain(|n, _| known(n));
 
     for (name, a) in &allowances {
         if memory.allowed.get(name) != Some(a) {
@@ -594,6 +609,26 @@ fn clear(log: &mut Vec<String>, memory: &mut Memory, name: &str) {
     }
 }
 
+/// Say once that a factory with a `wip` has no count of its pull requests
+/// awaiting review, `Some` with why, and when it has one again.
+fn reviews_say(log: &mut Vec<String>, memory: &mut Memory, name: &str, why: Option<String>) {
+    match why {
+        Some(why) => {
+            if memory.reviews_said.get(name) != Some(&why) {
+                log.push(format!(
+                    "{name}: pull requests awaiting review not read: {why}; its wip starts nothing new"
+                ));
+                memory.reviews_said.insert(name.to_owned(), why);
+            }
+        }
+        None => {
+            if memory.reviews_said.remove(name).is_some() {
+                log.push(format!("{name}: pull requests awaiting review read again"));
+            }
+        }
+    }
+}
+
 /// Say once that a factory is held by its pool's budget, and when it no longer
 /// is.
 fn pool_holds(log: &mut Vec<String>, memory: &mut Memory, name: &str, pool: &str, holds: bool) {
@@ -671,6 +706,7 @@ pub fn why_text(why: Why) -> &'static str {
         Why::Paused => "paused",
         Why::NothingWaiting => "nothing waiting",
         Why::AtOwnLimit => "at its own limits",
+        Why::WipFull => "wip full",
         Why::AllHands => "another factory is all-hands",
         Why::Given => "given",
         Why::WaitingLimit => "given after the waiting limit",

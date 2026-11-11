@@ -64,19 +64,6 @@ holds nor why. Its stuck report therefore carries no blocker list from a
 tehas release that does not add one: `factory decisions` is where the `wait`,
 `skip` and `hold` lines are, each with its issue and reason.
 
-The sweep ends with three `merges` lines from the same read as `factory
-merges`: `merges waiting <n>`, `merges merged <n>` and `merges left <n>`.
-They are an addition, not one of the shared lines every adapter must answer:
-where `MW_FACTORY_LOGIN` is unset, or the read fails, the sweep prints no `merges` line at all rather than a zero a
-pass could mistake for a free line. A pass that must decide reads
-`factory merges`, which fails its verb instead of saying nothing. The rule
-that uses them is SKILL.md's "Stop feeding when the line waits on merges";
-`waiting` there compares against `queued` above, which is this adapter's
-startable count, and over MCP against `inLine` (see the MCP note: check what
-is in line before taking it). `queued 0` is not a blocked line: there is no
-queue to clear, so the waits on merges give no reason to hold, and `industry
-status` says so by naming no `merges` reason for it.
-
 `factory overlap` reads the body's `[paths: ...]` lists when it has one, and
 every backticked path, Out of scope included, when it has none. A directory
 matches everything under it: read the hits against the deliverables' paths. A
@@ -470,12 +457,9 @@ come into it.
 The prefix follows the state only as often as the verb runs, once a pass. A
 cycle that starts on a `HALT: ` pull request keeps that title until the next
 pass, or the next poll of a factory with the feature. Read the state from
-`factory stuck`, which goes by the labels and not by the title, and from
-`factory merges`, which counts the same states for the queue and never looks
-at a title either. A title with no prefix is not a pull request that is merged:
-the merged list of the same read says that, and where GitHub gives no
-`mergedAt` to read for one of them, `factory merges` counts it neither as a
-merge nor as a row for the owner.
+`factory stuck`, which goes by the labels and not by the title. A title with
+no prefix is not a pull request that is merged: `gh pr view <n> --json
+state,mergedAt` says that.
 
 ## Taking over a finished cycle
 
