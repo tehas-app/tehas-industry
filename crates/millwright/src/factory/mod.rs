@@ -977,14 +977,17 @@ impl<'a> Tehas<'a> {
         // As one page: label_changes reads the pages `gh --slurp` gave.
         let events = self
             .gh
-            .pages(&format!("repos/{}/issues/{n}/events?per_page=100", self.repo))
+            .pages(&format!(
+                "repos/{}/issues/{n}/events?per_page=100",
+                self.repo
+            ))
             .map_or(Value::Null, |items| json!([items]));
         print_lines(&read::label_changes(&events, &end));
         print_lines(&["== park comment"]);
-        match self
-            .gh
-            .pages(&format!("repos/{}/issues/{n}/comments?per_page=100", self.repo))
-        {
+        match self.gh.pages(&format!(
+            "repos/{}/issues/{n}/comments?per_page=100",
+            self.repo
+        )) {
             Ok(comments) => print_lines(&[read::park_comment(&json!({"comments": comments}))]),
             Err(why) => say(format!("{}: the comments not read: {why}", self.factory)),
         }
@@ -1052,11 +1055,11 @@ impl<'a> Tehas<'a> {
         let states = if blockers.is_empty() {
             HashMap::new()
         } else {
-            let answer =
-                match self.graphql(n, "blockers", vars(), &read::blockers_query(&blockers)) {
-                    Ok(a) => a,
-                    Err(next) => return next,
-                };
+            let answer = match self.graphql(n, "blockers", vars(), &read::blockers_query(&blockers))
+            {
+                Ok(a) => a,
+                Err(next) => return next,
+            };
             match read::states(&answer) {
                 Ok(s) => s,
                 Err(_) => return exit(1),

@@ -382,7 +382,8 @@ fn the_sweep_reads_the_ready_issues_and_the_stops_from_github() {
     let o = f.run(&["status", "--sweep"]);
     assert_eq!(o.code, 1);
     assert!(
-        o.err.contains("t1: the stops not read: GitHub answered 502 to POST /graphql"),
+        o.err
+            .contains("t1: the stops not read: GitHub answered 502 to POST /graphql"),
         "{}",
         o.err
     );
@@ -1087,7 +1088,8 @@ fn chain_says_which_read_github_refused() {
     let o = f.run(&["chain", "10"]);
     assert_eq!(o.code, 2);
     assert!(
-        o.err.contains("GitHub not read (parts): GitHub answered 502 to POST /graphql"),
+        o.err
+            .contains("GitHub not read (parts): GitHub answered 502 to POST /graphql"),
         "{}",
         o.err
     );
