@@ -1,8 +1,10 @@
 //! `industry-millwright`: the millwright skill's verbs that hold logic, for
-//! its scripts. `overlap` reads GitHub through `gh` as `gh` is logged in.
-//! `takeover` reads a factory's kept workspace over SSH and works beside the
-//! local checkout. `stuck` and `titles` read a factory's pull requests through
-//! `gh` too, and `titles` writes their titles. `stale` reads the stopped
+//! its scripts. The verbs reach GitHub's API over HTTPS as `gh` is logged
+//! in: `gh auth token` gives the token, and `MW_GITHUB_API` may point them at
+//! a test's fake. `overlap` reads an issue's line. `takeover` reads a
+//! factory's kept workspace over SSH and works beside the local checkout.
+//! `stuck` and `titles` read a factory's pull requests, and `titles` writes
+//! their titles. `stale` reads the stopped
 //! issues and the factory's pull requests nobody has touched for some hours.
 //! `merges` reads the factory's pull requests waiting for a person and those
 //! GitHub says it merged within some hours, for "Stop feeding when the line
@@ -12,7 +14,7 @@
 //! and GitHub, and keeps its own record file, for one approval digest a pass.
 //! `file-issue` files findings in the backlog and reads it, for
 //! `scripts/file-issue`. `release` reads and edits a release's tracking
-//! issue through `gh`, for `scripts/release`.
+//! issue, for `scripts/release`.
 //! `mem` is the millwright's memory, every verb of `mw-mem`, run by that
 //! script as a shim. `industry` is the industry sweep of `scripts/industry`,
 //! and `pseudonym` is `scripts/pseudonym`.
@@ -166,7 +168,7 @@ const USAGE: &str = "usage: industry-millwright factory <verb> [args]
            settings first: search, new, comment and visibility on the
            backlog (MW_BACKLOG, MW_COMPONENTS, MW_REPO, MW_FACTORY,
            MW_INDUSTRY). Its usage is the script's.
-  exit: 0 done, 1 gh failed, 3 an open backlog issue has the title, 64 bad
+  exit: 0 done, 1 GitHub failed, 3 an open backlog issue has the title, 64 bad
         usage, 65 the body looks like it holds a token, 78 a setting missing
         or malformed, or the backlog is one of the components' repositories
   release  the release tracked in one issue, as scripts/release documents

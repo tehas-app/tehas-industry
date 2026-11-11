@@ -1,13 +1,17 @@
 //! `file-issue`: the cases `skills/millwright/scripts/test.sh` held, run
 //! against the script (which loads the settings and hands over to the binary)
-//! and against `industry-millwright file-issue` itself, with a `gh` of the
-//! test's own that logs its arguments.
+//! and against `industry-millwright file-issue` itself, with a fake GitHub
+//! of the test's own that logs what it is asked.
+
+mod github_reach;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use millwright::file_issue::{self, Settings, Verb};
-use testing::{TestDir, write_exe};
+use serde_json::{Value, json};
+use testing::TestDir;
+use testing::fake_http::{Answer, Fake, Seen};
 
 const BIN: &str = env!("CARGO_BIN_EXE_industry-millwright");
 
@@ -15,22 +19,71 @@ fn script() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/millwright/scripts/file-issue")
 }
 
-/// A `gh` that logs each call on a line, answers `issue list` from `open`,
-/// keeps the body of `issue create` in `body.out`, answers `api repos/...`
-/// from `repo.json` and fails every call while `fail` is there.
-const GH: &str = r#"#!/bin/bash
-d=$(dirname "$0")
-printf '%s\n' "$*" >>"$d/gh.log"
-if [ -e "$d/fail" ]; then echo "HTTP 502: bad gateway" >&2; exit 1; fi
-case "$1 $2" in
-  "issue list") if [ -r "$d/open" ]; then cat "$d/open"; else echo '[]'; fi ;;
-  "issue create") cat >"$d/body.out"; echo "https://example.test/o/backlog/issues/1" ;;
-  "issue comment") echo "https://example.test/o/backlog/issues/$3#issuecomment-1" ;;
-  "label create") ;;
-  "api repos/"*) [ -r "$d/repo.json" ] || exit 1; cat "$d/repo.json" ;;
-  *) exit 9 ;;
-esac
-"#;
+/// A fake GitHub that logs each request on a line of `gh.log` in `d`
+/// (`METHOD path`, then the body of a write, or `search` and its query),
+/// answers a search from `open`, keeps the body of a new issue in
+/// `body.out`, answers `GET /repos/...` from `repo.json` and fails every
+/// request while `fail` is there.
+fn github(d: &Path, a: &Seen) -> Answer {
+    let body: Value = serde_json::from_str(&a.body).unwrap_or_default();
+    let line = match body["variables"]["q"].as_str() {
+        Some(q) => format!("search {q}"),
+        None if a.method == "GET" => a.line(),
+        None => format!("{} {}", a.line(), a.body),
+    };
+    {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(d.join("gh.log"))
+            .unwrap();
+        writeln!(f, "{line}").unwrap();
+    }
+    if d.join("fail").exists() {
+        return Answer::new(502, r#"{"message":"bad gateway"}"#);
+    }
+    if a.path == "/graphql" {
+        let open: Value = std::fs::read_to_string(d.join("open"))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_else(|| json!([]));
+        return Answer::new(
+            200,
+            json!({"data": {"search": {"pageInfo": {"hasNextPage": false}, "nodes": open}}})
+                .to_string(),
+        );
+    }
+    match (a.method.as_str(), a.path.as_str()) {
+        ("POST", p) if p.ends_with("/labels") => Answer::new(201, "{}"),
+        ("POST", "/repos/o/backlog/issues") => {
+            std::fs::write(
+                d.join("body.out"),
+                body["body"].as_str().unwrap_or_default(),
+            )
+            .unwrap();
+            Answer::new(
+                201,
+                r#"{"html_url":"https://example.test/o/backlog/issues/1"}"#,
+            )
+        }
+        ("POST", p) if p.ends_with("/comments") => {
+            let n = p.split('/').nth(5).unwrap_or_default();
+            Answer::new(
+                201,
+                json!({"html_url": format!("https://example.test/o/backlog/issues/{n}#issuecomment-1")})
+                    .to_string(),
+            )
+        }
+        ("GET", p) if p.starts_with("/repos/") => {
+            match std::fs::read_to_string(d.join("repo.json")) {
+                Ok(t) => Answer::new(200, t),
+                Err(_) => Answer::new(404, r#"{"message":"Not Found"}"#),
+            }
+        }
+        _ => Answer::new(404, r#"{"message":"Not Found"}"#),
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 enum Way {
@@ -42,6 +95,7 @@ const WAYS: [Way; 2] = [Way::Script, Way::Binary];
 
 struct Rig {
     dir: TestDir,
+    fake: Fake,
     way: Way,
     settings: Vec<(&'static str, String)>,
 }
@@ -49,7 +103,9 @@ struct Rig {
 impl Rig {
     fn new(way: Way) -> Rig {
         let dir = TestDir::new("millwright-file-issue");
-        write_exe(&dir.join("stub/gh"), GH);
+        github_reach::gh_on_path(&dir.join("stub"));
+        let stub = dir.join("stub");
+        let fake = testing::fake_http::start_with(move |a| github(&stub, a));
         std::fs::write(dir.join("body.md"), "a finding\n").unwrap();
         let settings = vec![
             ("MW_INDUSTRY", "i1".to_owned()),
@@ -59,7 +115,12 @@ impl Rig {
             ("MW_COMPONENTS", "comp-a=o/a comp-b=-".to_owned()),
             ("MW_BACKLOG", "o/backlog".to_owned()),
         ];
-        Rig { dir, way, settings }
+        Rig {
+            dir,
+            fake,
+            way,
+            settings,
+        }
     }
 
     fn set(&mut self, key: &'static str, value: &str) {
@@ -103,7 +164,8 @@ impl Rig {
                 c
             }
         };
-        cmd.env_remove("MW_FACTORY_FILE")
+        cmd.env("MW_GITHUB_API", &self.fake.url)
+            .env_remove("MW_FACTORY_FILE")
             .env_remove("MW_CONFIG_DIR")
             .env_remove("MW_SETTINGS_DIR")
             .env("HOME", self.dir.join("home"))
@@ -257,9 +319,14 @@ fn an_open_issue_with_the_same_title_exits_3() {
         );
         assert!(
             r.log()
-                .contains("issue list -R o/backlog --state open --search t in:title")
+                .contains("search repo:o/backlog is:issue is:open t in:title"),
+            "{}",
+            r.log()
         );
-        assert!(!r.log().contains("issue create"), "{way:?}");
+        assert!(
+            !r.log().contains("POST /repos/o/backlog/issues "),
+            "{way:?}"
+        );
         // Only the same title counts: a search hit on a longer one does not.
         r.put("open", r#"[{"number": 8, "title": "t and more"}]"#);
         assert_eq!(
@@ -280,19 +347,26 @@ fn new_files_in_the_backlog_with_its_labels() {
         assert_eq!(out, "https://example.test/o/backlog/issues/1\n", "{way:?}");
         let log = r.log();
         assert!(
-            log.contains("label create component:comp-b -R o/backlog --color 1d76db --force"),
+            log.contains(
+                r#"POST /repos/o/backlog/labels {"name":"component:comp-b","color":"1d76db"}"#
+            ),
             "{log}"
         );
-        let create: Vec<&str> = log
+        let create: Vec<Value> = log
             .lines()
-            .filter(|l| l.starts_with("issue create"))
+            .filter_map(|l| l.strip_prefix("POST /repos/o/backlog/issues "))
+            .map(|b| serde_json::from_str(b).unwrap())
             .collect();
+        assert_eq!(create.len(), 1, "{way:?}: {log}");
+        assert_eq!(create[0]["title"], "t2");
         assert_eq!(
-            create,
-            [
-                "issue create -R o/backlog --title t2 --body-file - --label component:comp-b \
-              --label severity:critical --label from:millwright --label untriaged"
-            ],
+            create[0]["labels"],
+            json!([
+                "component:comp-b",
+                "severity:critical",
+                "from:millwright",
+                "untriaged"
+            ]),
             "{way:?}"
         );
         let filed = std::fs::read_to_string(r.dir.join("stub/body.out")).unwrap();
@@ -307,8 +381,10 @@ fn new_files_in_the_backlog_with_its_labels() {
             0
         );
         assert!(
-            r.log().lines().any(|l| l.starts_with("issue create")
-                && l.ends_with("--label untriaged --label security")),
+            r.log()
+                .lines()
+                .any(|l| l.starts_with("POST /repos/o/backlog/issues ")
+                    && l.contains(r#""untriaged","security"]"#)),
             "{way:?}: {}",
             r.log()
         );
@@ -328,7 +404,7 @@ fn comment_posts_one_comment_to_the_backlog() {
         );
         assert_eq!(
             r.log(),
-            format!("issue comment 42 --repo o/backlog --body-file {body}\n")
+            "POST /repos/o/backlog/issues/42/comments {\"body\":\"a finding\\n\"}\n"
         );
     }
 }
@@ -350,13 +426,15 @@ fn search_reads_the_backlog_and_each_component_with_a_repository() {
         let log = r.log();
         let mut repos: Vec<&str> = log
             .lines()
-            .map(|l| l.split_whitespace().nth(3).unwrap())
+            .map(|l| l.split_whitespace().nth(1).unwrap())
             .collect();
         repos.sort_unstable();
-        assert_eq!(repos, ["o/a", "o/backlog"], "{way:?}");
-        assert!(
-            log.contains("--state all --search some words --limit 10"),
-            "{log}"
+        assert_eq!(repos, ["repo:o/a", "repo:o/backlog"], "{way:?}");
+        assert!(log.contains(" is:issue some words\n"), "{log}");
+        assert_eq!(
+            github_reach::queries(&r.fake)[0].0["first"],
+            10,
+            "the limit is 10"
         );
     }
 }
@@ -385,7 +463,11 @@ fn only_a_plain_true_reads_private() {
         let r = Rig::new(way);
         r.put("repo.json", r#"{"private": true}"#);
         assert_eq!(r.code(&["visibility", "comp-a"]), (0, "private\n".into()));
-        assert!(r.log().lines().any(|l| l == "api repos/o/a"), "{}", r.log());
+        assert!(
+            r.log().lines().any(|l| l == "GET /repos/o/a"),
+            "{}",
+            r.log()
+        );
         r.put("repo.json", r#"{"private": false}"#);
         let out = r.run(&["visibility", "comp-a"]);
         assert_eq!(String::from_utf8_lossy(&out.stdout), "public\n");

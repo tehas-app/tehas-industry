@@ -31,7 +31,7 @@ pub const USAGE: &str = "Usage: MW_FACTORY=<name> file-issue <verb> [args]
                                        \"private\": true for its repository
 Severity: critical, high, medium or low.";
 
-/// gh failed.
+/// GitHub failed.
 pub const GH_FAILED: u8 = 1;
 /// An open backlog issue has this title.
 pub const ALREADY_OPEN: u8 = 3;
@@ -143,8 +143,8 @@ pub trait Tracker {
     ) -> Result<Vec<Found>, String>;
     /// Makes the label, or updates it if `repo` has it.
     fn label(&self, repo: &str, name: &str, color: &str) -> Result<(), String>;
-    /// Opens an issue with `body` given on standard input; returns what gh
-    /// printed, the issue's URL.
+    /// Opens an issue with `body`; returns the issue's URL on a line of its
+    /// own.
     fn create(
         &self,
         repo: &str,
@@ -152,7 +152,8 @@ pub trait Tracker {
         body: &str,
         labels: &[String],
     ) -> Result<String, String>;
-    /// Comments with the body in the file; returns what gh printed.
+    /// Comments with the body in the file; returns the comment's URL on a
+    /// line of its own.
     fn comment(&self, repo: &str, issue: u64, body_file: &Path) -> Result<String, String>;
     /// The repository as `GET repos/<repo>` answers it, raw.
     fn repository(&self, repo: &str) -> Result<String, String>;
