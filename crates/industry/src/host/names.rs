@@ -18,6 +18,15 @@
 //! Caddy takes an exact name over a wildcard, which is why the settings
 //! refuse a factory called `chat` or `industry`.
 //!
+//! With `[workshop] host_label`, each factory of `[workshop]` also gets a
+//! host site, `<factory><label>.<suffix>`, that goes to the workshop whole,
+//! behind the same door: its ticket pages and their session, on a site apart
+//! from the factory's and the previews under it (spec
+//! `2026-11-08-host-bridge.md`, "The host site"). The factory site keeps
+//! `/host/*`, where the workshop answers the bridge and sends a ticket link
+//! on to the host site. The settings refuse a host site with a factory's
+//! name, so no exact name here takes a factory's.
+//!
 //! With `[workshop]` the workshop's site, and each factory site's `/host/*`,
 //! refuse a client on the bridge; the rule, its one exception and its limits
 //! are written once in `deploy/README.md`, "The door". Only these tailnet
@@ -69,6 +78,8 @@ pub struct WorkshopNames {
     pub port: u16,
     /// The factories with a session, whose MCP server the workshop reads.
     pub factories: Vec<String>,
+    /// `[workshop] host_label`: with it, each factory has a host site.
+    pub host_label: Option<String>,
 }
 
 impl From<&settings::Workshop> for WorkshopNames {
@@ -76,6 +87,7 @@ impl From<&settings::Workshop> for WorkshopNames {
         Self {
             port: c.listen.port(),
             factories: c.factories.clone(),
+            host_label: c.host_label.clone(),
         }
     }
 }
@@ -375,6 +387,21 @@ pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> St
             guard(8),
             proxy(f, 8080, ip, 8)
         ));
+    }
+    // Each host site is the workshop's whole, behind the same door as the
+    // factory site's /host/*.
+    if let Some((c, label)) = chat.and_then(|c| Some((c, c.host_label.as_deref()?))) {
+        for f in &c.factories {
+            out.push_str(&format!(
+                "\nhttp://{f}{label}.{domain} {{\n    import {COMPRESS}\n{}{}{}}}\n",
+                refuse_bridge(ip, prefix, None, 4),
+                match concierge {
+                    Some(_) => format!("    import {GUARD}\n"),
+                    None => String::new(),
+                },
+                proxy(CONTAINER, c.port, ip, 4)
+            ));
+        }
     }
     if let Some(g) = gateway {
         // A streamed answer goes on as it comes, as it does to a factory.
