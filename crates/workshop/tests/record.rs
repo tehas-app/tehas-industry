@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use queue::line::{Feed, Pass, Record, Shift, Slots};
+use queue::line::{Feed, Holds, Pass, Record, Shift, Slots};
 use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::sync::broadcast;
@@ -77,6 +77,10 @@ fn one_pass_over_a_fixed_queue_writes_the_expected_record() {
             last_end: Some("context".to_owned()),
         }),
         feed: feed(),
+        holds: Some(Holds {
+            day: "2026-11-04".to_owned(),
+            count: 350,
+        }),
     });
     let d = dir();
     workshop::record::write(d.path(), &record).unwrap();
@@ -109,7 +113,7 @@ async fn the_app_takes_the_allowance_from_the_status_and_the_slots_from_the_sync
     let sink: Arc<dyn Sink> = Arc::new(Nothing);
     let app = App::new(store, notify, vec![(FACTORY.to_owned(), sink)]);
 
-    let before = app.line_record(FACTORY, NOW, 1800, 3, None, feed());
+    let before = app.line_record(FACTORY, NOW, 1800, 3, None, feed(), None);
     assert_eq!(before.queue, None, "no sync read the queue yet");
     assert_eq!(before.feed, feed());
 
@@ -128,7 +132,7 @@ async fn the_app_takes_the_allowance_from_the_status_and_the_slots_from_the_sync
         .await
         .unwrap();
     app.line_read(FACTORY, created(&issues), 1);
-    let r = app.line_record(FACTORY, NOW, 1800, 3, None, feed());
+    let r = app.line_record(FACTORY, NOW, 1800, 3, None, feed(), None);
     let q = r.queue.expect("the sync read the queue");
     assert_eq!(
         q.slots,
