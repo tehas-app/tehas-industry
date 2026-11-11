@@ -22,7 +22,40 @@ priority between them. tehas is a separate product in its own repository.
    network, clock or files inside it.
 5. **No secrets in the repository**, no tokens in command lines, logs or
    resources other than Secrets.
-6. **Nothing merges on its own.** Open a pull request and stop.
+6. **Nothing merges on its own.** Open a pull request and stop. Tags and
+   host upgrades are the owner's too: see "Releasing industry".
+
+## Releasing industry
+
+A release of industry is a tag `vX.Y.Z` on a commit of main. Pushing the tag
+runs `.github/workflows/release.yml`, which builds, signs and publishes the
+release. `millwright-release` is about a factory's product, not this. The
+steps, in order:
+
+1. **Bump pull request.** Change the version in `crates/industry/Cargo.toml`
+   and `Cargo.lock`, run `scripts/verify.sh`, open the pull request and wait
+   for CI to go green.
+2. **Stop. The owner merges.** An agent never runs `gh pr merge`.
+3. **Check again just before tagging.** Run `git ls-remote --tags origin
+   'v*'` and `gh run list --workflow release.yml --limit 3`. Other sessions
+   release too: if a tag or a release run appeared since the bump pull
+   request was opened, stop and ask the owner. Tag only the bump's merge
+   commit, once main is green on it, with an annotated tag. A release run
+   that fails with `cargo: command not found`, or a job with no steps, is
+   the runner, not the code: rerun it once.
+4. **Host upgrades are the owner's.** An agent never runs `industry upgrade`
+   or `industry factory upgrade` on a host.
+5. **Re-read the pull request before every push.** After any long local step
+   (a gate, a rebuild), run `gh pr view <n> --json state,headRefOid`. Never
+   push to the head branch of a pull request that has merged or closed:
+   that recreates its deleted branch. Start a new branch from main instead.
+
+The owner can lift steps 2 to 4 for a session or a run, by saying so in
+writing. Without that, the steps hold.
+
+Every pull request passes `scripts/verify.sh` before it opens, including a
+version bump and one that changes only documentation. The gate also checks
+names and vendored files, which a docs-only change can break.
 
 ## Questions about a factory
 
