@@ -67,11 +67,7 @@ fn object(json: &[u8]) -> Option<(String, String)> {
 /// The commit `repo`'s ref names, read with `token`. A full commit is
 /// itself; any other ref must be a tag of the repository, so a branch never
 /// installs.
-pub fn resolve<R: Runner>(
-    r: &R,
-    repo: &SkillRepo,
-    token: Option<&str>,
-) -> Result<String, String> {
+pub fn resolve<R: Runner>(r: &R, repo: &SkillRepo, token: Option<&str>) -> Result<String, String> {
     if repo.pinned_by_commit() {
         return Ok(repo.git_ref.clone());
     }
@@ -85,7 +81,11 @@ pub fn resolve<R: Runner>(
         }
     };
     // A tag may hold `/`, which stays a path separator here.
-    let tag: Vec<String> = repo.git_ref.split('/').map(github_client::encoded).collect();
+    let tag: Vec<String> = repo
+        .git_ref
+        .split('/')
+        .map(github_client::encoded)
+        .collect();
     let mut found = ask(format!("/git/ref/tags/{}", tag.join("/")))?;
     for _ in 0..TAG_DEPTH {
         let Some((kind, sha)) = object(&found) else {

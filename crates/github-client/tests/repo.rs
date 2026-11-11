@@ -44,9 +44,11 @@ async fn a_path_is_read_with_the_token_and_its_status_kept() {
     let (status, body) = r.get("/git/ref/tags/v1", "the tag").await.unwrap();
     assert_eq!((status, &body[..]), (200, &br#"{"object":{}}"#[..]));
     assert_eq!(r.get("/nope", "nothing").await.unwrap().0, 404);
-    assert!(api.seen().iter().all(|s| {
-        s.header("authorization") == Some(format!("Bearer {TOKEN}").as_str())
-    }));
+    assert!(
+        api.seen()
+            .iter()
+            .all(|s| { s.header("authorization") == Some(format!("Bearer {TOKEN}").as_str()) })
+    );
 }
 
 #[tokio::test]

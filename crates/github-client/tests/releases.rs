@@ -239,6 +239,11 @@ async fn a_releases_files_are_named_without_a_download() {
         r.files("v1.2.0").await.unwrap(),
         names(&["tool.tar.gz", "tool.tar.gz.sha256"])
     );
-    assert!(r.files("v9.9.9").await.unwrap_err().contains("no release v9.9.9"));
+    assert!(
+        r.files("v9.9.9")
+            .await
+            .unwrap_err()
+            .contains("no release v9.9.9")
+    );
     assert!(store.seen().is_empty());
 }
