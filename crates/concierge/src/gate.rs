@@ -22,13 +22,7 @@ const UNKNOWN: &str = "unknown";
 /// A reset is read from one clock and used on another.
 const RENEW_SLACK_SECS: i64 = 1;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Seen {
-    Public,
-    Private,
-    /// An answer that could not be read, or no answer.
-    Unknown,
-}
+pub use github_client::anonymous::Seen;
 
 /// One round's answers. None is an answer that could not be read.
 #[derive(Clone, Debug, PartialEq, Eq)]

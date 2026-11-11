@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use concierge::github::clean_words;
+use github_client::anonymous::clean_words;
 use model_client::Call;
 use serde_json::{Value, json};
 use settings::WizardLimits;

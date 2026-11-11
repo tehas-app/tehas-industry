@@ -2,6 +2,8 @@
 //! of a filed issue and a link to GitHub's form. The text itself is made
 //! neutral by `ticket_text`.
 
+use github_client::encoded;
+
 /// The longest link to GitHub's form that is given out.
 pub const LINK_BYTES: usize = 6000;
 
@@ -16,19 +18,6 @@ pub fn head() -> &'static str {
 /// What is filed: the head, a blank line and the body.
 pub fn filed_body(body: &str) -> String {
     format!("{HEAD}\n\n{body}")
-}
-
-/// `text` as one part of a URL's query.
-pub(crate) fn encoded(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for b in text.bytes() {
-        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
 }
 
 /// GitHub's own form with the text filled in, without the head. A URL past
