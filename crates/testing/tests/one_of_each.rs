@@ -1,6 +1,6 @@
-//! The crates' tests use this crate's scratch directory and free port, not
-//! private copies of them: a copy drifts, and the last one that forgot to
-//! remove its directory filled a runner's `/tmp`.
+//! The crates' tests use this crate's scratch directory, free port and fake
+//! servers, not private copies of them: a copy drifts, and the last one that
+//! forgot to remove its directory filled a runner's `/tmp`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -97,6 +97,43 @@ fn no_test_declares_its_own_free_port() {
     assert!(copies.is_empty(), "use testing::free_port: {copies:?}");
 }
 
+/// A line that pulls in a test file of another crate, the way the fakes were
+/// shared before they lived here.
+fn includes_another_crate_s_test(line: &str) -> bool {
+    line.trim_start().starts_with("#[path = \"../../")
+}
+
+#[test]
+fn no_test_includes_another_crate_s_test_file() {
+    let copies: Vec<String> = test_sources()
+        .iter()
+        .flat_map(|(path, text)| {
+            text.lines()
+                .enumerate()
+                .filter(|(_, l)| includes_another_crate_s_test(l))
+                .map(move |(n, _)| format!("{}:{}", path.display(), n + 1))
+        })
+        .collect();
+    assert!(copies.is_empty(), "use testing's fakes: {copies:?}");
+}
+
+/// A test source that serves HTTP and mints installation tokens is a fake
+/// GitHub of its own.
+fn serves_a_fake_github(text: &str) -> bool {
+    text.contains("serve_connection") && text.contains("access_tokens")
+}
+
+#[test]
+fn no_test_serves_its_own_fake_github() {
+    let copies: Vec<String> = test_sources()
+        .iter()
+        .filter(|(path, _)| !path.starts_with("crates/testing"))
+        .filter(|(_, text)| serves_a_fake_github(text))
+        .map(|(path, _)| path.display().to_string())
+        .collect();
+    assert!(copies.is_empty(), "use testing::fake_github: {copies:?}");
+}
+
 #[test]
 fn the_check_sees_a_copy() {
     assert!(declares_a_dir("struct Dir(PathBuf);"));
@@ -111,5 +148,17 @@ fn the_check_sees_a_copy() {
     ));
     assert!(!builds_a_temp_path(
         "        assert!(parent.starts_with(std::env::temp_dir()));"
+    ));
+    assert!(includes_another_crate_s_test(
+        "#[path = \"../../mcp/tests/fake/mod.rs\"]"
+    ));
+    assert!(!includes_another_crate_s_test(
+        "#[path = \"common/mod.rs\"]"
+    ));
+    assert!(serves_a_fake_github(
+        "if path.ends_with(\"/access_tokens\") {}\n.serve_connection(io, service)"
+    ));
+    assert!(!serves_a_fake_github(
+        "assert_eq!(asked, \"POST /app/installations/1/access_tokens\");"
     ));
 }
