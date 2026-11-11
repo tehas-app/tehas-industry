@@ -619,9 +619,14 @@ check("a_signed_out_frame_tells_the_wizard", async () => {
 check("the_fetch_stream_redraws_the_frame", async () => {
   const f = await framed("walk", {}, events("planned"));
   await f.post({ session: "s1" });
+  // The head and the chat come in separate events of the stream, which may
+  // be read in separate chunks: wait for both, then say which one did not.
   const state = () => f.root.querySelector(".tk-state");
-  assert(await eventually(() => state() && state().textContent === "Being planned"), "the stream did not redraw");
-  assert(buttonsNamed(f.root, "Withdraw").length === 0, "the chat did not redraw");
+  const head = () => state() && state().textContent === "Being planned";
+  const chat = () => buttonsNamed(f.root, "Withdraw").length === 0;
+  await eventually(() => head() && chat());
+  assert(head(), "the stream did not redraw");
+  assert(chat(), "the chat did not redraw");
 });
 
 // ---- the progress line ----
