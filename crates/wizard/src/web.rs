@@ -183,7 +183,7 @@ fn page(factory: &str, site: &Site, landing: &str) -> Response<Out> {
     };
     let csp = format!(
         "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
-         connect-src 'self'; base-uri 'none'; form-action 'none'; {frames}frame-ancestors {ancestors}"
+         font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; {frames}frame-ancestors {ancestors}"
     );
     let page = Page {
         factory,
@@ -202,18 +202,35 @@ fn page(factory: &str, site: &Site, landing: &str) -> Response<Out> {
     r
 }
 
-/// The page's script or styles ([`crate::assets`]), whose names hold a
-/// hash of their bytes. A new release names a changed file anew, so a
-/// browser may keep each for good; `full` already sends nosniff.
+/// The page's scripts and styles ([`crate::assets`]), whose names hold a
+/// hash of their bytes, and the theme's fonts. A new release names a changed
+/// script or style anew, so a browser may keep each for good; `full` already
+/// sends nosniff. The theme is the pinned tehas release's
+/// ([`web_kit::theme`]); its font paths are rewritten here to `/assets/`,
+/// and its name follows the source bytes, as the rewrite is fixed in the
+/// binary.
 fn asset(path: &str) -> Option<Response<Out>> {
-    let a = crate::assets::FILES.iter().find(|a| a.path == path)?;
-    let mut r = full(StatusCode::OK, a.kind, Bytes::from_static(a.bytes));
-    r.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=31536000, immutable"),
-    );
+    static THEME: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| web_kit::theme::theme_at("/assets/"));
+    let (kind, bytes, cache) = if path == crate::assets::THEME_BEESKNEES26_CSS {
+        let css = "text/css; charset=utf-8";
+        (css, Bytes::from(THEME.as_str()), HASHED_CACHE)
+    } else if let Some(a) = crate::assets::FILES.iter().find(|a| a.path == path) {
+        (a.kind, Bytes::from_static(a.bytes), HASHED_CACHE)
+    } else {
+        let (kind, bytes) = web_kit::theme::font_file(path.strip_prefix("/assets/")?)?;
+        (kind, Bytes::from_static(bytes), FONT_CACHE)
+    };
+    let mut r = full(StatusCode::OK, kind, bytes);
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     Some(r)
 }
+
+/// A file named by the hash of its bytes never changes.
+const HASHED_CACHE: &str = "public, max-age=31536000, immutable";
+/// The fonts keep their names across releases.
+const FONT_CACHE: &str = "max-age=3600";
 
 /// Lines of JSON as they come, for a `fetch` stream.
 struct Lines(mpsc::Receiver<Bytes>);

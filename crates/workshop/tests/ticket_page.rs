@@ -20,7 +20,8 @@ use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::assets::{
-    CHAT_CSS, KIT_JS, LANDING_JS, STREAM_JS, SWAP_JS, THEME_CSS, TICKET_CSS, TICKET_JS,
+    CHAT_CSS, KIT_JS, LANDING_JS, STREAM_JS, SWAP_JS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS,
+    TICKET_CSS, TICKET_JS,
 };
 use workshop::assistant::{self, Answer, Ask, Call, Runs};
 use workshop::auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, Oauth, Person};
@@ -2194,7 +2195,8 @@ async fn the_page_names_its_home_on_each_site() {
         &format!("src=\"/host{TICKET_JS}\""),
         &format!("src=\"/host{KIT_JS}\""),
         &format!("src=\"/host{STREAM_JS}\""),
-        &format!("href=\"/host{THEME_CSS}\""),
+        &format!("href=\"/host{THEME_BEESKNEES26_CSS}\""),
+        &format!("href=\"/host{THEME_INDUSTRY_CSS}\""),
         &format!("href=\"/host{TICKET_CSS}\""),
         "action=\"/host/auth/signout\"",
         "<span class=\"who\">janit</span>",
@@ -2218,7 +2220,7 @@ async fn the_page_names_its_home_on_each_site() {
         "data-tickets=\"/acme-web/ticket/\"",
         &format!("src=\"{TICKET_JS}\""),
         &format!("src=\"{STREAM_JS}\""),
-        &format!("href=\"{THEME_CSS}\""),
+        &format!("href=\"{THEME_BEESKNEES26_CSS}\""),
         "action=\"/auth/signout\"",
     ] {
         assert!(page.contains(want), "{want}: {page}");
@@ -2357,7 +2359,14 @@ async fn without_a_session_a_factory_site_hands_off_and_its_data_is_401() {
         ),
         (format!("/host{TICKET_CSS}"), "text/css; charset=utf-8"),
         (format!("/host{CHAT_CSS}"), "text/css; charset=utf-8"),
-        (format!("/host{THEME_CSS}"), "text/css; charset=utf-8"),
+        (
+            format!("/host{THEME_BEESKNEES26_CSS}"),
+            "text/css; charset=utf-8",
+        ),
+        (
+            format!("/host{THEME_INDUSTRY_CSS}"),
+            "text/css; charset=utf-8",
+        ),
         ("/host/favicon.svg".to_owned(), "image/svg+xml"),
         ("/host/fonts/IBMPlexSans-400.woff2".to_owned(), "font/woff2"),
     ] {
@@ -2374,13 +2383,19 @@ async fn without_a_session_a_factory_site_hands_off_and_its_data_is_401() {
     }
     // The theme names its fonts where the workshop answers on this site.
     let (_, _, theme) = s
-        .on(SITE, "GET", &format!("/host{THEME_CSS}"), &[], None)
+        .on(
+            SITE,
+            "GET",
+            &format!("/host{THEME_BEESKNEES26_CSS}"),
+            &[],
+            None,
+        )
         .await;
     assert!(
         theme.contains("url(\"/host/fonts/IBMPlexSans-400.woff2\")"),
         "{theme}"
     );
-    assert!(!theme.contains("url(\"/fonts/"), "{theme}");
+    assert_eq!(theme, web_kit::theme::theme_at("/host/fonts/"));
 
     for path in ["/host/api/ticket/398", "/host/api/ticket/398/events"] {
         let (status, _, body) = s.on(SITE, "GET", path, &[], None).await;
@@ -2636,7 +2651,7 @@ async fn a_host_site_holds_its_session_in_a_host_prefixed_cookie_at_its_root() {
         "data-api=\"/api/ticket/398\"",
         "data-tickets=\"/ticket/\"",
         &format!("src=\"{TICKET_JS}\""),
-        &format!("href=\"{THEME_CSS}\""),
+        &format!("href=\"{THEME_BEESKNEES26_CSS}\""),
         "action=\"/auth/signout\"",
         "<span class=\"who\">janit</span>",
     ] {
@@ -2656,7 +2671,8 @@ async fn a_host_site_holds_its_session_in_a_host_prefixed_cookie_at_its_root() {
         KIT_JS,
         SWAP_JS,
         STREAM_JS,
-        THEME_CSS,
+        THEME_BEESKNEES26_CSS,
+        THEME_INDUSTRY_CSS,
         "/fonts/IBMPlexSans-400.woff2",
     ] {
         let (status, _, _) = s.on(HOST, "GET", path, &[], None).await;
