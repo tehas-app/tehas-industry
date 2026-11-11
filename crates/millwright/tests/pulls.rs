@@ -1,15 +1,17 @@
 //! A factory's pull requests: which are its own, the prefixes kept by the
-//! rule when the factory does not keep them itself, what a stuck one
-//! reports, and the commands against a fake GitHub of the test's own.
+//! rule, the proof that clears `HALT: `, what a stuck one reports, and the
+//! commands against a fake GitHub of the test's own.
 
 mod github_reach;
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
 
 use millwright::pulls::{
-    Checks, Keeper, Linked, Note, Pull, Titles, ago, cap_of, checks_of, keep, keeper, stuck,
+    Checks, Linked, Note, Pull, Titles, ago, api_of, cap_of, checks_of, clean_head, fine_to_merge,
+    keep, nothing_blocks, passed_review, stuck,
 };
 use serde_json::{Value, json};
 use testing::TestDir;
@@ -42,16 +44,30 @@ fn pull(number: u64, issue: u64, title: &str, labels: &[&str]) -> Pull {
 }
 
 /// A host that answers with `pulls`, keeps each write, and fails on `refuses`.
+/// A REST read answers from `answers`, or `{}` for a path not there, and is
+/// kept in `reads`.
 #[derive(Default)]
 struct Host {
     pulls: Vec<Pull>,
     refuses: Option<u64>,
+    answers: BTreeMap<String, Result<Value, String>>,
     writes: Mutex<Vec<(u64, String)>>,
+    reads: Mutex<Vec<String>>,
 }
 
 impl Host {
     fn writes(&self) -> Vec<(u64, String)> {
         self.writes.lock().unwrap().clone()
+    }
+
+    fn reads(&self) -> Vec<String> {
+        self.reads.lock().unwrap().clone()
+    }
+
+    fn answer(mut self, path: &str, answer: Result<Value, &str>) -> Host {
+        self.answers
+            .insert(path.to_owned(), answer.map_err(str::to_owned));
+        self
     }
 }
 
@@ -65,6 +81,10 @@ impl Titles for Host {
         }
         self.writes.lock().unwrap().push((number, title.to_owned()));
         Ok(())
+    }
+    fn get(&self, path: &str) -> Result<Value, String> {
+        self.reads.lock().unwrap().push(path.to_owned());
+        self.answers.get(path).cloned().unwrap_or(Ok(json!({})))
     }
 }
 
@@ -85,7 +105,7 @@ fn the_millwright_keeps_each_state_and_writes_only_what_differs() {
         pull(5, 15, "e", &[]),
         pull(6, 16, "HALT: f", &[NEEDS, RUNNING]),
     ]);
-    let lines = keep(&h, "o/r", BOT, Keeper::Millwright).unwrap();
+    let lines = keep(&h, "o/r", BOT).unwrap();
     assert_eq!(
         h.writes(),
         vec![
@@ -107,37 +127,13 @@ fn the_millwright_keeps_each_state_and_writes_only_what_differs() {
 }
 
 #[test]
-fn a_factory_that_keeps_the_titles_gets_no_write_and_a_difference_is_only_said() {
-    let h = host(vec![pull(1, 11, "WIP: a", &[]), pull(2, 12, "b", &[])]);
-    let lines = keep(&h, "o/r", BOT, Keeper::Factory).unwrap();
-    assert!(h.writes().is_empty());
-    assert_eq!(lines, vec!["differs #1 a"]);
-}
-
-// tehas clears HALT from a pull request proven fine to merge, on what the
-// labels here do not show. A bare title is that call, not a difference.
-#[test]
-fn a_factory_may_leave_stuck_off_a_pull_request_that_needs_a_person() {
-    let h = host(vec![
-        pull(1, 11, "a", &[NEEDS]),
-        pull(2, 12, "WIP: b", &[NEEDS]),
-    ]);
-    let lines = keep(&h, "o/r", BOT, Keeper::Factory).unwrap();
-    assert!(h.writes().is_empty());
-    assert_eq!(lines, vec!["differs #2 HALT: b"]);
-}
-
-#[test]
 fn a_persons_pull_request_is_never_touched() {
     let mut by_a_person = pull(1, 11, "a", &[NEEDS]);
     by_a_person.author = "someone".into();
     let mut by_hand = pull(2, 12, "b", &[NEEDS]);
     by_hand.head = "takeover/issue-12".into();
     let h = host(vec![by_a_person, by_hand]);
-    assert_eq!(
-        keep(&h, "o/r", BOT, Keeper::Millwright).unwrap(),
-        Vec::<String>::new()
-    );
+    assert_eq!(keep(&h, "o/r", BOT).unwrap(), Vec::<String>::new());
     assert!(h.writes().is_empty());
 }
 
@@ -149,7 +145,7 @@ fn the_title_of_a_state_that_cannot_be_read_is_left_alone() {
     other.issues[0].number = 99;
     let h = host(vec![p, other]);
     assert_eq!(
-        keep(&h, "o/r", BOT, Keeper::Millwright).unwrap(),
+        keep(&h, "o/r", BOT).unwrap(),
         vec![
             "left #1 it does not close issue #11",
             "left #2 it does not close issue #12"
@@ -163,7 +159,7 @@ fn a_failed_write_is_reported_and_holds_nothing() {
     let mut h = host(vec![pull(1, 11, "a", &[NEEDS]), pull(2, 12, "b", &[NEEDS])]);
     h.refuses = Some(1);
     assert_eq!(
-        keep(&h, "o/r", BOT, Keeper::Millwright).unwrap(),
+        keep(&h, "o/r", BOT).unwrap(),
         vec!["failed #1 gh api: HTTP 403", "titled #2 HALT: b"]
     );
     assert_eq!(h.writes(), vec![(2, "HALT: b".to_owned())]);
@@ -173,10 +169,188 @@ fn a_failed_write_is_reported_and_holds_nothing() {
 fn a_title_of_nothing_but_a_prefix_is_left_alone() {
     let h = host(vec![pull(1, 11, "WIP: ", &[])]);
     assert_eq!(
-        keep(&h, "o/r", BOT, Keeper::Millwright).unwrap(),
+        keep(&h, "o/r", BOT).unwrap(),
         vec!["left #1 its title is only a prefix"]
     );
     assert!(h.writes().is_empty());
+}
+
+const PULL_PATH: &str = "repos/o/r/pulls/1";
+const COMMENTS_PATH: &str = "repos/o/r/issues/1/comments?per_page=100";
+const COMMIT_PATH: &str = "repos/o/r/commits/abc";
+const HEAD_AT: &str = "2026-11-01T11:14:57Z";
+const AFTER: &str = "2026-11-01T11:39:51Z";
+const BEFORE: &str = "2026-11-01T10:47:50Z";
+
+/// REST's answer for a pull request, with what says whether it merges.
+fn merge_read(draft: bool, mergeable: Value, state: &str) -> Value {
+    json!({"draft": draft, "mergeable": mergeable, "mergeable_state": state,
+        "head": {"sha": "abc"}})
+}
+
+fn clean() -> Value {
+    merge_read(false, json!(true), "clean")
+}
+
+/// A cycle's review comment by `by` at `at` that lists `findings`.
+fn review(by: &str, at: &str, findings: &str) -> Value {
+    json!({"user": {"login": by}, "created_at": at, "body": format!(
+        "## Six-pass review, residual findings\n\n{findings}\n\n\
+         <!-- pi-rukas:lens-residuals branch=b patch=p -->")})
+}
+
+fn commit() -> Value {
+    json!({"commit": {"committer": {"date": HEAD_AT}}})
+}
+
+/// A host whose pull request #1 has `pull`, `comments` and the commit.
+fn proving(pull: Value, comments: Value) -> Host {
+    Host::default()
+        .answer(PULL_PATH, Ok(pull))
+        .answer(COMMENTS_PATH, Ok(comments))
+        .answer(COMMIT_PATH, Ok(commit()))
+}
+
+#[test]
+fn a_clean_pull_reviewed_since_its_head_with_nothing_high_is_fine() {
+    let comments = json!([review(BOT, AFTER, "- [MEDIUM] a.rs:1 x\n- [LOW] a.rs:2 y")]);
+    let h = proving(clean(), comments);
+    assert_eq!(fine_to_merge(&h, "o/r", 1, BOT), Ok(true));
+    assert_eq!(h.reads(), [PULL_PATH, COMMENTS_PATH, COMMIT_PATH]);
+}
+
+#[test]
+fn a_pull_github_does_not_call_clean_is_not_fine_and_costs_one_read() {
+    for pull in [
+        merge_read(true, json!(true), "clean"),
+        merge_read(false, json!(false), "clean"),
+        merge_read(false, Value::Null, "unknown"),
+        merge_read(false, json!(true), "blocked"),
+        merge_read(false, json!(true), "unstable"),
+        merge_read(false, json!(true), "dirty"),
+        json!({"draft": false, "mergeable": true, "mergeable_state": "clean",
+            "head": {"sha": "../x"}}),
+        json!({}),
+    ] {
+        let h = Host::default().answer(PULL_PATH, Ok(pull.clone()));
+        assert_eq!(fine_to_merge(&h, "o/r", 1, BOT), Ok(false), "{pull}");
+        assert_eq!(h.reads().len(), 1, "{pull}");
+    }
+}
+
+#[test]
+fn a_review_must_prove_it_and_only_the_last_one_counts() {
+    let low = review(BOT, AFTER, "- [LOW] a.rs:1 x");
+    let high = review(BOT, AFTER, "- [HIGH] a.rs:1 x");
+    let cases = [
+        ("no comment", json!([])),
+        (
+            "a person's words",
+            json!([{"user": {"login": "someone"}, "created_at": AFTER, "body": "lgtm"}]),
+        ),
+        ("a high", json!([high])),
+        (
+            "a critical",
+            json!([review(BOT, AFTER, "- [CRITICAL] a.rs:1 x")]),
+        ),
+        (
+            "a severity not known",
+            json!([review(BOT, AFTER, "- [SEVERE] a.rs:1 x")]),
+        ),
+        ("clean, then a high", json!([low, high])),
+        (
+            "a marker only another account wrote",
+            json!([review("someone", AFTER, "")]),
+        ),
+        (
+            "a full page may hide the last",
+            json!(vec![low.clone(); 100]),
+        ),
+        ("not a list", json!({"message": "Not Found"})),
+    ];
+    for (what, comments) in cases {
+        let h = proving(clean(), comments);
+        assert_eq!(fine_to_merge(&h, "o/r", 1, BOT), Ok(false), "{what}");
+        assert_eq!(h.reads().len(), 2, "{what}: the commit is not read");
+    }
+    let h = proving(clean(), json!([high, low]));
+    assert_eq!(
+        fine_to_merge(&h, "o/r", 1, BOT),
+        Ok(true),
+        "a high a later round cleared is gone"
+    );
+}
+
+#[test]
+fn a_review_older_than_the_head_or_a_time_that_does_not_read_proves_nothing() {
+    let h = proving(clean(), json!([review(BOT, BEFORE, "- [LOW] a.rs:1 x")]));
+    assert_eq!(fine_to_merge(&h, "o/r", 1, BOT), Ok(false));
+    let h = proving(clean(), json!([review(BOT, "yesterday", "")]));
+    assert_eq!(fine_to_merge(&h, "o/r", 1, BOT), Ok(false));
+    let h = proving(clean(), json!([review(BOT, AFTER, "")])).answer(COMMIT_PATH, Ok(json!({})));
+    assert_eq!(fine_to_merge(&h, "o/r", 1, BOT), Ok(false));
+}
+
+#[test]
+fn a_read_that_fails_is_no_answer() {
+    let comments = json!([review(BOT, AFTER, "- [LOW] a.rs:1 x")]);
+    let failing = [
+        Host::default().answer(PULL_PATH, Err("HTTP 502")),
+        proving(clean(), json!([])).answer(COMMENTS_PATH, Err("HTTP 502")),
+        proving(clean(), comments).answer(COMMIT_PATH, Err("HTTP 502")),
+    ];
+    for h in failing {
+        assert_eq!(fine_to_merge(&h, "o/r", 1, BOT), Err("HTTP 502".to_owned()));
+    }
+}
+
+#[test]
+fn the_parts_of_the_proof() {
+    assert!(nothing_blocks("no findings"));
+    assert!(nothing_blocks("- [LOW] a\n- [MEDIUM] b"));
+    assert!(!nothing_blocks("- [LOW] a\n- [HIGH] b"));
+    assert_eq!(clean_head(&clean()), Some("abc"));
+    assert_eq!(clean_head(&merge_read(true, json!(true), "clean")), None);
+    let upper = review("Factory-Bot[bot]", AFTER, "");
+    assert_eq!(passed_review(&json!([upper]), BOT), Some(AFTER));
+}
+
+#[test]
+fn halt_comes_off_a_pull_request_proven_fine_and_the_label_stays() {
+    let mut h = proving(clean(), json!([review(BOT, AFTER, "- [LOW] a.rs:1 x")]));
+    h.pulls = vec![pull(1, 11, "HALT: a", &[NEEDS])];
+    assert_eq!(keep(&h, "o/r", BOT).unwrap(), vec!["titled #1 a"]);
+    assert_eq!(h.writes(), vec![(1, "a".to_owned())]);
+}
+
+#[test]
+fn halt_stays_on_open_high_findings_and_nothing_is_written() {
+    let mut h = proving(clean(), json!([review(BOT, AFTER, "- [HIGH] a.rs:1 x")]));
+    h.pulls = vec![pull(1, 11, "HALT: a", &[NEEDS])];
+    assert_eq!(keep(&h, "o/r", BOT).unwrap(), Vec::<String>::new());
+    assert!(h.writes().is_empty());
+}
+
+#[test]
+fn a_running_cycle_is_wip_however_fine_the_pull_looks_and_asks_nothing() {
+    let mut h = proving(clean(), json!([review(BOT, AFTER, "")]));
+    h.pulls = vec![pull(1, 11, "WIP: a", &[RUNNING, NEEDS])];
+    assert_eq!(keep(&h, "o/r", BOT).unwrap(), Vec::<String>::new());
+    assert!(h.reads().is_empty());
+}
+
+#[test]
+fn a_failed_proof_read_leaves_the_title_and_the_rest_go_on() {
+    let mut h = Host::default().answer(PULL_PATH, Err("HTTP 502"));
+    h.pulls = vec![pull(1, 11, "a", &[NEEDS]), pull(2, 12, "b", &[NEEDS])];
+    assert_eq!(
+        keep(&h, "o/r", BOT).unwrap(),
+        vec![
+            "left #1 its merge state was not read: HTTP 502",
+            "titled #2 HALT: b"
+        ]
+    );
+    assert_eq!(h.writes(), vec![(2, "HALT: b".to_owned())]);
 }
 
 fn api(features: &[&str]) -> String {
@@ -184,24 +358,21 @@ fn api(features: &[&str]) -> String {
 }
 
 #[test]
-fn the_feature_says_who_keeps_the_titles() {
-    assert_eq!(
-        keeper(&api(&["status", "pr-title"]), "o/r"),
-        Ok(Keeper::Factory)
-    );
-    assert_eq!(keeper(&api(&["status"]), "O/R"), Ok(Keeper::Millwright));
+fn a_factory_that_lists_pr_title_still_gets_the_rule() {
+    assert_eq!(api_of(&api(&["status", "pr-title"]), "o/r"), Ok(()));
+    assert_eq!(api_of(&api(&["status"]), "O/R"), Ok(()));
 }
 
 #[test]
-fn features_that_cannot_be_read_are_an_error_so_no_title_is_written() {
+fn an_api_that_cannot_be_read_is_an_error_so_no_title_is_written() {
     for answer in [
         String::new(),
         "not json".to_owned(),
         json!({"api": 2, "repo": "o/r", "features": []}).to_string(),
     ] {
-        assert!(keeper(&answer, "o/r").is_err(), "{answer:?}");
+        assert!(api_of(&answer, "o/r").is_err(), "{answer:?}");
     }
-    let err = keeper(&api(&["status"]), "o/other").unwrap_err();
+    let err = api_of(&api(&["status"]), "o/other").unwrap_err();
     assert!(err.contains("o/r"), "{err}");
 }
 
@@ -493,12 +664,38 @@ fn titles_writes_through_the_rest_endpoint() {
 }
 
 #[test]
-fn titles_with_the_feature_listed_writes_nothing() {
+fn titles_with_the_feature_listed_writes_all_the_same() {
     let d = stub("feature", Some(&answer()));
     let o = run(&d, &TITLES, &api(&["status", "pr-title"]));
     assert_eq!(o.status.code(), Some(0), "{o:?}");
-    assert_eq!(out(&o), "differs #8 b \"quoted\"\n");
-    assert_eq!(writes(&d), "");
+    assert_eq!(out(&o), "titled #7 HALT: a\ntitled #8 b \"quoted\"\n");
+}
+
+#[test]
+fn titles_takes_halt_off_through_rest_when_the_proof_holds() {
+    let mut a = answer();
+    a["data"]["repository"]["pullRequests"]["nodes"][0]["title"] = json!("HALT: a");
+    let graphql = a.clone();
+    let comments = json!([review(BOT, AFTER, "- [LOW] a.rs:1 x")]).to_string();
+    let d = Stub {
+        dir: github_reach::dir("industry-millwright-pulls-proof"),
+        fake: github_reach::start(move |q| match q.path.as_str() {
+            "/graphql" => github_reach::graphql(Some(&graphql)),
+            "/repos/o/r/pulls/7" if q.method == "GET" => Answer::new(200, clean().to_string()),
+            "/repos/o/r/issues/7/comments" => Answer::new(200, comments.clone()),
+            "/repos/o/r/commits/abc" => Answer::new(200, commit().to_string()),
+            _ => Answer::new(200, "{}"),
+        }),
+    };
+    let o = run(&d, &TITLES, &api(&["status"]));
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    assert_eq!(out(&o), "titled #7 a\ntitled #8 b \"quoted\"\n");
+    assert_eq!(
+        reads(&d),
+        "GET /repos/o/r/pulls/7\n\
+         GET /repos/o/r/issues/7/comments?per_page=100\n\
+         GET /repos/o/r/commits/abc\n"
+    );
 }
 
 #[test]
