@@ -150,9 +150,7 @@ fn salt(path: &Path) -> std::io::Result<String> {
         return Ok(s.trim_end_matches('\n').to_owned());
     }
     make_dir(path)?;
-    let mut bytes = [0u8; 32];
-    std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut bytes)?;
-    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let hex = web_kit::random_id().map_err(std::io::Error::other)?;
     private()
         .write(true)
         .create(true)
