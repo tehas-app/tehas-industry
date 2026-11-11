@@ -154,7 +154,7 @@ fn missing_tokens_are_asked_hidden() {
     assert!(needs.secrets.is_empty() && needs.deploy_key.is_none());
     assert_eq!(p.asked_hidden.len(), 3, "{:?}", p.asked_hidden);
     let written = h
-        .input_of("systemd-creds encrypt --name=industry.env")
+        .input_text("systemd-creds encrypt --name=industry.env")
         .unwrap();
     for v in [
         "GH_TOKEN=ghp_x",
@@ -239,7 +239,7 @@ fn gateway_keys_are_generated_not_asked() {
         ]
     );
     let written = h
-        .input_of("systemd-creds encrypt --name=industry.env")
+        .input_text("systemd-creds encrypt --name=industry.env")
         .unwrap();
     let key = settings::envfile::value_of(&written, "INDUSTRY_GATEWAY_KEY_ACME_WEB").unwrap();
     assert!(
@@ -272,7 +272,7 @@ fn chat_alone_gets_millwrights_gateway_key() {
     absent_bridge(&h);
     run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap();
     let written = h
-        .input_of("systemd-creds encrypt --name=industry.env")
+        .input_text("systemd-creds encrypt --name=industry.env")
         .unwrap();
     assert!(
         settings::envfile::value_of(&written, "INDUSTRY_GATEWAY_KEY_MILLWRIGHT").is_some(),
@@ -324,7 +324,7 @@ fn chat_asks_for_its_apps_key_and_generates_each_mcp_key() {
         needs.secrets
     );
     let written = h
-        .input_of("systemd-creds encrypt --name=industry.env")
+        .input_text("systemd-creds encrypt --name=industry.env")
         .unwrap();
     let key = settings::envfile::value_of(&written, "INDUSTRY_MCP_KEY_ACME_WEB")
         .unwrap_or_else(|| panic!("no MCP key in {written}"));
@@ -369,7 +369,7 @@ fn init_generates_the_wizard_s_key() {
         needs.secrets
     );
     let written = h
-        .input_of("systemd-creds encrypt --name=industry.env")
+        .input_text("systemd-creds encrypt --name=industry.env")
         .unwrap();
     let key = settings::envfile::value_of(&written, "INDUSTRY_WIZARD_KEY")
         .unwrap_or_else(|| panic!("no wizard key in {written}"));
@@ -416,7 +416,7 @@ fn init_generates_concierge_keys() {
         needs.secrets
     );
     let written = h
-        .input_of("systemd-creds encrypt --name=industry.env")
+        .input_text("systemd-creds encrypt --name=industry.env")
         .unwrap();
     for name in [
         "INDUSTRY_GATEWAY_KEY_CONCIERGE",
@@ -632,7 +632,7 @@ fn init_moves_the_workshops_app_secrets_from_their_foreman_names() {
     })
     .unwrap();
     let written = h
-        .input_of("systemd-creds encrypt --name=industry.env")
+        .input_text("systemd-creds encrypt --name=industry.env")
         .unwrap();
     for (old, new, value) in [
         (

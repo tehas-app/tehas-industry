@@ -300,7 +300,7 @@ fn with_its_own_app_industry_downloads_with_the_apps_token() {
     );
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
     let bearer = h
-        .input_of("curl -fsS --max-time 30 -X POST -H @-")
+        .input_text("curl -fsS --max-time 30 -X POST -H @-")
         .expect("a token of industry's installation is asked for");
     assert!(
         bearer
