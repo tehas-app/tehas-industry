@@ -14,7 +14,7 @@ use decision::Priority;
 use industry::backend::Output;
 use industry::create::{
     Boot, From, Ids, InstancePush, LEVEL_TOOLS, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED,
-    Setup, Sources, Step, app_key, boot_state, create, endpoint, factory_tokens, check_step,
+    Setup, Sources, Step, app_key, boot_state, check_step, create, endpoint, factory_tokens,
     forget_steps, gateway_models, install_steps, instance_env, instance_on_machine,
     instance_push_steps, keep_steps, machine_extra_steps, machine_steps, memory_bytes,
     merge_tokens, panel_note, providers, release_files, release_steps, restore_steps, run_steps,
@@ -1496,7 +1496,10 @@ fn downloads(fake: &Fake) -> Vec<testing::fake_http::Seen> {
     fake.github
         .seen()
         .into_iter()
-        .filter(|s| s.path.starts_with("/repos/tehas-app/tehas/releases/assets/"))
+        .filter(|s| {
+            s.path
+                .starts_with("/repos/tehas-app/tehas/releases/assets/")
+        })
         .collect()
 }
 

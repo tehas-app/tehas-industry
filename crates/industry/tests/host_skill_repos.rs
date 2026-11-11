@@ -200,7 +200,11 @@ fn the_token_goes_to_the_api_alone_and_never_in_a_command_line() {
     }
     let stored = gh.storage.seen();
     assert_eq!(stored.len(), 1);
-    assert_eq!(stored[0].header("authorization"), None, "the storage gets no token");
+    assert_eq!(
+        stored[0].header("authorization"),
+        None,
+        "the storage gets no token"
+    );
 }
 
 #[test]
@@ -225,7 +229,10 @@ fn a_repository_this_machine_cannot_read_names_it_and_no_token() {
     assert!(e.contains("skills acme/skills"), "{e}");
     assert!(e.contains("closed repository"), "{e}");
     assert!(!e.contains(TOKEN), "{e}");
-    assert!(!e.contains("Not Found"), "what GitHub answered stays out: {e}");
+    assert!(
+        !e.contains("Not Found"),
+        "what GitHub answered stays out: {e}"
+    );
 }
 
 #[test]
