@@ -1728,8 +1728,8 @@ name = "wizard"
 version = "0.1.0"
 dependencies = [
  "bytes",
- "concierge",
  "github-app",
+ "github-client",
  "http-body-util",
  "hyper",
  "hyper-util",

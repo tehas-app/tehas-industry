@@ -12,9 +12,9 @@
 use serde_json::{Value, json};
 use settings::Limits;
 
-use crate::github::clean_words;
 use crate::reach::Facts;
 use crate::store::{Kind, Store};
+use github_client::anonymous::clean_words;
 use model_client::Call;
 
 const ISSUE_MAX: u64 = 999_999_999;

@@ -7,8 +7,8 @@
 //! What a program reads or writes through it (the queue's issues, labels,
 //! milestones) stays the program's own; what any program would ask the same
 //! way lives here. [`Http`] is the transport under the App's [`Client`], and
-//! holds no credential: a program that reads GitHub as a stranger does (the
-//! concierge) sends through it alone.
+//! holds no credential: [`anonymous::Anonymous`] reads GitHub through it alone,
+//! as a stranger does (the concierge, and the ticket wizard's reads).
 
 use std::fmt;
 use std::sync::Mutex;
@@ -24,6 +24,8 @@ pub use hyper::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use hyper_util::rt::TokioExecutor;
 use serde_json::{Value, json};
 
+pub mod anonymous;
+
 /// GitHub's API root.
 pub const API: &str = "https://api.github.com";
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -35,6 +37,19 @@ const RENEW_BEFORE: u64 = 5 * 60;
 pub const REST_PAGES_MAX: usize = 10;
 /// How many pages of closed pull requests [`Client::merged_pulls`] reads.
 pub const MERGED_PAGES_MAX: u32 = 20;
+
+/// `text` as one part of a URL's query.
+pub fn encoded(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
 
 /// `repo` as its owner and name, each only letters, digits and `-_.`, so
 /// either can go into a URL path as it is.
