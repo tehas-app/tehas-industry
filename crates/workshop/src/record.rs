@@ -68,15 +68,17 @@ pub async fn keep(
         let Some(s) = setups.get(&p.factory) else {
             continue;
         };
-        let r = app.line_record(
-            &p.factory,
-            p.at,
-            s.fresh_for,
-            s.lanes,
-            p.shift,
-            s.feed.clone(),
-            p.holds,
-        );
+        let r = queue::line::Record {
+            holds: p.holds,
+            ..app.line_record(
+                &p.factory,
+                p.at,
+                s.fresh_for,
+                s.lanes,
+                p.shift,
+                s.feed.clone(),
+            )
+        };
         if let Err(e) = write(&state, &r) {
             eprintln!("industry-workshop: {}: line record: {e}", p.factory);
         }
