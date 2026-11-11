@@ -2233,6 +2233,7 @@ fn chat_of(factories: &[&str]) -> settings::Workshop {
         host_label: None,
         tickets: settings::Tickets::Labels,
         wizard: false,
+        terminal_chat: false,
         senders: Default::default(),
     }
 }

@@ -33,6 +33,7 @@ pub mod session;
 pub mod shell;
 pub mod shift;
 pub mod store;
+pub mod terminal;
 pub mod ticket_chat;
 pub mod ticket_parts;
 pub mod tickets;

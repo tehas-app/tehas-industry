@@ -350,6 +350,7 @@ fn chat_alone_is_a_gateway_caller() {
         host_label: None,
         tickets: settings::Tickets::Labels,
         wizard: false,
+        terminal_chat: false,
         senders: Default::default(),
     });
     let key = "k".repeat(40);
