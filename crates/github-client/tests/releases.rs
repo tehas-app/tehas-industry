@@ -223,3 +223,22 @@ async fn a_redirect_loop_ends() {
             .all(|s| s.header("authorization").is_some())
     );
 }
+
+#[tokio::test]
+async fn a_releases_files_are_named_without_a_download() {
+    let store = storage();
+    let api = api(&store);
+    let http = Http::new("industry-test");
+    let r = Releases {
+        http: &http,
+        api: &api.url,
+        repo: REPO,
+        token: Some(TOKEN),
+    };
+    assert_eq!(
+        r.files("v1.2.0").await.unwrap(),
+        names(&["tool.tar.gz", "tool.tar.gz.sha256"])
+    );
+    assert!(r.files("v9.9.9").await.unwrap_err().contains("no release v9.9.9"));
+    assert!(store.seen().is_empty());
+}

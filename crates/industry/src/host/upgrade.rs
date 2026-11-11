@@ -180,7 +180,6 @@ pub fn run<R: Runner>(
     let dir = settings_phase::settings_dir(l, &a);
     let tokens = creds::read(r, l, &creds::layer(None))?;
     let token = github_token(r, &tokens)?;
-    let env = vec![("GH_TOKEN".to_owned(), token.clone())];
     // Settings this program cannot read are refused below, after the new
     // release has had its say; here they only mean no skills to compare.
     let skills_changed = settings_phase::load(&dir)
@@ -318,7 +317,7 @@ pub fn run<R: Runner>(
     let fetched = if s.skills.is_empty() {
         Vec::new()
     } else {
-        let fetched = skill_repos::fetch(r, &s.skills, &work.join("repos"), &env, say)
+        let fetched = skill_repos::fetch(r, &s.skills, &work.join("repos"), Some(&token), say)
             .map_err(|e| format!("{e}\nnothing was changed"))?;
         let release = skill_repos::release_skills(&new.join("skills"))
             .map_err(|e| format!("{tag}'s skills: {e}\nnothing was changed"))?;
