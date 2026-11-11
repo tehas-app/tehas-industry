@@ -218,12 +218,14 @@ export const Ticket = (() => {
 
     function say(text) {
       return pending(SEND, async () => {
+        // The text stays in the box, locked, until the server has it: on
+        // a failure it is still there to send again.
         try {
+          const v = await call("/say", { text });
           state.draft = "";
-          take(await call("/say", { text }));
+          take(v);
         } catch (e) {
           if (e === SIGNED_OUT) return;
-          state.draft = text;
           state.said = e.message;
         }
       });
@@ -331,6 +333,12 @@ export const Ticket = (() => {
         for (const b of pane.querySelectorAll("button")) {
           b.disabled = true;
           if (b.textContent === state.pending) b.setAttribute("aria-busy", "true");
+        }
+        // Read only, not disabled: the box keeps its focus and its text.
+        const box = root.querySelector(".tk-row textarea");
+        if (box) {
+          box.readOnly = true;
+          if (state.pending === SEND) box.setAttribute("aria-busy", "true");
         }
       }
       const thread = pane.querySelector(".tk-thread");

@@ -289,6 +289,38 @@ check("a_locked_ticket_offers_no_logging", async () => {
   assert(server.posts(BASE + "/say").length === 1, "talking is shut too");
 });
 
+check("the_box_is_locked_while_a_message_goes", async () => {
+  let release = null;
+  const gate = new Promise((r) => (release = r));
+  const { root, server } = await page(view(), { ["POST " + BASE + "/say"]: async () => { await gate; return [200, view()]; } });
+  const box = root.querySelector(".tk-row textarea");
+  box.value = "How is it going?";
+  box.dispatchEvent(new Event("input"));
+  root.querySelector(".tk-row button").click();
+  await settle();
+  const sending = root.querySelector(".tk-row textarea");
+  assert(server.posts(BASE + "/say").length === 1, "the message did not go");
+  assert(sending.readOnly && sending.getAttribute("aria-busy") === "true", "the box is open while it goes");
+  assert(sending.value === "How is it going?", "the text left the box before the server had it");
+  release();
+  await settle();
+  const after = root.querySelector(".tk-row textarea");
+  assert(!after.readOnly && !after.hasAttribute("aria-busy"), "the box stayed locked");
+  assert(after.value === "", "the sent text is still in the box");
+});
+
+check("a_message_that_fails_stays_in_the_box", async () => {
+  const { root } = await page(view(), { ["POST " + BASE + "/say"]: [502, { error: "the model did not answer" }] });
+  const box = root.querySelector(".tk-row textarea");
+  box.value = "Try this";
+  box.dispatchEvent(new Event("input"));
+  root.querySelector(".tk-row button").click();
+  await settle();
+  const after = root.querySelector(".tk-row textarea");
+  assert(!after.readOnly && after.value === "Try this", "the text is gone or locked");
+  assert(root.querySelector(".tk-said").textContent.includes("did not answer"), "no word why");
+});
+
 check("the_waits_line_links_its_tickets", async () => {
   const { root } = await page("waits");
   const links = [...root.querySelectorAll(".tk-banner.waits a")].map((a) => a.getAttribute("href"));
