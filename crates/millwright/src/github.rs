@@ -97,7 +97,7 @@ fn not_a_list(v: &Value) -> String {
 
 /// `s` percent-encoded for a URL: every byte but the unreserved ones, and
 /// `/` kept as it is when `slash`.
-fn escape(s: &str, slash: bool) -> String {
+pub(crate) fn escape(s: &str, slash: bool) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || b"-._~".contains(&b) || (slash && b == b'/') {
@@ -341,7 +341,7 @@ impl Gh {
     /// Every page of a REST list, as one list, following GitHub's `next`
     /// links on the same API root. A page that is not a list is an error,
     /// never an empty list.
-    fn pages(&self, path: &str) -> Result<Vec<Value>, String> {
+    pub(crate) fn pages(&self, path: &str) -> Result<Vec<Value>, String> {
         let api = self.api()?.to_owned();
         let mut url = format!("{api}/{path}");
         let mut out = Vec::new();
@@ -364,7 +364,7 @@ impl Gh {
 
     /// One GraphQL request with `variables`, GitHub's whole answer. An
     /// answer with errors is an error, as `gh` had it.
-    fn graphql(&self, query: &str, variables: Value) -> Result<Value, String> {
+    pub(crate) fn graphql(&self, query: &str, variables: Value) -> Result<Value, String> {
         let got = self.rest(
             Method::POST,
             "graphql",
