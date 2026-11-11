@@ -30,9 +30,8 @@ pub use model_client::USAGE_MISSING;
 /// measured at up to one token for each byte. A whole `issue` in plain English
 /// fits, and a second does not. A read that would pass it is cut to fit.
 pub const TURN_RESULT_BYTES: usize = 12_000;
-/// The least room a read is cut to. Less than this holds no words worth their
-/// tokens.
-pub const READ_MIN_BYTES: usize = 1_000;
+/// The least room a read is cut to. The model client cuts it.
+pub use model_client::chat::READ_MIN_BYTES;
 
 /// What has been used, as the store counted it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
