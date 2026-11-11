@@ -28,6 +28,7 @@ fn chat() -> settings::Workshop {
         model: "qwen3.8-flash-next".to_owned(),
         pool: "main".to_owned(),
         url: None,
+        host_label: None,
         tickets: settings::Tickets::Labels,
         wizard: false,
         senders: Default::default(),
