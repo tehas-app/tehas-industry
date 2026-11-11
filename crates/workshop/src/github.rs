@@ -1631,7 +1631,7 @@ pub async fn sync(
     for &n in &changes.add {
         gh.add_next(repo, n).await?;
     }
-    let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
+    let at = web_kit::now();
     let mut notes = Vec::new();
     for &n in &changes.remove {
         gh.remove_next(repo, n).await?;

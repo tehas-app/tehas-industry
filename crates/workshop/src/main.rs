@@ -486,7 +486,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         );
     }
     if let Some(pem) = &pem
-        && let Err(e) = github_app::jwt(app_id, pem, github_app::now())
+        && let Err(e) = github_app::jwt(app_id, pem, u64::try_from(web_kit::now()).unwrap_or(0))
     {
         problems.push(format!("{key_file}: {e}"));
     }

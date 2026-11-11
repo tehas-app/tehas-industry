@@ -806,9 +806,7 @@ async fn move_at<R: Runner, B: Backend>(
     match job {
         Some(job) => {
             say("archive before the upgrade");
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs());
+            let now = u64::try_from(web_kit::now()).unwrap_or(0);
             archive::archive(runner, &m, &job.dir, now, job.post().as_ref(), say)
                 .map_err(|e| format!("the archive before the upgrade: {e}{stays}"))?;
         }

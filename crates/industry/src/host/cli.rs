@@ -788,9 +788,7 @@ fn fleet_command(rest: &[String]) -> ExitCode {
             return ExitCode::from(fleet::unlock::USAGE);
         }
     };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    let now = web_kit::now();
     match fleet::unlock::host(&fleet::layout::Layout::system(), &form, now) {
         Ok((lines, code)) => {
             lines.iter().for_each(|l| println!("{l}"));

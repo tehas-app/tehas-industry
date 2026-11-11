@@ -132,10 +132,8 @@ impl Token {
 
     /// The token to use now.
     pub async fn get(&self) -> Option<Arc<Secret>> {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        self.get_at(now).await
+        self.get_at(u64::try_from(web_kit::now()).unwrap_or(0))
+            .await
     }
 
     /// The token to use at `now`, in seconds: the one held while it has more
