@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+factory-api = { path = "../factory-api" }
 github-app = { path = "../github-app" }
 github-client = { path = "../github-client" }
 mcp = { path = "../mcp" }

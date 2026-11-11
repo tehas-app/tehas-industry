@@ -5,6 +5,7 @@
 //! network, the clock and the files stay outside. Times are seconds since
 //! the epoch, given by the caller.
 
+use factory_api::mcp::Session;
 use serde_json::Value;
 
 /// How long after its merge a cycle may still be scored. Sessions are kept
@@ -59,18 +60,15 @@ pub struct Run {
 impl Run {
     /// A run of a `factory_sessions` answer, or None for one that is not a
     /// work run or has no id.
-    pub fn from_session(v: &Value) -> Option<Run> {
-        if v["kind"].as_str().is_some_and(|k| k != "work") {
+    pub fn from_session(s: &Session) -> Option<Run> {
+        if !s.is_work() {
             return None;
         }
         Some(Run {
-            id: v["id"].as_str().filter(|s| !s.is_empty())?.to_owned(),
-            issue: v["issue"].as_u64(),
-            pr_url: v["prUrl"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned),
-            ended: v["ended"].as_str().and_then(epoch),
+            id: s.id.clone().filter(|id| !id.is_empty())?,
+            issue: s.issue,
+            pr_url: s.pr_url.clone().filter(|u| !u.is_empty()),
+            ended: s.ended.as_deref().and_then(epoch),
         })
     }
 }

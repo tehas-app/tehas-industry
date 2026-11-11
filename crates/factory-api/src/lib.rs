@@ -4,6 +4,7 @@
 //! and the arguments of `tehas limit set`, `tehas history` (`--after` and
 //! `--issue`), `tehas panel`, `tehas freeze` and `tehas thaw`. The shapes are
 //! tehas's, in its `docs/specs/2026-10-17-factories.md` and tehas#1145.
+//! [`mcp`] reads the answers of the factory's MCP server.
 //!
 //! Every object must say `"api": 1`; anything else is refused, so a factory
 //! that speaks another version is never managed by guesswork. Within version
@@ -14,6 +15,8 @@ use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+
+pub mod mcp;
 
 /// The API version industry speaks.
 pub const API: u64 = 1;

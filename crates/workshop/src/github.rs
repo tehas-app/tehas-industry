@@ -1584,11 +1584,9 @@ pub struct Rules<'a> {
 /// An answer without a status, or of another repository, is refused, and
 /// the labels are left as they are.
 fn running(status: &Value, repo: &str) -> Result<u32, String> {
-    status["status"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or("factory_status: the answer has no status")?;
-    if let Some(r) = status["repo"].as_str()
+    let status = factory_api::mcp::Status::read(status)?;
+    status.health()?;
+    if let Some(r) = status.repo.as_deref()
         && !r.is_empty()
         && !r.eq_ignore_ascii_case(repo)
     {
@@ -1596,14 +1594,8 @@ fn running(status: &Value, repo: &str) -> Result<u32, String> {
             "factory_status is of {r}, not {repo}: the MCP setting names another factory"
         ));
     }
-    let cycles = status["cycles"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|c| c["running"].as_bool() == Some(true))
-        .count();
-    let building = mcp::verbs::count(&status["queue"]["building"], "queue.building")?.unwrap_or(0);
-    Ok(u32::try_from((cycles as u64).max(building)).unwrap_or(u32::MAX))
+    let building = status.queue.building.unwrap_or(0);
+    Ok(u32::try_from((status.running() as u64).max(building)).unwrap_or(u32::MAX))
 }
 
 fn names(ns: &[u64]) -> String {
