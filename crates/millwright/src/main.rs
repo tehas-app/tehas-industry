@@ -58,7 +58,8 @@ const USAGE: &str = "usage: industry-millwright factory <verb> [args]
            scripts/factory loaded the settings of; `factory` alone prints
            its verbs, their lines and their exits
   overlap  each running cycle, ready issue and open pull request whose
-           paths meet the paths the issue names in backticks, one a line:
+           paths meet the paths the issue names (its `[paths: ...]`
+           lists, else its backticked paths), one a line:
              running #<n> <shared paths>
              ready #<n> <shared paths>
              pull #<n> <shared paths>

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use queue::{Changes, Epic, Item, Order, Pin, State, View, labels, pick};
+use queue::{Changes, Epic, Item, Order, Overlap, Pin, State, View, labels, pick, pick_apart};
 
 fn item(issue: u64, state: State) -> Item {
     Item {
@@ -201,4 +201,78 @@ fn labels_keep_what_is_already_marked() {
             remove: vec![],
         }
     );
+}
+
+// --- the overlap hold ---
+
+fn named(list: &[(u64, &[&str])]) -> BTreeMap<u64, Vec<String>> {
+    list.iter()
+        .map(|(n, ps)| (*n, ps.iter().map(|p| (*p).to_owned()).collect()))
+        .collect()
+}
+
+#[test]
+fn an_issue_meeting_running_work_is_held_and_its_lane_goes_on() {
+    let v = view(
+        vec![(1, vec![(2, Running), (3, CanStart)])],
+        vec![(7, CanStart), (8, CanStart)],
+    );
+    let o = order(vec![], vec![1], vec![7, 8]);
+    let paths = named(&[(2, &["lib/"]), (3, &["lib/a.sh"]), (7, &["docs/x.md"])]);
+    let got = pick_apart(&o, &v, 3, 1, &paths);
+    assert_eq!(got.next, vec![7, 8]);
+    assert_eq!(
+        got.held.get(&3),
+        Some(&Overlap {
+            with: 2,
+            busy: true,
+            shared: vec!["lib/a.sh".into()],
+        })
+    );
+    // Without paths nothing is held: the same as pick.
+    assert_eq!(pick(&o, &v, 3, 1), vec![7, 3]);
+}
+
+#[test]
+fn a_planning_turn_holds_as_a_run_does() {
+    let v = view(vec![], vec![(5, State::Planning), (6, CanStart)]);
+    let o = order(vec![], vec![], vec![5, 6]);
+    let got = pick_apart(&o, &v, 2, 1, &named(&[(5, &["a.rs"]), (6, &["a.rs"])]));
+    assert!(got.next.is_empty());
+    assert_eq!(got.held[&6].with, 5);
+}
+
+#[test]
+fn two_issues_that_meet_are_not_picked_together() {
+    let v = view(vec![], vec![(4, CanStart), (5, CanStart), (6, CanStart)]);
+    let o = order(vec![Pin::Issue(5)], vec![], vec![4, 5, 6]);
+    let paths = named(&[(4, &["src/q.rs"]), (5, &["src/"]), (6, &["README.md"])]);
+    let got = pick_apart(&o, &v, 3, 0, &paths);
+    // The pin goes first, and #4 waits behind it.
+    assert_eq!(got.next, vec![5, 6]);
+    assert_eq!(
+        got.held[&4],
+        Overlap {
+            with: 5,
+            busy: false,
+            shared: vec!["src/q.rs".into()],
+        }
+    );
+}
+
+#[test]
+fn an_issue_naming_no_paths_is_never_held() {
+    let v = view(vec![], vec![(1, Running), (2, CanStart), (3, CanStart)]);
+    let o = order(vec![], vec![], vec![2, 3]);
+    let got = pick_apart(&o, &v, 3, 1, &named(&[(1, &["lib/"])]));
+    assert_eq!(got.next, vec![2, 3]);
+    assert!(got.held.is_empty());
+}
+
+#[test]
+fn a_held_issue_takes_no_lane() {
+    let v = view(vec![], vec![(1, Running), (2, CanStart), (3, CanStart)]);
+    let o = order(vec![], vec![], vec![2, 3]);
+    let got = pick_apart(&o, &v, 2, 1, &named(&[(1, &["x.rs"]), (2, &["x.rs"])]));
+    assert_eq!(got.next, vec![3]);
 }
