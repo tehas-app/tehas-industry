@@ -8,6 +8,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+mod common;
+
 use decision::Priority;
 use industry::backend::Output;
 use industry::create::{
@@ -28,10 +30,9 @@ const APP_ENV: &str = "TEHAS_GITHUB_APP_ID=5452597\nTEHAS_GITHUB_APP_INSTALLATIO
 TEHAS_BOT_LOGIN=tehas-app-bot[bot]\n";
 /// A key made for these tests alone.
 const APP_KEY: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
-const APP_TOKEN: &str = "ghs_minted_installation_token";
+const APP_TOKEN: &str = common::MINTED;
 /// How industry asks GitHub for a token of the app's installation.
-const MINT: &str = "input: curl -fsS --max-time 30 -X POST -H @- -H Accept: application/vnd.github+json \
-                    https://api.github.com/app/installations/174742089/access_tokens";
+const MINT: &str = "POST /app/installations/174742089/access_tokens";
 const MODELS: &str = r#"{"providers":{"local":{"api":"openai-completions","baseUrl":"https://models.example/v1","apiKey":"$TEHAS_MODEL_KEY_LOCAL","models":[{"id":"small-model"}]}}}"#;
 
 /// Answers by the command line's start; anything else exits 0.
@@ -53,6 +54,7 @@ struct Fake {
     /// The machine's files by path, a directory as None: what the pushes
     /// and the factory user's file commands leave there.
     files: RefCell<BTreeMap<String, Option<String>>>,
+    github: common::GitHub,
 }
 
 impl Fake {
@@ -289,6 +291,10 @@ impl Fake {
 }
 
 impl Runner for Fake {
+    fn github_api(&self) -> String {
+        self.github.url()
+    }
+
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         let line = format!("ask: {}", Fake::line(program, args));
         self.calls.borrow_mut().push(line.clone());
@@ -1884,11 +1890,13 @@ fn a_factory_of_an_app_is_downloaded_with_a_minted_token_and_set_up_as_the_app()
     let d = Dirs::new();
     d.with_app(&b64(APP_KEY));
     let fake = fresh_release_machine();
-    fake.answer(MINT, 0, &format!(r#"{{"token":"{APP_TOKEN}"}}"#));
     run_create(&fake, &d, &d.release()).unwrap();
+    let seen = fake.github.seen();
+    let mint = seen.iter().find(|s| s.line() == MINT).expect("a mint");
     assert!(
-        fake.inputs.borrow()[MINT].starts_with("Authorization: Bearer "),
-        "the app's JSON Web Token goes as a bearer on stdin"
+        mint.header("authorization")
+            .is_some_and(|a| a.starts_with("Bearer ")),
+        "the app's JSON Web Token goes as a bearer"
     );
     let calls = fake.calls();
     let download = calls
@@ -1947,7 +1955,8 @@ fn a_mint_that_fails_touches_no_machine() {
     let d = Dirs::new();
     d.with_app(&b64(APP_KEY));
     let fake = fresh_release_machine();
-    fake.answer(MINT, 22, "");
+    fake.github
+        .set(MINT, 401, r#"{"message":"Bad credentials"}"#);
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(e.contains("installation 174742089"), "{e}");
     assert!(
