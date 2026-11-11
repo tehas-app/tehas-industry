@@ -25,7 +25,7 @@
 1. An industry whose repos sit under two owners (not today's deployments): the lookup caches per owner and the wizard's reach check lists the second owner's repos as missing with the install link (Task 1, Task 7).
 2. A token scoped to repositories the app is not installed on: GitHub answers 422; the message names the repos, not "no token" (Task 1).
 3. The workshop running across a token expiry while a chat agent holds a scoped token in pi's `gh` config: `keep_token` refreshes the scoped one, not the full one (Task 4).
-4. Old secrets layers on koala with both `INDUSTRY_WORKSHOP_APP_KEY` and the new key: the new one wins, one warning (Task 2).
+4. Old secrets layers on a deployed host with both `INDUSTRY_WORKSHOP_APP_KEY` and the new key: the new one wins, one warning (Task 2).
 5. `industry init` re-run on a configured host: it checks reach and offers repairs, never creates a second app (Task 7).
 
 ---
@@ -64,7 +64,7 @@
 - Produces: `settings::obsolete(s: &Settings, secrets: &str) -> Vec<String>` (warning lines, Global Constraints text) and `settings::app_key(secrets: &str) -> Result<String, String>` (new name, else old workshop name with a warning).
 - Removes: `Workshop.app_id/installation/login`, `Concierge.app_id/installation/login`, `Millwright.login`, `Front.client_id`, the factory `GithubApp` triple (a factory's `instance.env` gets `TEHAS_GITHUB_APP_ID` from `[github]` at create).
 
-- [ ] **Step 1: Failing tests:** `github_section_reads_app_id`; `old_fields_warn_and_load` (a koala-shaped `industry.toml` with `[workshop] app_id/installation/login` and a factory triple → loads, `obsolete()` lists each name once); `foreman_section_warns`; `millwright_token_refused`; `factory_without_github_refused` (message names `[github]` and `industry github setup`); `app_key_prefers_new_name` (both present → new, no warning; old only → old, one warning); `concierge_outsider_check_gone`.
+- [ ] **Step 1: Failing tests:** `github_section_reads_app_id`; `old_fields_warn_and_load` (a deployed-shape `industry.toml` with `[workshop] app_id/installation/login` and a factory triple → loads, `obsolete()` lists each name once); `foreman_section_warns`; `millwright_token_refused`; `factory_without_github_refused` (message names `[github]` and `industry github setup`); `app_key_prefers_new_name` (both present → new, no warning; old only → old, one warning); `concierge_outsider_check_gone`.
 - [ ] **Step 2: Run** `cargo test -p settings` — FAIL.
 - [ ] **Step 3: Implement.** Callers that read removed fields fail to compile; Tasks 3–5 fix them, so this task's commit compiles the settings crate and stubs callers to `s.github` minimally (no behaviour beyond what Tasks 3–5 test).
 - [ ] **Step 4: Run** `cargo test -p settings && cargo build --workspace` — PASS.
@@ -170,7 +170,7 @@
 
 ## Migration (operator, after pair A)
 
-koala (`tehas-app-bot`, App ID 5452597):
+The first industry (its existing app):
 - [ ] On the app's settings page: generate a client secret (the one manual step); `industry github setup --existing --app-id 5452597 --app-key-file <pem>` stores key, client ID and secret.
 - [ ] Settings repo PR: add `[github] app_id = 5452597`; delete the obsolete fields from `industry.toml` and every `factories/*/instance.env`.
 - [ ] Drain: wait for running cycles to end (`sudo -u industry industry status --state /var/lib/industry/state/loop` shows none running), or let them finish under the old settings.
@@ -178,8 +178,8 @@ koala (`tehas-app-bot`, App ID 5452597):
 - [ ] `industry github check` all `ok`; one cycle opens a PR as `tehas-app-bot[bot]`; one chat millwright action shows as `tehas-app-bot[bot]`.
 - [ ] Uninstall and delete `tehas-app-millwright`.
 
-trail-openers (`to-industry`, 5476986):
-- [ ] Same steps; `[foreman]` removed. Ask the owner before deleting `to-millwright` (5531526).
+The second industry (its own app):
+- [ ] Same steps; `[foreman]` removed. Ask the owner before deleting its separate millwright app.
 
 ## Release pair B (after both migrations)
 

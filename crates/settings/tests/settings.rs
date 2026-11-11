@@ -5425,7 +5425,7 @@ fn settings_without_github_load_with_a_warning_and_the_app_id_is_asked_at_use() 
     assert!(bare.load().unwrap().notes.iter().all(|n| n != warn));
 }
 
-/// A koala-shaped industry: the per-role apps' settings from before the one
+/// A deployed industry: the per-role apps' settings from before the one
 /// app, a factory's triple, `[foreman]` and the front's client id.
 #[test]
 fn old_fields_warn_and_load() {
