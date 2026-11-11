@@ -985,11 +985,12 @@ fn with_skills_repo(l: &Layout, h: &Host) {
     let mut text = std::fs::read_to_string(&toml).unwrap();
     text.push_str("\n[[skills]]\nrepo = \"acme/skills\"\nref = \"v1.0.0\"\npath = \"skills\"\n");
     std::fs::write(&toml, text).unwrap();
-    h.answer(
-        "gh api repos/acme/skills/git/ref/tags/v1.0.0",
-        0,
+    h.1.set(
+        "GET /repos/acme/skills/git/ref/tags/v1.0.0",
+        200,
         &format!("{{\"object\":{{\"type\":\"commit\",\"sha\":\"{SKILLS_COMMIT}\"}}}}"),
     );
+    h.1.tarball("acme/skills", SKILLS_COMMIT, "a tarball");
     let (_, _, new) = paths(l);
     std::fs::create_dir_all(format!("{new}/skills/millwright")).unwrap();
     std::fs::write(format!("{new}/skills/millwright/SKILL.md"), "release").unwrap();
@@ -1054,7 +1055,7 @@ fn an_upgrade_puts_a_repositorys_skills_beside_the_releases() {
 }
 
 #[test]
-fn a_repositorys_skills_are_fetched_with_the_token_in_env_alone() {
+fn a_repositorys_skills_are_fetched_with_the_token_in_a_header_alone() {
     let (_r, l, h) = host();
     with_skills_repo(&l, &h);
     run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
@@ -1062,23 +1063,27 @@ fn a_repositorys_skills_are_fetched_with_the_token_in_env_alone() {
         h.calls
             .borrow()
             .iter()
-            .all(|c| !c.contains("ghp_upgrade_secret"))
+            .all(|c| !c.contains("ghp_upgrade_secret") && !c.starts_with("gh "))
     );
-    let envs = h.envs.borrow();
+    let seen = h.1.seen();
     for asked in [
-        "gh api repos/acme/skills/git/ref/tags/v1.0.0",
-        &format!("gh api repos/acme/skills/tarball/{SKILLS_COMMIT}"),
+        "GET /repos/acme/skills/git/ref/tags/v1.0.0".to_owned(),
+        format!("GET /repos/acme/skills/tarball/{SKILLS_COMMIT}"),
     ] {
-        let (_, env) = envs
+        let s = seen
             .iter()
-            .find(|(l, _)| l == asked)
-            .unwrap_or_else(|| panic!("{asked}: {envs:#?}"));
-        assert!(
-            env.iter()
-                .any(|(k, v)| k == "GH_TOKEN" && v == "ghp_upgrade_secret")
-        );
+            .find(|s| s.line() == asked)
+            .unwrap_or_else(|| panic!("{asked}: {:#?}", h.1.lines()));
+        assert_eq!(s.header("authorization"), Some("Bearer ghp_upgrade_secret"));
     }
-    drop(envs);
+    let stored = h.1.stored();
+    let tarball = stored
+        .iter()
+        .find(|s| s.path.starts_with("/tarball/"))
+        .expect("the tarball from the storage");
+    assert_eq!(tarball.header("authorization"), None);
+    let kept = l.home().join("upgrade/repos/0.tar.gz");
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), "a tarball");
 }
 
 fn nothing_changed(h: &Host, l: &Layout) {
@@ -1096,7 +1101,7 @@ fn nothing_changed(h: &Host, l: &Layout) {
 fn a_repository_this_machine_cannot_read_stops_before_any_change() {
     let (_r, l, h) = host();
     with_skills_repo(&l, &h);
-    h.answer("gh api repos/acme/skills/git/ref/tags/v1.0.0", 1, "");
+    h.1.set("GET /repos/acme/skills/git/ref/tags/v1.0.0", 404, "");
     let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("skills acme/skills"), "{e}");
     assert!(e.contains("nothing was changed"), "{e}");
@@ -1108,7 +1113,11 @@ fn a_repository_this_machine_cannot_read_stops_before_any_change() {
 fn a_tarball_that_does_not_come_stops_before_any_change() {
     let (_r, l, h) = host();
     with_skills_repo(&l, &h);
-    h.answer("gh api repos/acme/skills/tarball", 1, "");
+    h.1.set(
+        &format!("GET /repos/acme/skills/tarball/{SKILLS_COMMIT}"),
+        404,
+        "",
+    );
     let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("skills acme/skills"), "{e}");
     nothing_changed(&h, &l);
@@ -1140,6 +1149,7 @@ fn a_skill_in_two_repositories_stops_before_any_change() {
         "\n[[skills]]\nrepo = \"other/more\"\nref = \"{SKILLS_COMMIT}\"\n"
     ));
     std::fs::write(&toml, text).unwrap();
+    h.1.tarball("other/more", SKILLS_COMMIT, "theirs");
     let other = l.home().join("upgrade/repos/1/deploy");
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(other.join("SKILL.md"), "theirs").unwrap();
@@ -1149,7 +1159,11 @@ fn a_skill_in_two_repositories_stops_before_any_change() {
         "{e}"
     );
     // Pinned by commit: no tag is asked for.
-    assert!(!h.ran("gh api repos/other/more/git/ref"));
+    assert!(
+        !h.1.lines()
+            .iter()
+            .any(|l| l.starts_with("GET /repos/other/more/git/ref"))
+    );
     nothing_changed(&h, &l);
 }
 
@@ -1159,7 +1173,10 @@ fn a_changed_skills_repository_upgrades_the_release_in_place_without_force() {
     with_skills_repo(&l, &h);
     let same = format!("v{}", industry::host::release::version());
     run(&h, &l, Some(&same), false, signed, &mut quiet()).unwrap();
-    assert!(h.ran(&format!("gh api repos/acme/skills/tarball/{SKILLS_COMMIT}")));
+    assert!(
+        h.1.lines()
+            .contains(&format!("GET /repos/acme/skills/tarball/{SKILLS_COMMIT}"))
+    );
 }
 
 #[test]

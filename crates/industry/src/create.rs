@@ -169,18 +169,6 @@ pub trait Runner {
         let _ = bound;
         self.ask(program, args)
     }
-    /// `ask_env`, waiting up to `bound`: for a download whose output is
-    /// needed, such as a repository's tarball. A fake keeps `ask_env`.
-    fn ask_env_within(
-        &self,
-        program: &str,
-        args: &[String],
-        env: &[(String, String)],
-        bound: Duration,
-    ) -> io::Result<Output> {
-        let _ = bound;
-        self.ask_env(program, args, env)
-    }
     /// Let `time` pass between two questions. A fake lets none pass.
     fn pause(&self, time: Duration) {
         let _ = time;
@@ -240,20 +228,6 @@ impl Runner for System {
     fn ask_within(&self, program: &str, args: &[String], bound: Duration) -> io::Result<Output> {
         let mut command = Command::new(program);
         command.args(args);
-        bounded(program, command, None, bound)
-    }
-
-    fn ask_env_within(
-        &self,
-        program: &str,
-        args: &[String],
-        env: &[(String, String)],
-        bound: Duration,
-    ) -> io::Result<Output> {
-        let mut command = Command::new(program);
-        command
-            .args(args)
-            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
         bounded(program, command, None, bound)
     }
 
@@ -934,44 +908,10 @@ pub fn release_files(tag: &str) -> [String; 5] {
     ]
 }
 
-/// Download the release at `tag` from `repo` into `dir` and check the
-/// installer's signature against `key`, a file holding [`RELEASE_KEY`].
-/// `token` is the bot's, for a repository gh is not signed in to; it goes
-/// to gh in its environment, never on the command line.
-pub fn fetch_steps(
-    repo: &str,
-    tag: &str,
-    dir: &Path,
-    key: &Path,
-    token: Option<&str>,
-) -> Vec<Step> {
-    let [tarball, ..] = release_files(tag);
-    let dir_s = dir.display().to_string();
-    let mut download = Step::new(
-        &format!("download tehas {tag} from {repo}"),
-        "gh",
-        [
-            "release",
-            "download",
-            tag,
-            "-R",
-            repo,
-            "-p",
-            &format!("{tarball}*"),
-            "-p",
-            "install",
-            "-p",
-            "install.minisig",
-            "-D",
-            &dir_s,
-        ]
-        .map(str::to_owned)
-        .to_vec(),
-    );
-    if let Some(t) = token {
-        download.env.push(("GH_TOKEN".to_owned(), t.to_owned()));
-    }
-    let check = Step::new(
+/// The step that checks the installer's signature, in `dir`, against `key`,
+/// a file holding [`RELEASE_KEY`].
+pub fn check_step(dir: &Path, key: &Path) -> Step {
+    Step::new(
         "check the installer's signature",
         "minisign",
         [
@@ -986,8 +926,7 @@ pub fn fetch_steps(
         ]
         .map(str::to_owned)
         .to_vec(),
-    );
-    vec![download, check]
+    )
 }
 
 /// Put the release's files on the machine and run its installer as root: it
@@ -2595,7 +2534,10 @@ pub fn install<R: Runner>(
 
 /// Download the release and check its installer, stopping before any
 /// machine is touched when the release lacks a file: a tag from before the
-/// installer existed cannot make a factory this way.
+/// installer existed cannot make a factory this way. `token` is the bot's,
+/// for a repository this machine's `gh` cannot read; without one, `gh`'s own
+/// sign-in reads it. Either goes in a request's header, never on a command
+/// line.
 fn fetch_release<R: Runner>(
     runner: &R,
     repo: &str,
@@ -2605,12 +2547,23 @@ fn fetch_release<R: Runner>(
     token: Option<&str>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    let [download, check] =
-        <[Step; 2]>::try_from(fetch_steps(repo, tag, dir, key, token)).expect("two steps");
-    run_steps(runner, &[download], say)?;
-    let missing: Vec<String> = release_files(tag)
-        .into_iter()
-        .filter(|f| !dir.join(f).is_file())
+    let ambient;
+    let token = match token {
+        Some(t) => Some(t),
+        None => {
+            ambient = crate::github::ambient_token(runner);
+            ambient.as_deref()
+        }
+    };
+    let what = format!("download tehas {tag} from {repo}");
+    say(&what);
+    let carried = crate::github::release_files(runner, repo, tag, token)
+        .map_err(|e| format!("{what}: {e}"))?;
+    let wanted = release_files(tag);
+    let missing: Vec<&str> = wanted
+        .iter()
+        .filter(|f| !carried.contains(f))
+        .map(String::as_str)
         .collect();
     if !missing.is_empty() {
         return Err(format!(
@@ -2618,7 +2571,9 @@ fn fetch_release<R: Runner>(
             missing.join(", ")
         ));
     }
-    run_steps(runner, &[check], say)
+    crate::github::download_release(runner, repo, tag, &wanted, dir, token)
+        .map_err(|e| format!("{what}: {e}"))?;
+    run_steps(runner, &[check_step(dir, key)], say)
 }
 
 /// A directory of this run's own, removed when dropped: the copy of

@@ -14,7 +14,7 @@ use decision::Priority;
 use industry::backend::Output;
 use industry::create::{
     Boot, From, Ids, InstancePush, LEVEL_TOOLS, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED,
-    Setup, Sources, Step, app_key, boot_state, create, endpoint, factory_tokens, fetch_steps,
+    Setup, Sources, Step, app_key, boot_state, check_step, create, endpoint, factory_tokens,
     forget_steps, gateway_models, install_steps, instance_env, instance_on_machine,
     instance_push_steps, keep_steps, machine_extra_steps, machine_steps, memory_bytes,
     merge_tokens, panel_note, providers, release_files, release_steps, restore_steps, run_steps,
@@ -47,8 +47,6 @@ struct Fake {
     envs: RefCell<BTreeMap<String, Vec<(String, String)>>>,
     /// What each `input` call was given on stdin, by its line.
     inputs: RefCell<BTreeMap<String, String>>,
-    /// The fake GitHub publishes releases without an installer.
-    no_installer: std::cell::Cell<bool>,
     /// What each single-file push carried, by where it went on the machine.
     pushed: RefCell<BTreeMap<String, String>>,
     /// The machine's files by path, a directory as None: what the pushes
@@ -216,17 +214,6 @@ impl Fake {
                 .insert(args[3].clone(), text.clone());
             let path = args[3].strip_prefix("acme-web").unwrap_or(&args[3]);
             self.files.borrow_mut().insert(path.to_owned(), Some(text));
-        }
-        // The download writes the release's files, as gh would.
-        if line.starts_with("gh release download") {
-            let dir = Path::new(args.last().unwrap());
-            std::fs::create_dir_all(dir)?;
-            for f in release_files(&args[2]) {
-                if self.no_installer.get() && f.starts_with("install") {
-                    continue;
-                }
-                std::fs::write(dir.join(f), "")?;
-            }
         }
         let now: Vec<(String, Output)> = self
             .after
@@ -819,39 +806,18 @@ fn from_a_release_the_install_puts_files_in_place_then_runs_tehas_setup() {
 }
 
 #[test]
-fn the_release_is_downloaded_with_the_bots_token_in_the_environment_and_its_installer_checked() {
-    let steps = fetch_steps(
-        "tehas-app/tehas",
-        "v0.10.0",
+fn the_installer_is_checked_against_the_pinned_key() {
+    let step = check_step(
         Path::new("/tmp/x/tehas-release"),
         Path::new("/tmp/x/minisign.pub"),
-        Some(TOKEN),
     );
-    assert_eq!(steps[0].program, "gh");
+    assert_eq!(step.program, "minisign");
     assert_eq!(
-        args(&steps[0]),
-        "release download v0.10.0 -R tehas-app/tehas -p tehas-v0.10.0-linux-x86_64.tar.gz* \
-         -p install -p install.minisig -D /tmp/x/tehas-release"
-    );
-    assert_eq!(steps[0].env, [("GH_TOKEN".to_owned(), TOKEN.to_owned())]);
-    assert_eq!(steps[1].program, "minisign");
-    assert_eq!(
-        args(&steps[1]),
+        args(&step),
         "-q -V -p /tmp/x/minisign.pub -m /tmp/x/tehas-release/install \
          -x /tmp/x/tehas-release/install.minisig"
     );
-    assert!(steps[1].env.is_empty());
-    let without = fetch_steps(
-        "acme/tehas",
-        "v0.10.0",
-        Path::new("/d"),
-        Path::new("/k"),
-        None,
-    );
-    assert!(
-        without[0].env.is_empty(),
-        "gh's own login when there is no token"
-    );
+    assert!(step.env.is_empty());
 }
 
 /// The key comes from the pull step, so a pull that brings another key fails
@@ -1513,7 +1479,28 @@ fn a_factory_with_its_own_models_does_not_need_a_server_in_its_pool() {
 fn fresh_release_machine() -> Fake {
     let fake = fresh_machine();
     fake.answer("ask: incus exec acme-web -- sh -c test", 1, "");
+    publish(&fake, &release_files("v0.8.0"));
     fake
+}
+
+/// The release v0.8.0 of tehas-app/tehas on the fake GitHub, carrying
+/// `files`, each holding its own name.
+fn publish(fake: &Fake, files: &[String]) {
+    let files: Vec<(&str, &str)> = files.iter().map(|f| (f.as_str(), f.as_str())).collect();
+    fake.github.release("tehas-app/tehas", "v0.8.0", &files);
+}
+
+/// The requests for the release's files, which the API answers with a
+/// redirect to the storage.
+fn downloads(fake: &Fake) -> Vec<testing::fake_http::Seen> {
+    fake.github
+        .seen()
+        .into_iter()
+        .filter(|s| {
+            s.path
+                .starts_with("/repos/tehas-app/tehas/releases/assets/")
+        })
+        .collect()
 }
 
 fn run_create(fake: &Fake, d: &Dirs, s: &settings::Settings) -> Result<Vec<String>, String> {
@@ -1536,9 +1523,6 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
             .position(|c| c.starts_with(start))
             .unwrap_or_else(|| panic!("{start} not in {calls:#?}"))
     };
-    let download = find(
-        "gh release download v0.8.0 -R tehas-app/tehas -p tehas-v0.8.0-linux-x86_64.tar.gz* -p install -p install.minisig -D ",
-    );
     let check = find("minisign -q -V -p ");
     let launch = find("incus launch");
     let push = find("incus file push --recursive ");
@@ -1556,8 +1540,17 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
         })
         .expect("tehas setup with the instance's values");
     assert!(
-        download < check && check < launch && launch < push && push < install && install < setup,
-        "download and check here, then the machine, then the release and the installer on it, then setup: {calls:#?}"
+        check < launch && launch < push && push < install && install < setup,
+        "check here, then the machine, then the release and the installer on it, then setup: {calls:#?}"
+    );
+    let download = said
+        .iter()
+        .position(|l| l == "download tehas v0.8.0 from tehas-app/tehas")
+        .expect("the download said");
+    assert!(
+        said.iter()
+            .position(|l| l == "check the installer's signature")
+            .is_some_and(|c| download < c)
     );
     assert!(
         calls[check].contains("/minisign.pub -m ")
@@ -1568,15 +1561,27 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
         "{}",
         calls[push]
     );
-    assert_eq!(
-        fake.envs.borrow()[&calls[download]],
-        [("GH_TOKEN".to_owned(), TOKEN.to_owned())],
-        "the bot's token reaches gh in its environment"
+    let got = downloads(&fake);
+    assert_eq!(got.len(), release_files("v0.8.0").len(), "every file once");
+    for s in &got {
+        assert_eq!(
+            s.header("authorization"),
+            Some(format!("Bearer {TOKEN}").as_str()),
+            "the bot's token goes to the API in a header"
+        );
+    }
+    assert!(
+        fake.github
+            .stored()
+            .iter()
+            .all(|s| s.header("authorization").is_none()),
+        "and never to the storage"
     );
     assert!(
         !calls.iter().any(|c| c.contains(TOKEN)),
         "never on a command line"
     );
+    assert!(!calls.iter().any(|c| c.starts_with("gh ")), "{calls:#?}");
     assert!(!calls.iter().any(|c| c.starts_with("git clone")));
     assert!(
         !calls.iter().any(|c| c.contains("bootstrap.sh")),
@@ -1631,8 +1636,13 @@ fn a_machine_already_at_the_tag_is_neither_downloaded_nor_installed_again() {
 #[test]
 fn a_release_without_an_installer_touches_no_machine() {
     let d = Dirs::new();
-    let fake = fresh_release_machine();
-    fake.no_installer.set(true);
+    let fake = fresh_machine();
+    fake.answer("ask: incus exec acme-web -- sh -c test", 1, "");
+    let without: Vec<String> = release_files("v0.8.0")
+        .into_iter()
+        .filter(|f| !f.starts_with("install"))
+        .collect();
+    publish(&fake, &without);
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
         e.contains("lacks install, install.minisig") && e.contains("v0.10.0"),
@@ -1899,15 +1909,15 @@ fn a_factory_of_an_app_is_downloaded_with_a_minted_token_and_set_up_as_the_app()
         "the app's JSON Web Token goes as a bearer"
     );
     let calls = fake.calls();
-    let download = calls
-        .iter()
-        .find(|c| c.starts_with("gh release download"))
-        .unwrap();
-    assert_eq!(
-        fake.envs.borrow()[download],
-        [("GH_TOKEN".to_owned(), APP_TOKEN.to_owned())],
-        "the app's token, not the user token in the secrets"
-    );
+    let got = downloads(&fake);
+    assert!(!got.is_empty());
+    for s in &got {
+        assert_eq!(
+            s.header("authorization"),
+            Some(format!("Bearer {APP_TOKEN}").as_str()),
+            "the app's token, not the user token in the secrets"
+        );
+    }
     assert!(
         calls.iter().any(|c| c.contains(
             "tehas setup --repo acme/web --labellers alice --control-issue 1 --provider local \

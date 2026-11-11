@@ -5,7 +5,10 @@
 
 use std::path::Path;
 
+use std::time::Duration;
+
 use github_client::releases::Releases;
+use github_client::repo::Repo;
 use github_client::{Bytes, Client, Failure, Full, Http, Method};
 
 use crate::create::Runner;
@@ -53,6 +56,23 @@ pub fn get_anonymous<R: Runner>(r: &R, path: &str) -> Result<(u16, Bytes), Strin
     })
 }
 
+/// How long `gh auth token` may take to say this machine's token.
+const AMBIENT_BOUND: Duration = Duration::from_secs(20);
+
+/// The token `gh` is signed in with on this machine, for a program run as
+/// the operator: it travels in a request's header like any other, never on
+/// a command line. None when `gh` has no sign-in, so the reads go as a
+/// stranger's, which a public repository answers.
+pub fn ambient_token<R: Runner>(r: &R) -> Option<String> {
+    let args = ["auth".to_owned(), "token".to_owned()];
+    let out = r.ask_within("gh", &args, AMBIENT_BOUND).ok()?;
+    if !out.ok() {
+        return None;
+    }
+    let token = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+    (!token.is_empty()).then_some(token)
+}
+
 /// The tag of `repo`'s latest release, read with `token`.
 pub fn latest_release<R: Runner>(r: &R, repo: &str, token: Option<&str>) -> Result<String, String> {
     let api = r.github_api();
@@ -90,6 +110,73 @@ pub fn download_release<R: Runner>(
             token,
         }
         .download(tag, names, dir)
+        .await
+    })
+}
+
+/// The names of the files `repo`'s release at `tag` carries, read with
+/// `token`.
+pub fn release_files<R: Runner>(
+    r: &R,
+    repo: &str,
+    tag: &str,
+    token: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let api = r.github_api();
+    blocking(async {
+        let http = Http::new(AGENT);
+        Releases {
+            http: &http,
+            api: &api,
+            repo,
+            token,
+        }
+        .files(tag)
+        .await
+    })
+}
+
+/// A GET of `path` under `repo` with `token`: its status and body.
+pub fn repo_get<R: Runner>(
+    r: &R,
+    repo: &str,
+    path: &str,
+    token: Option<&str>,
+) -> Result<(u16, Bytes), String> {
+    let api = r.github_api();
+    let what = format!("{repo}{path}");
+    blocking(async {
+        let http = Http::new(AGENT);
+        Repo {
+            http: &http,
+            api: &api,
+            repo,
+            token,
+        }
+        .get(path, &what)
+        .await
+    })
+}
+
+/// `repo`'s tarball at `commit` into the file `to`, with `token`, which
+/// goes to GitHub's API alone and never to the storage it redirects to.
+pub fn tarball<R: Runner>(
+    r: &R,
+    repo: &str,
+    commit: &str,
+    to: &Path,
+    token: Option<&str>,
+) -> Result<u64, String> {
+    let api = r.github_api();
+    blocking(async {
+        let http = Http::new(AGENT);
+        Repo {
+            http: &http,
+            api: &api,
+            repo,
+            token,
+        }
+        .tarball(commit, to)
         .await
     })
 }
