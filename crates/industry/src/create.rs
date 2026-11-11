@@ -1351,6 +1351,7 @@ pub fn upgrade_files(
     size: &settings::Size,
     app_id: u64,
     old: &OldTehas,
+    tokens: &str,
 ) -> Result<UpgradeFiles, String> {
     let repo_env = f.dir.join("instance.env");
     let text =
@@ -1359,6 +1360,15 @@ pub fn upgrade_files(
     let work = Scratch::new(&f.name).map_err(|e| format!("a scratch directory: {e}"))?;
     let env_file = work.0.join("instance.env");
     std::fs::write(&env_file, &sized).map_err(|e| format!("{}: {e}", env_file.display()))?;
+    // Only the owner can read the tokens, as in `install`.
+    let tokens_file = work.0.join("env");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tokens_file)
+        .and_then(|mut file| file.write_all(tokens.as_bytes()))
+        .map_err(|e| format!("{}: {e}", tokens_file.display()))?;
     // The copy goes to the factory before `tehas update`, which builds its
     // image on it and sources it as shell, so this is the only check it gets
     // before the machine reads it: the install's own comes after. The size
@@ -1398,8 +1408,9 @@ pub fn upgrade_files(
 impl UpgradeFiles {
     /// Run the pushes, as the install's are: the copy with the size's
     /// concurrency for `instance.env`, the factory's own copy of the rest,
-    /// each mode 0600 and owned by the factory's user. The steps are made
-    /// and run here, while this holds the scratch file they read from.
+    /// then the tokens to `~/.config/tehas/env`, each mode 0600 and owned by
+    /// the factory's user. The steps are made and run here, while this holds
+    /// the scratch files they read from.
     pub fn run<R: Runner>(
         &self,
         runner: &R,
@@ -1407,13 +1418,7 @@ impl UpgradeFiles {
         ids: Ids,
         say: &mut impl FnMut(&str),
     ) -> Result<(), String> {
-        let instance = InstancePush {
-            dir: &self.dir,
-            files: &self.files,
-            instance_env: &self.work.0.join("instance.env"),
-            models: None,
-        };
-        run_steps(runner, &instance_push_steps(m, ids, &instance), say)
+        run_steps(runner, &self.push_steps(m, ids), say)
     }
 
     /// The pushes themselves, for a test that names each step. A caller that
@@ -1427,7 +1432,24 @@ impl UpgradeFiles {
             instance_env: &self.work.0.join("instance.env"),
             models: None,
         };
-        instance_push_steps(m, ids, &instance)
+        let mut steps = instance_push_steps(m, ids, &instance);
+        steps.push(Step::new(
+            "push the tokens",
+            "incus",
+            vec![
+                "file".into(),
+                "push".into(),
+                self.work.0.join("env").display().to_string(),
+                format!("{}{}/.config/tehas/env", m.name, m.home()),
+                "--uid".into(),
+                ids.uid.to_string(),
+                "--gid".into(),
+                ids.gid.to_string(),
+                "--mode".into(),
+                "0600".into(),
+            ],
+        ));
+        steps
     }
 }
 
@@ -2344,6 +2366,63 @@ pub fn pool_has_servers(
     }
 }
 
+/// Industry's `models.json` for factory `f`, pointed at the gateway, when
+/// the factory has none of its own; `None` when it has.
+fn models_for(
+    settings: &settings::Settings,
+    f: &settings::Factory,
+) -> Result<Option<String>, String> {
+    match (&settings.gateway, f.has_own_models()) {
+        (_, true) => Ok(None),
+        (Some(g), false) => gateway_models(&g.models, &g.url, &f.pool).map(Some),
+        (None, false) => Err(format!(
+            "{} has no models.json and industry.toml has no [gateway]",
+            f.name
+        )),
+    }
+}
+
+/// The factory's `~/.config/tehas/env` from industry's tokens (`all`), as
+/// `create` pushes it: [`factory_tokens`], the MCP switch and keys when
+/// `[workshop]` or `[concierge]` reads the factory, and industry's version.
+fn env_tokens(
+    settings: &settings::Settings,
+    name: &str,
+    all: &str,
+    gateway: Option<&[String]>,
+) -> Result<String, String> {
+    let mut tokens = factory_tokens(all, name, gateway)?;
+    let (chat, concierge) = mcp_readers(settings, name);
+    if chat || concierge {
+        tokens = with_mcp(&tokens, all, name, chat, concierge)?;
+    }
+    Ok(with_industry_version(
+        &tokens,
+        crate::host::release::version(),
+    ))
+}
+
+/// What `factory upgrade` pushes as the factory's tokens before `tehas
+/// update`, the same text `create` pushes: an env left by an older industry
+/// can hold a name the new tehas refuses (`GH_CYCLE_TOKEN` from v0.27.0),
+/// and `tehas update` reads it. `all` is industry's tokens for the factory
+/// ([`tokens`]); a name the settings refuse stops here, as it stops `create`.
+pub fn upgrade_tokens(
+    settings: &settings::Settings,
+    f: &settings::Factory,
+    all: &str,
+) -> Result<String, String> {
+    let refused = settings::refused_secrets(all);
+    if !refused.is_empty() {
+        return Err(refused.join("\n"));
+    }
+    let gateway = match models_for(settings, f)? {
+        Some(text) => Some(providers(&text)?),
+        None => None,
+    };
+    env_tokens(settings, &f.name, all, gateway.as_deref())
+}
+
 /// Make or bring up to date the machine of factory `name`.
 pub fn create<R: Runner>(
     runner: &R,
@@ -2388,15 +2467,7 @@ pub fn install<R: Runner>(
     } = &settings.backend;
     pool_has_servers(settings, f)?;
     let via_gateway = !f.has_own_models();
-    let models = match (&settings.gateway, via_gateway) {
-        (_, false) => None,
-        (Some(g), true) => Some(gateway_models(&g.models, &g.url, &f.pool)?),
-        (None, true) => {
-            return Err(format!(
-                "{name} has no models.json and industry.toml has no [gateway]"
-            ));
-        }
-    };
+    let models = models_for(settings, f)?;
     let gateway_providers = match &models {
         Some(text) => Some(providers(text)?),
         None => None,
@@ -2418,13 +2489,9 @@ pub fn install<R: Runner>(
     // The key is checked before anything is touched: a bad one would stop at
     // tehas setup, after the machine.
     let app = github_app::App::from(app_id, &settings::app_key(&all_tokens)?)?;
-    let mut tokens = factory_tokens(&all_tokens, name, gateway_providers.as_deref())?;
+    let tokens = env_tokens(settings, name, &all_tokens, gateway_providers.as_deref())?;
     let (chat, concierge) = mcp_readers(settings, name);
     let mcp = chat || concierge;
-    if mcp {
-        tokens = with_mcp(&tokens, &all_tokens, name, chat, concierge)?;
-    }
-    let tokens = with_industry_version(&tokens, crate::host::release::version());
     let instance_files = instance_files(f, via_gateway);
     let m = Machine {
         name,
