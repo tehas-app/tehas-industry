@@ -1351,6 +1351,21 @@ fn a_factory_never_gets_industrys_own_tokens() {
     );
 }
 
+/// tehas from v0.27.0 refuses GH_CYCLE_TOKEN in its tokens, and a host can
+/// still hold it in industry.env from before the one app.
+#[test]
+fn a_factory_is_not_given_the_old_cycle_token() {
+    assert_eq!(
+        factory_tokens(
+            "GH_CYCLE_TOKEN=ghp_x\nTEHAS_MODEL_KEY_MAIN=direct\n",
+            "acme-web",
+            None
+        )
+        .unwrap(),
+        "TEHAS_MODEL_KEY_MAIN=direct\n"
+    );
+}
+
 #[test]
 fn a_factory_through_the_gateway_needs_a_good_key() {
     let via = ["fleet".to_owned()];

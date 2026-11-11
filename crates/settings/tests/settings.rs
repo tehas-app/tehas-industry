@@ -5480,7 +5480,8 @@ fn old_fields_warn_and_load() {
                    INDUSTRY_WORKSHOP_APP_KEY=k\nINDUSTRY_WORKSHOP_CLIENT_ID=i\n\
                    INDUSTRY_WORKSHOP_CLIENT_SECRET=s\nINDUSTRY_FOREMAN_APP_KEY=k\n\
                    INDUSTRY_FOREMAN_CLIENT_ID=i\nINDUSTRY_CONCIERGE_APP_KEY=k\n\
-                   INDUSTRY_OAUTH_CLIENT_SECRET=s\nINDUSTRY_GATEWAY_KEY_X=ok\nINDUSTRY_GITHUB_APP_KEY=k\n";
+                   INDUSTRY_OAUTH_CLIENT_SECRET=s\nINDUSTRY_GATEWAY_KEY_X=ok\nINDUSTRY_GITHUB_APP_KEY=k\n\
+                   GH_CYCLE_TOKEN=ghp_x\n";
     let lines = settings::obsolete(&s, secrets);
     let names: Vec<&str> = lines
         .iter()
@@ -5511,6 +5512,7 @@ fn old_fields_warn_and_load() {
         "INDUSTRY_FOREMAN_CLIENT_ID",
         "INDUSTRY_CONCIERGE_APP_KEY",
         "INDUSTRY_OAUTH_CLIENT_SECRET",
+        "GH_CYCLE_TOKEN",
     ];
     let mut got = names.clone();
     got.sort();
