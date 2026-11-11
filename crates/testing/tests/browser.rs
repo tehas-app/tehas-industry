@@ -80,3 +80,29 @@ fn every_test_page_is_run_by_a_test() {
         );
     }
 }
+
+/// CI names the browser it installs, so the pages run there or the gate
+/// fails: a browser that will not start is not a warning and a skip.
+#[test]
+fn ci_names_the_browser_it_installs() {
+    let workflow =
+        std::fs::read_to_string(workspace_root().join(".github/workflows/verify.yml")).unwrap();
+    let step = workflow
+        .split("- name: ")
+        .find(|s| s.starts_with("the headless browser"))
+        .expect("verify.yml installs a browser");
+    let lines: Vec<&str> = step.lines().map(str::trim).collect();
+    let named = lines
+        .iter()
+        .position(|l| *l == r#"echo "INDUSTRY_TEST_BROWSER=$bin" >> "$GITHUB_ENV""#)
+        .expect("and names it in INDUSTRY_TEST_BROWSER");
+    assert_eq!(
+        lines[named - 1],
+        r#""$bin" --version"#,
+        "after a start that fails the step"
+    );
+    assert!(
+        !step.contains("::warning"),
+        "a browser that will not start fails the run, it does not warn"
+    );
+}

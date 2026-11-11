@@ -145,6 +145,14 @@ const checks = [];
 function check(name, fn) {
   checks.push({ name, fn });
 }
+// Waits for `cond` to hold, a few seconds at most: the streams read through
+// fetch come in on their own time, which a slow runner stretches. Only a
+// failing check waits out the bound.
+async function eventually(cond) {
+  for (let i = 0; i < 250 && !cond(); i++) await new Promise((r) => setTimeout(r, 20));
+  return cond();
+}
+
 function assert(ok, what) {
   if (!ok) throw new Error(what);
 }
@@ -605,15 +613,14 @@ check("a_signed_out_frame_tells_the_wizard", async () => {
   assert(f.root.textContent === "Signed out. Sign in again in the wizard.", "the sign-out is not what the page says: " + f.root.textContent);
   const g = await framed("walk", {}, [["signed_out", { error: "sign in first" }]]);
   await g.post({ session: "s1" });
-  await new Promise((r) => setTimeout(r, 80));
-  assert(g.sent.some((m) => m.data.signed_out === true), "the stream's sign-out is not passed on");
+  assert(await eventually(() => g.sent.some((m) => m.data.signed_out === true)), "the stream's sign-out is not passed on");
 });
 
 check("the_fetch_stream_redraws_the_frame", async () => {
   const f = await framed("walk", {}, events("planned"));
   await f.post({ session: "s1" });
-  await new Promise((r) => setTimeout(r, 80));
-  assert(f.root.querySelector(".tk-state").textContent === "Being planned", "the stream did not redraw");
+  const state = () => f.root.querySelector(".tk-state");
+  assert(await eventually(() => state() && state().textContent === "Being planned"), "the stream did not redraw");
   assert(buttonsNamed(f.root, "Withdraw").length === 0, "the chat did not redraw");
 });
 
