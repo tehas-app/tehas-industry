@@ -1068,7 +1068,7 @@ async fn the_logbook_has_no_box_and_no_buttons() {
     assert_eq!(book[1]["text"], "Decided: the chat stays in industry.");
     for e in book {
         let keys: BTreeSet<&str> = e.as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(keys, ["at", "kind", "text", "url", "who"].into());
+        assert_eq!(keys, ["at", "html", "kind", "text", "url", "who"].into());
     }
     // The script draws the logbook as a list with no form, box or button.
     let js = include_str!("../assets/ticket.js");
@@ -1077,6 +1077,56 @@ async fn the_logbook_has_no_box_and_no_buttons() {
     for control in ["\"button\"", "\"textarea\"", "\"input\"", "\"form\""] {
         assert!(!logbook.contains(control), "the logbook draws a {control}");
     }
+}
+
+/// The logbook and the assistant's answers are Markdown, rendered on the
+/// server by the one renderer and sent as `html` beside the text; a person's
+/// own message is text and has none.
+#[tokio::test]
+async fn markdown_comes_rendered_by_the_server() {
+    let s = server().await;
+    s.fake.put(issue(
+        398,
+        &["tehas:ready"],
+        vec![comment(
+            "teammate",
+            "**Decided**: see #12.\n\n<img src=x onerror=boom><!-- tehas:marker -->",
+        )],
+    ));
+    let said = s
+        .store
+        .chat_add(MANAGED, 398, "janit", 1, ChatKind::Say, "**mine**")
+        .unwrap();
+    let answer = s
+        .store
+        .chat_add(
+            MANAGED,
+            398,
+            "janit",
+            2,
+            ChatKind::Assistant,
+            "It waits on `#12`.",
+        )
+        .unwrap();
+    let v = s.view(&s.janit, MANAGED, 398).await;
+    let book = v["logbook"].as_array().unwrap();
+    assert_eq!(book[0]["html"], "<p>What issue 398 asks for.</p>");
+    assert_eq!(
+        book[1]["html"],
+        "<p><strong>Decided</strong>: see <a href=\"12\">#12</a>.</p><p>&lt;img src=x onerror=boom&gt;</p>"
+    );
+    let row = |id: i64| {
+        v["chat"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(row(answer)["html"], "<p>It waits on <code>#12</code>.</p>");
+    assert_eq!(row(answer)["text"], "It waits on `#12`.");
+    assert!(row(said).get("html").is_none(), "{}", row(said));
 }
 
 #[tokio::test]
@@ -1494,6 +1544,7 @@ async fn the_page_and_its_files_are_served_and_cannot_be_framed() {
     for (path, kind) in [
         ("/ticket.js", "text/javascript; charset=utf-8"),
         ("/kit.js", "text/javascript; charset=utf-8"),
+        ("/swap.js", "text/javascript; charset=utf-8"),
         ("/stream.js", "text/javascript; charset=utf-8"),
         ("/ticket.css", "text/css; charset=utf-8"),
     ] {
@@ -2125,7 +2176,7 @@ async fn the_page_reads_its_ticket_from_one_stream_alone() {
     assert!(stream < page.find("src=\"/ticket.js\"").unwrap(), "{page}");
     // The shared helpers come first of all, and the page keeps no copy.
     let kit = page.find("src=\"/kit.js\"").unwrap();
-    assert!(kit < page.find("src=\"/markdown.js\"").unwrap(), "{page}");
+    assert!(kit < stream, "{page}");
     assert!(js.contains("= Kit;") && !js.contains("function el("));
 }
 
@@ -2223,6 +2274,7 @@ async fn without_a_session_a_factory_site_hands_off_and_its_data_is_401() {
     for (path, kind) in [
         ("/host/ticket.js", "text/javascript; charset=utf-8"),
         ("/host/kit.js", "text/javascript; charset=utf-8"),
+        ("/host/swap.js", "text/javascript; charset=utf-8"),
         ("/host/stream.js", "text/javascript; charset=utf-8"),
         ("/host/ticket.css", "text/css; charset=utf-8"),
         ("/host/chat.css", "text/css; charset=utf-8"),
@@ -2514,6 +2566,7 @@ async fn a_host_site_holds_its_session_in_a_host_prefixed_cookie_at_its_root() {
     for path in [
         "/ticket.js",
         "/kit.js",
+        "/swap.js",
         "/stream.js",
         "/theme.css",
         "/fonts/IBMPlexSans-400.woff2",

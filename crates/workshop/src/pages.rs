@@ -181,13 +181,13 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
             "text/javascript; charset=utf-8",
             include_bytes!("../assets/ticket.js"),
         ),
-        "/markdown.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../assets/markdown.js"),
-        ),
         "/kit.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../assets/kit.js"),
+        ),
+        "/swap.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../assets/swap.js"),
         ),
         "/stream.js" => (
             "text/javascript; charset=utf-8",
@@ -239,7 +239,7 @@ const TICKET_ASSETS: [&str; 7] = [
     "/ticket.css",
     "/ticket.js",
     "/kit.js",
-    "/markdown.js",
+    "/swap.js",
     "/stream.js",
     "/favicon.svg",
 ];
