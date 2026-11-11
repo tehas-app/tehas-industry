@@ -437,11 +437,11 @@ GitHub too:
   rest (`chore`, `docs`, `test`, `refactor`) Task. An epic is Epic when the
   organisation defines that type, otherwise Feature. A type a person set by
   hand is kept.
-- **Priority: the issue field.** From the queue: urgent is Urgent, the issues
-  carrying `tehas:next` are High, the rest of the order Medium, an issue
-  outside the order Low. The names are the field's own options, read from
-  GitHub; a field that is missing or has other options is left alone and
-  said in the queue view, not guessed (AGENTS.md rule 2).
+- **No Priority field** (#822). The order reaches the factory by one
+  signal, `tehas:next` (spec `2026-10-29-millwright-chat.md`, "How the
+  factory follows it"). A Priority written from the queue was a second
+  signal the factory could order by, so industry writes none and reads
+  none. A Priority a person sets on GitHub is theirs and is left alone.
 - **Relationships: sub-issues and "blocked by".** An epic's parts are its
   sub-issues, as the queue already reads them (`github::parts`). The epic's
   order and the blocked marker become "blocked by" links, so a ticket shows
@@ -451,9 +451,8 @@ GitHub too:
 - **Milestone: see Milestones below.** Projects stay the owner's.
 
 Industry writes these as the App, like `tehas:next`. A field a person changes
-on GitHub is read back like a label: their change stands. tehas reading these
-fields itself, in place of some of its labels, would be a proposal in the
-tehas repository and is not part of this spec.
+on GitHub is read back like a label: their change stands. None of them
+carries order to the factory: that is `tehas:next` alone.
 
 ## Milestones
 
