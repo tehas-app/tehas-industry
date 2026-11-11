@@ -986,6 +986,7 @@ impl Dirs {
                     pool: "main".to_owned(),
                     size: "small".to_owned(),
                     priority: decision::Priority::Normal,
+                    wip: None,
                     machine: settings::FactoryMachine::default(),
                     budget: settings::Budget::default(),
                     tickets: None,

@@ -15,6 +15,9 @@ use super::prompt::Prompt;
 use super::settings_phase::{self, Needs};
 use crate::create::{Runner, Step, run_steps};
 
+/// The loop's unit, which reads the App's key and ID from the shared layer.
+const LOOP: &str = "industry-loop.service";
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
     Done,
@@ -155,7 +158,10 @@ pub fn run<R: Runner, P: Prompt>(
 
     let stale = l.gateway_stale();
     let new_keys = stale.exists();
-    let gateway = creds::readers(&creds::layer(None));
+    let loop_stale = l.loop_stale();
+    let loop_new = loop_stale.exists();
+    // The units that read the shared layer, the loop among them.
+    let shared = creds::readers(&creds::layer(None));
     let mut start = Vec::new();
     for u in check::running(&s) {
         start.push(
@@ -179,7 +185,7 @@ pub fn run<R: Runner, P: Prompt>(
                 "systemctl",
                 vec!["try-restart".to_owned(), u.to_owned()],
             ));
-        } else if new_keys && gateway.contains(&u) {
+        } else if (new_keys && shared.contains(&u)) || (loop_new && u == LOOP) {
             start.push(Step::new(
                 &format!("restart {u} for its new keys"),
                 "systemctl",
@@ -188,9 +194,11 @@ pub fn run<R: Runner, P: Prompt>(
         }
     }
     run_steps(r, &start, say).map_err(Stop::Failed)?;
-    if new_keys {
-        std::fs::remove_file(&stale)
-            .map_err(|e| Stop::Failed(format!("{}: {e}", stale.display())))?;
+    for (there, path) in [(new_keys, &stale), (loop_new, &loop_stale)] {
+        if there {
+            std::fs::remove_file(path)
+                .map_err(|e| Stop::Failed(format!("{}: {e}", path.display())))?;
+        }
     }
     check::run(r, l, &s, say).map_err(|lines| Stop::Failed(lines.join("\n")))?;
 
