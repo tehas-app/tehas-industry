@@ -6,8 +6,12 @@ counts in `industry status`), build issue 5 (`industry-mcp failing-scores`
 and the triage and improve skills' text), and build issue 3: the answers,
 their parsing, the tally, the gateway client, the cycle's record read
 through the factory API and GitHub, and the scoring pass in
-`industry-engineer once` and `run`. Nothing has scored yet: the scoring
-model is offline, and until it is back each pass leaves the cycles queued.
+`industry-engineer once` and `run`. Not yet built of build issue 3: the
+context at the time the cycle ran. Each score keeps the tehas tag from the
+session, but the industry release and `MW_TRAITS` as read at scoring
+(`scored_by_release`, `traits_at_scoring`), and no skills or settings
+commits. Nothing has scored yet: the scoring model is offline, and until it
+is back each pass leaves the cycles queued.
 The owner adopted cycle scoring on 2026-11-08; this spec says how industry
 does its part. The owner accepted the four proposals under "The owner's
 answers" on 2026-11-09.
