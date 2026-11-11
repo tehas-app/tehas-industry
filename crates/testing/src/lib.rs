@@ -1,5 +1,6 @@
 //! What the crates' tests share: the helper that writes a script and then
-//! runs it, a scratch directory that removes itself, and a free port. With
+//! runs it, a scratch directory that removes itself, a free port, and a fake
+//! host that answers command lines and records them. With
 //! the `fakes` feature, the fake servers too: GitHub, a factory's MCP server
 //! and a plain server that answers each path what the test gives it. One of
 //! each, so a test of any crate stands GitHub in the same way.
@@ -16,6 +17,7 @@
 
 #[cfg(feature = "fakes")]
 pub mod fake_github;
+pub mod fake_host;
 #[cfg(feature = "fakes")]
 pub mod fake_http;
 #[cfg(feature = "fakes")]
