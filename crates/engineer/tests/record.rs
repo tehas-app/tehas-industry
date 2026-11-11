@@ -1,0 +1,128 @@
+//! A cycle's record: the parts the models read, cut to their bounds.
+
+use engineer::record::{self, Comment, Cycle, FILES_MAX, LOG_BLOCK, Pr, PrFile};
+use serde_json::json;
+
+fn ids(c: &Cycle) -> Vec<String> {
+    record::build(c).parts.into_iter().map(|p| p.id).collect()
+}
+
+fn text(c: &Cycle, id: &str) -> String {
+    record::build(c)
+        .parts
+        .into_iter()
+        .find(|p| p.id == id)
+        .unwrap_or_else(|| panic!("no part {id}"))
+        .text
+}
+
+fn cycle() -> Cycle {
+    Cycle {
+        issue: 5,
+        session: json!({
+            "id": "work-5-1", "attempt": 2, "how": "label", "outcome": "pr",
+            "seconds": 1800, "failedStep": "", "tehasVersion": "v0.25.6",
+            "steps": [
+                {"step": "develop", "round": 1, "seconds": 1200},
+                {"step": "review", "round": 1, "seconds": 300},
+            ],
+            "roles": [{"role": "developer", "model": "qwen3.8-flash-next", "turns": 40,
+                       "input": 90000, "output": 8000, "ms": 61000}],
+        }),
+        log: Some((1..=LOG_BLOCK + 2).map(|n| format!("line {n}\n")).collect()),
+        pr: Pr {
+            title: "Add the export button".to_owned(),
+            body: "Adds it.".to_owned(),
+            files: vec![PrFile {
+                path: "src/export.rs".to_owned(),
+                additions: 40,
+                deletions: 2,
+            }],
+            comments: vec![Comment {
+                author: "a-reviewer".to_owned(),
+                path: Some("src/export.rs".to_owned()),
+                body: "Fine.".to_owned(),
+            }],
+        },
+    }
+}
+
+#[test]
+fn the_parts_come_in_order_with_their_pointers() {
+    let c = cycle();
+    assert_eq!(
+        ids(&c),
+        [
+            "cycle", "step.1", "step.2", "role.1", "pr.title", "pr.body", "pr.files", "review.1",
+            "log.1", "log.41",
+        ]
+    );
+    assert_eq!(
+        text(&c, "cycle"),
+        "issue #5, attempt 2, started by label, outcome pr, 1800 s"
+    );
+    assert_eq!(text(&c, "step.2"), "review round 1: 300 s");
+    assert_eq!(
+        text(&c, "role.1"),
+        "developer: qwen3.8-flash-next, 40 turns, 90000 input tokens, 8000 output tokens, 61 s of model time"
+    );
+    assert_eq!(text(&c, "pr.files"), "src/export.rs +40 -2");
+    assert_eq!(text(&c, "review.1"), "a-reviewer on src/export.rs: Fine.");
+    assert_eq!(text(&c, "log.41"), "line 41\nline 42");
+}
+
+#[test]
+fn long_parts_are_cut_and_missing_ones_said() {
+    let mut c = cycle();
+    c.pr.body = "x".repeat(record::BODY_MAX + 10);
+    c.pr.files = (0..FILES_MAX + 3)
+        .map(|n| PrFile {
+            path: format!("f{n}"),
+            ..PrFile::default()
+        })
+        .collect();
+    c.log = None;
+    let body = text(&c, "pr.body");
+    assert!(body.ends_with(" [cut]"));
+    assert_eq!(body.chars().count(), record::BODY_MAX + " [cut]".len());
+    assert!(text(&c, "pr.files").ends_with("\nand 3 more"));
+    assert!(!ids(&c).iter().any(|i| i.starts_with("log.")));
+
+    c.pr.body = "  \n".to_owned();
+    assert_eq!(text(&c, "pr.body"), "(no body)");
+    assert_eq!(record::cut("äö", 1), "ä [cut]");
+}
+
+#[test]
+fn the_cost_and_context_come_from_the_session() {
+    let c = cycle();
+    assert_eq!(record::run_seconds(&c.session), Some(1800));
+    assert_eq!(record::tokens(&c.session), Some(98000));
+    assert_eq!(record::tokens(&json!({"roles": []})), None);
+    assert_eq!(
+        record::context(&c.session, &["lang=rust".to_owned()], "0.22.0"),
+        json!({"tehas": "v0.25.6", "industry": "0.22.0", "traits": "lang=rust"})
+    );
+    assert!(record::has_log(
+        &json!({"logs": [{"file": "console"}]}),
+        "console"
+    ));
+    assert!(!record::has_log(&json!({"logs": []}), "console"));
+}
+
+#[test]
+fn a_pull_request_reads_from_github_rest() {
+    let pr = Pr::from_rest(
+        &json!({"title": "T", "body": null}),
+        &[
+            json!({"filename": "a.rs", "additions": 1, "deletions": 2}),
+            json!({"status": "no name"}),
+        ],
+        &[json!({"user": {"login": "r"}, "body": "Why?"})],
+    )
+    .unwrap();
+    assert_eq!(pr.body, "");
+    assert_eq!(pr.files.len(), 1);
+    assert_eq!(pr.comments[0].path, None);
+    assert!(Pr::from_rest(&json!({}), &[], &[]).is_none());
+}
