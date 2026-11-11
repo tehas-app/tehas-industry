@@ -228,8 +228,10 @@ impl F {
     }
 
     /// A sweep's inputs: the status, the ready issues and the stops.
+    /// `status` is the fields of `tehas status --json` that differ from a
+    /// quiet factory's; empty is no answer at all.
     fn sweep_inputs(&self, status: &str, ready: &[u64], stops: &str) {
-        self.put("status.json", status);
+        self.put("status.json", &tehas_status(status));
         let ready: Vec<String> = ready
             .iter()
             .map(|n| format!(r#"{{"number":{n},"labels":[{{"name":"tehas:ready"}}]}}"#))
@@ -237,6 +239,21 @@ impl F {
         self.put("gh.ready.json", &format!("[{}]", ready.join(",")));
         self.put("gh.stops.json", stops);
     }
+}
+
+/// `tehas status --json` as tehas prints it for a quiet factory, with the
+/// fields of `changed` over it. Empty stays empty.
+fn tehas_status(changed: &str) -> String {
+    if changed.is_empty() {
+        return String::new();
+    }
+    let mut status: serde_json::Value =
+        serde_json::from_str(include_str!("../../../vendor/tehas/api/status.quiet.json")).unwrap();
+    let changed: serde_json::Value = serde_json::from_str(changed).unwrap();
+    for (k, v) in changed.as_object().unwrap() {
+        status[k] = v.clone();
+    }
+    status.to_string()
 }
 
 /// The dispatcher's log of the sweep cases: ready issues 7 and 8 held by
@@ -512,8 +529,8 @@ fn park_evidence_reads_the_disk_the_runs_the_labels_and_the_comment() {
     let f = F::new();
     f.put(
         "history.json",
-        r#"{"api":1,"cycles":[{"ended":"2026-01-01T00:00:00Z","outcome":"done","step":"develop","provider":"p"},
-  {"ended":"2026-01-02T00:00:00Z","outcome":"parked","step":"review","cap":"verify-failed","failureKind":"test","provider":"p"}]}"#,
+        r#"{"api":1,"cycles":[{"kind":"work","issue":12,"ended":"2026-01-01T00:00:00Z","outcome":"done","step":"develop","provider":false},
+  {"kind":"work","issue":12,"ended":"2026-01-02T00:00:00Z","outcome":"parked","step":"review","cap":"verify-failed","failureKind":"test","provider":true}]}"#,
     );
     f.put(
         "gh.events.json",
@@ -531,8 +548,8 @@ fn park_evidence_reads_the_disk_the_runs_the_labels_and_the_comment() {
         o.lines(),
         format!(
             "== disk now (bytes: mount, free, total, floor)|{DISK}|== last runs|\
-             2026-01-01T00:00:00Z done step=develop cap=- kind=- provider=p|\
-             2026-01-02T00:00:00Z parked step=review cap=verify-failed kind=test provider=p|\
+             2026-01-01T00:00:00Z done step=develop cap=- kind=- provider=false|\
+             2026-01-02T00:00:00Z parked step=review cap=verify-failed kind=test provider=true|\
              == label changes by a person since the last end|\
              2026-01-03T00:00:00Z unlabeled tehas:ready by alice|\
              tehas:ready was taken off by a person: leave the issue out of the queue|\
@@ -577,12 +594,12 @@ fn eras_groups_the_runs_by_the_image_in_use_and_keeps_the_images() {
     f.put(
         "history.json",
         r#"{"api":1,"cycles":[
-  {"kind":"work","started":"2025-12-30T00:00:00Z","ended":"2025-12-30T00:10:00Z","cap":"x"},
-  {"kind":"work","started":"2026-01-01T01:00:00Z","ended":"2026-01-01T01:30:00Z","pr":4},
-  {"kind":"work","started":"2026-01-01T02:00:00Z","ended":"2026-01-01T02:10:00Z","cap":"verify-failed"},
-  {"kind":"work","started":"2026-01-01T03:00:00Z","ended":"2026-01-01T03:01:00Z","outcome":"interrupted"},
-  {"kind":"plan","started":"2026-01-02T11:00:00Z","ended":"2026-01-02T11:20:00Z"},
-  {"kind":"work","started":"2026-01-02T11:00:00Z","ended":"2026-01-02T11:20:00Z","status":78}]}"#,
+  {"kind":"work","issue":1,"started":"2025-12-30T00:00:00Z","ended":"2025-12-30T00:10:00Z","cap":"x"},
+  {"kind":"work","issue":2,"started":"2026-01-01T01:00:00Z","ended":"2026-01-01T01:30:00Z","pr":"u"},
+  {"kind":"work","issue":3,"started":"2026-01-01T02:00:00Z","ended":"2026-01-01T02:10:00Z","cap":"verify-failed"},
+  {"kind":"work","issue":4,"started":"2026-01-01T03:00:00Z","ended":"2026-01-01T03:01:00Z","outcome":"interrupted"},
+  {"kind":"plan","issue":5,"started":"2026-01-02T11:00:00Z","ended":"2026-01-02T11:20:00Z"},
+  {"kind":"work","issue":6,"started":"2026-01-02T11:00:00Z","ended":"2026-01-02T11:20:00Z","status":78}]}"#,
     );
     let o = f.run(&["eras"]);
     assert_eq!(o.code, 0, "{}", o.err);
