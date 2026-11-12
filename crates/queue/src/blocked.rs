@@ -1,8 +1,15 @@
-//! The one reading of a `tehas:blocked` marker (issue #823): what a text
-//! names, what an epic's comments give as its parts, and what holds a
-//! blocked issue. Every part of industry that reads a marker reads it here,
-//! so the queue, the ticket page and the millwright cannot disagree on
-//! whether a ticket may start.
+//! The one reading of what blocks an issue (issue #823): what a
+//! `tehas:blocked` marker names, what an epic's comments give as its parts,
+//! what holds a blocked issue, and its native "blocked by" links. Every part
+//! of industry that reads a marker or a link reads it here, so the queue,
+//! the ticket page, the fields and the millwright cannot disagree on whether
+//! a ticket may start.
+//!
+//! tehas owns the hold: its dispatcher holds an issue on its marker
+//! (`blocked_ok`) and on its links (`links_ok`), and a factory run on its own
+//! keeps both (owner, 2026-11-12, #1001, X-6). What is read here mirrors
+//! them only so industry never ranks, orders or offers Start for an issue
+//! the factory would hold.
 //!
 //! Pure (AGENTS.md rule 4): the caller reads the issue from GitHub.
 
@@ -185,6 +192,81 @@ pub fn held_by(issue: &Value, markers: &BTreeSet<String>) -> Held {
     }
 }
 
+/// What an issue's native "blocked by" links hold it on, as the
+/// dispatcher's `links_ok` reads them: any link to an open issue holds,
+/// whatever the labels.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Links {
+    /// No link to an open issue.
+    None,
+    /// Open blockers in the issue's own repository, sorted.
+    On(Vec<u64>),
+    /// Open blockers in other repositories, which the queue cannot name, and
+    /// those in its own (sorted, maybe none).
+    Elsewhere { on: Vec<u64>, other: usize },
+    /// The links did not all read: tehas may hold the issue on one nobody
+    /// can see, so it is held.
+    Unreadable,
+}
+
+/// The links of `issue`, a node read with `blockedBy { totalCount nodes {
+/// number state repository { nameWithOwner } } }`, against `repo`, the
+/// factory's `owner/name`. A missing list, one cut short (`totalCount` above
+/// the nodes read) or a node without its number, state or repository is
+/// `Unreadable`, never no links (AGENTS.md rule 2).
+pub fn links(issue: &Value, repo: &str) -> Links {
+    let list = &issue["blockedBy"];
+    let (Some(total), Some(read)) = (list["totalCount"].as_u64(), list["nodes"].as_array()) else {
+        return Links::Unreadable;
+    };
+    if total > read.len() as u64 {
+        return Links::Unreadable;
+    }
+    let mut on = BTreeSet::new();
+    let mut other = 0;
+    for b in read {
+        let (Some(n), Some(state), Some(from)) = (
+            b["number"].as_u64(),
+            b["state"].as_str(),
+            b["repository"]["nameWithOwner"].as_str(),
+        ) else {
+            return Links::Unreadable;
+        };
+        if state != "OPEN" {
+            continue;
+        }
+        if from.eq_ignore_ascii_case(repo) {
+            on.insert(n);
+        } else {
+            other += 1;
+        }
+    }
+    let on: Vec<u64> = on.into_iter().collect();
+    match (on.is_empty(), other) {
+        (true, 0) => Links::None,
+        (false, 0) => Links::On(on),
+        (_, other) => Links::Elsewhere { on, other },
+    }
+}
+
+/// Every issue of `repo` that `issue` is linked as blocked by, open or
+/// closed: what the field writer must not link again. A link with no
+/// repository read counts as one of `repo`, so a write is skipped rather
+/// than doubled.
+pub fn link_numbers(issue: &Value, repo: &str) -> Vec<u64> {
+    let mut on: Vec<u64> = nodes(&issue["blockedBy"])
+        .filter(|b| {
+            b["repository"]["nameWithOwner"]
+                .as_str()
+                .is_none_or(|r| r.eq_ignore_ascii_case(repo))
+        })
+        .filter_map(|b| b["number"].as_u64())
+        .collect();
+    on.sort_unstable();
+    on.dedup();
+    on
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,5 +355,69 @@ mod tests {
             ),
             Marker::On(vec![5])
         );
+    }
+
+    fn linked(total: u64, nodes: Value) -> Value {
+        serde_json::json!({"blockedBy": {"totalCount": total, "nodes": nodes}})
+    }
+
+    fn link(n: u64, state: &str, repo: &str) -> Value {
+        serde_json::json!({"number": n, "state": state, "repository": {"nameWithOwner": repo}})
+    }
+
+    #[test]
+    fn links_read_as_the_dispatcher_holds_on_them() {
+        let repo = "acme/web";
+        assert_eq!(links(&linked(0, serde_json::json!([])), repo), Links::None);
+        let one = linked(1, serde_json::json!([link(5, "OPEN", repo)]));
+        assert_eq!(links(&one, repo), Links::On(vec![5]));
+        let closed = linked(1, serde_json::json!([link(5, "CLOSED", repo)]));
+        assert_eq!(links(&closed, repo), Links::None);
+        let elsewhere = linked(
+            2,
+            serde_json::json!([link(5, "OPEN", "acme/api"), link(9, "OPEN", "Acme/Web")]),
+        );
+        assert_eq!(
+            links(&elsewhere, repo),
+            Links::Elsewhere {
+                on: vec![9],
+                other: 1
+            }
+        );
+        let twice = linked(
+            2,
+            serde_json::json!([link(9, "OPEN", repo), link(3, "OPEN", repo)]),
+        );
+        assert_eq!(links(&twice, repo), Links::On(vec![3, 9]));
+    }
+
+    #[test]
+    fn links_that_do_not_all_read_hold() {
+        let repo = "acme/web";
+        assert_eq!(links(&serde_json::json!({}), repo), Links::Unreadable);
+        let cut = linked(51, serde_json::json!([link(5, "CLOSED", repo)]));
+        assert_eq!(links(&cut, repo), Links::Unreadable);
+        let no_state = linked(
+            1,
+            serde_json::json!([{"number": 5, "repository": {"nameWithOwner": repo}}]),
+        );
+        assert_eq!(links(&no_state, repo), Links::Unreadable);
+        let no_count = serde_json::json!({"blockedBy": {"nodes": []}});
+        assert_eq!(links(&no_count, repo), Links::Unreadable);
+    }
+
+    #[test]
+    fn every_link_of_the_repository_counts_against_a_second_write() {
+        let repo = "acme/web";
+        let i = linked(
+            3,
+            serde_json::json!([
+                link(9, "CLOSED", repo),
+                link(2, "OPEN", repo),
+                link(4, "OPEN", "acme/api")
+            ]),
+        );
+        assert_eq!(link_numbers(&i, repo), [2, 9]);
+        assert!(link_numbers(&serde_json::json!({}), repo).is_empty());
     }
 }

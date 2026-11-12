@@ -214,6 +214,9 @@ fn unnamed(why: Unnamed) -> &'static str {
         Unnamed::InBody => {
             "tehas holds it, but its blocker marker is in the body; tehas reads markers in comments only"
         }
+        Unnamed::Linked => {
+            "tehas holds it on a blocked-by link the queue cannot name: one to an issue in another repository, or one it could not read"
+        }
     }
 }
 

@@ -358,6 +358,9 @@ apply (`tehas:plan` or `tehas:ready`).
   blocker numbers are issues; the issue starts when they close.
   When shaping or re-checking a blocked issue, put the marker in a comment,
   wrapped as `<!-- tehas:blocked by=12,34 -->`, and delete any copy in the body.
+- A native "blocked by" link to an open issue holds too, with or without
+  `tehas:blocked`, and the queue shows it as a wait. An old link holds after
+  the marker moves on: remove it on GitHub when it no longer applies.
 - **A requeue after a park needs a changed body.** The dispatcher holds it
   ("hold #n: its last cycle parked on <cap> and the body has not changed
   since"), even when the cause is gone. For a millwright whose label counts

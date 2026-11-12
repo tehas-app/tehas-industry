@@ -30,8 +30,14 @@ fn fixture(name: &str) -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
+/// The open issues, each with no "blocked by" links, as GitHub answers the
+/// queue's read of them.
 fn issues() -> Vec<Value> {
-    fixture("issues.json").as_array().unwrap().clone()
+    let mut issues = fixture("issues.json").as_array().unwrap().clone();
+    for i in &mut issues {
+        i["blockedBy"] = serde_json::json!({"totalCount": 0, "nodes": []});
+    }
+    issues
 }
 
 fn created(issues: &[Value]) -> BTreeMap<u64, i64> {
@@ -56,7 +62,7 @@ fn feed() -> Feed {
 #[test]
 fn one_pass_over_a_fixed_queue_writes_the_expected_record() {
     let issues = issues();
-    let view = workshop::github::view(&issues, &BTreeSet::new(), &BTreeSet::new());
+    let view = workshop::github::view(&issues, "acme/acme-web", &BTreeSet::new(), &BTreeSet::new());
     let created = created(&issues);
     let slots = Slots {
         lanes: 3,
@@ -127,7 +133,7 @@ async fn the_app_takes_the_allowance_from_the_status_and_the_slots_from_the_sync
         ] }],
     })));
     let issues = issues();
-    let view = workshop::github::view(&issues, &BTreeSet::new(), &BTreeSet::new());
+    let view = workshop::github::view(&issues, "acme/acme-web", &BTreeSet::new(), &BTreeSet::new());
     app.synced(FACTORY, view, Vec::new(), Vec::new())
         .await
         .unwrap();

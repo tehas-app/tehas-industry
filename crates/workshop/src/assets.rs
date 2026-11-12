@@ -18,7 +18,7 @@ pub const BUSINESS_CSS: &str = "/business.f1aa6cca.css";
 /// `chat.css` as the pages name it.
 pub const CHAT_CSS: &str = "/chat.7d9c1529.css";
 /// `chat.js` as the pages name it.
-pub const CHAT_JS: &str = "/chat.be27b771.js";
+pub const CHAT_JS: &str = "/chat.3bddab98.js";
 /// `kit.js` as the pages name it.
 pub const KIT_JS: &str = "/kit.f86f0e8b.js";
 /// `landing.js` as the pages name it.
