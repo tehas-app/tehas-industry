@@ -5,8 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>New ticket</title>
-<link rel="stylesheet" href="/assets/wizard.css">
-<script src="/assets/wizard.js" defer></script>
+<link rel="stylesheet" href="{{ crate::assets::THEME_BEESKNEES26_CSS }}">
+<link rel="stylesheet" href="{{ crate::assets::THEME_INDUSTRY_CSS }}">
+<link rel="stylesheet" href="{{ crate::assets::WIZARD_CSS }}">
+<script type="importmap">{{ crate::web::import_map()|safe }}</script>
+{% for path in crate::assets::WIZARD_JS_IMPORTS %}<link rel="modulepreload" href="{{ path }}">
+{% endfor %}<script type="module" src="{{ crate::assets::WIZARD_JS }}"></script>
 </head>
 <body>
 <main id="wizard" class="dock" data-factory="{{factory}}" data-landing="{{landing}}" data-tickets="{{tickets}}" data-issue="{{issue}}">

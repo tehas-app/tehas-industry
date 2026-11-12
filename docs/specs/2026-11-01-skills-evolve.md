@@ -1,5 +1,7 @@
 # Skills that evolve
 
+> **Note, 2026-11-10.** The host App named below is not made. The industry has one GitHub App (`docs/specs/2026-11-10-one-github-app.md`), and the host's jobs act as it with a scoped token. Read "A new GitHub App, `tehas-host`" and its three secrets as that app.
+
 The millwright and each factory's concierge learn on their own. An agent leaving
 its shift judges the skills it used and may change them. Its change merges by
 itself. The next shift runs the newest skills, and industry records which commit

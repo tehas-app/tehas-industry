@@ -13,6 +13,7 @@
 
 use std::sync::Arc;
 
+pub mod assets;
 pub mod checkout;
 pub mod config;
 pub mod decide;
@@ -27,8 +28,9 @@ pub mod workshop;
 
 /// The variables that hold the wizard's secrets, which no child process it
 /// runs (git, vipune) is given.
-pub const SECRET_ENV: [&str; 3] = [
+pub const SECRET_ENV: [&str; 4] = [
     settings::WIZARD_KEY,
+    settings::GITHUB_APP_KEY,
     settings::WORKSHOP_APP_KEY,
     settings::OLD_APP_KEY,
 ];
@@ -130,10 +132,8 @@ impl Token {
 
     /// The token to use now.
     pub async fn get(&self) -> Option<Arc<Secret>> {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        self.get_at(now).await
+        self.get_at(u64::try_from(web_kit::now()).unwrap_or(0))
+            .await
     }
 
     /// The token to use at `now`, in seconds: the one held while it has more

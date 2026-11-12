@@ -42,9 +42,10 @@ List every part a finding can be about: the factory's repository, the agent
 (pi-rukas), the industry and its settings, and `host=-` for the machines.
 
 The scripts run only the factory's own commands as its user, plus reads of
-its logs where the API has no answer yet (marked GAP in `factory.sh`).
-`factory status --sweep` reads `tehas status --json` and, with `gh`, when
-`needs-human-attention` last went on each open issue that carries it. Its
+its logs where the API has no answer yet (marked GAP in the adapter's code,
+`crates/millwright/src/factory`).
+`factory status --sweep` reads `tehas status --json` and, from GitHub as
+`gh` is logged in, when `needs-human-attention` last went on each open issue that carries it. Its
 `queued` is what the dispatcher could start: ready issues not running or
 stopped, less those its last poll held with `skip` or `wait` (an open
 planning session, an open blocker). `waiting` is tehas's own demand figure,
@@ -63,27 +64,22 @@ holds nor why. Its stuck report therefore carries no blocker list from a
 tehas release that does not add one: `factory decisions` is where the `wait`,
 `skip` and `hold` lines are, each with its issue and reason.
 
-The sweep ends with three `merges` lines from the same read as `factory
-merges`: `merges waiting <n>`, `merges merged <n>` and `merges left <n>`.
-They are an addition, not one of the shared lines every adapter must answer:
-where `industry-millwright` is not on PATH, or `MW_FACTORY_LOGIN` is unset, or
-the read fails, the sweep prints no `merges` line at all rather than a zero a
-pass could mistake for a free line. A pass that must decide reads
-`factory merges`, which fails its verb instead of saying nothing. The rule
-that uses them is SKILL.md's "Stop feeding when the line waits on merges";
-`waiting` there compares against `queued` above, which is this adapter's
-startable count, and over MCP against `inLine` (see the MCP note: check what
-is in line before taking it). `queued 0` is not a blocked line: there is no
-queue to clear, so the waits on merges give no reason to hold, and `industry
-status` says so by naming no `merges` reason for it.
-
-`factory overlap` reads every backticked path, Out of scope included, and a
-directory matches everything: read the hits against the deliverables' paths.
-A mention does not block a ready; a real shared file does. It compares against
+`factory overlap` reads the body's `[paths: ...]` lists when it has one, and
+every backticked path, Out of scope included, when it has none. A directory
+matches everything under it: read the hits against the deliverables' paths. A
+mention does not block a ready; a real shared file does. It compares against
 issues already ready, so ready them in order and overlap the next one.
 
-`factory overlap` runs `industry-millwright`, which an industry release
-installs; in a session of your own, `cargo install --path crates/millwright`
+The workshop's queue holds by the same reading on every sync: an issue whose
+paths meet a running or planned issue's, or one it put first, gets no
+`tehas:next`, and the chat says why. That is industry's overlap hold. It
+orders and does not gate: until the factory starts only what industry marks,
+a held issue can still start without `tehas:next`, so keep the factory's
+`TEHAS_OVERLAP_HOLD` on.
+
+Every verb runs `industry-millwright factory`, which holds the adapter;
+`scripts/factory` loads the settings and hands over. An industry release
+installs it; in a session of your own, `cargo install --path crates/millwright`
 from tehas-industry puts it on PATH. It reads GitHub as `gh` is logged in.
 
 ### Over MCP
@@ -112,7 +108,7 @@ when the server refuses a request.
 | --- | --- |
 | `status` | `factory_status` as short lines (health, its text, pause, limit, queue, a line a cycle and a planning session, demand, platform), at most 10 lines a list and 200 characters a line; when `/mcp` refuses, the health page after a `source` line, as below |
 | `status --json` | `factory_status` whole, as JSON, for a field the lines leave out; over SSH, `tehas status --json` |
-| `status --sweep` | `factory_status` and `factory_issues` for the stage `stopped`, and `factory_sessions` for each stop's newest work run, for the word `refused`; when `/mcp` refuses, the health page, as below. With `MW_GATE`, the factory's hold note from `ssh $MW_GATE factory hold <project>` as a `held` line, asked first, so a factory a person stopped is held, not down |
+| `status --sweep` | `factory_status` for health, free, waiting and queued; the stops from GitHub, the same search as over SSH, not the factory's ticket lists; and `factory_sessions` for each stop's newest work run, for the word `refused` (`industry-mcp refused`). When `/mcp` refuses, the health page, as below, and the stops still from GitHub. With `MW_GATE`, the factory's hold note from `ssh $MW_GATE factory hold <project>` as a `held` line, asked first, so a factory a person stopped is held, not down |
 | `history [issue]` | `factory_sessions`, filtered by `issue` for one issue, with the keys of `tehas history --json` where they differ (`pr`, `step`) |
 | `follow` | `factory_events`, polled; exits 69 until tehas has the tool |
 | `decisions [n]` | `factory_decisions` with `limit` n (15 unset, at most 200), as JSON; exits 69 on a tehas that does not serve it yet |
@@ -125,7 +121,7 @@ when the server refuses a request.
 | `stuck` | unchanged: `industry-millwright` reads only GitHub |
 | `stale` | unchanged: `industry-millwright` reads only GitHub |
 | `merges` | unchanged: `industry-millwright` reads only GitHub, so it answers in the chat where a factory file read would exit 69 |
-| `titles` | reads `tehas api` through industry's gate, `ssh $MW_GATE factory api <project>`, with no tool on the server; without an answer it writes no title, exit 3. A `differs` line is evidence only where the factory does not keep its own prefixes; where it does, the poll mends it. While a pull request that changes the title rule is open, read and write no title |
+| `titles` | reads `tehas api` through industry's gate, `ssh $MW_GATE factory api <project>`, with no tool on the server; without an answer, or with one of another repository, it writes no title, exit 3. While a pull request that changes the title rule is open, read and write no title |
 
 The server does not say how many slots are free. The sweep's `free` is 0
 while the factory is paused, stale or without a usable limit, or while a
@@ -145,15 +141,15 @@ from the proxy in front of it, `industry-mcp` exits 77, not 1. `status` and
 same origin, asked with no key, and print from it after a first line
 `source health-page (mcp refused: <status>)`. The page has the health, the
 queue, the cycles, the demand, the limit and the pause, so the sweep's
-`health`, `free`, `waiting` and `queued` lines are there; it names no stopped
-issues, so there are no `stopped` lines. They exit 77 only when the page does
+`health`, `free`, `waiting` and `queued` lines are there; the `stopped`
+lines come from GitHub either way. They exit 77 only when the page does
 not answer either. A 401 or 502 from `/mcp` while `/health` answers 200 is a
 broken read path, not a factory that is down: read `/health` and GitHub, and
 say in the report what was not read.
 
 `disk` sends `disk-probe.sh`, and `clean` runs `tehasbot clean`, as the
 factory's user. Neither is in the factory API yet: both are marked GAP in
-`factory.sh`, for tehas to take over with a verb of its own. The gate has no
+the adapter's code, for tehas to take over with a verb of its own. The gate has no
 way to run anything else on the machine.
 
 #### Still read over SSH
@@ -174,7 +170,7 @@ out its `held` and `disk` lines.
 
 The SSH way in (`MW_REACH` unset) stays for a person's own session, where the
 factory's user is the only account on hand. Its reads of the factory's files
-are marked GAP in `factory.sh`.
+are marked GAP in the adapter's code.
 
 The key: `industry workshop create` points each factory's `MW_MCP_KEY_FILE` at
 industry's secret `INDUSTRY_MCP_KEY_<FACTORY>`, the key `industry init`
@@ -429,6 +425,14 @@ none:
 - no prefix otherwise. That is what ok to merge looks like, and a person
   clearing the label clears the prefix.
 
+A pull request that would be `HALT: ` has no prefix when it is proven fine to
+merge, though the label stays: GitHub calls it clean (no draft, mergeable,
+merge state `clean`), and the last review the factory's login left on it (the
+comment with the `pi-rukas:lens-residuals` marker) came at or after the head
+commit and lists no finding above `MEDIUM`. A severity not known blocks, and
+so does a full page of 100 comments, which may hide a later review. A read
+that fails here is a `left` line and the title stays.
+
 `HALT: ` was `STUCK: ` before; an old `STUCK: ` is taken off like the others.
 
 It holds only for the factory's own pull requests: head `feature/issue-<n>-*`,
@@ -436,13 +440,11 @@ author `MW_FACTORY_LOGIN`, closing issue `<n>`. A person's is never touched.
 A cycle's pull request that does not close the issue its branch names is a
 `left` line: its state is not known, so its title stays.
 
-A factory whose `tehas api` lists the feature `pr-title` keeps the prefixes
-itself. `factory titles` then writes nothing and only says where a title
-differs (`differs`), which a poll will mend. Such a factory also takes `HALT: `
-off a pull request it has proven fine to merge, on more than the labels show,
-so a title with no prefix is never a `differs` line. Without the feature the verb keeps
-them by the same rule, so the two never fight over a title. When the features
-cannot be read it writes nothing.
+Industry writes the prefixes on every factory it hosts. A factory whose
+`tehas api` lists the feature `pr-title` writes them too, by the same rule and
+the same proof, so the two agree; the factory's copy goes in a later tehas
+release. When `tehas api` cannot be read, or is of another repository, the verb
+writes nothing.
 
 The verb writes through REST, `PATCH repos/<repo>/pulls/<n>`, not `gh pr edit`,
 which asks a GraphQL question a bot's token may not answer (#120). It writes
@@ -455,12 +457,9 @@ come into it.
 The prefix follows the state only as often as the verb runs, once a pass. A
 cycle that starts on a `HALT: ` pull request keeps that title until the next
 pass, or the next poll of a factory with the feature. Read the state from
-`factory stuck`, which goes by the labels and not by the title, and from
-`factory merges`, which counts the same states for the queue and never looks
-at a title either. A title with no prefix is not a pull request that is merged:
-the merged list of the same read says that, and where GitHub gives no
-`mergedAt` to read for one of them, `factory merges` counts it neither as a
-merge nor as a row for the owner.
+`factory stuck`, which goes by the labels and not by the title. A title with
+no prefix is not a pull request that is merged: `gh pr view <n> --json
+state,mergedAt` says that.
 
 ## Taking over a finished cycle
 

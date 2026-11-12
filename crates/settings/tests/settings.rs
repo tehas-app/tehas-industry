@@ -2,17 +2,18 @@
 //! problem, and every problem is listed.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use decision::Priority;
 use settings::{
-    Backend, FactoryMachine, FleetIndustry, GithubApp, Instance, Settings, Source,
-    concurrency_in_env, credentials_in_models, credentials_in_settings, env_is_readable, env_value,
-    instance_in_env, is_name, is_platform, is_tag, is_user, load, model_key_env, secrets_in_env,
-    secrets_in_models,
+    Backend, FactoryMachine, FleetIndustry, Instance, Settings, Source, concurrency_in_env,
+    credentials_in_models, credentials_in_settings, env_is_readable, env_value, instance_in_env,
+    is_name, is_platform, is_tag, is_user, load, model_key_env, secrets_in_env, secrets_in_models,
 };
 
 const INDUSTRY: &str = r#"
+[github]
+app_id = 1
+
 [backend]
 kind = "incus"
 user = "tehas"
@@ -44,18 +45,11 @@ PI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=small-model\n# T
 const MODELS: &str = r#"{"providers":{"local":{"baseUrl":"https://models.example/main/v1","apiKey":"$TEHAS_MODEL_KEY_MAIN"}}}"#;
 
 /// A repository in a directory of its own, removed when dropped.
-struct Repo(PathBuf);
+struct Repo(testing::TestDir);
 
 impl Repo {
     fn new() -> Repo {
-        static N: AtomicU32 = AtomicU32::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "industry-settings-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = testing::TestDir::new("industry-settings");
         let r = Repo(dir);
         r.write("industry.toml", INDUSTRY);
         r
@@ -85,12 +79,6 @@ impl Repo {
 
     fn path(&self) -> &Path {
         &self.0
-    }
-}
-
-impl Drop for Repo {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -289,7 +277,6 @@ fn the_instance_is_read_from_instance_env() {
             labellers: vec!["alice".to_owned(), "bob".to_owned()],
             provider: "local".to_owned(),
             model: "small-model".to_owned(),
-            app: None,
         }
     );
     let e = instance_in_env(
@@ -303,62 +290,6 @@ fn the_instance_is_read_from_instance_env() {
         "every problem, each value goes on a command line: {e:#?}"
     );
     assert!(e.iter().any(|p| p.contains("b;rm")), "{e:#?}");
-}
-
-#[test]
-fn a_github_app_is_read_from_instance_env() {
-    let app = "TEHAS_GITHUB_APP_ID=5452597\nTEHAS_GITHUB_APP_INSTALLATION=174742089\n\
-               TEHAS_BOT_LOGIN=tehas-app-bot[bot]\n";
-    assert_eq!(
-        instance_in_env(&format!("{ENV}{app}")).unwrap().app,
-        Some(GithubApp {
-            id: 5452597,
-            installation: 174742089,
-            login: "tehas-app-bot[bot]".to_owned(),
-        })
-    );
-    assert!(secrets_in_env(app).is_empty(), "no app setting is a secret");
-}
-
-#[test]
-fn a_github_app_is_all_three_settings_or_none() {
-    for (env, says) in [
-        ("TEHAS_GITHUB_APP_ID=1\n", "all three or none"),
-        (
-            "TEHAS_GITHUB_APP_ID=1\nTEHAS_GITHUB_APP_INSTALLATION=2\n",
-            "all three or none",
-        ),
-        ("TEHAS_BOT_LOGIN=x[bot]\n", "all three or none"),
-        (
-            "TEHAS_GITHUB_APP_ID=0\nTEHAS_GITHUB_APP_INSTALLATION=2\nTEHAS_BOT_LOGIN=x[bot]\n",
-            "TEHAS_GITHUB_APP_ID",
-        ),
-        (
-            "TEHAS_GITHUB_APP_ID=1\nTEHAS_GITHUB_APP_INSTALLATION=two\nTEHAS_BOT_LOGIN=x[bot]\n",
-            "TEHAS_GITHUB_APP_INSTALLATION",
-        ),
-        (
-            "TEHAS_GITHUB_APP_ID=1\nTEHAS_GITHUB_APP_INSTALLATION=2\nTEHAS_BOT_LOGIN=x\n",
-            "<slug>[bot]",
-        ),
-        (
-            "TEHAS_GITHUB_APP_ID=1\nTEHAS_GITHUB_APP_INSTALLATION=2\nTEHAS_BOT_LOGIN=\"a;b[bot]\"\n",
-            "<slug>[bot]",
-        ),
-    ] {
-        let e = instance_in_env(&format!("{ENV}{env}")).unwrap_err();
-        assert!(e.iter().any(|p| p.contains(says)), "{env:?}: {e:#?}");
-    }
-    let repo = Repo::new();
-    repo.factory("acme-web");
-    repo.write(
-        "factories/acme-web/instance.env",
-        &format!("{ENV}TEHAS_GITHUB_APP_ID=1\n"),
-    );
-    refused(
-        &repo,
-        "factories/acme-web/instance.env: TEHAS_GITHUB_APP_ID",
-    );
 }
 
 #[test]
@@ -454,6 +385,21 @@ fn factory_toml_values() {
             "unknown field",
         ),
         ("tag = \"v0.8.0\"\n", "", "missing field `tag`"),
+        (
+            "priority = \"high\"",
+            "priority = \"high\"\nwip = 0",
+            "wip 0 is not 1 to 100",
+        ),
+        (
+            "priority = \"high\"",
+            "priority = \"high\"\nwip = 101",
+            "wip 101 is not 1 to 100",
+        ),
+        (
+            "priority = \"high\"",
+            "priority = \"high\"\nwip = -1",
+            "wip",
+        ),
     ];
     for (from, to, says) in cases {
         let repo = Repo::new();
@@ -464,6 +410,24 @@ fn factory_toml_values() {
         );
         refused(&repo, says);
     }
+}
+
+#[test]
+fn a_factory_may_set_a_wip() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &FACTORY.replacen("priority = \"high\"", "priority = \"high\"\nwip = 4", 1),
+    );
+    let s = repo.load().unwrap();
+    assert_eq!(s.factories["acme-web"].wip, Some(4));
+    repo.write("factories/acme-web/factory.toml", FACTORY);
+    assert_eq!(
+        repo.load().unwrap().factories["acme-web"].wip,
+        None,
+        "no cap by default"
+    );
 }
 
 #[test]
@@ -1328,7 +1292,7 @@ fn names_and_tags() {
 
 // --- The front proxy's settings ----------------------------------------------
 
-const FRONT: &str = "\n[front]\ndomain = \"example.org\"\nlisten = \"127.0.0.1:8400\"\nclient_id = \"Ov23liExample\"\n";
+const FRONT: &str = "\n[front]\ndomain = \"example.org\"\nlisten = \"127.0.0.1:8400\"\n";
 const FRONT_ENV: &str = "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"alice\"\n\
 PI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=small-model\n\
 TEHAS_DOMAIN=acme-web.example.org\nTEHAS_HOST_ADDR=0.0.0.0\n";
@@ -1370,7 +1334,6 @@ fn good_front_settings() {
     let f = settings::front(repo.path()).unwrap();
     assert_eq!(f.domain, "example.org");
     assert_eq!(f.listen, "127.0.0.1:8400".parse().unwrap());
-    assert_eq!(f.client_id, "Ov23liExample");
     assert_eq!(
         f.factories["acme-web"],
         settings::Exposed {
@@ -1398,25 +1361,14 @@ fn a_malformed_front_section_stops_every_command() {
     let repo = Repo::new();
     repo.write(
         "industry.toml",
-        &format!(
-            "{INDUSTRY}\n[front]\ndomain = \"Example\"\nlisten = \"localhost\"\nclient_id = \"a b\"\n"
-        ),
+        &format!("{INDUSTRY}\n[front]\ndomain = \"Example\"\nlisten = \"localhost\"\n"),
     );
     refused(&repo, "front domain \"Example\" is not a domain");
     refused(
         &repo,
         "front listen \"localhost\" is not an address and port",
     );
-    refused(
-        &repo,
-        "front client_id \"a b\" is not an OAuth app's client id",
-    );
 
-    repo.write(
-        "industry.toml",
-        &format!("{INDUSTRY}\n[front]\ndomain = \"example.org\"\nlisten = \"127.0.0.1:1\"\n"),
-    );
-    refused(&repo, "client_id");
     repo.write(
         "industry.toml",
         &format!("{INDUSTRY}{FRONT}client_secret = \"x\"\n"),
@@ -1701,9 +1653,9 @@ fn gateway_key_names() {
 
 // --- Millwright ----------------------------------------------------------------
 
-const MILLWRIGHT: &str = "\n[millwright]\nlogin = \"acme-millwright\"\nmodel = \"small-model\"\npool = \"main\"\ntickets = \"/srv/industry/archive/tickets.db\"\nfactories = [\"acme-web\"]\n";
+const MILLWRIGHT: &str = "\n[millwright]\nmodel = \"small-model\"\npool = \"main\"\ntickets = \"/srv/industry/archive/tickets.db\"\nfactories = [\"acme-web\"]\n";
 const MILLWRIGHT_ENV: &str = "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"alice bob\"\n\
-PI_ENSEMBLE_SUBAGENT_PROVIDER=fleet\nPI_ENSEMBLE_SUBAGENT_MODEL=small-model\nTEHAS_MILLWRIGHT_LOGIN=acme-millwright\n";
+PI_ENSEMBLE_SUBAGENT_PROVIDER=fleet\nPI_ENSEMBLE_SUBAGENT_MODEL=small-model\n";
 const MODELS_WITH_IDS: &str = r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"small-model"}]}}}"#;
 
 fn millwright_repo() -> Repo {
@@ -1721,10 +1673,7 @@ fn millwright_repo() -> Repo {
 fn good_millwright_settings() {
     let s = millwright_repo().load().unwrap();
     let b = s.millwright.unwrap();
-    assert_eq!(
-        (b.login.as_str(), b.model.as_str(), b.pool.as_str()),
-        ("acme-millwright", "small-model", "main")
-    );
+    assert_eq!((b.model.as_str(), b.pool.as_str()), ("small-model", "main"));
     let d = &b.factories["acme-web"];
     assert_eq!(d.repo, "acme/web");
     assert_eq!(d.control, 1);
@@ -1772,44 +1721,8 @@ fn the_old_fixer_names_are_refused() {
 }
 
 #[test]
-fn millwright_must_be_the_factory_s_millwright_and_not_a_person() {
-    let repo = millwright_repo();
-    repo.write(
-        "factories/acme-web/instance.env",
-        &MILLWRIGHT_ENV.replace("TEHAS_MILLWRIGHT_LOGIN=acme-millwright\n", ""),
-    );
-    refused(
-        &repo,
-        "TEHAS_MILLWRIGHT_LOGIN is not set; set it to millwright's login",
-    );
-    repo.write(
-        "factories/acme-web/instance.env",
-        &MILLWRIGHT_ENV.replace(
-            "MILLWRIGHT_LOGIN=acme-millwright",
-            "MILLWRIGHT_LOGIN=someone",
-        ),
-    );
-    refused(&repo, "TEHAS_MILLWRIGHT_LOGIN is \"someone\"");
-    repo.write(
-        "factories/acme-web/instance.env",
-        &MILLWRIGHT_ENV.replace("alice bob", "alice acme-millwright"),
-    );
-    refused(&repo, "never as a person");
-    repo.write(
-        "factories/acme-web/instance.env",
-        &MILLWRIGHT_ENV.replace("TEHAS_ALLOWED_LABELERS=\"alice bob\"\n", ""),
-    );
-    refused(&repo, "TEHAS_ALLOWED_LABELERS is empty");
-}
-
-#[test]
 fn millwright_s_settings_are_checked() {
     let cases = [
-        (
-            "login = \"acme-millwright\"",
-            "login = \"-bad\"",
-            "is not a GitHub login",
-        ),
         (
             "model = \"small-model\"",
             "model = \"other\"",
@@ -1941,9 +1854,9 @@ fn example_with_servers(text: &str) -> String {
 // --- Workshop ----------------------------------------------------------------
 
 const WORKSHOP: &str = "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\npass_minutes = 10\n\
-app_id = 123456\ninstallation = 7890123\nlogin = \"acme-millwright[bot]\"\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n";
+model = \"qwen3.8-flash-next\"\npool = \"main\"\n";
 const WORKSHOP_MODELS: &str = r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"qwen3.8-flash-next","contextWindow":262144}]}}}"#;
-const WORKSHOP_ENV_MORE: &str = "TEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\n";
+const WORKSHOP_ENV_MORE: &str = "";
 
 /// A repository with a gateway, `[workshop]` for acme-web, and acme-web ready
 /// for it.
@@ -1991,14 +1904,14 @@ fn workshop_loads() {
             pass_minutes: 10,
             shift_hours: 8,
             shift_context_tokens: 56000,
-            app_id: 123456,
-            installation: 7890123,
-            login: "acme-millwright[bot]".to_owned(),
             model: "qwen3.8-flash-next".to_owned(),
             pool: "main".to_owned(),
+            vision_model: None,
             url: None,
+            host_label: None,
             tickets: settings::Tickets::Labels,
             wizard: false,
+            terminal_chat: false,
             senders: Default::default(),
         })
     );
@@ -2007,42 +1920,6 @@ fn workshop_loads() {
 #[test]
 fn workshop_loads_with_no_notes() {
     assert!(workshop_repo().load().unwrap().notes.is_empty());
-}
-
-#[test]
-fn foreman_is_read_as_workshop_with_a_note() {
-    let repo = workshop_repo();
-    rewrite_industry(&repo, "\n[workshop]\n", "\n[foreman]\n");
-    let s = repo.load().unwrap();
-    assert_eq!(s.workshop, workshop_repo().load().unwrap().workshop);
-    assert_eq!(s.notes.len(), 1, "{:?}", s.notes);
-    assert!(
-        s.notes[0].contains("[foreman] is now [workshop]")
-            && s.notes[0].contains("docs/plans/2026-11-07-workshop-rename.md"),
-        "{:?}",
-        s.notes
-    );
-}
-
-#[test]
-fn foreman_senders_are_read_as_workshop_senders() {
-    let repo = workshop_repo();
-    rewrite_industry(&repo, "\n[workshop]\n", "\n[foreman]\n");
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write(
-        "industry.toml",
-        &format!("{text}\n[foreman.senders.work-session]\nfactories = [\"acme-web\"]\n"),
-    );
-    let senders = repo.load().unwrap().workshop.unwrap().senders;
-    assert!(senders.contains_key("work-session"), "{senders:?}");
-}
-
-#[test]
-fn a_malformed_foreman_is_refused_as_workshop_is() {
-    let repo = workshop_repo();
-    rewrite_industry(&repo, "\n[workshop]\n", "\n[foreman]\n");
-    rewrite_industry(&repo, "pass_minutes = 10\n", "pass_minutes = 0\n");
-    refused(&repo, "workshop pass_minutes 0 is not 1 to");
 }
 
 #[test]
@@ -2133,27 +2010,6 @@ fn a_malformed_sender_is_refused() {
 }
 
 #[test]
-fn foreman_and_workshop_together_are_refused() {
-    let repo = workshop_repo();
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write(
-        "industry.toml",
-        &format!("{text}{}", WORKSHOP.replace("[workshop]", "[foreman]")),
-    );
-    refused(&repo, "both [workshop] and [foreman]");
-}
-
-#[test]
-fn foreman_and_workshop_together_are_refused_whatever_foreman_holds() {
-    for table in ["\n[foreman]\n", "\n[foreman]\nnot_a_key = 1\n"] {
-        let repo = workshop_repo();
-        let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-        repo.write("industry.toml", &format!("{text}{table}"));
-        refused(&repo, "both [workshop] and [foreman]");
-    }
-}
-
-#[test]
 fn chat_beside_workshop_is_refused_as_chat() {
     let repo = workshop_repo();
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
@@ -2197,6 +2053,115 @@ fn workshop_url_refuses_what_is_no_origin_or_not_the_industry_name() {
         );
         refused(&repo, "industry.toml: workshop url");
     }
+}
+
+#[test]
+fn workshop_terminal_chat_is_off_unless_turned_on() {
+    let chat = workshop_repo().load().unwrap().workshop.unwrap();
+    assert!(!chat.terminal_chat);
+    let repo = workshop_repo();
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\nterminal_chat = true\n",
+    );
+    assert!(repo.load().unwrap().workshop.unwrap().terminal_chat);
+}
+
+/// `workshop_repo` with `[workshop] url` and `host_label` set.
+fn host_label_repo(url: &str, label: &str) -> Repo {
+    let repo = workshop_repo();
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        &format!("pass_minutes = 10\nurl = \"{url}\"\nhost_label = \"{label}\"\n"),
+    );
+    repo
+}
+
+#[test]
+fn workshop_host_label_is_unset_unless_given() {
+    let chat = workshop_repo().load().unwrap().workshop.unwrap();
+    assert_eq!(chat.host_label, None);
+    for url in [
+        "http://industry.tehas",
+        "http://industry.tehas:8490",
+        "https://industry.example.org",
+    ] {
+        let chat = host_label_repo(url, "-host")
+            .load()
+            .unwrap()
+            .workshop
+            .unwrap();
+        assert_eq!(chat.host_label.as_deref(), Some("-host"), "{url}");
+    }
+}
+
+#[test]
+fn workshop_host_label_refuses_what_is_no_label_end() {
+    for bad in ["host", "-", "--", "-Host", "-host-", "-ho.st", "-ho_st", ""] {
+        let repo = host_label_repo("http://industry.tehas", bad);
+        refused(&repo, "is not a label's end");
+    }
+}
+
+#[test]
+fn workshop_host_label_needs_the_url() {
+    let repo = workshop_repo();
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\nhost_label = \"-host\"\n",
+    );
+    refused(&repo, "needs workshop url");
+}
+
+#[test]
+fn workshop_host_label_refuses_http_under_a_suffix_of_more_than_one_label() {
+    // A preview there could set a cookie for the whole suffix, which the
+    // host site would be sent: checked in a browser while writing the spec.
+    for url in [
+        "http://industry.example.org",
+        "http://industry.tehas.lan:8490",
+    ] {
+        let repo = host_label_repo(url, "-host");
+        refused(&repo, "use https, or a suffix of one label");
+    }
+}
+
+#[test]
+fn workshop_host_label_refuses_a_host_site_that_is_a_factory_s_name() {
+    let repo = host_label_repo("http://industry.tehas", "-host");
+    repo.factory("acme-web-host");
+    refused(
+        &repo,
+        "\"acme-web-host\", the host site of \"acme-web\", is a factory's name",
+    );
+    let repo = host_label_repo("http://industry.tehas", &format!("-{}", "x".repeat(60)));
+    refused(&repo, "is not a DNS label of at most 63");
+}
+
+#[test]
+fn host_sites_are_apart_on_https_or_under_one_label() {
+    for (url, apart) in [
+        ("https://industry.example.org", true),
+        ("https://industry.tehas", true),
+        ("http://industry.tehas", true),
+        ("http://industry.tehas:8490", true),
+        ("http://industry.example.org", false),
+        ("http://industry", false),
+        ("http://chat.tehas", false),
+    ] {
+        assert_eq!(settings::host_sites_apart(url), apart, "{url}");
+    }
+    assert_eq!(
+        settings::host_origin("http://industry.tehas:8490", "acme-web", "-host").as_deref(),
+        Some("http://acme-web-host.tehas:8490")
+    );
+    assert_eq!(
+        settings::host_origin("http://chat.tehas", "acme-web", "-host"),
+        None
+    );
 }
 
 #[test]
@@ -2387,6 +2352,52 @@ fn workshop_keys_are_still_exact() {
     refused(&repo, "shift_min_minutes");
 }
 
+/// models.json with a model that sees images beside the workshop's.
+const VISION_MODELS: &str = r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"qwen3.8-flash-next","contextWindow":262144},{"id":"seer","input":["text","image"]},{"id":"blind","input":["text"]}]}}}"#;
+
+#[test]
+fn a_vision_model_must_see_images() {
+    let repo = workshop_repo();
+    repo.write("models.json", VISION_MODELS);
+    rewrite_industry(
+        &repo,
+        "pool = \"main\"",
+        "pool = \"main\"\nvision_model = \"seer\"",
+    );
+    let w = repo.load().unwrap().workshop.unwrap();
+    assert_eq!(w.vision_model.as_deref(), Some("seer"));
+
+    rewrite_industry(&repo, "vision_model = \"seer\"", "vision_model = \"blind\"");
+    let problems = repo.load().unwrap_err();
+    assert_eq!(
+        problems,
+        vec!["industry.toml: workshop vision_model \"blind\" has no \"image\" in its input in models.json".to_owned()]
+    );
+
+    rewrite_industry(&repo, "vision_model = \"blind\"", "vision_model = \"gone\"");
+    let problems = repo.load().unwrap_err();
+    assert_eq!(
+        problems,
+        vec![
+            "industry.toml: workshop vision_model \"gone\" is not a model in models.json"
+                .to_owned()
+        ]
+    );
+}
+
+#[test]
+fn a_vision_model_is_optional() {
+    assert_eq!(
+        workshop_repo()
+            .load()
+            .unwrap()
+            .workshop
+            .unwrap()
+            .vision_model,
+        None
+    );
+}
+
 #[test]
 fn workshop_problems_are_all_listed() {
     let repo = workshop_repo();
@@ -2426,17 +2437,6 @@ fn workshop_s_other_settings_are_checked() {
             "pass_minutes = 121",
             "workshop pass_minutes 121",
         ),
-        ("app_id = 123456", "app_id = 0", "workshop app_id"),
-        (
-            "installation = 7890123",
-            "installation = 0",
-            "workshop installation",
-        ),
-        (
-            "login = \"acme-millwright[bot]\"",
-            "login = \"acme-millwright\"",
-            "is not an app's login",
-        ),
         (
             "factories = [\"acme-web\"]",
             "factories = []",
@@ -2471,23 +2471,6 @@ fn workshop_needs_the_gateway() {
     );
     repo.write("factories/acme-web/millwright.env", "MW_ADAPTER=tehas\n");
     refused(&repo, "[workshop] needs a [gateway]");
-}
-
-#[test]
-fn workshop_factory_needs_the_login() {
-    let repo = workshop_repo();
-    repo.write(
-        "factories/acme-web/instance.env",
-        &format!("{ENV}TEHAS_MILLWRIGHT_LOGIN=someone\n"),
-    );
-    let problems = repo.load().unwrap_err();
-    assert_eq!(problems.len(), 1, "{problems:#?}");
-    assert!(
-        problems
-            .iter()
-            .any(|p| p.contains("TEHAS_MILLWRIGHT_LOGIN is \"someone\"")),
-        "{problems:#?}"
-    );
 }
 
 #[test]
@@ -2965,7 +2948,6 @@ dashboard = "https://acme.example.org"
 mcp_url = "https://acme.example.org/mcp"
 "#;
 const CONCIERGE_ENV_MORE: &str = "TEHAS_DOMAIN=acme-web.example.org\n";
-const CONCIERGE_APP: &str = "app_id = 123456\ninstallation = 7890123\nlogin = \"acme-concierge[bot]\"\n\n[concierge.factory.acme-web]";
 
 /// A repository with a gateway and `[concierge]` for acme-web, which is in
 /// factories/, and acme-site, which is not.
@@ -2981,10 +2963,6 @@ fn concierge_repo() -> Repo {
         &format!("{ENV}{CONCIERGE_ENV_MORE}"),
     );
     repo
-}
-
-fn with_concierge_app(repo: &Repo) {
-    rewrite_industry(repo, "\n[concierge.factory.acme-web]", CONCIERGE_APP);
 }
 
 fn concierge_env(repo: &Repo, more: &str) {
@@ -3014,7 +2992,6 @@ fn the_examples_commented_concierge_loads() {
         ),
     );
     let c = repo.load().unwrap().concierge.unwrap();
-    assert!(c.app.is_some());
     assert_eq!(c.limits, settings::Limits::default());
     assert!(c.factories["acme-web"].managed && !c.factories["acme-site"].managed);
 }
@@ -3036,7 +3013,6 @@ fn concierge_loads_with_defaults() {
     assert_eq!(c.label, settings::CONCIERGE_LABEL_DEFAULT);
     assert_eq!(c.model, "qwen3.8-flash-next");
     assert_eq!(c.pool, "main");
-    assert_eq!(c.app, None);
     assert_eq!(c.limits, settings::Limits::default());
     assert_eq!(
         c.limits,
@@ -3056,7 +3032,6 @@ fn concierge_loads_with_defaults() {
 #[test]
 fn concierge_takes_what_it_is_given() {
     let repo = concierge_repo();
-    with_concierge_app(&repo);
     rewrite_industry(
         &repo,
         "address_header = \"cf-connecting-ip\"\n",
@@ -3070,14 +3045,6 @@ fn concierge_takes_what_it_is_given() {
     let c = repo.load().unwrap().concierge.unwrap();
     assert_eq!(c.address_header, "X-Real-IP");
     assert_eq!(c.label, "Ask us");
-    assert_eq!(
-        c.app,
-        Some(settings::ConciergeApp {
-            id: 123456,
-            installation: 7890123,
-            login: "acme-concierge[bot]".to_owned(),
-        })
-    );
     assert_eq!(
         c.limits,
         settings::Limits {
@@ -3391,117 +3358,17 @@ fn concierge_is_on_another_host_than_each_dashboard() {
 }
 
 #[test]
-fn concierge_app_is_all_three_or_none() {
-    const ID: &str = "app_id = 123456\n";
-    const INSTALLATION: &str = "installation = 7890123\n";
-    const LOGIN: &str = "login = \"acme-concierge[bot]\"\n";
-    for drop in [
-        &[ID][..],
-        &[INSTALLATION],
-        &[LOGIN],
-        &[ID, INSTALLATION],
-        &[ID, LOGIN],
-        &[INSTALLATION, LOGIN],
-    ] {
-        let repo = concierge_repo();
-        with_concierge_app(&repo);
-        for line in drop {
-            rewrite_industry(&repo, line, "");
-        }
-        let problems = repo.load().unwrap_err();
-        assert_eq!(problems.len(), 1, "{drop:?}: {problems:#?}");
-        assert!(problems[0].contains("all three or none"), "{problems:#?}");
-    }
-}
-
-#[test]
-fn concierge_app_values_are_checked() {
-    for (from, to, says) in [
-        ("app_id = 123456", "app_id = 0", "concierge app_id"),
-        (
-            "installation = 7890123",
-            "installation = 0",
-            "concierge installation",
-        ),
-        (
-            "login = \"acme-concierge[bot]\"",
-            "login = \"acme-concierge\"",
-            "concierge login",
-        ),
-        (
-            "login = \"acme-concierge[bot]\"",
-            "login = \"-x[bot]\"",
-            "concierge login",
-        ),
-    ] {
-        let repo = concierge_repo();
-        with_concierge_app(&repo);
-        rewrite_industry(&repo, from, to);
-        let problems = repo.load().unwrap_err();
-        assert_eq!(problems.len(), 1, "{to:?}: {problems:#?}");
-        assert!(problems[0].contains(says), "{problems:#?}");
-    }
-}
-
-#[test]
-fn concierge_login_is_an_outsider() {
-    // A label from the factory's own accounts starts work, so the login that
-    // files what a stranger wrote must be none of them. GitHub's logins do
-    // not care for case.
+fn concierge_outsider_check_gone() {
+    // The concierge acts as the industry's app, so no login of its own is
+    // compared with a factory's accounts.
     for line in [
-        "TEHAS_GITHUB_APP_ID=1\nTEHAS_GITHUB_APP_INSTALLATION=2\nTEHAS_BOT_LOGIN=acme-concierge[bot]\n",
-        "TEHAS_GITHUB_APP_ID=1\nTEHAS_GITHUB_APP_INSTALLATION=2\nTEHAS_BOT_LOGIN=Acme-Concierge[bot]\n",
-        "TEHAS_MILLWRIGHT_LOGIN=acme-concierge[bot]\n",
+        "TEHAS_BOT_LOGIN=acme-concierge[bot]\n",
         "TEHAS_MILLWRIGHT_LOGIN=acme-concierge\n",
-        "TEHAS_ALLOWED_LABELERS=\"alice acme-concierge\"\n",
-        "TEHAS_ALLOWED_LABELERS=\"alice ACME-concierge\"\n",
     ] {
         let repo = concierge_repo();
-        with_concierge_app(&repo);
         concierge_env(&repo, line);
-        let mut problems = repo.load().unwrap_err();
-        // A key list is refused for the factory itself, which the concierge
-        // then does not find.
-        problems.retain(|p| !p.contains("not in factories/"));
-        assert_eq!(problems.len(), 1, "{line:?}: {problems:#?}");
-        assert!(
-            problems[0].starts_with("factories/acme-web/instance.env:")
-                && problems[0].contains("acme-concierge"),
-            "{problems:#?}"
-        );
+        repo.load().unwrap();
     }
-    let repo = concierge_repo();
-    with_concierge_app(&repo);
-    concierge_env(&repo, "TEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\n");
-    repo.load().unwrap();
-}
-
-#[test]
-fn concierge_login_is_not_workshops_or_millwrights() {
-    let repo = concierge_repo();
-    with_concierge_app(&repo);
-    rewrite_industry(&repo, "acme-concierge[bot]", "acme-millwright[bot]");
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write(
-        "industry.toml",
-        &format!(
-            "{text}{}",
-            MILLWRIGHT
-                .replace("small-model", "qwen3.8-flash-next")
-                .replace("[\"acme-web\"]", "[\"acme-api\"]")
-        ),
-    );
-    repo.factory("acme-api");
-    repo.write(
-        "factories/acme-api/instance.env",
-        &MILLWRIGHT_ENV.replace("acme/web", "acme/api"),
-    );
-    let problems = repo.load().unwrap_err();
-    assert_eq!(problems.len(), 1, "{problems:#?}");
-    assert!(
-        problems[0].contains("concierge login") && problems[0].contains("millwright"),
-        "{problems:#?}"
-    );
 }
 
 #[test]
@@ -3627,7 +3494,6 @@ fn origins() {
 fn concierge_round_trips_as_json() {
     // `concierge create` writes this struct as the service's config.json.
     let repo = concierge_repo();
-    with_concierge_app(&repo);
     let c = repo.load().unwrap().concierge.unwrap();
     let text = serde_json::to_string(&c).unwrap();
     assert_eq!(
@@ -4060,8 +3926,8 @@ fn the_endpoints_are_listed_only_with_a_url_and_a_person() {
     );
     rewrite_industry(
         &repo,
-        "login = \"acme-millwright[bot]\"\n",
-        "login = \"acme-millwright[bot]\"\nurl = \"http://industry.tehas\"\n",
+        "model = \"qwen3.8-flash-next\"\n",
+        "model = \"qwen3.8-flash-next\"\nurl = \"http://industry.tehas\"\n",
     );
     let e = settings::endpoints(&repo.load().unwrap());
     assert_eq!(e.len(), 2, "each pool with a server: {e:?}");
@@ -4406,42 +4272,6 @@ fn a_factory_overrides_industry() {
     let s = repo.load().unwrap();
     assert_eq!(s.tickets("acme-web"), settings::Tickets::Labels);
     assert_eq!(s.tickets("acme-api"), settings::Tickets::Managed);
-}
-
-#[test]
-fn a_factory_foreman_table_is_read_as_workshop_with_a_note() {
-    let repo = workshop_repo();
-    repo.write(
-        "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[foreman]\ntickets = \"managed\"\nwizard = true\n"),
-    );
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write("industry.toml", &format!("{text}{WIZARD}"));
-    let s = repo.load().unwrap();
-    assert_eq!(s.tickets("acme-web"), settings::Tickets::Managed);
-    assert!(s.wizard("acme-web"));
-    assert!(
-        s.notes.iter().any(|n| n.contains(
-            "factories/acme-web/factory.toml: [foreman] is now [workshop]; rename it (docs/plans/2026-11-07-workshop-rename.md)"
-        )),
-        "{:?}",
-        s.notes
-    );
-}
-
-#[test]
-fn a_factory_with_foreman_and_workshop_tables_is_refused() {
-    let repo = workshop_repo();
-    repo.write(
-        "factories/acme-web/factory.toml",
-        &format!(
-            "{FACTORY}\n[workshop]\ntickets = \"managed\"\n[foreman]\ntickets = \"managed\"\n"
-        ),
-    );
-    refused(
-        &repo,
-        "factories/acme-web/factory.toml: both [workshop] and [foreman]",
-    );
 }
 
 #[test]
@@ -5621,4 +5451,343 @@ fn no_factory_may_be_called_engineer_beside_it() {
     let repo = Repo::new();
     repo.factory("engineer");
     assert!(repo.load().is_ok());
+}
+
+// --- One GitHub App: `[github]` ----------------------------------------------
+
+#[test]
+fn github_section_reads_app_id() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let s = repo.load().unwrap();
+    assert_eq!(s.github, Some(settings::Github { app_id: 1 }));
+    assert_eq!(settings::GITHUB_APP_KEY, "INDUSTRY_GITHUB_APP_KEY");
+    assert_eq!(settings::GITHUB_CLIENT_ID, "INDUSTRY_GITHUB_CLIENT_ID");
+    assert_eq!(
+        settings::GITHUB_CLIENT_SECRET,
+        "INDUSTRY_GITHUB_CLIENT_SECRET"
+    );
+    assert!(s.obsolete.is_empty() && s.notes.is_empty(), "{:?}", s.notes);
+
+    rewrite_industry(&repo, "app_id = 1", "app_id = 0");
+    refused(&repo, "github app_id 0 is not an ID");
+    rewrite_industry(&repo, "app_id = 0", "app_id = 1\nextra = 2");
+    refused(&repo, "unknown field");
+}
+
+#[test]
+fn settings_without_github_load_with_a_warning_and_the_app_id_is_asked_at_use() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    rewrite_industry(&repo, "[github]\napp_id = 1\n", "");
+    let s = repo.load().expect("a missing [github] is no load error");
+    assert_eq!(s.github, None);
+    let warn = "industry.toml has no [github]: add [github] app_id (industry github setup); falling back to INDUSTRY_GITHUB_APP_ID";
+    assert_eq!(
+        s.notes.iter().filter(|n| *n == warn).count(),
+        1,
+        "{:#?}",
+        s.notes
+    );
+    // The old secret stands in; with neither, the refusal names the setup.
+    assert_eq!(settings::app_id(&s, "INDUSTRY_GITHUB_APP_ID=77\n"), Ok(77));
+    // The wizard keeps the ID there until [github] is merged: the warning
+    // says what to add, not that the name is unused.
+    assert_eq!(
+        settings::obsolete(&s, "INDUSTRY_GITHUB_APP_ID=77\n"),
+        [
+            "INDUSTRY_GITHUB_APP_ID stands in until industry.toml has [github] app_id: add [github] app_id = 77 in a pull request"
+        ]
+    );
+    for none in [
+        "",
+        "INDUSTRY_GITHUB_APP_ID=0\n",
+        "INDUSTRY_GITHUB_APP_ID=x\n",
+    ] {
+        let e = settings::app_id(&s, none).unwrap_err();
+        assert!(e.contains("industry github setup"), "{e}");
+    }
+    // [github] wins over the secret.
+    let with = Repo::new();
+    assert_eq!(
+        settings::app_id(&with.load().unwrap(), "INDUSTRY_GITHUB_APP_ID=77\n"),
+        Ok(1)
+    );
+    // No factory, and nothing that acts as the app: nothing to say.
+    let bare = Repo::new();
+    rewrite_industry(&bare, "[github]\napp_id = 1\n", "");
+    assert!(bare.load().unwrap().notes.iter().all(|n| n != warn));
+}
+
+/// A deployed industry: the per-role apps' settings from before the one
+/// app, a factory's triple, `[foreman]` and the front's client id.
+#[test]
+fn old_fields_warn_and_load() {
+    let repo = workshop_repo();
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\napp_id = 123456\ninstallation = 7890123\nlogin = \"acme-millwright[bot]\"\n",
+    );
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!(
+            "{text}{}{}\n[front]\ndomain = \"example.org\"\nlisten = \"127.0.0.1:8400\"\nclient_id = \"Ov23liExample\"\n\
+             \n",
+            MILLWRIGHT.replace("[\"acme-web\"]", "[\"acme-api\"]").replace(
+                "[millwright]\n",
+                "[millwright]\nlogin = \"acme-millwright\"\n"
+            ),
+            CONCIERGE_WITH_APP,
+        ),
+    );
+    repo.write(
+        "models.json",
+        r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"small-model"},{"id":"qwen3.8-flash-next","contextWindow":262144}]}}}"#,
+    );
+    repo.factory("acme-api");
+    repo.write(
+        "factories/acme-api/instance.env",
+        &MILLWRIGHT_ENV.replace("acme/web", "acme/api"),
+    );
+    let triple = "TEHAS_GITHUB_APP_ID=1\nTEHAS_GITHUB_APP_INSTALLATION=2\n\
+                  TEHAS_BOT_LOGIN=acme-bot[bot]\nTEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\n";
+    for f in ["acme-web", "acme-api"] {
+        let env = std::fs::read_to_string(repo.path().join(format!("factories/{f}/instance.env")))
+            .unwrap();
+        repo.write(
+            &format!("factories/{f}/instance.env"),
+            &format!("{env}{triple}"),
+        );
+    }
+    repo.write(
+        "factories/acme-api/factory.toml",
+        &format!("{FACTORY}\n[foreman]\ntickets = \"managed\"\n"),
+    );
+    // acme-api is millwright's, not the workshop's; the concierge names acme-web.
+    let s = repo.load().unwrap_or_else(|p| panic!("{p:#?}"));
+    assert!(s.workshop.is_some() && s.millwright.is_some() && s.concierge.is_some());
+    assert_eq!(s.github, Some(settings::Github { app_id: 1 }));
+
+    let secrets = "INDUSTRY_GITHUB_APP_ID=1\nINDUSTRY_GITHUB_APP_INSTALLATION=2\n\
+                   INDUSTRY_WORKSHOP_APP_KEY=k\nINDUSTRY_WORKSHOP_CLIENT_ID=i\n\
+                   INDUSTRY_WORKSHOP_CLIENT_SECRET=s\nINDUSTRY_FOREMAN_APP_KEY=k\n\
+                   INDUSTRY_FOREMAN_CLIENT_ID=i\nINDUSTRY_CONCIERGE_APP_KEY=k\n\
+                   INDUSTRY_OAUTH_CLIENT_SECRET=s\nINDUSTRY_GATEWAY_KEY_X=ok\nINDUSTRY_GITHUB_APP_KEY=k\n\
+                   GH_CYCLE_TOKEN=ghp_x\n";
+    let lines = settings::obsolete(&s, secrets);
+    let names: Vec<&str> = lines
+        .iter()
+        .map(|l| {
+            l.strip_suffix(" is no longer used: industry acts as the app in [github]")
+                .unwrap()
+        })
+        .collect();
+    let mut expected = vec![
+        "[workshop] app_id",
+        "[workshop] installation",
+        "[workshop] login",
+        "[concierge] app_id",
+        "[concierge] installation",
+        "[concierge] login",
+        "[millwright] login",
+        "[front] client_id",
+        "[foreman]",
+        "TEHAS_GITHUB_APP_INSTALLATION",
+        "TEHAS_BOT_LOGIN",
+        "TEHAS_MILLWRIGHT_LOGIN",
+        "INDUSTRY_GITHUB_APP_ID",
+        "INDUSTRY_GITHUB_APP_INSTALLATION",
+        "INDUSTRY_WORKSHOP_APP_KEY",
+        "INDUSTRY_WORKSHOP_CLIENT_ID",
+        "INDUSTRY_WORKSHOP_CLIENT_SECRET",
+        "INDUSTRY_FOREMAN_APP_KEY",
+        "INDUSTRY_FOREMAN_CLIENT_ID",
+        "INDUSTRY_CONCIERGE_APP_KEY",
+        "INDUSTRY_OAUTH_CLIENT_SECRET",
+        "GH_CYCLE_TOKEN",
+    ];
+    let mut got = names.clone();
+    got.sort();
+    expected.sort();
+    assert_eq!(got, expected, "each name once: {lines:#?}");
+    // The load says the ones of industry.toml and instance.env itself.
+    assert!(
+        s.notes
+            .iter()
+            .any(|n| n
+                == "[workshop] app_id is no longer used: industry acts as the app in [github]"),
+        "{:?}",
+        s.notes
+    );
+}
+
+const CONCIERGE_WITH_APP: &str = r#"
+[concierge]
+listen = "0.0.0.0:8491"
+url = "https://concierge.example.org"
+address_header = "cf-connecting-ip"
+model = "qwen3.8-flash-next"
+pool = "main"
+app_id = 123456
+installation = 7890123
+login = "acme-concierge[bot]"
+
+[concierge.factory.acme-web]
+repo = "acme/web"
+dashboard = "https://acme-web.example.org"
+mcp_url = "https://acme.example.org/mcp"
+"#;
+
+#[test]
+fn millwright_token_refused() {
+    assert_eq!(
+        settings::refused_secrets("INDUSTRY_GATEWAY_KEY_X=a\n"),
+        Vec::<String>::new()
+    );
+    let one = settings::refused_secrets("INDUSTRY_MILLWRIGHT_TOKEN=t\n");
+    assert_eq!(one.len(), 1);
+    assert!(
+        one[0].contains("INDUSTRY_MILLWRIGHT_TOKEN is refused"),
+        "{one:?}"
+    );
+    let gh = settings::refused_secrets("GH_TOKEN=t\nINDUSTRY_MILLWRIGHT_TOKEN=t\n");
+    assert_eq!(gh.len(), 2, "{gh:?}");
+    assert!(
+        gh.iter().any(|l| l.contains("GH_TOKEN is refused")),
+        "{gh:?}"
+    );
+}
+
+#[test]
+fn app_key_prefers_new_name() {
+    let both = "INDUSTRY_WORKSHOP_APP_KEY=old\nINDUSTRY_GITHUB_APP_KEY=new\n";
+    assert_eq!(settings::app_key(both).unwrap(), "new");
+    let repo = Repo::new();
+    let s = repo.load().unwrap();
+    // The old name is left over: one warning to take it out.
+    assert_eq!(
+        settings::obsolete(&s, both),
+        ["INDUSTRY_WORKSHOP_APP_KEY is no longer used: industry acts as the app in [github]"]
+    );
+    let only_new = "INDUSTRY_GITHUB_APP_KEY=new\n";
+    assert_eq!(settings::app_key(only_new).unwrap(), "new");
+    assert!(settings::obsolete(&s, only_new).is_empty());
+
+    let old = "INDUSTRY_WORKSHOP_APP_KEY=old\n";
+    assert_eq!(settings::app_key(old).unwrap(), "old");
+    assert_eq!(settings::obsolete(&s, old).len(), 1);
+
+    let e = settings::app_key("INDUSTRY_GATEWAY_KEY_X=a\n").unwrap_err();
+    assert!(
+        e.contains("INDUSTRY_GITHUB_APP_KEY is not in industry's secrets"),
+        "{e}"
+    );
+}
+
+// --- [foreman] is still [workshop] ---------------------------------------------
+
+const FOREMAN_APP: &str = "app_id = 1\ninstallation = 2\nlogin = \"acme-millwright[bot]\"\n";
+
+#[test]
+fn foreman_is_read_as_workshop_with_a_note() {
+    let named = workshop_repo();
+    let repo = workshop_repo();
+    rewrite_industry(&repo, "\n[workshop]\n", "\n[foreman]\n");
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        &format!("pass_minutes = 10\n{FOREMAN_APP}"),
+    );
+    let s = repo.load().unwrap();
+    assert_eq!(s.workshop, named.load().unwrap().workshop);
+    assert!(s.workshop.is_some());
+    // One line for [foreman]; its app fields are ignored, each once.
+    let lines = settings::obsolete(&s, "");
+    assert_eq!(
+        lines.iter().filter(|l| l.starts_with("[foreman] ")).count(),
+        1,
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().any(|l| l.starts_with("[workshop] app_id ")),
+        "{lines:?}"
+    );
+    // A [foreman]-only industry without [github] loads, and says so.
+    rewrite_industry(&repo, "[github]\napp_id = 1\n", "");
+    let s = repo.load().unwrap();
+    assert!(
+        s.notes.iter().any(|n| n.contains("has no [github]")),
+        "{:#?}",
+        s.notes
+    );
+}
+
+#[test]
+fn foreman_senders_are_read_as_workshop_senders() {
+    let repo = workshop_repo();
+    rewrite_industry(&repo, "\n[workshop]\n", "\n[foreman]\n");
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!("{text}\n[foreman.senders.work-session]\nfactories = [\"acme-web\"]\n"),
+    );
+    let senders = repo.load().unwrap().workshop.unwrap().senders;
+    assert!(senders.contains_key("work-session"), "{senders:?}");
+}
+
+#[test]
+fn a_malformed_foreman_is_refused_as_workshop_is() {
+    let repo = workshop_repo();
+    rewrite_industry(&repo, "\n[workshop]\n", "\n[foreman]\n");
+    rewrite_industry(&repo, "pass_minutes = 10\n", "pass_minutes = 0\n");
+    refused(&repo, "workshop pass_minutes 0 is not 1 to");
+}
+
+#[test]
+fn foreman_and_workshop_together_are_refused() {
+    let repo = workshop_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!("{text}\n[foreman]\nnot_a_key = 1\n"),
+    );
+    refused(&repo, "both [workshop] and [foreman]");
+}
+
+#[test]
+fn a_factory_foreman_table_is_read_as_workshop_with_a_note() {
+    let repo = workshop_repo();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[foreman]\ntickets = \"managed\"\nwizard = true\n"),
+    );
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}{WIZARD}"));
+    let s = repo.load().unwrap();
+    assert_eq!(s.tickets("acme-web"), settings::Tickets::Managed);
+    assert!(s.wizard("acme-web"));
+    assert!(
+        settings::obsolete(&s, "")
+            .iter()
+            .any(|l| l.starts_with("[foreman] ")),
+        "{:?}",
+        s.notes
+    );
+}
+
+#[test]
+fn a_factory_with_foreman_and_workshop_tables_is_refused() {
+    let repo = workshop_repo();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!(
+            "{FACTORY}\n[workshop]\ntickets = \"managed\"\n[foreman]\ntickets = \"managed\"\n"
+        ),
+    );
+    refused(
+        &repo,
+        "factories/acme-web/factory.toml: both [workshop] and [foreman]",
+    );
 }

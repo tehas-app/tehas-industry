@@ -17,11 +17,12 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
 
-use queue::ticket::{self, Action, Step, Ticket};
+use queue::ticket::{self, Action, Step, Ticket, label};
 use queue::{State, View};
 use serde_json::{Value, json};
 
 use crate::github::{self, Gh};
+use crate::markdown::{self, Refs};
 use crate::store::{ChatKind, ChatRow, HistoryRow};
 
 /// The largest issue number a page is asked for: nine digits, which
@@ -315,25 +316,37 @@ fn without_markers(text: &str) -> String {
     out.trim().to_owned()
 }
 
-fn cut(text: &str, max: usize) -> String {
+/// `text` cut to `max` characters, and how many were left out. A cut text
+/// ends in an ellipsis.
+fn cut(text: &str, max: usize) -> (String, usize) {
     match text.char_indices().nth(max) {
-        Some((i, _)) => format!("{}…", &text[..i]),
-        None => text.to_owned(),
+        Some((i, _)) => (format!("{}…", &text[..i]), text[i..].chars().count()),
+        None => (text.to_owned(), 0),
     }
 }
 
-/// The ticket's logbook: the issue's own text and its comments on GitHub,
-/// oldest first, with who and when. A hold comment is said in plain words,
-/// as the page says every hold, without the label that releases it.
-pub fn logbook(issue: &Value) -> Vec<Value> {
+/// The id of a logbook entry: `opened` for the issue's own text, the
+/// comment's number on GitHub for a comment, or its place when GitHub gave
+/// no address. The number stays the same as comments come and go, where a
+/// place among the last 100 would not.
+fn entry_id(url: Option<&str>, place: usize) -> String {
+    url.and_then(|u| u.rsplit_once("#issuecomment-"))
+        .map(|(_, n)| n)
+        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        .map_or_else(|| format!("c{place}"), str::to_owned)
+}
+
+/// The ticket's logbook with every text whole, as [`logbook`] lists it.
+pub fn whole(issue: &Value) -> Vec<Value> {
     let mut out = vec![json!({
+        "id": "opened",
         "at": github::created(issue),
         "who": issue["author"]["login"].as_str().unwrap_or("someone"),
         "kind": "opened",
-        "text": cut(&without_markers(issue["body"].as_str().unwrap_or("")), LOGBOOK_TEXT_MAX),
+        "text": without_markers(issue["body"].as_str().unwrap_or("")),
         "url": issue["url"].as_str(),
     })];
-    for c in nodes(&issue["comments"]) {
+    for (place, c) in nodes(&issue["comments"]).enumerate() {
         let who = c["author"]["login"].as_str().unwrap_or("someone");
         let body = c["body"].as_str().unwrap_or("");
         let at = github::created(c);
@@ -346,14 +359,37 @@ pub fn logbook(issue: &Value) -> Vec<Value> {
             None => ("", without_markers(body)),
         };
         out.push(json!({
+            "id": entry_id(c["url"].as_str(), place + 1),
             "at": at,
             "who": who,
             "kind": kind,
-            "text": cut(&text, LOGBOOK_TEXT_MAX),
+            "text": text,
             "url": c["url"].as_str(),
         }));
     }
     out
+}
+
+/// One entry of the ticket's logbook by its id, its text whole.
+pub fn entry(issue: &Value, id: &str) -> Option<Value> {
+    whole(issue).into_iter().find(|e| e["id"] == id)
+}
+
+/// The ticket's logbook: the issue's own text and its comments on GitHub,
+/// oldest first, with who and when. A hold comment is said in plain words,
+/// as the page says every hold, without the label that releases it. A long
+/// text is cut, and `more` says how many characters were left out, so a
+/// reader never takes a cut text for a whole one.
+pub fn logbook(issue: &Value) -> Vec<Value> {
+    whole(issue)
+        .into_iter()
+        .map(|mut e| {
+            let (text, more) = cut(e["text"].as_str().unwrap_or(""), LOGBOOK_TEXT_MAX);
+            e["text"] = json!(text);
+            e["more"] = json!(more);
+            e
+        })
+        .collect()
 }
 
 /// One person's chat as the page draws it, oldest first: their own
@@ -387,6 +423,22 @@ pub fn thread(
                 "logged": r.logged,
                 "may_log": r.text != crate::assistant::NO_ANSWER,
             }),
+            // A file the person attached: its chip on the page, its text for
+            // the assistant. A row that does not read is left out.
+            ChatKind::File => match serde_json::from_str::<Value>(&r.text) {
+                Ok(f) if f["name"].is_string() => json!({
+                    "id": r.id,
+                    "at": r.at,
+                    "kind": "file",
+                    "who": r.login,
+                    "name": f["name"],
+                    "file_kind": f["kind"],
+                    "size": f["size"],
+                    "how": f["how"],
+                    "text": f["text"],
+                }),
+                _ => continue,
+            },
             // A row that does not read as a press or a change is no button.
             ChatKind::Propose => match serde_json::from_str::<Action>(&r.text) {
                 Ok(a) if proposable(&a) => json!({
@@ -531,10 +583,21 @@ pub fn view(p: &Page<'_>) -> Value {
         "waits": waits,
         "question": question,
         "actions": actions(p.now, p.managed, p.allowed, p.login),
-        "chat": proposals(thread(p.own, p.presses, p.history, p.login), p),
+        "chat": as_markdown(proposals(thread(p.own, p.presses, p.history, p.login), p), |r| r["kind"] == "assistant"),
         "assistant": { "on": p.assistant, "thinking": p.thinking },
-        "logbook": logbook(p.issue),
+        "logbook": as_markdown(logbook(p.issue), |e| e["text"] != ""),
     })
+}
+
+/// `rows` with the text of each that `shown` picks also as `html`, from the
+/// one Markdown renderer: the logbook as GitHub writes it, and the
+/// assistant's answers. `text` stays, since "Add to logbook" edits it.
+fn as_markdown(mut rows: Vec<Value>, shown: impl Fn(&Value) -> bool) -> Vec<Value> {
+    for row in rows.iter_mut().filter(|r| shown(r)) {
+        let html = markdown::render(row["text"].as_str().unwrap_or(""), Refs::Tickets);
+        row["html"] = json!(html);
+    }
+    rows
 }
 
 /// The chat with each proposed press greyed out, and why, as the quick
@@ -608,11 +671,11 @@ pub fn milestone(issue: &Value) -> Option<String> {
 /// Whether a done ticket shipped: the factory said so with its shipped
 /// label, or a merged pull request closed it.
 pub fn shipped(issue: &Value, pr: Option<&crate::progress::Pr>) -> bool {
-    github::labels_of(issue).contains("tehas:shipped") || pr.is_some_and(|p| p.merged_at.is_some())
+    github::labels_of(issue).contains(label::SHIPPED) || pr.is_some_and(|p| p.merged_at.is_some())
 }
 
 /// Whether a planning flow's label is on the ticket.
 pub fn planning_labels(issue: &Value) -> bool {
     let labels = github::labels_of(issue);
-    labels.contains("tehas:plan") || labels.contains("tehas:refine")
+    labels.contains(label::PLAN) || labels.contains(label::REFINE)
 }

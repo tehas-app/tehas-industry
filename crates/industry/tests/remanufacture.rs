@@ -2,30 +2,14 @@
 //! factory's product, and what stops it before the product is read.
 
 use std::path::{Path, PathBuf};
-use std::process::{self, Command, Output};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::process::{Command, Output};
+use testing::TestDir;
+use web_kit::now;
 
 const DAY: i64 = 86_400;
 
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "industry-remanufacture-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
+fn dir() -> TestDir {
+    TestDir::new("industry-remanufacture")
 }
 
 fn copy_tree(from: &Path, to: &Path) {
@@ -39,13 +23,6 @@ fn copy_tree(from: &Path, to: &Path) {
             std::fs::copy(entry.path(), target).unwrap();
         }
     }
-}
-
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64
 }
 
 fn git(dir: &Path, at: i64, args: &[&str]) -> String {
@@ -84,11 +61,11 @@ fn commit(root: &Path, at: i64, files: &[(&str, &str)]) {
 
 /// The example settings in `d/repo`, and a clone of acme-web's product,
 /// github.com/example-org/acme-web, in `d/clone`, tagged v1.0.0.
-fn setup(d: &Dir) -> (PathBuf, PathBuf) {
+fn setup(d: &TestDir) -> (PathBuf, PathBuf) {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
-    let repo = d.0.join("repo");
+    let repo = d.path().join("repo");
     copy_tree(&example, &repo);
-    let clone = d.0.join("clone");
+    let clone = d.path().join("clone");
     std::fs::create_dir_all(&clone).unwrap();
     let t = now();
     git(&clone, t, &["init", "-q", "-b", "main"]);
@@ -254,7 +231,7 @@ fn a_clone_of_another_repository_stops_it_with_78() {
 fn a_missing_clone_stops_it_with_78() {
     let d = dir();
     let (repo, _) = setup(&d);
-    let out = count(&repo, "acme-web", &d.0.join("missing"), true);
+    let out = count(&repo, "acme-web", &d.path().join("missing"), true);
     assert_eq!(out.status.code(), Some(78));
     assert!(out.stdout.is_empty());
 }
@@ -318,8 +295,8 @@ fn mark_of(out: &Output, module: &str) -> Option<u64> {
     marks(out).into_iter().find(|(m, _)| m == module).unwrap().1
 }
 
-fn state(d: &Dir) -> PathBuf {
-    let s = d.0.join("state");
+fn state(d: &TestDir) -> PathBuf {
+    let s = d.path().join("state");
     std::fs::create_dir_all(&s).unwrap();
     s
 }
@@ -451,7 +428,7 @@ fn a_backlog_number_that_is_not_a_positive_integer_is_a_bad_argument() {
 fn a_missing_state_directory_stops_both_with_78() {
     let d = dir();
     let (repo, clone) = setup(&d);
-    let missing = d.0.join("missing");
+    let missing = d.path().join("missing");
     let out = sent(&repo, &["acme-web", "crates/old", "12"], &clone, &missing);
     assert_eq!(out.status.code(), Some(78));
     assert!(!missing.exists());

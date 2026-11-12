@@ -5,6 +5,8 @@
 "use strict";
 
 const path = require("path");
+// chat.js is a module; Node loads it with `require` as the page's browser
+// loads it with `import`.
 const { Chat } = require(path.join(__dirname, "..", "assets", "chat.js"));
 
 const C = "choices:";

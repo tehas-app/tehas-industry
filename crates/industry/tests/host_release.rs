@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use industry::host::bootstrap::{download, init_command, install_steps};
+use industry::host::bootstrap::{init_command, install_steps};
 use industry::host::release::{arch, files, verify, verify_with};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
@@ -92,18 +92,6 @@ fn the_release_key_is_not_the_test_key() {
     assert!(
         e.is_err(),
         "a file signed by the test key passes only with the test key"
-    );
-}
-
-#[test]
-fn download_uses_the_laptops_gh() {
-    let s = download("v0.2.0", "x86_64", Path::new("/tmp/d"));
-    assert_eq!(s.program, "gh");
-    assert_eq!(
-        s.args.join(" "),
-        "release download v0.2.0 -R tehas-app/tehas-industry -D /tmp/d --clobber \
--p industry-v0.2.0-linux-x86_64.tar.gz -p industry-v0.2.0-linux-x86_64.tar.gz.sha256 \
--p industry-v0.2.0-linux-x86_64.tar.gz.minisig"
     );
 }
 

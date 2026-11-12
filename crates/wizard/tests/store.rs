@@ -1,31 +1,13 @@
+use testing::TestDir;
 use wizard::decide::Kind;
 use wizard::store::{Offer, Stale, Store, Who};
 
 const DAY: i64 = 86_400;
 
-struct Dir(std::path::PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn store() -> (Dir, Store) {
-    // The counter keeps two tests of the same nanosecond apart.
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "wizard-store-{}-{n}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+fn store() -> (TestDir, Store) {
+    let dir = TestDir::new("wizard-store");
     let s = Store::open(&dir.join("wizard.db")).unwrap();
-    (Dir(dir), s)
+    (dir, s)
 }
 
 #[test]
@@ -144,13 +126,13 @@ fn a_store_made_again_gives_the_same_id_another_key() {
     let k1 = s.filing_key(first).unwrap();
     // The key stays the draft's own across opens.
     drop(s);
-    let s = Store::open(&d.0.join("wizard.db")).unwrap();
+    let s = Store::open(&d.path().join("wizard.db")).unwrap();
     assert_eq!(s.filing_key(first).unwrap(), k1);
     drop(s);
     for f in ["wizard.db", "wizard.db-wal", "wizard.db-shm"] {
-        let _ = std::fs::remove_file(d.0.join(f));
+        let _ = std::fs::remove_file(d.path().join(f));
     }
-    let s = Store::open(&d.0.join("wizard.db")).unwrap();
+    let s = Store::open(&d.path().join("wizard.db")).unwrap();
     let again = s.new_draft("acme", "ann", Kind::Feature, 100).unwrap();
     assert_eq!(again, first);
     let k2 = s.filing_key(again).unwrap();
@@ -161,7 +143,7 @@ fn a_store_made_again_gives_the_same_id_another_key() {
 #[test]
 fn a_store_from_before_tokens_gains_them() {
     let (d, _s) = store();
-    let path = d.0.join("old.db");
+    let path = d.path().join("old.db");
     {
         let db = rusqlite::Connection::open(&path).unwrap();
         db.execute_batch(
@@ -186,7 +168,7 @@ fn a_store_from_before_tokens_gains_them() {
 #[test]
 fn a_store_from_before_issues_on_lines_gains_them() {
     let (d, _s) = store();
-    let path = d.0.join("old-lines.db");
+    let path = d.path().join("old-lines.db");
     {
         let db = rusqlite::Connection::open(&path).unwrap();
         db.execute_batch(

@@ -1,7 +1,11 @@
 //! Overlap: which running cycles, readied issues and open pull requests
 //! change the files an issue names, so the millwright queues the issue
-//! behind them instead of readying it into a conflict. It reads only GitHub; the rules are pure
-//! functions here.
+//! behind them instead of readying it into a conflict. It reads only GitHub;
+//! the rules are pure functions here. The paths an issue names are read by
+//! the queue's one rule, [`queue::paths`], which the workshop's queue holds
+//! by too.
+
+pub use queue::paths::{meets, path, paths, shared};
 
 /// What GitHub says of the line, as [`overlap`] needs it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -59,114 +63,6 @@ impl Found {
         };
         format!("{kind} #{} {}", self.number, self.shared.join(" "))
     }
-}
-
-/// The paths a body names: each inline code span (text between matching
-/// backtick runs) that reads as a path in the repository. A span is a path
-/// when it is made only of letters, digits and `. _ - / + @`, holds no
-/// whitespace, and either has a `/` or ends in a dot extension that starts
-/// with a letter (`bootstrap.sh`, not `v0.18.0`). A trailing `:<line>` is
-/// dropped and a leading `./` too. Absolute and home paths (`/usr/...`,
-/// `~/...`) and URLs are not the repository's, so they are not paths. A
-/// directory (`libexec/`, `crates/millwright`) stands for the files under
-/// it: see [`meets`]. Spans over several lines (fenced blocks) are not
-/// read. The paths come back sorted, each once.
-pub fn paths(body: &str) -> Vec<String> {
-    let mut out: Vec<String> = spans(body).filter_map(path).collect();
-    out.sort();
-    out.dedup();
-    out
-}
-
-fn spans(body: &str) -> impl Iterator<Item = &str> {
-    let mut rest = body;
-    std::iter::from_fn(move || {
-        loop {
-            let start = rest.find('`')?;
-            let run = rest[start..].bytes().take_while(|&b| b == b'`').count();
-            let after = &rest[start + run..];
-            let Some(close) = closing(after, run) else {
-                // A run with no match is text, as Markdown has it.
-                rest = after;
-                continue;
-            };
-            let span = &after[..close];
-            rest = &after[close + run..];
-            if !span.contains('\n') {
-                return Some(span.trim());
-            }
-        }
-    })
-}
-
-/// Where the next run of exactly `run` backticks starts in `text`.
-fn closing(text: &str, run: usize) -> Option<usize> {
-    let mut from = 0;
-    loop {
-        let at = from + text[from..].find('`')?;
-        let len = text[at..].bytes().take_while(|&b| b == b'`').count();
-        if len == run {
-            return Some(at);
-        }
-        from = at + len;
-    }
-}
-
-pub(crate) fn path(span: &str) -> Option<String> {
-    let mut p = span.strip_prefix("./").unwrap_or(span);
-    if let Some((head, line)) = p.rsplit_once(':')
-        && !line.is_empty()
-        && line.bytes().all(|b| b.is_ascii_digit())
-    {
-        p = head;
-    }
-    if p.is_empty() || p.starts_with('/') {
-        return None;
-    }
-    let allowed = |b: u8| b.is_ascii_alphanumeric() || b"._-/+@".contains(&b);
-    if !p.bytes().all(allowed) || !p.bytes().any(|b| b.is_ascii_alphanumeric()) {
-        return None;
-    }
-    let last = p.rsplit('/').next().unwrap_or(p);
-    let extension = last
-        .rsplit_once('.')
-        .map(|(stem, ext)| {
-            !stem.is_empty()
-                && ext.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-                && ext.bytes().all(|b| b.is_ascii_alphanumeric())
-        })
-        .unwrap_or(false);
-    (p.contains('/') || extension).then(|| p.to_owned())
-}
-
-/// `a` and `b` are the same path, or one is a directory the other is under:
-/// `libexec/` and `libexec` both meet `libexec/work`.
-pub fn meets(a: &str, b: &str) -> bool {
-    let under = |dir: &str, file: &str| {
-        let dir = dir.trim_end_matches('/');
-        file.len() > dir.len() && file.starts_with(dir) && file[dir.len()..].starts_with('/')
-    };
-    a.trim_end_matches('/') == b.trim_end_matches('/') || under(a, b) || under(b, a)
-}
-
-/// The paths where `ours` meets `theirs`, the deeper of each pair, sorted
-/// and each once.
-pub fn shared(ours: &[String], theirs: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = ours
-        .iter()
-        .flat_map(|a| {
-            theirs.iter().filter(|b| meets(a, b)).map(move |b| {
-                if b.len() > a.len() {
-                    b.clone()
-                } else {
-                    a.clone()
-                }
-            })
-        })
-        .collect();
-    out.sort();
-    out.dedup();
-    out
 }
 
 /// Each running cycle, readied issue and open pull request whose paths

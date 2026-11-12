@@ -22,7 +22,48 @@ priority between them. tehas is a separate product in its own repository.
    network, clock or files inside it.
 5. **No secrets in the repository**, no tokens in command lines, logs or
    resources other than Secrets.
-6. **Nothing merges on its own.** Open a pull request and stop.
+6. **Nothing merges on its own.** Open a pull request and stop. Tags and
+   host upgrades are the owner's too: see "Releasing industry".
+
+## Releasing industry
+
+A release of industry is a tag `vX.Y.Z` on a commit of main. Pushing the tag
+runs `.github/workflows/release.yml`, which builds, signs and publishes the
+release. `millwright-release` is about a factory's product, not this. The
+steps, in order:
+
+1. **Bump pull request.** Change the version in `crates/industry/Cargo.toml`
+   and `Cargo.lock`, run `scripts/verify.sh`, open the pull request and wait
+   for CI to go green.
+2. **Stop. The owner merges.** An agent never runs `gh pr merge`.
+3. **Check again just before tagging.** Run `git ls-remote --tags origin
+   'v*'` and `gh run list --workflow release.yml --limit 3`. Other sessions
+   release too: if a tag or a release run appeared since the bump pull
+   request was opened, stop and ask the owner. Tag only the bump's merge
+   commit, once main is green on it, with an annotated tag. A release run
+   that fails with `cargo: command not found`, or a job with no steps, is
+   the runner, not the code: rerun it once.
+4. **Host upgrades are the owner's.** An agent never runs `industry upgrade`
+   or `industry factory upgrade` on a host.
+5. **Re-read the pull request before every push.** After any long local step
+   (a gate, a rebuild), run `gh pr view <n> --json state,headRefOid`. Never
+   push to the head branch of a pull request that has merged or closed:
+   that recreates its deleted branch. Start a new branch from main instead.
+
+The owner can lift steps 2 to 4 for a session or a run, by saying so in
+writing. Without that, the steps hold.
+
+Every pull request passes `scripts/verify.sh` before it opens, including a
+version bump and one that changes only documentation. The gate also checks
+names and vendored files, which a docs-only change can break.
+
+## Questions about a factory
+
+A question about a factory's queue or a stopped run (why a factory starts
+nothing, why an issue is stuck or parked, why a run stopped) loads the
+millwright skill (`skills/millwright/SKILL.md`) and its adapter first, and
+follows `references/stuck-factory.md`'s "A person's question". It is not
+answered from the source.
 
 ## End-to-end tests
 
@@ -38,9 +79,15 @@ never name it or quote its runs in a public repository.
   pull request, and update tehas-e2e in a pull request of its own.
 - Adopt a new tehas release (`industry factory upgrade`, a settings change)
   only once tehas-e2e is green with that release in its manifest.
-- The samples under `crates/factory-api/tests/fixtures/tehas/` stay the
-  check of the same seam on every pull request here. Keep `SOURCE` naming
-  the tehas tag or commit they were copied from.
+- The factory's files come into this repository one way only: `cargo xtask
+  tehas pull <tag>` writes them to `vendor/tehas/` with a manifest naming
+  the tag. Never edit that folder by hand. The tests read the samples there,
+  so they stay the check of the same seam on every pull request here, and
+  the gate fails when a vendored file differs from its manifest.
+- The panel, history and freeze examples under
+  `crates/factory-api/tests/fixtures/tehas/` have no tehas sample yet. Keep
+  `SOURCE` naming the tehas tag or commit they were copied from, and move
+  each to the pull step when tehas ships its sample.
 
 ## Style
 
@@ -60,3 +107,33 @@ Rust, and when you touch one that holds logic, consider moving it into Rust.
 `scripts/verify.sh` must pass before a pull request is opened: the format,
 clippy with every warning an error, and every test. Only the owner changes
 the gate. A change that needs it changed says so and leaves it to them.
+
+The time budget: no single test file runs over 60 s, and the whole gate
+takes 210 s or less with a warm build cache on a 16-core machine (202 s when
+this was written, 185 s of it the tests). A test that waits out a real
+timeout waits it once: give it a bound of its own where the code takes one,
+or wait several questions out at once. A change that goes over the budget
+says so in its pull request.
+
+The scripts and styles of the workshop, the wizard and the concierge are
+served by names that hold a hash of their bytes, from the generated
+`src/assets.rs` in each of those crates. After changing a file in their
+`assets/` folders, run `cargo xtask web`; the gate fails while a generated
+file is stale. Pages name a script or style by its constant
+there, never by a fixed path. The servers send those files gzip,
+compressed once, through `web_kit::gzip`.
+
+Those scripts carry JSDoc types, and TypeScript's native `tsc` 7.0.2 checks
+them (`--checkJs --noEmit`, not strict yet). `cargo xtask web` runs the check
+when that `tsc` is named in `INDUSTRY_TSC` or is on `PATH`, and so do the
+tests in `crates/xtask/tests/types.rs`; CI installs it, so a type error fails
+the run.
+
+The scripts are JavaScript modules. A script imports another by its relative
+path in the repository (`import { Kit } from "../../workshop/assets/kit.js"`),
+never through a global, so `tsc`, Node and the test pages read the files as
+they are. `cargo xtask web` reads those imports and writes the import map
+(`IMPORTS`) and, for each script, what its page preloads (`CHAT_JS_IMPORTS`
+and so on). A page holds the map in its head, from `web_kit::modules`, and
+its policy allows that one inline script by its hash. A script that imports
+a file its site does not serve stops the step.

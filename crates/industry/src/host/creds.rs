@@ -121,10 +121,13 @@ pub fn write<R: Runner>(r: &R, l: &Layout, layer: &str, text: &str) -> Result<()
     }
 }
 
-/// The running units that read `layer`, which must start again to see it.
+/// The running units that read `layer`, which must start again to see it:
+/// systemd decrypts a unit's credentials once, when it starts. The loop
+/// reads the shared layer for the App that counts pull requests awaiting
+/// review.
 pub fn readers(layer: &str) -> &'static [&'static str] {
     match layer {
-        "industry.env" => &["industry-gateway.service"],
+        "industry.env" => &["industry-gateway.service", "industry-loop.service"],
         _ => &[],
     }
 }

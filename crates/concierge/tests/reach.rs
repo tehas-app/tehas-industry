@@ -1,21 +1,21 @@
-#[path = "../../mcp/tests/fake/mod.rs"]
-mod fake_mcp;
+use testing::fake_mcp;
 
-mod fake;
+use testing::fake_http as fake;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+use web_kit::now;
 
 use concierge::config::Config;
 use concierge::gate::{Rounds, Seen, State};
-use concierge::github::{Anonymous, clean_words, gate_reserve, last_page};
 use concierge::keeper::keep_gate;
-use concierge::reach::{Facts, Kept, Live, OVERVIEW, STAGES, UNKNOWN_STAGE};
+use concierge::reach::{Facts, Kept, Live, stage};
 use concierge::store::Store;
 use concierge::web::Log;
 use fake_mcp::Script;
+use github_client::anonymous::Anonymous;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -28,13 +28,6 @@ const FAR: Rounds = Rounds {
     every: 3600,
     soonest: 1,
 };
-
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64
-}
 
 fn status() -> Value {
     json!({
@@ -78,7 +71,6 @@ fn config(mcp_url: &str) -> Config {
             "label": "Ask the concierge",
             "model": "a-model",
             "pool": "main",
-            "app": null,
             "limits": {
                 "tokens_per_day": 500000,
                 "conversations_per_day": 100,
@@ -142,109 +134,6 @@ fn an_issue() -> Value {
 
 fn comment(n: u32) -> Value {
     json!({"user": {"login": format!("u{n}")}, "created_at": format!("t{n}"), "body": format!("c{n}")})
-}
-
-#[test]
-fn clean_words_keeps_letters_digits_and_spaces() {
-    assert_eq!(
-        clean_words("repo:other/private x").as_deref(),
-        Some("repoother private x")
-    );
-    let out = clean_words("a:b/c\"d (e) is:open").unwrap();
-    for c in [':', '/', '"', '(', ')'] {
-        assert!(!out.contains(c), "{out}");
-    }
-}
-
-#[test]
-fn clean_words_keeps_any_language() {
-    assert_eq!(
-        clean_words("käyttäjä näkymä").as_deref(),
-        Some("käyttäjä näkymä")
-    );
-}
-
-#[test]
-fn clean_words_says_no_to_too_little_and_too_much() {
-    assert_eq!(clean_words("a"), None);
-    assert_eq!(clean_words(""), None);
-    assert_eq!(clean_words(":/\""), None);
-    assert_eq!(clean_words(&"a".repeat(81)), None);
-    assert_eq!(clean_words("ab").as_deref(), Some("ab"));
-    assert_eq!(clean_words(&"a".repeat(80)), Some("a".repeat(80)));
-}
-
-#[test]
-fn clean_words_leaves_one_space_between_words() {
-    assert_eq!(clean_words("  a \n\t b  ").as_deref(), Some("a b"));
-}
-
-#[test]
-fn the_last_page_holds_the_last_five() {
-    for n in 1..2000 {
-        let (per, page) = last_page(n);
-        assert!((1..=100).contains(&per), "{n}");
-        let before = (page - 1) * per;
-        let on_page = n - before;
-        assert!(on_page <= per, "{n}");
-        assert!(on_page >= n.min(5), "{n}");
-    }
-}
-
-#[tokio::test]
-async fn visibility_reads_what_github_says() {
-    let github = fake::start();
-    let a = Anonymous::new_at(&github.url);
-    let answers = [
-        (200, json!({"private": false}), Seen::Public),
-        (
-            200,
-            json!({"private": false, "visibility": "public"}),
-            Seen::Public,
-        ),
-        (200, json!({"private": true}), Seen::Private),
-        (
-            200,
-            json!({"private": false, "visibility": "internal"}),
-            Seen::Private,
-        ),
-        (404, json!({"message": "Not Found"}), Seen::Private),
-        (200, json!({}), Seen::Unknown),
-        (200, json!({"private": "false"}), Seen::Unknown),
-        (500, json!({"private": false}), Seen::Unknown),
-        (301, json!({"private": false}), Seen::Unknown),
-    ];
-    for (status, body, want) in answers {
-        github.set(REPO_PATH, status, &body);
-        assert_eq!(a.visibility("acme/web").await, want, "{status} {body}");
-    }
-}
-
-#[tokio::test]
-async fn an_answer_that_is_not_json_is_unknown() {
-    let github = fake::start();
-    github.set_raw(REPO_PATH, 200, "<html>", &[]);
-    let a = Anonymous::new_at(&github.url);
-    assert_eq!(a.visibility("acme/web").await, Seen::Unknown);
-}
-
-#[tokio::test]
-async fn a_token_goes_to_no_plain_http_base_with_an_at() {
-    for base in [
-        "http://127.0.0.1@evil.example",
-        "http://localhost:80@evil.example",
-        "http://evil.example@127.0.0.1",
-    ] {
-        let a = Anonymous::new_at(base);
-        let e = a.issue_as("acme/web", 1, Some("t")).await.unwrap_err();
-        assert!(e.contains("not sent over plain http"), "{base}: {e}");
-    }
-}
-
-#[tokio::test]
-async fn nothing_listening_is_unknown() {
-    let a = Anonymous::new_at("http://127.0.0.1:9");
-    assert_eq!(a.visibility("acme/web").await, Seen::Unknown);
 }
 
 #[tokio::test]
@@ -363,11 +252,13 @@ async fn recheck_private_closes() {
 type Logs = Arc<Mutex<Vec<String>>>;
 
 /// The keeper of `s.live`, with these rounds, and what it logs.
-fn kept_gate(s: Setup, rounds: Rounds) -> (Arc<Live>, fake::Fake, Arc<Store>, Logs) {
-    static NEXT: AtomicI64 = AtomicI64::new(0);
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("concierge-keeper-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+/// The directory holds the store, so the test keeps it for as long as it
+/// runs.
+fn kept_gate(
+    s: Setup,
+    rounds: Rounds,
+) -> (Arc<Live>, fake::Fake, Arc<Store>, Logs, testing::TestDir) {
+    let dir = testing::TestDir::new("concierge-keeper");
     let store = Arc::new(Store::open(&dir.join("concierge.db")).unwrap());
     let live = Arc::new(s.live);
     let logs = Arc::new(Mutex::new(Vec::new()));
@@ -383,7 +274,7 @@ fn kept_gate(s: Setup, rounds: Rounds) -> (Arc<Live>, fake::Fake, Arc<Store>, Lo
         rounds,
         log,
     ));
-    (live, s.github, store, logs)
+    (live, s.github, store, logs, dir)
 }
 
 /// How long a poll waits for its event before it calls the event a hang.
@@ -415,7 +306,7 @@ async fn noted(store: &Store, open: bool) -> Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_gate_a_recheck_closed_is_noted_and_logged_at_once() {
-    let (live, github, store, logs) = kept_gate(setup(), FAR);
+    let (live, github, store, logs, _dir) = kept_gate(setup(), FAR);
     noted(&store, true).await;
     github.set(REPO_PATH, 200, &json!({"private": true}));
     live.recheck(F, now()).await;
@@ -426,7 +317,7 @@ async fn a_gate_a_recheck_closed_is_noted_and_logged_at_once() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_doubt_on_a_recheck_is_not_noted_as_a_close() {
-    let (live, github, store, _logs) = kept_gate(setup(), FAR);
+    let (live, github, store, _logs, _dir) = kept_gate(setup(), FAR);
     noted(&store, true).await;
     github.set(REPO_PATH, 500, &json!({}));
     live.recheck(F, now()).await;
@@ -440,7 +331,7 @@ async fn a_start_past_the_allowance_opens_when_it_renews() {
     let reset = reset_in(2);
     s.github
         .set_raw(REPO_PATH, 403, "{}", &[("x-ratelimit-reset", &reset)]);
-    let (live, github, store, _logs) = kept_gate(s, FAR);
+    let (live, github, store, _logs, _dir) = kept_gate(s, FAR);
     assert_eq!(noted(&store, false).await["why"], "unchecked");
     // What renews it is the answer, never the time.
     assert!(matches!(live.state(F), State::Closed { .. }));
@@ -457,7 +348,7 @@ async fn a_round_at_the_reset_that_is_refused_stays_closed() {
     let reset = reset_in(2);
     s.github
         .set_raw(REPO_PATH, 403, "{}", &[("x-ratelimit-reset", &reset)]);
-    let (live, github, _store, _logs) = kept_gate(s, FAR);
+    let (live, github, _store, _logs, _dir) = kept_gate(s, FAR);
     assert!(
         until(|| github.asked(REPO_PATH) >= 2).await,
         "no second round"
@@ -574,90 +465,63 @@ async fn overview_gives_hold_when_tehas_does() {
     assert_eq!(v["hold"]["why"], "slots");
 }
 
-#[tokio::test]
-async fn issue_finds_its_stage() {
-    let s = open().await;
-    let stages = [
-        (1, Some("queued")),
-        (2, Some("planning")),
-        (3, Some("running")),
-        (4, Some("awaiting")),
-        (5, Some("stopped")),
-        (6, Some("completed")),
-        (7, None),
+fn with(state: &str, labels: &[&str]) -> Value {
+    json!({"state": state, "labels": labels, "pull_request": false})
+}
+
+#[test]
+fn the_stage_is_read_from_labels_as_the_ticket_page_reads_it() {
+    let cases = [
+        (with("open", &["tehas:ready"]), "Assigned to be worked on"),
+        (
+            with("open", &["tehas:ready", "tehas:running"]),
+            "Being worked on",
+        ),
+        (with("open", &["tehas:planning"]), "Being planned"),
+        (
+            with("open", &["tehas:awaiting-merge"]),
+            "Waiting for a merge",
+        ),
+        (
+            with("open", &["needs-human-attention"]),
+            "Stopped, needs a person",
+        ),
+        (
+            with("open", &["tehas:question", "bug"]),
+            "Waiting on an answer",
+        ),
+        (with("open", &["bug"]), "Not assigned"),
+        (with("open", &[]), "Not assigned"),
+        (with("closed", &["tehas:ready"]), "Done"),
     ];
-    for (n, want) in stages {
-        s.github
-            .set(&format!("/repos/acme/web/issues/{n}"), 200, &an_issue());
-        let v = s.live.issue(F, n).await.unwrap();
-        assert_eq!(v["stage"].as_str(), want, "{n}");
-        assert_eq!(v["untrusted"], true);
-        assert!(v["source"].is_string());
+    for (issue, want) in cases {
+        assert_eq!(stage(&issue).as_deref(), Some(want), "{issue}");
     }
 }
 
-// Copied from tehas, console/mcp/src/tools.rs: `STAGES`, which names the
-// lists `factory_issues` gives. A stage tehas adds reads as "unknown" here
-// until this list and the test change with it.
 #[test]
-fn stages_are_the_ones_tehas_lists() {
-    assert_eq!(
-        STAGES,
-        [
-            "queued",
-            "planning",
-            "running",
-            "awaiting",
-            "stopped",
-            "completed"
-        ]
-    );
-}
-
-// Copied from tehas, console/mcp/src/tools.rs: keys `status()` gives for
-// `factory_status`. Only these go on to a visitor; a key tehas adds stays out
-// until someone decides on it here.
-#[test]
-fn overview_keys_are_the_ones_chosen() {
-    assert_eq!(
-        OVERVIEW,
-        ["paused", "planning", "queue", "stale", "hold", "repo"]
-    );
+fn a_pull_request_has_no_stage() {
+    let mut pr = with("open", &["tehas:running"]);
+    pr["pull_request"] = json!(true);
+    assert_eq!(stage(&pr), None);
 }
 
 #[tokio::test]
-async fn an_issue_under_a_stage_not_known_is_unknown() {
-    let mut with_new = issues();
-    with_new["merging"] = json!([{"number": 8}]);
-    let s = setup_with(
-        dashboard_script().tool("factory_issues", with_new),
-        fake_mcp::KEY,
-    );
-    s.live.check(now()).await;
-    for (n, want) in [(8, Some(UNKNOWN_STAGE)), (3, Some("running")), (7, None)] {
-        s.github
-            .set(&format!("/repos/acme/web/issues/{n}"), 200, &an_issue());
-        let v = s.live.issue(F, n).await.unwrap();
-        assert_eq!(v["stage"].as_str(), want, "{n}");
-        if want.is_none() {
-            assert!(v["stage"].is_null(), "{n}");
-        }
-    }
-}
-
-#[tokio::test]
-async fn issue_asks_all_stages_at_once() {
+async fn issue_gives_its_stage_from_github_alone() {
     let s = open().await;
     s.github.set(ISSUE, 200, &an_issue());
-    s.live.issue(F, 12).await.unwrap();
-    let asked: Vec<Value> = s
+    let v = s.live.issue(F, 12).await.unwrap();
+    assert_eq!(v["stage"], "Waiting on an answer");
+    assert_eq!(v["source"], "github");
+    assert_eq!(v["untrusted"], true);
+    // The factory's ticket lists are never asked for.
+    let asked = s
         .mcp
         .seen()
         .iter()
         .filter(|c| c.body["params"]["name"] == "factory_issues")
-        .map(|c| c.body["params"]["arguments"].clone())
-        .collect();
-    assert_eq!(asked, [json!({})]);
+        .count();
+    assert_eq!(asked, 0);
 }
 
 #[tokio::test]
@@ -851,12 +715,6 @@ fn set_low(s: &Setup, path: &str, body: &Value, left: &str, reset: &str) {
     s.github.set_raw(path, 200, &body.to_string(), &headers);
 }
 
-#[test]
-fn the_reserve_is_six_for_each_factory_and_four() {
-    assert_eq!(gate_reserve(1), 10);
-    assert_eq!(gate_reserve(3), 22);
-}
-
 #[tokio::test]
 async fn tool_reads_stop_at_the_reserve() {
     let s = open().await;
@@ -976,23 +834,6 @@ async fn lookups_leave_the_gate_its_allowance() {
     for _ in 0..6 {
         assert_eq!(gh.visibility("acme/web").await, Seen::Public);
     }
-}
-
-#[tokio::test]
-async fn a_lookup_costs_one_fetch_of_the_factory_a_minute() {
-    let s = open().await;
-    s.github.set(ISSUE, 200, &an_issue());
-    let other = "/repos/acme/web/issues/13";
-    s.github.set(other, 200, &an_issue());
-    s.live.issue(F, 12).await.unwrap();
-    s.live.issue(F, 13).await.unwrap();
-    let fetches = s
-        .mcp
-        .seen()
-        .iter()
-        .filter(|c| c.body["params"]["name"] == "factory_issues")
-        .count();
-    assert_eq!(fetches, 1);
 }
 
 #[tokio::test]

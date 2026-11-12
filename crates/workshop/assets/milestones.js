@@ -1,10 +1,11 @@
 // The Milestones view: the current and the next milestone side by side, the
 // open epics in neither, and the presses. The server decides what may be
 // pressed; this only draws what it says. Every text goes in by textContent.
-"use strict";
+
+import { Kit } from "./kit.js";
 
 (function () {
-  const main = document.querySelector("main.milestones");
+  const main = /** @type {HTMLElement | null} */ (document.querySelector("main.milestones"));
   if (!main) return;
   const factory = main.dataset.factory;
   const origin = main.dataset.origin || "";
@@ -12,16 +13,12 @@
   const note = document.getElementById("ms-note");
   let repo = "";
 
-  function el(tag, cls, text) {
-    const e = document.createElement(tag);
-    if (cls) e.className = cls;
-    if (text !== undefined) e.textContent = text;
-    return e;
-  }
+  // Elements come from kit.js, loaded first.
+  const { el } = Kit;
 
   function issueLink(n, title) {
     const li = el("li");
-    const a = el("a", "", "#" + n);
+    const a = el("a", { text: "#" + n });
     // The ticket page on the factory's own site, which links on to GitHub;
     // GitHub itself when the page does not know the factory's site.
     a.href = origin
@@ -39,9 +36,10 @@
   }
 
   // A press greys every release button out until the page is read again,
-  // and the one pressed turns (theme.css).
+  // and the one pressed turns (theme-industry.css).
   async function press(body, button) {
-    const was = [...document.querySelectorAll("button.btn")].map((b) => [b, b.disabled]);
+    const buttons = /** @type {NodeListOf<HTMLButtonElement>} */ (document.querySelectorAll("button.btn"));
+    const was = [...buttons].map((b) => /** @type {[HTMLButtonElement, boolean]} */ ([b, b.disabled]));
     for (const [b] of was) b.disabled = true;
     if (button) button.setAttribute("aria-busy", "true");
     try {
@@ -63,11 +61,11 @@
 
   function progress(m) {
     const all = m.open_issues + m.closed_issues;
-    const wrap = el("div", "ms-progress");
+    const wrap = el("div", { class: "ms-progress" });
     const bar = el("progress");
     bar.max = Math.max(all, 1);
     bar.value = m.closed_issues;
-    wrap.append(bar, el("span", "", m.closed_issues + " of " + all + " closed"));
+    wrap.append(bar, el("span", { text: m.closed_issues + " of " + all + " closed" }));
     return wrap;
   }
 
@@ -78,28 +76,28 @@
     body.replaceChildren();
     if (!m) {
       head.textContent = "";
-      body.append(el("p", "quiet", "Not made yet. Industry makes it on its next pass."));
+      body.append(el("p", { class: "quiet", text: "Not made yet. Industry makes it on its next pass." }));
       return;
     }
     head.textContent = m.title;
     body.append(progress(m));
     if (m.epics.length) {
-      const ul = el("ul", "ms-list");
+      const ul = el("ul", { class: "ms-list" });
       m.epics.forEach((e) => ul.append(issueLink(e.number, e.title)));
-      body.append(el("h3", "", "Epics"), ul);
+      body.append(el("h3", { text: "Epics" }), ul);
     }
-    const btns = el("div", "btns");
+    const btns = el("div", { class: "btns" });
     const b = view.buttons;
     if (which === "current" && b.patch) {
-      body.append(el("h3", "", "A patch would release"));
+      body.append(el("h3", { text: "A patch would release" }));
       if (view.patch_holds.length) {
-        const ul = el("ul", "ms-list");
+        const ul = el("ul", { class: "ms-list" });
         view.patch_holds.forEach((r) => ul.append(issueLink(r.number, r.title)));
         body.append(ul);
       } else {
-        body.append(el("p", "quiet", "Nothing closed since the last release."));
+        body.append(el("p", { class: "quiet", text: "Nothing closed since the last release." }));
       }
-      const btn = el("button", "btn", "Release a patch (" + b.patch + ")");
+      const btn = el("button", { class: "btn", text: "Release a patch (" + b.patch + ")" });
       btn.type = "button";
       btn.addEventListener("click", () => {
         if (confirm("Open a pull request that bumps the version to " + b.patch + "?")) {
@@ -110,7 +108,7 @@
     }
     if (which === "next" && b.minor) {
       const major = b.minor.split(".")[0] !== (view.latest || "").split(".")[0];
-      const btn = el("button", "btn", (major ? "Release the major (" : "Release the minor (") + b.minor + ")");
+      const btn = el("button", { class: "btn", text: (major ? "Release the major (" : "Release the minor (") + b.minor + ")" });
       btn.type = "button";
       if (m.open_issues > 0) {
         btn.disabled = true;
@@ -124,7 +122,7 @@
       btns.append(btn);
     }
     if (which === "next" && b.major) {
-      const btn = el("button", "btn", "Make it a major");
+      const btn = el("button", { class: "btn", text: "Make it a major" });
       btn.type = "button";
       btn.addEventListener("click", () => {
         if (confirm("Make the next milestone the major " + b.major + "? It is released as " + b.major + ".")) {
@@ -140,16 +138,16 @@
     const body = document.querySelector("#ms-epics .pad");
     body.replaceChildren();
     if (!view.epics.length) {
-      body.append(el("p", "quiet", "Every open epic is in a milestone."));
+      body.append(el("p", { class: "quiet", text: "Every open epic is in a milestone." }));
       return;
     }
-    const ul = el("ul", "ms-list");
+    const ul = el("ul", { class: "ms-list" });
     view.epics.forEach((e) => {
       const li = issueLink(e.number, e.title);
-      const btns = el("span", "btns");
+      const btns = el("span", { class: "btns" });
       [["current", view.current], ["next", view.next]].forEach(([into, m]) => {
         if (!m) return;
-        const btn = el("button", "btn", "Pull in to " + m.version);
+        const btn = el("button", { class: "btn", text: "Pull in to " + m.version });
         btn.type = "button";
         btn.addEventListener("click", () => press({ action: "pull", epic: e.number, into: into }, btn));
         btns.append(btn);

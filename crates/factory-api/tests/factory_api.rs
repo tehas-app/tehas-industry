@@ -725,6 +725,51 @@ fn history_must_say_api_1() {
 }
 
 #[test]
+fn history_lines_keep_each_line_as_it_came() {
+    let h = factory_api::HistoryLines::parse(
+        r#"{"api": 1, "cycles": [{"kind": "refresh", "x": 1}, 3], "next": "1-2-3"}"#,
+    )
+    .unwrap();
+    assert_eq!(h.cycles, [json!({"kind": "refresh", "x": 1}), json!(3)]);
+    assert_eq!(h.next.as_deref(), Some("1-2-3"));
+    for none in [r#"{"api": 1}"#, r#"{"api": 1, "cycles": null}"#] {
+        assert!(
+            factory_api::HistoryLines::parse(none)
+                .unwrap()
+                .cycles
+                .is_empty()
+        );
+    }
+    for bad in [
+        r#"{"api": 1, "cycles": "x"}"#,
+        r#"{"api": 1, "cycles": {"issue": 1}}"#,
+        r#"{"api": 1, "cycles": [], "next": 3}"#,
+        r#"{"api": 2, "cycles": []}"#,
+        r#"{"cycles": []}"#,
+    ] {
+        assert!(factory_api::HistoryLines::parse(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_line_ended_when_its_ended_reads_as_a_time() {
+    let at = |v: Value| factory_api::line_ended(&v).map(|t| t.timestamp());
+    assert_eq!(at(json!({"ended": "1970-01-01T00:01:00Z"})), Some(60));
+    assert_eq!(at(json!({"ended": "never"})), None);
+    assert_eq!(at(json!({"ended": 5})), None);
+    assert_eq!(at(json!({})), None);
+    assert_eq!(at(json!("not an object")), None);
+}
+
+#[test]
+fn speaks_v1_reads_only_the_version() {
+    assert!(factory_api::speaks_v1(r#"{"api": 1, "cycles": "x"}"#));
+    for no in [r#"{"api": 2}"#, r#"{"api": "1"}"#, "{}", "[]", "not json"] {
+        assert!(!factory_api::speaks_v1(no), "{no}");
+    }
+}
+
+#[test]
 fn the_freeze_feature() {
     let api = Api::parse(&changed(API_JSON, |v| {
         v["features"] = json!(["status", "limit", "freeze"])

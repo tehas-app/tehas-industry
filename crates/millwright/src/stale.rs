@@ -11,11 +11,11 @@ use serde_json::Value;
 use crate::pulls::{STOP_LABEL, ago};
 
 /// The label a handoff puts on an issue beside [`STOP_LABEL`].
-pub const QUESTION: &str = "tehas:question";
+pub use queue::ticket::label::QUESTION;
 /// A refresh is queued or running.
-pub const REFRESHING: &str = "tehas:refreshing";
+pub use queue::ticket::label::REFRESHING;
 /// A run owns the issue.
-pub const RUNNING: &str = "tehas:running";
+pub use queue::ticket::label::RUNNING;
 
 /// The most hours a setting may give: a month.
 pub const HOURS_MAX: u64 = 720;

@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use factory_api::{Cycle, CycleKind};
 use serde_json::Value;
 
 use crate::github;
@@ -66,20 +67,6 @@ const THROUGH: &[&str] = &["closed", "merged", "finished"];
 /// short by a reboot or a deploy reads as
 /// (`docs/specs/2026-10-17-industry.md`), and `failed` needs no guess.
 const NOT_THROUGH: &[&str] = &["interrupted", "failed"];
-/// The kinds of history line that are a planning turn, not a cycle: a plan
-/// or a refine is the factory's work, and no try at the ticket. `plan` and
-/// `refine` are the flows of `docs/specs/2026-11-03-achievements.md`; the
-/// rest are words tehas has used for the same turn. A kind outside both
-/// lists counts nothing, so a new word is a gap the panel reports, not a
-/// guess at which list it belongs on.
-const PLANNING: &[&str] = &["plan", "planning", "refine", "brainstorm"];
-/// The kinds of history line that are a cycle. `work` is the kind the
-/// adapter counts (`skills/millwright/adapters/tehas/factory.sh`);
-/// `cycle`, `build` and `implement` are words tehas has used for it. A kind
-/// that is neither this nor [`PLANNING`] is a flow the panel cannot name,
-/// and it counts nothing: hours and success are not guessed at, and the
-/// head says how many lines it could not read.
-const CYCLE: &[&str] = &["work", "cycle", "build", "implement"];
 /// A rate at or above this reads whole, and below it with one decimal: the
 /// drawing (#377) owns the formats and this band, and the card's numbers are
 /// what it formats. Recorded here so the panel and the cards break at the
@@ -171,9 +158,9 @@ pub struct Head {
     /// The share of the factory's cycles that went through, of every cycle
     /// of the window, not only the cards'. `None` with no history.
     pub success: Option<u8>,
-    /// How many history lines of the window name a flow the panel cannot
-    /// read: a `kind` outside the panel's two lists of cycles and planning
-    /// turns. `None` when the history did not answer at all, which is not a
+    /// How many history lines the panel could not read: a `kind` that is
+    /// neither a cycle nor a planning turn, or not a line of tehas history.
+    /// `None` when the history did not answer at all, which is not a
     /// count of 0. The panel says it in words, so a telemetry rename reads as
     /// "the panel could not read these", not as a factory that did no work.
     pub unreadable: Option<usize>,
@@ -250,9 +237,10 @@ pub struct Cards {
     pub heads: Vec<Head>,
 }
 
-/// The history of one factory: its lines, as the caller owns them. #376 reads
-/// them and hands the pure function a list to borrow; nothing needs a
-/// `'static` lifetime to call [`cards`].
+/// The history of one factory: its lines, as the caller owns them, read as
+/// `factory_api::Cycle` by [`Lines::read`]. #376 reads them and hands the
+/// pure function a list to borrow; nothing needs a `'static` lifetime to
+/// call [`cards`].
 ///
 /// `None` when the factory has no history: the gate answered
 /// `{"api":1,"lines":null}`, or exited non-zero, which is not an empty list.
@@ -260,36 +248,27 @@ pub struct Cards {
 /// "Gate"), and an empty list is a read that answered "no lines", so the
 /// caller folds both into `None` rather than let a failed read draw a card of
 /// 0 hours.
-pub type History<'a> = Option<&'a [Value]>;
+pub type History<'a> = Option<&'a Lines>;
 
 /// The gate's `by_issue` for one factory: tokens by issue, read from the
 /// gate's rows by [`read_tokens`], not by hand, so the wire shape of a row
 /// has one owner.
 pub type IssueTokens = BTreeMap<u64, Tokens>;
 
-/// The gate's `by_issue` object as tokens by issue: `{"101": {"input":
-/// 1200, "output": 300}}`. A row that does not read, or a key that is not a
-/// number, is refused with why, as `usage::Usage::read` refuses an answer
-/// that half reads: a row cannot show as no tokens. The caller of [`cards`]
-/// reads each factory's rows with this.
-pub fn read_tokens(v: &Value) -> Result<IssueTokens, String> {
-    let rows = v
-        .as_object()
-        .ok_or_else(|| "the gate's by_issue is not an object".to_owned())?;
-    let mut out = IssueTokens::new();
-    for (key, row) in rows {
-        let issue = key
-            .parse::<u64>()
-            .map_err(|_| format!("the gate's by_issue: {key:?} is not an issue number"))?;
-        let input = row["input"]
-            .as_u64()
-            .ok_or_else(|| format!("the gate's by_issue: {issue} has no input count"))?;
-        let output = row["output"]
-            .as_u64()
-            .ok_or_else(|| format!("the gate's by_issue: {issue} has no output count"))?;
-        out.insert(issue, Tokens { input, output });
-    }
-    Ok(out)
+/// One factory's rows of the gate's `by_issue` as tokens by issue. The
+/// caller of [`cards`] reads each factory's rows with this.
+pub fn read_tokens(rows: &BTreeMap<u64, wire::usage::IssueTokens>) -> IssueTokens {
+    rows.iter()
+        .map(|(issue, t)| {
+            (
+                *issue,
+                Tokens {
+                    input: t.input,
+                    output: t.output,
+                },
+            )
+        })
+        .collect()
 }
 
 /// One factory's read, gathered in one pass over its nodes and one over its
@@ -317,17 +296,17 @@ struct Read<'a> {
     /// Its ended runs of a named flow, by issue: what a card and the head are
     /// made of, from the one pass. See [`Runs`].
     runs: Runs<'a>,
-    /// Lines of the window the panel could not read: a `kind` that is a word
-    /// outside both lists. Not folded into 0 hours: the head says how many it
-    /// could not read, so a telemetry rename is not a factory that did no
-    /// work.
+    /// Lines of the read the panel could not read: a `kind` that is neither
+    /// a cycle nor a planning turn, or a line that is not one of tehas
+    /// history. Not folded into 0 hours: the head says how many it could not
+    /// read, so a telemetry rename is not a factory that did no work.
     unreadable: usize,
 }
 
 impl<'a> Read<'a> {
     /// The one pass over `nodes` and `history` that gathers what the cards
     /// and the head of one factory need.
-    fn of(nodes: &'a [Value], history: Option<&'a [Value]>, window: Window) -> Read<'a> {
+    fn of(nodes: &'a [Value], history: Option<&'a Lines>, window: Window) -> Read<'a> {
         let known: BTreeMap<u64, &Value> = nodes
             .iter()
             .filter_map(|node| number(node).map(|n| (n, node)))
@@ -357,27 +336,18 @@ impl<'a> Read<'a> {
         let mut runs = Runs::default();
         let mut unreadable = 0;
         if let Some(lines) = history {
-            for line in lines {
-                if is_cycle(line) || is_planning(line) {
-                    // The runs a card is made of, and the head's hours, are
-                    // the window's ended ones: one filter, so a card and its
-                    // head cannot count different runs.
-                    if window.ended(line)
-                        && let Some(issue) = line["issue"].as_u64()
-                    {
-                        runs.push(issue, line);
-                        if is_cycle(line) && seconds_of(line) > 0 {
-                            timed.insert(issue);
-                        }
+            for line in lines.lines() {
+                // The runs a card is made of, and the head's hours, are the
+                // window's ended ones: one filter, so a card and its head
+                // cannot count different runs.
+                if window.ended(line) {
+                    runs.push(line.issue, line);
+                    if is_cycle(line) && seconds_of(line) > 0 {
+                        timed.insert(line.issue);
                     }
-                } else if named(line) && window.ended(line) {
-                    // A line that names itself with a word the panel has no
-                    // list for. A line with no `kind` at all says nothing
-                    // about itself and is not counted here: the read never
-                    // gives one.
-                    unreadable += 1;
                 }
             }
+            unreadable = lines.unreadable();
         }
         Read {
             closed,
@@ -421,17 +391,17 @@ impl<'a> Read<'a> {
 /// which for a scan of every line a card would cost (cards x history), and
 /// for a map is a lookup per issue.
 #[derive(Default)]
-struct Runs<'a>(BTreeMap<u64, Vec<&'a Value>>);
+struct Runs<'a>(BTreeMap<u64, Vec<&'a Cycle>>);
 
 impl<'a> Runs<'a> {
-    fn push(&mut self, issue: u64, run: &'a Value) {
+    fn push(&mut self, issue: u64, run: &'a Cycle) {
         self.0.entry(issue).or_default().push(run);
     }
 
     /// The runs of one card: its own, and for an epic its parts' too. The
     /// design gives a ticket only its own cycles and planning turns, and an
     /// epic its own planning turns over every part's hours.
-    fn of(&self, own: u64, parts: &[u64]) -> Vec<&'a Value> {
+    fn of(&self, own: u64, parts: &[u64]) -> Vec<&'a Cycle> {
         let mut runs = self.0.get(&own).cloned().unwrap_or_default();
         for part in parts {
             if let Some(mine) = self.0.get(part) {
@@ -523,7 +493,7 @@ fn build(
     issue: &Value,
     factory: &str,
     closed_at: i64,
-    history: Option<&[Value]>,
+    history: Option<&Lines>,
     given: Option<&IssueTokens>,
     read: &Read,
 ) -> Card {
@@ -534,7 +504,7 @@ fn build(
     let parts = read.epics.get(&number).cloned().unwrap_or_default();
     let timed = read.timed_parts(number, history.is_some());
     let runs = history.map(|_| read.runs.of(number, &timed));
-    let cycles: Vec<&Value> = runs
+    let cycles: Vec<&Cycle> = runs
         .as_ref()
         .map(|runs| runs.iter().copied().filter(|r| is_cycle(r)).collect())
         .unwrap_or_default();
@@ -721,23 +691,12 @@ impl Window {
         (at >= self.since && at <= self.now).then_some(at)
     }
 
-    /// Whether a run ended in the window. "Has ended" is `mcp::verbs::ended`,
-    /// the one predicate the adapter's history uses, so a card and its head
-    /// cannot count different runs; the moment is this panel's own.
-    fn ended(&self, run: &Value) -> bool {
-        mcp::verbs::ended(run)
-            && match run["ended"].as_str().and_then(time) {
-                Some(at) => at >= self.since && at <= self.now,
-                None => false,
-            }
+    /// Whether a run ended in the window: a line with no `ended` that reads
+    /// has not ended.
+    fn ended(&self, run: &Cycle) -> bool {
+        run.ended
+            .is_some_and(|at| (self.since..=self.now).contains(&at.timestamp()))
     }
-}
-
-/// Whether a line names a flow the panel can read at all: a `kind` that is a
-/// string. A line with no `kind` to read is not a flow the panel could not
-/// name, it is a line that does not name itself, and the head counts it.
-fn named(run: &Value) -> bool {
-    run["kind"].is_string()
 }
 
 /// Whether the read names `n` as an epic. An epic that names another epic is
@@ -747,7 +706,8 @@ fn named_epic(known: &BTreeMap<u64, &Value>, n: u64) -> bool {
 }
 
 /// Whether a node is an epic: [`github::is_epic`], the rule the queue's
-/// `view` uses — sub-issues or the `epic` label — so the same ticket cannot
+/// `view` uses — sub-issues, the `epic` label, or a marked title that
+/// industry labels — so the same ticket cannot
 /// read as an epic to the queue and as two unrelated tickets to the panel.
 fn is_epic(issue: &Value) -> bool {
     github::is_epic(issue)
@@ -757,35 +717,24 @@ fn number(issue: &Value) -> Option<u64> {
     issue["number"].as_u64()
 }
 
-/// Whether a line names a planning turn.
-fn is_planning(run: &Value) -> bool {
-    run["kind"]
-        .as_str()
-        .is_some_and(|kind| PLANNING.contains(&kind))
-}
-
-/// Whether a line is a cycle. A line of a flow the panel cannot name is
-/// neither a cycle nor a planning turn, and counts nothing; the head says how
-/// many lines it could not read.
-fn is_cycle(run: &Value) -> bool {
-    run["kind"]
-        .as_str()
-        .is_some_and(|kind| CYCLE.contains(&kind))
+/// Whether a line is a cycle.
+fn is_cycle(run: &Cycle) -> bool {
+    run.kind == CycleKind::Work
 }
 
 /// Whether a cycle went through: it landed by a word the panel knows, no
 /// failure, and parked only on a person to merge. The rule of the design's
 /// "Success and the marks": any other park, a failure or an interrupted
 /// cycle is a try that did not go through.
-fn went_through(run: &Value) -> bool {
-    if run["failureKind"]
-        .as_str()
+fn went_through(run: &Cycle) -> bool {
+    if run
+        .failure_kind
+        .as_deref()
         .is_some_and(|kind| !kind.is_empty())
     {
         return false;
     }
-    // Parked, or not: a park names its reason in either of the two ways
-    // `tehas` has used, and only a wait on a merge went through.
+    // Parked, or not: only a wait on a merge went through.
     if let Some(reason) = park_reason(run) {
         return reason == PARK_ON_MERGE;
     }
@@ -794,7 +743,7 @@ fn went_through(run: &Value) -> bool {
     // other keys say, and so is any word the panel cannot name: a new one
     // from tehas must not raise the percent and the medal on the strength of
     // not being on a list of failures.
-    match run["outcome"].as_str() {
+    match run.outcome.as_deref() {
         Some(outcome) => THROUGH.contains(&outcome) && !NOT_THROUGH.contains(&outcome),
         // A run that says nothing about how it ended, and is not parked: all
         // the panel has is the history's own list of ended runs, as the
@@ -803,52 +752,28 @@ fn went_through(run: &Value) -> bool {
     }
 }
 
-/// The reason a run ended parked, `None` when it did not end parked. The
-/// adapter has named this with a `parked` flag, with a word for the reason,
-/// and with the `outcome` its history prints for a run that ended waiting.
-fn park_reason(run: &Value) -> Option<&str> {
-    // Whether one `parked` value says parked: a word is a reason unless it
-    // says it is none, and anything that is not false, null or empty is one.
-    let says_parked = |v: &Value| match v {
-        Value::Bool(b) => *b,
-        Value::String(s) => !matches!(s.as_str(), "" | "false" | "none" | "null"),
-        Value::Null => false,
-        other => !other.is_null(),
-    };
-    let parked = says_parked(&run["parked"])
-        || run["parked"].is_null() && run["outcome"].as_str() == Some("parked");
-    parked.then(|| {
-        run["parkReason"]
-            .as_str()
-            .or_else(|| run["parked"].as_str())
-            .unwrap_or("")
-    })
+/// The reason a run ended parked, `None` when it did not end parked. A line
+/// says it with its `parked` flag, or, without one, with the `outcome` its
+/// history prints for a run that ended waiting.
+fn park_reason(run: &Cycle) -> Option<&str> {
+    let parked = run
+        .parked
+        .unwrap_or(run.outcome.as_deref() == Some("parked"));
+    parked.then(|| run.park_reason.as_deref().unwrap_or(""))
 }
 
-/// Seconds a run worked, or `None` when the line cannot say: a run of a flow
-/// the panel cannot name, one that has not ended, or one whose own `seconds`
-/// or times do not read. `None` is not 0: the head sums what reads, and
+/// Seconds a run worked, or `None` when the line cannot say: one that has not
+/// ended, or one whose times do not read. `None` is not 0: the head sums what reads, and
 /// [`Read::unreadable`] says how many lines did not, so an unreadable run is
 /// "not recorded" and not a cycle of no hours.
-fn read_seconds(run: &Value) -> Option<i64> {
-    if !(is_cycle(run) || is_planning(run)) || !mcp::verbs::ended(run) {
-        return None;
-    }
-    // A run's own `seconds` are believed, clamped: a cycle is not longer than
-    // the window the read keeps, and an unbounded claim would move every
-    // rate the card divides by.
-    if let Some(s) = run["seconds"].as_i64() {
-        return Some(s.clamp(0, MAX_RUN_SECONDS));
-    }
-    match (
-        run["started"].as_str().and_then(time),
-        run["ended"].as_str().and_then(time),
-    ) {
+fn read_seconds(run: &Cycle) -> Option<i64> {
+    match (run.started, run.ended) {
         // A span longer than the window is not a cycle: the panel cannot
         // tell it from a clock that read the wrong year, so it reads no
         // hours rather than thousands.
         (Some(started), Some(ended)) => ended
-            .checked_sub(started)
+            .timestamp()
+            .checked_sub(started.timestamp())
             .filter(|span| (0..=MAX_RUN_SECONDS).contains(span)),
         _ => None,
     }
@@ -857,7 +782,7 @@ fn read_seconds(run: &Value) -> Option<i64> {
 /// Seconds a run worked: no time for a line the panel cannot read, as the
 /// head's counts are sums of what reads. The panel says how many lines it
 /// could not read, so a 0 here is never the whole story.
-fn seconds_of(run: &Value) -> i64 {
+fn seconds_of(run: &Cycle) -> i64 {
     read_seconds(run).unwrap_or(0)
 }
 
@@ -1041,17 +966,17 @@ fn percent(part: usize, whole: usize) -> u8 {
 }
 
 /// The percent of `cycles` that went through, `None` when there is none.
-fn share(cycles: &[&Value]) -> Option<u8> {
+fn share(cycles: &[&Cycle]) -> Option<u8> {
     (!cycles.is_empty()).then(|| percent(went(cycles), cycles.len()))
 }
 
-fn went(cycles: &[&Value]) -> usize {
+fn went(cycles: &[&Cycle]) -> usize {
     cycles.iter().filter(|c| went_through(c)).count()
 }
 
 /// The mark of `cycles`: gold when every one went through, silver at 2 in 3,
 /// bronze at 1 in 3, none below that or with no cycle at all.
-fn mark(cycles: &[&Value]) -> Mark {
+fn mark(cycles: &[&Cycle]) -> Mark {
     if cycles.is_empty() {
         return Mark::None;
     }

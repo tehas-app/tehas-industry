@@ -18,6 +18,15 @@
 //! Caddy takes an exact name over a wildcard, which is why the settings
 //! refuse a factory called `chat` or `industry`.
 //!
+//! With `[workshop] host_label`, each factory of `[workshop]` also gets a
+//! host site, `<factory><label>.<suffix>`, that goes to the workshop whole,
+//! behind the same door: its ticket pages and their session, on a site apart
+//! from the factory's and the previews under it (spec
+//! `2026-11-08-host-bridge.md`, "The host site"). The factory site keeps
+//! `/host/*`, where the workshop answers the bridge and sends a ticket link
+//! on to the host site. The settings refuse a host site with a factory's
+//! name, so no exact name here takes a factory's.
+//!
 //! With `[workshop]` the workshop's site, and each factory site's `/host/*`,
 //! refuse a client on the bridge; the rule, its one exception and its limits
 //! are written once in `deploy/README.md`, "The door". Only these tailnet
@@ -40,6 +49,10 @@
 //! the workshop through Caddy, as the landing site: the workshop's site lets the
 //! wizard's one fixed address in on `/wizard/*` and nothing else, and every
 //! other site answers that address with 403, as it does the concierge's.
+//!
+//! Every site but the gateway's sends pages, scripts, styles and JSON
+//! compressed to a client that asks for it; a stream goes out as it is.
+//! The gateway's answers are for a factory's harness, not a browser.
 //!
 //! The concierge must reach Caddy for `/mcp`, and the dashboards have no
 //! login: on the bridge, the name is all that picks them. So every other
@@ -65,6 +78,8 @@ pub struct WorkshopNames {
     pub port: u16,
     /// The factories with a session, whose MCP server the workshop reads.
     pub factories: Vec<String>,
+    /// `[workshop] host_label`: with it, each factory has a host site.
+    pub host_label: Option<String>,
 }
 
 impl From<&settings::Workshop> for WorkshopNames {
@@ -72,6 +87,7 @@ impl From<&settings::Workshop> for WorkshopNames {
         Self {
             port: c.listen.port(),
             factories: c.factories.clone(),
+            host_label: c.host_label.clone(),
         }
     }
 }
@@ -194,6 +210,32 @@ fn refuse_bridge(ip: Ipv4Addr, prefix: u8, wizard: Option<Ipv4Addr>, pad: usize)
 /// Caddy's `path_regexp`, which is case-sensitive.
 pub const WIZARD_PATHS: &str = "^/wizard/";
 
+/// The snippet that compresses a site's answers.
+const COMPRESS: &str = "compress";
+
+/// Pages, scripts, styles and JSON go out compressed to a client that asks.
+/// The types are named rather than Caddy's default list, whose `text/*`
+/// takes in `text/event-stream`: a stream's events go out as they come, never
+/// through an encoder.
+const COMPRESS_TYPES: [&str; 6] = [
+    "text/html*",
+    "text/css*",
+    "text/javascript*",
+    "application/javascript*",
+    "application/json*",
+    "image/svg+xml*",
+];
+
+fn compress_snippet() -> String {
+    let types: String = COMPRESS_TYPES
+        .iter()
+        .map(|t| format!("            header Content-Type {t}\n"))
+        .collect();
+    format!(
+        "({COMPRESS}) {{\n    encode zstd gzip {{\n        match {{\n{types}        }}\n    }}\n}}\n\n"
+    )
+}
+
 /// The snippet that shuts a site to the concierge.
 const GUARD: &str = "not_the_concierge";
 /// The snippet that shuts a site to the wizard.
@@ -256,17 +298,18 @@ pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> St
     let guard = |pad: usize| guard_of(pad, true);
     let site = |pattern: &str, port: u16| {
         format!(
-            "http://{pattern}.{domain} {{\n{}{}}}\n",
+            "http://{pattern}.{domain} {{\n    import {COMPRESS}\n{}{}}}\n",
             guard(4),
             proxy("{labels.1}", port, ip, 4)
         )
     };
-    let mut snippet = concierge.map_or_else(String::new, |c| {
-        format!(
+    let mut snippet = compress_snippet();
+    if let Some(c) = concierge {
+        snippet.push_str(&format!(
             "({GUARD}) {{\n    @concierge remote_ip {}\n    respond @concierge 403\n}}\n\n",
             c.address
-        )
-    });
+        ));
+    }
     if let Some(w) = wizard {
         snippet.push_str(&format!(
             "({WIZARD_GUARD}) {{\n    @wizard remote_ip {}\n    respond @wizard 403\n}}\n\n",
@@ -283,7 +326,7 @@ pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> St
         // The wizard is let in by the door alone, on its own paths: its
         // guard here would shut those too.
         out.push_str(&format!(
-            "\nhttp://{}.{domain}, http://{}.{domain} {{\n{}{}{}}}\n",
+            "\nhttp://{}.{domain}, http://{}.{domain} {{\n    import {COMPRESS}\n{}{}{}}}\n",
             settings::CHAT_NAME,
             settings::INDUSTRY_NAME,
             refuse_bridge(ip, prefix, wizard.map(|w| w.address), 4),
@@ -297,7 +340,7 @@ pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> St
     if let Some(c) = concierge {
         let peer = [format!("header_up {} {{remote_host}}", c.address_header)];
         out.push_str(&format!(
-            "\nhttp://{}.{domain} {{\n{}{}}}\n",
+            "\nhttp://{}.{domain} {{\n    import {COMPRESS}\n{}{}}}\n",
             settings::CONCIERGE,
             guard_of(4, false),
             proxy_with(CONCIERGE_CONTAINER, c.port, ip, 4, &peer)
@@ -305,7 +348,7 @@ pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> St
     }
     if let Some(w) = wizard {
         out.push_str(&format!(
-            "\nhttp://{}.{domain} {{\n{}{}}}\n",
+            "\nhttp://{}.{domain} {{\n    import {COMPRESS}\n{}{}}}\n",
             settings::WIZARD_NAME,
             match concierge {
                 Some(_) => format!("    import {GUARD}\n"),
@@ -338,12 +381,27 @@ pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> St
                 )
             });
         out.push_str(&format!(
-            "\nhttp://{f}.{domain} {{\n    handle /mcp {{\n        request_body {{\n            \
+            "\nhttp://{f}.{domain} {{\n    import {COMPRESS}\n    handle /mcp {{\n        request_body {{\n            \
              max_size 64KB\n        }}\n{mcp_guard}{}    }}\n{host}    handle {{\n{}{}    }}\n}}\n",
             proxy(f, MCP_PORT, ip, 8),
             guard(8),
             proxy(f, 8080, ip, 8)
         ));
+    }
+    // Each host site is the workshop's whole, behind the same door as the
+    // factory site's /host/*.
+    if let Some((c, label)) = chat.and_then(|c| Some((c, c.host_label.as_deref()?))) {
+        for f in &c.factories {
+            out.push_str(&format!(
+                "\nhttp://{f}{label}.{domain} {{\n    import {COMPRESS}\n{}{}{}}}\n",
+                refuse_bridge(ip, prefix, None, 4),
+                match concierge {
+                    Some(_) => format!("    import {GUARD}\n"),
+                    None => String::new(),
+                },
+                proxy(CONTAINER, c.port, ip, 4)
+            ));
+        }
     }
     if let Some(g) = gateway {
         // A streamed answer goes on as it comes, as it does to a factory.

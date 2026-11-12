@@ -3,19 +3,21 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::process;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
+use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::achievements;
+use workshop::assets::{
+    BUSINESS_CSS, CHAT_CSS, CHAT_JS, KIT_JS, LANDING_JS, SWAP_JS, THEME_BEESKNEES26_CSS,
+    THEME_INDUSTRY_CSS,
+};
 use workshop::pacer::Input;
 use workshop::pages::{self, Known};
 use workshop::store::Store;
@@ -24,24 +26,8 @@ use workshop::web::{App, Sink};
 const FACTORY: &str = "acme-web";
 const HOST: &str = "industry.example.org";
 
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "chat-pages-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
+fn dir() -> TestDir {
+    TestDir::new("chat-pages")
 }
 
 struct Nothing;
@@ -53,6 +39,48 @@ impl Sink for Nothing {
 fn status() -> Value {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/status.json");
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// The app's reads, fed the JSON the gate prints, as the watchers feed them
+/// what they read.
+trait Feed {
+    fn feed_status(&self, v: Value);
+    fn feed_usage(&self, v: Value, at: i64) -> Result<(), String>;
+    fn feed_live(&self, v: &Value, at: i64) -> Result<(), String>;
+}
+
+impl Feed for App {
+    fn feed_status(&self, v: Value) {
+        self.set_status(snapshot(&v));
+    }
+
+    fn feed_usage(&self, v: Value, at: i64) -> Result<(), String> {
+        let answer = serde_json::from_value(v).map_err(|e| e.to_string())?;
+        self.set_usage(answer, at)
+    }
+
+    fn feed_live(&self, v: &Value, at: i64) -> Result<(), String> {
+        self.set_live(&v.to_string(), at)
+    }
+}
+
+fn snapshot(v: &Value) -> wire::status::Snapshot {
+    serde_json::from_value(v.clone()).expect("a status")
+}
+
+/// `pages::landing` of the status as the gate printed it.
+fn landing_value(
+    status: Option<&Value>,
+    known: &Known,
+    chat: &[String],
+    opts: &pages::Landing,
+) -> String {
+    pages::landing(status.map(snapshot).as_ref(), known, chat, opts)
+}
+
+/// `pages::features` of the status as the gate printed it.
+fn features_of(status: Option<&Value>) -> String {
+    pages::features(status.map(snapshot).as_ref())
 }
 
 fn known() -> Known {
@@ -73,18 +101,18 @@ fn usage() -> Value {
 }
 
 fn seconds_now() -> i64 {
-    i64::try_from(github_app::now()).unwrap()
+    web_kit::now()
 }
 
 struct Server {
-    _dir: Dir,
+    _dir: TestDir,
     addr: SocketAddr,
     app: Arc<App>,
 }
 
 async fn server() -> Server {
     let d = dir();
-    let store = Arc::new(Store::open(&d.0.join("chat.db")).unwrap());
+    let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(64);
     let sink: Arc<dyn Sink> = Arc::new(Nothing);
     let app = App::new(store, notify, vec![(FACTORY.to_string(), sink)]);
@@ -100,6 +128,8 @@ struct Answer {
     kind: String,
     cache: String,
     csp: String,
+    encoding: String,
+    vary: String,
     body: Bytes,
 }
 
@@ -111,16 +141,20 @@ impl Answer {
 
 impl Server {
     async fn get(&self, path: &str, host: &str) -> Answer {
+        self.get_with(path, host, &[]).await
+    }
+
+    async fn get_with(&self, path: &str, host: &str, headers: &[(&str, &str)]) -> Answer {
         let stream = TcpStream::connect(self.addr).await.unwrap();
         let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
             .unwrap();
         tokio::spawn(conn);
-        let req = Request::builder()
-            .uri(path)
-            .header("host", host)
-            .body(Full::new(Bytes::new()))
-            .unwrap();
+        let mut req = Request::builder().uri(path).header("host", host);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let req = req.body(Full::new(Bytes::new())).unwrap();
         let resp = tx.send_request(req).await.unwrap();
         let header = |name: &str| {
             resp.headers()
@@ -133,12 +167,16 @@ impl Server {
         let kind = header("content-type");
         let cache = header("cache-control");
         let csp = header("content-security-policy");
+        let encoding = header("content-encoding");
+        let vary = header("vary");
         let body = resp.into_body().collect().await.unwrap().to_bytes();
         Answer {
             status,
             kind,
             cache,
             csp,
+            encoding,
+            vary,
             body,
         }
     }
@@ -153,49 +191,66 @@ async fn chat_page_is_served() {
     assert_eq!(page.cache, "no-cache");
     let html = page.text();
     for want in [
-        "<script src=\"/chat.js\"",
-        "href=\"/theme.css\"",
-        "href=\"/chat.css\"",
-        "<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">",
+        // The import map and the modules the page's script imports, in the
+        // head, and the page's module.
+        format!(
+            "<script type=\"importmap\">{}</script>\n\
+             <link rel=\"modulepreload\" href=\"{KIT_JS}\">\n\
+             <link rel=\"modulepreload\" href=\"{SWAP_JS}\">\n</head>",
+            workshop::pages::import_map("")
+        ),
+        format!("<script type=\"module\" src=\"{CHAT_JS}\"></script>"),
+        format!(
+            "href=\"{THEME_BEESKNEES26_CSS}\">\n<link rel=\"stylesheet\" href=\"{BUSINESS_CSS}\">\n\
+             <link rel=\"stylesheet\" href=\"{THEME_INDUSTRY_CSS}\">\n<link rel=\"stylesheet\" href=\"{CHAT_CSS}\">"
+        ),
+        format!("href=\"{CHAT_CSS}\""),
+        "<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">".to_owned(),
     ] {
-        assert!(html.contains(want), "{want} not in {html}");
+        assert!(html.contains(&want), "{want} not in {html}");
     }
 
-    let js = s.get("/chat.js", "chat.example.org").await;
+    let js = s.get(CHAT_JS, "chat.example.org").await;
     assert_eq!(js.status, 200);
     assert!(js.kind.starts_with("text/javascript"), "{}", js.kind);
-    assert_eq!(js.cache, "no-cache");
+    // Named by the hash of its bytes, it is kept for good.
+    assert_eq!(js.cache, "public, max-age=31536000, immutable");
     assert!(js.text().contains("textContent"));
-    // The page sets no text from GitHub or pi as HTML.
+    // The page sets no text from GitHub or pi as HTML: the only markup it
+    // puts in place is the server's rendered Markdown, through swap.js.
     assert!(!js.text().contains("innerHTML"));
+    assert!(js.text().contains("Swap.nodes(html)"));
+    assert!(!js.text().contains("Markdown."));
     // A sender's line is drawn apart from the administrator's, with its
     // name (chat.test.html checks how).
     assert!(js.text().contains("case \"sender\":"));
     assert!(js.text().contains("class: \"msg sender\""));
 
-    for css in ["/chat.css", "/theme.css"] {
+    for css in [CHAT_CSS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS] {
         let a = s.get(css, "chat.example.org").await;
         assert_eq!(a.status, 200, "{css}");
         assert!(a.kind.starts_with("text/css"), "{css}: {}", a.kind);
     }
-    let theme = s.get("/theme.css", "chat.example.org").await.text();
-    assert!(
-        theme.contains("20829f5e"),
-        "the theme names its tehas commit"
-    );
-
-    for font in [
-        "IBMPlexSans-400",
-        "IBMPlexSans-500",
-        "IBMPlexSans-600",
-        "IBMPlexMono-400",
-    ] {
-        let a = s
-            .get(&format!("/fonts/{font}.woff2"), "chat.example.org")
-            .await;
+    // Of the factory dashboard's stylesheet, only the rules the pages share
+    // with it, which is what its name holds the hash of.
+    let business = s.get(BUSINESS_CSS, "chat.example.org").await;
+    assert_eq!(business.cache, "public, max-age=31536000, immutable");
+    assert_eq!(business.text(), web_kit::theme::business().unwrap());
+    assert!(business.text().starts_with("* { box-sizing: border-box; }"));
+    assert!(!business.text().contains(".topbar nav"));
+    // The theme is the pinned tehas release's, naming its fonts where this
+    // server keeps them, and every font it names is served.
+    let theme = s
+        .get(THEME_BEESKNEES26_CSS, "chat.example.org")
+        .await
+        .text();
+    assert_eq!(theme, web_kit::theme::theme_at("/fonts/"));
+    for (font, bytes) in web_kit::theme::FONTS {
+        assert!(theme.contains(&format!("url(\"/fonts/{font}\")")), "{font}");
+        let a = s.get(&format!("/fonts/{font}"), "chat.example.org").await;
         assert_eq!(a.status, 200, "{font}");
         assert_eq!(a.kind, "font/woff2", "{font}");
-        assert!(a.body.starts_with(b"wOF2"), "{font} is not a woff2 file");
+        assert_eq!(a.body, bytes, "{font}");
     }
     let ofl = s.get("/fonts/IBMPlex-OFL.txt", "chat.example.org").await;
     assert_eq!(ofl.status, 200);
@@ -209,10 +264,12 @@ async fn chat_page_is_served() {
     }
 
     // The landing page uses the same theme and fonts.
-    let theme = s.get("/theme.css", "industry.example.org").await;
+    let theme = s.get(THEME_BEESKNEES26_CSS, "industry.example.org").await;
     assert_eq!(theme.status, 200);
 
     assert_eq!(s.get("/nothing.js", "chat.example.org").await.status, 404);
+    // Markdown is rendered on the server, and the browser's renderer is gone.
+    assert_eq!(s.get("/markdown.js", "chat.example.org").await.status, 404);
     assert_eq!(
         s.get("/chat.test.html", "chat.example.org").await.status,
         404
@@ -220,9 +277,50 @@ async fn chat_page_is_served() {
 }
 
 #[tokio::test]
+async fn scripts_and_styles_go_out_gzip_to_a_browser_that_takes_it() {
+    let s = server().await;
+    let gzip = [("accept-encoding", "gzip, deflate, br")];
+    let plain = include_bytes!("../assets/chat.js");
+    let js = s.get_with(CHAT_JS, "chat.example.org", &gzip).await;
+    assert_eq!(js.status, 200);
+    assert_eq!(js.encoding, "gzip");
+    assert_eq!(js.vary, "accept-encoding");
+    assert_eq!(js.cache, "public, max-age=31536000, immutable");
+    assert_eq!(js.body, web_kit::gzip::gzip(plain).unwrap());
+    // Asked again, the same bytes: compressed once.
+    let again = s.get_with(CHAT_JS, "chat.example.org", &gzip).await;
+    assert_eq!(again.body, js.body);
+
+    // A browser that does not take gzip gets the file as it is.
+    let js = s
+        .get_with(CHAT_JS, "chat.example.org", &[("accept-encoding", "br")])
+        .await;
+    assert_eq!(js.encoding, "");
+    assert_eq!(js.vary, "accept-encoding");
+    assert_eq!(&js.body[..], plain);
+
+    // The theme goes out as served, its font paths rewritten, then packed.
+    let theme = s
+        .get_with(THEME_BEESKNEES26_CSS, "chat.example.org", &gzip)
+        .await;
+    assert_eq!(theme.encoding, "gzip");
+    let rewritten = web_kit::theme::theme_at("/fonts/");
+    assert_eq!(
+        theme.body,
+        web_kit::gzip::gzip(rewritten.as_bytes()).unwrap()
+    );
+
+    // A page, a font and the favicon are not packed here.
+    for path in ["/", "/fonts/IBMPlexSans-400.woff2", "/favicon.svg"] {
+        let a = s.get_with(path, "chat.example.org", &gzip).await;
+        assert_eq!(a.encoding, "", "{path}");
+    }
+}
+
+#[tokio::test]
 async fn landing_opens_with_the_last_turn_and_the_pools() {
     let s = server().await;
-    s.app.set_status(status());
+    s.app.feed_status(status());
     s.app.set_activity(vec![workshop::activity::Act {
         seq: 1,
         at: seconds_now() - 60,
@@ -231,7 +329,7 @@ async fn landing_opens_with_the_last_turn_and_the_pools() {
         verb: "label".to_owned(),
         detail: "owner priority: queued with tehas:next".to_owned(),
     }]);
-    s.app.set_usage(usage(), seconds_now()).unwrap();
+    s.app.feed_usage(usage(), seconds_now()).unwrap();
     let html = s.get("/", "industry.example.org").await.text();
     let turn = html
         .find("Industry's last turn was")
@@ -269,7 +367,7 @@ async fn landing_lists_factories_from_status() {
         before.text()
     );
 
-    s.app.set_status(status());
+    s.app.feed_status(status());
     let page = s.get("/", "industry.example.org").await;
     assert_eq!(page.status, 200);
     assert!(page.kind.starts_with("text/html"), "{}", page.kind);
@@ -337,7 +435,7 @@ fn the_tag_on_the_page_is_what_the_loop_reports_not_the_startup_settings() {
     let mut s = status();
     s["pools"][0]["factories"][0]["tag"] = serde_json::json!("v0.21.0");
     s["pools"][0]["factories"][0]["installed"] = serde_json::json!("v0.21.0");
-    let html = pages::landing(
+    let html = landing_value(
         Some(&s),
         &known(),
         &[FACTORY.to_owned()],
@@ -365,7 +463,7 @@ fn a_reported_tag_is_escaped() {
     s["pools"][0]["factories"][0]["tag"] = serde_json::json!("v0.20.0");
     s["pools"][0]["factories"][0]["installed"] =
         serde_json::json!("v0.20.1<script>alert(1)</script>");
-    let html = pages::landing(
+    let html = landing_value(
         Some(&s),
         &known(),
         &[FACTORY.to_owned()],
@@ -399,7 +497,7 @@ fn escape_escapes() {
 
 #[test]
 fn landing_without_a_domain_has_no_links() {
-    let html = pages::landing(
+    let html = landing_value(
         Some(&status()),
         &known(),
         &[FACTORY.to_owned()],
@@ -433,7 +531,9 @@ async fn usage_json_before_any_read_says_so() {
 async fn usage_json_is_the_answer_with_its_age_by_the_servers_clock() {
     let s = server().await;
     let answer = usage();
-    s.app.set_usage(answer.clone(), seconds_now() - 40).unwrap();
+    s.app
+        .feed_usage(answer.clone(), seconds_now() - 40)
+        .unwrap();
     let a = s.get("/usage.json", "industry.example.org").await;
     let v: Value = serde_json::from_slice(&a.body).unwrap();
     for key in [
@@ -457,7 +557,7 @@ async fn usage_json_is_the_answer_with_its_age_by_the_servers_clock() {
 #[tokio::test]
 async fn a_failed_read_keeps_the_last_answer_and_its_age() {
     let s = server().await;
-    s.app.set_usage(usage(), seconds_now() - 300).unwrap();
+    s.app.feed_usage(usage(), seconds_now() - 300).unwrap();
     s.app.usage_failed();
     let v = s.app.usage_json();
     assert!(v["age_seconds"].as_i64().unwrap() >= 300);
@@ -469,7 +569,7 @@ async fn a_failed_read_keeps_the_last_answer_and_its_age() {
         "{panel}"
     );
 
-    s.app.set_usage(usage(), seconds_now()).unwrap();
+    s.app.feed_usage(usage(), seconds_now()).unwrap();
     let panel = s.app.usage_json()["panel"].as_str().unwrap().to_owned();
     assert!(!panel.contains("not available"), "{panel}");
 }
@@ -478,7 +578,7 @@ async fn a_failed_read_keeps_the_last_answer_and_its_age() {
 async fn a_gate_that_never_answered_is_not_available_on_page_and_json() {
     let s = server().await;
     s.app.usage_failed();
-    s.app.set_status(status());
+    s.app.feed_status(status());
     let html = s.get("/", "industry.example.org").await.text();
     assert!(html.contains("Token use is not available."), "{html}");
     assert!(html.contains("1 of 4 cycles running"), "the factories stay");
@@ -491,10 +591,10 @@ async fn a_gate_that_never_answered_is_not_available_on_page_and_json() {
 #[tokio::test]
 async fn an_answer_that_does_not_read_is_refused_and_keeps_the_last() {
     let s = server().await;
-    s.app.set_usage(usage(), seconds_now()).unwrap();
+    s.app.feed_usage(usage(), seconds_now()).unwrap();
     let mut bad = usage();
     bad["hours"] = serde_json::json!("many");
-    assert!(s.app.set_usage(bad, seconds_now()).is_err());
+    assert!(s.app.feed_usage(bad, seconds_now()).is_err());
     assert_eq!(s.app.usage_json()["hours"], usage()["hours"]);
 }
 
@@ -507,15 +607,17 @@ async fn usage_is_only_on_the_landing_site() {
 #[tokio::test]
 async fn the_panel_sits_below_the_factories_and_renders_in_the_first_page() {
     let s = server().await;
-    s.app.set_status(status());
-    s.app.set_usage(usage(), seconds_now()).unwrap();
+    s.app.feed_status(status());
+    s.app.feed_usage(usage(), seconds_now()).unwrap();
     let html = s.get("/", "industry.example.org").await.text();
     let panel = html.find("id=\"usage\"").unwrap();
     let pool = html.find("id=\"pool-main\"").unwrap();
     assert!(pool < panel, "{html}");
     assert!(html.contains("<svg"), "{html}");
     assert!(
-        html.contains("<script src=\"/landing.js\" defer></script>"),
+        html.contains(&format!(
+            "<script type=\"module\" src=\"{LANDING_JS}\"></script>"
+        )),
         "{html}"
     );
 }
@@ -523,7 +625,7 @@ async fn the_panel_sits_below_the_factories_and_renders_in_the_first_page() {
 #[tokio::test]
 async fn the_landing_script_is_served() {
     let s = server().await;
-    let a = s.get("/landing.js", "industry.example.org").await;
+    let a = s.get(LANDING_JS, "industry.example.org").await;
     assert_eq!(a.status, 200);
     assert!(a.kind.starts_with("text/javascript"), "{}", a.kind);
     assert!(a.text().contains("/usage.json"));
@@ -541,7 +643,7 @@ fn script_const(script: &str, name: &str) -> u64 {
 #[tokio::test]
 async fn a_poll_that_hangs_is_given_up_before_the_next_one() {
     let s = server().await;
-    let script = s.get("/landing.js", "industry.example.org").await.text();
+    let script = s.get(LANDING_JS, "industry.example.org").await.text();
     assert!(
         script.contains("signal: AbortSignal.timeout(WAIT_MS)"),
         "an unanswered read must reach the offline note"
@@ -553,7 +655,7 @@ async fn a_poll_that_hangs_is_given_up_before_the_next_one() {
 fn colours_survive_a_restart() {
     let d = dir();
     let open = || {
-        let store = Arc::new(Store::open(&d.0.join("chat.db")).unwrap());
+        let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
         let (notify, _) = broadcast::channel(64);
         App::new(store, notify, Vec::new())
     };
@@ -566,13 +668,13 @@ fn colours_survive_a_restart() {
     before["days"] = serde_json::json!([]);
     before["last_5m"] = serde_json::json!([]);
     before["in_flight"] = serde_json::json!([]);
-    open().set_usage(before, 1793280000).unwrap();
+    open().feed_usage(before, 1793280000).unwrap();
 
     // `z` is now the smallest; a fresh book would hand the first colour to `m`.
     let app = open();
     let mut after = usage();
     after["hours"].as_array_mut().unwrap().push(z(1));
-    app.set_usage(after, 1793280000).unwrap();
+    app.feed_usage(after, 1793280000).unwrap();
     let panel = app.usage_json()["panel"].as_str().unwrap().to_owned();
     assert!(
         panel.contains("<li><i class=\"swatch m1\"></i>z</li>"),
@@ -599,13 +701,15 @@ fn frame_ancestors(csp: &str) -> &str {
 #[tokio::test]
 async fn a_factorys_page_shows_only_that_factory() {
     let s = server().await;
-    s.app.set_status(status());
-    s.app.set_usage(with_error(), seconds_now()).unwrap();
+    s.app.feed_status(status());
+    s.app.feed_usage(with_error(), seconds_now()).unwrap();
     let page = s.get("/factory/acme-web", "industry.example.org").await;
     assert_eq!(page.status, 200);
     assert!(page.kind.starts_with("text/html"), "{}", page.kind);
     let html = page.text();
-    assert!(html.contains("<script src=\"/landing.js\" defer></script>"));
+    assert!(html.contains(&format!(
+        "<script type=\"module\" src=\"{LANDING_JS}\"></script>"
+    )));
     assert!(html.contains("id=\"usage-body\""), "{html}");
     assert!(html.contains("Through the gateway"), "{html}");
     assert!(html.contains("acme-web"), "{html}");
@@ -617,7 +721,7 @@ async fn a_factorys_page_shows_only_that_factory() {
 #[tokio::test]
 async fn a_factorys_page_has_no_link_to_anything_else() {
     let s = server().await;
-    s.app.set_usage(usage(), seconds_now()).unwrap();
+    s.app.feed_usage(usage(), seconds_now()).unwrap();
     let html = s
         .get("/factory/acme-web", "industry.example.org")
         .await
@@ -628,7 +732,7 @@ async fn a_factorys_page_has_no_link_to_anything_else() {
 #[tokio::test]
 async fn a_factorys_usage_json_is_the_panel_and_nothing_else() {
     let s = server().await;
-    s.app.set_usage(with_error(), seconds_now()).unwrap();
+    s.app.feed_usage(with_error(), seconds_now()).unwrap();
     let a = s
         .get("/factory/acme-web/usage.json", "industry.example.org")
         .await;
@@ -658,7 +762,7 @@ async fn a_factorys_head_line_holds_its_own_tokens_and_no_other_factories() {
         usage()["by_issue"][OTHER_FACTORY]["7"]["input"] == 4000,
         "the fixture must hold a second factory's rows to prove anything"
     );
-    s.app.set_usage(usage(), seconds_now()).unwrap();
+    s.app.feed_usage(usage(), seconds_now()).unwrap();
     read_one(&s.app);
     let html = s.get("/factory/acme-web", HOST).await.text();
     let said = head_of(&html).expect("a head line");
@@ -699,7 +803,7 @@ async fn a_factorys_panel_says_when_nothing_has_been_read() {
 #[tokio::test]
 async fn a_factory_with_no_rows_reads_as_idle() {
     let s = server().await;
-    s.app.set_usage(usage(), seconds_now()).unwrap();
+    s.app.feed_usage(usage(), seconds_now()).unwrap();
     let html = s
         .get("/factory/acme-docs", "industry.example.org")
         .await
@@ -711,7 +815,7 @@ async fn a_factory_with_no_rows_reads_as_idle() {
 #[tokio::test]
 async fn a_name_outside_the_settings_is_not_found_even_with_rows() {
     let s = server().await;
-    s.app.set_usage(usage(), seconds_now()).unwrap();
+    s.app.feed_usage(usage(), seconds_now()).unwrap();
     // The fixture has rows for millwright, which is no factory of `known`.
     for path in [
         "/factory/millwright",
@@ -741,7 +845,7 @@ async fn a_factorys_page_is_only_on_the_landing_site() {
 #[tokio::test]
 async fn no_page_can_be_framed() {
     let s = server().await;
-    s.app.set_status(status());
+    s.app.feed_status(status());
     for (path, host) in [
         ("/factory/acme-web", "industry.example.org"),
         ("/factory/acme-api", "industry.example.org"),
@@ -761,11 +865,78 @@ async fn no_page_can_be_framed() {
 #[tokio::test]
 async fn each_known_factorys_row_links_to_its_page() {
     let s = server().await;
-    s.app.set_status(status());
+    s.app.feed_status(status());
     let html = s.get("/", "industry.example.org").await.text();
     for name in ["acme-web", "acme-api"] {
         let link = format!("<a href=\"/factory/{name}\">tokens</a>");
         assert!(html.contains(&link), "{link} not in {html}");
+    }
+}
+
+/// A factory whose tehas draws token use in its dashboard's Performance
+/// section (tehas-industry#782) links there, and keeps a link to its page
+/// here. One that reports an older tehas, or no tag, keeps the page as its
+/// token view.
+#[tokio::test]
+async fn a_factory_whose_dashboard_draws_tokens_links_there() {
+    let s = server().await;
+    let mut v = status();
+    assert_eq!(v["pools"][0]["factories"][0]["name"], "acme-web");
+    v["pools"][0]["factories"][0]["installed"] = json!("v0.26.0");
+    s.app.feed_status(v.clone());
+    let html = s.get("/", HOST).await.text();
+    for want in [
+        "<a href=\"//acme-web.example.org/#period\" target=\"_blank\" rel=\"noopener\">tokens ↗</a>",
+        "<a href=\"/factory/acme-web\">details</a>",
+        "<a href=\"/factory/acme-api\">tokens</a>",
+    ] {
+        assert!(html.contains(want), "{want} not in {html}");
+    }
+    assert!(
+        !html.contains("<a href=\"/factory/acme-web\">tokens</a>"),
+        "{html}"
+    );
+    assert!(!html.contains("acme-api.example.org/#period"), "{html}");
+
+    // Without a domain there is no dashboard link to make: the page stays.
+    let opts = pages::Landing {
+        login: None,
+        now: 1793280030,
+        domain: None,
+        usage: String::new(),
+        activity: String::new(),
+        achievements: String::new(),
+    };
+    let known = Known {
+        factories: ["acme-web".to_owned()].into(),
+        ..Known::default()
+    };
+    let html = landing_value(Some(&v), &known, &[], &opts);
+    assert!(
+        html.contains("<a href=\"/factory/acme-web\">tokens</a>"),
+        "{html}"
+    );
+    assert!(!html.contains("#period"), "{html}");
+}
+
+#[test]
+fn which_tehas_draws_tokens() {
+    for yes in ["v0.25.7", "v0.25.8", "v0.26.0", "v1.0.0", "v0.25.8-rc.1"] {
+        assert!(pages::draws_tokens(Some(yes)), "{yes}");
+    }
+    for no in [
+        None,
+        Some(""),
+        Some("v0.25.6"),
+        Some("v0.25.7-rc.1"),
+        Some("v0.9.99"),
+        Some("0.26.0"),
+        Some("v0.26"),
+        Some("v0.26.0.1"),
+        Some("vx.y.z"),
+        Some("main"),
+    ] {
+        assert!(!pages::draws_tokens(no), "{no:?}");
     }
 }
 
@@ -774,7 +945,7 @@ async fn a_row_the_settings_do_not_know_has_no_link_to_a_page() {
     let s = server().await;
     let mut v = status();
     v["pools"][0]["factories"][0]["name"] = serde_json::json!("stranger");
-    s.app.set_status(v);
+    s.app.feed_status(v);
     let html = s.get("/", "industry.example.org").await.text();
     assert!(html.contains("stranger"), "{html}");
     assert!(!html.contains("/factory/stranger"), "{html}");
@@ -783,7 +954,7 @@ async fn a_row_the_settings_do_not_know_has_no_link_to_a_page() {
 #[tokio::test]
 async fn the_script_polls_beside_its_own_page() {
     let s = server().await;
-    let script = s.get("/landing.js", "industry.example.org").await.text();
+    let script = s.get(LANDING_JS, "industry.example.org").await.text();
     assert!(!script.contains("\"/usage.json\""), "{script}");
     assert!(script.contains("location.pathname"), "{script}");
 }
@@ -865,7 +1036,7 @@ fn the_landing_page_shows_pools_tokens_line_and_liveness_activity_endpoints_feat
         url: "http://gateway.tehas/main/v1".to_owned(),
         models: vec!["m".to_owned()],
     }];
-    let html = pages::landing(
+    let html = landing_value(
         Some(&with_liveness_and_line()),
         &k,
         &[],
@@ -898,7 +1069,7 @@ fn the_landing_page_shows_pools_tokens_line_and_liveness_activity_endpoints_feat
 /// on a wide screen and one at the page's narrow breakpoint.
 #[test]
 fn the_line_and_the_liveness_share_a_row() {
-    let html = pages::landing(
+    let html = landing_value(
         Some(&with_liveness_and_line()),
         &known(),
         &[],
@@ -946,8 +1117,8 @@ fn the_line_and_the_liveness_share_a_row() {
 #[test]
 fn one_of_line_and_liveness_is_no_row() {
     let mut s = with_liveness_and_line();
-    s["lines"] = Value::Null;
-    let html = pages::landing(
+    s["lines"] = json!([]);
+    let html = landing_value(
         Some(&s),
         &known(),
         &[],
@@ -973,7 +1144,7 @@ fn each_section_with_an_id_is_a_menu_item_in_page_order() {
         url: "http://gateway.tehas/main/v1".to_owned(),
         models: vec!["m".to_owned()],
     }];
-    let html = pages::landing(
+    let html = landing_value(
         Some(&with_liveness_and_line()),
         &k,
         &[],
@@ -1038,7 +1209,7 @@ fn a_section_without_an_id_is_no_menu_item() {
 #[test]
 fn no_endpoints_draw_nothing() {
     assert_eq!(pages::endpoints(&[]), "");
-    let html = pages::landing(
+    let html = landing_value(
         Some(&status()),
         &known(),
         &[],
@@ -1055,7 +1226,7 @@ fn no_endpoints_draw_nothing() {
 }
 
 fn landing_drawn(status: &Value) -> String {
-    pages::landing(
+    landing_value(
         Some(status),
         &known(),
         &[],
@@ -1101,7 +1272,7 @@ fn a_status_without_features_draws_nothing_about_them() {
         assert!(!html.contains("Features"), "{html}");
         assert!(!html.contains("id=\"features\""), "{html}");
     }
-    assert_eq!(pages::features(None), "");
+    assert_eq!(features_of(None), "");
 }
 
 // --- the achievements panel on the server -------------------------------------
@@ -1109,8 +1280,8 @@ fn a_status_without_features_draws_nothing_about_them() {
 #[tokio::test]
 async fn the_achievements_panel_sits_after_the_activity_and_before_the_endpoints() {
     let s = server().await;
-    s.app.set_status(status());
-    s.app.set_usage(usage(), seconds_now()).unwrap();
+    s.app.feed_status(status());
+    s.app.feed_usage(usage(), seconds_now()).unwrap();
     read_one(&s.app);
     let html = s.get("/", "industry.example.org").await.text();
     let at = |needle: &str| {
@@ -1144,7 +1315,7 @@ async fn the_achievements_panel_sits_after_the_activity_and_before_the_endpoints
 #[tokio::test]
 async fn a_factorys_page_holds_the_panel_and_its_poll_returns_it() {
     let s = server().await;
-    s.app.set_usage(usage(), seconds_now()).unwrap();
+    s.app.feed_usage(usage(), seconds_now()).unwrap();
     read_one(&s.app);
     let html = s.get("/factory/acme-web", HOST).await.text();
     assert!(html.contains("id=\"achievements\""), "{html}");
@@ -1199,29 +1370,21 @@ async fn the_panel_holds_its_last_cards_while_a_read_is_broken() {
 }
 
 #[tokio::test]
-async fn a_factorys_tokens_that_would_not_read_are_said_not_dropped() {
-    // `read_tokens` refuses a row that half reads, and the page is its only
-    // caller. The reason must reach the note: a factory whose row is malformed
-    // shows no tokens line, which without the note reads as a factory that
-    // spent none.
+async fn an_answer_whose_tokens_half_read_is_refused_whole() {
+    // A by_issue row whose `input` is not a number: the whole answer does not
+    // read, so no factory is drawn as one that spent nothing, and the page
+    // keeps the last answer that read.
     let s = server().await;
     read_one(&s.app);
-    // A by_issue row whose `input` is not a number: the row does not read.
+    s.app.feed_usage(usage(), seconds_now()).unwrap();
     let mut answer = usage();
     answer["by_issue"][FACTORY]["31"]["input"] = serde_json::json!("1200");
-    s.app.set_usage(answer, seconds_now()).unwrap();
+    assert!(s.app.feed_usage(answer, seconds_now()).is_err());
     let html = s.get("/", HOST).await.text();
     assert!(
-        html.contains("acme-web's tokens did not read"),
-        "the omission is said: {html}"
+        html.contains("<b>1,500</b> tokens"),
+        "the last answer's: {html}"
     );
-    assert!(html.contains("has no input count"), "and named: {html}");
-    // A factory whose rows read carries no such note.
-    let s2 = server().await;
-    read_one(&s2.app);
-    s2.app.set_usage(usage(), seconds_now()).unwrap();
-    let ok = s2.get("/", HOST).await.text();
-    assert!(!ok.contains("tokens did not read"), "{ok}");
 }
 
 #[tokio::test]
@@ -1259,7 +1422,7 @@ fn read_one(app: &App) {
             // Work time: only an issue with a cycle of seconds above 0 is a
             // card.
             vec![json!({"kind": "work", "issue": 31, "outcome": "closed",
-                        "seconds": 1_800, "ended": iso_ago(3_600)})],
+                        "started": iso_ago(5_400), "ended": iso_ago(3_600)})],
             false,
         ),
         now,
@@ -1346,15 +1509,15 @@ impl Server {
 #[tokio::test]
 async fn the_live_stream_sends_the_block_now_and_with_each_line() {
     let s = server().await;
-    s.app.set_usage(usage(), seconds_now()).unwrap();
+    s.app.feed_usage(usage(), seconds_now()).unwrap();
     s.app
-        .set_live(&live_line(&[("acme-web", 7)]), seconds_now())
+        .feed_live(&live_line(&[("acme-web", 7)]), seconds_now())
         .unwrap();
     let app = Arc::clone(&s.app);
     let events = s
         .seconds("/live", 2, move |n| {
             if n == 1 {
-                app.set_live(&live_line(&[("acme-web", 9)]), seconds_now())
+                app.feed_live(&live_line(&[("acme-web", 9)]), seconds_now())
                     .unwrap();
             }
         })
@@ -1374,9 +1537,9 @@ async fn the_live_stream_sends_the_block_now_and_with_each_line() {
 #[tokio::test]
 async fn a_factorys_live_stream_has_only_its_seconds() {
     let s = server().await;
-    s.app.set_usage(usage(), seconds_now()).unwrap();
+    s.app.feed_usage(usage(), seconds_now()).unwrap();
     s.app
-        .set_live(
+        .feed_live(
             &live_line(&[("acme-web", 7), ("acme-api", 100)]),
             seconds_now(),
         )
@@ -1395,9 +1558,9 @@ async fn a_factorys_live_stream_has_only_its_seconds() {
 #[tokio::test]
 async fn an_old_line_of_seconds_draws_no_line() {
     let s = server().await;
-    s.app.set_usage(usage(), seconds_now()).unwrap();
+    s.app.feed_usage(usage(), seconds_now()).unwrap();
     s.app
-        .set_live(&live_line(&[("acme-web", 7)]), seconds_now() - 31)
+        .feed_live(&live_line(&[("acme-web", 7)]), seconds_now() - 31)
         .unwrap();
     let panel = s.app.usage_json()["panel"].as_str().unwrap().to_owned();
     assert!(!panel.contains("<polyline"), "{panel}");
@@ -1407,23 +1570,23 @@ async fn an_old_line_of_seconds_draws_no_line() {
 #[tokio::test]
 async fn the_panel_draws_the_line_once_seconds_have_come() {
     let s = server().await;
-    s.app.set_usage(usage(), seconds_now()).unwrap();
+    s.app.feed_usage(usage(), seconds_now()).unwrap();
     s.app
-        .set_live(&live_line(&[("acme-web", 7)]), seconds_now())
+        .feed_live(&live_line(&[("acme-web", 7)]), seconds_now())
         .unwrap();
     let html = s.get("/", "industry.example.org").await.text();
     assert!(html.contains("id=\"usage-second\""), "{html}");
     assert!(html.contains("<polyline"), "{html}");
     assert!(
         s.app
-            .set_live(&serde_json::json!({}), seconds_now())
+            .feed_live(&serde_json::json!({}), seconds_now())
             .is_err()
     );
 }
 
 #[test]
 fn landing_has_a_sign_out_button_that_posts() {
-    let html = pages::landing(
+    let html = landing_value(
         Some(&status()),
         &known(),
         &[FACTORY.to_owned()],
@@ -1460,7 +1623,7 @@ fn landing_says_who_is_signed_in_before_sign_out() {
         activity: String::new(),
         achievements: String::new(),
     };
-    let html = pages::landing(
+    let html = landing_value(
         Some(&status()),
         &known(),
         &[FACTORY.to_owned()],
@@ -1471,12 +1634,12 @@ fn landing_says_who_is_signed_in_before_sign_out() {
         "{html}"
     );
     // A login is GitHub's, and goes on the page as text.
-    let html = pages::landing(Some(&status()), &known(), &[], &opts(Some("<b>")));
+    let html = landing_value(Some(&status()), &known(), &[], &opts(Some("<b>")));
     assert!(
         html.contains("<span class=\"who\">&lt;b&gt;</span>"),
         "{html}"
     );
-    let html = pages::landing(Some(&status()), &known(), &[], &opts(None));
+    let html = landing_value(Some(&status()), &known(), &[], &opts(None));
     assert!(!html.contains("class=\"who\""), "{html}");
     assert!(!html.contains("{{who}}"), "{html}");
 }
@@ -1496,7 +1659,7 @@ fn the_chat_page_hands_its_script_who_is_signed_in() {
 }
 
 fn landing_of(s: &Value) -> String {
-    pages::landing(
+    landing_value(
         Some(s),
         &known(),
         &[FACTORY.to_owned()],
@@ -1566,7 +1729,7 @@ fn a_factory_not_stuck_shows_nothing_stuck() {
 fn landing_with_disk(disk: serde_json::Value) -> String {
     let mut s = status();
     s["disk"] = disk;
-    pages::landing(
+    landing_value(
         Some(&s),
         &known(),
         &[FACTORY.to_owned()],
@@ -1613,28 +1776,36 @@ fn the_page_says_whether_a_disk_hold_is_in_force() {
     assert!(!html.contains("Hold in force"), "{html}");
 }
 
-/// A block that lacks a field, or has one of the wrong kind, is refused: the
-/// page never defaults `holding`, `fs` or `host` to say all is well.
+/// A block that lacks a field, or has one of the wrong kind, is no status:
+/// the page never defaults `holding`, `fs` or `host` to say all is well, and
+/// keeps the last status that read.
 #[test]
-fn the_page_refuses_a_partial_disk_hold() {
+fn a_partial_disk_hold_is_no_status() {
+    let reads = |d: Value| {
+        let mut s = status();
+        s["disk"] = d;
+        serde_json::from_value::<wire::status::Snapshot>(s).is_ok()
+    };
+    assert!(reads(hold(true)));
     for key in ["holding", "why", "host", "stale", "fs"] {
         let mut d = hold(true);
         d.as_object_mut().unwrap().remove(key);
-        let html = landing_with_disk(d);
-        assert!(html.contains("is incomplete"), "{key}: {html}");
-        assert!(!html.contains("No hold"), "{key}: {html}");
-        assert!(!html.contains("Hold in force"), "{key}: {html}");
+        assert!(!reads(d), "{key}");
     }
     for key in ["mount", "free", "total"] {
         let mut d = hold(false);
         d["fs"].as_object_mut().unwrap().remove(key);
-        let html = landing_with_disk(d);
-        assert!(html.contains("is incomplete"), "fs.{key}: {html}");
-        assert!(!html.contains("No hold"), "fs.{key}: {html}");
+        assert!(!reads(d), "fs.{key}");
     }
     let mut d = hold(false);
     d["holding"] = serde_json::json!("no");
-    assert!(landing_with_disk(d).contains("is incomplete"));
+    assert!(!reads(d), "a holding that is no bool");
+    let mut d = hold(true);
+    d["frozen"] = serde_json::json!([{"factory": "acme-web"}]);
+    assert!(!reads(d), "a frozen cycle that lacks its fields");
+    let mut d = hold(false);
+    d["pause"] = serde_json::json!("maybe");
+    assert!(!reads(d), "a word that is not a step's");
 }
 
 /// Null is a field the loop did not know, not a field missing: a disk the
@@ -1704,11 +1875,6 @@ fn the_disk_panel_shows_what_the_guard_froze() {
     let html = landing_with_disk(hold(true));
     assert!(!html.contains("Frozen by the guard"), "{html}");
     assert!(html.contains("<span>holding</span>"), "{html}");
-
-    // A malformed list is refused as any other field is.
-    let mut d = hold(true);
-    d["frozen"] = serde_json::json!([{"factory": "acme-web"}]);
-    assert!(landing_with_disk(d).contains("is incomplete"));
 }
 
 /// The disk guard's banner at the top of the landing page, or None when
@@ -1772,21 +1938,6 @@ fn the_pause_step_is_read_from_the_status() {
     let mut d = hold(false);
     d["pause"] = Value::Null;
     assert_eq!(disk_banner(d), None);
-
-    // A word that is not a step's is refused, as any malformed field is.
-    let mut d = hold(false);
-    d["pause"] = serde_json::json!("maybe");
-    let b = disk_banner(d).expect("a banner");
-    assert!(b.contains("Not known</b>"), "{b}");
-}
-
-#[test]
-fn a_disk_word_not_known_is_a_banner() {
-    let mut d = hold(false);
-    d.as_object_mut().unwrap().remove("holding");
-    let b = disk_banner(d).expect("a banner");
-    assert!(b.contains("href=\"#disk\""), "{b}");
-    assert!(b.contains("Not known</b>"), "{b}");
 }
 
 #[test]
@@ -1796,4 +1947,86 @@ fn every_disk_step_off_is_no_banner() {
     d["pause"] = serde_json::json!("off");
     assert_eq!(disk_banner(d), None);
     assert_eq!(disk_banner(serde_json::Value::Null), None);
+}
+
+#[test]
+fn no_rule_waits_on_a_mode_nothing_sets() {
+    // tehas's theme keys its dark set on `data-mode`, set by a mode button on
+    // its business page. No page here has that button, so a rule on the mode
+    // would never apply: it comes back only with the code that sets it.
+    let assets = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let mut sets = false;
+    let mut rules = Vec::new();
+    for entry in std::fs::read_dir(&assets).unwrap() {
+        let path = entry.unwrap().path();
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            continue;
+        };
+        let text = std::fs::read_to_string(&path).unwrap();
+        match ext {
+            "css" if text.contains("[data-mode") => rules.push(path),
+            "js" | "html" if text.contains("data-mode") || text.contains("dataset.mode") => {
+                sets = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        sets || rules.is_empty(),
+        "rules on data-mode nothing sets: {rules:?}"
+    );
+}
+
+/// Every page is a template, and what it is given goes on the page as text,
+/// escaped as a panel built in code escapes it. Nothing of the template's
+/// own syntax is left for a browser to see.
+#[test]
+fn every_page_writes_what_it_is_given_as_text() {
+    let bad = "\"><b>'&";
+    let text = "&quot;&gt;&lt;b&gt;&#39;&amp;";
+    let opts = pages::Landing {
+        login: Some(bad.to_owned()),
+        now: 1793280030,
+        domain: Some(bad.to_owned()),
+        usage: String::new(),
+        activity: String::new(),
+        achievements: String::new(),
+    };
+    let pages = [
+        pages::chat(Some(bad)),
+        pages::signin(bad),
+        pages::ticket(bad, 7, Some(bad)),
+        pages::ticket_at(pages::TicketHome::Factory, bad, 7, Some(bad)),
+        pages::ticket_frame(bad, 7, bad),
+        pages::factory(bad, "", "", true),
+        pages::milestones(bad, Some(bad)),
+        landing_value(Some(&status()), &known(), &[FACTORY.to_owned()], &opts),
+    ];
+    for html in pages {
+        assert!(html.contains(text), "{html}");
+        assert!(!html.contains(bad), "{html}");
+        assert!(!html.contains("{{") && !html.contains("{%"), "{html}");
+        assert!(
+            html.contains(&format!("tehas industry v{}", pages::VERSION))
+                || html.contains("data-frame=\"1\""),
+            "{html}"
+        );
+    }
+}
+
+#[test]
+fn the_framed_ticket_page_has_no_top_bar_and_no_foot() {
+    let html = pages::ticket_frame(FACTORY, 7, "https://acme.example.org");
+    assert!(
+        html.contains(" data-frame=\"1\" data-parent=\"https://acme.example.org\">"),
+        "{html}"
+    );
+    assert!(!html.contains("class=\"topbar\""), "{html}");
+    assert!(!html.contains("class=\"foot"), "{html}");
+    assert!(html.contains("data-login=\"\""), "{html}");
+    let html = pages::ticket(FACTORY, 7, None);
+    assert!(html.contains("class=\"topbar\""), "{html}");
+    assert!(html.contains("<footer class=\"foot slim\">"), "{html}");
+    assert!(!html.contains("data-frame"), "{html}");
+    assert!(!html.contains("class=\"who\""), "{html}");
 }

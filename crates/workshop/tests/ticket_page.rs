@@ -5,9 +5,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::process;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,14 +16,21 @@ use hyper_util::rt::TokioIo;
 use queue::ticket::{Source, Step};
 use queue::{Epic, Item, Pin, State, View};
 use serde_json::{Value, json};
+use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
+use workshop::assets::{
+    BUSINESS_CSS, CHAT_CSS, KIT_JS, LANDING_JS, STREAM_JS, SWAP_JS, THEME_BEESKNEES26_CSS,
+    THEME_INDUSTRY_CSS, TICKET_CSS, TICKET_JS,
+};
 use workshop::assistant::{self, Answer, Ask, Call, Runs};
-use workshop::auth::{Auth, COOKIE, Oauth, Person};
+use workshop::auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, Oauth, Person};
 use workshop::github::Gh;
 use workshop::pacer::Input;
+use workshop::pages;
 use workshop::store::{ChatKind, ChatRow, HistoryRow, Store};
 use workshop::ticket_chat::{self, Fut, Issues, Setup};
+use workshop::ticket_parts;
 use workshop::watch::Floor;
 use workshop::web::{self, App, Sink};
 
@@ -34,24 +38,8 @@ const MANAGED: &str = "acme-web";
 const LABELS: &str = "acme-api";
 const CHAT: &str = "chat.example.org";
 
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "workshop-ticket-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
+fn dir() -> TestDir {
+    TestDir::new("workshop-ticket")
 }
 
 struct Quiet;
@@ -103,14 +91,34 @@ fn issue(n: u64, labels: &[&str], comments: Vec<Value>) -> Value {
 }
 
 /// GitHub, as the ticket page reaches it: the issues it has, and every
-/// write made, with the token it was made with.
+/// write made, with the token it was made with. It counts the reads of each
+/// issue, and while `held` is set a read waits until it is cleared.
 #[derive(Default)]
 struct Fake {
     issues: Mutex<BTreeMap<u64, Value>>,
     writes: Mutex<Vec<(u64, Step, String)>>,
+    /// How long each issue read takes.
+    slow: Mutex<Duration>,
+    reads: Mutex<BTreeMap<u64, u32>>,
+    held: tokio::sync::watch::Sender<bool>,
 }
 
 impl Fake {
+    fn reads(&self, n: u64) -> u32 {
+        self.reads.lock().unwrap().get(&n).copied().unwrap_or(0)
+    }
+
+    /// Waits until issue `n` was read `count` times.
+    async fn read_times(&self, n: u64, count: u32) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while self.reads(n) < count {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("#{n} read {} times, not {count}", self.reads(n)));
+    }
+
     fn put(&self, v: Value) {
         let n = v["number"].as_u64().unwrap();
         self.issues.lock().unwrap().insert(n, v);
@@ -182,8 +190,14 @@ fn login_of(token: &str) -> &str {
 
 impl Issues for Fake {
     fn issue<'a>(&'a self, _repo: &'a str, n: u64) -> Fut<'a, Option<Value>> {
-        let got = self.issues.lock().unwrap().get(&n).cloned();
-        Box::pin(async move { Ok(got) })
+        *self.reads.lock().unwrap().entry(n).or_default() += 1;
+        let slow = *self.slow.lock().unwrap();
+        let mut held = self.held.subscribe();
+        Box::pin(async move {
+            tokio::time::sleep(slow).await;
+            let _ = held.wait_for(|h| !*h).await;
+            Ok(self.issues.lock().unwrap().get(&n).cloned())
+        })
     }
 
     fn write<'a>(
@@ -253,7 +267,8 @@ fn view() -> View {
 }
 
 struct Server {
-    _dir: Dir,
+    _dir: TestDir,
+    app: Arc<App>,
     addr: SocketAddr,
     store: Arc<Store>,
     fake: Arc<Fake>,
@@ -268,8 +283,28 @@ async fn server() -> Server {
 /// The server, with the assistant answering through `assistant` when given:
 /// the model and the factory's status.
 async fn server_with(assistant: Option<(Arc<dyn Ask>, Arc<dyn Runs>)>) -> Server {
+    server_on(assistant, "http://industry.example.org", None).await
+}
+
+/// The server with the landing site at `landing`, and host sites named by
+/// `host_label` when given.
+async fn server_on(
+    assistant: Option<(Arc<dyn Ask>, Arc<dyn Runs>)>,
+    landing: &str,
+    host_label: Option<&str>,
+) -> Server {
+    server_full(assistant, landing, host_label, false).await
+}
+
+/// [`server_on`], with terminals allowed to sign in when `terminals`.
+async fn server_full(
+    assistant: Option<(Arc<dyn Ask>, Arc<dyn Runs>)>,
+    landing: &str,
+    host_label: Option<&str>,
+    terminals: bool,
+) -> Server {
     let d = dir();
-    let store = Arc::new(Store::open(&d.0.join("chat.db")).unwrap());
+    let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(64);
     let sink: Arc<dyn Sink> = Arc::new(Quiet);
     let app = App::new(
@@ -292,11 +327,16 @@ async fn server_with(assistant: Option<(Arc<dyn Ask>, Arc<dyn Runs>)>) -> Server
                 client_id: "client".into(),
                 client_secret: "secret".into(),
                 web: "https://github.com".into(),
-                origin: "http://industry.example.org".into(),
+                origin: landing.into(),
             },
-            Arc::new(Gh::new(1, 1, String::new())),
+            Arc::new(Gh::new(github_app::App {
+                id: 1,
+                pem: String::new(),
+            })),
         )
-        .with_factories([MANAGED.to_owned(), LABELS.to_owned()]),
+        .with_factories([MANAGED.to_owned(), LABELS.to_owned()])
+        .with_host_label(host_label.map(str::to_owned))
+        .with_terminals(terminals),
     );
     let at = seconds();
     let janit = auth
@@ -338,6 +378,7 @@ async fn server_with(assistant: Option<(Arc<dyn Ask>, Arc<dyn Runs>)>) -> Server
     tokio::spawn(app.clone().serve(listener));
     Server {
         _dir: d,
+        app,
         addr,
         store,
         fake,
@@ -458,8 +499,31 @@ struct Stream {
 }
 
 impl Stream {
-    /// The next `ticket` event's data.
-    async fn next(&mut self) -> Value {
+    /// The next whole view as the stream sends it: every part, as HTML,
+    /// by name. A stream's first view is whole, and so is a full view after
+    /// a first one, whose every part drops the first's mark.
+    async fn view(&mut self) -> BTreeMap<String, String> {
+        let mut parts = BTreeMap::new();
+        while parts.len() < ticket_parts::PARTS.len() {
+            let (name, data) = self.event().await;
+            let html = data.as_str().expect("a part is HTML").to_owned();
+            assert!(parts.insert(name.clone(), html).is_none(), "{name} twice");
+        }
+        parts
+    }
+
+    /// The next part named `name`, as HTML.
+    async fn part(&mut self, name: &str) -> String {
+        loop {
+            let (n, data) = self.event().await;
+            if n == name {
+                return data.as_str().expect("a part is HTML").to_owned();
+            }
+        }
+    }
+
+    /// The next named event: its name and its data.
+    async fn event(&mut self) -> (String, Value) {
         loop {
             if let Some(end) = self.buf.find("\n\n") {
                 let event: String = self.buf.drain(..end + 2).collect();
@@ -467,8 +531,8 @@ impl Stream {
                     .lines()
                     .filter_map(|l| l.strip_prefix("data: "))
                     .collect();
-                if event.lines().any(|l| l == "event: ticket") {
-                    return serde_json::from_str(&data).unwrap();
+                if let Some(name) = event.lines().find_map(|l| l.strip_prefix("event: ")) {
+                    return (name.to_owned(), serde_json::from_str(&data).unwrap());
                 }
                 continue;
             }
@@ -482,6 +546,39 @@ impl Stream {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn a_cold_open_reads_the_issue_once() {
+    let s = server().await;
+    let mut stream = s.stream(&s.janit, 398).await;
+    assert!(stream.part("head").await.contains("#398</a>"));
+    assert_eq!(s.fake.reads(398), 1);
+}
+
+#[tokio::test]
+async fn two_streams_opened_together_read_the_issue_once() {
+    let s = server().await;
+    s.fake.held.send_replace(true);
+    let mut first = s.stream(&s.janit, 398).await;
+    let mut second = s.stream(&s.mate, 398).await;
+    s.fake.read_times(398, 1).await;
+    // Room for the second stream to reach the read the first holds.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    s.fake.held.send_replace(false);
+    assert!(first.part("head").await.contains("#398</a>"));
+    assert!(second.part("head").await.contains("#398</a>"));
+    assert_eq!(s.fake.reads(398), 1);
+}
+
+#[tokio::test]
+async fn a_stream_that_cannot_read_the_ticket_says_why() {
+    let s = server().await;
+    let mut stream = s.stream(&s.janit, 9999).await;
+    let (name, data) = stream.event().await;
+    assert_eq!(name, "failed");
+    assert_eq!(data["status"], 404, "{data}");
+    assert_eq!(data["error"], "The server answered 404.", "{data}");
 }
 
 fn texts(view: &Value) -> Vec<String> {
@@ -514,7 +611,7 @@ async fn a_chat_is_seen_only_by_its_person() {
     assert!(!other_ticket.to_string().contains("Only for me"));
     // Their stream starts from their own view too.
     let mut stream = s.stream(&s.mate, 398).await;
-    assert!(!stream.next().await.to_string().contains("Only for me"));
+    assert!(!stream.part("chat").await.contains("Only for me"));
     // A row of someone else's chat cannot be logged by naming its id.
     let id = mine["chat"][0]["id"].as_i64().unwrap();
     let (status, _) = s
@@ -528,8 +625,8 @@ async fn a_chat_is_seen_only_by_its_person() {
 async fn a_stream_for_398_carries_nothing_of_399() {
     let s = server().await;
     let mut stream = s.stream(&s.janit, 398).await;
-    let first = stream.next().await;
-    assert_eq!(first["issue"], 398);
+    let first = stream.part("chat").await;
+    assert!(first.contains("Your chat about #398"), "{first}");
     s.say(&s.janit, 399, "about the other one").await;
     s.act(
         &s.mate,
@@ -540,14 +637,149 @@ async fn a_stream_for_398_carries_nothing_of_399() {
     .await;
     s.say(&s.janit, 398, "about this one").await;
     loop {
-        let v = stream.next().await;
-        assert_eq!(v["issue"], 398);
-        let text = v.to_string();
+        let (name, data) = stream.event().await;
+        let text = data.as_str().unwrap().to_owned();
+        assert!(
+            name != "chat" || text.contains("Your chat about #398"),
+            "{text}"
+        );
         assert!(
             !text.contains("other one") && !text.contains("not yet"),
             "{text}"
         );
         if text.contains("about this one") {
+            break;
+        }
+    }
+}
+
+/// The sync holds what GitHub holds of each of `numbers`, as the queue's
+/// read would have left it.
+fn synced_as_github(s: &Server, numbers: &[u64]) {
+    let open = numbers
+        .iter()
+        .map(|&n| (n, s.fake.issues.lock().unwrap()[&n].clone()))
+        .collect();
+    s.app.open_read(MANAGED, open);
+}
+
+#[tokio::test]
+async fn a_ticket_in_the_sync_paints_from_it_before_github_answers() {
+    let s = server().await;
+    s.say(&s.janit, 398, "Kept in the workshop").await;
+    s.fake.put(issue(
+        398,
+        &["tehas:ready"],
+        vec![comment("teammate", "A comment from GitHub.")],
+    ));
+    synced_as_github(&s, &[398]);
+    s.fake.held.send_replace(true);
+    let mut stream = s.stream(&s.janit, 398).await;
+    let parts = stream.view().await;
+    let head = &parts["head"];
+    assert!(
+        head.contains("data-partial") && head.contains("#398</a> Issue 398</h1>"),
+        "{head}"
+    );
+    let book = &parts["logbook"];
+    assert!(
+        book.contains("data-partial") && book.contains("data-count=\"2\""),
+        "{book}"
+    );
+    let janit = book.find("<b>janit</b> opened the issue").unwrap();
+    let asks = book.find("<p>What issue 398 asks for.</p>").unwrap();
+    let comment = book.find("<p>A comment from GitHub.</p>").unwrap();
+    assert!(janit < asks && asks < comment, "{book}");
+    let chat = &parts["chat"];
+    assert!(
+        chat.contains("data-partial") && chat.contains("<p>Kept in the workshop</p>"),
+        "{chat}"
+    );
+    // What needs GitHub or the factory is unknown until the full view.
+    let line = &parts["progress"];
+    assert!(
+        line.contains("tk-pending") && line.contains("data-partial") && !line.contains("tk-sn"),
+        "{line}"
+    );
+    assert!(!chat.contains("data-open=\"withdraw\""), "{chat}");
+}
+
+#[tokio::test]
+async fn the_first_and_the_full_view_agree_on_state() {
+    let s = server().await;
+    let hold = queue::ticket::hold_comment("janit", "not now", &[]);
+    s.fake
+        .put(issue(399, &["tehas:ready"], vec![comment("janit", &hold)]));
+    let ask = "Which one?\n\n- [ ] the first\n- [ ] the second";
+    s.fake.put(issue(
+        423,
+        &["tehas:ready", "tehas:question"],
+        vec![comment("tehas-bot", ask)],
+    ));
+    let numbers = [398, 399, 400, 423, 424, 425];
+    synced_as_github(&s, &numbers);
+    let mut states = BTreeSet::new();
+    for n in numbers {
+        let mut stream = s.stream(&s.janit, n).await;
+        let first_parts = stream.view().await;
+        let full_parts = stream.view().await;
+        // The head, the chat and the logbook are the same but for the first
+        // view's mark, so the full view sends them again unmarked: the
+        // state, the lock, what waits, the question, the actions and the
+        // chat agree.
+        for part in ["head", "chat", "logbook"] {
+            assert!(first_parts[part].contains(" data-partial"), "#{n}: {part}");
+            let unmarked = first_parts[part].replacen(" data-partial", "", 1);
+            assert_eq!(unmarked, full_parts[part], "#{n}: {part}");
+        }
+        assert!(full_parts["progress"].contains("class=\"tk-sn "), "#{n}");
+        let says = full_parts["head"]
+            .split("class=\"tk-state\"")
+            .nth(1)
+            .unwrap();
+        states.insert(says.split("</span>").next().unwrap().to_owned());
+    }
+    assert!(states.len() >= 4, "{states:?}");
+}
+
+#[tokio::test]
+async fn a_ticket_the_sync_does_not_hold_waits_for_the_full_view() {
+    let s = server().await;
+    synced_as_github(&s, &[399]);
+    let mut stream = s.stream(&s.janit, 398).await;
+    let parts = stream.view().await;
+    assert!(
+        parts.values().all(|p| !p.contains("data-partial")),
+        "{parts:?}"
+    );
+    let line = &parts["progress"];
+    assert!(
+        line.contains("class=\"tk-sn ") && !line.contains("data-partial"),
+        "{line}"
+    );
+}
+
+/// A change re-sends only the parts it changed: a message in the person's
+/// chat sends the chat, and nothing of the head, the progress line or the
+/// logbook, which it did not change.
+#[tokio::test]
+async fn a_message_re_sends_the_chat_alone() {
+    let s = server().await;
+    let mut stream = s.stream(&s.janit, 398).await;
+    let parts = stream.view().await;
+    assert_eq!(
+        parts.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["chat", "head", "logbook", "progress"]
+    );
+    s.say(&s.janit, 398, "only the chat moves").await;
+    loop {
+        let (name, data) = stream.event().await;
+        assert_eq!(name, "chat", "{data}");
+        if data
+            .as_str()
+            .unwrap()
+            .contains("<p>only the chat moves</p>")
+        {
             break;
         }
     }
@@ -571,6 +803,12 @@ async fn add_to_logbook_posts_one_comment_as_the_person() {
     let row = &after["chat"][0];
     assert_eq!(row["id"], id);
     assert!(row["logged"].as_str().unwrap().contains("/issues/398#"));
+    // The answer brings the page's parts too, which the page puts in place.
+    let chat = after["parts"]["chat"].as_str().unwrap();
+    assert!(chat.contains(">In the logbook as janit</a>"), "{chat}");
+    for part in ticket_parts::PARTS {
+        assert!(after["parts"][part].is_string(), "{part}");
+    }
     // The logbook has it, as janit's.
     let last = after["logbook"].as_array().unwrap().last().unwrap().clone();
     assert_eq!(last["who"], "janit");
@@ -914,15 +1152,67 @@ async fn the_logbook_has_no_box_and_no_buttons() {
     assert_eq!(book[1]["text"], "Decided: the chat stays in industry.");
     for e in book {
         let keys: BTreeSet<&str> = e.as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(keys, ["at", "kind", "text", "url", "who"].into());
+        assert_eq!(
+            keys,
+            ["at", "html", "id", "kind", "more", "text", "url", "who"].into()
+        );
     }
-    // The script draws the logbook as a list with no form, box or button.
-    let js = include_str!("../assets/ticket.js");
-    let logbook = js.split("function logbook(v)").nth(1).unwrap();
-    let logbook = logbook.split("function draw()").next().unwrap();
-    for control in ["\"button\"", "\"textarea\"", "\"input\"", "\"form\""] {
-        assert!(!logbook.contains(control), "the logbook draws a {control}");
+    // The server renders the logbook as a list with no form, box or button.
+    let logbook = ticket_parts::logbook(&v);
+    assert_eq!(logbook.matches("<li>").count(), 2, "{logbook}");
+    for control in ["<button", "<textarea", "<input", "<form", "<select"] {
+        assert!(!logbook.contains(control), "the logbook has a {control}");
     }
+}
+
+/// The logbook and the assistant's answers are Markdown, rendered on the
+/// server by the one renderer and sent as `html` beside the text; a person's
+/// own message is text and has none.
+#[tokio::test]
+async fn markdown_comes_rendered_by_the_server() {
+    let s = server().await;
+    s.fake.put(issue(
+        398,
+        &["tehas:ready"],
+        vec![comment(
+            "teammate",
+            "**Decided**: see #12.\n\n<img src=x onerror=boom><!-- tehas:marker -->",
+        )],
+    ));
+    let said = s
+        .store
+        .chat_add(MANAGED, 398, "janit", 1, ChatKind::Say, "**mine**")
+        .unwrap();
+    let answer = s
+        .store
+        .chat_add(
+            MANAGED,
+            398,
+            "janit",
+            2,
+            ChatKind::Assistant,
+            "It waits on `#12`.",
+        )
+        .unwrap();
+    let v = s.view(&s.janit, MANAGED, 398).await;
+    let book = v["logbook"].as_array().unwrap();
+    assert_eq!(book[0]["html"], "<p>What issue 398 asks for.</p>");
+    assert_eq!(
+        book[1]["html"],
+        "<p><strong>Decided</strong>: see <a href=\"12\">#12</a>.</p><p>&lt;img src=x onerror=boom&gt;</p>"
+    );
+    let row = |id: i64| {
+        v["chat"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(row(answer)["html"], "<p>It waits on <code>#12</code>.</p>");
+    assert_eq!(row(answer)["text"], "It waits on `#12`.");
+    assert!(row(said).get("html").is_none(), "{}", row(said));
 }
 
 #[tokio::test]
@@ -1108,6 +1398,40 @@ async fn a_labels_factory_shows_the_page_without_actions() {
 }
 
 #[tokio::test]
+async fn a_kept_issue_is_served_at_once_and_its_stream_gets_the_newer_read() {
+    let s = server().await;
+    let first = s.view(&s.janit, MANAGED, 398).await;
+    let ready = first["state"]["says"].clone();
+    let mut stream = s.stream(&s.janit, 398).await;
+    let says = |head: &str| {
+        let s = head
+            .split("class=\"tk-state\" data-tone=\"")
+            .nth(1)
+            .unwrap();
+        let (tone, rest) = s.split_once("\">").unwrap();
+        (
+            tone.to_owned(),
+            rest.split("</span>").next().unwrap().to_owned(),
+        )
+    };
+    assert_eq!(says(&stream.part("head").await).1, ready.as_str().unwrap());
+    // GitHub moves on and answers slowly; the kept read is now old.
+    const SLOW: Duration = Duration::from_secs(2);
+    s.fake.set_labels(398, &["tehas:ready", "tehas:planning"]);
+    *s.fake.slow.lock().unwrap() = SLOW;
+    s.app.issues_fresh_for(0);
+    let start = tokio::time::Instant::now();
+    let kept = s.view(&s.janit, MANAGED, 398).await;
+    let took = start.elapsed();
+    assert!(took < SLOW / 2, "the kept issue took {took:?}");
+    assert_eq!(kept["state"]["says"], ready, "{kept}");
+    // The read behind the page lands, and the stream sends what it says.
+    let (tone, newer) = says(&stream.part("head").await);
+    assert_ne!(newer, ready.as_str().unwrap());
+    assert_eq!(tone, "run");
+}
+
+#[tokio::test]
 async fn a_ticket_without_a_sign_in_is_401() {
     let s = server().await;
     for path in [
@@ -1272,7 +1596,7 @@ fn the_thread_shows_a_press_once_and_others_as_lines() {
 #[test]
 fn a_store_keeps_each_person_s_chat_apart() {
     let d = dir();
-    let store = Store::open(&d.0.join("chat.db")).unwrap();
+    let store = Store::open(&d.path().join("chat.db")).unwrap();
     let a = store
         .chat_add("f", 398, "janit", 1, ChatKind::Say, "mine")
         .unwrap();
@@ -1307,7 +1631,7 @@ fn a_store_keeps_each_person_s_chat_apart() {
     );
     // An older store opens again and keeps them.
     drop(store);
-    let again = Store::open(&d.0.join("chat.db")).unwrap();
+    let again = Store::open(&d.path().join("chat.db")).unwrap();
     assert_eq!(again.chat("f", 398, "janit").unwrap().len(), 1);
 }
 
@@ -1315,8 +1639,11 @@ fn a_store_keeps_each_person_s_chat_apart() {
 async fn the_page_and_its_files_are_served_and_cannot_be_framed() {
     let s = server().await;
     for (path, kind) in [
-        ("/ticket.js", "text/javascript; charset=utf-8"),
-        ("/ticket.css", "text/css; charset=utf-8"),
+        (TICKET_JS, "text/javascript; charset=utf-8"),
+        (KIT_JS, "text/javascript; charset=utf-8"),
+        (SWAP_JS, "text/javascript; charset=utf-8"),
+        (STREAM_JS, "text/javascript; charset=utf-8"),
+        (TICKET_CSS, "text/css; charset=utf-8"),
     ] {
         let resp = s.send("GET", path, None, None).await;
         assert_eq!(resp.status(), 200, "{path}");
@@ -1468,6 +1795,7 @@ async fn the_assistant_has_no_tool_that_writes() {
         names(&assistant::schemas()),
         [
             assistant::READ_TICKET,
+            assistant::READ_ENTRY,
             assistant::RUN_PROGRESS,
             assistant::PROPOSE,
             assistant::PROPOSE_CHANGE
@@ -1499,7 +1827,7 @@ async fn the_assistant_has_no_tool_that_writes() {
     assert!(s.store.presses(MANAGED, 398).unwrap().is_empty());
     assert!(s.store.chat(MANAGED, 398, "teammate").unwrap().is_empty());
     assert!(s.store.chat(MANAGED, 399, "janit").unwrap().is_empty());
-    // The model was offered the four tools until the last round, which is
+    // The model was offered the five tools until the last round, which is
     // its answer.
     let seen = model.seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 3);
@@ -1519,6 +1847,100 @@ async fn the_assistant_has_no_tool_that_writes() {
         !theirs.to_string().contains("A plan could come first"),
         "{theirs}"
     );
+}
+
+fn long_comment(who: &str, id: u64, body: &str) -> Value {
+    let mut c = comment(who, body);
+    c["url"] = json!(format!(
+        "https://github.com/acme/acme-web/issues/398#issuecomment-{id}"
+    ));
+    c
+}
+
+#[tokio::test]
+async fn a_clipped_logbook_entry_says_so_and_reads_whole() {
+    let long = "abcd".repeat(1250);
+    let model = Script::new(vec![
+        calls(&[
+            (assistant::READ_TICKET, json!({"number": 398})),
+            (assistant::READ_ENTRY, json!({"number": 398, "entry": "77"})),
+            (assistant::READ_ENTRY, json!({"number": 398, "entry": "78"})),
+        ]),
+        says("The comment names four defects."),
+    ]);
+    let s = server_with(Some((model.clone(), status()))).await;
+    s.fake.put(issue(
+        398,
+        &[],
+        vec![
+            long_comment("teammate", 77, &long),
+            long_comment("janit", 79, "Short and whole."),
+        ],
+    ));
+    s.say(&s.janit, 398, "What does the long comment say?")
+        .await;
+    answered(&s, 398, "janit", 1).await;
+
+    // The page shows the cut entry and how much it left out.
+    let view = s.view(&s.janit, MANAGED, 398).await;
+    let book = view["logbook"].as_array().unwrap();
+    assert_eq!(book[1]["id"], "77");
+    assert_eq!(book[1]["more"], 3000);
+    assert_eq!(book[2]["more"], 0);
+    let html = ticket_parts::logbook(&view);
+    assert_eq!(html.matches("class=\"tk-more\"").count(), 1, "{html}");
+    assert!(
+        html.contains(
+            "<a href=\"https://github.com/acme/acme-web/issues/398#issuecomment-77\" target=\"_blank\" rel=\"noopener noreferrer\">3000 more characters on GitHub ↗</a>"
+        ),
+        "{html}"
+    );
+
+    // The model is told the entry is clipped, by how much, and how to read
+    // the rest, in the ticket it is given first.
+    let seen = model.seen.lock().unwrap().clone();
+    let first = seen[0].0[0]["content"].as_str().unwrap();
+    assert!(
+        first.contains(
+            "[clipped: 2000 of 5000 characters shown; read_entry with entry \\\"77\\\" gives it whole]"
+        ),
+        "{first}"
+    );
+
+    let results = model.results();
+    let entries = results[0]["logbook"].as_array().unwrap();
+    assert_eq!(entries[1]["clipped"], json!({"shown": 2000, "of": 5000}));
+    assert!(entries[2].get("clipped").is_none(), "{}", entries[2]);
+    assert_eq!(entries[2]["text"], "Short and whole.");
+    assert_eq!(results[1]["entry"], "77");
+    assert_eq!(results[1]["text"], long.as_str());
+    assert!(results[1].get("clipped").is_none(), "{}", results[1]);
+    assert!(
+        results[2]["error"].as_str().unwrap().contains("no entry"),
+        "{}",
+        results[2]
+    );
+    assert!(s.fake.writes().is_empty());
+}
+
+#[test]
+fn a_very_long_entry_is_cut_and_says_where_the_rest_is() {
+    let long = "x".repeat(25_000);
+    let issue = issue(398, &[], vec![long_comment("teammate", 5, &long)]);
+    let e = assistant::entry_whole(&issue, "5").unwrap();
+    assert_eq!(e["clipped"], json!({"shown": 20_000, "of": 25_000}));
+    let text = e["text"].as_str().unwrap();
+    assert!(
+        text.ends_with(
+            "[clipped: 20000 of 25000 characters shown; the rest is at \
+             https://github.com/acme/acme-web/issues/398#issuecomment-5]"
+        ),
+        "{}",
+        &text[text.len() - 200..]
+    );
+    let opened = assistant::entry_whole(&issue, "opened").unwrap();
+    assert_eq!(opened["text"], "What issue 398 asks for.");
+    assert!(assistant::entry_whole(&issue, "6").is_none());
 }
 
 #[tokio::test]
@@ -1890,16 +2312,23 @@ async fn the_page_names_its_home_on_each_site() {
         "data-factory=\"acme-web\"",
         "data-issue=\"398\"",
         "data-api=\"/host/api/ticket/398\"",
-        "data-tickets=\"/host/ticket/\"",
-        "src=\"/host/ticket.js\"",
-        "href=\"/host/theme.css\"",
-        "href=\"/host/ticket.css\"",
+        &format!("<script type=\"module\" src=\"/host{TICKET_JS}\">"),
+        &format!("<link rel=\"modulepreload\" href=\"/host{KIT_JS}\">"),
+        &format!("<link rel=\"modulepreload\" href=\"/host{STREAM_JS}\">"),
+        // The import map: ticket.js, served under /host/, asks for its
+        // helpers there.
+        &format!("\"/host/kit.js\":\"/host{KIT_JS}\""),
+        &format!("\"/host/swap.js\":\"/host{SWAP_JS}\""),
+        &format!("href=\"/host{THEME_BEESKNEES26_CSS}\""),
+        &format!("href=\"/host{BUSINESS_CSS}\""),
+        &format!("href=\"/host{THEME_INDUSTRY_CSS}\""),
+        &format!("href=\"/host{TICKET_CSS}\""),
         "action=\"/host/auth/signout\"",
         "<span class=\"who\">janit</span>",
     ] {
         assert!(page.contains(want), "{want}: {page}");
     }
-    assert!(!page.contains("\"/ticket.js\"") && !page.contains("\"/auth/signout\""));
+    assert!(!page.contains(&format!("\"{TICKET_JS}\"")) && !page.contains("\"/auth/signout\""));
 
     // The chat site's page is as it was, with its own home named.
     let (status, page) = s
@@ -1913,18 +2342,48 @@ async fn the_page_names_its_home_on_each_site() {
     assert_eq!(status, 200);
     for want in [
         "data-api=\"/api/acme-web/ticket/398\"",
-        "data-tickets=\"/acme-web/ticket/\"",
-        "src=\"/ticket.js\"",
-        "href=\"/theme.css\"",
+        &format!("src=\"{TICKET_JS}\""),
+        &format!("href=\"{STREAM_JS}\""),
+        &format!("\"/stream.js\":\"{STREAM_JS}\""),
+        &format!("href=\"{THEME_BEESKNEES26_CSS}\""),
         "action=\"/auth/signout\"",
     ] {
         assert!(page.contains(want), "{want}: {page}");
     }
     assert!(!page.contains("/host/"), "{page}");
 
-    // One script for both: it takes both bases from the page.
+    // One script for both: it takes its API from the page. Links to other
+    // tickets are relative, so they need no base.
     let js = include_str!("../assets/ticket.js");
-    assert!(js.contains("root.dataset.api") && js.contains("root.dataset.tickets"));
+    assert!(js.contains("root.dataset.api") && !js.contains("dataset.tickets"));
+}
+
+#[tokio::test]
+async fn the_page_reads_its_ticket_from_one_stream_alone() {
+    // No `GET` of the view and no EventSource: the first parts of
+    // one `fetch` stream draw the page, read by the reader the wizard
+    // shares.
+    let js = include_str!("../assets/ticket.js");
+    assert!(!js.contains(".EventSource"), "a second way to follow");
+    assert!(!js.contains("\"GET\""), "a GET of the view");
+    assert!(!js.contains("getReader("), "a stream reader of its own");
+    assert_eq!(js.matches("base + \"/events\"").count(), 1);
+    assert!(js.contains("Stream.read(r.body, \"\\n\\n\""));
+    // It imports the reader and the shared helpers, and its page preloads
+    // them; the page keeps no copy.
+    assert!(js.contains("import { Stream } from \"./stream.js\";"));
+    assert!(js.contains("import { Kit } from \"./kit.js\";"));
+    let page = pages::ticket(MANAGED, 398, None);
+    for preload in [KIT_JS, STREAM_JS] {
+        let at = page
+            .find(&format!("<link rel=\"modulepreload\" href=\"{preload}\">"))
+            .unwrap_or_else(|| panic!("{preload}: {page}"));
+        assert!(
+            at < page.find(&format!("src=\"{TICKET_JS}\"")).unwrap(),
+            "{page}"
+        );
+    }
+    assert!(js.contains("= Kit;") && !js.contains("function el("));
 }
 
 #[tokio::test]
@@ -1954,7 +2413,7 @@ async fn the_api_on_a_factory_site_is_that_factory_s() {
         format!("/host/{MANAGED}/ticket/398"),
         "/host/api/ticket/398?frame=1".to_owned(),
         "/host/ticket/398?frame=1".to_owned(),
-        "/host/landing.js".to_owned(),
+        format!("/host{LANDING_JS}"),
         "/host/api/factories".to_owned(),
     ] {
         let (status, body) = s.here("GET", &path, &s.janit, None).await;
@@ -2019,24 +2478,56 @@ async fn without_a_session_a_factory_site_hands_off_and_its_data_is_401() {
     let s = server().await;
     // The page's files need none.
     for (path, kind) in [
-        ("/host/ticket.js", "text/javascript; charset=utf-8"),
-        ("/host/ticket.css", "text/css; charset=utf-8"),
-        ("/host/chat.css", "text/css; charset=utf-8"),
-        ("/host/theme.css", "text/css; charset=utf-8"),
-        ("/host/favicon.svg", "image/svg+xml"),
-        ("/host/fonts/IBMPlexSans-400.woff2", "font/woff2"),
+        (
+            format!("/host{TICKET_JS}"),
+            "text/javascript; charset=utf-8",
+        ),
+        (format!("/host{KIT_JS}"), "text/javascript; charset=utf-8"),
+        (format!("/host{SWAP_JS}"), "text/javascript; charset=utf-8"),
+        (
+            format!("/host{STREAM_JS}"),
+            "text/javascript; charset=utf-8",
+        ),
+        (format!("/host{TICKET_CSS}"), "text/css; charset=utf-8"),
+        (format!("/host{CHAT_CSS}"), "text/css; charset=utf-8"),
+        (
+            format!("/host{THEME_BEESKNEES26_CSS}"),
+            "text/css; charset=utf-8",
+        ),
+        (
+            format!("/host{THEME_INDUSTRY_CSS}"),
+            "text/css; charset=utf-8",
+        ),
+        (format!("/host{BUSINESS_CSS}"), "text/css; charset=utf-8"),
+        ("/host/favicon.svg".to_owned(), "image/svg+xml"),
+        ("/host/fonts/IBMPlexSans-400.woff2".to_owned(), "font/woff2"),
     ] {
-        let (status, h, _) = s.on(SITE, "GET", path, &[], None).await;
+        let (status, h, _) = s.on(SITE, "GET", &path, &[], None).await;
         assert_eq!(status, 200, "{path}");
         assert_eq!(h["content-type"], kind, "{path}");
+        // Only a file named by the hash of its bytes is kept for good.
+        let kept = if path.ends_with(".js") || path.ends_with(".css") {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        };
+        assert_eq!(h["cache-control"], kept, "{path}");
     }
     // The theme names its fonts where the workshop answers on this site.
-    let (_, _, theme) = s.on(SITE, "GET", "/host/theme.css", &[], None).await;
+    let (_, _, theme) = s
+        .on(
+            SITE,
+            "GET",
+            &format!("/host{THEME_BEESKNEES26_CSS}"),
+            &[],
+            None,
+        )
+        .await;
     assert!(
         theme.contains("url(\"/host/fonts/IBMPlexSans-400.woff2\")"),
         "{theme}"
     );
-    assert!(!theme.contains("url(\"/fonts/"), "{theme}");
+    assert_eq!(theme, web_kit::theme::theme_at("/host/fonts/"));
 
     for path in ["/host/api/ticket/398", "/host/api/ticket/398/events"] {
         let (status, _, body) = s.on(SITE, "GET", path, &[], None).await;
@@ -2195,4 +2686,865 @@ async fn a_factory_without_ticket_pages_has_no_site() {
             .await;
         assert_eq!(status, 404, "{host}: {body}");
     }
+}
+
+// --- on the factory's host site (spec 2026-11-08-host-bridge.md, "The host site")
+
+/// The managed factory's host site over https, with its site and a preview
+/// under it.
+const HOST: &str = "acme-web-host.example.org";
+const HOST_ORIGIN: &str = "https://acme-web-host.example.org";
+const HTTPS_SITE: &str = "acme-web.example.org";
+const HTTPS_SITE_ORIGIN: &str = "https://acme-web.example.org";
+const PREVIEW_ORIGIN: &str = "https://uat-7.acme-web.example.org";
+
+async fn host_server() -> Server {
+    server_on(None, "https://industry.example.org", Some("-host")).await
+}
+
+/// `cookies` as one `Cookie` header, each `name=value` in the header's form.
+fn jar(cookies: &[String]) -> String {
+    cookies
+        .iter()
+        .map(|c| c.split(';').next().unwrap().to_owned())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// A session on the host site through the hand-off, as a browser signed in
+/// on the landing site as `landing` gets it: the `Set-Cookie` it was given.
+async fn host_session(s: &Server, landing: &str) -> String {
+    let (status, h, _) = s.on(HOST, "GET", "/ticket/398", &[], None).await;
+    assert_eq!(status, 303);
+    let pass = h["location"].to_str().unwrap().to_owned();
+    let path = pass
+        .strip_prefix("https://industry.example.org")
+        .unwrap_or_else(|| panic!("{pass}"));
+    assert!(path.starts_with("/auth/pass?state="), "{path}");
+    let nonce = cookies(&h);
+    assert_eq!(nonce.len(), 1, "{nonce:?}");
+    assert!(
+        nonce[0].starts_with(&format!("{HOST_NONCE}="))
+            && nonce[0].contains("Path=/;")
+            && nonce[0].contains("Secure")
+            && !nonce[0].contains("Domain"),
+        "{nonce:?}"
+    );
+    let landing = format!("{COOKIE}={landing}");
+    let (status, h, body) = s
+        .on(
+            "industry.example.org",
+            "GET",
+            path,
+            &[("cookie", &landing)],
+            None,
+        )
+        .await;
+    assert_eq!(status, 303, "{body}");
+    let take = h["location"].to_str().unwrap().to_owned();
+    let take = take
+        .strip_prefix(HOST_ORIGIN)
+        .unwrap_or_else(|| panic!("{take}"));
+    assert!(take.starts_with("/auth/take?code="), "{take}");
+    let (status, h, _) = s
+        .on(HOST, "GET", take, &[("cookie", &jar(&nonce))], None)
+        .await;
+    assert_eq!(status, 303);
+    assert_eq!(
+        h["location"].to_str().unwrap(),
+        format!("{HOST_ORIGIN}/ticket/398")
+    );
+    let set = cookies(&h);
+    assert!(
+        set.iter()
+            .any(|c| c.starts_with(&format!("{HOST_NONCE}=;"))),
+        "{set:?}"
+    );
+    set.into_iter()
+        .find(|c| c.starts_with(&format!("{HOST_COOKIE}=")))
+        .unwrap_or_else(|| panic!("no session cookie"))
+}
+
+#[tokio::test]
+async fn a_host_site_holds_its_session_in_a_host_prefixed_cookie_at_its_root() {
+    let s = host_server().await;
+    let session = host_session(&s, &s.janit).await;
+    // What a browser takes only from this origin: Secure, Path=/, no Domain.
+    for want in ["Path=/;", "HttpOnly", "SameSite=Lax", "Secure"] {
+        assert!(session.contains(want), "{want}: {session}");
+    }
+    assert!(!session.contains("Domain"), "{session}");
+    let mine = jar(&[session]);
+    let (status, _, page) = s
+        .on(HOST, "GET", "/ticket/398", &[("cookie", &mine)], None)
+        .await;
+    assert_eq!(status, 200, "{page}");
+    for want in [
+        "data-api=\"/api/ticket/398\"",
+        &format!("src=\"{TICKET_JS}\""),
+        &format!("href=\"{THEME_BEESKNEES26_CSS}\""),
+        "action=\"/auth/signout\"",
+        "<span class=\"who\">janit</span>",
+    ] {
+        assert!(page.contains(want), "{want}: {page}");
+    }
+    assert!(!page.contains("/host/"), "{page}");
+    let (status, _, body) = s
+        .on(HOST, "GET", "/api/ticket/398", &[("cookie", &mine)], None)
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v, s.view(&s.janit, MANAGED, 398).await);
+    // The page's files need no session, the theme names its fonts at the
+    // root, and nothing else of the workshop's is here.
+    for path in [
+        TICKET_JS,
+        KIT_JS,
+        SWAP_JS,
+        STREAM_JS,
+        THEME_BEESKNEES26_CSS,
+        THEME_INDUSTRY_CSS,
+        "/fonts/IBMPlexSans-400.woff2",
+    ] {
+        let (status, _, _) = s.on(HOST, "GET", path, &[], None).await;
+        assert_eq!(status, 200, "{path}");
+    }
+    for path in [
+        "/",
+        LANDING_JS,
+        "/api/factories",
+        "/host/bridge.json",
+        "/host/ticket/398",
+        "/acme-web/ticket/398",
+        "/ticket/398?frame=1",
+        "/auth/pass?state=x",
+    ] {
+        let (status, _, body) = s.on(HOST, "GET", path, &[("cookie", &mine)], None).await;
+        assert_eq!(status, 404, "{path}: {body}");
+    }
+
+    // Sign out from anywhere else is refused; from the site itself it ends
+    // the session and goes to the factory's own front page.
+    for origin in [
+        HTTPS_SITE_ORIGIN,
+        PREVIEW_ORIGIN,
+        "https://chat.example.org",
+    ] {
+        let (status, _, _) = s
+            .on(
+                HOST,
+                "POST",
+                "/auth/signout",
+                &[("cookie", &mine), ("origin", origin)],
+                None,
+            )
+            .await;
+        assert_eq!(status, 403, "{origin}");
+    }
+    let (status, h, _) = s
+        .on(
+            HOST,
+            "POST",
+            "/auth/signout",
+            &[("cookie", &mine), ("origin", HOST_ORIGIN)],
+            None,
+        )
+        .await;
+    assert_eq!(status, 303);
+    assert_eq!(
+        h["location"].to_str().unwrap(),
+        format!("{HTTPS_SITE_ORIGIN}/")
+    );
+    assert!(
+        cookies(&h)
+            .iter()
+            .any(|c| c.starts_with(&format!("{HOST_COOKIE}=;")) && c.contains("Max-Age=0")),
+        "{h:?}"
+    );
+    let (status, _, _) = s
+        .on(HOST, "GET", "/api/ticket/398", &[("cookie", &mine)], None)
+        .await;
+    assert_eq!(status, 401);
+}
+
+#[tokio::test]
+async fn a_cookie_another_name_could_set_is_not_a_host_site_s_session() {
+    // A preview under the factory's name, or a factory under a suffix of
+    // more than one label, can set a cookie without the prefix for the whole
+    // suffix. Even one that holds a live session id is nothing here.
+    let s = host_server().await;
+    let tossed = format!("{COOKIE}={}", s.janit);
+    let (status, _, _) = s
+        .on(HOST, "GET", "/api/ticket/398", &[("cookie", &tossed)], None)
+        .await;
+    assert_eq!(status, 401);
+    let (status, h, _) = s
+        .on(HOST, "GET", "/ticket/398", &[("cookie", &tossed)], None)
+        .await;
+    assert_eq!(status, 303, "a hand-off, not the page");
+    assert!(
+        h["location"]
+            .to_str()
+            .unwrap()
+            .contains("/auth/pass?state=")
+    );
+    let (status, _, _) = s
+        .on(
+            HOST,
+            "POST",
+            "/api/ticket/399/act",
+            &[("cookie", &tossed), ("origin", HOST_ORIGIN)],
+            Some(json!({"kind": "top"})),
+        )
+        .await;
+    assert_eq!(status, 401);
+    assert!(s.fake.writes().is_empty());
+}
+
+#[tokio::test]
+async fn a_host_site_takes_a_press_and_lends_a_read_to_no_other_origin() {
+    let s = host_server().await;
+    let mine = jar(&[host_session(&s, &s.mate).await]);
+    let top = json!({"kind": "top"});
+    for origin in [
+        Some(HTTPS_SITE_ORIGIN),
+        Some(PREVIEW_ORIGIN),
+        Some("https://chat.example.org"),
+        Some("http://acme-web-host.example.org"),
+        None,
+    ] {
+        let mut headers = vec![("cookie", mine.as_str())];
+        if let Some(o) = origin {
+            headers.push(("origin", o));
+        }
+        let (status, _, body) = s
+            .on(
+                HOST,
+                "POST",
+                "/api/ticket/399/act",
+                &headers,
+                Some(top.clone()),
+            )
+            .await;
+        assert_eq!(status, 403, "{origin:?}: {body}");
+    }
+    assert!(s.fake.writes().is_empty());
+    // A script elsewhere reads nothing: no answer names another origin as
+    // one that may read it, and no page may be framed.
+    for (path, origin) in [
+        ("/api/ticket/398", HTTPS_SITE_ORIGIN),
+        ("/ticket/398", PREVIEW_ORIGIN),
+    ] {
+        let (status, h, _) = s
+            .on(
+                HOST,
+                "GET",
+                path,
+                &[("cookie", &mine), ("origin", origin)],
+                None,
+            )
+            .await;
+        assert_eq!(status, 200, "{path}");
+        assert!(
+            h.keys().all(|k| !k.as_str().starts_with("access-control-")),
+            "{path}: {h:?}"
+        );
+    }
+    let (_, h, _) = s
+        .on(HOST, "GET", "/ticket/398", &[("cookie", &mine)], None)
+        .await;
+    let csp = h["content-security-policy"].to_str().unwrap();
+    assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
+    let (status, body) = {
+        let (status, _, body) = s
+            .on(
+                HOST,
+                "POST",
+                "/api/ticket/399/act",
+                &[("cookie", &mine), ("origin", HOST_ORIGIN)],
+                Some(top),
+            )
+            .await;
+        (status, body)
+    };
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(s.store.order(MANAGED).unwrap().priority, [Pin::Issue(399)]);
+}
+
+#[tokio::test]
+async fn with_host_sites_a_factory_site_holds_no_session_and_links_on() {
+    let s = host_server().await;
+    // The landing session, as a script on the factory's site could carry it.
+    let cookie = format!("{COOKIE}={}", s.janit);
+    let (status, h, body) = s
+        .on(
+            HTTPS_SITE,
+            "GET",
+            "/host/ticket/398",
+            &[("cookie", &cookie)],
+            None,
+        )
+        .await;
+    assert_eq!(status, 303, "{body}");
+    assert_eq!(
+        h["location"].to_str().unwrap(),
+        format!("{HOST_ORIGIN}/ticket/398")
+    );
+    assert!(cookies(&h).is_empty() && !body.contains("acme"), "{body}");
+    // The bridge still answers, without a session and without tokens, and
+    // names the link the dashboard follows here.
+    let (status, _, body) = s
+        .on(
+            HTTPS_SITE,
+            "GET",
+            "/host/bridge.json",
+            &[("cookie", &cookie)],
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["ticketLink"], web::TICKET_LINK);
+    assert!(v.get("tokens").is_none(), "{body}");
+    for (method, path) in [
+        ("GET", "/host/ticket/abc"),
+        ("GET", "/host/ticket/"),
+        ("GET", "/host/api/ticket/398"),
+        ("GET", "/host/api/ticket/398/events"),
+        ("GET", "/host/ticket.js"),
+        ("GET", "/host/theme.css"),
+        ("GET", "/host/auth/take?code=x"),
+        ("POST", "/host/auth/signout"),
+        ("POST", "/host/api/ticket/399/act"),
+        ("POST", "/host/ticket/398"),
+    ] {
+        let (status, h, body) = s
+            .on(
+                HTTPS_SITE,
+                method,
+                path,
+                &[("cookie", &cookie), ("origin", HTTPS_SITE_ORIGIN)],
+                Some(json!({"kind": "top"})),
+            )
+            .await;
+        assert_eq!(status, 404, "{method} {path}: {body}");
+        assert!(cookies(&h).is_empty(), "{path}");
+    }
+    assert!(s.fake.writes().is_empty());
+    // The chat site is as it was.
+    let (status, _) = s
+        .ask(
+            "GET",
+            &format!("/api/{MANAGED}/ticket/398"),
+            Some(&s.janit),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200);
+}
+
+#[tokio::test]
+async fn over_http_a_host_site_s_cookie_has_no_prefix() {
+    // A browser refuses the prefix over http; the settings allow http only
+    // under a suffix of one label, where no other name sets this cookie.
+    let s = server_on(None, "http://industry.tehas", Some("-host")).await;
+    let (status, h, _) = s
+        .on("acme-web-host.tehas", "GET", "/ticket/398", &[], None)
+        .await;
+    assert_eq!(status, 303);
+    let nonce = cookies(&h);
+    assert!(
+        nonce[0].starts_with("industry_signin=")
+            && nonce[0].contains("Path=/;")
+            && !nonce[0].contains("Secure"),
+        "{nonce:?}"
+    );
+    let path = h["location"]
+        .to_str()
+        .unwrap()
+        .strip_prefix("http://industry.tehas")
+        .unwrap()
+        .to_owned();
+    let landing = format!("{COOKIE}={}", s.janit);
+    let (_, h, _) = s
+        .on(
+            "industry.tehas",
+            "GET",
+            &path,
+            &[("cookie", &landing)],
+            None,
+        )
+        .await;
+    let take = h["location"].to_str().unwrap().to_owned();
+    let take = take.strip_prefix("http://acme-web-host.tehas").unwrap();
+    let (status, h, _) = s
+        .on(
+            "acme-web-host.tehas",
+            "GET",
+            take,
+            &[("cookie", &jar(&nonce))],
+            None,
+        )
+        .await;
+    assert_eq!(status, 303);
+    let set = cookies(&h);
+    let session = set
+        .iter()
+        .find(|c| c.starts_with("industry_session="))
+        .unwrap_or_else(|| panic!("{set:?}"));
+    assert!(
+        session.contains("Path=/;") && !session.contains("Secure"),
+        "{session}"
+    );
+    let (status, _, _) = s
+        .on(
+            "acme-web-host.tehas",
+            "GET",
+            "/api/ticket/398",
+            &[("cookie", &jar(std::slice::from_ref(session)))],
+            None,
+        )
+        .await;
+    assert_eq!(status, 200);
+}
+
+#[tokio::test]
+async fn without_a_host_label_there_is_no_host_site() {
+    let s = server().await;
+    let cookie = format!("{COOKIE}={}", s.janit);
+    for path in [
+        "/ticket/398",
+        "/api/ticket/398",
+        "/ticket.js",
+        "/auth/take?code=x",
+    ] {
+        let (status, _, body) = s
+            .on(
+                "acme-web-host.example.org",
+                "GET",
+                path,
+                &[("cookie", &cookie)],
+                None,
+            )
+            .await;
+        assert_eq!(status, 404, "{path}: {body}");
+    }
+    // A host site only for a factory with ticket pages here.
+    let s = host_server().await;
+    let (status, _, _) = s
+        .on(
+            "acme-other-host.example.org",
+            "GET",
+            "/ticket.js",
+            &[],
+            None,
+        )
+        .await;
+    assert_eq!(status, 404);
+}
+
+// --- from a terminal on the factory (spec 2026-11-11-terminal-chat.md) -------
+
+impl Server {
+    /// A form posted to `host` from `origin` with `cookie`, as the approve
+    /// page's browser posts it.
+    async fn form(
+        &self,
+        host: &str,
+        path: &str,
+        cookie: &str,
+        origin: &str,
+        body: &str,
+    ) -> (u16, String) {
+        let stream = TcpStream::connect(self.addr).await.unwrap();
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let req = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("host", host)
+            .header("cookie", cookie)
+            .header("origin", origin)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Full::new(Bytes::from(body.to_owned())))
+            .unwrap();
+        let resp = tx.send_request(req).await.unwrap();
+        let status = resp.status().as_u16();
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    /// A terminal's request to the managed factory's site with `token`.
+    async fn term(
+        &self,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        let bearer = token.map(|t| format!("Bearer {t}"));
+        let headers: Vec<(&str, &str)> = bearer
+            .iter()
+            .map(|b| ("authorization", b.as_str()))
+            .collect();
+        let (status, _, body) = self.on(SITE, method, path, &headers, body).await;
+        (status, serde_json::from_str(&body).unwrap_or(Value::Null))
+    }
+
+    /// A terminal signed in as janit through the approve page: its token.
+    async fn terminal_token(&self) -> String {
+        let (status, start) = self.term("POST", "/host/cli/sign-in", None, None).await;
+        assert_eq!(status, 200, "{start}");
+        assert_eq!(start["url"], "http://acme-web.example.org/host/cli/approve");
+        let code = start["code"].as_str().unwrap().to_owned();
+        let poll = start["poll"].as_str().unwrap().to_owned();
+        assert!(poll.starts_with("/host/cli/sign-in/"), "{poll}");
+        let (status, _) = self.term("GET", &poll, None, None).await;
+        assert_eq!(status, 202, "waits for approval");
+        let cookie = format!("{COOKIE}={}", self.janit);
+        // Typed in lower case without the dash, as a person may.
+        let typed = code.replace('-', "").to_lowercase();
+        let (status, page) = self
+            .form(
+                SITE,
+                "/host/cli/approve",
+                &cookie,
+                SITE_ORIGIN,
+                &format!("code={typed}"),
+            )
+            .await;
+        assert_eq!(status, 200);
+        assert!(page.contains("now chats as janit"), "{page}");
+        let (status, took) = self.term("GET", &poll, None, None).await;
+        assert_eq!(status, 200, "{took}");
+        let (status, _) = self.term("GET", &poll, None, None).await;
+        assert_eq!(status, 410, "handed out once");
+        took["token"].as_str().unwrap().to_owned()
+    }
+}
+
+async fn terminal_server() -> Server {
+    server_full(None, "http://industry.example.org", None, true).await
+}
+
+#[tokio::test]
+async fn terminals_are_off_unless_turned_on() {
+    let s = server().await;
+    let (status, _, bridge) = s.on(SITE, "GET", "/host/bridge.json", &[], None).await;
+    assert_eq!(status, 200);
+    assert!(!bridge.contains("\"chat\""), "{bridge}");
+    let (status, _) = s.term("POST", "/host/cli/sign-in", None, None).await;
+    assert_eq!(status, 404);
+    let (status, _) = s.here("GET", "/host/cli/approve", &s.janit, None).await;
+    assert_eq!(status, 404);
+}
+
+#[tokio::test]
+async fn the_bridge_names_where_a_terminal_chats() {
+    let s = terminal_server().await;
+    let (_, _, bridge) = s.on(SITE, "GET", "/host/bridge.json", &[], None).await;
+    let v: Value = serde_json::from_str(&bridge).unwrap();
+    assert_eq!(
+        v["chat"],
+        json!({"signIn": "/host/cli/sign-in", "ticket": "/host/cli/ticket/{n}"})
+    );
+}
+
+#[tokio::test]
+async fn a_terminal_signs_in_and_chats_as_the_person_who_approved_it() {
+    let s = terminal_server().await;
+    let token = s.terminal_token().await;
+    let (status, v) = s
+        .term("GET", "/host/cli/ticket/398", Some(&token), None)
+        .await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["terminal"], 1);
+    assert_eq!(v["issue"], 398);
+    assert_eq!(v["rows"], json!([]));
+
+    let (status, v) = s
+        .term(
+            "POST",
+            "/host/cli/ticket/398/say",
+            Some(&token),
+            Some(json!({"text": "From the terminal."})),
+        )
+        .await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["rows"][0]["who"], "you");
+    assert_eq!(v["rows"][0]["text"], "From the terminal.");
+    // The same chat the page shows.
+    let rows = s.store.chat(MANAGED, 398, "janit").unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].text, "From the terminal.");
+}
+
+#[tokio::test]
+async fn a_terminal_picks_what_the_assistant_proposed() {
+    let s = terminal_server().await;
+    let token = s.terminal_token().await;
+    let at = seconds();
+    s.store
+        .chat_add(MANAGED, 398, "janit", at, ChatKind::Say, "Hold it?")
+        .unwrap();
+    let id = s
+        .store
+        .chat_add(
+            MANAGED,
+            398,
+            "janit",
+            at,
+            ChatKind::Propose,
+            r#"{"kind":"hold","reason":"Waits on design."}"#,
+        )
+        .unwrap();
+    let (status, v) = s
+        .term("GET", "/host/cli/ticket/398", Some(&token), None)
+        .await;
+    assert_eq!(status, 200, "{v}");
+    let pick = format!("p{id}");
+    assert_eq!(v["choices"][0]["id"], pick.as_str(), "{v}");
+    assert_eq!(v["choices"][0]["enabled"], true, "{v}");
+
+    // A press the terminal makes up is no choice.
+    let (status, v) = s
+        .term(
+            "POST",
+            "/host/cli/ticket/398/choose",
+            Some(&token),
+            Some(json!({"choice": "p999999"})),
+        )
+        .await;
+    assert_eq!(status, 409, "{v}");
+    assert!(s.fake.writes().is_empty());
+
+    let (status, v) = s
+        .term(
+            "POST",
+            "/host/cli/ticket/398/choose",
+            Some(&token),
+            Some(json!({"choice": pick})),
+        )
+        .await;
+    assert_eq!(status, 200, "{v}");
+    let writes = s.fake.writes();
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert_eq!(writes[0].0, 398);
+    assert_eq!(
+        writes[0].2, "tok-janit",
+        "written as the person who approved"
+    );
+}
+
+#[tokio::test]
+async fn a_terminal_without_a_live_sign_in_is_refused() {
+    let s = terminal_server().await;
+    let (status, _) = s.term("GET", "/host/cli/ticket/398", None, None).await;
+    assert_eq!(status, 401);
+    // A browser's session id is no bearer token.
+    let janit = s.janit.clone();
+    let (status, _) = s
+        .term("GET", "/host/cli/ticket/398", Some(&janit), None)
+        .await;
+    assert_eq!(status, 401);
+    // Signing out in the browser signs the terminal out too.
+    let token = s.terminal_token().await;
+    let cookie = format!("{COOKIE}={}", s.janit);
+    let _ = s
+        .on(
+            SITE,
+            "POST",
+            "/host/auth/signout",
+            &[("cookie", &cookie), ("origin", SITE_ORIGIN)],
+            None,
+        )
+        .await;
+    let (status, _) = s
+        .term("GET", "/host/cli/ticket/398", Some(&token), None)
+        .await;
+    assert_eq!(status, 401);
+}
+
+#[tokio::test]
+async fn a_wrong_code_or_another_site_approves_nothing() {
+    let s = terminal_server().await;
+    let (_, start) = s.term("POST", "/host/cli/sign-in", None, None).await;
+    let code = start["code"].as_str().unwrap().to_owned();
+    let poll = start["poll"].as_str().unwrap().to_owned();
+    let cookie = format!("{COOKIE}={}", s.janit);
+    let (status, page) = s
+        .form(
+            SITE,
+            "/host/cli/approve",
+            &cookie,
+            SITE_ORIGIN,
+            "code=AAAA-AAAA",
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert!(
+        page.contains("not one a terminal is waiting with"),
+        "{page}"
+    );
+    let (status, _) = s
+        .form(
+            SITE,
+            "/host/cli/approve",
+            &cookie,
+            "http://evil.example.org",
+            &format!("code={code}"),
+        )
+        .await;
+    assert_eq!(status, 403);
+    let (status, _) = s.term("GET", &poll, None, None).await;
+    assert_eq!(status, 202, "still waits");
+}
+
+// --- files attached to a message (#970) ---------------------------------------
+
+fn file(name: &str, bytes: &[u8]) -> Value {
+    use base64::Engine as _;
+    json!({"name": name, "data": base64::engine::general_purpose::STANDARD.encode(bytes)})
+}
+
+/// An image reader that answers with fixed words, or not at all.
+struct Sees(Result<&'static str, &'static str>);
+
+impl workshop::attach::See for Sees {
+    fn see<'a>(&'a self, _: &'a str, _: &'a [u8]) -> Fut<'a, String> {
+        let r = self.0.map(str::to_owned).map_err(str::to_owned);
+        Box::pin(async move { r })
+    }
+}
+
+async fn say_files(s: &Server, text: &str, files: Vec<Value>) -> (u16, Value) {
+    let (status, body) = s
+        .ask(
+            "POST",
+            &format!("/api/{MANAGED}/ticket/398/say"),
+            Some(&s.janit),
+            Some(json!({"text": text, "files": files})),
+        )
+        .await;
+    (status, serde_json::from_str(&body).unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn files_are_read_into_the_chat_and_the_assistant_reads_them_with_the_message() {
+    let model = Script::new(vec![says("The CSV has one row.")]);
+    let s = server_with(Some((model.clone(), status()))).await;
+    s.app.keep_images(workshop::attach::Images {
+        vision: Some(Box::new(Sees(Err("the vision model did not answer")))),
+        ocr: Box::new(Sees(Ok("Sign in failed"))),
+    });
+    let png = b"\x89PNG\r\n\x1a\nrest";
+    let (status, body) = say_files(
+        &s,
+        "What do these say?",
+        vec![
+            file("../data.csv", b"item,cost\nrunner,42\n"),
+            file("shot.png", png),
+        ],
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let rows = answered(&s, 398, "janit", 1).await;
+    let kinds: Vec<ChatKind> = rows.iter().map(|r| r.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            ChatKind::File,
+            ChatKind::File,
+            ChatKind::Say,
+            ChatKind::Assistant
+        ]
+    );
+    let csv: Value = serde_json::from_str(&rows[0].text).unwrap();
+    assert_eq!(csv["name"], "data.csv");
+    assert_eq!(csv["text"], "item,cost\nrunner,42");
+    let shot: Value = serde_json::from_str(&rows[1].text).unwrap();
+    assert_eq!(
+        (shot["how"].as_str(), shot["text"].as_str()),
+        (Some("ocr"), Some("Sign in failed"))
+    );
+    // One user turn: both files, then the message.
+    let seen = model.seen.lock().unwrap().clone();
+    let user: Vec<&Value> = seen[0].0.iter().filter(|m| m["role"] == "user").collect();
+    assert_eq!(user.len(), 1, "{user:?}");
+    let content = user[0]["content"].as_str().unwrap();
+    assert!(
+        content.starts_with("(The person attached \"data.csv\", text file. Its text:)\nitem,cost"),
+        "{content}"
+    );
+    assert!(
+        content
+            .contains("\"shot.png\", image file, its text read by OCR. Its text:)\nSign in failed"),
+        "{content}"
+    );
+    assert!(content.ends_with("\n\nWhat do these say?"), "{content}");
+    // The page shows chips, not the text.
+    let chat = ticket_parts::chat(&s.view(&s.janit, MANAGED, 398).await);
+    assert!(
+        chat.contains("<b>data.csv</b>") && !chat.contains("runner,42"),
+        "{chat}"
+    );
+}
+
+#[tokio::test]
+async fn a_file_that_cannot_be_read_keeps_nothing_of_the_message() {
+    let s = server_with(Some((Script::new(vec![says("ok")]), status()))).await;
+    for (files, says) in [
+        (
+            vec![file("a.txt", b"fine"), file("setup.exe", b"MZ")],
+            "setup.exe: this kind of file is not taken",
+        ),
+        (
+            vec![file("bad.pdf", b"%PDF-1.4 nothing")],
+            "bad.pdf: could not be read as a PDF",
+        ),
+        (
+            vec![file("fake.png", b"GIF89a")],
+            "fake.png: is not the image its name says",
+        ),
+        (
+            vec![file("shot.png", b"\x89PNG\r\n\x1a\n")],
+            "shot.png: images cannot be read here",
+        ),
+        (
+            (0..6).map(|i| file(&format!("{i}.txt"), b"x")).collect(),
+            "at most 5 files on one message",
+        ),
+        (
+            vec![json!({"name": "a.txt", "data": "not base64!"})],
+            "a.txt: the file did not arrive whole",
+        ),
+    ] {
+        let (status, body) = say_files(&s, "Look", files).await;
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(body["error"], says);
+    }
+    assert!(s.store.chat(MANAGED, 398, "janit").unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn files_without_the_assistant_are_refused() {
+    let s = server_with(None).await;
+    let (status, body) = say_files(&s, "", vec![file("a.txt", b"x")]).await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(
+        body["error"],
+        "files are read for the assistant, and it does not answer here"
+    );
+}
+
+#[tokio::test]
+async fn files_alone_are_a_message() {
+    let s = server_with(Some((Script::new(vec![says("Read it.")]), status()))).await;
+    let (status, body) = say_files(&s, "  ", vec![file("notes.md", b"# Notes")]).await;
+    assert_eq!(status, 200, "{body}");
+    let rows = answered(&s, 398, "janit", 1).await;
+    let kinds: Vec<ChatKind> = rows.iter().map(|r| r.kind).collect();
+    assert_eq!(kinds, [ChatKind::File, ChatKind::Assistant]);
 }

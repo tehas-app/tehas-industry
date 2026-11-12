@@ -2,8 +2,8 @@
 //! issues of one factory carry `tehas:next`, and which labels change.
 //!
 //! Pure functions (AGENTS.md rule 4). The caller reads the factory and
-//! GitHub, and applies the changes. The only label this decides is
-//! `tehas:next`: the queue only sorts.
+//! GitHub, and applies the changes. The labels this decides are
+//! `tehas:next`, which sorts the queue, and `epic` (see `epic`).
 //!
 //! `awaiting` lists what waits for a person's approval, in start order.
 //!
@@ -15,18 +15,34 @@
 //!
 //! `line` is the per-pass record of one factory's line, and its table.
 //!
+//! `epic` says which issue's title marks it an epic, and when industry
+//! writes the `epic` label. Epics live here, not in the factory.
+//!
+//! `blocked` is the one reading of a `tehas:blocked` marker: what holds a
+//! ticket and what an epic's comments name as its parts.
+//!
 //! `fields` puts GitHub's own fields in step on a managed factory's tickets
 //! (spec `docs/specs/2026-11-05-ticket-state.md`).
+//!
+//! `paths` reads the paths an issue says it changes. `pick_apart` holds an
+//! issue whose paths meet running work or an issue picked ahead of it: the
+//! overlap hold lives here, in industry, and not in the factory.
 
 mod awaiting;
+pub mod blocked;
+pub mod epic;
 pub mod fields;
 pub mod line;
 pub mod milestone;
 mod order;
+pub mod paths;
 mod pick;
 pub mod pull;
 pub mod ticket;
 
 pub use awaiting::awaiting;
 pub use order::{Move, apply, describe, held_back, reconcile, settle};
-pub use pick::{Changes, Epic, Item, Order, Pin, State, Unnamed, View, labels, pick};
+pub use pick::{
+    Changes, Epic, Item, Order, Overlap, Picked, Pin, State, Unnamed, View, labels, pick,
+    pick_apart,
+};

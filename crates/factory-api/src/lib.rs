@@ -4,6 +4,7 @@
 //! and the arguments of `tehas limit set`, `tehas history` (`--after` and
 //! `--issue`), `tehas panel`, `tehas freeze` and `tehas thaw`. The shapes are
 //! tehas's, in its `docs/specs/2026-10-17-factories.md` and tehas#1145.
+//! [`mcp`] reads the answers of the factory's MCP server.
 //!
 //! Every object must say `"api": 1`; anything else is refused, so a factory
 //! that speaks another version is never managed by guesswork. Within version
@@ -15,11 +16,58 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+pub mod mcp;
+
 /// The API version industry speaks.
 pub const API: u64 = 1;
 
+/// The lowest tehas release industry manages. `industry settings check`
+/// refuses a factory whose tag is older. Within the supported range a
+/// capability is decided by `"api"` and the features below, never by the tag.
+pub const LOWEST: &str = "v0.25.0";
+
+// Every feature of `tehas api --json` industry reads, in one table. A factory
+// that lacks one of [`NEEDED`] is not managed; each of [`OPTIONAL`] turns on
+// one thing where it is used, and a factory without it goes on without that.
+
+/// `tehas status --json`.
+pub const STATUS: &str = "status";
+/// `tehas limit` with `--json` and `set`.
+pub const LIMIT: &str = "limit";
+/// `tehas freeze` and `tehas thaw` (host/docs/api.md, "tehas freeze and
+/// tehas thaw").
+pub const FREEZE: &str = "freeze";
+/// `tehas history --json`.
+pub const HISTORY: &str = "history";
+/// `tehas panel`.
+pub const PANELS: &str = "panels";
+/// `TEHAS_MCP_DASHBOARD_KEYS` in the factory's settings.
+pub const MCP_DASHBOARD_KEYS: &str = "mcp-dashboard-keys";
+/// `tehas state pack` and `tehas state unpack`, for adopting a factory.
+pub const STATE_MOVE: &str = "state-move";
+/// `tehas analytics`.
+pub const ANALYTICS: &str = "analytics";
+/// The factory writes its own pull request title prefixes.
+pub const PR_TITLE: &str = "pr-title";
+/// `tehasbot clean`, the factory's own cleaner (host/docs/api.md, "tehasbot
+/// clean"). The disk guard runs it rather than pruning a factory's Docker
+/// itself.
+pub const CLEAN: &str = "clean";
+
 /// What industry needs a factory to have before it manages it.
-pub const NEEDED: [&str; 2] = ["status", "limit"];
+pub const NEEDED: [&str; 2] = [STATUS, LIMIT];
+
+/// What industry uses when a factory has it.
+pub const OPTIONAL: [&str; 8] = [
+    FREEZE,
+    HISTORY,
+    PANELS,
+    MCP_DASHBOARD_KEYS,
+    STATE_MOVE,
+    ANALYTICS,
+    PR_TITLE,
+    CLEAN,
+];
 
 #[derive(Debug)]
 pub enum Error {
@@ -352,6 +400,9 @@ pub struct Hold {
 pub struct Room {
     #[serde(default, deserialize_with = "room_at_least_zero")]
     pub cycles: Option<u32>,
+    /// Slots of the slice the refresh lane keeps, which a cycle cannot take.
+    #[serde(default)]
+    pub refreshes: Option<u32>,
     #[serde(default, deserialize_with = "room_at_least_zero")]
     pub max_awaiting: Option<u32>,
     #[serde(default)]
@@ -522,6 +573,50 @@ impl History {
     }
 }
 
+/// `tehas history --json` with each line kept as tehas printed it, for a
+/// reader that stores or passes on the lines rather than reading them. A
+/// list left out or null is no lines; one that is not a list does not read.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct HistoryLines {
+    pub api: V1,
+    #[serde(default, deserialize_with = "list_or_none")]
+    pub cycles: Vec<Value>,
+    #[serde(default)]
+    pub next: Option<String>,
+}
+
+impl HistoryLines {
+    pub fn parse(json: &str) -> Result<Self, Error> {
+        Ok(serde_json::from_str(json)?)
+    }
+}
+
+fn list_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Value>, D::Error> {
+    Ok(Option::<Vec<Value>>::deserialize(d)?.unwrap_or_default())
+}
+
+/// When a line of [`HistoryLines`] ended: none when it leaves `ended` out
+/// or it does not read as a time.
+pub fn line_ended(line: &Value) -> Option<DateTime<Utc>> {
+    #[derive(Deserialize)]
+    struct Ended {
+        #[serde(default, deserialize_with = "readable")]
+        ended: Option<DateTime<Utc>>,
+    }
+    serde_json::from_value::<Ended>(line.clone()).ok()?.ended
+}
+
+/// Whether `json` is an object that says `"api": 1`, whatever else it holds:
+/// an answer in this version whose other fields may still not read.
+pub fn speaks_v1(json: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Speaks {
+        #[allow(dead_code)]
+        api: V1,
+    }
+    serde_json::from_str::<Speaks>(json).is_ok()
+}
+
 /// What a line of `tehas history` is: a cycle or a planning turn. A kind
 /// industry does not know leaves the line out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -542,6 +637,9 @@ pub struct Cycle {
     pub started: Option<DateTime<Utc>>,
     #[serde(default, deserialize_with = "readable")]
     pub ended: Option<DateTime<Utc>>,
+    /// The exit status of the cycle's unit.
+    #[serde(default, deserialize_with = "readable")]
+    pub status: Option<i64>,
     #[serde(default, deserialize_with = "readable")]
     pub outcome: Option<String>,
     #[serde(default, deserialize_with = "readable")]
@@ -558,13 +656,22 @@ pub struct Cycle {
     /// A planning turn's number in its session.
     #[serde(default, deserialize_with = "count")]
     pub turn: Option<u32>,
+    /// The cap a cycle stopped at, as a word.
+    #[serde(default, deserialize_with = "readable")]
+    pub cap: Option<String>,
     #[serde(default, deserialize_with = "readable")]
     pub parked: Option<bool>,
+    /// Why a parked cycle waits, as a word: `merge` for a person to merge.
+    #[serde(default, deserialize_with = "readable")]
+    pub park_reason: Option<String>,
+    /// What kind of failure ended the cycle, as a word; none when it did not
+    /// fail.
+    #[serde(default, deserialize_with = "readable")]
+    pub failure_kind: Option<String>,
+    /// Whether the cycle's provider was asked.
+    #[serde(default, deserialize_with = "readable")]
+    pub provider: Option<bool>,
 }
-
-/// The feature a factory lists in `tehas api` when it has `tehas freeze` and
-/// `tehas thaw` (host/docs/api.md, "tehas freeze and tehas thaw").
-pub const FREEZE: &str = "freeze";
 
 /// `tehas freeze <issue> --json` and `tehas thaw <issue> --json`, which
 /// answer the same object. Each answers 0 when there is nothing to do, so

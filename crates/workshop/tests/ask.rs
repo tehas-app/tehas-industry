@@ -3,10 +3,8 @@
 //!
 //! The row form is the millwright's own: `mw-mem ask open` prints one ask per
 //! line with its five fields separated by a tab. The last test runs the real
-//! script, because the shape this file reads back is the shape that script
+//! verb, because the shape this file reads back is the shape that verb
 //! prints, and a test of both against a fixture only agrees with itself.
-
-use std::path::Path;
 
 use workshop::ask::{
     Ask, OPTIONS_MAX, ROWS_MAX, TEXT_MAX, deck, link, open_row, options, parse_row, waited_seconds,
@@ -404,64 +402,29 @@ fn a_wait_is_counted_from_the_ask_its_own_time() {
 }
 
 /// Whether `tool` is an executable file in a directory on PATH.
-fn on_path(tool: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::env::var_os("PATH").is_some_and(|path| {
-        std::env::split_paths(&path).any(|dir| {
-            std::fs::metadata(dir.join(tool))
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
-    })
-}
-
-#[test]
-fn on_path_finds_a_tool_and_not_a_missing_one() {
-    assert!(on_path("sh"));
-    assert!(!on_path("no-such-tool-for-the-ask-test"));
-}
-
 /// The row the deck reads is the row the millwright's tool prints. Both
-/// sides are checked here: the script's own output, and the chat's reading of
-/// it, so neither can drift from the other with a fixture to agree with.
-///
-/// `mw-mem` needs `sqlite3`, which a factory's sandbox may not have. Only
-/// that case skips, and it says so; any other failure of the script fails.
+/// sides are checked here: the tool's own output (`mw-mem ask`, which runs
+/// `industry-millwright mem ask`), and the chat's reading of it, so neither
+/// can drift from the other with a fixture to agree with.
 #[test]
 fn what_ask_open_prints_is_what_the_deck_reads() {
-    if !on_path("sqlite3") {
-        eprintln!(
-            "skipping what_ask_open_prints_is_what_the_deck_reads: sqlite3 is not on PATH, and mw-mem needs it"
-        );
-        return;
-    }
-    let home = std::env::temp_dir().join(format!("chat-ask-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
-    let conf = home.join(".config/millwright");
-    std::fs::create_dir_all(&conf).unwrap();
-    std::fs::write(
-        conf.join("f1.env"),
-        "MW_INDUSTRY=i1\nMW_FACTORY=f1\nMW_REPO=o/r\nMW_ADAPTER=tehas\n",
-    )
-    .unwrap();
-    let script =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/millwright/scripts/mw-mem");
+    let scratch = testing::TestDir::new("chat-ask");
+    let home = scratch.join("home");
     let db = home.join("m.db");
-    let run = |args: &[&str]| -> String {
-        let out = std::process::Command::new(script.to_str().unwrap())
-            .args(args)
-            .env("HOME", &home)
-            .env("MW_FACTORY", "f1")
-            .env("MW_MEMORY", &db)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "mw-mem {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8_lossy(&out.stdout).into_owned()
+    let settings = millwright::mem::Settings::read(|k| match k {
+        "MW_INDUSTRY" => Some("i1".into()),
+        "MW_FACTORY" => Some("f1".into()),
+        "MW_MEMORY" => Some(db.display().to_string()),
+        _ => None,
+    })
+    .unwrap();
+    let mem = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        millwright::mem::run(&args, &settings)
     };
-    run(&["init"]);
+    let run = |args: &[&str]| -> String {
+        mem(args).unwrap_or_else(|stop| panic!("mw-mem {args:?}: {}", stop.why))
+    };
     run(&[
         "ask",
         "add",
@@ -471,7 +434,7 @@ fn what_ask_open_prints_is_what_the_deck_reads() {
     ]);
     run(&["ask", "add", "1207", "Name the findings backlog."]);
 
-    let first = run(&["ask", "open"]);
+    let first = run(&["ask", "open", "--all"]);
     let rows: Vec<&str> = first.lines().collect();
     assert_eq!(rows.len(), 2, "{first}");
     let a = parse_row(rows[0]).expect("ask open's first row reads");
@@ -499,17 +462,12 @@ fn what_ask_open_prints_is_what_the_deck_reads() {
     assert_eq!(broken, Vec::<String>::new());
     assert_eq!(rows.len(), 2);
     run(&["ask", "answer", "1", "Read and merge"]);
-    assert_eq!(run(&["ask", "open"]).lines().count(), 1);
+    assert_eq!(run(&["ask", "open", "--all"]).lines().count(), 1);
 
     // A question or a choice is refused when it holds the field separator,
     // because the row of such an ask cannot be read back.
-    let bad = std::process::Command::new(script.to_str().unwrap())
-        .args(["ask", "add", "7", "a\tb?", "x"])
-        .env("HOME", &home)
-        .env("MW_FACTORY", "f1")
-        .env("MW_MEMORY", &db)
-        .output()
-        .unwrap();
-    assert_eq!(bad.status.code(), Some(64));
-    let _ = std::fs::remove_dir_all(&home);
+    assert_eq!(
+        mem(&["ask", "add", "7", "a\tb?", "x"]).unwrap_err().code,
+        64
+    );
 }

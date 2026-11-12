@@ -23,6 +23,13 @@
 //! factory's own pages' requests; it does not keep it from a script there,
 //! as the site is one origin, which the owner accepted.
 //!
+//! With `[workshop] host_label`, each factory's ticket pages and their
+//! session move to a host site of their own, `<factory><label>.<suffix>`
+//! (same spec, "The host site"), a sibling of the factory's site and not a
+//! name under it. Its cookie is at `Path=/`, with the `__Host-` prefix on
+//! https, and the same hand-off fills it at its `/auth/take`. A factory site
+//! then holds no session at all.
+//!
 //! The ticket wizard is shown in a frame on each factory's dashboard, on a
 //! name of its own, where neither site's cookie reaches (spec
 //! `2026-11-06-ticket-wizard.md`, "Sign-in inside a frame"). The frame opens
@@ -38,11 +45,11 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
-use std::io::Read;
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use sha2::{Digest, Sha256};
+use web_kit::{random_id, same};
 
 use crate::github::Gh;
 
@@ -55,6 +62,12 @@ pub const NONCE: &str = "industry_signin";
 pub const HOST_PATH: &str = "/host";
 /// Where a factory site's nonce goes: its hand-off alone.
 pub const HOST_AUTH_PATH: &str = "/host/auth";
+/// [`COOKIE`] on an https host site. A browser takes a `__Host-` cookie only
+/// from that origin itself, over https, at `Path=/` and with no `Domain`, so
+/// no other name under the suffix can set one the host site reads.
+pub const HOST_COOKIE: &str = "__Host-industry_session";
+/// [`NONCE`] on an https host site, for the same reason.
+pub const HOST_NONCE: &str = "__Host-industry_signin";
 /// How long a sign-in may take, from the button to GitHub's answer, in seconds.
 pub const STATE_TTL: i64 = 600;
 /// How long the chat has to take a code the landing site handed it, in seconds.
@@ -64,6 +77,15 @@ pub const IDLE: i64 = 12 * 3600;
 /// The most sign-ins kept under way at once. A full table drops its oldest,
 /// so a flood of starts delays no one but the oldest of them.
 pub const STATES_MAX: usize = 1024;
+/// How long a terminal's sign-in waits for a person to approve it, and then
+/// for the terminal to take its session, in seconds.
+pub const TERMINAL_TTL: i64 = 600;
+/// The most terminal sign-ins kept waiting at once. A full table drops its
+/// oldest, as [`STATES_MAX`] does.
+pub const TERMINAL_ASKS_MAX: usize = 64;
+/// The letters a terminal's code is made of: no 0, 1, I or O, which read
+/// alike.
+const CODE_LETTERS: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 /// A signed-in person: their GitHub login and their user token, which the
 /// pages write to GitHub with.
@@ -167,6 +189,35 @@ struct Frame {
     last: i64,
 }
 
+/// A terminal's sign-in (spec `docs/specs/2026-11-11-terminal-chat.md`):
+/// waiting for a person to approve its code, then for the terminal to take
+/// the session the approval opened.
+struct TerminalAsk {
+    at: i64,
+    code: String,
+    approved: Option<String>,
+}
+
+/// A session a terminal holds, sent as a bearer token. It belongs to the
+/// family of the browser session that approved it, so signing out there
+/// ends it too.
+struct Terminal {
+    person: Person,
+    last: i64,
+    family: String,
+}
+
+/// What a terminal hears when it asks after its sign-in.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TerminalPoll {
+    /// No one approved the code yet.
+    Waiting,
+    /// Approved: the terminal's session token, handed out once.
+    Ready(String),
+    /// Unknown, taken already, or too old.
+    Gone,
+}
+
 /// The sign-ins under way and the sessions, in memory.
 pub struct Auth {
     pub oauth: Oauth,
@@ -176,8 +227,15 @@ pub struct Auth {
     handoffs: Mutex<HashMap<String, Handoff>>,
     frame_codes: Mutex<HashMap<String, FrameCode>>,
     frames: Mutex<HashMap<String, Frame>>,
+    terminal_asks: Mutex<HashMap<String, TerminalAsk>>,
+    terminals: Mutex<HashMap<String, Terminal>>,
+    /// `[workshop] terminal_chat`: whether a terminal may sign in at all.
+    terminals_on: bool,
     /// The factories of `[workshop]`, whose sites may ask for a hand-off.
     factories: BTreeSet<String>,
+    /// `[workshop] host_label`: with it, each factory's ticket pages are on
+    /// its host site, and its factory site holds no session.
+    host_label: Option<String>,
 }
 
 impl fmt::Debug for Auth {
@@ -210,7 +268,70 @@ impl Auth {
             handoffs: Mutex::new(HashMap::new()),
             frame_codes: Mutex::new(HashMap::new()),
             frames: Mutex::new(HashMap::new()),
+            terminal_asks: Mutex::new(HashMap::new()),
+            terminals: Mutex::new(HashMap::new()),
+            terminals_on: false,
             factories: BTreeSet::new(),
+            host_label: None,
+        }
+    }
+
+    /// The same sign-in, with each factory's ticket pages on its host site,
+    /// `<factory><label>.<suffix>`, when `label` is given (`[workshop]
+    /// host_label`, which the settings check).
+    pub fn with_host_label(mut self, label: Option<String>) -> Auth {
+        self.host_label = label;
+        self
+    }
+
+    /// The same sign-in, with terminals allowed to sign in when `on`
+    /// (`[workshop] terminal_chat`, experimental, off by default).
+    pub fn with_terminals(mut self, on: bool) -> Auth {
+        self.terminals_on = on;
+        self
+    }
+
+    /// Whether a terminal may sign in and chat about tickets.
+    pub fn terminals(&self) -> bool {
+        self.terminals_on
+    }
+
+    /// Whether ticket pages are on host sites rather than under `/host/`.
+    pub fn host_sites(&self) -> bool {
+        self.host_label.is_some()
+    }
+
+    /// The origin of `factory`'s host site, when there are host sites and it
+    /// is a factory of `[workshop]`.
+    pub fn host_site(&self, factory: &str) -> Option<String> {
+        let label = self.host_label.as_deref()?;
+        if !self.factories.contains(factory) {
+            return None;
+        }
+        settings::host_origin(&self.oauth.site(false), factory, label)
+    }
+
+    /// The factory whose host site's first label is `first`, if any.
+    pub fn host_factory(&self, first: &str) -> Option<&str> {
+        let f = first.strip_suffix(self.host_label.as_deref()?)?;
+        self.factories.get(f).map(String::as_str)
+    }
+
+    /// Whether `site` is a host site of ours.
+    fn is_host_site(&self, site: &str) -> bool {
+        site.split_once("://")
+            .and_then(|(_, rest)| rest.split(['.', ':']).next())
+            .and_then(|first| self.host_factory(first))
+            .and_then(|f| self.host_site(f))
+            .is_some_and(|h| h == site)
+    }
+
+    /// The names of the session's and the nonce's cookies on `site`.
+    pub fn names(&self, site: &str) -> (&'static str, &'static str) {
+        if self.is_host_site(site) {
+            host_names(site)
+        } else {
+            (COOKIE, NONCE)
         }
     }
 
@@ -235,8 +356,12 @@ impl Auth {
     /// site's `/auth/take`, a factory site's `/host/auth/take`. None for
     /// any other origin.
     fn take_path(&self, site: &str) -> Option<&'static str> {
-        if site == self.oauth.site(true) {
+        if site == self.oauth.site(true) || self.is_host_site(site) {
             return Some("/auth/take");
+        }
+        // With host sites, a factory site holds no session to take.
+        if self.host_sites() {
+            return None;
         }
         let (_, rest) = site.split_once("://")?;
         let name = rest.split(['.', ':']).next()?;
@@ -246,7 +371,17 @@ impl Auth {
     /// The person a request's `Cookie` header names, if their session is
     /// live; a live session's clock starts again.
     pub fn person(&self, cookie_header: Option<&str>, now: i64) -> Option<Person> {
-        let id = session_of(cookie_header?)?;
+        self.person_named(COOKIE, cookie_header, now)
+    }
+
+    /// [`Auth::person`] on `site`, by the cookie of its session's name: on
+    /// an https host site the `__Host-` one alone.
+    pub fn person_at(&self, site: &str, cookie_header: Option<&str>, now: i64) -> Option<Person> {
+        self.person_named(self.names(site).0, cookie_header, now)
+    }
+
+    fn person_named(&self, name: &str, cookie_header: Option<&str>, now: i64) -> Option<Person> {
+        let id = session_named(cookie_header?, name)?;
         let mut sessions = lock(&self.sessions);
         let kept = sessions.get_mut(id)?;
         if now - kept.last > IDLE {
@@ -392,7 +527,7 @@ impl Auth {
         let refused =
             || "the hand-off is not one this browser asked for, or it took too long".to_owned();
         let handoff = lock(&self.handoffs).remove(code).ok_or_else(refused)?;
-        let nonce = cookie_header.and_then(|h| cookie_of(h, NONCE));
+        let nonce = cookie_header.and_then(|h| cookie_of(h, self.names(site).1));
         if now - handoff.at > HANDOFF_TTL
             || handoff.site != site
             || nonce != Some(handoff.nonce.as_str())
@@ -475,7 +610,16 @@ impl Auth {
     /// frame session of its person ends too: a frame's session is not tied
     /// to one browser's cookie, so it goes with the person.
     pub fn sign_out(&self, cookie_header: Option<&str>) {
-        let Some(id) = cookie_header.and_then(session_of) else {
+        self.sign_out_named(COOKIE, cookie_header);
+    }
+
+    /// [`Auth::sign_out`] on `site`, by its session cookie's name.
+    pub fn sign_out_at(&self, site: &str, cookie_header: Option<&str>) {
+        self.sign_out_named(self.names(site).0, cookie_header);
+    }
+
+    fn sign_out_named(&self, name: &str, cookie_header: Option<&str>) {
+        let Some(id) = cookie_header.and_then(|h| session_named(h, name)) else {
             return;
         };
         let mut sessions = lock(&self.sessions);
@@ -487,6 +631,7 @@ impl Auth {
         };
         sessions.retain(|_, k| k.family != family);
         drop(sessions);
+        lock(&self.terminals).retain(|_, t| t.family != family);
         self.end_frames(&login);
     }
 
@@ -494,6 +639,7 @@ impl Auth {
     /// the next sign-in has to go through GitHub again.
     pub fn end_login(&self, login: &str) {
         lock(&self.sessions).retain(|_, k| !k.person.login.eq_ignore_ascii_case(login));
+        lock(&self.terminals).retain(|_, t| !t.person.login.eq_ignore_ascii_case(login));
         self.end_frames(login);
     }
 
@@ -576,6 +722,122 @@ impl Auth {
             .is_some_and(|f| now - f.last <= IDLE)
     }
 
+    /// Starts a terminal's sign-in: a secret id the terminal asks after,
+    /// and a short code the person sees in the terminal and on the page
+    /// that approves it. None while terminals are off.
+    pub fn terminal_start(&self, now: i64) -> Result<Option<(String, String)>, String> {
+        if !self.terminals_on {
+            return Ok(None);
+        }
+        let id = random_id()?;
+        let code = terminal_code(&web_kit::random::<8>()?);
+        let mut asks = lock(&self.terminal_asks);
+        asks.retain(|_, a| now - a.at <= TERMINAL_TTL);
+        while asks.len() >= TERMINAL_ASKS_MAX {
+            let Some(oldest) = asks
+                .iter()
+                .min_by_key(|(_, a)| a.at)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            asks.remove(&oldest);
+        }
+        asks.insert(
+            id.clone(),
+            TerminalAsk {
+                at: now,
+                code: code.clone(),
+                approved: None,
+            },
+        );
+        Ok(Some((id, code)))
+    }
+
+    /// The person signed in on `site` with `cookie_header` approves the
+    /// terminal sign-in `code` names: the terminal gets a session of their
+    /// own, of the same family as theirs. Refused when terminals are off,
+    /// when the cookie names no live session, or when the code waits for
+    /// nothing.
+    pub fn terminal_approve(
+        &self,
+        site: &str,
+        cookie_header: Option<&str>,
+        code: &str,
+        now: i64,
+    ) -> Result<Person, &'static str> {
+        const GONE: &str = "That code is not one a terminal is waiting with, or it is too old. Run tehas chat again.";
+        if !self.terminals_on {
+            return Err("Terminals may not sign in here.");
+        }
+        let name = self.names(site).0;
+        let person = self
+            .person_named(name, cookie_header, now)
+            .ok_or("Sign in first.")?;
+        let family = cookie_header
+            .and_then(|h| session_named(h, name))
+            .and_then(|id| lock(&self.sessions).get(id).map(|k| k.family.clone()))
+            .ok_or("Sign in first.")?;
+        let code = normal_code(code);
+        let mut asks = lock(&self.terminal_asks);
+        let ask = asks
+            .values_mut()
+            .find(|a| a.approved.is_none() && same(a.code.as_bytes(), code.as_bytes()))
+            .filter(|a| now - a.at <= TERMINAL_TTL)
+            .ok_or(GONE)?;
+        let id = random_id().map_err(|_| "The system random source failed.")?;
+        let mut terminals = lock(&self.terminals);
+        terminals.retain(|_, t| now - t.last <= IDLE);
+        terminals.insert(
+            id.clone(),
+            Terminal {
+                person: person.clone(),
+                last: now,
+                family,
+            },
+        );
+        ask.approved = Some(id);
+        Ok(person)
+    }
+
+    /// What the terminal that started the sign-in `id` hears: the session,
+    /// once, after approval.
+    pub fn terminal_poll(&self, id: &str, now: i64) -> TerminalPoll {
+        let mut asks = lock(&self.terminal_asks);
+        let Some(ask) = asks.get(id) else {
+            return TerminalPoll::Gone;
+        };
+        if now - ask.at > TERMINAL_TTL {
+            asks.remove(id);
+            return TerminalPoll::Gone;
+        }
+        if ask.approved.is_none() {
+            return TerminalPoll::Waiting;
+        }
+        match asks.remove(id).and_then(|a| a.approved) {
+            Some(token) => TerminalPoll::Ready(token),
+            None => TerminalPoll::Gone,
+        }
+    }
+
+    /// The person a terminal's `Authorization: Bearer` header names, if its
+    /// session is live; a live session's clock starts again. A browser's
+    /// session id is no bearer token, nor the other way round.
+    pub fn terminal_person(&self, authorization: Option<&str>, now: i64) -> Option<Person> {
+        if !self.terminals_on {
+            return None;
+        }
+        let token = authorization?.strip_prefix("Bearer ")?.trim();
+        let mut terminals = lock(&self.terminals);
+        let t = terminals.get_mut(token)?;
+        if now - t.last > IDLE {
+            terminals.remove(token);
+            return None;
+        }
+        t.last = now;
+        Some(t.person.clone())
+    }
+
     /// GitHub, for the calls made as a signed-in person.
     pub fn gh(&self) -> &Gh {
         &self.gh
@@ -589,6 +851,31 @@ impl Auth {
     /// How many sign-ins are kept under way: for a test.
     pub fn pending(&self) -> usize {
         lock(&self.states).len()
+    }
+}
+
+/// A terminal's code from 8 random bytes: `XXXX-XXXX` of [`CODE_LETTERS`],
+/// 40 bits, which a person reads off one screen and finds on another.
+pub fn terminal_code(bytes: &[u8; 8]) -> String {
+    let letters: String = bytes
+        .iter()
+        .map(|b| char::from(CODE_LETTERS[usize::from(b % 32)]))
+        .collect();
+    format!("{}-{}", &letters[..4], &letters[4..])
+}
+
+/// A code as a person may type it: in any case, with or without the dash
+/// and spaces.
+fn normal_code(code: &str) -> String {
+    let plain: String = code
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if plain.len() == 8 {
+        format!("{}-{}", &plain[..4], &plain[4..])
+    } else {
+        plain
     }
 }
 
@@ -622,7 +909,51 @@ fn is_id(v: &str) -> bool {
 
 /// The session id in a `Cookie` header, if it holds one that could be ours.
 pub fn session_of(header: &str) -> Option<&str> {
-    cookie_of(header, COOKIE).filter(|v| is_id(v))
+    session_named(header, COOKIE)
+}
+
+/// The session id in the cookie `name` of a `Cookie` header.
+fn session_named<'a>(header: &'a str, name: &str) -> Option<&'a str> {
+    cookie_of(header, name).filter(|v| is_id(v))
+}
+
+/// The names of the session's and the nonce's cookies on the host site
+/// `site`: with the `__Host-` prefix on https, where a browser keeps it to
+/// that origin. Over http a browser refuses the prefix, and the settings
+/// allow http only under a suffix of one label, where no other name can set
+/// a cookie this one is sent (`settings::host_sites_apart`).
+pub fn host_names(site: &str) -> (&'static str, &'static str) {
+    if site.starts_with("https://") {
+        (HOST_COOKIE, HOST_NONCE)
+    } else {
+        (COOKIE, NONCE)
+    }
+}
+
+/// [`set_cookie`] on a host site: at `Path=/`, host-only and `Secure` on
+/// https, as the `__Host-` prefix asks.
+pub fn host_site_cookie(site: &str, id: &str) -> String {
+    cookie(site, &format!("{}={id}", host_names(site).0), "/", IDLE)
+}
+
+/// [`clear_cookie`] on a host site.
+pub fn clear_host_site_cookie(site: &str) -> String {
+    cookie(site, &format!("{}=", host_names(site).0), "/", 0)
+}
+
+/// [`nonce_cookie`] on a host site. At `Path=/`, as the prefix asks.
+pub fn host_site_nonce_cookie(site: &str, nonce: &str) -> String {
+    cookie(
+        site,
+        &format!("{}={nonce}", host_names(site).1),
+        "/",
+        STATE_TTL,
+    )
+}
+
+/// [`clear_nonce`] on a host site.
+pub fn clear_host_site_nonce(site: &str) -> String {
+    cookie(site, &format!("{}=", host_names(site).1), "/", 0)
 }
 
 /// The `Set-Cookie` value of a new session on `site`: host-only, so it goes
@@ -757,16 +1088,6 @@ pub fn is_challenge(v: &str) -> bool {
             .is_ok_and(|b| b.len() == 32)
 }
 
-/// Whether two secrets are equal, in a time that does not say where they
-/// differ, or how long either is.
-fn same(a: &[u8], b: &[u8]) -> bool {
-    let (a, b) = (Sha256::digest(a), Sha256::digest(b));
-    a.iter()
-        .zip(b.iter())
-        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
-        == 0
-}
-
 /// What lets the wizard's service call the workshop's `/wizard/` routes, and the
 /// one origin the frame's code may be posted to.
 pub struct WizardAccess {
@@ -817,13 +1138,4 @@ impl fmt::Debug for WizardAccess {
             .field("origin", &self.origin)
             .finish_non_exhaustive()
     }
-}
-
-/// 32 random bytes as hex, from the kernel.
-fn random_id() -> Result<String, String> {
-    let mut b = [0u8; 32];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut b))
-        .map_err(|e| format!("/dev/urandom: {e}"))?;
-    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }

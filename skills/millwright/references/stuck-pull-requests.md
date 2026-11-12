@@ -20,13 +20,12 @@ is left to do.
    and a `mergeable` it has not computed on a finished pull request means
    nothing. A state that was not read is not a state: say so in the report and
    leave the row on the board, and read no `mergeable` for it. A `left` line
-   from `factory stuck` or `factory merges` is such a row: its state stays
+   from `factory stuck` is such a row: its state stays
    unknown, so it is never taken off the board.
-   `factory titles`. It brings the titles to the rule in the adapter's README,
-   or leaves them to a factory that keeps them itself. This is the only way
-   the millwright changes a title. A `failed` line goes in the report and holds
-   nothing up. Exit 3: the factory's features were not read, so nothing was
-   written; say so in the report.
+   `factory titles`. It brings the titles to the rule in the adapter's README.
+   This is the only way the millwright changes a title. A `failed` line goes
+   in the report and holds nothing up. Exit 3: the factory's `tehas api` was
+   not read, so nothing was written; say so in the report.
 2. `factory stuck`. For each `stuck` line, most recent first:
    - If `reserved is <issue>` exits 0 or 2, leave it and name it in the
      report. On 2 the hold was not read: it waits for a pass where it reads.

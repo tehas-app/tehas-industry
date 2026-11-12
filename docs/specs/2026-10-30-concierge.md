@@ -1,5 +1,7 @@
 # Spec: the concierge
 
+> **Note, 2026-11-10.** Superseded where it gives the concierge a GitHub App of its own (`app_id`, `installation`, `login`, `INDUSTRY_CONCIERGE_APP_KEY`). The industry has one app, set by `[github] app_id` (`docs/specs/2026-11-10-one-github-app.md`). The old settings are read, warned about and ignored.
+
 **Status**: Draft 2026-10-30, for the owner's review. Plan:
 `docs/plans/2026-10-30-concierge.md`. What this asks of tehas is drafted, not
 filed, in `docs/specs/2026-10-30-concierge/tehas-proposal.md`.
@@ -101,7 +103,7 @@ that works on tehas itself.
 | A public dashboard is whatever an operator's proxy sends to port 8080. tehas has no setting for it. The docs server sets no CSP and no frame header | `host/edge/docs.Caddyfile`, headers of the live dashboard | A frame on the dashboard works without any change to the docs server |
 | `/live/` is published whole, with `no-store`. Commands are the API and `/live/` is "for the dashboard, not for a program" | tehas `host/docs/api.md`, principle 1 | Industry may not read `/live/` (AGENTS rule 1), though any visitor can. A new file there is served with no change to the docs server |
 | An MCP key sees every tool: logs, sessions, search. `TEHAS_MCP_KEYS` has no scopes. "The key is the boundary." | tehas `console/mcp/src/keys.rs`, `host/docs/mcp-server.md` | The factory's key is too broad, as the outline said. The fix belongs in tehas |
-| `factory_status` and `factory_issues` copy only from `live/`. `factory_issue` also reads the private sessions snapshot (attempts, failure causes), so it is more than the dashboard shows | `console/mcp/src/tools.rs`, `sessions.rs` | The concierge uses the first two, never `factory_issue` |
+| `factory_status` and `factory_issues` copy only from `live/`. `factory_issue` also reads the private sessions snapshot (attempts, failure causes), so it is more than the dashboard shows | `console/mcp/src/tools.rs`, `sessions.rs` | The concierge uses `factory_status`, never `factory_issue`; its stages come from GitHub (#826) |
 | Why a ticket is stuck is mostly public already: its labels, and the bot's park and question comments on GitHub. `status.json` lists stages, no reasons | `/live/status.json` as served, `operating.md` | GitHub plus the stage lists are enough |
 | A preview runs an unreviewed pull request on a sibling name of the dashboard, and "a preview's script can set a cookie for the domain" | tehas `host/docs/edge.md`, "Limits" | No cookie, and no wildcard on what may frame the chat |
 | A `tehas:ready`, `tehas:plan` or `tehas:prototype` from an account outside `TEHAS_ALLOWED_LABELERS` counts for nothing. The millwright's feed starts only an issue an allowed account wrote | tehas `operating.md` | The factory refuses a concierge issue on its own. The concierge's login must stay out of those lists |
@@ -485,7 +487,7 @@ Four. The repository is never an argument.
 | Tool | Arguments | Gives | From |
 | --- | --- | --- | --- |
 | `factory_overview` | none | paused, how many in line, building, in review, stopped, whether the data is stale, and `hold` when tehas gives it | MCP `factory_status` |
-| `issue` | `number`, 1 to 999999999 | the stage on the dashboard, or none; title, open or closed, labels, body cut to 4,000 characters, last 5 comments with author and time, each cut to 1,000 | MCP `factory_issues` and anonymous GitHub |
+| `issue` | `number`, 1 to 999999999 | the stage in the workshop's words, or none for a pull request; title, open or closed, labels, body cut to 4,000 characters, last 5 comments with author and time, each cut to 1,000 | Anonymous GitHub |
 | `search_issues` | `words`, letters, digits and spaces, 2 to 80 characters | at most 5: number, title, open or closed | GitHub search |
 | `offer_wizard` | none | "shown to the visitor". Offered only when the factory has the wizard; one card a turn | The store: a card that opens the ticket wizard |
 
@@ -495,12 +497,12 @@ Four. The repository is never an argument.
 - Every result is JSON that names its source and says it is untrusted.
 - Results are kept in memory for 60 seconds per factory and issue, so a burst
   does not reach the factory or GitHub.
-- `issue` asks `factory_issues` with no stage, and looks the number up in
-  `queued`, `planning.issues`, `running`, `awaiting`, `stopped` and `completed`, in
-  that order. An issue listed only under a key that is not one of these, a
-  stage tehas added later, has the stage `unknown`, and one listed nowhere
-  has none. It is a pull request when GitHub's answer has `pull_request`, and the
-  result says so. A 404 is "no such issue".
+- `issue` reads the stage from GitHub's answer, as the workshop's ticket page
+  does (`queue::ticket`): a closed issue is done, an open one stands where its
+  labels put it. It never reads the factory's ticket lists. Holds and
+  blockers are not read, since a stranger's answer does not carry them. It is
+  a pull request when GitHub's answer has `pull_request`, the result says so,
+  and it has no stage. A 404 is "no such issue".
 - `offer_wizard` shows one card a turn. A second call in the same turn is told
   the card is already shown.
 - Every request to GitHub sends a `User-Agent` of `industry-concierge`, which
@@ -1004,7 +1006,7 @@ write:
 | --- | --- | --- |
 | `INDUSTRY_GATEWAY_KEY_CONCIERGE` | `init` | The gateway |
 | `INDUSTRY_CONCIERGE_MCP_KEY_<PROJECT>` | `init` | Each factory's dashboard key |
-| `INDUSTRY_CONCIERGE_APP_KEY` | the owner | The App, base64 of the `.pem`, only with `app_id` |
+| `INDUSTRY_CONCIERGE_APP_KEY` | no longer used | Was the concierge's own App; see the note at the top |
 
 ## The name
 

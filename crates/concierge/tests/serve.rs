@@ -1,59 +1,33 @@
 //! `industry-concierge` as a program: what stops it, what it prints, and one
 //! message through the whole of it against fakes.
 
-#[path = "../../mcp/tests/fake/mod.rs"]
-mod fake_mcp;
+use testing::fake_mcp;
 
-mod fake;
+use testing::fake_http as fake;
 
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
+use web_kit::now;
 
 use concierge::store::{self, Kind, Secret, Store};
 use serde_json::{Value, json};
+use testing::{TestDir, free_port};
 
 const F: &str = "acme-web";
 const PROGRAM: &str = env!("CARGO_BIN_EXE_industry-concierge");
 const GATEWAY_FILE: &str = "INDUSTRY_GATEWAY_KEY_CONCIERGE";
 const MCP_FILE: &str = "INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB";
 
-static NEXT: AtomicU64 = AtomicU64::new(0);
-
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64
-}
-
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let d = std::env::temp_dir().join(format!("concierge-serve-{}-{n}", std::process::id()));
+fn dir() -> TestDir {
+    let d = TestDir::new("concierge-serve");
     fs::create_dir_all(d.join("secrets")).unwrap();
     fs::create_dir_all(d.join("state")).unwrap();
-    Dir(d)
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    d
 }
 
 fn config(port: u16, gateway: &str, mcp: &str) -> Value {
@@ -65,7 +39,6 @@ fn config(port: u16, gateway: &str, mcp: &str) -> Value {
             "label": "Ask the concierge",
             "model": "a-model",
             "pool": "main",
-            "app": null,
             "limits": {
                 "tokens_per_day": 500_000,
                 "conversations_per_day": 100,
@@ -91,12 +64,12 @@ fn secret(d: &Path, name: &str, value: &str, mode: u32) {
     fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
 }
 
-fn good_dir() -> Dir {
+fn good_dir() -> TestDir {
     let d = dir();
     let c = config(free_port(), "http://127.0.0.1:1", "http://127.0.0.1:1/mcp");
-    fs::write(d.0.join("config.json"), c.to_string()).unwrap();
-    secret(&d.0, GATEWAY_FILE, "a-gateway-key", 0o600);
-    secret(&d.0, MCP_FILE, "a-dashboard-key", 0o600);
+    fs::write(d.path().join("config.json"), c.to_string()).unwrap();
+    secret(d.path(), GATEWAY_FILE, "a-gateway-key", 0o600);
+    secret(d.path(), MCP_FILE, "a-dashboard-key", 0o600);
     d
 }
 
@@ -120,18 +93,18 @@ fn run(args: &[String]) -> Output {
 #[test]
 fn bad_config_exits_78() {
     let d = good_dir();
-    fs::write(d.0.join("config.json"), "{}").unwrap();
-    assert_eq!(run(&serve_args(&d.0)).status.code(), Some(78));
+    fs::write(d.path().join("config.json"), "{}").unwrap();
+    assert_eq!(run(&serve_args(d.path())).status.code(), Some(78));
 
-    fs::remove_file(d.0.join("config.json")).unwrap();
-    assert_eq!(run(&serve_args(&d.0)).status.code(), Some(78));
+    fs::remove_file(d.path().join("config.json")).unwrap();
+    assert_eq!(run(&serve_args(d.path())).status.code(), Some(78));
 }
 
 #[test]
 fn secret_of_mode_644_exits_78() {
     let d = good_dir();
-    secret(&d.0, MCP_FILE, "a-dashboard-key", 0o644);
-    let out = run(&serve_args(&d.0));
+    secret(d.path(), MCP_FILE, "a-dashboard-key", 0o644);
+    let out = run(&serve_args(d.path()));
     assert_eq!(out.status.code(), Some(78));
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.contains(MCP_FILE), "{said}");
@@ -141,9 +114,9 @@ fn secret_of_mode_644_exits_78() {
 #[test]
 fn a_missing_secret_exits_78_and_names_every_one() {
     let d = good_dir();
-    fs::remove_file(d.0.join("secrets").join(GATEWAY_FILE)).unwrap();
-    fs::remove_file(d.0.join("secrets").join(MCP_FILE)).unwrap();
-    let out = run(&serve_args(&d.0));
+    fs::remove_file(d.path().join("secrets").join(GATEWAY_FILE)).unwrap();
+    fs::remove_file(d.path().join("secrets").join(MCP_FILE)).unwrap();
+    let out = run(&serve_args(d.path()));
     assert_eq!(out.status.code(), Some(78));
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -155,11 +128,11 @@ fn a_missing_secret_exits_78_and_names_every_one() {
 #[test]
 fn bad_arguments_exit_64() {
     let d = good_dir();
-    let mut unknown = serve_args(&d.0);
+    let mut unknown = serve_args(d.path());
     unknown.push("--nope".to_owned());
-    let mut twice = serve_args(&d.0);
+    let mut twice = serve_args(d.path());
     twice.extend(["--state".to_owned(), "/x".to_owned()]);
-    let missing = serve_args(&d.0)[..3].to_vec();
+    let missing = serve_args(d.path())[..3].to_vec();
     let empty: Vec<String> = Vec::new();
     let verb = vec!["dance".to_owned()];
     let stats = vec!["stats".to_owned()];
@@ -171,7 +144,7 @@ fn bad_arguments_exit_64() {
 #[test]
 fn stats_prints_counts() {
     let d = dir();
-    let state = d.0.join("state");
+    let state = d.path().join("state");
     let visitor = "a-visitor-said-this";
     let today = now();
     {
@@ -209,10 +182,10 @@ fn stats_with_no_store_exits_78() {
     let args = vec![
         "stats".to_owned(),
         "--state".to_owned(),
-        d.0.join("state").display().to_string(),
+        d.path().join("state").display().to_string(),
     ];
     assert_eq!(run(&args).status.code(), Some(78));
-    assert!(!d.0.join("state").join("concierge.db").exists());
+    assert!(!d.path().join("state").join("concierge.db").exists());
 }
 
 struct Server(Child);
@@ -265,20 +238,20 @@ fn answers(config: &Path, wait: &str) -> Output {
 fn answers_is_0_once_the_service_answers() {
     let d = good_dir();
     let child = Command::new(PROGRAM)
-        .args(serve_args(&d.0))
+        .args(serve_args(d.path()))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
     let _server = Server(child);
-    let out = answers(&d.0.join("config.json"), "20");
+    let out = answers(&d.path().join("config.json"), "20");
     assert_eq!(out.status.code(), Some(0), "{out:?}");
 }
 
 #[test]
 fn answers_is_1_when_nothing_listens() {
     let d = good_dir();
-    let out = answers(&d.0.join("config.json"), "1");
+    let out = answers(&d.path().join("config.json"), "1");
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert!(
         String::from_utf8_lossy(&out.stderr).contains("no answer"),
@@ -292,7 +265,7 @@ fn answers_is_1_when_what_listens_is_not_the_service() {
     let port = listener.local_addr().unwrap().port();
     let d = dir();
     fs::write(
-        d.0.join("config.json"),
+        d.path().join("config.json"),
         config(port, "http://127.0.0.1:1", "http://127.0.0.1:1").to_string(),
     )
     .unwrap();
@@ -302,14 +275,14 @@ fn answers_is_1_when_what_listens_is_not_the_service() {
             let _ = stream.write_all(b"HTTP/1.1 500 Nope\r\nContent-Length: 2\r\n\r\nok");
         }
     });
-    let out = answers(&d.0.join("config.json"), "1");
+    let out = answers(&d.path().join("config.json"), "1");
     assert_eq!(out.status.code(), Some(1), "{out:?}");
 }
 
 #[test]
 fn answers_with_a_bad_config_exits_78() {
     let d = dir();
-    let path = d.0.join("config.json");
+    let path = d.path().join("config.json");
     fs::write(&path, "{bad").unwrap();
     assert_eq!(answers(&path, "1").status.code(), Some(78));
 }
@@ -317,7 +290,7 @@ fn answers_with_a_bad_config_exits_78() {
 #[test]
 fn answers_needs_a_whole_number_of_seconds() {
     let d = good_dir();
-    let out = answers(&d.0.join("config.json"), "soon");
+    let out = answers(&d.path().join("config.json"), "soon");
     assert_eq!(out.status.code(), Some(64), "{out:?}");
 }
 
@@ -333,7 +306,7 @@ fn a_start_ends_a_turn_the_last_stop_cut() {
 
     let d = dir();
     let (secret_text, id) = {
-        let s = Store::open(&d.0.join("state").join("concierge.db")).unwrap();
+        let s = Store::open(&d.path().join("state").join("concierge.db")).unwrap();
         let today = now();
         let hash = s.address(store::day(today), "203.0.113.7").unwrap();
         let secret_text = "a-kept-secret";
@@ -345,10 +318,10 @@ fn a_start_ends_a_turn_the_last_stop_cut() {
     };
     let port = free_port();
     let c = config(port, &gateway.url, &mcp.url);
-    fs::write(d.0.join("config.json"), c.to_string()).unwrap();
-    secret(&d.0, GATEWAY_FILE, "a-gateway-key", 0o600);
-    secret(&d.0, MCP_FILE, fake_mcp::KEY, 0o600);
-    let mut args = serve_args(&d.0);
+    fs::write(d.path().join("config.json"), c.to_string()).unwrap();
+    secret(d.path(), GATEWAY_FILE, "a-gateway-key", 0o600);
+    secret(d.path(), MCP_FILE, fake_mcp::KEY, 0o600);
+    let mut args = serve_args(d.path());
     args.extend(["--github-api".to_owned(), github.url.clone()]);
     let child = Command::new(PROGRAM)
         .args(&args)
@@ -391,10 +364,10 @@ fn a_message_goes_through_the_program() {
     let d = dir();
     let port = free_port();
     let c = config(port, &gateway.url, &mcp.url);
-    fs::write(d.0.join("config.json"), c.to_string()).unwrap();
-    secret(&d.0, GATEWAY_FILE, "a-gateway-key", 0o600);
-    secret(&d.0, MCP_FILE, fake_mcp::KEY, 0o600);
-    let mut args = serve_args(&d.0);
+    fs::write(d.path().join("config.json"), c.to_string()).unwrap();
+    secret(d.path(), GATEWAY_FILE, "a-gateway-key", 0o600);
+    secret(d.path(), MCP_FILE, fake_mcp::KEY, 0o600);
+    let mut args = serve_args(d.path());
     args.extend(["--github-api".to_owned(), github.url.clone()]);
     let child = Command::new(PROGRAM)
         .args(&args)
@@ -429,7 +402,7 @@ fn a_message_goes_through_the_program() {
     let stats = vec![
         "stats".to_owned(),
         "--state".to_owned(),
-        d.0.join("state").display().to_string(),
+        d.path().join("state").display().to_string(),
     ];
     let printed: Value = serde_json::from_slice(&run(&stats).stdout).unwrap();
     assert_eq!(printed["gates"][F]["open"], true);

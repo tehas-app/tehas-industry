@@ -8,23 +8,30 @@
 //! [`check::check`] holds the model's answer to that.
 //!
 //! The crate also builds `industry-millwright`, the millwright skill's
-//! helper: the verbs that hold logic for the skill's scripts (`overlap`,
-//! `takeover`, `stuck`, `titles`, `stale`, `merges`). It starts no cycle;
+//! helper: the verbs that hold logic for the skill's scripts (`factory`,
+//! `overlap`, `takeover`, `stuck`, `titles`, `stale`, `held`,
+//! `approvals`, `file-issue`, `reserved`, `release`), and the memory's verbs,
+//! all of `mw-mem` (`mem`). It starts no cycle;
 //! the factory's dispatcher does.
 
 pub mod approvals;
 pub mod bounded;
 pub mod check;
 pub mod comment;
+pub mod factory;
 pub mod facts;
+pub mod file_issue;
 pub mod github;
 pub mod hold;
 pub mod marker;
-pub mod merge;
-pub mod model;
+pub mod mem;
 pub mod overlap;
+pub mod pseudonym;
 pub mod pulls;
+pub mod release;
+pub mod reserved;
 pub mod run;
 pub mod stale;
+pub mod sweep;
 pub mod takeover;
 pub mod tickets;

@@ -1,55 +1,9 @@
 /* The ticket wizard, as the dock on a factory's dashboard shows it: about
    420px wide, or a phone's width, never wider than the frame. */
 
-:root {
-  color-scheme: light;
-  --bg: #ffffff;
-  --bg-2: #f1f3f2;
-  --text: #1b1f1d;
-  --muted: #59625e;
-  --border: #d3d8d5;
-  --accent: #1d7a4c;
-  --accent-text: #ffffff;
-  --accent-soft: #1d7a4c;
-  --danger: #b3261e;
-  --me: #1d7a4c;
-  --me-text: #ffffff;
-  --focus: #1a5fb4;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    color-scheme: dark;
-    --bg: #161a18;
-    --bg-2: #232926;
-    --text: #e6ebe8;
-    --muted: #a3ada8;
-    --border: #3a423e;
-    --accent: #2f9e66;
-    --accent-text: #08130d;
-    --accent-soft: #5fd196;
-    --danger: #ff8a80;
-    --me: #2f7d55;
-    --me-text: #ffffff;
-    --focus: #8ab4f8;
-  }
-}
-
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --bg: #161a18;
-  --bg-2: #232926;
-  --text: #e6ebe8;
-  --muted: #a3ada8;
-  --border: #3a423e;
-  --accent: #2f9e66;
-  --accent-text: #08130d;
-  --accent-soft: #5fd196;
-  --danger: #ff8a80;
-  --me: #2f7d55;
-  --me-text: #ffffff;
-  --focus: #8ab4f8;
-}
+/* Every colour and typeface is a token of the factory's theme, which the
+   page loads first (vendor/tehas/host/fun/theme-beesknees26.css), and the
+   busy signs are industry's additions to it (theme-industry.css). */
 
 *,
 *::before,
@@ -61,9 +15,9 @@ html,
 body {
   margin: 0;
   height: 100%;
-  background: var(--bg);
+  background: var(--surface);
   color: var(--text);
-  font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font: var(--type-body)/1.4 var(--font);
   overflow-x: hidden;
 }
 
@@ -84,7 +38,7 @@ body {
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--line);
   min-width: 0;
 }
 
@@ -104,8 +58,8 @@ body {
   font-size: 11px;
   padding: 2px 8px;
   border-radius: 10px;
-  background: var(--bg-2);
-  color: var(--muted);
+  background: var(--surface-quiet);
+  color: var(--text-quiet);
   white-space: nowrap;
 }
 
@@ -124,9 +78,9 @@ body {
 .modal {
   flex: none;
   margin: 12px;
-  border: 2px solid var(--border);
+  border: 2px solid var(--line);
   border-radius: 10px;
-  background: var(--bg-2);
+  background: var(--surface-quiet);
 }
 
 .modal > * {
@@ -146,18 +100,18 @@ body {
 }
 
 .bot {
-  background: var(--bg-2);
+  background: var(--surface-quiet);
   align-self: flex-start;
 }
 
 .me {
-  background: var(--me);
-  color: var(--me-text);
+  background: var(--good);
+  color: var(--text-on-good);
   align-self: flex-end;
 }
 
 .thinking {
-  color: var(--muted);
+  color: var(--text-quiet);
 }
 
 .chg {
@@ -178,7 +132,7 @@ body {
   align-self: center;
   max-width: 100%;
   font-size: 12px;
-  color: var(--muted);
+  color: var(--text-quiet);
   text-align: center;
   overflow-wrap: anywhere;
 }
@@ -187,7 +141,7 @@ body {
   margin: 4px 0 0;
   font-size: 12px;
   font-weight: 600;
-  color: var(--muted);
+  color: var(--text-quiet);
 }
 
 .chips {
@@ -197,8 +151,8 @@ body {
 }
 
 .chip {
-  border: 1px solid var(--accent-soft);
-  color: var(--accent-soft);
+  border: 1px solid var(--text-cool);
+  color: var(--text-cool);
   background: transparent;
   border-radius: 16px;
   padding: 6px 12px;
@@ -213,12 +167,12 @@ body {
   display: inline-flex;
   align-items: center;
   text-decoration: none;
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: var(--good);
+  color: var(--good);
 }
 
 .card {
-  border: 1px solid var(--border);
+  border: 1px solid var(--line);
   border-radius: 8px;
   padding: 10px;
   display: flex;
@@ -241,7 +195,7 @@ body {
 
 .muted {
   font-size: 12px;
-  color: var(--muted);
+  color: var(--text-quiet);
 }
 
 .row {
@@ -261,8 +215,8 @@ body {
   padding: 6px 12px;
   min-height: 32px;
   border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--bg);
+  border: 1px solid var(--line);
+  background: var(--surface);
   color: var(--text);
   cursor: pointer;
   text-decoration: none;
@@ -271,28 +225,28 @@ body {
 }
 
 .btn.p {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-text);
+  background: var(--good);
+  border-color: var(--good);
+  color: var(--text-on-good);
 }
 
 .btn.d {
-  border-color: var(--danger);
-  color: var(--danger);
+  border-color: var(--bad);
+  color: var(--bad);
 }
 
 /* Send belongs to the chat; filing is the page's one weighty press, so the
    two never look alike. */
 .btn.send {
-  border-color: var(--accent-soft);
-  color: var(--accent-soft);
+  border-color: var(--text-cool);
+  color: var(--text-cool);
   background: transparent;
 }
 
 .btn.file-it {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-text);
+  background: var(--good);
+  border-color: var(--good);
+  color: var(--text-on-good);
   font-weight: 600;
   font-size: 14px;
   padding: 8px 16px;
@@ -310,7 +264,7 @@ body {
   font-size: 12px;
   padding: 4px 10px;
   min-height: 28px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--line);
   border-radius: 6px;
   background: transparent;
   color: var(--text);
@@ -319,7 +273,7 @@ body {
 
 .foot {
   margin-top: auto;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--line);
   padding: 8px 12px 12px;
   display: flex;
   flex-direction: column;
@@ -331,14 +285,14 @@ body {
   font-size: 13px;
   padding: 6px 8px;
   border-radius: 6px;
-  background: var(--bg-2);
+  background: var(--surface-quiet);
   overflow-wrap: anywhere;
 }
 
 /* "File it on GitHub" sits in a bar of its own, under the typing box and
    apart from the chat. */
 .file {
-  border-top: 1px dashed var(--border);
+  border-top: 1px dashed var(--line);
   padding-top: 8px;
   display: flex;
   justify-content: space-between;
@@ -359,14 +313,14 @@ body {
   resize: none;
   font: inherit;
   padding: 8px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--line);
   border-radius: 8px;
-  background: var(--bg);
+  background: var(--surface);
   color: var(--text);
 }
 
 .box textarea::placeholder {
-  color: var(--muted);
+  color: var(--text-quiet);
 }
 
 .sr {
@@ -381,7 +335,7 @@ body {
 button:focus-visible,
 a:focus-visible,
 textarea:focus-visible {
-  outline: 2px solid var(--focus);
+  outline: var(--focus);
   outline-offset: 2px;
 }
 
@@ -398,36 +352,4 @@ textarea:focus-visible {
   display: block;
 }
 
-/* A sign that work is under way moves, since a still one reads as stuck:
-   a button whose press is on its way, and the dots of an answer being
-   thought. Still where motion is reduced. */
-button[aria-busy="true"] { cursor: progress; }
-button[aria-busy="true"]::after {
-  content: "";
-  display: inline-block;
-  width: 0.8em;
-  height: 0.8em;
-  margin-left: 0.5em;
-  vertical-align: -0.1em;
-  box-sizing: border-box;
-  border: 2px solid currentColor;
-  border-right-color: transparent;
-  border-radius: 50%;
-  animation: busy-turn 0.7s linear infinite;
-}
-@keyframes busy-turn { to { transform: rotate(360deg); } }
-
 .thinking { display: inline-flex; align-items: center; gap: 8px; }
-.dots { display: inline-flex; align-items: center; gap: 4px; }
-.dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: busy-dot 1.2s ease-in-out infinite; }
-.dots i:nth-child(2) { animation-delay: 0.15s; }
-.dots i:nth-child(3) { animation-delay: 0.3s; }
-@keyframes busy-dot {
-  0%, 60%, 100% { opacity: 0.3; transform: translateY(0); }
-  30% { opacity: 1; transform: translateY(-3px); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  button[aria-busy="true"]::after { animation: none; border-right-color: currentColor; opacity: 0.6; }
-  .dots i { animation: none; opacity: 0.6; }
-}

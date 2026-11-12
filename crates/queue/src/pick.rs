@@ -115,8 +115,91 @@ impl View {
 
 /// The issues to carry `tehas:next`, at most `lanes - running`, in the order
 /// they should start. An id in the order but missing from the view is
-/// skipped.
+/// skipped. No overlap is held: see [`pick_apart`].
 pub fn pick(order: &Order, view: &View, lanes: u32, running: u32) -> Vec<u64> {
+    pick_apart(order, view, lanes, running, &BTreeMap::new()).next
+}
+
+/// Why an issue that could start is held: it names a path that running work,
+/// or an issue picked ahead of it, names too.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Overlap {
+    /// The issue it would meet: the lowest running or planned one, else the
+    /// first picked ahead of it.
+    pub with: u64,
+    /// Whether `with` is running or being planned, not only picked.
+    pub busy: bool,
+    /// The paths where the two meet.
+    pub shared: Vec<String>,
+}
+
+/// What [`pick_apart`] chose.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Picked {
+    /// The issues to carry `tehas:next`, in the order they should start.
+    pub next: Vec<u64>,
+    /// Each issue the rule would have picked but holds, and why.
+    pub held: BTreeMap<u64, Overlap>,
+}
+
+/// [`pick`], with industry's overlap hold. `paths` are the paths each issue
+/// says it changes ([`crate::paths::paths`] of its body). An issue that could
+/// start is held, and its lane goes to the next one, when one of its paths
+/// meets a path of an issue that is running or being planned, or of one
+/// picked ahead of it. So two issues that change the same files are never
+/// handed to the factory together. An issue that names no paths is never
+/// held: nothing can be compared, as in the factory's own hold.
+pub fn pick_apart(
+    order: &Order,
+    view: &View,
+    lanes: u32,
+    running: u32,
+    paths: &BTreeMap<u64, Vec<String>>,
+) -> Picked {
+    let free = lanes.saturating_sub(running) as usize;
+    let busy: Vec<u64> = view
+        .loose
+        .values()
+        .chain(view.epics.values().flat_map(|e| &e.parts))
+        .filter(|i| matches!(i.state, State::Running | State::Planning))
+        .map(|i| i.issue)
+        .collect::<BTreeSet<u64>>()
+        .into_iter()
+        .collect();
+    let named = |n: u64| paths.get(&n).map(Vec::as_slice).unwrap_or(&[]);
+    let meet = |n: u64, m: u64| crate::paths::shared(named(n), named(m));
+
+    let mut out = Picked::default();
+    let mut seen = BTreeSet::new();
+    for n in candidates(order, view, lanes) {
+        if !seen.insert(n) {
+            continue;
+        }
+        let ahead = busy
+            .iter()
+            .map(|&m| (m, true))
+            .chain(out.next.iter().map(|&m| (m, false)));
+        let hit = ahead.filter(|&(m, _)| m != n).find_map(|(m, is_busy)| {
+            let shared = meet(n, m);
+            (!shared.is_empty()).then_some(Overlap {
+                with: m,
+                busy: is_busy,
+                shared,
+            })
+        });
+        match hit {
+            Some(o) => {
+                out.held.insert(n, o);
+            }
+            None if out.next.len() < free => out.next.push(n),
+            None => {}
+        }
+    }
+    out
+}
+
+/// Every issue the rule would start, in order, repeats included.
+fn candidates(order: &Order, view: &View, lanes: u32) -> Vec<u64> {
     let mut candidates = Vec::new();
     let mut epic_pinned = false;
 
@@ -156,14 +239,7 @@ pub fn pick(order: &Order, view: &View, lanes: u32, running: u32) -> Vec<u64> {
             .copied()
             .filter(|&n| view.loose_can_start(n)),
     );
-
-    let free = lanes.saturating_sub(running) as usize;
-    let mut seen = BTreeSet::new();
     candidates
-        .into_iter()
-        .filter(|n| seen.insert(*n))
-        .take(free)
-        .collect()
 }
 
 /// What to add and remove so that exactly `want` carries `tehas:next`.

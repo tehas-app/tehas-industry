@@ -1,6 +1,34 @@
 [workspace]
 resolver = "2"
-members = ["crates/*"]
+# Listed by name, not by glob: an untracked folder under crates/ must not
+# change what cargo builds.
+members = [
+    "crates/concierge",
+    "crates/control",
+    "crates/decision",
+    "crates/engineer",
+    "crates/factory-api",
+    "crates/fleet",
+    "crates/gateway",
+    "crates/github-app",
+    "crates/github-client",
+    "crates/industry",
+    "crates/mcp",
+    "crates/millwright",
+    "crates/model-client",
+    "crates/patrol",
+    "crates/queue",
+    "crates/remanufacture",
+    "crates/rubrics",
+    "crates/settings",
+    "crates/testing",
+    "crates/ticket-text",
+    "crates/web-kit",
+    "crates/wire",
+    "crates/wizard",
+    "crates/workshop",
+    "crates/xtask",
+]
 
 [workspace.package]
 edition = "2024"

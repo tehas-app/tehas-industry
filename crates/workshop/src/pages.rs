@@ -2,21 +2,19 @@
 //! needs nothing beside it at run time, and the landing page, drawn here
 //! from what `industry status --json` printed last.
 //!
-//! Every value the landing page shows goes through `escape`: a factory's
-//! problem is text from a log, and must not become markup.
+//! Each page is an askama template under `assets/`, checked when the crate
+//! compiles. The template escapes every value it writes with
+//! `web_kit::Html` (`askama.toml`), and a panel built here in code escapes
+//! with `escape`, the same function: a factory's problem is text from a log,
+//! and must not become markup. Only a field marked `safe` in a template is
+//! written as it is, and each such field is markup drawn here.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use askama::Template;
 use bytes::Bytes;
-use serde_json::Value;
-
-const CHAT_HTML: &str = include_str!("../assets/chat.html");
-const LANDING_HTML: &str = include_str!("../assets/landing.html");
-const FACTORY_HTML: &str = include_str!("../assets/factory.html");
-const SIGNIN_HTML: &str = include_str!("../assets/signin.html");
-const TICKET_HTML: &str = include_str!("../assets/ticket.html");
-const MILESTONES_HTML: &str = include_str!("../assets/milestones.html");
+use wire::status::{Factory, Pool, Snapshot};
 
 /// What the settings say of the factories, for the pages: which names are
 /// factories, the repository of each factory with a chat, for its GitHub
@@ -35,44 +33,45 @@ pub struct Known {
 /// is what the release is tagged with. `build.rs` reads it.
 pub const VERSION: &str = env!("INDUSTRY_VERSION");
 
-/// The line at the foot of every page that names the release.
-fn foot() -> String {
-    format!("tehas industry v{}", escape(VERSION))
+/// A page as its template writes it. The fields are text and numbers, and
+/// writing those to a String cannot fail.
+fn render(page: &impl Template) -> String {
+    page.render().unwrap_or_default()
+}
+
+/// The chat page.
+#[derive(Template)]
+#[template(path = "chat.html")]
+struct Chat<'a> {
+    login: &'a str,
 }
 
 /// The chat page. Its script draws everything above the foot, and shows
 /// `login`, who is signed in, beside Sign out.
 pub fn chat(login: Option<&str>) -> String {
-    CHAT_HTML
-        .replace("{{login}}", &escape(login.unwrap_or("")))
-        .replace("{{foot}}", &foot())
+    render(&Chat {
+        login: login.unwrap_or(""),
+    })
 }
 
 /// Where a ticket page is served: on the chat site, `/<factory>/ticket/<n>`,
-/// or on the factory's own site under `/host/` (spec
-/// `docs/specs/2026-11-08-host-bridge.md`). The page names its files, its
+/// on the factory's own site under `/host/`, or at the root of the factory's
+/// host site (spec `docs/specs/2026-11-08-host-bridge.md`). The page names its files, its
 /// API, the base of its in-text `#N` links and its sign-out by where it is,
 /// so one script serves both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TicketHome {
     Chat,
     Factory,
+    Host,
 }
 
 impl TicketHome {
     /// The prefix of the page's files.
     fn assets(self) -> &'static str {
         match self {
-            TicketHome::Chat => "",
+            TicketHome::Chat | TicketHome::Host => "",
             TicketHome::Factory => "/host",
-        }
-    }
-
-    /// The base of `factory`'s ticket pages here: a ticket's number follows.
-    fn tickets(self, factory: &str) -> String {
-        match self {
-            TicketHome::Chat => format!("/{factory}/ticket/"),
-            TicketHome::Factory => "/host/ticket/".to_owned(),
         }
     }
 
@@ -81,134 +80,147 @@ impl TicketHome {
         match self {
             TicketHome::Chat => format!("/api/{factory}/ticket/{issue}"),
             TicketHome::Factory => format!("/host/api/ticket/{issue}"),
+            TicketHome::Host => format!("/api/ticket/{issue}"),
         }
     }
 
     fn signout(self) -> &'static str {
         match self {
-            TicketHome::Chat => "/auth/signout",
+            TicketHome::Chat | TicketHome::Host => "/auth/signout",
             TicketHome::Factory => "/host/auth/signout",
         }
     }
 }
 
-/// The ticket page of `factory`'s issue `issue` on the chat site. Its
-/// script draws the chat and the logbook from the page's JSON; `login` is
-/// who is signed in.
+/// The ticket page of `factory`'s issue `issue` on the chat site: the
+/// skeleton of its parts, which its stream fills with the parts the server
+/// renders (`ticket_parts`), chat included; `login` is who is signed in.
 pub fn ticket(factory: &str, issue: u64, login: Option<&str>) -> String {
     ticket_at(TicketHome::Chat, factory, issue, login)
 }
 
-/// The ticket page of `factory`'s issue `issue` at `home`.
-pub fn ticket_at(home: TicketHome, factory: &str, issue: u64, login: Option<&str>) -> String {
-    TICKET_HTML
-        .replace("{{top}}", TICKET_TOP)
-        .replace(
-            "{{bottom}}",
-            "<footer class=\"foot slim\">{{foot}}</footer>\n",
-        )
-        .replace("{{frame}}", "")
-        .replace("{{signout}}", home.signout())
-        .replace("{{assets}}", home.assets())
-        .replace("{{api}}", &escape(&home.api(factory, issue)))
-        .replace("{{tickets}}", &escape(&home.tickets(factory)))
-        .replace("{{factory}}", &escape(factory))
-        .replace("{{issue}}", &issue.to_string())
-        .replace("{{login}}", &escape(login.unwrap_or("")))
-        .replace("{{who}}", &who(login))
-        .replace("{{foot}}", &foot())
+/// A ticket page: on the chat site or a factory's, or in the wizard's frame.
+#[derive(Template)]
+#[template(path = "ticket.html")]
+struct Ticket<'a> {
+    factory: &'a str,
+    issue: u64,
+    assets: &'a str,
+    api: String,
+    login: Option<&'a str>,
+    signout: &'a str,
+    /// In the wizard's frame, the origin of the wizard's page that signs the
+    /// frame in. The frame has no top bar and no foot: the dock has its own.
+    frame: Option<&'a str>,
 }
 
-/// The ticket page's top bar, with Sign out. Its mark leads to the site's
-/// front page: the chat on the chat site, the dashboard on a factory's.
-const TICKET_TOP: &str = "<header class=\"topbar\">\n  <a class=\"mark\" href=\"/\"><img src=\"{{assets}}/favicon.svg\" alt=\"\" width=\"26\" height=\"26\"> tehas industry <small>{{factory}}</small></a>\n  <nav class=\"links tk-links\">{{who}}<form class=\"signout\" method=\"post\" action=\"{{signout}}\"><button type=\"submit\">Sign out</button></form></nav>\n</header>\n";
+/// The ticket page of `factory`'s issue `issue` at `home`.
+pub fn ticket_at(home: TicketHome, factory: &str, issue: u64, login: Option<&str>) -> String {
+    render(&Ticket {
+        factory,
+        issue,
+        assets: home.assets(),
+        api: home.api(factory, issue),
+        login,
+        signout: home.signout(),
+        frame: None,
+    })
+}
 
 /// The ticket page as the wizard's frame shows it, in the dock: no top bar
 /// and no foot, since the dock has its own, and no login, since the frame
 /// is signed in by the session the wizard's page at `parent` posts to it.
 pub fn ticket_frame(factory: &str, issue: u64, parent: &str) -> String {
-    TICKET_HTML
-        .replace("{{top}}", "")
-        .replace("{{bottom}}", "")
-        .replace(
-            "{{frame}}",
-            &format!(" data-frame=\"1\" data-parent=\"{}\"", escape(parent)),
-        )
-        .replace("{{assets}}", TicketHome::Chat.assets())
-        .replace("{{api}}", &escape(&TicketHome::Chat.api(factory, issue)))
-        .replace("{{tickets}}", &escape(&TicketHome::Chat.tickets(factory)))
-        .replace("{{factory}}", &escape(factory))
-        .replace("{{issue}}", &issue.to_string())
-        .replace("{{login}}", "")
+    let home = TicketHome::Chat;
+    render(&Ticket {
+        factory,
+        issue,
+        assets: home.assets(),
+        api: home.api(factory, issue),
+        login: None,
+        signout: home.signout(),
+        frame: Some(parent),
+    })
 }
 
-/// Who is signed in, for the top bar, before the Sign out button.
-fn who(login: Option<&str>) -> String {
-    match login {
-        Some(l) => format!("<span class=\"who\">{}</span>", escape(l)),
-        None => String::new(),
-    }
+/// The sign-in page.
+#[derive(Template)]
+#[template(path = "signin.html")]
+struct Signin<'a> {
+    href: &'a str,
 }
 
 /// The sign-in page: a large tehas logo and one button, whose link is
 /// `href`, the start of GitHub's sign-in.
 pub fn signin(href: &str) -> String {
-    SIGNIN_HTML
-        .replace("{{href}}", &escape(href))
-        .replace("{{foot}}", &foot())
+    render(&Signin { href })
 }
 
-/// A file the pages load, by its path: its type and its bytes.
+/// A file the pages load, by its path: its type and its bytes. Scripts and
+/// styles are named by a hash of their bytes ([`crate::assets`]); the fonts
+/// and the favicon keep their names. The theme, its fonts and the favicon are
+/// the pinned tehas release's ([`web_kit::theme`]), and the theme names its
+/// fonts under `/fonts/`, where this server keeps them. The dashboard's
+/// stylesheet is served as only the rules the pages share with it, the bytes
+/// its name holds the hash of.
 pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
-    const CSS: &str = "text/css; charset=utf-8";
-    const FONT: &str = "font/woff2";
-    Some(match path {
-        "/chat.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../assets/chat.js"),
-        ),
-        "/ticket.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../assets/ticket.js"),
-        ),
-        "/markdown.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../assets/markdown.js"),
-        ),
-        "/ticket.css" => (CSS, include_bytes!("../assets/ticket.css")),
-        "/milestones.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../assets/milestones.js"),
-        ),
-        "/landing.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../assets/landing.js"),
-        ),
-        "/chat.css" => (CSS, include_bytes!("../assets/chat.css")),
-        "/theme.css" => (CSS, include_bytes!("../assets/theme.css")),
-        "/favicon.svg" => ("image/svg+xml", include_bytes!("../assets/favicon.svg")),
-        "/fonts/IBMPlexSans-400.woff2" => (
-            FONT,
-            include_bytes!("../assets/fonts/IBMPlexSans-400.woff2"),
-        ),
-        "/fonts/IBMPlexSans-500.woff2" => (
-            FONT,
-            include_bytes!("../assets/fonts/IBMPlexSans-500.woff2"),
-        ),
-        "/fonts/IBMPlexSans-600.woff2" => (
-            FONT,
-            include_bytes!("../assets/fonts/IBMPlexSans-600.woff2"),
-        ),
-        "/fonts/IBMPlexMono-400.woff2" => (
-            FONT,
-            include_bytes!("../assets/fonts/IBMPlexMono-400.woff2"),
-        ),
-        "/fonts/IBMPlex-OFL.txt" => (
-            "text/plain; charset=utf-8",
-            include_bytes!("../assets/fonts/IBMPlex-OFL.txt"),
-        ),
-        _ => return None,
-    })
+    static THEME: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| web_kit::theme::theme_at("/fonts/"));
+    static BUSINESS: std::sync::LazyLock<Option<String>> =
+        std::sync::LazyLock::new(|| web_kit::theme::business().ok());
+    if path == crate::assets::THEME_BEESKNEES26_CSS {
+        return Some(("text/css; charset=utf-8", THEME.as_bytes()));
+    }
+    if path == crate::assets::BUSINESS_CSS {
+        let css = BUSINESS.as_deref()?;
+        return Some(("text/css; charset=utf-8", css.as_bytes()));
+    }
+    if let Some(a) = crate::assets::FILES.iter().find(|a| a.path == path) {
+        return Some((a.kind, a.bytes));
+    }
+    if path == "/favicon.svg" {
+        return Some(("image/svg+xml", web_kit::theme::FAVICON));
+    }
+    web_kit::theme::font_file(path.strip_prefix("/fonts/")?)
+}
+
+/// The pages' import map ([`web_kit::modules`]), its paths under `base`:
+/// `""` on a site's root, `"/host"` on a factory's site.
+pub fn import_map(base: &str) -> String {
+    web_kit::modules::import_map(base, &crate::assets::IMPORTS)
+}
+
+/// `path` names a file by the hash of its bytes, on any site: its bytes
+/// never change, so a browser may keep it for good.
+pub fn hashed(path: &str) -> bool {
+    let own = path.strip_prefix("/host").unwrap_or(path);
+    crate::assets::FILES.iter().any(|a| a.path == own)
+}
+
+/// The files the ticket page loads, the only ones a host site serves: the
+/// chat site's, at the same paths.
+const TICKET_ASSETS: [&str; 9] = [
+    crate::assets::BUSINESS_CSS,
+    crate::assets::THEME_INDUSTRY_CSS,
+    crate::assets::CHAT_CSS,
+    crate::assets::TICKET_CSS,
+    crate::assets::TICKET_JS,
+    crate::assets::KIT_JS,
+    crate::assets::SWAP_JS,
+    crate::assets::STREAM_JS,
+    "/favicon.svg",
+];
+
+/// The ticket page's files as a host site serves them: [`TICKET_ASSETS`],
+/// the theme and its fonts, at the root, as on the chat site.
+pub fn ticket_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
+    let shown = TICKET_ASSETS.contains(&path)
+        || path == crate::assets::THEME_BEESKNEES26_CSS
+        || path.starts_with("/fonts/");
+    if !shown {
+        return None;
+    }
+    asset(path)
 }
 
 /// The ticket page's files as a factory site serves them, under `/host/`:
@@ -216,17 +228,13 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
 /// names its fonts by absolute path, so here it names them under `/host/`,
 /// where the workshop answers, rather than the factory's own `/fonts/`.
 pub fn host_asset(path: &str) -> Option<(&'static str, Bytes)> {
-    static THEME: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        include_str!("../assets/theme.css").replace("url(\"/fonts/", "url(\"/host/fonts/")
-    });
+    static THEME: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| web_kit::theme::theme_at("/host/fonts/"));
     let own = path.strip_prefix("/host")?;
-    if own == "/theme.css" {
+    if own == crate::assets::THEME_BEESKNEES26_CSS {
         return Some(("text/css; charset=utf-8", Bytes::from(THEME.as_str())));
     }
-    let shown = matches!(
-        own,
-        "/chat.css" | "/ticket.css" | "/ticket.js" | "/markdown.js" | "/favicon.svg"
-    ) || own.starts_with("/fonts/");
+    let shown = TICKET_ASSETS.contains(&own) || own.starts_with("/fonts/");
     if !shown {
         return None;
     }
@@ -234,24 +242,7 @@ pub fn host_asset(path: &str) -> Option<(&'static str, Bytes)> {
 }
 
 /// `s` as HTML text, safe in an element and in a quoted attribute.
-pub fn escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
-    v[key].as_str()
-}
+pub use web_kit::escape;
 
 /// A moment as a `<time>`, with how long ago it was: the one rendering the
 /// activity rows and the achievements cards share, so a page cannot hold two
@@ -360,13 +351,9 @@ pub(crate) fn cut_to_words(words: &[&str], limit: usize, ellipsis: bool) -> (Str
     (out, true)
 }
 
-fn number(v: &Value, key: &str) -> Option<u64> {
-    v[key].as_u64()
-}
-
 /// One factory's allowance and why, as `industry status` words it.
-fn allowance(f: &Value) -> String {
-    let decided = match (number(f, "cycles"), f["plan"].as_bool(), text(f, "why")) {
+fn allowance(f: &Factory) -> String {
+    let decided = match (f.cycles, f.plan, f.why.as_deref()) {
         (Some(c), Some(plan), Some(why)) => format!(
             "{c} {}, plan {}: {}",
             if c == 1 { "cycle" } else { "cycles" },
@@ -375,11 +362,11 @@ fn allowance(f: &Value) -> String {
         ),
         _ => "<span class=\"quiet\">not decided yet</span>".to_owned(),
     };
-    if f["stuck"].as_bool() == Some(true) {
+    if f.stuck {
         return format!("{decided} {}", stuck(f));
     }
-    match number(f, "held") {
-        Some(held) if held > 0 => format!("{decided} (held {held} s)"),
+    match f.held {
+        held if held > 0 => format!("{decided} (held {held} s)"),
         _ => decided,
     }
 }
@@ -387,14 +374,9 @@ fn allowance(f: &Value) -> String {
 /// A stuck factory: room, issues in line, and nothing started. Not held,
 /// whatever its held clock kept. Its blockers when its tehas says them, and
 /// where to find them when it does not.
-fn stuck(f: &Value) -> String {
-    let secs = number(f, "stuck_for").unwrap_or(0);
-    let blockers: Vec<&str> = f["blockers"]
-        .as_array()
-        .map_or(&[][..], Vec::as_slice)
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
+fn stuck(f: &Factory) -> String {
+    let secs = f.stuck_for;
+    let blockers = &f.blockers;
     let list = if blockers.is_empty() {
         "<span class=\"quiet\">its tehas does not say what each issue waits on: \
          <code>tehas dispatch --dry-run</code> does</span>"
@@ -411,16 +393,41 @@ fn stuck(f: &Value) -> String {
     )
 }
 
-fn factory_row(f: &Value, known: &Known, chat: &[String], domain: Option<&str>) -> String {
-    let name = text(f, "name").unwrap_or("");
+/// The first tehas release whose dashboard draws the host bridge's `tokens`
+/// in Performance / Last 10 days (tehas-app/tehas#1797).
+pub const TOKENS_IN_DASHBOARD: (u64, u64, u64) = (0, 25, 7);
+
+/// Whether a factory that reports it runs `installed` draws its token use
+/// on its dashboard. A factory that reports no tag, or one that does not
+/// read as `vX.Y.Z`, does not: its row keeps the link to the page here, so
+/// no factory loses its token view. A pre-release counts as the release
+/// before it.
+pub fn draws_tokens(installed: Option<&str>) -> bool {
+    let Some(tag) = installed.and_then(|t| t.strip_prefix('v')) else {
+        return false;
+    };
+    let (core, pre) = match tag.split_once('-') {
+        Some((core, _)) => (core, true),
+        None => (tag, false),
+    };
+    let parts: Vec<Option<u64>> = core.split('.').map(|n| n.parse().ok()).collect();
+    let [Some(a), Some(b), Some(c)] = parts[..] else {
+        return false;
+    };
+    let v = (a, b, c);
+    v > TOKENS_IN_DASHBOARD || (v == TOKENS_IN_DASHBOARD && !pre)
+}
+
+fn factory_row(f: &Factory, known: &Known, chat: &[String], domain: Option<&str>) -> String {
+    let name = f.name.as_str();
     let e = escape(name);
     // The tag is what the loop enforces. A machine that reports another one
     // is drift, and says so beside it.
-    let tag = match text(f, "tag") {
-        None => "<span class=\"quiet\">unknown</span>".to_owned(),
-        Some(t) => {
+    let tag = match f.tag.as_str() {
+        "" => "<span class=\"quiet\">unknown</span>".to_owned(),
+        t => {
             let at = format!("<span class=\"tag\">{}</span>", escape(t));
-            match text(f, "installed") {
+            match f.installed.as_deref() {
                 Some(runs) if runs != t => {
                     format!("{at}<span class=\"problem\">at {}</span>", escape(runs))
                 }
@@ -428,7 +435,7 @@ fn factory_row(f: &Value, known: &Known, chat: &[String], domain: Option<&str>) 
             }
         }
     };
-    let problem = text(f, "problem").map_or_else(String::new, |p| {
+    let problem = f.problem.as_deref().map_or_else(String::new, |p| {
         format!("<span class=\"problem\">{}</span>", escape(p))
     });
     let mut links = String::new();
@@ -443,22 +450,37 @@ fn factory_row(f: &Value, known: &Known, chat: &[String], domain: Option<&str>) 
         }
     }
     if known.factories.contains(name) {
-        let _ = write!(links, "<a href=\"/factory/{e}\">tokens</a>");
+        // A dashboard that draws token use (tehas-industry#782) is where a
+        // person looks for it. The page here stays: it holds the
+        // achievements, the milestones and a longer token history.
+        match domain.filter(|_| draws_tokens(f.installed.as_deref())) {
+            Some(d) => {
+                let _ = write!(
+                    links,
+                    "<a href=\"//{e}.{}/#period\" target=\"_blank\" rel=\"noopener\">tokens ↗</a>\
+                     <a href=\"/factory/{e}\">details</a>",
+                    escape(d)
+                );
+            }
+            None => {
+                let _ = write!(links, "<a href=\"/factory/{e}\">tokens</a>");
+            }
+        }
     }
     format!(
         "<tr><td data-label=\"Factory\"><b>{e}</b>{problem}</td><td data-label=\"Tag\">{tag}</td>\
          <td data-label=\"Priority\">{}</td><td data-label=\"Running\">{}</td>\
          <td data-label=\"Allowance\">{}</td><td data-label=\"Links\">{links}</td></tr>\n",
-        escape(text(f, "priority").unwrap_or("")),
-        number(f, "running").unwrap_or(0),
+        escape(&f.priority),
+        f.running,
         allowance(f),
     )
 }
 
-fn pool_panel(p: &Value, known: &Known, chat: &[String], domain: Option<&str>) -> String {
-    let factories = p["factories"].as_array().map_or(&[][..], Vec::as_slice);
-    let running: u64 = factories.iter().filter_map(|f| number(f, "running")).sum();
-    let ceiling = number(p, "ceiling").unwrap_or(0);
+fn pool_panel(p: &Pool, known: &Known, chat: &[String], domain: Option<&str>) -> String {
+    let factories = &p.factories;
+    let running: u64 = factories.iter().map(|f| u64::from(f.running)).sum();
+    let ceiling = p.ceiling;
     let rows: String = factories
         .iter()
         .map(|f| factory_row(f, known, chat, domain))
@@ -474,8 +496,8 @@ fn pool_panel(p: &Value, known: &Known, chat: &[String], domain: Option<&str>) -
          <div class=\"table-wrap\"><table>\n\
          <thead><tr><th>Factory</th><th>Tag</th><th>Priority</th><th>Running</th>\
          <th>Allowance</th><th>Links</th></tr></thead>\n<tbody>\n{rows}</tbody></table></div>\n</section>\n",
-        number(p, "max_wait").unwrap_or(0),
-        name = escape(text(p, "name").unwrap_or("")),
+        p.max_wait,
+        name = escape(&p.name),
     )
 }
 
@@ -483,19 +505,30 @@ fn pool_panel(p: &Value, known: &Known, chat: &[String], domain: Option<&str>) -
 /// from what that factory may see. No link: it opens in a frame on the
 /// factory's own dashboard, where no other page of this site can show.
 pub fn factory(name: &str, usage: &str, achievements: &str, milestones: bool) -> String {
-    let link = if milestones {
-        format!(
-            "<p class=\"lede\"><a href=\"/factory/{}/milestones\">Milestones</a></p>",
-            escape(name)
-        )
-    } else {
-        String::new()
-    };
-    // The body goes in last, so nothing in it is read as a placeholder.
-    FACTORY_HTML
-        .replace("{{name}}", &escape(name))
-        .replace("{{foot}}", &foot())
-        .replace("{{body}}", &format!("{link}{usage}{achievements}"))
+    render(&FactoryPage {
+        name,
+        milestones,
+        usage,
+        achievements,
+    })
+}
+
+/// One factory's page. `usage` and `achievements` are panels drawn here.
+#[derive(Template)]
+#[template(path = "factory.html")]
+struct FactoryPage<'a> {
+    name: &'a str,
+    milestones: bool,
+    usage: &'a str,
+    achievements: &'a str,
+}
+
+/// A managed factory's Milestones view.
+#[derive(Template)]
+#[template(path = "milestones.html")]
+struct Milestones<'a> {
+    name: &'a str,
+    origin: &'a str,
 }
 
 /// A managed factory's Milestones view. Its script draws it from
@@ -503,10 +536,10 @@ pub fn factory(name: &str, usage: &str, achievements: &str, milestones: bool) ->
 /// `origin` is the factory's own site, where an issue links to its ticket
 /// page under `/host/`; without it an issue links to GitHub.
 pub fn milestones(name: &str, origin: Option<&str>) -> String {
-    MILESTONES_HTML
-        .replace("{{name}}", &escape(name))
-        .replace("{{origin}}", &escape(origin.unwrap_or("")))
-        .replace("{{foot}}", &foot())
+    render(&Milestones {
+        name,
+        origin: origin.unwrap_or(""),
+    })
 }
 
 /// The endpoints a person points a tool at: each pool's base URL and its
@@ -549,13 +582,8 @@ pub fn endpoints(list: &[settings::Endpoint]) -> String {
 /// names them under `features`. Nothing at all when it names none: a status
 /// from a loop older than the list carries none, and that does not mean
 /// everything is off. A factory's own features are its tehas's, not these.
-pub fn features(status: Option<&Value>) -> String {
-    let names: Vec<&str> = status
-        .and_then(|s| s["features"].as_array())
-        .map_or(&[][..], Vec::as_slice)
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
+pub fn features(status: Option<&Snapshot>) -> String {
+    let names = status.map_or(&[][..], |s| s.features.as_slice());
     if names.is_empty() {
         return String::new();
     }
@@ -617,151 +645,67 @@ fn human_bytes(b: u64) -> String {
     }
 }
 
-/// The disk guard's hold as the loop wrote it under `disk`, every field
-/// read, or None when one is missing or of the wrong kind. A field the loop
-/// did not know is null, which is not a field missing.
-pub(crate) struct DiskHold<'a> {
-    host: Option<&'a str>,
-    pub(crate) holding: bool,
-    why: &'a str,
-    stale: bool,
-    /// Mount, free and total of the pool's file system, when it was read.
-    fs: Option<(&'a str, u64, u64)>,
-    /// The cycles the guard holds frozen: factory, issue and container.
-    /// Empty from a loop older than the pause.
-    pub(crate) frozen: Vec<(&'a str, u64, &'a str)>,
-    /// What the guard's last turn froze and thawed, one line each.
-    freezes: Vec<&'a str>,
-    /// The pause step: `on`, `off` or `unknown`, None with no finding read.
-    /// A loop older than the step leaves it out, and that is told by what is
-    /// frozen.
-    pub(crate) pause: Option<&'a str>,
-}
-
-pub(crate) fn disk_hold(d: &Value) -> Option<DiskHold<'_>> {
-    let o = d.as_object()?;
-    let nullable_str = |key: &str| match o.get(key)? {
-        Value::Null => Some(None),
-        Value::String(s) => Some(Some(s.as_str())),
-        _ => None,
-    };
-    let fs = match o.get("fs")? {
-        Value::Null => None,
-        f => Some((text(f, "mount")?, number(f, "free")?, number(f, "total")?)),
-    };
-    // Left out by a loop older than the pause, which is none frozen; present
-    // but malformed refuses the whole block, as any other field does.
-    let frozen = match o.get("frozen") {
-        None => Vec::new(),
-        Some(v) => v
-            .as_array()?
-            .iter()
-            .map(|f| {
-                Some((
-                    text(f, "factory")?,
-                    number(f, "issue")?,
-                    text(f, "container")?,
-                ))
-            })
-            .collect::<Option<Vec<_>>>()?,
-    };
-    let freezes = match o.get("freezes") {
-        None => Vec::new(),
-        Some(v) => v
-            .as_array()?
-            .iter()
-            .map(Value::as_str)
-            .collect::<Option<Vec<_>>>()?,
-    };
-    let pause = match o.get("pause") {
-        None if frozen.is_empty() => None,
-        None => Some("on"),
-        Some(Value::Null) => None,
-        Some(Value::String(p)) if ["on", "off", "unknown"].contains(&p.as_str()) => {
-            Some(p.as_str())
-        }
-        Some(_) => return None,
-    };
-    Some(DiskHold {
-        pause,
-        frozen,
-        freezes,
-        host: nullable_str("host")?,
-        holding: o.get("holding")?.as_bool()?,
-        why: o.get("why")?.as_str()?,
-        stale: o.get("stale")?.as_bool()?,
-        fs,
-    })
-}
-
 /// The disk guard's panel: whether a hold is in force on the host, and why,
 /// and the cycles the guard froze and what its last turn froze and thawed.
 /// Nothing when the status says nothing of the disk, as from a loop older
-/// than the hold. A block that lacks a field is refused and said so: a page
-/// that guessed `holding` would say factories may start when they may not.
-/// Every value from the status is escaped, the host's name among them.
-fn disk_panel(status: &Value) -> String {
-    let d = &status["disk"];
-    if d.is_null() {
+/// than the hold. Every value from the status is escaped, the host's name
+/// among them.
+fn disk_panel(status: &Snapshot) -> String {
+    let Some(d) = &status.disk else {
         return String::new();
-    }
-    let body = match disk_hold(d) {
-        None => "<p class=\"lede pad\"><span class=\"problem\">The loop's word on the disk \
-                 hold is incomplete, so whether a hold is in force is not known. \
-                 <code>industry status</code> on the host says it.</span></p>\n"
-            .to_owned(),
-        Some(h) => {
-            let host = h.host.map_or_else(
-                || "<span class=\"quiet\">a host whose name was not read</span>".to_owned(),
-                |n| format!("<b>{}</b>", escape(n)),
-            );
-            let state = if h.holding {
-                "<span class=\"problem\">Hold in force: every factory has a limit of 0. \
-                 Running cycles go on; no new one starts.</span>"
-            } else {
-                "No hold: the factories start cycles as the pools allow."
-            };
-            let fs = h.fs.map_or_else(String::new, |(mount, free, total)| {
-                format!(
-                    " <code>{}</code>: {} free of {}.",
-                    escape(mount),
-                    human_bytes(free),
-                    human_bytes(total)
-                )
-            });
-            let stale = if h.stale {
-                " <span class=\"problem\">The guard's finding is stale.</span>"
-            } else {
-                ""
-            };
-            let mut frozen = String::new();
-            for (factory, issue, container) in &h.frozen {
-                let _ = writeln!(
-                    frozen,
-                    "<li><span class=\"problem\">Frozen by the guard:</span> <b>{}</b> #{issue} \
-                     (<code>{}</code>). It holds its slot and goes on once thawed.</li>",
-                    escape(factory),
-                    escape(container)
-                );
-            }
-            for line in &h.freezes {
-                let _ = writeln!(frozen, "<li>{}</li>", escape(line));
-            }
-            if !frozen.is_empty() {
-                frozen = format!("<ul class=\"lede pad\">\n{frozen}</ul>\n");
-            }
-            format!(
-                "<p class=\"lede pad\">{host}:{fs} {state}</p>\n\
-                 <p class=\"lede pad\">{}.{stale}</p>\n{frozen}",
-                escape(h.why)
-            )
-        }
     };
-    let head = match disk_hold(d) {
-        Some(h) if !h.frozen.is_empty() => "frozen",
-        Some(h) if h.holding => "holding",
-        Some(_) => "no hold",
-        None => "not known",
+    let h = &d.hold;
+    let host = d.host.as_deref().map_or_else(
+        || "<span class=\"quiet\">a host whose name was not read</span>".to_owned(),
+        |n| format!("<b>{}</b>", escape(n)),
+    );
+    let state = if h.holding {
+        "<span class=\"problem\">Hold in force: every factory has a limit of 0. \
+         Running cycles go on; no new one starts.</span>"
+    } else {
+        "No hold: the factories start cycles as the pools allow."
+    };
+    let fs = h.fs.as_ref().map_or_else(String::new, |f| {
+        format!(
+            " <code>{}</code>: {} free of {}.",
+            escape(&f.mount),
+            human_bytes(f.free),
+            human_bytes(f.total)
+        )
+    });
+    let stale = if h.stale {
+        " <span class=\"problem\">The guard's finding is stale.</span>"
+    } else {
+        ""
+    };
+    let mut frozen = String::new();
+    for f in &h.frozen {
+        let _ = writeln!(
+            frozen,
+            "<li><span class=\"problem\">Frozen by the guard:</span> <b>{}</b> #{} \
+             (<code>{}</code>). It holds its slot and goes on once thawed.</li>",
+            escape(&f.factory),
+            f.issue,
+            escape(&f.container)
+        );
+    }
+    for line in &h.freezes {
+        let _ = writeln!(frozen, "<li>{}</li>", escape(line));
+    }
+    if !frozen.is_empty() {
+        frozen = format!("<ul class=\"lede pad\">\n{frozen}</ul>\n");
+    }
+    let body = format!(
+        "<p class=\"lede pad\">{host}:{fs} {state}</p>\n\
+         <p class=\"lede pad\">{}.{stale}</p>\n{frozen}",
+        escape(&h.why)
+    );
+    let head = if !h.frozen.is_empty() {
+        "frozen"
+    } else if h.holding {
+        "holding"
+    } else {
+        "no hold"
     };
     format!(
         "<section class=\"panel\" id=\"disk\">\n<div class=\"panel-head\"><h2>Disk</h2>\
@@ -792,9 +736,14 @@ pub struct Landing {
     pub login: Option<String>,
 }
 
-pub fn landing(status: Option<&Value>, known: &Known, chat: &[String], opts: &Landing) -> String {
+pub fn landing(
+    status: Option<&Snapshot>,
+    known: &Known,
+    chat: &[String],
+    opts: &Landing,
+) -> String {
     let mut body = String::new();
-    if let Some(at) = status.and_then(|s| s["at"].as_i64()) {
+    if let Some(at) = status.map(|s| s.at) {
         let _ = writeln!(
             body,
             "<p class=\"lede\">Industry's last turn was {} s ago.</p>",
@@ -809,7 +758,7 @@ pub fn landing(status: Option<&Value>, known: &Known, chat: &[String], opts: &La
              It is read every 30 seconds.</p></section>\n",
         ),
         Some(s) => {
-            let pools = s["pools"].as_array().map_or(&[][..], Vec::as_slice);
+            let pools = &s.pools;
             if pools.is_empty() {
                 body.push_str("<p class=\"lede\">No pools.</p>\n");
             }
@@ -835,22 +784,25 @@ pub fn landing(status: Option<&Value>, known: &Known, chat: &[String], opts: &La
     if let Some(s) = status {
         body.push_str(&disk_panel(s));
     }
-    // The name, without the port the links keep.
-    let title = opts.domain.as_deref().map_or_else(
-        || "Industry".to_owned(),
-        |d| escape(d.split(':').next().unwrap_or(d)),
-    );
-    let chat_link = match opts.domain.as_deref() {
-        Some(d) if !chat.is_empty() => format!("<a href=\"//chat.{}/\">Chat</a>", escape(d)),
-        _ => String::new(),
-    };
-    let tabs = tabs(&body);
-    // The body goes in last, so nothing in it is read as a placeholder.
-    LANDING_HTML
-        .replace("{{title}}", &title)
-        .replace("{{tabs}}", &tabs)
-        .replace("{{chat}}", &chat_link)
-        .replace("{{who}}", &who(opts.login.as_deref()))
-        .replace("{{foot}}", &foot())
-        .replace("{{body}}", &body)
+    let domain = opts.domain.as_deref();
+    render(&LandingPage {
+        // The name, without the port the links keep.
+        title: domain.map_or("Industry", |d| d.split(':').next().unwrap_or(d)),
+        tabs: &tabs(&body),
+        chat: domain.filter(|_| !chat.is_empty()),
+        login: opts.login.as_deref(),
+        body: &body,
+    })
+}
+
+/// The landing page. `tabs` and `body` are markup drawn here.
+#[derive(Template)]
+#[template(path = "landing.html")]
+struct LandingPage<'a> {
+    title: &'a str,
+    tabs: &'a str,
+    /// The host the chat site's link is built from, when there is a chat.
+    chat: Option<&'a str>,
+    login: Option<&'a str>,
+    body: &'a str,
 }

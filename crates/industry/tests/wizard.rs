@@ -1,13 +1,11 @@
 //! `industry wizard create` against a fake runner, as `tests/concierge.rs`
-//! runs `concierge create`: what is refused before any machine, which panel
-//! each factory gets, what a factory without panels gets, and that no secret
-//! is on a command line.
+//! runs `concierge create`: what is refused before any machine, that no
+//! factory is touched, and that no secret is on a command line.
 
 use std::cell::RefCell;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use base64::Engine;
 use industry::backend::Output;
@@ -20,10 +18,6 @@ use serde_json::json;
 const APP_KEY: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
 const GATEWAY_KEY: &str = "gwkey-millwright-0123456789abcdefghijklmn";
 const WIZARD_KEY: &str = "wizard-key-0123456789abcdefghijklmnopqrst";
-const API: &str =
-    r#"{"api":1,"tehas":"v0.20.0","repo":"example-org/acme-web","features":["status","panels"]}"#;
-const NO_PANELS: &str =
-    r#"{"api":1,"tehas":"v0.20.0","repo":"example-org/acme-api","features":["status"]}"#;
 const SANDBOXED: &str = "Name:\tindustry-wizard\nNoNewPrivs:\t1\nCapEff:\t0000000000000000\n\
                          CapBnd:\t0000000000000000\n";
 /// The wizard's fixed address on the example's bridge, below the concierge's.
@@ -104,11 +98,15 @@ impl Fake {
             .map(|(_, t)| t.clone())
     }
 
-    fn panel_lines(&self, factory: &str) -> Vec<String> {
-        self.ran()
+    /// Every line that reached a factory's machine or ran tehas.
+    fn factory_lines(&self) -> Vec<String> {
+        self.every_line()
             .into_iter()
             .filter(|l| {
-                l.starts_with(&format!("incus exec {factory} ")) && l.contains("tehas panel")
+                ["acme-web", "acme-api"]
+                    .iter()
+                    .any(|f| l.starts_with(&format!("incus exec {f} ")))
+                    || l.contains("tehas ")
             })
             .collect()
     }
@@ -170,16 +168,10 @@ fn append(path: &Path, text: &str) {
 }
 
 struct World {
-    root: PathBuf,
+    root: testing::TestDir,
     l: Layout,
     repo: PathBuf,
     secrets: PathBuf,
-}
-
-impl Drop for World {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
 }
 
 impl World {
@@ -216,13 +208,7 @@ fn all_secrets() -> Vec<(&'static str, String)> {
 /// The example settings with `[workshop]` and `[wizard]`, the wizard on, and a
 /// second factory, acme-api, that turns it off for itself.
 fn world() -> World {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let root = std::env::temp_dir().join(format!(
-        "industry-wizard-create-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = testing::TestDir::new("industry-wizard-create");
     let l = Layout::under(&root);
     let repo = l.settings();
     copy(
@@ -272,9 +258,6 @@ fn fresh(f: &Fake) {
     f.answer(&["incus exec wizard --"], 1, "");
     f.answer(&["incus config device get wizard"], 1, "");
     f.answer(&["sh -c test"], 1, "");
-    f.answer(&["id -u tehas"], 0, "1000\n");
-    f.answer(&["id -g tehas"], 0, "1000\n");
-    f.answer(&["tehas api --json"], 0, API);
     f.answer(&["incus exec wizard -- sh -c cat /proc/"], 0, SANDBOXED);
     f.answer(&["incus exec wizard -- hostname -I"], 0, ADDRESS);
     f.answer(
@@ -341,48 +324,32 @@ fn applied_digest(w: &World) -> String {
         .unwrap()
 }
 
-const CLEAR: &str = "tehas panel clear ticket";
-
-// --- The panel ---------------------------------------------------------------
+// --- No factory is touched ----------------------------------------------------
 
 #[test]
-fn create_clears_the_panel_on_each_factory_now_the_bridge_has_the_menu() {
+fn create_touches_no_factory_now_the_bridge_has_the_menu() {
     let w = world();
-    // Both on: acme-api's own setting goes. "New ticket" is the bridge's.
+    // Both on: "New ticket" is the bridge's, so neither gets a panel.
     let path = w.repo.join("factories/acme-api/factory.toml");
     let text = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, text.replace("wizard = false", "wizard = true")).unwrap();
     let f = Fake::default();
     fresh(&f);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    for factory in ["acme-web", "acme-api"] {
-        let lines = f.panel_lines(factory);
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(lines[0].ends_with(CLEAR), "{}", lines[0]);
-        // As the factory's user, through tehas.
-        assert!(lines[0].contains("runuser -u tehas"), "{}", lines[0]);
-    }
-    assert!(
-        f.ran().iter().all(|l| !l.contains("tehas panel set")),
-        "a panel was set"
-    );
+    assert_eq!(f.factory_lines(), Vec::<String>::new());
 }
 
 #[test]
-fn create_clears_it_where_it_is_off() {
+fn create_touches_no_factory_where_it_is_off() {
     let w = world();
     let f = Fake::default();
     fresh(&f);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    for factory in ["acme-web", "acme-api"] {
-        let lines = f.panel_lines(factory);
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(lines[0].ends_with(CLEAR), "{lines:?}");
-    }
+    assert_eq!(f.factory_lines(), Vec::<String>::new());
 }
 
 #[test]
-fn with_the_wizard_off_everywhere_every_panel_is_cleared_and_its_container_turned_off() {
+fn with_the_wizard_off_everywhere_its_container_is_turned_off_and_no_factory_touched() {
     let w = world();
     w.industry_toml("wizard = true\n", "wizard = false\n");
     let f = Fake::default();
@@ -391,10 +358,7 @@ fn with_the_wizard_off_everywhere_every_panel_is_cleared_and_its_container_turne
     f.answer(&["incus info wizard"], 0, "");
     f.answer(&["incus exec wizard -- true"], 0, "");
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    for factory in ["acme-web", "acme-api"] {
-        let lines = f.panel_lines(factory);
-        assert!(lines[0].ends_with("tehas panel clear ticket"), "{lines:?}");
-    }
+    assert_eq!(f.factory_lines(), Vec::<String>::new());
     let ran = f.ran();
     assert!(
         ran.iter()
@@ -402,52 +366,6 @@ fn with_the_wizard_off_everywhere_every_panel_is_cleared_and_its_container_turne
         "{ran:#?}"
     );
     assert!(!ran.iter().any(|l| l.contains("incus launch")), "{ran:#?}");
-}
-
-#[test]
-fn a_factory_without_panels_is_named_and_skipped() {
-    let w = world();
-    let f = Fake::default();
-    fresh(&f);
-    f.answer(&["incus exec acme-api", "tehas api --json"], 0, NO_PANELS);
-    let said = run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    assert!(f.panel_lines("acme-api").is_empty());
-    assert!(
-        said.iter()
-            .any(|l| l.contains("acme-api") && l.contains("no panels")),
-        "{said:#?}"
-    );
-    // The others go on.
-    assert_eq!(f.panel_lines("acme-web").len(), 1);
-}
-
-#[test]
-fn a_factory_that_cannot_be_reached_is_named_and_the_run_fails_at_its_end() {
-    let w = world();
-    let f = Fake::default();
-    fresh(&f);
-    f.answer(&["incus exec acme-api", "tehas api --json"], 1, "");
-    match run(&f, &w) {
-        Err(Stop::Failed(e)) => assert!(e.contains("acme-api"), "{e}"),
-        other => panic!("{other:?}"),
-    }
-    assert_eq!(f.panel_lines("acme-web").len(), 1, "the others were done");
-    assert!(f.panel_lines("acme-api").is_empty());
-}
-
-#[test]
-fn a_panel_tehas_refuses_is_named() {
-    let w = world();
-    let f = Fake::default();
-    fresh(&f);
-    f.fails.borrow_mut().push("tehas panel clear".to_owned());
-    match run(&f, &w) {
-        Err(Stop::Failed(e)) => assert!(e.contains("acme-web") && e.contains("acme-api"), "{e}"),
-        other => panic!("{other:?}"),
-    }
-    // One refused, the next still tried.
-    assert_eq!(f.panel_lines("acme-web").len(), 1);
-    assert_eq!(f.panel_lines("acme-api").len(), 1);
 }
 
 // --- Refused before any machine ----------------------------------------------
@@ -609,7 +527,7 @@ fn the_config_is_one_the_wizard_takes() {
 }
 
 #[test]
-fn a_second_run_writes_nothing_again_and_sets_the_panels_again() {
+fn a_second_run_writes_nothing_again() {
     let w = world();
     let f = Fake::default();
     fresh(&f);
@@ -636,7 +554,6 @@ fn a_second_run_writes_nothing_again_and_sets_the_panels_again() {
         "{said:#?}"
     );
     assert!(again.input_of(CONFIG).is_none());
-    assert_eq!(again.panel_lines("acme-web").len(), 1);
 }
 
 #[test]
@@ -726,7 +643,7 @@ fn a_matching_digest_with_the_unit_stopped_applies_again() {
 }
 
 #[test]
-fn off_with_the_container_stopped_still_clears_every_panel() {
+fn off_with_the_container_stopped_is_left_as_it_is() {
     let w = world();
     w.industry_toml("wizard = true\n", "wizard = false\n");
     let f = Fake::default();
@@ -735,15 +652,11 @@ fn off_with_the_container_stopped_still_clears_every_panel() {
     f.answer(&["incus info wizard"], 0, "");
     f.answer(&["incus exec wizard -- true"], 1, "");
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    for factory in ["acme-web", "acme-api"] {
-        let lines = f.panel_lines(factory);
-        assert!(lines[0].ends_with("tehas panel clear ticket"), "{lines:?}");
-    }
     assert!(!f.ran().iter().any(|l| l.contains("systemctl disable")));
 }
 
 #[test]
-fn off_clears_every_panel_even_when_the_unit_will_not_turn_off() {
+fn off_fails_when_the_unit_will_not_turn_off() {
     let w = world();
     w.industry_toml("wizard = true\n", "wizard = false\n");
     let f = Fake::default();
@@ -753,10 +666,6 @@ fn off_clears_every_panel_even_when_the_unit_will_not_turn_off() {
     match run(&f, &w) {
         Err(Stop::Failed(e)) => assert!(e.contains("turn the wizard off"), "{e}"),
         other => panic!("{other:?}"),
-    }
-    for factory in ["acme-web", "acme-api"] {
-        let lines = f.panel_lines(factory);
-        assert!(lines[0].ends_with("tehas panel clear ticket"), "{lines:?}");
     }
 }
 
@@ -850,7 +759,7 @@ fn the_wizard_needs_no_app_key_in_industry_s_secrets() {
 }
 
 #[test]
-fn a_factory_turned_on_that_the_workshop_does_not_serve_gets_no_panel() {
+fn a_factory_turned_on_that_the_workshop_does_not_serve_is_named() {
     let w = world();
     let path = w.repo.join("factories/acme-api/factory.toml");
     let text = std::fs::read_to_string(&path).unwrap();
@@ -860,20 +769,19 @@ fn a_factory_turned_on_that_the_workshop_does_not_serve_gets_no_panel() {
     // The workshop started before acme-api was turned on.
     serves(&f, &["acme-web"]);
     match run(&f, &w) {
-        Err(Stop::Failed(e)) => assert!(
-            e.contains(
-                "the workshop does not serve the wizard for acme-api yet: restart the \
-                 workshop, then run this again"
-            ),
-            "{e}"
-        ),
+        Err(Stop::Failed(e)) => {
+            assert!(
+                e.contains(
+                    "the workshop does not serve the wizard for acme-api yet: restart the \
+                     workshop, then run this again"
+                ),
+                "{e}"
+            );
+            assert!(!e.contains("acme-web"), "acme-web is served: {e}");
+        }
         other => panic!("{other:?}"),
     }
-    let api = f.panel_lines("acme-api");
-    assert_eq!(api.len(), 1, "{api:?}");
-    assert!(api[0].ends_with("tehas panel clear ticket"), "{api:?}");
-    let web = f.panel_lines("acme-web");
-    assert!(web[0].ends_with(CLEAR), "{web:?}");
+    assert_eq!(f.factory_lines(), Vec::<String>::new());
     // The key went on curl's standard input, never its command line.
     let ask = f.input_of("/wizard/serves").unwrap();
     assert!(ask.contains(&format!("x-industry-wizard: {WIZARD_KEY}")));
@@ -881,7 +789,7 @@ fn a_factory_turned_on_that_the_workshop_does_not_serve_gets_no_panel() {
 }
 
 #[test]
-fn when_the_workshop_cannot_be_asked_no_panel_is_set() {
+fn when_the_workshop_cannot_be_asked_the_run_fails() {
     let w = world();
     let f = Fake::default();
     fresh(&f);
@@ -889,10 +797,6 @@ fn when_the_workshop_cannot_be_asked_no_panel_is_set() {
     match run(&f, &w) {
         Err(Stop::Failed(e)) => assert!(e.contains("could not be asked"), "{e}"),
         other => panic!("{other:?}"),
-    }
-    for factory in ["acme-web", "acme-api"] {
-        let lines = f.panel_lines(factory);
-        assert!(lines[0].ends_with("tehas panel clear ticket"), "{lines:?}");
     }
 }
 
@@ -914,7 +818,7 @@ fn the_address_filter_is_checked_on_every_run() {
         "{check}"
     );
 
-    // Turned off by hand: refused, and no panel is set.
+    // Turned off by hand: refused.
     let f = Fake::default();
     fresh(&f);
     f.answer(
@@ -926,15 +830,10 @@ fn the_address_filter_is_checked_on_every_run() {
         Err(Stop::Failed(e)) => assert!(e.contains("security.ipv4_filtering"), "{e}"),
         other => panic!("{other:?}"),
     }
-    assert!(
-        f.ran().iter().all(|l| !l.contains("tehas panel set")),
-        "{:#?}",
-        f.ran()
-    );
 }
 
 #[test]
-fn a_failed_apply_clears_every_ticket_panel() {
+fn a_failed_apply_fails_the_run_and_touches_no_factory() {
     for failing in [
         "systemctl restart industry-wizard.service",
         "sh -c test \"$(curl",
@@ -944,14 +843,7 @@ fn a_failed_apply_clears_every_ticket_panel() {
         fresh(&f);
         f.fails.borrow_mut().push(failing.to_owned());
         assert!(matches!(run(&f, &w), Err(Stop::Failed(_))), "{failing}");
-        for factory in ["acme-web", "acme-api"] {
-            let lines = f.panel_lines(factory);
-            assert_eq!(lines.len(), 1, "{failing}: {lines:?}");
-            assert!(
-                lines[0].ends_with("tehas panel clear ticket"),
-                "{failing}: {lines:?}"
-            );
-        }
+        assert_eq!(f.factory_lines(), Vec::<String>::new(), "{failing}");
     }
     // The sandbox that does not hold turns the unit off: the same.
     let w = world();
@@ -963,7 +855,5 @@ fn a_failed_apply_clears_every_ticket_panel() {
         "NoNewPrivs:\t0\n",
     );
     assert!(matches!(run(&f, &w), Err(Stop::Failed(_))));
-    for factory in ["acme-web", "acme-api"] {
-        assert!(f.panel_lines(factory)[0].ends_with("tehas panel clear ticket"));
-    }
+    assert_eq!(f.factory_lines(), Vec::<String>::new());
 }

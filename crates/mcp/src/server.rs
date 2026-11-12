@@ -20,10 +20,10 @@
 //! the comments on [`Secret`], [`Factory::url`] and [`Config`]'s `Debug` each
 //! say which half of it the code there enforces.
 //!
-//! The accept loop here is the fifth copy of it in the workspace, after
-//! `gateway::proxy`, `workshop::relay`, `workshop::web` and `front::server`. It is
+//! The accept loop here is the fourth copy of it in the workspace, after
+//! `gateway::proxy`, `workshop::relay` and `workshop::web`. It is
 //! named so on purpose: the place a bearer is checked is the place a
-//! reviewer should not have to read five times, and lifting it is a step for
+//! reviewer should not have to read four times, and lifting it is a step for
 //! whoever touches two of them together.
 
 use std::convert::Infallible;
@@ -49,9 +49,8 @@ use crate::{Client, PROTOCOL};
 /// else is refused, and `tools/list` names no more than these. Each name is
 /// written once, as a row of [`Tool`], and derived here so the two cannot
 /// drift.
-pub const TOOLS: [&str; 6] = [
+pub const TOOLS: [&str; 5] = [
     Tool::FactoryStatus.name(),
-    Tool::FactoryIssues.name(),
     Tool::FactorySessions.name(),
     Tool::IndustryStatus.name(),
     Tool::IndustrySchedule.name(),
@@ -421,7 +420,7 @@ impl Server {
         if req.method() != Method::POST {
             return empty(StatusCode::METHOD_NOT_ALLOWED);
         }
-        let Some(key) = bearer(req.headers()) else {
+        let Some(key) = web_kit::bearer(req.headers()) else {
             return empty(StatusCode::UNAUTHORIZED);
         };
         if !self.config.is_caller(key) {
@@ -616,30 +615,21 @@ const VERSION_MISSING: i64 = -32022;
 /// answers with a list or a word still reaches the caller whole.
 const VALUE: &str = "value";
 
-fn bearer(headers: &HeaderMap) -> Option<&str> {
-    headers
-        .get(header::AUTHORIZATION)?
-        .to_str()
-        .ok()?
-        .strip_prefix("Bearer ")
-}
-
 fn header_value(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     headers.get(name).and_then(|v| v.to_str().ok())
 }
 
-/// The six tools, in the shape the client of this crate reads.
+/// The five tools, in the shape the client of this crate reads.
 ///
-/// One tool answers for industry and takes no `factory`; three reach a
+/// One tool answers for industry and takes no `factory`; two reach a
 /// factory; two answer one factory from industry's own records and reach
 /// none. Every name, argument and description of a tool is one row of
 /// [`Tool`], so `tools/list` and what [`declared`] forwards come from the same
-/// list and a seventh tool that is not described is a compile error here
+/// list and a sixth tool that is not described is a compile error here
 /// rather than a tool that silently takes only `factory`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
     FactoryStatus,
-    FactoryIssues,
     FactorySessions,
     IndustryStatus,
     IndustrySchedule,
@@ -647,10 +637,9 @@ pub enum Tool {
 }
 
 impl Tool {
-    /// The six, in the order `tools/list` gives them.
-    pub const ALL: [Tool; 6] = [
+    /// The five, in the order `tools/list` gives them.
+    pub const ALL: [Tool; 5] = [
         Tool::FactoryStatus,
-        Tool::FactoryIssues,
         Tool::FactorySessions,
         Tool::IndustryStatus,
         Tool::IndustrySchedule,
@@ -659,11 +648,10 @@ impl Tool {
 
     /// The name the caller and `tools/list` give this tool. `const`, so
     /// [`TOOLS`] is the same list as this one and not a second copy of the
-    /// four strings.
+    /// strings.
     pub const fn name(&self) -> &'static str {
         match self {
             Tool::FactoryStatus => "factory_status",
-            Tool::FactoryIssues => "factory_issues",
             Tool::FactorySessions => "factory_sessions",
             Tool::IndustryStatus => INDUSTRY_STATUS,
             Tool::IndustrySchedule => "industry_schedule",
@@ -677,12 +665,11 @@ impl Tool {
     }
 
     /// The keys of `arguments` this tool declares, and the only ones
-    /// [`declared`] lets through. The two that page take one key besides the
-    /// factory's name; `industry_status` reaches nothing.
+    /// [`declared`] lets through. `factory_sessions`, which pages, takes one
+    /// key besides the factory's name; `industry_status` reaches nothing.
     pub fn keys(&self) -> &'static [&'static str] {
         match self {
             Tool::FactoryStatus | Tool::IndustrySchedule | Tool::IndustrySpend => &[FACTORY],
-            Tool::FactoryIssues => &[FACTORY, "stage"],
             Tool::FactorySessions => &[FACTORY, "cursor"],
             Tool::IndustryStatus => &[],
         }
@@ -697,10 +684,7 @@ impl Tool {
     /// Whether a call of this tool goes on to the factory it names. The two
     /// that answer from industry's records name a factory and reach none.
     pub fn reaches_factory(&self) -> bool {
-        matches!(
-            self,
-            Tool::FactoryStatus | Tool::FactoryIssues | Tool::FactorySessions
-        )
+        matches!(self, Tool::FactoryStatus | Tool::FactorySessions)
     }
 
     /// The reader of industry's records this tool answers from, if it is one
@@ -716,9 +700,7 @@ impl Tool {
     /// What `tools/list` says the tool is.
     fn description(&self) -> &'static str {
         match self {
-            Tool::FactoryStatus | Tool::FactoryIssues | Tool::FactorySessions => {
-                "one factory's read-only state"
-            }
+            Tool::FactoryStatus | Tool::FactorySessions => "one factory's read-only state",
             Tool::IndustryStatus => "industry's own state",
             Tool::IndustrySchedule => {
                 "one factory's place in industry's schedule: priority, waiting, held, ceiling, limit and the last decision with its reason"
@@ -737,7 +719,6 @@ pub const INDUSTRY_STATUS: &str = "industry_status";
 fn property(name: &str) -> Value {
     match name {
         FACTORY => json!({"type": "string", "description": "the factory to read"}),
-        "stage" => json!({"type": "string", "description": "the stage to list"}),
         "cursor" => json!({"type": "string", "description": "the next page"}),
         other => json!({"type": "string", "description": other}),
     }

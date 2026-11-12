@@ -3,7 +3,6 @@
 //! name. What only a person can give (the deploy key added on GitHub, a
 //! token) it asks for, or, on a preseeded run, lists as what it waits for.
 
-use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 
@@ -11,6 +10,7 @@ use settings::{Settings, envfile};
 
 use super::answers::Answers;
 use super::creds;
+use super::github_setup::{self, RealClock};
 use super::layout::{Layout, USER};
 use super::preflight::{self, BRIDGE, Facts};
 use super::prompt::Prompt;
@@ -23,11 +23,14 @@ pub struct Needs {
     pub deploy_key: Option<String>,
     /// The secrets no one has given yet, by name.
     pub secrets: Vec<String>,
+    /// The industry has no GitHub App yet, and no one was there to run the
+    /// wizard: `industry github setup` makes or takes one.
+    pub github: bool,
 }
 
 impl Needs {
     pub fn nothing(&self) -> bool {
-        self.deploy_key.is_none() && self.secrets.is_empty()
+        self.deploy_key.is_none() && self.secrets.is_empty() && !self.github
     }
 }
 
@@ -298,15 +301,13 @@ fn network<R: Runner>(
     Ok(())
 }
 
-/// A gateway or MCP key: 40 letters and digits from the kernel's random
+/// A gateway or MCP key: 40 letters and digits from the system's random
 /// source, so it is one tehas takes in `TEHAS_MCP_KEYS` too.
 pub fn new_key() -> Result<String, String> {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    let mut random = std::fs::File::open("/dev/urandom").map_err(|e| e.to_string())?;
     let mut key = String::new();
-    let mut buf = [0u8; 64];
     while key.len() < 40 {
-        random.read_exact(&mut buf).map_err(|e| e.to_string())?;
+        let buf = web_kit::random::<64>()?;
         // 248 is the largest multiple of 62 below 256: no letter is likelier.
         key.extend(
             buf.iter()
@@ -318,8 +319,7 @@ pub fn new_key() -> Result<String, String> {
     Ok(key)
 }
 
-fn mark_gateway_stale(l: &Layout) -> Result<(), String> {
-    let path = l.gateway_stale();
+fn mark_stale(path: PathBuf) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
@@ -369,25 +369,64 @@ fn renamed_secrets(text: &str, say: &mut impl FnMut(&str)) -> Result<String, Str
 }
 
 /// The secrets the settings name: asked when a person can give them,
-/// generated when they are keys, listed when no one is there.
+/// generated when they are keys, listed when no one is there. Without
+/// `[github]` and without the ID an earlier industry kept as a secret, the
+/// GitHub wizard runs first; with them, only the app's key is asked (and
+/// the sign-in's client ID and secret for a workshop).
 fn secrets<R: Runner, P: Prompt>(
     r: &R,
     l: &Layout,
     s: &Settings,
+    dir: &Path,
+    settings_url: &str,
     p: &mut P,
     say: &mut impl FnMut(&str),
-) -> Result<Vec<String>, String> {
+) -> Result<(Vec<String>, bool), String> {
     let layer = creds::layer(None);
+    let first = creds::read(r, l, &layer)?;
+    let refused = settings::refused_secrets(&first);
+    if !refused.is_empty() {
+        return Err(refused.join("\n"));
+    }
+    for line in settings::obsolete(s, &first) {
+        say(&line);
+    }
+    let mut no_app = false;
+    if s.github.is_none() && envfile::value_of(&first, "INDUSTRY_GITHUB_APP_ID").is_none() {
+        let o = github_setup::Options::default();
+        match github_setup::setup(r, l, s, dir, settings_url, &o, p, &mut RealClock, say) {
+            Ok(_) => {}
+            Err(github_setup::Stop::NoOne(_)) => no_app = true,
+            Err(github_setup::Stop::Failed(e)) => return Err(e),
+        }
+    }
+    // The wizard writes the layer itself, so it is read after it.
     let before = creds::read(r, l, &layer)?;
     let mut gateway_reads: Vec<String> = Vec::new();
     let mut text = before.clone();
-    // Industry acts as its app when the secrets name one, and needs no user
-    // token then; the app's key is asked for once its IDs are set.
-    let mut asked = if envfile::value_of(&text, github_app::ID).is_some() {
-        vec![github_app::KEY.to_owned()]
-    } else {
-        vec!["GH_TOKEN".to_owned()]
-    };
+    if s.workshop.is_some() {
+        text = renamed_secrets(&text, say)?;
+    }
+    let mut asked = Vec::new();
+    if !no_app {
+        if settings::app_key(&text).is_err() {
+            asked.push(settings::GITHUB_APP_KEY.to_owned());
+        }
+        // The workshop's sign-in; the old names stand in while they are set.
+        if s.workshop.is_some() {
+            for (new, old) in [
+                (settings::GITHUB_CLIENT_ID, settings::WORKSHOP_CLIENT_ID),
+                (
+                    settings::GITHUB_CLIENT_SECRET,
+                    settings::WORKSHOP_CLIENT_SECRET,
+                ),
+            ] {
+                if envfile::value_of(&text, old).is_none() {
+                    asked.push(new.to_owned());
+                }
+            }
+        }
+    }
     if let Some(g) = &s.gateway {
         for servers in g.servers.values() {
             asked.extend(servers.iter().filter_map(|v| v.token_env.clone()));
@@ -399,22 +438,13 @@ fn secrets<R: Runner, P: Prompt>(
         .keys()
         .map(|f| settings::gateway_key_env(f))
         .collect();
-    if s.millwright.is_some() {
-        asked.push(settings::MILLWRIGHT_TOKEN.to_owned());
-    }
-    // The workshop's App key is the base64 of its .pem file, as industry's own
-    // app key is kept. Each factory's MCP key is industry's: factory create
-    // gives it to the factory's server, and the workshop reads with it.
+    // Each factory's MCP key is industry's: factory create gives it to the
+    // factory's server, and the workshop reads with it.
     if let Some(workshop) = &s.workshop {
-        text = renamed_secrets(&text, say)?;
-        asked.push(settings::WORKSHOP_APP_KEY.to_owned());
-        asked.push(settings::WORKSHOP_CLIENT_ID.to_owned());
-        asked.push(settings::WORKSHOP_CLIENT_SECRET.to_owned());
         generated.extend(workshop.factories.iter().map(|f| settings::mcp_key_env(f)));
     }
     // The concierge's keys are industry's too: factory create gives each
-    // factory its dashboard key. Filing is optional, and with it a person
-    // gives the App's key, the base64 of its .pem file.
+    // factory its dashboard key.
     if let Some(concierge) = &s.concierge {
         generated.push(settings::gateway_key_env(settings::CONCIERGE));
         generated.extend(
@@ -423,9 +453,6 @@ fn secrets<R: Runner, P: Prompt>(
                 .keys()
                 .map(|f| settings::concierge_mcp_key_env(f)),
         );
-        if concierge.app.is_some() {
-            asked.push(settings::CONCIERGE_APP_KEY.to_owned());
-        }
     }
     // The key the workshop takes the wizard's calls with: both get it, from
     // `workshop create` and `wizard create`.
@@ -462,12 +489,15 @@ fn secrets<R: Runner, P: Prompt>(
         // the gateway only at its end: while a secret is still missing, a
         // restart could stop a gateway that runs.
         if stale {
-            mark_gateway_stale(l)?;
+            mark_stale(l.gateway_stale())?;
         }
+        // The loop reads the App's key and ID from the same layer; a
+        // restart of it stops no cycle, so any change restarts it.
+        mark_stale(l.loop_stale())?;
         creds::write(r, l, &layer, &text)?;
         say("the secrets: written");
     }
-    Ok(missing)
+    Ok((missing, no_app))
 }
 
 /// The settings phase. `facts` is the preflight's, for the bridge's clash
@@ -483,7 +513,7 @@ pub fn run<R: Runner, P: Prompt>(
     if let Some(key) = checkout(r, l, a, p, say)? {
         return Ok(Needs {
             deploy_key: Some(key),
-            secrets: Vec::new(),
+            ..Needs::default()
         });
     }
     let s = load(&settings_dir(l, a))?;
@@ -493,9 +523,12 @@ pub fn run<R: Runner, P: Prompt>(
         return Err(clashes.join("\n"));
     }
     network(r, b, a.names.as_deref(), say)?;
+    let dir = settings_dir(l, a);
+    let (secrets, github) = secrets(r, l, &s, &dir, &a.settings_url, p, say)?;
     Ok(Needs {
         deploy_key: None,
-        secrets: secrets(r, l, &s, p, say)?,
+        secrets,
+        github,
     })
 }
 

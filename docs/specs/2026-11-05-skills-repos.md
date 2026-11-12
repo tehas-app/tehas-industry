@@ -82,19 +82,21 @@ in the tehas repository (AGENTS.md rule 1).
 
 ## As built
 
-- The fetch is `gh api repos/<repo>/tarball/<commit>` on the machine that
-  runs the install. A ref that is not a full 40-character commit must be a
-  tag: it is resolved with `gh api repos/<repo>/git/ref/tags/<ref>`, through
+- The fetch is GitHub's `/repos/<repo>/tarball/<commit>`, read through
+  `github-client` on the machine that runs the install. A ref that is not a
+  full 40-character commit must be a tag: it is resolved with
+  `/repos/<repo>/git/ref/tags/<ref>`, through
   an annotated tag to its commit. Load refuses a plain branch name (`main`,
   `master`, `trunk`, `develop`, `development`, `HEAD`, `refs/heads/...`), a
   short commit, and a ref that cannot be a tag; the install refuses any other
   name that is not a tag of the repository.
 - `industry upgrade` runs on the host, as a person who signed in there, and
   fetches the release with industry's own GitHub token. It fetches the skills
-  repositories the same way, with that token in the environment of `gh`, never
-  in a command line. A closed repository works when that token can read it.
-  When it cannot, the upgrade stops before the host changes, naming the
-  repository and its ref and nothing `gh` printed.
+  repositories the same way, with that token in a request's header, never in
+  a command line. GitHub redirects the tarball to its storage, which gets no
+  token. A closed repository works when that token can read it. When it
+  cannot, the upgrade stops before the host changes, naming the repository
+  and its ref and nothing GitHub answered.
 - `industry bootstrap` runs before the host has its settings checkout, so it
   cannot know the `[[skills]]`. It installs the release's skills, as before.
   `init` says when the settings name skills repositories that are not in

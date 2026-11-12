@@ -38,10 +38,3 @@ slots. When a
 title prefix or a tidy line follows something the owner just did, report the
 owner's action, not the factory's reaction: check the labels, the closing
 keyword and `mw-mem act` for the pass's own `factory titles` write first.
-
-When the line waits on merges ("Stop feeding when the line waits on merges"),
-the report's merge list is the pass's answer in place of new readies: one row
-per `merge` row of `factory merges` — its link, its issue, and `mergeable` and
-`draft` as the verb gave them — listed what merges now first. Say the two
-counts too, so the owner can see why nothing was queued. Where the counts could
-not be read, say that instead, and that nothing was queued because of it.

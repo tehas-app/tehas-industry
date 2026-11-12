@@ -9,8 +9,9 @@ use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
+use askama::Template;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Body, Incoming};
@@ -22,16 +23,17 @@ use settings::ConciergeFactory;
 use tokio::net::TcpListener;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
 use tokio::time::Instant;
+use web_kit::{error, json, not_found, reply};
 
 use crate::config::Config;
 use crate::draft;
 use crate::gate::State;
 use crate::limits::{self, CALLS_AT_ONCE, Refusal, TURNS_WAITING};
-use crate::model::Model;
 use crate::reach::{Facts, Gated};
 use crate::store::{self, Conversation, Kind, Line, Secret, Store};
 use crate::tools::Scope;
 use crate::turn::{self, Outcome};
+use model_client::Model;
 
 /// The largest request taken: a message is far smaller.
 pub const BODY_MAX: usize = 8 << 10;
@@ -54,7 +56,6 @@ const UNKNOWN: &str = "unknown";
 /// Said of a refusal that has no sentence of its own: the store is full.
 const STORE_FULL: &str = "store-full";
 
-const NOT_FOUND: &str = "Not found.";
 const NO_SECRET: &str = "This chat cannot be opened here.";
 const TURN_RUNNING: &str = "The concierge is still answering. Please wait for it.";
 const NOT_A_MESSAGE: &str = "That is not a message.";
@@ -64,33 +65,25 @@ const TOO_LARGE: &str = "That request is too large.";
 const TOO_SLOW: &str = "That request took too long.";
 const BROKEN: &str = "Something went wrong here. Please try again.";
 
-const PAGE: &str = include_str!("../assets/concierge.html");
-const STYLE: &str = include_str!("../assets/concierge.css");
-const SCRIPT: &str = include_str!("../assets/concierge.js");
-// The chat's look, by path at build time: no Rust dependency on the chat.
-const THEME: &str = include_str!("../../workshop/assets/theme.css");
-const FONTS: [(&str, &[u8]); 4] = [
-    (
-        "IBMPlexSans-400.woff2",
-        include_bytes!("../../workshop/assets/fonts/IBMPlexSans-400.woff2"),
-    ),
-    (
-        "IBMPlexSans-500.woff2",
-        include_bytes!("../../workshop/assets/fonts/IBMPlexSans-500.woff2"),
-    ),
-    (
-        "IBMPlexSans-600.woff2",
-        include_bytes!("../../workshop/assets/fonts/IBMPlexSans-600.woff2"),
-    ),
-    (
-        "IBMPlexMono-400.woff2",
-        include_bytes!("../../workshop/assets/fonts/IBMPlexMono-400.woff2"),
-    ),
-];
-const FONT_LICENCE: &str = include_str!("../../workshop/assets/fonts/IBMPlex-OFL.txt");
+/// The page's import map ([`web_kit::modules`]).
+pub fn import_map() -> String {
+    web_kit::modules::import_map("", &crate::assets::IMPORTS)
+}
+
+/// The page of one factory, an askama template under `assets/`. Each value
+/// it writes is escaped by `web_kit::Html` (`askama.toml`).
+#[derive(Template)]
+#[template(path = "concierge.html")]
+struct Page<'a> {
+    project: &'a str,
+    repo: &'a str,
+    open: bool,
+    closed: &'a str,
+}
 const ASSET_CACHE: &str = "max-age=3600";
-const CSS: &str = "text/css; charset=utf-8";
-const JS: &str = "text/javascript; charset=utf-8";
+/// A script or style's name holds a hash of its bytes ([`crate::assets`]),
+/// so a browser may keep it for good.
+const HASHED_CACHE: &str = "public, max-age=31536000, immutable";
 const TEXT: &str = "text/plain; charset=utf-8";
 
 /// The time as the service sees it, moved by the tests.
@@ -100,11 +93,7 @@ pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
 type Out = Full<Bytes>;
 
 pub fn wall_clock() -> Clock {
-    Arc::new(|| {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-    })
+    Arc::new(web_kit::now)
 }
 
 /// What the spec fixes. The tests shorten them.
@@ -211,7 +200,8 @@ pub struct App<M, F> {
     /// seats bound what all factories together can hold of the 256. The
     /// bounds in here keep one address or one factory from taking those.
     waits: Arc<Mutex<Waits>>,
-    /// `theme.css` with its fonts where this service keeps them.
+    /// The factory's theme ([`web_kit::theme`]) with its fonts where this
+    /// service keeps them.
     theme: String,
 }
 
@@ -268,26 +258,6 @@ struct Taken {
     seat: OwnedSemaphorePermit,
 }
 
-fn answer(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Response<Out> {
-    let mut r = Response::new(Full::new(body.into()));
-    *r.status_mut() = status;
-    r.headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
-    r
-}
-
-fn json_answer(status: StatusCode, v: &Value) -> Response<Out> {
-    answer(status, "application/json", v.to_string())
-}
-
-fn error(status: StatusCode, words: &str) -> Response<Out> {
-    json_answer(status, &json!({ "error": words }))
-}
-
-fn not_found() -> Response<Out> {
-    error(StatusCode::NOT_FOUND, NOT_FOUND)
-}
-
 fn broken() -> Response<Out> {
     error(StatusCode::INTERNAL_SERVER_ERROR, BROKEN)
 }
@@ -304,7 +274,7 @@ fn refusal(r: Refusal) -> Response<Out> {
         Refusal::Closed | Refusal::ReadOnly => StatusCode::FORBIDDEN,
         _ => StatusCode::TOO_MANY_REQUESTS,
     };
-    json_answer(status, &json!({"refused": r.word(), "text": r.text()}))
+    json(status, &json!({"refused": r.word(), "text": r.text()}))
 }
 
 /// What every answer carries. A page and an asset set their own policy and
@@ -327,14 +297,16 @@ fn finish(r: &mut Response<Out>) {
         ));
 }
 
-/// The page's policy. A dashboard's origin was checked by `config::load`, so
-/// it holds nothing that could end the directive.
-fn policy(dashboard: &str) -> Result<HeaderValue, header::InvalidHeaderValue> {
-    HeaderValue::from_str(&format!(
+/// The policy of `page`, its import map allowed by its hash. A dashboard's
+/// origin was checked by `config::load`, so it holds nothing that could end
+/// the directive.
+fn policy(dashboard: &str, page: &str) -> Result<HeaderValue, header::InvalidHeaderValue> {
+    let policy = format!(
         "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; \
          img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; \
          frame-ancestors {dashboard}"
-    ))
+    );
+    HeaderValue::from_str(&web_kit::modules::allow_import_map(&policy, page))
 }
 
 /// What an address counts as. One person holds a whole IPv6 /64, so that is
@@ -365,24 +337,12 @@ fn address_of(headers: &HeaderMap, name: &str) -> String {
         .map_or_else(|| UNKNOWN.to_owned(), counted)
 }
 
-fn escaped(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
-}
-
 fn is_json(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.split(';').next())
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"))
-}
-
-fn bearer(value: &HeaderValue) -> Option<&str> {
-    value.to_str().ok()?.strip_prefix("Bearer ")
 }
 
 fn message_text(body: &[u8]) -> Option<String> {
@@ -455,7 +415,7 @@ where
                 ended,
             }),
             waits: Arc::new(Mutex::new(Waits::default())),
-            theme: THEME.replace("url(\"/fonts/", "url(\"/assets/"),
+            theme: web_kit::theme::theme_at("/assets/"),
         })
     }
 
@@ -507,32 +467,46 @@ where
         by: Instant,
     ) -> Result<Response<Out>, Infallible> {
         let path = req.uri().path().to_owned();
-        let parts: Vec<&str> = path.split('/').collect();
+        let parts = web_kit::segments(&path);
         let get = req.method() == Method::GET;
         let post = req.method() == Method::POST;
         let mut r = match parts.as_slice() {
-            ["", "health"] if get => answer(StatusCode::OK, TEXT, "ok"),
-            ["", "assets", file] if get => self.asset(file),
-            ["", "f", project] if get => self.page(project),
-            ["", "f", project, "messages"] if post => self.message(project, req, by).await,
-            ["", "f", project, "lines"] if get => self.lines(project, req).await,
+            ["health"] if get => reply(StatusCode::OK, TEXT, "ok"),
+            ["assets", file] if get => self.asset(&path, file, req.headers()),
+            ["f", project] if get => self.page(project),
+            ["f", project, "messages"] if post => self.message(project, req, by).await,
+            ["f", project, "lines"] if get => self.lines(project, req).await,
             _ => not_found(),
         };
         finish(&mut r);
         Ok(r)
     }
 
-    /// A fixed list, so no path from a request reaches a file.
-    fn asset(&self, file: &str) -> Response<Out> {
-        let mut r = match file {
-            "theme.css" => answer(StatusCode::OK, CSS, self.theme.clone()),
-            "concierge.css" => answer(StatusCode::OK, CSS, STYLE),
-            "concierge.js" => answer(StatusCode::OK, JS, SCRIPT),
-            "IBMPlex-OFL.txt" => answer(StatusCode::OK, TEXT, FONT_LICENCE),
-            _ => match FONTS.iter().find(|(name, _)| *name == file) {
-                Some((_, bytes)) => answer(StatusCode::OK, "font/woff2", *bytes),
-                None => return not_found(),
-            },
+    /// A fixed list, so no path from a request reaches a file: the scripts
+    /// and styles by their hashed names, gzip to a browser that takes it,
+    /// then the fonts and their licence.
+    fn asset(&self, path: &str, file: &str, request: &HeaderMap) -> Response<Out> {
+        static PACKED: web_kit::gzip::Packed = web_kit::gzip::Packed::new();
+        if let Some(a) = crate::assets::FILES.iter().find(|a| a.path == path) {
+            // The theme's font paths are rewritten here; its name follows
+            // the source bytes, and the rewrite is fixed in the binary.
+            let plain = if a.path == crate::assets::THEME_BEESKNEES26_CSS {
+                Bytes::from(self.theme.clone())
+            } else {
+                Bytes::from_static(a.bytes)
+            };
+            let body = PACKED.body(path, request, plain);
+            let mut r = reply(StatusCode::OK, a.kind, body.bytes.clone());
+            body.mark(r.headers_mut());
+            r.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static(HASHED_CACHE),
+            );
+            return r;
+        }
+        let mut r = match web_kit::theme::font_file(file) {
+            Some((kind, bytes)) => reply(StatusCode::OK, kind, Bytes::from_static(bytes)),
+            None => return not_found(),
         };
         r.headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static(ASSET_CACHE));
@@ -543,24 +517,19 @@ where
         let Some(factory) = self.config.concierge.factories.get(project) else {
             return not_found();
         };
-        let Ok(csp) = policy(&factory.dashboard) else {
+        let page = Page {
+            project,
+            repo: &factory.repo,
+            open: self.open(project),
+            closed: Refusal::Closed.text(),
+        };
+        let Ok(body) = page.render() else {
             return broken();
         };
-        let open = self.open(project);
-        let closed = if open {
-            String::new()
-        } else {
-            format!("<p class=\"note\">{}</p>", Refusal::Closed.text())
+        let Ok(csp) = policy(&factory.dashboard, &body) else {
+            return broken();
         };
-        // Settings, checked by `config::load`, escaped all the same: this is
-        // the one place text goes into HTML.
-        let body = PAGE
-            .replace("{project}", &escaped(project))
-            .replace("{repo}", &escaped(&factory.repo))
-            .replace("{open}", if open { "true" } else { "false" })
-            .replace("{hidden}", if open { "" } else { " hidden" })
-            .replace("{closed}", &closed);
-        let mut r = answer(StatusCode::OK, "text/html; charset=utf-8", body);
+        let mut r = reply(StatusCode::OK, "text/html; charset=utf-8", body);
         r.headers_mut().insert(header::CONTENT_SECURITY_POLICY, csp);
         r
     }
@@ -579,7 +548,7 @@ where
         let Some(value) = headers.get(header::AUTHORIZATION) else {
             return Ok(None);
         };
-        let hash = Secret::hash(bearer(value).ok_or(Barred::Stranger)?);
+        let hash = Secret::hash(web_kit::bearer_value(value).ok_or(Barred::Stranger)?);
         match self.store.conversation(project, &hash)? {
             Some(c) => Ok(Some(c)),
             None if self.store.secret_is_known(&hash)? => Err(Barred::OtherFactory),
@@ -728,7 +697,7 @@ where
                 }
                 self.log(&format!("{project} message"));
                 self.start_turn(project, taken, now);
-                json_answer(StatusCode::ACCEPTED, &v)
+                json(StatusCode::ACCEPTED, &v)
             }
             Err(Stop::Refused(r)) => self.refuse(project, day, r),
             Err(Stop::StoreFull) => {
@@ -744,13 +713,7 @@ where
         }
     }
 
-    fn line(
-        &self,
-        project: &str,
-        factory: &ConciergeFactory,
-        c: &Conversation,
-        line: &Line,
-    ) -> Value {
+    fn line(&self, project: &str, factory: &ConciergeFactory, line: &Line) -> Value {
         let mut v = json!({
             "seq": line.seq,
             "at": line.at,
@@ -762,7 +725,8 @@ where
             v["title"] = json!(d.title);
             v["body"] = json!(d.body);
             v["link"] = json!(draft::link(&factory.repo, &d.title, &d.body));
-            v["file"] = json!(self.config.concierge.app.is_some() && !c.filed);
+            // Nothing here files a draft: the wizard took filing over.
+            v["file"] = json!(false);
         }
         // The card's link is the config's, as it is now: nothing of it was
         // stored, and nothing of it came from the model.
@@ -867,14 +831,14 @@ where
         };
         let lines: Vec<Value> = lines
             .iter()
-            .map(|l| self.line(project, factory, &c, l))
+            .map(|l| self.line(project, factory, l))
             .collect();
         let state = if read_only(&c, now) {
             "read-only"
         } else {
             "open"
         };
-        json_answer(
+        json(
             StatusCode::OK,
             &json!({"lines": lines, "thinking": thinking, "state": state}),
         )

@@ -1,34 +1,16 @@
 mod common;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+use testing::TestDir;
 use wizard::Secret;
 use wizard::checkout::Checkout;
 
-/// A test directory, removed when the test ends.
-struct Tmp(PathBuf);
-
-impl std::ops::Deref for Tmp {
-    type Target = PathBuf;
-    fn deref(&self) -> &PathBuf {
-        &self.0
-    }
-}
-
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir(name: &str) -> Tmp {
-    let d = std::env::temp_dir().join(format!("wizard-checkout-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).unwrap();
-    Tmp(d)
+fn dir(name: &str) -> TestDir {
+    TestDir::new(&format!("wizard-checkout-{name}"))
 }
 
 /// A `git` that records its arguments and what the askpass program says.
@@ -246,6 +228,10 @@ fn git_and_vipune_are_not_given_the_wizards_secrets() {
     );
     assert!(
         removed.contains(&"INDUSTRY_WORKSHOP_APP_KEY".to_owned()),
+        "{removed:?}"
+    );
+    assert!(
+        removed.contains(&"INDUSTRY_GITHUB_APP_KEY".to_owned()),
         "{removed:?}"
     );
 }

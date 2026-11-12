@@ -1,19 +1,19 @@
 mod facts;
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use concierge::assets;
 use concierge::config::Config;
 use concierge::limits::{
     CALLS_AT_ONCE, Refusal, TURNS_WAITING, WAITS_PER_ADDRESS, WAITS_PER_FACTORY,
 };
-use concierge::model::{Answer, Call, Failure, Model};
 use concierge::store::{self, Kind, Secret, Store};
 use concierge::web::{App, BODY_MAX, CONNECTIONS, Clock, Log, Options};
 use facts::FakeFacts;
+use model_client::{Answer, Call, Failure, Model};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -27,10 +27,7 @@ const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; font
                    img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; \
                    frame-ancestors https://acme-web.example.org";
 
-static NEXT: AtomicU64 = AtomicU64::new(0);
-
-fn config(app: bool) -> Config {
-    let app = app.then(|| json!({"id": 1, "installation": 2, "login": "acme-concierge[bot]"}));
+fn config() -> Config {
     serde_json::from_value(json!({
         "concierge": {
             "listen": "127.0.0.1:8491",
@@ -39,7 +36,6 @@ fn config(app: bool) -> Config {
             "label": "Ask the concierge",
             "model": "a-model",
             "pool": "main",
-            "app": app,
             "limits": {
                 "tokens_per_day": 500_000,
                 "conversations_per_day": 100,
@@ -148,7 +144,7 @@ struct Site {
     facts: Arc<FakeFacts>,
     now: Arc<AtomicI64>,
     logs: Arc<Mutex<Vec<String>>>,
-    _dir: PathBuf,
+    _dir: testing::TestDir,
 }
 
 struct Build {
@@ -160,7 +156,7 @@ struct Build {
 impl Default for Build {
     fn default() -> Build {
         Build {
-            config: config(false),
+            config: config(),
             model: Fake::default(),
             options: Options::default(),
         }
@@ -169,9 +165,7 @@ impl Default for Build {
 
 impl Build {
     async fn start(self) -> Site {
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("concierge-web-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = testing::TestDir::new("concierge-web");
         let store = Arc::new(Store::open(&dir.join("concierge.db")).unwrap());
         let model = Arc::new(self.model);
         let facts = Arc::new(FakeFacts::default());
@@ -1228,16 +1222,16 @@ async fn store_full_refuses_new_conversations_only() {
 // --- drafts and the wizard's card ----------------------------------------------
 
 /// A draft from before the wizard took filing over, as the store keeps it.
-async fn card(app: bool, body: &str) -> Value {
+async fn card(body: &str) -> Value {
     let s = Build {
-        config: config(app),
+        config: config(),
         ..Build::default()
     }
     .start()
     .await;
     let secret = s.open().await;
     let id = s.conversation(&secret);
-    let body = concierge::draft::neutral(body, "acme/web");
+    let body = ticket_text::neutral(body, "acme/web");
     s.store.add_draft(id, "A title", &body, NOW).unwrap();
     let lines = s.lines(&secret).await;
     lines.into_iter().find(|l| l["kind"] == "draft").unwrap()
@@ -1245,7 +1239,7 @@ async fn card(app: bool, body: &str) -> Value {
 
 #[tokio::test]
 async fn an_old_draft_line_is_still_a_card() {
-    let line = card(false, "A body.\n@alice").await;
+    let line = card("A body.\n@alice").await;
     assert_eq!(line["id"], 1);
     assert_eq!(line["title"], "A title");
     assert_eq!(line["body"], "A body.\n`@alice`");
@@ -1260,17 +1254,17 @@ async fn an_old_draft_line_is_still_a_card() {
 
 #[tokio::test]
 async fn a_long_draft_links_without_its_body() {
-    let line = card(false, &"é".repeat(2000)).await;
+    let line = card(&"é".repeat(2000)).await;
     assert_eq!(line["body"].as_str().unwrap().chars().count(), 2000);
     assert!(!line["link"].as_str().unwrap().contains("body="));
 }
 
 #[tokio::test]
-async fn file_follows_the_app_and_the_chat() {
-    assert_eq!(card(true, "A body.").await["file"], true);
+async fn no_card_offers_to_file() {
+    assert_eq!(card("A body.").await["file"], false);
 
     let s = Build {
-        config: config(true),
+        config: config(),
         ..Build::default()
     }
     .start()
@@ -1287,7 +1281,7 @@ async fn file_follows_the_app_and_the_chat() {
 const WIZARD_LINK: &str = "http://wizard.example.org/f/acme-web";
 
 fn with_wizard() -> Config {
-    let mut c = config(false);
+    let mut c = config();
     c.wizard.insert(F.to_owned(), WIZARD_LINK.to_owned());
     c
 }
@@ -1296,7 +1290,7 @@ fn with_wizard() -> Config {
 /// their own, a chat on the second, and its card links the second's page.
 #[tokio::test]
 async fn offer_wizard_links_the_same_factory() {
-    let mut config = config(false);
+    let mut config = config();
     config.wizard.insert(
         F.to_owned(),
         "http://wizard.example.org/f/acme-web".to_owned(),
@@ -1353,7 +1347,7 @@ async fn the_wizard_card_links_the_factory_s_wizard() {
 #[tokio::test]
 async fn no_wizard_no_card() {
     let s = Build {
-        config: config(false),
+        config: config(),
         model: Fake::saying(vec![Ok(calling("offer_wizard", json!({})))]),
         ..Build::default()
     }
@@ -1366,8 +1360,7 @@ async fn no_wizard_no_card() {
 
 #[test]
 fn a_wizard_link_must_be_the_factory_s() {
-    let dir = std::env::temp_dir().join(format!("concierge-web-wizard-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = testing::TestDir::new("concierge-web-wizard");
     let path = dir.join("config.json");
     for (factory, link, ok) in [
         (F, WIZARD_LINK, true),
@@ -1384,7 +1377,7 @@ fn a_wizard_link_must_be_the_factory_s() {
             false,
         ),
     ] {
-        let mut c = config(false);
+        let mut c = config();
         c.wizard.insert(factory.to_owned(), link.to_owned());
         std::fs::write(&path, serde_json::to_string(&c).unwrap()).unwrap();
         assert_eq!(
@@ -1393,7 +1386,6 @@ fn a_wizard_link_must_be_the_factory_s() {
             "{factory} {link}"
         );
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -1412,7 +1404,19 @@ async fn page_headers() {
     let s = site().await;
     let got = s.get(&format!("/f/{F}"), None).await;
     assert_eq!(got.status, 200);
-    assert_eq!(got.header("content-security-policy"), Some(CSP));
+    // The one script inside the page is its import map, allowed by its hash.
+    let map = web_kit::modules::hash_source(&concierge::web::import_map());
+    let csp = CSP.replace("script-src 'self'", &format!("script-src 'self' {map}"));
+    assert_eq!(got.header("content-security-policy"), Some(csp.as_str()));
+    assert!(
+        got.body.contains(&format!(
+            "{}{}</script>",
+            web_kit::modules::OPEN,
+            concierge::web::import_map()
+        )),
+        "{}",
+        got.body
+    );
     assert_eq!(got.header("referrer-policy"), Some("no-referrer"));
     assert_eq!(got.header("x-content-type-options"), Some("nosniff"));
 
@@ -1679,10 +1683,17 @@ async fn page_has_no_inline_script_or_style() {
     let page = s.get(&format!("/f/{F}"), None).await.body;
     let scripts = tags(&page, "script");
     assert!(!scripts.is_empty());
+    // The import map is data, not code, and the policy allows it by hash.
+    let (maps, scripts): (Vec<&str>, Vec<&str>) = scripts
+        .into_iter()
+        .partition(|t| *t == "<script type=\"importmap\"");
+    assert_eq!(maps.len(), 1, "{page}");
+    assert!(!scripts.is_empty());
     for tag in scripts {
-        assert!(tag.contains("src=\"/assets/"), "{tag}");
+        assert!(tag.contains("type=\"module\" src=\"/assets/"), "{tag}");
     }
-    assert!(page.matches("<script").count() == page.matches("></script>").count());
+    // Every other script is empty: its code is in its file.
+    assert!(page.matches("<script").count() == page.matches("></script>").count() + 1);
     assert!(!page.contains("<style"));
     assert!(!page.contains(" style="));
     for tag in tags(&page, "") {
@@ -1706,6 +1717,33 @@ async fn page_tells_its_script_the_project_and_the_repository() {
     assert!(page.contains(r#"data-open="true""#), "{page}");
 }
 
+/// Settings are checked when they load, but the page escapes what it writes
+/// all the same: the template's escape, not one applied by hand.
+#[tokio::test]
+async fn page_writes_a_hostile_repository_as_text() {
+    let hostile = r#"acme/"><script>alert('x')</script>&{{ x }}{repo}"#;
+    let mut config = config();
+    config.concierge.factories.get_mut(F).unwrap().repo = hostile.to_owned();
+    let s = Build {
+        config,
+        ..Build::default()
+    }
+    .start()
+    .await;
+    let page = s.get(&format!("/f/{F}"), None).await;
+    assert_eq!(page.status, 200);
+    let body = page.body;
+    assert!(!body.contains("<script>alert"), "{body}");
+    assert!(
+        body.contains(
+            r#"data-repo="acme/&quot;&gt;&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;&amp;{{ x }}{repo}""#
+        ),
+        "{body}"
+    );
+    assert!(!body.contains("{%"), "{body}");
+    assert!(!body.contains("{{ project"), "{body}");
+}
+
 #[tokio::test]
 async fn page_of_a_closed_factory_has_no_box() {
     let s = site().await;
@@ -1722,7 +1760,7 @@ async fn page_of_a_closed_factory_has_no_box() {
 async fn page_assets_are_all_served() {
     let s = site().await;
     let page = s.get(&format!("/f/{F}"), None).await.body;
-    let theme = s.get("/assets/theme.css", None).await;
+    let theme = s.get(assets::THEME_BEESKNEES26_CSS, None).await;
     assert_eq!(theme.status, 200);
     assert!(
         theme
@@ -1733,8 +1771,10 @@ async fn page_assets_are_all_served() {
 
     let mut paths: Vec<String> = Vec::new();
     for text in [page.as_str(), theme.body.as_str()] {
-        for (i, _) in text.match_indices("/assets/") {
-            let rest = &text[i..];
+        // Each path the page or the theme names, from its opening quote:
+        // the import map's paths a script asks for are names, not files.
+        for (i, _) in text.match_indices("\"/assets/") {
+            let rest = &text[i + 1..];
             let end = rest.find('"').unwrap();
             paths.push(rest[..end].to_owned());
         }
@@ -1742,16 +1782,57 @@ async fn page_assets_are_all_served() {
     assert!(paths.iter().any(|p| p.ends_with(".woff2")), "{paths:?}");
     assert!(paths.iter().any(|p| p.ends_with(".js")), "{paths:?}");
     assert!(
-        !theme.body.contains("url(\"/fonts/"),
+        !theme.body.contains("url(\"/fun/"),
         "CSP aside, no such path"
     );
     for path in paths {
         let got = s.get(&path, None).await;
         assert_eq!(got.status, 200, "{path}");
         assert_eq!(got.header("x-content-type-options"), Some("nosniff"));
+        // A name that holds a hash never changes its bytes; a font may.
+        let hashed = assets::FILES.iter().any(|a| a.path == path);
+        let cache = if hashed {
+            "public, max-age=31536000, immutable"
+        } else {
+            "max-age=3600"
+        };
+        assert_eq!(got.header("cache-control"), Some(cache), "{path}");
+    }
+    for a in &assets::FILES {
+        assert!(page.contains(a.path), "{} is not on the page", a.path);
     }
     let licence = s.get("/assets/IBMPlex-OFL.txt", None).await;
     assert_eq!(licence.status, 200);
+}
+
+#[tokio::test]
+async fn scripts_and_styles_go_out_gzip_to_a_browser_that_takes_it() {
+    let s = site().await;
+    let gzip = "Accept-Encoding: gzip\r\n";
+    let plain = include_bytes!("../assets/concierge.js");
+    let js = request(s.port, "GET", assets::CONCIERGE_JS, gzip, "").await;
+    assert_eq!(js.status, 200);
+    assert_eq!(js.header("content-encoding"), Some("gzip"));
+    assert_eq!(js.header("vary"), Some("accept-encoding"));
+    assert_eq!(
+        js.header("cache-control"),
+        Some("public, max-age=31536000, immutable")
+    );
+    let packed = web_kit::gzip::gzip(plain).unwrap();
+    assert_eq!(
+        js.header("content-length"),
+        Some(packed.len().to_string().as_str())
+    );
+
+    let js = s.get(assets::CONCIERGE_JS, None).await;
+    assert_eq!(js.header("content-encoding"), None);
+    assert_eq!(js.header("vary"), Some("accept-encoding"));
+    assert_eq!(js.body.as_bytes(), plain);
+
+    // A font is compressed already.
+    let font = request(s.port, "GET", "/assets/IBMPlexSans-400.woff2", gzip, "").await;
+    assert_eq!(font.status, 200);
+    assert_eq!(font.header("content-encoding"), None);
 }
 
 #[tokio::test]
@@ -1763,6 +1844,12 @@ async fn page_assets_are_a_fixed_list() {
         "/assets/%2e%2e/Cargo.toml",
         "/assets/",
         "/assets/nothing.css",
+        // The scripts and styles by fixed names: the page names them by hash.
+        "/assets/concierge.js",
+        "/assets/concierge.css",
+        "/assets/kit.js",
+        "/assets/theme-beesknees26.css",
+        "/assets/theme-industry.css",
     ] {
         assert_eq!(s.get(path, None).await.status, 404, "{path}");
     }
@@ -1770,7 +1857,8 @@ async fn page_assets_are_a_fixed_list() {
 
 #[tokio::test]
 async fn page_script_has_no_way_to_make_html() {
-    let script = asset("concierge.js");
+    // The page's own script and the helpers it loads first (kit.js).
+    let script = asset("concierge.js") + &asset("../../workshop/assets/kit.js");
     for sink in [
         "innerHTML",
         "outerHTML",
@@ -1798,13 +1886,23 @@ async fn page_script_keeps_the_secret_out_of_urls() {
 }
 
 #[tokio::test]
-async fn page_look_comes_from_the_chat() {
+async fn page_look_comes_from_the_factory_release() {
     let s = site().await;
-    let theme = s.get("/assets/theme.css", None).await.body;
-    let chat = std::fs::read_to_string(format!(
-        "{}/../workshop/assets/theme.css",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-    .unwrap();
-    assert_eq!(theme, chat.replace("url(\"/fonts/", "url(\"/assets/"));
+    let theme = s.get(assets::THEME_BEESKNEES26_CSS, None).await.body;
+    assert_eq!(theme, web_kit::theme::theme_at("/assets/"));
+    let page = s.get(&format!("/f/{F}"), None).await.body;
+    let first = page.find(assets::THEME_BEESKNEES26_CSS).unwrap();
+    let added = page.find(assets::THEME_INDUSTRY_CSS).unwrap();
+    assert!(first < added, "industry's additions follow the theme");
+    for (name, bytes) in web_kit::theme::FONTS {
+        let got = s.get(&format!("/assets/{name}"), None).await;
+        assert_eq!(got.status, 200, "{name}");
+        assert_eq!(got.header("content-type"), Some("font/woff2"), "{name}");
+        let length = bytes.len().to_string();
+        assert_eq!(
+            got.header("content-length"),
+            Some(length.as_str()),
+            "{name}"
+        );
+    }
 }

@@ -58,6 +58,12 @@ Assess:
   reading the code or docs would have settled it. An abandoned path only
   counts against the cycle when the information to avoid it was already
   available.
+- **Tool calls.** The `tools` part gives the cycle's tool calls and how many
+  failed, and each role's line its own. Many failed calls, or many calls for
+  a small change, point to flailing or a roundabout routine step: find where
+  in the steps or the log, and cite that. The counts alone are not evidence
+  of waste. When the part says the counts were not recorded, judge from the
+  steps and the log alone and do not guess them.
 - **Verification timing.** Checks run once, early enough to catch a defect
   before the pull request was opened, not deferred until review or re-run
   redundantly.

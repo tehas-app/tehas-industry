@@ -132,10 +132,9 @@ pub fn fetch(
         config,
     };
     let record = mine.join("fetched.json");
-    let new = mine.join("fetched.json.new");
     let text = serde_json::to_string_pretty(&f).map_err(|e| e.to_string())?;
-    std::fs::write(&new, text).map_err(|e| format!("{}: {e}", new.display()))?;
-    std::fs::rename(&new, &record).map_err(|e| format!("{}: {e}", record.display()))?;
+    settings::write_atomic(&record, text.as_bytes(), 0o666)
+        .map_err(|e| format!("{}: {e}", record.display()))?;
     // The crates of other commits are no longer used.
     if let Ok(list) = std::fs::read_dir(&mine) {
         for e in list.flatten() {

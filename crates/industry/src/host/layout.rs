@@ -98,4 +98,10 @@ impl Layout {
     pub fn gateway_stale(&self) -> PathBuf {
         self.at("etc/industry/gateway-stale")
     }
+
+    /// There while the shared secrets changed since the running loop read
+    /// them: it reads the App's key and ID there.
+    pub fn loop_stale(&self) -> PathBuf {
+        self.at("etc/industry/loop-stale")
+    }
 }
