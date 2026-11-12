@@ -13,3 +13,18 @@
 #
 # Installation and host names never go here: they belong in the private
 # scripts/check-generic.names.
+
+# The /host cookie variants, the factory-origin hand-off and the ticket
+# routes under /host/, deleted in #1015.
+\bhost_cookie\b	#816
+\bclear_host_cookie\b	#816
+\bhost_nonce_cookie\b	#816
+\bclear_host_nonce\b	#816
+\bHOST_PATH\b	#816
+\bHOST_AUTH_PATH\b	#816
+/host/auth/	#816
+/host/api/	#816
+/host/cli/approve	#816
+Path=/host	#816
+TicketHome::Factory	#816
+\bhost_asset\b	#816
