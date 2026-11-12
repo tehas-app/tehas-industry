@@ -72,14 +72,30 @@ impl Setup {
 async fn a_closed_issue_read_that_fails_keeps_the_issues_of_the_pass_before() {
     let s = setup_with(fake_mcp::Script::default(), Some(closed_pages_this_week()));
     let gate = gate_running(r#"echo '{"api":1,"lines":[]}'"#);
-    watch::achievements_pass(&s.app, &s.gh, Some(&gate), &s.watched, &Scrub::default()).await;
+    watch::achievements_pass(
+        &s.app,
+        &s.gh,
+        Some(&gate),
+        &s.watched,
+        &Scrub::default(),
+        &mut Default::default(),
+    )
+    .await;
     let kept = s.app.achievements_view(FACTORY).unwrap();
     assert_eq!(kept.closed.as_ref().unwrap().issues().len(), 4);
     assert_eq!(kept.closed.as_ref().unwrap().failure(), None);
 
     // GitHub answers a second query with nothing: the read fails.
     s.answer_closed(vec![]);
-    watch::achievements_pass(&s.app, &s.gh, Some(&gate), &s.watched, &Scrub::default()).await;
+    watch::achievements_pass(
+        &s.app,
+        &s.gh,
+        Some(&gate),
+        &s.watched,
+        &Scrub::default(),
+        &mut Default::default(),
+    )
+    .await;
     let kept = s.app.achievements_view(FACTORY).unwrap();
     let closed = kept.closed.as_ref().unwrap();
     assert_eq!(
@@ -100,7 +116,15 @@ async fn a_closed_issue_read_that_fails_keeps_the_issues_of_the_pass_before() {
 #[tokio::test]
 async fn a_pass_with_the_history_off_reads_the_closed_issues_alone() {
     let s = setup_with(fake_mcp::Script::default(), Some(closed_pages_this_week()));
-    watch::achievements_pass(&s.app, &s.gh, None, &s.watched, &Scrub::default()).await;
+    watch::achievements_pass(
+        &s.app,
+        &s.gh,
+        None,
+        &s.watched,
+        &Scrub::default(),
+        &mut Default::default(),
+    )
+    .await;
     let kept = s.app.achievements_view(FACTORY).unwrap();
     assert_eq!(kept.closed.as_ref().unwrap().issues().len(), 4);
     assert_eq!(kept.closed.as_ref().unwrap().failure(), None);
@@ -1107,4 +1131,94 @@ async fn keep_token_refreshes_the_scoped_token() {
     let bodies = fake.record.lock().unwrap().mint_bodies.clone();
     assert!(bodies.len() >= 3, "{bodies:?}");
     assert!(bodies.iter().all(|(_, b)| *b == want), "{bodies:?}");
+}
+
+// --- GitHub's rate limit ---
+
+/// Once GitHub says the App's GraphQL budget is spent, the queue's sync asks
+/// GitHub nothing more until the reset it gave, the log hears of it once when
+/// it starts and once when it ends, and after the reset the sync reads again.
+#[tokio::test]
+async fn a_spent_budget_holds_the_sync_until_the_reset_and_is_said_once() {
+    use github_client::limit::{self, Notice};
+    let s = setup_queue(Tickets::Labels, None);
+    let github = s.github.as_ref().unwrap();
+    let asked = || {
+        github
+            .requests()
+            .iter()
+            .filter(|r| *r == "POST /graphql")
+            .count()
+    };
+    let reset = web_kit::now() + 2;
+    github.with(|script| fake_github::Script {
+        limited: Some(fake_github::Limited {
+            graphql: true,
+            reset,
+        }),
+        ..script
+    });
+    let mut notice = Notice::default();
+    let mut lines = Vec::new();
+    for _ in 0..4 {
+        let why = watch::queue_pass(&s.app, &s.store, &s.gh, &s.watched)
+            .await
+            .unwrap_err();
+        assert!(limit::is_spent(&why), "{why}");
+        lines.extend(notice.failed(&why));
+    }
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("the issues query: "), "{lines:?}");
+    assert_eq!(asked(), 1, "one query, then none");
+
+    github.with(|script| fake_github::Script {
+        limited: None,
+        ..script
+    });
+    while web_kit::now() <= reset {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    queue_pass(&s).await;
+    assert_eq!(asked(), 2, "the sync reads again");
+    assert_eq!(notice.worked(), Some(limit::RENEWED));
+    assert_eq!(notice.worked(), None);
+}
+
+/// The milestones' read of the epics takes them from the queue's read of the
+/// same repository just before, and asks GitHub again once the App has
+/// written anything since.
+#[tokio::test]
+async fn the_epics_come_from_the_sync_s_read_until_a_write() {
+    let s = setup_queue(Tickets::Labels, None);
+    let github = s.github.as_ref().unwrap();
+    let repo = "acme/acme-web";
+    let all = s.gh.issues(repo).await.unwrap();
+    assert_eq!(github.graphql().len(), 1);
+    let epics = s.gh.open_epics(repo).await.unwrap();
+    assert_eq!(github.graphql().len(), 1, "no second read");
+    let expected: Vec<Value> = all.into_iter().filter(workshop::github::is_epic).collect();
+    assert_eq!(epics, expected);
+
+    s.gh.add_next(repo, 2).await.unwrap();
+    s.gh.open_epics(repo).await.unwrap();
+    assert_eq!(github.graphql().len(), 2, "a write drops the kept read");
+    s.gh.open_epics(repo).await.unwrap();
+    assert_eq!(github.graphql().len(), 2);
+}
+
+/// The milestones' background pass takes the epics from the sync's recent
+/// read, and a person's press reads them from GitHub again: an edit made in
+/// GitHub's own pages does not show in what this App counts as its writes.
+#[tokio::test]
+async fn a_press_reads_the_epics_fresh_after_a_recent_sync() {
+    use workshop::milestones::Forge;
+    let s = setup_queue(Tickets::Labels, None);
+    let github = s.github.as_ref().unwrap();
+    let repo = "acme/acme-web";
+    s.gh.issues(repo).await.unwrap();
+    assert_eq!(github.graphql().len(), 1);
+    s.gh.recent_epics(repo).await.unwrap();
+    assert_eq!(github.graphql().len(), 1, "the pass takes the sync's read");
+    s.gh.epics(repo).await.unwrap();
+    assert_eq!(github.graphql().len(), 2, "the press reads again");
 }
