@@ -4,7 +4,8 @@
 //! Pure (AGENTS.md rule 4): the caller reads the labels, the hold comments
 //! and the blockers from GitHub, and applies the labels and the comment a
 //! [`Step`] names, as the person who acted. tehas reads the same labels, so
-//! nothing here may give a label a meaning tehas does not.
+//! nothing here may give one of its labels a meaning tehas does not. The
+//! labels industry owns are in [`industry`].
 
 use std::collections::BTreeSet;
 
@@ -96,6 +97,26 @@ pub mod label {
     }
 }
 
+/// Labels industry owns, apart from tehas's: [`label::ALL`] is pinned to the
+/// vendored `labels.tsv`, and these are not in it (plan
+/// `docs/plans/2026-11-09-refactoring.md`, part 7). Each is named once here.
+pub mod industry {
+    /// A finding of industry's cycle findings, filed in the backlog.
+    pub const IMPROVEMENT: &str = "tehas:improvement";
+    /// A finding whose text names another repository of the stack.
+    pub const CROSS_PROJECT: &str = "cross-project";
+
+    /// Every label above.
+    pub const ALL: [&str; 2] = [IMPROVEMENT, CROSS_PROJECT];
+
+    /// The cross-project hold: a finding about another repository of the
+    /// stack never starts on its own, whoever readied it. A person moves it
+    /// to the repository it is about, or takes one of the two labels off.
+    pub fn held(mut has: impl FnMut(&str) -> bool) -> bool {
+        has(IMPROVEMENT) && has(CROSS_PROJECT)
+    }
+}
+
 /// How a hold comment begins. What follows on the line is `by=<login>` and,
 /// when it waited on tickets, `waited_on=<n>,<n>`.
 pub const HOLD_MARKER: &str = "<!-- industry:hold";
@@ -114,6 +135,9 @@ pub enum Ticket {
     /// Waits for these open tickets: the blocked marker tehas counts, or an
     /// earlier part of its epic.
     Waits(Vec<u64>),
+    /// The factory holds it on a blocker nobody here can name: a link to
+    /// another repository, or a marker or a link list that does not read.
+    Blocked,
     /// A question waits for an answer.
     Question,
     /// The factory stopped and needs a person.
@@ -204,9 +228,11 @@ pub fn source_of(label: &str, actor: Option<&str>, app: &str) -> Source {
 }
 
 /// The state, from the issue's labels, what it waits on that is still open,
-/// and its live hold. A hold counts only while `tehas:ready` is off, since
-/// tehas starts a ready ticket whatever a comment says.
-pub fn read(labels: &BTreeSet<&str>, waits: &[u64], hold: Option<&Hold>) -> Ticket {
+/// whether the factory holds it on a blocker nobody can name (`unnamed`, from
+/// `queue::blocked`), and its live hold. A hold counts only while
+/// `tehas:ready` is off, since tehas starts a ready ticket whatever a comment
+/// says.
+pub fn read(labels: &BTreeSet<&str>, waits: &[u64], unnamed: bool, hold: Option<&Hold>) -> Ticket {
     let has = |l: &str| labels.contains(l);
     if has(SHIPPED) {
         return Ticket::Done;
@@ -236,6 +262,9 @@ pub fn read(labels: &BTreeSet<&str>, waits: &[u64], hold: Option<&Hold>) -> Tick
     }
     if !waits.is_empty() {
         return Ticket::Waits(waits.to_vec());
+    }
+    if unnamed {
+        return Ticket::Blocked;
     }
     if label::starts(has) {
         Ticket::Queued
@@ -292,9 +321,11 @@ pub fn act(now: &Ticket, action: &Action, by: &str) -> Result<Step, String> {
             }
             let waited_on = match now {
                 Ticket::Waits(on) => on.clone(),
-                Ticket::NotReady | Ticket::Queued | Ticket::Question | Ticket::NeedsPerson => {
-                    Vec::new()
-                }
+                Ticket::NotReady
+                | Ticket::Queued
+                | Ticket::Blocked
+                | Ticket::Question
+                | Ticket::NeedsPerson => Vec::new(),
                 Ticket::Held(_) => return Err("It is held already.".into()),
                 Ticket::InReview => {
                     return Err("Its pull request waits for a merge; it cannot be held.".into());
@@ -326,6 +357,9 @@ pub fn act(now: &Ticket, action: &Action, by: &str) -> Result<Step, String> {
                     tickets(on)
                 ));
             }
+            if *now == Ticket::Blocked {
+                return Err(BLOCKED_WHY.into());
+            }
             match (action, now) {
                 (Action::Start, Ticket::NotReady) => step(
                     vec![READY],
@@ -355,6 +389,11 @@ pub fn act(now: &Ticket, action: &Action, by: &str) -> Result<Step, String> {
     }
 }
 
+/// Why a ticket the factory holds on an unnamed blocker cannot be started.
+pub const BLOCKED_WHY: &str = "It is blocked on a ticket that cannot be named here: a link to \
+another repository, or a blocked marker or link list that does not read. It can be assigned \
+to be worked on once that is mended or closes.";
+
 /// Why nothing may be logged now, or `None`: work runs on the ticket.
 pub fn locked(now: &Ticket) -> Option<String> {
     let what = match now {
@@ -381,6 +420,7 @@ pub fn may_withdraw(now: &Ticket, has_pr: bool, cycle_started: bool) -> bool {
                 | Ticket::Queued
                 | Ticket::Held(_)
                 | Ticket::Waits(_)
+                | Ticket::Blocked
                 | Ticket::Question
         )
 }
@@ -399,6 +439,7 @@ pub fn says(now: &Ticket) -> String {
         Ticket::Refreshing => "Its pull request is being refreshed".into(),
         Ticket::Held(h) => format!("Held: {}", h.reason),
         Ticket::Waits(on) => format!("Waits on {}", tickets(on)),
+        Ticket::Blocked => "Blocked on a ticket not named here".into(),
         Ticket::Question => "Waiting on an answer".into(),
         Ticket::NeedsPerson => "Stopped, needs a person".into(),
         Ticket::InReview => "Waiting for a merge".into(),

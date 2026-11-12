@@ -2,7 +2,7 @@
 
 ## Why
 
-The ticket page (`/host/ticket/<n>`, spec `2026-11-05-ticket-state.md`) has
+The ticket page (on the factory's host site, spec `2026-11-05-ticket-state.md`) has
 a chat about one ticket that a person can leave and come back to. The owner
 wants the same chat from a terminal: ssh into the factory, type
 `tehas chat 123`, and carry on the thread there, or later in the browser.
@@ -82,7 +82,7 @@ Absent: no host chat. `tehas chat` says so and exits.
 `POST {signIn}`, no body:
 
 ```json
-{"code": "ABCD-EFGH", "url": "http://acme.tehas/host/cli/approve", "poll": "/host/cli/sign-in/<id>", "interval": 2, "expires": 600}
+{"code": "ABCD-EFGH", "url": "http://acme-host.tehas/cli/approve", "poll": "/host/cli/sign-in/<id>", "interval": 2, "expires": 600}
 ```
 
 `GET {poll}`: 202 `{"waiting": true}`; 200 `{"token": "..."}` once; 410
@@ -140,6 +140,6 @@ The view:
 - `auth.rs`: terminal sign-ins and sessions, beside the frame's.
 - `terminal.rs`: the view and the pick, pure, with tests.
 - `web.rs`: `/host/cli/*` on each factory site, outside the gate, also with
-  host sites; the approve page on the site of the person's session (the
-  host site with `host_label`, else `/host/cli/approve` on the factory's
-  own); the say, press and save checks shared with the page.
+  host sites; the approve page on the site of the person's session, the
+  host site's `/cli/approve` (the factory's own `/host/cli/approve` was
+  retired by #816); the say, press and save checks shared with the page.

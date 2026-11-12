@@ -88,7 +88,7 @@ fn setup(mcp_url: &str) -> Setup {
             "\n[workshop]\nlisten = \"127.0.0.1:{port}\"\nfactories = [\"acme-web\"]\n\
              app_id = 123456\ninstallation = 7890123\nlogin = \"acme-millwright[bot]\"\n\
              model = \"qwen3.8-flash-next\"\npool = \"main\"\n\
-             url = \"http://industry.example.org\"\n"
+             url = \"http://industry.tehas\"\nhost_label = \"-host\"\n"
         ),
     );
     let factory = repo.join("factories/acme-web");
@@ -215,7 +215,7 @@ impl Setup {
     async fn ask(&self, method: &str, path: &str, body: Option<Value>) -> (u16, String) {
         let cookie = self.cookie.lock().unwrap().clone();
         let (status, _, body) = self
-            .request(method, "chat.example.org", path, cookie.as_deref(), body)
+            .request(method, "chat.tehas", path, cookie.as_deref(), body)
             .await;
         (status, body)
     }
@@ -259,7 +259,7 @@ impl Setup {
     /// and the session cookie workshop sets. Returns the status and the
     /// cookie as a browser would send it back.
     async fn sign_in(&self, code: &str) -> (u16, Option<String>) {
-        self.sign_in_on("chat.example.org", code).await
+        self.sign_in_on("chat.tehas", code).await
     }
 
     /// The same on `host`.
@@ -480,35 +480,28 @@ async fn serves_a_factory_end_to_end() {
     assert_eq!(
         serde_json::from_str::<Value>(&body).unwrap(),
         json!([{"name": "acme-web", "waiting": false, "repo": "acme/acme-web",
-                "origin": "http://acme-web.example.org"}])
+                "origin": "http://acme-web.tehas"}])
     );
 
     // The factory's own site answers the host bridge, with its ticket pages.
     let (status, headers, body) = s
-        .request(
-            "GET",
-            "acme-web.example.org",
-            "/host/bridge.json",
-            None,
-            None,
-        )
+        .request("GET", "acme-web.tehas", "/host/bridge.json", None, None)
         .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(headers["cache-control"], "no-store");
     let bridge: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(bridge["ticketLink"], "/host/ticket/{n}", "{body}");
-    // Its page hands off to the landing site, as the chat's does.
+    // The dashboard's ticket link goes on to the host site, which holds the
+    // page and its session; the factory's own site sets no cookie.
     let (status, headers, _) = s
-        .request("GET", "acme-web.example.org", "/host/ticket/9", None, None)
+        .request("GET", "acme-web.tehas", "/host/ticket/9", None, None)
         .await;
     assert_eq!(status, 303);
-    assert!(
-        headers["location"]
-            .to_str()
-            .unwrap()
-            .starts_with("http://industry.example.org/auth/pass?state="),
+    assert_eq!(
+        headers["location"], "http://acme-web-host.tehas/ticket/9",
         "{headers:?}"
     );
+    assert!(headers.get("set-cookie").is_none(), "{headers:?}");
 
     // The queue is read from GitHub, and the rule marks #9.
     let mut q = Value::Null;
@@ -636,8 +629,8 @@ async fn without_a_sign_in_pages_are_the_signin_page_and_data_is_401() {
     let _child = s.command(&secrets, &gh.url).spawn().unwrap();
     s.up().await;
     for (host, path) in [
-        ("industry.example.org", "/"),
-        ("industry.example.org", "/factory/acme-web"),
+        ("industry.tehas", "/"),
+        ("industry.tehas", "/factory/acme-web"),
     ] {
         let (status, _, body) = s.request("GET", host, path, None, None).await;
         assert_eq!(status, 200, "{host}{path}");
@@ -645,26 +638,26 @@ async fn without_a_sign_in_pages_are_the_signin_page_and_data_is_401() {
         assert!(body.contains("href=\"/auth/signin?back="), "{host}{path}");
     }
     // The chat's pages ask the landing site, where a person signs in.
-    let (status, headers, _) = s.request("GET", "chat.example.org", "/", None, None).await;
+    let (status, headers, _) = s.request("GET", "chat.tehas", "/", None, None).await;
     assert_eq!(status, 303);
     let to = headers["location"].to_str().unwrap();
     assert!(
-        to.starts_with("http://industry.example.org/auth/pass?state="),
+        to.starts_with("http://industry.tehas/auth/pass?state="),
         "{to}"
     );
     for (host, path) in [
-        ("industry.example.org", "/usage.json"),
-        ("industry.example.org", "/live"),
-        ("chat.example.org", "/api/factories"),
-        ("chat.example.org", "/api/acme-web/queue"),
-        ("chat.example.org", "/api/acme-web/lines?after=0"),
+        ("industry.tehas", "/usage.json"),
+        ("industry.tehas", "/live"),
+        ("chat.tehas", "/api/factories"),
+        ("chat.tehas", "/api/acme-web/queue"),
+        ("chat.tehas", "/api/acme-web/lines?after=0"),
     ] {
         let (status, _, _) = s.request("GET", host, path, None, None).await;
         assert_eq!(status, 401, "{host}{path}");
     }
     // The assets the sign-in page needs are served to anyone.
     let (status, _, _) = s
-        .request("GET", "industry.example.org", "/favicon.svg", None, None)
+        .request("GET", "industry.tehas", "/favicon.svg", None, None)
         .await;
     assert_eq!(status, 200);
     // Signed in, the same page is the page.
@@ -684,7 +677,7 @@ async fn a_sign_in_with_a_bad_state_or_code_opens_no_session() {
     let (status, headers, _) = s
         .request(
             "GET",
-            "industry.example.org",
+            "industry.tehas",
             &format!("/auth/callback?code=good&state={}", "0".repeat(64)),
             None,
             None,
@@ -706,7 +699,7 @@ async fn a_state_is_used_once_and_only_by_the_browser_that_started_it() {
     let secrets = s.secrets();
     let _child = s.command(&secrets, &gh.url).spawn().unwrap();
     s.up().await;
-    let host = "chat.example.org";
+    let host = "chat.tehas";
     // Someone else's callback, handed to a person: no nonce, no session.
     let (state, _) = s.start_sign_in(host).await;
     let path = format!("/auth/callback?code=good&state={state}");
@@ -719,7 +712,7 @@ async fn a_state_is_used_once_and_only_by_the_browser_that_started_it() {
     let (again, _, _) = s.request("GET", host, &path, Some(&nonce), None).await;
     assert_eq!((first, again), (303, 400));
     // A state started on one site is not taken on the other.
-    let (state, nonce) = s.start_sign_in("industry.example.org").await;
+    let (state, nonce) = s.start_sign_in("industry.tehas").await;
     let path = format!("/auth/callback?code=good&state={state}");
     let (status, _, _) = s.request("GET", host, &path, Some(&nonce), None).await;
     assert_eq!(status, 400);
@@ -735,16 +728,14 @@ async fn signout_forgets_the_session_from_the_site_only() {
     let _child = s.command(&secrets, &gh.url).spawn().unwrap();
     s.up().await;
     let cookie = s.cookie.lock().unwrap().clone().unwrap();
-    let host = "chat.example.org";
+    let host = "chat.tehas";
     let (status, _) = s.signout(host, &cookie, Some("http://evil.example")).await;
     assert_eq!(status, 403);
     let (status, _, _) = s
         .request("GET", host, "/api/factories", Some(&cookie), None)
         .await;
     assert_eq!(status, 200, "a sign-out from another site changed nothing");
-    let (status, set) = s
-        .signout(host, &cookie, Some("http://chat.example.org"))
-        .await;
+    let (status, set) = s.signout(host, &cookie, Some("http://chat.tehas")).await;
     assert_eq!(status, 303);
     assert!(set.contains("Max-Age=0"), "{set}");
     let (status, _, _) = s
@@ -793,7 +784,10 @@ async fn without_the_sign_in_s_secrets_or_url_is_78_before_pi_starts() {
     let toml = std::fs::read_to_string(s.repo.join("industry.toml")).unwrap();
     std::fs::write(
         s.repo.join("industry.toml"),
-        toml.replace("url = \"http://industry.example.org\"\n", ""),
+        toml.replace(
+            "url = \"http://industry.tehas\"\nhost_label = \"-host\"\n",
+            "",
+        ),
     )
     .unwrap();
     let out = s
@@ -824,13 +818,7 @@ async fn signin_location(names: [&str; 2]) -> (String, String) {
     let mut child = s.command(&secrets, &gh.url).spawn().unwrap();
     s.up().await;
     let (status, headers, _) = s
-        .request(
-            "GET",
-            "industry.example.org",
-            "/auth/signin?back=%2F",
-            None,
-            None,
-        )
+        .request("GET", "industry.tehas", "/auth/signin?back=%2F", None, None)
         .await;
     assert_eq!(status, 303);
     let to = headers["location"].to_str().unwrap().to_owned();
@@ -875,7 +863,7 @@ async fn a_wizard_without_its_key_is_78_before_pi_starts() {
     let secrets = s.secrets();
     append(
         &s.repo.join("industry.toml"),
-        "\n[wizard]\nlisten = \"127.0.0.1:8492\"\nurl = \"http://wizard.example.org\"\n\
+        "\n[wizard]\nlisten = \"127.0.0.1:8492\"\nurl = \"http://wizard.tehas\"\n\
          model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
     );
     let out = s
@@ -926,12 +914,12 @@ async fn one_sign_in_on_the_landing_site_signs_in_the_chat() {
     let secrets = s.secrets();
     let _child = s.command(&secrets, &gh.url).spawn().unwrap();
     s.up().await;
-    let (_, landing) = s.sign_in_on("industry.example.org", "good").await;
+    let (_, landing) = s.sign_in_on("industry.tehas", "good").await;
     let landing = landing.unwrap();
 
     // The chat, without a session: to the landing site, with a nonce here.
     let (status, headers, _) = s
-        .request("GET", "chat.example.org", "/acme-web", None, None)
+        .request("GET", "chat.tehas", "/acme-web", None, None)
         .await;
     assert_eq!(status, 303);
     let (to, cookies) = sent(&headers);
@@ -940,80 +928,57 @@ async fn one_sign_in_on_the_landing_site_signs_in_the_chat() {
 
     // The landing site knows the person, and hands back a code.
     let (status, headers, _) = s
-        .request("GET", "industry.example.org", &pass, Some(&landing), None)
+        .request("GET", "industry.tehas", &pass, Some(&landing), None)
         .await;
     assert_eq!(status, 303);
     let (to, _) = sent(&headers);
-    assert!(
-        to.starts_with("http://chat.example.org/auth/take?code="),
-        "{to}"
-    );
+    assert!(to.starts_with("http://chat.tehas/auth/take?code="), "{to}");
     let take = path_of(&to);
     // The state is used up.
     let (status, _, _) = s
-        .request("GET", "industry.example.org", &pass, Some(&landing), None)
+        .request("GET", "industry.tehas", &pass, Some(&landing), None)
         .await;
     assert_eq!(status, 400);
 
     // Another browser cannot take the code; and a failed try spends it.
-    let (status, headers, _) = s
-        .request("GET", "chat.example.org", &take, None, None)
-        .await;
+    let (status, headers, _) = s.request("GET", "chat.tehas", &take, None, None).await;
     assert_eq!(status, 400);
     assert!(headers.get("set-cookie").is_none());
     let (status, _, _) = s
-        .request("GET", "chat.example.org", &take, Some(&nonce), None)
+        .request("GET", "chat.tehas", &take, Some(&nonce), None)
         .await;
     assert_eq!(status, 400, "a code is good for one try");
 
     // Again, and this time the browser that asked takes it.
     let (_, headers, _) = s
-        .request("GET", "chat.example.org", "/acme-web", None, None)
+        .request("GET", "chat.tehas", "/acme-web", None, None)
         .await;
     let (to, cookies) = sent(&headers);
     let nonce = cookie_named(&cookies, "industry_signin");
     let (_, headers, _) = s
-        .request(
-            "GET",
-            "industry.example.org",
-            &path_of(&to),
-            Some(&landing),
-            None,
-        )
+        .request("GET", "industry.tehas", &path_of(&to), Some(&landing), None)
         .await;
     let (to, _) = sent(&headers);
     let (status, headers, _) = s
-        .request("GET", "chat.example.org", &path_of(&to), Some(&nonce), None)
+        .request("GET", "chat.tehas", &path_of(&to), Some(&nonce), None)
         .await;
     assert_eq!(status, 303);
     let (to, cookies) = sent(&headers);
-    assert_eq!(to, "http://chat.example.org/acme-web");
+    assert_eq!(to, "http://chat.tehas/acme-web");
     let chat = cookie_named(&cookies, "industry_session");
     assert_ne!(chat, landing, "each site holds a cookie of its own");
     let (status, _, _) = s
-        .request(
-            "GET",
-            "chat.example.org",
-            "/api/factories",
-            Some(&chat),
-            None,
-        )
+        .request("GET", "chat.tehas", "/api/factories", Some(&chat), None)
         .await;
     assert_eq!(status, 200);
 
     // Signing out on the chat signs out on the landing site too.
     let (status, _) = s
-        .signout("chat.example.org", &chat, Some("http://chat.example.org"))
+        .signout("chat.tehas", &chat, Some("http://chat.tehas"))
         .await;
     assert_eq!(status, 303);
     let (status, _, _) = s
-        .request(
-            "GET",
-            "industry.example.org",
-            "/usage.json",
-            Some(&landing),
-            None,
-        )
+        .request("GET", "industry.tehas", "/usage.json", Some(&landing), None)
         .await;
     assert_eq!(status, 401);
 }
@@ -1027,15 +992,13 @@ async fn a_hand_off_waits_for_the_sign_in_and_takes_only_the_chat_s_states() {
     let secrets = s.secrets();
     let _child = s.command(&secrets, &gh.url).spawn().unwrap();
     s.up().await;
-    let (_, headers, _) = s.request("GET", "chat.example.org", "/", None, None).await;
+    let (_, headers, _) = s.request("GET", "chat.tehas", "/", None, None).await;
     let (to, _) = sent(&headers);
     let pass = path_of(&to);
     let state = pass.split("state=").nth(1).unwrap().to_owned();
     // Not signed in on the landing site: its sign-in page, which comes back
     // to the hand-off.
-    let (status, _, body) = s
-        .request("GET", "industry.example.org", &pass, None, None)
-        .await;
+    let (status, _, body) = s.request("GET", "industry.tehas", &pass, None, None).await;
     assert_eq!(status, 200);
     assert!(
         body.contains(&format!(
@@ -1044,47 +1007,27 @@ async fn a_hand_off_waits_for_the_sign_in_and_takes_only_the_chat_s_states() {
         "{body}"
     );
     // The state waited for the sign-in.
-    let (_, landing) = s.sign_in_on("industry.example.org", "good").await;
+    let (_, landing) = s.sign_in_on("industry.tehas", "good").await;
     let (status, _, _) = s
-        .request(
-            "GET",
-            "industry.example.org",
-            &pass,
-            landing.as_deref(),
-            None,
-        )
+        .request("GET", "industry.tehas", &pass, landing.as_deref(), None)
         .await;
     assert_eq!(status, 303);
     // A state of the landing site's own sign-in, or none, hands nothing over.
-    let (own, _) = s.start_sign_in("industry.example.org").await;
+    let (own, _) = s.start_sign_in("industry.tehas").await;
     for path in [format!("/auth/pass?state={own}"), "/auth/pass".to_owned()] {
         let (status, _, _) = s
-            .request(
-                "GET",
-                "industry.example.org",
-                &path,
-                landing.as_deref(),
-                None,
-            )
+            .request("GET", "industry.tehas", &path, landing.as_deref(), None)
             .await;
         assert_eq!(status, 400, "{path}");
     }
     // The hand-off's two ends live on their own sites only.
-    let (status, _, _) = s
-        .request("GET", "chat.example.org", &pass, None, None)
-        .await;
+    let (status, _, _) = s.request("GET", "chat.tehas", &pass, None, None).await;
     assert_eq!(
         status, 303,
         "the chat has no /auth/pass; it asks the landing site"
     );
     let (status, _, body) = s
-        .request(
-            "GET",
-            "industry.example.org",
-            "/auth/take?code=x",
-            None,
-            None,
-        )
+        .request("GET", "industry.tehas", "/auth/take?code=x", None, None)
         .await;
     assert_eq!(status, 200, "{body}");
     assert!(body.contains("Sign in with GitHub"));

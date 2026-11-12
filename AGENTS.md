@@ -84,10 +84,6 @@ never name it or quote its runs in a public repository.
   the tag. Never edit that folder by hand. The tests read the samples there,
   so they stay the check of the same seam on every pull request here, and
   the gate fails when a vendored file differs from its manifest.
-- The panel, history and freeze examples under
-  `crates/factory-api/tests/fixtures/tehas/` have no tehas sample yet. Keep
-  `SOURCE` naming the tehas tag or commit they were copied from, and move
-  each to the pull step when tehas ships its sample.
 
 ## Style
 
@@ -107,6 +103,11 @@ Rust, and when you touch one that holds logic, consider moving it into Rust.
 `scripts/verify.sh` must pass before a pull request is opened: the format,
 clippy with every warning an error, and every test. Only the owner changes
 the gate. A change that needs it changed says so and leaves it to them.
+
+A pull request that deletes a name (a setting, a route, a function, a label)
+adds it to `retired.names`, and `crates/xtask/tests/retired.rs` fails when it
+comes back anywhere but tests and docs. The list's header names the files it
+reads.
 
 The time budget: no single test file runs over 60 s, and the whole gate
 takes 210 s or less with a warm build cache on a 16-core machine (202 s when

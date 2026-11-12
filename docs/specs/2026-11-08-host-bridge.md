@@ -89,14 +89,18 @@ route: it has no ticket pages.
 | Path | What |
 | --- | --- |
 | `GET /host/bridge.json` | The bridge's answer (below) |
-| `GET /host/ticket/<n>` | The ticket page, as on the chat site, with its assets under `/host/` |
-| `/host/api/ticket/<n>`, `/host/api/ticket/<n>/<rest>` | The ticket page's JSON, events and presses, the same handlers as `/api/<f>/ticket/<n>/...` on the chat site, with `f` from the site |
-| `GET /host/auth/take`, `POST /host/auth/signout` | The hand-off and sign out, below |
+| `GET /host/ticket/<n>` | A 303 to the host site's `/ticket/<n>` (section 5b) |
+| `/host/cli/...` | A terminal's sign-in and chat, with a bearer token (spec `2026-11-11-terminal-chat.md`) |
 
-The ticket page's script takes its API base from the page, so the same
-`ticket.js` serves both sites. Its "Open on GitHub" link stays.
+No route there reads or sets a cookie (#816). The ticket page's script takes
+its API base from the page, so the same `ticket.js` serves the chat site and
+the host site. Its "Open on GitHub" link stays.
 
-### 3. Sign-in on a factory site (`crates/workshop/src/auth.rs`)
+### 3. Sign-in on a factory site (retired)
+
+Retired by tehas-industry#816: a factory site holds no session, and the
+routes below are gone. The ticket page and its session are on the host site
+(section 5b). Kept as the record of what was built first.
 
 A factory site gets a cookie of its own, as the chat site does, and the same
 hand-off fills it: the factory site sends the browser to the landing site's
@@ -222,7 +226,9 @@ a site of their own.
 **The setting.** `[workshop] host_label`, for example `"-host"`, names each
 factory's host site: `<factory><host_label>.<suffix>`, the suffix as
 `[workshop] url` names it. The name was not chosen when this was built, so it
-is a setting, and unset everything stays as sections 2 and 3 say. The label
+is a setting. Since #816 it is needed whenever `[workshop] url` is set, as a
+factory site no longer holds a session; the settings refuse its absence and
+`industry upgrade` stops at its settings check with nothing changed. The label
 starts with `-` and is one DNS label with the factory's name, so the host
 site is a sibling of the factory's site and never a name under it. The
 settings refuse:
@@ -279,10 +285,11 @@ the factory's own front page.
 prefixed name alone, so a cookie without the prefix that another name set is
 nothing there. Over http a browser refuses the prefix, so the names stay
 `industry_session` and `industry_signin`, which only a suffix of one label
-keeps apart. The same hand-off as section 3 fills it, coming back to the host
-site's `/auth/take`.
+keeps apart. The landing site's hand-off fills it: the host site sends the
+browser to the landing site's `/auth/pass` with a state, and the landing
+site sends it back to the host site's `/auth/take` with a one-use code.
 
-**The factory site.** With the label, the factory site's `/host/` keeps:
+**The factory site.** The factory site's `/host/` keeps:
 
 - `GET /host/bridge.json`, served without a session. `tokens` is left out,
   since no session is read there; it comes back if tehas draws it from
@@ -300,9 +307,16 @@ change: the bridge's dnsmasq answers every name under the suffix. Setting the
 label: `industry workshop create` writes the names again and restarts the
 workshop, which reads the label when it starts.
 
-**Left for later.** Once a host runs with the label, the `/host` cookie and
-nonce variants and the hand-off to `/host/auth/take` can be deleted, and
-industry's own links can point straight at the host site.
+**Done in #816.** The `/host` cookie and nonce variants, the hand-off to
+`/host/auth/take`, the ticket page, its API and files under `/host/`, and
+the terminal's approve page there are deleted. Nothing refuses their names
+yet: the list of retired names comes with #1011, and #816 stays open until
+these go in it, with ref #816: `host_cookie`, `clear_host_cookie`,
+`host_nonce_cookie`, `clear_host_nonce`, `HOST_PATH`, `HOST_AUTH_PATH`,
+`/host/auth/`, `/host/api/`, `/host/cli/approve`, `Path=/host`,
+`TicketHome::Factory` and `host_asset`. Industry's own links still go
+through `/host/ticket/<n>` and its 303; pointing them straight at the host
+site is left for later.
 
 ### 6. Later: notices and ticket notes
 
@@ -350,7 +364,7 @@ and serving it would put ticket pages in front of the internet.
    (industry host and workshop). Tests: the Caddyfile, `site()`, the
    answer against tehas's samples.
 2. Sign-in on a factory site: the hand-off, cookies on `/host`, the origin
-   check. Tests as `auth.rs` and `ticket_page.rs` have.
+   check. Built, then retired by #816 for the host site (section 5b).
 3. The ticket page on a factory site: routes, assets, API base. Tests in
    `ticket_page.rs` for both sites.
 4. Industry's own links: the work in the worktree of the branch

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use common::Host;
 use industry::create::Runner;
-use industry::disk::{self, Act, Finding, Frozen, Fs, Hand, Move, Outcome, State, Steps};
+use industry::disk::{self, Act, Finding, Frozen, Fs, Hand, Move, Outcome, State, Steps, Via};
 use settings::{Disk, Settings};
 
 const SOURCE: &str = "/srv/pool";
@@ -124,6 +124,19 @@ fn host(total: u64, free: u64, held: u64) -> Host {
         h.answer(&tehas(f, "api --json"), 0, API_CLEAN);
     }
     h
+}
+
+/// Whether `factory` was asked anything of tehas but the read's `tehas api`
+/// and `tehas disk --cycles`.
+fn asked_more(h: &Host, factory: &str) -> bool {
+    let reads = [
+        tehas(factory, "api --json"),
+        tehas(factory, "disk --cycles --json"),
+    ];
+    h.calls
+        .borrow()
+        .iter()
+        .any(|c| c.starts_with(&tehas(factory, "")) && !reads.contains(c))
 }
 
 /// The factory's cleaner, as the guard runs it in `factory`'s machine.
@@ -475,6 +488,8 @@ fn nothing_is_acted_on() {
         "incus storage get default source",
         &format!("df -Pk -- {SOURCE}"),
         "incus query /1.0/instances/",
+        &tehas("acme-web", "api --json"),
+        &tehas("acme-docs", "api --json"),
         &docker("acme-web", "ps --size"),
         &docker("acme-web", "stats --no-stream"),
         &docker("acme-docs", "ps --size"),
@@ -703,12 +718,8 @@ fn the_prune_step_runs_each_factory_s_cleaner() {
     let acted: Vec<String> = h.calls.borrow()[before..].to_vec();
     assert_eq!(
         acted,
-        vec![
-            tehas("acme-docs", "api --json"),
-            cleaner("acme-docs"),
-            tehas("acme-web", "api --json"),
-            cleaner("acme-web"),
-        ]
+        vec![cleaner("acme-docs"), cleaner("acme-web")],
+        "the read's tehas api is the one the cleaner goes by"
     );
     for call in h.calls.borrow().iter() {
         let words: Vec<&str> = call.split_whitespace().collect();
@@ -1038,8 +1049,16 @@ fn tehas(factory: &str, args: &str) -> String {
     )
 }
 
-/// tehas's own example of the answer, from the factory API's samples.
-const FREEZE_SAMPLE: &str = include_str!("../../factory-api/tests/fixtures/tehas/freeze.json");
+/// tehas's own answer of a freeze that took, from the vendored samples. It is
+/// about #7; [`frozen`] puts it on another issue.
+const FREEZE_SAMPLE: &str = include_str!("../../../vendor/tehas/api/freeze.frozen.json");
+
+/// [`FREEZE_SAMPLE`] about `issue`.
+fn frozen(issue: u64) -> String {
+    let same = FREEZE_SAMPLE.replace("\"issue\": 7,", &format!("\"issue\": {issue},"));
+    assert_ne!(same, FREEZE_SAMPLE, "the sample is no longer about #7");
+    same
+}
 const THAWED: &str = r#"{"api": 1, "issue": 12, "running": true, "asked": false, "frozen": false}"#;
 const API_FREEZE: &str =
     r#"{"api": 1, "repo": "acme/web", "features": ["status", "limit", "freeze"]}"#;
@@ -1078,7 +1097,7 @@ fn cycles(h: &Host, percent: u64, gb: u64) {
     for f in ["acme-web", "acme-docs"] {
         h.answer(&tehas(f, "api --json"), 0, API_FREEZE);
     }
-    h.answer(&tehas("acme-web", "freeze 12 --json"), 0, FREEZE_SAMPLE);
+    h.answer(&tehas("acme-web", "freeze 12 --json"), 0, &frozen(12));
     h.answer(&tehas("acme-web", "thaw 12 --json"), 0, THAWED);
 }
 
@@ -1107,7 +1126,13 @@ fn no_stop_in(h: &Host) {
         if call.contains("/tehas/bin/tehas ") {
             let after = call.split("/tehas/bin/tehas ").nth(1).unwrap();
             assert!(
-                ["api --json", "freeze 12 --json", "thaw 12 --json"].contains(&after),
+                [
+                    "api --json",
+                    "disk --cycles --json",
+                    "freeze 12 --json",
+                    "thaw 12 --json"
+                ]
+                .contains(&after),
                 "{call}"
             );
         }
@@ -1265,7 +1290,7 @@ fn a_writer_that_is_no_cycle_freezes_nothing() {
         "{:#?}",
         f.lines
     );
-    assert!(!h.ran(&tehas("acme-web", "")));
+    assert!(!asked_more(&h, "acme-web"));
 }
 
 /// No writer known with the pause step on freezes nothing, and says so.
@@ -1282,7 +1307,7 @@ fn no_writer_freezes_nothing() {
         "{:#?}",
         f.lines
     );
-    assert!(!h.ran(&tehas("acme-web", "")));
+    assert!(!asked_more(&h, "acme-web"));
 }
 
 /// The guard thaws only what it froze: a cycle frozen by someone else, or
@@ -1294,8 +1319,8 @@ fn the_guard_thaws_only_what_it_froze() {
     cycles(&h, 80, 10);
     let (f, _) = turn(&h, &s, T, None);
     assert!(f.freezes.is_empty());
-    assert!(!h.ran(&tehas("acme-web", "")));
-    assert!(!h.ran(&tehas("acme-docs", "")));
+    assert!(!asked_more(&h, "acme-web"));
+    assert!(!asked_more(&h, "acme-docs"));
 
     // The pure decision, with acme-web's #12 frozen by the guard.
     let mine = Frozen {
@@ -1394,11 +1419,7 @@ fn only_an_asked_freeze_is_recorded() {
     }
 
     // An answer about another issue is not taken for this one.
-    h.answer(
-        &tehas("acme-web", "freeze 12 --json"),
-        0,
-        &FREEZE_SAMPLE.replace("12", "13"),
-    );
+    h.answer(&tehas("acme-web", "freeze 12 --json"), 0, &frozen(13));
     let (f, ok) = turn(&h, &s, T, None);
     assert!(!ok);
     assert!(f.frozen.is_empty());
@@ -1452,4 +1473,387 @@ fn an_older_finding_still_reads() {
     let back: Finding = serde_json::from_value(v).unwrap();
     assert!(back.frozen.is_empty());
     assert!(back.freezes.is_empty());
+}
+
+// The cycles path: a factory whose tehas lists `cycle-writes` is read with
+// `tehas disk --cycles --json`, and no Docker call is made inside it.
+
+/// A factory's `tehas api --json` with the cleaner, the freeze and
+/// `cycle-writes`.
+const API_CYCLES: &str = r#"{"api": 1, "repo": "acme/web", "features": ["status", "limit", "freeze", "clean", "cycle-writes"]}"#;
+
+/// tehas's own answer, from the vendored samples: #1872 wrote 1.2 GB, and
+/// the writable layer of #1873 could not be read.
+const DISK_CYCLES: &str = include_str!("../../../vendor/tehas/api/disk-cycles.sample.json");
+
+/// `tehas disk --cycles --json` in `factory`, as the guard asks it.
+fn disk_cycles(factory: &str) -> String {
+    tehas(factory, "disk --cycles --json")
+}
+
+/// One cycle in an answer: `(issue, writable, written, why)`.
+type Cycle<'a> = (u64, Option<u64>, Option<u64>, Option<&'a str>);
+
+/// One answer of `tehas disk --cycles --json` with these cycles.
+fn cycles_answer(list: &[Cycle]) -> String {
+    let list: Vec<serde_json::Value> = list
+        .iter()
+        .map(|(issue, size, written, why)| {
+            let mut c = serde_json::json!({
+                "issue": issue,
+                "container": format!("tehas-work-{issue}"),
+                "writableBytes": size,
+                "blockWrittenBytes": written,
+            });
+            if let Some(why) = why {
+                c["why"] = serde_json::json!(why);
+            }
+            c
+        })
+        .collect();
+    serde_json::json!({
+        "api": 1,
+        "generatedAt": "2026-11-12T09:14:07Z",
+        "filesystems": [],
+        "cycles": {"state": "read", "list": list},
+    })
+    .to_string()
+}
+
+/// [`at`], with acme-web on the cycles path answering `answer`. acme-docs
+/// stays on the Docker path.
+fn on_cycles(percent: u64, answer: &str) -> Host {
+    let h = at(percent);
+    h.answer(&tehas("acme-web", "api --json"), 0, API_CYCLES);
+    h.answer(&disk_cycles("acme-web"), 0, answer);
+    h
+}
+
+/// Both factories on the cycles path.
+fn all_on_cycles(percent: u64, web: &str, docs: &str) -> Host {
+    let h = on_cycles(percent, web);
+    h.answer(&tehas("acme-docs", "api --json"), 0, API_CYCLES);
+    h.answer(&disk_cycles("acme-docs"), 0, docs);
+    h
+}
+
+fn docker_calls_in(h: &Host, factory: &str) -> Vec<String> {
+    let prefix = format!("incus exec {factory} ");
+    h.calls
+        .borrow()
+        .iter()
+        .filter(|c| c.starts_with(&prefix) && c.split_whitespace().any(|w| w == "docker"))
+        .cloned()
+        .collect()
+}
+
+/// A factory with `cycle-writes` is read through the factory API: its
+/// cycles come from tehas's answer, issue and all, and no Docker command is
+/// sent into it. `--publish`, which writes, is never passed.
+#[test]
+fn a_cycle_writes_factory_is_read_through_tehas_disk() {
+    let h = all_on_cycles(50, DISK_CYCLES, &cycles_answer(&[]));
+    let f = disk::read(&h, &settings(), T, None);
+    assert_eq!(docker_calls_in(&h, "acme-web"), Vec::<String>::new());
+    assert_eq!(docker_calls_in(&h, "acme-docs"), Vec::<String>::new());
+    for call in h.calls.borrow().iter() {
+        assert!(!call.contains("--publish"), "{call}");
+    }
+    let web = f.factories.iter().find(|x| x.name == "acme-web").unwrap();
+    assert_eq!(web.via, Via::Cycles);
+    assert!(web.ps_read && web.stats_read);
+    let issues: Vec<Option<u64>> = web.containers.iter().map(|c| c.issue).collect();
+    assert_eq!(issues, [Some(1872), Some(1873)]);
+    assert_eq!(web.containers[0].size, Some(1_234_567_890));
+    assert_eq!(web.containers[0].written, Some(1_200_000_000));
+    let docs = f.factories.iter().find(|x| x.name == "acme-docs").unwrap();
+    assert!(docs.containers.is_empty() && docs.ps_read);
+    assert!(f.unread.is_empty(), "{:#?}", f.unread);
+}
+
+/// The read is bounded by its own constant, past what tehas gives its own
+/// calls, and it is the only bounded call of a read.
+#[test]
+fn the_cycles_read_has_its_own_bound() {
+    assert_eq!(disk::CYCLES_BOUND, Duration::from_secs(90));
+    let h = all_on_cycles(50, DISK_CYCLES, &cycles_answer(&[]));
+    disk::read(&h, &settings(), T, None);
+    let bounds = h.bounds.borrow();
+    assert_eq!(bounds.len(), 2, "{bounds:?}");
+    for (line, bound) in bounds.iter() {
+        assert!(line.ends_with("disk --cycles --json"), "{line}");
+        assert_eq!(*bound, disk::CYCLES_BOUND, "{line}");
+    }
+}
+
+/// Each factory takes its own path in one turn: acme-web through tehas,
+/// acme-docs, whose tehas has no `cycle-writes`, through Docker still.
+#[test]
+fn mixed_factories_each_take_their_own_path() {
+    let h = on_cycles(50, &cycles_answer(&[(12, Some(GIB), Some(3 * GIB), None)]));
+    let f = disk::read(&h, &settings(), T, None);
+    assert_eq!(docker_calls_in(&h, "acme-web"), Vec::<String>::new());
+    assert!(h.ran(&docker("acme-docs", "ps --size")));
+    assert!(h.ran(&docker("acme-docs", "stats --no-stream")));
+    assert!(!h.ran(&disk_cycles("acme-docs")));
+    let via: Vec<(&str, Via)> = f
+        .factories
+        .iter()
+        .map(|x| (x.name.as_str(), x.via))
+        .collect();
+    assert_eq!(via, [("acme-docs", Via::Docker), ("acme-web", Via::Cycles)]);
+    let w = f.writer.unwrap();
+    assert_eq!((w.container.as_str(), w.issue), ("tehas-work-12", Some(12)));
+}
+
+/// `tehas api` is asked once per factory in a turn: the read asks it, and
+/// the cleaner and the freeze go by that answer.
+#[test]
+fn tehas_api_is_asked_once_per_factory_per_turn() {
+    let h = all_on_cycles(
+        95,
+        &cycles_answer(&[(12, Some(GIB), Some(30 * GIB), None)]),
+        &cycles_answer(&[]),
+    );
+    h.answer(&tehas("acme-web", "freeze 12 --json"), 0, &frozen(12));
+    let s = settings();
+    let mut f = disk::read(&h, &s, T, None);
+    assert_eq!(f.steps, steps(On, On, On));
+    assert!(disk::act(&h, &s, &mut f), "{:#?}", f.lines);
+    assert!(disk::guard(&h, &s, &mut f), "{:#?}", f.lines);
+    assert_eq!(f.frozen.len(), 1, "{:#?}", f.lines);
+    for factory in ["acme-web", "acme-docs"] {
+        assert_eq!(h.count(&tehas(factory, "api --json")), 1, "{factory}");
+    }
+}
+
+/// A `tehas api` that cannot be read leaves the factory unread: no Docker
+/// call in its place, no writer, and the finding says so.
+#[test]
+fn an_unreadable_tehas_api_reads_nothing_more() {
+    let h = all_on_cycles(50, DISK_CYCLES, &cycles_answer(&[]));
+    h.answer(&tehas("acme-web", "api --json"), 1, "");
+    let f = disk::read(&h, &settings(), T, None);
+    assert_eq!(docker_calls_in(&h, "acme-web"), Vec::<String>::new());
+    assert!(!h.ran(&disk_cycles("acme-web")));
+    let web = f.factories.iter().find(|x| x.name == "acme-web").unwrap();
+    assert_eq!(web.via, Via::Api);
+    assert!(!web.ps_read && !web.stats_read && web.containers.is_empty());
+    assert_eq!(f.writer, None);
+    assert!(
+        said(
+            &f,
+            "who writes is unknown in acme-web: its tehas api could not be read"
+        ),
+        "{:#?}",
+        f.lines
+    );
+    assert!(!said(&f, "no container wrote"), "{:#?}", f.lines);
+    assert!(
+        f.unread
+            .iter()
+            .any(|u| u.starts_with("acme-web: tehas api --json")),
+        "{:#?}",
+        f.unread
+    );
+}
+
+/// tehas saying the cycles are unreadable gives no writer and no thaw, and
+/// is said, with no Docker call in its place. So is an answer that does not
+/// parse, and a read that fails.
+#[test]
+fn unreadable_cycles_give_no_writer() {
+    let unreadable = r#"{"api": 1, "generatedAt": "2026-11-12T09:14:07Z", "filesystems": [],
+        "cycles": {"state": "unreadable", "why": "docker ps: no answer in 10 s"}}"#;
+    let broken = &cycles_answer(&[(12, None, Some(GIB), None)]);
+    for (answer, status, line) in [
+        (
+            unreadable,
+            0,
+            "the cycles are unreadable: docker ps: no answer in 10 s",
+        ),
+        (broken.as_str(), 0, "a figure is null and says no why"),
+        ("", 1, "tehas disk --cycles --json: exit 1"),
+    ] {
+        let h = all_on_cycles(93, &cycles_answer(&[]), &cycles_answer(&[]));
+        h.answer(&disk_cycles("acme-web"), status, answer);
+        let mine = Frozen {
+            factory: "acme-web".to_owned(),
+            issue: 12,
+            container: "tehas-work-12".to_owned(),
+            at: T,
+        };
+        let mut last = disk::read(&at(93), &settings(), T - 60, None);
+        last.frozen = vec![mine];
+        let (f, _) = turn(&h, &settings(), T, Some(&last));
+        assert_eq!(docker_calls_in(&h, "acme-web"), Vec::<String>::new());
+        assert_eq!(f.writer, None, "{line}");
+        let web = f.factories.iter().find(|x| x.name == "acme-web").unwrap();
+        assert!(!web.ps_read && !web.stats_read, "{line}");
+        assert!(
+            said(
+                &f,
+                "who writes is unknown in acme-web: tehas disk --cycles could not be read"
+            ),
+            "{:#?}",
+            f.lines
+        );
+        assert!(
+            f.unread.iter().any(|u| u.contains(line)),
+            "{line}: {:#?}",
+            f.unread
+        );
+        assert!(!said(&f, "no container wrote"), "{:#?}", f.lines);
+        // Not read is not ended: what the guard froze stays frozen.
+        assert_eq!(frozen_issues(&f), [("acme-web".to_owned(), 12)], "{line}");
+        assert_eq!(h.count(&tehas("acme-web", "thaw")), 0, "{line}");
+    }
+}
+
+/// A cycle whose writes tehas could not read leaves its factory's top
+/// writer unknown: no writer is named there, the cycle and its reason are
+/// said, and the finding never says that nothing wrote.
+#[test]
+fn a_cycle_whose_writes_are_unknown_names_no_writer() {
+    let answer = cycles_answer(&[
+        (12, Some(GIB), Some(GIB), None),
+        (
+            13,
+            Some(GIB),
+            None,
+            Some("blockWrittenBytes: BlockIO was no figure"),
+        ),
+    ]);
+    let h = all_on_cycles(93, &answer, &cycles_answer(&[]));
+    let (f, _) = turn(&h, &settings(), T, None);
+    assert_eq!(f.writer, None);
+    assert!(f.frozen.is_empty());
+    assert!(
+        said(
+            &f,
+            "who writes is unknown in acme-web: what #13 (tehas-work-13) wrote could not be \
+             read: blockWrittenBytes: BlockIO was no figure"
+        ),
+        "{:#?}",
+        f.lines
+    );
+    assert!(!said(&f, "no container wrote"), "{:#?}", f.lines);
+    assert!(
+        said(&f, "nothing is frozen: no writer is known"),
+        "{:#?}",
+        f.lines
+    );
+    assert!(!asked_more(&h, "acme-web"));
+
+    // The other factory's writer is still named.
+    let h = all_on_cycles(
+        50,
+        &answer,
+        &cycles_answer(&[(7, Some(GIB), Some(GIB), None)]),
+    );
+    let f = disk::read(&h, &settings(), T, None);
+    let w = f.writer.unwrap();
+    assert_eq!((w.factory.as_str(), w.issue), ("acme-docs", Some(7)));
+}
+
+/// A writable layer tehas could not read shows as unknown, with its reason,
+/// and does not stop the writer being named.
+#[test]
+fn an_unknown_writable_layer_shows_as_unknown() {
+    let h = all_on_cycles(50, DISK_CYCLES, &cycles_answer(&[]));
+    let f = disk::read(&h, &settings(), T, None);
+    let web = f.factories.iter().find(|x| x.name == "acme-web").unwrap();
+    assert_eq!(web.containers[1].size, None);
+    assert!(
+        said(
+            &f,
+            "acme-web: the writable layer of #1873 (tehas-work-1873) is unknown: writableBytes: \
+             docker inspect --size gave no size"
+        ),
+        "{:#?}",
+        f.lines
+    );
+    let w = f.writer.unwrap();
+    assert_eq!(
+        (w.container.as_str(), w.issue),
+        ("tehas-work-1872", Some(1872))
+    );
+}
+
+/// The pause on the cycles path: the writer is frozen by the issue tehas
+/// gave, stays frozen while tehas lists its cycle, and is thawed once the
+/// cycle is gone from the list or the step is off.
+#[test]
+fn the_pause_works_off_the_issue_tehas_gives() {
+    let s = settings();
+    let writing = cycles_answer(&[(12, Some(GIB), Some(30 * GIB), None)]);
+    let h = all_on_cycles(93, &writing, &cycles_answer(&[]));
+    h.answer(&tehas("acme-web", "freeze 12 --json"), 0, &frozen(12));
+    h.answer(&tehas("acme-web", "thaw 12 --json"), 0, THAWED);
+    let (f, ok) = turn(&h, &s, T, None);
+    assert!(ok, "{:#?}", f.lines);
+    assert_eq!(frozen_issues(&f), [("acme-web".to_owned(), 12)]);
+    assert!(
+        said(&f, "acme-web: freeze #12 (tehas-work-12): done: frozen"),
+        "{:#?}",
+        f.lines
+    );
+
+    // Still listed, still over the line: kept, nothing more asked.
+    let (g, _) = turn(&h, &s, T + 60, Some(&f));
+    assert_eq!(frozen_issues(&g), [("acme-web".to_owned(), 12)]);
+    assert_eq!(h.count(&tehas("acme-web", "thaw")), 0);
+
+    // The cycle ended: tehas no longer lists it, so the freeze goes with it.
+    h.answer(&disk_cycles("acme-web"), 0, &cycles_answer(&[]));
+    let (e, ok) = turn(&h, &s, T + 120, Some(&g));
+    assert!(ok, "{:#?}", e.lines);
+    assert!(e.frozen.is_empty(), "{:#?}", e.lines);
+    assert!(
+        said(
+            &e,
+            "acme-web: thaw #12 (tehas-work-12): done: its cycle has ended"
+        ),
+        "{:#?}",
+        e.lines
+    );
+
+    // Off: thawed by the undo line.
+    let h = all_on_cycles(50, &writing, &cycles_answer(&[]));
+    h.answer(&tehas("acme-web", "thaw 12 --json"), 0, THAWED);
+    let (t, ok) = turn(&h, &s, T + 180, Some(&g));
+    assert!(ok, "{:#?}", t.lines);
+    assert!(t.frozen.is_empty());
+    assert!(
+        said(&t, "acme-web: thaw #12 (tehas-work-12): done: thawed"),
+        "{:#?}",
+        t.lines
+    );
+    no_stop_in(&h);
+    assert_eq!(docker_calls_in(&h, "acme-web"), Vec::<String>::new());
+    assert_eq!(docker_calls_in(&h, "acme-docs"), Vec::<String>::new());
+}
+
+/// A finding written on the cycles path reads back the same, with each
+/// container's issue and reason.
+#[test]
+fn a_cycles_finding_reads_back() {
+    let dir = testing::TestDir::new("industry-disk-cycles");
+    let f = disk::read(
+        &all_on_cycles(50, DISK_CYCLES, &cycles_answer(&[])),
+        &settings(),
+        T,
+        None,
+    );
+    disk::save(&dir, &f).unwrap();
+    let back = disk::load(&dir).unwrap().expect("written");
+    assert_eq!(back, f);
+    let web = back
+        .factories
+        .iter()
+        .find(|x| x.name == "acme-web")
+        .unwrap();
+    assert_eq!(web.via, Via::Cycles);
+    assert_eq!(web.containers[1].issue, Some(1873));
+    assert!(web.containers[1].why.is_some());
 }

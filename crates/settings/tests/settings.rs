@@ -2026,7 +2026,7 @@ fn workshop_url_is_kept_when_it_is_an_origin_on_the_industry_name() {
     rewrite_industry(
         &repo,
         "pass_minutes = 10\n",
-        "pass_minutes = 10\nurl = \"http://industry.tehas\"\n",
+        "pass_minutes = 10\nurl = \"http://industry.tehas\"\nhost_label = \"-host\"\n",
     );
     let chat = repo.load().unwrap().workshop.unwrap();
     assert_eq!(chat.url.as_deref(), Some("http://industry.tehas"));
@@ -2080,7 +2080,18 @@ fn host_label_repo(url: &str, label: &str) -> Repo {
 }
 
 #[test]
-fn workshop_host_label_is_unset_unless_given() {
+fn workshop_host_label_is_needed_with_url_and_factories() {
+    // A factory's own site holds no session (#816), so without a host site
+    // its ticket pages would have no home: the settings stop the command.
+    let repo = workshop_repo();
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\nurl = \"http://industry.tehas\"\n",
+    );
+    refused(&repo, "[workshop] host_label is needed");
+    refused(&repo, "sudo industry workshop create");
+    // Without a url there is no sign-in: no label is needed.
     let chat = workshop_repo().load().unwrap().workshop.unwrap();
     assert_eq!(chat.host_label, None);
     for url in [
@@ -3927,7 +3938,7 @@ fn the_endpoints_are_listed_only_with_a_url_and_a_person() {
     rewrite_industry(
         &repo,
         "model = \"qwen3.8-flash-next\"\n",
-        "model = \"qwen3.8-flash-next\"\nurl = \"http://industry.tehas\"\n",
+        "model = \"qwen3.8-flash-next\"\nurl = \"http://industry.tehas\"\nhost_label = \"-host\"\n",
     );
     let e = settings::endpoints(&repo.load().unwrap());
     assert_eq!(e.len(), 2, "each pool with a server: {e:?}");

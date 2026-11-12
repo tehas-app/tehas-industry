@@ -1773,6 +1773,10 @@ fn held_back_says_why_a_held_issue_does_not_start() {
             State::Unnamed(Unnamed::InBody),
             "tehas holds it, but its blocker marker is in the body; tehas reads markers in comments only",
         ),
+        (
+            State::Unnamed(Unnamed::Linked),
+            "tehas holds it on a blocked-by link the queue cannot name: one to an issue in another repository, or one it could not read",
+        ),
         (State::Waits(vec![2]), "it waits on #2"),
         (State::Waits(vec![2, 3, 5]), "it waits on #2, #3 and #5"),
         (State::Waits(vec![]), "it waits on other issues"),
@@ -1786,7 +1790,12 @@ fn held_back_says_why_a_held_issue_does_not_start() {
 #[test]
 fn the_page_holds_the_queues_words_for_each_reason() {
     let js = include_str!("../assets/chat.js");
-    for why in [Unnamed::NoMarker, Unnamed::Edited, Unnamed::InBody] {
+    for why in [
+        Unnamed::NoMarker,
+        Unnamed::Edited,
+        Unnamed::InBody,
+        Unnamed::Linked,
+    ] {
         let said = queue::held_back(&Pin::Issue(7), &alone(7, State::Unnamed(why))).unwrap();
         let line = format!("{why:?}: {},", serde_json::to_string(&said).unwrap());
         assert!(js.contains(&line), "chat.js lacks {line}");

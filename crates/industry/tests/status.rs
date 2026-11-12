@@ -419,3 +419,27 @@ fn the_scores_command_prints_each_week_of_a_rubric() {
     assert_eq!(code, 0);
     assert_eq!(out, "no scores yet\n");
 }
+
+#[test]
+fn the_status_gives_each_factory_s_last_findings_pass() {
+    let d = dir();
+    engineer_store(d.path());
+    let mut s = engineer::store::Store::open(&d.path().join(engineer::STORE)).unwrap();
+    let held = engineer::findings::Done {
+        held: Some("the factory's limit allows planning, so its own loop may run".to_owned()),
+        ..engineer::findings::Done::default()
+    };
+    s.record_findings("tehas", &held, None, 1_793_577_600)
+        .unwrap();
+    drop(s);
+    let (code, out, err) = status_with(r#"["engineer"]"#, &d);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.contains(
+            "findings: tehas held at 2026-11-02T00:00:00Z: the factory's limit allows planning"
+        ),
+        "{out}"
+    );
+    let (_, out, _) = status_with(r#"["workshop"]"#, &d);
+    assert!(out.contains("findings: not set up"), "{out}");
+}
