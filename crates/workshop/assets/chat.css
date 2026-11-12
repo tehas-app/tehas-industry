@@ -451,3 +451,6 @@ a.ach-issue:hover { text-decoration: underline; text-underline-offset: 2px; }
 .ms-list .btns { display: inline-flex; margin: 0 0 0 8px; vertical-align: middle; }
 .ms-progress { display: flex; align-items: center; gap: 10px; font-size: max(var(--type-small), 12px); color: var(--text-quiet); }
 .ms-progress progress { flex: 1; min-width: 0; accent-color: var(--good); }
+.ms-target { margin: 0 0 16px; color: var(--text-quiet); }
+.ms-later + .ms-later { margin-top: 18px; padding-top: 14px; border-top: var(--edge) solid var(--line); }
+.ms-pick { font: inherit; max-width: 14em; margin-right: 6px; }
