@@ -159,8 +159,11 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   as does usage --json <project> when it cannot read the totals
   disk guard      read the disk that holds the Incus storage pool ([disk]
                   pool, by incus storage get <pool> source and df of it),
-                  each factory's share of it, and in each factory's machine,
-                  as its user, docker ps --size and docker stats. Then
+                  each factory's share of it, and what each running cycle
+                  writes: tehas disk --cycles --json as the factory's user
+                  when its tehas api lists cycle-writes, else docker ps
+                  --size and docker stats in its machine (tehas before
+                  v0.28.0). Then
                   say which of the three steps (prune, hold,
                   pause) each line of [disk] calls for, with the last
                   finding's for the undo lines, and write the finding to
