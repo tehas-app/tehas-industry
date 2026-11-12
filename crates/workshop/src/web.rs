@@ -1647,6 +1647,12 @@ impl App {
         lock(&self.achievements).history_failed(factory, why, at);
     }
 
+    /// The history reads are off: industry.toml has no `[archive]`, so the
+    /// gate would refuse each one. The panel says history is not set up.
+    pub fn history_off(&self) {
+        lock(&self.achievements).history_off = true;
+    }
+
     /// What the page keeps of `factory`'s achievements: its closed issues and
     /// history lines, each with its own failure, and when they were read.
     /// None before the factory's first pass. This is the surface the page

@@ -1494,36 +1494,74 @@ fn obsolete_line(name: &str) -> String {
     format!("{name} is no longer used: industry acts as the app in [github]")
 }
 
+/// The warning for a secret that is no longer used, with how to take it out.
+pub fn obsolete_secret_line(name: &str) -> String {
+    format!(
+        "{}; remove it with industry secrets unset {name}",
+        obsolete_line(name)
+    )
+}
+
+/// The warning for an old secret read in place of `new`, which is not set:
+/// taking the old one out first would leave nothing to read.
+pub fn standing_in_line(old: &str, new: &str) -> String {
+    format!(
+        "{}; read as {new} until {new} is set, then remove it with industry secrets unset {old}",
+        obsolete_line(old)
+    )
+}
+
+/// The new name an old secret stands in for while that name is not set, if
+/// it stands in for one: the workshop's app key and client, and each
+/// `INDUSTRY_FOREMAN_*` name for its `INDUSTRY_WORKSHOP_*` one.
+fn stands_in_for(old: &str) -> Option<String> {
+    match old {
+        WORKSHOP_APP_KEY => Some(GITHUB_APP_KEY.to_owned()),
+        WORKSHOP_CLIENT_ID => Some(GITHUB_CLIENT_ID.to_owned()),
+        WORKSHOP_CLIENT_SECRET => Some(GITHUB_CLIENT_SECRET.to_owned()),
+        _ => old
+            .strip_prefix(OLD_SECRET_PREFIX)
+            .filter(|rest| !rest.is_empty())
+            .map(|rest| format!("{WORKSHOP_SECRET_PREFIX}{rest}")),
+    }
+}
+
 /// The warnings about what is no longer used: `s`'s own settings, and the
 /// names `secrets` (industry's shared layer as text) still holds, one line per
 /// name however often it is set. `INDUSTRY_GITHUB_APP_ID` is used while
 /// `[github]` is missing, where `industry github setup` keeps the ID until
 /// the settings have it: its line says what to add.
 pub fn obsolete(s: &Settings, secrets: &str) -> Vec<String> {
-    let mut names = s.obsolete.clone();
     let set = assignments(secrets);
+    let is_set = |n: &str| set.iter().any(|(name, _)| name == n);
+    let mut seen = BTreeSet::new();
+    let mut out: Vec<String> = s
+        .obsolete
+        .iter()
+        .filter(|n| seen.insert((*n).clone()))
+        .map(|n| obsolete_line(n))
+        .collect();
     for (name, _) in &set {
         let old = OBSOLETE_SECRETS.contains(&name.as_str()) || name.starts_with(OLD_SECRET_PREFIX);
-        if old {
-            names.push(name.clone());
+        if !old || !seen.insert(name.clone()) {
+            continue;
         }
-    }
-    let mut seen = BTreeSet::new();
-    names
-        .into_iter()
-        .filter(|n| seen.insert(n.clone()))
-        .map(|n| match (n.as_str(), s.github) {
-            ("INDUSTRY_GITHUB_APP_ID", None) => {
-                let id = envfile::value_of(secrets, &n).unwrap_or_default();
+        out.push(match (name.as_str(), s.github) {
+            (GITHUB_APP_ID, None) => {
+                let id = envfile::value_of(secrets, name).unwrap_or_default();
                 format!(
                     "INDUSTRY_GITHUB_APP_ID stands in until industry.toml has [github] app_id: \
                      add [github] app_id = {} in a pull request",
                     id.trim()
                 )
             }
-            _ => obsolete_line(&n),
-        })
-        .collect()
+            _ => match stands_in_for(name) {
+                Some(new) if !is_set(&new) => standing_in_line(name, &new),
+                _ => obsolete_secret_line(name),
+            },
+        });
+    }
+    out
 }
 
 /// What `secrets` holds that industry refuses: a token of a person or of a
@@ -1581,10 +1619,7 @@ pub fn app_id_in(
 pub fn app_key_file(secrets: &Path, warn: impl FnOnce(&str)) -> &'static str {
     let here = |n: &str| std::fs::symlink_metadata(secrets.join(n)).is_ok();
     if !here(GITHUB_APP_KEY) && here(WORKSHOP_APP_KEY) {
-        warn(&format!(
-            "{} is no longer used: industry acts as the app in [github]; read as {}",
-            WORKSHOP_APP_KEY, GITHUB_APP_KEY
-        ));
+        warn(&standing_in_line(WORKSHOP_APP_KEY, GITHUB_APP_KEY));
         return WORKSHOP_APP_KEY;
     }
     GITHUB_APP_KEY

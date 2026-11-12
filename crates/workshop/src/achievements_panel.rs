@@ -188,7 +188,7 @@ fn one(
         "<div class=\"ach-tab\" data-tab=\"{}\">{}{}{}</div>\n",
         escape(&tab.key),
         heading(&tab.name, tabs),
-        head_line(head, &tab.name),
+        head_line(head, &tab.name, kept.history_off),
         groups(&epics, &tickets, kept, &tab.key, now, links),
     )
 }
@@ -204,13 +204,19 @@ fn heading(name: &str, tabs: bool) -> String {
 
 /// The head line of a tab: epics, tickets, active hours, tokens of the 7 days
 /// and the share of cycles that went through. A factory with no history says so
-/// in place of hours and success.
-fn head_line(head: Option<&Head>, name: &str) -> String {
+/// in place of hours and success. With `history_off` (no `[archive]`) the
+/// history is never read, and the line says it is not set up.
+fn head_line(head: Option<&Head>, name: &str, history_off: bool) -> String {
     let who = escape(name);
     let Some(head) = head else {
+        let read = if history_off {
+            "its closed issues are"
+        } else {
+            "its closed issues and its history are"
+        };
         return format!(
-            "<p class=\"ach-head\">{who} has not been read yet: its closed issues and its \
-             history are read every 10 minutes.</p>\n",
+            "<p class=\"ach-head\">{who} has not been read yet: {read} read every 10 \
+             minutes.</p>\n",
         );
     };
     let mut said = format!(
@@ -228,6 +234,12 @@ fn head_line(head: Option<&Head>, name: &str) -> String {
     // is not a factory that did nothing: the hours, the throughput and the
     // success are not known, and are not 0.
     let Some(h) = head.hours else {
+        if history_off {
+            return format!(
+                "<p class=\"ach-head\">{said}. History is not set up: industry.toml has no \
+                 [archive], so {who}'s hours, throughput and success are not shown.</p>\n",
+            );
+        }
         return format!(
             "<p class=\"ach-head\">{said}. {who} has no history, so its hours, its \
              throughput and its success are not known, and are not 0.</p>\n",

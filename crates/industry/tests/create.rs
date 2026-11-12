@@ -2154,7 +2154,11 @@ fn the_old_workshop_key_name_still_gives_the_key_and_is_warned_of_once() {
     );
     let fake = fresh_release_machine();
     let said = run_create(&fake, &d, &d.release()).unwrap();
-    let line = "INDUSTRY_WORKSHOP_APP_KEY is no longer used: industry acts as the app in [github]";
+    // It stands in for INDUSTRY_GITHUB_APP_KEY, which is not set: the line
+    // says to set that first.
+    let line = "INDUSTRY_WORKSHOP_APP_KEY is no longer used: industry acts as the app in [github]; \
+                read as INDUSTRY_GITHUB_APP_KEY until INDUSTRY_GITHUB_APP_KEY is set, then remove \
+                it with industry secrets unset INDUSTRY_WORKSHOP_APP_KEY";
     assert_eq!(said.iter().filter(|l| *l == line).count(), 1, "{said:#?}");
     assert_eq!(said.first().map(String::as_str), Some(line), "at the start");
 }

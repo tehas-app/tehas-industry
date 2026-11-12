@@ -186,6 +186,7 @@ nothing else on the host reads them in plain text.
 ```
 sudo industry secrets set INDUSTRY_GITHUB_CLIENT_SECRET < secret-file
 sudo industry secrets set ANOTHER_NAME --factory acme-web < value-file
+sudo industry secrets unset GH_CYCLE_TOKEN
 sudo industry secrets list
 ```
 
@@ -195,6 +196,14 @@ For `industry.env` those are the gateway and the loop: systemd gives a unit
 its credentials once, when it starts, and the loop reads the App's key there
 to count pull requests awaiting review. `init` restarts the loop too when it
 writes that layer.
+
+`secrets unset` removes one name from a layer and restarts the same units.
+The name is checked as `set` checks it, and a name the layer does not set is
+an error that names the layer, with exit 1. Add `--factory PROJECT` for a
+name in that factory's layer. It is meant for the names industry no longer
+uses (see "Names that are no longer used"), whose warnings name the command.
+It changes the layer only: a copy that `workshop create` put in the
+workshop's container stays there.
 
 ## Factories
 
@@ -358,6 +367,12 @@ Make the directory first and give it to `industry` (`install -d -o industry
 `dir` that is not a directory, the command exits 78 before it touches the
 machine. The command makes `<dir>/history/<project>/` itself, at mode 750,
 with the cursor at 600.
+
+The workshop's achievements panel reads each factory's history through the
+gate's `factory history <project>`, which needs `[archive]` as well. Without
+the section the workshop does not ask for it: it says once as it starts that
+achievements history is off, and the panel says history is not set up in
+place of hours, throughput and success.
 
 What it does, in order:
 
@@ -539,7 +554,9 @@ of a host with no app yet.
 #### Names that are no longer used
 
 This release warns once for each of these and ignores it, with the text
-`<name> is no longer used: industry acts as the app in [github]`:
+`<name> is no longer used: industry acts as the app in [github]`. For a
+secret the line goes on with `; remove it with industry secrets unset
+<name>`:
 `INDUSTRY_GITHUB_APP_ID` and `INDUSTRY_GITHUB_APP_INSTALLATION` (once
 `[github] app_id` is set), `TEHAS_GITHUB_APP_INSTALLATION`, `TEHAS_BOT_LOGIN`
 and `TEHAS_MILLWRIGHT_LOGIN` in a factory's `instance.env`, `[workshop]
@@ -553,7 +570,8 @@ v0.27.0 refuses it.
 Some are warned of and still read. `INDUSTRY_WORKSHOP_APP_KEY`,
 `INDUSTRY_WORKSHOP_CLIENT_ID` and `INDUSTRY_WORKSHOP_CLIENT_SECRET` stand in
 when the `INDUSTRY_GITHUB_*` name is absent; the new name wins when both are
-set. `[foreman]` is still read as `[workshop]`, and an `INDUSTRY_FOREMAN_*`
+set. While the new name is absent the warning says to set it first, then
+remove the old one with `industry secrets unset`. `[foreman]` is still read as `[workshop]`, and an `INDUSTRY_FOREMAN_*`
 secret, a sender's key among them, is still read where its
 `INDUSTRY_WORKSHOP_*` name is absent (see "From foreman to the workshop").
 Settings with no `[github]` are warned of, and `INDUSTRY_GITHUB_APP_ID` stands

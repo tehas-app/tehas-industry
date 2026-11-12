@@ -942,8 +942,8 @@ fn init_says_obsolete_names_once_and_refuses_user_tokens() {
         said.push(m.to_owned())
     })
     .unwrap();
-    let line =
-        "INDUSTRY_GITHUB_APP_INSTALLATION is no longer used: industry acts as the app in [github]";
+    let line = "INDUSTRY_GITHUB_APP_INSTALLATION is no longer used: industry acts as the app in \
+                [github]; remove it with industry secrets unset INDUSTRY_GITHUB_APP_INSTALLATION";
     assert_eq!(said.iter().filter(|m| *m == line).count(), 1, "{said:?}");
 
     let h = init_host();
