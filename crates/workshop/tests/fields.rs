@@ -37,7 +37,7 @@ fn actor(kind: &str) -> Value {
 /// A node of the fields query.
 fn node(n: u64, title: &str) -> Value {
     json!({"__typename": "Issue", "id": format!("I_{n}"), "number": n, "title": title,
-        "issueType": null, "blockedBy": {"nodes": []}, "timelineItems": {"nodes": []}})
+        "issueType": null, "blockedBy": {"totalCount": 0, "nodes": []}, "timelineItems": {"nodes": []}})
 }
 
 fn item(n: u64, state: State) -> Item {
@@ -92,32 +92,54 @@ fn a_type_a_person_set_is_theirs_and_the_app_s_is_not() {
     i["timelineItems"] = json!({"nodes": [
         {"__typename": "IssueTypeAddedEvent", "actor": actor("bot")},
         {"__typename": "IssueTypeChangedEvent", "actor": actor("person")}]});
-    let f = fields::now(&i);
+    let f = fields::now(&i, REPO);
     assert_eq!(f.issue_type.as_deref(), Some("Task"));
     assert!(f.type_by_person);
 
     i["timelineItems"] = json!({"nodes": [
         {"__typename": "IssueTypeAddedEvent", "actor": actor("person")},
         {"__typename": "IssueTypeChangedEvent", "actor": actor("bot")}]});
-    assert!(!fields::now(&i).type_by_person);
+    assert!(!fields::now(&i, REPO).type_by_person);
 }
 
 #[test]
 fn a_value_with_no_event_seen_counts_as_a_person_s() {
     let mut i = node(5, "fix: x");
     i["issueType"] = json!({"name": "Task"});
-    assert!(fields::now(&i).type_by_person, "kept, not overwritten");
     assert!(
-        !fields::now(&node(5, "fix: x")).type_by_person,
+        fields::now(&i, REPO).type_by_person,
+        "kept, not overwritten"
+    );
+    assert!(
+        !fields::now(&node(5, "fix: x"), REPO).type_by_person,
         "nothing set is the App's to set"
     );
 }
 
+fn link(n: u64, state: &str, repo: &str) -> Value {
+    json!({"number": n, "state": state, "repository": {"nameWithOwner": repo}})
+}
+
 #[test]
 fn the_blocked_by_links_are_read() {
+    // Through queue::blocked, the one reader of links: every link of this
+    // repository, a closed one too, and none of another.
     let mut i = node(5, "x");
-    i["blockedBy"] = json!({"nodes": [{"number": 2}, {"number": 9}]});
-    assert_eq!(fields::now(&i).blocked_by, [2, 9]);
+    i["blockedBy"] = json!({"totalCount": 3, "nodes": [
+        link(9, "OPEN", REPO), link(2, "CLOSED", REPO), link(4, "OPEN", "acme/api")]});
+    assert_eq!(fields::now(&i, REPO).blocked_by, [2, 9]);
+}
+
+#[test]
+fn a_link_already_there_is_not_written_again_even_to_a_closed_issue() {
+    let mut v = view();
+    v.loose.insert(8, item(8, State::Waits(vec![2, 5])));
+    let mut i = node(8, "x");
+    i["blockedBy"] = json!({"totalCount": 1, "nodes": [link(2, "CLOSED", REPO)]});
+    let issues = vec![node(2, "x"), node(5, "x"), i];
+    let plan = fields::plan(&issues, REPO, &v, &Org::default());
+    let w = plan.iter().find(|w| w.issue == 8).expect("a write for #8");
+    assert_eq!(w.changes.add_blocked_by, [5]);
 }
 
 #[test]
@@ -127,10 +149,10 @@ fn a_person_who_clears_the_app_s_type_is_not_overruled() {
     i["timelineItems"] = json!({"nodes": [
         {"__typename": "IssueTypeAddedEvent", "actor": actor("bot")},
         {"__typename": "IssueTypeRemovedEvent", "actor": actor("person")}]});
-    let f = fields::now(&i);
+    let f = fields::now(&i, REPO);
     assert_eq!(f.issue_type, None);
     assert!(f.type_by_person, "{f:?}");
-    let plan = fields::plan(&[i], &view(), &org);
+    let plan = fields::plan(&[i], REPO, &view(), &org);
     assert!(
         plan.is_empty(),
         "the App wrote back a person's removal: {plan:?}"
@@ -160,12 +182,17 @@ fn a_hold_on_no_named_blocker_writes_what_an_empty_wait_writes() {
     let plan_of = |state: State| {
         let mut v = view();
         v.loose.insert(7, item(7, state));
-        fields::plan(&[node(7, "feat: held")], &v, &org)
+        fields::plan(&[node(7, "feat: held")], REPO, &v, &org)
     };
     let unreadable = plan_of(State::Unreadable);
     assert_eq!(unreadable, plan_of(State::Waits(vec![])));
     // Nor does a hold that names no blocker, whatever the reason.
-    for why in [Unnamed::NoMarker, Unnamed::Edited, Unnamed::InBody] {
+    for why in [
+        Unnamed::NoMarker,
+        Unnamed::Edited,
+        Unnamed::InBody,
+        Unnamed::Linked,
+    ] {
         assert_eq!(plan_of(State::Unnamed(why)), unreadable, "{why:?}");
     }
     assert_eq!(unreadable[0].changes.issue_type.as_deref(), Some("Feature"));
@@ -180,7 +207,7 @@ fn a_hold_on_no_named_blocker_writes_what_an_empty_wait_writes() {
 fn the_plan_types_and_links_what_the_queue_knows() {
     let org = fields::org(&options_data(true));
     let mut part = node(3, "feat: payment step");
-    part["blockedBy"] = json!({"nodes": [{"number": 2}]});
+    part["blockedBy"] = json!({"totalCount": 1, "nodes": [link(2, "OPEN", REPO)]});
     let mut by_hand = node(6, "fix: footer");
     by_hand["issueType"] = json!({"name": "Feature"});
     let issues = vec![
@@ -191,7 +218,7 @@ fn the_plan_types_and_links_what_the_queue_knows() {
         by_hand,
         node(99, "not in the queue"),
     ];
-    let plan = fields::plan(&issues, &view(), &org);
+    let plan = fields::plan(&issues, REPO, &view(), &org);
     let got: BTreeMap<u64, _> = plan.iter().map(|w| (w.issue, w)).collect();
     assert!(!got.contains_key(&99), "{plan:?}");
     assert!(!got.contains_key(&6), "a person's type stands");
@@ -208,7 +235,7 @@ fn the_plan_types_and_links_what_the_queue_knows() {
 fn a_link_names_the_blocking_issue_s_id() {
     let org = Org::default();
     let issues = vec![node(2, "x"), node(3, "x")];
-    let plan = fields::plan(&issues, &view(), &org);
+    let plan = fields::plan(&issues, REPO, &view(), &org);
     assert_eq!(plan.len(), 1, "{plan:?}");
     assert_eq!(plan[0].issue, 3);
     assert_eq!(plan[0].changes.add_blocked_by, [2]);
@@ -217,7 +244,7 @@ fn a_link_names_the_blocking_issue_s_id() {
 
 #[test]
 fn a_blocker_this_read_did_not_see_is_not_linked() {
-    let plan = fields::plan(&[node(3, "x")], &view(), &Org::default());
+    let plan = fields::plan(&[node(3, "x")], REPO, &view(), &Org::default());
     assert!(plan.is_empty(), "{plan:?}");
 }
 

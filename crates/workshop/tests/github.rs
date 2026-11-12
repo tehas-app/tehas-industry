@@ -38,6 +38,33 @@ fn issues() -> Vec<Value> {
         .collect()
 }
 
+/// `issue` with no "blocked by" links when it names none, as GitHub answers
+/// the queue's read: most cases here are about the labels and the marker.
+fn unlinked(issue: &Value) -> Value {
+    let mut i = issue.clone();
+    if i.get("blockedBy").is_none() {
+        i["blockedBy"] = json!({"totalCount": 0, "nodes": []});
+    }
+    i
+}
+
+/// `github::state` of the factory `REPO`, on an issue without links unless
+/// it names them.
+fn state(
+    issue: &Value,
+    reserved: &BTreeSet<u64>,
+    open: &BTreeSet<u64>,
+    markers: &BTreeSet<String>,
+) -> State {
+    github::state(&unlinked(issue), REPO, reserved, open, markers)
+}
+
+/// `github::view` of the factory `REPO`, as [`state`] reads each issue.
+fn view(issues: &[Value], reserved: &BTreeSet<u64>, markers: &BTreeSet<String>) -> queue::View {
+    let issues: Vec<Value> = issues.iter().map(unlinked).collect();
+    github::view(&issues, REPO, reserved, markers)
+}
+
 fn issue(n: u64) -> Value {
     issues().into_iter().find(|i| i["number"] == n).unwrap()
 }
@@ -118,12 +145,12 @@ fn parts_fall_back_to_list() {
 fn state_reserved_wins() {
     // In MW_RESERVED, with tehas:ready.
     assert_eq!(
-        github::state(&issue(2), &set(&[2]), &none(), &markers()),
+        state(&issue(2), &set(&[2]), &none(), &markers()),
         State::Reserved
     );
     // Running, but reserved still.
     assert_eq!(
-        github::state(&issue(6), &set(&[6]), &none(), &markers()),
+        state(&issue(6), &set(&[6]), &none(), &markers()),
         State::Reserved
     );
 }
@@ -131,7 +158,7 @@ fn state_reserved_wins() {
 #[test]
 fn state_reserved_by_pull_request_in_review() {
     assert_eq!(
-        github::state(&issue(8), &none(), &none(), &markers()),
+        state(&issue(8), &none(), &none(), &markers()),
         State::Reserved
     );
 }
@@ -156,13 +183,10 @@ fn in_review(number: u64, labels: &[&str], head: &str, pull_labels: &[&str]) -> 
 fn a_stopped_cycle_with_a_pull_request_is_stuck() {
     let needs = "needs-human-attention";
     let i = in_review(5, &[needs], "feature/issue-5-a-word", &[]);
-    assert_eq!(
-        github::state(&i, &none(), &none(), &markers()),
-        State::Stuck(105)
-    );
+    assert_eq!(state(&i, &none(), &none(), &markers()), State::Stuck(105));
     // Reserved or not, the pull request is stuck and is shown so.
     assert_eq!(
-        github::state(&i, &set(&[5]), &none(), &markers()),
+        state(&i, &set(&[5]), &none(), &markers()),
         State::Stuck(105)
     );
 }
@@ -179,7 +203,7 @@ fn a_pull_request_is_not_stuck_while_a_cycle_runs_or_nobody_is_needed() {
     ] {
         let i = in_review(5, &labels, head, &pull_labels);
         assert_eq!(
-            github::state(&i, &none(), &none(), &markers()),
+            state(&i, &none(), &none(), &markers()),
             State::Reserved,
             "{labels:?} {pull_labels:?}"
         );
@@ -196,7 +220,7 @@ fn only_the_pull_request_of_the_issues_own_cycle_is_stuck() {
     ] {
         let i = in_review(5, &[needs], head, &[]);
         assert_eq!(
-            github::state(&i, &none(), &none(), &markers()),
+            state(&i, &none(), &none(), &markers()),
             State::Reserved,
             "{head}"
         );
@@ -206,7 +230,7 @@ fn only_the_pull_request_of_the_issues_own_cycle_is_stuck() {
 #[test]
 fn state_running() {
     assert_eq!(
-        github::state(&issue(6), &none(), &none(), &markers()),
+        state(&issue(6), &none(), &none(), &markers()),
         State::Running
     );
 }
@@ -216,7 +240,7 @@ fn state_planning() {
     let mut planned = issue(6);
     planned["labels"]["nodes"] = serde_json::json!([{"name": "tehas:planning"}]);
     assert_eq!(
-        github::state(&planned, &none(), &none(), &markers()),
+        state(&planned, &none(), &none(), &markers()),
         State::Planning
     );
 }
@@ -224,7 +248,7 @@ fn state_planning() {
 #[test]
 fn state_waits() {
     assert_eq!(
-        github::state(&issue(3), &none(), &set(&[2, 3]), &markers()),
+        state(&issue(3), &none(), &set(&[2, 3]), &markers()),
         State::Waits(vec![2])
     );
 }
@@ -233,7 +257,7 @@ fn state_waits() {
 fn state_waits_not_on_closed_blockers() {
     // #2 is not open: the hold is over, and tehas:ready lets it start.
     assert_eq!(
-        github::state(&issue(3), &none(), &set(&[3]), &markers()),
+        state(&issue(3), &none(), &set(&[3]), &markers()),
         State::CanStart
     );
 }
@@ -241,7 +265,7 @@ fn state_waits_not_on_closed_blockers() {
 #[test]
 fn state_can_start() {
     assert_eq!(
-        github::state(&issue(2), &none(), &none(), &markers()),
+        state(&issue(2), &none(), &none(), &markers()),
         State::CanStart
     );
 }
@@ -249,7 +273,7 @@ fn state_can_start() {
 #[test]
 fn state_needs_approval() {
     assert_eq!(
-        github::state(&issue(10), &none(), &none(), &markers()),
+        state(&issue(10), &none(), &none(), &markers()),
         State::NeedsApproval
     );
 }
@@ -266,7 +290,7 @@ fn marker_by_stranger_is_ignored() {
         "closedByPullRequestsReferences": {"nodes": []},
     });
     assert_eq!(
-        github::state(&i, &none(), &set(&[2, 5]), &markers()),
+        state(&i, &none(), &set(&[2, 5]), &markers()),
         State::Waits(vec![2])
     );
 }
@@ -286,14 +310,14 @@ fn newest_marker_edited_by_another_account_holds() {
     });
     // Of the four reasons, this is Edited: an older marker does not stand in.
     assert_eq!(
-        github::state(&i, &none(), &set(&[2, 10]), &markers()),
+        state(&i, &none(), &set(&[2, 10]), &markers()),
         State::Unnamed(Unnamed::Edited)
     );
     // Edited by its own author, it reads.
     let mut j = i.clone();
     j["comments"]["nodes"][1]["editor"] = json!({"login": "acme-owner"});
     assert_eq!(
-        github::state(&j, &none(), &set(&[2, 10]), &markers()),
+        state(&j, &none(), &set(&[2, 10]), &markers()),
         State::Waits(vec![10])
     );
 }
@@ -312,7 +336,7 @@ fn prose_mention_is_not_a_marker() {
         "closedByPullRequestsReferences": {"nodes": []},
     });
     assert_eq!(
-        github::state(&i, &none(), &set(&[2, 3]), &markers()),
+        state(&i, &none(), &set(&[2, 3]), &markers()),
         State::Waits(vec![2])
     );
 }
@@ -354,7 +378,7 @@ fn both(body: &str) -> (Vec<u64>, State) {
     };
     (
         github::parts(&epic_marked(body)),
-        github::state(&held(&hold), &none(), &open, &markers()),
+        state(&held(&hold), &none(), &open, &markers()),
     )
 }
 
@@ -383,7 +407,7 @@ fn a_marker_holds_whatever_the_case_of_its_authors_login() {
         "closedByPullRequestsReferences": {"nodes": []},
     });
     assert_eq!(
-        github::state(&i, &none(), &set(&[5]), &markers()),
+        state(&i, &none(), &set(&[5]), &markers()),
         State::Waits(vec![5])
     );
 }
@@ -403,7 +427,7 @@ fn a_comment_with_only_a_bare_marker_does_not_hold() {
         "closedByPullRequestsReferences": {"nodes": []},
     });
     assert_eq!(
-        github::state(&i, &none(), &set(&[5]), &markers()),
+        state(&i, &none(), &set(&[5]), &markers()),
         State::Waits(vec![5])
     );
 }
@@ -448,11 +472,11 @@ fn an_unreadable_marker_is_not_a_wait_on_nothing() {
         "comments": {"nodes": []},
         "closedByPullRequestsReferences": {"nodes": []},
     });
-    let no_marker = github::state(&none_counted, &none(), &set(&[2]), &markers());
+    let no_marker = state(&none_counted, &none(), &set(&[2]), &markers());
     assert_eq!(no_marker, State::Unnamed(Unnamed::NoMarker));
     // The newest counted marker does not read: a different answer, and not
     // the older marker's #2 either.
-    let unreadable = github::state(
+    let unreadable = state(
         &held("<!-- tehas:blocked by=02 -->"),
         &none(),
         &set(&[2]),
@@ -487,7 +511,7 @@ fn a_hold_reads_only_wrapped_markers_and_skips_one_that_does_not_read() {
         ),
     ] {
         assert_eq!(
-            github::state(&held(body), &none(), &open, &markers()),
+            state(&held(body), &none(), &open, &markers()),
             State::Waits(on),
             "{body}"
         );
@@ -508,7 +532,7 @@ fn an_epic_reads_a_wrapped_marker_after_bare_text_that_does_not_read() {
 fn a_comment_whose_wrapped_markers_all_fail_is_unreadable_despite_bare_text() {
     let body = "tehas:blocked by=7\n<!-- tehas:blocked by=07 -->";
     assert_eq!(
-        github::state(&held(body), &none(), &set(&[2, 7]), &markers()),
+        state(&held(body), &none(), &set(&[2, 7]), &markers()),
         State::Unreadable
     );
 }
@@ -524,7 +548,7 @@ fn a_real_empty_wait_reads_as_it_did() {
         "comments": {"nodes": []},
         "closedByPullRequestsReferences": {"nodes": []},
     });
-    let mut v = github::view(&[i], &none(), &markers());
+    let mut v = view(&[i], &none(), &markers());
     // The reading no longer gives a wait on nothing: it says why.
     assert_eq!(v.state(11), Some(&State::Unnamed(Unnamed::NoMarker)));
     // A wait on nothing it can name still reads as it did.
@@ -567,7 +591,7 @@ fn newest_marker_that_does_not_read_holds() {
             "closedByPullRequestsReferences": {"nodes": []},
         });
         assert_eq!(
-            github::state(&i, &none(), &set(&[2]), &markers()),
+            state(&i, &none(), &set(&[2]), &markers()),
             State::Unreadable,
             "{bad}"
         );
@@ -586,12 +610,9 @@ fn state_blocked_only_with_closed_blockers_can_start() {
         ]},
         "closedByPullRequestsReferences": {"nodes": []},
     });
+    assert_eq!(state(&i, &none(), &set(&[11]), &markers()), State::CanStart);
     assert_eq!(
-        github::state(&i, &none(), &set(&[11]), &markers()),
-        State::CanStart
-    );
-    assert_eq!(
-        github::state(&i, &none(), &set(&[5, 11]), &markers()),
+        state(&i, &none(), &set(&[5, 11]), &markers()),
         State::Waits(vec![5])
     );
 }
@@ -614,7 +635,7 @@ fn state_blocked_in_another_flow_needs_approval() {
             "closedByPullRequestsReferences": {"nodes": []},
         });
         assert_eq!(
-            github::state(&i, &none(), &set(&[11]), &markers()),
+            state(&i, &none(), &set(&[11]), &markers()),
             State::NeedsApproval,
             "{flow}"
         );
@@ -635,7 +656,7 @@ fn blocked_without_a_marker_that_counts_waits() {
         "closedByPullRequestsReferences": {"nodes": []},
     });
     assert_eq!(
-        github::state(&i, &none(), &set(&[5]), &markers()),
+        state(&i, &none(), &set(&[5]), &markers()),
         State::Unnamed(Unnamed::NoMarker)
     );
 }
@@ -665,7 +686,7 @@ fn a_marker_only_in_the_body_says_so() {
     ] {
         let i = blocked_with(body, json!([]));
         assert_eq!(
-            github::state(&i, &none(), &set(&[5, 6]), &markers()),
+            state(&i, &none(), &set(&[5, 6]), &markers()),
             State::Unnamed(Unnamed::InBody),
             "{body}"
         );
@@ -675,7 +696,7 @@ fn a_marker_only_in_the_body_says_so() {
             json!([{"author": {"login": "stranger"}, "editor": null, "body": "<!-- tehas:blocked by=5 -->"}]),
         );
         assert_eq!(
-            github::state(&j, &none(), &set(&[5, 6]), &markers()),
+            state(&j, &none(), &set(&[5, 6]), &markers()),
             State::Unnamed(Unnamed::InBody),
             "{body}"
         );
@@ -689,7 +710,7 @@ fn a_marker_only_in_the_body_says_so() {
     ] {
         let i = blocked_with(body, json!([]));
         assert_eq!(
-            github::state(&i, &none(), &set(&[5, 6]), &markers()),
+            state(&i, &none(), &set(&[5, 6]), &markers()),
             State::Unnamed(Unnamed::NoMarker),
             "{body}"
         );
@@ -701,7 +722,7 @@ fn a_counted_comment_marker_wins_over_the_body() {
     let counted = json!([{"author": {"login": "acme-owner"}, "editor": null, "body": "<!-- tehas:blocked by=7 -->"}]);
     let i = blocked_with("<!-- tehas:blocked by=5 -->", counted.clone());
     assert_eq!(
-        github::state(&i, &none(), &set(&[5, 7]), &markers()),
+        state(&i, &none(), &set(&[5, 7]), &markers()),
         State::Waits(vec![7])
     );
     // An edited one is Edited, not InBody: the comment is where to look.
@@ -709,7 +730,7 @@ fn a_counted_comment_marker_wins_over_the_body() {
     edited[0]["editor"] = json!({"login": "stranger"});
     let j = blocked_with("<!-- tehas:blocked by=5 -->", edited);
     assert_eq!(
-        github::state(&j, &none(), &set(&[5, 7]), &markers()),
+        state(&j, &none(), &set(&[5, 7]), &markers()),
         State::Unnamed(Unnamed::Edited)
     );
 }
@@ -725,7 +746,7 @@ fn several_open_blockers_are_still_a_list() {
             "closedByPullRequestsReferences": {"nodes": []},
         }));
     }
-    let v = github::view(&all, &none(), &markers());
+    let v = view(&all, &none(), &markers());
     assert_eq!(v.state(11), Some(&State::Waits(vec![5, 6, 8])));
     assert_eq!(
         queue::held_back(&Pin::Issue(11), &v).as_deref(),
@@ -743,10 +764,7 @@ fn marker_without_the_label_holds_nothing() {
         ]},
         "closedByPullRequestsReferences": {"nodes": []},
     });
-    assert_eq!(
-        github::state(&i, &none(), &set(&[5]), &markers()),
-        State::CanStart
-    );
+    assert_eq!(state(&i, &none(), &set(&[5]), &markers()), State::CanStart);
 }
 
 /// Issue #823: industry decides whether a ticket is held, and hands the
@@ -811,9 +829,14 @@ fn a_held_ticket_is_never_handed_to_the_factory() {
             "",
             vec![owner("<!-- tehas:blocked by=2 -->")],
         ),
+        // Held only by a "blocked by" link, with no tehas:blocked at all.
+        linked(
+            ticket(18, &["tehas:ready", "tehas:next"], "", vec![]),
+            vec![link(1, "OPEN", REPO)],
+        ),
     ];
-    let v = github::view(&all, &none(), &markers());
-    let holds = [11, 12, 13, 14, 15, 16, 17, 31];
+    let v = view(&all, &none(), &markers());
+    let holds = [11, 12, 13, 14, 15, 16, 17, 18, 31];
     for n in holds {
         assert_ne!(v.state(n), Some(&State::CanStart), "#{n} reads as free");
     }
@@ -822,14 +845,125 @@ fn a_held_ticket_is_never_handed_to_the_factory() {
     let order = Order {
         priority,
         epics: vec![30],
-        loose: vec![11, 12, 13, 14, 15, 16, 17, 20],
+        loose: vec![11, 12, 13, 14, 15, 16, 17, 18, 20],
     };
     let want = queue::pick(&order, &v, 20, 0);
     assert_eq!(want, vec![20]);
-    let marked = set(&[11, 13, 14, 15, 16, 17, 31]);
+    let marked = set(&[11, 13, 14, 15, 16, 17, 18, 31]);
     let changes = queue::labels(&want, &marked);
     assert_eq!(changes.add, vec![20]);
-    assert_eq!(changes.remove, vec![11, 13, 14, 15, 16, 17, 31]);
+    assert_eq!(changes.remove, vec![11, 13, 14, 15, 16, 17, 18, 31]);
+}
+
+// --- blocked-by links, as the dispatcher's links_ok holds on them ---
+
+fn link(n: u64, state: &str, repo: &str) -> Value {
+    json!({"number": n, "state": state, "repository": {"nameWithOwner": repo}})
+}
+
+/// `issue` with these "blocked by" links, all of them read.
+fn linked(mut issue: Value, links: Vec<Value>) -> Value {
+    issue["blockedBy"] = json!({"totalCount": links.len(), "nodes": links});
+    issue
+}
+
+/// A ready issue with no marker and no `tehas:blocked`.
+fn ready(n: u64) -> Value {
+    json!({"__typename": "Issue", "number": n, "title": format!("#{n}"), "state": "OPEN",
+        "body": "", "labels": {"nodes": [{"name": "tehas:ready"}]}, "comments": {"nodes": []},
+        "closedByPullRequestsReferences": {"nodes": []}})
+}
+
+#[test]
+fn a_hand_set_link_holds_the_ticket() {
+    let i = linked(ready(9), vec![link(5, "OPEN", REPO)]);
+    assert_eq!(
+        state(&i, &none(), &set(&[5, 9]), &markers()),
+        State::Waits(vec![5])
+    );
+    let v = view(&[ready(5), i], &none(), &markers());
+    // What the ticket page greys Start, Retry and Plan out on.
+    assert_eq!(workshop::ticket_chat::waits_of(&v, 9), [5]);
+    let order = Order {
+        priority: vec![Pin::Issue(9)],
+        epics: vec![],
+        loose: vec![9, 5],
+    };
+    let want = queue::pick(&order, &v, 5, 0);
+    assert_eq!(want, vec![5], "#9 was handed to the factory");
+    assert_eq!(queue::labels(&want, &set(&[9])).remove, vec![9]);
+}
+
+#[test]
+fn a_link_to_a_closed_issue_does_not_hold() {
+    let i = linked(ready(9), vec![link(5, "CLOSED", REPO)]);
+    assert_eq!(state(&i, &none(), &set(&[9]), &markers()), State::CanStart);
+}
+
+#[test]
+fn a_stale_link_holds_after_the_marker_moves() {
+    // The marker moved from #5 to #6 and #6 closed; the App's link to #5
+    // stays, and tehas holds on it while #5 is open.
+    let mut i = linked(ready(9), vec![link(5, "OPEN", REPO)]);
+    i["labels"] = json!({"nodes": [{"name": "tehas:ready"}, {"name": "tehas:blocked"}]});
+    i["comments"] = json!({"nodes": [{"author": {"login": "acme-owner"}, "editor": null,
+        "body": "<!-- tehas:blocked by=6 -->"}]});
+    assert_eq!(
+        state(&i, &none(), &set(&[5, 9]), &markers()),
+        State::Waits(vec![5])
+    );
+    // While both are open, both are named, once each.
+    let both = linked(
+        i.clone(),
+        vec![link(6, "OPEN", REPO), link(5, "OPEN", REPO)],
+    );
+    assert_eq!(
+        state(&both, &none(), &set(&[5, 6, 9]), &markers()),
+        State::Waits(vec![5, 6])
+    );
+}
+
+#[test]
+fn a_link_to_another_repository_holds() {
+    let i = linked(ready(9), vec![link(5, "OPEN", "acme/acme-api")]);
+    let held = state(&i, &none(), &set(&[5, 9]), &markers());
+    assert_eq!(held, State::Unnamed(Unnamed::Linked));
+    // An issue of this repository is named beside it; the case of the
+    // repository's name does not matter.
+    let j = linked(
+        ready(9),
+        vec![
+            link(5, "OPEN", "acme/acme-api"),
+            link(7, "OPEN", "Acme/Acme-Web"),
+        ],
+    );
+    assert_eq!(
+        state(&j, &none(), &set(&[7, 9]), &markers()),
+        State::Waits(vec![7])
+    );
+}
+
+#[test]
+fn an_unreadable_link_list_holds() {
+    // More links than were read, and none read at all: either may hide an
+    // open blocker, so the ticket is held.
+    let mut cut = linked(ready(9), vec![link(5, "CLOSED", REPO)]);
+    cut["blockedBy"]["totalCount"] = json!(51);
+    let mut missing = ready(9);
+    missing["blockedBy"] = Value::Null;
+    for i in [cut, missing] {
+        assert_eq!(
+            github::state(&i, REPO, &none(), &set(&[9]), &markers()),
+            State::Unnamed(Unnamed::Linked),
+            "{i}"
+        );
+    }
+    let mut no_list = ready(9);
+    no_list.as_object_mut().unwrap().remove("blockedBy");
+    assert_eq!(
+        github::state(&no_list, REPO, &none(), &set(&[9]), &markers()),
+        State::Unnamed(Unnamed::Linked)
+    );
 }
 
 // --- view ---
@@ -861,7 +995,7 @@ fn view_reads_open_industry_milestones_as_releases() {
         10,
         json!({"number": 2, "title": "0.9 Sorja Käki", "state": "CLOSED"}),
     );
-    let v = github::view(&all, &none(), &markers());
+    let v = view(&all, &none(), &markers());
     let minor = |m: u64| queue::milestone::Version {
         major: 0,
         minor: m,
@@ -877,7 +1011,7 @@ fn view_reads_open_industry_milestones_as_releases() {
 fn view_puts_parts_in_their_epic_and_rest_loose() {
     let mut all = issues();
     all.push(json!({"__typename": "PullRequest", "number": 9, "title": "A pull request", "state": "OPEN"}));
-    let v = github::view(&all, &none(), &markers());
+    let v = view(&all, &none(), &markers());
     assert_eq!(v.epics.keys().copied().collect::<Vec<_>>(), vec![1, 4]);
     let parts = |e: u64| -> Vec<(u64, State)> {
         v.epics[&e]
@@ -917,7 +1051,7 @@ fn view_puts_parts_in_their_epic_and_rest_loose() {
 fn view_leaves_out_parts_that_are_not_open() {
     // Epic #1 names #2 and #3; only #3 is in the list of open issues.
     let all: Vec<Value> = issues().into_iter().filter(|i| i["number"] != 2).collect();
-    let v = github::view(&all, &none(), &markers());
+    let v = view(&all, &none(), &markers());
     let parts: Vec<u64> = v.epics[&1].parts.iter().map(|p| p.issue).collect();
     assert_eq!(parts, vec![3]);
     // #2 is closed now, so #3 waits on nothing.
@@ -1356,7 +1490,7 @@ fn ticket_reads_give_each_open_issue_its_state() {
         .as_array()
         .unwrap()
         .clone();
-    let view = github::view(&issues, &none(), &markers());
+    let view = view(&issues, &none(), &markers());
     let reads = github::ticket_reads(&issues, &view);
     let state = |n: u64| &reads.iter().find(|r| r.issue == n).unwrap().ticket;
     assert_eq!(reads.len(), 4);
@@ -1530,6 +1664,55 @@ async fn sync_marks_what_pick_chose() {
     // What carries tehas:next now, for the page's "next up" line.
     assert_eq!(report.next, vec![2]);
     assert_eq!(report.view.loose.len(), 3);
+}
+
+#[tokio::test]
+async fn sync_reads_the_links_and_marks_no_linked_issue() {
+    // #2 goes first by the order, but a person linked it as blocked by the
+    // open #5: tehas holds it, so the sync marks nothing it would refuse.
+    let mut pages = pages();
+    for page in &mut pages {
+        for node in page["data"]["repository"]["issues"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+        {
+            if node["number"] == 2 {
+                node["blockedBy"] = json!({"totalCount": 1, "nodes": [link(5, "OPEN", REPO)]});
+            }
+        }
+    }
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages,
+        next: vec![5],
+        ..Default::default()
+    });
+    let mcp_fake =
+        fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status_running_one()));
+    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let report = github::sync(
+        &gh(&gh_fake),
+        &mcp,
+        REPO,
+        &order_two_first(),
+        &github::Rules {
+            lanes: 2,
+            reserved: &none(),
+            markers: &markers(),
+            managed: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        gh_fake.graphql()[0]["query"]
+            .as_str()
+            .unwrap()
+            .contains("blockedBy(first: 50) { totalCount nodes { number state repository { nameWithOwner } } }"),
+        "the issues query does not ask for the links"
+    );
+    assert_eq!(report.view.state(2), Some(&State::Waits(vec![5])));
+    assert!(!report.next.contains(&2), "{:?}", report.next);
+    assert!(!report.added.contains(&2), "{:?}", report.added);
 }
 
 #[tokio::test]

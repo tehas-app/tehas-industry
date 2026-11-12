@@ -554,6 +554,11 @@ executable, time-ago formatting, per-run token counts in tehas beside
 per-request records in the gateway (different facts), and model failover
 in tehas for standalone use (industry strips it from hosted factories).
 
+Blocked-by holds, the marker and native links: tehas `decide.rs` holds;
+industry's `queue::blocked` mirrors it for the ranking, the start order, the
+ticket page and the fields. Kept because a factory run on its own must still
+hold (owner, 2026-11-12, #1001).
+
 ## 7. Where contracts live
 
 Read for this: tehas-docs `wiki/overview/interfaces.md`,
