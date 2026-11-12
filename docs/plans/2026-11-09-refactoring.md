@@ -12,7 +12,7 @@ phases are split and reordered (part 5). Two cautions on the inputs:
 - The industry checkout reviewed, 744196a, is 37 commits behind
   `origin/main`, and tags run to v0.20.4. Recheck industry line references
   against main before filing issues from them.
-- The tool versions in the part 4 table and the koala timings in part 3 were
+- The tool versions in the part 4 table and the live host timings in part 3 were
   not re-verified in the second read.
 
 Amended a third time on 2026-11-09, on the owner's instruction that no
@@ -132,7 +132,7 @@ The code is not sloppy.
    cannot be used under `/host`. Previews serve pull-request HTML and script
    at `uat-<n>.` names (tehas host/edge/router.Caddyfile). If those names
    share a registrable domain with the factory site they are same-site and
-   can set cookies for the parent domain. To check: the names koala uses.
+   can set cookies for the parent domain. To check: the names the live host uses.
    The unshipped `front` crate already uses `__Host-` cookies for this
    reason.
 6. One industry binary serves factories at different tehas tags, so the
@@ -141,14 +141,14 @@ The code is not sloppy.
 
 ## 3. Ticket view performance
 
-Measured on koala today:
+Measured on the live host today:
 
 | Step | Time |
 | --- | --- |
 | HTML shell, ticket.js (38 KB), theme.css through Caddy | 70-110 ms each, uncompressed, `no-cache` with no ETag, so everything re-downloads each open |
 | `tehas status --json` / `history` via incus exec | about 130 ms |
 | The issue GraphQL query (last 100 comments with bodies, 100 timeline items) | 0.6-0.9 s, with high variance |
-| Factory-site cookie missing | 303 to industry.koala/auth/pass and back, two more hops |
+| Factory-site cookie missing | 303 to industry.<host>/auth/pass and back, two more hops |
 
 Why it feels slow:
 
@@ -210,11 +210,11 @@ What to do, in order:
 5. **Stale-while-revalidate** instead of the 15 s `ISSUE_FRESH` cliff:
    serve the cached issue at any age and refresh in the background. The
    stream pushes the fresh view when it lands.
-6. **Assets**: `encode zstd gzip` in the koala Caddyfile (one line, also
+6. **Assets**: `encode zstd gzip` in the live host's Caddyfile (one line, also
    helps the factory dashboard), and content-hashed names with
    `immutable` (see part 4). ETags only for the HTML, which keeps its name.
 7. **Cookie**: make the factory-site cookie sliding and long-lived so the
-   industry.koala redirect is rare.
+   industry.<host> redirect is rare.
 8. Later: trim the query (last 20 comments, more on demand), and GitHub
    webhooks so the cache is invalidated precisely instead of by age.
 
@@ -223,7 +223,7 @@ visible gain; 2 removes most of the GitHub calls.
 
 Budget, so phase 0 can be judged done: a cached open paints in 150 ms or
 less, a cold open shows content in 300 ms and is complete in about 1 s, and
-a queue change costs no GitHub call per open stream. Measure on koala
+a queue change costs no GitHub call per open stream. Measure on the live host
 before and after.
 
 ## 4. Front end: native Web Components with a Rust-only build
@@ -374,7 +374,7 @@ Phases 0, 1 and 2 are independent and can run in parallel. Item numbers
 ### Phase 0: quick wins, gate speed, deletions with no dependency (days)
 - Ticket view items 1-4 from part 3 (workshop), measured against the budget
   there. Item 3 deletes the `GET` view path and the EventSource path.
-- `encode zstd gzip` in the koala Caddyfile generator and tehas
+- `encode zstd gzip` in the live host's Caddyfile generator and tehas
   docs.Caddyfile.
 - industry: explicit workspace members; deny.toml bans and sources.
 - tehas: install fixtures from `git ls-files`; fix AGENTS.md rule 4 and the
@@ -418,7 +418,7 @@ Phases 0, 1 and 2 are independent and can run in parallel. Item numbers
   the hand-off through `/auth/pass` (workshop/src/auth.rs), and the framed
   page's session-header transport if the frame is no longer needed.
 - Check how preview names (`uat-<n>.`) relate to the factory and host names
-  on koala. Refuse POSTs by `Origin` as today.
+  on the live host. Refuse POSTs by `Origin` as today.
 
 ### Phase 3: flow leaves tehas (one item per release, after phase 1)
 Order matters: build or port in industry first, then delete in tehas.
