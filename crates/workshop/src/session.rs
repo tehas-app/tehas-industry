@@ -149,6 +149,10 @@ pub struct Reach {
     pub instance_env: PathBuf,
     /// `gh`'s configuration, which holds the App's token (`write_gh_config`).
     pub gh_config_dir: PathBuf,
+    /// The patrol's own `gh` configuration, when industry.toml has a
+    /// `[patrol]`: its token reads the patrol's targets, which need not be
+    /// factories (`watch::keep_patrol_token`).
+    pub patrol_gh: Option<PathBuf>,
 }
 
 /// The logins pi is told once the workshop knows the app's (`GET /app`):
@@ -180,7 +184,7 @@ fn pi_agent_dir() -> PathBuf {
 /// names the files that hold secrets and holds none: anything here can be
 /// printed by pi's tools.
 pub fn pi_env(factory: &str, reach: &Reach) -> Vec<(String, String)> {
-    vec![
+    let mut env = vec![
         ("MW_FACTORY".to_string(), factory.to_string()),
         ("MW_REACH".to_string(), "mcp".to_string()),
         ("MW_GRANT".to_string(), "millwright".to_string()),
@@ -199,7 +203,11 @@ pub fn pi_env(factory: &str, reach: &Reach) -> Vec<(String, String)> {
             "GH_CONFIG_DIR".to_string(),
             reach.gh_config_dir.display().to_string(),
         ),
-    ]
+    ];
+    if let Some(dir) = &reach.patrol_gh {
+        env.push(("MW_PATROL_GH".to_string(), dir.display().to_string()));
+    }
+    env
 }
 
 /// A running session. Dropping it stops the session and its pi.

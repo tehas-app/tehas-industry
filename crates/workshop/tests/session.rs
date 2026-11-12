@@ -664,6 +664,30 @@ async fn missing_program_gives_up_and_says_so() {
 }
 
 #[test]
+fn pi_env_names_the_patrols_gh_only_when_there_is_a_patrol() {
+    let d = dir();
+    let mut reach = Reach {
+        mcp_url: "https://acme-web.example.com/mcp".into(),
+        mcp_key_file: d.path().join("acme-web.mcp-key"),
+        instance_env: d.path().join("instance.env"),
+        gh_config_dir: d.path().join("gh"),
+        patrol_gh: None,
+    };
+    let named = |reach: &Reach| {
+        pi_env(FACTORY, reach)
+            .into_iter()
+            .find(|(n, _)| n == "MW_PATROL_GH")
+            .map(|(_, v)| v)
+    };
+    assert_eq!(named(&reach), None);
+    reach.patrol_gh = Some(d.path().join("patrol-gh"));
+    assert_eq!(
+        named(&reach),
+        Some(d.path().join("patrol-gh").display().to_string())
+    );
+}
+
+#[test]
 fn pi_env_has_the_reach_and_no_secret() {
     let d = dir();
     let reach = Reach {
@@ -671,6 +695,7 @@ fn pi_env_has_the_reach_and_no_secret() {
         mcp_key_file: d.path().join("acme-web.mcp-key"),
         instance_env: d.path().join("instance.env"),
         gh_config_dir: d.path().join("gh"),
+        patrol_gh: None,
     };
     let env = pi_env(FACTORY, &reach);
     let get = |k: &str| {
@@ -707,6 +732,7 @@ fn the_factorys_login_is_the_apps_never_what_instance_env_names() {
         mcp_key_file: d.path().join("acme-web.mcp-key"),
         instance_env: d.path().join("instance.env"),
         gh_config_dir: d.path().join("gh"),
+        patrol_gh: None,
     };
     let login = |env: Vec<(String, String)>| {
         env.into_iter()
@@ -734,6 +760,7 @@ fn pi_env_does_not_name_the_millwrights_login_from_instance_env() {
         mcp_key_file: d.path().join("acme-web.mcp-key"),
         instance_env: d.path().join("instance.env"),
         gh_config_dir: d.path().join("gh"),
+        patrol_gh: None,
     };
     let own = |env: Vec<(String, String)>| {
         env.into_iter()
@@ -759,6 +786,7 @@ fn pi_env_has_the_feed_from_instance_env() {
         mcp_key_file: d.path().join("acme-web.mcp-key"),
         instance_env: instance_env.clone(),
         gh_config_dir: d.path().join("gh"),
+        patrol_gh: None,
     };
     let feed = || {
         let env = pi_env(FACTORY, &reach);
