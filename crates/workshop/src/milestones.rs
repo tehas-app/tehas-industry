@@ -381,6 +381,19 @@ pub fn view(
     out
 }
 
+/// The view as the factory's dashboard shows it in its dock, to anyone who
+/// can see the dashboard: what the releases hold and how far each is, and no
+/// press, pending release or login (spec
+/// `docs/specs/2026-11-12-release-target.md`, "On the factory's dashboard").
+pub fn public(v: &View) -> View {
+    View {
+        buttons: Buttons::default(),
+        pending: None,
+        renames: Vec::new(),
+        ..v.clone()
+    }
+}
+
 /// A press on the Milestones view.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
