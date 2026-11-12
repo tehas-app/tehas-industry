@@ -17,6 +17,7 @@ factory-api = { path = "../factory-api" }
 github-app = { path = "../github-app" }
 github-client = { path = "../github-client" }
 mcp = { path = "../mcp" }
+millwright = { path = "../millwright" }
 model-client = { path = "../model-client" }
 queue = { path = "../queue" }
 rubrics = { path = "../rubrics" }
@@ -24,7 +25,7 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 settings = { path = "../settings" }
-tokio = { version = "1", features = ["macros", "rt", "time"] }
+tokio = { version = "1", features = ["macros", "process", "rt", "time"] }
 web-kit = { path = "../web-kit" }
 
 [dev-dependencies]
