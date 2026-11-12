@@ -1573,6 +1573,7 @@ async fn ticket_sync(managed: Option<&str>) -> (github::SyncReport, Vec<(String,
             reserved: &none(),
             markers: &markers(),
             managed,
+            signal: github::Signal::Label,
         },
     )
     .await
@@ -1635,6 +1636,7 @@ async fn unreadable_status_changes_no_labels() {
             reserved: &none(),
             markers: &markers(),
             managed: None,
+            signal: github::Signal::Label,
         },
     )
     .await;
@@ -1663,6 +1665,7 @@ async fn status_of_another_repo_changes_no_labels() {
             reserved: &none(),
             markers: &markers(),
             managed: None,
+            signal: github::Signal::Label,
         },
     )
     .await
@@ -1691,6 +1694,7 @@ async fn sync_marks_what_pick_chose() {
             reserved: &none(),
             markers: &markers(),
             managed: None,
+            signal: github::Signal::Label,
         },
     )
     .await
@@ -1739,6 +1743,7 @@ async fn sync_reads_the_links_and_marks_no_linked_issue() {
             reserved: &none(),
             markers: &markers(),
             managed: None,
+            signal: github::Signal::Label,
         },
     )
     .await
@@ -1775,6 +1780,7 @@ async fn sync_notes_removed_label() {
             reserved: &none(),
             markers: &markers(),
             managed: None,
+            signal: github::Signal::Label,
         },
     )
     .await
@@ -1808,6 +1814,7 @@ async fn sync_with_nothing_to_start_says_so() {
             reserved: &none(),
             markers: &markers(),
             managed: None,
+            signal: github::Signal::Label,
         },
     )
     .await
@@ -1841,6 +1848,7 @@ async fn sync_takes_next_off_running_and_reserved_without_a_note() {
             reserved: &none(),
             markers: &markers(),
             managed: None,
+            signal: github::Signal::Label,
         },
     )
     .await
@@ -1874,6 +1882,7 @@ async fn sync_with_a_free_slot_says_why_the_issue_cannot_start() {
             reserved: &set(&[2, 5]),
             markers: &markers(),
             managed: None,
+            signal: github::Signal::Label,
         },
     )
     .await
@@ -1909,6 +1918,7 @@ async fn sync_says_an_epic_does_not_start_itself() {
             reserved: &none(),
             markers: &markers(),
             managed: None,
+            signal: github::Signal::Label,
         },
     )
     .await
@@ -1944,6 +1954,7 @@ async fn sync_already_in_step_writes_nothing() {
             reserved: &none(),
             markers: &markers(),
             managed: None,
+            signal: github::Signal::Label,
         },
     )
     .await
@@ -2238,6 +2249,7 @@ async fn sync_with(status: Value) -> (Result<github::SyncReport, String>, Vec<(S
             reserved: &none(),
             markers: &markers(),
             managed: None,
+            signal: github::Signal::Label,
         },
     )
     .await;
@@ -2319,6 +2331,7 @@ async fn sync_holds_an_issue_whose_paths_meet_running_work() {
             reserved: &none(),
             markers: &markers(),
             managed: None,
+            signal: github::Signal::Label,
         },
     )
     .await
@@ -2481,6 +2494,7 @@ async fn sync_labels_a_marked_epic_and_starts_its_parts() {
             reserved: &none(),
             markers: &markers(),
             managed: None,
+            signal: github::Signal::Label,
         },
     )
     .await
@@ -2537,4 +2551,265 @@ fn the_issues_query_reads_as_many_label_events_as_the_epic_rule_counts() {
         include_str!("../src/github.rs")
             .contains("timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT])")
     );
+}
+
+// --- the start order (#1001) ---
+
+/// A factory's start order as the gate would answer: what was asked, and an
+/// answer that holds it, or `refuse` as the failure.
+#[derive(Default)]
+struct FakeOrders {
+    asked: std::sync::Mutex<Vec<String>>,
+    features: Vec<&'static str>,
+    refuse: Option<String>,
+}
+
+impl FakeOrders {
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+    fn answer(&self, json: String) -> Result<factory_api::OrderShow, String> {
+        match &self.refuse {
+            Some(why) => Err(why.clone()),
+            None => factory_api::OrderShow::parse(&json).map_err(|e| e.to_string()),
+        }
+    }
+}
+
+impl github::Orders for FakeOrders {
+    fn api(&self) -> workshop::ticket_chat::Fut<'_, factory_api::Api> {
+        let features = self.features.clone();
+        Box::pin(async move {
+            let json = json!({"api": 1, "repo": REPO, "features": features}).to_string();
+            factory_api::Api::parse(&json).map_err(|e| e.to_string())
+        })
+    }
+    fn set<'a>(
+        &'a self,
+        issues: &'a [u64],
+    ) -> workshop::ticket_chat::Fut<'a, factory_api::OrderShow> {
+        Box::pin(async move {
+            let list: Vec<String> = issues.iter().map(u64::to_string).collect();
+            self.asked
+                .lock()
+                .unwrap()
+                .push(format!("set {} --only", list.join(",")));
+            self.answer(
+                json!({"api": 1, "state": "ok", "issues": issues, "only": true,
+                       "reason": "industry queue"})
+                .to_string(),
+            )
+        })
+    }
+}
+
+/// `sync` over `pages` with the start order sent through `orders`, under
+/// `managed`.
+async fn order_sync(
+    pages: Vec<Value>,
+    status: Value,
+    orders: &FakeOrders,
+    managed: Option<&str>,
+) -> (Result<github::SyncReport, String>, Vec<(String, u64)>) {
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages,
+        next: vec![5, 8],
+        ..Default::default()
+    });
+    let mcp_fake = fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status));
+    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let report = github::sync(
+        &gh(&gh_fake),
+        &mcp,
+        REPO,
+        &order_two_first(),
+        &github::Rules {
+            lanes: 2,
+            reserved: &none(),
+            markers: &markers(),
+            managed,
+            signal: github::Signal::Order(orders),
+        },
+    )
+    .await;
+    (report, gh_fake.writes())
+}
+
+#[tokio::test]
+async fn a_start_order_factory_gets_the_whole_ranking_and_no_label() {
+    let orders = FakeOrders::default();
+    let (report, writes) = order_sync(pages(), status_running_one(), &orders, None).await;
+    let report = report.unwrap();
+    // The whole ranking goes, with --only, in one call: #5 too, though one
+    // lane is free and under labels only #2 got tehas:next. #5 and #8 still
+    // carry an old tehas:next, which is neither taken off nor counted.
+    assert_eq!(orders.asked(), vec!["set 2,5 --only".to_owned()]);
+    assert_eq!(report.ranked, vec![2, 5]);
+    assert!(writes.is_empty(), "{writes:?}");
+    assert!(report.added.is_empty() && report.removed.is_empty());
+    assert!(report.notes.is_empty(), "{:?}", report.notes);
+    let shown = report.order.unwrap();
+    assert_eq!(shown.order.issues, vec![2, 5]);
+    assert_eq!(shown.order.only, Some(true));
+    assert_eq!(report.next, vec![2]);
+}
+
+#[tokio::test]
+async fn a_held_issue_is_left_out_of_the_order() {
+    // #6 runs and changes `lib/`; #5 is pinned first and changes a file
+    // under it. With --only the factory does not start #5.
+    let orders = FakeOrders::default();
+    let pages = pages_with_bodies(&[
+        (6, "Rework `lib/`."),
+        (5, "Fix it. [paths: `lib/a.sh`]"),
+        (2, "Change `src/main.rs`."),
+    ]);
+    let (report, writes) = order_sync(pages, status_running_one(), &orders, None).await;
+    let report = report.unwrap();
+    assert!(!report.ranked.contains(&5), "{:?}", report.ranked);
+    assert_eq!(report.held[&5].with, 6);
+    assert!(writes.is_empty(), "{writes:?}");
+    let asked = orders.asked();
+    assert_eq!(asked.len(), 1);
+    assert!(
+        asked[0].ends_with(" --only") && !asked[0].contains('5'),
+        "{asked:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_persons_next_is_no_pin_on_a_start_order_factory() {
+    let orders = FakeOrders::default();
+    let (report, writes) = order_sync(
+        ticket_pages(),
+        status_running_one(),
+        &orders,
+        Some("acme-workshop[bot]"),
+    )
+    .await;
+    let report = report.unwrap();
+    // Under labels #8's hand-set tehas:next went to the top (see
+    // a_hand_set_next_is_a_pin_and_is_not_removed); here it counts for nothing.
+    assert_eq!(report.ranked.first(), Some(&2), "{:?}", report.ranked);
+    assert!(writes.is_empty(), "{writes:?}");
+}
+
+#[tokio::test]
+async fn with_nothing_ranked_the_order_is_empty_and_never_cleared() {
+    // #2 and #5 could start, and both meet running #6: the order is empty,
+    // so --only keeps them waiting. The sync never clears the order.
+    let orders = FakeOrders::default();
+    let pages = pages_with_bodies(&[
+        (6, "Rework `src/`."),
+        (2, "Change `src/main.rs`."),
+        (5, "Change `src/lib.rs`."),
+    ]);
+    let mut status = status_running_one();
+    status["queue"]["building"] = json!(1);
+    let order = Order {
+        priority: vec![],
+        epics: vec![],
+        loose: vec![2],
+    };
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages,
+        ..Default::default()
+    });
+    let mcp_fake = fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status));
+    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let rules = github::Rules {
+        lanes: 1,
+        reserved: &none(),
+        markers: &markers(),
+        managed: None,
+        signal: github::Signal::Order(&orders),
+    };
+    let report = github::sync(&gh(&gh_fake), &mcp, REPO, &order, &rules)
+        .await
+        .unwrap();
+    assert!(report.ranked.is_empty(), "{:?}", report.ranked);
+    let asked = orders.asked();
+    assert_eq!(asked, vec!["set  --only".to_owned()]);
+    let shown = report.order.unwrap();
+    assert!(shown.order.issues.is_empty());
+    assert_eq!(shown.order.only, Some(true));
+}
+
+#[test]
+fn the_order_is_the_ranking_cut_to_what_tehas_takes() {
+    assert!(github::order_issues(&queue::Picked::default()).is_empty());
+    let picked = queue::Picked {
+        ranked: (1..=250).collect(),
+        held: Default::default(),
+    };
+    let issues = github::order_issues(&picked);
+    assert_eq!(issues.len(), factory_api::ORDER_MAX);
+    assert_eq!(issues[..3], [1, 2, 3]);
+}
+
+#[tokio::test]
+async fn an_order_the_factory_refuses_fails_the_sync() {
+    let orders = FakeOrders {
+        refuse: Some("the gate's factory order acme-web exited 77".into()),
+        ..Default::default()
+    };
+    let (report, writes) = order_sync(pages(), status_running_one(), &orders, None).await;
+    let err = report.unwrap_err();
+    assert!(err.contains("start order could not be set"), "{err}");
+    assert!(writes.is_empty(), "{writes:?}");
+}
+
+#[tokio::test]
+async fn an_older_factory_still_gets_tehas_next() {
+    // Signal::Label is what the workshop picks for a factory whose `tehas
+    // api` lacks start-order: the labels are written as before.
+    let (report, writes) = sync_with(status_running_one()).await;
+    assert_eq!(
+        writes,
+        vec![("add".to_owned(), 2), ("remove".to_owned(), 5)]
+    );
+    let report = report.unwrap();
+    assert_eq!(report.order, None);
+    assert_eq!(report.next, vec![2]);
+}
+
+#[tokio::test]
+async fn the_signal_follows_the_factorys_features() {
+    use std::sync::Arc;
+    use workshop::watch::Ordering;
+    let new = Ordering::new(Arc::new(FakeOrders {
+        features: vec!["status", "limit", "start-order"],
+        ..Default::default()
+    }));
+    assert_eq!(new.start_order().await, Ok(true));
+    let old = Ordering::new(Arc::new(FakeOrders {
+        features: vec!["status", "limit"],
+        ..Default::default()
+    }));
+    assert_eq!(old.start_order().await, Ok(false));
+}
+
+#[tokio::test]
+async fn a_linked_block_keeps_an_issue_out_of_the_start_order() {
+    // As sync_reads_the_links_and_marks_no_linked_issue, on a factory with
+    // start-order: #2 is blocked by the open #5, so the ranking sent with
+    // --only leaves it out and the factory does not start it.
+    let mut pages = pages();
+    for page in &mut pages {
+        for node in page["data"]["repository"]["issues"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+        {
+            if node["number"] == 2 {
+                node["blockedBy"] = json!({"totalCount": 1, "nodes": [link(5, "OPEN", REPO)]});
+            }
+        }
+    }
+    let orders = FakeOrders::default();
+    let (report, writes) = order_sync(pages, status_running_one(), &orders, None).await;
+    let report = report.unwrap();
+    assert_eq!(report.view.state(2), Some(&State::Waits(vec![5])));
+    assert!(!report.ranked.contains(&2), "{:?}", report.ranked);
+    assert_eq!(orders.asked(), vec!["set 5 --only".to_owned()]);
+    assert!(writes.is_empty(), "{writes:?}");
 }

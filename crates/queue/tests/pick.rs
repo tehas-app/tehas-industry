@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use queue::{Changes, Epic, Item, Order, Overlap, Pin, State, View, labels, pick, pick_apart};
+use queue::{Changes, Epic, Item, Order, Overlap, Pin, State, View, labels, pick, rank};
 
 fn item(issue: u64, state: State) -> Item {
     Item {
@@ -220,8 +220,8 @@ fn an_issue_meeting_running_work_is_held_and_its_lane_goes_on() {
     );
     let o = order(vec![], vec![1], vec![7, 8]);
     let paths = named(&[(2, &["lib/"]), (3, &["lib/a.sh"]), (7, &["docs/x.md"])]);
-    let got = pick_apart(&o, &v, 3, 1, &paths);
-    assert_eq!(got.next, vec![7, 8]);
+    let got = rank(&o, &v, 3, &paths);
+    assert_eq!(got.ranked, vec![7, 8]);
     assert_eq!(
         got.held.get(&3),
         Some(&Overlap {
@@ -238,8 +238,8 @@ fn an_issue_meeting_running_work_is_held_and_its_lane_goes_on() {
 fn a_planning_turn_holds_as_a_run_does() {
     let v = view(vec![], vec![(5, State::Planning), (6, CanStart)]);
     let o = order(vec![], vec![], vec![5, 6]);
-    let got = pick_apart(&o, &v, 2, 1, &named(&[(5, &["a.rs"]), (6, &["a.rs"])]));
-    assert!(got.next.is_empty());
+    let got = rank(&o, &v, 2, &named(&[(5, &["a.rs"]), (6, &["a.rs"])]));
+    assert!(got.ranked.is_empty());
     assert_eq!(got.held[&6].with, 5);
 }
 
@@ -248,9 +248,9 @@ fn two_issues_that_meet_are_not_picked_together() {
     let v = view(vec![], vec![(4, CanStart), (5, CanStart), (6, CanStart)]);
     let o = order(vec![Pin::Issue(5)], vec![], vec![4, 5, 6]);
     let paths = named(&[(4, &["src/q.rs"]), (5, &["src/"]), (6, &["README.md"])]);
-    let got = pick_apart(&o, &v, 3, 0, &paths);
+    let got = rank(&o, &v, 3, &paths);
     // The pin goes first, and #4 waits behind it.
-    assert_eq!(got.next, vec![5, 6]);
+    assert_eq!(got.ranked, vec![5, 6]);
     assert_eq!(
         got.held[&4],
         Overlap {
@@ -265,8 +265,8 @@ fn two_issues_that_meet_are_not_picked_together() {
 fn an_issue_naming_no_paths_is_never_held() {
     let v = view(vec![], vec![(1, Running), (2, CanStart), (3, CanStart)]);
     let o = order(vec![], vec![], vec![2, 3]);
-    let got = pick_apart(&o, &v, 3, 1, &named(&[(1, &["lib/"])]));
-    assert_eq!(got.next, vec![2, 3]);
+    let got = rank(&o, &v, 3, &named(&[(1, &["lib/"])]));
+    assert_eq!(got.ranked, vec![2, 3]);
     assert!(got.held.is_empty());
 }
 
@@ -274,8 +274,43 @@ fn an_issue_naming_no_paths_is_never_held() {
 fn a_held_issue_takes_no_lane() {
     let v = view(vec![], vec![(1, Running), (2, CanStart), (3, CanStart)]);
     let o = order(vec![], vec![], vec![2, 3]);
-    let got = pick_apart(&o, &v, 2, 1, &named(&[(1, &["x.rs"]), (2, &["x.rs"])]));
-    assert_eq!(got.next, vec![3]);
+    let got = rank(&o, &v, 2, &named(&[(1, &["x.rs"]), (2, &["x.rs"])]));
+    assert_eq!(got.ranked, vec![3]);
+}
+
+#[test]
+fn the_ranking_is_every_issue_the_rule_would_start() {
+    // One lane is busy and two are free, but the ranking goes on past them:
+    // the factory gets the whole order, and its own lanes say how many start.
+    let v = view(
+        vec![(1, vec![(2, Running), (3, CanStart), (4, Waits(vec![3]))])],
+        vec![
+            (7, CanStart),
+            (8, CanStart),
+            (9, NeedsApproval),
+            (10, Reserved),
+            (11, CanStart),
+        ],
+    );
+    let o = order(vec![Pin::Issue(11)], vec![1], vec![7, 8, 9, 10, 11]);
+    let got = rank(&o, &v, 3, &named(&[(2, &["lib/"]), (8, &["lib/x.rs"])]));
+    // #8 meets running #2 and is left out; #4 waits on its blocker, #9 on
+    // approval, #10 is reserved.
+    assert_eq!(got.ranked, vec![11, 7, 3]);
+    assert_eq!(got.held[&8].with, 2);
+    assert_eq!(got.first(3, 1), vec![11, 7]);
+    assert_eq!(got.first(3, 3), Vec::<u64>::new());
+    assert_eq!(pick(&o, &v, 3, 1), vec![11, 7]);
+}
+
+#[test]
+fn an_issue_meeting_one_ranked_far_ahead_is_held() {
+    // Past the free lanes too: #6 waits until #4, ranked ahead, has run.
+    let v = view(vec![], vec![(4, CanStart), (5, CanStart), (6, CanStart)]);
+    let o = order(vec![], vec![], vec![4, 5, 6]);
+    let got = rank(&o, &v, 1, &named(&[(4, &["a.rs"]), (6, &["a.rs"])]));
+    assert_eq!(got.ranked, vec![4, 5]);
+    assert_eq!((got.held[&6].with, got.held[&6].busy), (4, false));
 }
 
 // --- Release order (spec docs/specs/2026-11-12-release-target.md) ----------

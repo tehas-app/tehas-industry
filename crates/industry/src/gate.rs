@@ -50,6 +50,46 @@ pub enum Gated {
         name: String,
         issue: u64,
     },
+    /// What the factory's `tehas order --json` prints: the start order it
+    /// holds.
+    Order(String),
+    /// The factory's `tehas order set --issues <issues> --only --reason
+    /// <ORDER_REASON> --json`: the queue's ranking (#1001). The gate adds
+    /// `--only` and the reason itself, and no expiry, so a request names only
+    /// the issues.
+    OrderSet {
+        name: String,
+        issues: Vec<u64>,
+    },
+    /// The factory's `tehas order clear --json`.
+    OrderClear(String),
+}
+
+/// The reason the gate gives every start order it sets, the same as the
+/// workshop's `github::ORDER_REASON`.
+pub const ORDER_REASON: &str = "industry queue";
+
+impl Gated {
+    /// The `tehas` arguments of an order request, `--json` included. None
+    /// for another request, or an order tehas would refuse.
+    pub fn order_args(&self) -> Option<Vec<String>> {
+        match self {
+            Gated::Order(_) => Some(factory_api::order_show()),
+            Gated::OrderClear(_) => Some(factory_api::order_clear()),
+            Gated::OrderSet { issues, .. } => {
+                let mut args = factory_api::OrderSet {
+                    issues: issues.clone(),
+                    only: true,
+                    for_seconds: None,
+                    reason: Some(ORDER_REASON.to_owned()),
+                }
+                .args()?;
+                args.push("--json".to_owned());
+                Some(args)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// The exit code of a refusal, apart from 78 (settings) and 64 (arguments),
@@ -66,8 +106,11 @@ pub const LIVE_FOR: std::time::Duration = std::time::Duration::from_secs(3600);
 /// `factory hold <p>`, `factory api <p>`, `factory disk <p> [--full]`,
 /// `factory clean <p> [--dry-run]`, `factory history <p>` (no options: tehas
 /// chooses the range from the cursor this command keeps), `factory status
-/// <p>` or `factory history <p> --issue <n>`, with `<n>` an issue number as
-/// the ticket pages take one: digits, no leading zero, at most nine. Words
+/// <p>`, `factory history <p> --issue <n>`, `factory order <p>`, `factory
+/// order <p> clear` or `factory order <p> --issues <list> --only`, with `<n>`
+/// an issue number as the ticket pages take one: digits, no leading zero, at
+/// most nine, and `<list>` distinct such numbers joined by commas, at most
+/// `factory_api::ORDER_MAX`, or the empty word for the empty list. Words
 /// are split on single spaces, with `<p>` one of the workshop's factories.
 /// Anything else is refused, with what was refused.
 pub fn parse(command: &str, chat: &settings::Workshop) -> Result<Gated, String> {
@@ -109,8 +152,20 @@ pub fn parse(command: &str, chat: &settings::Workshop) -> Result<Gated, String> 
             })?;
             Ok(Gated::IssueHistory { name, issue })
         }
+        ["factory", "order", p] => factory(p).map(Gated::Order),
+        ["factory", "order", p, "clear"] => factory(p).map(Gated::OrderClear),
+        ["factory", "order", p, "--issues", list, "--only"] => {
+            let name = factory(p)?;
+            let issues = factory_api::issue_list(list).ok_or_else(|| {
+                format!(
+                    "refused {}: {list:?} is not a list of issues",
+                    shown(command)
+                )
+            })?;
+            Ok(Gated::OrderSet { name, issues })
+        }
         _ => Err(format!(
-            "refused {}: only status --json, usage --json <project>, live --json, and factory drain, undrain, hold, api, disk [--full], clean [--dry-run], status, history or history --issue <n> of a project",
+            "refused {}: only status --json, usage --json <project>, live --json, and factory drain, undrain, hold, api, disk [--full], clean [--dry-run], status, history, history --issue <n>, order, order clear or order --issues <list> --only of a project",
             shown(command)
         )),
     }
