@@ -293,6 +293,16 @@ async fn server_on(
     landing: &str,
     host_label: Option<&str>,
 ) -> Server {
+    server_full(assistant, landing, host_label, false).await
+}
+
+/// [`server_on`], with terminals allowed to sign in when `terminals`.
+async fn server_full(
+    assistant: Option<(Arc<dyn Ask>, Arc<dyn Runs>)>,
+    landing: &str,
+    host_label: Option<&str>,
+    terminals: bool,
+) -> Server {
     let d = dir();
     let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(64);
@@ -325,7 +335,8 @@ async fn server_on(
             })),
         )
         .with_factories([MANAGED.to_owned(), LABELS.to_owned()])
-        .with_host_label(host_label.map(str::to_owned)),
+        .with_host_label(host_label.map(str::to_owned))
+        .with_terminals(terminals),
     );
     let at = seconds();
     let janit = auth
@@ -3032,6 +3043,265 @@ async fn without_a_host_label_there_is_no_host_site() {
         )
         .await;
     assert_eq!(status, 404);
+}
+
+// --- from a terminal on the factory (spec 2026-11-11-terminal-chat.md) -------
+
+impl Server {
+    /// A form posted to `host` from `origin` with `cookie`, as the approve
+    /// page's browser posts it.
+    async fn form(
+        &self,
+        host: &str,
+        path: &str,
+        cookie: &str,
+        origin: &str,
+        body: &str,
+    ) -> (u16, String) {
+        let stream = TcpStream::connect(self.addr).await.unwrap();
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let req = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("host", host)
+            .header("cookie", cookie)
+            .header("origin", origin)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Full::new(Bytes::from(body.to_owned())))
+            .unwrap();
+        let resp = tx.send_request(req).await.unwrap();
+        let status = resp.status().as_u16();
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    /// A terminal's request to the managed factory's site with `token`.
+    async fn term(
+        &self,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        let bearer = token.map(|t| format!("Bearer {t}"));
+        let headers: Vec<(&str, &str)> = bearer
+            .iter()
+            .map(|b| ("authorization", b.as_str()))
+            .collect();
+        let (status, _, body) = self.on(SITE, method, path, &headers, body).await;
+        (status, serde_json::from_str(&body).unwrap_or(Value::Null))
+    }
+
+    /// A terminal signed in as janit through the approve page: its token.
+    async fn terminal_token(&self) -> String {
+        let (status, start) = self.term("POST", "/host/cli/sign-in", None, None).await;
+        assert_eq!(status, 200, "{start}");
+        assert_eq!(start["url"], "http://acme-web.example.org/host/cli/approve");
+        let code = start["code"].as_str().unwrap().to_owned();
+        let poll = start["poll"].as_str().unwrap().to_owned();
+        assert!(poll.starts_with("/host/cli/sign-in/"), "{poll}");
+        let (status, _) = self.term("GET", &poll, None, None).await;
+        assert_eq!(status, 202, "waits for approval");
+        let cookie = format!("{COOKIE}={}", self.janit);
+        // Typed in lower case without the dash, as a person may.
+        let typed = code.replace('-', "").to_lowercase();
+        let (status, page) = self
+            .form(
+                SITE,
+                "/host/cli/approve",
+                &cookie,
+                SITE_ORIGIN,
+                &format!("code={typed}"),
+            )
+            .await;
+        assert_eq!(status, 200);
+        assert!(page.contains("now chats as janit"), "{page}");
+        let (status, took) = self.term("GET", &poll, None, None).await;
+        assert_eq!(status, 200, "{took}");
+        let (status, _) = self.term("GET", &poll, None, None).await;
+        assert_eq!(status, 410, "handed out once");
+        took["token"].as_str().unwrap().to_owned()
+    }
+}
+
+async fn terminal_server() -> Server {
+    server_full(None, "http://industry.example.org", None, true).await
+}
+
+#[tokio::test]
+async fn terminals_are_off_unless_turned_on() {
+    let s = server().await;
+    let (status, _, bridge) = s.on(SITE, "GET", "/host/bridge.json", &[], None).await;
+    assert_eq!(status, 200);
+    assert!(!bridge.contains("\"chat\""), "{bridge}");
+    let (status, _) = s.term("POST", "/host/cli/sign-in", None, None).await;
+    assert_eq!(status, 404);
+    let (status, _) = s.here("GET", "/host/cli/approve", &s.janit, None).await;
+    assert_eq!(status, 404);
+}
+
+#[tokio::test]
+async fn the_bridge_names_where_a_terminal_chats() {
+    let s = terminal_server().await;
+    let (_, _, bridge) = s.on(SITE, "GET", "/host/bridge.json", &[], None).await;
+    let v: Value = serde_json::from_str(&bridge).unwrap();
+    assert_eq!(
+        v["chat"],
+        json!({"signIn": "/host/cli/sign-in", "ticket": "/host/cli/ticket/{n}"})
+    );
+}
+
+#[tokio::test]
+async fn a_terminal_signs_in_and_chats_as_the_person_who_approved_it() {
+    let s = terminal_server().await;
+    let token = s.terminal_token().await;
+    let (status, v) = s
+        .term("GET", "/host/cli/ticket/398", Some(&token), None)
+        .await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["terminal"], 1);
+    assert_eq!(v["issue"], 398);
+    assert_eq!(v["rows"], json!([]));
+
+    let (status, v) = s
+        .term(
+            "POST",
+            "/host/cli/ticket/398/say",
+            Some(&token),
+            Some(json!({"text": "From the terminal."})),
+        )
+        .await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["rows"][0]["who"], "you");
+    assert_eq!(v["rows"][0]["text"], "From the terminal.");
+    // The same chat the page shows.
+    let rows = s.store.chat(MANAGED, 398, "janit").unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].text, "From the terminal.");
+}
+
+#[tokio::test]
+async fn a_terminal_picks_what_the_assistant_proposed() {
+    let s = terminal_server().await;
+    let token = s.terminal_token().await;
+    let at = seconds();
+    s.store
+        .chat_add(MANAGED, 398, "janit", at, ChatKind::Say, "Hold it?")
+        .unwrap();
+    let id = s
+        .store
+        .chat_add(
+            MANAGED,
+            398,
+            "janit",
+            at,
+            ChatKind::Propose,
+            r#"{"kind":"hold","reason":"Waits on design."}"#,
+        )
+        .unwrap();
+    let (status, v) = s
+        .term("GET", "/host/cli/ticket/398", Some(&token), None)
+        .await;
+    assert_eq!(status, 200, "{v}");
+    let pick = format!("p{id}");
+    assert_eq!(v["choices"][0]["id"], pick.as_str(), "{v}");
+    assert_eq!(v["choices"][0]["enabled"], true, "{v}");
+
+    // A press the terminal makes up is no choice.
+    let (status, v) = s
+        .term(
+            "POST",
+            "/host/cli/ticket/398/choose",
+            Some(&token),
+            Some(json!({"choice": "p999999"})),
+        )
+        .await;
+    assert_eq!(status, 409, "{v}");
+    assert!(s.fake.writes().is_empty());
+
+    let (status, v) = s
+        .term(
+            "POST",
+            "/host/cli/ticket/398/choose",
+            Some(&token),
+            Some(json!({"choice": pick})),
+        )
+        .await;
+    assert_eq!(status, 200, "{v}");
+    let writes = s.fake.writes();
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert_eq!(writes[0].0, 398);
+    assert_eq!(
+        writes[0].2, "tok-janit",
+        "written as the person who approved"
+    );
+}
+
+#[tokio::test]
+async fn a_terminal_without_a_live_sign_in_is_refused() {
+    let s = terminal_server().await;
+    let (status, _) = s.term("GET", "/host/cli/ticket/398", None, None).await;
+    assert_eq!(status, 401);
+    // A browser's session id is no bearer token.
+    let janit = s.janit.clone();
+    let (status, _) = s
+        .term("GET", "/host/cli/ticket/398", Some(&janit), None)
+        .await;
+    assert_eq!(status, 401);
+    // Signing out in the browser signs the terminal out too.
+    let token = s.terminal_token().await;
+    let cookie = format!("{COOKIE}={}", s.janit);
+    let _ = s
+        .on(
+            SITE,
+            "POST",
+            "/host/auth/signout",
+            &[("cookie", &cookie), ("origin", SITE_ORIGIN)],
+            None,
+        )
+        .await;
+    let (status, _) = s
+        .term("GET", "/host/cli/ticket/398", Some(&token), None)
+        .await;
+    assert_eq!(status, 401);
+}
+
+#[tokio::test]
+async fn a_wrong_code_or_another_site_approves_nothing() {
+    let s = terminal_server().await;
+    let (_, start) = s.term("POST", "/host/cli/sign-in", None, None).await;
+    let code = start["code"].as_str().unwrap().to_owned();
+    let poll = start["poll"].as_str().unwrap().to_owned();
+    let cookie = format!("{COOKIE}={}", s.janit);
+    let (status, page) = s
+        .form(
+            SITE,
+            "/host/cli/approve",
+            &cookie,
+            SITE_ORIGIN,
+            "code=AAAA-AAAA",
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert!(
+        page.contains("not one a terminal is waiting with"),
+        "{page}"
+    );
+    let (status, _) = s
+        .form(
+            SITE,
+            "/host/cli/approve",
+            &cookie,
+            "http://evil.example.org",
+            &format!("code={code}"),
+        )
+        .await;
+    assert_eq!(status, 403);
+    let (status, _) = s.term("GET", &poll, None, None).await;
+    assert_eq!(status, 202, "still waits");
 }
 
 // --- files attached to a message (#970) ---------------------------------------

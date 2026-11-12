@@ -1165,6 +1165,29 @@ writes Caddy's names again and restarts the workshop. No DNS change is needed:
 every name under the suffix already reaches Caddy. A person signs in on the
 host site once, through the same hand-off from the landing site.
 
+### Ticket chat from a terminal (experimental)
+
+`[workshop] terminal_chat = true` lets a person ssh'd into a factory chat
+about one of its tickets with `tehas chat <n>`: the same chat as the
+ticket page, with the choices that come up in it offered as a list (spec
+`docs/specs/2026-11-11-terminal-chat.md`). It is off by default and may be
+removed in a later release if it is not useful.
+
+```toml
+[workshop]
+terminal_chat = true
+```
+
+The factory's tehas needs a release with `tehas chat`; without one nothing
+changes. On the first `tehas chat`, the terminal prints a link and a code.
+The person opens the link in a browser where they are signed in, types the
+code, and the terminal chats as them from then on. The terminal's sign-in
+is kept in memory like a browser's: it ends when that browser signs out,
+after 12 hours without use, or when the workshop restarts. Only approve a
+code from your own terminal: whoever holds it presses as you.
+
+To set it: add it to the settings, then `sudo industry workshop create`.
+
 ### Milestones
 
 A factory whose tickets industry manages (`[workshop] tickets = "managed"`) gets
