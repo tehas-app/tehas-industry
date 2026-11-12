@@ -223,7 +223,7 @@ fn api(features: &[&str]) -> String {
 }
 
 #[test]
-fn a_factory_that_lists_pr_title_still_gets_the_rule() {
+fn a_factory_with_any_features_gets_the_rule() {
     assert_eq!(api_of(&api(&["status", "pr-title"]), "o/r"), Ok(()));
     assert_eq!(api_of(&api(&["status"]), "O/R"), Ok(()));
 }
