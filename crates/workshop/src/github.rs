@@ -14,7 +14,7 @@ use std::path::Path;
 use github_app::{App, Scope, epoch_of};
 use github_client::{Bytes, Client, Method, parse};
 pub use github_client::{agent_scope, split_repo};
-use queue::blocked::{Held, Links, Marker, held_by, last_marker, links};
+use queue::blocked::{Held, Marker, held_by, last_marker, links};
 use queue::pull::{self, Mark};
 use queue::ticket::{self, Hold};
 use queue::{Epic, Item, Order, Overlap, Picked, Pin, State, Unnamed, View};
@@ -231,12 +231,7 @@ pub fn state(
     // As the dispatcher reads it, links before the label: a link to an open
     // issue holds whatever the labels (`links_ok`). A link the queue cannot
     // name still holds.
-    let (mut on, link_unnamed) = match links(issue, repo) {
-        Links::None => (Vec::new(), false),
-        Links::On(on) => (on, false),
-        Links::Elsewhere { on, .. } => (on, true),
-        Links::Unreadable => (Vec::new(), true),
-    };
+    let (mut on, link_unnamed) = links(issue, repo).split();
     // The label holds, and only a marker tehas counts says on what. Without
     // one, tehas holds the issue all the same.
     let mut marker_says = None;
@@ -466,8 +461,9 @@ pub fn ticket_reads(issues: &[Value], view: &View) -> Vec<Read> {
                 Some(State::Waits(on)) => on.clone(),
                 _ => Vec::new(),
             };
+            let unnamed = crate::ticket_chat::unnamed_of(view, n);
             let labels = labels_of(i).into_iter().map(str::to_owned).collect();
-            Some(Read::new(n, labels, events, waits, hold))
+            Some(Read::new(n, labels, events, waits, unnamed, hold))
         })
         .collect()
 }

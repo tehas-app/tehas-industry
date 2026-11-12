@@ -485,8 +485,13 @@ ranks, orders or offers Start for an issue the factory would hold. A link to
 an open issue of the same repository is a wait on that issue. A link to
 another repository, or a list of links that cannot be read whole (more than
 the 50 read, or a node without its state), holds the ticket with no blocker
-named, never lets it through (AGENTS.md rule 2). Nothing is asked of the
-factory: a factory run on its own keeps both holds (owner, 2026-11-12, #1001).
+named, never lets it through (AGENTS.md rule 2). So does a `tehas:blocked`
+whose counted marker is missing or does not read. On the ticket page and in
+its history such a ticket reads "Blocked on a ticket not named here", and
+"Start", "Retry", "Plan" and "Refine" are greyed out as they are for a wait.
+The millwright's epic chain reads the links the same way. Nothing is asked of
+the factory: a factory run on its own keeps both holds (owner, 2026-11-12,
+#1001).
 
 ## Milestones
 
