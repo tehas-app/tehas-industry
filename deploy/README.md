@@ -618,7 +618,49 @@ are dropped in the next release.
 Every factory's `instance.env` sets what tehas requires of an instance:
 `TEHAS_REPO`, `TEHAS_CONTROL_ISSUE`, `TEHAS_ALLOWED_LABELERS`,
 `PI_ENSEMBLE_SUBAGENT_PROVIDER` and `PI_ENSEMBLE_SUBAGENT_MODEL`. The settings
-refuse one that does not.
+refuse one that does not, unless `[models]` gives the model.
+
+#### A model for each role
+
+pi-rukas runs each role on the subagent model unless the role has its own.
+`[models]` in `industry.toml` sets them for every factory on industry's
+models, and `[models]` in a factory's `factory.toml` wins key by key:
+
+```toml
+# industry.toml
+[models]
+default = "qwen3.8-flash-next"   # PI_ENSEMBLE_SUBAGENT_MODEL
+developer = "coder"              # PI_ENSEMBLE_MODEL_DEVELOPER
+
+# factories/acme-web/factory.toml
+[models]
+code_review_specialist = "arex-2"
+```
+
+The keys are `default`, `developer`, `ops`, `explore`,
+`adversarial_developer` and `code_review_specialist`. Each value is a model of
+`models.json` that one provider offers; industry writes the model and that
+provider into the `instance.env` it pushes. A factory's own `instance.env`
+must not set a variable that `[models]` sets. A factory with a `models.json`
+of its own takes only the keys of its own `factory.toml`, found in its file.
+
+When the roles' models are on different endpoints, say which models each
+server takes:
+
+```toml
+[pool.main]
+servers = [
+  { url = "https://big.example/v1", token_env = "INDUSTRY_MODEL_TOKEN_BIG", models = ["coder"] },
+  { url = "https://fleet.example/v1", token_env = "INDUSTRY_MODEL_TOKEN_FLEET" },
+]
+```
+
+The gateway sends a call only to the servers that take its model, in order,
+and answers `GET models` with what each server takes. The settings refuse a
+model that a factory, millwright, the workshop, the wizard, the concierge or
+the engineer runs on when no server of its pool takes it. A change reaches a
+factory with `sudo industry factory create <project>` and the gateway with
+`sudo systemctl restart industry-gateway`.
 
 A product whose gates need a tool the sandbox image lacks puts it in
 `factories/<project>/sandbox.Dockerfile`, which tehas builds on top of its
