@@ -108,6 +108,10 @@ Rust, and when you touch one that holds logic, consider moving it into Rust.
 clippy with every warning an error, and every test. Only the owner changes
 the gate. A change that needs it changed says so and leaves it to them.
 
+A pull request that deletes a name (a setting, a route, a function, a label)
+adds it to `retired.names`, and `crates/xtask/tests/retired.rs` fails when it
+comes back.
+
 The time budget: no single test file runs over 60 s, and the whole gate
 takes 210 s or less with a warm build cache on a 16-core machine (202 s when
 this was written, 185 s of it the tests). A test that waits out a real
