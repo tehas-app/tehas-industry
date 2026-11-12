@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use queue::milestone::{
-    Closed, Name, Version, WINDOW, adjectives, animals, bump, history as history_of, joins, latest,
-    next_name, parse_title, title, to_close, to_make,
+    Closed, Name, Version, WINDOW, adjectives, animals, bump, history as history_of, joins, later,
+    latest, majors, next_name, parse_title, title, to_close, to_make,
 };
 
 fn v(s: &str) -> Version {
@@ -256,4 +256,43 @@ fn a_bump_without_exactly_one_line_changes_nothing() {
     assert!(bump(&ok, "{version}{version}", "0.2.0").is_err());
     assert!(bump(&ok, p, "v0.2.0").is_err());
     assert!(bump(&ok, p, "0.2").is_err());
+}
+
+#[test]
+fn a_later_milestone_follows_the_last_open_one() {
+    let latest = v("0.9.2");
+    assert_eq!(later(&[v("0.9.0"), v("0.10.0")], latest), v("0.11.0"));
+    assert_eq!(
+        later(&[v("0.9.0"), v("0.10.0"), v("0.11.0")], latest),
+        v("0.12.0")
+    );
+    // Nothing past the current one yet: the plan is the next one.
+    assert_eq!(later(&[v("0.9.0")], latest), v("0.10.0"));
+    assert_eq!(later(&[], latest), v("0.10.0"));
+    // An old milestone left open counts for nothing.
+    assert_eq!(later(&[v("0.7.0"), v("0.9.0")], latest), v("0.10.0"));
+    // After a major the plan is its next minor.
+    assert_eq!(later(&[v("0.9.0"), v("1.0.0")], latest), v("1.1.0"));
+}
+
+#[test]
+fn a_major_moves_the_later_milestones_with_it_in_order() {
+    let latest = v("0.9.2");
+    assert_eq!(
+        majors(&[v("0.9.0"), v("0.11.0"), v("0.10.0"), v("0.13.0")], latest),
+        vec![
+            (v("0.10.0"), v("1.0.0")),
+            (v("0.11.0"), v("1.1.0")),
+            (v("0.13.0"), v("1.2.0")),
+        ]
+    );
+    assert_eq!(
+        majors(&[v("0.9.0"), v("0.10.0")], latest),
+        vec![(v("0.10.0"), v("1.0.0"))]
+    );
+    assert!(majors(&[v("0.9.0")], latest).is_empty(), "no next one");
+    assert!(
+        majors(&[v("0.9.0"), v("1.0.0"), v("1.1.0")], latest).is_empty(),
+        "a major already"
+    );
 }

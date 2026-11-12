@@ -6,6 +6,8 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 const ANIMALS: &str = include_str!("names/animals.txt");
 const ADJECTIVES: &str = include_str!("names/adjectives.txt");
 
@@ -30,7 +32,7 @@ fn words(list: &'static str) -> Vec<&'static str> {
 }
 
 /// A release version, `X.Y.Z`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Version {
     pub major: u64,
     pub minor: u64,
@@ -163,6 +165,43 @@ pub fn to_make(open: &[Version], latest: Version) -> Vec<Version> {
         made.push(current.next_minor());
     }
     made
+}
+
+/// The version a later milestone a person plans takes: the minor after the
+/// last open one, or after the current one when none is open past it (spec
+/// `docs/specs/2026-11-12-release-target.md`, "Later milestones").
+pub fn later(open: &[Version], latest: Version) -> Version {
+    open.iter()
+        .map(|v| v.milestone())
+        .filter(|v| *v >= latest.milestone())
+        .max()
+        .unwrap_or(latest.milestone())
+        .next_minor()
+}
+
+/// What making the next milestone a major renames, as (from, to), in order:
+/// the next one becomes the next major, and each later one follows it as
+/// that major's next minor, so their order holds. Empty when there is no
+/// next one or it is a major already.
+pub fn majors(open: &[Version], latest: Version) -> Vec<(Version, Version)> {
+    let mut after: Vec<Version> = open
+        .iter()
+        .map(|v| v.milestone())
+        .filter(|v| *v > latest.milestone())
+        .collect();
+    after.sort();
+    after.dedup();
+    match after.first() {
+        Some(next) if next.major == latest.major => {}
+        _ => return Vec::new(),
+    }
+    let mut to = latest.next_major();
+    let mut out = Vec::new();
+    for from in after {
+        out.push((from, to));
+        to = to.next_minor();
+    }
+    out
 }
 
 /// FNV-1a, 64 bits: a stable hash, the same on every machine and release.

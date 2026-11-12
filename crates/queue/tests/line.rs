@@ -36,7 +36,11 @@ fn view() -> View {
     )]
     .into_iter()
     .collect();
-    View { epics, loose }
+    View {
+        epics,
+        loose,
+        ..View::default()
+    }
 }
 
 #[test]

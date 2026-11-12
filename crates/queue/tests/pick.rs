@@ -32,6 +32,7 @@ fn view(epics: Vec<(u64, Vec<(u64, State)>)>, loose: Vec<(u64, State)>) -> View 
             .into_iter()
             .map(|(n, s)| (n, item(n, s)))
             .collect::<BTreeMap<_, _>>(),
+        releases: BTreeMap::new(),
     }
 }
 
@@ -310,4 +311,108 @@ fn an_issue_meeting_one_ranked_far_ahead_is_held() {
     let got = rank(&o, &v, 1, &named(&[(4, &["a.rs"]), (6, &["a.rs"])]));
     assert_eq!(got.ranked, vec![4, 5]);
     assert_eq!((got.held[&6].with, got.held[&6].busy), (4, false));
+}
+
+// --- Release order (spec docs/specs/2026-11-12-release-target.md) ----------
+
+fn v(minor: u64) -> queue::milestone::Version {
+    queue::milestone::Version {
+        major: 0,
+        minor,
+        patch: 0,
+    }
+}
+
+fn in_releases(mut view: View, releases: &[(u64, u64)]) -> View {
+    view.releases = releases.iter().map(|&(n, m)| (n, v(m))).collect();
+    view
+}
+
+#[test]
+fn epics_go_in_release_order_before_epics_in_none() {
+    let base = view(
+        vec![
+            (1, vec![(2, CanStart)]),
+            (3, vec![(4, CanStart)]),
+            (5, vec![(6, CanStart)]),
+        ],
+        vec![],
+    );
+    // The administrator put 1 first; 5 is in the next release, 3 in a later one.
+    let v = in_releases(base, &[(5, 10), (6, 10), (3, 11), (4, 11)]);
+    let o = order(vec![], vec![1, 3, 5], vec![]);
+    assert_eq!(pick(&o, &v, 3, 0), vec![6, 4, 2]);
+    assert_eq!(pick(&o, &v, 1, 0), vec![6]);
+}
+
+#[test]
+fn priority_pins_still_come_before_the_target_release() {
+    let base = view(
+        vec![(1, vec![(2, CanStart)]), (3, vec![(4, CanStart)])],
+        vec![],
+    );
+    let v = in_releases(base, &[(3, 10)]);
+    let o = order(vec![Pin::Epic(1)], vec![1, 3], vec![]);
+    assert_eq!(pick(&o, &v, 1, 0), vec![2]);
+}
+
+#[test]
+fn work_outside_the_release_fills_lanes_it_leaves_free() {
+    let base = view(
+        vec![(1, vec![(2, CanStart)]), (3, vec![(4, Waits(vec![9]))])],
+        vec![],
+    );
+    let v = in_releases(base, &[(3, 10), (4, 10)]);
+    let o = order(vec![], vec![3, 1], vec![]);
+    assert_eq!(
+        pick(&o, &v, 2, 0),
+        vec![2],
+        "the target waits, a lane never idles"
+    );
+}
+
+#[test]
+fn within_one_release_the_administrators_order_holds() {
+    let base = view(
+        vec![(1, vec![(2, CanStart)]), (3, vec![(4, CanStart)])],
+        vec![],
+    );
+    let v = in_releases(base, &[(1, 10), (3, 10)]);
+    assert_eq!(pick(&order(vec![], vec![3, 1], vec![]), &v, 1, 0), vec![4]);
+    assert_eq!(pick(&order(vec![], vec![1, 3], vec![]), &v, 1, 0), vec![2]);
+}
+
+#[test]
+fn an_epic_in_no_milestone_takes_its_parts_earliest() {
+    let base = view(
+        vec![(1, vec![(2, CanStart)]), (3, vec![(4, CanStart)])],
+        vec![],
+    );
+    let v = in_releases(base, &[(1, 12), (4, 11)]);
+    assert_eq!(pick(&order(vec![], vec![1, 3], vec![]), &v, 1, 0), vec![4]);
+}
+
+#[test]
+fn the_bug_lane_goes_to_the_earliest_release_bug() {
+    let base = view(
+        vec![(1, vec![(2, CanStart), (3, CanStart)])],
+        vec![(7, CanStart), (8, CanStart)],
+    );
+    let v = in_releases(base, &[(8, 9)]);
+    let o = order(vec![], vec![1], vec![7, 8]);
+    assert_eq!(pick(&o, &v, 2, 0), vec![8, 2]);
+}
+
+#[test]
+fn by_release_keeps_pins_and_moves_only_groups() {
+    let base = view(
+        vec![(1, vec![]), (3, vec![]), (5, vec![])],
+        vec![(7, CanStart), (8, CanStart), (9, CanStart)],
+    );
+    let v = in_releases(base, &[(5, 10), (9, 10), (7, 11)]);
+    let o = order(vec![Pin::Issue(8)], vec![1, 3, 5], vec![7, 8, 9]);
+    let by = v.by_release(&o);
+    assert_eq!(by.priority, vec![Pin::Issue(8)]);
+    assert_eq!(by.epics, vec![5, 1, 3]);
+    assert_eq!(by.loose, vec![9, 7, 8]);
 }

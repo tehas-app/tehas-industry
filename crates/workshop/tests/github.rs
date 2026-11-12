@@ -835,6 +835,45 @@ fn a_held_ticket_is_never_handed_to_the_factory() {
 // --- view ---
 
 #[test]
+fn view_reads_open_industry_milestones_as_releases() {
+    let mut all = issues();
+    let put = |all: &mut Vec<Value>, n: u64, m: Value| {
+        all.iter_mut().find(|i| i["number"] == n).unwrap()["milestone"] = m;
+    };
+    put(
+        &mut all,
+        1,
+        json!({"number": 3, "title": "0.10 Ripeä Ilves", "state": "OPEN"}),
+    );
+    put(
+        &mut all,
+        5,
+        json!({"number": 4, "title": "0.11 Sileä Salakka", "state": "OPEN"}),
+    );
+    // A project's own milestone and a closed one move nothing.
+    put(
+        &mut all,
+        2,
+        json!({"number": 1, "title": "Q4 launch", "state": "OPEN"}),
+    );
+    put(
+        &mut all,
+        10,
+        json!({"number": 2, "title": "0.9 Sorja Käki", "state": "CLOSED"}),
+    );
+    let v = github::view(&all, &none(), &markers());
+    let minor = |m: u64| queue::milestone::Version {
+        major: 0,
+        minor: m,
+        patch: 0,
+    };
+    assert_eq!(
+        v.releases.into_iter().collect::<Vec<_>>(),
+        vec![(1, minor(10)), (5, minor(11))]
+    );
+}
+
+#[test]
 fn view_puts_parts_in_their_epic_and_rest_loose() {
     let mut all = issues();
     all.push(json!({"__typename": "PullRequest", "number": 9, "title": "A pull request", "state": "OPEN"}));

@@ -60,6 +60,8 @@ struct PoolFile {
 struct ServerFile {
     url: String,
     token_env: Option<String>,
+    #[serde(default)]
+    models: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -101,6 +103,26 @@ pub struct Server {
     /// without a trailing slash.
     pub url: String,
     pub token: Option<Secret>,
+    /// The models it takes calls for; `None` takes every model.
+    pub models: Option<Vec<String>>,
+}
+
+impl Server {
+    /// Whether a call for `model` may go here. A call whose model is not
+    /// known goes to every server, as it did before servers named models.
+    pub fn serves(&self, model: Option<&str>) -> bool {
+        match (&self.models, model) {
+            (Some(list), Some(m)) => list.iter().any(|x| x == m),
+            _ => true,
+        }
+    }
+}
+
+impl Pool {
+    /// Some server of the pool names the models it takes.
+    pub fn routes_by_model(&self) -> bool {
+        self.servers.iter().any(|s| s.models.is_some())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -195,6 +217,7 @@ impl Config {
                         .map(|s| ServerFile {
                             url: s.url.clone(),
                             token_env: s.token_env.clone(),
+                            models: s.models.clone(),
                         })
                         .collect(),
                 })
@@ -285,7 +308,17 @@ impl Config {
                     Some(var) => Some(Secret(secret(var, &format!("pool {}", p.name))?)),
                     None => None,
                 };
-                servers.push(Server { url, token });
+                if s.models.as_ref().is_some_and(|m| m.is_empty()) {
+                    return Err(format!(
+                        "pool {}: server {:?} has models = [] and takes no call",
+                        p.name, s.url
+                    ));
+                }
+                servers.push(Server {
+                    url,
+                    token,
+                    models: s.models,
+                });
             }
             let name = p.name.clone();
             if pools.insert(name.clone(), Pool { name, servers }).is_some() {

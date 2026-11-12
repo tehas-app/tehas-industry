@@ -157,6 +157,7 @@ fn settings_with(
             (
                 (*name).to_owned(),
                 settings::Factory {
+                    models: Default::default(),
                     name: (*name).to_owned(),
                     dir: PathBuf::from(format!("factories/{name}")),
                     tag: "v0.8.0".to_owned(),
@@ -179,6 +180,7 @@ fn settings_with(
         })
         .collect();
     Settings {
+        models: Default::default(),
         backend: settings::Backend::Incus {
             user: "tehas".to_owned(),
             image: settings::IMAGE_DEFAULT.to_owned(),

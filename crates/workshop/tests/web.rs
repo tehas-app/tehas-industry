@@ -68,7 +68,11 @@ fn view() -> View {
     let mut loose = BTreeMap::new();
     loose.insert(9, item(9, State::CanStart));
     loose.insert(10, item(10, State::CanStart));
-    View { epics, loose }
+    View {
+        epics,
+        loose,
+        ..View::default()
+    }
 }
 
 struct Server {
@@ -1616,9 +1620,84 @@ async fn a_factory_without_release_settings_shows_no_buttons() {
     let v: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(
         v["view"]["buttons"],
-        json!({"patch": null, "minor": null, "major": null})
+        json!({"patch": null, "minor": null, "major": null, "plan": "0.11"})
     );
     assert_eq!(v["view"]["next"]["title"], "0.10 Rohkea Karhu");
+}
+
+/// [`milestone_view`] with a pending press, as the store would give it.
+fn pressed_view() -> workshop::milestones::View {
+    let mut v = milestone_view(true);
+    v.pending = Some(workshop::milestones::Pending {
+        version: "0.9.2".into(),
+        kind: workshop::milestones::Kind::Patch,
+        pull: 100,
+        pressed_by: "janit".into(),
+        pressed_at: 1,
+        holds: vec![7],
+    });
+    v
+}
+
+#[tokio::test]
+async fn the_releases_view_is_read_only_and_framed_by_the_dashboard_alone() {
+    let (s, _, _) = signed_server().await;
+    s.app.keep_milestones(vec![managed(true)], None);
+    s.app.milestones_read(FACTORY, Ok(pressed_view()));
+    // No cookie: the dashboard has no sign-in, and neither has this.
+    let (status, headers, page) = raw(&s, "GET", "/factory/acme-web/releases", &[], None).await;
+    assert_eq!(status, 200, "{page}");
+    let policy = headers["content-security-policy"].to_str().unwrap();
+    assert!(
+        policy.ends_with("frame-ancestors http://acme-web.example.org"),
+        "{policy}"
+    );
+    assert!(page.contains("data-frame=\"1\""), "{page}");
+    assert!(
+        page.contains("/factory/acme-web/milestones\" target=\"_blank\""),
+        "{page}"
+    );
+    let (status, _, body) = raw(&s, "GET", "/factory/acme-web/releases.json", &[], None).await;
+    assert_eq!(status, 200);
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["view"]["current"]["title"], "0.9 Ripeä Ilves");
+    assert_eq!(v["view"]["next"]["title"], "0.10 Rohkea Karhu");
+    assert_eq!(
+        v["view"]["buttons"],
+        json!({"patch": null, "minor": null, "major": null, "plan": null})
+    );
+    assert!(v["view"]["pending"].is_null(), "{body}");
+    assert!(!body.contains("janit"), "no login: {body}");
+    // The full view, its JSON and every press still need the sign-in.
+    for (method, path) in [
+        ("GET", "/factory/acme-web/milestones"),
+        ("GET", "/factory/acme-web/milestones.json"),
+        ("POST", "/factory/acme-web/milestones"),
+        ("POST", "/factory/acme-web/releases"),
+    ] {
+        let (status, _, body) = raw(&s, method, path, &[], Some(json!({"action": "plan"}))).await;
+        // A page without the sign-in is the sign-in page.
+        let gated = status != 200 || !body.contains("data-factory");
+        assert!(gated, "{method} {path}: {status} {body}");
+    }
+    // A factory without milestones has no Releases view.
+    for path in ["/factory/other/releases", "/factory/other/releases.json"] {
+        assert_eq!(raw(&s, "GET", path, &[], None).await.0, 404, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn without_a_sign_in_there_is_no_releases_view() {
+    // No sign-in names the dashboard's site, so nothing may frame it.
+    let s = server().await;
+    s.app.keep_milestones(vec![managed(true)], None);
+    s.app.milestones_read(FACTORY, Ok(milestone_view(true)));
+    for path in [
+        "/factory/acme-web/releases",
+        "/factory/acme-web/releases.json",
+    ] {
+        assert_eq!(s.industry("GET", path, None).await.0, 404, "{path}");
+    }
 }
 
 #[tokio::test]
@@ -1667,6 +1746,7 @@ fn alone(n: u64, state: State) -> View {
             },
         )]
         .into(),
+        releases: BTreeMap::new(),
     }
 }
 
