@@ -30,6 +30,8 @@ fn up(name: &str, priority: Priority, running: u32, waiting: u32) -> Factory {
         }),
         budget_spent: false,
         disk_held: false,
+        wip: None,
+        waiting_review: None,
     }
 }
 
@@ -48,6 +50,8 @@ fn down(name: &str, priority: Priority, running: u32) -> Factory {
         report: None,
         budget_spent: false,
         disk_held: false,
+        wip: None,
+        waiting_review: None,
     }
 }
 
@@ -336,6 +340,8 @@ fn a_stale_factory_saying_all_hands_does_not_hold_the_pool() {
             report: None,
             budget_spent: false,
             disk_held: false,
+            wip: None,
+            waiting_review: None,
         },
         up("other", Normal, 0, 5),
     ];
@@ -504,6 +510,8 @@ fn the_clock_stops_while_down() {
         report: None,
         budget_spent: false,
         disk_held: false,
+        wip: None,
+        waiting_review: None,
     };
     assert_eq!(stopped_by(down, false), 30 + HOUR);
 }
@@ -800,4 +808,106 @@ fn the_same_factories_get_room_again_once_the_hold_lifts() {
     assert_eq!(get(&d, "a").cycles, 4);
     assert!(get(&d, "a").plan);
     assert_eq!(get(&d, "b").why, Why::Priority);
+}
+
+// --- The work-in-progress cap -------------------------------------------------
+
+/// `f` with a `wip` of `cap` and `waiting` pull requests waiting for review,
+/// or none read.
+fn wip(mut f: Factory, cap: u32, waiting: Option<u32>) -> Factory {
+    f.wip = Some(cap);
+    f.waiting_review = waiting;
+    f
+}
+
+#[test]
+fn running_cycles_and_waiting_pull_requests_share_the_wip() {
+    // A wip of 4, one cycle running and two pull requests waiting: one more.
+    let d = decide(
+        &pool(8),
+        &[wip(up("a", Normal, 1, 5), 4, Some(2))],
+        &State::default(),
+        T0,
+    );
+    let a = get(&d, "a");
+    assert_eq!((a.slots, a.cycles), (1, 2));
+    // Given: as with its own caps, the reason names a wip only when full.
+    assert_eq!(a.why, Why::Given);
+}
+
+#[test]
+fn a_full_wip_starts_nothing_and_stops_nothing() {
+    // More in progress than the wip: the running cycles keep running.
+    let d = decide(
+        &pool(8),
+        &[wip(up("a", Normal, 2, 5), 3, Some(2))],
+        &State::default(),
+        T0,
+    );
+    let a = get(&d, "a");
+    assert_eq!((a.slots, a.cycles), (0, 2));
+    assert_eq!(a.why, Why::WipFull);
+    assert!(a.plan);
+}
+
+#[test]
+fn pull_requests_not_read_fill_the_wip() {
+    let d = decide(
+        &pool(8),
+        &[wip(up("a", Normal, 0, 5), 4, None)],
+        &State::default(),
+        T0,
+    );
+    assert_eq!(get(&d, "a").slots, 0);
+    assert_eq!(get(&d, "a").why, Why::WipFull);
+}
+
+#[test]
+fn no_wip_is_no_cap() {
+    let mut f = up("a", Normal, 0, 5);
+    f.waiting_review = Some(9);
+    let d = decide(&pool(3), &[f], &State::default(), T0);
+    assert_eq!(get(&d, "a").slots, 3);
+    assert_eq!(get(&d, "a").why, Why::PoolFull);
+}
+
+#[test]
+fn room_under_the_wip_is_given_as_any_other() {
+    let d = decide(
+        &pool(8),
+        &[wip(up("a", Normal, 0, 2), 5, Some(1))],
+        &State::default(),
+        T0,
+    );
+    assert_eq!(get(&d, "a").slots, 2);
+    assert_eq!(get(&d, "a").why, Why::Given);
+}
+
+#[test]
+fn slots_a_full_wip_cannot_use_go_to_the_others() {
+    let fs = [
+        wip(up("high", High, 0, 5), 2, Some(2)),
+        up("low", Low, 0, 5),
+    ];
+    let d = decide(&pool(2), &fs, &State::default(), T0);
+    assert_eq!(get(&d, "high").slots, 0);
+    assert_eq!(get(&d, "low").slots, 2);
+    assert_eq!(get(&d, "low").why, Why::PoolFull);
+}
+
+#[test]
+fn a_full_wip_runs_neither_the_held_nor_the_stuck_clock() {
+    // Waiting on reviews is waiting on a person, not on another factory or
+    // on nothing.
+    let fs = [
+        wip(roomy("a", High, 0, 3), 1, Some(1)),
+        roomy("b", Low, 0, 3),
+    ];
+    let mut d = decide(&pool(1), &fs, &State::default(), T0);
+    for turn in 1..=100 {
+        d = decide(&pool(1), &fs, &d.state, T0 + turn * 30);
+    }
+    let s = &d.state.factories["a"];
+    assert_eq!((s.held, s.stuck_for), (0, 0));
+    assert!(d.stuck.is_empty());
 }

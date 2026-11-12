@@ -16,7 +16,7 @@ use industry::usage;
 use settings::{Backend, Settings};
 use web_kit::now;
 
-const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
+const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR] [--once]
        industry status --state DIR [--records FILE] [--engineer DIR] [--json | --line]
        industry factory create <project> --repo DIR --secrets DIR
        industry factory upgrade <project> --repo DIR --secrets DIR [--tag vX.Y.Z] [--no-drain]
@@ -326,6 +326,10 @@ enum Args {
     Loop {
         repo: PathBuf,
         state: PathBuf,
+        /// Industry's secrets, for the App that reads the factories' pull
+        /// requests awaiting review. None: a factory with a `wip` starts
+        /// nothing new.
+        secrets: Option<PathBuf>,
         once: bool,
     },
     Status {
@@ -602,7 +606,7 @@ fn args() -> Option<Args> {
             "--repo" => repo = Some(PathBuf::from(it.next()?)),
             "--state" if op.is_none() => state = Some(PathBuf::from(it.next()?)),
             "--once" if op.is_none() => once = true,
-            "--secrets" if matches!(op, Some(Op::Create | Op::Upgrade | Op::Archive)) => {
+            "--secrets" if matches!(op, None | Some(Op::Create | Op::Upgrade | Op::Archive)) => {
                 secrets = Some(PathBuf::from(it.next()?))
             }
             "--from" if op == Some(Op::Adopt) => from = Some(it.next()?),
@@ -618,6 +622,7 @@ fn args() -> Option<Args> {
         None => Args::Loop {
             repo: repo?,
             state: state?,
+            secrets: credentials(secrets),
             once,
         },
         Some((op, name)) => {
@@ -752,7 +757,12 @@ async fn main() -> ExitCode {
         return ExitCode::from(64);
     };
     match args {
-        Args::Loop { repo, state, once } => run_loop(&repo, &state, once).await,
+        Args::Loop {
+            repo,
+            state,
+            secrets,
+            once,
+        } => run_loop(&repo, &state, secrets.as_deref(), once).await,
         Args::Status {
             state, line: true, ..
         } => status_line(&state),
@@ -1887,7 +1897,7 @@ fn utc_of(t: i64) -> Result<DateTime<Utc>, ExitCode> {
     })
 }
 
-async fn run_loop(repo: &Path, state: &Path, once: bool) -> ExitCode {
+async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool) -> ExitCode {
     if let Err(code) = first_settings(repo) {
         return code;
     }
@@ -1917,6 +1927,15 @@ async fn run_loop(repo: &Path, state: &Path, once: bool) -> ExitCode {
         log(&format!("{e}; the liveness check starts afresh"));
         industry::liveness::State::default()
     });
+
+    // The App that reads the factories' pull requests awaiting review, for
+    // their `wip`. Made once, and kept with what it holds across failed
+    // reads. systemd gives the unit its credentials once, at start, so a
+    // changed secret is taken by the restart `industry secrets set` does
+    // (`host::creds::readers`); until the App can be made, it is tried
+    // again each turn from the same files, with no network.
+    let mut reader: Result<industry::reviews::Reader, String> =
+        Err("no secrets: the loop was started without --secrets".to_owned());
 
     let period = u64::try_from(control::PERIOD).unwrap_or(30);
     let mut interval = tokio::time::interval(Duration::from_secs(period));
@@ -1949,6 +1968,21 @@ async fn run_loop(repo: &Path, state: &Path, once: bool) -> ExitCode {
         let Backend::Incus { user, .. } = &current.backend;
         let backend = Incus { user: user.clone() };
         let t = now();
+        if reader.is_err()
+            && let Some(dir) = secrets
+            && current.factories.values().any(|f| f.wip.is_some())
+        {
+            reader = industry::reviews::Reader::from_secrets(&current, dir, repo);
+        }
+        match &mut reader {
+            // At most `reviews::WITHIN`, so a GitHub that does not answer
+            // never holds the limits back long enough for them to expire.
+            Ok(r) => {
+                r.read(&current, &mut memory.reviews, &memory.running_issues, t)
+                    .await;
+            }
+            Err(why) => industry::reviews::unreadable(&current, &mut memory.reviews, t, why),
+        }
         for line in tick(&backend, &current, Some(state), &mut memory, t).await {
             log(&line);
         }

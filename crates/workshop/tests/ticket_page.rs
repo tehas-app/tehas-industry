@@ -3303,3 +3303,150 @@ async fn a_wrong_code_or_another_site_approves_nothing() {
     let (status, _) = s.term("GET", &poll, None, None).await;
     assert_eq!(status, 202, "still waits");
 }
+
+// --- files attached to a message (#970) ---------------------------------------
+
+fn file(name: &str, bytes: &[u8]) -> Value {
+    use base64::Engine as _;
+    json!({"name": name, "data": base64::engine::general_purpose::STANDARD.encode(bytes)})
+}
+
+/// An image reader that answers with fixed words, or not at all.
+struct Sees(Result<&'static str, &'static str>);
+
+impl workshop::attach::See for Sees {
+    fn see<'a>(&'a self, _: &'a str, _: &'a [u8]) -> Fut<'a, String> {
+        let r = self.0.map(str::to_owned).map_err(str::to_owned);
+        Box::pin(async move { r })
+    }
+}
+
+async fn say_files(s: &Server, text: &str, files: Vec<Value>) -> (u16, Value) {
+    let (status, body) = s
+        .ask(
+            "POST",
+            &format!("/api/{MANAGED}/ticket/398/say"),
+            Some(&s.janit),
+            Some(json!({"text": text, "files": files})),
+        )
+        .await;
+    (status, serde_json::from_str(&body).unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn files_are_read_into_the_chat_and_the_assistant_reads_them_with_the_message() {
+    let model = Script::new(vec![says("The CSV has one row.")]);
+    let s = server_with(Some((model.clone(), status()))).await;
+    s.app.keep_images(workshop::attach::Images {
+        vision: Some(Box::new(Sees(Err("the vision model did not answer")))),
+        ocr: Box::new(Sees(Ok("Sign in failed"))),
+    });
+    let png = b"\x89PNG\r\n\x1a\nrest";
+    let (status, body) = say_files(
+        &s,
+        "What do these say?",
+        vec![
+            file("../data.csv", b"item,cost\nrunner,42\n"),
+            file("shot.png", png),
+        ],
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let rows = answered(&s, 398, "janit", 1).await;
+    let kinds: Vec<ChatKind> = rows.iter().map(|r| r.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            ChatKind::File,
+            ChatKind::File,
+            ChatKind::Say,
+            ChatKind::Assistant
+        ]
+    );
+    let csv: Value = serde_json::from_str(&rows[0].text).unwrap();
+    assert_eq!(csv["name"], "data.csv");
+    assert_eq!(csv["text"], "item,cost\nrunner,42");
+    let shot: Value = serde_json::from_str(&rows[1].text).unwrap();
+    assert_eq!(
+        (shot["how"].as_str(), shot["text"].as_str()),
+        (Some("ocr"), Some("Sign in failed"))
+    );
+    // One user turn: both files, then the message.
+    let seen = model.seen.lock().unwrap().clone();
+    let user: Vec<&Value> = seen[0].0.iter().filter(|m| m["role"] == "user").collect();
+    assert_eq!(user.len(), 1, "{user:?}");
+    let content = user[0]["content"].as_str().unwrap();
+    assert!(
+        content.starts_with("(The person attached \"data.csv\", text file. Its text:)\nitem,cost"),
+        "{content}"
+    );
+    assert!(
+        content
+            .contains("\"shot.png\", image file, its text read by OCR. Its text:)\nSign in failed"),
+        "{content}"
+    );
+    assert!(content.ends_with("\n\nWhat do these say?"), "{content}");
+    // The page shows chips, not the text.
+    let chat = ticket_parts::chat(&s.view(&s.janit, MANAGED, 398).await);
+    assert!(
+        chat.contains("<b>data.csv</b>") && !chat.contains("runner,42"),
+        "{chat}"
+    );
+}
+
+#[tokio::test]
+async fn a_file_that_cannot_be_read_keeps_nothing_of_the_message() {
+    let s = server_with(Some((Script::new(vec![says("ok")]), status()))).await;
+    for (files, says) in [
+        (
+            vec![file("a.txt", b"fine"), file("setup.exe", b"MZ")],
+            "setup.exe: this kind of file is not taken",
+        ),
+        (
+            vec![file("bad.pdf", b"%PDF-1.4 nothing")],
+            "bad.pdf: could not be read as a PDF",
+        ),
+        (
+            vec![file("fake.png", b"GIF89a")],
+            "fake.png: is not the image its name says",
+        ),
+        (
+            vec![file("shot.png", b"\x89PNG\r\n\x1a\n")],
+            "shot.png: images cannot be read here",
+        ),
+        (
+            (0..6).map(|i| file(&format!("{i}.txt"), b"x")).collect(),
+            "at most 5 files on one message",
+        ),
+        (
+            vec![json!({"name": "a.txt", "data": "not base64!"})],
+            "a.txt: the file did not arrive whole",
+        ),
+    ] {
+        let (status, body) = say_files(&s, "Look", files).await;
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(body["error"], says);
+    }
+    assert!(s.store.chat(MANAGED, 398, "janit").unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn files_without_the_assistant_are_refused() {
+    let s = server_with(None).await;
+    let (status, body) = say_files(&s, "", vec![file("a.txt", b"x")]).await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(
+        body["error"],
+        "files are read for the assistant, and it does not answer here"
+    );
+}
+
+#[tokio::test]
+async fn files_alone_are_a_message() {
+    let s = server_with(Some((Script::new(vec![says("Read it.")]), status()))).await;
+    let (status, body) = say_files(&s, "  ", vec![file("notes.md", b"# Notes")]).await;
+    assert_eq!(status, 200, "{body}");
+    let rows = answered(&s, 398, "janit", 1).await;
+    let kinds: Vec<ChatKind> = rows.iter().map(|r| r.kind).collect();
+    assert_eq!(kinds, [ChatKind::File, ChatKind::Assistant]);
+}

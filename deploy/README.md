@@ -191,6 +191,10 @@ sudo industry secrets list
 
 `secrets set` reads the value on standard input and restarts the units that
 load that layer, so a changed gateway key does not leave factories with 401s.
+For `industry.env` those are the gateway and the loop: systemd gives a unit
+its credentials once, when it starts, and the loop reads the App's key there
+to count pull requests awaiting review. `init` restarts the loop too when it
+writes that layer.
 
 ## Factories
 

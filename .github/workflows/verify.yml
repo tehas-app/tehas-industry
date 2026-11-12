@@ -74,15 +74,12 @@ jobs:
             fi
             rm -f "$dir/shell.zip"
           fi
-          # It needs the system libraries in its deb.deps (glib, nss, atk,
-          # X11, gbm and so on), which a runner without sudo cannot install.
-          # Without them the pages are skipped, with a warning on the run, and
-          # they run from the first job after the libraries are there.
-          if "$bin" --version; then
-            echo "INDUSTRY_TEST_BROWSER=$bin" >> "$GITHUB_ENV"
-          else
-            echo "::warning title=browser pages skipped::chrome-headless-shell cannot start on $RUNNER_NAME; install the libraries in its deb.deps to run the *.test.html pages"
-          fi
+          # Named in INDUSTRY_TEST_BROWSER, so the pages must run: a browser
+          # that will not start fails the gate, here and in the tests. It
+          # needs the system libraries in its deb.deps (glib, nss, atk, X11,
+          # gbm and so on); a runner without them is a runner to fix.
+          "$bin" --version
+          echo "INDUSTRY_TEST_BROWSER=$bin" >> "$GITHUB_ENV"
       - name: the type checker the pages' scripts pass
         env:
           # A new version: the same as TSC_VERSION in crates/xtask/src/types.rs,

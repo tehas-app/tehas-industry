@@ -319,8 +319,7 @@ pub fn new_key() -> Result<String, String> {
     Ok(key)
 }
 
-fn mark_gateway_stale(l: &Layout) -> Result<(), String> {
-    let path = l.gateway_stale();
+fn mark_stale(path: PathBuf) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
@@ -490,8 +489,11 @@ fn secrets<R: Runner, P: Prompt>(
         // the gateway only at its end: while a secret is still missing, a
         // restart could stop a gateway that runs.
         if stale {
-            mark_gateway_stale(l)?;
+            mark_stale(l.gateway_stale())?;
         }
+        // The loop reads the App's key and ID from the same layer; a
+        // restart of it stops no cycle, so any change restarts it.
+        mark_stale(l.loop_stale())?;
         creds::write(r, l, &layer, &text)?;
         say("the secrets: written");
     }

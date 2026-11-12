@@ -609,12 +609,6 @@ impl Gh {
     pub fn approvals_answer(&self, repo: &str, numbers: &[u64]) -> Result<Value, String> {
         self.on_repo(repo, &crate::approvals::query(numbers), json!({}))
     }
-
-    /// GitHub's answer to [`crate::merge::query`] for `repo`: its open pull
-    /// requests, and the newest it says it merged.
-    pub fn merge_answer(&self, repo: &str) -> Result<Value, String> {
-        self.on_repo(repo, &crate::merge::query(), json!({}))
-    }
 }
 
 impl Gh {
