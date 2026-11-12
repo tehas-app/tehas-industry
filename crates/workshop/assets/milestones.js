@@ -1,6 +1,7 @@
-// The Milestones view: the current and the next milestone side by side, the
-// open epics in neither, and the presses. The server decides what may be
-// pressed; this only draws what it says. Every text goes in by textContent.
+// The Milestones view: what the factory works toward, the current and the
+// next milestone side by side, the later ones, the open epics in none, and
+// the presses. The server decides what may be pressed; this only draws what
+// it says. Every text goes in by textContent.
 
 import { Kit } from "./kit.js";
 
@@ -69,6 +70,42 @@ import { Kit } from "./kit.js";
     return wrap;
   }
 
+  // Every open milestone an epic can go to, in version order.
+  function open(view) {
+    return [view.current, view.next, ...view.later].filter(Boolean);
+  }
+
+  // A picker of the open milestones but `from`, and a button that moves the
+  // epic and its parts there.
+  function mover(view, epic, from, label) {
+    const to = open(view).filter((m) => m.number !== from);
+    const wrap = el("span", { class: "btns" });
+    if (!to.length) return wrap;
+    const pick = /** @type {HTMLSelectElement} */ (el("select", { class: "ms-pick" }));
+    pick.setAttribute("aria-label", label + " #" + epic + " to");
+    to.forEach((m) => {
+      const o = /** @type {HTMLOptionElement} */ (el("option", { text: m.title }));
+      o.value = String(m.number);
+      pick.append(o);
+    });
+    const btn = el("button", { class: "btn", text: label });
+    btn.type = "button";
+    btn.addEventListener("click", () =>
+      press({ action: "pull", epic: epic, into: { milestone: Number(pick.value) } }, btn));
+    wrap.append(pick, btn);
+    return wrap;
+  }
+
+  function epicList(view, m) {
+    const ul = el("ul", { class: "ms-list" });
+    m.epics.forEach((e) => {
+      const li = issueLink(e.number, e.title);
+      li.append(mover(view, e.number, m.number, "Move"));
+      ul.append(li);
+    });
+    return ul;
+  }
+
   function milestone(id, m, view, which) {
     const section = document.getElementById(id);
     const head = section.querySelector(".panel-head span");
@@ -82,9 +119,7 @@ import { Kit } from "./kit.js";
     head.textContent = m.title;
     body.append(progress(m));
     if (m.epics.length) {
-      const ul = el("ul", { class: "ms-list" });
-      m.epics.forEach((e) => ul.append(issueLink(e.number, e.title)));
-      body.append(el("h3", { text: "Epics" }), ul);
+      body.append(el("h3", { text: "Epics" }), epicList(view, m));
     }
     const btns = el("div", { class: "btns" });
     const b = view.buttons;
@@ -125,13 +160,64 @@ import { Kit } from "./kit.js";
       const btn = el("button", { class: "btn", text: "Make it a major" });
       btn.type = "button";
       btn.addEventListener("click", () => {
-        if (confirm("Make the next milestone the major " + b.major + "? It is released as " + b.major + ".")) {
+        const moves = view.renames.map((r) => r[0] + " becomes " + r[1]).join(", ");
+        if (confirm("Make the next milestone the major " + b.major + "? It is released as " + b.major +
+          ". " + moves + ".")) {
           press({ action: "major", confirm: b.major }, btn);
         }
       });
       btns.append(btn);
     }
     if (btns.children.length) body.append(btns);
+  }
+
+  // What the factory works toward. The queue takes release work first and
+  // fills free lanes with the rest, so this never says the rest waits.
+  function target(view) {
+    const p = document.getElementById("ms-target");
+    p.hidden = !view.latest;
+    p.textContent = view.target
+      ? "The factory works toward " + view.target +
+        " first, then each later release in order. Other work fills any lane left free."
+      : "No release has open work: the factory takes work in the queue's order.";
+  }
+
+  function later(view) {
+    const body = document.querySelector("#ms-later .pad");
+    body.replaceChildren();
+    if (!view.later.length) {
+      body.append(el("p", { class: "quiet", text: "No later release is planned." }));
+    }
+    view.later.forEach((m) => {
+      const box = el("div", { class: "ms-later" });
+      box.append(el("h3", { text: m.title }), progress(m));
+      if (m.epics.length) box.append(epicList(view, m));
+      if (m.open_issues + m.closed_issues === 0) {
+        const btn = el("button", { class: "btn", text: "Drop it" });
+        btn.type = "button";
+        btn.addEventListener("click", () => {
+          if (confirm("Drop " + m.title + "? It is closed on GitHub.")) {
+            press({ action: "drop", milestone: m.number }, btn);
+          }
+        });
+        const btns = el("div", { class: "btns" });
+        btns.append(btn);
+        box.append(btns);
+      }
+      body.append(box);
+    });
+    if (view.buttons.plan) {
+      const btn = el("button", { class: "btn", text: "Plan a later release (" + view.buttons.plan + ")" });
+      btn.type = "button";
+      btn.addEventListener("click", () => {
+        if (confirm("Make the milestone " + view.buttons.plan + " on GitHub, for work wanted after the next release?")) {
+          press({ action: "plan" }, btn);
+        }
+      });
+      const btns = el("div", { class: "btns" });
+      btns.append(btn);
+      body.append(btns);
+    }
   }
 
   function epics(view) {
@@ -144,15 +230,7 @@ import { Kit } from "./kit.js";
     const ul = el("ul", { class: "ms-list" });
     view.epics.forEach((e) => {
       const li = issueLink(e.number, e.title);
-      const btns = el("span", { class: "btns" });
-      [["current", view.current], ["next", view.next]].forEach(([into, m]) => {
-        if (!m) return;
-        const btn = el("button", { class: "btn", text: "Pull in to " + m.version });
-        btn.type = "button";
-        btn.addEventListener("click", () => press({ action: "pull", epic: e.number, into: into }, btn));
-        btns.append(btn);
-      });
-      li.append(btns);
+      li.append(mover(view, e.number, 0, "Pull in"));
       ul.append(li);
     });
     body.append(ul);
@@ -177,8 +255,10 @@ import { Kit } from "./kit.js";
       say("Release " + view.pending.version + " waits on pull request #" + view.pending.pull +
         ", pressed by " + view.pending.pressed_by + ". Industry tags it once it is merged.", false);
     }
+    target(view);
     milestone("ms-current", view.current, view, "current");
     milestone("ms-next", view.next, view, "next");
+    later(view);
     epics(view);
   }
 

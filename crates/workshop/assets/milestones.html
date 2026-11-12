@@ -17,11 +17,13 @@
 <main class="landing milestones" data-factory="{{name}}" data-origin="{{origin}}">
 <h1 class="factory-name"><a href="/factory/{{name}}">{{name}}</a> · Milestones</h1>
 <p class="ms-note" id="ms-note" role="status" hidden></p>
+<p class="ms-target" id="ms-target" hidden></p>
 <div class="ms-pair">
 <section class="panel" id="ms-current" aria-labelledby="ms-current-h"><div class="panel-head"><h2 id="ms-current-h">Current</h2><span></span></div><div class="pad">Reading GitHub.</div></section>
 <section class="panel" id="ms-next" aria-labelledby="ms-next-h"><div class="panel-head"><h2 id="ms-next-h">Next</h2><span></span></div><div class="pad">Reading GitHub.</div></section>
 </div>
-<section class="panel" id="ms-epics" aria-labelledby="ms-epics-h"><div class="panel-head"><h2 id="ms-epics-h">Open epics in neither</h2></div><div class="pad"></div></section>
+<section class="panel" id="ms-later" aria-labelledby="ms-later-h"><div class="panel-head"><h2 id="ms-later-h">Later</h2></div><div class="pad"></div></section>
+<section class="panel" id="ms-epics" aria-labelledby="ms-epics-h"><div class="panel-head"><h2 id="ms-epics-h">Open epics in no release</h2></div><div class="pad"></div></section>
 <noscript><p class="noscript">This view needs JavaScript.</p></noscript>
 </main>
 <footer class="foot">tehas industry v{{ crate::pages::VERSION }}</footer>
