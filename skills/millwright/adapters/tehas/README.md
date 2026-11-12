@@ -77,8 +77,9 @@ api --json` lists `start-order` (tehas v0.29.0 on) gets the order by `tehas
 order set --issues <list> --only --reason "industry queue"`, sent again on
 every sync, and with `--only` a ready issue left out waits (`wait #N: not in
 the start order (--only)`), so the hold holds. The order has no expiry: the
-factory keeps it on disk until the workshop replaces or clears it, through a
-restart of either side. `tehas order --json` shows what it holds. An older
+factory keeps it on disk until the workshop replaces it, through a restart
+of either side. When nothing ranks, the order is empty and no ready issue
+starts. `tehas order --json` shows what it holds. An older
 factory gets `tehas:next` on what starts next instead, which orders and does
 not gate: there a held issue can still start, so keep that factory's
 `TEHAS_OVERLAP_HOLD` on.

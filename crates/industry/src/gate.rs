@@ -110,7 +110,7 @@ pub const LIVE_FOR: std::time::Duration = std::time::Duration::from_secs(3600);
 /// order <p> clear` or `factory order <p> --issues <list> --only`, with `<n>`
 /// an issue number as the ticket pages take one: digits, no leading zero, at
 /// most nine, and `<list>` distinct such numbers joined by commas, at most
-/// `factory_api::ORDER_MAX`. Words
+/// `factory_api::ORDER_MAX`, or the empty word for the empty list. Words
 /// are split on single spaces, with `<p>` one of the workshop's factories.
 /// Anything else is refused, with what was refused.
 pub fn parse(command: &str, chat: &settings::Workshop) -> Result<Gated, String> {

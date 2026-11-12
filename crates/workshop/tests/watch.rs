@@ -1029,8 +1029,8 @@ async fn the_start_order_goes_through_the_gate_in_its_own_words() {
         shown.order.reason.as_deref(),
         Some("factory order acme --issues 12,8 --only")
     );
-    // A list tehas would refuse is not sent.
-    assert!(orders.set(&[]).await.is_err());
+    // A list tehas would refuse is not sent; the empty list is an order.
+    assert!(orders.set(&[]).await.is_ok());
     assert!(orders.set(&[4, 4]).await.is_err());
 }
 

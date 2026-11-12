@@ -1148,6 +1148,28 @@ fn gate_allows_the_start_order_of_a_factory() {
             "--json"
         ]
     );
+    // An empty list: with --only the factory starts nothing.
+    let empty = parse("factory order acme-web --issues  --only", &c).unwrap();
+    assert_eq!(
+        empty,
+        Gated::OrderSet {
+            name: "acme-web".into(),
+            issues: vec![],
+        }
+    );
+    assert_eq!(
+        empty.order_args().unwrap(),
+        [
+            "order",
+            "set",
+            "--issues",
+            "",
+            "--only",
+            "--reason",
+            "industry queue",
+            "--json"
+        ]
+    );
     assert_eq!(Gated::Api("acme-web".into()).order_args(), None);
 }
 
@@ -1159,7 +1181,6 @@ fn gate_refuses_an_order_it_does_not_build() {
         "factory order other --issues 1 --only",
         "factory order acme-web --issues 1",
         "factory order acme-web --issues 1 --only --for 600",
-        "factory order acme-web --issues  --only",
         "factory order acme-web --issues 1,1 --only",
         "factory order acme-web --issues 0 --only",
         "factory order acme-web --issues 1;reboot --only",

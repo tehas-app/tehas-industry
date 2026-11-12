@@ -46,8 +46,11 @@ fn order_set_arguments() {
 
 #[test]
 fn order_set_refuses_what_tehas_would() {
-    // No issue is `order clear`, not a set.
-    assert_eq!(set(&[], true, None, None).args(), None);
+    // An empty list is an order: with --only nothing starts.
+    assert_eq!(
+        set(&[], true, None, None).args().unwrap(),
+        ["order", "set", "--issues", "", "--only"]
+    );
     // A repeat, issue 0, one past nine digits.
     assert_eq!(set(&[4, 5, 4], true, None, None).args(), None);
     assert_eq!(set(&[0], true, None, None).args(), None);
@@ -81,9 +84,10 @@ fn order_set_refuses_what_tehas_would() {
 fn issue_lists_are_read_strictly() {
     assert_eq!(issue_list("12,8"), Some(vec![12, 8]));
     assert_eq!(issue_list("7"), Some(vec![7]));
+    assert_eq!(issue_list(""), Some(vec![]));
     for bad in [
-        "",
         ",",
+        " ",
         "1,",
         ",1",
         "1,,2",

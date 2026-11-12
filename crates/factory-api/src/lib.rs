@@ -536,7 +536,8 @@ pub const ORDER_FOR_MAX: u32 = 999_999_999;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OrderSet {
     /// In the order they should start: distinct, each from 1 to
-    /// [`ISSUE_MAX`], at least one and at most [`ORDER_MAX`].
+    /// [`ISSUE_MAX`], at most [`ORDER_MAX`]. Empty with `only` starts no
+    /// ready issue.
     pub issues: Vec<u64>,
     /// Ready issues not in the order wait (`--only`).
     pub only: bool,
@@ -548,11 +549,10 @@ pub struct OrderSet {
 
 impl OrderSet {
     /// The arguments after `tehas`, without `--json`. None when tehas would
-    /// refuse them: no issue (that is `tehas order clear`), too many, one
-    /// that is not an issue number, a repeat, an expiry of 0 or one too
+    /// refuse them: too many issues, one that is not an issue number, a repeat, an expiry of 0 or one too
     /// long, or a reason tehas would have to change.
     pub fn args(&self) -> Option<Vec<String>> {
-        if self.issues.is_empty() || self.issues.len() > ORDER_MAX {
+        if self.issues.len() > ORDER_MAX {
             return None;
         }
         if self
@@ -596,9 +596,12 @@ impl OrderSet {
 
 /// The issues of an `--issues` list as `tehas order set` takes it: numbers
 /// as the ticket pages take them (digits, no leading zero, at most nine),
-/// comma-separated with no spaces, distinct, at least one and at most
-/// [`ORDER_MAX`]. None for anything else.
+/// comma-separated with no spaces, distinct, at most [`ORDER_MAX`]. The
+/// empty word is the empty list. None for anything else.
 pub fn issue_list(list: &str) -> Option<Vec<u64>> {
+    if list.is_empty() {
+        return Some(Vec::new());
+    }
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
     for word in list.split(',') {
