@@ -103,6 +103,20 @@ const CLOSED_PAGES_MAX: usize = 40;
 /// none of them closed and none with a body this writes back): the window of
 /// an open queue has no natural end, so only this side's count bounds it.
 const ISSUES_PAGES_MAX: usize = 40;
+/// How old the queue's last read of a repository's open issues may be for
+/// the milestones' read of its epics to take them from it rather than ask
+/// GitHub again: the sync's own period, so a repository's open issues are
+/// read once in it, not once for each. Any write this App makes drops what
+/// was kept, so a pass never reads a state older than its own writes.
+const EPICS_REUSE: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// The epics of the queue's last read of one repository's open issues.
+struct Kept {
+    at: std::time::Instant,
+    /// [`Client::writes`] when that read began.
+    writes: u64,
+    epics: Vec<Value>,
+}
 
 /// One page of a connection, as the answer gave it: its nodes, whether it
 /// says there is another, and the cursor of that page.
@@ -447,6 +461,8 @@ pub fn wizard_permissions() -> BTreeMap<String, String> {
 /// GitHub as the one App of the industry.
 pub struct Gh {
     client: Client,
+    /// The epics of the last open-issues read of each repository.
+    kept: std::sync::Mutex<BTreeMap<String, Kept>>,
 }
 
 // The client leaves out the key and the token, so a log line of a Gh holds
@@ -459,17 +475,20 @@ impl fmt::Debug for Gh {
 
 impl Gh {
     pub fn new(app: App) -> Gh {
+        Gh::of(Client::new(AGENT, app))
+    }
+
+    fn of(client: Client) -> Gh {
         Gh {
-            client: Client::new(AGENT, app),
+            client,
+            kept: std::sync::Mutex::default(),
         }
     }
 
     /// The same App for a host LLM agent over `repos` (`owner/name`): its own
     /// reads and writes use the tokens of [`agent_scope`], never a wider one.
     pub fn as_agent(self, repos: &[String]) -> Gh {
-        Gh {
-            client: self.client.as_agent(repos),
-        }
+        Gh::of(self.client.as_agent(repos))
     }
 
     /// The token of this `Gh`'s own work on `repo`: narrowed when it is an
@@ -480,9 +499,7 @@ impl Gh {
 
     /// The same App against another API root, such as a test's fake.
     pub fn with_api(self, api: &str) -> Gh {
-        Gh {
-            client: self.client.with_api(api),
-        }
+        Gh::of(self.client.with_api(api))
     }
 
     /// A token of the App's installation on `repo`'s owner (`owner/name`),
@@ -708,19 +725,42 @@ impl Gh {
     pub async fn issues(&self, repo: &str) -> Result<Vec<Value>, String> {
         let (owner, name) = split_repo(repo)?;
         let token = self.act_token(repo).await?;
-        self.connection(
-            &token,
-            |after| {
-                json!({
-                    "query": ISSUES_QUERY,
-                    "variables": {"owner": owner, "name": name, "after": after},
-                })
-            },
-            "issues query",
-            ISSUES_PAGES_MAX,
-            false,
-        )
-        .await
+        let at = std::time::Instant::now();
+        let writes = self.client.writes();
+        let issues = self
+            .connection(
+                &token,
+                |after| {
+                    json!({
+                        "query": ISSUES_QUERY,
+                        "variables": {"owner": owner, "name": name, "after": after},
+                    })
+                },
+                "issues query",
+                ISSUES_PAGES_MAX,
+                false,
+            )
+            .await?;
+        let epics = issues.iter().filter(|i| is_epic(i)).cloned().collect();
+        if let Ok(mut kept) = self.kept.lock() {
+            kept.insert(repo.to_owned(), Kept { at, writes, epics });
+        }
+        Ok(issues)
+    }
+
+    /// The epics among `repo`'s open issues: those of the last
+    /// [`Gh::issues`] when it is younger than [`EPICS_REUSE`] and this App
+    /// has written nothing since it began, else a read of their own.
+    pub async fn open_epics(&self, repo: &str) -> Result<Vec<Value>, String> {
+        if let Ok(kept) = self.kept.lock()
+            && let Some(k) = kept.get(repo)
+            && k.writes == self.client.writes()
+            && k.at.elapsed() < EPICS_REUSE
+        {
+            return Ok(k.epics.clone());
+        }
+        let issues = self.issues(repo).await?;
+        Ok(issues.into_iter().filter(is_epic).collect())
     }
 
     /// The repository's issues closed since `since` (seconds since the
@@ -1067,10 +1107,9 @@ impl crate::milestones::Forge for Gh {
     }
 
     async fn epics(&self, repo: &str) -> Result<Vec<crate::milestones::Epic>, String> {
-        let issues = self.issues(repo).await?;
+        let issues = self.open_epics(repo).await?;
         Ok(issues
             .iter()
-            .filter(|i| is_epic(i))
             .filter_map(|i| {
                 Some(crate::milestones::Epic {
                     number: i["number"].as_u64()?,
