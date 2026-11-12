@@ -13,6 +13,7 @@
 #
 # Installation and host names never go here: they belong in the private
 # scripts/check-generic.names.
+\bpick_apart\b	#1001
 
 # The /host cookie variants, the factory-origin hand-off and the ticket
 # routes under /host/, deleted in #1015.

@@ -1,10 +1,11 @@
 //! The JSON a tehas factory prints, as industry reads it: `tehas api --json`,
 //! `tehas status --json`, `tehas limit --json`, `tehas drain --json` and
 //! `tehas history --json`, `tehas panel --json`, `tehas freeze --json` and
-//! `tehas disk --cycles --json`, and the arguments of `tehas limit set`,
-//! `tehas history` (`--after` and `--issue`), `tehas panel`, `tehas freeze`,
-//! `tehas thaw` and `tehas disk --cycles`. The shapes are
-//! tehas's, in its `docs/specs/2026-10-17-factories.md` and tehas#1145.
+//! `tehas disk --cycles --json` and `tehas order --json`, and the arguments
+//! of `tehas limit set`, `tehas history` (`--after` and `--issue`), `tehas
+//! panel`, `tehas freeze`, `tehas thaw`, `tehas disk --cycles` and `tehas
+//! order set`. The shapes are tehas's, in its
+//! `docs/specs/2026-10-17-factories.md`, tehas#1145 and tehas#1918.
 //! [`mcp`] reads the answers of the factory's MCP server.
 //!
 //! Every object must say `"api": 1`; anything else is refused, so a factory
@@ -57,12 +58,16 @@ pub const CLEAN: &str = "clean";
 /// `tehas disk --cycles`, what each running cycle writes (host/docs/api.md,
 /// "tehas disk"). First in tehas v0.28.0.
 pub const CYCLE_WRITES: &str = "cycle-writes";
+/// `tehas order set`, `tehas order` and `tehas order clear` (tehas#1918,
+/// v0.29.0): the order ready issues start in. The workshop sends its queue's
+/// ranking this way; a factory without it gets `tehas:next` instead.
+pub const START_ORDER: &str = "start-order";
 
 /// What industry needs a factory to have before it manages it.
 pub const NEEDED: [&str; 2] = [STATUS, LIMIT];
 
 /// What industry uses when a factory has it.
-pub const OPTIONAL: [&str; 8] = [
+pub const OPTIONAL: [&str; 9] = [
     FREEZE,
     HISTORY,
     PANELS,
@@ -71,6 +76,7 @@ pub const OPTIONAL: [&str; 8] = [
     ANALYTICS,
     CLEAN,
     CYCLE_WRITES,
+    START_ORDER,
 ];
 
 #[derive(Debug)]
@@ -205,6 +211,13 @@ pub struct Status {
     /// host runs no Protolab or the factory is older. Read as `planning` is.
     #[serde(default, deserialize_with = "readable_items")]
     pub prototypes: Vec<Prototype>,
+    /// The start order the factory holds, from tehas v0.29.0 (feature
+    /// `start-order`), when its health page has it; no order is `{"state":
+    /// "none"}`. None from an older tehas, when the page lacks it, or when
+    /// the object does not read: it is shown to a person, and the workshop
+    /// reads the order back from `tehas order set` itself.
+    #[serde(default, deserialize_with = "readable")]
+    pub order: Option<Order>,
 }
 
 impl Status {
@@ -499,10 +512,7 @@ impl LimitSet {
             self.for_seconds.to_string(),
         ];
         if let Some(reason) = &self.reason {
-            let clean = !reason.is_empty()
-                && reason.chars().count() <= REASON_MAX
-                && !reason.chars().any(char::is_control);
-            if !clean {
+            if !reason_clean(reason) {
                 return None;
             }
             args.push("--reason".to_owned());
@@ -510,6 +520,186 @@ impl LimitSet {
         }
         Some(args)
     }
+}
+
+/// The subcommand of the start order: `tehas order`, `tehas order set` and
+/// `tehas order clear`.
+pub const ORDER: &str = "order";
+
+/// The most issues `tehas order set` takes.
+pub const ORDER_MAX: usize = 200;
+
+/// The longest `--for` tehas takes for an order, in seconds.
+pub const ORDER_FOR_MAX: u32 = 999_999_999;
+
+/// `tehas order set`: the whole order ready issues start in. Without
+/// `--for` the factory keeps it on disk until it is replaced or cleared, so
+/// it survives a restart of the factory or of industry's host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrderSet {
+    /// In the order they should start: distinct, each from 1 to
+    /// [`ISSUE_MAX`], at most [`ORDER_MAX`]. Empty with `only` starts no
+    /// ready issue.
+    pub issues: Vec<u64>,
+    /// Ready issues not in the order wait (`--only`).
+    pub only: bool,
+    /// Seconds until the order expires, from 1 to [`ORDER_FOR_MAX`]; none
+    /// for an order that lasts until it is replaced or cleared.
+    pub for_seconds: Option<u32>,
+    pub reason: Option<String>,
+}
+
+impl OrderSet {
+    /// The arguments after `tehas`, without `--json`. None when tehas would
+    /// refuse them: too many issues, one that is not an issue number, a repeat, an expiry of 0 or one too
+    /// long, or a reason tehas would have to change.
+    pub fn args(&self) -> Option<Vec<String>> {
+        if self.issues.len() > ORDER_MAX {
+            return None;
+        }
+        if self
+            .for_seconds
+            .is_some_and(|s| !(1..=ORDER_FOR_MAX).contains(&s))
+        {
+            return None;
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        if !self
+            .issues
+            .iter()
+            .all(|n| (1..=ISSUE_MAX).contains(n) && seen.insert(*n))
+        {
+            return None;
+        }
+        let list: Vec<String> = self.issues.iter().map(u64::to_string).collect();
+        let mut args = vec![
+            ORDER.to_owned(),
+            "set".to_owned(),
+            "--issues".to_owned(),
+            list.join(","),
+        ];
+        if self.only {
+            args.push("--only".to_owned());
+        }
+        if let Some(s) = self.for_seconds {
+            args.push("--for".to_owned());
+            args.push(s.to_string());
+        }
+        if let Some(reason) = &self.reason {
+            if !reason_clean(reason) {
+                return None;
+            }
+            args.push("--reason".to_owned());
+            args.push(reason.clone());
+        }
+        Some(args)
+    }
+}
+
+/// The issues of an `--issues` list as `tehas order set` takes it: numbers
+/// as the ticket pages take them (digits, no leading zero, at most nine),
+/// comma-separated with no spaces, distinct, at most [`ORDER_MAX`]. The
+/// empty word is the empty list. None for anything else.
+pub fn issue_list(list: &str) -> Option<Vec<u64>> {
+    if list.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for word in list.split(',') {
+        let digits = (1..=9).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_digit());
+        if !digits || word.starts_with('0') {
+            return None;
+        }
+        let n: u64 = word.parse().ok()?;
+        if !seen.insert(n) {
+            return None;
+        }
+        out.push(n);
+    }
+    (out.len() <= ORDER_MAX).then_some(out)
+}
+
+/// The arguments after `tehas` for `tehas order clear --json`.
+pub fn order_clear() -> Vec<String> {
+    [ORDER, "clear", "--json"].map(str::to_owned).to_vec()
+}
+
+/// The arguments after `tehas` for `tehas order --json`.
+pub fn order_show() -> Vec<String> {
+    [ORDER, "--json"].map(str::to_owned).to_vec()
+}
+
+/// What state the start order is in. A state industry does not know fails
+/// the parse, as a limit's does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OrderState {
+    /// No order: the factory starts by its own rule.
+    None,
+    Ok,
+    /// Past its `until`: the factory starts by its own rule.
+    Expired,
+    /// The factory cannot read its order file, and starts by its own rule.
+    Unreadable,
+}
+
+/// The start order, as `tehas order --json` shows it and as the `order`
+/// object of `tehas status --json` does, which leaves out `api`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Order {
+    pub state: OrderState,
+    /// Empty when there is no order.
+    #[serde(default)]
+    pub issues: Vec<u64>,
+    /// Always there when the state is ok or expired.
+    #[serde(default)]
+    pub only: Option<bool>,
+    /// None when the order was set without an expiry, as industry sets it.
+    #[serde(default)]
+    pub until: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// `tehas order --json`, `tehas order set --json` and `tehas order clear
+/// --json`, which answer the same object.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct OrderShow {
+    pub api: V1,
+    #[serde(flatten)]
+    pub order: Order,
+}
+
+impl OrderShow {
+    pub fn parse(json: &str) -> Result<Self, Error> {
+        let shown: OrderShow = serde_json::from_str(json)?;
+        let o = &shown.order;
+        // tehas always says `only` of an order it holds: an answer without
+        // it is not one this version gives.
+        if matches!(o.state, OrderState::Ok | OrderState::Expired) && o.only.is_none() {
+            return Err(Error::Json(serde::de::Error::custom(
+                "an order with no \"only\"",
+            )));
+        }
+        Ok(shown)
+    }
+
+    /// Whether the factory holds what `set` asked for: the same issues in
+    /// the same order, and the same `--only`.
+    pub fn holds(&self, set: &OrderSet) -> bool {
+        self.order.state == OrderState::Ok
+            && self.order.issues == set.issues
+            && self.order.only == Some(set.only)
+    }
+}
+
+/// Whether tehas takes `reason` as it is: one line, not empty, at most
+/// [`REASON_MAX`] characters.
+fn reason_clean(reason: &str) -> bool {
+    !reason.is_empty()
+        && reason.chars().count() <= REASON_MAX
+        && !reason.chars().any(char::is_control)
 }
 
 /// Whether `cursor` is the shape tehas accepts for a range: three
