@@ -113,7 +113,7 @@ impl Skip {
             Skip::Waiting => "waiting",
             Skip::Decided => "decided",
             Skip::Held => "held",
-            Skip::CrossProject => "cross-project",
+            Skip::CrossProject => "held-cross-project",
         }
     }
 }

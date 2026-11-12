@@ -201,7 +201,7 @@ pub fn parse(args: &[String]) -> Option<Verb> {
                         continue;
                     }
                     "improvement" => industry::IMPROVEMENT,
-                    "cross-project" => industry::CROSS_PROJECT,
+                    w if w == industry::CROSS_PROJECT => industry::CROSS_PROJECT,
                     _ => return None,
                 };
                 if marks.contains(&mark) {
