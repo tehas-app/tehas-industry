@@ -527,8 +527,10 @@ impl Client {
         token: &str,
         body: Option<Value>,
     ) -> Result<(u16, Bytes), String> {
-        let what = format!("{method} {}", url.strip_prefix(&self.api).unwrap_or(url));
-        let writes = method != Method::GET && limit::Budget::of(url) != limit::Budget::Graphql;
+        let path = url.strip_prefix(&self.api).unwrap_or(url);
+        let what = format!("{method} {path}");
+        let budget = limit::Budget::of(path);
+        let writes = method != Method::GET && budget != limit::Budget::Graphql;
         let mut auth = HeaderValue::from_str(&format!("Bearer {token}"))
             .map_err(|_| format!("{what}: the token is not a header value"))?;
         auth.set_sensitive(true);
@@ -546,7 +548,6 @@ impl Client {
             )))
             .map_err(|_| format!("{what}: the request could not be made"))?;
         let owners = self.owners_of(token);
-        let budget = limit::Budget::of(url);
         if !owners.is_empty()
             && let Some(until) = self.held(&owners, budget, web_kit::now())
         {

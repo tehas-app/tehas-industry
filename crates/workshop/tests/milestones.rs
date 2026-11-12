@@ -48,6 +48,9 @@ struct Hub {
     milestones: Vec<Milestone>,
     tags: Vec<String>,
     epics: Vec<Epic>,
+    /// What a recent read gave, when it differs from GitHub now: the
+    /// sync's read, before an edit made in GitHub.
+    recent: Option<Vec<Epic>>,
     closed: Vec<Closed>,
     closed_in: Vec<(u64, u64, String)>,
     files: Vec<(String, String)>,
@@ -93,6 +96,10 @@ impl Forge for Fake {
     }
     async fn epics(&self, _: &str) -> Result<Vec<Epic>, String> {
         Ok(self.hub().epics.clone())
+    }
+    async fn recent_epics(&self, _: &str) -> Result<Vec<Epic>, String> {
+        let h = self.hub();
+        Ok(h.recent.clone().unwrap_or_else(|| h.epics.clone()))
     }
     /// GitHub's `since` is the time of last change, which here is the close:
     /// a placed issue counts again only once a read starts before its close.
@@ -482,6 +489,44 @@ async fn pulling_an_epic_in_moves_it_and_its_parts_as_the_person() {
     )
     .await;
     assert!(matches!(refused, Err(Refused::Conflict(_))));
+}
+
+/// A press acts on the epics as GitHub holds them now, not on a recent read
+/// that predates an edit made in GitHub; the background pass may use that
+/// read.
+#[tokio::test]
+async fn a_press_reads_the_epics_fresh_after_a_recent_read() {
+    let d = dir("pull-fresh");
+    let f = project();
+    // The recent read is from before a person added #42 to the epic.
+    f.hub().recent = Some(vec![Epic {
+        number: 40,
+        title: "An epic".into(),
+        milestone: None,
+        parts: vec![41],
+    }]);
+    keep(&f, &setup(false), &store(&d), 1000).await.unwrap();
+    f.hub().wrote.clear();
+    press(
+        &f,
+        &setup(false),
+        &store(&d),
+        "alice",
+        PERSON,
+        &Press::Pull {
+            epic: 40,
+            into: Target::Next,
+        },
+        1000,
+    )
+    .await
+    .unwrap();
+    let placed = |issue| Wrote::Placed {
+        who: PERSON.into(),
+        issue,
+        milestone: 2,
+    };
+    assert_eq!(f.wrote(), vec![placed(40), placed(41), placed(42)]);
 }
 
 #[tokio::test]

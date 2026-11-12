@@ -30,12 +30,14 @@ pub enum Budget {
 }
 
 impl Budget {
-    /// The budget a request to `url` spends.
-    pub fn of(url: &str) -> Budget {
-        let path = url.split(['?', '#']).next().unwrap_or("");
-        if path.ends_with("/graphql") {
+    /// The budget a request to `path`, under the API root, spends. Only
+    /// the path's start says it, so an owner or a repository named `search`
+    /// or `graphql` is still on the REST budget.
+    pub fn of(path: &str) -> Budget {
+        let path = path.split(['?', '#']).next().unwrap_or("");
+        if path == "/graphql" {
             Budget::Graphql
-        } else if path.contains("/search/") {
+        } else if path.starts_with("/search/") {
             Budget::Search
         } else {
             Budget::Rest
@@ -289,18 +291,22 @@ mod tests {
 
     #[test]
     fn budgets_are_told_apart_by_the_path() {
-        assert_eq!(
-            Budget::of("https://api.github.com/graphql"),
-            Budget::Graphql
-        );
-        assert_eq!(
-            Budget::of("https://api.github.com/search/issues?q=x"),
-            Budget::Search
-        );
-        assert_eq!(
-            Budget::of("https://api.github.com/repos/o/r/issues?q=/graphql"),
-            Budget::Rest
-        );
+        assert_eq!(Budget::of("/graphql"), Budget::Graphql);
+        assert_eq!(Budget::of("/search/issues?q=x"), Budget::Search);
+        assert_eq!(Budget::of("/repos/o/r/issues?q=/graphql"), Budget::Rest);
+    }
+
+    #[test]
+    fn an_owner_or_repository_named_like_a_budget_is_rest() {
+        for path in [
+            "/repos/search/web/issues",
+            "/repos/o/search/issues?state=open",
+            "/repos/o/r/search/x",
+            "/repos/graphql/graphql",
+            "/repos/o/graphql",
+        ] {
+            assert_eq!(Budget::of(path), Budget::Rest, "{path}");
+        }
     }
 
     #[test]

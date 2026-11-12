@@ -104,8 +104,8 @@ const CLOSED_PAGES_MAX: usize = 40;
 /// an open queue has no natural end, so only this side's count bounds it.
 const ISSUES_PAGES_MAX: usize = 40;
 /// How old the queue's last read of a repository's open issues may be for
-/// the milestones' read of its epics to take them from it rather than ask
-/// GitHub again: the sync's own period, so a repository's open issues are
+/// the milestones' background pass to take the epics from it rather than ask
+/// GitHub again (a person's press always reads them fresh): the sync's own period, so a repository's open issues are
 /// read once in it, not once for each. Any write this App makes drops what
 /// was kept, so a pass never reads a state older than its own writes.
 const EPICS_REUSE: std::time::Duration = std::time::Duration::from_secs(120);
@@ -1107,18 +1107,12 @@ impl crate::milestones::Forge for Gh {
     }
 
     async fn epics(&self, repo: &str) -> Result<Vec<crate::milestones::Epic>, String> {
-        let issues = self.open_epics(repo).await?;
-        Ok(issues
-            .iter()
-            .filter_map(|i| {
-                Some(crate::milestones::Epic {
-                    number: i["number"].as_u64()?,
-                    title: title(i),
-                    milestone: i["milestone"]["number"].as_u64(),
-                    parts: parts(i),
-                })
-            })
-            .collect())
+        let issues = self.issues(repo).await?;
+        Ok(epics_of(issues.into_iter().filter(is_epic)))
+    }
+
+    async fn recent_epics(&self, repo: &str) -> Result<Vec<crate::milestones::Epic>, String> {
+        Ok(epics_of(self.open_epics(repo).await?.into_iter()))
     }
 
     async fn closed(
@@ -1539,6 +1533,20 @@ pub struct Rules<'a> {
     /// they are kept by labels alone. Under managed tickets a `tehas:next` a
     /// person set is a pin to the top, and the queue leaves it alone.
     pub managed: Option<&'a str>,
+}
+
+/// The epics among `issues`, as the milestones read them.
+fn epics_of(issues: impl Iterator<Item = Value>) -> Vec<crate::milestones::Epic> {
+    issues
+        .filter_map(|i| {
+            Some(crate::milestones::Epic {
+                number: i["number"].as_u64()?,
+                title: title(&i),
+                milestone: i["milestone"]["number"].as_u64(),
+                parts: parts(&i),
+            })
+        })
+        .collect()
 }
 
 /// How many cycles the factory says are running, from `factory_status`.
