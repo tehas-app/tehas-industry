@@ -20,10 +20,16 @@
 //! 2. How much each factory holds of it, from Incus's state of its machine.
 //!    A dir pool without project quotas does not know, and then the finding
 //!    says the share is unknown rather than guessing it.
-//! 3. Inside each factory's machine, as its user: `docker ps --size` (the
-//!    containers and their writable layers) and `docker stats` (what each
-//!    wrote, which names the writer). The factory API has no reading of what
-//!    each cycle writes yet, so these two reads stay until it does.
+//! 3. What each running cycle writes, which names the writer. Each factory
+//!    is asked `tehas api` once a turn, and the answer is kept for [`act`]
+//!    and [`guard`]. A factory that lists `cycle-writes` is asked `tehas disk
+//!    --cycles --json` as its user, through the factory API: the containers
+//!    `tehas-work-<issue>`, each with its issue, its writable layer and what
+//!    it has written. One that does not, tehas v0.25.1 to v0.27.x, is still
+//!    read with `docker ps --size` and `docker stats` inside its machine,
+//!    until the supported range starts at v0.28.0 (issue #1010). A factory
+//!    whose `tehas api` cannot be read is asked nothing more: it is unread,
+//!    with no fallback to Docker.
 //!
 //! Then [`steps`], which is pure, says which step each line calls for, with
 //! the last finding's steps for the hysteresis, and [`lines`] says it. The
@@ -33,12 +39,15 @@
 //!
 //! A reading that cannot be had is said as such and never read as room: the
 //! steps of an unread disk are `unknown`, not `off`, and a factory whose
-//! `docker ps` or `docker stats` failed has no writer, not a writer that wrote
-//! nothing.
+//! containers or writes could not be read has no writer, not a writer that
+//! wrote nothing. On the `cycle-writes` path a cycle whose writes tehas could
+//! not read leaves its factory's top writer unknown, so that factory names
+//! none.
 //!
-//! [`moves`], which is pure, says what to freeze and thaw. Only a writer whose
-//! container tehas names as a cycle's, [`cycle_issue`], is frozen; any other
-//! writer, or none known, freezes nothing. A pause step that is unknown keeps
+//! [`moves`], which is pure, says what to freeze and thaw. Only a writer that
+//! is a cycle's is frozen: its issue comes from tehas's answer, or on the
+//! Docker path from its container's name, [`cycle_issue`]. Any other writer,
+//! or none known, freezes nothing. A pause step that is unknown keeps
 //! what is frozen. A thaw goes only to what this guard froze, which each
 //! finding carries to the next in `frozen`, as `acted` is carried.
 //!
@@ -56,7 +65,7 @@ use serde::{Deserialize, Serialize};
 use settings::{Disk, DiskLine, Settings};
 pub use wire::disk::{Frozen, Fs, Hold, State};
 
-use factory_api::{Api, CLEAN, FREEZE, Freeze};
+use factory_api::{Api, CLEAN, CYCLE_WRITES, Cycles, DiskCycles, FREEZE, Freeze};
 
 use crate::backend::{Incus, Output};
 use crate::create::Runner;
@@ -89,9 +98,14 @@ pub const STEP_BOUND: Duration = Duration::from_secs(1800);
 /// line however often the factories clean.
 pub const ACT_AGAIN: i64 = 3600;
 
-/// How tehas names a cycle's Docker container: `tehas-work-<issue>`. The
-/// factory API does not name containers, so this is read from tehas itself:
-/// `console/cycle/src/work.rs` at v0.25.4, `format!("tehas-work-{n}")`.
+/// What `tehas disk --cycles --json` is given. tehas bounds each of its own
+/// calls by `TEHAS_DISK_WAIT`, 10 s unless set: up to four `df` and three
+/// Docker calls, 70 s at worst, with room for the transport.
+pub const CYCLES_BOUND: Duration = Duration::from_secs(90);
+
+/// How tehas names a cycle's Docker container: `tehas-work-<issue>`, read on
+/// the Docker path only, where tehas gives no issue: `console/cycle/src/work.rs`
+/// at v0.25.4, `format!("tehas-work-{n}")`. Goes with the Docker path, #1010.
 pub const CYCLE_PREFIX: &str = "tehas-work-";
 
 /// The three steps, each as its lines call it.
@@ -154,12 +168,52 @@ pub fn steps(disk: &Disk, fs: Option<&Fs>, was: Option<&Steps>) -> Steps {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Container {
     pub name: String,
-    /// Its writable layer, from `docker ps --size`.
-    pub size: u64,
-    /// What it has written since it started, from `docker stats`. None when
-    /// the stats did not name it or could not be read.
+    /// Its writable layer, or None when it could not be read. A finding
+    /// written before #828 has a bare number here.
+    #[serde(default)]
+    pub size: Option<u64>,
+    /// What it has written since it started. None when it was not named or
+    /// could not be read.
     pub written: Option<u64>,
+    /// The cycle's issue, as tehas names it. None on the Docker path, where
+    /// the container's name says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<u64>,
+    /// Why tehas could not read a figure of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
+
+/// How a factory's containers were read this turn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Via {
+    /// `docker ps --size` and `docker stats` inside its machine, for a
+    /// factory without `cycle-writes`. Goes with #1010. A finding written
+    /// before #828 has no `via` and was read this way.
+    #[default]
+    Docker,
+    /// `tehas disk --cycles --json`, through the factory API.
+    Cycles,
+    /// Nothing: its `tehas api` could not be read, so it was asked nothing
+    /// more.
+    Api,
+}
+
+/// What `tehas api --json` answered a factory this turn, kept for [`act`]
+/// and [`guard`] so each factory is asked once a turn. It is not written to
+/// `disk.json` and not compared: a finding read back is the same finding,
+/// and one read back asks again.
+#[derive(Clone, Debug, Default)]
+pub struct Asked(Option<Result<Api, String>>);
+
+impl PartialEq for Asked {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Asked {}
 
 /// What one factory holds, as read this turn.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,23 +222,68 @@ pub struct Factory {
     /// Bytes its machine holds of the pool, when Incus knows.
     pub held: Option<u64>,
     pub containers: Vec<Container>,
-    /// Whether `docker ps` answered. Without it the containers are not
-    /// known, so neither is who writes, however `docker stats` answered.
+    /// Whether the containers were listed. Without it they are not known,
+    /// so neither is who writes, however the rest answered.
     pub ps_read: bool,
-    /// Whether `docker stats` answered. Without it nothing is known of who
-    /// writes, which is not the same as nobody writing.
+    /// Whether what each container wrote was read. Without it nothing is
+    /// known of who writes, which is not the same as nobody writing.
     pub stats_read: bool,
+    #[serde(default)]
+    pub via: Via,
+    #[serde(skip)]
+    pub api: Asked,
 }
 
 impl Factory {
     /// What could not be read of who writes in this factory, or None when
-    /// both `docker ps` and `docker stats` answered.
-    fn writers_unread(&self) -> Option<&'static str> {
-        match (self.ps_read, self.stats_read) {
-            (true, true) => None,
-            (false, true) => Some("docker ps"),
-            (true, false) => Some("docker stats"),
-            (false, false) => Some("docker ps and docker stats"),
+    /// all of it was read.
+    fn writers_unread(&self) -> Option<String> {
+        match self.via {
+            // The Docker wording goes with the Docker path, #1010.
+            Via::Docker => match (self.ps_read, self.stats_read) {
+                (true, true) => None,
+                (false, true) => Some("docker ps could not be read".to_owned()),
+                (true, false) => Some("docker stats could not be read".to_owned()),
+                (false, false) => Some("docker ps and docker stats could not be read".to_owned()),
+            },
+            Via::Api => Some("its tehas api could not be read, so it was asked nothing".to_owned()),
+            Via::Cycles if !(self.ps_read && self.stats_read) => {
+                Some("tehas disk --cycles could not be read".to_owned())
+            }
+            Via::Cycles => {
+                let unread: Vec<String> = self
+                    .containers
+                    .iter()
+                    .filter(|c| c.written.is_none())
+                    .map(|c| {
+                        let what = match c.issue {
+                            Some(n) => format!("#{n} ({})", c.name),
+                            None => c.name.clone(),
+                        };
+                        match &c.why {
+                            Some(why) => format!("what {what} wrote could not be read: {why}"),
+                            None => format!("what {what} wrote could not be read"),
+                        }
+                    })
+                    .collect();
+                (!unread.is_empty()).then(|| unread.join("; "))
+            }
+        }
+    }
+
+    /// Whether this factory's top writer can be named: on the cycles path
+    /// every cycle's writes must be known, since the unknown one may be the
+    /// top one. On the Docker path a container the stats did not name is
+    /// left out, as it always was.
+    fn writers_known(&self) -> bool {
+        match self.via {
+            Via::Docker => true,
+            Via::Api => false,
+            Via::Cycles => {
+                self.ps_read
+                    && self.stats_read
+                    && self.containers.iter().all(|c| c.written.is_some())
+            }
         }
     }
 }
@@ -198,6 +297,9 @@ pub struct Writer {
     /// The time of the reading it is counted from, or None when the
     /// container was not in the last one and the count is since it started.
     pub since: Option<i64>,
+    /// The cycle's issue, as tehas named it. None on the Docker path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<u64>,
 }
 
 /// What one turn read, and what each line calls for.
@@ -302,12 +404,13 @@ pub enum Move {
     /// container is gone and the thaw only tidies up.
     Thaw { frozen: Frozen, ended: bool },
     /// The pause step is on, but what writes most is not a cycle's
-    /// container, so nothing is frozen.
+    /// container, so nothing is frozen. Only the Docker path sees such a
+    /// container, so this goes with it, #1010.
     NotACycle { factory: String, container: String },
 }
 
 /// The issue of a cycle's container, by [`CYCLE_PREFIX`] and nothing else.
-/// Any other name is no cycle's, and gives None.
+/// Any other name is no cycle's, and gives None. The Docker path's, #1010.
 pub fn cycle_issue(container: &str) -> Option<u64> {
     let n = container.strip_prefix(CYCLE_PREFIX)?;
     if n.is_empty() || n.starts_with('0') || !n.bytes().all(|b| b.is_ascii_digit()) {
@@ -318,8 +421,8 @@ pub fn cycle_issue(container: &str) -> Option<u64> {
 
 /// What to freeze and thaw at one reading. Pure.
 ///
-/// - A frozen cycle whose container its factory's `docker ps` no longer
-///   lists has ended, and a freeze ends with its cycle: it is thawed, which
+/// - A frozen cycle that its factory's listing of containers no longer
+///   names has ended, and a freeze ends with its cycle: it is thawed, which
 ///   tehas answers with nothing to do, and so forgotten.
 /// - The pause step off thaws every cycle in `frozen`, and nothing else.
 /// - The pause step on freezes the writer's cycle, when the writer is a
@@ -334,7 +437,12 @@ pub fn moves(
 ) -> Vec<Move> {
     let ended = |f: &Frozen| {
         factories.iter().any(|x| {
-            x.name == f.factory && x.ps_read && !x.containers.iter().any(|c| c.name == f.container)
+            x.name == f.factory
+                && x.ps_read
+                && !x.containers.iter().any(|c| match c.issue {
+                    Some(n) => n == f.issue,
+                    None => c.name == f.container,
+                })
         })
     };
     let mut out: Vec<Move> = frozen
@@ -350,7 +458,7 @@ pub fn moves(
     if pause == State::On
         && let Some(w) = writer
     {
-        match cycle_issue(&w.container) {
+        match w.issue.or_else(|| cycle_issue(&w.container)) {
             Some(issue)
                 if !frozen
                     .iter()
@@ -410,6 +518,7 @@ impl Finding {
 
 /// A Docker size, such as `11.5GB`, `0B`, `512MiB` or `1.2kB`, in bytes.
 /// Docker writes both decimal and binary units; anything else is no size.
+/// The Docker path's, #1010.
 pub fn bytes(text: &str) -> Option<u64> {
     let text = text.trim();
     let split = text
@@ -461,7 +570,7 @@ pub fn parse_df(source: &str, text: &str) -> Result<Fs, String> {
 
 /// `docker ps --size --format '{{.Names}}\t{{.Size}}'`: each running
 /// container and its writable layer. The size reads `12MB (virtual 1.2GB)`;
-/// the first number is the container's own.
+/// the first number is the container's own. The Docker path's, #1010.
 pub fn parse_ps(text: &str) -> Result<Vec<(String, u64)>, String> {
     let mut out = Vec::new();
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
@@ -479,7 +588,8 @@ pub fn parse_ps(text: &str) -> Result<Vec<(String, u64)>, String> {
 
 /// `docker stats --no-stream --format '{{.Name}}\t{{.BlockIO}}'`: what each
 /// container wrote, the second of `read / written`. A container Docker has
-/// no numbers for yet shows `--`, and has none here.
+/// no numbers for yet shows `--`, and has none here. The Docker path's,
+/// #1010.
 pub fn parse_stats(text: &str) -> Result<Vec<(String, Option<u64>)>, String> {
     let mut out = Vec::new();
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
@@ -513,7 +623,8 @@ pub fn parse_usage(text: &str) -> Option<u64> {
 
 /// The container that wrote most since `previous`, or since it started when
 /// the last reading did not have it. Ties go to the name last in order, so one
-/// reading gives one answer. Nothing that wrote is no writer.
+/// reading gives one answer. Nothing that wrote is no writer, and a factory
+/// whose top writer is unknown gives none.
 pub fn writer(factories: &[Factory], previous: Option<&Finding>) -> Option<Writer> {
     let was = |factory: &str, container: &str| {
         let p = previous?;
@@ -523,6 +634,7 @@ pub fn writer(factories: &[Factory], previous: Option<&Finding>) -> Option<Write
     };
     factories
         .iter()
+        .filter(|f| f.writers_known())
         .flat_map(|f| f.containers.iter().map(move |c| (f, c)))
         .filter_map(|(f, c)| {
             let now = c.written?;
@@ -536,6 +648,7 @@ pub fn writer(factories: &[Factory], previous: Option<&Finding>) -> Option<Write
                 container: c.name.clone(),
                 written,
                 since,
+                issue: c.issue,
             })
         })
         .max_by(|a, b| {
@@ -634,7 +747,7 @@ pub fn lines(disk: &Disk, finding: &Finding) -> Vec<String> {
             ));
         }
     }
-    let blind: Vec<(&str, &str)> = finding
+    let blind: Vec<(&str, String)> = finding
         .factories
         .iter()
         .filter_map(|f| f.writers_unread().map(|what| (f.name.as_str(), what)))
@@ -657,9 +770,19 @@ pub fn lines(disk: &Disk, finding: &Finding) -> Vec<String> {
         None => {}
     }
     for (name, what) in blind {
-        out.push(format!(
-            "who writes is unknown in {name}: {what} could not be read"
-        ));
+        out.push(format!("who writes is unknown in {name}: {what}"));
+    }
+    for f in &finding.factories {
+        for c in f.containers.iter().filter(|c| c.size.is_none()) {
+            let what = match c.issue {
+                Some(n) => format!("#{n} ({})", c.name),
+                None => c.name.clone(),
+            };
+            out.push(match &c.why {
+                Some(why) => format!("{}: the writable layer of {what} is unknown: {why}", f.name),
+                None => format!("{}: the writable layer of {what} is unknown", f.name),
+            });
+        }
     }
     match finding.steps.pause {
         State::On if finding.writer.is_none() => {
@@ -704,6 +827,22 @@ fn ask<R: Runner>(r: &R, program: &str, args: &[String]) -> Result<String, Strin
     String::from_utf8(out.stdout).map_err(|_| "not UTF-8".to_owned())
 }
 
+/// [`ask`] at `bound` rather than the bound on a question.
+fn ask_within<R: Runner>(
+    r: &R,
+    program: &str,
+    args: &[String],
+    bound: Duration,
+) -> Result<String, String> {
+    let out: Output = r
+        .ask_within(program, args, bound)
+        .map_err(|e| format!("{program}: {e}"))?;
+    if !out.ok() {
+        return Err(out.failure());
+    }
+    String::from_utf8(out.stdout).map_err(|_| "not UTF-8".to_owned())
+}
+
 fn strings(a: &[&str]) -> Vec<String> {
     a.iter().map(|s| (*s).to_owned()).collect()
 }
@@ -731,13 +870,76 @@ fn read_factory<R: Runner>(r: &R, incus: &Incus, name: &str, unread: &mut Vec<St
             None
         }
     };
+    let api = api_of(r, incus, name);
+    let mut f = Factory {
+        name: name.to_owned(),
+        held,
+        containers: Vec::new(),
+        ps_read: false,
+        stats_read: false,
+        via: Via::Api,
+        api: Asked(Some(api.clone())),
+    };
+    match api {
+        Err(e) => unread.push(format!("{name}: {e}")),
+        Ok(a) if a.has(CYCLE_WRITES) => {
+            f.via = Via::Cycles;
+            read_cycles(r, incus, &mut f, unread);
+        }
+        Ok(_) => {
+            f.via = Via::Docker;
+            read_docker(r, incus, &mut f, unread);
+        }
+    }
+    f
+}
+
+/// What each running cycle writes, by `tehas disk --cycles --json` at
+/// [`CYCLES_BOUND`]. An answer that is unreadable, or does not parse, reads
+/// nothing, and no Docker call is made in its place.
+fn read_cycles<R: Runner>(r: &R, incus: &Incus, f: &mut Factory, unread: &mut Vec<String>) {
+    let args = factory_api::disk_cycles_args();
+    let shown = format!("tehas {}", args.join(" "));
+    let answer = ask_within(r, "incus", &incus.args(&f.name, &args), CYCLES_BOUND)
+        .map_err(|e| format!("{shown}: {e}"))
+        .and_then(|t| DiskCycles::parse(&t).map_err(|e| format!("{shown}: {e}")));
+    match answer.map(|d| d.cycles) {
+        Ok(Cycles::Read(list)) => {
+            f.containers = list
+                .into_iter()
+                .map(|c| Container {
+                    name: c.container,
+                    size: c.writable_bytes,
+                    written: c.block_written_bytes,
+                    issue: Some(c.issue),
+                    why: c.why,
+                })
+                .collect();
+            f.ps_read = true;
+            f.stats_read = true;
+        }
+        Ok(Cycles::Unreadable { why }) => {
+            unread.push(format!(
+                "{}: {shown}: the cycles are unreadable: {why}",
+                f.name
+            ));
+        }
+        Err(e) => unread.push(format!("{}: {e}", f.name)),
+    }
+}
+
+/// `docker ps --size` and `docker stats` inside the machine, for a factory
+/// whose tehas has no `cycle-writes`. Goes once the supported range starts
+/// at v0.28.0, #1010.
+fn read_docker<R: Runner>(r: &R, incus: &Incus, f: &mut Factory, unread: &mut Vec<String>) {
+    let name = f.name.clone();
     let docker = |args: &[&str]| -> Result<String, String> {
         let mut cmd = vec!["docker"];
         cmd.extend_from_slice(args);
-        ask(r, "incus", &incus.command_args(name, &cmd))
+        ask(r, "incus", &incus.command_args(&name, &cmd))
     };
-    let mut ps_read = true;
-    let mut containers: Vec<Container> = match docker(&[
+    f.ps_read = true;
+    f.containers = match docker(&[
         "ps",
         "--size",
         "--no-trunc",
@@ -750,17 +952,19 @@ fn read_factory<R: Runner>(r: &R, incus: &Incus, name: &str, unread: &mut Vec<St
             .into_iter()
             .map(|(name, size)| Container {
                 name,
-                size,
+                size: Some(size),
                 written: None,
+                issue: None,
+                why: None,
             })
             .collect(),
         Err(e) => {
             unread.push(format!("{name}: docker ps: {e}"));
-            ps_read = false;
+            f.ps_read = false;
             Vec::new()
         }
     };
-    let stats_read = match docker(&[
+    f.stats_read = match docker(&[
         "stats",
         "--no-stream",
         "--no-trunc",
@@ -770,7 +974,7 @@ fn read_factory<R: Runner>(r: &R, incus: &Incus, name: &str, unread: &mut Vec<St
     .and_then(|t| parse_stats(&t))
     {
         Ok(rows) => {
-            for c in &mut containers {
+            for c in &mut f.containers {
                 c.written = rows
                     .iter()
                     .find(|(n, _)| *n == c.name)
@@ -783,13 +987,6 @@ fn read_factory<R: Runner>(r: &R, incus: &Incus, name: &str, unread: &mut Vec<St
             false
         }
     };
-    Factory {
-        name: name.to_owned(),
-        held,
-        containers,
-        ps_read,
-        stats_read,
-    }
 }
 
 /// One turn: read the host and every factory, and make the finding. Nothing
@@ -918,7 +1115,7 @@ fn clean<R: Runner>(r: &R, incus: &Incus, factory: &str) -> Outcome {
 }
 
 /// The safe action on every factory, when [`due`]: its own cleaner, in a
-/// factory whose `tehas api` lists `clean`. One that does not is said and
+/// factory whose `tehas api`, as the read asked it, lists `clean`. One that does not is said and
 /// left; one whose `tehas api` cannot be read is a failure. Each factory has
 /// its own Docker, so one that fails does not stop the next. Industry makes
 /// no Docker call here. Each run is put in the finding, and the turn's time
@@ -932,7 +1129,12 @@ pub fn act<R: Runner>(r: &R, s: &Settings, finding: &mut Finding) -> bool {
     let mut ok = true;
     let mut actions = Vec::new();
     for f in &finding.factories {
-        let outcome = match can(r, &incus, &f.name, CLEAN) {
+        let api = f
+            .api
+            .0
+            .clone()
+            .unwrap_or_else(|| api_of(r, &incus, &f.name));
+        let outcome = match has(&api, CLEAN) {
             Ok(()) => clean(r, &incus, &f.name),
             Err((true, e)) => Outcome::Failed(e),
             Err((false, e)) => Outcome::NotRun(e),
@@ -963,18 +1165,19 @@ fn tehas<R: Runner>(
     ask(r, "incus", &incus.args(factory, args)).map_err(|e| format!("{shown}: {e}"))
 }
 
-/// Whether the factory has `feature` in `tehas api`: Ok, or the line that
+/// `tehas api --json` as the factory's user, or the line that says why it
+/// could not be read.
+fn api_of<R: Runner>(r: &R, incus: &Incus, factory: &str) -> Result<Api, String> {
+    let args = ["api", "--json"].map(str::to_owned);
+    let text = tehas(r, incus, factory, &args)?;
+    Api::parse(&text).map_err(|e| format!("tehas api --json: {e}"))
+}
+
+/// Whether the factory's `tehas api` lists `feature`: Ok, or the line that
 /// says why not and whether that is a failure to read (true) or a factory
 /// without it.
-fn can<R: Runner>(
-    r: &R,
-    incus: &Incus,
-    factory: &str,
-    feature: &str,
-) -> Result<(), (bool, String)> {
-    let args = ["api", "--json"].map(str::to_owned);
-    let text = tehas(r, incus, factory, &args).map_err(|e| (true, e))?;
-    let api = Api::parse(&text).map_err(|e| (true, format!("tehas api --json: {e}")))?;
+fn has(api: &Result<Api, String>, feature: &str) -> Result<(), (bool, String)> {
+    let api = api.as_ref().map_err(|e| (true, e.clone()))?;
     if api.has(feature) {
         Ok(())
     } else {
@@ -1011,9 +1214,9 @@ fn freeze_call<R: Runner>(
 }
 
 /// The pause step's moves, as [`moves`] gives them, as each factory's user:
-/// `tehas freeze` and `tehas thaw`, and nothing else. Each factory is first
-/// asked `tehas api` once; one that does not list `freeze` gets no command
-/// and a line. A freeze is recorded in the finding's `frozen` only when
+/// `tehas freeze` and `tehas thaw`, and nothing else. Each factory's `tehas
+/// api` is the one the read asked, or asked once here for a factory the read
+/// did not ask; one that does not list `freeze` gets no command and a line. A freeze is recorded in the finding's `frozen` only when
 /// tehas answered that a cycle runs and the freeze is asked; a thaw drops it
 /// only when tehas answered that no freeze is asked. Anything else keeps
 /// what was, for the next turn to try again. Gives whether nothing failed.
@@ -1030,10 +1233,16 @@ pub fn guard<R: Runner>(r: &R, s: &Settings, finding: &mut Finding) -> bool {
     let settings::Backend::Incus { user, .. } = &s.backend;
     let incus = Incus { user: user.clone() };
     let mut checked: BTreeMap<String, Result<(), (bool, String)>> = BTreeMap::new();
+    let asked: BTreeMap<String, Result<Api, String>> = finding
+        .factories
+        .iter()
+        .filter_map(|f| f.api.0.clone().map(|a| (f.name.clone(), a)))
+        .collect();
     let mut ok = true;
     let mut out = Vec::new();
     for m in planned {
         let (factory, container, issue, hand) = match &m {
+            // Only the Docker path names a writer that is no cycle, #1010.
             Move::NotACycle { factory, container } => {
                 out.push(Freezing {
                     factory: factory.clone(),
@@ -1061,7 +1270,13 @@ pub fn guard<R: Runner>(r: &R, s: &Settings, finding: &mut Finding) -> bool {
         };
         let can = checked
             .entry(factory.clone())
-            .or_insert_with(|| can(r, &incus, &factory, FREEZE))
+            .or_insert_with(|| {
+                let api = asked
+                    .get(&factory)
+                    .cloned()
+                    .unwrap_or_else(|| api_of(r, &incus, &factory));
+                has(&api, FREEZE)
+            })
             .clone();
         let outcome = match can {
             Err((true, e)) => {
