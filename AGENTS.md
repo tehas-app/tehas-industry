@@ -110,7 +110,8 @@ the gate. A change that needs it changed says so and leaves it to them.
 
 A pull request that deletes a name (a setting, a route, a function, a label)
 adds it to `retired.names`, and `crates/xtask/tests/retired.rs` fails when it
-comes back.
+comes back anywhere but tests and docs. The list's header names the files it
+reads.
 
 The time budget: no single test file runs over 60 s, and the whole gate
 takes 210 s or less with a warm build cache on a 16-core machine (202 s when

@@ -1,11 +1,15 @@
 # Names this repository retired. crates/xtask/tests/retired.rs fails when one
-# comes back in crates/*/src, crates/*/assets, skills/ or deploy/.
+# comes back in crates/*/src, crates/*/assets, a crate's Cargo.toml, build.rs
+# or askama.toml, the root Cargo.toml or README.md, example/, scripts/,
+# .github/workflows/, skills/ or deploy/.
 #
 # One entry per line: a pattern, a tab, then the issue or pull request that
 # retired it. A pattern is a fixed string, or a word written \bname\b that
 # matches only where no letter, digit or _ touches it on either side.
-# Lines that start with # are comments. Tests and docs are not scanned: a
-# test names a retired route to show it answers 404, and plans are records.
+# Lines that start with # are comments. Tests are not scanned (crates/*/tests,
+# an inline #[cfg(test)] mod in a src file, and the testing crate): a test
+# names a retired route to show it answers 404. Docs are not scanned either,
+# since plans are records.
 #
 # Installation and host names never go here: they belong in the private
 # scripts/check-generic.names.
