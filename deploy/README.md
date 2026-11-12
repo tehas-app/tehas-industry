@@ -191,6 +191,10 @@ sudo industry secrets list
 
 `secrets set` reads the value on standard input and restarts the units that
 load that layer, so a changed gateway key does not leave factories with 401s.
+For `industry.env` those are the gateway and the loop: systemd gives a unit
+its credentials once, when it starts, and the loop reads the App's key there
+to count pull requests awaiting review. `init` restarts the loop too when it
+writes that layer.
 
 ## Factories
 
@@ -226,7 +230,11 @@ from it, or remove it, then run `create` again.
 `industry factory upgrade` is
 `tehas update --to <tag>` on the machine, then the same install again. A tag
 older than v0.10.0 has no installer and is refused before any machine is
-touched.
+touched. From a release, the upgrade pushes the instance files and the
+factory's tokens, as `create` makes them, before `tehas update`, which
+reads both: tokens left by an older industry can hold a name the new tag
+refuses, such as `GH_CYCLE_TOKEN` for v0.27.0. Tokens it cannot make stop
+the upgrade before the drain.
 
 With `[archive]` in `industry.toml`, the upgrade runs the archive job (see
 "Archiving a factory's history") after the drain and before `tehas update`,

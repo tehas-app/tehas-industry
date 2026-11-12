@@ -14,20 +14,21 @@ Caddy file reaches it (issue #112, "Later parts").
 
 ## What the server answers
 
-Six tools, and nothing else. The list is the server's own, held in one
+Five tools, and nothing else. The list is the server's own, held in one
 constant in `crates/mcp/src/server.rs`, and a call naming any other tool is
-refused.
+refused. The factory's `factory_issues` is not among them: industry reads
+which tickets are where from GitHub, not from a factory's ticket lists
+(#826).
 
 | Tool | What comes back |
 | --- | --- |
 | `factory_status` | One factory's `factory_status`, as the factory gave it, with `factory` added |
-| `factory_issues` | One factory's `factory_issues`, as the factory gave it, with `factory` added |
 | `factory_sessions` | One factory's `factory_sessions`, as the factory gave it, with `factory` added |
 | `industry_status` | Industry's own state, with `factory` set to `industry` |
 | `industry_schedule` | One factory's place in the scheduler's last turn, with `factory` added |
 | `industry_spend` | One factory's gateway token totals, with `factory` added |
 
-The three factory tools forward the whole structured content of the factory's
+The two factory tools forward the whole structured content of the factory's
 answer and add one key of their own, `factory`, naming the factory that gave
 it. A factory's arguments go on as the caller gave them. A factory's own error
 text is forwarded only for a factory the caller may read.

@@ -88,11 +88,13 @@ pub fn parse(text: &str) -> Result<Toolchain, String> {
 
 impl Toolchain {
     /// node's tarball and its sha256 for an architecture as Rust names it.
+    /// The factory pins the sha256 of the `.tar.xz`, so that is the one
+    /// fetched: the `.tar.gz` has another checksum and never passes.
     pub fn node_tarball(&self, arch: &str) -> Option<(String, String)> {
         let v = &self.node;
         (arch == ARCH).then(|| {
             (
-                format!("https://nodejs.org/dist/v{v}/node-v{v}-linux-x64.tar.gz"),
+                format!("https://nodejs.org/dist/v{v}/node-v{v}-linux-x64.tar.xz"),
                 self.node_sha256.clone(),
             )
         })

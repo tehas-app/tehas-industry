@@ -114,3 +114,26 @@ this was written, 185 s of it the tests). A test that waits out a real
 timeout waits it once: give it a bound of its own where the code takes one,
 or wait several questions out at once. A change that goes over the budget
 says so in its pull request.
+
+The scripts and styles of the workshop, the wizard and the concierge are
+served by names that hold a hash of their bytes, from the generated
+`src/assets.rs` in each of those crates. After changing a file in their
+`assets/` folders, run `cargo xtask web`; the gate fails while a generated
+file is stale. Pages name a script or style by its constant
+there, never by a fixed path. The servers send those files gzip,
+compressed once, through `web_kit::gzip`.
+
+Those scripts carry JSDoc types, and TypeScript's native `tsc` 7.0.2 checks
+them (`--checkJs --noEmit`, not strict yet). `cargo xtask web` runs the check
+when that `tsc` is named in `INDUSTRY_TSC` or is on `PATH`, and so do the
+tests in `crates/xtask/tests/types.rs`; CI installs it, so a type error fails
+the run.
+
+The scripts are JavaScript modules. A script imports another by its relative
+path in the repository (`import { Kit } from "../../workshop/assets/kit.js"`),
+never through a global, so `tsc`, Node and the test pages read the files as
+they are. `cargo xtask web` reads those imports and writes the import map
+(`IMPORTS`) and, for each script, what its page preloads (`CHAT_JS_IMPORTS`
+and so on). A page holds the map in its head, from `web_kit::modules`, and
+its policy allows that one inline script by its hash. A script that imports
+a file its site does not serve stops the step.

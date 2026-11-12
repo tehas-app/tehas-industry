@@ -184,9 +184,9 @@ pub fn bun_engine_met(package_json: &str, bun: &str, rukas: &str) -> Result<(), 
 }
 
 /// What the workshop and the skills run besides node: git and gh, jq and
-/// sqlite3 for the skill's scripts, ssh for the gate, curl and unzip for
-/// node and bun.
-const PACKAGES: [&str; 8] = [
+/// sqlite3 for the skill's scripts, ssh for the gate, curl, xz and unzip
+/// for node and bun.
+const PACKAGES: [&str; 9] = [
     "git",
     "gh",
     "jq",
@@ -194,10 +194,11 @@ const PACKAGES: [&str; 8] = [
     "openssh-client",
     "ca-certificates",
     "curl",
+    "xz-utils",
     "unzip",
 ];
 const TOOLS: &str = "command -v git && command -v gh && command -v jq && command -v sqlite3 \
-                     && command -v ssh && command -v curl && command -v unzip";
+                     && command -v ssh && command -v curl && command -v xz && command -v unzip";
 
 /// With port isolation the workshop reaches the host and the outside, never a
 /// factory's machine directly: it reads a factory only through its MCP
@@ -687,16 +688,16 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Vec<Step> {
         .rsplit('/')
         .next()
         .unwrap_or_default()
-        .trim_end_matches(".tar.gz");
+        .trim_end_matches(".tar.xz");
     // Into /usr/local, where npm then puts pi, without the tarball's own
     // notes at its top. The last test makes the step fail when node is not
     // the pinned one, whatever the image had.
     let node_install = format!(
-        "curl -fsSL --proto =https -o /tmp/node.tar.gz {node_url} \
-         && echo '{node_sha}  /tmp/node.tar.gz' | sha256sum -c --quiet \
-         && tar -xzf /tmp/node.tar.gz -C /usr/local --strip-components=1 --no-same-owner \
+        "curl -fsSL --proto =https -o /tmp/node.tar.xz {node_url} \
+         && echo '{node_sha}  /tmp/node.tar.xz' | sha256sum -c --quiet \
+         && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --no-same-owner \
          --anchored --no-wildcards --exclude={top}/CHANGELOG.md --exclude={top}/README.md \
-         --exclude={top}/LICENSE && rm -f /tmp/node.tar.gz && {node_at}"
+         --exclude={top}/LICENSE && rm -f /tmp/node.tar.xz && {node_at}"
     );
     let bun_at = format!("test \"$(bun --version)\" = {}", t.bun);
     let (bun_url, bun_sha) = c.bun;
@@ -1496,9 +1497,9 @@ fn workshop_secrets(
     match key {
         Err(e) => problems.push(e),
         Ok(None) => problems.push(missing(settings::GITHUB_APP_KEY)),
-        Ok(Some(b64)) => match github_app::pem_of_base64(&b64)
-            .and_then(|pem| github_app::jwt(app_id, &pem, github_app::now()).map(|_| pem))
-        {
+        Ok(Some(b64)) => match github_app::pem_of_base64(&b64).and_then(|pem| {
+            github_app::jwt(app_id, &pem, u64::try_from(web_kit::now()).unwrap_or(0)).map(|_| pem)
+        }) {
             Ok(pem) => out.push((key_name.to_owned(), pem)),
             Err(_) => problems.push(format!(
                 "{key_name}: not the base64 of the App's .pem file (base64 -w0 key.pem)"

@@ -7,7 +7,9 @@
 // in a frame of its own, and posts it the session when that frame asks, to its
 // exact origin. The session is never in an address, so the person does not
 // sign in twice and nothing outside the two pages sees it.
-"use strict";
+
+import { Kit } from "../../workshop/assets/kit.js";
+import { Stream } from "../../workshop/assets/stream.js";
 
 (function () {
   const root = document.getElementById("wizard");
@@ -28,10 +30,10 @@
   const closeButton = document.getElementById("close");
   const filebar = document.getElementById("filebar");
   const backButton = document.getElementById("back");
-  const fileButton = document.getElementById("file");
+  const fileButton = /** @type {HTMLButtonElement} */ (document.getElementById("file"));
   const form = document.getElementById("box");
-  const box = document.getElementById("text");
-  const sendButton = document.getElementById("send");
+  const box = /** @type {HTMLTextAreaElement} */ (document.getElementById("text"));
+  const sendButton = /** @type {HTMLButtonElement} */ (document.getElementById("send"));
 
   const GENERIC = "Something went wrong. Your draft is kept.";
   // The line the workshop puts first in every body it files.
@@ -107,7 +109,7 @@
     return b;
   }
 
-  // A press on its way: the button greys out and turns (wizard.css), and
+  // A press on its way: the button greys out and turns (theme-industry.css), and
   // a second press does nothing until the answer is back. Off, the caller
   // says whether the button may be pressed again.
   function busy(button, on) {
@@ -156,6 +158,7 @@
   async function call(method, path, body) {
     const headers = {};
     if (S.session) headers["X-Industry-Session"] = S.session;
+    /** @type {RequestInit} */
     const init = { method, headers, credentials: "omit", cache: "no-store" };
     if (body !== undefined) {
       headers["Content-Type"] = "application/json";

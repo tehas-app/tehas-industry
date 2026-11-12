@@ -4,9 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Concierge</title>
-<link rel="stylesheet" href="/assets/theme.css">
-<link rel="stylesheet" href="/assets/concierge.css">
-</head>
+<link rel="stylesheet" href="{{ crate::assets::THEME_BEESKNEES26_CSS }}">
+<link rel="stylesheet" href="{{ crate::assets::THEME_INDUSTRY_CSS }}">
+<link rel="stylesheet" href="{{ crate::assets::CONCIERGE_CSS }}">
+<script type="importmap">{{ crate::web::import_map()|safe }}</script>
+{% for path in crate::assets::CONCIERGE_JS_IMPORTS %}<link rel="modulepreload" href="{{ path }}">
+{% endfor %}</head>
 <body data-project="{{ project }}" data-repo="{{ repo }}" data-open="{{ open }}">
 <header class="bar">
   <h1>{{ project }}</h1>
@@ -23,7 +26,6 @@
   <textarea id="text" rows="1" aria-label="Your message" placeholder="Ask about an issue, or describe a request"></textarea>
   <button id="send" type="submit">Send</button>
 </form>
-<script src="/assets/kit.js"></script>
-<script src="/assets/concierge.js"></script>
+<script type="module" src="{{ crate::assets::CONCIERGE_JS }}"></script>
 </body>
 </html>

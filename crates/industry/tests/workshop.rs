@@ -1489,6 +1489,15 @@ fn node_is_pinned_by_its_sha256_and_checked() {
     let node = &ran[position(&ran, &tarball)];
     assert!(node.contains(&sha), "{node}");
     assert!(node.contains("sha256sum -c"), "{node}");
+    // The factory's NODE_SHA256 is the .tar.xz's: the .tar.gz never passes.
+    assert!(
+        tarball.ends_with(".tar.xz") && node.contains("tar -xJf"),
+        "{node}"
+    );
+    assert!(
+        apt.contains("xz-utils"),
+        "tar needs xz for the tarball: {apt}"
+    );
     assert!(
         node.contains(&format!("test \"$(node --version)\" = v{}", t.node)),
         "the install fails when node is not the pinned one: {node}"
@@ -1522,7 +1531,7 @@ fn versions_are_the_vendored_factory_files() {
     assert_eq!(
         tarball,
         format!(
-            "https://nodejs.org/dist/v{0}/node-v{0}-linux-x64.tar.gz",
+            "https://nodejs.org/dist/v{0}/node-v{0}-linux-x64.tar.xz",
             t.node
         )
     );

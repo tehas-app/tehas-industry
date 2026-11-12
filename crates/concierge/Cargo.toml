@@ -21,6 +21,7 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["http1", "tokio"] }
 mcp = { path = "../mcp" }
 model-client = { path = "../model-client" }
+queue = { path = "../queue" }
 ring = "0.17"
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

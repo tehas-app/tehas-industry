@@ -43,6 +43,8 @@ pub fn observe(
             report: None,
             budget_spent,
             disk_held: false,
+            wip: None,
+            waiting_review: None,
         };
     };
     let running = u32::try_from(s.running.len()).unwrap_or(u32::MAX);
@@ -71,6 +73,8 @@ pub fn observe(
         report,
         budget_spent,
         disk_held: false,
+        wip: None,
+        waiting_review: None,
     }
 }
 
@@ -106,6 +110,7 @@ pub fn reason(why: Why) -> &'static str {
         Why::Paused => "industry: paused",
         Why::NothingWaiting => "industry: nothing waiting",
         Why::AtOwnLimit => "industry: at its own limits",
+        Why::WipFull => "industry: cycles and pull requests awaiting review fill its wip",
         Why::AllHands => "industry: another project is all-hands",
         Why::Given => "industry: room given",
         Why::WaitingLimit => "industry: room given after the waiting limit",

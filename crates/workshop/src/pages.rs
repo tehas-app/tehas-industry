@@ -75,15 +75,6 @@ impl TicketHome {
         }
     }
 
-    /// The base of `factory`'s ticket pages here: a ticket's number follows.
-    fn tickets(self, factory: &str) -> String {
-        match self {
-            TicketHome::Chat => format!("/{factory}/ticket/"),
-            TicketHome::Factory => "/host/ticket/".to_owned(),
-            TicketHome::Host => "/ticket/".to_owned(),
-        }
-    }
-
     /// The API of `factory`'s ticket `issue` here.
     fn api(self, factory: &str, issue: u64) -> String {
         match self {
@@ -101,9 +92,9 @@ impl TicketHome {
     }
 }
 
-/// The ticket page of `factory`'s issue `issue` on the chat site. Its
-/// script draws the chat and the logbook from the page's JSON; `login` is
-/// who is signed in.
+/// The ticket page of `factory`'s issue `issue` on the chat site: the
+/// skeleton of its parts, which its stream fills with the parts the server
+/// renders (`ticket_parts`), chat included; `login` is who is signed in.
 pub fn ticket(factory: &str, issue: u64, login: Option<&str>) -> String {
     ticket_at(TicketHome::Chat, factory, issue, login)
 }
@@ -116,7 +107,6 @@ struct Ticket<'a> {
     issue: u64,
     assets: &'a str,
     api: String,
-    tickets: String,
     login: Option<&'a str>,
     signout: &'a str,
     /// In the wizard's frame, the origin of the wizard's page that signs the
@@ -131,7 +121,6 @@ pub fn ticket_at(home: TicketHome, factory: &str, issue: u64, login: Option<&str
         issue,
         assets: home.assets(),
         api: home.api(factory, issue),
-        tickets: home.tickets(factory),
         login,
         signout: home.signout(),
         frame: None,
@@ -148,7 +137,6 @@ pub fn ticket_frame(factory: &str, issue: u64, parent: &str) -> String {
         issue,
         assets: home.assets(),
         api: home.api(factory, issue),
-        tickets: home.tickets(factory),
         login: None,
         signout: home.signout(),
         frame: Some(parent),
@@ -168,87 +156,67 @@ pub fn signin(href: &str) -> String {
     render(&Signin { href })
 }
 
-/// A file the pages load, by its path: its type and its bytes.
+/// A file the pages load, by its path: its type and its bytes. Scripts and
+/// styles are named by a hash of their bytes ([`crate::assets`]); the fonts
+/// and the favicon keep their names. The theme, its fonts and the favicon are
+/// the pinned tehas release's ([`web_kit::theme`]), and the theme names its
+/// fonts under `/fonts/`, where this server keeps them. The dashboard's
+/// stylesheet is served as only the rules the pages share with it, the bytes
+/// its name holds the hash of.
 pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
-    const CSS: &str = "text/css; charset=utf-8";
-    const FONT: &str = "font/woff2";
-    Some(match path {
-        "/chat.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../assets/chat.js"),
-        ),
-        "/ticket.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../assets/ticket.js"),
-        ),
-        "/markdown.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../assets/markdown.js"),
-        ),
-        "/kit.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../assets/kit.js"),
-        ),
-        "/stream.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../assets/stream.js"),
-        ),
-        "/ticket.css" => (CSS, include_bytes!("../assets/ticket.css")),
-        "/milestones.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../assets/milestones.js"),
-        ),
-        "/landing.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../assets/landing.js"),
-        ),
-        "/chat.css" => (CSS, include_bytes!("../assets/chat.css")),
-        "/theme.css" => (CSS, include_bytes!("../assets/theme.css")),
-        "/favicon.svg" => (
-            "image/svg+xml",
-            include_bytes!("../../../vendor/tehas/host/fun/favicon.svg"),
-        ),
-        "/fonts/IBMPlexSans-400.woff2" => (
-            FONT,
-            include_bytes!("../../../vendor/tehas/host/fun/IBMPlexSans-400.woff2"),
-        ),
-        "/fonts/IBMPlexSans-500.woff2" => (
-            FONT,
-            include_bytes!("../../../vendor/tehas/host/fun/IBMPlexSans-500.woff2"),
-        ),
-        "/fonts/IBMPlexSans-600.woff2" => (
-            FONT,
-            include_bytes!("../../../vendor/tehas/host/fun/IBMPlexSans-600.woff2"),
-        ),
-        "/fonts/IBMPlexMono-400.woff2" => (
-            FONT,
-            include_bytes!("../../../vendor/tehas/host/fun/IBMPlexMono-400.woff2"),
-        ),
-        "/fonts/IBMPlex-OFL.txt" => (
-            "text/plain; charset=utf-8",
-            include_bytes!("../../../vendor/tehas/host/fun/IBMPlex-OFL.txt"),
-        ),
-        _ => return None,
-    })
+    static THEME: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| web_kit::theme::theme_at("/fonts/"));
+    static BUSINESS: std::sync::LazyLock<Option<String>> =
+        std::sync::LazyLock::new(|| web_kit::theme::business().ok());
+    if path == crate::assets::THEME_BEESKNEES26_CSS {
+        return Some(("text/css; charset=utf-8", THEME.as_bytes()));
+    }
+    if path == crate::assets::BUSINESS_CSS {
+        let css = BUSINESS.as_deref()?;
+        return Some(("text/css; charset=utf-8", css.as_bytes()));
+    }
+    if let Some(a) = crate::assets::FILES.iter().find(|a| a.path == path) {
+        return Some((a.kind, a.bytes));
+    }
+    if path == "/favicon.svg" {
+        return Some(("image/svg+xml", web_kit::theme::FAVICON));
+    }
+    web_kit::theme::font_file(path.strip_prefix("/fonts/")?)
+}
+
+/// The pages' import map ([`web_kit::modules`]), its paths under `base`:
+/// `""` on a site's root, `"/host"` on a factory's site.
+pub fn import_map(base: &str) -> String {
+    web_kit::modules::import_map(base, &crate::assets::IMPORTS)
+}
+
+/// `path` names a file by the hash of its bytes, on any site: its bytes
+/// never change, so a browser may keep it for good.
+pub fn hashed(path: &str) -> bool {
+    let own = path.strip_prefix("/host").unwrap_or(path);
+    crate::assets::FILES.iter().any(|a| a.path == own)
 }
 
 /// The files the ticket page loads, the only ones a host site serves: the
 /// chat site's, at the same paths.
-const TICKET_ASSETS: [&str; 7] = [
-    "/chat.css",
-    "/ticket.css",
-    "/ticket.js",
-    "/kit.js",
-    "/markdown.js",
-    "/stream.js",
+const TICKET_ASSETS: [&str; 9] = [
+    crate::assets::BUSINESS_CSS,
+    crate::assets::THEME_INDUSTRY_CSS,
+    crate::assets::CHAT_CSS,
+    crate::assets::TICKET_CSS,
+    crate::assets::TICKET_JS,
+    crate::assets::KIT_JS,
+    crate::assets::SWAP_JS,
+    crate::assets::STREAM_JS,
     "/favicon.svg",
 ];
 
 /// The ticket page's files as a host site serves them: [`TICKET_ASSETS`],
 /// the theme and its fonts, at the root, as on the chat site.
 pub fn ticket_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
-    let shown =
-        TICKET_ASSETS.contains(&path) || path == "/theme.css" || path.starts_with("/fonts/");
+    let shown = TICKET_ASSETS.contains(&path)
+        || path == crate::assets::THEME_BEESKNEES26_CSS
+        || path.starts_with("/fonts/");
     if !shown {
         return None;
     }
@@ -260,11 +228,10 @@ pub fn ticket_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
 /// names its fonts by absolute path, so here it names them under `/host/`,
 /// where the workshop answers, rather than the factory's own `/fonts/`.
 pub fn host_asset(path: &str) -> Option<(&'static str, Bytes)> {
-    static THEME: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        include_str!("../assets/theme.css").replace("url(\"/fonts/", "url(\"/host/fonts/")
-    });
+    static THEME: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| web_kit::theme::theme_at("/host/fonts/"));
     let own = path.strip_prefix("/host")?;
-    if own == "/theme.css" {
+    if own == crate::assets::THEME_BEESKNEES26_CSS {
         return Some(("text/css; charset=utf-8", Bytes::from(THEME.as_str())));
     }
     let shown = TICKET_ASSETS.contains(&own) || own.starts_with("/fonts/");

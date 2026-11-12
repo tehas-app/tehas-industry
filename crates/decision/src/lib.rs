@@ -52,6 +52,27 @@ pub struct Factory {
     /// 0, so it starts nothing new; what runs keeps running (AGENTS.md rule
     /// 3), since a limit never stops a cycle.
     pub disk_held: bool,
+    /// Its work-in-progress cap from `factory.toml`: the most cycles running
+    /// and pull requests waiting for review it may have at once. None sets
+    /// no cap.
+    pub wip: Option<u32>,
+    /// Its pull requests waiting for review, as the loop read them from
+    /// GitHub. None when they were not read: with a `wip` set, unknown counts
+    /// as full (AGENTS.md rule 2).
+    pub waiting_review: Option<u32>,
+}
+
+impl Factory {
+    /// The new cycles its `wip` leaves room for, or None when it sets no
+    /// cap. Running cycles and pull requests waiting for review both count
+    /// against it.
+    pub fn wip_room(&self) -> Option<u32> {
+        let cap = self.wip?;
+        Some(match self.waiting_review {
+            Some(waiting) => cap.saturating_sub(waiting).saturating_sub(self.running),
+            None => 0,
+        })
+    }
 }
 
 /// What a factory that answered says about itself.
@@ -111,7 +132,8 @@ pub struct Decision {
     pub stuck: BTreeSet<String>,
 }
 
-/// What a factory may run: `tehas limit set --cycles N --plan on|off`.
+/// What a factory may run: `tehas limit set --cycles N --plan on|off`. The
+/// `cycles` already hold the factory's `wip`, so the one limit carries it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Allowance {
     pub cycles: u32,
@@ -130,6 +152,9 @@ pub enum Why {
     NothingWaiting,
     /// Its own caps leave no room.
     AtOwnLimit,
+    /// Its cycles running and pull requests waiting for review fill its
+    /// `wip`, or the pull requests could not be read.
+    WipFull,
     /// Another factory in the pool is all-hands.
     AllHands,
     /// Got every slot it could use.
@@ -189,9 +214,11 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
     let could_use: Vec<u32> = factories
         .iter()
         .map(|f| match &f.report {
-            Some(r) if !r.paused && !f.budget_spent && !f.disk_held => {
-                r.waiting.min(r.startable).min(r.room.unwrap_or(u32::MAX))
-            }
+            Some(r) if !r.paused && !f.budget_spent && !f.disk_held => r
+                .waiting
+                .min(r.startable)
+                .min(r.room.unwrap_or(u32::MAX))
+                .min(f.wip_room().unwrap_or(u32::MAX)),
             _ => 0,
         })
         .collect();
@@ -273,6 +300,7 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
             // In line and waiting on a person is nothing to start.
             Some(r) if r.waiting == 0 || r.startable == 0 => Why::NothingWaiting,
             Some(r) if r.room == Some(0) => Why::AtOwnLimit,
+            Some(_) if f.wip_room() == Some(0) => Why::WipFull,
             Some(r) if all_hands && !r.all_hands => Why::AllHands,
             Some(_) if by_waiting_limit[i] => Why::WaitingLimit,
             Some(_) if !wanted_more => Why::Given,
@@ -293,7 +321,8 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
         let has_room = f
             .report
             .as_ref()
-            .is_some_and(|r| r.room.is_some_and(|n| n > 0) && r.startable > 0);
+            .is_some_and(|r| r.room.is_some_and(|n| n > 0) && r.startable > 0)
+            && f.wip_room() != Some(0);
         s.stuck_clock = has_room && matches!(why, Why::Given | Why::WaitingLimit);
         // Stuck while it lasts: a factory paused or held since is not.
         if s.stuck_clock && s.stuck_for > pool.stuck_after {

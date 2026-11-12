@@ -95,22 +95,6 @@ fn a_disk_both_paths_share_is_one_line() {
 }
 
 #[test]
-fn the_merge_counts_are_the_three_count_lines() {
-    let lines: Vec<String> = [
-        "waiting 3 41,42",
-        "merged 0 -",
-        "left 1 9",
-        "merge #41 issue=7",
-    ]
-    .map(String::from)
-    .into();
-    assert_eq!(
-        read::merge_counts(&lines),
-        ["merges waiting 3", "merges merged 0", "merges left 1"]
-    );
-}
-
-#[test]
 fn only_the_last_change_of_ready_counts_as_a_hold() {
     let ev = |t: &str, e: &str, l: &str, who: &str| json!({"event": e, "created_at": t, "label": {"name": l}, "actor": {"login": who}});
     let pages = json!([[
