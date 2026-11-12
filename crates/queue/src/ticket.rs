@@ -4,7 +4,8 @@
 //! Pure (AGENTS.md rule 4): the caller reads the labels, the hold comments
 //! and the blockers from GitHub, and applies the labels and the comment a
 //! [`Step`] names, as the person who acted. tehas reads the same labels, so
-//! nothing here may give a label a meaning tehas does not.
+//! nothing here may give one of its labels a meaning tehas does not. The
+//! labels industry owns are in [`industry`].
 
 use std::collections::BTreeSet;
 
@@ -93,6 +94,26 @@ pub mod label {
     /// other flow.
     pub fn starts(mut has: impl FnMut(&str) -> bool) -> bool {
         has(READY) || (has(BLOCKED) && !FLOWS.iter().any(|f| has(f)))
+    }
+}
+
+/// Labels industry owns, apart from tehas's: [`label::ALL`] is pinned to the
+/// vendored `labels.tsv`, and these are not in it (plan
+/// `docs/plans/2026-11-09-refactoring.md`, part 7). Each is named once here.
+pub mod industry {
+    /// A finding of industry's cycle findings, filed in the backlog.
+    pub const IMPROVEMENT: &str = "tehas:improvement";
+    /// A finding whose text names another repository of the stack.
+    pub const CROSS_PROJECT: &str = "cross-project";
+
+    /// Every label above.
+    pub const ALL: [&str; 2] = [IMPROVEMENT, CROSS_PROJECT];
+
+    /// The cross-project hold: a finding about another repository of the
+    /// stack never starts on its own, whoever readied it. A person moves it
+    /// to the repository it is about, or takes one of the two labels off.
+    pub fn held(mut has: impl FnMut(&str) -> bool) -> bool {
+        has(IMPROVEMENT) && has(CROSS_PROJECT)
     }
 }
 

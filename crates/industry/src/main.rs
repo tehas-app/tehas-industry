@@ -1797,7 +1797,13 @@ fn status(state: &Path, records: Option<&Path>, engineer: &Path, json: bool) -> 
         json_value(&snapshot, totals.as_ref())
     } else {
         let mut text = industry::status::render(&snapshot, t, totals.as_ref());
-        for line in scoring_lines(&snapshot.features, engineer) {
+        let factories: Vec<String> = snapshot
+            .pools
+            .iter()
+            .flat_map(|p| &p.factories)
+            .map(|f| f.name.clone())
+            .collect();
+        for line in scoring_lines(&snapshot.features, engineer, &factories) {
             text.push('\n');
             text.push_str(&line);
         }
@@ -1810,13 +1816,18 @@ fn status(state: &Path, records: Option<&Path>, engineer: &Path, json: bool) -> 
 /// What `industry status` says of cycle scoring: whether the settings the
 /// loop last read set it up, and the counts of the engineer's store. A store
 /// that does not read says so rather than counting nothing. A snapshot from
-/// before the loop named its features says nothing.
-fn scoring_lines(features: &[String], engineer: &Path) -> Vec<String> {
+/// before the loop named its features says nothing. Cycle findings follow:
+/// the last pass of each factory, and the factories with none.
+fn scoring_lines(features: &[String], engineer: &Path, factories: &[String]) -> Vec<String> {
     if features.is_empty() {
         return Vec::new();
     }
     if !features.iter().any(|f| f == "engineer") {
-        return vec!["scoring: not set up: no [engineer] in industry.toml".to_owned()];
+        return vec![
+            "scoring: not set up: no [engineer] in industry.toml".to_owned(),
+            "findings: not set up: no [engineer] in industry.toml, so no factory has cycle findings"
+                .to_owned(),
+        ];
     }
     let path = engineer.join(engineer::STORE);
     if !path.exists() {
@@ -1825,10 +1836,19 @@ fn scoring_lines(features: &[String], engineer: &Path) -> Vec<String> {
             path.display()
         )];
     }
-    match engineer::store::Store::open_read(&path).and_then(|s| s.status_counts()) {
+    let store = match engineer::store::Store::open_read(&path) {
+        Ok(s) => s,
+        Err(e) => return vec![format!("scoring: the store did not read: {e}")],
+    };
+    let mut out = match store.status_counts() {
         Ok(c) => engineer::report::status_lines(&c),
         Err(e) => vec![format!("scoring: the store did not read: {e}")],
+    };
+    match store.findings_passes() {
+        Ok(p) => out.extend(engineer::report::findings_lines(&p, factories)),
+        Err(e) => out.push(format!("findings: the store did not read: {e}")),
     }
+    out
 }
 
 /// `industry engineer scores`: the weekly trend of the engineer's store.

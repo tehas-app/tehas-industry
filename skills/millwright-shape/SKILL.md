@@ -1,6 +1,6 @@
 ---
 name: millwright-shape
-description: Use when an issue must be written or rewritten so a factory's run can finish it - a resume note after a stop, a scope note for a release part, a split of work that is two runs, a new issue from a finding or the owner's ask, or the factory's own improvement proposals to triage. Called by the millwright pass, millwright-release and millwright-improve. Needs the millwright skill's settings and scripts.
+description: Use when an issue must be written or rewritten so a factory's run can finish it - a resume note after a stop, a scope note for a release part, a split of work that is two runs, a new issue from a finding or the owner's ask, or industry's cycle findings to triage. Called by the millwright pass, millwright-release and millwright-improve. Needs the millwright skill's settings and scripts.
 ---
 
 # Millwright: shape an issue
@@ -111,9 +111,11 @@ first.
 - Size: one behaviour change, about one or two code files, one test file,
   one manual page. Larger is an epic of parts chained with blocks.
 
-## The factory's improvement proposals
+## Cycle findings
 
-They land in the backlog with the millwright's findings, and
+Industry's engineer files them in the backlog with the millwright's
+findings (`tehas:improvement`; the adapter's `planning.md`, "Cycle
+findings"), and
 `../millwright-triage/SKILL.md` decides what becomes of each. This skill
 writes the issue a triage verdict plans: fix what cannot pass (a test file
 that does not exist, a check no run can make) and name the blockers.

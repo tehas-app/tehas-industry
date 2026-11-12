@@ -96,6 +96,10 @@ pub enum Skip {
     Decided,
     /// A person held it on GitHub: only their `tehas:ready` releases it.
     Held,
+    /// A finding about another repository of the stack: industry's
+    /// cross-project hold keeps it from starting, so millwright grants it
+    /// nothing.
+    CrossProject,
 }
 
 impl Skip {
@@ -109,6 +113,7 @@ impl Skip {
             Skip::Waiting => "waiting",
             Skip::Decided => "decided",
             Skip::Held => "held",
+            Skip::CrossProject => "cross-project",
         }
     }
 }
@@ -221,6 +226,9 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
     }
     if let Some(l) = issue.labels.iter().find(|l| BUSY.contains(&l.as_str())) {
         return Read::Skip(Skip::Busy(l.clone()));
+    }
+    if queue::ticket::industry::held(|l| issue.labels.iter().any(|x| x == l)) {
+        return Read::Skip(Skip::CrossProject);
     }
     // A hold whose time does not read counts as held (rule 2).
     if !matches!(hold::live(issue), Ok(None)) {

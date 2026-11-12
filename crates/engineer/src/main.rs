@@ -11,6 +11,7 @@ use std::time::Duration;
 use engineer::config::{self, Setup};
 use engineer::decide::{self, Pull, Run};
 use engineer::finder::{self, FactoryApi, Github, Target};
+use engineer::findings::{self, FactoryReads, Stopped};
 use engineer::record::Pr;
 use engineer::score;
 use engineer::scoring::{self, CycleApi, Factory, Models, PullApi};
@@ -23,15 +24,19 @@ use serde_json::{Value, json};
 use web_kit::now;
 
 const USAGE: &str = "usage: industry-engineer check --settings DIR [--secrets DIR]
-       industry-engineer once  --settings DIR [--state DIR] [--secrets DIR] [--github-api URL]
-       industry-engineer run   --settings DIR [--state DIR] [--secrets DIR] [--github-api URL]
+       industry-engineer once  --settings DIR [--state DIR] [--secrets DIR] [--github-api URL] [--gate CMD]
+       industry-engineer run   --settings DIR [--state DIR] [--secrets DIR] [--github-api URL] [--gate CMD]
 
   check  load [engineer] and what it needs of each factory, and the
          secrets; print what it would read
   once   one pass: per factory, the pull requests merged since its
          cursor, matched to the cycles that opened them, into the store;
          then the queued cycles, each scored against the rubrics of its
-         factory's MW_TRAITS, until the day's token limit
+         factory's MW_TRAITS, until the day's token limit; then cycle
+         findings: per factory whose own improvement loop is held, the
+         cycles that parked or failed since its cursor, put to the score
+         model, and what is not already tracked filed in the factory's
+         MW_BACKLOG labelled tehas:improvement
   run    a pass every five minutes, until stopped
 
   --settings    the folder that holds industry.toml
@@ -43,6 +48,10 @@ const USAGE: &str = "usage: industry-engineer check --settings DIR [--secrets DI
                 INDUSTRY_ENGINEER_GATEWAY_KEY, and each factory's MCP key
                 (default <state>/secrets)
   --github-api  GitHub's API root, for a stand-in in tests
+  --gate        the command that runs industry's gate, its words after it
+                (as the workshop runs it: ssh with the gate's key); each
+                factory's status is read through it. Without it no cycle
+                findings run, since no factory's loop is known to be held
 
 A model that does not answer leaves the cycles queued; nothing is scored
 with another model.
@@ -60,6 +69,7 @@ struct Args {
     state: PathBuf,
     secrets: Option<PathBuf>,
     github_api: Option<String>,
+    gate: Option<Vec<String>>,
 }
 
 fn args() -> Result<Args, String> {
@@ -72,6 +82,7 @@ fn args() -> Result<Args, String> {
     let mut state = PathBuf::from(engineer::STATE);
     let mut secrets = None;
     let mut github_api = None;
+    let mut gate = None;
     while let Some(x) = it.next() {
         let mut value = |name: &str| it.next().ok_or(format!("{name} needs a value"));
         match x.as_str() {
@@ -79,6 +90,16 @@ fn args() -> Result<Args, String> {
             "--state" => state = PathBuf::from(value("--state")?),
             "--secrets" => secrets = Some(PathBuf::from(value("--secrets")?)),
             "--github-api" => github_api = Some(value("--github-api")?),
+            "--gate" => {
+                let words: Vec<String> = value("--gate")?
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect();
+                if words.is_empty() {
+                    return Err("--gate needs a command".to_owned());
+                }
+                gate = Some(words);
+            }
             other => return Err(format!("{other:?} is not an option")),
         }
     }
@@ -88,11 +109,12 @@ fn args() -> Result<Args, String> {
         state,
         secrets,
         github_api,
+        gate,
     })
 }
 
-/// GitHub as the workshop's App.
-struct AppGithub(github_client::Client);
+/// GitHub as the workshop's App, and the API root when a test stands in.
+struct AppGithub(github_client::Client, Option<String>);
 
 impl Github for AppGithub {
     async fn merged_since(&self, repo: &str, since: i64) -> Result<Vec<Pull>, String> {
@@ -230,6 +252,149 @@ impl CycleApi for Mcp {
     }
 }
 
+/// The filing route's GitHub, as the App's token on the backlog, minted
+/// only once a pass first files or searches.
+struct Backlog<'a> {
+    gh: &'a AppGithub,
+    backlog: Option<String>,
+    got: std::sync::OnceLock<Result<millwright::github::Gh, String>>,
+}
+
+impl Backlog<'_> {
+    fn gh(&self) -> Result<&millwright::github::Gh, String> {
+        self.got
+            .get_or_init(|| {
+                let backlog = self.backlog.as_deref().ok_or("no backlog")?;
+                let token = github_client::blocking(self.gh.0.act_token(backlog))
+                    .ok_or("no token: the request did not run")??;
+                let t = millwright::github::Gh::new(token);
+                Ok(match &self.gh.1 {
+                    Some(api) => t.with_api(api),
+                    None => t,
+                })
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+}
+
+impl millwright::file_issue::Tracker for Backlog<'_> {
+    fn issues(
+        &self,
+        repo: &str,
+        state: &str,
+        search: &str,
+        limit: u32,
+    ) -> Result<Vec<millwright::file_issue::Found>, String> {
+        self.gh()?.issues(repo, state, search, limit)
+    }
+
+    fn label(&self, repo: &str, name: &str, color: &str) -> Result<(), String> {
+        self.gh()?.label(repo, name, color)
+    }
+
+    fn create(
+        &self,
+        repo: &str,
+        title: &str,
+        body: &str,
+        labels: &[String],
+    ) -> Result<String, String> {
+        self.gh()?.create(repo, title, body, labels)
+    }
+
+    fn comment(&self, repo: &str, issue: u64, body_file: &Path) -> Result<String, String> {
+        self.gh()?.comment(repo, issue, body_file)
+    }
+
+    fn repository(&self, repo: &str) -> Result<String, String> {
+        self.gh()?.repository(repo)
+    }
+}
+
+/// How long the gate may take to give a factory's status.
+const GATE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// One factory as cycle findings read it: its MCP server, and its status
+/// through industry's gate.
+struct Reads<'a> {
+    mcp: &'a Mcp,
+    gate: Option<&'a [String]>,
+    project: &'a str,
+}
+
+impl CycleApi for Reads<'_> {
+    async fn session(&self, id: &str) -> Result<Value, String> {
+        self.mcp.session(id).await
+    }
+
+    async fn log_tail(&self, id: &str, word: &str, bytes: usize) -> Result<String, String> {
+        self.mcp.log_tail(id, word, bytes).await
+    }
+}
+
+impl FactoryReads for Reads<'_> {
+    async fn status(&self) -> Result<factory_api::Status, String> {
+        let gate = self
+            .gate
+            .ok_or("no --gate: the factory's status is not read")?;
+        let (program, args) = gate.split_first().ok_or("--gate is empty")?;
+        let mut command = tokio::process::Command::new(program);
+        command
+            .args(args)
+            .args(["factory", "status", self.project])
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let out = tokio::time::timeout(GATE_TIMEOUT, command.output())
+            .await
+            .map_err(|_| "the gate did not answer in time".to_owned())?
+            .map_err(|e| format!("{program}: {e}"))?;
+        // tehas status exits 1 on a failing or stale factory and still
+        // prints the whole status; `stale` in it says the rest.
+        match out.status.code() {
+            Some(0 | 1) => {}
+            Some(c) => return Err(format!("the gate's factory status exited {c}")),
+            None => return Err("the gate's factory status was killed".to_owned()),
+        }
+        let text = String::from_utf8(out.stdout).map_err(|_| "the gate's status is not text")?;
+        factory_api::Status::parse(&text).map_err(|_| "the gate's status does not read".to_owned())
+    }
+
+    async fn stopped_since(&self, since: i64) -> Result<Vec<Stopped>, String> {
+        let mut out = Vec::new();
+        for outcome in findings::STOPPED {
+            let mut before: Option<String> = None;
+            for _ in 0..SESSION_PAGES_MAX {
+                let mut args = json!({"outcome": outcome, "kind": "work", "limit": 50});
+                if let Some(b) = &before {
+                    args["before"] = json!(b);
+                }
+                let page = self
+                    .mcp
+                    .0
+                    .call("factory_sessions", args)
+                    .await
+                    .map_err(|e| format!("factory_sessions: {e}"))?;
+                let sessions = page["sessions"]
+                    .as_array()
+                    .ok_or("factory_sessions: the answer has no sessions")?;
+                let read: Vec<Stopped> =
+                    sessions.iter().filter_map(Stopped::from_session).collect();
+                // Newest first: a page that reaches back to the cursor is the last.
+                let reached = read.iter().any(|s| s.ended <= since) || read.is_empty();
+                out.extend(read.into_iter().filter(|s| s.ended > since));
+                match page["next"].as_str() {
+                    Some(n) if !reached && before.as_deref() != Some(n) => {
+                        before = Some(n.to_owned());
+                    }
+                    _ => break,
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
 struct Ready {
     engineer: settings::Engineer,
     setups: Vec<(Setup, String)>,
@@ -330,9 +495,11 @@ struct Pair {
 /// One pass over every factory, then the scoring of what is queued. A
 /// factory that fails is said and the others go on; the pass fails when any
 /// did, or a model did not answer.
+#[allow(clippy::too_many_arguments)]
 async fn pass(
     store: &mut Store,
     r: &Ready,
+    gate: Option<&[String]>,
     gh: &AppGithub,
     targets: &[Target],
     clients: &[Mcp],
@@ -408,7 +575,71 @@ async fn pass(
             ok = false;
         }
     }
+    for ((target, (setup, _)), api) in targets.iter().zip(&r.setups).zip(clients) {
+        if !findings_pass(store, r, gate, gh, target, setup, api, &models.scorer).await {
+            ok = false;
+        }
+    }
     ok
+}
+
+/// One factory's cycle findings: what it did, or why it held, is said and
+/// kept in the store. False when it failed.
+#[allow(clippy::too_many_arguments)]
+async fn findings_pass(
+    store: &mut Store,
+    r: &Ready,
+    gate: Option<&[String]>,
+    gh: &AppGithub,
+    target: &Target,
+    setup: &Setup,
+    api: &Mcp,
+    model: &Gateway,
+) -> bool {
+    let reads = Reads {
+        mcp: api,
+        gate,
+        project: &target.name,
+    };
+    let tracker = Backlog {
+        gh,
+        backlog: setup.filing.as_ref().map(|f| f.backlog.clone()).ok(),
+        got: std::sync::OnceLock::new(),
+    };
+    let t = findings::Target {
+        name: &target.name,
+        repo: &target.repo,
+        filing: setup.filing.clone(),
+        api: &reads,
+    };
+    match findings::pass(
+        store,
+        &t,
+        &tracker,
+        model,
+        r.engineer.limits.tokens_per_day,
+        now(),
+    )
+    .await
+    {
+        Ok(d) => {
+            match &d.held {
+                Some(why) => println!("{}: findings held: {why}", target.name),
+                None => println!(
+                    "{}: findings read {} filed {} commented {} dropped {}",
+                    target.name, d.read, d.filed, d.commented, d.dropped
+                ),
+            }
+            for e in &d.failed {
+                eprintln!("industry-engineer: {}: findings: {e}", target.name);
+            }
+            d.failed.is_empty()
+        }
+        Err(e) => {
+            eprintln!("industry-engineer: {}: findings: {e}", target.name);
+            false
+        }
+    }
 }
 
 fn store_at(state: &Path) -> Result<Store, String> {
@@ -421,11 +652,21 @@ async fn serve(a: &Args, r: &Ready) -> Result<(), String> {
     let (id, pem) = r.app.clone().ok_or("no App key")?;
     // The engineer is an agent of the host: its token is narrowed to what an
     // agent may do over the factories it scores.
-    let repos: Vec<String> = r
+    let mut repos: Vec<String> = r
         .setups
         .iter()
         .map(|(s, _)| s.target.repo.clone())
         .collect();
+    // Cycle findings file in each factory's backlog and search its
+    // components.
+    for (s, _) in &r.setups {
+        if let Ok(f) = &s.filing {
+            repos.push(f.backlog.clone());
+            repos.extend(f.components.iter().filter_map(|(_, r)| r.clone()));
+        }
+    }
+    repos.sort();
+    repos.dedup();
     let mut gh = github_client::Client::new("industry-engineer", github_app::App { id, pem })
         .as_agent(&repos);
     if let Some(api) = &a.github_api {
@@ -441,7 +682,7 @@ async fn serve(a: &Args, r: &Ready) -> Result<(), String> {
             ..s.target.clone()
         })
         .collect();
-    let gh = AppGithub(gh);
+    let gh = AppGithub(gh, a.github_api.clone());
     let clients = r
         .setups
         .iter()
@@ -458,7 +699,16 @@ async fn serve(a: &Args, r: &Ready) -> Result<(), String> {
         checker: score::gateway(url, &e.pool, key.clone(), &e.check_model),
     };
     loop {
-        let ok = pass(&mut store, r, &gh, &targets, &clients, &models).await;
+        let ok = pass(
+            &mut store,
+            r,
+            a.gate.as_deref(),
+            &gh,
+            &targets,
+            &clients,
+            &models,
+        )
+        .await;
         if a.verb == "once" {
             for (state, n) in store.counts()? {
                 println!("{state}: {n}");
@@ -513,6 +763,13 @@ fn main() -> ExitCode {
                 s.mcp_url,
                 names.join(", ")
             );
+            match &s.filing {
+                Ok(f) => println!("factory {} findings to {}", s.target.name, f.backlog),
+                Err(e) => println!("factory {} no cycle findings: {e}", s.target.name),
+            }
+        }
+        if a.gate.is_none() {
+            println!("no --gate: no cycle findings run");
         }
         return ExitCode::SUCCESS;
     }

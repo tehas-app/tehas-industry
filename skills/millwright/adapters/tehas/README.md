@@ -9,7 +9,7 @@ pull requests out, cycles run by pi-rukas in a container). Read with
 The rest of the tehas half is in files of their own, read when the work needs them:
 
 - `writing-issues.md`: what a cycle reads from an issue, how to write one it can finish, and resume notes.
-- `planning.md`: planning a split or a new issue with `tehas:plan`, and the improvement loop's proposals.
+- `planning.md`: planning a split or a new issue with `tehas:plan`, and industry's cycle findings.
 - `causes.md`: telling the causes of a stop apart (with `parks.md`, the caps seen).
 - `releases.md`: the eras by image, and tagging and deploying a release.
 - `triage.md`: where each verdict of the backlog's triage goes, and stuck pull requests.
@@ -207,6 +207,12 @@ also starts the first cycle of an issue no person approved a cycle of, when:
 - it carries none of `tehas:improvement`, `cross-project`,
   `needs-human-attention` and `tehas:millwright-escalated`;
 - no allowed labeller took `tehas:ready` off it before.
+
+The hold on an issue with both `tehas:improvement` and `cross-project` is
+industry's queue rule now: the queue never marks such an issue to start,
+whoever readied it, and the millwright's grant skips it (`planning.md`,
+"Cycle findings"). The factory's own copy of the hold goes when its
+improvement loop does.
 
 When the first, third or fourth fails, the label comes off and the issue says
 why: do not apply it again, hand the issue to the owner.

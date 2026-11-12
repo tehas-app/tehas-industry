@@ -510,6 +510,7 @@ dependencies = [
  "github-app",
  "github-client",
  "mcp",
+ "millwright",
  "model-client",
  "queue",
  "rubrics",

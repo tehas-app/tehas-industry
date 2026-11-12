@@ -18,10 +18,16 @@
 //! a cycle into the parts the models read, pure. [`scoring`] is the pass that
 //! reads each queued cycle through the factory API and GitHub, behind traits,
 //! and scores it against the shipped rubrics under the day's token limit.
+//!
+//! [`findings`] is its second job, cycle findings: the cycles that parked or
+//! failed, read through the factory API, put to the model, and what is not
+//! already tracked filed in the millwright's backlog through its one filing
+//! route. It runs only while the factory's own improvement loop is held.
 
 pub mod config;
 pub mod decide;
 pub mod finder;
+pub mod findings;
 pub mod record;
 pub mod report;
 pub mod score;
