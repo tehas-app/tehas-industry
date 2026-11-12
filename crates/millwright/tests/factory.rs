@@ -1042,9 +1042,9 @@ fn over_mcp_the_stops_come_from_github_and_the_factory_adds_refused() {
 const EPIC: &str = r#"{"data":{"repository":{"issue":{"title":"E","body":"- one #11\n- two #12\ntext #99","subIssues":{"nodes":[]},"comments":{"nodes":[]}}}}}"#;
 
 const PARTS: &str = r#"{"data":{"repository":{
-  "p11":{"number":11,"state":"CLOSED","title":"a","labels":{"nodes":[]},"comments":{"nodes":[]},"closedByPullRequestsReferences":{"nodes":[]}},
+  "p11":{"number":11,"state":"CLOSED","title":"a","labels":{"nodes":[]},"comments":{"nodes":[]},"blockedBy":{"totalCount":0,"nodes":[]},"closedByPullRequestsReferences":{"nodes":[]}},
   "p12":{"number":12,"state":"OPEN","title":"b","labels":{"nodes":[{"name":"tehas:ready"},{"name":"tehas:blocked"},{"name":"tehas:next"}]},
-    "comments":{"nodes":[{"body":"x <!-- tehas:blocked by=11,30 -->"}]},"closedByPullRequestsReferences":{"nodes":[]}}}}}"#;
+    "comments":{"nodes":[{"body":"x <!-- tehas:blocked by=11,30 -->"}]},"blockedBy":{"totalCount":0,"nodes":[]},"closedByPullRequestsReferences":{"nodes":[]}}}}}"#;
 
 #[test]
 fn chain_lists_the_parts_where_they_are_and_the_head() {

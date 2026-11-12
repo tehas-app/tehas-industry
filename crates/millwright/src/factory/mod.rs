@@ -1006,7 +1006,7 @@ impl<'a> Tehas<'a> {
         };
         let lines: Vec<String> = parts
             .iter()
-            .map(|p| read::part_line(&info, p, &states))
+            .map(|p| read::part_line(&info, p, self.repo, &states))
             .collect();
         print_lines(&lines);
         print_lines(&[read::head_line(&lines)]);

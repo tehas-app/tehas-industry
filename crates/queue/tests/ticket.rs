@@ -22,60 +22,106 @@ fn hold(waited_on: &[u64]) -> Hold {
 #[test]
 fn read_follows_the_labels_as_the_queue_does() {
     assert_eq!(
-        read(&labels(&["tehas:running", "tehas:ready"]), &[], None),
+        read(&labels(&["tehas:running", "tehas:ready"]), &[], false, None),
         Ticket::Running
     );
     assert_eq!(
-        read(&labels(&["tehas:planning"]), &[], None),
+        read(&labels(&["tehas:planning"]), &[], false, None),
         Ticket::Planning
     );
     assert_eq!(
-        read(&labels(&["tehas:refreshing"]), &[], None),
+        read(&labels(&["tehas:refreshing"]), &[], false, None),
         Ticket::Refreshing
     );
-    assert_eq!(read(&labels(&["tehas:ready"]), &[], None), Ticket::Queued);
-    assert_eq!(read(&labels(&[]), &[], None), Ticket::NotReady);
     assert_eq!(
-        read(&labels(&["tehas:ready", "tehas:blocked"]), &[7], None),
+        read(&labels(&["tehas:ready"]), &[], false, None),
+        Ticket::Queued
+    );
+    assert_eq!(read(&labels(&[]), &[], false, None), Ticket::NotReady);
+    assert_eq!(
+        read(
+            &labels(&["tehas:ready", "tehas:blocked"]),
+            &[7],
+            false,
+            None
+        ),
         Ticket::Waits(vec![7])
     );
     assert_eq!(
-        read(&labels(&["tehas:question"]), &[], None),
+        read(&labels(&["tehas:question"]), &[], false, None),
         Ticket::Question
     );
     assert_eq!(
-        read(&labels(&["needs-human-attention"]), &[], None),
+        read(&labels(&["needs-human-attention"]), &[], false, None),
         Ticket::NeedsPerson
     );
     assert_eq!(
-        read(&labels(&["tehas:awaiting-merge"]), &[], None),
+        read(&labels(&["tehas:awaiting-merge"]), &[], false, None),
         Ticket::InReview
     );
-    assert_eq!(read(&labels(&["tehas:shipped"]), &[], None), Ticket::Done);
+    assert_eq!(
+        read(&labels(&["tehas:shipped"]), &[], false, None),
+        Ticket::Done
+    );
 }
 
 #[test]
 fn a_lone_blocked_ticket_whose_blockers_closed_is_queued() {
     // tehas starts it once its blockers close, as if it carried tehas:ready.
-    assert_eq!(read(&labels(&["tehas:blocked"]), &[], None), Ticket::Queued);
     assert_eq!(
-        read(&labels(&["tehas:blocked", "tehas:plan"]), &[], None),
+        read(&labels(&["tehas:blocked"]), &[], false, None),
+        Ticket::Queued
+    );
+    assert_eq!(
+        read(&labels(&["tehas:blocked", "tehas:plan"]), &[], false, None),
         Ticket::NotReady
     );
 }
 
 #[test]
+fn a_ticket_held_on_an_unnamed_blocker_is_blocked() {
+    // A link to another repository, or a marker or link list that does not
+    // read: the factory holds it, ready or not.
+    for l in [&["tehas:ready"][..], &[], &["tehas:blocked"]] {
+        assert_eq!(read(&labels(l), &[], true, None), Ticket::Blocked);
+    }
+    // What can be named comes first.
+    assert_eq!(
+        read(&labels(&["tehas:ready"]), &[7], true, None),
+        Ticket::Waits(vec![7])
+    );
+    for a in [Action::Start, Action::Retry, Action::Plan, Action::Refine] {
+        assert_eq!(
+            act(&Ticket::Blocked, &a, "janit").unwrap_err(),
+            queue::ticket::BLOCKED_WHY
+        );
+    }
+    let hold = act(
+        &Ticket::Blocked,
+        &Action::Hold {
+            reason: "later".into(),
+        },
+        "janit",
+    )
+    .unwrap();
+    assert_eq!(hold.remove, vec!["tehas:ready"]);
+}
+
+#[test]
 fn a_hold_counts_only_while_ready_is_off() {
     let h = hold(&[]);
-    assert_eq!(read(&labels(&[]), &[], Some(&h)), Ticket::Held(h.clone()));
+    assert_eq!(
+        read(&labels(&[]), &[], false, Some(&h)),
+        Ticket::Held(h.clone())
+    );
     // Someone put tehas:ready back: tehas starts it whatever the comment says.
     assert_eq!(
-        read(&labels(&["tehas:ready"]), &[], Some(&h)),
+        read(&labels(&["tehas:ready"]), &[], false, Some(&h)),
         Ticket::Queued
     );
     // Work that runs is never shown held.
     assert_eq!(
-        read(&labels(&["tehas:running"]), &[], Some(&h)),
+        read(&labels(&["tehas:running"]), &[], false, Some(&h)),
         Ticket::Running
     );
 }
@@ -84,7 +130,7 @@ fn a_hold_counts_only_while_ready_is_off() {
 fn a_persons_label_is_never_undone() {
     // A person took tehas:ready off on GitHub: the state follows it, and no
     // state read from labels alone puts the label back.
-    let now = read(&labels(&[]), &[], None);
+    let now = read(&labels(&[]), &[], false, None);
     assert_eq!(now, Ticket::NotReady);
     let start = act(&now, &Action::Start, "janit").unwrap();
     assert_eq!(start.add, vec!["tehas:ready"], "only a press puts it back");

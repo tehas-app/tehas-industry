@@ -1,9 +1,11 @@
 //! The one reading of what blocks an issue (issue #823): what a
 //! `tehas:blocked` marker names, what an epic's comments give as its parts,
 //! what holds a blocked issue, and its native "blocked by" links. Every part
-//! of industry that reads a marker or a link reads it here, so the queue,
-//! the ticket page, the fields and the millwright cannot disagree on whether
-//! a ticket may start.
+//! of industry that reads a marker or a link reads it here: the queue, the
+//! ticket page and its history, the fields and the millwright's epic chain.
+//! One difference stays: the chain reads the newest marker by any account,
+//! since it does not know the accounts tehas counts, where the queue reads
+//! only theirs ([`held_by`]).
 //!
 //! tehas owns the hold: its dispatcher holds an issue on its marker
 //! (`blocked_ok`) and on its links (`links_ok`), and a factory run on its own
@@ -209,6 +211,21 @@ pub enum Links {
     Unreadable,
 }
 
+impl Links {
+    /// The open blockers of the repository it names, sorted, and whether a
+    /// link it cannot name holds the issue too: what every reader of a hold
+    /// takes from the links, so the queue and the millwright split them the
+    /// same way.
+    pub fn split(self) -> (Vec<u64>, bool) {
+        match self {
+            Links::None => (Vec::new(), false),
+            Links::On(on) => (on, false),
+            Links::Elsewhere { on, .. } => (on, true),
+            Links::Unreadable => (Vec::new(), true),
+        }
+    }
+}
+
 /// The links of `issue`, a node read with `blockedBy { totalCount nodes {
 /// number state repository { nameWithOwner } } }`, against `repo`, the
 /// factory's `owner/name`. A missing list, one cut short (`totalCount` above
@@ -389,6 +406,18 @@ mod tests {
             serde_json::json!([link(9, "OPEN", repo), link(3, "OPEN", repo)]),
         );
         assert_eq!(links(&twice, repo), Links::On(vec![3, 9]));
+    }
+
+    #[test]
+    fn links_split_into_named_and_held_on_something_unnamed() {
+        assert_eq!(Links::None.split(), (vec![], false));
+        assert_eq!(Links::On(vec![5]).split(), (vec![5], false));
+        let elsewhere = Links::Elsewhere {
+            on: vec![5],
+            other: 1,
+        };
+        assert_eq!(elsewhere.split(), (vec![5], true));
+        assert_eq!(Links::Unreadable.split(), (vec![], true));
     }
 
     #[test]

@@ -392,6 +392,7 @@ pub fn parts_query(parts: &[String]) -> String {
         q.push_str(&format!(
             " p{p}: issue(number: {p}) {{ number state title labels(first: 20) {{ nodes {{ name }} }}
         comments(last: 50) {{ nodes {{ body }} }}
+        blockedBy(first: 50) {{ totalCount nodes {{ number state repository {{ nameWithOwner }} }} }}
         closedByPullRequestsReferences(first: 5, includeClosedPrs: false) {{ nodes {{ number }} }} }}"
         ));
     }
@@ -439,8 +440,12 @@ pub fn states(answer: &Value) -> Result<HashMap<String, String>, String> {
         .collect())
 }
 
-/// One part's line: where it is, what it waits for, and its title.
-pub fn part_line(info: &Value, part: &str, states: &HashMap<String, String>) -> String {
+/// One part's line: where it is, what it waits for, and its title. `repo`
+/// is the factory's `owner/name`. Its "blocked by" links hold it as they
+/// hold it in the queue (`queue::blocked::links`): an open link of `repo`
+/// is named beside the marker's blockers, and one the chain cannot name
+/// holds it all the same.
+pub fn part_line(info: &Value, part: &str, repo: &str, states: &HashMap<String, String>) -> String {
     let i = &info["data"]["repository"][format!("p{part}")];
     if i.is_null() {
         return format!("#{part} not found");
@@ -450,13 +455,23 @@ pub fn part_line(info: &Value, part: &str, states: &HashMap<String, String>) -> 
     let blocked = has(BLOCKED);
     let unreadable = blocked && blocked::last_marker(i, |_| true) == Marker::Unreadable;
     let blockers = if blocked { marker(i) } else { Vec::new() };
-    let open: Vec<&String> = blockers
+    let (linked, link_unnamed) = blocked::links(i, repo).split();
+    // A link's state is read with it; a marker's blocker from `states`.
+    let mut open: Vec<(u64, String)> = blockers
         .iter()
-        .filter(|b| {
-            let s = states.get(*b).map_or("OPEN", String::as_str);
-            !s.contains("CLOSED") && !s.contains("MERGED")
+        .filter_map(|b| {
+            let s = states.get(b).map_or("OPEN", String::as_str);
+            let open = !s.contains("CLOSED") && !s.contains("MERGED");
+            open.then(|| (b.parse().ok(), s.to_ascii_lowercase()))
         })
+        .filter_map(|(b, s)| Some((b?, s)))
         .collect();
+    for b in linked {
+        if !open.iter().any(|(n, _)| *n == b) {
+            open.push((b, "open".into()));
+        }
+    }
+    open.sort_unstable();
     let closing = i["closedByPullRequestsReferences"]["nodes"]
         .as_array()
         .and_then(|n| n.first());
@@ -474,14 +489,10 @@ pub fn part_line(info: &Value, part: &str, states: &HashMap<String, String>) -> 
     } else if unreadable {
         "held: its blocked marker does not read".into()
     } else if !open.is_empty() {
-        let named: Vec<String> = open
-            .iter()
-            .map(|b| {
-                let s = states.get(*b).map_or("open", String::as_str);
-                format!("#{b} ({})", s.to_ascii_lowercase())
-            })
-            .collect();
+        let named: Vec<String> = open.iter().map(|(b, s)| format!("#{b} ({s})")).collect();
         format!("waits {}", named.join(", "))
+    } else if link_unnamed {
+        "held: a blocked-by link names an issue elsewhere or does not read".into()
     } else {
         "can start".into()
     };

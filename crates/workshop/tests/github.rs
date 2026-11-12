@@ -966,6 +966,29 @@ fn an_unreadable_link_list_holds() {
     );
 }
 
+#[test]
+fn a_link_nobody_can_name_holds_the_ticket_page_too() {
+    // With and without tehas:ready: the factory holds it either way.
+    let mut not_ready = linked(ready(9), vec![link(5, "OPEN", "acme/acme-api")]);
+    not_ready["labels"] = json!({"nodes": []});
+    for i in [
+        linked(ready(9), vec![link(5, "OPEN", "acme/acme-api")]),
+        not_ready,
+    ] {
+        let v = view(std::slice::from_ref(&i), &none(), &markers());
+        assert!(workshop::ticket_chat::unnamed_of(&v, 9));
+        let waits = workshop::ticket_chat::waits_of(&v, 9);
+        let now = workshop::ticket_chat::state(&i, true, &waits, true);
+        assert_eq!(now, Ticket::Blocked, "{i}");
+        let why =
+            workshop::ticket_chat::refused(&now, &queue::ticket::Action::Start, "acme-owner", true);
+        assert_eq!(why.as_deref(), Some(queue::ticket::BLOCKED_WHY));
+        // The history reads it as the page does.
+        let reads = github::ticket_reads(std::slice::from_ref(&i), &v);
+        assert_eq!(reads[0].ticket, Ticket::Blocked);
+    }
+}
+
 // --- view ---
 
 #[test]
