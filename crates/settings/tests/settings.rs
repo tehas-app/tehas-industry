@@ -5576,7 +5576,16 @@ fn old_fields_warn_and_load() {
                    INDUSTRY_FOREMAN_CLIENT_ID=i\nINDUSTRY_CONCIERGE_APP_KEY=k\n\
                    INDUSTRY_OAUTH_CLIENT_SECRET=s\nINDUSTRY_GATEWAY_KEY_X=ok\nINDUSTRY_GITHUB_APP_KEY=k\n\
                    GH_CYCLE_TOKEN=ghp_x\n";
-    let lines = settings::obsolete(&s, secrets);
+    let mut lines = settings::obsolete(&s, secrets);
+    // The last line names every secret that can go now, for one call: one
+    // call restarts the readers once.
+    assert_eq!(
+        lines.pop().unwrap(),
+        "remove them in one call with industry secrets unset INDUSTRY_GITHUB_APP_ID \
+         INDUSTRY_GITHUB_APP_INSTALLATION INDUSTRY_WORKSHOP_APP_KEY INDUSTRY_FOREMAN_APP_KEY \
+         INDUSTRY_FOREMAN_CLIENT_ID INDUSTRY_CONCIERGE_APP_KEY INDUSTRY_OAUTH_CLIENT_SECRET \
+         GH_CYCLE_TOKEN"
+    );
     let names: Vec<&str> = lines
         .iter()
         .map(|l| {

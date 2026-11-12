@@ -1509,17 +1509,22 @@ async fn upgrade_from_a_release_pushes_the_instance_files_before_tehas_update() 
             "tehas update --to v0.31.0",
         ],
     );
-    // What the machine's old tehas reads in the pushed file: the app's
-    // installation on the factory's repository and its login (dropped in
-    // the next release), asked of GitHub.
+    // The machine runs v0.30.0, which ignores the installation and the
+    // login: neither is looked up, and no pushed copy names them.
     let github = f.github.lines();
     assert!(
-        github
+        !github
             .iter()
             .any(|l| l.starts_with("GET /repos/") && l.ends_with("/installation")),
         "{github:?}"
     );
-    assert!(github.iter().any(|l| l == "GET /app"), "{github:?}");
+    assert!(!github.iter().any(|l| l == "GET /app"), "{github:?}");
+    for (to, text) in f.pushed.lock().unwrap().iter() {
+        if to.ends_with("/instance.env") {
+            assert!(!text.contains("TEHAS_GITHUB_APP_INSTALLATION"), "{text}");
+            assert!(!text.contains("TEHAS_BOT_LOGIN"), "{text}");
+        }
+    }
     let instance = industry::create::instance_on_machine("tehas");
     let dir = d.repo.join("factories/a");
     let pushed = early_pushes(&calls);
@@ -1560,6 +1565,45 @@ async fn upgrade_from_a_release_pushes_the_instance_files_before_tehas_update() 
         got, want,
         "every file of the factory's directory, the repository's own copy, \
          to the instance tehas builds its image on"
+    );
+}
+
+#[tokio::test]
+async fn upgrade_from_a_tehas_older_than_v0_27_0_gives_it_the_installation_and_login() {
+    // The machine's tehas runs `tehas update` on the copy pushed before it,
+    // and a tag older than v0.27.0 refuses an app ID with no installation.
+    // The install after the update, at the new tag, pushes a copy without
+    // them, so the new tehas has nothing to warn of.
+    let d = Dirs::release("v0.31.0");
+    let f = upgradable("v0.26.0", "v0.31.0");
+    let (r, _) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    let github = f.github.lines();
+    assert!(
+        github
+            .iter()
+            .any(|l| l.starts_with("GET /repos/") && l.ends_with("/installation")),
+        "{github:?}"
+    );
+    assert!(github.iter().any(|l| l == "GET /app"), "{github:?}");
+    let envs: Vec<String> = f
+        .pushed
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(to, _)| to.ends_with("/instance.env"))
+        .map(|(_, text)| text.clone())
+        .collect();
+    assert_eq!(envs.len(), 2, "before tehas update and at the install");
+    assert!(
+        envs[0].contains("TEHAS_GITHUB_APP_INSTALLATION=") && envs[0].contains("TEHAS_BOT_LOGIN="),
+        "{}",
+        envs[0]
+    );
+    assert!(
+        !envs[1].contains("TEHAS_GITHUB_APP_INSTALLATION") && !envs[1].contains("TEHAS_BOT_LOGIN"),
+        "{}",
+        envs[1]
     );
 }
 
