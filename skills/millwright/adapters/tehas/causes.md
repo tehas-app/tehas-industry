@@ -29,9 +29,8 @@ Read with `parks.md` when a run stops. Used by the pass and by `millwright-diagn
    `gh api graphql` even in stubs). On 2026-10-27 `dispatch_poll_test.sh` and
    `dispatch_shadow_test.sh` parked #848 and #818 that way (backlog#6, #7).
    Requeueing parks again, so leave the line idle rather than refill it, and
-   say so in the report. The finished change is in the kept workspace:
-   `git diff main...<branch>` in `~/tehas/work/<repo>-<n>`, apply it on main,
-   run its own tests, and open the pull request by hand.
+   say so in the report. The finished change is in the kept workspace: ask
+   the factory to finish it (README, "Asking the factory to finish").
 4. The branch's diff against the deliverables' paths: a file outside them is
    a fence breach; name it or forbid it.
 5. The workspace's `git status`: a dirty checkout parks the next step.

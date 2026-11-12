@@ -24,7 +24,9 @@ pub const API: u64 = 1;
 /// The lowest tehas release industry manages. `industry settings check`
 /// refuses a factory whose tag is older. Within the supported range a
 /// capability is decided by `"api"` and the features below, never by the tag.
-pub const LOWEST: &str = "v0.25.0";
+/// v0.25.1 is the first that finishes a stopped cycle itself (`finish`), so
+/// industry has no path of its own for that.
+pub const LOWEST: &str = "v0.25.1";
 
 // Every feature of `tehas api --json` industry reads, in one table. A factory
 // that lacks one of [`NEEDED`] is not managed; each of [`OPTIONAL`] turns on

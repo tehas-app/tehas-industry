@@ -454,9 +454,10 @@ log (rule 5). `industry-chat` mints the installation token from the App's
 key and renews it before it expires.
 
 **A finished cycle: the factory opens the pull request.** A cycle can
-finish its change and stop on a failure outside it. An SSH session takes
-such a cycle over with `factory takeover`, which reads the kept workspace;
-the chat has no SSH and does not develop. Owner's decision, 2026-10-30:
+finish its change and stop on a failure outside it. An SSH session took
+such a cycle over with `factory takeover`, which read the kept workspace,
+until every tehas industry supports could finish it itself (#827); the
+chat has no SSH and does not develop. Owner's decision, 2026-10-30:
 the factory opens the pull request, and the App's permissions stay as they
 are. From tehas v0.25.1, a factory whose `tehas api --json` lists the
 feature `finish` takes an ask on the issue: a comment whose first line is

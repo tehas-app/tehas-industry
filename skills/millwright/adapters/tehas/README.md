@@ -117,7 +117,6 @@ when the server refuses a request.
 | `chain` | unchanged: it reads only GitHub |
 | `disk`, `clean` | through industry's gate, `ssh $MW_GATE factory disk\|clean <project>`, with no tool on the server; exit 69 without `MW_GATE` |
 | `overlap` | unchanged: `industry-millwright` reads only GitHub |
-| `takeover` | exits 69: in the chat, ask the factory to finish the cycle instead, as "Asking the factory to finish" says |
 | `stuck` | unchanged: `industry-millwright` reads only GitHub |
 | `stale` | unchanged: `industry-millwright` reads only GitHub |
 | `merges` | unchanged: `industry-millwright` reads only GitHub, so it answers in the chat where a factory file read would exit 69 |
@@ -461,107 +460,22 @@ pass, or the next poll of a factory with the feature. Read the state from
 no prefix is not a pull request that is merged: `gh pr view <n> --json
 state,mergedAt` says that.
 
-## Taking over a finished cycle
-
-`factory takeover <issue>` is the step of `SKILL.md`'s "Unstick a stopped
-run" for a change that is done with its failure outside it. It needs SSH
-reach and `industry-millwright` on PATH, and runs from a checkout of
-`MW_REPO`, which it does not disturb. It marks a GAP: the API has no way to
-get this work out, so it reads the kept workspace. Where the factory lists
-the feature `finish`, the ask in "Asking the factory to finish" has the
-factory open the pull request instead, with no SSH; that is the chat's path.
-
-This path is for a cycle with no pull request. When the issue already has an
-open one, including the draft `review-incomplete` leaves, it does not apply
-and `SKILL.md`'s "Feed the line" decides. The verb reads no GitHub: it goes by
-the newest run's `pr` in `tehas history`, and with one it exits 5, names it
-and adds `Replaces <url>` to the text.
-
-It refuses, exit 3, while `tehas status` lists the issue as running, or when
-the status cannot say, as on a stale file: `tehas history` lists only what
-has ended, so a retry's live workspace would pass for the kept one.
-
-It looks in `~/tehas/work/<repo>-<n>`, then in the `.before-retry` copy. It
-takes the commits of `feature/issue-<n>-*` over the default branch and, when
-there is no commit, what the inner worktree holds, new files too, read
-against where that worktree's HEAD meets the branch or the default branch,
-with a scratch index and object store so the workspace does not change. The
-worktree's work gets a commit of its own. When that work was never committed
-the output says so plainly; when the worktree holds commits it says they are
-work left in the inner worktree, which no gate has seen. Anything else it
-found is listed as left out. Work from the `.before-retry` copy is an earlier
-attempt: the newest run's cap, failing lines and lanes do not speak for it,
-so the verdict is not shown, exit 5, and the text says so. Work already on
-the default branch exits 3 with nothing kept. The work goes on `takeover/issue-<n>`, off the freshly fetched default
-branch, in `<repo>-takeover-<n>` beside the checkout, with no upstream so a
-bare push goes nowhere. It runs the failing test files on the change and,
-when they pass and the change does not touch them, on the default branch,
-then `scripts/verify.sh --changed`, each with an empty `HOME` and none of
-the session's environment. A stop after the patch applied, other than a check
-that fails, removes the worktree and the branch again.
-
-`review-incomplete` has no marker for a lane that ran out of time or disk:
-it reads `ENOSPC`, `timed out` and `inactivity` in the run's `.err` log and
-status files, and `ENOSPC` in its log. The first such line is in the
-verdict. Read it before you trust it.
-
-The pull request's text, which the output fills in from the commits, the
-cap, the failing lines and the checks. Replace the lines it cannot know:
-
-```
-Fixes #<n>.
-
-The cycle of #<n> built <the commits' subjects> and stopped on <cap>.
-<the failing lines>
-
-Outside the change: <why>. Taken from the kept workspace onto <default> <sha>.
-
-Changed on top: <one line each, or unchanged>.
-Left out: <what, and why, or nothing>.
-
-Checks, with a clean HOME:
-- <test file>: passed
-- scripts/verify.sh --changed: passed
-```
-
-If you amend or add commits, run the checks again and correct the last
-section. Then `mw-mem case add <n> <cap> "<cause>" "taken over" "<evidence>"`.
-
-Gotchas, each seen on 2026-10-29/30:
-
-- **The kept workspace can be somewhere else.** After a factory moves host,
-  the verb cannot reach the old one. Export by hand, through whatever reaches
-  it, and apply onto a new branch. An inner worktree's git directory may be
-  stale: use `GIT_DIR` and `GIT_WORK_TREE`.
-- **A takeover on a loaded machine can take most of an hour.** When the work
-  is committed and small, apply it by hand and let the named tests and CI
-  speak, and say so in the pull request.
-- **A stray first line in the patch.** What `ssh` or `env.sh` prints before
-  the first `From <sha>` line makes `git am` fail with "Patch format detection
-  failed". The verb cuts to that line. By hand, do the same.
-- **`git am` without `-3` after the default branch moved.** The patch's
-  context no longer matches and it fails, though a merge would be clean. The
-  verb uses `-3`. A real conflict stops it, exit 2, with nothing kept: settle
-  it by hand, keeping both sides' meaning (#1029).
-- **A semantic conflict merges cleanly.** Both sides can grow something a
-  fixed line range reads, and the merge passes and a test fails (#1085). A
-  clean `git am` proves nothing: run the tests of the files both sides
-  changed, not only the ones the failing lines name.
-
 ## Asking the factory to finish
 
-The chat has no SSH and its App no Contents write on the factory's
-repository, so it cannot take a cycle over. From tehas v0.25.1 the factory
-opens the pull request itself: an ask on the issue has the poll run
+A stopped cycle whose change is done, with its failure outside it, is the
+factory's to finish: the millwright never moves the work out of the
+factory's files. Every tehas industry supports (v0.25.1 on) opens the pull
+request itself: an ask on the issue has the poll run
 `tehas-cycle finish`, which pushes the kept workspace's commits to
 `finish/issue-<n>` and opens a draft (tehas `host/docs/api.md`, "The finish
 ask", and `host/docs/operating.md`, "Finishing a stopped cycle").
 
 Ask only when all of these hold:
 
-- The factory's `tehas api` lists the feature `finish`. Read it through
-  industry's gate, `ssh $MW_GATE factory api <project>`, as `titles` does.
-  Without `MW_GATE`, without an answer, or without the feature, do not ask:
+- The factory's `tehas api` lists the feature `finish`. Read it as
+  `titles` does: over SSH `tehas api --json`, in the chat through industry's
+  gate, `ssh $MW_GATE factory api <project>`. Without an answer, or without
+  the feature, do not ask:
   a factory that lacks it leaves the comment and the label alone. Hand the
   issue to the owner with its link.
 - The change is done and the failure is outside it, by the rule of
@@ -671,7 +585,7 @@ merging the default branch into the commits took minutes (#1085). A clean
 merge can still conflict in meaning: #1085 merged clean and failed a usage
 test, because both sides grew a header that a fixed line range prints. Run
 the tests of the files both sides changed. A cycle that stops with its change
-done: see "Taking over a finished cycle". Keep the bash at or under its
+done: see "Asking the factory to finish". Keep the bash at or under its
 ceiling, which the default branch may have lowered since the cycle ran. A bare
 `tehas pause` pauses the factory; it is not a read of the pause flag (`tehas
 status` shows it). One was run by mistake on 2026-10-29 and resumed at once.
