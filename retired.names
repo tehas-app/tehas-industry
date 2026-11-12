@@ -13,3 +13,4 @@
 #
 # Installation and host names never go here: they belong in the private
 # scripts/check-generic.names.
+\bpick_apart\b	#1001
