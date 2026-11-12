@@ -86,6 +86,8 @@ import { Kit } from "./kit.js";
     to.forEach((m) => {
       const o = /** @type {HTMLOptionElement} */ (el("option", { text: m.title }));
       o.value = String(m.number);
+      // The next release is where most epics go.
+      o.selected = !!view.next && m.number === view.next.number;
       pick.append(o);
     });
     const btn = el("button", { class: "btn", text: label });
