@@ -487,13 +487,15 @@ fn respond(
         if query.contains("issueTypes(") {
             return reply(200, json!({"data": script.options}));
         }
-        if query.contains("blockedBy(") {
+        // The queue's reads ask for the links too, so the fields read is told
+        // apart by its issue type.
+        if query.contains("issueType {") {
             let page = match body["variables"]["after"].as_str() {
                 None => 0,
                 Some(c) => c.trim_start_matches('f').parse::<usize>().unwrap_or(99),
             };
             return match script.fields.get(page) {
-                Some(p) => reply(200, p.clone()),
+                Some(p) => reply(200, with_links(p.clone())),
                 None => reply(200, json!({"errors": [{"message": "no such page"}]})),
             };
         }
@@ -514,6 +516,7 @@ fn respond(
             Some(c) => c.trim_start_matches('c').parse::<usize>().unwrap_or(99),
         };
         return match script.pages.get(page) {
+            Some(p) if query.contains("blockedBy(") => reply(200, with_links(p.clone())),
             Some(p) => reply(200, p.clone()),
             None => reply(200, json!({"errors": [{"message": "no such page"}]})),
         };
@@ -920,6 +923,29 @@ fn limited(limit: Limited, graphql: bool) -> Response<Full<Bytes>> {
         .header("x-ratelimit-reset", limit.reset.to_string())
         .body(Full::new(Bytes::from(body.to_string())))
         .unwrap()
+}
+
+/// `page` with no "blocked by" links on each issue that names none, as
+/// GitHub answers a field the query asks for. A test names the links it
+/// means, so a fixture written before the queue read them is not held as
+/// unreadable.
+fn with_links(mut page: Value) -> Value {
+    fn fill(issue: &mut Value) {
+        if let Some(i) = issue.as_object_mut() {
+            i.entry("blockedBy")
+                .or_insert_with(|| json!({"totalCount": 0, "nodes": []}));
+        }
+    }
+    if let Some(nodes) = page
+        .pointer_mut("/data/repository/issues/nodes")
+        .and_then(Value::as_array_mut)
+    {
+        nodes.iter_mut().for_each(fill);
+    }
+    if let Some(issue) = page.pointer_mut("/data/repository/issue") {
+        fill(issue);
+    }
+    page
 }
 
 fn reply(status: u16, body: Value) -> Response<Full<Bytes>> {

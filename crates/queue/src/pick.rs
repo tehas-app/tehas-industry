@@ -14,8 +14,9 @@ pub enum State {
     CanStart,
     /// Waits for these issues to close first.
     Waits(Vec<u64>),
-    /// tehas holds it (`tehas:blocked`) on no blocker industry can name,
-    /// for this reason. For the fields it stands as a wait does.
+    /// tehas holds it (`tehas:blocked`, or a "blocked by" link) on no
+    /// blocker industry can name, for this reason. For the fields it stands
+    /// as a wait does.
     Unnamed(Unnamed),
     /// Held by a blocked marker that does not read: tehas holds it, and
     /// nobody can see on what. For the fields it stands as a wait does.
@@ -40,6 +41,9 @@ pub enum Unnamed {
     Edited,
     /// The only marker is in the issue body, which tehas does not read.
     InBody,
+    /// A "blocked by" link holds it on an issue in another repository, or
+    /// its links did not all read.
+    Linked,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

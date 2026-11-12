@@ -105,7 +105,8 @@ Try in this order.
   #457, #539 (`.pi/smoke-cmd`), #412.
 - **`tehas:blocked by=` marker in the body.** The dispatcher reads it only
   from a comment by an allowed account; a body-only marker holds forever.
-  #582, #96, #414 needed comment markers.
+  #582, #96, #414 needed comment markers. A native "blocked by" link to an
+  open issue holds too, and the queue shows it.
 - **Re-adding a label the issue already has.** No label event, so the edited
   body is never approved; the issue is skipped silently. #545.
 - **A host note edited the approved body.** Refresh dropped it: "its text is

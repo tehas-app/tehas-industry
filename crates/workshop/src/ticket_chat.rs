@@ -142,9 +142,16 @@ pub fn waits_of(view: &View, n: u64) -> Vec<u64> {
     on
 }
 
-/// The ticket's state as the page shows it, from the issue as read and
-/// what it waits on. A factory kept by labels has no holds.
-pub fn state(issue: &Value, managed: bool, waits: &[u64]) -> Ticket {
+/// Whether the factory holds `n` on a blocker the queue cannot name: a
+/// link to another repository, or a marker or link list that does not read.
+pub fn unnamed_of(view: &View, n: u64) -> bool {
+    matches!(view.state(n), Some(State::Unnamed(_) | State::Unreadable))
+}
+
+/// The ticket's state as the page shows it, from the issue as read, what it
+/// waits on, and whether it is held on a blocker nobody can name
+/// ([`unnamed_of`]). A factory kept by labels has no holds.
+pub fn state(issue: &Value, managed: bool, waits: &[u64], unnamed: bool) -> Ticket {
     if issue["state"].as_str().is_some_and(|s| s != "OPEN") {
         return Ticket::Done;
     }
@@ -154,7 +161,7 @@ pub fn state(issue: &Value, managed: bool, waits: &[u64]) -> Ticket {
     } else {
         None
     };
-    ticket::read(&labels, waits, hold.as_ref())
+    ticket::read(&labels, waits, unnamed, hold.as_ref())
 }
 
 fn nodes(v: &Value) -> impl Iterator<Item = &Value> {
@@ -528,7 +535,7 @@ fn tone(now: &Ticket) -> &'static str {
     match now {
         Ticket::Running | Ticket::Planning | Ticket::Refreshing => "run",
         Ticket::Question | Ticket::NeedsPerson => "ask",
-        Ticket::Held(_) | Ticket::Waits(_) | Ticket::InReview => "wait",
+        Ticket::Held(_) | Ticket::Waits(_) | Ticket::Blocked | Ticket::InReview => "wait",
         Ticket::Queued => "go",
         Ticket::Done | Ticket::NotReady => "idle",
     }
