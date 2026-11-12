@@ -394,67 +394,8 @@ async fn keep(
     }
 }
 
-/// How to ask industry for something: through the gate, as
-/// `<program> <args...> <words...>`.
-#[derive(Debug, Clone)]
-pub struct Gate {
-    pub program: PathBuf,
-    pub args: Vec<String>,
-}
-
-/// The exit code the gate answers with when it did what was asked.
-const GATE_OK: i32 = 0;
-
-/// The exit code of `tehas status --json` on a failing or stale factory, with
-/// the whole status printed all the same.
-const STATUS_FAILING: i32 = 1;
-
-/// What the gate prints for `words`, once. The words are the whole request,
-/// sent as they are: the gate matches the request whole, so each caller
-/// names one of its forms exactly (`gate::parse` in industry). Its exit
-/// code is the only thing the gate says of a read that went wrong, so the
-/// reason names the verb and the code, never what it printed: a line of the
-/// gate's could hold what a person typed on the machine.
-async fn ask(gate: &Gate, words: &[&str]) -> Result<Value, String> {
-    ask_ok(gate, words, &[GATE_OK], &[]).await
-}
-
-/// The same, treating the codes in `ok` as an answer rather than a failure.
-///
-/// `busy` names the codes of a read that was refused rather than broken, each
-/// with the reason the page keeps: only a read that holds a lock passes one,
-/// so a verb that holds none never reports a lock it never took.
-async fn ask_ok(
-    gate: &Gate,
-    words: &[&str],
-    ok: &[i32],
-    busy: &[(i32, &str)],
-) -> Result<Value, String> {
-    let mut command = tokio::process::Command::new(&gate.program);
-    command
-        .args(&gate.args)
-        .args(words)
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true);
-    let out = tokio::time::timeout(STATUS_TIMEOUT, command.output())
-        .await
-        .map_err(|_| "the gate did not answer in time".to_owned())?
-        .map_err(|e| format!("{}: {e}", gate.program.display()))?;
-    let asked = words.join(" ");
-    match out.status.code() {
-        Some(c) if ok.contains(&c) => {}
-        // A read the gate refused rather than one that broke: only a read that
-        // holds a lock passes a code in `busy`, so a verb that holds none can
-        // never be told it waited on a lock. A refused read is asked again on
-        // the next pass, which is what a failure does anyway.
-        Some(c) => match busy.iter().find(|(code, _)| *code == c) {
-            Some((_, why)) => return Err((*why).to_owned()),
-            None => return Err(format!("the gate's {asked} exited {c}")),
-        },
-        None => return Err(format!("the gate's {asked} was killed")),
-    }
-    serde_json::from_slice(&out.stdout).map_err(|_| format!("the gate's {asked} is not JSON"))
-}
+pub use gate_client::Gate;
+use gate_client::{OK as GATE_OK, ask, ask_ok};
 
 /// A factory's own reads for the ticket page's progress line, through the
 /// gate. A trait, so tests can stand in.
@@ -489,22 +430,9 @@ impl GateFloor {
 impl Floor for GateFloor {
     fn status<'a>(&'a self, factory: &'a str) -> crate::ticket_chat::Fut<'a, factory_api::Status> {
         Box::pin(async move {
-            let p = self.project(factory)?;
-            // `tehas status --json` exits 1 on a failing or stale factory and
-            // still prints the whole status (tehas host/docs/api.md), which is
-            // when the progress line matters most. The gate passes the code
-            // on, so 1 is an answer here; the status's own `state` and
-            // `stale` say the rest.
-            let v = ask_ok(
-                &self.gate,
-                &["factory", "status", p],
-                &[GATE_OK, STATUS_FAILING],
-                &[],
-            )
-            .await?;
-            serde_json::from_value(v).map_err(|_| {
-                "the gate's factory status is not a status the workshop reads".to_owned()
-            })
+            // A failing or stale factory still answers, which is when the
+            // progress line matters most.
+            gate_client::factory_status(&self.gate, self.project(factory)?).await
         })
     }
 
