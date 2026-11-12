@@ -4,19 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>#{{issue}} · {{factory}}</title>
-<link rel="icon" type="image/svg+xml" href="{{assets}}/favicon.svg">
-<link rel="stylesheet" href="{{assets}}{{ crate::assets::THEME_BEESKNEES26_CSS }}">
-<link rel="stylesheet" href="{{assets}}{{ crate::assets::BUSINESS_CSS }}">
-<link rel="stylesheet" href="{{assets}}{{ crate::assets::THEME_INDUSTRY_CSS }}">
-<link rel="stylesheet" href="{{assets}}{{ crate::assets::CHAT_CSS }}">
-<link rel="stylesheet" href="{{assets}}{{ crate::assets::TICKET_CSS }}">
-<script type="importmap">{{ crate::pages::import_map(assets)|safe }}</script>
-{% for path in crate::assets::TICKET_JS_IMPORTS %}<link rel="modulepreload" href="{{assets}}{{ path }}">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="stylesheet" href="{{ crate::assets::THEME_BEESKNEES26_CSS }}">
+<link rel="stylesheet" href="{{ crate::assets::BUSINESS_CSS }}">
+<link rel="stylesheet" href="{{ crate::assets::THEME_INDUSTRY_CSS }}">
+<link rel="stylesheet" href="{{ crate::assets::CHAT_CSS }}">
+<link rel="stylesheet" href="{{ crate::assets::TICKET_CSS }}">
+<script type="importmap">{{ crate::pages::import_map()|safe }}</script>
+{% for path in crate::assets::TICKET_JS_IMPORTS %}<link rel="modulepreload" href="{{ path }}">
 {% endfor %}</head>
 <body>
 {% if frame.is_none() %}<header class="topbar">
-  <a class="mark" href="/"><img src="{{assets}}/favicon.svg" alt="" width="26" height="26"> tehas industry <small>{{factory}}</small></a>
-  <nav class="links tk-links">{% if let Some(login) = login %}<span class="who">{{ login }}</span>{% endif %}<form class="signout" method="post" action="{{signout}}"><button type="submit">Sign out</button></form></nav>
+  <a class="mark" href="/"><img src="/favicon.svg" alt="" width="26" height="26"> tehas industry <small>{{factory}}</small></a>
+  <nav class="links tk-links">{% if let Some(login) = login %}<span class="who">{{ login }}</span>{% endif %}<form class="signout" method="post" action="/auth/signout"><button type="submit">Sign out</button></form></nav>
 </header>
 {% endif %}<main id="ticket" class="tk" data-factory="{{factory}}" data-issue="{{issue}}" data-login="{{ login.unwrap_or_default() }}" data-api="{{api}}" aria-busy="true"{% if let Some(parent) = frame %} data-frame="1" data-parent="{{ parent }}"{% endif %}>
   <noscript><p class="noscript">The ticket page needs JavaScript.</p></noscript>
@@ -29,6 +29,6 @@
   </div>
 </main>
 {% if frame.is_none() %}<footer class="foot slim">tehas industry v{{ crate::pages::VERSION }}</footer>
-{% endif %}<script type="module" src="{{assets}}{{ crate::assets::TICKET_JS }}"></script>
+{% endif %}<script type="module" src="{{ crate::assets::TICKET_JS }}"></script>
 </body>
 </html>

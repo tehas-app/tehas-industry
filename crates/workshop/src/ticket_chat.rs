@@ -2,10 +2,11 @@
 //! ticket page"): one person's chat about one ticket, the ticket's logbook,
 //! and what may be pressed on it.
 //!
-//! Its home is the factory's own site, `<factory>.<suffix>/host/ticket/<n>`
+//! Its home is the factory's host site, `<factory><host_label>.<suffix>/ticket/<n>`
 //! (spec `docs/specs/2026-11-08-host-bridge.md`), where every link to a
-//! ticket leads; the chat site keeps it at `/<factory>/ticket/<n>`, which
-//! the wizard's frame shows.
+//! ticket leads, through `/host/ticket/<n>` on the factory's own site; the
+//! chat site keeps it at `/<factory>/ticket/<n>`, which the wizard's frame
+//! shows.
 //!
 //! What the page shows is worked out here from what was read, with no
 //! network, clock or store (AGENTS.md rule 4): the issue as GitHub gave it,

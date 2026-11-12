@@ -123,8 +123,8 @@ fn data_answers_401_and_pages_the_sign_in() {
         "/factory/acme/live",
         "/api/factories",
         "/api/acme/events",
-        "/host/api/ticket/7",
-        "/host/api/ticket/7/events",
+        "/api/ticket/7",
+        "/api/ticket/7/events",
     ] {
         assert!(wants_data(p), "{p}");
     }
@@ -282,10 +282,6 @@ fn the_wizard_key_is_compared_whole_and_never_shown() {
 
 // --- A factory site (spec 2026-11-08-host-bridge.md) -------------------------
 
-use workshop::auth::{
-    HOST_AUTH_PATH, HOST_PATH, clear_host_cookie, clear_host_nonce, host_cookie, host_nonce_cookie,
-};
-
 fn with_sites() -> Auth {
     auth().with_factories(["acme-web".to_owned()])
 }
@@ -302,33 +298,9 @@ fn a_factory_site_is_one_of_workshop_on_the_landing_suffix() {
 }
 
 #[test]
-fn a_factory_site_s_cookies_go_to_host_alone() {
-    let id = "a".repeat(64);
-    let c = host_cookie("http://acme-web.tehas", &id);
-    assert!(
-        c.starts_with(&format!(
-            "{COOKIE}={id}; Path={HOST_PATH}; HttpOnly; SameSite=Lax"
-        )),
-        "{c}"
-    );
-    assert_eq!(HOST_PATH, "/host");
-    assert!(!c.contains("Domain"), "{c}");
-    assert!(clear_host_cookie("http://acme-web.tehas").contains("Path=/host; HttpOnly"));
-    assert!(clear_host_cookie("http://acme-web.tehas").contains("Max-Age=0"));
-    let n = host_nonce_cookie("http://acme-web.tehas", "n1");
-    assert!(
-        n.starts_with(&format!("{NONCE}=n1; Path={HOST_AUTH_PATH}; HttpOnly")),
-        "{n}"
-    );
-    assert_eq!(HOST_AUTH_PATH, "/host/auth");
-    assert!(clear_host_nonce("http://acme-web.tehas").contains("Max-Age=0"));
-    assert!(host_cookie("https://acme-web.example.org", &id).contains("Secure"));
-}
-
-#[test]
-fn only_the_chat_and_factory_sites_may_ask_for_a_hand_off() {
-    let a = with_sites();
-    for site in ["http://chat.tehas", "http://acme-web.tehas"] {
+fn only_the_chat_and_host_sites_may_ask_for_a_hand_off() {
+    let a = with_sites().with_host_label(Some("-host".to_owned()));
+    for site in ["http://chat.tehas", "http://acme-web-host.tehas"] {
         let s = a.ask(site, "/x", 1_000).unwrap();
         assert!(
             s.url.starts_with("http://industry.tehas/auth/pass?state="),
@@ -336,69 +308,31 @@ fn only_the_chat_and_factory_sites_may_ask_for_a_hand_off() {
             s.url
         );
     }
+    // A factory's own site holds no session, so it asks for none (#816).
     for site in [
+        "http://acme-web.tehas",
         "http://industry.tehas",
         "http://acme-api.tehas",
+        "http://acme-api-host.tehas",
         "http://acme-web.evil.example",
-        "https://acme-web.tehas",
-        "http://acme-web.tehas.evil",
+        "https://acme-web-host.tehas",
+        "http://acme-web-host.tehas.evil",
         "http://evil.example",
         "",
     ] {
         assert!(a.ask(site, "/x", 1_000).is_err(), "{site}");
     }
+    // Without a label there is no host site to ask either.
+    assert!(
+        with_sites()
+            .ask("http://acme-web.tehas", "/x", 1_000)
+            .is_err()
+    );
 }
 
 /// The state in a hand-off's URL.
 fn state_of(url: &str) -> &str {
     url.split("state=").nth(1).unwrap()
-}
-
-#[test]
-fn a_factory_site_s_hand_off_comes_back_to_its_host_take() {
-    let a = with_sites();
-    let landing = a.session_for(janit(), 1_000).unwrap();
-    let cookie = format!("{COOKIE}={landing}");
-    let asked = a
-        .ask("http://acme-web.tehas", "/host/ticket/7", 1_000)
-        .unwrap();
-    let to = a
-        .pass(state_of(&asked.url), Some(&cookie), 1_001)
-        .unwrap()
-        .unwrap();
-    let code = to
-        .strip_prefix("http://acme-web.tehas/host/auth/take?code=")
-        .unwrap_or_else(|| panic!("{to}"));
-    // Only the site that asked takes it, in the browser that holds its nonce.
-    let nonce = format!("{NONCE}={}", asked.nonce);
-    assert!(
-        a.take("http://chat.tehas", code, Some(&nonce), 1_002)
-            .is_err()
-    );
-    // The wrong site used it up: a code is good once, right or wrong.
-    assert!(
-        a.take("http://acme-web.tehas", code, Some(&nonce), 1_002)
-            .is_err()
-    );
-
-    let asked = a
-        .ask("http://acme-web.tehas", "/host/ticket/7", 1_000)
-        .unwrap();
-    let to = a
-        .pass(state_of(&asked.url), Some(&cookie), 1_001)
-        .unwrap()
-        .unwrap();
-    let code = to.split("code=").nth(1).unwrap();
-    let nonce = format!("{NONCE}={}", asked.nonce);
-    let (id, back) = a
-        .take("http://acme-web.tehas", code, Some(&nonce), 1_002)
-        .unwrap();
-    assert_eq!(back, "/host/ticket/7");
-    let person = a.person(Some(&format!("{COOKIE}={id}")), 1_003).unwrap();
-    assert_eq!(person.login, "janit");
-    // Signing out on the factory site signs out the landing session too.
-    a.sign_out(Some(&format!("{COOKIE}={id}")));
-    assert!(a.person(Some(&cookie), 1_004).is_none());
 }
 
 #[test]
@@ -450,7 +384,6 @@ fn with_host_sites() -> Auth {
 #[test]
 fn a_host_site_is_a_sibling_of_its_factory_s_site() {
     let a = with_host_sites();
-    assert!(a.host_sites() && !with_sites().host_sites());
     assert_eq!(
         a.host_site("acme-web").as_deref(),
         Some("http://acme-web-host.tehas")

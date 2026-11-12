@@ -220,9 +220,10 @@ person takes it off.
 
 ## The ticket page
 
-Its home is the factory's own site, `<factory>.<suffix>/host/ticket/<n>`
-(spec `2026-11-08-host-bridge.md`), where industry's pages and, under the
-host bridge, the factory's dashboard link a ticket. The chat site keeps it at
+Its home is the factory's host site, `<factory><host_label>.<suffix>/ticket/<n>`
+(spec `2026-11-08-host-bridge.md`, "The host site"). Industry's pages and,
+under the host bridge, the factory's dashboard link a ticket at
+`<factory>.<suffix>/host/ticket/<n>`, which sends it on there. The chat site keeps it at
 `/<factory>/ticket/<n>` for the wizard's frame.
 
 Mocked up in `docs/specs/2026-11-05-ticket-state/ticket-page.html`, in
