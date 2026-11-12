@@ -75,8 +75,8 @@ tools on its MCP server (below), which say nothing about millwright.
 - **Its own GitHub App**, not the factory's. tehas refuses the factory's bot
   as `TEHAS_MILLWRIGHT_LOGIN` (tehas `host/docs/tools.md`: "never the bot
   and never one of `TEHAS_ALLOWED_LABELERS`"), so the factory would ignore
-  millwright's labels. Under tehas's millwright grant its own login may order
-  the queue with `tehas:next` and `tehas:blocked`, give `tehas:ready` within
+  millwright's labels. Under tehas's millwright grant its own login may hold
+  work with `tehas:blocked`, give `tehas:ready` within
   the grant and answer some planning questions (tehas
   `host/docs/operating.md`, "The millwright's grant"). That is all
   "prioritize epic 123" needs.
@@ -187,10 +187,10 @@ phone width.
 
 ### The queue
 
-GitHub has few tools for ordering work, and tehas reads order only from
-labels. The queue is industry's own order of a factory's work, which the
-administrator drags and millwright changes on request. It only sorts:
-nothing is created, closed, approved or labelled here except `tehas:next`.
+GitHub has few tools for ordering work. The queue is industry's own order of
+a factory's work, which the administrator drags and millwright changes on
+request. It only sorts: nothing is created, closed, approved or labelled
+here, except `tehas:next` on a factory older than the start order (below).
 
 Three regions:
 
@@ -238,39 +238,55 @@ container, and a host figure would be about something else.
    or chore can start, its lane goes to an epic too, so no lane idles
    *(builder's call)*.
 
-**How the factory follows it.** The dispatcher takes `tehas:urgent`, then
-refreshes, then `tehas:next`, then the lowest number. Millwright's login
-may set `tehas:next` under the grant. So after every change of order or
-state, millwright puts `tehas:next` on exactly the issues the rule above
-picks, as many as there are free lanes, and takes it off every other. The
-rule is a pure function with its own tests: the order, the items' states
-and the lane count in, the issues to mark out. No network, clock or files
-inside it (as AGENTS rule 4 asks of industry's priority decision). An issue
-needs its `tehas:ready` still; the order never starts what a person has not
-approved.
+**How the factory follows it** (#1001). The rule gives the whole ranking:
+every issue it would start, in order, without what the overlap hold, the
+epic chain order and blockers hold back. On every sync, and after every
+change of order or state, the workshop sends it to the factory with `tehas
+order set --issues <list> --only --reason "industry queue"`, through the
+gate's `factory order <p>`. The dispatcher then starts the ranked ready
+issues in that order, then refreshes, then other ready issues lowest number
+first; with `--only` a ready issue not in the order waits. The order has no
+expiry: the factory keeps it on disk until it is replaced or cleared, so it
+survives a restart of the factory or of industry's host. Setting the same
+order again changes nothing, so a sync sends it each time. When nothing
+ranks, the issues running or being planned stand in, since tehas takes no
+empty order; when nothing ranks or runs, the order is cleared. The rule is
+a pure function with its own tests: the order, the items' states and the
+lane count in, the ranking out. No network, clock or files inside it (as
+AGENTS rule 4 asks of industry's priority decision). An issue needs its
+`tehas:ready` still; the order never starts what a person has not approved.
+
+A factory whose `tehas api --json` lacks the feature `start-order` (before
+tehas v0.29.0) gets the old signal instead: `tehas:next` on the first issues
+of the ranking, as many as there are free lanes, and off every other open
+issue. Its dispatcher takes `tehas:urgent`, then refreshes, then
+`tehas:next`, then the lowest number. That path goes once the lowest tehas
+industry manages has `start-order`.
 
 **Overlap hold** (#824). Industry holds overlapping work before it hands
-it over. An issue that could start gets no `tehas:next` while one of the
-paths it names meets a path named by an issue that is running or being
-planned, or by one the rule picked ahead of it; its lane goes to the next
-issue, and the chat says which issue and paths held it. An issue's paths
+it over. An issue that could start is left out of the ranking while one of
+the paths it names meets a path named by an issue that is running or being
+planned, or by one the rule ranked ahead of it; its place goes to the next
+issue. An issue's paths
 are its body's `[paths: ...]` list items, or its backticked paths when it
 has no list (`queue::paths`, the reading `industry-millwright overlap`
-uses too). A body that names no paths is never held. `tehas:next` orders
-and does not gate: a ready issue without it still starts once no issue
-carrying it can. Until the factory starts only what industry marks, a held
-issue can start that way, so the factory's own hold
-(`TEHAS_OVERLAP_HOLD`) goes in tehas only after that.
+uses too). A body that names no paths is never held. With `--only` a held
+issue waits on the factory. On a factory without `start-order`, `tehas:next`
+orders and does not gate: a ready issue without it still starts once no
+issue carrying it can, the chat says which issue and paths took the label
+off, and the factory's own hold (`TEHAS_OVERLAP_HOLD`) stays on there.
 
-**One signal** (#822). `tehas:next` is the only thing industry writes for
-the factory to order by. Industry sets no Priority field, no `tehas:urgent`
-and no other label or field that ranks work. The order a factory starts
-work in is the order the rule above chose, carried by which issues hold
-`tehas:next`. The factory's own ordering by a Priority field, its low gate
-and its `tehas:urgent` handling are then left unused, to be deleted in tehas.
+**One signal** (#822, #1001). The start order sent with `tehas order set`
+is the only thing industry gives the factory to order by. Industry writes no
+ordering label, and sets no Priority field and no other field that ranks
+work. The order a factory starts work in is the order the rule above chose.
+tehas v0.29.0 drops its own ordering by `tehas:urgent`, `tehas:next`, a
+Priority field and its low gate. On an older factory `tehas:next` is the one
+signal, as above. A `tehas:next` a person sets is not read on a factory with
+the start order.
 
 **Epics** (#825). Epics are industry's. An epic is an open issue with
-sub-issues or the label `epic`. It never gets `tehas:next`: only its parts
+sub-issues or the label `epic`. It is never in the start order: only its parts
 start, in its chain order, each when its own state says it can. Industry
 also writes the label. On each sync it puts `epic` on an open issue whose
 title starts with an epic marker (`Epic:`, `[Epic]`, `(epic)`, any case;
@@ -445,7 +461,11 @@ prints the gateway's last seconds once a second and changes nothing, spec
 (`held` and the note, or `not held`), `factory api <project>`, which reads the factory's `tehas api
 --json`, and `factory disk <project> [--full]` and `factory clean
 <project> [--dry-run]`, which read the factory's disk and run its own
-cleaner as its user, for factories in `[chat]`, and nothing else. A drain
+cleaner as its user, and `factory order <project>`, `factory order
+<project> clear` and `factory order <project> --issues <list> --only`, which
+read, clear and set the factory's start order (the gate adds the reason
+`industry queue` itself, and no expiry), for factories in `[chat]`, and
+nothing else. A drain
 started from the chat is shown in the factory's tab until it is undone.
 
 GitHub is reached directly with the millwright App's token: `gh` with
@@ -584,8 +604,9 @@ In industry's settings repository:
 Millwright acts as its own App login under tehas's grant. Its
 `tehas:ready` restarts an issue only when a person approved an earlier
 cycle of it, the body is the one approved, and it has started fewer than
-`TEHAS_MILLWRIGHT_MAX_RETRIES` cycles. It may order the queue with
-`tehas:next` and `tehas:blocked`, change an issue through the grant's
+`TEHAS_MILLWRIGHT_MAX_RETRIES` cycles. It orders the queue through
+`scripts/queue` (the workshop sends the order), holds work with
+`tehas:blocked`, changes an issue through the grant's
 change marker, and answer some planning questions. Anything else that
 starts work (a new or reshaped issue's first `tehas:ready`, a `tehas:plan`)
 is a person's: millwright prepares it, then asks in the chat with the link.

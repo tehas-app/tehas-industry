@@ -1,8 +1,9 @@
 //! GitHub as the chat reads and writes it, as the chat's own App: its
 //! installation token, the factory's open issues shaped into the queue's
-//! view, and `tehas:next` kept on what the queue rule picks. The only label
-//! written here is `tehas:next` (the queue only sorts). No token is put in a
-//! URL, a log line or an error.
+//! view, and the queue rule's ranking handed to the factory. A factory with
+//! `start-order` gets it by `tehas order set` (`Orders`); an older one gets
+//! `tehas:next` on what starts next, the only ordering label written here.
+//! No token is put in a URL, a log line or an error.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -11,6 +12,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+use factory_api::OrderShow;
 use github_app::{App, Scope, epoch_of};
 use github_client::{Bytes, Client, Method, parse};
 pub use github_client::{agent_scope, split_repo};
@@ -1496,14 +1498,22 @@ impl crate::milestones::Forge for Gh {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncReport {
     pub view: View,
-    /// What the rule picked: the issues that carry `tehas:next` now.
+    /// What starts next: the first `lanes - running` of the ranking. On a
+    /// factory without `start-order`, the issues that carry `tehas:next` now.
     pub next: Vec<u64>,
-    /// What the overlap hold kept from `tehas:next`, and why.
+    /// The rule's whole ranking, which a factory with `start-order` gets.
+    pub ranked: Vec<u64>,
+    /// What the overlap hold kept out of the ranking, and why.
     pub held: BTreeMap<u64, Overlap>,
+    /// The start order the factory said it holds after this sync's `tehas
+    /// order set` or `clear`. None on a factory without `start-order`.
+    pub order: Option<OrderShow>,
     /// The issues labelled `epic` on this sync, for their marked titles.
     pub labelled: Vec<u64>,
     /// Why each `epic` label this sync meant to write was not written.
     pub unlabelled: Vec<String>,
+    /// The `tehas:next` labels put on and taken off. Empty on a factory with
+    /// `start-order`, which gets no such label from industry.
     pub added: Vec<u64>,
     pub removed: Vec<u64>,
     /// One note per `tehas:next` taken off, for the factory's chat.
@@ -1520,6 +1530,39 @@ pub struct SyncReport {
     pub open: BTreeMap<u64, Value>,
 }
 
+/// The factory's start order, as the workshop reaches it (the gate's
+/// `factory order <p>`). A trait, so tests can stand in. The gate adds
+/// `--only` and its own reason to every order it sends.
+pub trait Orders: Send + Sync {
+    /// The factory's `tehas api --json`, for whether it has `start-order`.
+    fn api(&self) -> crate::ticket_chat::Fut<'_, factory_api::Api>;
+    /// `tehas order set --issues <issues> --only`, with no expiry, and what
+    /// the factory then holds. The factory keeps it on disk until it is
+    /// replaced or cleared.
+    fn set<'a>(&'a self, issues: &'a [u64]) -> crate::ticket_chat::Fut<'a, OrderShow>;
+    /// `tehas order clear`, and what the factory then holds.
+    fn clear(&self) -> crate::ticket_chat::Fut<'_, OrderShow>;
+}
+
+/// How the factory gets the queue's order.
+#[derive(Clone, Copy)]
+pub enum Signal<'a> {
+    /// `tehas:next` on what starts next: a factory whose `tehas api` lacks
+    /// `start-order`. Goes once the lowest tehas industry manages has it.
+    Label,
+    /// The whole ranking, by `tehas order set` through this.
+    Order(&'a dyn Orders),
+}
+
+impl fmt::Debug for Signal<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Signal::Label => "Label",
+            Signal::Order(_) => "Order",
+        })
+    }
+}
+
 /// What the queue of one factory is kept by.
 #[derive(Debug, Clone, Copy)]
 pub struct Rules<'a> {
@@ -1530,9 +1573,11 @@ pub struct Rules<'a> {
     /// The accounts whose blocked marker tehas counts.
     pub markers: &'a BTreeSet<String>,
     /// The workshop's App login when the factory's tickets are managed, none when
-    /// they are kept by labels alone. Under managed tickets a `tehas:next` a
-    /// person set is a pin to the top, and the queue leaves it alone.
+    /// they are kept by labels alone. Under managed tickets on a factory
+    /// without `start-order`, a `tehas:next` a person set is a pin to the top,
+    /// and the queue leaves it alone.
     pub managed: Option<&'a str>,
+    pub signal: Signal<'a>,
 }
 
 /// The epics among `issues`, as the milestones read them.
@@ -1602,9 +1647,9 @@ fn names(ns: &[u64]) -> String {
 
 /// Why `tehas:next` came off `n`, for the chat, or `None` when that is no
 /// news. tehas leaves the label on an issue it starts, so a running issue
-/// loses it on the next sync, and a reserved one never had a turn.
-fn why_off(n: u64, view: &View, picked: &Picked) -> Option<String> {
-    let want = &picked.next;
+/// loses it on the next sync, and a reserved one never had a turn. `want`
+/// are the issues that carry it now.
+fn why_off(n: u64, view: &View, picked: &Picked, want: &[u64]) -> Option<String> {
     if let Some(o) = picked.held.get(&n) {
         return Some(overlap_says(o));
     }
@@ -1619,11 +1664,81 @@ fn why_off(n: u64, view: &View, picked: &Picked) -> Option<String> {
     }
 }
 
-/// Puts `tehas:next` on what the queue rule picks for `order` and takes it
-/// off every other open issue, and puts `epic` on each open issue whose
-/// title marks it an epic (`queue::epic`). `factory_status` is read first:
-/// when it cannot be read, no label changes. Under managed tickets a `tehas:next` a
-/// person set stays, pinned to the top of the order.
+/// The reason the gate gives every order it sends, so a person reading
+/// `tehas order` on the factory knows whose it is.
+pub const ORDER_REASON: &str = "industry queue";
+
+/// The issues to send as the start order: the ranking, cut to what tehas
+/// takes. When nothing ranks, the issues running or being planned stand in:
+/// tehas takes no empty order, and with `--only` an issue held for an overlap
+/// must still wait, while an issue that runs is not started again by being
+/// named. None when nothing ranks or runs: the order is cleared, and the
+/// factory starts by its own rule, as it would without industry.
+pub fn order_issues(picked: &Picked, view: &View) -> Option<Vec<u64>> {
+    let mut issues: Vec<u64> = picked
+        .ranked
+        .iter()
+        .take(factory_api::ORDER_MAX)
+        .copied()
+        .collect();
+    if issues.is_empty() {
+        issues = view
+            .loose
+            .values()
+            .chain(view.epics.values().flat_map(|e| &e.parts))
+            .filter(|i| matches!(i.state, State::Running | State::Planning))
+            .map(|i| i.issue)
+            .collect::<BTreeSet<u64>>()
+            .into_iter()
+            .take(factory_api::ORDER_MAX)
+            .collect();
+    }
+    (!issues.is_empty()).then_some(issues)
+}
+
+/// Hands the ranking to a factory with `start-order`, and checks that the
+/// factory holds what was sent. The order has no expiry, so it outlasts a
+/// restart of the factory or of the workshop's host; each sync sends it
+/// again, which the factory takes as no change when it is the same. A
+/// failure changes nothing more: the factory keeps the order it held.
+async fn send_order(
+    orders: &dyn Orders,
+    picked: &Picked,
+    view: &View,
+) -> Result<OrderShow, String> {
+    let Some(issues) = order_issues(picked, view) else {
+        return orders
+            .clear()
+            .await
+            .map_err(|e| format!("the start order could not be cleared: {e}"));
+    };
+    let shown = orders
+        .set(&issues)
+        .await
+        .map_err(|e| format!("the start order could not be set: {e}"))?;
+    let asked = factory_api::OrderSet {
+        issues,
+        only: true,
+        for_seconds: None,
+        reason: Some(ORDER_REASON.to_owned()),
+    };
+    if !shown.holds(&asked) {
+        return Err(format!(
+            "the factory holds another start order than the one sent: {:?}",
+            shown.order
+        ));
+    }
+    Ok(shown)
+}
+
+/// Hands what the queue rule ranks for `order` to the factory, and puts
+/// `epic` on each open issue whose title marks it an epic (`queue::epic`).
+/// `factory_status` is read first: when it cannot be read, nothing changes.
+/// A factory with `start-order` gets the whole ranking by `tehas order set
+/// --only`, so an issue the rule holds back does not start, and no
+/// `tehas:next` is written or read. An older one gets `tehas:next` on what
+/// starts next and off every other open issue; under managed tickets a
+/// `tehas:next` a person set there stays, pinned to the top of the order.
 pub async fn sync(
     gh: &Gh,
     mcp: &mcp::Client,
@@ -1653,48 +1768,66 @@ pub async fn sync(
             Err(why) => unlabelled.push(format!("#{n} could not be labelled {EPIC}: {why}")),
         }
     }
-    let marked = gh.next_labels(repo).await?;
     // An issue the stored order has not met yet still gets a place in it.
     let mut order = queue::reconcile(order, &view);
-    let by_hand: BTreeSet<u64> = match rules.managed {
-        Some(app) => issues
-            .iter()
-            .filter_map(|i| i["number"].as_u64().map(|n| (n, i)))
-            .filter(|(n, i)| marked.contains(n) && tickets::next_by_hand(&label_events(i), app))
-            .map(|(n, _)| n)
-            .collect(),
-        None => BTreeSet::new(),
-    };
-    if !by_hand.is_empty() {
-        let pins: Vec<Pin> = by_hand.iter().map(|&n| Pin::Issue(n)).collect();
-        order.priority.retain(|p| !pins.contains(p));
-        order.priority.splice(0..0, pins);
-    }
-    let picked = queue::pick_apart(&order, &view, rules.lanes, running, &issue_paths(&issues));
-    let want = picked.next.clone();
-    let mut changes = queue::labels(&want, &marked);
-    changes.remove.retain(|n| !by_hand.contains(n));
-
-    for &n in &changes.add {
-        gh.add_next(repo, n).await?;
-    }
-    let at = web_kit::now();
-    let mut notes = Vec::new();
-    for &n in &changes.remove {
-        gh.remove_next(repo, n).await?;
-        if let Some(why) = why_off(n, &view, &picked) {
-            notes.push(Line {
-                kind: Kind::Note,
-                text: format!("I took {NEXT} off #{n}: {why}"),
-                links: Vec::new(),
-                at,
-                from: None,
-            });
+    let paths = issue_paths(&issues);
+    let (picked, next, shown, changes, notes) = match rules.signal {
+        Signal::Order(orders) => {
+            let picked = queue::rank(&order, &view, rules.lanes, &paths);
+            let shown = send_order(orders, &picked, &view).await?;
+            let next = picked.first(rules.lanes, running);
+            let none = queue::Changes {
+                add: Vec::new(),
+                remove: Vec::new(),
+            };
+            (picked, next, Some(shown), none, Vec::new())
         }
-    }
-    // A person's own `tehas:next` beyond the free lanes still carries it.
-    let mut next = want.clone();
-    next.extend(by_hand.iter().filter(|n| !want.contains(n)));
+        Signal::Label => {
+            let marked = gh.next_labels(repo).await?;
+            let by_hand: BTreeSet<u64> = match rules.managed {
+                Some(app) => issues
+                    .iter()
+                    .filter_map(|i| i["number"].as_u64().map(|n| (n, i)))
+                    .filter(|(n, i)| {
+                        marked.contains(n) && tickets::next_by_hand(&label_events(i), app)
+                    })
+                    .map(|(n, _)| n)
+                    .collect(),
+                None => BTreeSet::new(),
+            };
+            if !by_hand.is_empty() {
+                let pins: Vec<Pin> = by_hand.iter().map(|&n| Pin::Issue(n)).collect();
+                order.priority.retain(|p| !pins.contains(p));
+                order.priority.splice(0..0, pins);
+            }
+            let picked = queue::rank(&order, &view, rules.lanes, &paths);
+            let want = picked.first(rules.lanes, running);
+            let mut changes = queue::labels(&want, &marked);
+            changes.remove.retain(|n| !by_hand.contains(n));
+
+            for &n in &changes.add {
+                gh.add_next(repo, n).await?;
+            }
+            let at = web_kit::now();
+            let mut notes = Vec::new();
+            for &n in &changes.remove {
+                gh.remove_next(repo, n).await?;
+                if let Some(why) = why_off(n, &view, &picked, &want) {
+                    notes.push(Line {
+                        kind: Kind::Note,
+                        text: format!("I took {NEXT} off #{n}: {why}"),
+                        links: Vec::new(),
+                        at,
+                        from: None,
+                    });
+                }
+            }
+            // A person's own `tehas:next` beyond the free lanes still carries it.
+            let mut next = want.clone();
+            next.extend(by_hand.iter().filter(|n| !want.contains(n)));
+            (picked, next, None, changes, notes)
+        }
+    };
     let tickets = match rules.managed {
         Some(_) => ticket_reads(&issues, &view),
         None => Vec::new(),
@@ -1710,7 +1843,9 @@ pub async fn sync(
     Ok(SyncReport {
         view,
         next,
+        ranked: picked.ranked,
         held: picked.held,
+        order: shown,
         labelled,
         unlabelled,
         added: changes.add,

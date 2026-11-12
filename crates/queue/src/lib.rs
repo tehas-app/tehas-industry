@@ -1,9 +1,11 @@
-//! The queue rule (spec `docs/specs/2026-10-29-millwright-chat.md`): which
-//! issues of one factory carry `tehas:next`, and which labels change.
+//! The queue rule (spec `docs/specs/2026-10-29-millwright-chat.md`): the
+//! order one factory's ready issues should start in, which the workshop sends
+//! with `tehas order set`. A factory without that command gets `tehas:next`
+//! on the first few instead (`labels`).
 //!
 //! Pure functions (AGENTS.md rule 4). The caller reads the factory and
-//! GitHub, and applies the changes. The labels this decides are
-//! `tehas:next`, which sorts the queue, and `epic` (see `epic`).
+//! GitHub, and applies the changes. The only label this decides besides
+//! that fallback is `epic` (see `epic`).
 //!
 //! `awaiting` lists what waits for a person's approval, in start order.
 //!
@@ -24,8 +26,8 @@
 //! `fields` puts GitHub's own fields in step on a managed factory's tickets
 //! (spec `docs/specs/2026-11-05-ticket-state.md`).
 //!
-//! `paths` reads the paths an issue says it changes. `pick_apart` holds an
-//! issue whose paths meet running work or an issue picked ahead of it: the
+//! `paths` reads the paths an issue says it changes. `rank` holds an
+//! issue whose paths meet running work or an issue ranked ahead of it: the
 //! overlap hold lives here, in industry, and not in the factory.
 
 mod awaiting;
@@ -43,6 +45,5 @@ pub mod ticket;
 pub use awaiting::awaiting;
 pub use order::{Move, apply, describe, held_back, reconcile, settle};
 pub use pick::{
-    Changes, Epic, Item, Order, Overlap, Picked, Pin, State, Unnamed, View, labels, pick,
-    pick_apart,
+    Changes, Epic, Item, Order, Overlap, Picked, Pin, State, Unnamed, View, labels, pick, rank,
 };

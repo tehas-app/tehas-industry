@@ -51,8 +51,9 @@ factory builds it, asks with `tehas:question` or parks with
 **With industry, managed.** `tehas:ready` by hand still starts work. Industry
 reads every label into its state database, works out one state per ticket
 and keeps it. Foreman's pages show that state and are where a person changes
-it. Industry writes the labels that follow from a change, as it already writes
-`tehas:next` from the queue order.
+it. Industry writes the labels that follow from a change, and sends the queue
+order to the factory with `tehas order set` (`tehas:next` on a factory without
+`start-order`).
 
 ## Configuration
 
@@ -122,8 +123,9 @@ sign-out on either site ends both sessions.
 - The App's client secret is in industry's Secrets. A person's token is held
   only in foreman's memory for the session and never written to the store,
   a log or the repository (AGENTS.md rule 5). A restart signs everyone out.
-- What the queue writes on its own (`tehas:next`) is still written as the
-  App, as today.
+- What the queue sends on its own (the start order, through industry's gate)
+  is sent as industry, and a `tehas:next` on an older factory is written as
+  the App, as before.
 
 ## What lives where
 
@@ -133,7 +135,7 @@ sign-out on either site ends both sessions.
 | What a person decided and why | a comment on the ticket | linked to the comment |
 | Holds | a comment, and no `tehas:ready` | the hold and its reason |
 | The ticket state | follows from the labels | one row per ticket |
-| Queue order and pins | `tehas:next` only | yes, as today |
+| Queue order and pins | no; the factory holds the start order (`tehas order`), or `tehas:next` before tehas v0.29.0 | yes, as today |
 | History of states | no | yes |
 | The ticket chat (#398), one per person | what someone pressed "Add to logbook" on, decisions and actions, as comments | each person's conversation, seen only by them |
 | Tokens per ticket | no | read from the gateway, as today |
@@ -178,7 +180,7 @@ A hold ("don't touch this until I say so") is:
    `tehas:ready` again releases it;
 2. `tehas:ready` removed, so a factory working alone does not start it either;
 3. a row in industry's database, so the queue view says "held" with the
-   reason, and the queue never gives it `tehas:next`.
+   reason, and the queue never puts it in the start order.
 
 Releasing is adding `tehas:ready` again, from the page or on GitHub.
 
@@ -213,10 +215,13 @@ posted as a comment.
 
 ### `tehas:next` set by hand
 
-Today `queue::labels` removes a `tehas:next` the rule did not pick, whoever
-set it. Under managed state, a `tehas:next` a person adds is read as a pin to
-the top of the priority order, and the queue leaves that label alone until a
-person takes it off.
+On a factory with `start-order` a `tehas:next` counts for nothing: the factory
+no longer reads it, and the queue does not read it either. A person ranks from
+the workshop's queue or the ticket page, which feed the same ranking. On an
+older factory `queue::labels` removes a `tehas:next` the rule did not pick,
+whoever set it, and under managed state one a person adds is read as a pin to
+the top of the priority order, which the queue leaves alone until a person
+takes it off.
 
 ## The ticket page
 
@@ -452,7 +457,7 @@ GitHub too:
   organisation defines that type, otherwise Feature. A type a person set by
   hand is kept.
 - **No Priority field** (#822). The order reaches the factory by one
-  signal, `tehas:next` (spec `2026-10-29-millwright-chat.md`, "How the
+  signal, `tehas order set` (spec `2026-10-29-millwright-chat.md`, "How the
   factory follows it"). A Priority written from the queue was a second
   signal the factory could order by, so industry writes none and reads
   none. A Priority a person sets on GitHub is theirs and is left alone.
@@ -464,9 +469,9 @@ GitHub too:
   closing reference already does. Industry only checks that it is there.
 - **Milestone: see Milestones below.** Projects stay the owner's.
 
-Industry writes these as the App, like `tehas:next`. A field a person changes
-on GitHub is read back like a label: their change stands. None of them
-carries order to the factory: that is `tehas:next` alone.
+Industry writes these as the App. A field a person changes on GitHub is read
+back like a label: their change stands. None of them carries order to the
+factory: that is the start order alone.
 
 ## Milestones
 

@@ -427,7 +427,8 @@ Order matters: build or port in industry first, then delete in tehas.
 - X-1 grant, feed, retries (pair 2 of the 2026-11-04 plan).
 - X-2 WIP and X-4 refresh scheduling (pair 3): industry needs its `wip`
   allowance and a refresh scheduler first.
-- X-5 queue order, X-6 blocked-by, X-8 overlap hold, X-9 epics.
+- X-5 queue order (by `tehas order set`, #1001), X-8 overlap hold, X-9
+  epics. X-6 blocked-by stays in tehas.
 - X-7 ticket lists in status.json and the three dashboard boards. Removing
   fields from status.json breaks the "added, never removed" rule of
   `"api": 1`, so this item is `"api": 2` or the fields stay and are
@@ -484,13 +485,13 @@ code (part 7), so each job has one owner and the other side calls it.
 | X-2 | How much at once | Four caps on one thing: tehas slots, `limit` and `TEHAS_MAX_AWAITING` with the open-PR skip (`decide.rs` `room`, `open_pr`, `holds_on_pr`); industry `decision`, `queue/src/pick.rs` lanes, `millwright/src/merge.rs` | tehas slots and `limit` as the one mechanism, industry sets the number | `TEHAS_MAX_AWAITING` and the PR skip in tehas; the `merge.rs` gate in industry |
 | X-3 | PR title prefix | tehas `src/pr_title.rs` (833) writes today; industry `queue/src/pull.rs`, `millwright/src/pulls.rs` stand down when the factory has `pr-title` | industry | pr_title.rs, its two call sites, feature `pr-title`, industry's stand-down branch. Port `fine_to_merge` first |
 | X-4 | Refresh scheduling and conflict takeover | tehas `dispatch/src/refresh.rs` (524), `decide/retry.rs`, the refresh lane, `tehas-refresh.timer`; industry `millwright/src/stale.rs`, no scheduler | industry schedules, tehas runs a refresh when told | The tehas scheduler, timer and service; `TEHAS_REFRESH_CONFLICTS`, `_EVERY`, `_SLOTS`, `_MAX`; feature `refresh-conflicts`; label `tehas:refreshing` if nothing else needs it |
-| X-5 | Queue order | tehas `order_by_labels`, `order_by_field`, `candidates`; industry `queue/src/pick.rs`, `order.rs`, writes `tehas:next` and the Priority field | industry | In tehas all but one signal from the host: `TEHAS_PRIORITY_FIELD` ordering, `TEHAS_LOW_GATE`, `tehas:urgent` handling. Confirm the one signal against the 2026-11-04 plan |
-| X-6 | Blocked-by parsing | Two parsers of the same marker: tehas `decide.rs` (`blockers`, `named_blockers`, `blocked_ok`, `links_ok`, `label_alone`); industry `workshop/src/github.rs` 203-316, `queue/src/fields.rs` | industry | The tehas parser and checks |
+| X-5 | Queue order | tehas `order_by_labels`, `order_by_field`, `candidates`; industry `queue/src/pick.rs`, `order.rs`, writes `tehas:next` | industry ranks; the order goes to the factory by `tehas order set --only`, which the factory keeps on disk until it is replaced or cleared (tehas#1918, v0.29.0; #1001) | In tehas `tehas:urgent`, `tehas:next`, `TEHAS_PRIORITY_FIELD` ordering and `TEHAS_LOW_GATE`. In industry the `tehas:next` writes, once the minimum supported tehas has `start-order` |
+| X-6 | Blocked-by parsing | Two parsers of the same marker: tehas `decide.rs` (`blockers`, `named_blockers`, `blocked_ok`, `links_ok`, `label_alone`); industry `workshop/src/github.rs` 203-316, `queue/src/fields.rs` | tehas holds on blockers; industry reads the marker for its view and fields (owner, 2026-11-12) | Nothing in tehas: a factory run on its own must still hold an issue until its blockers close |
 | X-7 | Ticket state from labels, ticket lists | tehas `src/queue.rs` (1543) writes lists to status.json, drawn as boards on three pages (`dashboard-view.js`, `business-view.js`, `game-view.js`); industry derives and draws the same in workshop | industry | The tehas lists and the three board sections with their filter and search code. tehas keeps stage counts, running cycles and the console |
 | X-8 | Overlap hold | Two grammars: tehas `core/src/overlap.rs`, `overlap_ok`, `TEHAS_OVERLAP_HOLD`; industry `millwright/src/overlap.rs` | industry | The tehas module, check and setting |
 | X-9 | Epics | tehas `epic_ok`, `decide/epic.rs`, `src/epics.rs` (401), `host/fun/epics-view.js` (140) and two page sections; industry `workshop/src/github.rs`, `queue/src/order.rs`, milestones | industry | All of the tehas side. Check first what `tehasbot health` takes from epics.rs |
 | X-10 | Stopped-cycle recovery | tehas `dispatch/src/finish.rs`, `auto_finish.rs`; industry `millwright/src/takeover.rs` (1326), written for factories without `finish` | tehas | takeover.rs, once the supported version has `finish` |
-| X-11 | Planning sessions, improvement loop, review loop, `TEHAS_OWNER` | tehas only (`src/plan*`, `decide/plan.rs`, `src/improve/`, `src/review.rs`); industry has skills and the wizard | decision 6 | Nothing until decided |
+| X-11 | Planning sessions, improvement loop, review loop, `TEHAS_OWNER` | tehas only (`src/plan*`, `decide/plan.rs`, `src/improve/`, `src/review.rs`); industry has skills and the wizard | decision 6: planning sessions and review stay in tehas; the improvement loop moves to industry | The tehas improvement loop, once industry has it |
 
 ### Across the two repositories: operations
 
@@ -539,12 +540,14 @@ systemd units, the MCP proxy.
 ### What a standalone factory keeps
 
 Standalone tehas is supported and tested (install, update and release
-tests; health without a host). After phase 3 it has: the lowest-numbered
-ready issue first, its slots, `limit`, pause, drain, finish, and its own
-cleanup and update. It no longer has feed, the awaiting cap, refresh
-scheduling, title prefixes, blocked-by, the overlap hold, epics or the
-ticket boards. That follows the 2026-11-04 rule, and it changes what the
-public project offers. See decision 4.
+tests; health without a host). It does less than a factory run by industry
+but must still work. After phase 3 it has: ready, blocked (it holds an
+issue until its blockers close), plan and planning sessions, the
+lowest-numbered ready issue first, its slots, `limit`, pause, drain,
+finish, and its own cleanup and update. It no longer has feed, the awaiting
+cap, refresh scheduling, ranking, title prefixes, the overlap hold, epics or
+the ticket boards: those are industry's, and a factory run by industry gets
+its ranking by `tehas order set`. See decision 4.
 
 ### Accepted duplicates
 
@@ -613,7 +616,10 @@ and reads (after X-1 to X-9) leave labels.tsv and are defined in industry.
    releases" rule is carried out.
 4. Standalone tehas loses the flow features listed in part 6. Recommended
    under the 2026-11-04 rule; confirm, since tehas is public. Confirmed
-   2026-11-12.
+   2026-11-12, and narrowed by the owner the same day: a factory run on its
+   own does less but must still work. Ranking, epics, refresh scheduling and
+   the overlap hold are industry's. Ready, blocked, plan and planning keep
+   working without industry.
 5. X-7 removes fields from status.json. Either `"api": 2`, or the fields
    stay in the schema and are emitted empty until a later version 2.
    Recommended: `"api": 2`, planned once, with the other removals of
@@ -622,7 +628,9 @@ and reads (after X-1 to X-9) leave labels.tsv and are defined in industry.
    loop, the review loop and `TEHAS_OWNER` flow or production? They exist
    only in tehas. Recommended: review stays in tehas as production;
    planning and improvement, which file and rewrite issues, move to
-   industry. Decided 2026-11-12 as recommended (#961).
+   industry. Decided 2026-11-12 as recommended (#961), then amended by the
+   owner the same day (#1001): planning sessions stay in tehas. The
+   improvement loop still moves.
 7. Dashboard link (X-16): `tehas panel` or bridge `menu`. Recommended
    rule: a host reaches a factory by a verb when the factory must keep the
    state with the host down, and by the bridge for per-person data in the

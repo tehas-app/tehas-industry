@@ -1115,3 +1115,57 @@ fn gate_refuses_the_fleet_commands() {
         assert!(parse(command, &c).is_err(), "{command}");
     }
 }
+
+#[test]
+fn gate_allows_the_start_order_of_a_factory() {
+    let c = chat();
+    let read = parse("factory order acme-web", &c).unwrap();
+    assert_eq!(read, Gated::Order("acme-web".into()));
+    assert_eq!(read.order_args().unwrap(), ["order", "--json"]);
+    let clear = parse("factory order acme-web clear", &c).unwrap();
+    assert_eq!(clear, Gated::OrderClear("acme-web".into()));
+    assert_eq!(clear.order_args().unwrap(), ["order", "clear", "--json"]);
+    let set = parse("factory order acme-web --issues 12,8 --only", &c).unwrap();
+    assert_eq!(
+        set,
+        Gated::OrderSet {
+            name: "acme-web".into(),
+            issues: vec![12, 8],
+        }
+    );
+    // The gate adds --only and its reason itself, and no expiry: the order
+    // lasts until it is replaced or cleared.
+    assert_eq!(
+        set.order_args().unwrap(),
+        [
+            "order",
+            "set",
+            "--issues",
+            "12,8",
+            "--only",
+            "--reason",
+            "industry queue",
+            "--json"
+        ]
+    );
+    assert_eq!(Gated::Api("acme-web".into()).order_args(), None);
+}
+
+#[test]
+fn gate_refuses_an_order_it_does_not_build() {
+    let c = chat();
+    for command in [
+        "factory order other",
+        "factory order other --issues 1 --only",
+        "factory order acme-web --issues 1",
+        "factory order acme-web --issues 1 --only --for 600",
+        "factory order acme-web --issues  --only",
+        "factory order acme-web --issues 1,1 --only",
+        "factory order acme-web --issues 0 --only",
+        "factory order acme-web --issues 1;reboot --only",
+        "factory order acme-web --issues 1 --only --reason x",
+        "factory order acme-web set",
+    ] {
+        assert!(parse(command, &c).is_err(), "{command}");
+    }
+}
