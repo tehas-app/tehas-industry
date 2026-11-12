@@ -1,26 +1,29 @@
-//! What a factory's pull request says in its title: the rule of
-//! tehas-app/tehas#1179. Pure, so the millwright, which writes the prefixes,
-//! and the chat's queue read one rule. The proof that takes `HALT: ` off a
-//! pull request fine to merge is in the millwright's `pulls`.
+//! What a factory's pull request carries as its state: the label of its
+//! linked issue's state, by the same name (tehas-industry#1004). Pure, so the
+//! millwright, which writes the labels, and the chat's queue read one rule.
+//! The `WIP: ` / `HALT: ` title prefixes this replaces only come off.
 
 use std::collections::BTreeSet;
 
-use crate::ticket::label::{NEEDS_PERSON, REFRESHING, RUNNING};
+use crate::ticket::label::{AWAITING_MERGE, NEEDS_PERSON, REFRESHING, RUNNING};
 
-const WIP: &str = "WIP: ";
-const HALT: &str = "HALT: ";
-/// What `HALT: ` was called before; it comes off and is never written.
-const OLD_HALT: &str = "STUCK: ";
+/// The prefixes titles carried before the labels; they come off and are
+/// never written.
+const OLD_PREFIXES: [&str; 3] = ["WIP: ", "HALT: ", "STUCK: "];
 const CYCLE_BRANCH: &str = "feature/issue-";
 
-/// Which prefix a pull request's state asks for.
+/// The labels a pull request's state is said with. Only these are added or
+/// taken off; any other label on it is left.
+pub const STATE_LABELS: [&str; 3] = [RUNNING, NEEDS_PERSON, AWAITING_MERGE];
+
+/// A pull request's state, from its labels and its linked issue's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mark {
     /// A cycle works on it.
     Wip,
     /// No cycle runs, and it needs someone.
     Halt,
-    /// No prefix: ok to merge.
+    /// Neither.
     Clear,
 }
 
@@ -35,21 +38,23 @@ pub fn mark(issue: &BTreeSet<&str>, pull: &BTreeSet<&str>) -> Mark {
     }
 }
 
-/// `title` with the prefix `mark` asks for and no other.
-pub fn titled(title: &str, mark: Mark) -> String {
+/// The one state label the pull request should carry, or None. A refresh
+/// alone shows as `tehas:refreshing`, which is on the pull request already.
+pub fn wanted(issue: &BTreeSet<&str>, pull: &BTreeSet<&str>) -> Option<&'static str> {
+    match mark(issue, pull) {
+        Mark::Wip => issue.contains(RUNNING).then_some(RUNNING),
+        Mark::Halt => Some(NEEDS_PERSON),
+        Mark::Clear => issue.contains(AWAITING_MERGE).then_some(AWAITING_MERGE),
+    }
+}
+
+/// `title` without the old prefixes at its start.
+pub fn bare(title: &str) -> &str {
     let mut bare = title;
-    while let Some(rest) = bare
-        .strip_prefix(WIP)
-        .or_else(|| bare.strip_prefix(HALT))
-        .or_else(|| bare.strip_prefix(OLD_HALT))
-    {
+    while let Some(rest) = OLD_PREFIXES.iter().find_map(|p| bare.strip_prefix(p)) {
         bare = rest;
     }
-    match mark {
-        Mark::Wip => format!("{WIP}{bare}"),
-        Mark::Halt => format!("{HALT}{bare}"),
-        Mark::Clear => bare.to_owned(),
-    }
+    bare
 }
 
 /// The issue a cycle's branch names: `feature/issue-<n>` or
