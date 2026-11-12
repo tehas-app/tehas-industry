@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use factory_api::mcp::{Event, Events};
+use github_client::limit::Notice;
 use mcp::McpError;
 use serde_json::{Value, json};
 
@@ -148,21 +149,40 @@ pub async fn watch(app: Arc<App>, store: Arc<Store>, f: Arc<Watched>, sink: Arc<
 /// `tehas:next` is the one signal of order the factory gets (#822). For a
 /// managed factory, each sync that worked is followed by a pass over GitHub's
 /// own fields; one that fails is logged and leaves the queue as it is, since
-/// the labels are what tehas reads.
+/// the labels are what tehas reads. While GitHub's rate limit holds the App's
+/// requests, the log says so when the hold starts and when it ends, not on
+/// every sync.
 pub async fn keep_queue(app: Arc<App>, store: Arc<Store>, gh: Arc<Gh>, f: Arc<Watched>) {
     let Some(wanted) = app.sync_wanted(&f.name) else {
         return;
     };
+    let mut queue = Notice::default();
+    let mut issue_fields = Notice::default();
     loop {
         match queue_pass(&app, &store, &gh, &f).await {
-            Ok(view) if f.tickets == settings::Tickets::Managed => {
-                if let Err(why) = fields::keep(&gh, &f.repo, &view).await {
-                    eprintln!("industry-workshop: {}: issue fields: {why}", f.name);
+            Ok(view) => {
+                if let Some(said) = queue.worked() {
+                    eprintln!("industry-workshop: {}: queue: {said}", f.name);
+                }
+                if f.tickets == settings::Tickets::Managed {
+                    match fields::keep(&gh, &f.repo, &view).await {
+                        Ok(_) => {
+                            if let Some(said) = issue_fields.worked() {
+                                eprintln!("industry-workshop: {}: issue fields: {said}", f.name);
+                            }
+                        }
+                        Err(why) => {
+                            if let Some(said) = issue_fields.failed(&why) {
+                                eprintln!("industry-workshop: {}: issue fields: {said}", f.name);
+                            }
+                        }
+                    }
                 }
             }
-            Ok(_) => {}
             Err(why) => {
-                eprintln!("industry-workshop: {}: queue paused: {why}", f.name);
+                if let Some(said) = queue.failed(&why) {
+                    eprintln!("industry-workshop: {}: queue paused: {said}", f.name);
+                }
                 app.paused(&f.name, why);
             }
         }
@@ -184,11 +204,16 @@ pub async fn keep_milestones(
     let Some(wanted) = app.milestones_wanted(&setup.factory) else {
         return;
     };
+    let mut notice = Notice::default();
     loop {
         let at = web_kit::now();
         let read = crate::milestones::keep(&*gh, &setup, &store, at).await;
-        if let Err(why) = &read {
-            eprintln!("industry-workshop: {}: milestones: {why}", setup.factory);
+        let said = match &read {
+            Ok(_) => notice.worked().map(str::to_owned),
+            Err(why) => notice.failed(why),
+        };
+        if let Some(said) = said {
+            eprintln!("industry-workshop: {}: milestones: {said}", setup.factory);
         }
         app.milestones_read(&setup.factory, read);
         tokio::select! {
@@ -635,9 +660,10 @@ pub async fn keep_achievements(
     let index = u32::try_from(f.index).unwrap_or(0).min(of - 1);
     let spread = achievements::ACHIEVEMENTS_EVERY.mul_f64(f64::from(index) / f64::from(of));
     tokio::time::sleep(spread).await;
+    let mut notice = Notice::default();
     loop {
         every.tick().await;
-        achievements_pass(&app, &gh, history.as_ref(), &f, &scrub).await;
+        achievements_pass(&app, &gh, history.as_ref(), &f, &scrub, &mut notice).await;
     }
 }
 
@@ -654,12 +680,16 @@ pub async fn keep_achievements(
 /// `history` is the gate to read the history through, or None when the
 /// history reads are off (no `[archive]`): the pass then reads the closed
 /// issues alone and keeps no history, read or failed.
+///
+/// `notice` keeps a hold on GitHub's rate limit to one line when it starts
+/// and one when it ends, across passes.
 pub async fn achievements_pass(
     app: &App,
     gh: &Gh,
     history: Option<&Gate>,
     f: &Watched,
     scrub: &Scrub,
+    notice: &mut Notice,
 ) {
     // The clock once, and the window read with it: the window arithmetic is
     // the achievements module's, not this reader's.
@@ -677,11 +707,16 @@ pub async fn achievements_pass(
     let (closed, history) = tokio::join!(closed, history);
     match closed {
         Ok(issues) => {
+            if let Some(said) = notice.worked() {
+                eprintln!("industry-workshop: {}: closed issues: {said}", f.name);
+            }
             app.closed_read(&f.name, achievements::Closed::read(issues, since), at);
         }
         Err(e) => {
             let why = scrub.clean(&e);
-            eprintln!("industry-workshop: {}: closed issues: {why}", f.name);
+            if let Some(said) = notice.failed(&why) {
+                eprintln!("industry-workshop: {}: closed issues: {said}", f.name);
+            }
             app.closed_failed(&f.name, why, at);
         }
     }
