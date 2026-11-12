@@ -24,7 +24,7 @@ pub const KIT_JS: &str = "/kit.f86f0e8b.js";
 /// `landing.js` as the pages name it.
 pub const LANDING_JS: &str = "/landing.b9ac809d.js";
 /// `milestones.js` as the pages name it.
-pub const MILESTONES_JS: &str = "/milestones.972fc06e.js";
+pub const MILESTONES_JS: &str = "/milestones.51d9350b.js";
 /// `stream.js` as the pages name it.
 pub const STREAM_JS: &str = "/stream.9a99cb3b.js";
 /// `swap.js` as the pages name it.

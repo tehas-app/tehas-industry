@@ -10,7 +10,10 @@ import { Kit } from "./kit.js";
   if (!main) return;
   const factory = main.dataset.factory;
   const origin = main.dataset.origin || "";
+  // In the dashboard's dock: read-only, and links leave the frame.
+  const frame = main.dataset.frame === "1";
   const base = "/factory/" + encodeURIComponent(factory) + "/milestones";
+  const read = frame ? "/factory/" + encodeURIComponent(factory) + "/releases.json" : base + ".json";
   const note = document.getElementById("ms-note");
   let repo = "";
 
@@ -26,6 +29,7 @@ import { Kit } from "./kit.js";
       ? origin + "/host/ticket/" + n
       : "https://github.com/" + repo + "/issues/" + n;
     a.rel = "noopener";
+    if (frame) a.target = "_blank";
     li.append(a, " ", title);
     return li;
   }
@@ -80,7 +84,7 @@ import { Kit } from "./kit.js";
   function mover(view, epic, from, label) {
     const to = open(view).filter((m) => m.number !== from);
     const wrap = el("span", { class: "btns" });
-    if (!to.length) return wrap;
+    if (!to.length || frame) return wrap;
     const pick = /** @type {HTMLSelectElement} */ (el("select", { class: "ms-pick" }));
     pick.setAttribute("aria-label", label + " #" + epic + " to");
     to.forEach((m) => {
@@ -194,7 +198,7 @@ import { Kit } from "./kit.js";
       const box = el("div", { class: "ms-later" });
       box.append(el("h3", { text: m.title }), progress(m));
       if (m.epics.length) box.append(epicList(view, m));
-      if (m.open_issues + m.closed_issues === 0) {
+      if (!frame && m.open_issues + m.closed_issues === 0) {
         const btn = el("button", { class: "btn", text: "Drop it" });
         btn.type = "button";
         btn.addEventListener("click", () => {
@@ -241,7 +245,7 @@ import { Kit } from "./kit.js";
   async function load() {
     let v;
     try {
-      const r = await fetch(base + ".json");
+      const r = await fetch(read);
       v = await r.json();
     } catch (e) {
       return;

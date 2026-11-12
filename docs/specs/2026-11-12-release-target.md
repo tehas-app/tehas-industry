@@ -79,13 +79,20 @@ coming after it.
   item "Releases", beside "New ticket". The dashboard opens it in its dock,
   as it opens any bridge menu item (tehas `host/docs/api.md`, "The host
   bridge").
-- The item opens the Milestones view in its framed form (`?frame=1`). That
-  form allows exactly the factory's dashboard as its frame ancestor, as the
-  ticket page in the wizard's frame does, and nothing else. The unframed
-  view keeps `frame-ancestors 'none'`.
-- Presses in the frame need the same sign-in as the view itself, and the
-  server checks the origin of each press as it does now. Every press that
-  writes asks for a confirmation first, which a framed page cannot skip.
+- The item opens a read-only Releases view, `/factory/<name>/releases` on
+  the landing site. It allows exactly the factory's dashboard as its frame
+  ancestor, and nothing else. The Milestones view keeps
+  `frame-ancestors 'none'`.
+- **Read-only, without a sign-in** (owner's call, 2026-11-12). The landing
+  site's session cookie is not sent in a frame on another site, so presses
+  cannot work in the dock. The Releases view shows the target, and each
+  open milestone's progress and epics. It holds no press, no pending
+  release and no login. It and its
+  `releases.json` stand outside the sign-in gate, so anyone who can see the
+  dashboard sees release names and issue titles. A link opens the full
+  Milestones view in a new tab, where a person signs in and presses.
+- No sign-in set up: no menu item and no Releases view, as nothing names
+  the dashboard's site to allow as the frame ancestor.
 - No change to tehas: the bridge's `menu` field is enough.
 
 ## Not in this

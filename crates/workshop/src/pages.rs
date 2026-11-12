@@ -529,6 +529,9 @@ struct FactoryPage<'a> {
 struct Milestones<'a> {
     name: &'a str,
     origin: &'a str,
+    /// The read-only form the dashboard frames: no presses, and links open
+    /// in a new tab.
+    frame: bool,
 }
 
 /// A managed factory's Milestones view. Its script draws it from
@@ -539,6 +542,17 @@ pub fn milestones(name: &str, origin: Option<&str>) -> String {
     render(&Milestones {
         name,
         origin: origin.unwrap_or(""),
+        frame: false,
+    })
+}
+
+/// The read-only Releases view the factory's dashboard frames in its dock.
+/// Its script draws it from `releases.json`.
+pub fn releases(name: &str, origin: Option<&str>) -> String {
+    render(&Milestones {
+        name,
+        origin: origin.unwrap_or(""),
+        frame: true,
     })
 }
 

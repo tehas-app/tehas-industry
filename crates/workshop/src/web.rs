@@ -421,10 +421,16 @@ pub const TERMINAL_POLL: u64 = 2;
 pub const WIZARD_ITEM: &str = "ticket";
 pub const WIZARD_LABEL: &str = "New ticket";
 
+/// The menu item that opens the read-only Releases view (spec
+/// `docs/specs/2026-11-12-release-target.md`).
+pub const RELEASES_ITEM: &str = "releases";
+pub const RELEASES_LABEL: &str = "Releases";
+
 /// The host bridge's answer for a factory (tehas
 /// `docs/specs/2026-11-08-host-bridge.md`, "The answer"), made at `now`:
 /// `ticketLink` when the factory has ticket pages, and the menu's "New
-/// ticket" when `wizard` is the wizard's page for it, and `tokens` when
+/// ticket" when `wizard` is the wizard's page for it, its "Releases" when
+/// `releases` is the Releases view for it, and `tokens` when
 /// given (`usage::bridge_tokens`), and `chat`, where a terminal signs in and
 /// chats, when `terminal` (`[workshop] terminal_chat`) and the factory has
 /// ticket pages. Without `tokens` nothing in it is private, so anyone may
@@ -434,6 +440,7 @@ pub fn bridge_answer(
     tickets: bool,
     terminal: bool,
     wizard: Option<&str>,
+    releases: Option<&str>,
     tokens: Option<Value>,
     now: i64,
 ) -> Value {
@@ -447,8 +454,15 @@ pub fn bridge_answer(
     if tickets && terminal {
         v["chat"] = json!({"signIn": TERMINAL_SIGN_IN, "ticket": TERMINAL_TICKET});
     }
-    if let Some(url) = wizard {
-        v["menu"] = json!([{"id": WIZARD_ITEM, "label": WIZARD_LABEL, "url": url}]);
+    let menu: Vec<Value> = [
+        (WIZARD_ITEM, WIZARD_LABEL, wizard),
+        (RELEASES_ITEM, RELEASES_LABEL, releases),
+    ]
+    .into_iter()
+    .filter_map(|(id, label, url)| Some(json!({"id": id, "label": label, "url": url?})))
+    .collect();
+    if !menu.is_empty() {
+        v["menu"] = json!(menu);
     }
     if let Some(t) = tokens {
         v["tokens"] = t;
@@ -1071,6 +1085,58 @@ impl App {
         self.milestones.get()?.setups.get(factory)
     }
 
+    /// Where the factory's dashboard frames the Releases view, and that
+    /// dashboard's origin: only for a factory with milestones, under a
+    /// sign-in that names both sites.
+    fn releases_frame(&self, factory: &str) -> Option<(String, String)> {
+        self.milestone_setup(factory)?;
+        let site = self.auth.get()?.oauth.site(false);
+        let dashboard = settings::dashboard_origin(&site, factory)?;
+        Some((format!("{site}/factory/{factory}/releases"), dashboard))
+    }
+
+    fn releases_url(&self, factory: &str) -> Option<String> {
+        self.releases_frame(factory).map(|(url, _)| url)
+    }
+
+    /// The read-only Releases view, framed by the factory's dashboard alone.
+    fn releases_page(&self, name: &str) -> Response<Out> {
+        let Some((_, dashboard)) = self.releases_frame(name) else {
+            return not_found();
+        };
+        let policy = POLICY.replace(
+            "frame-ancestors 'none'",
+            &format!("frame-ancestors {dashboard}"),
+        );
+        if HeaderValue::from_str(&policy).is_err() {
+            return error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the page's policy is not a header",
+            );
+        }
+        page_under(
+            &policy,
+            pages::releases(name, self.factory_origin(name).as_deref()),
+        )
+    }
+
+    /// What the Releases view draws: [`milestones::public`] of the last read.
+    fn releases_json(&self, name: &str) -> Response<Out> {
+        if self.releases_frame(name).is_none() {
+            return not_found();
+        }
+        let Some(m) = self.milestones.get() else {
+            return not_found();
+        };
+        match lock(&m.read).get(name) {
+            Some(Ok(v)) => json_answer(StatusCode::OK, &json!({ "view": milestones::public(v) })),
+            _ => json_answer(
+                StatusCode::OK,
+                &json!({ "error": "GitHub has not been read yet" }),
+            ),
+        }
+    }
+
     /// From now on nothing is served without a GitHub sign-in.
     pub fn sign_in_with(&self, auth: Arc<Auth>) {
         let _ = self.auth.set(auth);
@@ -1266,6 +1332,19 @@ impl App {
                 ["api", _, "messages", _] => method == Method::GET,
                 _ => false,
             }
+        {
+            return None;
+        }
+        // The read-only Releases view is for anyone who can see the
+        // factory's dashboard, which has no sign-in: release names, counts
+        // and issue titles, and no press or login (owner's call, spec
+        // 2026-11-12-release-target.md).
+        if *site == Site::Industry
+            && *method == Method::GET
+            && matches!(
+                parts.as_slice(),
+                ["factory", _, "releases"] | ["factory", _, "releases.json"]
+            )
         {
             return None;
         }
@@ -2011,6 +2090,8 @@ impl App {
                         None => not_found(),
                     },
                     ["factory", name, "milestones.json"] => self.milestones_json(name),
+                    ["factory", name, "releases"] => self.releases_page(name),
+                    ["factory", name, "releases.json"] => self.releases_json(name),
                     ["factory", name, "usage.json"] => self.factory_usage(name),
                     ["factory", name, "live"] => {
                         if !lock(&self.known).factories.contains(*name) {
@@ -2109,7 +2190,14 @@ impl App {
             let terminal = self.auth.get().is_some_and(|a| a.terminals());
             let mut r = json_answer(
                 StatusCode::OK,
-                &bridge_answer(tickets, terminal, wizard.as_deref(), tokens, now()),
+                &bridge_answer(
+                    tickets,
+                    terminal,
+                    wizard.as_deref(),
+                    self.releases_url(f).as_deref(),
+                    tokens,
+                    now(),
+                ),
             );
             r.headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
