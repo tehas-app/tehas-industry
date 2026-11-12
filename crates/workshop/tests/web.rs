@@ -1,8 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::process;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,6 +12,7 @@ use queue::{Epic, Item, Order, Pin, State, Unnamed, View};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
+use workshop::assets::{KIT_JS, MILESTONES_JS};
 use workshop::line::{Kind, Line};
 use workshop::pacer::Input;
 use workshop::store::Store;
@@ -28,24 +26,8 @@ const ELSEWHERE_KEY: &str = "key-of-elsewhere";
 /// A second sender to the same factory.
 const SCRIPT_KEY: &str = "key-of-release-script";
 
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "chat-web-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
+fn dir() -> TestDir {
+    TestDir::new("chat-web")
 }
 
 /// Stands in for the session: keeps what it is handed.
@@ -90,7 +72,7 @@ fn view() -> View {
 }
 
 struct Server {
-    _dir: Dir,
+    _dir: TestDir,
     addr: SocketAddr,
     store: Arc<Store>,
     session: Arc<Double>,
@@ -99,7 +81,7 @@ struct Server {
 
 async fn server() -> Server {
     let d = dir();
-    let store = Arc::new(Store::open(&d.0.join("chat.db")).unwrap());
+    let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(64);
     let session = Arc::new(Double::default());
     let sink: Arc<dyn Sink> = session.clone();
@@ -833,13 +815,13 @@ async fn stream_sends_the_queue() {
 /// The gate's `usage --json` as the golden fixture holds it. Its `by_issue`
 /// gives this factory's #31 1200 tokens in and 300 out, and no other row of
 /// this factory.
-fn usage() -> Value {
+fn usage() -> wire::usage::Answer {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/usage.json");
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
 fn seconds_now() -> i64 {
-    i64::try_from(github_app::now()).unwrap()
+    web_kit::now()
 }
 
 /// The fixture's view, with #31 running and #32 being planned.
@@ -1162,6 +1144,7 @@ async fn queue_cli_fails_closed() {
 
 // --- Sign-in inside a frame (spec 2026-11-06-ticket-wizard.md) ---------------
 
+use testing::TestDir;
 use workshop::auth::{Auth, Oauth, Person, WizardAccess, challenge};
 
 const LANDING: &str = "industry.example.org";
@@ -1173,7 +1156,10 @@ const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 /// cookie.
 async fn signed_server() -> (Server, Arc<Auth>, String) {
     let s = server().await;
-    let gh = Arc::new(workshop::github::Gh::new(1, 2, String::new()));
+    let gh = Arc::new(workshop::github::Gh::new(github_app::App {
+        id: 1,
+        pem: String::new(),
+    }));
     let auth = Arc::new(
         Auth::new(
             Oauth {
@@ -1260,7 +1246,7 @@ async fn the_frame_page_posts_only_to_the_wizard_origin() {
     );
     assert!(page.contains("window.close()"), "{page}");
     assert!(!page.contains("gho_secret"));
-    assert!(auth.frame_take(&code, VERIFIER, now_secs()).is_some());
+    assert!(auth.frame_take(&code, VERIFIER, web_kit::now()).is_some());
 
     // Any other origin is refused before anything else.
     for other in [
@@ -1336,13 +1322,6 @@ async fn the_frame_page_is_only_on_the_landing_site() {
     let path = frame_path(WIZARD, &challenge(VERIFIER));
     let resp = s.send("GET", &path, CHAT, None, None).await;
     assert_ne!(resp.status(), 200);
-}
-
-fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64
 }
 
 /// A frame session for janit, the way the wizard gets one.
@@ -1467,7 +1446,10 @@ async fn a_landing_sign_out_ends_the_frame_session() {
 #[tokio::test]
 async fn without_a_wizard_there_is_no_frame_page_and_no_wizard_route() {
     let s = server().await;
-    let gh = Arc::new(workshop::github::Gh::new(1, 2, String::new()));
+    let gh = Arc::new(workshop::github::Gh::new(github_app::App {
+        id: 1,
+        pem: String::new(),
+    }));
     let auth = Arc::new(Auth::new(
         Oauth {
             client_id: "Iv1.abc".into(),
@@ -1479,7 +1461,10 @@ async fn without_a_wizard_there_is_no_frame_page_and_no_wizard_route() {
     ));
     s.app.sign_in_with(Arc::clone(&auth));
     let id = auth
-        .session_for(Person::new("janit".into(), "gho_secret".into()), now_secs())
+        .session_for(
+            Person::new("janit".into(), "gho_secret".into()),
+            web_kit::now(),
+        )
         .unwrap();
     let cookie = format!("industry_session={id}");
     let path = frame_path(WIZARD, &challenge(VERIFIER));
@@ -1596,11 +1581,22 @@ async fn the_milestones_view_is_served_for_a_managed_factory() {
         .industry("GET", "/factory/acme-web/milestones", None)
         .await;
     assert_eq!(status, 200);
-    assert!(page.contains("/milestones.js"), "{page}");
+    assert!(page.contains(MILESTONES_JS), "{page}");
+    let kit = page
+        .find(&format!("<link rel=\"modulepreload\" href=\"{KIT_JS}\">"))
+        .expect("the shared helpers");
+    assert!(
+        kit < page
+            .find(&format!("<script type=\"module\" src=\"{MILESTONES_JS}\">"))
+            .unwrap(),
+        "{page}"
+    );
     // Without a sign-in it knows no factory site, so issues link to GitHub.
     assert!(page.contains("data-origin=\"\""), "{page}");
-    let (status, _) = s.industry("GET", "/milestones.js", None).await;
-    assert_eq!(status, 200);
+    for script in [MILESTONES_JS, KIT_JS] {
+        let (status, _) = s.industry("GET", script, None).await;
+        assert_eq!(status, 200, "{script}");
+    }
     for other in [
         "/factory/other/milestones",
         "/factory/other/milestones.json",
@@ -1836,7 +1832,10 @@ async fn the_message_route_stands_outside_the_sign_in_and_nothing_else_does() {
             web: "https://github.com".into(),
             origin: "http://industry.example.org".into(),
         },
-        Arc::new(Gh::new(1, 1, String::new())),
+        Arc::new(Gh::new(github_app::App {
+            id: 1,
+            pem: String::new(),
+        })),
     )));
     let (status, body) = s.message(Some(KEY), None, "hold #12").await;
     assert_eq!(status, 202);
@@ -1936,7 +1935,10 @@ async fn a_raw_path_that_climbs_or_hides_a_slash_is_400_before_any_route() {
 #[tokio::test]
 async fn serves_needs_the_wizard_s_key_and_names_what_is_served() {
     let s = server().await;
-    let gh = Arc::new(workshop::github::Gh::new(1, 2, String::new()));
+    let gh = Arc::new(workshop::github::Gh::new(github_app::App {
+        id: 1,
+        pem: String::new(),
+    }));
     let auth = Arc::new(Auth::new(
         Oauth {
             client_id: "Iv1.abc".into(),
@@ -1984,8 +1986,9 @@ const MATE_TOKEN: &str = "gho_mate";
 /// The labels of each issue, which both GitHub fakes below read.
 type Labels = Arc<Mutex<BTreeMap<u64, Vec<String>>>>;
 
-/// GitHub as the ticket page reads an issue.
-struct FramedIssues(Labels);
+/// GitHub as the ticket page reads an issue, each read taking the time
+/// given.
+struct FramedIssues(Labels, Duration);
 
 fn graph_issue(n: u64, labels: &[String]) -> Value {
     json!({
@@ -2010,7 +2013,11 @@ impl workshop::ticket_chat::Issues for FramedIssues {
         n: u64,
     ) -> workshop::ticket_chat::Fut<'a, Option<Value>> {
         let got = self.0.lock().unwrap().get(&n).map(|l| graph_issue(n, l));
-        Box::pin(async move { Ok(got) })
+        let slow = self.1;
+        Box::pin(async move {
+            tokio::time::sleep(slow).await;
+            Ok(got)
+        })
     }
 
     fn write<'a>(
@@ -2029,7 +2036,10 @@ impl workshop::ticket_chat::Issues for FramedIssues {
 /// with its method, path and authorization.
 type Rest = Arc<Mutex<Vec<(String, String, String)>>>;
 
-async fn rest_github(labels: Labels) -> (String, Rest) {
+/// The fake behind `Rest`, each answer taking `slow`. `late` holds labels
+/// only the REST API shows: what GitHub says to a press that the App's read
+/// the page made does not hold yet.
+async fn rest_github(labels: Labels, late: Labels, slow: Duration) -> (String, Rest) {
     let calls: Rest = Arc::default();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -2037,11 +2047,13 @@ async fn rest_github(labels: Labels) -> (String, Rest) {
     tokio::spawn(async move {
         loop {
             let (stream, _) = listener.accept().await.unwrap();
-            let (labels, kept) = (Arc::clone(&labels), Arc::clone(&kept));
+            let (labels, late, kept) = (Arc::clone(&labels), Arc::clone(&late), Arc::clone(&kept));
             tokio::spawn(async move {
                 let service = hyper::service::service_fn(move |req: Request<Incoming>| {
-                    let (labels, kept) = (Arc::clone(&labels), Arc::clone(&kept));
+                    let (labels, late, kept) =
+                        (Arc::clone(&labels), Arc::clone(&late), Arc::clone(&kept));
                     async move {
+                        tokio::time::sleep(slow).await;
                         let method = req.method().to_string();
                         let path = req.uri().path().to_owned();
                         let auth = req
@@ -2059,8 +2071,11 @@ async fn rest_github(labels: Labels) -> (String, Rest) {
                             .strip_prefix("/issues/")
                             .and_then(|r| r.split('/').next())
                             .and_then(|n| n.parse::<u64>().ok());
-                        let issue =
-                            n.and_then(|n| labels.lock().unwrap().get(&n).cloned().map(|l| (n, l)));
+                        let issue = n.and_then(|n| {
+                            let mut l = labels.lock().unwrap().get(&n).cloned()?;
+                            l.extend(late.lock().unwrap().get(&n).cloned().unwrap_or_default());
+                            Some((n, l))
+                        });
                         let (status, v) = match (method.as_str(), rest, issue) {
                             _ if auth != format!("Bearer {FRAME_TOKEN}")
                                 && auth != format!("Bearer {MATE_TOKEN}") =>
@@ -2150,6 +2165,8 @@ struct Framed {
     /// The teammate's landing cookie.
     mate: String,
     labels: Labels,
+    /// Labels only a press's own read sees.
+    late: Labels,
     rest: Rest,
 }
 
@@ -2157,6 +2174,12 @@ struct Framed {
 /// `FACTORY` when `wizard_on`. Issues #398 to #401 are open; #399 is being
 /// planned, #400 worked on and #401 refreshed.
 async fn framed(wizard_on: bool) -> Framed {
+    framed_slow(wizard_on, Duration::ZERO, Duration::ZERO).await
+}
+
+/// `framed`, with each GraphQL read of an issue taking `issue` and each
+/// REST answer, of the person's permission reads, taking `rest`.
+async fn framed_slow(wizard_on: bool, issue: Duration, rest: Duration) -> Framed {
     let s = server().await;
     let labels: Labels = Arc::new(Mutex::new(BTreeMap::from([
         (398, Vec::new()),
@@ -2173,8 +2196,15 @@ async fn framed(wizard_on: bool) -> Framed {
             vec!["tehas:ready".to_owned(), "tehas:refreshing".to_owned()],
         ),
     ])));
-    let (url, rest) = rest_github(Arc::clone(&labels)).await;
-    let gh = Arc::new(workshop::github::Gh::new(1, 2, String::new()).with_api(&url));
+    let late: Labels = Arc::default();
+    let (url, calls) = rest_github(Arc::clone(&labels), Arc::clone(&late), rest).await;
+    let gh = Arc::new(
+        workshop::github::Gh::new(github_app::App {
+            id: 1,
+            pem: String::new(),
+        })
+        .with_api(&url),
+    );
     let auth = Arc::new(Auth::new(
         Oauth {
             client_id: "Iv1.abc".into(),
@@ -2204,7 +2234,7 @@ async fn framed(wizard_on: bool) -> Framed {
             tickets: settings::Tickets::Managed,
             markers: ["janit".to_owned()].into(),
         }],
-        Arc::new(FramedIssues(Arc::clone(&labels))),
+        Arc::new(FramedIssues(Arc::clone(&labels), issue)),
     );
     s.app.keep_assistant(
         Arc::new(Proposer),
@@ -2218,21 +2248,22 @@ async fn framed(wizard_on: bool) -> Framed {
     let mate = auth
         .session_for(
             Person::new("teammate".into(), MATE_TOKEN.into()),
-            now_secs(),
+            web_kit::now(),
         )
         .unwrap();
-    let id = auth.session_for(janit(), now_secs()).unwrap();
+    let id = auth.session_for(janit(), web_kit::now()).unwrap();
     let code = auth
-        .frame_code(&janit(), &challenge(VERIFIER), now_secs())
+        .frame_code(&janit(), &challenge(VERIFIER), web_kit::now())
         .unwrap();
-    let session = auth.frame_take(&code, VERIFIER, now_secs()).unwrap();
+    let session = auth.frame_take(&code, VERIFIER, web_kit::now()).unwrap();
     Framed {
         s,
         cookie: format!("industry_session={id}"),
         session,
         mate: format!("industry_session={mate}"),
         labels,
-        rest,
+        late,
+        rest: calls,
     }
 }
 
@@ -2465,13 +2496,74 @@ async fn the_framed_ticket_page_refuses_a_cookie_alone() {
         body: resp.into_body(),
         buf: String::new(),
     };
-    assert_eq!(stream.next_named("ticket").await["issue"], 398);
+    assert!(
+        stream
+            .next_named("chat")
+            .await
+            .as_str()
+            .unwrap()
+            .contains("Your chat about #398")
+    );
     // Outside the frame form the header is nothing and the cookie is all.
     let (status, _) = f.ask("GET", &api, &f.header(), None).await;
     assert_eq!(status, 401);
     let (status, got) = f.ask("GET", &api, &cookie, None).await;
     assert_eq!(status, 200, "{got}");
     assert!(f.writes().is_empty());
+}
+
+/// The factory as the gate reads it for the progress line, each read taking
+/// the time given: nothing running, and no history.
+struct SlowFloor(Duration);
+
+impl workshop::watch::Floor for SlowFloor {
+    fn status<'a>(&'a self, _: &'a str) -> workshop::ticket_chat::Fut<'a, factory_api::Status> {
+        let slow = self.0;
+        Box::pin(async move {
+            tokio::time::sleep(slow).await;
+            let at = chrono::DateTime::from_timestamp(web_kit::now(), 0)
+                .unwrap()
+                .to_rfc3339();
+            factory_api::Status::parse(
+                &json!({
+                    "api": 1, "time": at, "age": 1, "stale": false, "state": "pass",
+                    "reasons": [], "paused": {"local": false, "label": false},
+                    "limit": {"state": "none"}, "running": [], "planning": [],
+                })
+                .to_string(),
+            )
+            .map_err(|e| e.to_string())
+        })
+    }
+
+    fn history<'a>(
+        &'a self,
+        _: &'a str,
+        _: u64,
+    ) -> workshop::ticket_chat::Fut<'a, factory_api::History> {
+        let slow = self.0;
+        Box::pin(async move {
+            tokio::time::sleep(slow).await;
+            factory_api::History::parse(&json!({"api": 1, "cycles": []}).to_string())
+                .map_err(|e| e.to_string())
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_cold_open_waits_for_its_slowest_read_not_their_sum() {
+    const SLOW: Duration = Duration::from_millis(800);
+    // The issue's GraphQL read, the factory's status and history, and the
+    // person's permission read, one REST answer, each take about SLOW.
+    let f = framed_slow(true, SLOW, SLOW).await;
+    f.s.app.keep_floor(Arc::new(SlowFloor(SLOW)));
+    let start = tokio::time::Instant::now();
+    let v = f.view(398).await;
+    let took = start.elapsed();
+    assert_eq!(v["walk"]["may_withdraw"], true, "{v}");
+    assert!(took >= SLOW, "{took:?}");
+    // One after another they would take at least twice SLOW.
+    assert!(took < SLOW * 2, "a cold open took {took:?}");
 }
 
 #[tokio::test]
@@ -2498,8 +2590,8 @@ async fn withdraw_is_not_offered_while_a_turn_runs() {
         assert_eq!(status, 409, "#{n}: {got}");
     }
     assert!(f.writes().is_empty(), "{:?}", f.writes());
-    // What GitHub says is read again for each view: a turn that starts after
-    // the page opened hides them too.
+    // A press reads GitHub again: a turn that starts after the page opened
+    // refuses it too.
     f.labels
         .lock()
         .unwrap()
@@ -2514,6 +2606,88 @@ async fn withdraw_is_not_offered_while_a_turn_runs() {
         .await;
     assert_eq!(status, 409, "{got}");
     assert!(f.writes().is_empty());
+}
+
+#[tokio::test]
+async fn a_queue_change_reads_nothing_with_the_persons_token() {
+    let f = framed(true).await;
+    let resp = f
+        .chat(
+            "GET",
+            &format!("/api/{FACTORY}/ticket/398/events?frame=1"),
+            &f.header(),
+            None,
+        )
+        .await;
+    assert_eq!(resp.status(), 200);
+    let mut stream = Stream {
+        body: resp.into_body(),
+        buf: String::new(),
+    };
+    let chat = stream.next_named("chat").await;
+    let chat = chat.as_str().unwrap();
+    assert!(chat.contains("data-open=\"withdraw\""), "{chat}");
+    // Each queue change builds the view again. Nothing in it changed, so
+    // nothing is sent; a message after them comes as the next view, once the
+    // stream has built it for each change before.
+    for i in 0..3 {
+        f.s.app.paused(FACTORY, format!("pause {i}"));
+    }
+    let (status, got) = f
+        .ask(
+            "POST",
+            &format!("/api/{FACTORY}/ticket/398/say?frame=1"),
+            &f.header(),
+            Some(json!({"text": "after the pauses"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{got}");
+    let chat = stream.next_named("chat").await;
+    let chat = chat.as_str().unwrap();
+    assert!(chat.contains("after the pauses"), "{chat}");
+    assert!(chat.contains("data-open=\"withdraw\""), "{chat}");
+    // What the person may do with the repository is read once and kept; the
+    // issue is never read with their token for the page.
+    let calls = f.rest.lock().unwrap().clone();
+    let repo = format!("/repos/{REPO}");
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(
+        (calls[0].0.as_str(), calls[0].1.as_str()),
+        ("GET", repo.as_str())
+    );
+}
+
+#[tokio::test]
+async fn a_press_reads_the_issue_again_before_it_acts() {
+    let f = framed(true).await;
+    // GitHub has a planning turn the page's read does not hold yet: the page
+    // still offers Withdraw, and the press, which reads with the person's
+    // token, is refused and writes nothing.
+    f.late
+        .lock()
+        .unwrap()
+        .insert(398, vec!["tehas:planning".into()]);
+    let v = f.view(398).await;
+    assert_eq!(v["walk"]["may_withdraw"], true, "{v}");
+    let (status, got) = f
+        .ask(
+            "POST",
+            &format!("/api/{FACTORY}/ticket/398/withdraw?frame=1"),
+            &f.header(),
+            Some(json!({"reason": "not needed"})),
+        )
+        .await;
+    assert_eq!(status, 409, "{got}");
+    assert!(f.writes().is_empty(), "{:?}", f.writes());
+    let read = format!("/repos/{REPO}/issues/398");
+    assert!(
+        f.rest
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(m, p, a)| m == "GET" && *p == read && *a == format!("Bearer {FRAME_TOKEN}")),
+        "the press read the issue as the person"
+    );
 }
 
 impl Framed {
@@ -2737,7 +2911,15 @@ async fn a_landing_sign_out_ends_the_framed_stream() {
         body: resp.into_body(),
         buf: String::new(),
     };
-    assert_eq!(stream.next_named("ticket").await["issue"], 398);
+    // The logbook is the last part of a view.
+    assert!(
+        stream
+            .next_named("logbook")
+            .await
+            .as_str()
+            .unwrap()
+            .contains("data-part=\"logbook\"")
+    );
     let (status, _, _) = raw(
         &f.s,
         "POST",

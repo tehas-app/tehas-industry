@@ -24,6 +24,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, TimeDelta, Utc};
+use factory_api::HISTORY;
 use serde_json::{Value, json};
 
 use crate::archive::{self, Cursor};
@@ -44,11 +45,9 @@ const LINES_CURSOR: &str = "lines.cursor";
 /// commands do not exclude each other and never need to.
 const LOCK: &str = "history.lock";
 
-/// The feature a factory must name before this reads its history: the word
-/// tehas prints in its `api --json` features. A factory must name it to be
-/// read at all, which is what tells a factory without the command from one
-/// whose history did not answer.
-const HISTORY: &str = "history";
+// A factory must name [`HISTORY`] to be read at all, which is what tells a
+// factory without the command from one whose history did not answer.
+
 /// tehas's own words for a command its release was not built with: the words
 /// [`factory_api::Error::Missing`] prints before the feature's own name, so
 /// the phrase the gate matches is the phrase the crate that owns the contract
@@ -128,25 +127,9 @@ impl Read {
 /// `next` as the answer gave it: a cursor, or None when it named none, and an
 /// error when it named something that is not one — that would be asked for as
 /// the start of the next read.
-fn next_of(answer: &Value) -> Result<Option<Cursor>, String> {
-    match &answer["next"] {
-        Value::Null => Ok(None),
-        Value::String(text) => Cursor::parse(text)
-            .map(Some)
-            .map_err(|e| format!("next {e}")),
-        other => Err(format!("next {other} is not a cursor")),
-    }
-}
-
-/// The answer's lines under `cycles`, oldest first, the key `industry-mcp
-/// history` prints the factory's own sessions under. No such key printed
-/// nothing to keep, which is what a factory with no finished cycle answers.
-fn lines_of(answer: &Value) -> Result<Vec<Value>, String> {
-    match &answer["cycles"] {
-        Value::Array(lines) => Ok(lines.clone()),
-        Value::Null => Ok(Vec::new()),
-        other => Err(format!("cycles {other} is not a list")),
-    }
+fn next_of(next: Option<&str>) -> Result<Option<Cursor>, String> {
+    next.map(|text| Cursor::parse(text).map_err(|e| format!("next {e}")))
+        .transpose()
 }
 
 /// The features a `tehas api --json` named, or why the command did not give
@@ -257,18 +240,23 @@ pub fn answer_of(out: &crate::backend::Output) -> Read {
     if !matches!(out.status, Some(0 | 1)) {
         return refused(out, trimmed);
     }
-    let Ok(answer) = serde_json::from_str::<Value>(trimmed) else {
-        return refused(out, trimmed);
-    };
-    if answer.get("api").and_then(Value::as_u64) != Some(factory_api::API) {
+    // An object at another version, or none, is what tehas said instead of
+    // an answer. One at this version whose fields do not read is no answer.
+    // The lines are kept as tehas printed them, under `cycles`, the key
+    // `industry-mcp history` prints the factory's own sessions under too; a
+    // factory with no finished cycle may leave the list out.
+    if !factory_api::speaks_v1(trimmed) {
         return refused(out, trimmed);
     }
-    let next = match next_of(&answer) {
-        Ok(next) => next,
-        Err(e) => return Read::NoAnswer(e),
+    let answer = match factory_api::HistoryLines::parse(trimmed) {
+        Ok(answer) => answer,
+        Err(e) => return Read::NoAnswer(e.to_string()),
     };
-    match lines_of(&answer) {
-        Ok(lines) => Read::Lines { lines, next },
+    match next_of(answer.next.as_deref()) {
+        Ok(next) => Read::Lines {
+            lines: answer.cycles,
+            next,
+        },
         Err(e) => Read::NoAnswer(e),
     }
 }
@@ -357,13 +345,7 @@ fn write_cursor(dir: &Path, project: &str, cursor: &Cursor) -> Result<(), Unread
 fn within_window(lines: &[Value], cutoff: DateTime<Utc>) -> Vec<Value> {
     lines
         .iter()
-        .filter(|line| match line["ended"].as_str() {
-            Some(text) => match DateTime::parse_from_rfc3339(text) {
-                Ok(ended) => ended >= cutoff,
-                Err(_) => true,
-            },
-            None => true,
-        })
+        .filter(|line| factory_api::line_ended(line).is_none_or(|ended| ended >= cutoff))
         .cloned()
         .collect()
 }
@@ -425,58 +407,17 @@ fn read_lines(path: &Path) -> Result<(Vec<Value>, usize), Unreadable> {
 }
 
 /// Rewrite `path` with exactly `lines`, atomically: a reader of the file sees
-/// the old window or the new one. It is a trim, not a durability point — the
-/// rename is the atomic step, and the lines were flushed by [`append`] — so it
-/// stages the file and renames it without a flush of its own. Its failure is
-/// the caller's to answer, and the caller leaves the cursor where it was when
-/// this goes wrong, so the lines are read again rather than lost.
+/// the old window or the new one. Its failure is the caller's to answer, and
+/// the caller leaves the cursor where it was when this goes wrong, so the
+/// lines are read again rather than lost.
 fn rewrite(path: &Path, lines: &[Value]) -> Result<(), Unreadable> {
-    // Staged beside the file, under a name no other read of this project is
-    // using, made new rather than truncated so a name planted by another hand
-    // is met with an error and not with its contents replaced.
-    let tmp = path.with_file_name(format!(".{}.tmp.{}", file_name(path), std::process::id()));
-    let written = (|| -> io::Result<()> {
-        let mut file = open_new(&tmp)?;
-        for line in lines {
-            serde_json::to_writer(&mut file, line)?;
-            file.write_all(b"\n")?;
-        }
-        file.flush()?;
-        drop(file);
-        match std::fs::rename(&tmp, path) {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                let _ = std::fs::remove_file(&tmp);
-                Err(e)
-            }
-        }
-    })();
-    written.map_err(|e| Unreadable(format!("{}: {e}", path.display())))
-}
-
-/// Open `path` for writing, new only: a name that is already there — a
-/// leftover of this process from a run that died before its rename, or a file
-/// another hand put there — is met with an error, so this never truncates or
-/// follows a file it did not make. A leftover of *this* pid is stale by
-/// definition (no second read of the project holds its lock beside this one)
-/// and is removed once, then made again; any other answer is the caller's to
-/// report.
-fn open_new(path: &Path) -> io::Result<File> {
-    let open = || {
-        OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(path)
-    };
-    match open() {
-        Ok(file) => Ok(file),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            std::fs::remove_file(path)?;
-            open()
-        }
-        Err(e) => Err(e),
+    let mut text = Vec::new();
+    for line in lines {
+        serde_json::to_writer(&mut text, line).expect("a JSON value is JSON");
+        text.push(b'\n');
     }
+    settings::write_atomic(path, &text, 0o600)
+        .map_err(|e| Unreadable(format!("{}: {e}", path.display())))
 }
 
 /// The directory a file's lines live in, for the sync that makes an append
@@ -490,13 +431,6 @@ fn dir_of(path: &Path) -> PathBuf {
 /// sync is answered as any other failure of the write is.
 fn sync(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
-}
-
-/// The last part of `path`, for the name of a file staged beside it.
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "history".to_owned())
 }
 
 /// What the gate prints for a factory whose history it could not read: the

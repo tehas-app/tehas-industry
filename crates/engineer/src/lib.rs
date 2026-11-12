@@ -1,9 +1,8 @@
 //! `industry-engineer`, the industrial engineer (spec
 //! `docs/specs/2026-11-09-cycle-scoring.md`). Its first job is cycle
-//! scoring. This crate holds the part that needs no model: per factory, the
-//! pull requests merged since a cursor, matched to the cycle that opened
-//! each through the factory API, and kept in its own store as the queue the
-//! scoring reads. A pull request with no cycle it can find is recorded as
+//! scoring: per factory, the pull requests merged since a cursor, matched to
+//! the cycle that opened each through the factory API, and kept in its own
+//! store as the queue the scoring reads. A pull request with no cycle it can find is recorded as
 //! `unscored` with the reason, never guessed.
 //!
 //! [`decide`] is the decision of what to score: pure, with its own tests
@@ -14,16 +13,19 @@
 //! the scores and the counts `industry status` shows.
 //!
 //! [`tally`] parses the two models' answers and keeps the tally, pure.
-//! [`score`] asks the models through [`gateway::Model`], so its tests use
-//! fakes, and writes the scores to the store. Nothing calls it yet: the
-//! scoring model is offline, and the service scores once it is back.
+//! [`score`] asks the models through [`model_client::Prompt`], so its tests use
+//! fakes, and writes the scores to the store. [`record`] cuts what is read of
+//! a cycle into the parts the models read, pure. [`scoring`] is the pass that
+//! reads each queued cycle through the factory API and GitHub, behind traits,
+//! and scores it against the shipped rubrics under the day's token limit.
 
 pub mod config;
 pub mod decide;
 pub mod finder;
-pub mod gateway;
+pub mod record;
 pub mod report;
 pub mod score;
+pub mod scoring;
 pub mod store;
 pub mod tally;
 

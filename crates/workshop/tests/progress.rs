@@ -54,6 +54,7 @@ fn line(kind: CycleKind, started: i64, ended: i64) -> Cycle {
         issue: 398,
         started: Some(at(started)),
         ended: Some(at(ended)),
+        status: None,
         outcome: None,
         pr: None,
         step: None,
@@ -61,7 +62,11 @@ fn line(kind: CycleKind, started: i64, ended: i64) -> Cycle {
         step_total: None,
         round: None,
         turn: None,
+        cap: None,
         parked: None,
+        park_reason: None,
+        failure_kind: None,
+        provider: None,
     }
 }
 

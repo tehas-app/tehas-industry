@@ -1,38 +1,15 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::process;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::path::Path;
 
 use queue::ticket::{Hold, Source, Ticket};
 use queue::{Order, Pin};
+use testing::TestDir;
 use workshop::line::{Kind, Line};
 use workshop::shift::{ShiftEnd, Why};
 use workshop::store::{HistoryRow, Store};
 
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-impl Dir {
-    fn db(&self) -> PathBuf {
-        self.0.join("chat.db")
-    }
-}
-
-fn dir() -> Dir {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "chat-store-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
+fn dir() -> TestDir {
+    TestDir::new("chat-store")
 }
 
 fn line(kind: Kind, text: &str, at: i64) -> Line {
@@ -61,14 +38,14 @@ fn lines_survive_reopen() {
         from: None,
     };
     let (a, b) = {
-        let s = open(&d.db());
+        let s = open(&d.join("chat.db"));
         (
             s.append("acme", &first).unwrap(),
             s.append("acme", &second).unwrap(),
         )
     };
     assert!(b > a);
-    let s = open(&d.db());
+    let s = open(&d.join("chat.db"));
     assert_eq!(
         s.since("acme", 0, 10).unwrap(),
         vec![(a, first), (b, second)]
@@ -78,7 +55,7 @@ fn lines_survive_reopen() {
 #[test]
 fn since_pages_in_order() {
     let d = dir();
-    let s = open(&d.db());
+    let s = open(&d.join("chat.db"));
     let seqs: Vec<i64> = (0..5)
         .map(|i| {
             s.append("acme", &line(Kind::Millwright, &format!("line {i}"), i))
@@ -102,7 +79,7 @@ fn since_pages_in_order() {
 #[test]
 fn factories_are_separate() {
     let d = dir();
-    let s = open(&d.db());
+    let s = open(&d.join("chat.db"));
     s.append("acme", &line(Kind::Note, "acme restarted", 1))
         .unwrap();
     s.append("acme-web", &line(Kind::Note, "acme-web restarted", 2))
@@ -136,7 +113,7 @@ fn order_round_trips() {
         loose: vec![9, 6, 2],
     };
     {
-        let s = open(&d.db());
+        let s = open(&d.join("chat.db"));
         s.set_order("acme", &o).unwrap();
         let later = Order {
             priority: vec![],
@@ -147,7 +124,7 @@ fn order_round_trips() {
         s.set_cursor("acme", "7").unwrap();
         s.set_cursor("acme", "8").unwrap();
     }
-    let s = open(&d.db());
+    let s = open(&d.join("chat.db"));
     assert_eq!(s.order("acme").unwrap(), o);
     assert_eq!(s.cursor("acme").unwrap().as_deref(), Some("8"));
 }
@@ -155,7 +132,7 @@ fn order_round_trips() {
 #[test]
 fn empty_order_when_none() {
     let d = dir();
-    let s = open(&d.db());
+    let s = open(&d.join("chat.db"));
     assert_eq!(
         s.order("acme").unwrap(),
         Order {
@@ -170,7 +147,7 @@ fn empty_order_when_none() {
 #[test]
 fn a_store_that_cannot_open_says_where() {
     let d = dir();
-    let missing = d.0.join("no-such-dir").join("chat.db");
+    let missing = d.path().join("no-such-dir").join("chat.db");
     let e = Store::open(&missing).err().unwrap();
     assert!(e.contains("chat.db"), "{e}");
 }
@@ -178,21 +155,21 @@ fn a_store_that_cannot_open_says_where() {
 #[test]
 fn an_order_that_does_not_read_is_an_error() {
     let d = dir();
-    open(&d.db());
-    let db = rusqlite::Connection::open(d.db()).unwrap();
+    open(&d.join("chat.db"));
+    let db = rusqlite::Connection::open(d.join("chat.db")).unwrap();
     db.execute(
         "INSERT INTO kv (factory, key, value) VALUES ('acme', 'order', 'not json')",
         [],
     )
     .unwrap();
-    let e = open(&d.db()).order("acme").err().unwrap();
+    let e = open(&d.join("chat.db")).order("acme").err().unwrap();
     assert!(e.contains("acme"), "{e}");
 }
 
 #[test]
 fn recent_is_the_last_lines_oldest_first() {
     let d = dir();
-    let s = open(&d.db());
+    let s = open(&d.join("chat.db"));
     for i in 0..5 {
         s.append("acme-web", &line(Kind::Note, &format!("web {i}"), i))
             .unwrap();
@@ -218,7 +195,7 @@ fn store_is_shared_between_threads() {
 #[test]
 fn waits_for_admin_after_a_question_until_a_reply() {
     let d = dir();
-    let s = open(&d.db());
+    let s = open(&d.join("chat.db"));
     assert!(!s.waits_for_admin("acme").unwrap());
     s.append("acme", &line(Kind::Admin, "hello", 1)).unwrap();
     s.append("acme", &line(Kind::Question, "Can you approve #7?", 2))
@@ -239,7 +216,7 @@ fn waits_for_admin_after_a_question_until_a_reply() {
 #[test]
 fn last_seq_is_the_factory_s_own() {
     let d = dir();
-    let s = open(&d.db());
+    let s = open(&d.join("chat.db"));
     assert_eq!(s.last_seq("acme").unwrap(), 0);
     let a = s.append("acme", &line(Kind::Admin, "one", 1)).unwrap();
     s.append("other", &line(Kind::Admin, "two", 2)).unwrap();
@@ -249,7 +226,7 @@ fn last_seq_is_the_factory_s_own() {
 #[test]
 fn before_last_is_where_the_last_lines_start() {
     let d = dir();
-    let s = open(&d.db());
+    let s = open(&d.join("chat.db"));
     assert_eq!(s.before_last("acme", 3).unwrap(), 0);
     let seqs: Vec<i64> = (0..5)
         .map(|i| {
@@ -272,7 +249,7 @@ fn before_last_is_where_the_last_lines_start() {
 #[test]
 fn a_shift_keeps_its_commit_its_end_and_what_it_read() {
     let d = dir();
-    let store = Store::open(&d.db()).unwrap();
+    let store = Store::open(&d.join("chat.db")).unwrap();
     let first = store
         .open_shift("alpha", 100, Some("abc"), &BTreeMap::new())
         .unwrap();
@@ -302,7 +279,7 @@ fn a_shift_keeps_its_commit_its_end_and_what_it_read() {
         first_tools: Vec::new(),
     };
     store.close_shift(first, &end, 2500).unwrap();
-    let db = rusqlite::Connection::open(d.db()).unwrap();
+    let db = rusqlite::Connection::open(d.join("chat.db")).unwrap();
     let row: (i64, String, i64, i64, String) = db
         .query_row(
             "SELECT ended, why, minutes, peak, skills FROM shifts WHERE id = ?1",
@@ -325,7 +302,7 @@ fn a_shift_keeps_its_commit_its_end_and_what_it_read() {
 #[test]
 fn a_shift_keeps_the_commit_of_each_skills_repository() {
     let d = dir();
-    let store = Store::open(&d.db()).unwrap();
+    let store = Store::open(&d.join("chat.db")).unwrap();
     let repos = BTreeMap::from([
         (
             "acme/skills".to_owned(),
@@ -347,7 +324,7 @@ fn a_shift_keeps_the_commit_of_each_skills_repository() {
 #[test]
 fn a_store_from_before_skills_repositories_opens_and_records_them() {
     let d = dir();
-    let old = rusqlite::Connection::open(d.db()).unwrap();
+    let old = rusqlite::Connection::open(d.join("chat.db")).unwrap();
     old.execute_batch(
         "CREATE TABLE shifts (id INTEGER PRIMARY KEY AUTOINCREMENT, factory TEXT NOT NULL,
              started INTEGER NOT NULL, ended INTEGER, why TEXT, minutes INTEGER, peak INTEGER,
@@ -356,7 +333,7 @@ fn a_store_from_before_skills_repositories_opens_and_records_them() {
     )
     .unwrap();
     drop(old);
-    let store = Store::open(&d.db()).unwrap();
+    let store = Store::open(&d.join("chat.db")).unwrap();
     let repos = BTreeMap::from([(
         "acme/skills".to_owned(),
         "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b".to_owned(),
@@ -369,7 +346,7 @@ fn a_store_from_before_skills_repositories_opens_and_records_them() {
 #[test]
 fn a_store_from_before_shifts_keeps_its_lines() {
     let d = dir();
-    let old = rusqlite::Connection::open(d.db()).unwrap();
+    let old = rusqlite::Connection::open(d.join("chat.db")).unwrap();
     old.execute_batch(
         "CREATE TABLE lines (seq INTEGER PRIMARY KEY AUTOINCREMENT, factory TEXT NOT NULL,
              line TEXT NOT NULL);
@@ -377,9 +354,9 @@ fn a_store_from_before_shifts_keeps_its_lines() {
     )
     .unwrap();
     drop(old);
-    let store = Store::open(&d.db()).unwrap();
+    let store = Store::open(&d.join("chat.db")).unwrap();
     assert!(store.open_shift("alpha", 1, None, &BTreeMap::new()).is_ok());
-    let db = rusqlite::Connection::open(d.db()).unwrap();
+    let db = rusqlite::Connection::open(d.join("chat.db")).unwrap();
     let kept: i64 = db
         .query_row("SELECT count(*) FROM lines", [], |r| r.get(0))
         .unwrap();
@@ -399,7 +376,7 @@ fn row(at: i64, what: &str) -> HistoryRow {
 #[test]
 fn an_older_store_opens_and_gains_the_tables() {
     let d = dir();
-    let old = rusqlite::Connection::open(d.db()).unwrap();
+    let old = rusqlite::Connection::open(d.join("chat.db")).unwrap();
     old.execute_batch(
         "CREATE TABLE lines (seq INTEGER PRIMARY KEY AUTOINCREMENT, factory TEXT NOT NULL,
              line TEXT NOT NULL);
@@ -409,7 +386,7 @@ fn an_older_store_opens_and_gains_the_tables() {
     )
     .unwrap();
     drop(old);
-    let store = Store::open(&d.db()).unwrap();
+    let store = Store::open(&d.join("chat.db")).unwrap();
     assert_eq!(store.ticket("alpha", 2).unwrap(), None);
     store
         .set_ticket("alpha", 2, &Ticket::Queued, Some(10), &[row(10, "set")], 11)
@@ -417,7 +394,7 @@ fn an_older_store_opens_and_gains_the_tables() {
     let (state, history) = store.ticket("alpha", 2).unwrap().unwrap();
     assert_eq!(state, Ticket::Queued);
     assert_eq!(history, vec![row(10, "set")]);
-    let db = rusqlite::Connection::open(d.db()).unwrap();
+    let db = rusqlite::Connection::open(d.join("chat.db")).unwrap();
     let kept: i64 = db
         .query_row("SELECT count(*) FROM lines", [], |r| r.get(0))
         .unwrap();
@@ -427,7 +404,7 @@ fn an_older_store_opens_and_gains_the_tables() {
 #[test]
 fn a_ticket_keeps_its_hold_only_while_held_and_each_row_once() {
     let d = dir();
-    let store = open(&d.db());
+    let store = open(&d.join("chat.db"));
     let hold = Hold {
         by: "acme-owner".into(),
         reason: "waits for the design review".into(),
@@ -464,4 +441,21 @@ fn a_ticket_keeps_its_hold_only_while_held_and_each_row_once() {
     let kept = store.tickets("alpha").unwrap();
     assert_eq!(kept.get(&7), Some(&(Ticket::Queued, Some(8))));
     assert!(store.tickets("beta").unwrap().is_empty());
+}
+
+#[test]
+fn guard_holds_are_counted_by_factory_and_day_and_survive_a_reopen() {
+    let d = dir();
+    let path = d.path().join("chat.db");
+    let s = open(&path);
+    assert_eq!(s.guard_holds("tehas", "2026-11-04").unwrap(), 0);
+    s.add_guard_hold("tehas", "2026-11-04").unwrap();
+    s.add_guard_hold("tehas", "2026-11-04").unwrap();
+    s.add_guard_hold("tehas", "2026-11-05").unwrap();
+    s.add_guard_hold("lab", "2026-11-04").unwrap();
+    drop(s);
+    let s = open(&path);
+    assert_eq!(s.guard_holds("tehas", "2026-11-04").unwrap(), 2);
+    assert_eq!(s.guard_holds("tehas", "2026-11-05").unwrap(), 1);
+    assert_eq!(s.guard_holds("lab", "2026-11-04").unwrap(), 1);
 }

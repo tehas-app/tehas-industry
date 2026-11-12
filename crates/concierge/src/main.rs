@@ -15,12 +15,12 @@ use std::time::{Duration, Instant};
 
 use concierge::config::{self, Config};
 use concierge::gate::Rounds;
-use concierge::github::Anonymous;
 use concierge::keeper::keep_gate;
-use concierge::model::Gateway;
 use concierge::reach::Live;
 use concierge::store::{self, Store};
 use concierge::web::{App, Options, wall_clock};
+use github_client::anonymous::Anonymous;
+use model_client::Gateway;
 use serde_json::json;
 use tokio::time::{MissedTickBehavior, interval};
 

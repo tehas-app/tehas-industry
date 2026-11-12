@@ -1,6 +1,7 @@
 //! The one pull request a rollout opens: exactly one when a factory moved,
-//! none when nothing did, the body on standard input naming every moved
-//! factory, and nothing anywhere that lands it.
+//! none when nothing did, the body in the request's JSON naming every moved
+//! factory, and nothing anywhere that lands it. GitHub is a fake; `gh` is
+//! asked only for its token.
 
 mod common;
 
@@ -10,12 +11,15 @@ use std::path::{Path, PathBuf};
 use common::Host;
 use fleet::pull_request::{PullError, PullOutcome, body, open_pull_request};
 use fleet::push::MovedFactory;
+use serde_json::{Value, json};
+use testing::TestDir;
+use testing::fake_http::{self, Answer, Fake};
 
 const REPO: &str = "tehas/settings";
 const BASE: &str = "main";
 const BRANCH: &str = "fleet/tehas-20261107T101500";
 const INDUSTRY: &str = "tehas";
-const CREATE: &str = "gh pr create";
+const AUTH: &str = "gh auth token";
 const URL: &str = "https://github.com/tehas/settings/pull/42";
 const TOKEN: &str = "ghp_not_a_real_token_0123456789";
 
@@ -47,9 +51,29 @@ fn rollout() -> Vec<MovedFactory> {
     ]
 }
 
-fn github() -> Host {
-    let h = Host::default();
-    h.answer(CREATE, 0, &format!("{URL}\n"));
+const PULLS: &str = "/repos/tehas/settings/pulls";
+
+/// A fake GitHub that opens pull request 42 for every write to the pulls.
+fn api() -> Fake {
+    fake_http::start_with(|s| {
+        if s.method == "POST" && s.path == PULLS {
+            Answer::new(201, json!({"number": 42, "html_url": URL}).to_string())
+        } else {
+            Answer::new(404, "")
+        }
+    })
+}
+
+/// A fake GitHub that answers every request `status` with `body`.
+fn answering(status: u16, body: &str) -> Fake {
+    let body = body.to_owned();
+    fake_http::start_with(move |_| Answer::new(status, body.clone()))
+}
+
+/// A laptop whose `gh` is signed in, against `github`.
+fn laptop(github: &Fake) -> Host {
+    let h = Host::with_github(&github.url);
+    h.answer(AUTH, 0, &format!("{TOKEN}\n"));
     h
 }
 
@@ -84,9 +108,18 @@ fn assert_nothing_lands(h: &Host) {
     }
 }
 
+/// Nothing GitHub was asked lands a pull request: the one write is the
+/// pull request itself.
+fn assert_github_lands_nothing(github: &Fake) {
+    for s in github.seen() {
+        assert_eq!(s.line(), format!("POST {PULLS}"), "GitHub was asked more");
+    }
+}
+
 #[test]
 fn a_rollout_that_moved_a_factory_opens_exactly_one_pull_request() {
-    let h = github();
+    let g = api();
+    let h = laptop(&g);
     let r = open(&h, BRANCH, &rollout()).unwrap();
     assert_eq!(
         r,
@@ -95,45 +128,28 @@ fn a_rollout_that_moved_a_factory_opens_exactly_one_pull_request() {
             url: URL.to_owned()
         }
     );
-    assert_eq!(h.count(CREATE), 1);
-    assert_eq!(h.calls.borrow().len(), 1, "{:?}", h.calls.borrow());
+    assert_eq!(g.seen().len(), 1, "{}", g.lines());
+    assert_github_lands_nothing(&g);
+    assert_eq!(*h.calls.borrow(), vec![AUTH.to_owned()]);
     assert_eq!(r.exit_code(), 0);
     assert_eq!(r.to_string(), format!("opened pull request #42: {URL}"));
 }
 
 #[test]
-fn the_call_carries_the_repository_branch_base_and_a_body_on_stdin() {
-    let h = github();
-    open(&h, BRANCH, &rollout()).unwrap();
-    let argvs = h.argvs.borrow();
-    let (program, args) = &argvs[0];
-    assert_eq!(program, "gh");
+fn the_request_carries_the_branch_base_title_and_body_in_its_json() {
+    let g = api();
+    open(&laptop(&g), BRANCH, &rollout()).unwrap();
+    let seen = g.seen();
+    let v: Value = serde_json::from_str(&seen[0].body).unwrap();
     assert_eq!(
-        args,
-        &[
-            "pr",
-            "create",
-            "--repo",
-            REPO,
-            "--head",
-            BRANCH,
-            "--base",
-            BASE,
-            "--title",
-            "industry-fleet: move 2 factories of tehas to new tehas releases",
-            "--body-file",
-            "-",
-        ]
+        v,
+        json!({
+            "title": "industry-fleet: move 2 factories of tehas to new tehas releases",
+            "head": BRANCH,
+            "base": BASE,
+            "body": BODY,
+        })
     );
-    // The body travels on standard input and in no argument.
-    assert_eq!(h.input_of(CREATE).unwrap(), BODY.as_bytes());
-    for a in args {
-        assert!(!a.contains('\n'), "an argument holds a newline: {a:?}");
-        assert!(
-            !a.contains("tehas-web"),
-            "an argument holds the body: {a:?}"
-        );
-    }
 }
 
 #[test]
@@ -150,7 +166,8 @@ fn a_rollout_that_moved_nothing_opens_nothing_and_says_so() {
             .filter(|m| !m.moved || m.from_tag == m.to_tag)
             .collect::<Vec<_>>(),
     ] {
-        let h = github();
+        let g = api();
+        let h = laptop(&g);
         let r = open(&h, BRANCH, &moved).unwrap();
         assert_eq!(r, PullOutcome::NothingMoved);
         assert_eq!(r.exit_code(), 0);
@@ -158,7 +175,7 @@ fn a_rollout_that_moved_nothing_opens_nothing_and_says_so() {
             r.to_string(),
             "no factory moved, so no pull request was opened"
         );
-        assert_eq!(h.count(CREATE), 0);
+        assert!(g.seen().is_empty(), "{}", g.lines());
         assert!(h.calls.borrow().is_empty(), "{:?}", h.calls.borrow());
     }
 }
@@ -167,47 +184,55 @@ fn a_rollout_that_moved_nothing_opens_nothing_and_says_so() {
 fn the_branch_is_taken_as_given() {
     // Not a name any rollout would make from a time or an issue.
     let branch = "operator/Hand Named.branch-7";
-    let h = github();
-    open(&h, branch, &rollout()).unwrap();
-    let argvs = h.argvs.borrow();
-    let args = &argvs[0].1;
-    let head = args.iter().position(|a| a == "--head").unwrap();
-    assert_eq!(args[head + 1], branch);
-    let base = args.iter().position(|a| a == "--base").unwrap();
-    assert_eq!(args[base + 1], BASE);
-    let repo = args.iter().position(|a| a == "--repo").unwrap();
-    assert_eq!(args[repo + 1], REPO);
+    let g = api();
+    open(&laptop(&g), branch, &rollout()).unwrap();
+    let v: Value = serde_json::from_str(&g.seen()[0].body).unwrap();
+    assert_eq!(v["head"], branch);
+    assert_eq!(v["base"], BASE);
+    assert_eq!(g.seen()[0].path, PULLS);
 }
 
 #[test]
-fn a_failed_open_is_reported_and_not_tried_again() {
-    let h = Host::default();
-    h.answer(CREATE, 1, "");
-    let e = open(&h, BRANCH, &rollout()).unwrap_err();
-    assert_eq!(h.count(CREATE), 1);
-    assert_eq!(h.calls.borrow().len(), 1);
+fn a_refused_open_is_reported_with_github_s_reason_and_not_tried_again() {
+    let g = answering(422, r#"{"message":"Validation Failed"}"#);
+    let e = open(&laptop(&g), BRANCH, &rollout()).unwrap_err();
+    assert_eq!(g.seen().len(), 1);
     assert!(matches!(e, PullError::Open { .. }), "{e:?}");
     assert_eq!(e.exit_code(), 1);
     let text = e.to_string();
     assert!(text.contains(BRANCH), "{text}");
     assert!(text.contains(REPO), "{text}");
-    assert!(text.contains("exit 1"), "{text}");
+    assert!(
+        text.contains("422") && text.contains("Validation Failed"),
+        "{text}"
+    );
 }
 
 #[test]
-fn an_open_that_prints_no_address_is_a_failure_that_warns_against_a_second() {
-    let h = Host::default();
-    h.answer(CREATE, 0, "something else\n");
-    let e = open(&h, BRANCH, &rollout()).unwrap_err();
-    assert_eq!(h.count(CREATE), 1);
+fn an_open_that_names_no_address_is_a_failure_that_warns_against_a_second() {
+    let g = answering(201, r#"{"number":42}"#);
+    let e = open(&laptop(&g), BRANCH, &rollout()).unwrap_err();
+    assert_eq!(g.seen().len(), 1);
     assert_eq!(e.exit_code(), 1);
     assert!(e.to_string().contains("before trying again"), "{e}");
 }
 
 #[test]
-fn gh_without_a_credential_exits_78() {
+fn an_unreachable_github_warns_against_a_second_try() {
     let h = Host::default();
-    h.answer(CREATE, 4, "");
+    h.answer(AUTH, 0, &format!("{TOKEN}\n"));
+    let e = open(&h, BRANCH, &rollout()).unwrap_err();
+    assert_eq!(e.exit_code(), 1);
+    let text = e.to_string();
+    assert!(text.contains("could not be reached"), "{text}");
+    assert!(text.contains("before trying again"), "{text}");
+}
+
+#[test]
+fn gh_without_a_credential_exits_78_and_asks_github_nothing() {
+    let g = api();
+    let h = Host::with_github(&g.url);
+    h.answer(AUTH, 4, "");
     let e = open(&h, BRANCH, &rollout()).unwrap_err();
     assert_eq!(
         e,
@@ -217,59 +242,36 @@ fn gh_without_a_credential_exits_78() {
         }
     );
     assert_eq!(e.exit_code(), 78);
-    assert_eq!(h.count(CREATE), 1);
+    assert!(g.seen().is_empty(), "{}", g.lines());
     let text = e.to_string();
     assert!(text.contains(BRANCH) && text.contains(REPO), "{text}");
 }
 
-/// A scratch directory of this process, empty before and after.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(name: &str) -> Scratch {
-        let dir = std::env::temp_dir().join(format!("fleet-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        Scratch(dir)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+#[test]
+fn a_token_github_refuses_exits_78() {
+    let g = answering(401, r#"{"message":"Bad credentials"}"#);
+    let e = open(&laptop(&g), BRANCH, &rollout()).unwrap_err();
+    assert!(matches!(e, PullError::NoCredential { .. }), "{e:?}");
+    assert_eq!(e.exit_code(), 78);
+    assert_eq!(g.seen().len(), 1);
 }
 
 #[test]
-fn the_token_is_in_no_call_env_stdin_or_file() {
-    // gh holds its own credential and the run is handed none, so nothing
-    // the run records may hold one.
-    let scratch = Scratch::new("pull-request-token");
-    let h = github();
+fn the_token_goes_in_the_header_alone() {
+    let scratch = TestDir::new("fleet-pull-request-token");
+    let g = api();
+    let h = laptop(&g);
     open(&h, BRANCH, &rollout()).unwrap();
-    for c in h.calls.borrow().iter() {
-        assert!(!c.contains(TOKEN), "a call holds the token: {c}");
-    }
-    for (p, args) in h.argvs.borrow().iter() {
-        for a in std::iter::once(p).chain(args) {
-            assert!(!a.contains(TOKEN), "an argument holds the token: {a}");
-        }
-    }
-    for (l, stdin) in h.inputs.borrow().iter() {
-        assert!(
-            !String::from_utf8_lossy(stdin).contains(TOKEN),
-            "the standard input of {l} holds the token"
-        );
-    }
-    for (l, env) in h.envs.borrow().iter() {
-        for (k, v) in env {
-            if k != "GIT_ASKPASS" {
-                assert!(!v.contains(TOKEN), "{k} for {l} holds the token");
-            }
-        }
-    }
+    let seen = g.seen();
+    assert_eq!(
+        seen[0].header("authorization"),
+        Some(format!("Bearer {TOKEN}").as_str())
+    );
+    assert!(!seen[0].body.contains(TOKEN), "the request's body holds it");
+    assert!(!seen[0].path.contains(TOKEN) && !seen[0].query.contains(TOKEN));
+    h.assert_never_given(TOKEN.as_bytes());
     // The function takes no path, so the run writes no file at all.
-    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&scratch).unwrap().count(), 0);
 }
 
 fn sources() -> Vec<(PathBuf, String)> {

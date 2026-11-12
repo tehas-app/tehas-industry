@@ -59,9 +59,12 @@ pub struct Closed {
 /// did fail.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lines {
-    /// The lines the gate printed, oldest first, as it printed them. Empty
-    /// when the factory has nothing finished in the window.
-    lines: Vec<Value>,
+    /// The lines the gate printed that read as tehas history, oldest first.
+    /// Empty when the factory has nothing finished in the window.
+    lines: Vec<factory_api::Cycle>,
+    /// How many lines the gate printed did not read: a kind that is neither
+    /// a cycle nor a planning turn, or not a line of tehas history at all.
+    unreadable: usize,
     /// The gate said the factory has no history at all (no `history` feature,
     /// or its history did not answer). The panel says so in place of hours and
     /// success, never 0 hours.
@@ -137,11 +140,18 @@ impl Closed {
 }
 
 impl Lines {
-    /// The lines of a read that worked, as the gate printed them. `none` says
-    /// the factory has no history at all, which the panel draws in place of
-    /// hours.
+    /// The lines of a read that worked, as the gate printed them, each read
+    /// as a `factory_api::Cycle`: a line that does not read is counted, not
+    /// kept. `none` says the factory has no history at all, which the panel
+    /// draws in place of hours.
     pub fn read(lines: Vec<Value>, none: bool) -> Lines {
+        let all = lines.len();
+        let lines: Vec<factory_api::Cycle> = lines
+            .into_iter()
+            .filter_map(|l| serde_json::from_value(l).ok())
+            .collect();
         Lines {
+            unreadable: all - lines.len(),
             lines,
             none,
             failed: None,
@@ -157,11 +167,13 @@ impl Lines {
         // never its failure.
         let last = kept(last.as_ref(), |l| Lines {
             lines: l.lines.clone(),
+            unreadable: l.unreadable,
             none: l.none,
             failed: None,
         });
         Lines {
             lines: last.as_ref().map(|l| l.lines.clone()).unwrap_or_default(),
+            unreadable: last.as_ref().map_or(0, |l| l.unreadable),
             none: last.is_some_and(|l| l.none),
             failed: Some((why, at)),
         }
@@ -179,9 +191,14 @@ impl Lines {
         self.failed.as_ref()
     }
 
-    /// The lines of the last read that worked, as the gate printed them.
-    pub fn lines(&self) -> &[Value] {
+    /// The lines of the last read that worked that read as tehas history.
+    pub fn lines(&self) -> &[factory_api::Cycle] {
         &self.lines
+    }
+
+    /// How many lines of the last read that worked did not read.
+    pub fn unreadable(&self) -> usize {
+        self.unreadable
     }
 
     /// Whether the page has anything of this read to draw: see

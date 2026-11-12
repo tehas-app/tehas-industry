@@ -5,7 +5,6 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use millwright::takeover::{
@@ -428,9 +427,9 @@ fn an_origin_url_gives_owner_and_name() {
 fn the_last_run_is_the_newest_work_run() {
     let history = r#"line from env.sh
 {"api": 1, "cycles": [
-  {"kind": "work", "cap": "first", "pr": "old"},
-  {"kind": "work", "cap": "second"},
-  {"kind": "plan", "pr": "plan"}]}"#;
+  {"kind": "work", "issue": 12, "cap": "first", "pr": "old"},
+  {"kind": "work", "issue": 12, "cap": "second"},
+  {"kind": "plan", "issue": 12, "pr": "plan"}]}"#;
     assert_eq!(
         last_run(history),
         Ok(LastRun {
@@ -439,45 +438,98 @@ fn the_last_run_is_the_newest_work_run() {
         })
     );
     assert_eq!(
-        last_run(r#"{"cycles":[{"kind":"work","pr":"u"}]}"#),
+        last_run(r#"{"api":1,"cycles":[{"kind":"work","issue":12,"pr":"u"}]}"#),
         Ok(LastRun {
             cap: None,
             pr: Some("u".into())
         })
     );
-    assert_eq!(last_run(r#"{"cycles":[]}"#), Ok(LastRun::default()));
+    assert_eq!(last_run(r#"{"api":1,"cycles":[]}"#), Ok(LastRun::default()));
     assert!(last_run("no json").is_err());
     assert!(last_run("{}").is_err());
+    assert!(
+        last_run(r#"{"api":2,"cycles":[]}"#).is_err(),
+        "another API version is not read"
+    );
+}
+
+#[test]
+fn a_damaged_history_is_not_read_as_no_run() {
+    for history in [
+        r#"{"api":1}"#,
+        r#"{"api":1,"cycles":null}"#,
+        r#"{"api":1,"cycles":"x"}"#,
+        r#"{"api":1,"cycles":{"kind":"work","issue":12,"pr":"u"}}"#,
+        r#"{"api":1,"cycles":[{"issue":12,"pr":"u"}]}"#,
+        r#"{"api":1,"cycles":[{"kind":7,"issue":12,"pr":"u"}]}"#,
+        r#"{"api":1,"cycles":[
+          {"kind":"work","issue":12,"cap":"first","pr":"old"},
+          {"kind":"work","cap":"second"}]}"#,
+        r#"{"api":1,"cycles":[
+          {"kind":"work","issue":12,"cap":"first","pr":"old"},
+          {"kind":"work","issue":"12","cap":"second"}]}"#,
+    ] {
+        assert!(last_run(history).is_err(), "{history}");
+    }
+}
+
+#[test]
+fn a_line_of_another_kind_is_passed_over() {
+    let history = r#"{"api":1,"cycles":[
+      {"kind":"work","issue":12,"cap":"first","pr":"u"},
+      {"kind":"review","issue":12}]}"#;
+    assert_eq!(
+        last_run(history),
+        Ok(LastRun {
+            cap: Some("first".into()),
+            pr: Some("u".into())
+        })
+    );
+}
+
+/// `tehas status --json` with these `running` items.
+fn status(stale: bool, running: &str) -> String {
+    format!(
+        r#"{{"api": 1, "time": "2026-10-17T13:59:40Z", "age": 40, "stale": {stale},
+        "state": "pass", "reasons": [], "paused": {{"local": false, "label": false}},
+        "limit": {{"state": "none"}}, "running": [{running}]}}"#
+    )
 }
 
 #[test]
 fn a_running_or_unknown_cycle_is_refused() {
-    let quiet = r#"line from env.sh
-{"stale": false, "running": [{"issue": 7, "step": "review"}]}"#;
-    assert_eq!(refuse_running(quiet, 12), Ok(()));
+    let quiet = format!(
+        "line from env.sh\n{}",
+        status(
+            false,
+            r#"{"issue": 7, "since": "2026-10-17T13:00:00Z", "step": "review"}"#
+        )
+    );
+    assert_eq!(refuse_running(&quiet, 12), Ok(()));
     assert!(
-        refuse_running(quiet, 7).unwrap_err().contains("is running"),
+        refuse_running(&quiet, 7)
+            .unwrap_err()
+            .contains("is running"),
         "the issue runs"
     );
-    for status in ["", "no json", "{}", r#"{"stale": false}"#] {
+    for status in [
+        "",
+        "no json",
+        "{}",
+        r#"{"stale": false}"#,
+        // A running item that does not read could be the issue's own.
+        &status(false, r#"{"issue": 12}"#),
+        &status(false, "").replace(r#""api": 1"#, r#""api": 2"#),
+    ] {
         assert!(refuse_running(status, 12).is_err(), "{status}");
     }
-    let stale = r#"{"stale": true, "running": []}"#;
-    assert!(refuse_running(stale, 12).is_err());
+    assert!(refuse_running(&status(true, ""), 12).is_err());
 }
 
 // The command, against the fixture.
 
-static NEXT: AtomicU32 = AtomicU32::new(0);
-
 struct Fixture {
-    dir: PathBuf,
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
+    dir: testing::TestDir,
 }
 
 fn sh(dir: &Path, script: &str) -> String {
@@ -519,11 +571,7 @@ impl Fixture {
     /// Origin with a default branch, the checkout, and a host with a kept
     /// workspace cloned from origin, so far with no work in it.
     fn new() -> Fixture {
-        let dir = std::env::temp_dir().join(format!(
-            "industry-millwright-takeover-test-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let dir = testing::TestDir::new("industry-millwright-takeover-test");
         std::fs::create_dir_all(dir.join("host/tehas/work")).unwrap();
         let f = Fixture { dir };
         let seed = f.dir.join("seed");
@@ -551,7 +599,7 @@ impl Fixture {
             "echo 'line printed by env.sh'\n",
         );
         f.history("verify-failed");
-        f.status(r#"{"api":1,"stale":false,"running":[]}"#);
+        f.status(&status(false, ""));
         let tehas = f.dir.join("host/tehas/bin/tehas");
         // Status exits 1 here, as on a factory in `fail`: the object still
         // counts.
@@ -574,7 +622,7 @@ impl Fixture {
     }
 
     fn history(&self, cap: &str) {
-        self.history_of(&format!(r#"{{"kind":"work","cap":"{cap}"}}"#));
+        self.history_of(&format!(r#"{{"kind":"work","issue":12,"cap":"{cap}"}}"#));
     }
 
     fn history_of(&self, cycle: &str) {
@@ -1000,7 +1048,7 @@ fn a_pull_request_the_cycle_left_exits_5_and_is_named() {
     let f = Fixture::new();
     f.commit_work();
     f.history_of(
-        r#"{"kind":"work","cap":"child-timeout:develop","pr":"https://github.com/acme/acme-web/pull/9"}"#,
+        r#"{"kind":"work","issue":12,"cap":"child-timeout:develop","pr":"https://github.com/acme/acme-web/pull/9"}"#,
     );
     let out = f.run(&["12"]);
     assert_eq!(code(&out), 5, "{}{}", stdout(&out), stderr(&out));
@@ -1037,7 +1085,10 @@ fn work_already_on_the_default_branch_exits_3_and_keeps_nothing() {
 fn a_running_cycle_or_an_unread_status_is_left_alone() {
     let f = Fixture::new();
     f.commit_work();
-    f.status(r#"{"api":1,"stale":false,"running":[{"issue":12,"since":"t"}]}"#);
+    f.status(&status(
+        false,
+        r#"{"issue":12,"since":"2026-10-17T13:00:00Z"}"#,
+    ));
     let out = f.run(&["12"]);
     assert_eq!(code(&out), 3, "{}{}", stdout(&out), stderr(&out));
     assert!(stderr(&out).contains("is running"), "{}", stderr(&out));

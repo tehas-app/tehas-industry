@@ -12,15 +12,16 @@ use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
+use askama::Template;
 use bytes::Bytes;
-use concierge::model::Model;
 use http_body_util::combinators::BoxBody;
-use http_body_util::{BodyExt, Full, Limited};
+use http_body_util::{BodyExt, Limited};
 use hyper::body::{Body, Frame};
-use hyper::header::{self, HeaderValue};
+use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
+use model_client::Model;
 use serde_json::{Value, json};
 use settings::WizardLimits;
 use tokio::sync::mpsc;
@@ -30,6 +31,7 @@ use crate::store::{Stale, Store, Who};
 use crate::tools::Tools;
 use crate::turn;
 use crate::workshop::{self, Workshop};
+use web_kit::now;
 
 pub type Out = BoxBody<Bytes, Infallible>;
 
@@ -44,7 +46,7 @@ const STREAM_WHO: Duration = Duration::from_secs(60);
 pub const NO_READ: &str = "You can't see this project on GitHub.";
 pub const SIGN_IN: &str = "Sign in to carry on. Your drafts are kept.";
 pub const STALE: &str = "This draft changed in another tab. It has been loaded again.";
-pub const NOT_FOUND: &str = "There is no such draft.";
+pub const NO_DRAFT: &str = "There is no such draft.";
 pub const BUSY: &str = "Wait for the answer first.";
 pub const BUSY_FILE: &str = "Wait for the reply, then review the ticket again.";
 pub const FILED: &str = "This ticket was filed. It carries on on its page.";
@@ -84,17 +86,11 @@ pub struct App<M> {
     filing: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
 }
 
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-}
-
-fn full(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Response<Out> {
-    let mut r = Response::new(Full::new(body.into()).boxed());
-    *r.status_mut() = status;
+/// `r` with the wizard's headers: never kept, never sniffed, no referrer,
+/// and nothing loaded or framed. The reply's shape is web-kit's.
+fn kit(r: Response<http_body_util::Full<Bytes>>) -> Response<Out> {
+    let mut r = r.map(BodyExt::boxed);
     let h = r.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -111,16 +107,21 @@ fn full(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Respo
     r
 }
 
+fn full(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Response<Out> {
+    kit(web_kit::reply(status, kind, body))
+}
+
 fn answer(status: StatusCode, v: &Value) -> Response<Out> {
-    full(status, "application/json", v.to_string())
+    kit(web_kit::json(status, v))
 }
 
 fn error(status: StatusCode, why: &str) -> Response<Out> {
-    answer(status, &json!({ "error": why }))
+    kit(web_kit::error(status, why))
 }
 
-fn not_found() -> Response<Out> {
-    error(StatusCode::NOT_FOUND, NOT_FOUND)
+/// A draft that is not there, or not the asker's: the same answer for both.
+fn no_draft() -> Response<Out> {
+    error(StatusCode::NOT_FOUND, NO_DRAFT)
 }
 
 fn broken(e: &str) -> Response<Out> {
@@ -132,27 +133,21 @@ fn broken(e: &str) -> Response<Out> {
     )
 }
 
-/// The page of one factory, with `{{factory}}` and `{{landing}}` to fill.
-const PAGE: &str = include_str!("../assets/wizard.html");
-const SCRIPT: &str = include_str!("../assets/wizard.js");
-const STYLE: &str = include_str!("../assets/wizard.css");
-
-/// `s` as it may stand in an HTML attribute.
-fn escaped(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            c => out.push(c),
-        }
-    }
-    out
+/// The page's import map ([`web_kit::modules`]).
+pub fn import_map() -> String {
+    web_kit::modules::import_map("", &crate::assets::IMPORTS)
 }
 
+/// The page of one factory, an askama template under `assets/`. Each value
+/// it writes is escaped by `web_kit::Html` (`askama.toml`).
+#[derive(Template)]
+#[template(path = "wizard.html")]
+struct Page<'a> {
+    factory: &'a str,
+    landing: &'a str,
+    tickets: &'a str,
+    issue: &'a str,
+}
 /// Where the page links an open issue the wizard offers to go to instead,
 /// with `{n}` for its number: the ticket page on the factory's own site
 /// (spec `docs/specs/2026-11-08-host-bridge.md`), as the workshop's pages
@@ -193,34 +188,72 @@ fn page(factory: &str, site: &Site, landing: &str) -> Response<Out> {
     };
     let csp = format!(
         "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
-         connect-src 'self'; base-uri 'none'; form-action 'none'; {frames}frame-ancestors {ancestors}"
+         font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; {frames}frame-ancestors {ancestors}"
     );
-    let html = PAGE
-        .replace("{{factory}}", &escaped(factory))
-        .replace("{{landing}}", &escaped(landing))
-        .replace("{{tickets}}", &escaped(&tickets))
-        .replace("{{issue}}", &escaped(&issue));
-    let mut r = full(StatusCode::OK, "text/html; charset=utf-8", html);
-    match HeaderValue::from_str(&csp) {
-        Ok(v) => {
-            r.headers_mut().insert(header::CONTENT_SECURITY_POLICY, v);
-            r
-        }
-        Err(_) => error(
+    let page = Page {
+        factory,
+        landing,
+        tickets: &tickets,
+        issue: &issue,
+    };
+    let Ok(html) = page.render() else {
+        return error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "the page could not be made",
-        ),
-    }
-}
-
-/// The page's script or styles. Asked again each time, so a new release
-/// is taken at once; `full` already sends nosniff.
-fn asset(kind: &'static str, body: &'static str) -> Response<Out> {
-    let mut r = full(StatusCode::OK, kind, body);
-    r.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        );
+    };
+    let Ok(v) = HeaderValue::from_str(&web_kit::modules::allow_import_map(&csp, &html)) else {
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the page could not be made",
+        );
+    };
+    let mut r = full(StatusCode::OK, "text/html; charset=utf-8", html);
+    r.headers_mut().insert(header::CONTENT_SECURITY_POLICY, v);
     r
 }
+
+/// The page's scripts and styles ([`crate::assets`]), whose names hold a
+/// hash of their bytes, and the theme's fonts. A new release names a changed
+/// script or style anew, so a browser may keep each for good; `full` already
+/// sends nosniff. The theme is the pinned tehas release's
+/// ([`web_kit::theme`]); its font paths are rewritten here to `/assets/`,
+/// and its name follows the source bytes, as the rewrite is fixed in the
+/// binary. The scripts and styles go out gzip, compressed once, to a browser
+/// that takes that; the fonts are compressed already.
+fn asset(path: &str, request: &HeaderMap) -> Option<Response<Out>> {
+    static THEME: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| web_kit::theme::theme_at("/assets/"));
+    static PACKED: web_kit::gzip::Packed = web_kit::gzip::Packed::new();
+    let hashed = if path == crate::assets::THEME_BEESKNEES26_CSS {
+        Some(("text/css; charset=utf-8", Bytes::from(THEME.as_str())))
+    } else {
+        crate::assets::FILES
+            .iter()
+            .find(|a| a.path == path)
+            .map(|a| (a.kind, Bytes::from_static(a.bytes)))
+    };
+    let Some((kind, bytes)) = hashed else {
+        let (kind, bytes) = web_kit::theme::font_file(path.strip_prefix("/assets/")?)?;
+        let mut r = full(StatusCode::OK, kind, Bytes::from_static(bytes));
+        r.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(FONT_CACHE));
+        return Some(r);
+    };
+    let body = PACKED.body(path, request, bytes);
+    let mut r = full(StatusCode::OK, kind, body.bytes.clone());
+    body.mark(r.headers_mut());
+    r.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(HASHED_CACHE),
+    );
+    Some(r)
+}
+
+/// A file named by the hash of its bytes never changes.
+const HASHED_CACHE: &str = "public, max-age=31536000, immutable";
+/// The fonts keep their names across releases.
+const FONT_CACHE: &str = "max-age=3600";
 
 /// Lines of JSON as they come, for a `fetch` stream.
 struct Lines(mpsc::Receiver<Bytes>);
@@ -420,18 +453,14 @@ impl<M: Model + 'static> App<M> {
         if method == Method::GET && path == "/health" {
             return full(StatusCode::OK, "text/plain; charset=utf-8", "ok");
         }
-        let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+        let parts = web_kit::segments(&path);
         match parts.as_slice() {
             ["f", factory] if method == Method::GET => match self.sites.get(*factory) {
                 Some(site) => page(factory, site, self.workshop.landing()),
                 None => error(StatusCode::NOT_FOUND, "There is no wizard here."),
             },
-            ["assets", "wizard.js"] if method == Method::GET => {
-                asset("text/javascript; charset=utf-8", SCRIPT)
-            }
-            ["assets", "wizard.css"] if method == Method::GET => {
-                asset("text/css; charset=utf-8", STYLE)
-            }
+            ["assets", _] if method == Method::GET => asset(&path, req.headers())
+                .unwrap_or_else(|| error(StatusCode::NOT_FOUND, "There is no such page.")),
             ["api", factory, rest @ ..] => {
                 let Some(site) = self.sites.get(*factory) else {
                     return error(StatusCode::NOT_FOUND, "There is no wizard here.");
@@ -491,7 +520,7 @@ impl<M: Model + 'static> App<M> {
                     .ok()
                     .and_then(|id| self.store.owned(id, c.factory, &person.login).transpose())
                 else {
-                    return not_found();
+                    return no_draft();
                 };
                 let row = match row {
                     Ok(r) => r,
@@ -933,7 +962,7 @@ impl<M: Model + 'static> App<M> {
         // Read again under the lock: a press before this one may have filed.
         let row = match self.store.draft(draft) {
             Ok(Some(r)) => r,
-            Ok(None) => return not_found(),
+            Ok(None) => return no_draft(),
             Err(e) => return broken(&e),
         };
         if let Some(number) = row.filed_number {

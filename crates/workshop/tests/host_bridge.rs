@@ -1,13 +1,10 @@
 //! The host bridge's answer (spec `docs/specs/2026-11-08-host-bridge.md`,
 //! "The bridge's answer"), checked against tehas's contract: the samples in
-//! `fixtures/tehas/` (see `SOURCE` there) and every rule of the contract's
+//! `vendor/tehas/api/` (taken by `cargo xtask tehas pull`) and every rule of the contract's
 //! table, with serde alone.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::process;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -15,6 +12,7 @@ use hyper::Request;
 use hyper_util::rt::TokioIo;
 use serde::Deserialize;
 use serde_json::Value;
+use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::auth::{Auth, Oauth};
@@ -23,8 +21,8 @@ use workshop::pacer::Input;
 use workshop::store::Store;
 use workshop::web::{App, Sink, TICKET_LINK, WIZARD_ITEM, WIZARD_LABEL, bridge_answer};
 
-const FULL: &str = include_str!("fixtures/tehas/host-bridge.full.json");
-const BARE: &str = include_str!("fixtures/tehas/host-bridge.bare.json");
+const FULL: &str = include_str!("../../../vendor/tehas/api/host-bridge.full.json");
+const BARE: &str = include_str!("../../../vendor/tehas/api/host-bridge.bare.json");
 
 /// The answer as tehas reads it. Unknown fields are ignored, as the
 /// contract says, so none is refused here either.
@@ -282,7 +280,7 @@ fn the_answer_has_the_samples_fields_and_passes_every_rule() {
         (false, Some(page)),
         (false, None),
     ] {
-        let v = bridge_answer(tickets, wizard, None, now);
+        let v = bridge_answer(tickets, false, wizard, None, now);
         // Every field is one the contract names, as the full sample has it.
         for k in v.as_object().unwrap().keys() {
             assert!(full.get(k).is_some(), "{k} is not the contract's");
@@ -311,7 +309,7 @@ fn the_answer_has_the_samples_fields_and_passes_every_rule() {
         );
     }
     assert_eq!(TICKET_LINK, "/host/ticket/{n}");
-    let with: Bridge = serde_json::from_value(bridge_answer(true, None, None, now)).unwrap();
+    let with: Bridge = serde_json::from_value(bridge_answer(true, false, None, None, now)).unwrap();
     assert_eq!(with.ticket_link.as_deref(), Some(TICKET_LINK));
 }
 
@@ -325,22 +323,14 @@ impl Sink for Quiet {
     fn input(&self, _: Input) {}
 }
 
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// The workshop with one factory of [workshop] and its sign-in, but no
 /// ticket pages: those are in `ticket_page.rs`.
-async fn server() -> (Dir, SocketAddr) {
+async fn server() -> (TestDir, SocketAddr) {
     server_with(None).await
 }
 
 /// The same, with the ticket wizard on for the factories `wizard` names.
-async fn server_with(wizard: Option<&[&str]>) -> (Dir, SocketAddr) {
+async fn server_with(wizard: Option<&[&str]>) -> (TestDir, SocketAddr) {
     server_full(wizard, true, None).await
 }
 
@@ -349,21 +339,15 @@ async fn server_full(
     wizard: Option<&[&str]>,
     signin: bool,
     usage: Option<Value>,
-) -> (Dir, SocketAddr) {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "workshop-bridge-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
+) -> (TestDir, SocketAddr) {
+    let d = TestDir::new("workshop-bridge");
     let store = Arc::new(Store::open(&d.join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(64);
     let sink: Arc<dyn Sink> = Arc::new(Quiet);
     let app = App::new(store, notify, vec![(FACTORY.to_owned(), sink)]);
     if let Some(u) = usage {
-        app.set_usage(u, seconds()).unwrap();
+        app.set_usage(serde_json::from_value(u).unwrap(), seconds())
+            .unwrap();
     }
     if signin {
         app.sign_in_with(Arc::new(
@@ -374,7 +358,10 @@ async fn server_full(
                     web: "https://github.com".into(),
                     origin: "http://industry.example.org".into(),
                 },
-                Arc::new(Gh::new(1, 1, String::new())),
+                Arc::new(Gh::new(github_app::App {
+                    id: 1,
+                    pem: String::new(),
+                })),
             )
             .with_factories([FACTORY.to_owned()]),
         ));
@@ -388,7 +375,7 @@ async fn server_full(
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(app.serve(listener));
-    (Dir(d), addr)
+    (d, addr)
 }
 
 async fn get(addr: SocketAddr, host: &str, path: &str) -> (u16, hyper::HeaderMap, String) {
@@ -433,7 +420,7 @@ async fn a_factory_site_serves_only_host_paths() {
     for path in [
         "/",
         "/health",
-        "/theme.css",
+        workshop::assets::THEME_BEESKNEES26_CSS,
         "/api/factories",
         "/auth/signin",
         "/auth/take?code=x",

@@ -7,7 +7,7 @@
 //! leaves the context when the turn ends. The model is given the lines that
 //! stand: those an earlier answer's change superseded are kept, not sent.
 
-use concierge::model::{Answer, Call, Model};
+use model_client::{Answer, Call, Model};
 use serde_json::{Value, json};
 
 use crate::decide::{self, DraftRow, Refusal};
@@ -240,7 +240,7 @@ pub async fn run<M: Model>(
                     continue;
                 }
                 let room = TURN_RESULT_BYTES.saturating_sub(results);
-                let value = match concierge::tools::fit(&value, room) {
+                let value = match model_client::chat::fit(&value, room) {
                     Some(fitted) => {
                         results += fitted.to_string().len();
                         fitted

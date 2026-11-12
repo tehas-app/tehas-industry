@@ -7,14 +7,11 @@
 //! install before anything on the host changes.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use settings::{InstalledSkillRepo, SKILL_REPOS_FILE, SkillRepo};
 
 use crate::create::{Runner, Step, run_steps};
 
-/// How long one repository's tarball may take to come.
-const FETCH_BOUND: Duration = Duration::from_secs(300);
 /// How many annotated tags deep a tag may point before its commit.
 const TAG_DEPTH: usize = 4;
 
@@ -47,7 +44,7 @@ pub fn pending(wanted: &[SkillRepo], have: &[InstalledSkillRepo]) -> bool {
 }
 
 /// What the install says when GitHub does not give a repository: the
-/// repository and its ref, never a token or what `gh` printed.
+/// repository and its ref, never a token or what GitHub answered.
 fn unreadable(repo: &SkillRepo) -> String {
     format!(
         "skills {}: GitHub does not let this machine read it at {:?}; a closed repository \
@@ -55,10 +52,6 @@ fn unreadable(repo: &SkillRepo) -> String {
          a full commit must be one of its tags",
         repo.repo, repo.git_ref
     )
-}
-
-fn api(path: String) -> Vec<String> {
-    vec!["api".to_owned(), path]
 }
 
 /// The object a ref or tag object of GitHub's git API points at.
@@ -71,27 +64,29 @@ fn object(json: &[u8]) -> Option<(String, String)> {
     ))
 }
 
-/// The commit `repo`'s ref names. A full commit is itself; any other ref
-/// must be a tag of the repository, so a branch never installs.
-pub fn resolve<R: Runner>(
-    r: &R,
-    repo: &SkillRepo,
-    env: &[(String, String)],
-) -> Result<String, String> {
+/// The commit `repo`'s ref names, read with `token`. A full commit is
+/// itself; any other ref must be a tag of the repository, so a branch never
+/// installs.
+pub fn resolve<R: Runner>(r: &R, repo: &SkillRepo, token: Option<&str>) -> Result<String, String> {
     if repo.pinned_by_commit() {
         return Ok(repo.git_ref.clone());
     }
     let ask = |path: String| -> Result<Vec<u8>, String> {
-        let out = r
-            .ask_env("gh", &api(path), env)
-            .map_err(|e| format!("skills {}: gh: {e}", repo.repo))?;
-        if out.ok() {
-            Ok(out.stdout)
+        let (status, body) = crate::github::repo_get(r, &repo.repo, &path, token)
+            .map_err(|e| format!("skills {}: {e}", repo.repo))?;
+        if status == 200 {
+            Ok(body.to_vec())
         } else {
             Err(unreadable(repo))
         }
     };
-    let mut found = ask(format!("repos/{}/git/ref/tags/{}", repo.repo, repo.git_ref))?;
+    // A tag may hold `/`, which stays a path separator here.
+    let tag: Vec<String> = repo
+        .git_ref
+        .split('/')
+        .map(github_client::encoded)
+        .collect();
+    let mut found = ask(format!("/git/ref/tags/{}", tag.join("/")))?;
     for _ in 0..TAG_DEPTH {
         let Some((kind, sha)) = object(&found) else {
             break;
@@ -99,7 +94,7 @@ pub fn resolve<R: Runner>(
         match kind.as_str() {
             "commit" if settings::is_commit(&sha) => return Ok(sha),
             "tag" if settings::is_commit(&sha) => {
-                found = ask(format!("repos/{}/git/tags/{sha}", repo.repo))?;
+                found = ask(format!("/git/tags/{sha}"))?;
             }
             _ => break,
         }
@@ -111,34 +106,27 @@ pub fn resolve<R: Runner>(
 }
 
 /// Each repository fetched into a directory of its own under `work`, at the
-/// commit its ref names, and its skills listed. `env` carries this machine's
-/// GitHub token, when it has one: never an argument.
+/// commit its ref names, and its skills listed. `token_for` gives the token
+/// to read a repository (`owner/name`) with, which goes in a request's header
+/// alone.
 pub fn fetch<R: Runner>(
     r: &R,
     repos: &[SkillRepo],
     work: &Path,
-    env: &[(String, String)],
+    token_for: &dyn Fn(&str) -> Result<String, String>,
     say: &mut impl FnMut(&str),
 ) -> Result<Vec<Fetched>, String> {
     let mut out = Vec::new();
     for (i, repo) in repos.iter().enumerate() {
-        let commit = resolve(r, repo, env)?;
+        let token = token_for(&repo.repo)?;
+        let token = Some(token.as_str());
+        let commit = resolve(r, repo, token)?;
         say(&format!("fetch the skills of {} at {commit}", repo.repo));
-        let got = r
-            .ask_env_within(
-                "gh",
-                &api(format!("repos/{}/tarball/{commit}", repo.repo)),
-                env,
-                FETCH_BOUND,
-            )
-            .map_err(|e| format!("skills {}: gh: {e}", repo.repo))?;
-        if !got.ok() {
-            return Err(unreadable(repo));
-        }
         let tarball = work.join(format!("{i}.tar.gz"));
         let unpacked = work.join(i.to_string());
         std::fs::create_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
-        std::fs::write(&tarball, &got.stdout).map_err(|e| format!("{}: {e}", tarball.display()))?;
+        crate::github::tarball(r, &repo.repo, &commit, &tarball, token)
+            .map_err(|e| format!("skills {}: {e}", repo.repo))?;
         run_steps(
             r,
             &[

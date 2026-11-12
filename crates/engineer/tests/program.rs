@@ -1,5 +1,6 @@
 //! `industry-engineer` itself: its settings and secrets fail closed, and a
-//! pass reads GitHub as the workshop's App and the factory over MCP.
+//! pass reads GitHub as the workshop's App and the factory over MCP, and
+//! scores what it queued through the gateway.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -8,14 +9,14 @@ use std::process::{Command, Output};
 use serde_json::json;
 use testing::TestDir;
 
-#[path = "../../workshop/tests/fake_github/mod.rs"]
-mod fake_github;
-#[path = "../../mcp/tests/fake/mod.rs"]
-mod fake_mcp;
+use testing::{fake_github, fake_http, fake_mcp};
 
 const PEM: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
 
 const INDUSTRY: &str = r#"
+[github]
+app_id = 123456
+
 [backend]
 kind = "incus"
 user = "tehas"
@@ -32,7 +33,7 @@ concurrency = 1
 
 [gateway]
 listen = "192.0.2.1:8480"
-url = "http://192.0.2.1:8480/"
+url = "GATEWAY"
 
 [workshop]
 listen = "0.0.0.0:8490"
@@ -60,30 +61,45 @@ TEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\nTEHAS_GITHUB_APP_ID=1\nTEHAS_GITHUB
 TEHAS_BOT_LOGIN=tehas-bot[bot]\n";
 
 /// A settings folder for acme-web, whose MCP server is at `mcp`, and a
-/// secrets folder with the App's key and acme-web's MCP key.
+/// secrets folder with the App's key, the engineer's gateway key and
+/// acme-web's MCP key.
 struct Setup {
     dir: TestDir,
 }
 
+/// The engineer's key at the gateway.
+const GATEWAY_KEY: &str = "engineer-gateway-key";
+
 impl Setup {
+    /// With a gateway nothing listens at.
     fn new(mcp: &str) -> Setup {
+        Setup::with_gateway(mcp, "http://127.0.0.1:9/")
+    }
+
+    fn with_gateway(mcp: &str, gateway: &str) -> Setup {
         let dir = TestDir::new("engineer-program");
         let write = |path: &str, text: &str| {
             let p = dir.join(path);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, text).unwrap();
         };
-        write("settings/industry.toml", INDUSTRY);
+        write(
+            "settings/industry.toml",
+            &INDUSTRY.replace("GATEWAY", gateway),
+        );
         write("settings/models.json", MODELS);
         write("settings/factories/acme-web/factory.toml", FACTORY);
         write("settings/factories/acme-web/instance.env", ENV);
         write(
             "settings/factories/acme-web/millwright.env",
-            &format!("MW_REPO=acme/acme-web\nMW_ADAPTER=tehas\nMW_MCP_URL={mcp}\n"),
+            &format!(
+                "MW_REPO=acme/acme-web\nMW_ADAPTER=tehas\nMW_MCP_URL={mcp}\nMW_TRAITS=lang=rust\n"
+            ),
         );
         write("settings/factories/acme-web/millwright.md", "Notes.\n");
         let s = Setup { dir };
         s.secret("INDUSTRY_WORKSHOP_APP_KEY", PEM);
+        s.secret(settings::ENGINEER_GATEWAY_KEY, GATEWAY_KEY);
         s.secret(&settings::mcp_key_env("acme-web"), fake_mcp::KEY);
         s
     }
@@ -131,7 +147,9 @@ fn check_says_what_it_would_read() {
         "{out}"
     );
     assert!(
-        out.contains("factory acme-web repo acme/acme-web mcp http://127.0.0.1:9/mcp"),
+        out.contains(
+            "factory acme-web repo acme/acme-web mcp http://127.0.0.1:9/mcp rubrics Efficiency, Redundant tests, Verbosity"
+        ),
         "{out}"
     );
 }
@@ -181,19 +199,93 @@ fn a_bad_argument_is_64() {
     assert_eq!(o.status.code(), Some(64));
 }
 
+/// A stand-in gateway: a scoring question is answered with the first label
+/// and pointer its schema allows, a check with `supported` for every piece.
+/// Each answer costs 50 tokens.
+fn gateway() -> fake_http::Fake {
+    fake_http::start_with(|seen| {
+        let body: serde_json::Value = serde_json::from_str(&seen.body).unwrap();
+        let schema = &body["response_format"]["json_schema"]["schema"];
+        let answer = if let Some(labels) = schema["properties"]["label"]["enum"].as_array() {
+            let pointer =
+                &schema["properties"]["evidence"]["items"]["properties"]["pointer"]["enum"][0];
+            json!({"label": labels[0], "evidence": [
+                {"pointer": pointer, "sentence": "The part shows it."}]})
+        } else {
+            let n = schema["properties"]["verdicts"]["minItems"]
+                .as_u64()
+                .unwrap();
+            json!({"verdicts": vec!["supported"; n as usize]})
+        };
+        fake_http::Answer::new(
+            200,
+            json!({"choices": [{"message": {"content": answer.to_string()}}],
+                   "usage": {"total_tokens": 50}})
+            .to_string(),
+        )
+    })
+}
+
+const URL: &str = "https://github.com/acme/acme-web/pull/9";
+
+/// A factory that ran issue 5 as `work-5-1`, which opened pull request 9.
+fn factory() -> fake_mcp::Fake {
+    fake_mcp::start(
+        fake_mcp::Script::default()
+            .tool(
+                "factory_sessions",
+                json!({"api": 1, "sessions": [
+                    {"id": "work-5-1", "kind": "work", "issue": 5, "prUrl": URL,
+                     "started": "2099-01-01T00:00:00Z", "ended": "2099-01-01T01:00:00Z",
+                     "outcome": "finished"},
+                ]}),
+            )
+            .tool(
+                "factory_session",
+                json!({"api": 1, "stale": false, "session": {
+                    "id": "work-5-1", "kind": "work", "issue": 5, "outcome": "pr",
+                    "seconds": 1800, "tehasVersion": "v0.25.6",
+                    "steps": [{"step": "develop", "round": 1, "seconds": 1500}],
+                    "roles": [{"role": "developer", "model": "qwen3.8-flash-next",
+                               "input": 9000, "output": 1000}],
+                    "logs": [{"file": "console", "bytes": 120}],
+                }}),
+            )
+            .tool(
+                "factory_log",
+                json!({"api": 1, "id": "work-5-1", "file": "console", "size": 40,
+                       "offset": 0, "text": "cargo test\n12 passed\n"}),
+            ),
+    )
+}
+
+/// GitHub with pull request 9 merged, and a person's release bump.
+fn merged(gh: &fake_github::Fake) {
+    gh.with(|script| fake_github::Script {
+        pulls: vec![
+            json!({"number": 9, "html_url": URL, "head": {"ref": "feature/issue-5-x"},
+                   "user": {"login": "acme-industry[bot]"},
+                   "updated_at": "2099-01-01T02:00:00Z", "merged_at": "2099-01-01T01:30:00Z"}),
+            json!({"number": 8, "html_url": "https://github.com/acme/acme-web/pull/8",
+                   "head": {"ref": "release-bump"}, "user": {"login": "a-person"},
+                   "updated_at": "2099-01-01T02:00:00Z", "merged_at": "2099-01-01T01:00:00Z"}),
+        ],
+        pull: json!({"number": 9, "title": "Add the export button",
+                     "body": "Adds the export button. Tested with cargo test."}),
+        pull_files: vec![json!({"filename": "src/export.rs", "additions": 40, "deletions": 2})],
+        review_comments: vec![
+            json!({"user": {"login": "a-reviewer"}, "path": "src/export.rs", "body": "Fine."}),
+        ],
+        ..script
+    });
+}
+
 #[test]
-fn once_finds_a_merged_cycle_and_queues_it() {
-    let url = "https://github.com/acme/acme-web/pull/9";
-    let mcp = fake_mcp::start(fake_mcp::Script::default().tool(
-        "factory_sessions",
-        json!({"api": 1, "sessions": [
-            {"id": "work-5-1", "kind": "work", "issue": 5, "prUrl": url,
-             "started": "2099-01-01T00:00:00Z", "ended": "2099-01-01T01:00:00Z",
-             "outcome": "finished"},
-        ]}),
-    ));
+fn once_finds_a_merged_cycle_and_scores_it() {
+    let mcp = factory();
     let gh = fake_github::start(fake_github::Script::default());
-    let s = Setup::new(&mcp.url);
+    let gw = gateway();
+    let s = Setup::with_gateway(&mcp.url, &gw.url);
 
     // The first pass starts the cursor now and finds nothing.
     let o = s.run("once", Some(&gh.url));
@@ -204,22 +296,13 @@ fn once_finds_a_merged_cycle_and_queues_it() {
         text(&o)
     );
 
-    gh.with(|script| fake_github::Script {
-        pulls: vec![
-            json!({"number": 9, "html_url": url, "head": {"ref": "feature/issue-5-x"},
-                   "user": {"login": "tehas-bot[bot]"},
-                   "updated_at": "2099-01-01T02:00:00Z", "merged_at": "2099-01-01T01:30:00Z"}),
-            json!({"number": 8, "html_url": "https://github.com/acme/acme-web/pull/8",
-                   "head": {"ref": "release-bump"}, "user": {"login": "a-person"},
-                   "updated_at": "2099-01-01T02:00:00Z", "merged_at": "2099-01-01T01:00:00Z"}),
-        ],
-        ..script
-    });
+    merged(&gh);
     let o = s.run("once", Some(&gh.url));
     assert!(o.status.success(), "{}", text(&o));
     let out = String::from_utf8_lossy(&o.stdout);
     assert!(out.contains("acme-web: merged 2 found 1 queued 1"), "{out}");
-    assert!(out.contains("queued: 1"), "{out}");
+    assert!(out.contains("scored 1 unscored 0"), "{out}");
+    assert!(out.contains("scored: 1"), "{out}");
     // It only read GitHub.
     assert!(
         gh.requests()
@@ -228,16 +311,112 @@ fn once_finds_a_merged_cycle_and_queues_it() {
         "{:?}",
         gh.requests()
     );
-    let asked: Vec<_> = mcp
-        .seen()
+    let asked = |tool: &str| -> Vec<serde_json::Value> {
+        mcp.seen()
+            .iter()
+            .filter(|s| s.body["params"]["name"] == tool)
+            .map(|s| s.body["params"]["arguments"].clone())
+            .collect()
+    };
+    assert_eq!(
+        asked("factory_sessions"),
+        [json!({"issue": 5, "kind": "work", "limit": 200})]
+    );
+    assert_eq!(asked("factory_session"), [json!({"id": "work-5-1"})]);
+    assert_eq!(
+        asked("factory_log"),
+        [
+            json!({"id": "work-5-1", "file": "console", "bytes": 1}),
+            json!({"id": "work-5-1", "file": "console", "offset": 0, "bytes": 32768}),
+        ]
+    );
+    // Three rubrics, each scored and checked, under the engineer's key, in
+    // the settings' pool.
+    let calls = gw.seen();
+    assert_eq!(calls.len(), 6);
+    for c in &calls {
+        assert_eq!(c.path, "/main/v1/chat/completions");
+        assert_eq!(
+            c.header("authorization"),
+            Some(format!("Bearer {GATEWAY_KEY}").as_str())
+        );
+    }
+    let models: Vec<String> = calls
         .iter()
-        .filter(|s| s.body["params"]["name"] == "factory_sessions")
-        .map(|s| s.body["params"]["arguments"].clone())
+        .map(|c| {
+            let b: serde_json::Value = serde_json::from_str(&c.body).unwrap();
+            b["model"].as_str().unwrap().to_owned()
+        })
         .collect();
-    assert_eq!(asked, [json!({"issue": 5, "kind": "work", "limit": 200})]);
+    assert_eq!(models.iter().filter(|m| *m == "arex-2").count(), 3);
+    assert_eq!(
+        models.iter().filter(|m| *m == "qwen3.8-flash-next").count(),
+        3
+    );
+    let first: serde_json::Value = serde_json::from_str(&calls[0].body).unwrap();
+    let ask = first["messages"][0]["content"].as_str().unwrap();
+    assert!(ask.contains("Adds the export button"), "{ask}");
+    assert!(ask.contains("12 passed"), "{ask}");
+
+    // Scored once: the next pass asks no model.
+    let o = s.run("once", Some(&gh.url));
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(gw.seen().len(), 6);
+
     let mode = std::fs::metadata(s.dir.join("state/engineer.db"))
         .unwrap()
         .permissions()
         .mode();
     assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn a_model_down_leaves_the_cycle_queued_and_fails_the_pass() {
+    let mcp = factory();
+    let gh = fake_github::start(fake_github::Script::default());
+    let s = Setup::new(&mcp.url);
+    assert!(s.run("once", Some(&gh.url)).status.success());
+    merged(&gh);
+    let o = s.run("once", Some(&gh.url));
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    let out = text(&o);
+    assert!(out.contains("scoring stopped"), "{out}");
+    assert!(out.contains("queued: 1"), "{out}");
+}
+
+#[test]
+fn a_missing_gateway_key_or_a_bad_trait_stops_it() {
+    let s = Setup::new("http://127.0.0.1:9/mcp");
+    std::fs::remove_file(s.dir.join("secrets").join(settings::ENGINEER_GATEWAY_KEY)).unwrap();
+    let o = s.run("check", None);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(
+        text(&o).contains(settings::ENGINEER_GATEWAY_KEY),
+        "{}",
+        text(&o)
+    );
+
+    let s = Setup::new("http://127.0.0.1:9/mcp");
+    let env = s.dir.join("settings/factories/acme-web/millwright.env");
+    let t = std::fs::read_to_string(&env).unwrap();
+    std::fs::write(&env, t.replace("lang=rust", "shape=blob")).unwrap();
+    let o = s.run("check", None);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(text(&o).contains("MW_TRAITS"), "{}", text(&o));
+}
+
+#[test]
+fn engineer_token_is_scoped() {
+    // The engineer is an agent of the host: every token it mints is narrowed
+    // to what an agent may do over the factory's repository, never the
+    // installation's whole.
+    let mcp = fake_mcp::start(fake_mcp::Script::default());
+    let gh = fake_github::start(fake_github::Script::default());
+    let s = Setup::new(&mcp.url);
+    let o = s.run("once", Some(&gh.url));
+    assert!(o.status.success(), "{}", text(&o));
+    let want = github_app::Scope::agents(&["acme-web".to_owned()]).json();
+    let bodies = gh.record.lock().unwrap().mint_bodies.clone();
+    assert!(!bodies.is_empty(), "{:?}", gh.requests());
+    assert!(bodies.iter().all(|(_, b)| *b == want), "{bodies:?}");
 }

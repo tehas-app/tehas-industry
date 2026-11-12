@@ -1,8 +1,6 @@
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use queue::ticket::Ticket;
@@ -12,9 +10,8 @@ use workshop::achievements;
 use workshop::github::{self, Gh};
 use workshop::line::Kind;
 
-mod fake_github;
-#[path = "../../mcp/tests/fake/mod.rs"]
-mod fake_mcp;
+use testing::fake_github;
+use testing::fake_mcp;
 
 const PEM: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
 const REPO: &str = "acme/acme-web";
@@ -63,7 +60,11 @@ fn none() -> BTreeSet<u64> {
 }
 
 fn gh(fake: &fake_github::Fake) -> Gh {
-    Gh::new(12345, 678, PEM.to_owned()).with_api(&fake.url)
+    Gh::new(github_app::App {
+        id: 12345,
+        pem: PEM.to_owned(),
+    })
+    .with_api(&fake.url)
 }
 
 fn status_running_one() -> Value {
@@ -748,6 +749,89 @@ fn marker_without_the_label_holds_nothing() {
     );
 }
 
+/// Issue #823: industry decides whether a ticket is held, and hands the
+/// factory only work that may start. Every way the one reading of a marker
+/// holds a ticket keeps it from `tehas:next`, pinned or not, in an epic or
+/// loose, with every lane free; a ticket already marked is unmarked; and the
+/// one ticket nothing holds is the one handed over.
+#[test]
+fn a_held_ticket_is_never_handed_to_the_factory() {
+    let owner =
+        |body: &str| json!({"author": {"login": "acme-owner"}, "editor": null, "body": body});
+    let ticket = |n: u64, labels: &[&str], body: &str, comments: Vec<Value>| {
+        let labels: Vec<Value> = labels.iter().map(|l| json!({"name": l})).collect();
+        json!({
+            "__typename": "Issue", "number": n, "title": format!("#{n}"), "state": "OPEN",
+            "body": body, "labels": {"nodes": labels}, "comments": {"nodes": comments},
+            "closedByPullRequestsReferences": {"nodes": []},
+        })
+    };
+    let held = ["tehas:ready", "tehas:blocked", "tehas:next"];
+    let all = vec![
+        // The blocker every hold names, open and not ready.
+        ticket(1, &[], "", vec![]),
+        // Waits on an open blocker, by a counted marker.
+        ticket(11, &held, "", vec![owner("<!-- tehas:blocked by=1 -->")]),
+        // A lone tehas:blocked waits the same way.
+        ticket(
+            12,
+            &["tehas:blocked"],
+            "",
+            vec![owner("<!-- tehas:blocked by=1 -->")],
+        ),
+        // Held with no counted marker: a stranger's, a bare one, one in the
+        // body, one edited by another account.
+        ticket(
+            13,
+            &held,
+            "",
+            vec![
+                json!({"author": {"login": "stranger"}, "editor": null, "body": "<!-- tehas:blocked by=1 -->"}),
+            ],
+        ),
+        ticket(14, &held, "", vec![owner("tehas:blocked by=1")]),
+        ticket(15, &held, "<!-- tehas:blocked by=1 -->", vec![]),
+        ticket(
+            16,
+            &held,
+            "",
+            vec![
+                json!({"author": {"login": "acme-owner"}, "editor": {"login": "stranger"}, "body": "<!-- tehas:blocked by=1 -->"}),
+            ],
+        ),
+        // Held by a marker that does not read.
+        ticket(17, &held, "", vec![owner("<!-- tehas:blocked by=01 -->")]),
+        // An epic whose one part waits on the blocker.
+        ticket(30, &["epic"], "- #31", vec![]),
+        ticket(31, &held, "", vec![owner("<!-- tehas:blocked by=1 -->")]),
+        // Nothing holds it: the marker names only a closed issue.
+        ticket(
+            20,
+            &["tehas:ready", "tehas:blocked"],
+            "",
+            vec![owner("<!-- tehas:blocked by=2 -->")],
+        ),
+    ];
+    let v = github::view(&all, &none(), &markers());
+    let holds = [11, 12, 13, 14, 15, 16, 17, 31];
+    for n in holds {
+        assert_ne!(v.state(n), Some(&State::CanStart), "#{n} reads as free");
+    }
+    let mut priority: Vec<Pin> = holds.iter().map(|&n| Pin::Issue(n)).collect();
+    priority.push(Pin::Epic(30));
+    let order = Order {
+        priority,
+        epics: vec![30],
+        loose: vec![11, 12, 13, 14, 15, 16, 17, 20],
+    };
+    let want = queue::pick(&order, &v, 20, 0);
+    assert_eq!(want, vec![20]);
+    let marked = set(&[11, 13, 14, 15, 16, 17, 31]);
+    let changes = queue::labels(&want, &marked);
+    assert_eq!(changes.add, vec![20]);
+    assert_eq!(changes.remove, vec![11, 13, 14, 15, 16, 17, 31]);
+}
+
 // --- view ---
 
 #[test]
@@ -807,12 +891,15 @@ fn view_leaves_out_parts_that_are_not_open() {
 async fn token_is_reused_until_near_expiry() {
     let fake = fake_github::start(fake_github::Script::default());
     let g = gh(&fake);
-    assert_eq!(g.token().await.unwrap(), fake_github::TOKEN);
-    assert_eq!(g.token().await.unwrap(), fake_github::TOKEN);
+    assert_eq!(g.token_for(REPO, None).await.unwrap(), fake_github::TOKEN);
+    assert_eq!(g.token_for(REPO, None).await.unwrap(), fake_github::TOKEN);
     assert_eq!(fake.mints(), 1);
     assert_eq!(
         fake.requests(),
-        vec!["POST /app/installations/678/access_tokens"]
+        vec![
+            "GET /repos/acme/acme-web/installation",
+            "POST /app/installations/77/access_tokens"
+        ]
     );
 }
 
@@ -823,8 +910,8 @@ async fn token_near_expiry_is_minted_again() {
         ..Default::default()
     });
     let g = gh(&fake);
-    g.token().await.unwrap();
-    g.token().await.unwrap();
+    g.token_for(REPO, None).await.unwrap();
+    g.token_for(REPO, None).await.unwrap();
     assert_eq!(fake.mints(), 2);
 }
 
@@ -832,7 +919,7 @@ async fn token_near_expiry_is_minted_again() {
 async fn debug_of_gh_holds_no_key_or_token() {
     let fake = fake_github::start(fake_github::Script::default());
     let g = gh(&fake);
-    g.token().await.unwrap();
+    g.token_for(REPO, None).await.unwrap();
     let shown = format!("{g:?}");
     assert!(!shown.contains(fake_github::TOKEN), "{shown}");
     assert!(!shown.contains("PRIVATE KEY"), "{shown}");
@@ -1605,20 +1692,17 @@ async fn sync_already_in_step_writes_nothing() {
 
 // --- gh's config ---
 
-fn dir() -> PathBuf {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "chat-gh-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    d
+/// A scratch directory, and a path in it that is not there yet: the config
+/// writer makes it, with its own mode.
+fn dir() -> (testing::TestDir, PathBuf) {
+    let t = testing::TestDir::new("chat-gh");
+    let d = t.join("gh");
+    (t, d)
 }
 
 #[test]
 fn gh_config_is_mode_600() {
-    let d = dir();
+    let (_t, d) = dir();
     // Not `write_exe`: production writes both files here and nothing runs
     // them, so no fork can hold one, and the modes are what is asserted.
     github::write_gh_config(&d, "ghs_one").unwrap();
@@ -1642,15 +1726,13 @@ fn gh_config_is_mode_600() {
         .collect();
     names.sort();
     assert_eq!(names, vec!["config.yml", "hosts.yml"]);
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
 fn gh_config_refuses_a_token_that_could_break_the_file() {
-    let d = dir();
+    let (_t, d) = dir();
     assert!(github::write_gh_config(&d, "ghs_x\nuser: other").is_err());
     assert!(github::write_gh_config(&d, "").is_err());
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 // --- Milestones: the bump and the tag (spec 2026-11-05-ticket-state.md) -------
@@ -1928,36 +2010,269 @@ async fn an_absent_building_count_reads_the_cycles() {
     assert_ne!(idle.unwrap().next, busy.unwrap().next);
 }
 
+/// `pages()` with the bodies of some issues replaced.
+fn pages_with_bodies(bodies: &[(u64, &str)]) -> Vec<Value> {
+    let mut pages = pages();
+    for page in &mut pages {
+        for node in page["data"]["repository"]["issues"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+        {
+            if let Some((_, body)) = bodies.iter().find(|(n, _)| node["number"] == *n) {
+                node["body"] = json!(body);
+            }
+        }
+    }
+    pages
+}
+
 #[tokio::test]
-async fn merged_pulls_keeps_the_merged_ones_since_and_stops_at_older() {
-    let pull = |n: u64, updated: &str, merged: Option<&str>| json!({"number": n, "updated_at": updated, "merged_at": merged});
-    let fake = fake_github::start(fake_github::Script {
-        pulls: vec![
-            pull(9, "2026-11-09T10:00:00Z", Some("2026-11-09T09:00:00Z")),
-            // Closed without a merge.
-            pull(8, "2026-11-09T09:30:00Z", None),
-            // Merged before the cursor, updated after it.
-            pull(7, "2026-11-09T09:10:00Z", Some("2026-11-01T00:00:00Z")),
-            // Merged at the cursor itself: kept.
-            pull(6, "2026-11-09T08:00:00Z", Some("2026-11-09T08:00:00Z")),
-            // Updated before the cursor: the list stops here.
-            pull(5, "2026-11-09T07:59:59Z", Some("2026-11-09T07:59:59Z")),
-            pull(4, "2026-11-10T00:00:00Z", Some("2026-11-10T00:00:00Z")),
-        ],
-        ..fake_github::Script::default()
+async fn sync_holds_an_issue_whose_paths_meet_running_work() {
+    // #6 runs and changes `lib/`; #5 carries tehas:next and says, in the
+    // factory's list form, that it changes a file under it.
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages: pages_with_bodies(&[
+            (6, "Rework `lib/`."),
+            (5, "Fix it. [paths: `lib/a.sh`, docs/x.md (new)]"),
+            (2, "Change `src/main.rs`."),
+        ]),
+        next: vec![5],
+        ..Default::default()
     });
-    // 2026-11-09T08:00:00Z.
-    let got = gh(&fake)
-        .merged_pulls("acme/acme-web", 1_794_211_200)
+    let mcp_fake =
+        fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status_running_one()));
+    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let order = Order {
+        priority: vec![Pin::Issue(5)],
+        epics: vec![1, 4],
+        loose: vec![2, 5, 8, 10],
+    };
+    let report = github::sync(
+        &gh(&gh_fake),
+        &mcp,
+        REPO,
+        &order,
+        &github::Rules {
+            lanes: 2,
+            reserved: &none(),
+            markers: &markers(),
+            managed: None,
+        },
+    )
+    .await
+    .unwrap();
+    // Pinned first, #5 is held all the same, and its lane goes to #2.
+    assert_eq!(
+        gh_fake.writes(),
+        vec![("add".to_owned(), 2), ("remove".to_owned(), 5)]
+    );
+    assert_eq!(report.next, vec![2]);
+    let held = &report.held[&5];
+    assert_eq!((held.with, held.busy), (6, true));
+    assert_eq!(held.shared, vec!["lib/a.sh".to_owned()]);
+    assert_eq!(
+        report.notes[0].text,
+        "I took tehas:next off #5: it changes lib/a.sh too, and #6 is in progress"
+    );
+}
+
+#[test]
+fn issue_paths_leave_out_bodies_that_name_none() {
+    let all = vec![
+        json!({"number": 1, "body": "Edit `a/b.rs` and `c.md`."}),
+        json!({"number": 2, "body": "Nothing named."}),
+        json!({"number": 3}),
+    ];
+    let got = github::issue_paths(&all);
+    assert_eq!(got.keys().copied().collect::<Vec<_>>(), vec![1]);
+    assert_eq!(got[&1], vec!["a/b.rs".to_owned(), "c.md".to_owned()]);
+}
+
+// --- one app, installations looked up ---
+
+fn one_app(fake: &fake_github::Fake) -> Gh {
+    Gh::new(github_app::App {
+        id: 12345,
+        pem: PEM.to_owned(),
+    })
+    .with_api(&fake.url)
+}
+
+#[tokio::test]
+async fn token_for_caches_per_owner_and_scope() {
+    let fake = fake_github::start(fake_github::Script::default());
+    let gh = one_app(&fake);
+    let wide = github_app::Scope::agents(&["acme-web".to_owned()]);
+    let narrow = github_app::Scope::agents(&["settings".to_owned()]);
+    for _ in 0..2 {
+        assert_eq!(
+            gh.token_for("acme/acme-web", Some(&wide)).await.unwrap(),
+            fake_github::TOKEN
+        );
+    }
+    assert_eq!(fake.mints(), 1, "same owner and scope: one mint");
+    gh.token_for("acme/settings", Some(&narrow)).await.unwrap();
+    gh.token_for("acme/acme-web", None).await.unwrap();
+    assert_eq!(fake.mints(), 3, "another scope: another mint");
+    gh.token_for("other-owner/x", Some(&wide)).await.unwrap();
+    assert_eq!(fake.mints(), 4, "another owner: another mint");
+    let installs = fake
+        .requests()
+        .into_iter()
+        .filter(|r| r.ends_with("/installation"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        installs,
+        [
+            "GET /repos/acme/acme-web/installation",
+            "GET /repos/other-owner/x/installation"
+        ],
+        "one lookup per owner"
+    );
+    let bodies = fake.record.lock().unwrap().mint_bodies.clone();
+    assert_eq!(bodies[0], (77, wide.json()));
+    assert_eq!(bodies[1], (77, narrow.json()));
+    assert_eq!(bodies[2], (77, serde_json::Value::Null));
+    assert_eq!(bodies[3], (88, wide.json()));
+}
+
+#[tokio::test]
+async fn token_for_names_repos_the_app_is_not_on_and_owners_it_is_not_on() {
+    let fake = fake_github::start(fake_github::Script::default());
+    let gh = one_app(&fake);
+    let scope = github_app::Scope::agents(&["uninstalled".to_owned()]);
+    let e = gh
+        .token_for("acme/uninstalled", Some(&scope))
         .await
-        .unwrap();
-    let numbers: Vec<u64> = got.iter().filter_map(|p| p["number"].as_u64()).collect();
-    assert_eq!(numbers, [9, 6]);
+        .unwrap_err();
+    assert!(e.contains("uninstalled") && !e.contains("no token"), "{e}");
+    let e = gh.token_for("nobody/x", None).await.unwrap_err();
+    assert!(e.contains("nobody") && e.contains("404"), "{e}");
+}
+
+#[tokio::test]
+async fn login_is_the_slug_and_bot_and_debug_shows_no_key() {
+    let fake = fake_github::start(fake_github::Script::default());
+    let gh = one_app(&fake);
+    assert_eq!(gh.login().await.unwrap(), "acme-industry[bot]");
+    let shown = format!("{gh:?}");
+    assert!(!shown.contains("PRIVATE"), "{shown}");
+}
+
+// --- epics ---
+
+/// Issue #825: industry writes the `epic` label and decides when a part may
+/// start. An issue whose title marks it an epic is labelled, never handed
+/// to the factory, and its parts start in its place, all on the same sync.
+/// A label a person took off stays off, and an issue whose label history
+/// could not be read is not labelled.
+#[tokio::test]
+async fn sync_labels_a_marked_epic_and_starts_its_parts() {
+    let issue = |n: u64, title: &str, labels: &[&str], body: &str, timeline: Value| {
+        let labels: Vec<Value> = labels.iter().map(|l| json!({"name": l})).collect();
+        let mut i = json!({
+            "__typename": "Issue", "number": n, "title": title, "state": "OPEN",
+            "body": body, "labels": {"nodes": labels}, "subIssues": {"nodes": []},
+            "comments": {"nodes": []}, "closedByPullRequestsReferences": {"nodes": []},
+        });
+        if !timeline.is_null() {
+            i["timelineItems"] = json!({"nodes": timeline});
+        }
+        i
+    };
+    let taken_off = json!([
+        {"__typename": "LabeledEvent", "createdAt": "2026-11-01T08:00:00Z",
+         "actor": {"login": "acme-factory[bot]"}, "label": {"name": "epic"}},
+        {"__typename": "UnlabeledEvent", "createdAt": "2026-11-02T08:00:00Z",
+         "actor": {"login": "acme-owner"}, "label": {"name": "epic"}},
+    ]);
+    let page = json!({"data": {"repository": {"issues": {
+        "pageInfo": {"hasNextPage": false, "endCursor": null},
+        "nodes": [
+            issue(40, "Epic: search", &[], "- #41\n- #42", json!([])),
+            issue(41, "Index", &["tehas:ready"], "", json!([])),
+            issue(42, "Page", &["tehas:ready"], "", json!([])),
+            issue(50, "Epic: old plan", &[], "- #51", taken_off),
+            issue(51, "Old part", &[], "", json!([])),
+            issue(60, "[Epic] unread", &[], "- #61", Value::Null),
+            issue(61, "Unread part", &[], "", json!([])),
+        ],
+    }}}});
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages: vec![page],
+        ..Default::default()
+    });
+    let mcp_fake =
+        fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status_running_one()));
+    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let report = github::sync(
+        &gh(&gh_fake),
+        &mcp,
+        REPO,
+        &Order {
+            priority: vec![Pin::Issue(40)],
+            epics: Vec::new(),
+            loose: Vec::new(),
+        },
+        &github::Rules {
+            lanes: 3,
+            reserved: &none(),
+            markers: &markers(),
+            managed: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        gh_fake.writes(),
+        vec![
+            ("epic".to_owned(), 40),
+            ("add".to_owned(), 41),
+            ("add".to_owned(), 42),
+        ]
+    );
+    assert_eq!(report.labelled, vec![40]);
+    assert!(report.unlabelled.is_empty(), "{:?}", report.unlabelled);
+    assert_eq!(report.next, vec![41, 42]);
+    let parts: Vec<u64> = report.view.epics[&40]
+        .parts
+        .iter()
+        .map(|p| p.issue)
+        .collect();
+    assert_eq!(parts, vec![41, 42]);
+    assert_eq!(
+        report.view.loose.keys().copied().collect::<Vec<_>>(),
+        vec![50, 51, 60, 61]
+    );
+}
+
+#[test]
+fn an_epic_label_is_written_only_on_an_open_issue_with_a_whole_timeline() {
+    let mut i = json!({
+        "__typename": "Issue", "number": 7, "title": "Epic: search", "state": "OPEN",
+        "labels": {"nodes": []}, "timelineItems": {"nodes": []},
+    });
+    assert!(github::epic_to_label(&i));
+    assert!(github::is_epic(&i));
+    i["state"] = json!("CLOSED");
+    assert!(!github::epic_to_label(&i));
+    i["state"] = json!("OPEN");
+    // 100 label events is as many as the read asks: an older removal of
+    // `epic` may be missing.
+    let other = json!({"__typename": "LabeledEvent", "label": {"name": "tehas:ready"}});
+    i["timelineItems"]["nodes"] = Value::Array(vec![other; 100]);
+    assert!(!github::epic_to_label(&i));
+    assert!(!github::is_epic(&i));
+    i["timelineItems"]["nodes"] = Value::Array(Vec::new());
+    i["__typename"] = json!("PullRequest");
+    assert!(!github::epic_to_label(&i));
+}
+
+#[test]
+fn the_issues_query_reads_as_many_label_events_as_the_epic_rule_counts() {
+    // `epic_read` calls a timeline of 100 events cut.
     assert!(
-        fake.requests()
-            .iter()
-            .all(|r| r.starts_with("POST /app/") || r.starts_with("GET ")),
-        "{:?}",
-        fake.requests()
+        include_str!("../src/github.rs")
+            .contains("timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT])")
     );
 }

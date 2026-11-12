@@ -7,12 +7,11 @@
 //! Every value the panel shows goes through `pages::escape`: an issue's title
 //! and body are text from GitHub, and must not become markup.
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use serde_json::Value;
 
-use super::{Card, Cards, Factory, Head, History, Kept, Lines, Mark, RATE_WHOLE};
+use super::{Card, Cards, Factory, Head, History, Kept, Mark, RATE_WHOLE};
 use crate::pages::{self, escape};
 use crate::usage::{self, ago};
 
@@ -42,10 +41,7 @@ impl Factory {
     /// says has none, which is not an empty list, and `None` before the first
     /// read.
     pub fn history_lines(&self) -> History<'_> {
-        self.history
-            .as_ref()
-            .filter(|l| !l.none())
-            .map(Lines::lines)
+        self.history.as_ref().filter(|l| !l.none())
     }
 
     /// The closed issues the cards are built from: those of the last read that
@@ -64,10 +60,6 @@ pub enum Panel<'a> {
         cards: &'a Cards,
         /// The same set as it was read, for "read N ago" and the failures.
         kept: &'a Kept,
-        /// Why a factory's `by_issue` rows would not read, by factory. The
-        /// tokens line is then left out, and the note says why, so the
-        /// omission is not read as a factory that spent nothing.
-        tokens_failed: &'a BTreeMap<String, String>,
         /// Where a card's title links: its ticket page.
         links: pages::TicketLinks<'a>,
         /// The page's factories, in order. The landing page passes all of
@@ -97,7 +89,6 @@ pub fn body(v: &Panel<'_>) -> String {
     let Panel::Read {
         cards,
         kept,
-        tokens_failed,
         links,
         factories,
         tabs,
@@ -109,7 +100,7 @@ pub fn body(v: &Panel<'_>) -> String {
             .to_owned();
     };
     let mut out = String::new();
-    if let Some(note) = notes(kept, tokens_failed, factories, *now) {
+    if let Some(note) = notes(kept, factories, *now) {
         let _ = writeln!(out, "<p class=\"usage-note\">{note}</p>");
     }
     out.push_str("<div class=\"ach-body\">\n");
@@ -496,12 +487,7 @@ fn read_at(f: &Factory) -> Option<i64> {
 
 /// The line at the head of the panel: how long ago the reads were made, and
 /// which factory's read failed and when. `None` when there is nothing to say.
-fn notes(
-    kept: &Kept,
-    tokens_failed: &BTreeMap<String, String>,
-    factories: &[String],
-    now: i64,
-) -> Option<String> {
+fn notes(kept: &Kept, factories: &[String], now: i64) -> Option<String> {
     let read: Vec<(&str, &Factory)> = factories
         .iter()
         .filter_map(|n| kept.factories.get(n).map(|f| (n.as_str(), f)))
@@ -527,16 +513,6 @@ fn notes(
                 out,
                 " {who}'s history did not read ({}): {}.",
                 ago(now.saturating_sub(*at).max(0)),
-                escape(&reason(why))
-            );
-        }
-    }
-    for name in factories {
-        if let Some(why) = tokens_failed.get(name) {
-            let _ = write!(
-                out,
-                " {}'s tokens did not read: {}.",
-                escape(name),
                 escape(&reason(why))
             );
         }

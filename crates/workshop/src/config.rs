@@ -4,7 +4,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use settings::env_value;
@@ -20,36 +19,9 @@ pub struct FactoryConfig {
     pub mcp_url: String,
 }
 
-/// The largest range `MW_RESERVED` may hold, as the skill's `mw-env.sh`
-/// allows: a typo should fail, not reserve millions.
-const RANGE_MAX: u64 = 10_000;
-
-fn number(w: &str) -> Option<u64> {
-    let ok =
-        (1..=9).contains(&w.len()) && !w.starts_with('0') && w.bytes().all(|b| b.is_ascii_digit());
-    ok.then(|| w.parse().ok()).flatten()
-}
-
-/// `MW_RESERVED` expanded: numbers and ranges `a-b`, space separated, read
-/// as the skill's `mw_reserved_expand` reads them.
-pub fn reserved(words: &str) -> Result<BTreeSet<u64>, String> {
-    let mut out = BTreeSet::new();
-    for w in words.split_whitespace() {
-        if let Some(n) = number(w) {
-            out.insert(n);
-            continue;
-        }
-        let range = w
-            .split_once('-')
-            .and_then(|(a, b)| Some((number(a)?, number(b)?)))
-            .filter(|(a, b)| a <= b && b - a < RANGE_MAX);
-        match range {
-            Some((a, b)) => out.extend(a..=b),
-            None => return Err(format!("MW_RESERVED: {w:?} is not a number or a range a-b")),
-        }
-    }
-    Ok(out)
-}
+/// `MW_RESERVED` expanded, as the skill reads it: one parser for the chat
+/// and `industry-millwright reserved`.
+pub use settings::reserved;
 
 /// One factory's settings for the chat, from its `instance.env` and
 /// `millwright.env`, with every problem listed. The MCP URL is
@@ -61,7 +33,6 @@ pub fn factory_config(
     instance_env: &str,
     millwright_env: &str,
     lanes: u32,
-    login: &str,
 ) -> Result<FactoryConfig, Vec<String>> {
     let mut problems = Vec::new();
     let repo = env_value(instance_env, "TEHAS_REPO").unwrap_or_default();
@@ -70,12 +41,11 @@ pub fn factory_config(
             "instance.env: TEHAS_REPO {repo:?} is not owner/name"
         ));
     }
-    let mut markers: BTreeSet<String> = env_value(instance_env, "TEHAS_ALLOWED_LABELERS")
+    let markers: BTreeSet<String> = env_value(instance_env, "TEHAS_ALLOWED_LABELERS")
         .unwrap_or_default()
         .split_whitespace()
         .map(str::to_owned)
         .collect();
-    markers.insert(login.to_owned());
     let reserved = reserved(&env_value(millwright_env, "MW_RESERVED").unwrap_or_default())
         .unwrap_or_else(|e| {
             problems.push(format!("millwright.env: {e}"));
@@ -127,21 +97,16 @@ pub fn loopback(listen: SocketAddr) -> SocketAddr {
     }
 }
 
-/// A secret from its file: readable by its owner only, and not empty. The
-/// error names the file, never what is in it.
-pub fn secret(path: &Path) -> Result<String, String> {
-    let at = path.display();
-    let meta = std::fs::metadata(path).map_err(|e| format!("{at}: {e}"))?;
-    if meta.permissions().mode() & 0o077 != 0 {
-        return Err(format!("{at}: a secret's file must be mode 600"));
-    }
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{at}: {e}"))?;
-    let value = text.trim();
-    if value.is_empty() {
-        return Err(format!("{at}: empty"));
-    }
-    Ok(value.to_owned())
+/// A secret from its file: readable by its owner only, and not empty.
+pub use web_kit::secret;
+
+/// The app's ID, found as every command finds it: [`settings::app_id_in`]
+/// with the secrets read by [`secret`].
+pub fn app_id(s: &settings::Settings, secrets: &Path) -> Result<u64, String> {
+    settings::app_id_in(s, secrets, secret)
 }
+
+pub use settings::app_key_file;
 
 /// Each sender's key from `secrets`, by the sender's name. A sender with
 /// no file, or with a file anyone but its owner can read, stops the start

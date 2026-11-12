@@ -7,13 +7,16 @@
 //! because two of them need what the one before made:
 //!
 //! 1. [`container_steps`]: the container, its user and directories, the
-//!    patrol's scan user and folder, its tools, node, bun, pi and the pi-rukas clone at the versions pinned
-//!    here, then, once the clone's engines are met, [`rukas_steps`]:
+//!    patrol's scan user and folder, its tools, node, bun, pi and the
+//!    pi-rukas clone at the versions the factory pins ([`crate::toolchain`]),
+//!    then [`rukas_release_steps`] to the pi-rukas commit the factory follows,
+//!    and, once the clone's engines are met, [`rukas_steps`]:
 //!    pi-rukas's install and the gate's key pair, made in the container so
 //!    the private key never leaves it.
 //! 2. [`clone_steps`], only while the container has no clone of the
-//!    settings: gh's files with a token of the workshop's App, and the clone.
-//!    The pull timer keeps it fresh after that with the token serve renews.
+//!    settings: the pull's gh files with a token that only reads the
+//!    settings, and the clone. The pull timer keeps it fresh after that with
+//!    the token serve renews in the pull's directory.
 //! 3. [`workshop_steps`]: the sudoers drop-in that lets the gate's user run the
 //!    gate as industry, the gate's public key as that user's one key, its
 //!    command forced, then the files, the patrol's sudoers rule, programs,
@@ -39,6 +42,7 @@ use crate::create::{self, Runner, Step, boot_step, run_steps};
 use crate::host::layout::{GATE_USER, Layout, USER as HOST_USER};
 use crate::host::settings_phase;
 use crate::host::units::workshop_units;
+use crate::toolchain::{self, Toolchain};
 
 /// The container, and the user that runs the workshop in it. The user keeps
 /// millwright's name: the sessions it runs are millwright's.
@@ -52,8 +56,12 @@ pub const STATE: &str = "/var/lib/industry-workshop";
 pub const CLONE: &str = "/var/lib/industry-workshop/settings";
 /// The secrets, as files of mode 600 named by their variables.
 pub const SECRETS: &str = "/var/lib/industry-workshop/secrets";
-/// gh's configuration, which serve keeps the App's token in.
+/// pi's gh configuration, which serve keeps the app's agent-scoped token in.
 pub const GH: &str = "/var/lib/industry-workshop/gh";
+/// The settings pull's own gh configuration, with a token that only reads
+/// the settings repository: `industry-workshop-pull.service` names it, the
+/// first clone writes it and serve keeps it fresh.
+pub const PULL_GH: &str = "/var/lib/industry-workshop/pull-gh";
 /// The millwright sessions' scratch, one directory per factory, each its
 /// pi's `TMPDIR`. On disk: the container's `/tmp` is memory.
 pub const SCRATCH: &str = "/var/lib/industry-workshop/tmp";
@@ -110,14 +118,9 @@ const GATE_COMMENT: &str = "industry-workshop-gate";
 /// [`GATE_COMMENT`] before the rename, still read as the gate's line.
 const OLD_GATE_COMMENT: &str = "industry-foreman-gate";
 
-/// pi, as npm names it, at the version industry pins.
+/// pi, as npm names it. Its version, and node's, bun's and pi-rukas's, are
+/// the factory's ([`crate::toolchain`]).
 pub const PI_PACKAGE: &str = "@earendil-works/pi-coding-agent";
-pub const PI_VERSION: &str = "1.3.0";
-pub const PI_RUKAS_REPO: &str = "https://github.com/trail-openers/pi-rukas.git";
-/// pi-rukas, by its release tag. Upstream re-points a tag now and then, so the
-/// checks compare the clone with the commit the tag names now: a moved tag is
-/// checked out and installed again.
-pub const PI_RUKAS_VERSION: &str = "v0.14.49";
 const PI_RUKAS: &str = "/home/millwright/pi-rukas";
 /// Written in the pi-rukas clone once its installer has run at a commit.
 const PI_RUKAS_INSTALLED: &str = "/home/millwright/pi-rukas/.industry-installed";
@@ -156,61 +159,10 @@ pub const PROGRAMS: [&str; 4] = [
     "industry-millwright",
     "industry-patrol",
 ];
-/// node for pi, from nodejs.org at a version pi supports (pi 1.3.0 wants
-/// at least 22.19.0) and checked by its sha256, as tehas pins it. The
-/// distro's node is whatever version the image has.
-pub const NODE_VERSION: &str = "22.22.1";
-const NODE_TARBALLS: [(&str, &str, &str); 2] = [
-    (
-        "x86_64",
-        "https://nodejs.org/dist/v22.22.1/node-v22.22.1-linux-x64.tar.gz",
-        "07c8aafa60644fb81adefa1ee7da860eb1920851ffdc9a37020ab0be47fbc10e",
-    ),
-    (
-        "aarch64",
-        "https://nodejs.org/dist/v22.22.1/node-v22.22.1-linux-arm64.tar.gz",
-        "1d1690e9aba47e887a275abc6d8f7317e571a0700deaef493f768377e99155f5",
-    ),
-];
-
-/// node's tarball and its sha256 for an architecture as Rust names it. The
-/// container runs on the host, so it has the host's.
-pub fn node_tarball(arch: &str) -> Option<(&'static str, &'static str)> {
-    NODE_TARBALLS
-        .iter()
-        .find(|(a, _, _)| *a == arch)
-        .map(|(_, url, sha)| (*url, *sha))
-}
-
-/// bun for pi-rukas, as tehas pins it for the factories (its
-/// `host/versions.env`): pi-rukas's installer takes bun when it finds it,
-/// and npm otherwise, which the pinned node's npm is too old for.
-pub const BUN_VERSION: &str = "1.4.2";
-const BUN_ZIPS: [(&str, &str, &str); 2] = [
-    (
-        "x86_64",
-        "https://github.com/oven-sh/bun/releases/download/bun-v1.4.2/bun-linux-x64.zip",
-        "36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913",
-    ),
-    (
-        "aarch64",
-        "https://github.com/oven-sh/bun/releases/download/bun-v1.4.2/bun-linux-aarch64.zip",
-        "54328bbc2d9c8e0c9f892c544d66c57a83b84139e34909e5ee81758f1ac8fda7",
-    ),
-];
-
-/// bun's zip and its sha256 for an architecture as Rust names it.
-pub fn bun_zip(arch: &str) -> Option<(&'static str, &'static str)> {
-    BUN_ZIPS
-        .iter()
-        .find(|(a, _, _)| *a == arch)
-        .map(|(_, url, sha)| (*url, *sha))
-}
-
-/// Whether the pinned bun meets what pi-rukas's `extension/package.json`
-/// asks of bun in its `engines`. Only `>=x.y.z` is read; anything else is
-/// not guessed at.
-pub fn bun_engine_met(package_json: &str) -> Result<(), String> {
+/// Whether `bun` meets what pi-rukas's `extension/package.json` asks of bun
+/// in its `engines`. Only `>=x.y.z` is read; anything else is not guessed
+/// at. `rukas` names the pi-rukas taken, for the message.
+pub fn bun_engine_met(package_json: &str, bun: &str, rukas: &str) -> Result<(), String> {
     let v: serde_json::Value = serde_json::from_str(package_json)
         .map_err(|e| format!("pi-rukas's extension/package.json: {e}"))?;
     let Some(range) = v.pointer("/engines/bun") else {
@@ -219,28 +171,24 @@ pub fn bun_engine_met(package_json: &str) -> Result<(), String> {
     let want = range
         .as_str()
         .and_then(|r| r.trim().strip_prefix(">="))
-        .and_then(|r| version(r.trim()))
+        .and_then(|r| toolchain::three(r.trim()))
         .ok_or_else(|| format!("pi-rukas asks for bun {range}, which industry cannot read"))?;
-    let have = version(BUN_VERSION).unwrap_or_default();
+    let have = toolchain::three(bun).unwrap_or_default();
     if have >= want {
         Ok(())
     } else {
         Err(format!(
-            "pi-rukas {PI_RUKAS_VERSION} asks for bun {range}, and industry pins bun \
-             {BUN_VERSION}"
+            "pi-rukas {rukas} asks for bun {range}, and the factory pins bun {bun}"
         ))
     }
 }
 
-fn version(s: &str) -> Option<Vec<u64>> {
-    let parts: Option<Vec<u64>> = s.split('.').map(|p| p.parse().ok()).collect();
-    parts.filter(|p| p.len() == 3)
-}
-
 /// What the workshop and the skills run besides node: git and gh, jq and
-/// sqlite3 for the skill's scripts, ssh for the gate, curl and unzip for
-/// node and bun.
-const PACKAGES: [&str; 8] = [
+/// sqlite3 for the skill's scripts, ssh for the gate, curl, xz and unzip
+/// for node and bun.
+// tesseract-ocr reads the text of an image attached in a ticket chat when
+// no vision model is set or it does not answer (#970).
+const PACKAGES: [&str; 10] = [
     "git",
     "gh",
     "jq",
@@ -248,10 +196,13 @@ const PACKAGES: [&str; 8] = [
     "openssh-client",
     "ca-certificates",
     "curl",
+    "xz-utils",
     "unzip",
+    "tesseract-ocr",
 ];
 const TOOLS: &str = "command -v git && command -v gh && command -v jq && command -v sqlite3 \
-                     && command -v ssh && command -v curl && command -v unzip";
+                     && command -v ssh && command -v curl && command -v xz && command -v unzip \
+                     && command -v tesseract";
 
 /// With port isolation the workshop reaches the host and the outside, never a
 /// factory's machine directly: it reads a factory only through its MCP
@@ -286,9 +237,11 @@ pub struct Put {
 /// first step. It holds the secrets, so it has no `Debug`.
 pub struct WorkshopMachine<'a> {
     pub image: &'a str,
-    /// node's tarball and its sha256, from [`node_tarball`].
+    /// The versions the factory pins.
+    pub tools: &'a Toolchain,
+    /// node's tarball and its sha256, from [`Toolchain::node_tarball`].
     pub node: (&'a str, &'a str),
-    /// bun's zip and its sha256, from [`bun_zip`].
+    /// bun's zip and its sha256, from [`Toolchain::bun_zip`].
     pub bun: (&'a str, &'a str),
     /// The host's programs, `industry-workshop` and `industry-mcp` among them.
     pub bin: &'a Path,
@@ -310,6 +263,8 @@ pub struct WorkshopMachine<'a> {
     /// `[workshop] url`, which is in none of those files: the workshop reads it from
     /// the clone when it starts.
     pub url: Option<&'a str>,
+    /// `[workshop] host_label`, read from the clone too.
+    pub host_label: Option<&'a str>,
 }
 
 /// What the container answered once its first part was made.
@@ -729,25 +684,26 @@ pub(crate) fn push_program(container: &str, bin: &Path, program: &str) -> [Step;
 /// The container, its user, its directories and tools, pi and pi-rukas,
 /// and the gate's key pair.
 pub fn container_steps(c: &WorkshopMachine<'_>) -> Vec<Step> {
-    let pi_at = format!("test \"$(pi --version)\" = {PI_VERSION}");
-    let node_at = format!("test \"$(node --version)\" = v{NODE_VERSION}");
+    let t = c.tools;
+    let pi_at = format!("test \"$(pi --version)\" = {}", t.pi);
+    let node_at = format!("test \"$(node --version)\" = v{}", t.node);
     let (node_url, node_sha) = c.node;
     let top = node_url
         .rsplit('/')
         .next()
         .unwrap_or_default()
-        .trim_end_matches(".tar.gz");
+        .trim_end_matches(".tar.xz");
     // Into /usr/local, where npm then puts pi, without the tarball's own
     // notes at its top. The last test makes the step fail when node is not
     // the pinned one, whatever the image had.
     let node_install = format!(
-        "curl -fsSL --proto =https -o /tmp/node.tar.gz {node_url} \
-         && echo '{node_sha}  /tmp/node.tar.gz' | sha256sum -c --quiet \
-         && tar -xzf /tmp/node.tar.gz -C /usr/local --strip-components=1 --no-same-owner \
+        "curl -fsSL --proto =https -o /tmp/node.tar.xz {node_url} \
+         && echo '{node_sha}  /tmp/node.tar.xz' | sha256sum -c --quiet \
+         && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --no-same-owner \
          --anchored --no-wildcards --exclude={top}/CHANGELOG.md --exclude={top}/README.md \
-         --exclude={top}/LICENSE && rm -f /tmp/node.tar.gz && {node_at}"
+         --exclude={top}/LICENSE && rm -f /tmp/node.tar.xz && {node_at}"
     );
-    let bun_at = format!("test \"$(bun --version)\" = {BUN_VERSION}");
+    let bun_at = format!("test \"$(bun --version)\" = {}", t.bun);
     let (bun_url, bun_sha) = c.bun;
     let bun_install = format!(
         "curl -fsSL --proto =https -o /tmp/bun.zip {bun_url} \
@@ -755,9 +711,6 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Vec<Step> {
          && rm -rf /tmp/bun && unzip -q -j /tmp/bun.zip '*/bun' -d /tmp/bun \
          && install -m 0755 /tmp/bun/bun /usr/local/bin/bun && rm -rf /tmp/bun /tmp/bun.zip \
          && {bun_at}"
-    );
-    let rukas_at = format!(
-        "test \"$(git -C {PI_RUKAS} rev-parse HEAD)\" = \"$(git -C {PI_RUKAS} rev-parse refs/tags/{PI_RUKAS_VERSION}^{{commit}})\""
     );
     let mut apt_install = strings(&[
         "exec",
@@ -794,6 +747,7 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Vec<Step> {
         dir(STATE, "0750"),
         dir(SECRETS, "0700"),
         dir(GH, "0700"),
+        dir(PULL_GH, "0700"),
         dir(SCRATCH, "0700"),
         unless(
             incus(
@@ -866,14 +820,14 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Vec<Step> {
         unless(incus("install the tools", apt_install), tools),
         unless(
             incus(
-                &format!("install node {NODE_VERSION}"),
+                &format!("install node {}", t.node),
                 exec(&["sh", "-c", &node_install]),
             ),
             exec(&["sh", "-c", &node_at]),
         ),
         unless(
             incus(
-                &format!("install bun {BUN_VERSION}"),
+                &format!("install bun {}", t.bun),
                 exec(&["sh", "-c", &bun_install]),
             ),
             exec(&["sh", "-c", &bun_at]),
@@ -882,13 +836,13 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Vec<Step> {
         // lifecycle script, and none of its dependencies runs one here.
         unless(
             incus(
-                &format!("install pi {PI_VERSION}"),
+                &format!("install pi {}", t.pi),
                 exec(&[
                     "npm",
                     "install",
                     "-g",
                     "--ignore-scripts",
-                    &format!("{PI_PACKAGE}@{PI_VERSION}"),
+                    &format!("{PI_PACKAGE}@{}", t.pi),
                 ]),
             ),
             exec(&["sh", "-c", &pi_at]),
@@ -899,11 +853,27 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Vec<Step> {
                 as_user(
                     HOME,
                     &[],
-                    &["git", "clone", "--quiet", PI_RUKAS_REPO, PI_RUKAS],
+                    &["git", "clone", "--quiet", &t.rukas_repo, PI_RUKAS],
                 ),
             ),
             exec(&["test", "-d", &format!("{PI_RUKAS}/.git")]),
         ),
+    ]);
+    steps
+}
+
+/// The `git ls-remote --tags` of pi-rukas, as the container's user, which
+/// [`Toolchain::rukas_target`] reads.
+pub fn rukas_tags(t: &Toolchain) -> Vec<String> {
+    as_user(HOME, &[], &["git", "ls-remote", "--tags", &t.rukas_repo])
+}
+
+/// The pi-rukas clone moved to `commit`, the one the factory follows. A
+/// clone already at it is left alone; a re-pointed tag or a newer release
+/// is fetched and checked out.
+pub fn rukas_release_steps(commit: &str) -> Vec<Step> {
+    let rukas_at = format!("test \"$(git -C {PI_RUKAS} rev-parse HEAD)\" = {commit}");
+    vec![
         unless(
             incus(
                 "fetch pi-rukas",
@@ -919,25 +889,16 @@ pub fn container_steps(c: &WorkshopMachine<'_>) -> Vec<Step> {
         ),
         unless(
             incus(
-                "move pi-rukas to the pinned release",
+                "move pi-rukas to the release the factory follows",
                 as_user(
                     HOME,
                     &[],
-                    &[
-                        "git",
-                        "-C",
-                        PI_RUKAS,
-                        "checkout",
-                        "-q",
-                        "--detach",
-                        &format!("refs/tags/{PI_RUKAS_VERSION}"),
-                    ],
+                    &["git", "-C", PI_RUKAS, "checkout", "-q", "--detach", commit],
                 ),
             ),
             as_user(HOME, &[], &["sh", "-c", &rukas_at]),
         ),
-    ]);
-    steps
+    ]
 }
 
 /// pi-rukas's own install, once [`bun_engine_met`] has read the clone, and
@@ -990,19 +951,21 @@ pub fn rukas_steps() -> Vec<Step> {
     ]
 }
 
-/// gh's files with `token`, a token of the workshop's App, and the clone of the
-/// settings. git asks gh for the token, so it is in no URL and no config.
+/// The settings pull's gh files with `token`, the app's token that only
+/// reads the settings repository, and the clone of the settings. git asks gh
+/// for the token, so it is in no URL and no config. pi's gh directory is not
+/// touched: its token covers the factories only.
 pub fn clone_steps(c: &WorkshopMachine<'_>, token: &str) -> Vec<Step> {
-    let gh_env = format!("GH_CONFIG_DIR={GH}");
+    let gh_env = format!("GH_CONFIG_DIR={PULL_GH}");
     vec![
         put(&Put {
-            path: format!("{GH}/config.yml"),
+            path: format!("{PULL_GH}/config.yml"),
             owner: USER,
             mode: "0600",
             text: "version: \"1\"\n".to_owned(),
         }),
         put(&Put {
-            path: format!("{GH}/hosts.yml"),
+            path: format!("{PULL_GH}/hosts.yml"),
             owner: USER,
             mode: "0600",
             text: format!("github.com:\n    oauth_token: {token}\n    git_protocol: https\n"),
@@ -1429,6 +1392,9 @@ pub fn digest(c: &WorkshopMachine<'_>) -> Result<String, String> {
     if let Some(url) = c.url {
         part("[workshop] url", url.as_bytes());
     }
+    if let Some(label) = c.host_label {
+        part("[workshop] host_label", label.as_bytes());
+    }
     for s in skill_names()
         .map(str::to_owned)
         .chain(repo_skill_names(c.skills))
@@ -1510,6 +1476,7 @@ fn renamed(tokens: &str, name: &str, say: &mut impl FnMut(&str)) -> Result<Optio
 /// Every problem names the variable, never its value.
 fn workshop_secrets(
     tokens: &str,
+    app_id: u64,
     chat: &settings::Workshop,
     wizard: bool,
     say: &mut impl FnMut(&str),
@@ -1520,16 +1487,26 @@ fn workshop_secrets(
         .collect();
     let mut out = Vec::new();
     let missing = |name: &str| format!("{name} is not in industry's secrets");
-    match renamed(tokens, settings::WORKSHOP_APP_KEY, say) {
+    // The app's key is the industry's: its own name first, else the
+    // workshop's (or the foreman's) old one. The container gets it under the
+    // name the host has it by, and the workshop reads either.
+    let mut key_name = settings::GITHUB_APP_KEY;
+    let key = match value_of(tokens, settings::GITHUB_APP_KEY) {
+        Some(k) => Ok(Some(k)),
+        None => {
+            key_name = settings::WORKSHOP_APP_KEY;
+            renamed(tokens, settings::WORKSHOP_APP_KEY, say)
+        }
+    };
+    match key {
         Err(e) => problems.push(e),
-        Ok(None) => problems.push(missing(settings::WORKSHOP_APP_KEY)),
-        Ok(Some(b64)) => match github_app::pem_of_base64(&b64)
-            .and_then(|pem| github_app::jwt(chat.app_id, &pem, github_app::now()).map(|_| pem))
-        {
-            Ok(pem) => out.push((settings::WORKSHOP_APP_KEY.to_owned(), pem)),
+        Ok(None) => problems.push(missing(settings::GITHUB_APP_KEY)),
+        Ok(Some(b64)) => match github_app::pem_of_base64(&b64).and_then(|pem| {
+            github_app::jwt(app_id, &pem, u64::try_from(web_kit::now()).unwrap_or(0)).map(|_| pem)
+        }) {
+            Ok(pem) => out.push((key_name.to_owned(), pem)),
             Err(_) => problems.push(format!(
-                "{}: not the base64 of the App's .pem file (base64 -w0 key.pem)",
-                settings::WORKSHOP_APP_KEY
+                "{key_name}: not the base64 of the App's .pem file (base64 -w0 key.pem)"
             )),
         },
     }
@@ -1544,13 +1521,22 @@ fn workshop_secrets(
     }
     // Nothing of the workshop is served without a GitHub sign-in, which needs
     // the App's client id and secret and the url GitHub sends people back to.
-    for name in [
-        settings::WORKSHOP_CLIENT_ID,
-        settings::WORKSHOP_CLIENT_SECRET,
+    // Under the industry's own names; the workshop's old ones stand in only
+    // where the host has no new one.
+    for (new, old) in [
+        (settings::GITHUB_CLIENT_ID, settings::WORKSHOP_CLIENT_ID),
+        (
+            settings::GITHUB_CLIENT_SECRET,
+            settings::WORKSHOP_CLIENT_SECRET,
+        ),
     ] {
-        match renamed(tokens, name, say) {
+        let (name, got) = match value_of(tokens, new) {
+            Some(v) => (new, Ok(Some(v))),
+            None => (old, renamed(tokens, old, say)),
+        };
+        match got {
             Err(e) => problems.push(e),
-            Ok(None) => problems.push(missing(name)),
+            Ok(None) => problems.push(missing(new)),
             Ok(Some(v)) if !word(&v) => problems.push(format!("{name}: not one word")),
             Ok(Some(v)) => out.push((name.to_owned(), v)),
         }
@@ -1826,23 +1812,26 @@ pub fn create<R: Runner>(
     let (bridge, _) = settings_phase::bridge(s).map_err(Stop::Settings)?;
     let settings::Backend::Incus { image, .. } = &s.backend;
     let tokens = create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
-    let secret_files = workshop_secrets(&tokens, chat, s.wizard.is_some(), say)?;
+    let app_id = settings::app_id(s, &tokens).map_err(Stop::Settings)?;
+    let mut secret_files = workshop_secrets(&tokens, app_id, chat, s.wizard.is_some(), say)?;
+    // Without [github] the workshop finds the ID as every command does: from
+    // the old secret, handed to it beside the key.
+    if s.github.is_none() {
+        secret_files.push((settings::GITHUB_APP_ID.to_owned(), app_id.to_string()));
+    }
     gate_user(r)?;
-    let node = node_tarball(std::env::consts::ARCH).ok_or_else(|| {
+    let tools = toolchain::vendored().map_err(Stop::Failed)?;
+    let arch = std::env::consts::ARCH;
+    let pinned_for = |what: &str| {
         Stop::Failed(format!(
-            "no node is pinned for {}; the workshop's container needs one",
-            std::env::consts::ARCH
+            "the factory pins {what} for x86_64 only, not {arch}; the workshop's container needs it"
         ))
-    })?;
-    let bun = bun_zip(std::env::consts::ARCH).ok_or_else(|| {
-        Stop::Failed(format!(
-            "no bun is pinned for {}; pi-rukas needs one",
-            std::env::consts::ARCH
-        ))
-    })?;
+    };
+    let (node_url, node_sha) = tools.node_tarball(arch).ok_or_else(|| pinned_for("node"))?;
+    let (bun_url, bun_sha) = tools.bun_zip(arch).ok_or_else(|| pinned_for("bun"))?;
     let pem = secret_files
         .iter()
-        .find(|(n, _)| n == settings::WORKSHOP_APP_KEY)
+        .find(|(n, _)| n == settings::GITHUB_APP_KEY || n == settings::WORKSHOP_APP_KEY)
         .map(|(_, v)| v.clone())
         .unwrap_or_default();
     let models = create::relay_models(&g.models, &format!("http://{RELAY_LISTEN}"), &chat.pool)
@@ -1947,8 +1936,9 @@ pub fn create<R: Runner>(
     let gate_command = gate_command(&bin.join("industry"), repo, &l.state("loop"))?;
     let c = WorkshopMachine {
         image,
-        node,
-        bun,
+        tools: &tools,
+        node: (&node_url, &node_sha),
+        bun: (&bun_url, &bun_sha),
         bin: &bin,
         skills,
         settings_url,
@@ -1966,6 +1956,7 @@ pub fn create<R: Runner>(
             &chat.factories,
         ),
         url: chat.url.as_deref(),
+        host_label: chat.host_label.as_deref(),
     };
     let digest = digest(&c).map_err(Stop::Failed)?;
 
@@ -1977,13 +1968,31 @@ pub fn create<R: Runner>(
     // to do.
     names_again(r, l, s, say)?;
     run_steps(r, &container_steps(&c), say).map_err(Stop::Failed)?;
+    let refs = if tools.rukas_needs_tags() {
+        asked(r, "incus", &rukas_tags(&tools)).ok_or_else(|| {
+            Stop::Failed(format!(
+                "{}: no answer to git ls-remote --tags",
+                tools.rukas_repo
+            ))
+        })?
+    } else {
+        String::new()
+    };
+    let (commit, what) = tools.rukas_target(&refs).ok_or_else(|| {
+        Stop::Failed(format!(
+            "{}: no commit for {:?}, which the factory follows",
+            tools.rukas_repo, tools.rukas_follow
+        ))
+    })?;
+    say(&format!("pi-rukas: {what} ({commit})"));
+    run_steps(r, &rukas_release_steps(&commit), say).map_err(Stop::Failed)?;
     let package = asked(
         r,
         "incus",
         &exec(&["cat", &format!("{PI_RUKAS}/extension/package.json")]),
     )
     .ok_or_else(|| Stop::Failed("pi-rukas's extension/package.json: not there".to_owned()))?;
-    bun_engine_met(&package).map_err(Stop::Failed)?;
+    bun_engine_met(&package, &tools.bun, &what).map_err(Stop::Failed)?;
     run_steps(r, &rukas_steps(), say).map_err(Stop::Failed)?;
     let cloned = r
         .ask("incus", &exec(&["test", "-d", &format!("{CLONE}/.git")]))
@@ -1991,9 +2000,19 @@ pub fn create<R: Runner>(
     if cloned {
         say("the settings clone: already there");
     } else {
+        let app = github_app::App { id: app_id, pem };
+        let settings_repo = c
+            .settings_url
+            .strip_prefix("https://github.com/")
+            .and_then(|p| p.strip_suffix(".git"))
+            .unwrap_or_default();
+        let name = settings_repo
+            .split_once('/')
+            .map(|(_, n)| n)
+            .unwrap_or_default();
+        let scope = github_app::Scope::read(&[name.to_owned()]);
         let token =
-            crate::github_app::mint(r, chat.app_id, chat.installation, &pem, github_app::now())
-                .map_err(Stop::Failed)?;
+            crate::github::mint(r, &app, settings_repo, Some(&scope)).map_err(Stop::Failed)?;
         run_steps(r, &clone_steps(&c, &token), say).map_err(Stop::Failed)?;
     }
     let public = asked(

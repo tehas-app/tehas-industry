@@ -5,7 +5,7 @@
 //! does: industry's own record of the machine, never a factory file
 //! (AGENTS.md rule 1), and kept while the machine is stopped.
 
-use serde::{Deserialize, Serialize};
+pub use wire::hold::Hold;
 
 use crate::create::Runner;
 
@@ -17,29 +17,6 @@ pub const CHAT: &str = "the chat";
 
 /// The longest reason kept, so a note stays one line in a report.
 pub const REASON_MAX: usize = 200;
-
-/// Who drained or stopped a factory, and why.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Hold {
-    /// When the hold began, an ISO time in UTC. A stop keeps the time of
-    /// the drain before it: the factory has been held since then.
-    pub since: String,
-    pub by: String,
-    #[serde(default)]
-    pub reason: Option<String>,
-    /// The machine is stopped too, not only drained.
-    #[serde(default)]
-    pub stopped: bool,
-}
-
-impl Hold {
-    /// The note as `industry status` and the sweep print it, after `held`.
-    pub fn line(&self) -> String {
-        let what = if self.stopped { "stopped" } else { "drained" };
-        let why = self.reason.as_deref().unwrap_or("no reason given");
-        format!("{what} since {} by {}: {why}", self.since, self.by)
-    }
-}
 
 /// The gate's answer to `factory hold <p>`: `held` and the note, or `not
 /// held`. The sweep reads the first word.

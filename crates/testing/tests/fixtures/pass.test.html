@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>runner check</title></head>
+<body>
+<pre id="report"></pre>
+<script>
+// Ends on an animation frame, which a virtual-time run never reaches.
+requestAnimationFrame(() => {
+  document.getElementById("report").textContent = "ok    a_frame_ran at " + window.innerWidth + "px";
+  document.title = "PASS";
+});
+</script>
+</body>
+</html>

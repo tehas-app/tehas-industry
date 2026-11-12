@@ -3,8 +3,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{self, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::process::Stdio;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -12,35 +11,18 @@ use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
-use testing::write_exe;
+use testing::{TestDir, free_port, write_exe};
 use tokio::net::TcpStream;
 
-mod fake_github;
-#[path = "../../mcp/tests/fake/mod.rs"]
-mod fake_mcp;
+use testing::fake_github;
+use testing::fake_mcp;
 
 const GATEWAY_KEY: &str = "gw-key-0123456789abcdef0123456789abcdef";
 const MCP_KEY: &str = "mcp-key-fedcba9876543210fedcba9876543210";
 const REPLY: &str = "It printed `hello-from-shell`.";
 
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "chat-serve-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
+fn dir() -> TestDir {
+    TestDir::new("chat-serve")
 }
 
 fn copy_tree(from: &Path, to: &Path) {
@@ -73,16 +55,8 @@ fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 struct Setup {
-    d: Dir,
+    d: TestDir,
     repo: PathBuf,
     port: u16,
     /// The session cookie once `up` signed in.
@@ -104,7 +78,7 @@ fn with_a_server(toml: &Path) {
 fn setup(mcp_url: &str) -> Setup {
     let d = dir();
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
-    let repo = d.0.join("repo");
+    let repo = d.path().join("repo");
     copy_tree(&example, &repo);
     with_a_server(&repo.join("industry.toml"));
     let port = free_port();
@@ -127,9 +101,9 @@ fn setup(mcp_url: &str) -> Setup {
         format!("MW_REPO=acme/acme-web\nMW_ADAPTER=tehas\nMW_MCP_URL={mcp_url}\n"),
     )
     .unwrap();
-    std::fs::create_dir_all(d.0.join("state")).unwrap();
-    std::fs::create_dir_all(d.0.join("log")).unwrap();
-    std::fs::create_dir_all(d.0.join("bin")).unwrap();
+    std::fs::create_dir_all(d.path().join("state")).unwrap();
+    std::fs::create_dir_all(d.path().join("log")).unwrap();
+    std::fs::create_dir_all(d.path().join("bin")).unwrap();
     Setup {
         d,
         repo,
@@ -140,7 +114,7 @@ fn setup(mcp_url: &str) -> Setup {
 
 impl Setup {
     fn secrets(&self) -> PathBuf {
-        let s = self.d.0.join("secrets");
+        let s = self.d.path().join("secrets");
         std::fs::create_dir_all(&s).unwrap();
         let pem = std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -154,9 +128,9 @@ impl Setup {
             "not a real key",
             0o600,
         );
-        write_mode(&s.join("INDUSTRY_WORKSHOP_CLIENT_ID"), "client-id", 0o600);
+        write_mode(&s.join("INDUSTRY_GITHUB_CLIENT_ID"), "client-id", 0o600);
         write_mode(
-            &s.join("INDUSTRY_WORKSHOP_CLIENT_SECRET"),
+            &s.join("INDUSTRY_GITHUB_CLIENT_SECRET"),
             "client-secret",
             0o600,
         );
@@ -172,7 +146,7 @@ impl Setup {
     /// `fakes` with a copy of fake-pi, which answers a prompt with the
     /// `pi-turn.jsonl` beside it, so a test can change what pi prints.
     fn fakes_with_own_turn(&self) {
-        let bin = self.d.0.join("bin");
+        let bin = self.d.path().join("bin");
         std::fs::copy(fixtures().join("fake-pi"), bin.join("fake-pi")).unwrap();
         std::fs::copy(fixtures().join("pi-turn.jsonl"), bin.join("pi-turn.jsonl")).unwrap();
         self.fakes_with(&bin.join("fake-pi"));
@@ -181,23 +155,23 @@ impl Setup {
     /// From now on pi answers a prompt with `records`. Moved into place, so
     /// pi never reads half of them.
     fn set_turn(&self, records: &[Value]) {
-        let bin = self.d.0.join("bin");
+        let bin = self.d.path().join("bin");
         let text: Vec<String> = records.iter().map(Value::to_string).collect();
         std::fs::write(bin.join("turn.new"), text.join("\n") + "\n").unwrap();
         std::fs::rename(bin.join("turn.new"), bin.join("pi-turn.jsonl")).unwrap();
     }
 
     fn fakes_with(&self, fake_pi: &Path) {
-        let bin = self.d.0.join("bin");
+        let bin = self.d.path().join("bin");
         // Both are run, so both come from `write_exe`: this process never has
         // either open for writing, so a thread forking elsewhere in the test
         // binary cannot hold one and fail its exec.
         write_exe(
             &bin.join("pi"),
             &format!(
-                "#!/bin/sh\necho \"$INDUSTRY_WORKSHOP_LISTEN\" >'{log}/listen'\nFAKE_PI_LOG='{log}' exec '{}' \"$@\"\n",
+                "#!/bin/sh\necho \"$INDUSTRY_WORKSHOP_LISTEN\" >'{log}/listen'\necho \"$MW_MILLWRIGHT_LOGIN\" >'{log}/login'\necho \"$MW_FACTORY_LOGIN\" >'{log}/factory-login'\nFAKE_PI_LOG='{log}' exec '{}' \"$@\"\n",
                 fake_pi.display(),
-                log = self.d.0.join("log").display(),
+                log = self.d.path().join("log").display(),
             ),
         );
         write_exe(&bin.join("ssh"), "#!/bin/sh\necho '{\"pools\":[]}'\n");
@@ -205,12 +179,12 @@ impl Setup {
 
     fn command(&self, secrets: &Path, github: &str) -> tokio::process::Command {
         let mut c = tokio::process::Command::new(env!("CARGO_BIN_EXE_industry-workshop"));
-        let bin = self.d.0.join("bin");
+        let bin = self.d.path().join("bin");
         c.arg("serve")
             .arg("--repo")
             .arg(&self.repo)
             .arg("--state")
-            .arg(self.d.0.join("state"))
+            .arg(self.d.path().join("state"))
             .arg("--secrets")
             .arg(secrets)
             .arg("--pi")
@@ -395,7 +369,7 @@ async fn without_chat_is_78() {
         .unwrap();
     assert_eq!(out.status.code(), Some(78));
     assert!(String::from_utf8_lossy(&out.stderr).contains("[workshop]"));
-    assert!(!s.d.0.join("log/starts").exists(), "pi was started");
+    assert!(!s.d.path().join("log/starts").exists(), "pi was started");
 }
 
 #[tokio::test]
@@ -421,7 +395,7 @@ async fn a_relay_that_is_not_loopback_http_is_64_before_pi_starts() {
             "{relay}"
         );
     }
-    assert!(!s.d.0.join("log/starts").exists(), "pi was started");
+    assert!(!s.d.path().join("log/starts").exists(), "pi was started");
 }
 
 #[tokio::test]
@@ -444,7 +418,7 @@ async fn missing_or_open_secrets_are_78_before_pi_starts() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("INDUSTRY_MCP_KEY_ACME_WEB"), "{err}");
     assert!(err.contains("INDUSTRY_WORKSHOP_GATE_KEY"), "{err}");
-    assert!(!s.d.0.join("log/starts").exists(), "pi was started");
+    assert!(!s.d.path().join("log/starts").exists(), "pi was started");
 }
 
 #[tokio::test]
@@ -467,7 +441,7 @@ async fn a_gateway_key_beside_the_chats_secrets_is_78_before_pi_starts() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("INDUSTRY_GATEWAY_KEY_MILLWRIGHT"), "{err}");
     assert!(!err.contains(GATEWAY_KEY), "{err}");
-    assert!(!s.d.0.join("log/starts").exists(), "pi was started");
+    assert!(!s.d.path().join("log/starts").exists(), "pi was started");
 }
 
 #[tokio::test]
@@ -565,9 +539,15 @@ async fn serves_a_factory_end_to_end() {
     assert!(texts.iter().any(|t| t == REPLY), "{texts:?}");
 
     // pi was told where the server is, and its gh has the App's token.
-    let listen = std::fs::read_to_string(s.d.0.join("log/listen")).unwrap();
+    let listen = std::fs::read_to_string(s.d.path().join("log/listen")).unwrap();
     assert_eq!(listen.trim(), format!("127.0.0.1:{}", s.port));
-    let hosts = std::fs::read_to_string(s.d.0.join("state/gh/hosts.yml")).unwrap();
+    // Its own login is the App's, as GitHub says who the App is.
+    let login = std::fs::read_to_string(s.d.path().join("log/login")).unwrap();
+    assert_eq!(login.trim(), "acme-industry[bot]");
+    // The factory's bot is the same app.
+    let factory = std::fs::read_to_string(s.d.path().join("log/factory-login")).unwrap();
+    assert_eq!(factory.trim(), "acme-industry[bot]");
+    let hosts = std::fs::read_to_string(s.d.path().join("state/gh/hosts.yml")).unwrap();
     assert!(hosts.contains(fake_github::TOKEN));
 }
 
@@ -584,7 +564,7 @@ async fn serve_keeps_each_secret_it_holds_out_of_what_the_chat_writes() {
     s.up().await;
 
     // pi cannot read a token before it is written, so neither does this.
-    let hosts = s.d.0.join("state/gh/hosts.yml");
+    let hosts = s.d.path().join("state/gh/hosts.yml");
     for _ in 0..200 {
         if std::fs::read_to_string(&hosts).is_ok_and(|h| h.contains(fake_github::TOKEN)) {
             break;
@@ -623,7 +603,7 @@ async fn serve_keeps_each_secret_it_holds_out_of_what_the_chat_writes() {
     }
     assert!(lines.contains("printed:"), "{lines}");
     let transcript =
-        std::fs::read_to_string(s.d.0.join("state/transcripts/acme-web.jsonl")).unwrap();
+        std::fs::read_to_string(s.d.path().join("state/transcripts/acme-web.jsonl")).unwrap();
     assert!(transcript.contains("printed:"), "{transcript}");
 
     // A shorter line of a key is not looked for alone: see `scrub`.
@@ -787,7 +767,7 @@ async fn a_token_is_never_in_the_state_or_the_output() {
         }
     }
     let mut files = Vec::new();
-    walk(&s.d.0.join("state"), &mut files);
+    walk(&s.d.path().join("state"), &mut files);
     for f in files {
         let bytes = std::fs::read(&f).unwrap_or_default();
         let text = String::from_utf8_lossy(&bytes);
@@ -801,7 +781,7 @@ async fn without_the_sign_in_s_secrets_or_url_is_78_before_pi_starts() {
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes();
     let secrets = s.secrets();
-    std::fs::remove_file(secrets.join("INDUSTRY_WORKSHOP_CLIENT_SECRET")).unwrap();
+    std::fs::remove_file(secrets.join("INDUSTRY_GITHUB_CLIENT_SECRET")).unwrap();
     let toml = std::fs::read_to_string(s.repo.join("industry.toml")).unwrap();
     std::fs::write(
         s.repo.join("industry.toml"),
@@ -815,9 +795,69 @@ async fn without_the_sign_in_s_secrets_or_url_is_78_before_pi_starts() {
         .unwrap();
     assert_eq!(out.status.code(), Some(78));
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("INDUSTRY_WORKSHOP_CLIENT_SECRET"), "{err}");
+    assert!(err.contains("INDUSTRY_GITHUB_CLIENT_SECRET"), "{err}");
     assert!(err.contains("[workshop] url is needed"), "{err}");
-    assert!(!s.d.0.join("log/starts").exists(), "pi was started");
+    assert!(!s.d.path().join("log/starts").exists(), "pi was started");
+}
+
+/// The location the sign-in button sends a person to, on a workshop whose
+/// sign-in secrets are the files `names` name.
+async fn signin_location(names: [&str; 2]) -> (String, String) {
+    let gh = fake_github::start(fake_github::Script::default());
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let secrets = s.secrets();
+    for (new, old) in [
+        ("INDUSTRY_GITHUB_CLIENT_ID", names[0]),
+        ("INDUSTRY_GITHUB_CLIENT_SECRET", names[1]),
+    ] {
+        std::fs::rename(secrets.join(new), secrets.join(old)).unwrap();
+    }
+    let mut child = s.command(&secrets, &gh.url).spawn().unwrap();
+    s.up().await;
+    let (status, headers, _) = s
+        .request(
+            "GET",
+            "industry.example.org",
+            "/auth/signin?back=%2F",
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, 303);
+    let to = headers["location"].to_str().unwrap().to_owned();
+    child.kill().await.unwrap();
+    let mut err = String::new();
+    if let Some(mut e) = child.stderr.take() {
+        use tokio::io::AsyncReadExt as _;
+        let _ = e.read_to_string(&mut err).await;
+    }
+    (to, err)
+}
+
+#[tokio::test]
+async fn sign_in_uses_client_secrets() {
+    // The sign-in's secrets are the industry's, under their own names.
+    let (to, err) =
+        signin_location(["INDUSTRY_GITHUB_CLIENT_ID", "INDUSTRY_GITHUB_CLIENT_SECRET"]).await;
+    assert!(to.contains("client_id=client-id"), "{to}");
+    assert!(!err.contains("CLIENT"), "{err}");
+}
+
+#[tokio::test]
+async fn sign_in_reads_the_workshop_s_old_client_names_with_a_warning() {
+    let (to, err) = signin_location([
+        "INDUSTRY_WORKSHOP_CLIENT_ID",
+        "INDUSTRY_WORKSHOP_CLIENT_SECRET",
+    ])
+    .await;
+    assert!(to.contains("client_id=client-id"), "{to}");
+    for old in [
+        "INDUSTRY_WORKSHOP_CLIENT_ID",
+        "INDUSTRY_WORKSHOP_CLIENT_SECRET",
+    ] {
+        assert!(err.contains(&format!("{old} is no longer used")), "{err}");
+    }
 }
 
 #[tokio::test]
@@ -838,7 +878,7 @@ async fn a_wizard_without_its_key_is_78_before_pi_starts() {
     assert_eq!(out.status.code(), Some(78));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("INDUSTRY_WIZARD_KEY"), "{err}");
-    assert!(!s.d.0.join("log/starts").exists(), "pi was started");
+    assert!(!s.d.path().join("log/starts").exists(), "pi was started");
 }
 
 /// The redirect's target and the cookies it sets, as `name=value`.
@@ -1058,8 +1098,8 @@ async fn sigterm_stops_each_pi_in_order_and_exits_0() {
     let secrets = s.secrets();
     let mut child = s.command(&secrets, &gh.url).spawn().unwrap();
     s.up().await;
-    let log = s.d.0.join("log");
-    let beat_file = s.d.0.join("state/liveness/acme-web.json");
+    let log = s.d.path().join("log");
+    let beat_file = s.d.path().join("state/liveness/acme-web.json");
     for _ in 0..200 {
         if log.join("pid-1").exists() && beat_file.exists() {
             break;
@@ -1087,4 +1127,45 @@ async fn sigterm_stops_each_pi_in_order_and_exits_0() {
         log.join("eof-1").exists(),
         "pi was killed, not stopped: its stdin never closed"
     );
+}
+
+/// The settings of `s` with no `[github]`, as a host has them before the
+/// `[github]` pull request is merged.
+fn without_github(s: &Setup) {
+    let toml = s.repo.join("industry.toml");
+    let text = std::fs::read_to_string(&toml)
+        .unwrap()
+        .replace("[github]\napp_id = 123456\n", "");
+    assert!(!text.contains("[github]"));
+    std::fs::write(&toml, text).unwrap();
+}
+
+#[tokio::test]
+async fn without_github_the_old_app_id_beside_the_key_starts_the_workshop() {
+    // The upgrade runs the new workshop before [github] is merged; it finds
+    // the ID as every command does, so it keeps its clone pulled meanwhile.
+    let gh = fake_github::start(fake_github::Script::default());
+    let s = setup("http://127.0.0.1:9/mcp");
+    without_github(&s);
+    s.fakes();
+    let secrets = s.secrets();
+    write_mode(&secrets.join("INDUSTRY_GITHUB_APP_ID"), "123456\n", 0o600);
+    let _child = s.command(&secrets, &gh.url).spawn().unwrap();
+    s.up().await;
+}
+
+#[tokio::test]
+async fn without_github_or_the_old_app_id_is_78_before_pi_starts() {
+    let s = setup("http://127.0.0.1:9/mcp");
+    without_github(&s);
+    s.fakes();
+    let out = s
+        .command(&s.secrets(), "http://127.0.0.1:9")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.status.code(), Some(78));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("has no [github]"), "{err}");
+    assert!(!s.d.path().join("log/starts").exists(), "pi was started");
 }

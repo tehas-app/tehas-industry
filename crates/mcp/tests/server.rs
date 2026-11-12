@@ -1,12 +1,11 @@
-//! The industry MCP server against stub factories: one caller key, six tools,
+//! The industry MCP server against stub factories: one caller key, five tools,
 //! and nothing that lets the caller's key or a factory's key out (issue #112,
 //! issue #113, docs/mcp.md).
 //!
 //! The stub factories are the `fake` module's, run one per factory so two
 //! factories can answer differently without a change to that module.
 
-#[path = "fake/mod.rs"]
-mod fake;
+use testing::fake_mcp as fake;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -56,9 +55,8 @@ fn status_of(state: &str) -> Value {
 /// that, so the handshake is a property and not an accident.
 const PER_CALL: usize = 4;
 
-/// The two stub factories, each answering the three tools a caller may ask a
-/// factory for, so either of the two that page can be called through this
-/// helper. `Script::tool` adds, so a test that wants one tool only scripts its
+/// The two stub factories, each answering the two tools a caller may ask a
+/// factory for, so either can be called through this helper. `Script::tool` adds, so a test that wants one tool only scripts its
 /// own stubs instead. Each stub is a `Script` of its own, so two factories
 /// answer differently without a change to the shared fake module.
 fn factories() -> Vec<(String, fake::Fake)> {
@@ -68,7 +66,6 @@ fn factories() -> Vec<(String, fake::Fake)> {
             fake::start(
                 Script::default()
                     .tool("factory_status", status_of(WEB))
-                    .tool("factory_issues", json!({"stopped": []}))
                     .tool("factory_sessions", json!({"cycles": []})),
             ),
         ),
@@ -77,7 +74,6 @@ fn factories() -> Vec<(String, fake::Fake)> {
             fake::start(
                 Script::default()
                     .tool("factory_status", status_of(API))
-                    .tool("factory_issues", json!({"stopped": []}))
                     .tool("factory_sessions", json!({"cycles": []})),
             ),
         ),
@@ -224,8 +220,8 @@ async fn send(
     sent(addr, method, key, true, false, body).await
 }
 
-/// What each tool declares: `factory` for the three that reach a factory,
-/// with the one argument the two that page take besides it, and nothing for
+/// What each tool declares: `factory` for the two that reach a factory,
+/// with the one argument `factory_sessions` takes besides it, and nothing for
 /// `industry_status`. Read from the server's own `Tool`, so the whitelist the
 /// server forwards against and the schema it shows are held to the list the
 /// production code keeps: a schema that grows a key, or a forward that lets
@@ -737,10 +733,10 @@ async fn every_refusal_of_a_factory_is_the_same_answer() {
     }
 }
 
-/// A call whose name is not one of the six is refused, and the six are all
+/// A call whose name is not one of the five is refused, and the five are all
 /// the server has.
 #[tokio::test]
-async fn six_tools_and_no_more() {
+async fn five_tools_and_no_more() {
     let pairs = factories();
     let addr = server(&pairs).await;
     let (_, list) = ask(addr, rpc(4, "tools/list", json!({}))).await;
@@ -749,13 +745,12 @@ async fn six_tools_and_no_more() {
         .iter()
         .map(|t| t["name"].as_str().unwrap_or(""))
         .collect();
-    assert_eq!(names, TOOLS, "exactly the six, in order");
-    assert_eq!(names.len(), 6, "no more and no fewer");
+    assert_eq!(names, TOOLS, "exactly the five, in order");
+    assert_eq!(names.len(), 5, "no more and no fewer");
     assert_eq!(
         names,
         [
             "factory_status",
-            "factory_issues",
             "factory_sessions",
             "industry_status",
             "industry_schedule",
@@ -796,7 +791,9 @@ async fn six_tools_and_no_more() {
         };
         assert_eq!(shown_required, wanted, "{name} requires {shown_required:?}");
     }
+    // The factory's ticket lists are not industry's to pass on (#826).
     for outside in [
+        "factory_issues",
         "factory_endings",
         "factory_stats",
         "factory_events",

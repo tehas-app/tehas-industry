@@ -2,13 +2,12 @@
 //! page's banner, present for a factory with alerts and absent for one with
 //! none, and the chat's line when an alert starts and when it ends.
 
-use std::path::PathBuf;
-use std::process;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::{Value, json};
+use testing::TestDir;
 use tokio::sync::broadcast;
+use wire::status::Snapshot;
 use workshop::alerts;
 use workshop::pacer::Input;
 use workshop::pages::{self, Known};
@@ -17,8 +16,8 @@ use workshop::web::{App, Sink};
 
 const NOW: i64 = 1_793_280_000;
 
-fn status(web: Value, api: Value) -> Value {
-    json!({
+fn status(web: Value, api: Value) -> Snapshot {
+    snapshot(json!({
         "at": NOW,
         "pools": [{"name": "main", "ceiling": 4, "max_wait": 86400, "factories": [
             {"name": "acme-web", "priority": "high", "tag": "v0.10.2", "running": 0,
@@ -26,7 +25,11 @@ fn status(web: Value, api: Value) -> Value {
             {"name": "acme-api", "priority": "low", "tag": "v0.10.2", "running": 0,
              "held": 0, "alerts": api}
         ]}]
-    })
+    }))
+}
+
+fn snapshot(v: Value) -> Snapshot {
+    serde_json::from_value(v).expect("a status")
 }
 
 fn paused() -> Value {
@@ -41,7 +44,7 @@ fn held() -> Value {
            "link": "https://github.com/acme/web/issues/9"})
 }
 
-fn landing(s: &Value) -> String {
+fn landing(s: &Snapshot) -> String {
     pages::landing(
         Some(s),
         &Known::default(),
@@ -77,7 +80,11 @@ fn no_alerts_no_banner() {
     for s in [
         status(json!([]), json!([])),
         // A loop before alerts says nothing of them.
-        json!({"at": NOW, "pools": [{"name": "main", "factories": [{"name": "acme-web"}]}]}),
+        snapshot(
+            json!({"at": NOW, "pools": [{"name": "main", "ceiling": 4, "max_wait": 3600,
+            "factories": [{"name": "acme-web", "priority": "high", "tag": "v0.10.2",
+                           "running": 0, "held": 0}]}]}),
+        ),
     ] {
         let html = landing(&s);
         assert!(!html.contains("class=\"panel alerts\""), "{html}");
@@ -113,7 +120,7 @@ fn the_chat_is_told_once_when_an_alert_starts_and_when_it_ends() {
     );
     // The same alert with a new text is not a new one.
     let mut again = one.clone();
-    again["pools"][0]["factories"][0]["alerts"][0]["text"] = json!("changed");
+    again.pools[0].factories[0].alerts[0].text = "changed".to_owned();
     assert!(alerts::said(Some(&one), &again).is_empty());
     assert_eq!(
         alerts::said(Some(&one), &none),
@@ -135,30 +142,14 @@ impl Sink for Nothing {
     fn input(&self, _: Input) {}
 }
 
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir() -> Dir {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "workshop-alerts-{}-{}",
-        process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
+fn dir() -> TestDir {
+    TestDir::new("workshop-alerts")
 }
 
 #[test]
 fn a_status_read_puts_the_lines_in_the_factory_chat() {
     let d = dir();
-    let store = Arc::new(Store::open(&d.0.join("chat.db")).unwrap());
+    let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(64);
     let sink: Arc<dyn Sink> = Arc::new(Nothing);
     // Only acme-web has a chat; acme-api's alert is on the page only.

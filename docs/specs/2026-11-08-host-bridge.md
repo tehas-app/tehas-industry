@@ -131,12 +131,9 @@ For every visitor:
 
 `ticketLink` only for a factory with ticket pages, which on a factory site
 is always. The answer is made per request, with `Cache-Control: no-store`.
-It is checked against tehas's samples, copied into
-`crates/workshop/tests/fixtures/tehas/` with a `SOURCE` naming the tehas
-tag or commit, as the `factory-api` fixtures are. Until tehas's build lands
-its `api/host-bridge.*.json`, the fixtures are written from the tehas spec
-with `SOURCE` naming the spec's merge (722be00c), and replaced by tehas's
-own once merged. The check parses the samples and the answer with serde and
+It is checked against tehas's samples, `api/host-bridge.*.json` in
+`vendor/tehas/`, which `cargo xtask tehas pull <tag>` takes from the
+pinned tehas release. The check parses the samples and the answer with serde and
 compares fields; no JSON Schema dependency. (A call made while writing.)
 
 ### 4b. "New ticket" in the menu (2026-11-09)
@@ -191,8 +188,18 @@ tehas-app/tehas#1797:
 - The token page sits behind the sign-in, so the field does too: with a
   sign-in set up it is given only to a visitor with a session on the
   factory site. Everything else in the answer stays public.
-- The Tokens panel and `/factory/<name>` stay until a tehas release draws
-  `tokens` and the factories run it (tehas-industry#782, part 2).
+- tehas v0.25.7 is the first release that draws `tokens` (tehas#1797).
+  On the landing page, a factory that reports it runs that release or a
+  later one links "tokens ↗" to its dashboard's `#period`, and "details"
+  to `/factory/<name>` (`pages::draws_tokens`). A factory that reports an
+  older tehas, no tag, or a tag that does not read as `vX.Y.Z` keeps
+  "tokens" to `/factory/<name>`, so none loses its token view.
+- `/factory/<name>` is not retired. Since this was planned it has come to
+  hold the factory's achievements and the link to its milestones, and a
+  token history longer than the dashboard's 10 days.
+- There is no Tokens panel to stop setting: industry stopped setting
+  dashboard panels for token use on 2026-11-05 (the framed item was
+  dropped; `2026-11-05-ticket-state.md`).
 
 ### 5. Industry's own links (`crates/workshop`)
 
@@ -202,6 +209,100 @@ tehas-app/tehas#1797:
 GitHub, as on that branch. The chat page's queue, pills and waits use the
 factory's origin too, from `/api/factories`, which gains each factory's
 dashboard origin. Pull requests stay on GitHub.
+
+### 5b. The host site (2026-11-11, tehas-industry#815)
+
+Section 3 left the session on the factory's origin, so industry's security
+rested on tehas never serving another party's markup there. A test cannot
+show a dashboard has no XSS, and the cookie could not be hardened under
+`/host`: the `__Host-` prefix needs `Path=/`. The refactoring plan (part 2,
+seam finding 5; owner decision 1) moves the ticket pages and their session to
+a site of their own.
+
+**The setting.** `[workshop] host_label`, for example `"-host"`, names each
+factory's host site: `<factory><host_label>.<suffix>`, the suffix as
+`[workshop] url` names it. The name was not chosen when this was built, so it
+is a setting, and unset everything stays as sections 2 and 3 say. The label
+starts with `-` and is one DNS label with the factory's name, so the host
+site is a sibling of the factory's site and never a name under it. The
+settings refuse:
+
+- a label that is not `-` and then lowercase letters, digits and `-`;
+- a label without `[workshop] url`, which names the host sites;
+- a host site that is a factory's name, or longer than a DNS label;
+- `http` under a suffix of more than one label (below).
+
+**How preview names relate to factory and host names.** On the running host
+the names are under a suffix of one label (the example `tehas`), over plain
+HTTP. Caddy sends `<project>.<suffix>` to the dashboard and any name under it
+to the factory's edge router (`names.rs`), which serves pull-request previews
+at `uat-<n>.<project>.<suffix>` and Protolab pages at
+`lab-<n>.<project>.<suffix>` (tehas `host/edge/router.Caddyfile`). So:
+
+- A preview is a name under its factory's site. A browser takes an unknown
+  one-label suffix as a public one, so the registrable domain is
+  `<project>.<suffix>`: a preview is same-site with its factory's dashboard,
+  and its script can set a cookie for `<project>.<suffix>` that the
+  dashboard is sent.
+- The host site `<project>-host.<suffix>` is a registrable domain of its
+  own. Neither the dashboard nor a preview can set a cookie it is sent: the
+  only shared parent is the suffix, which a browser refuses as a cookie's
+  `Domain`. Checked in headless Chromium 156 while writing (preview
+  `uat-1.acme.tehas` setting cookies with `Domain=tehas` and
+  `Domain=acme.tehas` from a header and from script): `acme.tehas` received
+  the `acme.tehas` ones, `acme-host.tehas` received none.
+- Under a suffix of two labels over http (`tehas.lan` in the same check),
+  the preview's `Domain=tehas.lan` cookies reached the host site. Hence the
+  settings refuse `http` there. Over https the session cookie has the
+  `__Host-` prefix, which a browser takes only from the host site's own
+  origin, so any suffix is safe.
+
+**The routes.** With the label, the workshop serves on each host site, at its
+root:
+
+| Path | What |
+| --- | --- |
+| `GET /ticket/<n>` | The ticket page, its files at the root as on the chat site |
+| `/api/ticket/<n>`, `/api/ticket/<n>/<rest>` | Its JSON, events and presses |
+| `GET /auth/take`, `POST /auth/signout` | The hand-off and sign-out |
+| The page's files and fonts | Without a session |
+
+Anything else is 404. A press, and sign-out, must come with `Origin` of the
+host site itself, as before; the factory's site, a preview and the chat site
+are refused. No answer carries an `Access-Control-*` header, so a script
+elsewhere cannot read one, and the page cannot be framed. Sign-out goes to
+the factory's own front page.
+
+**The cookie.** The host site's session is at `Path=/`, host-only,
+`HttpOnly`, `SameSite=Lax`. Over https it is `__Host-industry_session`
+(`Secure`), and the nonce `__Host-industry_signin`; the host site reads the
+prefixed name alone, so a cookie without the prefix that another name set is
+nothing there. Over http a browser refuses the prefix, so the names stay
+`industry_session` and `industry_signin`, which only a suffix of one label
+keeps apart. The same hand-off as section 3 fills it, coming back to the host
+site's `/auth/take`.
+
+**The factory site.** With the label, the factory site's `/host/` keeps:
+
+- `GET /host/bridge.json`, served without a session. `tokens` is left out,
+  since no session is read there; it comes back if tehas draws it from
+  somewhere a session can be read.
+- `GET /host/ticket/<n>`, a 303 to the host site's `/ticket/<n>` with no
+  session read. tehas's contract takes a `ticketLink` under `/host/` alone,
+  so the dashboard's link goes through here; industry's own pages link the
+  same way for now.
+
+Everything else under `/host/` is 404 there, and no cookie is set or read.
+
+**Caddy.** `names.rs` writes a site for each host site that goes to the
+workshop whole, behind the same door as the factory site's `/host/*`. No DNS
+change: the bridge's dnsmasq answers every name under the suffix. Setting the
+label: `industry workshop create` writes the names again and restarts the
+workshop, which reads the label when it starts.
+
+**Left for later.** Once a host runs with the label, the `/host` cookie and
+nonce variants and the hand-off to `/host/auth/take` can be deleted, and
+industry's own links can point straight at the host site.
 
 ### 6. Later: notices and ticket notes
 

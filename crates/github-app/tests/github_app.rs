@@ -3,7 +3,10 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use github_app::{Credentials, credentials, jwt, key_pair, pem_of_base64};
+use github_app::{
+    App, Scope, installation_answer, installation_path, jwt, key_pair, login_answer, pem_of_base64,
+    token_answer, token_request,
+};
 use ring::signature::{RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
 
 /// A key made for these tests alone, as GitHub hands one out and as PKCS#8.
@@ -59,15 +62,6 @@ fn a_key_that_is_not_an_rsa_key_is_refused() {
     }
 }
 
-fn secrets(text: &str) -> impl Fn(&str) -> Option<String> + '_ {
-    move |name| {
-        text.lines()
-            .filter_map(|l| l.split_once('='))
-            .find(|(n, _)| *n == name)
-            .map(|(_, v)| v.to_owned())
-    }
-}
-
 #[test]
 fn the_key_is_the_base64_of_its_pem_file() {
     assert_eq!(pem_of_base64(&STANDARD.encode(KEY)).unwrap(), KEY);
@@ -78,41 +72,138 @@ fn the_key_is_the_base64_of_its_pem_file() {
 }
 
 #[test]
-fn industrys_own_app_is_both_ids_and_the_key() {
-    let key = STANDARD.encode(KEY);
-    let text = format!(
-        "INDUSTRY_GITHUB_APP_ID=5452597\nINDUSTRY_GITHUB_APP_INSTALLATION=174742089\nINDUSTRY_GITHUB_APP_KEY={key}\n"
+fn the_app_is_an_id_and_a_key_and_shows_no_key() {
+    let app = App::from(5452597, &STANDARD.encode(KEY)).unwrap();
+    assert_eq!(app.id, 5452597);
+    assert_eq!(app.pem, KEY);
+    let shown = format!("{app:?}");
+    assert!(
+        shown.contains("5452597") && !shown.contains("PRIVATE"),
+        "{shown}"
     );
+    assert!(App::from(0, &STANDARD.encode(KEY)).is_err());
+    assert!(App::from(1, "not a key").is_err());
+}
+
+#[test]
+fn token_request_with_and_without_scope() {
+    let (path, body) = token_request(7, None);
+    assert_eq!(path, "/app/installations/7/access_tokens");
+    assert_eq!(body, None);
+    let scope = Scope::agents(&["settings".to_owned()]);
+    let (path, body) = token_request(7, Some(&scope));
+    assert_eq!(path, "/app/installations/7/access_tokens");
+    assert_eq!(body, Some(scope.json()));
+}
+
+#[test]
+fn token_answer_needs_token_and_expiry() {
     assert_eq!(
-        credentials(secrets(&text)).unwrap(),
-        Some(Credentials {
-            id: 5452597,
-            installation: 174742089,
-            pem: KEY.to_owned(),
+        token_answer(br#"{"token":"ghs_x","expires_at":"1970-01-01T01:00:00Z"}"#).unwrap(),
+        ("ghs_x".to_owned(), 3600)
+    );
+    for bad in [
+        r#"{"expires_at":"1970-01-01T01:00:00Z"}"#,
+        r#"{"token":"","expires_at":"1970-01-01T01:00:00Z"}"#,
+        r#"{"token":"ghs_x"}"#,
+        r#"{"token":"ghs_x","expires_at":"soon"}"#,
+        "not json",
+    ] {
+        assert!(token_answer(bad.as_bytes()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn installation_answer_reads_id() {
+    assert_eq!(installation_answer(br#"{"id":77}"#).unwrap(), 77);
+    assert!(installation_answer(b"{}").is_err());
+    assert_eq!(
+        installation_path("acme/w").unwrap(),
+        "/repos/acme/w/installation"
+    );
+    for bad in ["acme", "acme/", "/w", "a/b/c", "a/..", "a b/c"] {
+        assert!(installation_path(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn the_mint_is_asked_at_the_installation_path() {
+    assert_eq!(
+        github_app::access_tokens_path(174742089),
+        "/app/installations/174742089/access_tokens"
+    );
+}
+
+#[test]
+fn the_token_and_its_expiry_are_read_from_the_answer() {
+    let t = github_app::installation_token(
+        br#"{"token":"ghs_one","expires_at":"2026-10-29T12:30:05Z"}"#,
+    )
+    .unwrap();
+    assert_eq!(t.value, "ghs_one");
+    assert_eq!(t.expires(), Ok(1_793_277_005));
+    assert!(!format!("{t:?}").contains("ghs_one"));
+
+    let bare = github_app::installation_token(br#"{"token":"ghs_one"}"#).unwrap();
+    assert_eq!(bare.expires_at, None);
+    assert!(bare.expires().is_err());
+}
+
+#[test]
+fn an_answer_without_a_good_token_is_refused() {
+    for answer in [
+        &b"not json"[..],
+        br#"{}"#,
+        br#"{"token":""}"#,
+        br#"{"token":"two words"}"#,
+        br#"{"token":7}"#,
+    ] {
+        let e = github_app::installation_token(answer).unwrap_err();
+        assert!(e.starts_with("GitHub's answer"), "{e}");
+    }
+}
+
+#[test]
+fn login_answer_adds_bot() {
+    assert_eq!(
+        login_answer(br#"{"slug":"acme-industry","id":1}"#).unwrap(),
+        "acme-industry[bot]"
+    );
+    assert!(login_answer(b"{}").is_err());
+}
+
+#[test]
+fn scope_values_are_the_specs() {
+    let repos = ["w".to_owned(), "w-backlog".to_owned()];
+    assert_eq!(
+        Scope::agents(&repos).json(),
+        serde_json::json!({
+            "repositories": ["w", "w-backlog"],
+            "permissions": {
+                "issues": "write", "pull_requests": "write",
+                "contents": "read", "metadata": "read"
+            }
         })
     );
-    let shown = format!("{:?}", credentials(secrets(&text)).unwrap().unwrap());
-    assert!(
-        !shown.contains("PRIVATE"),
-        "the key is never shown: {shown}"
-    );
+}
+
+#[test]
+fn the_settings_pull_scope_only_reads_code() {
     assert_eq!(
-        credentials(secrets(&format!("INDUSTRY_GITHUB_APP_KEY={key}\n"))).unwrap(),
-        None,
-        "a key alone is the factories'"
+        Scope::read(&["industry-settings".to_owned()]).json(),
+        serde_json::json!({
+            "repositories": ["industry-settings"],
+            "permissions": {"contents": "read"}
+        })
     );
-    for (text, says) in [
-        ("INDUSTRY_GITHUB_APP_ID=1\n", "both or neither"),
-        (
-            "INDUSTRY_GITHUB_APP_ID=1\nINDUSTRY_GITHUB_APP_INSTALLATION=2\n",
-            "INDUSTRY_GITHUB_APP_KEY is not",
-        ),
-        (
-            "INDUSTRY_GITHUB_APP_ID=x\nINDUSTRY_GITHUB_APP_INSTALLATION=2\n",
-            "not an ID",
-        ),
-    ] {
-        let e = credentials(secrets(text)).unwrap_err();
-        assert!(e.contains(says), "{text:?}: {e}");
-    }
+}
+
+#[test]
+fn github_times_are_read() {
+    use github_app::epoch_of;
+    assert_eq!(epoch_of("1970-01-01T00:00:00Z"), Some(0));
+    assert_eq!(epoch_of("2026-10-29T12:30:05Z"), Some(1_793_277_005));
+    assert_eq!(epoch_of("2000-02-29T00:00:00Z"), Some(951_782_400));
+    assert_eq!(epoch_of("2026-10-29 12:30:05"), None);
+    assert_eq!(epoch_of("2026-13-01T00:00:00Z"), None);
 }

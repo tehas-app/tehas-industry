@@ -14,10 +14,12 @@ path = "src/main.rs"
 [dependencies]
 bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+factory-api = { path = "../factory-api" }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12", "webpki-tokio"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+queue = { path = "../queue" }
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde_json = "1"
 settings = { path = "../settings" }
@@ -28,9 +30,10 @@ tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"]
 # hyper-util's sealed `Connect` through it. A major move by either of them
 # would leave this crate implementing a trait the client does not ask for.
 tower-service = "0.3"
+web-kit = { path = "../web-kit" }
 
 [dev-dependencies]
-testing = { path = "../testing" }
+testing = { path = "../testing", features = ["fakes"] }
 
 [lints]
 workspace = true

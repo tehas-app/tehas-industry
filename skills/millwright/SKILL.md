@@ -1,6 +1,6 @@
 ---
 name: millwright
-description: Use when asked to keep a software factory's work moving, the millwright role of tehas-industry - keep its queue fed so no slot idles, find out why a run stopped and fix the issue so the next run can finish, watch the factory between passes, and learn from what came of each action. Runs in any agent harness that has a shell, gh, jq, sqlite3 and ssh.
+description: Use when asked to keep a software factory's work moving, the millwright role of tehas-industry - keep its queue fed so no slot idles, find out why a run stopped and fix the issue so the next run can finish, watch the factory between passes, and learn from what came of each action. Also when a person asks why a factory starts nothing, why an issue is stuck or parked, or why a run stopped. Runs in any agent harness that has a shell, gh, jq, sqlite3, ssh and industry-millwright.
 ---
 
 # Millwright
@@ -57,6 +57,10 @@ its own settings: `references/setup.md` says where they come from. Run every
 script with `MW_FACTORY=<factory>`; one that exits 78 names a setting that is
 missing or malformed: fix the setting, do not work around it.
 
+A person who asks why a factory starts nothing, why an issue is stuck or
+parked, or why a run stopped gets the answer from `references/stuck-factory.md`'s
+"A person's question", with no pass around it. Never from the source.
+
 ## Reading this skill
 
 What a pass reads stays in the session's context until the shift ends, and a
@@ -80,8 +84,7 @@ bundled dumps started each shift more than half full (#302). So:
   | Feed the line | `references/feed.md` | before any ready, requeue, block, priority mark, draft marked ready or conflict takeover |
   | Holds, Holds on the line | `references/holds.md` | step 2 when `hold list` prints a hold or a hold was given, and before any ready |
   | Messages to a factory's chat session | `references/messages.md` | a session that is not the factory's chat session would act on its line, or a sender's message comes |
-  | Stop feeding when the line waits on merges | `references/merges.md` | step 8, before labelling |
-  | A factory reported stuck | `references/stuck-factory.md` | a stuck report |
+  | A factory reported stuck, A person's question | `references/stuck-factory.md` | a stuck report, or a person's question about a factory's queue or a stopped run |
   | Epics made ready | `references/epics.md` | step 7, an epic made ready not yet taken up |
   | Grant mode | `references/grant.md` | with `MW_GRANT=millwright`, before any ready, requeue or queue move |
   | One approval digest a pass | `references/approvals.md` | step 9 |
@@ -103,6 +106,12 @@ bundled dumps started each shift more than half full (#302). So:
   between them (`=== asks ===`, `STATUS`, `echo ---; ...`): a bundle comes back
   whole, 26 to 40 KB, where each read alone is a few lines, and the whole of it
   stays for the rest of the shift.
+- A command the merge guard held (its result begins `command held (not a
+  merge)`) did not run. What it would have read is unknown: never empty,
+  never clean, never a conflict. Read it again with a verb that names no
+  forge and no merge word, or as one plain `gh ... --json` read with no pipe, substitution, loop or body
+  from a file. Still held: say in the report what was not read, and act as on
+  a read that failed.
 - Bound every read whose size you do not know: `gh` with `--json`, the fields
   you need and a `--limit`; `factory history <issue>`, not every run;
   `tail -n 40` on a log; a section of a file, not the file. `factory status`
@@ -155,16 +164,19 @@ For each factory:
    there (a `disk` reason, unrelated stops on one host), run
    `../millwright-disk/SKILL.md` before anything is unstuck: a stop on a full
    disk is not about its issue.
-2. **Read what waits on the owner.** `mw-mem ask open` and `mw-mem hold
-   list`. An answer that came since (in chat, a comment, a merge) is
-   recorded and acted on now. Issues an open ask holds are not requeued. A
+2. **Read what waits on the owner.** `mw-mem ask open` (the newest 20; its
+   last line names the issues the rest hold) and `mw-mem hold list`. An
+   answer that came since (in chat, a comment, a merge) is recorded and
+   acted on now. Issues an open ask holds are not requeued. A
    hold whose lift condition the pass can check itself, such as a named pull
    request merged, is checked now and, when met, lifted with that as `who`
    (see "Holds on the line").
-3. **Close the loop on old cases.** `mw-mem case open`. For each, see what
-   became of the issue: only a pull request `factory merges` counts in `merged`
-   is `shipped`; an open one is still in review, so its case stays open. A new
-   stop is `parked-again`, closed by hand is `moot` or `abandoned`. Record it with
+3. **Close the loop on old cases.** `mw-mem case open` (the newest 20,
+   `--all` for every one). For each, see what became of the issue: only a
+   pull request `gh pr view <n> --json state,mergedAt` says merged is
+   `shipped`; an open
+   one is still in review, so its case stays open. A new stop is
+   `parked-again`, closed by hand is `moot` or `abandoned`. Record it with
    `mw-mem case outcome`. This is the data everything else learns from: do it
    every pass.
    Look at a run whose host has gone quiet: load falling while runs are
@@ -179,9 +191,9 @@ For each factory:
    `mw=<ISO>` you acted on already: report it, do not act again.
 7. **Epics made ready** (`references/epics.md`), every pass.
 8. **Feed the line** (`references/feed.md`) when queued startable work is
-   below free slots plus one, after `factory merges` says the line is not
-   waiting on merges ("Stop feeding when the line waits on merges",
-   `references/merges.md`).
+   below free slots plus one. Pull requests awaiting review are not the
+   feed's to count: industry counts them against the factory's `wip` and
+   gives it fewer slots.
 9. **Approval digest.** `scripts/approvals`, once, as "One approval digest
    a pass" says (`references/approvals.md`).
 10. **Report** (`references/report.md`), with the digest in it.
@@ -197,7 +209,7 @@ change while waiting on an answer they did not need.
 
 A ready, the requeue of a stopped issue, a first ready under `MW_FEED=1` and
 an epic's part each pass every check below, as `references/feed.md`,
-`holds.md`, `merges.md` and `grant.md` say in full; read them before the
+`holds.md` and `grant.md` say in full; read them before the
 pass's first ready. Any other exit than the one named holds the ready.
 
 - `reserved is <issue>` exits 1.
@@ -205,7 +217,6 @@ pass's first ready. Any other exit than the one named holds the ready.
 - `factory overlap <issue>` exits 0, or 1 with the issue first blocked behind
   every number it prints. On 2 nothing was read: hold the ready. On 3 the
   issue names no paths: compare by hand first.
-- `factory merges` was read this pass and the line does not wait on merges.
 - With `MW_GRANT=millwright`, the grant allows it.
 
 ## The feed's value

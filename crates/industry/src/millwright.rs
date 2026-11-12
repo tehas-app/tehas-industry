@@ -1,19 +1,20 @@
 //! `industry millwright`: one run of millwright over the factories it decides
-//! for (spec, "Millwright"). The tokens come from industry's secrets: its own
-//! GitHub token and gateway key, and each factory's GitHub token only to
-//! learn who the factory's bot is. A factory that acts as a GitHub App names
-//! its bot in its `instance.env`.
+//! for (spec, "Millwright"). Millwright acts as the industry's GitHub App,
+//! the account the factories post as too: its login is `GET /app`, its token
+//! an installation token narrowed to the factories' repositories. Comments
+//! are told apart by marker, not by author. Its gateway key comes from
+//! industry's secrets.
 
 use std::path::Path;
 
 use millwright::facts::Factory;
-use millwright::github::{Gh, GitHub};
-use millwright::model::Gateway;
+use millwright::github::Gh;
 use millwright::run;
 use millwright::tickets::Index;
 use settings::Settings;
 
-use crate::create;
+use crate::create::{self, Runner};
+use crate::github::{self, App, Scope};
 
 /// The lock that lets only one run go at a time.
 pub const LOCK: &str = "millwright.lock";
@@ -32,24 +33,76 @@ pub fn token(tokens: &str, name: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-/// The GitHub App factory `name` acts as, from its `instance.env`.
-fn factory_app(s: &Settings, name: &str) -> Result<Option<settings::GithubApp>, Stop> {
-    let f = s
-        .factories
-        .get(name)
-        .ok_or_else(|| Stop::Settings(format!("{name}: no such factory")))?;
-    let path = f.dir.join("instance.env");
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| Stop::Settings(format!("{}: {e}", path.display())))?;
-    settings::github_app_in_env(&text)
-        .map_err(|p| Stop::Settings(format!("{}: {}", path.display(), p.join("; "))))
-}
-
 /// Why the run could not start: a setting or token is missing or wrong (78),
 /// or GitHub could not be asked (1).
+#[derive(Debug)]
 pub enum Stop {
     Settings(String),
     Failed(String),
+}
+
+/// Who the batch millwright acts as and the token it acts with.
+pub struct Acts {
+    /// The app's login, `<slug>[bot]`: millwright's and the factories' both.
+    pub me: String,
+    pub token: String,
+}
+
+/// The app's login, and an installation token of it over the repositories of
+/// `b`'s factories, nothing wider. The `MW_MILLWRIGHT_LOGIN` that mcp verbs
+/// need is `me`; the batch run asks no mcp verb itself.
+pub fn act_as<R: Runner>(r: &R, b: &settings::Millwright, app: &App) -> Result<Acts, Stop> {
+    let me = github::login(r, app).map_err(Stop::Failed)?;
+    let repos: Vec<&str> = b.factories.values().map(|d| d.repo.as_str()).collect();
+    let anchor = repos
+        .first()
+        .ok_or_else(|| Stop::Settings("[millwright] names no factory".into()))?;
+    let owner = anchor.split_once('/').map(|(o, _)| o).unwrap_or_default();
+    let mut names: Vec<String> = repos
+        .iter()
+        .filter_map(|r| r.split_once('/'))
+        .filter(|(o, _)| *o == owner)
+        .map(|(_, n)| n.to_owned())
+        .collect();
+    names.sort();
+    names.dedup();
+    let token = github::mint(r, app, anchor, Some(&Scope::agents(&names))).map_err(Stop::Failed)?;
+    Ok(Acts { me, token })
+}
+
+/// The factories millwright decides for. Every comment of theirs and of
+/// millwright's is the app's, so `bot` is `me`.
+pub fn factories(b: &settings::Millwright, me: &str) -> Vec<Factory> {
+    b.factories
+        .iter()
+        .map(|(name, d)| Factory {
+            project: name.clone(),
+            repo: d.repo.clone(),
+            bot: me.to_owned(),
+            me: me.to_owned(),
+            allowed: d.allowed.clone(),
+            control: d.control,
+            max_starts: d.max_starts,
+            gives_files: d.gives_files,
+        })
+        .collect()
+}
+
+/// The line millwright says when it skips `name` this run, none when it
+/// runs. A factory on a tehas release older than [`create::MIN_TEHAS`]
+/// gives its cycles a token of the same app, so a comment there that is the
+/// app's and carries millwright's marker may be a cycle's, and its old
+/// dispatcher ignores what millwright does. A tag that is no release, a
+/// branch of a checkout, counts as new.
+pub fn skipped(s: &Settings, name: &str) -> Option<String> {
+    let tag = &s.factories.get(name)?.tag;
+    create::check_min_tehas(tag).err().map(|_| {
+        format!(
+            "{name}: skipped: tehas {tag} is older than {}, so the app's comments there are not \
+             millwright's to trust; upgrade the factory",
+            create::MIN_TEHAS
+        )
+    })
 }
 
 /// One run. Returns a line per factory, and whether every factory's run went
@@ -69,60 +122,24 @@ pub async fn once(
         .as_ref()
         .ok_or_else(|| Stop::Settings("industry.toml has no [gateway]".into()))?;
     let own = create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
-    let gh_token = token(&own, settings::MILLWRIGHT_TOKEN).ok_or_else(|| {
-        Stop::Settings(format!(
-            "{} is not in industry's secrets",
-            settings::MILLWRIGHT_TOKEN
-        ))
-    })?;
     let key_env = settings::gateway_key_env(settings::MILLWRIGHT);
     let key = token(&own, &key_env)
         .ok_or_else(|| Stop::Settings(format!("{key_env} is not in industry's secrets")))?;
-
-    let gh = Gh::new(gh_token);
-    let me = gh.login().map_err(Stop::Failed)?;
-    if me != b.login {
-        return Err(Stop::Settings(format!(
-            "{} is the token of {me:?}, not of millwright's login {:?}",
-            settings::MILLWRIGHT_TOKEN,
-            b.login
-        )));
-    }
-
-    let mut factories = Vec::new();
-    for (name, d) in &b.factories {
-        let bot = match factory_app(s, name)? {
-            // An app's token cannot ask GitHub who it is; its login is set.
-            Some(app) => app.slug().to_owned(),
-            None => {
-                let theirs = create::tokens(secrets, repo, name).map_err(Stop::Settings)?;
-                let bot_token = token(&theirs, "GH_TOKEN").ok_or_else(|| {
-                    Stop::Settings(format!("{name}: GH_TOKEN is not in industry's secrets"))
-                })?;
-                Gh::new(bot_token).login().map_err(Stop::Failed)?
-            }
-        };
-        if bot == me {
-            return Err(Stop::Settings(format!(
-                "{name}: the factory's bot is {bot}, millwright's own account; millwright must be an account of its own"
-            )));
-        }
-        factories.push(Factory {
-            project: name.clone(),
-            repo: d.repo.clone(),
-            bot,
-            me: me.clone(),
-            allowed: d.allowed.clone(),
-            control: d.control,
-            max_starts: d.max_starts,
-            gives_files: d.gives_files,
-        });
-    }
+    let app = settings::app_id(s, &own)
+        .and_then(|id| App::from(id, &settings::app_key(&own)?))
+        .map_err(Stop::Settings)?;
+    let acts = act_as(&create::System, b, &app)?;
+    let gh = Gh::new(acts.token);
+    let factories = factories(b, &acts.me);
 
     let mut index = Index::open(&b.tickets).map_err(Stop::Settings)?;
-    let model = Gateway::new(&g.url, &b.pool, key, &b.model);
+    let model = run::gateway(&g.url, &b.pool, key, &b.model);
     let mut all = true;
     for f in &factories {
+        if let Some(line) = skipped(s, &f.project) {
+            say(&line);
+            continue;
+        }
         match run::sync(&gh, &mut index, &f.project, &f.repo) {
             Ok((t, c)) => say(&format!(
                 "{}: index: {t} tickets, {c} comments new or changed",

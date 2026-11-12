@@ -10,8 +10,6 @@
 mod common;
 
 use std::net::Ipv4Addr;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use common::Host;
 use industry::host::layout::Layout;
@@ -21,15 +19,8 @@ use industry::host::names::{
 use industry::host::settings_phase::{PREFIX, concierge_address, wizard_address};
 use industry::workshop::CONTAINER;
 
-fn root() -> PathBuf {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let r = std::env::temp_dir().join(format!(
-        "industry-names-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&r);
-    r
+fn root() -> testing::TestDir {
+    testing::TestDir::new("industry-names")
 }
 
 #[test]
@@ -96,6 +87,7 @@ fn chat() -> WorkshopNames {
     WorkshopNames {
         port: 8490,
         factories: vec!["acme-web".into(), "acme-api".into()],
+        host_label: None,
     }
 }
 
@@ -217,6 +209,43 @@ fn with_chat_each_of_its_factories_sends_host_to_the_workshop() {
 }
 
 #[test]
+fn with_a_host_label_each_factory_gets_a_host_site_of_the_workshop_s() {
+    let mut chat = chat();
+    // No label, no host site: what runs today is unchanged.
+    let c = caddyfile("tehas", bridge(), PREFIX, Some(&chat), None, None);
+    assert!(!c.contains("-host.tehas"), "{c}");
+    chat.host_label = Some("-host".into());
+    let c = caddyfile(
+        "tehas",
+        bridge(),
+        PREFIX,
+        Some(&chat),
+        Some(&concierge()),
+        None,
+    );
+    for f in &chat.factories {
+        let head = format!("http://{f}-host.tehas {{");
+        assert_eq!(c.matches(&head).count(), 1, "{f}: {c}");
+        let s = site(&c, &head);
+        // The workshop whole, behind the door, shut to the concierge.
+        assert!(
+            s.contains(&format!("name {CONTAINER}.incus")) && s.contains("port 8490"),
+            "{s}"
+        );
+        assert!(refuses(s), "{s}");
+        assert!(s.find("@denied") < s.find("reverse_proxy"), "{s}");
+        assert!(s.contains(GUARD), "{s}");
+        assert!(
+            !s.contains("handle /mcp") && !s.contains("port 8080"),
+            "{s}"
+        );
+        // The factory site keeps its /host/* for the bridge and the link on.
+        let (_, host, _) = handles(site(&c, &format!("http://{f}.tehas {{")));
+        assert!(host.is_some_and(refuses), "{f}");
+    }
+}
+
+#[test]
 fn a_factory_only_under_the_concierge_has_no_host() {
     let c = caddyfile(
         "tehas",
@@ -308,6 +337,7 @@ fn managed_factory_gets_mcp_once() {
     let chat = WorkshopNames {
         port: 8490,
         factories: vec!["acme-web".into(), "acme-api".into()],
+        host_label: None,
     };
     let c = caddyfile(
         "tehas",
@@ -341,7 +371,6 @@ fn concierge_settings() -> settings::Concierge {
         label: settings::CONCIERGE_LABEL_DEFAULT.into(),
         model: "qwen3.8-flash-next".into(),
         pool: "main".into(),
-        app: None,
         limits: settings::Limits::default(),
         factories: [
             ("acme-site".to_owned(), factory(false)),
@@ -370,10 +399,17 @@ fn no_concierge_no_change() {
         c,
         "# Written by industry init: the factories' names on the tailnet.\n\
          {\n    auto_https off\n    admin off\n    default_bind 192.0.2.1\n}\n\n\
-         http://*.tehas {\n    reverse_proxy {\n        dynamic a {\n            \
+         (compress) {\n    encode zstd gzip {\n        match {\n            \
+         header Content-Type text/html*\n            \
+         header Content-Type text/css*\n            \
+         header Content-Type text/javascript*\n            \
+         header Content-Type application/javascript*\n            \
+         header Content-Type application/json*\n            \
+         header Content-Type image/svg+xml*\n        }\n    }\n}\n\n\
+         http://*.tehas {\n    import compress\n    reverse_proxy {\n        dynamic a {\n            \
          name {labels.1}.incus\n            port 8080\n            \
          resolvers 192.0.2.1:53\n        }\n    }\n}\n\n\
-         http://*.*.tehas {\n    reverse_proxy {\n        dynamic a {\n            \
+         http://*.*.tehas {\n    import compress\n    reverse_proxy {\n        dynamic a {\n            \
          name {labels.1}.incus\n            port 8081\n            \
          resolvers 192.0.2.1:53\n        }\n    }\n}\n"
     );
@@ -401,7 +437,6 @@ fn apply_writes_the_concierges_name() {
     assert!(h.ran("systemctl restart caddy"));
     let text = std::fs::read_to_string(r.join("etc/caddy/Caddyfile")).unwrap();
     assert!(text.contains("http://concierge.tehas {"), "{text}");
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
@@ -466,6 +501,7 @@ fn the_concierge_reaches_the_mcp_of_its_own_factories_and_no_more() {
     let chat = WorkshopNames {
         port: 8490,
         factories: vec!["acme-web".to_owned(), "only-chat".to_owned()],
+        host_label: None,
     };
     let c = caddyfile(
         "tehas",
@@ -596,7 +632,6 @@ fn apply_installs_caddy_and_twice_changes_nothing() {
     assert!(h.ran("systemctl restart caddy"));
     let text = std::fs::read_to_string(r.join("etc/caddy/Caddyfile")).unwrap();
     assert!(text.contains("http://chat.tehas, http://industry.tehas {"));
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
@@ -797,4 +832,63 @@ fn with_no_wizard_nothing_changes() {
         )
     );
     assert!(!c.contains("wizard"), "{c}");
+}
+
+/// The `compress` snippet, which every site but the gateway's imports.
+fn compress(c: &str) -> &str {
+    let start = c.find("(compress) {").expect("a compress snippet");
+    let end = c[start..].find("\n}\n").unwrap() + start + 2;
+    &c[start..end]
+}
+
+#[test]
+fn every_site_but_the_gateways_compresses_what_a_browser_loads() {
+    let s = Sites {
+        chat: Some(chat()),
+        concierge: Some(concierge()),
+        gateway: Some("192.0.2.1:8443".parse().unwrap()),
+        wizard: Some(WizardNames {
+            address: wizard_address(bridge()),
+            port: 8491,
+        }),
+    };
+    let c = caddyfile_of("tehas", bridge(), PREFIX, &s);
+    let snippet = compress(&c);
+    assert!(snippet.contains("encode zstd gzip {"), "{snippet}");
+    for kind in [
+        "text/html*",
+        "text/css*",
+        "text/javascript*",
+        "application/javascript*",
+        "application/json*",
+    ] {
+        assert!(
+            snippet.contains(&format!("header Content-Type {kind}\n")),
+            "{kind}: {snippet}"
+        );
+    }
+    // A stream's events go out as they come, never held by an encoder.
+    assert!(!snippet.contains("text/*"), "{snippet}");
+    assert!(!snippet.contains("event-stream"), "{snippet}");
+    for head in [
+        "http://*.tehas {",
+        "http://*.*.tehas {",
+        CHAT_SITE,
+        "http://concierge.tehas {",
+        "http://wizard.tehas {",
+        "http://acme-web.tehas {",
+        "http://acme-api.tehas {",
+    ] {
+        let site = site(&c, head);
+        assert_eq!(site.matches("import compress\n").count(), 1, "{site}");
+    }
+    let gateway = site(&c, "http://gateway.tehas {");
+    assert!(!gateway.contains("import compress"), "{gateway}");
+}
+
+#[test]
+fn without_optional_sites_the_wildcards_still_compress() {
+    let c = caddyfile("tehas", bridge(), PREFIX, None, None, None);
+    assert!(compress(&c).contains("encode zstd gzip"), "{c}");
+    assert_eq!(c.matches("import compress\n").count(), 2, "{c}");
 }

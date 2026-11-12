@@ -1,8 +1,8 @@
-"use strict";
-
 // The concierge's page. What it shows comes from a model, an issue or a
 // stranger, so all of it is put in text nodes, and the one link it makes it
 // builds itself. The secret goes in a header and in storage, never a URL.
+
+import { Kit } from "../../workshop/assets/kit.js";
 
 const WARNING = "Filing this makes it public on GitHub, under the concierge's name. Anyone can read it.";
 const PASTE = "This text is too long for the link. Copy it, then paste it on GitHub.";
@@ -28,17 +28,8 @@ const LOOK_MS = 15000;
 const PAUSE_MS = 2000;
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-// What may stand next to a #N. Anything else makes it part of something
-// bigger: a URL's fragment, another repository's issue, an entity.
-const BEFORE = /[\s(\[{"',;:]/u;
-const AFTER = /[\p{L}\p{N}_/#-]/u;
-
-function make(tag, className, text) {
-  const n = document.createElement(tag);
-  if (className) n.className = className;
-  if (text !== undefined) n.textContent = text;
-  return n;
-}
+// Elements and the #N linker come from kit.js, loaded first.
+const { el } = Kit;
 
 function outward(a, href) {
   a.href = href;
@@ -49,47 +40,34 @@ function outward(a, href) {
 
 // `text` as text nodes, with each #N of it a link to this project's issue.
 function linked(text, repo) {
-  const out = [];
-  let from = 0;
-  if (REPO.test(repo)) {
-    for (const m of text.matchAll(/#([1-9]\d{0,8})/g)) {
-      const end = m.index + m[0].length;
-      const before = text[m.index - 1];
-      if (before !== undefined && !BEFORE.test(before)) continue;
-      if (AFTER.test([...text.slice(end, end + 2)][0] || "")) continue;
-      out.push(document.createTextNode(text.slice(from, m.index)));
-      out.push(outward(make("a", "", m[0]), "https://github.com/" + repo + "/issues/" + m[1]));
-      from = end;
-    }
-  }
-  out.push(document.createTextNode(text.slice(from)));
-  return out;
+  if (!REPO.test(repo)) return [document.createTextNode(String(text))];
+  return Kit.linked(text, (n, label) => outward(el("a", { text: label }), "https://github.com/" + repo + "/issues/" + n));
 }
 
 function bubble(className, line, repo) {
-  const n = make("div", className);
+  const n = el("div", { class: className });
   n.append(...linked(String(line.text), repo));
   return n;
 }
 
 function draftCard(line, repo) {
-  const n = make("article", "card");
+  const n = el("article", { class: "card" });
   n.dataset.id = String(line.id);
-  const text = make("div", "card-text");
-  text.append(make("p", "title", String(line.title)), make("pre", "body", String(line.body)));
-  n.append(make("p", "warning", WARNING), text);
+  const text = el("div", { class: "card-text" });
+  text.append(el("p", { class: "title", text: String(line.title) }), el("pre", { class: "body", text: String(line.body) }));
+  n.append(el("p", { class: "warning", text: WARNING }), text);
   const link = String(line.link);
   const ours = REPO.test(repo) && link.startsWith("https://github.com/" + repo + "/issues/new?");
-  if (ours && !link.includes("&body=")) n.append(make("p", "paste", PASTE));
-  const actions = make("div", "actions");
+  if (ours && !link.includes("&body=")) n.append(el("p", { class: "paste", text: PASTE }));
+  const actions = el("div", { class: "actions" });
   if (line.file === true) {
-    const file = make("button", "act main", "File it");
+    const file = el("button", { class: "act main", text: "File it" });
     file.type = "button";
     file.dataset.do = "file";
     actions.append(file);
   }
-  if (ours) actions.append(outward(make("a", "act", "Open on GitHub to file it yourself"), link));
-  const copy = make("button", "act", "Copy");
+  if (ours) actions.append(outward(el("a", { class: "act", text: "Open on GitHub to file it yourself" }), link));
+  const copy = el("button", { class: "act", text: "Copy" });
   copy.type = "button";
   copy.dataset.do = "copy";
   actions.append(copy);
@@ -103,19 +81,19 @@ const WIZARD = /^https?:\/\/[a-z0-9.-]+(:\d{1,5})?\/f\/[a-z0-9-]+$/;
 // The card that opens the ticket wizard. Its link is the service's, from
 // the config, and a link of any other shape is not made.
 function wizardCard(line) {
-  const n = make("article", "card");
-  n.append(make("p", "title", "Shape your request in the ticket wizard. It asks you to sign in with GitHub."));
+  const n = el("article", { class: "card" });
+  n.append(el("p", { class: "title", text: "Shape your request in the ticket wizard. It asks you to sign in with GitHub." }));
   const link = String(line.link || "");
   if (WIZARD.test(link)) {
-    const actions = make("div", "actions");
-    actions.append(outward(make("a", "act main", String(line.text)), link));
+    const actions = el("div", { class: "actions" });
+    actions.append(outward(el("a", { class: "act main", text: String(line.text) }), link));
     n.append(actions);
   }
   return n;
 }
 
 // One line as DOM nodes. It reads nothing but its arguments.
-function view(line, repo) {
+export function view(line, repo) {
   switch (line.kind) {
     case "visitor":
       return bubble("msg me", line, repo);
@@ -126,11 +104,11 @@ function view(line, repo) {
     case "wizard":
       return wizardCard(line);
     default:
-      return make("p", "note", String(line.text));
+      return el("p", { class: "note", text: String(line.text) });
   }
 }
 
-// A press on its way: the button greys out and turns (theme.css), and a
+// A press on its way: the button greys out and turns (theme-industry.css), and a
 // second press does nothing until the answer is back. Off, the caller
 // says whether the button may be pressed again.
 function busy(button, on) {
@@ -142,7 +120,7 @@ function busy(button, on) {
   }
 }
 
-const Concierge = (() => {
+export const Concierge = (() => {
   function start(env) {
     const part = (id) => env.root.querySelector("#" + id);
     const log = part("log");
@@ -413,7 +391,7 @@ const Concierge = (() => {
       }
       const made = r && r.status === 201 && /\/issues\/([1-9]\d*)$/.exec(String(v.url));
       if (made) {
-        const filed = make("p", "filed");
+        const filed = el("p", { class: "filed" });
         filed.append(...linked("Filed as #" + made[1] + ".", env.repo));
         button.replaceWith(filed);
         return;

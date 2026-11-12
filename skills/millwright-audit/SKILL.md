@@ -48,8 +48,9 @@ adapter says where each target keeps them.
 The targets are the components named in `MW_AUDIT_TARGETS` (words of
 `MW_COMPONENTS`), or, without it, every component with a repository.
 
-1. `mw-mem audit list` shows each target's lenses: when each last ran, on
-   which commit, what it filed, and what runs now.
+1. `mw-mem audit list <target>` shows the target's lenses: when each last
+   ran, on which commit, what it filed, and what runs now. Bare, it shows
+   the 20 rows of any target run most lately, `--all` every row.
 2. `mw-mem audit next <target>` names the lens to run: one never run first,
    then the one whose last run is oldest. It skips a lens that runs, and
    exits 1 when all six run.

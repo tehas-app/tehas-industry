@@ -3,7 +3,6 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use common::{Host, Script};
 use industry::host::answers::{Answers, save};
@@ -26,15 +25,8 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
-fn root() -> PathBuf {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let r = std::env::temp_dir().join(format!(
-        "industry-init-all-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&r);
-    r
+fn root() -> testing::TestDir {
+    testing::TestDir::new("industry-init-all")
 }
 
 fn answers() -> Answers {
@@ -45,7 +37,7 @@ fn answers() -> Answers {
     }
 }
 
-const SECRETS: &str = "GH_TOKEN=a\nINDUSTRY_MODEL_TOKEN_MAIN=b\nINDUSTRY_MODEL_TOKEN_BACKUP=c\n\
+const SECRETS: &str = "INDUSTRY_GITHUB_APP_KEY=a\nINDUSTRY_MODEL_TOKEN_MAIN=b\nINDUSTRY_MODEL_TOKEN_BACKUP=c\n\
 INDUSTRY_GATEWAY_KEY_ACME_WEB=0123456789abcdef0123456789abcdef0123\n";
 
 /// The example's main and backup endpoints, each with a token to ask for.
@@ -64,7 +56,7 @@ fn with_servers(settings: &Path) {
 
 /// A host that is already right: Incus, the user, the bridge, the secrets,
 /// the settings checkout, units running.
-fn ready() -> (PathBuf, Layout, Host) {
+fn ready() -> (testing::TestDir, Layout, Host) {
     let r = root();
     let l = Layout::under(&r);
     copy(
@@ -96,7 +88,7 @@ fn quiet() -> impl FnMut(&str) {
 
 #[test]
 fn init_twice_changes_nothing() {
-    let (r, l, h) = ready();
+    let (_r, l, h) = ready();
     let out = run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
     assert_eq!(out, Outcome::Done);
     let first = h.calls.borrow().len();
@@ -128,7 +120,6 @@ fn init_twice_changes_nothing() {
     );
     assert!(calls.len() <= first);
     drop(calls);
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 /// `[concierge]` in the settings, as a merge brings it.
@@ -145,10 +136,11 @@ fn merge_concierge(l: &Layout) {
 }
 
 const GATEWAY_RESTART: &str = "systemctl try-restart industry-gateway.service";
+const LOOP_RESTART: &str = "systemctl try-restart industry-loop.service";
 
 #[test]
-fn a_new_gateway_key_restarts_the_gateway_and_only_it() {
-    let (r, l, h) = ready();
+fn a_new_gateway_key_restarts_the_units_of_the_shared_layer_and_only_them() {
+    let (_r, l, h) = ready();
     run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
     merge_concierge(&l);
     h.calls.borrow_mut().clear();
@@ -156,46 +148,54 @@ fn a_new_gateway_key_restarts_the_gateway_and_only_it() {
     let out = run(&h, &l, None, &mut Never, &mut quiet()).unwrap();
     assert_eq!(out, Outcome::Done);
     assert_eq!(h.count(GATEWAY_RESTART), 1);
+    assert_eq!(h.count(LOOP_RESTART), 1, "the loop reads the layer too");
     assert_eq!(
         h.count("systemctl try-restart"),
-        1,
+        2,
         "{:#?}",
         h.calls.borrow()
     );
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn no_new_key_no_restart() {
-    let (r, l, h) = ready();
+    let (_r, l, h) = ready();
     run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
     h.calls.borrow_mut().clear();
     run(&h, &l, None, &mut Never, &mut quiet()).unwrap();
     assert_eq!(h.count("systemctl try-restart"), 0);
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
-fn a_secret_the_gateway_does_not_read_does_not_restart_it() {
-    let (r, l, h) = ready();
+fn a_secret_the_gateway_does_not_read_restarts_only_the_loop() {
+    let (_r, l, h) = ready();
     run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
     h.answer(
         "systemd-creds decrypt",
         0,
-        &SECRETS.replace("GH_TOKEN=a\n", ""),
+        &SECRETS.replace("INDUSTRY_GITHUB_APP_KEY=a\n", ""),
     );
     h.calls.borrow_mut().clear();
     let mut p = Script::default();
     p.hidden.push_back("a-token".to_owned());
     run(&h, &l, None, &mut p, &mut quiet()).unwrap();
-    assert!(h.ran("systemd-creds encrypt"), "GH_TOKEN was written");
-    assert_eq!(h.count("systemctl try-restart"), 0);
-    std::fs::remove_dir_all(r).unwrap();
+    assert!(h.ran("systemd-creds encrypt"), "the app key was written");
+    assert_eq!(h.count(GATEWAY_RESTART), 0);
+    assert_eq!(
+        h.count(LOOP_RESTART),
+        1,
+        "the loop reads the App's key, given once at its start"
+    );
+    assert_eq!(h.count("systemctl try-restart"), 1);
+
+    h.calls.borrow_mut().clear();
+    run(&h, &l, None, &mut Never, &mut quiet()).unwrap();
+    assert_eq!(h.count("systemctl try-restart"), 0, "once is enough");
 }
 
 #[test]
 fn a_key_written_while_waiting_restarts_the_gateway_when_init_finishes() {
-    let (r, l, h) = ready();
+    let (_r, l, h) = ready();
     run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
     merge_concierge(&l);
     // A pool's token is missing: a restart now would stop a gateway that runs.
@@ -225,12 +225,11 @@ fn a_key_written_while_waiting_restarts_the_gateway_when_init_finishes() {
     h.calls.borrow_mut().clear();
     run(&h, &l, None, &mut Never, &mut quiet()).unwrap();
     assert_eq!(h.count(GATEWAY_RESTART), 0, "once is enough");
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn preflight_problem_stops_before_any_step() {
-    let (r, l, h) = ready();
+    let (_r, l, h) = ready();
     h.answer("uname -r", 0, "6.8.0-31-generic\n");
     h.answer("sh -c snap list lxd", 0, "lxd 5.21\n");
     match run(&h, &l, Some(answers()), &mut Never, &mut quiet()) {
@@ -244,12 +243,11 @@ fn preflight_problem_stops_before_any_step() {
     }
     assert!(!h.ran("useradd") && !h.ran("apt-get") && !h.ran("incus admin"));
     assert!(!l.units().exists(), "no unit written");
-    let _ = std::fs::remove_dir_all(r);
 }
 
 #[test]
 fn waiting_does_not_start_units() {
-    let (r, l, h) = ready();
+    let (_r, l, h) = ready();
     h.answer("systemd-creds decrypt", 0, "");
     h.answer("systemctl is-enabled", 1, "");
     let out = run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
@@ -262,12 +260,11 @@ fn waiting_does_not_start_units() {
         l.units().join("industry-loop.service").exists(),
         "written, not started"
     );
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn units_start_once_the_secrets_are_there() {
-    let (r, l, h) = ready();
+    let (_r, l, h) = ready();
     h.answer("sh -c systemctl is-enabled", 1, "");
     let mut p = Script::default();
     run(&h, &l, Some(answers()), &mut p, &mut quiet()).unwrap();
@@ -279,12 +276,11 @@ fn units_start_once_the_secrets_are_there() {
     ] {
         assert!(h.ran(&format!("systemctl enable --now {u}")), "{u}");
     }
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn done_prints_create_lines_for_missing_factories() {
-    let (r, l, h) = ready();
+    let (_r, l, h) = ready();
     h.answer("incus info acme-web", 1, "");
     let mut said = Vec::new();
     run(&h, &l, Some(answers()), &mut Never, &mut |s: &str| {
@@ -296,34 +292,31 @@ fn done_prints_create_lines_for_missing_factories() {
             .any(|s| s.contains("sudo industry factory create acme-web")),
         "{said:#?}"
     );
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn no_answers_and_no_one_to_ask_stops() {
-    let (r, l, h) = ready();
+    let (_r, l, h) = ready();
     match run(&h, &l, None, &mut Never, &mut quiet()) {
         Err(Stop::Settings(e)) => assert!(e.contains("settings"), "{e}"),
         other => panic!("{other:?}"),
     }
-    let _ = std::fs::remove_dir_all(r);
 }
 
 #[test]
 fn asked_answers_are_kept() {
-    let (r, l, h) = ready();
+    let (_r, l, h) = ready();
     let mut p = Script::default();
     p.lines
         .extend(["git@github.com:acme/settings.git".into(), String::new()]);
     run(&h, &l, None, &mut p, &mut quiet()).unwrap();
     let kept = industry::host::answers::load(&l).unwrap().unwrap();
     assert_eq!(kept, answers());
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn check_collects_every_failure() {
-    let (r, l, h) = ready();
+    let (_r, l, h) = ready();
     h.answer(
         "systemctl is-active --quiet industry-gateway.service",
         3,
@@ -338,19 +331,17 @@ fn check_collects_every_failure() {
         h.ran("incus delete --force industry-check"),
         "the probe is removed"
     );
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn check_probes_github_and_the_gateway_from_a_container() {
-    let (r, l, h) = ready();
+    let (_r, l, h) = ready();
     let s = settings::load(&l.settings()).unwrap();
     check::run(&h, &l, &s, &mut quiet()).unwrap();
     let calls = h.calls.borrow().join("\n");
     assert!(calls.contains("https://github.com"), "{calls}");
     assert!(calls.contains("nc -z -w 3 192.0.2.1 8480"), "{calls}");
     drop(calls);
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 /// The example's settings with `[millwright]` over acme-web, and its unit
@@ -365,7 +356,6 @@ fn with_millwright(l: &Layout, factories: &[&str]) -> settings::Settings {
         gives_files: false,
     };
     s.millwright = Some(settings::Millwright {
-        login: "acme-millwright".to_owned(),
         model: "small-model".to_owned(),
         pool: "main".to_owned(),
         tickets: PathBuf::from("tickets"),
@@ -378,7 +368,7 @@ fn with_millwright(l: &Layout, factories: &[&str]) -> settings::Settings {
 
 #[test]
 fn check_passes_a_millwright_unit_that_matches_the_settings() {
-    let (r, l, h) = ready();
+    let (_r, l, h) = ready();
     h.answer(
         "systemctl show --property=Result --value industry-millwright.service",
         0,
@@ -386,35 +376,41 @@ fn check_passes_a_millwright_unit_that_matches_the_settings() {
     );
     let s = with_millwright(&l, &["acme-web"]);
     check::run(&h, &l, &s, &mut quiet()).unwrap();
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
-fn check_reports_millwright_credential_lines_the_settings_do_not_give() {
-    let (r, l, h) = ready();
+fn check_reports_a_millwright_unit_without_a_factory_layer_line() {
+    // The lines stay for this release (the previous release's check wants
+    // them), so the check wants them too and never calls them stale.
+    let (_r, l, h) = ready();
     h.answer(
         "systemctl show --property=Result --value industry-millwright.service",
         0,
         "success\n",
     );
-    let s = with_millwright(&l, &["acme-old"]);
+    let s = with_millwright(&l, &["acme-web"]);
+    let path = l.units().join("industry-millwright.service");
+    let have = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        have.contains("LoadCredentialEncrypted=acme-web.env\n"),
+        "{have}"
+    );
+    std::fs::write(
+        &path,
+        have.replace("LoadCredentialEncrypted=acme-web.env\n", ""),
+    )
+    .unwrap();
     let e = check::run(&h, &l, &s, &mut quiet()).unwrap_err();
     assert!(
         e.iter()
             .any(|x| x.contains("lacks LoadCredentialEncrypted=acme-web.env")),
         "{e:#?}"
     );
-    assert!(
-        e.iter()
-            .any(|x| x.contains("has LoadCredentialEncrypted=acme-old.env")),
-        "{e:#?}"
-    );
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn check_fails_when_millwrights_last_run_failed_under_an_active_timer() {
-    let (r, l, h) = ready();
+    let (_r, l, h) = ready();
     h.answer(
         "systemctl is-active --quiet industry-millwright.timer",
         0,
@@ -429,12 +425,11 @@ fn check_fails_when_millwrights_last_run_failed_under_an_active_timer() {
     let e = check::doctor(&h, &l, &s, &mut quiet()).unwrap_err();
     assert_eq!(e.len(), 1, "{e:#?}");
     assert!(e[0].contains("last run failed: exit-code"), "{e:#?}");
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn the_check_init_and_upgrade_end_with_says_millwrights_failed_last_run() {
-    let (r, l, h) = ready();
+    let (_r, l, h) = ready();
     h.answer(
         "systemctl show --property=Result --value industry-millwright.service",
         0,
@@ -448,12 +443,11 @@ fn the_check_init_and_upgrade_end_with_says_millwrights_failed_last_run() {
             .any(|x| x.contains("last run failed: exit-code")),
         "{said:#?}"
     );
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn doctor_fails_when_millwrights_last_result_cannot_be_read() {
-    let (r, l, h) = ready();
+    let (_r, l, h) = ready();
     h.answer(
         "systemctl show --property=Result --value industry-millwright.service",
         1,
@@ -466,23 +460,21 @@ fn doctor_fails_when_millwrights_last_result_cannot_be_read() {
         "{e:#?}"
     );
     check::run(&h, &l, &s, &mut quiet()).unwrap();
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn units_only_reads_the_units_only_when_one_changed() {
-    let (r, l, h) = ready();
+    let (_r, l, h) = ready();
     save(&l, &answers()).unwrap();
     assert!(units_only(&h, &l, &mut quiet()).unwrap());
     assert_eq!(h.count("systemctl daemon-reload"), 1);
     assert!(!units_only(&h, &l, &mut quiet()).unwrap());
     assert_eq!(h.count("systemctl daemon-reload"), 1, "nothing changed");
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn units_only_writes_nothing_from_settings_that_do_not_load() {
-    let (r, l, h) = ready();
+    let (_r, l, h) = ready();
     save(&l, &answers()).unwrap();
     std::fs::write(l.settings().join("industry.toml"), "not = [toml").unwrap();
     assert!(matches!(
@@ -491,7 +483,6 @@ fn units_only_writes_nothing_from_settings_that_do_not_load() {
     ));
     assert!(!l.units().join("industry-pull.service").exists());
     assert!(!h.ran("systemctl daemon-reload"));
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
@@ -593,7 +584,6 @@ fn dump_has_no_secret() {
     let text = std::fs::read_to_string(l.answers()).unwrap();
     assert_eq!(text, answers().to_toml());
     assert!(!text.contains("TOKEN") && !text.contains("KEY"));
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
@@ -605,7 +595,7 @@ fn not_root_is_seen_in_proc_status() {
 
 #[test]
 fn a_stopped_unit_is_started_again() {
-    let (r, l, h) = ready();
+    let (_r, l, h) = ready();
     h.answer(
         "sh -c systemctl is-enabled --quiet industry-loop.service && systemctl is-active",
         3,
@@ -617,12 +607,11 @@ fn a_stopped_unit_is_started_again() {
         !h.ran("systemctl enable --now industry-gateway.service"),
         "a running one is left"
     );
-    std::fs::remove_dir_all(r).unwrap();
 }
 
 #[test]
 fn the_lxd_check_asks_the_packages_not_the_path() {
-    let (r, l, h) = ready();
+    let (_r, l, h) = ready();
     run(&h, &l, Some(answers()), &mut Never, &mut quiet()).unwrap();
     let calls = h.calls.borrow();
     let lxd = calls.iter().find(|c| c.contains("lxd")).unwrap();
@@ -635,5 +624,4 @@ fn the_lxd_check_asks_the_packages_not_the_path() {
         "{lxd}"
     );
     drop(calls);
-    std::fs::remove_dir_all(r).unwrap();
 }

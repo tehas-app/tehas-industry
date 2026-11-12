@@ -1,13 +1,11 @@
 //! What a factory's pull request says in its title: the rule of
-//! tehas-app/tehas#1179, which belongs to tehas. Pure, so the millwright,
-//! which keeps the prefixes until a factory does, and the chat's queue read
-//! one rule.
+//! tehas-app/tehas#1179. Pure, so the millwright, which writes the prefixes,
+//! and the chat's queue read one rule. The proof that takes `HALT: ` off a
+//! pull request fine to merge is in the millwright's `pulls`.
 
 use std::collections::BTreeSet;
 
-const RUNNING: &str = "tehas:running";
-const REFRESHING: &str = "tehas:refreshing";
-const NEEDS_PERSON: &str = "needs-human-attention";
+use crate::ticket::label::{NEEDS_PERSON, REFRESHING, RUNNING};
 
 const WIP: &str = "WIP: ";
 const HALT: &str = "HALT: ";

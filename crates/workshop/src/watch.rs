@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use factory_api::mcp::{Event, Events};
 use mcp::McpError;
 use serde_json::{Value, json};
 
@@ -108,24 +109,28 @@ pub async fn watch(app: Arc<App>, store: Arc<Store>, f: Arc<Watched>, sink: Arc<
                 continue;
             }
         };
-        let events = answer["events"].as_array().cloned().unwrap_or_default();
-        let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
+        let page = match Events::read(&answer) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("industry-workshop: {}: {e}", f.name);
+                continue;
+            }
+        };
+        let events = &page.events;
+        let at = web_kit::now();
         // Even a read that hands nothing over, so its lines are known.
         let fresh: Vec<&Value> = events.iter().filter(|e| news.is_news(e, at)).collect();
         if cursor.is_some() {
             for e in fresh {
-                sink.input(if e["kind"] == "done" {
+                sink.input(if Event::of(e).is_done() {
                     Input::Done(e.to_string())
                 } else {
                     Input::Event(e.to_string())
                 });
             }
         }
-        let next = answer["next"]
-            .as_str()
-            .or_else(|| events.last().and_then(|e| e["cursor"].as_str()));
-        if let Some(next) = next
-            && let Err(e) = store.set_cursor(&f.name, next)
+        if let Some(next) = page.cursor()
+            && let Err(e) = store.set_cursor(&f.name, &next)
         {
             eprintln!("industry-workshop: {}: {e}", f.name);
         }
@@ -137,32 +142,22 @@ pub async fn watch(app: Arc<App>, store: Arc<Store>, f: Arc<Watched>, sink: Arc<
     }
 }
 
-/// The note for a managed factory whose organisation has no Priority field
-/// of named options: the priority is left alone, not guessed.
-pub const NO_PRIORITY: &str =
-    "GitHub's Priority field is not set up for this organisation, so the queue writes no priority";
-
 /// Keeps `tehas:next` on what the queue rule picks for `f`: now, after
 /// every move and event that asks, and every `SYNC_EVERY`. A sync that
 /// fails changes no label, and the tab says the queue is paused and why.
-/// For a managed factory, each sync that worked is followed by a pass over
-/// GitHub's own fields; one that fails is logged and leaves the queue as it
-/// is, since the labels are what tehas reads.
+/// `tehas:next` is the one signal of order the factory gets (#822). For a
+/// managed factory, each sync that worked is followed by a pass over GitHub's
+/// own fields; one that fails is logged and leaves the queue as it is, since
+/// the labels are what tehas reads.
 pub async fn keep_queue(app: Arc<App>, store: Arc<Store>, gh: Arc<Gh>, f: Arc<Watched>) {
     let Some(wanted) = app.sync_wanted(&f.name) else {
         return;
     };
-    let mut said = false;
     loop {
         match queue_pass(&app, &store, &gh, &f).await {
-            Ok((view, next)) if f.tickets == settings::Tickets::Managed => {
-                match fields::keep(&gh, &f.repo, &view, &next).await {
-                    Ok(r) if r.no_priority && !said => {
-                        app.note(&f.name, NO_PRIORITY);
-                        said = true;
-                    }
-                    Ok(_) => {}
-                    Err(why) => eprintln!("industry-workshop: {}: issue fields: {why}", f.name),
+            Ok(view) if f.tickets == settings::Tickets::Managed => {
+                if let Err(why) = fields::keep(&gh, &f.repo, &view).await {
+                    eprintln!("industry-workshop: {}: issue fields: {why}", f.name);
                 }
             }
             Ok(_) => {}
@@ -190,7 +185,7 @@ pub async fn keep_milestones(
         return;
     };
     loop {
-        let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
+        let at = web_kit::now();
         let read = crate::milestones::keep(&*gh, &setup, &store, at).await;
         if let Err(why) = &read {
             eprintln!("industry-workshop: {}: milestones: {why}", setup.factory);
@@ -213,7 +208,7 @@ pub async fn queue_pass(
     store: &Store,
     gh: &Gh,
     f: &Watched,
-) -> Result<(queue::View, Vec<u64>), String> {
+) -> Result<queue::View, String> {
     let order = store.order(&f.name)?;
     let managed = (f.tickets == settings::Tickets::Managed).then_some(f.login.as_str());
     let rules = github::Rules {
@@ -223,35 +218,114 @@ pub async fn queue_pass(
         managed,
     };
     let r = github::sync(gh, &f.mcp, &f.repo, &order, &rules).await?;
+    for why in &r.unlabelled {
+        eprintln!("industry-workshop: {}: {why}", f.name);
+    }
     if let Some(login) = managed {
-        let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
+        let at = web_kit::now();
         if let Err(e) = tickets::record(store, &f.name, &r.tickets, login, at) {
             eprintln!("industry-workshop: {}: tickets: {e}", f.name);
         }
     }
-    let kept = (r.view.clone(), r.next.clone());
+    let kept = r.view.clone();
+    app.open_read(&f.name, r.open);
     app.synced(&f.name, r.view, r.next, r.notes).await?;
     app.line_read(&f.name, r.created, r.running);
     Ok(kept)
 }
 
 /// Keeps pi's `gh` configuration in `dir` on a fresh installation token,
-/// and tells `scrub` each one before pi can read it.
-pub async fn keep_token(gh: Arc<Gh>, dir: PathBuf, scrub: Scrub) {
+/// scoped to what an agent may do over `repos` (`owner/name`), and tells
+/// `scrub` each one before pi can read it. The token is checked every
+/// `every`; [`Gh::token_for`] renews the scoped one, never a wider one.
+pub async fn keep_token(
+    gh: Arc<Gh>,
+    dir: PathBuf,
+    scrub: Scrub,
+    repos: Vec<String>,
+    every: Duration,
+) {
+    match pi_scope(&repos) {
+        Ok((home, scope)) => keep(&gh, &dir, &scrub, &home, &scope, every).await,
+        Err(e) => eprintln!("industry-workshop: {e}"),
+    }
+}
+
+/// Keeps the settings pull's own `gh` configuration in `dir` on a fresh
+/// token that only reads `settings_repo` (`owner/name`). The pull timer
+/// uses this directory, never pi's, whose token covers the factories only.
+/// pi runs as the same user, so `scrub` is told each token too.
+pub async fn keep_pull_token(
+    gh: Arc<Gh>,
+    dir: PathBuf,
+    scrub: Scrub,
+    settings_repo: String,
+    every: Duration,
+) {
+    match pull_scope(&settings_repo) {
+        Ok((home, scope)) => keep(&gh, &dir, &scrub, &home, &scope, every).await,
+        Err(e) => eprintln!("industry-workshop: the settings repository: {e}"),
+    }
+}
+
+/// The repository pi's token is minted on and its scope: what an agent may
+/// do over `repos` of the first one's owner, whose installation it is.
+pub fn pi_scope(repos: &[String]) -> Result<(String, github_app::Scope), String> {
+    let home = repos
+        .first()
+        .cloned()
+        .ok_or_else(|| "no factory repository to scope pi's token to".to_owned())?;
+    let (owner, _) = github::split_repo(&home)?;
+    let scope = github::agent_scope(repos, owner);
+    Ok((home, scope))
+}
+
+/// The settings pull's: code read over `settings_repo` alone.
+pub fn pull_scope(settings_repo: &str) -> Result<(String, github_app::Scope), String> {
+    let (_, name) = github::split_repo(settings_repo)?;
+    Ok((
+        settings_repo.to_owned(),
+        github_app::Scope::read(&[name.to_owned()]),
+    ))
+}
+
+/// One check of the token in `dir`: a token of `scope` on `home`'s
+/// installation, written when it is not `written` (the one written last),
+/// and told to `scrub` first. Returns the token the directory holds now.
+pub async fn token_once(
+    gh: &Gh,
+    dir: &Path,
+    scrub: &Scrub,
+    home: &str,
+    scope: &github_app::Scope,
+    written: &str,
+) -> Result<String, String> {
+    let t = gh
+        .token_for(home, Some(scope))
+        .await
+        .map_err(|e| format!("the App's token: {e}"))?;
+    if t != written {
+        scrub.rotate(&t);
+        github::write_gh_config(dir, &t).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    Ok(t)
+}
+
+async fn keep(
+    gh: &Gh,
+    dir: &Path,
+    scrub: &Scrub,
+    home: &str,
+    scope: &github_app::Scope,
+    every: Duration,
+) {
     let mut written = String::new();
     loop {
-        match gh.token().await {
-            Ok(t) if t != written => {
-                scrub.rotate(&t);
-                match github::write_gh_config(&dir, &t) {
-                    Ok(()) => written = t,
-                    Err(e) => eprintln!("industry-workshop: {}: {e}", dir.display()),
-                }
-            }
-            Ok(_) => {}
-            Err(e) => eprintln!("industry-workshop: the App's token: {e}"),
+        match token_once(gh, dir, scrub, home, scope, &written).await {
+            Ok(t) => written = t,
+            Err(e) => eprintln!("industry-workshop: {e}"),
         }
-        tokio::time::sleep(TOKEN_EVERY).await;
+        tokio::time::sleep(every).await;
     }
 }
 
@@ -389,8 +463,10 @@ impl Floor for GateFloor {
 }
 
 /// Industry's status once, as the gate prints it.
-pub async fn status_once(gate: &Gate) -> Result<Value, String> {
-    ask(gate, &["status", "--json"]).await
+pub async fn status_once(gate: &Gate) -> Result<wire::status::Snapshot, String> {
+    let v = ask(gate, &["status", "--json"]).await?;
+    serde_json::from_value(v)
+        .map_err(|_| "the gate's status is not a status the workshop reads".to_owned())
 }
 
 /// The token use of one factory, as the gate prints it: `usage --json
@@ -398,8 +474,10 @@ pub async fn status_once(gate: &Gate) -> Result<Value, String> {
 /// the verb answers for one factory's settings only, so the gate cannot print
 /// a factory the caller was not asking about. An older gate refuses the form,
 /// which is a failed read like any other.
-pub async fn usage_once(gate: &Gate, factory: &str) -> Result<Value, String> {
-    ask(gate, &["usage", "--json", factory]).await
+pub async fn usage_once(gate: &Gate, factory: &str) -> Result<wire::usage::Answer, String> {
+    let v = ask(gate, &["usage", "--json", factory]).await?;
+    serde_json::from_value(v)
+        .map_err(|_| "the gate's usage is not an answer the workshop reads".to_owned())
 }
 
 /// The exit codes of the gate's `factory history <p>`: 1 when the factory
@@ -436,8 +514,7 @@ pub async fn history_once(gate: &Gate, project: &str) -> Result<achievements::Li
 /// put there is kept in `state`, so a restart does not say it again.
 pub async fn keep_status(app: Arc<App>, gate: Gate, state: PathBuf, factories: Vec<String>) {
     let noted = crate::liveness::noted_path(&state);
-    let mut mark =
-        crate::liveness::read_mark(&noted, i64::try_from(github_app::now()).unwrap_or(i64::MAX));
+    let mut mark = crate::liveness::read_mark(&noted, web_kit::now());
     loop {
         match status_once(&gate).await {
             Ok(v) => {
@@ -465,7 +542,7 @@ pub async fn keep_status(app: Arc<App>, gate: Gate, state: PathBuf, factories: V
 /// only, so `factory` names the one the page is drawn from.
 pub async fn keep_usage(app: Arc<App>, gate: Gate, factory: String) {
     loop {
-        let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
+        let at = web_kit::now();
         let read = usage_once(&gate, &factory).await;
         if let Err(e) = read.and_then(|v| app.set_usage(v, at)) {
             eprintln!("industry-workshop: token use: {e}");
@@ -527,10 +604,8 @@ async fn live_once(app: &App, gate: &Gate) -> Result<Option<i32>, String> {
         .map_err(|_| "the gate's live stream went quiet".to_owned())?
         .map_err(|e| format!("the gate's live stream: {e}"))?
     {
-        let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
-        let v: Value = serde_json::from_str(&line)
-            .map_err(|_| "a line of the gate's live stream is not JSON".to_owned())?;
-        app.set_live(&v, at)?;
+        let at = web_kit::now();
+        app.set_live(&line, at)?;
     }
     let status = child.wait().await.map_err(|e| e.to_string())?;
     Ok((!status.success()).then(|| status.code().unwrap_or(-1)))
@@ -575,7 +650,7 @@ pub async fn keep_achievements(
 pub async fn achievements_pass(app: &App, gh: &Gh, gate: &Gate, f: &Watched, scrub: &Scrub) {
     // The clock once, and the window read with it: the window arithmetic is
     // the achievements module's, not this reader's.
-    let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
+    let at = web_kit::now();
     let since = achievements::since(at);
     let closed = gh.closed_issues(&f.repo, since);
     let history = history_once(gate, &f.project);

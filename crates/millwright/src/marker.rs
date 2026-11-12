@@ -108,3 +108,10 @@ pub fn decision(body: &str, issue: u64) -> Option<Action> {
         .strip_suffix(" -->")?;
     Action::from_word(inner)
 }
+
+/// Whether `body` carries a millwright marker on a line of its own. Under
+/// one login the author no longer says whose comment it is; this does.
+pub fn is_millwrights(body: &str) -> bool {
+    body.lines()
+        .any(|l| l.trim_end().starts_with("<!-- tehas:millwright "))
+}

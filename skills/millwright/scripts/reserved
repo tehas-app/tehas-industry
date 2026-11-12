@@ -2,128 +2,20 @@
 # The issues this factory's millwright must leave alone: owner-only work,
 # epics, issues held for another session. MW_RESERVED in the settings, numbers
 # and ranges a-b, space separated; empty for none. An issue a person holds on
-# GitHub (a hold comment, no tehas:ready after it) is reserved too, read by
-# industry-millwright. An issue in review is reserved as well, but the adapter
-# tells that, not this list.
+# GitHub (a hold comment, no tehas:ready after it) is reserved too. An issue in
+# review is reserved as well, but the adapter tells that, not this list.
 #
-# Usage: MW_FACTORY=<name> reserved <verb> [args]
-#   list        the reserved numbers, one a line
-#   is <n>      exit 0 when issue n is reserved or held, 1 when neither
-#   add <n>...  reserve more issues (another session builds them by hand, the
-#               owner holds them): written to the local settings file, which
-#               wins over the shared one, so the shared list stays as it is
-#   drop <n>    stop reserving issue n in the local settings file: the list
-#               loaded less n, written there. A number only a range covers is
-#               refused: edit the range where it is written. A hold on GitHub
-#               stays: only its person lifts it
-#   why <n>     where n's reservation comes from, one line a source: local
-#               (the local file's list), shared (millwright.env's list, when
-#               the local file sets none), the hold of a person on GitHub as
-#               industry-millwright held prints it, or none
+# Usage: MW_FACTORY=<name> reserved list|is <n>|add <n>...|drop <n>|why <n>
+#   `industry-millwright reserved` prints what each verb does.
 # Exit: 0 done, reserved or held; 1 neither; 2 the hold could not be read
 #   from GitHub; 64 bad usage; 78 settings missing or malformed, MW_RESERVED
-#   not set at all, or (is) industry-millwright not on PATH.
+#   not set at all, or industry-millwright not on PATH.
+#
+# The rules live in industry-millwright reserved, with Rust tests
+# (crates/millwright/tests/reserved.rs). This script loads the settings.
 set -uo pipefail
 # shellcheck source=mw-env.sh
 . "$(dirname "$0")/mw-env.sh"
 mw_load || exit
-usage() { sed -n '9,22p' "$0" >&2; exit 64; }
-
-# Unset is not "none reserved": a factory whose list was never written must
-# not have its owner's issues queued.
-if [ -z "${MW_RESERVED+set}" ]; then
-  echo "millwright: set MW_RESERVED in the settings (empty for none)" >&2
-  exit 78
-fi
-
-case "${1:-}" in
-  list)
-    [ $# -eq 1 ] || usage
-    mw_reserved_expand | sort -n -u
-    ;;
-  is)
-    [ $# -eq 2 ] || usage
-    case "$2" in '' | 0* | *[!0-9]*) echo "millwright: not an issue number: $2" >&2; exit 64 ;; esac
-    # Not a pipe: grep -q stops reading early, and pipefail would then report
-    # the writer's broken pipe as "not reserved".
-    all=$(mw_reserved_expand)
-    grep -qx "$2" <<<"$all" && exit 0
-    # Not listed: a person may hold it on GitHub, which stands without the
-    # settings or industry. Anything but "not held" keeps it reserved for
-    # the caller that checks for 1 (rule 2).
-    command -v industry-millwright >/dev/null || { echo "millwright: reserved is needs industry-millwright on PATH" >&2; exit 78; }
-    held=$(industry-millwright held --repo "$MW_REPO" "$2")
-    case $? in
-      0) echo "millwright: $held" >&2; exit 0 ;;
-      1) exit 1 ;;
-      *) echo "millwright: the hold of #$2 was not read" >&2; exit 2 ;;
-    esac
-    ;;
-  add)
-    [ $# -ge 2 ] || usage
-    shift
-    for n in "$@"; do
-      case "$n" in '' | 0* | *[!0-9]*) echo "millwright: not an issue number: $n" >&2; exit 64 ;; esac
-    done
-    f=${MW_FACTORY_FILE:-${MW_CONFIG_DIR:-$HOME/.config/millwright}/$MW_FACTORY.env}
-    have=$(mw_reserved_expand)
-    list=$MW_RESERVED
-    for n in "$@"; do grep -qx "$n" <<<"$have" || list+=" $n"; done
-    list=${list# }
-    tmpf=$(mktemp "$f.XXXXXX") || exit 1
-    grep -v '^MW_RESERVED=' "$f" >"$tmpf"
-    printf 'MW_RESERVED="%s"\n' "$list" >>"$tmpf"
-    mv "$tmpf" "$f" || { rm -f "$tmpf"; exit 1; }
-    echo "reserved: $list"
-    ;;
-  drop)
-    [ $# -eq 2 ] || usage
-    case "$2" in '' | 0* | *[!0-9]*) echo "millwright: not an issue number: $2" >&2; exit 64 ;; esac
-    f=${MW_FACTORY_FILE:-${MW_CONFIG_DIR:-$HOME/.config/millwright}/$MW_FACTORY.env}
-    have=$(mw_reserved_expand)
-    grep -qx "$2" <<<"$have" || { echo "millwright: #$2 is not in the list; a hold on GitHub is its person's to lift" >&2; exit 1; }
-    list=
-    for w in $MW_RESERVED; do [ "$w" = "$2" ] || list+=" $w"; done
-    list=${list# }
-    # Still covered: a range holds it, and splitting a range here would
-    # rewrite what the owner wrote.
-    if grep -qx "$2" <<<"$(MW_RESERVED=$list mw_reserved_expand)"; then
-      echo "millwright: #$2 is inside a range of MW_RESERVED: edit the range where it is written" >&2
-      exit 64
-    fi
-    tmpf=$(mktemp "$f.XXXXXX") || exit 1
-    grep -v '^MW_RESERVED=' "$f" >"$tmpf"
-    printf 'MW_RESERVED="%s"\n' "$list" >>"$tmpf"
-    mv "$tmpf" "$f" || { rm -f "$tmpf"; exit 1; }
-    echo "reserved: $list"
-    ;;
-  why)
-    [ $# -eq 2 ] || usage
-    case "$2" in '' | 0* | *[!0-9]*) echo "millwright: not an issue number: $2" >&2; exit 64 ;; esac
-    f=${MW_FACTORY_FILE:-${MW_CONFIG_DIR:-$HOME/.config/millwright}/$MW_FACTORY.env}
-    # Each file's own list, read in a subshell so nothing else it sets leaks
-    # into this one. The local list, when it sets one, is the one loaded.
-    list_of() { (unset MW_RESERVED; set -a; . "$1" >/dev/null 2>&1; [ -n "${MW_RESERVED+set}" ] || exit 3; mw_reserved_expand); }
-    found=0
-    local_list=$(list_of "$f")
-    local_rc=$?
-    if [ "$local_rc" -eq 0 ] && grep -qx "$2" <<<"$local_list"; then
-      echo "local $f"
-      found=1
-    fi
-    if [ "$local_rc" -eq 3 ] && [ -n "${MW_SETTINGS_DIR:-}" ] &&
-      grep -qx "$2" <<<"$(list_of "$MW_SETTINGS_DIR/millwright.env")"; then
-      echo "shared $MW_SETTINGS_DIR/millwright.env"
-      found=1
-    fi
-    command -v industry-millwright >/dev/null || { echo "millwright: reserved why needs industry-millwright on PATH" >&2; exit 78; }
-    held=$(industry-millwright held --repo "$MW_REPO" "$2")
-    case $? in
-      0) echo "$held"; found=1 ;;
-      1) ;;
-      *) echo "millwright: the hold of #$2 was not read" >&2; exit 2 ;;
-    esac
-    [ "$found" -eq 1 ] || echo none
-    ;;
-  *) usage ;;
-esac
+command -v industry-millwright >/dev/null || { echo "millwright: reserved needs industry-millwright on PATH" >&2; exit 78; }
+exec industry-millwright reserved "$@"
