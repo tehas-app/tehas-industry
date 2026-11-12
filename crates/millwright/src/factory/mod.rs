@@ -79,28 +79,6 @@ pub const USAGE: &str = "usage: MW_FACTORY=<name> scripts/factory <verb> [args]
                          pull #<n> <shared paths>
                        exit 0 none, 1 an overlap, 2 GitHub not read,
                        3 the issue names no paths
-  takeover <issue> [--ci-red-on <runner>]...
-                       from a checkout of MW_REPO, moves a stopped run's
-                       finished work to a new branch off the default
-                       branch, in a new worktree beside the checkout, runs
-                       the test files the failing lines name and
-                       scripts/verify.sh --changed with a clean HOME, and
-                       prints the worktree, the branch, whether the failure
-                       is outside the change and the pull request's text.
-                       Pushes nothing, opens nothing. --ci-red-on names a
-                       runner CI is red on; it reads no CI itself.
-                       exit 0 applied, checks pass, failure outside;
-                       1 applied, a check failed or could not run;
-                       2 the patch did not apply, nothing kept;
-                       3 the cycle still runs, the work could not be read,
-                       there is none, or it is already on the default
-                       branch, nothing kept;
-                       4 the checkout could not take it, nothing of this
-                       run kept;
-                       5 applied, checks pass, failure not shown outside,
-                       or the cycle left a pull request;
-                       64 a bad argument; 69 over MCP;
-                       78 a setting, or a checkout of another repository
   stuck                the factory's open pull requests that are stopped:
                          stuck #<pr> issue=<n> cap=<cap> draft=<yes|no>
                            since=<ISO time> for=<age> <title>
@@ -152,7 +130,6 @@ const VERBS: &[&str] = &[
     "eras",
     "chain",
     "overlap",
-    "takeover",
     "stuck",
     "titles",
     "stale",
@@ -561,15 +538,6 @@ impl<'a> Tehas<'a> {
                     rc => exit(rc),
                 }
             }
-            "takeover" => {
-                // Over MCP there is no SSH to read the kept workspace with.
-                // The factory finishes the cycle itself when asked on the
-                // issue.
-                say(
-                    "takeover needs SSH reach; over MCP ask the factory to finish the cycle (the adapter's README, \"Asking the factory to finish\")",
-                );
-                exit(69)
-            }
             "eras" => no_mcp("eras", "factory_sessions with the agent image"),
             "disk" | "clean" => {
                 if !self.has_gate() {
@@ -758,18 +726,6 @@ impl<'a> Tehas<'a> {
                 Ok(n) => self.own(&["overlap", "--repo", self.repo, &n.to_string()], None),
                 Err(next) => next,
             },
-            "takeover" => {
-                // GAP: a stopped cycle's work is only in its kept workspace,
-                // and the API has no way to get it out, short of asking the
-                // factory to finish it (the README's "Asking the factory to
-                // finish"). takeover reads it with the ssh settings.
-                if let Err(next) = num(arg(1)) {
-                    return next;
-                }
-                let mut own = vec!["takeover", "--repo", self.repo];
-                own.extend(args[1..].iter().map(String::as_str));
-                self.own(&own, None)
-            }
             "stuck" | "titles" | "stale" => self.pulls(verb),
             "follow" => self.follow(),
             "disk" => {

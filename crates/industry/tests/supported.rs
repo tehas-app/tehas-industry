@@ -30,7 +30,7 @@ fn the_example_is_in_the_supported_range() {
 
 #[test]
 fn the_lowest_release_and_newer_ones_are_supported() {
-    for tag in [factory_api::LOWEST, "v0.25.1", "v0.26.0", "v1.0.0"] {
+    for tag in [factory_api::LOWEST, "v0.25.3", "v0.26.0", "v1.0.0"] {
         assert_eq!(
             industry::lifecycle::unsupported(&with_tag(tag)),
             Vec::<String>::new(),
@@ -41,7 +41,7 @@ fn the_lowest_release_and_newer_ones_are_supported() {
 
 #[test]
 fn an_older_release_is_refused_with_the_lowest_version_named() {
-    for tag in ["v0.24.9", "v0.25.0-rc.1", "v0.10.2"] {
+    for tag in ["v0.25.0", "v0.25.1-rc.1", "v0.24.9", "v0.10.2"] {
         let said = industry::lifecycle::unsupported(&with_tag(tag));
         assert_eq!(said.len(), 1, "{tag}: {said:?}");
         assert!(
