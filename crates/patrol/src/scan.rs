@@ -96,7 +96,7 @@ pub struct Report {
     /// The lockfiles the scanner read.
     pub lockfiles: Vec<Lockfile>,
     /// The lockfiles found that the scanner did not read.
-    pub not_covered: Vec<String>,
+    pub not_covered: Vec<Lockfile>,
     pub candidates: Vec<Candidate>,
     /// Why the Rust candidates' reach is unknown, when the call analysis
     /// did not run or its result cannot be trusted.
@@ -338,7 +338,10 @@ pub fn scan(target: &str, clone: &Path, o: &Options) -> Result<Report, String> {
             .into_iter()
             .map(|(path, sha256)| Lockfile { path, sha256 })
             .collect(),
-        not_covered: not_covered.into_iter().map(|(p, _)| p).collect(),
+        not_covered: not_covered
+            .into_iter()
+            .map(|(path, sha256)| Lockfile { path, sha256 })
+            .collect(),
         candidates,
         reach_note,
         packages: parsed.packages,
