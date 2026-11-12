@@ -160,6 +160,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
         let d = dir.join(name);
         std::fs::create_dir_all(&d).unwrap();
         settings::Factory {
+            models: Default::default(),
             name: name.to_owned(),
             dir: d,
             tag: "v0.8.0".to_owned(),
@@ -183,6 +184,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
     let own = factory("acme-own");
     std::fs::write(own.dir.join("models.json"), "{}").unwrap();
     settings::Settings {
+        models: Default::default(),
         backend: settings::Backend::Incus {
             user: "tehas".to_owned(),
             image: settings::IMAGE_DEFAULT.to_owned(),
@@ -208,6 +210,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             servers: BTreeMap::from([(
                 "main".to_owned(),
                 vec![settings::Server {
+                    models: Default::default(),
                     url: "https://llm.example/v1".to_owned(),
                     token_env: Some("INDUSTRY_MODEL_TOKEN_MAIN".to_owned()),
                 }],
@@ -394,6 +397,7 @@ fn concierge_is_a_caller_of_its_pool() {
     s.gateway.as_mut().unwrap().servers.insert(
         "other".to_owned(),
         vec![settings::Server {
+            models: Default::default(),
             url: "http://other.example/v1".to_owned(),
             token_env: None,
         }],
@@ -595,5 +599,52 @@ fn a_persons_short_key_stops_the_gateway() {
     })
     .unwrap_err();
     assert!(e.contains("shorter than"), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_server_may_name_its_models() {
+    let text = GOOD.replacen(
+        r#"token_env = "TOKEN" }"#,
+        r#"token_env = "TOKEN", models = ["coder"] }"#,
+        1,
+    );
+    let c = parse(&text).unwrap();
+    let main = &c.pools["main"];
+    assert_eq!(main.servers[0].models, Some(vec!["coder".to_owned()]));
+    assert!(main.servers[1].models.is_none());
+    assert!(main.servers[0].serves(Some("coder")));
+    assert!(!main.servers[0].serves(Some("chat")));
+    assert!(
+        main.servers[0].serves(None),
+        "a call of no model goes anywhere"
+    );
+    assert!(main.servers[1].serves(Some("chat")));
+    assert!(main.routes_by_model());
+    assert!(!c.pools["other"].routes_by_model());
+}
+
+#[test]
+fn a_server_with_no_models_is_refused() {
+    refused(
+        (
+            r#"token_env = "TOKEN" }"#,
+            r#"token_env = "TOKEN", models = [] }"#,
+        ),
+        "takes no call",
+    );
+}
+
+#[test]
+fn from_settings_carries_a_servers_models() {
+    let dir = scratch();
+    let mut s = industry(&dir);
+    s.gateway.as_mut().unwrap().servers.get_mut("main").unwrap()[0].models =
+        Some(vec!["coder".to_owned()]);
+    let c = Config::from_settings(&s, industry_env).unwrap();
+    assert_eq!(
+        c.pools["main"].servers[0].models,
+        Some(vec!["coder".to_owned()])
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -835,7 +835,8 @@ async fn move_at<R: Runner, B: Backend>(
                 .map_err(|e| format!("{e}{stays}"))?;
             let old = create::OldTehas::look_up(runner, &app, &f.repo)
                 .map_err(|e| format!("{e}{stays}"))?;
-            create::upgrade_files(f, size, app_id, &old, tokens)
+            let models = settings.model_lines(f).map_err(|e| format!("{e}{stays}"))?;
+            create::upgrade_files(f, size, app_id, &old, tokens, &models)
                 .map_err(|e| format!("{e}{stays}"))?
                 .run(runner, &m, ids, say)
                 .map_err(|e| format!("{e}{stays}"))?;

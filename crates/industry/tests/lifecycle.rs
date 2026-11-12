@@ -955,6 +955,7 @@ impl Dirs {
         std::fs::write(&env, key_line()).unwrap();
         std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
         let settings = settings::Settings {
+            models: Default::default(),
             backend: settings::Backend::Incus {
                 user: "tehas".to_owned(),
                 image: settings::IMAGE_DEFAULT.to_owned(),
@@ -980,6 +981,7 @@ impl Dirs {
             factories: BTreeMap::from([(
                 "a".to_owned(),
                 settings::Factory {
+                    models: Default::default(),
                     name: "a".to_owned(),
                     dir,
                     tag: tag.to_owned(),
