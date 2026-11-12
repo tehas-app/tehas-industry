@@ -26,6 +26,7 @@ pub mod millwright;
 /// the same list (`host::cli::factory_ops`).
 pub mod ops;
 pub mod remanufacture;
+pub mod reviews;
 pub mod status;
 pub mod tick;
 pub mod toolchain;

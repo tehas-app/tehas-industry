@@ -512,22 +512,40 @@ async fn newest_release<B: Backend>(
     }
 }
 
+/// Whether release tag `a` comes after `b`. A tag that does not parse is
+/// never newer, so a lookup cannot move a factory to a value it cannot read.
+/// A prerelease comes before its release.
+pub fn newer(a: &str, b: &str) -> bool {
+    match (tag_key(a), tag_key(b)) {
+        (Some(a), Some(b)) => a > b,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+/// The order of a release tag `vX.Y.Z[-pre]`, none for any other text.
+fn tag_key(t: &str) -> Option<(u64, u64, u64, bool)> {
+    let rest = t.strip_prefix('v')?;
+    let (v, pre) = match rest.split_once('-') {
+        Some((v, _)) => (v, true),
+        None => (rest, false),
+    };
+    let mut n = v.split('.').map(|p| p.parse::<u64>().ok());
+    let k = (n.next()??, n.next()??, n.next()??, !pre);
+    n.next().is_none().then_some(k)
+}
+
+/// Whether `t` is a release tag, as [`newer`] reads one.
+pub fn is_release_tag(t: &str) -> bool {
+    tag_key(t).is_some()
+}
+
 /// Whether `tag` is older than [`factory_api::LOWEST`]. This is industry's
 /// own supported range, not a choice between releases: a tag that does not
 /// parse is taken as in range, as `settings::load` has already checked its
 /// shape. A prerelease comes before its release.
 fn below_lowest(tag: &str) -> bool {
-    fn key(t: &str) -> Option<(u64, u64, u64, bool)> {
-        let rest = t.strip_prefix('v')?;
-        let (v, pre) = match rest.split_once('-') {
-            Some((v, _)) => (v, true),
-            None => (rest, false),
-        };
-        let mut n = v.split('.').map(|p| p.parse::<u64>().ok());
-        let k = (n.next()??, n.next()??, n.next()??, !pre);
-        n.next().is_none().then_some(k)
-    }
-    match (key(tag), key(factory_api::LOWEST)) {
+    match (tag_key(tag), tag_key(factory_api::LOWEST)) {
         (Some(t), Some(lowest)) => t < lowest,
         _ => false,
     }
@@ -621,6 +639,10 @@ pub async fn upgrade<R: Runner, B: Backend>(
         }
         _ => tag,
     };
+    // The tag the machine will follow must be one tehas acts as the app in;
+    // before the bump, so a refused tag leaves factory.toml as it was.
+    create::check_min_tehas(tag.unwrap_or(&f.tag))
+        .map_err(|e| Stop::Settings(format!("{name}: {e}")))?;
     if let Some(tag) = tag {
         bump_tag(runner, repo, name, tag, say)?;
     }
@@ -716,6 +738,16 @@ async fn move_at<R: Runner, B: Backend>(
         create::pool_has_servers(settings, f)?;
         create::check_mcp_keys(settings, repo, secrets, name)?;
     }
+    // The tokens a release's `tehas update` will read, made before the
+    // drain: one industry cannot make stops the upgrade with nothing
+    // touched (AGENTS.md rule 2).
+    let pushed = match (no_drain, source) {
+        (false, settings::Source::Release { .. }) => {
+            let all = create::tokens(secrets, repo, name)?;
+            Some((create::upgrade_tokens(settings, f, &all)?, all))
+        }
+        _ => None,
+    };
     let before = if no_drain {
         Held::No
     } else {
@@ -774,9 +806,7 @@ async fn move_at<R: Runner, B: Backend>(
     match job {
         Some(job) => {
             say("archive before the upgrade");
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs());
+            let now = u64::try_from(web_kit::now()).unwrap_or(0);
             archive::archive(runner, &m, &job.dir, now, job.post().as_ref(), say)
                 .map_err(|e| format!("the archive before the upgrade: {e}{stays}"))?;
         }
@@ -790,19 +820,30 @@ async fn move_at<R: Runner, B: Backend>(
         // `host/docs/api.md`, `tehas update`). Only with a drain: --no-drain
         // runs `tehas update` and nothing else, and `tehas setup` under
         // running cycles is what it exists to avoid (deploy/README.md).
-        if !no_drain {
+        // The tokens go too: the factory's env from an older industry can
+        // hold a name the new tag refuses, and `tehas update` reads it
+        // (issue 972).
+        if let Some((tokens, all)) = &pushed {
             // `run` takes the pushes itself: the steps name a file in the
             // scratch directory the guard owns, and no caller holds one.
-            create::upgrade_files(f, size)
+            let app_id = settings::app_id(settings, all).map_err(|e| format!("{e}{stays}"))?;
+            // The machine's tehas runs `tehas update` on the pushed file, and
+            // an old tag still reads the installation and the login there.
+            // Dropped in the next release, with create::OldTehas.
+            let app = settings::app_key(all)
+                .and_then(|k| crate::github::App::from(app_id, &k))
+                .map_err(|e| format!("{e}{stays}"))?;
+            let old = create::OldTehas::look_up(runner, &app, &f.repo)
+                .map_err(|e| format!("{e}{stays}"))?;
+            create::upgrade_files(f, size, app_id, &old, tokens)
                 .map_err(|e| format!("{e}{stays}"))?
                 .run(runner, &m, ids, say)
                 .map_err(|e| format!("{e}{stays}"))?;
         }
         // tehas update downloads the release with gh, signed in as the bot.
-        // A login shell is signed in through tehas's env.sh: with the app's
-        // token when the instance names an app, else with GH_TOKEN from
-        // ~/.config/tehas/env. runuser is no login, so the step reads env.sh
-        // first. Nothing secret is on the command line; the user and the tag
+        // A login shell is signed in through tehas's env.sh, with the app's
+        // token (the instance names the industry's app). runuser is no login,
+        // so the step reads env.sh first. Nothing secret is on the command line; the user and the tag
         // are checked names.
         let home = m.home();
         let script = format!(

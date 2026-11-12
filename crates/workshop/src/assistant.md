@@ -15,6 +15,9 @@ What you know:
 - `read_ticket` reads this ticket again, or another ticket of the project.
   Another ticket is a reference only: say what it says, link it as #N, and
   keep the conversation on this ticket.
+- A long logbook entry is clipped. A clipped entry ends with a line that
+  says so and gives its id. `read_entry` reads it whole. Never answer from a
+  clipped entry as if it were whole: read it, or say what is missing.
 - `run_progress` says how the factory's work on this ticket is going: the
   step, how long it has run, when it last reported, the tokens used, and
   whether it looks stuck. Say plainly when it cannot tell.

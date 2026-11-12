@@ -2,13 +2,17 @@
 # the name lint, rustfmt, clippy and the workspace's tests. release.yml runs
 # it again before it builds a release. The one secret it may use is
 # GENERIC_NAMES, the private list of names for scripts/check-generic.sh;
-# a run without it checks addresses only and says so.
+# a run without it checks addresses only and says so. The tests open the
+# *.test.html pages in a headless Chrome, and check the pages' scripts with
+# TypeScript's native tsc; a step here installs each.
 #
 # The org is on GitHub Free, so a private repository cannot require this
 # check: a red run warns, it does not block a merge.
 name: verify
 on:
   pull_request:
+    # labeled: adding express-lane starts a run on the speed lane.
+    types: [opened, synchronize, reopened, labeled]
   push:
     branches: [main]
 permissions:
@@ -21,8 +25,12 @@ concurrency:
 jobs:
   verify:
     # The org's own runner: rustup and cargo on its PATH, no sudo. rustup
-    # installs the version rust-toolchain.toml names on the first run.
-    runs-on: [self-hosted, tehas]
+    # installs the version rust-toolchain.toml names on the first run. A pull
+    # request with the label express-lane runs on the speed lane,
+    # [self-hosted, speedlane], the reserved runner tehas's release gate uses.
+    # Adding another label starts no run.
+    if: github.event.action != 'labeled' || github.event.label.name == 'express-lane'
+    runs-on: ${{ contains(github.event.pull_request.labels.*.name, 'express-lane') && fromJSON('["self-hosted", "speedlane"]') || fromJSON('["self-hosted", "tehas"]') }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -42,6 +50,58 @@ jobs:
           dir=$HOME/.cache/tehas-industry-target/$RUNNER_NAME
           mkdir -p "$dir"
           echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
+      - name: the headless browser the page tests run in
+        env:
+          # A new version: one from Chrome for Testing's known-good list, and
+          # the sha256 of its chrome-headless-shell-linux64.zip.
+          BROWSER_VERSION: 157.0.8103.50
+          BROWSER_SHA256: 7bf0d41e424efd1d6281c4162993ab9dc5de92fac213c211614905a71c057d0f
+        run: |
+          # Kept between runs, like the cargo build: the archive is 128 MB.
+          dir=$HOME/.cache/tehas-industry-browser/$BROWSER_VERSION
+          bin=$dir/chrome-headless-shell-linux64/chrome-headless-shell
+          if [ ! -x "$bin" ]; then
+            rm -rf "$dir" && mkdir -p "$dir"
+            curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
+              -o "$dir/shell.zip" \
+              "https://storage.googleapis.com/chrome-for-testing-public/$BROWSER_VERSION/linux64/chrome-headless-shell-linux64.zip"
+            echo "$BROWSER_SHA256  $dir/shell.zip" | sha256sum -c -
+            if command -v unzip > /dev/null; then
+              unzip -q "$dir/shell.zip" -d "$dir"
+            else
+              python3 -m zipfile -e "$dir/shell.zip" "$dir"
+              chmod +x "$bin"
+            fi
+            rm -f "$dir/shell.zip"
+          fi
+          # Named in INDUSTRY_TEST_BROWSER, so the pages must run: a browser
+          # that will not start fails the gate, here and in the tests. It
+          # needs the system libraries in its deb.deps (glib, nss, atk, X11,
+          # gbm and so on); a runner without them is a runner to fix.
+          "$bin" --version
+          echo "INDUSTRY_TEST_BROWSER=$bin" >> "$GITHUB_ENV"
+      - name: the type checker the pages' scripts pass
+        env:
+          # A new version: the same as TSC_VERSION in crates/xtask/src/types.rs,
+          # and the sha256 of npm's @typescript/typescript-linux-x64 tarball of
+          # it, which holds the native tsc and the lib files it reads.
+          TSC_VERSION: 7.0.2
+          TSC_SHA256: 7ecad6f67377e831856367ab062ef394f21506a611405bf8ac0ff039348637d3
+        run: |
+          # Kept between runs, like the browser. Named in INDUSTRY_TSC, so
+          # the type check must run: a tsc that will not start fails the gate.
+          dir=$HOME/.cache/tehas-industry-tsc/$TSC_VERSION
+          bin=$dir/package/lib/tsc
+          if [ ! -x "$bin" ]; then
+            rm -rf "$dir" && mkdir -p "$dir"
+            curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
+              -o "$dir/tsc.tgz" \
+              "https://registry.npmjs.org/@typescript/typescript-linux-x64/-/typescript-linux-x64-$TSC_VERSION.tgz"
+            echo "$TSC_SHA256  $dir/tsc.tgz" | sha256sum -c -
+            tar -xzf "$dir/tsc.tgz" -C "$dir"
+            rm -f "$dir/tsc.tgz"
+          fi
+          echo "INDUSTRY_TSC=$bin" >> "$GITHUB_ENV"
       - name: scripts/verify.sh
         run: scripts/verify.sh
       - name: remove the names list

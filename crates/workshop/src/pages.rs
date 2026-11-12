@@ -2,21 +2,19 @@
 //! needs nothing beside it at run time, and the landing page, drawn here
 //! from what `industry status --json` printed last.
 //!
-//! Every value the landing page shows goes through `escape`: a factory's
-//! problem is text from a log, and must not become markup.
+//! Each page is an askama template under `assets/`, checked when the crate
+//! compiles. The template escapes every value it writes with
+//! `web_kit::Html` (`askama.toml`), and a panel built here in code escapes
+//! with `escape`, the same function: a factory's problem is text from a log,
+//! and must not become markup. Only a field marked `safe` in a template is
+//! written as it is, and each such field is markup drawn here.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use askama::Template;
 use bytes::Bytes;
 use wire::status::{Factory, Pool, Snapshot};
-
-const CHAT_HTML: &str = include_str!("../assets/chat.html");
-const LANDING_HTML: &str = include_str!("../assets/landing.html");
-const FACTORY_HTML: &str = include_str!("../assets/factory.html");
-const SIGNIN_HTML: &str = include_str!("../assets/signin.html");
-const TICKET_HTML: &str = include_str!("../assets/ticket.html");
-const MILESTONES_HTML: &str = include_str!("../assets/milestones.html");
 
 /// What the settings say of the factories, for the pages: which names are
 /// factories, the repository of each factory with a chat, for its GitHub
@@ -35,17 +33,25 @@ pub struct Known {
 /// is what the release is tagged with. `build.rs` reads it.
 pub const VERSION: &str = env!("INDUSTRY_VERSION");
 
-/// The line at the foot of every page that names the release.
-fn foot() -> String {
-    format!("tehas industry v{}", escape(VERSION))
+/// A page as its template writes it. The fields are text and numbers, and
+/// writing those to a String cannot fail.
+fn render(page: &impl Template) -> String {
+    page.render().unwrap_or_default()
+}
+
+/// The chat page.
+#[derive(Template)]
+#[template(path = "chat.html")]
+struct Chat<'a> {
+    login: &'a str,
 }
 
 /// The chat page. Its script draws everything above the foot, and shows
 /// `login`, who is signed in, beside Sign out.
 pub fn chat(login: Option<&str>) -> String {
-    CHAT_HTML
-        .replace("{{login}}", &escape(login.unwrap_or("")))
-        .replace("{{foot}}", &foot())
+    render(&Chat {
+        login: login.unwrap_or(""),
+    })
 }
 
 /// Where a ticket page is served: on the chat site, `/<factory>/ticket/<n>`,
@@ -69,15 +75,6 @@ impl TicketHome {
         }
     }
 
-    /// The base of `factory`'s ticket pages here: a ticket's number follows.
-    fn tickets(self, factory: &str) -> String {
-        match self {
-            TicketHome::Chat => format!("/{factory}/ticket/"),
-            TicketHome::Factory => "/host/ticket/".to_owned(),
-            TicketHome::Host => "/ticket/".to_owned(),
-        }
-    }
-
     /// The API of `factory`'s ticket `issue` here.
     fn api(self, factory: &str, issue: u64) -> String {
         match self {
@@ -95,153 +92,131 @@ impl TicketHome {
     }
 }
 
-/// The ticket page of `factory`'s issue `issue` on the chat site. Its
-/// script draws the chat and the logbook from the page's JSON; `login` is
-/// who is signed in.
+/// The ticket page of `factory`'s issue `issue` on the chat site: the
+/// skeleton of its parts, which its stream fills with the parts the server
+/// renders (`ticket_parts`), chat included; `login` is who is signed in.
 pub fn ticket(factory: &str, issue: u64, login: Option<&str>) -> String {
     ticket_at(TicketHome::Chat, factory, issue, login)
 }
 
-/// The ticket page of `factory`'s issue `issue` at `home`.
-pub fn ticket_at(home: TicketHome, factory: &str, issue: u64, login: Option<&str>) -> String {
-    TICKET_HTML
-        .replace("{{top}}", TICKET_TOP)
-        .replace(
-            "{{bottom}}",
-            "<footer class=\"foot slim\">{{foot}}</footer>\n",
-        )
-        .replace("{{frame}}", "")
-        .replace("{{signout}}", home.signout())
-        .replace("{{assets}}", home.assets())
-        .replace("{{api}}", &escape(&home.api(factory, issue)))
-        .replace("{{tickets}}", &escape(&home.tickets(factory)))
-        .replace("{{factory}}", &escape(factory))
-        .replace("{{issue}}", &issue.to_string())
-        .replace("{{login}}", &escape(login.unwrap_or("")))
-        .replace("{{who}}", &who(login))
-        .replace("{{foot}}", &foot())
+/// A ticket page: on the chat site or a factory's, or in the wizard's frame.
+#[derive(Template)]
+#[template(path = "ticket.html")]
+struct Ticket<'a> {
+    factory: &'a str,
+    issue: u64,
+    assets: &'a str,
+    api: String,
+    login: Option<&'a str>,
+    signout: &'a str,
+    /// In the wizard's frame, the origin of the wizard's page that signs the
+    /// frame in. The frame has no top bar and no foot: the dock has its own.
+    frame: Option<&'a str>,
 }
 
-/// The ticket page's top bar, with Sign out. Its mark leads to the site's
-/// front page: the chat on the chat site, the dashboard on a factory's.
-const TICKET_TOP: &str = "<header class=\"topbar\">\n  <a class=\"mark\" href=\"/\"><img src=\"{{assets}}/favicon.svg\" alt=\"\" width=\"26\" height=\"26\"> tehas industry <small>{{factory}}</small></a>\n  <nav class=\"links tk-links\">{{who}}<form class=\"signout\" method=\"post\" action=\"{{signout}}\"><button type=\"submit\">Sign out</button></form></nav>\n</header>\n";
+/// The ticket page of `factory`'s issue `issue` at `home`.
+pub fn ticket_at(home: TicketHome, factory: &str, issue: u64, login: Option<&str>) -> String {
+    render(&Ticket {
+        factory,
+        issue,
+        assets: home.assets(),
+        api: home.api(factory, issue),
+        login,
+        signout: home.signout(),
+        frame: None,
+    })
+}
 
 /// The ticket page as the wizard's frame shows it, in the dock: no top bar
 /// and no foot, since the dock has its own, and no login, since the frame
 /// is signed in by the session the wizard's page at `parent` posts to it.
 pub fn ticket_frame(factory: &str, issue: u64, parent: &str) -> String {
-    TICKET_HTML
-        .replace("{{top}}", "")
-        .replace("{{bottom}}", "")
-        .replace(
-            "{{frame}}",
-            &format!(" data-frame=\"1\" data-parent=\"{}\"", escape(parent)),
-        )
-        .replace("{{assets}}", TicketHome::Chat.assets())
-        .replace("{{api}}", &escape(&TicketHome::Chat.api(factory, issue)))
-        .replace("{{tickets}}", &escape(&TicketHome::Chat.tickets(factory)))
-        .replace("{{factory}}", &escape(factory))
-        .replace("{{issue}}", &issue.to_string())
-        .replace("{{login}}", "")
+    let home = TicketHome::Chat;
+    render(&Ticket {
+        factory,
+        issue,
+        assets: home.assets(),
+        api: home.api(factory, issue),
+        login: None,
+        signout: home.signout(),
+        frame: Some(parent),
+    })
 }
 
-/// Who is signed in, for the top bar, before the Sign out button.
-fn who(login: Option<&str>) -> String {
-    match login {
-        Some(l) => format!("<span class=\"who\">{}</span>", escape(l)),
-        None => String::new(),
-    }
+/// The sign-in page.
+#[derive(Template)]
+#[template(path = "signin.html")]
+struct Signin<'a> {
+    href: &'a str,
 }
 
 /// The sign-in page: a large tehas logo and one button, whose link is
 /// `href`, the start of GitHub's sign-in.
 pub fn signin(href: &str) -> String {
-    SIGNIN_HTML
-        .replace("{{href}}", &escape(href))
-        .replace("{{foot}}", &foot())
+    render(&Signin { href })
 }
 
-/// A file the pages load, by its path: its type and its bytes.
+/// A file the pages load, by its path: its type and its bytes. Scripts and
+/// styles are named by a hash of their bytes ([`crate::assets`]); the fonts
+/// and the favicon keep their names. The theme, its fonts and the favicon are
+/// the pinned tehas release's ([`web_kit::theme`]), and the theme names its
+/// fonts under `/fonts/`, where this server keeps them. The dashboard's
+/// stylesheet is served as only the rules the pages share with it, the bytes
+/// its name holds the hash of.
 pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
-    const CSS: &str = "text/css; charset=utf-8";
-    const FONT: &str = "font/woff2";
-    Some(match path {
-        "/chat.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../assets/chat.js"),
-        ),
-        "/ticket.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../assets/ticket.js"),
-        ),
-        "/markdown.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../assets/markdown.js"),
-        ),
-        "/kit.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../assets/kit.js"),
-        ),
-        "/stream.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../assets/stream.js"),
-        ),
-        "/ticket.css" => (CSS, include_bytes!("../assets/ticket.css")),
-        "/milestones.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../assets/milestones.js"),
-        ),
-        "/landing.js" => (
-            "text/javascript; charset=utf-8",
-            include_bytes!("../assets/landing.js"),
-        ),
-        "/chat.css" => (CSS, include_bytes!("../assets/chat.css")),
-        "/theme.css" => (CSS, include_bytes!("../assets/theme.css")),
-        "/favicon.svg" => (
-            "image/svg+xml",
-            include_bytes!("../../../vendor/tehas/host/fun/favicon.svg"),
-        ),
-        "/fonts/IBMPlexSans-400.woff2" => (
-            FONT,
-            include_bytes!("../../../vendor/tehas/host/fun/IBMPlexSans-400.woff2"),
-        ),
-        "/fonts/IBMPlexSans-500.woff2" => (
-            FONT,
-            include_bytes!("../../../vendor/tehas/host/fun/IBMPlexSans-500.woff2"),
-        ),
-        "/fonts/IBMPlexSans-600.woff2" => (
-            FONT,
-            include_bytes!("../../../vendor/tehas/host/fun/IBMPlexSans-600.woff2"),
-        ),
-        "/fonts/IBMPlexMono-400.woff2" => (
-            FONT,
-            include_bytes!("../../../vendor/tehas/host/fun/IBMPlexMono-400.woff2"),
-        ),
-        "/fonts/IBMPlex-OFL.txt" => (
-            "text/plain; charset=utf-8",
-            include_bytes!("../../../vendor/tehas/host/fun/IBMPlex-OFL.txt"),
-        ),
-        _ => return None,
-    })
+    static THEME: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| web_kit::theme::theme_at("/fonts/"));
+    static BUSINESS: std::sync::LazyLock<Option<String>> =
+        std::sync::LazyLock::new(|| web_kit::theme::business().ok());
+    if path == crate::assets::THEME_BEESKNEES26_CSS {
+        return Some(("text/css; charset=utf-8", THEME.as_bytes()));
+    }
+    if path == crate::assets::BUSINESS_CSS {
+        let css = BUSINESS.as_deref()?;
+        return Some(("text/css; charset=utf-8", css.as_bytes()));
+    }
+    if let Some(a) = crate::assets::FILES.iter().find(|a| a.path == path) {
+        return Some((a.kind, a.bytes));
+    }
+    if path == "/favicon.svg" {
+        return Some(("image/svg+xml", web_kit::theme::FAVICON));
+    }
+    web_kit::theme::font_file(path.strip_prefix("/fonts/")?)
+}
+
+/// The pages' import map ([`web_kit::modules`]), its paths under `base`:
+/// `""` on a site's root, `"/host"` on a factory's site.
+pub fn import_map(base: &str) -> String {
+    web_kit::modules::import_map(base, &crate::assets::IMPORTS)
+}
+
+/// `path` names a file by the hash of its bytes, on any site: its bytes
+/// never change, so a browser may keep it for good.
+pub fn hashed(path: &str) -> bool {
+    let own = path.strip_prefix("/host").unwrap_or(path);
+    crate::assets::FILES.iter().any(|a| a.path == own)
 }
 
 /// The files the ticket page loads, the only ones a host site serves: the
 /// chat site's, at the same paths.
-const TICKET_ASSETS: [&str; 7] = [
-    "/chat.css",
-    "/ticket.css",
-    "/ticket.js",
-    "/kit.js",
-    "/markdown.js",
-    "/stream.js",
+const TICKET_ASSETS: [&str; 9] = [
+    crate::assets::BUSINESS_CSS,
+    crate::assets::THEME_INDUSTRY_CSS,
+    crate::assets::CHAT_CSS,
+    crate::assets::TICKET_CSS,
+    crate::assets::TICKET_JS,
+    crate::assets::KIT_JS,
+    crate::assets::SWAP_JS,
+    crate::assets::STREAM_JS,
     "/favicon.svg",
 ];
 
 /// The ticket page's files as a host site serves them: [`TICKET_ASSETS`],
 /// the theme and its fonts, at the root, as on the chat site.
 pub fn ticket_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
-    let shown =
-        TICKET_ASSETS.contains(&path) || path == "/theme.css" || path.starts_with("/fonts/");
+    let shown = TICKET_ASSETS.contains(&path)
+        || path == crate::assets::THEME_BEESKNEES26_CSS
+        || path.starts_with("/fonts/");
     if !shown {
         return None;
     }
@@ -253,11 +228,10 @@ pub fn ticket_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
 /// names its fonts by absolute path, so here it names them under `/host/`,
 /// where the workshop answers, rather than the factory's own `/fonts/`.
 pub fn host_asset(path: &str) -> Option<(&'static str, Bytes)> {
-    static THEME: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        include_str!("../assets/theme.css").replace("url(\"/fonts/", "url(\"/host/fonts/")
-    });
+    static THEME: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| web_kit::theme::theme_at("/host/fonts/"));
     let own = path.strip_prefix("/host")?;
-    if own == "/theme.css" {
+    if own == crate::assets::THEME_BEESKNEES26_CSS {
         return Some(("text/css; charset=utf-8", Bytes::from(THEME.as_str())));
     }
     let shown = TICKET_ASSETS.contains(&own) || own.starts_with("/fonts/");
@@ -419,6 +393,31 @@ fn stuck(f: &Factory) -> String {
     )
 }
 
+/// The first tehas release whose dashboard draws the host bridge's `tokens`
+/// in Performance / Last 10 days (tehas-app/tehas#1797).
+pub const TOKENS_IN_DASHBOARD: (u64, u64, u64) = (0, 25, 7);
+
+/// Whether a factory that reports it runs `installed` draws its token use
+/// on its dashboard. A factory that reports no tag, or one that does not
+/// read as `vX.Y.Z`, does not: its row keeps the link to the page here, so
+/// no factory loses its token view. A pre-release counts as the release
+/// before it.
+pub fn draws_tokens(installed: Option<&str>) -> bool {
+    let Some(tag) = installed.and_then(|t| t.strip_prefix('v')) else {
+        return false;
+    };
+    let (core, pre) = match tag.split_once('-') {
+        Some((core, _)) => (core, true),
+        None => (tag, false),
+    };
+    let parts: Vec<Option<u64>> = core.split('.').map(|n| n.parse().ok()).collect();
+    let [Some(a), Some(b), Some(c)] = parts[..] else {
+        return false;
+    };
+    let v = (a, b, c);
+    v > TOKENS_IN_DASHBOARD || (v == TOKENS_IN_DASHBOARD && !pre)
+}
+
 fn factory_row(f: &Factory, known: &Known, chat: &[String], domain: Option<&str>) -> String {
     let name = f.name.as_str();
     let e = escape(name);
@@ -451,7 +450,22 @@ fn factory_row(f: &Factory, known: &Known, chat: &[String], domain: Option<&str>
         }
     }
     if known.factories.contains(name) {
-        let _ = write!(links, "<a href=\"/factory/{e}\">tokens</a>");
+        // A dashboard that draws token use (tehas-industry#782) is where a
+        // person looks for it. The page here stays: it holds the
+        // achievements, the milestones and a longer token history.
+        match domain.filter(|_| draws_tokens(f.installed.as_deref())) {
+            Some(d) => {
+                let _ = write!(
+                    links,
+                    "<a href=\"//{e}.{}/#period\" target=\"_blank\" rel=\"noopener\">tokens ↗</a>\
+                     <a href=\"/factory/{e}\">details</a>",
+                    escape(d)
+                );
+            }
+            None => {
+                let _ = write!(links, "<a href=\"/factory/{e}\">tokens</a>");
+            }
+        }
     }
     format!(
         "<tr><td data-label=\"Factory\"><b>{e}</b>{problem}</td><td data-label=\"Tag\">{tag}</td>\
@@ -491,19 +505,30 @@ fn pool_panel(p: &Pool, known: &Known, chat: &[String], domain: Option<&str>) ->
 /// from what that factory may see. No link: it opens in a frame on the
 /// factory's own dashboard, where no other page of this site can show.
 pub fn factory(name: &str, usage: &str, achievements: &str, milestones: bool) -> String {
-    let link = if milestones {
-        format!(
-            "<p class=\"lede\"><a href=\"/factory/{}/milestones\">Milestones</a></p>",
-            escape(name)
-        )
-    } else {
-        String::new()
-    };
-    // The body goes in last, so nothing in it is read as a placeholder.
-    FACTORY_HTML
-        .replace("{{name}}", &escape(name))
-        .replace("{{foot}}", &foot())
-        .replace("{{body}}", &format!("{link}{usage}{achievements}"))
+    render(&FactoryPage {
+        name,
+        milestones,
+        usage,
+        achievements,
+    })
+}
+
+/// One factory's page. `usage` and `achievements` are panels drawn here.
+#[derive(Template)]
+#[template(path = "factory.html")]
+struct FactoryPage<'a> {
+    name: &'a str,
+    milestones: bool,
+    usage: &'a str,
+    achievements: &'a str,
+}
+
+/// A managed factory's Milestones view.
+#[derive(Template)]
+#[template(path = "milestones.html")]
+struct Milestones<'a> {
+    name: &'a str,
+    origin: &'a str,
 }
 
 /// A managed factory's Milestones view. Its script draws it from
@@ -511,10 +536,10 @@ pub fn factory(name: &str, usage: &str, achievements: &str, milestones: bool) ->
 /// `origin` is the factory's own site, where an issue links to its ticket
 /// page under `/host/`; without it an issue links to GitHub.
 pub fn milestones(name: &str, origin: Option<&str>) -> String {
-    MILESTONES_HTML
-        .replace("{{name}}", &escape(name))
-        .replace("{{origin}}", &escape(origin.unwrap_or("")))
-        .replace("{{foot}}", &foot())
+    render(&Milestones {
+        name,
+        origin: origin.unwrap_or(""),
+    })
 }
 
 /// The endpoints a person points a tool at: each pool's base URL and its
@@ -759,22 +784,25 @@ pub fn landing(
     if let Some(s) = status {
         body.push_str(&disk_panel(s));
     }
-    // The name, without the port the links keep.
-    let title = opts.domain.as_deref().map_or_else(
-        || "Industry".to_owned(),
-        |d| escape(d.split(':').next().unwrap_or(d)),
-    );
-    let chat_link = match opts.domain.as_deref() {
-        Some(d) if !chat.is_empty() => format!("<a href=\"//chat.{}/\">Chat</a>", escape(d)),
-        _ => String::new(),
-    };
-    let tabs = tabs(&body);
-    // The body goes in last, so nothing in it is read as a placeholder.
-    LANDING_HTML
-        .replace("{{title}}", &title)
-        .replace("{{tabs}}", &tabs)
-        .replace("{{chat}}", &chat_link)
-        .replace("{{who}}", &who(opts.login.as_deref()))
-        .replace("{{foot}}", &foot())
-        .replace("{{body}}", &body)
+    let domain = opts.domain.as_deref();
+    render(&LandingPage {
+        // The name, without the port the links keep.
+        title: domain.map_or("Industry", |d| d.split(':').next().unwrap_or(d)),
+        tabs: &tabs(&body),
+        chat: domain.filter(|_| !chat.is_empty()),
+        login: opts.login.as_deref(),
+        body: &body,
+    })
+}
+
+/// The landing page. `tabs` and `body` are markup drawn here.
+#[derive(Template)]
+#[template(path = "landing.html")]
+struct LandingPage<'a> {
+    title: &'a str,
+    tabs: &'a str,
+    /// The host the chat site's link is built from, when there is a chat.
+    chat: Option<&'a str>,
+    login: Option<&'a str>,
+    body: &'a str,
 }

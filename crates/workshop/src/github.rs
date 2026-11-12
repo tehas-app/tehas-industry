@@ -11,12 +11,13 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use github_app::epoch_of;
-pub use github_client::split_repo;
+use github_app::{App, Scope, epoch_of};
 use github_client::{Bytes, Client, Method, parse};
+pub use github_client::{agent_scope, split_repo};
+use queue::blocked::{Held, Marker, held_by, last_marker};
 use queue::pull::{self, Mark};
 use queue::ticket::{self, Hold};
-use queue::{Epic, Item, Order, Pin, State, Unnamed, View};
+use queue::{Epic, Item, Order, Overlap, Picked, Pin, State, View};
 use serde_json::{Value, json};
 
 use crate::line::{Kind, Line};
@@ -24,14 +25,6 @@ use crate::tickets::{self, LabelEvent, Read};
 
 pub use queue::ticket::label::NEXT;
 use queue::ticket::label::{self, BLOCKED, EPIC, PLANNING, READY, RUNNING};
-
-/// What follows `tehas:blocked` in a marker, before its list.
-const BY: &str = " by=";
-/// The HTML comment a marker may be written in. It is not required.
-const WRAP: &str = "<!-- ";
-const WRAP_END: &str = " -->";
-/// tehas reads up to 20 numbers from a marker.
-const MARKER_MAX: usize = 20;
 
 const AGENT: &str = "tehas-industry-workshop";
 /// The dispatcher reads the newest marker among an issue's last 100
@@ -129,165 +122,6 @@ pub fn labels_of(issue: &Value) -> BTreeSet<&str> {
     nodes(&issue["labels"])
         .filter_map(|l| l["name"].as_str())
         .collect()
-}
-
-/// What a text says with its blocked marker.
-#[derive(Debug, PartialEq, Eq)]
-enum Marker {
-    /// It carries no marker.
-    None,
-    /// The numbers of its marker.
-    On(Vec<u64>),
-    /// It carries a marker whose list does not read. This is not the same
-    /// as no marker: someone meant to name blockers, and nobody can see them.
-    Unreadable,
-}
-
-/// Which markers a reader takes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Reads {
-    /// Only wrapped ones, as the dispatcher's `blockers` does for a hold.
-    Wrapped,
-    /// Bare ones too, for an epic's parts.
-    Any,
-}
-
-/// The one reading of a blocked marker, for an epic's parts and for a
-/// hold alike. The rules:
-///
-/// - The marker is `tehas:blocked by=` and a list of numbers and commas
-///   right after it. A bare mention followed by no number or comma is prose
-///   naming the marker, not one.
-/// - When the marker opens with `<!-- `, ` -->` must follow the list. A
-///   bare list must end the text or be followed by white space. A hold reads
-///   only wrapped markers, as the dispatcher does (`Reads::Wrapped`); an
-///   epic's parts read bare ones too (`Reads::Any`).
-/// - A wrapped `<!-- tehas:blocked` is always a marker, even with no
-///   ` by=` or no list after it: the dispatcher counts it as one.
-/// - Each number is 1 to 9 digits with no leading zero, and no part is
-///   empty. `012` is refused rather than read as 12: it is how a
-///   hand-edited marker looks when it has gone wrong.
-/// - A list longer than `MARKER_MAX` is refused as a whole, never cut:
-///   cutting it hides a blocker.
-/// - A marker that breaks a rule is skipped, as the dispatcher skips it.
-///   The first wrapped marker that reads counts, else the first bare one
-///   that reads. When there are markers and none of them reads, the text is
-///   `Unreadable`.
-fn marker(body: &str, reads: Reads) -> Marker {
-    let mut seen = false;
-    let mut bare = None;
-    let mut from = 0;
-    while let Some(i) = body[from..].find(BLOCKED) {
-        let at = from + i;
-        from = at + BLOCKED.len();
-        let wrapped = body[..at].ends_with(WRAP);
-        if !wrapped && reads == Reads::Wrapped {
-            continue;
-        }
-        let rest = body[from..].strip_prefix(BY).unwrap_or("");
-        let len = rest
-            .bytes()
-            .take_while(|b| b.is_ascii_digit() || *b == b',')
-            .count();
-        if len == 0 && !wrapped {
-            continue;
-        }
-        seen = true;
-        let after = &rest[len..];
-        let ends = if wrapped {
-            after.starts_with(WRAP_END)
-        } else {
-            after.chars().next().is_none_or(char::is_whitespace)
-        };
-        let parts: Vec<&str> = rest[..len].split(',').collect();
-        let ok = len > 0
-            && ends
-            && parts.len() <= MARKER_MAX
-            && parts
-                .iter()
-                .all(|p| !p.is_empty() && p.len() <= 9 && !p.starts_with('0'));
-        if !ok {
-            continue;
-        }
-        let numbers: Vec<u64> = parts.iter().filter_map(|p| p.parse().ok()).collect();
-        if wrapped {
-            return Marker::On(numbers);
-        }
-        bare.get_or_insert(numbers);
-    }
-    match bare {
-        Some(numbers) => Marker::On(numbers),
-        None if seen => Marker::Unreadable,
-        None => Marker::None,
-    }
-}
-
-/// What the newest comment with a marker that `counts` says.
-fn last_marker(issue: &Value, counts: impl Fn(&Value) -> bool) -> Marker {
-    nodes(&issue["comments"])
-        .filter(|c| counts(c))
-        .map(|c| marker(c["body"].as_str().unwrap_or(""), Reads::Any))
-        .filter(|m| *m != Marker::None)
-        .last()
-        .unwrap_or(Marker::None)
-}
-
-/// What a hold reads of a blocked issue.
-#[derive(Debug, PartialEq, Eq)]
-enum Held {
-    /// The blockers its counted marker names.
-    On(Vec<u64>),
-    /// Its counted marker does not read.
-    Unreadable,
-    /// It has no counted marker, for this reason.
-    Unnamed(Unnamed),
-}
-
-/// What holds a blocked issue, as the dispatcher's `blocked_ok` reads it.
-/// It takes the newest comment by one of `markers` that contains
-/// `<!-- tehas:blocked`, as the dispatcher picks it, so a comment with only
-/// a bare marker never holds and a newer wrapped marker that does not read
-/// never falls back to an older one. In that comment it reads only wrapped
-/// markers and takes the first that reads, as the dispatcher's `blockers`
-/// does. When someone else edited that comment it counts for nothing
-/// (`Edited`); a comment none of whose wrapped markers reads is
-/// `Unreadable`. The dispatcher does not read the body: it is looked at only
-/// to say where a marker went (`InBody`), never to hold.
-fn held_by(issue: &Value, markers: &BTreeSet<String>) -> Held {
-    fn login(v: &Value) -> Option<&str> {
-        v["login"].as_str()
-    }
-    // What the dispatcher's `blocked_ok` looks for to count a comment as a
-    // hold: a wrapped marker.
-    let counted = format!("{WRAP}{BLOCKED}");
-    let Some(newest) = nodes(&issue["comments"])
-        .filter(|c| {
-            c["body"].as_str().is_some_and(|b| b.contains(&counted))
-                && login(&c["author"])
-                    .is_some_and(|a| markers.iter().any(|m| settings::same_login(m, a)))
-        })
-        .last()
-    else {
-        return Held::Unnamed(
-            match marker(issue["body"].as_str().unwrap_or(""), Reads::Wrapped) {
-                Marker::None => Unnamed::NoMarker,
-                Marker::On(_) | Marker::Unreadable => Unnamed::InBody,
-            },
-        );
-    };
-    let by_author = match (login(&newest["editor"]), login(&newest["author"])) {
-        (Some(e), Some(a)) => settings::same_login(e, a),
-        (e, a) => e == a,
-    };
-    if !newest["editor"].is_null() && !by_author {
-        return Held::Unnamed(Unnamed::Edited);
-    }
-    // The comment carries `<!-- tehas:blocked`, which is always a marker, so
-    // no reading here is `None`; were it, nothing would read all the same.
-    match marker(newest["body"].as_str().unwrap_or(""), Reads::Wrapped) {
-        Marker::On(on) => Held::On(on),
-        Marker::None | Marker::Unreadable => Held::Unreadable,
-    }
 }
 
 /// The `#N` of a body's list items, in order.
@@ -406,12 +240,42 @@ pub fn has_sub_issues(issue: &Value) -> bool {
     nodes(&issue["subIssues"]).next().is_some()
 }
 
-/// Whether an issue is an epic: sub-issues or the label `epic`. The one rule
-/// behind the chain: the queue's `view` and the achievements panel both ask
-/// it, so the same ticket cannot read as an epic to one and as two loose
-/// items to the other.
+/// How many label events the issues query reads of each issue: a timeline
+/// with this many may be cut, so an older event can be missing from it.
+const TIMELINE_LAST: usize = 100;
+
+/// What the read of `issue` says of its `epic` label, for
+/// [`queue::epic::to_label`]. A read without a timeline is not whole.
+pub fn epic_read(issue: &Value) -> queue::epic::Read<'_> {
+    let timeline = issue["timelineItems"]["nodes"].as_array();
+    let events = timeline.map_or(0, |t| {
+        t.iter()
+            .filter(|e| e["label"]["name"].as_str() == Some(EPIC))
+            .count()
+    });
+    queue::epic::Read {
+        title: issue["title"].as_str().unwrap_or(""),
+        labelled: labels_of(issue).contains(EPIC),
+        events,
+        whole: timeline.is_some_and(|t| t.len() < TIMELINE_LAST),
+    }
+}
+
+/// Whether industry writes `epic` on this open issue now.
+pub fn epic_to_label(issue: &Value) -> bool {
+    let is_issue = issue["__typename"].as_str().is_none_or(|t| t == "Issue");
+    let is_open = issue["state"].as_str().is_none_or(|s| s == "OPEN");
+    is_issue && is_open && queue::epic::to_label(&epic_read(issue))
+}
+
+/// Whether an issue is an epic: sub-issues, the label `epic`, or a title
+/// that industry labels `epic` on this sync. The one rule behind the chain:
+/// the queue's `view` and the achievements panel both ask it, so the same
+/// ticket cannot read as an epic to one and as two loose items to the other.
+/// An issue being labelled is an epic already, so none of its parts starts
+/// on its own in the sync that writes the label.
 pub fn is_epic(issue: &Value) -> bool {
-    has_sub_issues(issue) || labels_of(issue).contains(EPIC)
+    has_sub_issues(issue) || labels_of(issue).contains(EPIC) || epic_to_label(issue)
 }
 
 /// The queue's view of a factory's open issues. An epic is an open issue
@@ -546,6 +410,18 @@ pub fn ticket_reads(issues: &[Value], view: &View) -> Vec<Read> {
         .collect()
 }
 
+/// The `owner/name` of a GitHub remote, as `git remote get-url` prints it:
+/// `https://github.com/owner/name(.git)` or `git@github.com:owner/name(.git)`.
+/// None for any other remote.
+pub fn repo_of_remote(url: &str) -> Option<String> {
+    let url = url.trim();
+    let path = url
+        .strip_prefix("https://github.com/")
+        .or_else(|| url.strip_prefix("git@github.com:"))?;
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    split_repo(path).ok().map(|_| path.to_owned())
+}
+
 /// A GitHub time, `YYYY-MM-DDTHH:MM:SSZ`, of seconds since the epoch: the
 /// form `since` takes, and the form [`epoch_of`] reads back. The two are
 /// each other's inverse, so a change to the shape is made in both. None for a
@@ -557,11 +433,18 @@ fn github_stamp(seconds: i64) -> Option<String> {
 
 /// What a token for the wizard may do: read the code, the issues and the
 /// repository's metadata, and nothing else.
-pub fn wizard_permissions() -> Value {
-    json!({"contents": "read", "issues": "read", "metadata": "read"})
+pub fn wizard_permissions() -> BTreeMap<String, String> {
+    [
+        ("contents", "read"),
+        ("issues", "read"),
+        ("metadata", "read"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .collect()
 }
 
-/// GitHub as the chat's App, through one of its installations.
+/// GitHub as the one App of the industry.
 pub struct Gh {
     client: Client,
 }
@@ -575,10 +458,24 @@ impl fmt::Debug for Gh {
 }
 
 impl Gh {
-    pub fn new(app_id: u64, installation: u64, pem: String) -> Gh {
+    pub fn new(app: App) -> Gh {
         Gh {
-            client: Client::new(AGENT, app_id, installation, pem),
+            client: Client::new(AGENT, app),
         }
+    }
+
+    /// The same App for a host LLM agent over `repos` (`owner/name`): its own
+    /// reads and writes use the tokens of [`agent_scope`], never a wider one.
+    pub fn as_agent(self, repos: &[String]) -> Gh {
+        Gh {
+            client: self.client.as_agent(repos),
+        }
+    }
+
+    /// The token of this `Gh`'s own work on `repo`: narrowed when it is an
+    /// agent's, else the installation's whole.
+    async fn act_token(&self, repo: &str) -> Result<String, String> {
+        self.client.act_token(repo).await
     }
 
     /// The same App against another API root, such as a test's fake.
@@ -588,24 +485,30 @@ impl Gh {
         }
     }
 
-    /// The installation token, minted with the App's JWT and kept until five
+    /// A token of the App's installation on `repo`'s owner (`owner/name`),
+    /// narrowed to `scope` when given. Kept per owner and scope until five
     /// minutes before it expires.
-    pub async fn token(&self) -> Result<String, String> {
-        self.client.token().await
+    pub async fn token_for(&self, repo: &str, scope: Option<&Scope>) -> Result<String, String> {
+        self.client.token_for(repo, scope).await
+    }
+
+    /// The login the App acts under, `<slug>[bot]`.
+    pub async fn login(&self) -> Result<String, String> {
+        self.client.login().await
     }
 
     /// A token for the ticket wizard (spec `2026-11-06-ticket-wizard.md`,
     /// "Private repositories"): for `repo` alone, and able only to read. The
     /// App may write, so the token is narrowed where the key is: the wizard
-    /// never holds the key. Not kept: the wizard keeps it until shortly
-    /// before it expires. Gives the token, GitHub's `expires_at` and that time
-    /// in seconds.
+    /// never holds the key. Gives the token, GitHub's `expires_at` and that
+    /// time in seconds.
     pub async fn read_token(&self, repo: &str) -> Result<(String, String, u64), String> {
-        let (_, name) = split_repo(repo)?;
-        self.client
-            .narrowed_token(name, wizard_permissions())
+        let t = self
+            .client
+            .narrowed_token(repo, wizard_permissions())
             .await
-            .map_err(|e| format!("the wizard's token for {repo}: {e}"))
+            .map_err(|e| format!("the wizard's token for {repo}: {e}"))?;
+        Ok((t.value, t.at, t.expires))
     }
 
     /// A person's user token for the `code` GitHub's sign-in gave, through
@@ -790,8 +693,13 @@ impl Gh {
     /// One GraphQL request, its `data` as GitHub answered it: a read that is
     /// not one answer, or a mutation, which has no connection to page. `name`
     /// names it in a reason, which never holds the request.
-    pub(crate) async fn graphql(&self, query: Value, name: &str) -> Result<Value, String> {
-        self.client.graphql(query, name).await
+    pub(crate) async fn graphql(
+        &self,
+        repo: &str,
+        query: Value,
+        name: &str,
+    ) -> Result<Value, String> {
+        self.client.graphql(repo, query, name).await
     }
 
     /// The repository's open issues, every page: number, title, state,
@@ -799,7 +707,7 @@ impl Gh {
     /// and the open pull requests that close each.
     pub async fn issues(&self, repo: &str) -> Result<Vec<Value>, String> {
         let (owner, name) = split_repo(repo)?;
-        let token = self.token().await?;
+        let token = self.act_token(repo).await?;
         self.connection(
             &token,
             |after| {
@@ -829,7 +737,7 @@ impl Gh {
         // nothing of GitHub at all.
         let start = since;
         let since = github_stamp(since).ok_or("the window's start is not a GitHub time")?;
-        let token = self.token().await?;
+        let token = self.act_token(repo).await?;
         let updated = self
             .connection(
                 &token,
@@ -862,7 +770,7 @@ impl Gh {
     /// The open issues that carry `tehas:next`.
     pub async fn next_labels(&self, repo: &str) -> Result<BTreeSet<u64>, String> {
         split_repo(repo)?;
-        let token = self.token().await?;
+        let token = self.act_token(repo).await?;
         let mut out = BTreeSet::new();
         for page in 1.. {
             let url = format!(
@@ -899,7 +807,7 @@ impl Gh {
     pub async fn issue(&self, repo: &str, n: u64) -> Result<Option<Value>, String> {
         let (owner, name) = split_repo(repo)?;
         let number = i32::try_from(n).map_err(|_| format!("#{n} is out of range"))?;
-        let token = self.token().await?;
+        let token = self.act_token(repo).await?;
         let url = format!("{}/graphql", self.client.api());
         let query = json!({
             "query": ISSUE_QUERY,
@@ -988,22 +896,27 @@ impl Gh {
     }
 
     pub async fn add_next(&self, repo: &str, n: u64) -> Result<(), String> {
+        self.add_label(repo, n, NEXT).await
+    }
+
+    /// Puts `label` on issue `n` of `repo`, as the App.
+    pub async fn add_label(&self, repo: &str, n: u64, label: &str) -> Result<(), String> {
         split_repo(repo)?;
-        let token = self.token().await?;
+        let token = self.act_token(repo).await?;
         let url = format!("{}/repos/{repo}/issues/{n}/labels", self.client.api());
         let (status, _) = self
             .client
-            .ask(Method::POST, &url, &token, Some(json!({"labels": [NEXT]})))
+            .ask(Method::POST, &url, &token, Some(json!({"labels": [label]})))
             .await?;
         match status {
             200 | 201 => Ok(()),
-            s => Err(format!("GitHub answered {s} to {NEXT} on #{n}")),
+            s => Err(format!("GitHub answered {s} to {label} on #{n}")),
         }
     }
 
     pub async fn remove_next(&self, repo: &str, n: u64) -> Result<(), String> {
         split_repo(repo)?;
-        let token = self.token().await?;
+        let token = self.act_token(repo).await?;
         let url = format!(
             "{}/repos/{repo}/issues/{n}/labels/tehas%3Anext",
             self.client.api()
@@ -1108,9 +1021,9 @@ impl Gh {
 }
 
 impl Gh {
-    async fn as_token(&self, who: crate::milestones::As<'_>) -> Result<String, String> {
+    async fn as_token(&self, repo: &str, who: crate::milestones::As<'_>) -> Result<String, String> {
         match who {
-            crate::milestones::As::App => self.token().await,
+            crate::milestones::As::App => self.act_token(repo).await,
             crate::milestones::As::Person(t) => Ok(t.to_owned()),
         }
     }
@@ -1122,6 +1035,7 @@ impl crate::milestones::Forge for Gh {
         let items = self
             .client
             .list(
+                repo,
                 &format!("/repos/{repo}/milestones?state=all"),
                 "list of milestones",
             )
@@ -1144,7 +1058,7 @@ impl crate::milestones::Forge for Gh {
         split_repo(repo)?;
         let items = self
             .client
-            .list(&format!("/repos/{repo}/tags?"), "list of tags")
+            .list(repo, &format!("/repos/{repo}/tags?"), "list of tags")
             .await?;
         Ok(items
             .iter()
@@ -1178,6 +1092,7 @@ impl crate::milestones::Forge for Gh {
         let items = self
             .client
             .list(
+                repo,
                 &format!("/repos/{repo}/issues?state=closed&since={stamp}"),
                 "list of closed issues",
             )
@@ -1212,6 +1127,7 @@ impl crate::milestones::Forge for Gh {
         let items = self
             .client
             .list(
+                repo,
                 &format!("/repos/{repo}/issues?state=closed&milestone={milestone}"),
                 "list of a milestone's closed issues",
             )
@@ -1226,7 +1142,7 @@ impl crate::milestones::Forge for Gh {
 
     async fn make_milestone(&self, repo: &str, title: &str) -> Result<u64, String> {
         split_repo(repo)?;
-        let token = self.token().await?;
+        let token = self.act_token(repo).await?;
         let body = self
             .client
             .call(
@@ -1250,7 +1166,7 @@ impl crate::milestones::Forge for Gh {
         open: Option<bool>,
     ) -> Result<(), String> {
         split_repo(repo)?;
-        let token = self.as_token(who).await?;
+        let token = self.as_token(repo, who).await?;
         let mut change = serde_json::Map::new();
         if let Some(t) = title {
             change.insert("title".into(), json!(t));
@@ -1279,7 +1195,7 @@ impl crate::milestones::Forge for Gh {
         milestone: u64,
     ) -> Result<(), String> {
         split_repo(repo)?;
-        let token = self.as_token(who).await?;
+        let token = self.as_token(repo, who).await?;
         self.client
             .call(
                 &token,
@@ -1296,7 +1212,7 @@ impl crate::milestones::Forge for Gh {
     async fn base(&self, repo: &str, paths: &[String]) -> Result<crate::milestones::Base, String> {
         use base64::Engine as _;
         split_repo(repo)?;
-        let token = self.token().await?;
+        let token = self.act_token(repo).await?;
         let r = self
             .client
             .call(
@@ -1482,7 +1398,7 @@ impl crate::milestones::Forge for Gh {
 
     async fn pull(&self, repo: &str, number: u64) -> Result<crate::milestones::Pull, String> {
         split_repo(repo)?;
-        let token = self.token().await?;
+        let token = self.act_token(repo).await?;
         let body = self
             .client
             .call(
@@ -1506,7 +1422,7 @@ impl crate::milestones::Forge for Gh {
 
     async fn tag(&self, repo: &str, tag: &str, sha: &str) -> Result<(), String> {
         split_repo(repo)?;
-        let token = self.token().await?;
+        let token = self.act_token(repo).await?;
         let url = format!("{}/repos/{repo}/git/refs", self.client.api());
         let body = json!({"ref": format!("refs/tags/{tag}"), "sha": sha});
         let (status, _) = self
@@ -1549,6 +1465,12 @@ pub struct SyncReport {
     pub view: View,
     /// What the rule picked: the issues that carry `tehas:next` now.
     pub next: Vec<u64>,
+    /// What the overlap hold kept from `tehas:next`, and why.
+    pub held: BTreeMap<u64, Overlap>,
+    /// The issues labelled `epic` on this sync, for their marked titles.
+    pub labelled: Vec<u64>,
+    /// Why each `epic` label this sync meant to write was not written.
+    pub unlabelled: Vec<String>,
     pub added: Vec<u64>,
     pub removed: Vec<u64>,
     /// One note per `tehas:next` taken off, for the factory's chat.
@@ -1598,6 +1520,32 @@ fn running(status: &Value, repo: &str) -> Result<u32, String> {
     Ok(u32::try_from((status.running() as u64).max(building)).unwrap_or(u32::MAX))
 }
 
+/// Why an issue is held for an overlap, in a clause for the chat.
+pub fn overlap_says(o: &Overlap) -> String {
+    let what = if o.busy {
+        "is in progress"
+    } else {
+        "goes first"
+    };
+    format!(
+        "it changes {} too, and #{} {what}",
+        o.shared.join(", "),
+        o.with
+    )
+}
+
+/// The paths each open issue's body names, for the overlap hold.
+pub fn issue_paths(issues: &[Value]) -> BTreeMap<u64, Vec<String>> {
+    issues
+        .iter()
+        .filter_map(|i| {
+            let n = i["number"].as_u64()?;
+            let named = queue::paths::paths(i["body"].as_str().unwrap_or(""));
+            (!named.is_empty()).then_some((n, named))
+        })
+        .collect()
+}
+
 fn names(ns: &[u64]) -> String {
     ns.iter()
         .map(|n| format!("#{n}"))
@@ -1608,7 +1556,11 @@ fn names(ns: &[u64]) -> String {
 /// Why `tehas:next` came off `n`, for the chat, or `None` when that is no
 /// news. tehas leaves the label on an issue it starts, so a running issue
 /// loses it on the next sync, and a reserved one never had a turn.
-fn why_off(n: u64, view: &View, want: &[u64]) -> Option<String> {
+fn why_off(n: u64, view: &View, picked: &Picked) -> Option<String> {
+    let want = &picked.next;
+    if let Some(o) = picked.held.get(&n) {
+        return Some(overlap_says(o));
+    }
     match view.state(n) {
         Some(State::Running | State::Planning | State::Reserved | State::Stuck(_)) => None,
         Some(State::CanStart) if want.is_empty() => Some("no slot is free for it now".to_owned()),
@@ -1621,8 +1573,9 @@ fn why_off(n: u64, view: &View, want: &[u64]) -> Option<String> {
 }
 
 /// Puts `tehas:next` on what the queue rule picks for `order` and takes it
-/// off every other open issue. `factory_status` is read first: when it
-/// cannot be read, no label changes. Under managed tickets a `tehas:next` a
+/// off every other open issue, and puts `epic` on each open issue whose
+/// title marks it an epic (`queue::epic`). `factory_status` is read first:
+/// when it cannot be read, no label changes. Under managed tickets a `tehas:next` a
 /// person set stays, pinned to the top of the order.
 pub async fn sync(
     gh: &Gh,
@@ -1638,6 +1591,21 @@ pub async fn sync(
     let running = running(&status, repo)?;
     let issues = gh.issues(repo).await?;
     let view = view(&issues, rules.reserved, rules.markers);
+    // The label is for people: `view` already reads these issues as epics.
+    // A write that fails is retried on the next sync and keeps nothing else
+    // from being put in step.
+    let mut labelled = Vec::new();
+    let mut unlabelled = Vec::new();
+    for n in issues
+        .iter()
+        .filter(|i| epic_to_label(i))
+        .filter_map(|i| i["number"].as_u64())
+    {
+        match gh.add_label(repo, n, EPIC).await {
+            Ok(()) => labelled.push(n),
+            Err(why) => unlabelled.push(format!("#{n} could not be labelled {EPIC}: {why}")),
+        }
+    }
     let marked = gh.next_labels(repo).await?;
     // An issue the stored order has not met yet still gets a place in it.
     let mut order = queue::reconcile(order, &view);
@@ -1655,18 +1623,19 @@ pub async fn sync(
         order.priority.retain(|p| !pins.contains(p));
         order.priority.splice(0..0, pins);
     }
-    let want = queue::pick(&order, &view, rules.lanes, running);
+    let picked = queue::pick_apart(&order, &view, rules.lanes, running, &issue_paths(&issues));
+    let want = picked.next.clone();
     let mut changes = queue::labels(&want, &marked);
     changes.remove.retain(|n| !by_hand.contains(n));
 
     for &n in &changes.add {
         gh.add_next(repo, n).await?;
     }
-    let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
+    let at = web_kit::now();
     let mut notes = Vec::new();
     for &n in &changes.remove {
         gh.remove_next(repo, n).await?;
-        if let Some(why) = why_off(n, &view, &want) {
+        if let Some(why) = why_off(n, &view, &picked) {
             notes.push(Line {
                 kind: Kind::Note,
                 text: format!("I took {NEXT} off #{n}: {why}"),
@@ -1694,6 +1663,9 @@ pub async fn sync(
     Ok(SyncReport {
         view,
         next,
+        held: picked.held,
+        labelled,
+        unlabelled,
         added: changes.add,
         removed: changes.remove,
         notes,
@@ -1729,92 +1701,6 @@ pub fn write_gh_config(dir: &Path, token: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn markers_read_by_one_rule_set() {
-        let on = Marker::On(vec![12, 34]);
-        assert_eq!(marker("<!-- tehas:blocked by=12,34 -->", Reads::Any), on);
-        assert_eq!(marker("tehas:blocked by=12,34", Reads::Any), on);
-        assert_eq!(
-            marker("Waits. tehas:blocked by=12,34\nmore", Reads::Any),
-            on
-        );
-        assert_eq!(
-            marker(
-                "the `tehas:blocked by=` marker, then tehas:blocked by=12,34",
-                Reads::Any
-            ),
-            on
-        );
-        assert_eq!(marker("no marker", Reads::Any), Marker::None);
-        assert_eq!(
-            marker("the `tehas:blocked by=` marker", Reads::Any),
-            Marker::None
-        );
-        let twenty: Vec<String> = (1..=20).map(|n| n.to_string()).collect();
-        assert_eq!(
-            marker(
-                &format!("tehas:blocked by={}", twenty.join(",")),
-                Reads::Any
-            ),
-            Marker::On((1..=20).collect())
-        );
-        assert_eq!(
-            marker("tehas:blocked by=999999999", Reads::Any),
-            Marker::On(vec![999_999_999])
-        );
-        for bad in [
-            "tehas:blocked by=,",
-            "tehas:blocked by=012",
-            "tehas:blocked by=1,02",
-            "tehas:blocked by=1,,2",
-            "tehas:blocked by=1,",
-            "tehas:blocked by=1234567890",
-            "tehas:blocked by=12.",
-            "tehas:blocked by=12abc",
-            "<!-- tehas:blocked by=2 and 3 -->",
-            "<!-- tehas:blocked by=2",
-            "<!-- tehas:blocked by=#12 -->",
-            "<!-- tehas:blocked by= 12 -->",
-            "<!-- tehas:blocked -->",
-            "the `<!-- tehas:blocked by=` marker",
-            "tehas:blocked by=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21",
-        ] {
-            assert_eq!(marker(bad, Reads::Any), Marker::Unreadable, "{bad}");
-        }
-        // A hold reads only wrapped markers, and skips one that does not read.
-        assert_eq!(
-            marker("tehas:blocked by=12,34", Reads::Wrapped),
-            Marker::None
-        );
-        assert_eq!(
-            marker(
-                "tehas:blocked by=5 <!-- tehas:blocked by=05 --> <!-- tehas:blocked by=6 -->",
-                Reads::Wrapped
-            ),
-            Marker::On(vec![6])
-        );
-        assert_eq!(
-            marker(
-                "tehas:blocked by=5 <!-- tehas:blocked by=05 -->",
-                Reads::Wrapped
-            ),
-            Marker::Unreadable
-        );
-        // For an epic, the first wrapped marker that reads comes before a
-        // bare one, and a bare one that reads before none.
-        assert_eq!(
-            marker("tehas:blocked by=5 <!-- tehas:blocked by=6 -->", Reads::Any),
-            Marker::On(vec![6])
-        );
-        assert_eq!(
-            marker(
-                "tehas:blocked by=5 <!-- tehas:blocked by=06 -->",
-                Reads::Any
-            ),
-            Marker::On(vec![5])
-        );
-    }
 
     /// The window's start as `since` takes it, and the reading back of
     /// GitHub's own times: the two must be the same shape, and each is the

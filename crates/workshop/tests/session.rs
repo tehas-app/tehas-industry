@@ -695,7 +695,7 @@ fn pi_env_has_the_reach_and_no_secret() {
 }
 
 #[test]
-fn pi_env_names_the_factorys_login_when_instance_env_does() {
+fn the_factorys_login_is_the_apps_never_what_instance_env_names() {
     let d = dir();
     let reach = Reach {
         mcp_url: "https://acme-web.example.com/mcp".into(),
@@ -708,17 +708,21 @@ fn pi_env_names_the_factorys_login_when_instance_env_does() {
             .find(|(k, _)| k == "MW_FACTORY_LOGIN")
             .map(|(_, v)| v)
     };
-    // Not set here, so the factory's millwright.env may still name it.
-    assert_eq!(login(pi_env(FACTORY, &reach)), None);
+    // An old instance.env still names a bot of its own: it is not read.
     std::fs::write(&reach.instance_env, "TEHAS_BOT_LOGIN=acme-bot[bot]\n").unwrap();
-    assert_eq!(
-        login(pi_env(FACTORY, &reach)).as_deref(),
-        Some("acme-bot[bot]")
-    );
+    assert_eq!(login(pi_env(FACTORY, &reach)), None);
+    // Serve adds the app's login for both, once GitHub has said it.
+    let mut env = pi_env(FACTORY, &reach);
+    env.extend(workshop::session::app_logins("acme-industry[bot]"));
+    assert_eq!(login(env.clone()).as_deref(), Some("acme-industry[bot]"));
+    assert!(env.contains(&(
+        "MW_MILLWRIGHT_LOGIN".to_owned(),
+        "acme-industry[bot]".to_owned()
+    )));
 }
 
 #[test]
-fn pi_env_names_the_millwrights_own_login_when_instance_env_does() {
+fn pi_env_does_not_name_the_millwrights_login_from_instance_env() {
     let d = dir();
     let reach = Reach {
         mcp_url: "https://acme-web.example.com/mcp".into(),
@@ -737,10 +741,8 @@ fn pi_env_names_the_millwrights_own_login_when_instance_env_does() {
         "TEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\n",
     )
     .unwrap();
-    assert_eq!(
-        own(pi_env(FACTORY, &reach)).as_deref(),
-        Some("acme-millwright[bot]")
-    );
+    // The login is the app's, which serve gets from GitHub and adds.
+    assert_eq!(own(pi_env(FACTORY, &reach)), None);
 }
 
 #[test]
@@ -1186,14 +1188,25 @@ async fn a_crash_starts_a_shift_and_no_commit_changes_nothing_else() {
     r.session.input(Input::Admin("die".into()));
     let second = r.log_until("commit-2", |t| !t.is_empty()).await;
     assert_eq!(second.trim(), "none");
+    // The session starts pi before it opens the shift's row, so the fake can
+    // have written commit-2 a moment before the row is there.
     let db = rusqlite::Connection::open(r.dir.path().join("chat.db")).unwrap();
-    let rows: Vec<(Option<i64>, Option<String>)> = db
-        .prepare("SELECT ended, skills FROM shifts ORDER BY id")
-        .unwrap()
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
+    let read = || -> Vec<(Option<i64>, Option<String>)> {
+        db.prepare("SELECT ended, skills FROM shifts ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let mut rows = read();
+    for _ in 0..100 {
+        if rows.len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        rows = read();
+    }
     assert_eq!(
         rows,
         vec![(None, Some(SKILLS_COMMIT.to_string())), (None, None)],
@@ -2030,6 +2043,29 @@ async fn a_settled_pass_is_told_with_its_shift_for_the_line_record() {
     let shift = p.shift.expect("a shift is up");
     assert_eq!(shift.last_end, None);
     assert!(r.log("records-1").contains("Run one millwright pass."));
+    let holds = p.holds.expect("the holds were counted");
+    assert_eq!(holds.count, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_the_merge_guard_held_is_counted_for_the_line_record() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let d = dir();
+    std::fs::write(d.path().join("log/guard-hold"), "").unwrap();
+    let r = start_telling(d, fake_pi(), &[], Scrub::default(), long_shift(), Some(tx));
+    r.log_until("starts", |t| t.trim() == "1").await;
+    r.session.input(Input::Tick(later(1)));
+    let p = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+        .await
+        .expect("no pass was told")
+        .expect("the session is gone");
+    let holds = p.holds.expect("the holds were counted");
+    assert_eq!(Some(holds.day.clone()), workshop::record::day(p.at));
+    assert!(holds.count >= 1, "{holds:?}");
+    assert_eq!(
+        r.store.guard_holds(FACTORY, &holds.day).unwrap(),
+        holds.count
+    );
 }
 
 /// A sender's message, kept as the web route keeps it, and handed to the

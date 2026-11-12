@@ -34,15 +34,9 @@
 #                          factory's instance.env; no file needs to.
 #   MW_FACTORY_LOGIN=<login>
 #                          the login the factory opens its pull requests as,
-#                          <slug>[bot] for an App. The chat sets it from the
-#                          factory's TEHAS_BOT_LOGIN when that is set. The
+#                          <slug>[bot] for an App. The chat sets it to the
+#                          industry's app, which the factory acts as. The
 #                          verbs that need it stop with 78 without it.
-#   MW_MERGE_HOURS=<1-720>  how long a merge still counts as one, the width of
-#                          the window "Stop feeding when the line waits on
-#                          merges" asks about (48 unset): a factory whose own
-#                          pull requests wait on a person in a number the queue
-#                          cannot clear, with none merged in this window, has
-#                          its line blocked on merges.
 #
 # MW_MCP_URL and MW_MCP_KEY_FILE may come from the environment as well as the
 # files. The chat exports the pair of its own factory, and a session loads
@@ -232,12 +226,6 @@ mw_load() {
   export MW_DISK_FLOOR_BYTES
   if ! [[ ${MW_STALE_HOURS:-12} =~ ^[1-9][0-9]{0,2}$ ]] || [ "${MW_STALE_HOURS:-12}" -gt 720 ]; then
     echo "millwright: MW_STALE_HOURS is whole hours, 1 to 720, not ${MW_STALE_HOURS}" >&2
-    return 78
-  fi
-  # The window of the merge read. Same shape as MW_STALE_HOURS: a malformed
-  # one stops the scripts before any factory is touched (rule 2).
-  if ! [[ ${MW_MERGE_HOURS:-48} =~ ^[1-9][0-9]{0,2}$ ]] || [ "${MW_MERGE_HOURS:-48}" -gt 720 ]; then
-    echo "millwright: MW_MERGE_HOURS is whole hours, 1 to 720, not ${MW_MERGE_HOURS}" >&2
     return 78
   fi
   if [ -n "${MW_MILLWRIGHT_LOGIN:-}" ] &&

@@ -5,15 +5,15 @@ use testing::fake_http as fake;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+use web_kit::now;
 
 use concierge::config::Config;
 use concierge::gate::{Rounds, Seen, State};
 use concierge::keeper::keep_gate;
-use concierge::reach::{Facts, Kept, Live};
+use concierge::reach::{Facts, Kept, Live, stage};
 use concierge::store::Store;
 use concierge::web::Log;
-use factory_api::mcp::UNKNOWN_STAGE;
 use fake_mcp::Script;
 use github_client::anonymous::Anonymous;
 use serde_json::{Value, json};
@@ -28,13 +28,6 @@ const FAR: Rounds = Rounds {
     every: 3600,
     soonest: 1,
 };
-
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64
-}
 
 fn status() -> Value {
     json!({
@@ -78,7 +71,6 @@ fn config(mcp_url: &str) -> Config {
             "label": "Ask the concierge",
             "model": "a-model",
             "pool": "main",
-            "app": null,
             "limits": {
                 "tokens_per_day": 500000,
                 "conversations_per_day": 100,
@@ -473,61 +465,63 @@ async fn overview_gives_hold_when_tehas_does() {
     assert_eq!(v["hold"]["why"], "slots");
 }
 
-#[tokio::test]
-async fn issue_finds_its_stage() {
-    let s = open().await;
-    let stages = [
-        (1, Some("queued")),
-        (2, Some("planning")),
-        (3, Some("running")),
-        (4, Some("awaiting")),
-        (5, Some("stopped")),
-        (6, Some("completed")),
-        (7, None),
+fn with(state: &str, labels: &[&str]) -> Value {
+    json!({"state": state, "labels": labels, "pull_request": false})
+}
+
+#[test]
+fn the_stage_is_read_from_labels_as_the_ticket_page_reads_it() {
+    let cases = [
+        (with("open", &["tehas:ready"]), "Assigned to be worked on"),
+        (
+            with("open", &["tehas:ready", "tehas:running"]),
+            "Being worked on",
+        ),
+        (with("open", &["tehas:planning"]), "Being planned"),
+        (
+            with("open", &["tehas:awaiting-merge"]),
+            "Waiting for a merge",
+        ),
+        (
+            with("open", &["needs-human-attention"]),
+            "Stopped, needs a person",
+        ),
+        (
+            with("open", &["tehas:question", "bug"]),
+            "Waiting on an answer",
+        ),
+        (with("open", &["bug"]), "Not assigned"),
+        (with("open", &[]), "Not assigned"),
+        (with("closed", &["tehas:ready"]), "Done"),
     ];
-    for (n, want) in stages {
-        s.github
-            .set(&format!("/repos/acme/web/issues/{n}"), 200, &an_issue());
-        let v = s.live.issue(F, n).await.unwrap();
-        assert_eq!(v["stage"].as_str(), want, "{n}");
-        assert_eq!(v["untrusted"], true);
-        assert!(v["source"].is_string());
+    for (issue, want) in cases {
+        assert_eq!(stage(&issue).as_deref(), Some(want), "{issue}");
     }
 }
 
-#[tokio::test]
-async fn an_issue_under_a_stage_not_known_is_unknown() {
-    let mut with_new = issues();
-    with_new["merging"] = json!([{"number": 8}]);
-    let s = setup_with(
-        dashboard_script().tool("factory_issues", with_new),
-        fake_mcp::KEY,
-    );
-    s.live.check(now()).await;
-    for (n, want) in [(8, Some(UNKNOWN_STAGE)), (3, Some("running")), (7, None)] {
-        s.github
-            .set(&format!("/repos/acme/web/issues/{n}"), 200, &an_issue());
-        let v = s.live.issue(F, n).await.unwrap();
-        assert_eq!(v["stage"].as_str(), want, "{n}");
-        if want.is_none() {
-            assert!(v["stage"].is_null(), "{n}");
-        }
-    }
+#[test]
+fn a_pull_request_has_no_stage() {
+    let mut pr = with("open", &["tehas:running"]);
+    pr["pull_request"] = json!(true);
+    assert_eq!(stage(&pr), None);
 }
 
 #[tokio::test]
-async fn issue_asks_all_stages_at_once() {
+async fn issue_gives_its_stage_from_github_alone() {
     let s = open().await;
     s.github.set(ISSUE, 200, &an_issue());
-    s.live.issue(F, 12).await.unwrap();
-    let asked: Vec<Value> = s
+    let v = s.live.issue(F, 12).await.unwrap();
+    assert_eq!(v["stage"], "Waiting on an answer");
+    assert_eq!(v["source"], "github");
+    assert_eq!(v["untrusted"], true);
+    // The factory's ticket lists are never asked for.
+    let asked = s
         .mcp
         .seen()
         .iter()
         .filter(|c| c.body["params"]["name"] == "factory_issues")
-        .map(|c| c.body["params"]["arguments"].clone())
-        .collect();
-    assert_eq!(asked, [json!({})]);
+        .count();
+    assert_eq!(asked, 0);
 }
 
 #[tokio::test]
@@ -840,23 +834,6 @@ async fn lookups_leave_the_gate_its_allowance() {
     for _ in 0..6 {
         assert_eq!(gh.visibility("acme/web").await, Seen::Public);
     }
-}
-
-#[tokio::test]
-async fn a_lookup_costs_one_fetch_of_the_factory_a_minute() {
-    let s = open().await;
-    s.github.set(ISSUE, 200, &an_issue());
-    let other = "/repos/acme/web/issues/13";
-    s.github.set(other, 200, &an_issue());
-    s.live.issue(F, 12).await.unwrap();
-    s.live.issue(F, 13).await.unwrap();
-    let fetches = s
-        .mcp
-        .seen()
-        .iter()
-        .filter(|c| c.body["params"]["name"] == "factory_issues")
-        .count();
-    assert_eq!(fetches, 1);
 }
 
 #[tokio::test]

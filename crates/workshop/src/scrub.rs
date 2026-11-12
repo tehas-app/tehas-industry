@@ -20,7 +20,8 @@ const LINE_MIN: usize = 16;
 
 /// How many of a rotating secret's values are kept. A token ends within the
 /// hour and is renewed sooner, so the last few are all that still work.
-const ROTATED: usize = 4;
+/// pi's token and the settings pull's both rotate here.
+const ROTATED: usize = 8;
 
 #[derive(Default)]
 struct Known {

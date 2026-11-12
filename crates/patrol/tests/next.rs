@@ -197,6 +197,9 @@ fn nothing_due_names_none() {
 }
 
 const INDUSTRY: &str = r#"
+[github]
+app_id = 123456
+
 [backend]
 kind = "incus"
 user = "tehas"

@@ -33,8 +33,9 @@
 # to records-n, MW_SKILLS_COMMIT to commit-n and TMPDIR to tmpdir-n, so a test
 # sees what reached which process. It leaves a file left-n in its TMPDIR.
 # While $FAKE_PI_LOG/read-skill exists, each prompt reads a skill under
-# $FAKE_SKILLS. When its stdin closes it writes eof-n, which a killed process
-# never does.
+# $FAKE_SKILLS. While $FAKE_PI_LOG/guard-hold exists, each prompt starts with a
+# shell command the merge guard held. When its stdin closes it writes eof-n,
+# which a killed process never does.
 set -uo pipefail
 
 log=${FAKE_PI_LOG:?FAKE_PI_LOG names the folder the fake writes to}
@@ -104,6 +105,10 @@ while IFS= read -r record; do
   if [[ -e $log/read-skill ]]; then
     printf '{"type":"tool_execution_start","toolName":"read","args":{"path":"%s/millwright/SKILL.md"}}\n' \
       "${FAKE_SKILLS:-}"
+  fi
+  if [[ -e $log/guard-hold ]]; then
+    echo '{"type":"tool_execution_start","toolCallId":"held-1","toolName":"bash","args":{"command":"gh api graphql -f query=\"$(cat q.graphql)\""}}'
+    echo '{"type":"tool_execution_end","toolCallId":"held-1","toolName":"bash","result":{"content":[{"type":"text","text":"command held (not a merge): a `body-indirect` shape"}]},"isError":true}'
   fi
   case "$record" in
     *'"message":"die"'* | *'\n\ndie"'*) exit 1 ;;

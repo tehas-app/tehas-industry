@@ -116,6 +116,9 @@ pub struct Passed {
     pub factory: String,
     pub at: i64,
     pub shift: Option<queue::line::Shift>,
+    /// The merge guard's holds on the pass's day; none when the count could
+    /// not be read.
+    pub holds: Option<queue::line::Holds>,
 }
 
 /// pi's arguments: RPC mode, the system prompt from `<state>/system.md`,
@@ -148,16 +151,15 @@ pub struct Reach {
     pub gh_config_dir: PathBuf,
 }
 
-/// `MW_FACTORY_LOGIN` for a factory, when its `instance.env` names its bot.
-/// Unset, the skill reads it from the factory's `millwright.env`, or the verbs
-/// that need it stop.
-fn bot_login(instance_env: &Path) -> Option<String> {
-    login_in(instance_env, "TEHAS_BOT_LOGIN")
-}
-
-fn login_in(instance_env: &Path, var: &str) -> Option<String> {
-    let text = std::fs::read_to_string(instance_env).ok()?;
-    settings::env_value(&text, var).filter(|l| !l.is_empty())
+/// The logins pi is told once the workshop knows the app's (`GET /app`):
+/// `MW_MILLWRIGHT_LOGIN`, its own, and `MW_FACTORY_LOGIN`, the factory's bot.
+/// Both are the app's: tehas acts as it too, and a factory's `instance.env`
+/// no longer names a bot.
+pub fn app_logins(login: &str) -> [(String, String); 2] {
+    [
+        ("MW_MILLWRIGHT_LOGIN".to_owned(), login.to_owned()),
+        ("MW_FACTORY_LOGIN".to_owned(), login.to_owned()),
+    ]
 }
 
 /// Where the install puts pi's skills, under pi's home.
@@ -178,7 +180,7 @@ fn pi_agent_dir() -> PathBuf {
 /// names the files that hold secrets and holds none: anything here can be
 /// printed by pi's tools.
 pub fn pi_env(factory: &str, reach: &Reach) -> Vec<(String, String)> {
-    let mut env = vec![
+    vec![
         ("MW_FACTORY".to_string(), factory.to_string()),
         ("MW_REACH".to_string(), "mcp".to_string()),
         ("MW_GRANT".to_string(), "millwright".to_string()),
@@ -197,15 +199,7 @@ pub fn pi_env(factory: &str, reach: &Reach) -> Vec<(String, String)> {
             "GH_CONFIG_DIR".to_string(),
             reach.gh_config_dir.display().to_string(),
         ),
-    ];
-    if let Some(login) = bot_login(&reach.instance_env) {
-        env.push(("MW_FACTORY_LOGIN".to_string(), login));
-    }
-    // The millwright's own touches do not keep a ticket from going stale.
-    if let Some(login) = login_in(&reach.instance_env, "TEHAS_MILLWRIGHT_LOGIN") {
-        env.push(("MW_MILLWRIGHT_LOGIN".to_string(), login));
-    }
-    env
+    ]
 }
 
 /// A running session. Dropping it stops the session and its pi.
@@ -677,6 +671,7 @@ impl Keeper {
                         factory: self.spec.factory.clone(),
                         at,
                         shift: self.pacer.shift_now(),
+                        holds: self.guard_holds(at),
                     });
                 }
             }
@@ -806,6 +801,32 @@ impl Keeper {
         };
         if let Err(e) = self.store.add_skill_read(id, &path) {
             eprintln!("industry-workshop: {}: {e}", self.spec.factory);
+        }
+    }
+
+    /// Counts a command the merge guard held, for the line's record. For
+    /// watching only, so a failure changes nothing else.
+    fn count_guard_hold(&self, raw: &str) {
+        if !rpc::guard_hold(raw) {
+            return;
+        }
+        let Some(day) = crate::record::day(now()) else {
+            return;
+        };
+        if let Err(e) = self.store.add_guard_hold(&self.spec.factory, &day) {
+            eprintln!("industry-workshop: {}: {e}", self.spec.factory);
+        }
+    }
+
+    /// The merge guard's holds on the day of `at`, as the store counted them.
+    fn guard_holds(&self, at: i64) -> Option<queue::line::Holds> {
+        let day = crate::record::day(at)?;
+        match self.store.guard_holds(&self.spec.factory, &day) {
+            Ok(count) => Some(queue::line::Holds { day, count }),
+            Err(e) => {
+                eprintln!("industry-workshop: {}: {e}", self.spec.factory);
+                None
+            }
         }
     }
 
@@ -961,6 +982,7 @@ impl Keeper {
         };
         self.raw(&raw);
         self.count_skill_read(&raw);
+        self.count_guard_hold(&raw);
         if let Some(t) = self.tool_size(&raw) {
             self.feed(Input::Tool(t)).await;
         }
@@ -1156,6 +1178,7 @@ impl Keeper {
                 let Some(raw) = record else { break };
                 self.raw(&raw);
                 self.count_skill_read(&raw);
+                self.count_guard_hold(&raw);
                 self.turn.push(rpc::parse(&raw));
             }
             if timeout_at(by, child.wait()).await.is_err() {

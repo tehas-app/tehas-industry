@@ -11,7 +11,8 @@ use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
+use web_kit::now;
 
 use concierge::store::{self, Kind, Secret, Store};
 use serde_json::{Value, json};
@@ -21,13 +22,6 @@ const F: &str = "acme-web";
 const PROGRAM: &str = env!("CARGO_BIN_EXE_industry-concierge");
 const GATEWAY_FILE: &str = "INDUSTRY_GATEWAY_KEY_CONCIERGE";
 const MCP_FILE: &str = "INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB";
-
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64
-}
 
 fn dir() -> TestDir {
     let d = TestDir::new("concierge-serve");
@@ -45,7 +39,6 @@ fn config(port: u16, gateway: &str, mcp: &str) -> Value {
             "label": "Ask the concierge",
             "model": "a-model",
             "pool": "main",
-            "app": null,
             "limits": {
                 "tokens_per_day": 500_000,
                 "conversations_per_day": 100,

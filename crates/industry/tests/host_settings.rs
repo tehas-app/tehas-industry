@@ -157,7 +157,7 @@ fn missing_tokens_are_asked_hidden() {
         .input_text("systemd-creds encrypt --name=industry.env")
         .unwrap();
     for v in [
-        "GH_TOKEN=ghp_x",
+        "INDUSTRY_GITHUB_APP_KEY=ghp_x",
         "INDUSTRY_MODEL_TOKEN_MAIN=main-token",
         "INDUSTRY_MODEL_TOKEN_BACKUP=backup-token",
     ] {
@@ -177,7 +177,7 @@ fn present_tokens_are_not_asked_again() {
     h.answer(
         "systemd-creds decrypt",
         0,
-        "GH_TOKEN=a\nINDUSTRY_MODEL_TOKEN_MAIN=b\nINDUSTRY_MODEL_TOKEN_BACKUP=c\nINDUSTRY_GATEWAY_KEY_ACME_WEB=0123456789abcdef0123456789abcdef0123\n",
+        "INDUSTRY_GITHUB_APP_KEY=a\nINDUSTRY_MODEL_TOKEN_MAIN=b\nINDUSTRY_MODEL_TOKEN_BACKUP=c\nINDUSTRY_GATEWAY_KEY_ACME_WEB=0123456789abcdef0123456789abcdef0123\n",
     );
     let mut p = Script::default();
     let needs = run(&h, &l, &answers(), &facts(), &mut p, &mut |_| {}).unwrap();
@@ -221,7 +221,7 @@ fn a_pool_with_no_servers_asks_for_no_model_token() {
     let h = Host::default();
     absent_bridge(&h);
     let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap();
-    assert_eq!(needs.secrets, ["GH_TOKEN"]);
+    assert_eq!(needs.secrets, ["INDUSTRY_GITHUB_APP_KEY"]);
 }
 
 #[test]
@@ -233,7 +233,7 @@ fn gateway_keys_are_generated_not_asked() {
     assert_eq!(
         needs.secrets,
         [
-            "GH_TOKEN",
+            "INDUSTRY_GITHUB_APP_KEY",
             "INDUSTRY_MODEL_TOKEN_MAIN",
             "INDUSTRY_MODEL_TOKEN_BACKUP"
         ]
@@ -305,11 +305,24 @@ fn chat_asks_for_its_apps_key_and_generates_each_mcp_key() {
         said.push(m.to_owned())
     })
     .unwrap();
+    // The workshop acts as industry's one app: its key, and the sign-in's
+    // client ID and secret, under the app's names, never the workshop's.
+    for name in [
+        "INDUSTRY_GITHUB_APP_KEY",
+        "INDUSTRY_GITHUB_CLIENT_ID",
+        "INDUSTRY_GITHUB_CLIENT_SECRET",
+    ] {
+        assert!(
+            needs.secrets.iter().any(|s| s == name),
+            "{:?}",
+            needs.secrets
+        );
+    }
     assert!(
-        needs
+        !needs
             .secrets
             .iter()
-            .any(|s| s == "INDUSTRY_WORKSHOP_APP_KEY"),
+            .any(|s| s.starts_with("INDUSTRY_WORKSHOP_")),
         "{:?}",
         needs.secrets
     );
@@ -435,16 +448,8 @@ fn init_generates_concierge_keys() {
 }
 
 #[test]
-fn init_asks_the_app_key_only_with_app() {
-    let concierge_app = |needs: &[String]| needs.iter().any(|s| s == "INDUSTRY_CONCIERGE_APP_KEY");
-
-    let (_root, l) = host();
-    with_concierge(&l, "");
-    let h = Host::default();
-    absent_bridge(&h);
-    let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap();
-    assert!(!concierge_app(&needs.secrets), "{:?}", needs.secrets);
-
+fn init_never_asks_the_concierge_an_app_key() {
+    // The concierge acts as the industry's app: its old settings are ignored.
     let (_root, l) = host();
     with_concierge(
         &l,
@@ -453,7 +458,14 @@ fn init_asks_the_app_key_only_with_app() {
     let h = Host::default();
     absent_bridge(&h);
     let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap();
-    assert!(concierge_app(&needs.secrets), "{:?}", needs.secrets);
+    assert!(
+        !needs
+            .secrets
+            .iter()
+            .any(|s| s == "INDUSTRY_CONCIERGE_APP_KEY"),
+        "{:?}",
+        needs.secrets
+    );
 }
 
 #[test]
@@ -622,7 +634,7 @@ fn init_moves_the_workshops_app_secrets_from_their_foreman_names() {
     h.answer(
         "systemd-creds decrypt",
         0,
-        "GH_TOKEN=a\nINDUSTRY_FOREMAN_APP_KEY=key\nINDUSTRY_FOREMAN_CLIENT_ID=id\n\
+        "INDUSTRY_GITHUB_APP_KEY=a\nINDUSTRY_FOREMAN_APP_KEY=key\nINDUSTRY_FOREMAN_CLIENT_ID=id\n\
          INDUSTRY_FOREMAN_CLIENT_SECRET=secret\n",
     );
     let mut said = Vec::new();
@@ -678,7 +690,7 @@ fn init_leaves_a_workshop_secret_under_both_names_differing_to_a_person() {
     h.answer(
         "systemd-creds decrypt",
         0,
-        "GH_TOKEN=a\nINDUSTRY_FOREMAN_APP_KEY=key\nINDUSTRY_WORKSHOP_CLIENT_ID=new\n\
+        "INDUSTRY_GITHUB_APP_KEY=a\nINDUSTRY_FOREMAN_APP_KEY=key\nINDUSTRY_WORKSHOP_CLIENT_ID=new\n\
          INDUSTRY_FOREMAN_CLIENT_ID=old\n",
     );
     let e = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap_err();
@@ -698,7 +710,7 @@ fn init_refuses_a_workshop_secret_under_its_chat_era_name() {
     h.answer(
         "systemd-creds decrypt",
         0,
-        "GH_TOKEN=a\nINDUSTRY_CHAT_APP_KEY=key\n",
+        "INDUSTRY_GITHUB_APP_KEY=a\nINDUSTRY_CHAT_APP_KEY=key\n",
     );
     let e = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap_err();
     assert!(e.contains("INDUSTRY_CHAT_APP_KEY"), "{e}");
