@@ -816,6 +816,12 @@ async fn serve(s: Serve) -> ExitCode {
             }
         };
         tabs.push((c.name.clone(), Arc::clone(&session)));
+        // The start order goes through the gate, by the project name it
+        // takes for this factory.
+        let ordering = watch::Ordering::new(Arc::new(watch::GateOrders {
+            gate: gate.clone(),
+            project: project.clone(),
+        }));
         watched.push((
             Arc::new(Watched {
                 name: c.name,
@@ -827,6 +833,7 @@ async fn serve(s: Serve) -> ExitCode {
                 tickets,
                 login: login.clone(),
                 mcp,
+                ordering: Some(ordering),
                 index,
                 of,
             }),

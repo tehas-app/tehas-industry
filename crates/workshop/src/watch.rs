@@ -28,6 +28,9 @@ use crate::web::{App, Sink};
 pub const WATCH_EVERY: Duration = Duration::from_secs(30);
 /// How often the queue is synced when nothing asks for it sooner.
 pub const SYNC_EVERY: Duration = Duration::from_secs(120);
+/// How long the queue uses a read of the factory's features before it asks
+/// again: the answer changes only when the factory's tehas is upgraded.
+pub const FEATURES_EVERY: Duration = Duration::from_secs(600);
 /// How often a managed factory's milestones are kept: a merged release is
 /// tagged within this, and a closed bug joins the current milestone.
 pub const MILESTONES_EVERY: Duration = Duration::from_secs(300);
@@ -62,11 +65,60 @@ pub struct Watched {
     /// The workshop's App login, `<slug>[bot]`: a label it set is the queue's.
     pub login: String,
     pub mcp: Arc<mcp::Client>,
+    /// How the queue hands the factory its start order. None sends none, and
+    /// the queue keeps `tehas:next` as for a factory without `start-order`.
+    pub ordering: Option<Ordering>,
     /// Where this factory sits in the workshop's list, and how many are read: the
     /// achievements passes of the factories are spread over their interval by
     /// these, so none of them asks its gate at the instant its neighbour does.
     pub index: usize,
     pub of: usize,
+}
+
+/// The factory's start order as the queue reaches it, and the last read of
+/// whether the factory has `start-order`.
+pub struct Ordering {
+    orders: Arc<dyn github::Orders>,
+    known: std::sync::Mutex<Option<(bool, std::time::Instant)>>,
+}
+
+impl Ordering {
+    pub fn new(orders: Arc<dyn github::Orders>) -> Self {
+        Self {
+            orders,
+            known: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// Whether the factory has `start-order`, from its `tehas api --json`
+    /// read at most once a [`FEATURES_EVERY`]. A read that fails keeps the
+    /// last answer. With none yet the sync fails and changes nothing: a
+    /// guess of either way could start an issue industry holds, or write
+    /// labels a new factory does not read.
+    pub async fn start_order(&self) -> Result<bool, String> {
+        let last = *self.known.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((has, at)) = last
+            && at.elapsed() < FEATURES_EVERY
+        {
+            return Ok(has);
+        }
+        match self.orders.api().await {
+            Ok(api) => {
+                let has = api.has(factory_api::START_ORDER);
+                *self.known.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some((has, std::time::Instant::now()));
+                Ok(has)
+            }
+            Err(e) => match last {
+                Some((has, _)) => Ok(has),
+                None => Err(format!("the factory's features could not be read: {e}")),
+            },
+        }
+    }
+
+    pub fn orders(&self) -> &dyn github::Orders {
+        &*self.orders
+    }
 }
 
 /// The note for a factory whose tehas has no events tool yet.
@@ -143,13 +195,14 @@ pub async fn watch(app: Arc<App>, store: Arc<Store>, f: Arc<Watched>, sink: Arc<
     }
 }
 
-/// Keeps `tehas:next` on what the queue rule picks for `f`: now, after
-/// every move and event that asks, and every `SYNC_EVERY`. A sync that
-/// fails changes no label, and the tab says the queue is paused and why.
-/// `tehas:next` is the one signal of order the factory gets (#822). For a
-/// managed factory, each sync that worked is followed by a pass over GitHub's
-/// own fields; one that fails is logged and leaves the queue as it is, since
-/// the labels are what tehas reads. While GitHub's rate limit holds the App's
+/// Hands the queue rule's ranking for `f` to the factory: now, after every
+/// move and event that asks, and every `SYNC_EVERY`. A sync that fails
+/// changes nothing, and the tab says the queue is paused and why. The start
+/// order (`tehas order set`, or `tehas:next` on a factory without it) is the
+/// one signal of order the factory gets (#822, #1001). For a managed
+/// factory, each sync that worked is followed by a pass over GitHub's own
+/// fields; one that fails is logged and leaves the queue as it is, since the
+/// order is what tehas reads. While GitHub's rate limit holds the App's
 /// requests, the log says so when the hold starts and when it ends, not on
 /// every sync.
 pub async fn keep_queue(app: Arc<App>, store: Arc<Store>, gh: Arc<Gh>, f: Arc<Watched>) {
@@ -223,11 +276,12 @@ pub async fn keep_milestones(
     }
 }
 
-/// One sync of `f`'s queue: `tehas:next` kept on what the rule picks, and,
-/// for a factory whose tickets are managed, each ticket's state, hold and
-/// history kept in the store. A store that cannot keep the tickets is logged
-/// and does not pause the queue: the labels were already put right, and the
-/// next sync records what this one missed.
+/// One sync of `f`'s queue: the rule's ranking handed to the factory, by
+/// `tehas order set` when it has `start-order` and by `tehas:next`
+/// otherwise, and, for a factory whose tickets are managed, each ticket's
+/// state, hold and history kept in the store. A store that cannot keep the
+/// tickets is logged and does not pause the queue: the order was already
+/// sent, and the next sync records what this one missed.
 pub async fn queue_pass(
     app: &App,
     store: &Store,
@@ -236,11 +290,16 @@ pub async fn queue_pass(
 ) -> Result<queue::View, String> {
     let order = store.order(&f.name)?;
     let managed = (f.tickets == settings::Tickets::Managed).then_some(f.login.as_str());
+    let signal = match &f.ordering {
+        Some(o) if o.start_order().await? => github::Signal::Order(o.orders()),
+        _ => github::Signal::Label,
+    };
     let rules = github::Rules {
         lanes: f.lanes,
         reserved: &f.reserved,
         markers: &f.markers,
         managed,
+        signal,
     };
     let r = github::sync(gh, &f.mcp, &f.repo, &order, &rules).await?;
     for why in &r.unlabelled {
@@ -483,6 +542,63 @@ impl Floor for GateFloor {
             serde_json::from_value(v).map_err(|_| {
                 "the gate's factory history is not a history the workshop reads".to_owned()
             })
+        })
+    }
+}
+
+/// One factory's start order through the gate: `factory api <p>` and
+/// `factory order <p> ...`, by the project name the gate takes for it.
+pub struct GateOrders {
+    pub gate: Gate,
+    pub project: String,
+}
+
+/// What the gate printed for an order request, read as tehas's answer.
+fn order_answer(v: Value) -> Result<factory_api::OrderShow, String> {
+    factory_api::OrderShow::parse(&v.to_string())
+        .map_err(|_| "the gate's factory order is not an order the workshop reads".to_owned())
+}
+
+impl github::Orders for GateOrders {
+    fn api(&self) -> crate::ticket_chat::Fut<'_, factory_api::Api> {
+        Box::pin(async move {
+            let v = ask(&self.gate, &["factory", "api", &self.project]).await?;
+            factory_api::Api::parse(&v.to_string()).map_err(|_| {
+                "the gate's factory api is not an answer the workshop reads".to_owned()
+            })
+        })
+    }
+
+    fn set<'a>(&'a self, issues: &'a [u64]) -> crate::ticket_chat::Fut<'a, factory_api::OrderShow> {
+        Box::pin(async move {
+            // The same check the gate makes, so a list it would refuse is not
+            // sent over SSH.
+            let probe = factory_api::OrderSet {
+                issues: issues.to_vec(),
+                only: true,
+                for_seconds: None,
+                reason: None,
+            };
+            if probe.args().is_none() {
+                return Err("tehas would refuse this order".to_owned());
+            }
+            let list: Vec<String> = issues.iter().map(u64::to_string).collect();
+            let list = list.join(",");
+            let words = [
+                "factory",
+                "order",
+                &self.project,
+                "--issues",
+                &list,
+                "--only",
+            ];
+            order_answer(ask(&self.gate, &words).await?)
+        })
+    }
+
+    fn clear(&self) -> crate::ticket_chat::Fut<'_, factory_api::OrderShow> {
+        Box::pin(async move {
+            order_answer(ask(&self.gate, &["factory", "order", &self.project, "clear"]).await?)
         })
     }
 }

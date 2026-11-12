@@ -1552,6 +1552,14 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
             };
             return pass_through(backend.run(name, &args).await, &asked, record);
         }
+        Gated::Order(name) | Gated::OrderClear(name) | Gated::OrderSet { name, .. } => {
+            // The gate's parse took only lists this builds arguments for.
+            let Some(args) = request.order_args() else {
+                record(&format!("{asked}: refused: tehas would refuse this order"));
+                return ExitCode::from(industry::gate::REFUSED);
+            };
+            return pass_through(backend.run(name, &args).await, &asked, record);
+        }
     };
     match done {
         Ok(()) => {
