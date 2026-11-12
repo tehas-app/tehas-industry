@@ -8,6 +8,9 @@
 //! finished patrol was against, which `industry-patrol done` writes from
 //! that scan. `done` refuses lockfiles or a copy other than the scan's, so
 //! the packages recorded are the ones those lockfiles hold.
+//!
+//! The lockfiles the scan found and the scanner does not read are kept too,
+//! each with its sha256, so `next` can tell when one changes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -31,8 +34,9 @@ pub struct Scan {
     pub lockfiles: BTreeMap<String, String>,
     /// Every package those lockfiles name, each `<ecosystem>/<name>`.
     pub packages: BTreeSet<String>,
-    /// The lockfiles found that the scanner does not read, by path.
-    pub not_covered: BTreeSet<String>,
+    /// A sha256 per lockfile found that the scanner does not read, by
+    /// path. [`UNKNOWN`] in a row written before the hashes were kept.
+    pub not_covered: BTreeMap<String, String>,
 }
 
 /// A target's last finished patrol.
@@ -44,12 +48,16 @@ pub struct Record {
     pub copy_synced_at: i64,
     pub lockfiles: BTreeMap<String, String>,
     pub packages: BTreeSet<String>,
-    pub not_covered: BTreeSet<String>,
+    pub not_covered: BTreeMap<String, String>,
     /// The backlog items it filed, as given (`backlog#12`).
     pub filed: Vec<String>,
     /// When it was recorded, in seconds since the epoch.
     pub done_at: i64,
 }
+
+/// The hash of a not-covered lockfile in a row written before the hashes
+/// were kept. It matches no sha256, so that lockfile counts as changed once.
+pub const UNKNOWN: &str = "";
 
 /// `record.db`, open.
 pub struct Store {
@@ -86,6 +94,21 @@ fn sqlerr(e: rusqlite::Error) -> String {
 fn json<T: serde::Serialize>(v: &T) -> String {
     // Maps and lists of strings always serialize.
     serde_json::to_string(v).unwrap_or_default()
+}
+
+/// `not_covered` as a map of path to sha256, or as the list of paths that
+/// older rows hold.
+fn hashes_or_paths(text: &str, what: &str) -> Result<BTreeMap<String, String>, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Hashes(BTreeMap<String, String>),
+        Paths(BTreeSet<String>),
+    }
+    Ok(match from_json(text, what)? {
+        Stored::Hashes(m) => m,
+        Stored::Paths(p) => p.into_iter().map(|p| (p, UNKNOWN.to_owned())).collect(),
+    })
 }
 
 fn from_json<T: serde::de::DeserializeOwned>(text: &str, what: &str) -> Result<T, String> {
@@ -155,13 +178,15 @@ impl Store {
             copy_synced_at,
             lockfiles: from_json(&lockfiles, "a scan's lockfiles")?,
             packages: from_json(&packages, "a scan's packages")?,
-            not_covered: from_json(&not_covered, "a scan's lockfiles not covered")?,
+            not_covered: hashes_or_paths(&not_covered, "a scan's lockfiles not covered")?,
         }))
     }
 
     /// Record a finished patrol of `target` from its last scan. The copy
-    /// and the lockfiles given must be the ones that scan read: otherwise
-    /// the record would say it looked at something it did not.
+    /// and the lockfiles given must be the ones that scan saw: every
+    /// lockfile it read, and any it found and did not read, each with the
+    /// sha256 the scan gave. Anything else is refused: otherwise the record
+    /// would say it looked at something it did not.
     pub fn done(
         &self,
         target: &str,
@@ -179,17 +204,28 @@ impl Store {
                 scan.copy_synced_at
             ));
         }
-        if &scan.lockfiles != lockfiles {
+        let seen = |(p, h): (&String, &String)| {
+            scan.lockfiles.get(p).or_else(|| scan.not_covered.get(p)) == Some(h)
+        };
+        let all_read = scan.lockfiles.keys().all(|p| lockfiles.contains_key(p));
+        if !all_read || !lockfiles.iter().all(seen) {
             let list = |m: &BTreeMap<String, String>| {
                 m.iter()
                     .map(|(p, h)| format!("{p}={h}"))
                     .collect::<Vec<_>>()
                     .join(" ")
             };
-            return Err(format!(
+            let mut why = format!(
                 "the last scan of {target} read other lockfiles: {}",
                 list(&scan.lockfiles)
-            ));
+            );
+            if !scan.not_covered.is_empty() {
+                why.push_str(&format!(
+                    "; it found and did not read: {}",
+                    list(&scan.not_covered)
+                ));
+            }
+            return Err(why);
         }
         let r = Record {
             target: target.to_owned(),
@@ -271,7 +307,7 @@ impl Store {
                     copy_synced_at,
                     lockfiles: from_json(&lockfiles, "a record's lockfiles")?,
                     packages: from_json(&packages, "a record's packages")?,
-                    not_covered: from_json(&not_covered, "a record's lockfiles not covered")?,
+                    not_covered: hashes_or_paths(&not_covered, "a record's lockfiles not covered")?,
                     filed: from_json(&filed, "a record's filed items")?,
                     done_at,
                 },
