@@ -80,3 +80,61 @@ fn every_test_page_is_run_by_a_test() {
         );
     }
 }
+
+/// CI names the browser it installs, so the pages run there or the gate
+/// fails: a browser that will not start is not a warning and a skip.
+#[test]
+fn ci_names_the_browser_it_installs() {
+    let workflow =
+        std::fs::read_to_string(workspace_root().join(".github/workflows/verify.yml")).unwrap();
+    let step = workflow
+        .split("- name: ")
+        .find(|s| s.starts_with("the headless browser"))
+        .expect("verify.yml installs a browser");
+    let lines: Vec<&str> = step.lines().map(str::trim).collect();
+    let named = lines
+        .iter()
+        .position(|l| *l == r#"echo "INDUSTRY_TEST_BROWSER=$bin" >> "$GITHUB_ENV""#)
+        .expect("and names it in INDUSTRY_TEST_BROWSER");
+    assert_eq!(
+        lines[named - 1],
+        r#""$bin" --version"#,
+        "after a start that fails the step"
+    );
+    assert!(
+        !step.contains("::warning"),
+        "a browser that will not start fails the run, it does not warn"
+    );
+    // Nothing lets the step go on past a start that failed, or skip it.
+    for line in &lines {
+        assert!(
+            !line.starts_with("continue-on-error:") && !line.starts_with("if:"),
+            "the browser step runs on every run and its failure fails the job: {line}"
+        );
+        assert!(
+            !line.contains("set +e") && !line.contains("set +o errexit"),
+            "the browser step stops at the first command that fails: {line}"
+        );
+    }
+    // And no later step unsets or renames it before the gate reads it.
+    let code: String = workflow
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        code.matches("INDUSTRY_TEST_BROWSER").count(),
+        1,
+        "only the browser step names INDUSTRY_TEST_BROWSER"
+    );
+    let gate = workflow
+        .split("- name: ")
+        .find(|s| s.starts_with("scripts/verify.sh"))
+        .expect("verify.yml runs scripts/verify.sh");
+    for line in gate.lines().map(str::trim) {
+        assert!(
+            !line.starts_with("continue-on-error:") && !line.starts_with("if:"),
+            "the gate runs on every run and its failure fails the job: {line}"
+        );
+    }
+}

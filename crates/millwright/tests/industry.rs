@@ -501,46 +501,6 @@ fn abandoned_work_is_stale() {
 }
 
 #[test]
-fn a_line_waiting_on_merges_is_merges() {
-    let dir = industry();
-    sweep_file(&dir, "f2", "health pass\nfree 0\nqueued 1\n");
-    let cases = [
-        (
-            "health pass\nfree 0\nqueued 1\nmerges waiting 3 41,42,43\nmerges merged 0 -\nmerges left 0 -\n",
-            "f1 merges | free 0, queued 1; 3 wait for a merge, none in the window",
-        ),
-        (
-            "health pass\nfree 0\nqueued 4\nmerges waiting 3 41,42,43\nmerges merged 0 -\nmerges left 0 -\n",
-            "f1 ok | free 0, queued 4",
-        ),
-        (
-            "health pass\nfree 0\nqueued 1\nmerges waiting 3 41,42,43\nmerges merged 1 44\nmerges left 0 -\n",
-            "f1 ok | free 0, queued 1",
-        ),
-        (
-            "health pass\nfree 0\nqueued 1\nmerges waiting 0 -\nmerges merged 0 -\nmerges left 0 -\n",
-            "f1 ok | free 0, queued 1",
-        ),
-        (
-            "health pass\nfree 1\nqueued 0\nmerges waiting 3 41,42,43\nmerges merged 0 -\nmerges left 0 -\n",
-            "f1 idle | free 1, queued 0",
-        ),
-        (
-            "health pass\nfree 0\nqueued 1\nmerges unknown\n",
-            "f1 ok | free 0, queued 1; merges unknown",
-        ),
-        (
-            "health pass\nfree 0\nqueued 1\n",
-            "f1 ok | free 0, queued 1",
-        ),
-    ];
-    for (sweep, want) in cases {
-        sweep_file(&dir, "f1", sweep);
-        assert_eq!(f1(&dir), want, "{sweep}");
-    }
-}
-
-#[test]
 fn a_sweep_through_the_adapter_says_why_it_read_nothing() {
     let dir = industry();
     let conf = dir.join("mcp");

@@ -147,8 +147,11 @@ window.open = function (url) {
 
 const tick = (ms) => new Promise((r) => setTimeout(r, ms || 20));
 
+// Polls a few seconds at most: what the page draws after a fetch comes on
+// its own time, which a slow runner stretches. Only a failing check waits
+// out the bound.
 async function until(what, find) {
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 250; i++) {
     const got = find();
     if (got) return got;
     await tick();

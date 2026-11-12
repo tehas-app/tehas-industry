@@ -158,6 +158,11 @@ a.mark { color: inherit; text-decoration: none; }
 .tk-changing button { font: inherit; font-size: 12px; border: var(--frame); border-radius: 999px; padding: 3px 10px; background: var(--surface); color: var(--text-quiet); cursor: pointer; }
 .tk-row { display: flex; gap: 8px; align-items: flex-end; }
 .tk-row textarea { flex: 1; min-width: 0; font: inherit; font-size: 14px; resize: none; min-height: 40px; border: var(--frame); border-radius: calc(var(--radius) * 2); padding: 9px 12px; background: var(--surface-quiet); color: var(--text); }
+/* The box grows with its text up to ten lines, then scrolls. field-sizing
+   is the browser's own: where it is missing the box stays one line and
+   scrolls, which is how it was. */
+.tk-row textarea { field-sizing: content; line-height: 1.45; max-height: calc(10lh + 20px); overflow-y: auto; }
+.tk-row textarea:read-only { color: var(--text-quiet); cursor: progress; }
 .tk-row textarea::placeholder { color: var(--text-quiet); }
 .tk-hint { font-size: 11px; color: var(--text-quiet); }
 .tk-said { font-size: 12px; color: var(--text-warm); }
@@ -198,3 +203,15 @@ a.mark { color: inherit; text-decoration: none; }
 /* The chat holds every form it may show and the page shows the one opened:
    a hidden one stays hidden whatever its own display. */
 .tk .tk-chat [hidden] { display: none; }
+
+/* Attaching files: the button before the box, the chosen files above it
+   as chips, and a sent file in the chat as one line. */
+.tk-row .tk-attach { background: var(--surface); border-color: var(--line); color: var(--text-quiet); font-weight: 500; padding: 8px 12px; }
+.tk-files { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.tk-files li { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; font-size: 12px; border: var(--frame); border-radius: 999px; padding: 2px 4px 2px 10px; background: var(--surface-quiet); }
+.tk-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.tk-chip-size { color: var(--text-quiet); white-space: nowrap; }
+.tk-files button { font: inherit; line-height: 1; border: 0; border-radius: 999px; width: 22px; height: 22px; background: transparent; color: var(--text-quiet); cursor: pointer; }
+.tk-files button:hover { background: var(--surface); color: var(--text); }
+.tk-file .tk-chip { margin: 0; overflow-wrap: anywhere; }
+.tk-file .tk-chip span { color: var(--text-quiet); font-size: 12px; }

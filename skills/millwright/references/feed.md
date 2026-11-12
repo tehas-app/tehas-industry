@@ -68,9 +68,9 @@ merged (#759).
 
 A stacked pull request turns conflicting when the one it sits on lands. Read
 the body's stacking line for the base's number, then whether that pull request
-appears in the `merged` list of `factory merges`: when the base has landed,
+merged (`gh pr view <n> --json state,mergedAt`): when the base has landed,
 the ask is a retarget, not a re-run. Where the stacking line is missing or the
-merged list was not read, say what was not read and leave the ask as it is:
+state was not read, say what was not read and leave the ask as it is:
 the pass does not guess which of the two the owner is being asked for.
 
 A draft pull request whose review did not finish may be marked ready by the
