@@ -820,6 +820,20 @@ pub fn logbook(v: &Value) -> String {
             // The one Markdown renderer's, which escaped every run of text.
             let _ = write!(out, "<div class=\"md tk-md\">{html}</div>");
         }
+        // A long entry is cut on the server; say so, and where the rest is.
+        let more = e["more"].as_u64().unwrap_or(0);
+        if more > 0 {
+            let rest = format!("{more} more characters on GitHub");
+            if github_url(url) {
+                let _ = write!(
+                    out,
+                    "<div class=\"tk-more\"><a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{rest} ↗</a></div>",
+                    escape(url)
+                );
+            } else {
+                let _ = write!(out, "<div class=\"tk-more\">{rest}</div>");
+            }
+        }
         out.push_str("</li>");
     }
     out.push_str("</ul><div class=\"tk-ro\">A reference: every entry is a comment on GitHub. Entries come from the chat, one press each.</div></section>");

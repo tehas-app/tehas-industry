@@ -281,7 +281,10 @@ wide screen: side by side on a wide one, a Chat and Logbook switch on a phone.
   someone reading GitHub without industry needs it to release the hold.
 - **The logbook is the reference.** A plain read-only list of the ticket's
   comments on GitHub, with who and when, set apart from the chat. It has no
-  message box and no buttons.
+  message box and no buttons. A long entry is cut, and says how many
+  characters are left out and links the rest on GitHub. The assistant is
+  told the same, with the entry's id, and reads an entry whole by that id
+  (`read_entry`), so it never takes a cut text for a whole one.
 - **The chat posts to the logbook only on a press.** A message stays in the
   chat until someone presses "Add to logbook" on it; a decision button or a
   quick action is that press. Each press posts one comment to the ticket on
