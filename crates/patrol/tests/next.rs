@@ -1,11 +1,11 @@
 //! Which target to patrol next: a pure choice from the targets, their
 //! records, the copy's index and the lockfiles now.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use patrol::copy::Advisory;
 use patrol::next::{self, Lockfiles, Target};
-use patrol::record::Record;
+use patrol::record::{self, Record};
 use patrol::targets;
 use testing::TestDir;
 
@@ -39,7 +39,7 @@ fn record(name: &str, list: &[(&str, char)], packages: &[&str]) -> Record {
         copy_synced_at: PATROLLED,
         lockfiles: lockfiles(list),
         packages: packages.iter().map(|p| (*p).to_owned()).collect(),
-        not_covered: BTreeSet::new(),
+        not_covered: BTreeMap::new(),
         filed: Vec::new(),
         done_at: PATROLLED + 60,
     }
@@ -108,16 +108,36 @@ fn an_added_or_removed_lockfile_is_due() {
     ][..];
     assert!(next::due(&[target("tehas/a", added)], &recs, &idx).is_some());
     assert!(next::due(&[target("tehas/a", LOCK)], &recs, &idx).is_some());
+}
 
-    // A lockfile the scanner does not read is not compared by contents.
+/// A lockfile the scanner does not read is in the record with its hash, so
+/// a change to it is a reason to look, and no change is none.
+#[test]
+fn a_not_covered_lockfile_is_compared_by_hash() {
     let mut r = record("tehas/a", LOCK, &[]);
-    r.not_covered.insert("web/bun.lockb".to_owned());
+    r.not_covered.insert("web/bun.lockb".to_owned(), sha('d'));
     let recs = records(vec![r]);
-    let with_lockb = &[("Cargo.lock", 'a'), ("web/bun.lockb", 'z')][..];
-    assert_eq!(
-        next::due(&[target("tehas/a", with_lockb)], &recs, &idx),
-        None
-    );
+    let idx = index(&[]);
+    let same = &[("Cargo.lock", 'a'), ("web/bun.lockb", 'd')][..];
+    assert_eq!(next::due(&[target("tehas/a", same)], &recs, &idx), None);
+    let changed = &[("Cargo.lock", 'a'), ("web/bun.lockb", 'z')][..];
+    let d = next::due(&[target("tehas/a", changed)], &recs, &idx).unwrap();
+    assert_eq!(d.lockfiles, Lockfiles::Changed);
+    // Gone is a change too.
+    assert!(next::due(&[target("tehas/a", LOCK)], &recs, &idx).is_some());
+}
+
+/// An old record holds a not-covered lockfile by path only: it counts as
+/// changed once, until a patrol records its hash.
+#[test]
+fn a_not_covered_lockfile_without_a_hash_is_due() {
+    let mut r = record("tehas/a", LOCK, &[]);
+    r.not_covered
+        .insert("web/bun.lockb".to_owned(), record::UNKNOWN.to_owned());
+    let recs = records(vec![r]);
+    let now = &[("Cargo.lock", 'a'), ("web/bun.lockb", 'd')][..];
+    let d = next::due(&[target("tehas/a", now)], &recs, &index(&[])).unwrap();
+    assert_eq!(d.lockfiles, Lockfiles::Changed);
 }
 
 #[test]

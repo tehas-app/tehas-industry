@@ -73,10 +73,11 @@ The lock is all `mw-mem` holds. What a patrol read and filed is recorded by
    to a file in the scratch folder. It reads the target at its newest
    release tag, in a sandbox with no network. It gives the tag and commit
    read, `copy_synced_at`, the lockfiles read with their sha256,
-   `not_covered` (lockfiles the scanner cannot read), `reach_note` (why
-   reach is unknown) and the candidates. Each candidate has the advisory and
-   its `source_url`, the package, version and lockfile, `fixed`, `reach`
-   (`reached`, `not_reached` or `unknown`) and `severity`.
+   `not_covered` (lockfiles the scanner cannot read, with their sha256
+   too), `reach_note` (why reach is unknown) and the candidates. Each
+   candidate has the advisory and its `source_url`, the package, version
+   and lockfile, `fixed`, `reach` (`reached`, `not_reached` or `unknown`)
+   and `severity`.
 3. **Read the calling code.** For each candidate that is `reached` or
    `unknown`, check out the commit the scan read in the clone and read the
    code that calls the dependency. Check the advisory's claim against it:
@@ -123,7 +124,8 @@ read counts as public); for a public one, the owner routes it.
 
 1. `industry-patrol done <owner/name> <copy-date> <lockfile>=<sha256> ...
    <backlog#n> ...`: the copy date as the scan gave it (`copy_synced_at`),
-   every lockfile and sha256 the scan read, and each backlog item filed.
+   every lockfile and sha256 the scan read and every one in `not_covered`,
+   and each backlog item filed.
 2. `mw-mem audit end <id> done "<backlog#n ...>"`, naming what was filed,
    or nothing. A patrol cut short is `abandoned` and is not recorded with
    `done`, so its target stays due.

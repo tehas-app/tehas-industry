@@ -292,13 +292,18 @@ One row per target (#677), in `record.db` beside the copy:
 - the release tag scanned (or the default branch's commit);
 - the copy's sync time;
 - a sha256 per lockfile read;
+- a sha256 per lockfile found and not covered;
 - the backlog items it filed.
+
+`industry-patrol done` records the target's last scan. It takes every
+lockfile that scan read, and may take the ones it found and did not read,
+each with the sha256 the scan gave. It refuses any other file or hash.
 
 A target is **due** when:
 
 - it was never patrolled, or
 - a lockfile's sha256 at its newest tag differs from the record, or a
-  lockfile was added or removed, or
+  lockfile was added or removed, whether the scanner reads it or not, or
 - the copy has an advisory, new or changed since the recorded copy, that
   names one of the target's packages.
 
