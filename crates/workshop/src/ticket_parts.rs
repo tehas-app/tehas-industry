@@ -475,6 +475,7 @@ fn thread(v: &Value, n: u64) -> String {
                 )
             }
             "assistant" => reply(row, v),
+            "file" => attached(row),
             "propose" => proposed(row),
             "edit" => edited(row, v, n),
             _ => bubble(row, v),
@@ -595,6 +596,35 @@ fn bubble(row: &Value, v: &Value) -> String {
         escape(text(row, "who")),
         linked(text(row, "text"))
     )
+}
+
+/// A file the person attached: a chip with its name, kind, size and how an
+/// image was read. Its text is for the assistant and is not shown.
+fn attached(row: &Value) -> String {
+    let how = match row["how"].as_str() {
+        Some("vision") => " · described by the vision model",
+        Some("ocr") => " · text read by OCR",
+        _ => "",
+    };
+    format!(
+        "<div class=\"tk-msg me tk-file\"><div class=\"tk-who\">{}</div><p class=\"tk-chip\"><b>{}</b> <span>{} · {}{how}</span></p><div class=\"tk-meta\">{} · for the assistant only</div></div>",
+        escape(text(row, "who")),
+        escape(text(row, "name")),
+        escape(text(row, "file_kind")),
+        size(row["size"].as_u64().unwrap_or(0)),
+        when("span", &row["at"], "")
+    )
+}
+
+/// A file's size in plain units.
+pub fn size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{} KB", bytes.div_ceil(1024))
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
 }
 
 /// The assistant's answer, its Markdown as the one renderer wrote it.
@@ -722,15 +752,33 @@ fn compose(v: &Value, n: u64) -> String {
     } else {
         String::new()
     };
+    // Files are read for the assistant, so the box takes them only when
+    // it answers here. The page lists the chosen ones in `.tk-files`.
+    let attach = if v["assistant"]["on"] == true {
+        format!(
+            "<input type=\"file\" class=\"tk-file-input\" multiple hidden accept=\"{}\" data-max=\"{}\" data-count=\"{}\" data-total=\"{}\"><button type=\"button\" class=\"tk-attach\" data-attach title=\"Attach files: text, PDF, Office, OpenDocument or images\" aria-label=\"Attach files\">Attach</button>",
+            crate::attach::ACCEPT.join(","),
+            crate::attach::FILE_MAX,
+            crate::attach::FILES_MAX,
+            crate::attach::FILES_TOTAL
+        )
+    } else {
+        String::new()
+    };
     let _ = write!(
         out,
-        "<div class=\"tk-row\"><textarea rows=\"1\" placeholder=\"{asks}\" aria-label=\"{asks}\" data-ask=\"{asks}\"{change}></textarea><button type=\"button\" data-send>Send</button></div><div class=\"tk-said\" role=\"alert\" hidden></div>"
+        "<ul class=\"tk-files\" aria-label=\"Files to send\" hidden></ul><div class=\"tk-row\">{attach}<textarea rows=\"1\" placeholder=\"{asks}\" aria-label=\"{asks}\" data-ask=\"{asks}\"{change}></textarea><button type=\"button\" data-send>Send</button></div><div class=\"tk-said\" role=\"alert\" hidden></div>"
     );
     let hint = if v["lock"].is_string() {
         "Locked while the work runs: logging opens again when it stops.".to_owned()
     } else {
         format!(
-            "Messages stay in the chat. Press \"Add to logbook\" on one to post it to #{n} as you."
+            "Messages stay in the chat. Press \"Add to logbook\" on one to post it to #{n} as you.{}",
+            if v["assistant"]["on"] == true {
+                " Attached files are read for the assistant and never go to the logbook."
+            } else {
+                ""
+            }
         )
     };
     let _ = write!(out, "<div class=\"tk-hint\">{}</div></div>", escape(&hint));

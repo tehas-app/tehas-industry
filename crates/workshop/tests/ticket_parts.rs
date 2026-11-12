@@ -521,6 +521,62 @@ fn assistant() -> Value {
     v
 }
 
+/// The assistant on, and files the person sent: a screenshot read by OCR
+/// and a spreadsheet, with a name that holds markup.
+fn attached() -> Value {
+    let mut v = view();
+    let chat = v["chat"].as_array_mut().unwrap();
+    chat.push(json!({"id": 12, "at": 1_762_300_400, "kind": "file", "who": "janit", "name": "shot.png", "file_kind": "image", "size": 48_213, "how": "ocr", "text": "Sign in"}));
+    chat.push(json!({"id": 13, "at": 1_762_300_400, "kind": "file", "who": "janit", "name": "<b>costs</b>.xlsx", "file_kind": "spreadsheet", "size": 2_400_000, "how": "read", "text": "Item\tCost"}));
+    v["assistant"] = json!({"on": true, "thinking": false});
+    v
+}
+
+#[test]
+fn a_sent_file_is_a_chip_without_its_text() {
+    let html = ticket_parts::chat(&attached());
+    assert!(
+        html.contains("<b>shot.png</b> <span>image · 48 KB · text read by OCR</span>"),
+        "{html}"
+    );
+    assert!(html.contains("&lt;b&gt;costs&lt;/b&gt;.xlsx"), "{html}");
+    assert!(html.contains("spreadsheet · 2.3 MB</span>"), "{html}");
+    assert!(
+        !html.contains("Sign in") && !html.contains("Item\tCost"),
+        "{html}"
+    );
+    // A file never goes to the logbook: its chip has no button for it.
+    let chip = html.split("tk-msg me tk-file").nth(1).unwrap();
+    assert!(
+        !chip
+            .split("</div></div>")
+            .next()
+            .unwrap()
+            .contains("data-log"),
+        "{html}"
+    );
+}
+
+#[test]
+fn the_box_takes_files_only_when_the_assistant_answers() {
+    let on = ticket_parts::chat(&attached());
+    assert!(
+        on.contains("class=\"tk-file-input\" multiple hidden accept=\".txt,"),
+        "{on}"
+    );
+    assert!(on.contains("data-count=\"5\""), "{on}");
+    assert!(
+        on.contains("<button type=\"button\" class=\"tk-attach\" data-attach"),
+        "{on}"
+    );
+    assert!(on.contains("never go to the logbook"), "{on}");
+    let off = ticket_parts::chat(&view());
+    assert!(
+        !off.contains("tk-file-input") && !off.contains("data-attach"),
+        "{off}"
+    );
+}
+
 /// A ticket the wizard filed: Withdraw and "Change it" offered or not.
 fn walk(may: bool) -> Value {
     with(json!({
@@ -818,6 +874,7 @@ fn page_views() -> Vec<(&'static str, Value)> {
             ),
         ),
         ("assistant", assistant()),
+        ("attached", attached()),
         ("labels", with(json!({"managed": false, "actions": []}))),
         ("walk", walk(true)),
         ("walk_none", walk(false)),

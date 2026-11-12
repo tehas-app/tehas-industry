@@ -423,6 +423,22 @@ pub fn thread(
                 "logged": r.logged,
                 "may_log": r.text != crate::assistant::NO_ANSWER,
             }),
+            // A file the person attached: its chip on the page, its text for
+            // the assistant. A row that does not read is left out.
+            ChatKind::File => match serde_json::from_str::<Value>(&r.text) {
+                Ok(f) if f["name"].is_string() => json!({
+                    "id": r.id,
+                    "at": r.at,
+                    "kind": "file",
+                    "who": r.login,
+                    "name": f["name"],
+                    "file_kind": f["kind"],
+                    "size": f["size"],
+                    "how": f["how"],
+                    "text": f["text"],
+                }),
+                _ => continue,
+            },
             // A row that does not read as a press or a change is no button.
             ChatKind::Propose => match serde_json::from_str::<Action>(&r.text) {
                 Ok(a) if proposable(&a) => json!({
