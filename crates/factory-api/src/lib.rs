@@ -1,8 +1,9 @@
 //! The JSON a tehas factory prints, as industry reads it: `tehas api --json`,
 //! `tehas status --json`, `tehas limit --json`, `tehas drain --json` and
-//! `tehas history --json`, `tehas panel --json` and `tehas freeze --json`,
-//! and the arguments of `tehas limit set`, `tehas history` (`--after` and
-//! `--issue`), `tehas panel`, `tehas freeze` and `tehas thaw`. The shapes are
+//! `tehas history --json`, `tehas panel --json`, `tehas freeze --json` and
+//! `tehas disk --cycles --json`, and the arguments of `tehas limit set`,
+//! `tehas history` (`--after` and `--issue`), `tehas panel`, `tehas freeze`,
+//! `tehas thaw` and `tehas disk --cycles`. The shapes are
 //! tehas's, in its `docs/specs/2026-10-17-factories.md` and tehas#1145.
 //! [`mcp`] reads the answers of the factory's MCP server.
 //!
@@ -55,12 +56,15 @@ pub const PR_TITLE: &str = "pr-title";
 /// clean"). The disk guard runs it rather than pruning a factory's Docker
 /// itself.
 pub const CLEAN: &str = "clean";
+/// `tehas disk --cycles`, what each running cycle writes (host/docs/api.md,
+/// "tehas disk"). First in tehas v0.28.0.
+pub const CYCLE_WRITES: &str = "cycle-writes";
 
 /// What industry needs a factory to have before it manages it.
 pub const NEEDED: [&str; 2] = [STATUS, LIMIT];
 
 /// What industry uses when a factory has it.
-pub const OPTIONAL: [&str; 8] = [
+pub const OPTIONAL: [&str; 9] = [
     FREEZE,
     HISTORY,
     PANELS,
@@ -69,6 +73,7 @@ pub const OPTIONAL: [&str; 8] = [
     ANALYTICS,
     PR_TITLE,
     CLEAN,
+    CYCLE_WRITES,
 ];
 
 #[derive(Debug)]
@@ -707,6 +712,140 @@ pub fn freeze_args(issue: u64) -> Option<Vec<String>> {
 /// issue 0, which is no issue.
 pub fn thaw_args(issue: u64) -> Option<Vec<String>> {
     (issue > 0).then(|| vec!["thaw".to_owned(), issue.to_string(), "--json".to_owned()])
+}
+
+/// The arguments after `tehas` for `tehas disk --cycles --json`. Never
+/// `--publish`, the one form of `tehas disk` that writes.
+pub fn disk_cycles_args() -> Vec<String> {
+    ["disk", "--cycles", "--json"].map(str::to_owned).to_vec()
+}
+
+/// How tehas names a cycle's container: `tehas-work-<issue>`.
+const CYCLE_CONTAINER: &str = "tehas-work-";
+
+/// What one running cycle writes, from `tehas disk --cycles --json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CycleWrites {
+    pub issue: u64,
+    /// `tehas-work-<issue>`, checked against the issue.
+    pub container: String,
+    /// Its writable layer, or None when tehas could not read it.
+    pub writable_bytes: Option<u64>,
+    /// What its block device has written, or None when tehas could not read
+    /// it.
+    pub block_written_bytes: Option<u64>,
+    /// Why a figure is None. Every None figure has one.
+    pub why: Option<String>,
+}
+
+/// The `cycles` of `tehas disk --cycles --json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cycles {
+    /// The daemon answered: one entry per running cycle, none when no cycle
+    /// runs.
+    Read(Vec<CycleWrites>),
+    /// The daemon would not list the containers. Nothing is known of who
+    /// writes, which is not the same as nobody writing.
+    Unreadable { why: String },
+}
+
+/// `tehas disk --cycles --json`, the part industry reads (host/docs/api.md,
+/// "tehas disk"). Stricter than the rest of this crate: the state must be
+/// one tehas names, every container must be the one of its issue, and a
+/// figure that is none must say why, so a reading that is not whole is never
+/// read as a cycle that wrote nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiskCycles {
+    pub cycles: Cycles,
+}
+
+#[derive(Deserialize)]
+struct RawDisk {
+    #[allow(dead_code)]
+    api: V1,
+    #[serde(default)]
+    cycles: Option<RawCycles>,
+}
+
+#[derive(Deserialize)]
+struct RawCycles {
+    state: String,
+    #[serde(default)]
+    why: Option<String>,
+    #[serde(default)]
+    list: Option<Vec<RawCycle>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawCycle {
+    issue: u64,
+    container: String,
+    #[serde(default)]
+    writable_bytes: Option<u64>,
+    #[serde(default)]
+    block_written_bytes: Option<u64>,
+    #[serde(default)]
+    why: Option<String>,
+}
+
+impl DiskCycles {
+    pub fn parse(json: &str) -> Result<Self, Error> {
+        let raw: RawDisk = serde_json::from_str(json)?;
+        let refuse = |why: String| Error::Json(serde::de::Error::custom(why));
+        let cycles = raw
+            .cycles
+            .ok_or_else(|| refuse("the answer has no cycles".to_owned()))?;
+        let why = cycles.why.filter(|w| !w.trim().is_empty());
+        match (cycles.state.as_str(), cycles.list) {
+            ("unreadable", None) => {
+                let why = why.ok_or_else(|| refuse("unreadable cycles say no why".to_owned()))?;
+                Ok(DiskCycles {
+                    cycles: Cycles::Unreadable { why },
+                })
+            }
+            ("unreadable", Some(_)) => Err(refuse("unreadable cycles carry a list".to_owned())),
+            ("read", None) => Err(refuse("cycles read carry no list".to_owned())),
+            ("read", Some(list)) => {
+                let mut out: Vec<CycleWrites> = Vec::with_capacity(list.len());
+                for c in list {
+                    if !(1..=ISSUE_MAX).contains(&c.issue) {
+                        return Err(refuse(format!("cycle of #{}: no issue", c.issue)));
+                    }
+                    if c.container != format!("{CYCLE_CONTAINER}{}", c.issue) {
+                        return Err(refuse(format!(
+                            "cycle of #{}: its container is {:?}",
+                            c.issue, c.container
+                        )));
+                    }
+                    if out.iter().any(|o| o.issue == c.issue) {
+                        return Err(refuse(format!("cycle of #{} is listed twice", c.issue)));
+                    }
+                    let why = c.why.filter(|w| !w.trim().is_empty());
+                    let unknown = c.writable_bytes.is_none() || c.block_written_bytes.is_none();
+                    if unknown && why.is_none() {
+                        return Err(refuse(format!(
+                            "cycle of #{}: a figure is null and says no why",
+                            c.issue
+                        )));
+                    }
+                    out.push(CycleWrites {
+                        issue: c.issue,
+                        container: c.container,
+                        writable_bytes: c.writable_bytes,
+                        block_written_bytes: c.block_written_bytes,
+                        why,
+                    });
+                }
+                Ok(DiskCycles {
+                    cycles: Cycles::Read(out),
+                })
+            }
+            (state, _) => Err(refuse(format!(
+                "cycles state {state:?} is not one tehas names"
+            ))),
+        }
+    }
 }
 
 /// How many panels tehas keeps; a fifth `set` is refused.
