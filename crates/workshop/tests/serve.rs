@@ -175,11 +175,12 @@ impl Setup {
             ),
         );
         // Each request the gate is asked is logged, one line a request, so a
-        // test can see which reads the workshop made.
+        // test can see which reads the workshop made. `factory api` answers
+        // as a factory without `start-order`, so the queue keeps tehas:next.
         write_exe(
             &bin.join("ssh"),
             &format!(
-                "#!/bin/sh\necho \"$*\" >>'{log}/gate'\necho '{{\"pools\":[]}}'\n",
+                "#!/bin/sh\necho \"$*\" >>'{log}/gate'\ncase \"$*\" in\n*' factory api '*) echo '{{\"api\":1,\"repo\":\"acme/acme-web\",\"features\":[\"status\",\"limit\"]}}' ;;\n*) echo '{{\"pools\":[]}}' ;;\nesac\n",
                 log = self.d.path().join("log").display(),
             ),
         );
