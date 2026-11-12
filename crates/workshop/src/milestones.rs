@@ -83,7 +83,14 @@ pub trait Forge: Sync {
     fn milestones(&self, repo: &str)
     -> impl Future<Output = Result<Vec<Milestone>, String>> + Send;
     fn tags(&self, repo: &str) -> impl Future<Output = Result<Vec<String>, String>> + Send;
+    /// The open epics, read from GitHub now: what a person's press acts on.
     fn epics(&self, repo: &str) -> impl Future<Output = Result<Vec<Epic>, String>> + Send;
+    /// The open epics for a background pass, which may come from a recent
+    /// read of the same repository. A press never takes them from here: an
+    /// edit made in GitHub since that read would not be in them.
+    fn recent_epics(&self, repo: &str) -> impl Future<Output = Result<Vec<Epic>, String>> + Send {
+        self.epics(repo)
+    }
     /// The issues closed since `since`, seconds since the epoch.
     fn closed(
         &self,
@@ -497,7 +504,7 @@ pub async fn keep<F: Forge>(
             })?;
         }
     }
-    let epics = forge.epics(repo).await?;
+    let epics = forge.recent_epics(repo).await?;
     // As they are now, a press during this pass included.
     let kept = store.releases(factory)?;
     let holds = match ms::latest(&tags).and_then(|l| current_and_next(&all, l).0) {

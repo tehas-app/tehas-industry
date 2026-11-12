@@ -12,11 +12,14 @@
 //! [`download`] is the one path that follows a redirect, for the files
 //! GitHub keeps in its storage, [`releases`] reads and downloads a
 //! repository's releases with it, and [`repo`] reads and writes one
-//! repository and downloads its tarball.
+//! repository and downloads its tarball. [`limit`] is how the App's client
+//! holds its requests on an installation whose rate limit GitHub says is
+//! spent.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 pub use bytes::Bytes;
@@ -33,6 +36,7 @@ pub use github_app::{App, Scope};
 
 pub mod anonymous;
 pub mod download;
+pub mod limit;
 pub mod releases;
 pub mod repo;
 
@@ -240,6 +244,13 @@ pub struct Client {
     /// this client is an agent's: every token its own reads and writes use is
     /// then narrowed to [`agent_scope`].
     agent_repos: Option<Vec<String>>,
+    /// Until when each owner's installation is held on each budget, in
+    /// seconds since the epoch: GitHub said it was spent.
+    holds: Mutex<BTreeMap<(String, limit::Budget), i64>>,
+    /// Counts the requests that may have changed something on GitHub, so a
+    /// caller that keeps a read can tell whether it is still what GitHub
+    /// holds.
+    writes: AtomicU64,
 }
 
 // The key and the tokens are left out, so a log line of a client holds
@@ -264,6 +275,8 @@ impl Client {
             installations: Mutex::default(),
             tokens: Mutex::default(),
             agent_repos: None,
+            holds: Mutex::default(),
+            writes: AtomicU64::new(0),
         }
     }
 
@@ -298,6 +311,50 @@ impl Client {
     /// The API root, with no trailing `/`.
     pub fn api(&self) -> &str {
         &self.api
+    }
+
+    /// How many requests that may change something on GitHub this client
+    /// has sent: every one but a `GET`, a GraphQL request sent through
+    /// [`Client::ask`] (the readers page queries through it) and a GraphQL
+    /// query sent through [`Client::graphql`]. While the count stays the
+    /// same, a read kept with it holds every write this client made.
+    pub fn writes(&self) -> u64 {
+        self.writes.load(Ordering::Relaxed)
+    }
+
+    /// The owners whose kept installation token `token` is. Empty for any
+    /// other token: the App's JSON Web Token and a person's token have
+    /// budgets of their own, and are never held.
+    fn owners_of(&self, token: &str) -> Vec<String> {
+        let Ok(tokens) = self.tokens.lock() else {
+            return Vec::new();
+        };
+        let mut owners: Vec<String> = tokens
+            .iter()
+            .filter(|(_, t)| t.value == token)
+            .map(|((owner, _), _)| owner.clone())
+            .collect();
+        owners.dedup();
+        owners
+    }
+
+    /// Until when `owners`' installation is held on `budget` at `now`, if it
+    /// is. A hold that has run out is dropped.
+    fn held(&self, owners: &[String], budget: limit::Budget, now: i64) -> Option<i64> {
+        let mut holds = self.holds.lock().unwrap_or_else(|e| e.into_inner());
+        holds.retain(|_, until| *until > now);
+        owners
+            .iter()
+            .filter_map(|o| holds.get(&(o.clone(), budget)).copied())
+            .max()
+    }
+
+    fn hold(&self, owners: &[String], budget: limit::Budget, until: i64) {
+        let mut holds = self.holds.lock().unwrap_or_else(|e| e.into_inner());
+        for o in owners {
+            let kept = holds.entry((o.clone(), budget)).or_insert(until);
+            *kept = (*kept).max(until);
+        }
     }
 
     /// The App's JSON Web Token, now.
@@ -447,12 +504,11 @@ impl Client {
         req: Request<Full<Bytes>>,
         what: &str,
     ) -> Result<(u16, Bytes), String> {
-        match self.http.exchange(req).await {
-            Ok(a) => Ok((a.status, a.body)),
-            Err(Failure::Unreached) => Err(format!("{what}: GitHub could not be reached")),
-            Err(Failure::BrokeOff) => Err(format!("{what}: GitHub's answer could not be read")),
-            Err(Failure::Late) => Err(format!("{what}: GitHub did not answer in time")),
-        }
+        self.http
+            .exchange(req)
+            .await
+            .map(|a| (a.status, a.body))
+            .map_err(|f| failed(what, f))
     }
 
     /// A request for GitHub's JSON with its user agent: for a call that is
@@ -471,7 +527,10 @@ impl Client {
         token: &str,
         body: Option<Value>,
     ) -> Result<(u16, Bytes), String> {
-        let what = format!("{method} {}", url.strip_prefix(&self.api).unwrap_or(url));
+        let path = url.strip_prefix(&self.api).unwrap_or(url);
+        let what = format!("{method} {path}");
+        let budget = limit::Budget::of(path);
+        let writes = method != Method::GET && budget != limit::Budget::Graphql;
         let mut auth = HeaderValue::from_str(&format!("Bearer {token}"))
             .map_err(|_| format!("{what}: the token is not a header value"))?;
         auth.set_sensitive(true);
@@ -488,7 +547,31 @@ impl Client {
                 body.map(|b| b.to_string()).unwrap_or_default(),
             )))
             .map_err(|_| format!("{what}: the request could not be made"))?;
-        self.send(req, &what).await
+        let owners = self.owners_of(token);
+        if !owners.is_empty()
+            && let Some(until) = self.held(&owners, budget, web_kit::now())
+        {
+            return Err(format!("{what}: {}", limit::spent(until)));
+        }
+        if writes {
+            self.writes.fetch_add(1, Ordering::Relaxed);
+        }
+        let answer = self
+            .http
+            .exchange(req)
+            .await
+            .map_err(|f| failed(&what, f))?;
+        if !owners.is_empty() {
+            match limit::said(&answer, budget, web_kit::now()) {
+                limit::Said::Refused(until) => {
+                    self.hold(&owners, budget, until);
+                    return Err(format!("{what}: {}", limit::spent(until)));
+                }
+                limit::Said::Last(until) => self.hold(&owners, budget, until),
+                limit::Said::Nothing => {}
+            }
+        }
+        Ok((answer.status, answer.body))
     }
 
     /// One request at `path` under the API root that must answer one of
@@ -537,6 +620,13 @@ impl Client {
     /// request.
     pub async fn graphql(&self, repo: &str, query: Value, name: &str) -> Result<Value, String> {
         let token = self.act_token(repo).await?;
+        // A read and a mutation both come through here.
+        if query["query"]
+            .as_str()
+            .is_none_or(|q| q.trim_start().starts_with("mutation"))
+        {
+            self.writes.fetch_add(1, Ordering::Relaxed);
+        }
         let url = format!("{}/graphql", self.api);
         let (status, body) = self
             .ask(Method::POST, &url, &token, Some(query))
@@ -605,6 +695,15 @@ impl Client {
         Err(format!(
             "the list of closed pull requests runs past {MERGED_PAGES_MAX} pages"
         ))
+    }
+}
+
+/// `what`'s reason for a request that got no whole answer.
+fn failed(what: &str, f: Failure) -> String {
+    match f {
+        Failure::Unreached => format!("{what}: GitHub could not be reached"),
+        Failure::BrokeOff => format!("{what}: GitHub's answer could not be read"),
+        Failure::Late => format!("{what}: GitHub did not answer in time"),
     }
 }
 

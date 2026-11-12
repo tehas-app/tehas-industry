@@ -78,6 +78,19 @@ pub struct Script {
     pub pull_files: Vec<Value>,
     /// Its review comments, all on the first page.
     pub review_comments: Vec<Value>,
+    /// Answer the installation token's requests on one budget as GitHub
+    /// answers a spent one.
+    pub limited: Option<Limited>,
+}
+
+/// A spent budget of the installation.
+#[derive(Clone, Copy, Debug)]
+pub struct Limited {
+    /// The GraphQL budget when true, else the REST one: the other answers
+    /// as usual, as GitHub keeps the two apart.
+    pub graphql: bool,
+    /// The `x-ratelimit-reset` it sends, in seconds since the epoch.
+    pub reset: i64,
 }
 
 impl Default for Script {
@@ -101,6 +114,7 @@ impl Default for Script {
             pull: Value::Null,
             pull_files: Vec::new(),
             review_comments: Vec::new(),
+            limited: None,
         }
     }
 }
@@ -435,6 +449,12 @@ fn respond(
     }
     if auth != format!("Bearer {TOKEN}") {
         return reply(401, json!({"message": "Bad credentials"}));
+    }
+    if let Some(limit) = script.limited {
+        let graphql = method == Method::POST && path == "/graphql";
+        if graphql == limit.graphql {
+            return limited(limit, graphql);
+        }
     }
     if method == Method::POST && path == "/graphql" {
         // The two queries are answered apart, each from its own pages. The
@@ -877,6 +897,29 @@ fn closed_page_replayed(script: &Script, mark: &str) -> Response<Full<Bytes>> {
         .expect("the closed page has data.repository.issues.pageInfo.endCursor");
     *end_cursor = Value::String(format!("{mark}{}", n + 1));
     reply(200, page)
+}
+
+/// GitHub's answer to a request on a spent budget: a GraphQL 200 whose
+/// errors say `RATE_LIMITED`, or a REST 403, each with the rate limit
+/// headers GitHub sends.
+fn limited(limit: Limited, graphql: bool) -> Response<Full<Bytes>> {
+    let message = "API rate limit already exceeded for this installation.";
+    let (status, body) = if graphql {
+        (
+            200,
+            json!({"errors": [{"type": "RATE_LIMITED", "message": message}]}),
+        )
+    } else {
+        (403, json!({"message": message}))
+    };
+    Response::builder()
+        .status(StatusCode::from_u16(status).unwrap())
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-ratelimit-limit", "5000")
+        .header("x-ratelimit-remaining", "0")
+        .header("x-ratelimit-reset", limit.reset.to_string())
+        .body(Full::new(Bytes::from(body.to_string())))
+        .unwrap()
 }
 
 fn reply(status: u16, body: Value) -> Response<Full<Bytes>> {
