@@ -449,6 +449,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
     )
     .unwrap();
     let f = settings::Factory {
+        models: Default::default(),
         name: "acme-web".to_owned(),
         dir: dir.clone(),
         tag: "v0.8.0".to_owned(),
@@ -472,7 +473,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         memory_gib: 8,
         concurrency: 3,
     };
-    let src = upgrade_files(&f, &size, APP_ID, &old_tehas(), "TEHAS_X=1\n").unwrap();
+    let src = upgrade_files(&f, &size, APP_ID, &old_tehas(), "TEHAS_X=1\n", &[]).unwrap();
     let steps = src.push_steps(
         &machine(),
         Ids {
@@ -536,7 +537,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
     // its directory is not followed into the instance.
     std::fs::remove_file(dir.join("settings.json")).unwrap();
     std::os::unix::fs::symlink("/etc/passwd", dir.join("settings.json")).unwrap();
-    let what: Vec<String> = upgrade_files(&f, &size, APP_ID, &old_tehas(), "TEHAS_X=1\n")
+    let what: Vec<String> = upgrade_files(&f, &size, APP_ID, &old_tehas(), "TEHAS_X=1\n", &[])
         .unwrap()
         .push_steps(&machine(), Ids { uid: 1, gid: 1 })
         .iter()
@@ -562,6 +563,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
     let d = Dirs::new();
     let dir = d.repo.join("factories/acme-web");
     let f = settings::Factory {
+        models: Default::default(),
         name: "acme-web".to_owned(),
         dir: dir.clone(),
         tag: "v0.8.0".to_owned(),
@@ -587,7 +589,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
     };
     // The one line industry appends is allowed, and is the whole of what it
     // adds.
-    upgrade_files(&f, &size, APP_ID, &old_tehas(), "TEHAS_X=1\n").expect("the plain case");
+    upgrade_files(&f, &size, APP_ID, &old_tehas(), "TEHAS_X=1\n", &[]).expect("the plain case");
     // A file that sets the variable itself: the size sets it, so settings
     // would refuse the factory in the end, but the copy reaches the machine
     // first and tehas sources it as shell.
@@ -596,7 +598,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         format!("{ENV}TEHAS_TICKET_CONCURRENCY=99\n"),
     )
     .unwrap();
-    let e = match upgrade_files(&f, &size, APP_ID, &old_tehas(), "TEHAS_X=1\n") {
+    let e = match upgrade_files(&f, &size, APP_ID, &old_tehas(), "TEHAS_X=1\n", &[]) {
         Ok(_) => panic!("a file that sets the size's own variable is refused"),
         Err(e) => e,
     };
@@ -968,6 +970,7 @@ impl Dirs {
 
     fn with(&self, source: settings::Source) -> settings::Settings {
         settings::Settings {
+            models: Default::default(),
             backend: settings::Backend::Incus {
                 user: "tehas".to_owned(),
                 image: settings::IMAGE_DEFAULT.to_owned(),
@@ -993,6 +996,7 @@ impl Dirs {
             factories: BTreeMap::from([(
                 "acme-web".to_owned(),
                 settings::Factory {
+                    models: Default::default(),
                     name: "acme-web".to_owned(),
                     dir: self.repo.join("factories/acme-web"),
                     tag: "v0.27.0".to_owned(),
@@ -1501,6 +1505,7 @@ fn main_served() -> BTreeMap<String, Vec<settings::Server>> {
     BTreeMap::from([(
         "main".to_owned(),
         vec![settings::Server {
+            models: Default::default(),
             url: "http://192.0.2.9/v1".to_owned(),
             token_env: None,
         }],
@@ -3706,5 +3711,66 @@ fn create_hands_the_factory_industrys_version() {
             env!("CARGO_PKG_VERSION")
         )),
         "{env}"
+    );
+}
+
+#[test]
+fn models_reach_the_pushed_instance_env_and_tehas_setup() {
+    let d = Dirs::new();
+    let dir = d.repo.join("factories/acme-web");
+    std::fs::write(
+        dir.join("models.json"),
+        r#"{"providers":{"local":{"baseUrl":"https://models.example/v1","apiKey":"$TEHAS_MODEL_KEY_LOCAL","models":[{"id":"small-model"}]},"big":{"baseUrl":"https://big.example/v1","apiKey":"$TEHAS_MODEL_KEY_LOCAL","models":[{"id":"coder"}]}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("instance.env"),
+        "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"alice\"\n",
+    )
+    .unwrap();
+    let mut s = d.release();
+    s.factories.get_mut("acme-web").unwrap().models = settings::RoleModels(
+        [("default", "coder"), ("ops", "small-model")]
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect(),
+    );
+    let fake = fresh_release_machine();
+    run_create(&fake, &d, &s).unwrap();
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(
+        env.contains(
+            "# Set by industry from [models].\nPI_ENSEMBLE_SUBAGENT_MODEL=coder\n\
+             PI_ENSEMBLE_SUBAGENT_PROVIDER=big\nPI_ENSEMBLE_MODEL_OPS=small-model\n\
+             PI_ENSEMBLE_PROVIDER_OPS=local\n"
+        ),
+        "{env}"
+    );
+    assert!(
+        env.ends_with("TEHAS_TICKET_CONCURRENCY=1\n"),
+        "the size's line stays last: {env}"
+    );
+    assert!(
+        fake.calls()
+            .iter()
+            .any(|c| c.contains("--provider big --model coder --endpoint https://big.example/v1")),
+        "tehas setup is given the default of [models]: {:#?}",
+        fake.calls()
+    );
+}
+
+#[test]
+fn an_upgrade_pushes_the_models_lines_too() {
+    let text = instance_env(
+        &settings::with_lines(
+            "TEHAS_REPO=acme/web",
+            &[("PI_ENSEMBLE_MODEL_DEVELOPER".to_owned(), "coder".to_owned())],
+        ),
+        3,
+    );
+    assert_eq!(
+        text,
+        "TEHAS_REPO=acme/web\n# Set by industry from [models].\nPI_ENSEMBLE_MODEL_DEVELOPER=coder\n\
+         # Set by industry from the factory's size.\nTEHAS_TICKET_CONCURRENCY=3\n"
     );
 }

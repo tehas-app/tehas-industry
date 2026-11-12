@@ -3,6 +3,12 @@
 //! answers included, goes back as it came: status, headers and body. The
 //! gateway never retries, queues or reorders; it tries the next server only
 //! when one cannot be reached at all. A pool with no servers answers 503.
+//!
+//! A server may name the models it takes. A call for a model goes only to
+//! the servers that take it, in their order, and a model no server takes
+//! answers 404. In such a pool `GET models` is answered by the gateway: the
+//! list of each server that answers, cut to the models it takes, so a
+//! factory that checks its models are offered sees every one of them.
 
 use std::convert::Infallible;
 use std::pin::Pin;
@@ -165,6 +171,30 @@ impl Gateway {
                 "the pool has no model server configured",
             ));
         }
+        let servers: Vec<&crate::config::Server> = pool
+            .servers
+            .iter()
+            .filter(|s| s.serves(prepared.model.as_deref()))
+            .collect();
+        if servers.is_empty() {
+            self.record(&caller, &prepared, issue, 404, Tokens::None, cluster);
+            return Ok(refuse(
+                StatusCode::NOT_FOUND,
+                "no model server of the pool takes this model",
+            ));
+        }
+        if !cluster && rest == "models" && parts.method == Method::GET && pool.routes_by_model() {
+            let resp = self.models_of(&servers, &parts.headers).await;
+            self.record(
+                &caller,
+                &prepared,
+                issue,
+                resp.status().as_u16(),
+                Tokens::None,
+                cluster,
+            );
+            return Ok(resp);
+        }
         let body = prepared.body.clone().map(Bytes::from).unwrap_or(body);
         // From here, once the model is known. A body that never arrives is
         // not recorded either: it reached no model.
@@ -183,8 +213,8 @@ impl Gateway {
             .map(|q| format!("?{q}"))
             .unwrap_or_default();
         let mut answer = None;
-        let last = pool.servers.len() - 1;
-        for (i, server) in pool.servers.iter().enumerate() {
+        let last = servers.len() - 1;
+        for (i, server) in servers.iter().enumerate() {
             let uri = format!("{}/{rest}{query}", server.url);
             let mut out = Request::builder().method(parts.method.clone()).uri(&uri);
             let headers = out.headers_mut().expect("a new request");
@@ -307,6 +337,87 @@ impl Gateway {
             .boxed(),
         };
         Ok(builder.body(body).expect("parts from a response"))
+    }
+
+    /// `GET models` of a pool whose servers name their models: each
+    /// server's list, cut to the models it takes, the first server's entry
+    /// for a model offered twice. A server that does not answer, or answers
+    /// with no list, adds nothing; with none answering, 502.
+    async fn models_of(
+        &self,
+        servers: &[&crate::config::Server],
+        headers: &HeaderMap,
+    ) -> Response<Out> {
+        let mut data: Vec<serde_json::Value> = Vec::new();
+        let mut answered = false;
+        for server in servers {
+            let mut out = Request::builder()
+                .method(Method::GET)
+                .uri(format!("{}/models", server.url));
+            let h = out.headers_mut().expect("a new request");
+            copy_headers(headers, h);
+            h.remove(header::ACCEPT_ENCODING);
+            h.remove(header::AUTHORIZATION);
+            h.remove(ISSUE_HEADER);
+            h.remove(header::CONTENT_LENGTH);
+            if let Some(token) = &server.token
+                && let Ok(v) = HeaderValue::from_str(&format!("Bearer {}", token.expose()))
+            {
+                h.insert(header::AUTHORIZATION, v);
+            }
+            let Ok(out) = out.body(Full::new(Bytes::new())) else {
+                continue;
+            };
+            let Ok(Ok(resp)) = tokio::time::timeout(HEAD, self.client.request(out)).await else {
+                continue;
+            };
+            if !resp.status().is_success() {
+                continue;
+            }
+            let body = match tokio::time::timeout(
+                HEAD,
+                Limited::new(resp.into_body(), USAGE_READ_MAX).collect(),
+            )
+            .await
+            {
+                Ok(Ok(b)) => b.to_bytes(),
+                _ => continue,
+            };
+            let Ok(list) = serde_json::from_slice::<serde_json::Value>(&body) else {
+                continue;
+            };
+            let Some(entries) = list.get("data").and_then(|d| d.as_array()) else {
+                continue;
+            };
+            answered = true;
+            for e in entries {
+                let Some(id) = e.get("id").and_then(|i| i.as_str()) else {
+                    continue;
+                };
+                let seen = data
+                    .iter()
+                    .any(|d| d.get("id").and_then(|i| i.as_str()) == Some(id));
+                if server.serves(Some(id)) && !seen {
+                    data.push(e.clone());
+                }
+            }
+        }
+        if !answered {
+            return refuse(
+                StatusCode::BAD_GATEWAY,
+                "no model server of the pool could be reached",
+            );
+        }
+        let body = serde_json::json!({"object": "list", "data": data}).to_string();
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(
+                Full::new(Bytes::from(body))
+                    .map_err(|never| match never {})
+                    .boxed(),
+            )
+            .expect("a valid response")
     }
 
     fn record(
