@@ -1038,8 +1038,16 @@ fn tehas(factory: &str, args: &str) -> String {
     )
 }
 
-/// tehas's own example of the answer, from the factory API's samples.
-const FREEZE_SAMPLE: &str = include_str!("../../factory-api/tests/fixtures/tehas/freeze.json");
+/// tehas's own answer of a freeze that took, from the vendored samples. It is
+/// about #7; [`frozen`] puts it on another issue.
+const FREEZE_SAMPLE: &str = include_str!("../../../vendor/tehas/api/freeze.frozen.json");
+
+/// [`FREEZE_SAMPLE`] about `issue`.
+fn frozen(issue: u64) -> String {
+    let same = FREEZE_SAMPLE.replace("\"issue\": 7,", &format!("\"issue\": {issue},"));
+    assert_ne!(same, FREEZE_SAMPLE, "the sample is no longer about #7");
+    same
+}
 const THAWED: &str = r#"{"api": 1, "issue": 12, "running": true, "asked": false, "frozen": false}"#;
 const API_FREEZE: &str =
     r#"{"api": 1, "repo": "acme/web", "features": ["status", "limit", "freeze"]}"#;
@@ -1078,7 +1086,7 @@ fn cycles(h: &Host, percent: u64, gb: u64) {
     for f in ["acme-web", "acme-docs"] {
         h.answer(&tehas(f, "api --json"), 0, API_FREEZE);
     }
-    h.answer(&tehas("acme-web", "freeze 12 --json"), 0, FREEZE_SAMPLE);
+    h.answer(&tehas("acme-web", "freeze 12 --json"), 0, &frozen(12));
     h.answer(&tehas("acme-web", "thaw 12 --json"), 0, THAWED);
 }
 
@@ -1394,11 +1402,7 @@ fn only_an_asked_freeze_is_recorded() {
     }
 
     // An answer about another issue is not taken for this one.
-    h.answer(
-        &tehas("acme-web", "freeze 12 --json"),
-        0,
-        &FREEZE_SAMPLE.replace("12", "13"),
-    );
+    h.answer(&tehas("acme-web", "freeze 12 --json"), 0, &frozen(13));
     let (f, ok) = turn(&h, &s, T, None);
     assert!(!ok);
     assert!(f.frozen.is_empty());
