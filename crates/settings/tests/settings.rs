@@ -5580,8 +5580,9 @@ fn old_fields_warn_and_load() {
     let names: Vec<&str> = lines
         .iter()
         .map(|l| {
-            l.strip_suffix(" is no longer used: industry acts as the app in [github]")
+            l.split_once(" is no longer used: industry acts as the app in [github]")
                 .unwrap()
+                .0
         })
         .collect();
     let mut expected = vec![
@@ -5612,6 +5613,44 @@ fn old_fields_warn_and_load() {
     got.sort();
     expected.sort();
     assert_eq!(got, expected, "each name once: {lines:#?}");
+    // A secret's line says how to take it out; a setting's is a pull request's
+    // to change, so its line names no command.
+    let line = |name: &str| {
+        lines
+            .iter()
+            .find(|l| l.starts_with(&format!("{name} is no longer used")))
+            .unwrap()
+            .as_str()
+    };
+    for name in [
+        "GH_CYCLE_TOKEN",
+        "INDUSTRY_GITHUB_APP_ID",
+        "INDUSTRY_GITHUB_APP_INSTALLATION",
+        "INDUSTRY_WORKSHOP_APP_KEY",
+        "INDUSTRY_FOREMAN_APP_KEY",
+        "INDUSTRY_FOREMAN_CLIENT_ID",
+        "INDUSTRY_CONCIERGE_APP_KEY",
+    ] {
+        assert_eq!(
+            line(name),
+            format!(
+                "{name} is no longer used: industry acts as the app in [github]; \
+                 remove it with industry secrets unset {name}"
+            )
+        );
+    }
+    // An old name still read in place of a new one that is not set says to set
+    // the new one first: taking the old one out would leave nothing to read.
+    assert_eq!(
+        line("INDUSTRY_WORKSHOP_CLIENT_ID"),
+        "INDUSTRY_WORKSHOP_CLIENT_ID is no longer used: industry acts as the app in [github]; \
+         read as INDUSTRY_GITHUB_CLIENT_ID until INDUSTRY_GITHUB_CLIENT_ID is set, then remove \
+         it with industry secrets unset INDUSTRY_WORKSHOP_CLIENT_ID"
+    );
+    assert_eq!(
+        line("[workshop] app_id"),
+        "[workshop] app_id is no longer used: industry acts as the app in [github]"
+    );
     // The load says the ones of industry.toml and instance.env itself.
     assert!(
         s.notes
@@ -5669,7 +5708,10 @@ fn app_key_prefers_new_name() {
     // The old name is left over: one warning to take it out.
     assert_eq!(
         settings::obsolete(&s, both),
-        ["INDUSTRY_WORKSHOP_APP_KEY is no longer used: industry acts as the app in [github]"]
+        [
+            "INDUSTRY_WORKSHOP_APP_KEY is no longer used: industry acts as the app in [github]; \
+             remove it with industry secrets unset INDUSTRY_WORKSHOP_APP_KEY"
+        ]
     );
     let only_new = "INDUSTRY_GITHUB_APP_KEY=new\n";
     assert_eq!(settings::app_key(only_new).unwrap(), "new");
@@ -5677,7 +5719,15 @@ fn app_key_prefers_new_name() {
 
     let old = "INDUSTRY_WORKSHOP_APP_KEY=old\n";
     assert_eq!(settings::app_key(old).unwrap(), "old");
-    assert_eq!(settings::obsolete(&s, old).len(), 1);
+    // It stands in: the new name is set first, then the old one taken out.
+    assert_eq!(
+        settings::obsolete(&s, old),
+        [
+            "INDUSTRY_WORKSHOP_APP_KEY is no longer used: industry acts as the app in [github]; \
+             read as INDUSTRY_GITHUB_APP_KEY until INDUSTRY_GITHUB_APP_KEY is set, then remove \
+             it with industry secrets unset INDUSTRY_WORKSHOP_APP_KEY"
+        ]
+    );
 
     let e = settings::app_key("INDUSTRY_GATEWAY_KEY_X=a\n").unwrap_err();
     assert!(

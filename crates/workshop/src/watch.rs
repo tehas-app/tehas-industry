@@ -616,10 +616,13 @@ async fn live_once(app: &App, gate: &Gate) -> Result<Option<i32>, String> {
 /// apart: one failing keeps the cards the other gave. A failed read keeps the
 /// last good one and records the failure and its time, so the panel says the
 /// read failed and when rather than showing a factory that did nothing.
+///
+/// `history` is None when industry.toml has no `[archive]`: the gate refuses
+/// `factory history <p>` without one, so the history is not asked for at all.
 pub async fn keep_achievements(
     app: Arc<App>,
     gh: Arc<Gh>,
-    gate: Gate,
+    history: Option<Gate>,
     f: Arc<Watched>,
     scrub: Scrub,
 ) {
@@ -634,7 +637,7 @@ pub async fn keep_achievements(
     tokio::time::sleep(spread).await;
     loop {
         every.tick().await;
-        achievements_pass(&app, &gh, &gate, &f, &scrub).await;
+        achievements_pass(&app, &gh, history.as_ref(), &f, &scrub).await;
     }
 }
 
@@ -647,13 +650,28 @@ pub async fn keep_achievements(
 /// A reason is run through `scrub` before it is logged or kept: the readers
 /// name a verb or a status and never a request, and this is the second layer
 /// for that promise, the one the chat's lines are given.
-pub async fn achievements_pass(app: &App, gh: &Gh, gate: &Gate, f: &Watched, scrub: &Scrub) {
+///
+/// `history` is the gate to read the history through, or None when the
+/// history reads are off (no `[archive]`): the pass then reads the closed
+/// issues alone and keeps no history, read or failed.
+pub async fn achievements_pass(
+    app: &App,
+    gh: &Gh,
+    history: Option<&Gate>,
+    f: &Watched,
+    scrub: &Scrub,
+) {
     // The clock once, and the window read with it: the window arithmetic is
     // the achievements module's, not this reader's.
     let at = web_kit::now();
     let since = achievements::since(at);
     let closed = gh.closed_issues(&f.repo, since);
-    let history = history_once(gate, &f.project);
+    let history = async {
+        match history {
+            Some(gate) => Some(history_once(gate, &f.project).await),
+            None => None,
+        }
+    };
     // The two reads share nothing and are kept apart, so a GitHub endpoint
     // that stalls cannot hold up the history card of the same pass.
     let (closed, history) = tokio::join!(closed, history);
@@ -668,8 +686,9 @@ pub async fn achievements_pass(app: &App, gh: &Gh, gate: &Gate, f: &Watched, scr
         }
     }
     match history {
-        Ok(lines) => app.history_read(&f.name, lines, at),
-        Err(e) => {
+        None => {}
+        Some(Ok(lines)) => app.history_read(&f.name, lines, at),
+        Some(Err(e)) => {
             let why = scrub.clean(&e);
             eprintln!("industry-workshop: {}: history: {why}", f.name);
             app.history_failed(&f.name, why, at);

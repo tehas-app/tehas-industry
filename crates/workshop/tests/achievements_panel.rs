@@ -793,6 +793,36 @@ fn a_history_that_did_not_answer_keeps_its_hours_and_says_the_read_broke() {
     assert!(api.contains("acme-api has no history"), "{api}");
 }
 
+/// Without `[archive]` the history is never read: each tab says it is not set
+/// up, which is neither a factory with no history nor a read that broke.
+#[test]
+fn with_the_history_off_each_tab_says_history_is_not_set_up() {
+    let Reads {
+        issues, tokens, at, ..
+    } = reads();
+    let cards = achievements::cards(&issues, &BTreeMap::new(), &tokens, at);
+    let mut kept = Kept {
+        history_off: true,
+        ..Kept::default()
+    };
+    for (factory, nodes) in &issues {
+        kept.set_closed(factory, Closed::read(nodes.clone(), at), at);
+    }
+    let html = landing(&cards, &kept);
+    for name in [WEB, API] {
+        let tab = tab_html(&html, name);
+        assert!(
+            tab.contains(&format!(
+                "History is not set up: industry.toml has no [archive], so {name}'s hours"
+            )),
+            "{tab}"
+        );
+        assert!(!tab.contains("has no history"), "{tab}");
+        assert!(!tab.contains("active hours"), "{tab}");
+    }
+    assert!(!html.contains("did not read"), "{html}");
+}
+
 // --- before the first read ----------------------------------------------------
 
 #[test]

@@ -8,7 +8,7 @@ use std::path::Path;
 use industry::backend::Output;
 use industry::create::Runner;
 use industry::host::creds::{
-    DEPLOY_TOKEN, deploy_reader, deploy_token, layer, names, set, set_value,
+    DEPLOY_TOKEN, deploy_reader, deploy_token, layer, names, set, set_value, unset,
 };
 use industry::host::layout::Layout;
 
@@ -164,6 +164,82 @@ fn set_restarts_the_gateway_and_the_loop_for_the_shared_layer() {
             .any(|a| a.contains("industry-gateway")),
         "a factory's own layer is read by create, not by a running unit"
     );
+}
+
+#[test]
+fn unset_removes_one_name_and_keeps_the_others() {
+    let r = Fake::default();
+    *r.stored.borrow_mut() = "INDUSTRY_MODEL_TOKEN_MAIN=m\nGH_CYCLE_TOKEN=old\nB=2\n".to_owned();
+    let mut said = Vec::new();
+    unset(&r, &host(), None, "GH_CYCLE_TOKEN", &mut |l| {
+        said.push(l.to_owned())
+    })
+    .unwrap();
+    assert_eq!(*r.stored.borrow(), "INDUSTRY_MODEL_TOKEN_MAIN=m\nB=2\n");
+    assert_eq!(said[0], "GH_CYCLE_TOKEN removed from industry.env");
+    // The units that read the shared layer start again to see it, as for set.
+    for unit in ["industry-gateway.service", "industry-loop.service"] {
+        assert!(
+            r.argv
+                .borrow()
+                .iter()
+                .any(|a| *a == format!("systemctl try-restart {unit}")),
+            "{unit}: {:?}",
+            r.argv.borrow()
+        );
+    }
+}
+
+/// The names industry no longer uses are what unset is mostly for: each of
+/// them is a name it takes out.
+#[test]
+fn unset_takes_out_each_name_industry_no_longer_uses() {
+    for name in [
+        "GH_CYCLE_TOKEN",
+        "INDUSTRY_WORKSHOP_APP_KEY",
+        "INDUSTRY_WORKSHOP_CLIENT_ID",
+        "INDUSTRY_WORKSHOP_CLIENT_SECRET",
+        "INDUSTRY_GITHUB_APP_ID",
+        "INDUSTRY_GITHUB_APP_INSTALLATION",
+    ] {
+        let r = Fake::default();
+        *r.stored.borrow_mut() = format!("INDUSTRY_GITHUB_APP_KEY=k\n{name}=old\n");
+        unset(&r, &host(), None, name, &mut |_| {}).unwrap();
+        assert_eq!(
+            names(&r.stored.borrow()),
+            ["INDUSTRY_GITHUB_APP_KEY"],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn unset_of_a_name_that_is_not_there_is_an_error_and_writes_nothing() {
+    let r = Fake::default();
+    *r.stored.borrow_mut() = "A=1\n".to_owned();
+    let e = unset(&r, &host(), None, "GH_CYCLE_TOKEN", &mut |_| {}).unwrap_err();
+    assert_eq!(e, "GH_CYCLE_TOKEN is not set in industry.env");
+    let e = unset(&r, &host(), Some("acme-web"), "B", &mut |_| {}).unwrap_err();
+    assert!(e.contains("acme-web.env"), "{e}");
+    assert!(
+        !r.argv
+            .borrow()
+            .iter()
+            .any(|a| a.contains("encrypt ") || a.contains("try-restart")),
+        "{:?}",
+        r.argv.borrow()
+    );
+}
+
+#[test]
+fn unset_checks_the_name_and_the_layer_as_set_does() {
+    let r = Fake::default();
+    *r.stored.borrow_mut() = "A=1\n".to_owned();
+    let e = unset(&r, &host(), None, "not a name", &mut |_| {}).unwrap_err();
+    assert!(e.contains("is not a variable name"), "{e}");
+    let e = unset(&r, &host(), Some("../etc/x"), "A", &mut |_| {}).unwrap_err();
+    assert!(e.contains("not a project"), "{e}");
+    assert_eq!(*r.stored.borrow(), "A=1\n", "nothing written");
 }
 
 #[test]

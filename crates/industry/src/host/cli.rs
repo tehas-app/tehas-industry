@@ -26,6 +26,7 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
        industry doctor
        industry upgrade [--version vX.Y.Z] [--force]
        industry secrets set NAME [--factory PROJECT]   (the value on stdin)
+       industry secrets unset NAME [--factory PROJECT]
        industry secrets list [--factory PROJECT]
        industry developer key NAME
        industry github setup [--existing --app-id N --app-key-file P] [--owner O] [--name N]
@@ -53,7 +54,8 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   the workshop. Factories and the concierge's container are
                   not touched: concierge create after it gives the
                   concierge the new ones
-  secrets         set one secret, or list the names of a layer
+  secrets         set one secret, remove one, or list the names of a
+                  layer. unset refuses a name the layer does not set
   github setup    make the industry's one GitHub App from a manifest (one
                   link to open, one code to paste back), or take one with
                   --existing; its key, client ID and secret go into
@@ -452,7 +454,7 @@ fn secrets(args: &[String]) -> Option<ExitCode> {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--factory" => factory = Some(it.next()?.clone()),
-            n if name.is_none() && sub == "set" => name = Some(n.to_owned()),
+            n if name.is_none() && (sub == "set" || sub == "unset") => name = Some(n.to_owned()),
             _ => return None,
         }
     }
@@ -477,6 +479,13 @@ fn secrets(args: &[String]) -> Option<ExitCode> {
                 }
             }
         }
+        "unset" => match creds::unset(&r, &l, factory.as_deref(), &name?, &mut say) {
+            Ok(()) => code(0),
+            Err(e) => {
+                say(&e);
+                code(1)
+            }
+        },
         "list" => match creds::read(&r, &l, &creds::layer(factory.as_deref())) {
             Ok(text) => {
                 creds::names(&text).iter().for_each(|n| println!("{n}"));

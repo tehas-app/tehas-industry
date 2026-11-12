@@ -150,7 +150,44 @@ pub fn set<R: Runner>(
     let text = set_value(&read(r, l, &layer)?, name, value)?;
     write(r, l, &layer, &text)?;
     say(&format!("{name} set in {layer}"));
-    for unit in readers(&layer) {
+    restart_readers(r, &layer, say)
+}
+
+/// Remove one name from one layer, then restart the units that read it, as
+/// [`set`] does. The name is checked as `set` checks it. A name the layer
+/// does not set is an error, so a typo is not taken for a removal; that
+/// holds for the names industry no longer uses too, which is what this is
+/// mostly for.
+pub fn unset<R: Runner>(
+    r: &R,
+    l: &Layout,
+    factory: Option<&str>,
+    name: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    if let Some(f) = factory
+        && (!settings::is_name(f) || f == "industry")
+    {
+        return Err(format!("{f:?} is not a project name"));
+    }
+    let layer = layer(factory);
+    let before = read(r, l, &layer)?;
+    let text = without(&before, name)?;
+    if !names(&before).iter().any(|n| n == name) {
+        return Err(format!("{name} is not set in {layer}"));
+    }
+    write(r, l, &layer, &text)?;
+    say(&format!("{name} removed from {layer}"));
+    restart_readers(r, &layer, say)
+}
+
+/// Restart the running units that read `layer`, so they see it changed.
+fn restart_readers<R: Runner>(
+    r: &R,
+    layer: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    for unit in readers(layer) {
         let out = r
             .ask("systemctl", &["try-restart".to_owned(), (*unit).to_owned()])
             .map_err(|e| e.to_string())?;
