@@ -83,6 +83,8 @@ const BUSY_503: &str = r#"{"error":{"message":"server overloaded","type":"server
 const ANSWER: &str = r#"{"id":"c1","object":"chat.completion","created":1,"model":"chat","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":11,"completion_tokens":3,"total_tokens":14,"prompt_tokens_details":{"cached_tokens":5}}}"#;
 const ANSWER_NO_USAGE: &str = r#"{"id":"c1","object":"chat.completion","created":1,"model":"chat","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"#;
 const CLUSTER: &str = r#"{"members":[]}"#;
+/// What every fake server lists at `GET /v1/models`.
+const MODELS: &str = r#"{"object":"list","data":[{"id":"chat","object":"model"},{"id":"coder","object":"model"},{"id":"vision","object":"model"}]}"#;
 
 /// `ANSWER` with its content padded one byte past what the gateway reads for
 /// usage, the usage still in it.
@@ -133,6 +135,9 @@ async fn answer(
     };
     if up.down.load(std::sync::atomic::Ordering::SeqCst) {
         return full(502, "Bad Gateway", &[]);
+    }
+    if parts.uri.path().ends_with("/models") {
+        return full(200, MODELS, &[]);
     }
     if parts.uri.path().ends_with("/cluster") {
         if parts.uri.query() == Some("stall") {
@@ -339,6 +344,24 @@ async fn gateway_at(urls: &[String]) -> Gw {
             format!("{{ url = \"{u}\"{token} }}")
         })
         .collect();
+    gateway_of(list).await
+}
+
+/// A gateway with pool `main` on each server and the models it names,
+/// `None` for every model.
+async fn gateway_models(servers: &[(SocketAddr, Option<&[&str]>)]) -> Gw {
+    let list = servers
+        .iter()
+        .map(|(a, models)| match models {
+            Some(m) => format!("{{ url = \"http://{a}/v1\", models = {m:?} }}"),
+            None => format!("{{ url = \"http://{a}/v1\" }}"),
+        })
+        .collect();
+    gateway_of(list).await
+}
+
+/// [`gateway`] with pool `main`'s servers as written in the file.
+async fn gateway_of(list: Vec<String>) -> Gw {
     let text = format!(
         r#"
 listen = "127.0.0.1:0"
@@ -1660,4 +1683,97 @@ async fn a_records_file_that_cannot_be_written_is_said_once_and_kept_trying() {
     assert_eq!(said.len(), 2, "one failure and one recovery: {said:?}");
     assert!(said[0].starts_with("cannot open"), "{said:?}");
     assert!(said[1].starts_with("writing"), "{said:?}");
+}
+
+// --- Servers that name their models ------------------------------------------
+
+#[tokio::test]
+async fn a_call_goes_only_to_a_server_that_takes_its_model() {
+    let (a, b) = (upstream().await, upstream().await);
+    let gw = gateway_models(&[(a.addr, Some(&["coder"])), (b.addr, None)]).await;
+    let resp = chat(&gw, r#"{"model":"chat","messages":[]}"#).await;
+    assert_eq!(resp.status(), 200);
+    text(resp).await;
+    assert!(a.seen().is_empty(), "the coder server took a chat call");
+    assert_eq!(b.seen().len(), 1);
+
+    let resp = chat(&gw, r#"{"model":"coder","messages":[]}"#).await;
+    assert_eq!(resp.status(), 200);
+    text(resp).await;
+    assert_eq!(
+        a.seen().len(),
+        1,
+        "the first server that takes coder answers"
+    );
+    assert_eq!(b.seen().len(), 1);
+}
+
+#[tokio::test]
+async fn a_model_no_server_takes_is_404_and_recorded() {
+    let a = upstream().await;
+    let mut gw = gateway_models(&[(a.addr, Some(&["coder"]))]).await;
+    let resp = chat(&gw, r#"{"model":"chat","messages":[]}"#).await;
+    assert_eq!(resp.status(), 404);
+    assert!(text(resp).await.contains("takes this model"));
+    assert!(a.seen().is_empty());
+    let r = timeout(Duration::from_secs(5), gw.records.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((r.status, r.model.as_deref()), (404, Some("chat")));
+}
+
+#[tokio::test]
+async fn models_lists_each_servers_own_models_once() {
+    let (a, b) = (upstream().await, upstream().await);
+    let gw = gateway_models(&[
+        (a.addr, Some(&["coder"])),
+        (b.addr, Some(&["chat", "coder"])),
+    ])
+    .await;
+    let resp = send(&gw, "GET", "/main/v1/models", Some(KEY), "").await;
+    assert_eq!(resp.status(), 200);
+    let list: Value = serde_json::from_str(&text(resp).await).unwrap();
+    let ids: Vec<&str> = list["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["coder", "chat"]);
+    assert_eq!(
+        (a.seen().len(), b.seen().len()),
+        (1, 1),
+        "both servers are asked"
+    );
+}
+
+#[tokio::test]
+async fn models_skips_a_server_that_does_not_answer() {
+    let a = upstream().await;
+    let gw = gateway_models(&[(closed().await, Some(&["coder"])), (a.addr, None)]).await;
+    let resp = send(&gw, "GET", "/main/v1/models", Some(KEY), "").await;
+    assert_eq!(resp.status(), 200);
+    let list: Value = serde_json::from_str(&text(resp).await).unwrap();
+    assert_eq!(list["data"].as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn models_with_no_server_answering_is_502() {
+    let gw = gateway_models(&[(closed().await, Some(&["coder"]))]).await;
+    let resp = send(&gw, "GET", "/main/v1/models", Some(KEY), "").await;
+    assert_eq!(resp.status(), 502);
+}
+
+#[tokio::test]
+async fn without_model_lists_models_is_the_first_servers_answer() {
+    let (a, b) = (upstream().await, upstream().await);
+    let gw = gateway_models(&[(a.addr, None), (b.addr, None)]).await;
+    let resp = send(&gw, "GET", "/main/v1/models", Some(KEY), "").await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(text(resp).await, MODELS);
+    assert!(
+        b.seen().is_empty(),
+        "passed through to the first server alone"
+    );
 }
