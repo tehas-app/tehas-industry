@@ -854,6 +854,17 @@ async fn serve(s: Serve) -> ExitCode {
             .collect(),
     }));
     if let Some(relay) = &s.relay {
+        // An image attached in a ticket chat goes to the vision model when
+        // one is set, and to OCR after it (#970).
+        let vision = r.workshop.vision_model.as_deref().map(|m| {
+            let gw = workshop::assistant::through_relay(relay, &r.workshop.pool, m)
+                .timeout(workshop::attach::VISION_WAIT);
+            Box::new(workshop::attach::Vision(gw)) as Box<dyn workshop::attach::See>
+        });
+        app.keep_images(workshop::attach::Images {
+            vision,
+            ocr: Box::new(workshop::attach::Ocr::default()),
+        });
         let ask = workshop::assistant::through_relay(relay, &r.workshop.pool, &r.workshop.model);
         app.keep_assistant(
             Arc::new(ask),
