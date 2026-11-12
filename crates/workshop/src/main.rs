@@ -662,18 +662,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     if !problems.is_empty() {
         return Err(problems);
     }
-    let gate = Gate {
-        program: "ssh".into(),
-        args: vec![
-            "-i".into(),
-            s.secrets.join(GATE_KEY).display().to_string(),
-            "-o".into(),
-            "BatchMode=yes".into(),
-            "-o".into(),
-            "IdentitiesOnly=yes".into(),
-            s.gate.clone(),
-        ],
-    };
+    let gate = Gate::ssh(&s.secrets.join(GATE_KEY), &s.gate);
     let mut gh = Gh::new(github_app::App {
         id: app_id,
         pem: pem.unwrap_or_default(),

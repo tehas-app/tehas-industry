@@ -19,6 +19,9 @@ fn cycles(lines: Value) -> Vec<factory_api::Cycle> {
     read::cycles(&json!({"api": 1, "cycles": lines}).to_string())
 }
 
+/// The factory's repository in these tests.
+const REPO: &str = "acme/acme-web";
+
 #[test]
 fn free_is_the_tightest_known_room_and_never_below_zero() {
     let lines = |room: Value| read::status_lines(&status(|s| s["room"] = room)).unwrap();
@@ -155,10 +158,11 @@ fn a_part_in_review_running_parked_or_unqueued_says_so() {
         let labels: Vec<Value> = labels.iter().map(|l| json!({"name": l})).collect();
         json!({"data": {"repository": {"p1": {"number": 1, "state": state, "title": "t",
             "labels": {"nodes": labels}, "comments": {"nodes": []},
+            "blockedBy": {"totalCount": 0, "nodes": []},
             "closedByPullRequestsReferences": {"nodes": closing}}}}})
     };
     let none = Default::default();
-    let line = |info: Value| read::part_line(&info, "1", &none);
+    let line = |info: Value| read::part_line(&info, "1", REPO, &none);
     assert_eq!(
         line(part("OPEN", &["tehas:ready"], json!([{"number": 9}]))),
         "#1 review #9  t"
@@ -177,7 +181,7 @@ fn a_part_in_review_running_parked_or_unqueued_says_so() {
         "#1 done  t"
     );
     assert_eq!(
-        read::part_line(&json!({"data": {"repository": {}}}), "2", &none),
+        read::part_line(&json!({"data": {"repository": {}}}), "2", REPO, &none),
         "#2 not found"
     );
     assert_eq!(
@@ -190,6 +194,42 @@ fn a_part_in_review_running_parked_or_unqueued_says_so() {
     );
 }
 
+/// The chain holds a part on its "blocked by" links as the queue does
+/// (issue #823): an open link of the factory's repository is named, and a
+/// link to another repository or a list that does not read holds it.
+#[test]
+fn a_parts_links_hold_as_the_queue_reads_them() {
+    let part = |links: Value| {
+        json!({"data": {"repository": {"p1": {"number": 1, "state": "OPEN", "title": "t",
+            "labels": {"nodes": [{"name": "tehas:ready"}]}, "comments": {"nodes": []},
+            "blockedBy": links, "closedByPullRequestsReferences": {"nodes": []}}}}})
+    };
+    let link = |n: u64, state: &str, repo: &str| json!({"number": n, "state": state, "repository": {"nameWithOwner": repo}});
+    let none = Default::default();
+    let line = |info: Value| read::part_line(&info, "1", REPO, &none);
+    assert_eq!(
+        line(part(
+            json!({"totalCount": 1, "nodes": [link(5, "OPEN", REPO)]})
+        )),
+        "#1 waits #5 (open)  t"
+    );
+    assert_eq!(
+        line(part(
+            json!({"totalCount": 1, "nodes": [link(5, "CLOSED", REPO)]})
+        )),
+        "#1 can start  t"
+    );
+    let held = "#1 held: a blocked-by link names an issue elsewhere or does not read  t";
+    let elsewhere = json!({"totalCount": 1, "nodes": [link(5, "OPEN", "acme/acme-api")]});
+    assert_eq!(line(part(elsewhere)), held);
+    assert_eq!(line(part(json!({"totalCount": 51, "nodes": []}))), held);
+    assert_eq!(line(part(Value::Null)), held);
+    assert_eq!(
+        read::head_line(&[held.into()]),
+        "head: none: every open part waits, is parked or is not queued"
+    );
+}
+
 /// The chain reads a part's marker by the one reading industry's queue uses
 /// (issue #823): a marker that reads names its blockers, and one that does
 /// not names none and says so, where the old reading cut it to what read.
@@ -199,18 +239,22 @@ fn a_parts_marker_reads_as_the_queue_reads_it() {
         json!({"data": {"repository": {"p1": {"number": 1, "state": "OPEN", "title": "t",
             "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:blocked"}]},
             "comments": {"nodes": [{"body": body}]},
+            "blockedBy": {"totalCount": 0, "nodes": []},
             "closedByPullRequestsReferences": {"nodes": []}}}}})
     };
     let open: std::collections::HashMap<String, String> =
         [("7".to_owned(), "OPEN".to_owned())].into();
     let reads = part("<!-- tehas:blocked by=7 -->");
     assert_eq!(read::blockers(&reads), [7]);
-    assert_eq!(read::part_line(&reads, "1", &open), "#1 waits #7 (open)  t");
+    assert_eq!(
+        read::part_line(&reads, "1", REPO, &open),
+        "#1 waits #7 (open)  t"
+    );
     for bad in ["<!-- tehas:blocked by=7abc -->", "tehas:blocked by=07"] {
         let info = part(bad);
         assert!(read::blockers(&info).is_empty(), "{bad}");
         assert_eq!(
-            read::part_line(&info, "1", &open),
+            read::part_line(&info, "1", REPO, &open),
             "#1 held: its blocked marker does not read  t",
             "{bad}"
         );

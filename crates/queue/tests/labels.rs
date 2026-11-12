@@ -1,10 +1,12 @@
 //! The label names are tehas's: `queue::ticket::label` names each once, as
 //! the vendored `labels.tsv` lists them, and nothing else in the crates'
-//! sources spells one out.
+//! sources spells one out. Industry's own labels, `queue::ticket::industry`,
+//! are held apart from that list and spelled out nowhere else either.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use queue::ticket::industry;
 use queue::ticket::label::{self, ALL};
 
 fn root() -> PathBuf {
@@ -25,6 +27,29 @@ fn tsv() -> Vec<String> {
 fn every_label_is_the_vendored_list_in_its_order() {
     let named: Vec<&str> = ALL.to_vec();
     assert_eq!(named, tsv(), "label::ALL differs from labels.tsv");
+}
+
+#[test]
+fn industry_labels_are_apart_from_the_vendored_list() {
+    let tsv = tsv();
+    for l in industry::ALL {
+        assert!(!ALL.contains(&l), "{l} is in label::ALL");
+        assert!(!tsv.iter().any(|t| t == l), "{l} is in labels.tsv");
+    }
+}
+
+#[test]
+fn the_cross_project_hold_needs_both_labels() {
+    let held = |ls: &[&str]| industry::held(|l| ls.contains(&l));
+    assert!(held(&[industry::IMPROVEMENT, industry::CROSS_PROJECT]));
+    assert!(held(&[
+        label::READY,
+        industry::IMPROVEMENT,
+        industry::CROSS_PROJECT
+    ]));
+    assert!(!held(&[industry::IMPROVEMENT, label::READY]));
+    assert!(!held(&[industry::CROSS_PROJECT, label::READY]));
+    assert!(!held(&[]));
 }
 
 #[test]
@@ -88,7 +113,11 @@ fn no_source_spells_a_label_out() {
             continue;
         }
         let text = fs::read_to_string(&f).unwrap();
-        for l in ALL.iter().filter(|l| **l != label::EPIC) {
+        for l in ALL
+            .iter()
+            .chain(&industry::ALL)
+            .filter(|l| **l != label::EPIC)
+        {
             let quoted = format!("\"{l}\"");
             let escaped = format!("\\\"{l}\\\"");
             if text.contains(&quoted) || text.contains(&escaped) {

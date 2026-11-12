@@ -13,7 +13,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use askama::Template;
-use bytes::Bytes;
 use wire::status::{Factory, Pool, Snapshot};
 
 /// What the settings say of the factories, for the pages: which names are
@@ -55,39 +54,21 @@ pub fn chat(login: Option<&str>) -> String {
 }
 
 /// Where a ticket page is served: on the chat site, `/<factory>/ticket/<n>`,
-/// on the factory's own site under `/host/`, or at the root of the factory's
-/// host site (spec `docs/specs/2026-11-08-host-bridge.md`). The page names its files, its
-/// API, the base of its in-text `#N` links and its sign-out by where it is,
-/// so one script serves both.
+/// or at the root of the factory's host site (spec
+/// `docs/specs/2026-11-08-host-bridge.md`). The page names its API by where
+/// it is, so one script serves both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TicketHome {
     Chat,
-    Factory,
     Host,
 }
 
 impl TicketHome {
-    /// The prefix of the page's files.
-    fn assets(self) -> &'static str {
-        match self {
-            TicketHome::Chat | TicketHome::Host => "",
-            TicketHome::Factory => "/host",
-        }
-    }
-
     /// The API of `factory`'s ticket `issue` here.
     fn api(self, factory: &str, issue: u64) -> String {
         match self {
             TicketHome::Chat => format!("/api/{factory}/ticket/{issue}"),
-            TicketHome::Factory => format!("/host/api/ticket/{issue}"),
             TicketHome::Host => format!("/api/ticket/{issue}"),
-        }
-    }
-
-    fn signout(self) -> &'static str {
-        match self {
-            TicketHome::Chat | TicketHome::Host => "/auth/signout",
-            TicketHome::Factory => "/host/auth/signout",
         }
     }
 }
@@ -99,16 +80,14 @@ pub fn ticket(factory: &str, issue: u64, login: Option<&str>) -> String {
     ticket_at(TicketHome::Chat, factory, issue, login)
 }
 
-/// A ticket page: on the chat site or a factory's, or in the wizard's frame.
+/// A ticket page: on the chat site or a host site, or in the wizard's frame.
 #[derive(Template)]
 #[template(path = "ticket.html")]
 struct Ticket<'a> {
     factory: &'a str,
     issue: u64,
-    assets: &'a str,
     api: String,
     login: Option<&'a str>,
-    signout: &'a str,
     /// In the wizard's frame, the origin of the wizard's page that signs the
     /// frame in. The frame has no top bar and no foot: the dock has its own.
     frame: Option<&'a str>,
@@ -119,10 +98,8 @@ pub fn ticket_at(home: TicketHome, factory: &str, issue: u64, login: Option<&str
     render(&Ticket {
         factory,
         issue,
-        assets: home.assets(),
         api: home.api(factory, issue),
         login,
-        signout: home.signout(),
         frame: None,
     })
 }
@@ -131,14 +108,11 @@ pub fn ticket_at(home: TicketHome, factory: &str, issue: u64, login: Option<&str
 /// and no foot, since the dock has its own, and no login, since the frame
 /// is signed in by the session the wizard's page at `parent` posts to it.
 pub fn ticket_frame(factory: &str, issue: u64, parent: &str) -> String {
-    let home = TicketHome::Chat;
     render(&Ticket {
         factory,
         issue,
-        assets: home.assets(),
-        api: home.api(factory, issue),
+        api: TicketHome::Chat.api(factory, issue),
         login: None,
-        signout: home.signout(),
         frame: Some(parent),
     })
 }
@@ -184,17 +158,16 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     web_kit::theme::font_file(path.strip_prefix("/fonts/")?)
 }
 
-/// The pages' import map ([`web_kit::modules`]), its paths under `base`:
-/// `""` on a site's root, `"/host"` on a factory's site.
-pub fn import_map(base: &str) -> String {
-    web_kit::modules::import_map(base, &crate::assets::IMPORTS)
+/// The pages' import map ([`web_kit::modules`]), its paths at the site's
+/// root.
+pub fn import_map() -> String {
+    web_kit::modules::import_map("", &crate::assets::IMPORTS)
 }
 
 /// `path` names a file by the hash of its bytes, on any site: its bytes
 /// never change, so a browser may keep it for good.
 pub fn hashed(path: &str) -> bool {
-    let own = path.strip_prefix("/host").unwrap_or(path);
-    crate::assets::FILES.iter().any(|a| a.path == own)
+    crate::assets::FILES.iter().any(|a| a.path == path)
 }
 
 /// The files the ticket page loads, the only ones a host site serves: the
@@ -221,24 +194,6 @@ pub fn ticket_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
         return None;
     }
     asset(path)
-}
-
-/// The ticket page's files as a factory site serves them, under `/host/`:
-/// the same as the chat site's, and only those the page loads. The theme
-/// names its fonts by absolute path, so here it names them under `/host/`,
-/// where the workshop answers, rather than the factory's own `/fonts/`.
-pub fn host_asset(path: &str) -> Option<(&'static str, Bytes)> {
-    static THEME: std::sync::LazyLock<String> =
-        std::sync::LazyLock::new(|| web_kit::theme::theme_at("/host/fonts/"));
-    let own = path.strip_prefix("/host")?;
-    if own == crate::assets::THEME_BEESKNEES26_CSS {
-        return Some(("text/css; charset=utf-8", Bytes::from(THEME.as_str())));
-    }
-    let shown = TICKET_ASSETS.contains(&own) || own.starts_with("/fonts/");
-    if !shown {
-        return None;
-    }
-    asset(own).map(|(kind, bytes)| (kind, Bytes::from_static(bytes)))
 }
 
 /// `s` as HTML text, safe in an element and in a quoted attribute.

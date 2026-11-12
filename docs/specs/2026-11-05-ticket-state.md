@@ -220,9 +220,10 @@ person takes it off.
 
 ## The ticket page
 
-Its home is the factory's own site, `<factory>.<suffix>/host/ticket/<n>`
-(spec `2026-11-08-host-bridge.md`), where industry's pages and, under the
-host bridge, the factory's dashboard link a ticket. The chat site keeps it at
+Its home is the factory's host site, `<factory><host_label>.<suffix>/ticket/<n>`
+(spec `2026-11-08-host-bridge.md`, "The host site"). Industry's pages and,
+under the host bridge, the factory's dashboard link a ticket at
+`<factory>.<suffix>/host/ticket/<n>`, which sends it on there. The chat site keeps it at
 `/<factory>/ticket/<n>` for the wizard's frame.
 
 Mocked up in `docs/specs/2026-11-05-ticket-state/ticket-page.html`, in
@@ -467,6 +468,31 @@ GitHub too:
 Industry writes these as the App, like `tehas:next`. A field a person changes
 on GitHub is read back like a label: their change stands. None of them
 carries order to the factory: that is `tehas:next` alone.
+
+### What holds a ticket on its blockers
+
+The factory holds an issue, and stays the authority on it, while either is
+true (its dispatcher's `blocked_ok` and `links_ok`, in tehas v0.25.1 and
+later):
+
+- it carries `tehas:blocked` and the counted marker names an open issue, or
+  that marker is missing or does not read;
+- a "blocked by" link points at an open issue, in any repository, whatever
+  its labels. A link a person set by hand holds the same as one the App
+  wrote, and so does a link the App wrote that the marker no longer names.
+
+Industry reads both forms in one module, `queue::blocked`, only so it never
+ranks, orders or offers Start for an issue the factory would hold. A link to
+an open issue of the same repository is a wait on that issue. A link to
+another repository, or a list of links that cannot be read whole (more than
+the 50 read, or a node without its state), holds the ticket with no blocker
+named, never lets it through (AGENTS.md rule 2). So does a `tehas:blocked`
+whose counted marker is missing or does not read. On the ticket page and in
+its history such a ticket reads "Blocked on a ticket not named here", and
+"Start", "Retry", "Plan" and "Refine" are greyed out as they are for a wait.
+The millwright's epic chain reads the links the same way. Nothing is asked of
+the factory: a factory run on its own keeps both holds (owner, 2026-11-12,
+#1001).
 
 ## Milestones
 

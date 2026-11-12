@@ -9,6 +9,7 @@ members = [
     "crates/engineer",
     "crates/factory-api",
     "crates/fleet",
+    "crates/gate-client",
     "crates/gateway",
     "crates/github-app",
     "crates/github-client",

@@ -1,14 +1,14 @@
 ---
 name: millwright-triage
-description: Use on a schedule (daily) or when the owner asks, to review the industry's private backlog of findings - the millwright's own and the factory's improvement proposals - and plan what becomes of each - closed as fixed or moot, merged into a duplicate, built by the factory, built by hand, or handed to another component's team. Ends in one plan table for the owner, then carries out only the rows the owner approves. Needs the millwright skill's settings and scripts.
+description: Use on a schedule (daily) or when the owner asks, to review the industry's private backlog of findings - the millwright's own and industry's cycle findings - and plan what becomes of each - closed as fixed or moot, merged into a duplicate, built by the factory, built by hand, or handed to another component's team. Ends in one plan table for the owner, then carries out only the rows the owner approves. Needs the millwright skill's settings and scripts.
 ---
 
 # Millwright: triage the backlog
 
 The private backlog (`MW_BACKLOG`) holds the tickets machines file: the
 millwright's findings (`file-issue new`, labelled `from:millwright` and
-`untriaged`) and, where the adapter says so, the factory's own improvement
-loop. New work and requests from people do not go there: they are filed in
+`untriaged`) and, where the adapter says so, industry's cycle findings
+(`tehas:improvement`, filed by the engineer). New work and requests from people do not go there: they are filed in
 the component's own repository, where the owner reads them, and the passes
 shape them (`../millwright-shape/SKILL.md`). Nothing in the backlog is built
 until it is triaged.
@@ -247,6 +247,6 @@ described.
 ## Learning
 
 A verdict the owner changed is a lesson about triage: record it
-(`mw-mem lesson add`). Items from the improvement loop that name files that
+(`mw-mem lesson add`). Cycle findings that name files that
 do not exist, or repeat what the passes already learned, are a finding about
-the loop: file it with `file-issue`.
+the engineer's cycle findings: file it with `file-issue`.

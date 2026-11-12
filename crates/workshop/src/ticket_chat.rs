@@ -2,10 +2,11 @@
 //! ticket page"): one person's chat about one ticket, the ticket's logbook,
 //! and what may be pressed on it.
 //!
-//! Its home is the factory's own site, `<factory>.<suffix>/host/ticket/<n>`
+//! Its home is the factory's host site, `<factory><host_label>.<suffix>/ticket/<n>`
 //! (spec `docs/specs/2026-11-08-host-bridge.md`), where every link to a
-//! ticket leads; the chat site keeps it at `/<factory>/ticket/<n>`, which
-//! the wizard's frame shows.
+//! ticket leads, through `/host/ticket/<n>` on the factory's own site; the
+//! chat site keeps it at `/<factory>/ticket/<n>`, which the wizard's frame
+//! shows.
 //!
 //! What the page shows is worked out here from what was read, with no
 //! network, clock or store (AGENTS.md rule 4): the issue as GitHub gave it,
@@ -141,9 +142,16 @@ pub fn waits_of(view: &View, n: u64) -> Vec<u64> {
     on
 }
 
-/// The ticket's state as the page shows it, from the issue as read and
-/// what it waits on. A factory kept by labels has no holds.
-pub fn state(issue: &Value, managed: bool, waits: &[u64]) -> Ticket {
+/// Whether the factory holds `n` on a blocker the queue cannot name: a
+/// link to another repository, or a marker or link list that does not read.
+pub fn unnamed_of(view: &View, n: u64) -> bool {
+    matches!(view.state(n), Some(State::Unnamed(_) | State::Unreadable))
+}
+
+/// The ticket's state as the page shows it, from the issue as read, what it
+/// waits on, and whether it is held on a blocker nobody can name
+/// ([`unnamed_of`]). A factory kept by labels has no holds.
+pub fn state(issue: &Value, managed: bool, waits: &[u64], unnamed: bool) -> Ticket {
     if issue["state"].as_str().is_some_and(|s| s != "OPEN") {
         return Ticket::Done;
     }
@@ -153,7 +161,7 @@ pub fn state(issue: &Value, managed: bool, waits: &[u64]) -> Ticket {
     } else {
         None
     };
-    ticket::read(&labels, waits, hold.as_ref())
+    ticket::read(&labels, waits, unnamed, hold.as_ref())
 }
 
 fn nodes(v: &Value) -> impl Iterator<Item = &Value> {
@@ -527,7 +535,7 @@ fn tone(now: &Ticket) -> &'static str {
     match now {
         Ticket::Running | Ticket::Planning | Ticket::Refreshing => "run",
         Ticket::Question | Ticket::NeedsPerson => "ask",
-        Ticket::Held(_) | Ticket::Waits(_) | Ticket::InReview => "wait",
+        Ticket::Held(_) | Ticket::Waits(_) | Ticket::Blocked | Ticket::InReview => "wait",
         Ticket::Queued => "go",
         Ticket::Done | Ticket::NotReady => "idle",
     }

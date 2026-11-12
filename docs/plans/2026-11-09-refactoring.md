@@ -427,13 +427,16 @@ Order matters: build or port in industry first, then delete in tehas.
 - X-1 grant, feed, retries (pair 2 of the 2026-11-04 plan).
 - X-2 WIP and X-4 refresh scheduling (pair 3): industry needs its `wip`
   allowance and a refresh scheduler first.
-- X-5 queue order, X-6 blocked-by, X-8 overlap hold, X-9 epics.
+- X-5 queue order, X-8 overlap hold, X-9 epics. X-6 blocked-by stays in
+  tehas.
 - X-7 ticket lists in status.json and the three dashboard boards. Removing
   fields from status.json breaks the "added, never removed" rule of
   `"api": 1`, so this item is `"api": 2` or the fields stay and are
   emptied. See decision 5.
 - X-10: delete industry's takeover once the supported version has `finish`.
-- X-17 disk cleanup.
+- X-17 disk cleanup. #957 shipped the clean step (`tehasbot clean`). The
+  read goes through `tehas disk --cycles` where `cycle-writes` is listed;
+  the Docker read stays for v0.25.1 to v0.27.x until #1010.
 - X-18 and X-19: delete the copy that decision 8 does not keep (spend
   table, work orders or achievements).
 - X-11: move what decision 6 names as flow to industry, then delete it in
@@ -485,7 +488,7 @@ code (part 7), so each job has one owner and the other side calls it.
 | X-3 | PR title prefix | tehas `src/pr_title.rs` (833) writes today; industry `queue/src/pull.rs`, `millwright/src/pulls.rs` stand down when the factory has `pr-title` | industry | pr_title.rs, its two call sites, feature `pr-title`, industry's stand-down branch. Port `fine_to_merge` first |
 | X-4 | Refresh scheduling and conflict takeover | tehas `dispatch/src/refresh.rs` (524), `decide/retry.rs`, the refresh lane, `tehas-refresh.timer`; industry `millwright/src/stale.rs`, no scheduler | industry schedules, tehas runs a refresh when told | The tehas scheduler, timer and service; `TEHAS_REFRESH_CONFLICTS`, `_EVERY`, `_SLOTS`, `_MAX`; feature `refresh-conflicts`; label `tehas:refreshing` if nothing else needs it |
 | X-5 | Queue order | tehas `order_by_labels`, `order_by_field`, `candidates`; industry `queue/src/pick.rs`, `order.rs`, writes `tehas:next` and the Priority field | industry | In tehas all but one signal from the host: `TEHAS_PRIORITY_FIELD` ordering, `TEHAS_LOW_GATE`, `tehas:urgent` handling. Confirm the one signal against the 2026-11-04 plan |
-| X-6 | Blocked-by parsing | Two parsers of the same marker: tehas `decide.rs` (`blockers`, `named_blockers`, `blocked_ok`, `links_ok`, `label_alone`); industry `workshop/src/github.rs` 203-316, `queue/src/fields.rs` | industry | The tehas parser and checks |
+| X-6 | Blocked-by parsing | Two parsers of the same marker: tehas `decide.rs` (`blockers`, `named_blockers`, `blocked_ok`, `links_ok`, `label_alone`); industry `workshop/src/github.rs` 203-316, `queue/src/fields.rs` | tehas holds on blockers; industry mirrors the hold, the marker and the links, for its view and fields (owner, 2026-11-12, #1001) | Nothing in tehas: a factory run on its own must still hold an issue until its blockers close |
 | X-7 | Ticket state from labels, ticket lists | tehas `src/queue.rs` (1543) writes lists to status.json, drawn as boards on three pages (`dashboard-view.js`, `business-view.js`, `game-view.js`); industry derives and draws the same in workshop | industry | The tehas lists and the three board sections with their filter and search code. tehas keeps stage counts, running cycles and the console |
 | X-8 | Overlap hold | Two grammars: tehas `core/src/overlap.rs`, `overlap_ok`, `TEHAS_OVERLAP_HOLD`; industry `millwright/src/overlap.rs` | industry | The tehas module, check and setting |
 | X-9 | Epics | tehas `epic_ok`, `decide/epic.rs`, `src/epics.rs` (401), `host/fun/epics-view.js` (140) and two page sections; industry `workshop/src/github.rs`, `queue/src/order.rs`, milestones | industry | All of the tehas side. Check first what `tehasbot health` takes from epics.rs |
@@ -501,7 +504,7 @@ code (part 7), so each job has one owner and the other side calls it.
 | X-14 | Release ordering, newest release | tehas `src/update/release.rs`, `src/platform.rs`; industry `lifecycle.rs` `newest_release`, `newer`, `tick.rs` `off_tag`, and a hand-copied release key (create.rs:909) | tehas verifies and orders, industry decides when | Industry's `newer` and `newest_release` (read `versions.platform.latest`). The key comes through the pull step. tehas stops saying "run tehas update" when a host runs updates |
 | X-15 | Host messages on the dashboard | Two channels. Alerts file: industry writes `state/industry/alerts.json`, tehas health reads it, versions.js draws it. Bridge `notices`: tehas draws them, industry never sends any | One host-message verb in tehas (name to choose; `notice` is already the preview notice module). It works with the workshop down and reaches health and MCP, which the bridge cannot | The alerts file writer and reader, `industry-alerts.schema.json`, the versions.js banner, bridge `notices` and its drawing code, the `TEHAS_INDUSTRY_VERSION` switch |
 | X-16 | Dashboard link to the ticket page | `tehas panel set` from industry and bridge `menu`, both live with the same id | decision 7 | The other one |
-| X-17 | Disk cleanup inside a factory | tehas `src/clean.rs`, the clean timer, the cycle's disk stop; industry `industry/src/disk.rs` prunes build cache and images by direct docker calls (1077-1140) | tehas cleans, industry decides when and guards the pool | Industry's prune and image rule. Needs `tehas clean --closed`. Settle which of the two stops (tehas cycle stop, industry freeze) acts on low disk |
+| X-17 | Disk cleanup inside a factory | tehas `src/clean.rs`, the clean timer, the cycle's disk stop; industry `industry/src/disk.rs` prunes build cache and images by direct docker calls (1077-1140) | tehas cleans, industry decides when and guards the pool | Industry's prune and image rule: gone in #957, which runs `tehasbot clean`. The read of what each cycle writes uses `tehas disk --cycles` (tehas v0.28.0, `cycle-writes`); the Docker read stays as a double path until `LOWEST` reaches v0.28.0 (#1010). `industry factory disk` still sends its probe until tehas#1924. Settle which of the two stops (tehas cycle stop, industry freeze) acts on low disk |
 | X-18 | Token spend shown to people | Workshop usage page, and the same table drawn on the dashboard through bridge `tokens` (tehas #1797) | decision 8 | The other one |
 | X-19 | Work orders and achievements | tehas `host/fun/work-orders.js`, `analytics/src/orders.rs`; industry `workshop/src/achievements.rs`, `achievements_panel.rs` | decision 8 | The other one |
 | X-20 | Hand copies | Status, bridge, panel, history and freeze samples; theme.css, fonts, favicon, part of chat.css; `STAGES` in `concierge/tests/reach.rs`; edge-router names; image name constants. The bridge sample copy is already stale | tehas | Every copy; the phase 1 pull step replaces them |
@@ -539,11 +542,11 @@ systemd units, the MCP proxy.
 ### What a standalone factory keeps
 
 Standalone tehas is supported and tested (install, update and release
-tests; health without a host). After phase 3 it has: the lowest-numbered
-ready issue first, its slots, `limit`, pause, drain, finish, and its own
-cleanup and update. It no longer has feed, the awaiting cap, refresh
-scheduling, title prefixes, blocked-by, the overlap hold, epics or the
-ticket boards. That follows the 2026-11-04 rule, and it changes what the
+tests; health without a host). After phase 3 it has: blocked (it holds an
+issue until its blockers close), the lowest-numbered ready issue first, its
+slots, `limit`, pause, drain, finish, and its own cleanup and update. It no
+longer has feed, the awaiting cap, refresh scheduling, title prefixes, the
+overlap hold, epics or the ticket boards. That follows the 2026-11-04 rule, and it changes what the
 public project offers. See decision 4.
 
 ### Accepted duplicates
@@ -553,6 +556,11 @@ and stay: GitHub App token signing, the test helper for writing an
 executable, time-ago formatting, per-run token counts in tehas beside
 per-request records in the gateway (different facts), and model failover
 in tehas for standalone use (industry strips it from hosted factories).
+
+Blocked-by holds, the marker and native links: tehas `decide.rs` holds;
+industry's `queue::blocked` mirrors it for the ranking, the start order, the
+ticket page and its history, the fields and the millwright's epic chain. Kept because a factory run on its own must still
+hold (owner, 2026-11-12, #1001).
 
 ## 7. Where contracts live
 
