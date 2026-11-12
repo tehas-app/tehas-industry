@@ -1205,3 +1205,20 @@ async fn the_epics_come_from_the_sync_s_read_until_a_write() {
     s.gh.open_epics(repo).await.unwrap();
     assert_eq!(github.graphql().len(), 2);
 }
+
+/// The milestones' background pass takes the epics from the sync's recent
+/// read, and a person's press reads them from GitHub again: an edit made in
+/// GitHub's own pages does not show in what this App counts as its writes.
+#[tokio::test]
+async fn a_press_reads_the_epics_fresh_after_a_recent_sync() {
+    use workshop::milestones::Forge;
+    let s = setup_queue(Tickets::Labels, None);
+    let github = s.github.as_ref().unwrap();
+    let repo = "acme/acme-web";
+    s.gh.issues(repo).await.unwrap();
+    assert_eq!(github.graphql().len(), 1);
+    s.gh.recent_epics(repo).await.unwrap();
+    assert_eq!(github.graphql().len(), 1, "the pass takes the sync's read");
+    s.gh.epics(repo).await.unwrap();
+    assert_eq!(github.graphql().len(), 2, "the press reads again");
+}
