@@ -14,6 +14,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+pub mod types;
+pub mod web;
+
 use minisign_verify::{PublicKey, Signature};
 use sha2::{Digest, Sha256};
 
@@ -30,12 +33,15 @@ pub const MANIFEST: &str = "MANIFEST";
 pub const KEY: &str = "host/release/minisign.pub";
 
 /// The files taken from the release tarball by exact path. The fonts are
-/// taken by pattern, see [`from_release`].
-pub const RELEASE_FILES: [&str; 6] = [
+/// taken by pattern, see [`from_release`]. `business.css` is the factory
+/// dashboard's base, top bar, panel and foot, which the workshop's pages
+/// wear under their own rules.
+pub const RELEASE_FILES: [&str; 7] = [
     "host/labels.tsv",
     "host/versions.env",
     KEY,
     "host/fun/theme-beesknees26.css",
+    "host/fun/business.css",
     "host/fun/favicon.svg",
     "host/fun/IBMPlex-OFL.txt",
 ];

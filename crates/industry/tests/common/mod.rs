@@ -118,8 +118,14 @@ impl Prompt for Script {
 /// The installation token [`GitHub`] mints.
 pub const MINTED: &str = "ghs_minted_by_the_fake";
 
-/// A fake GitHub: it mints [`MINTED`] for any installation, and answers
-/// `METHOD path` what a test sets; anything else is 404.
+/// The installation of the app the fake GitHub gives on any owner but
+/// `nobody`.
+pub const INSTALLATION: u64 = 174742089;
+
+/// A fake GitHub: it mints [`MINTED`] for any installation, gives the app's
+/// installation [`INSTALLATION`] on any owner but `nobody` and its login
+/// `acme-industry[bot]`, and answers `METHOD path` what a test sets; anything
+/// else is 404.
 #[derive(Clone)]
 pub struct GitHub {
     fake: fake_http::Fake,
@@ -143,6 +149,18 @@ impl Default for GitHub {
                     201,
                     format!(r#"{{"token":"{MINTED}","expires_at":"2099-01-01T00:00:00Z"}}"#),
                 );
+            }
+            if s.method == "GET"
+                && s.path.starts_with("/repos/")
+                && s.path.ends_with("/installation")
+            {
+                if s.path.starts_with("/repos/nobody/") {
+                    return fake_http::Answer::new(404, r#"{"message":"Not Found"}"#);
+                }
+                return fake_http::Answer::new(200, format!(r#"{{"id":{INSTALLATION}}}"#));
+            }
+            if s.method == "GET" && s.path == "/app" {
+                return fake_http::Answer::new(200, r#"{"slug":"acme-industry","id":5452597}"#);
             }
             fake_http::Answer::new(404, "")
         });

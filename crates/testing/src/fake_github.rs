@@ -1,8 +1,9 @@
 //! A fake GitHub API on 127.0.0.1: the installation token, the sign-in, the
 //! GraphQL issues query and the GraphQL closed issues query, the REST list of
 //! `tehas:next` and the label writes, which it records in the order they came,
-//! a release's git writes, and the issues a person files and changes with
-//! their own token. It is the one fake GitHub of the workspace's tests.
+//! a release's git writes, a pull request with its files and review comments,
+//! and the issues a person files and changes with their own token. It is the
+//! one fake GitHub of the workspace's tests.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -71,6 +72,12 @@ pub struct Script {
     /// The closed pull requests the REST list gives, in the order given, 100
     /// to a page.
     pub pulls: Vec<Value>,
+    /// What `GET .../pulls/<number>` answers for any number. Null: 404.
+    pub pull: Value,
+    /// The files of that pull request, all on the first page.
+    pub pull_files: Vec<Value>,
+    /// Its review comments, all on the first page.
+    pub review_comments: Vec<Value>,
 }
 
 impl Default for Script {
@@ -91,6 +98,9 @@ impl Default for Script {
             fields: Vec::new(),
             refuse_mutation: None,
             pulls: Vec::new(),
+            pull: Value::Null,
+            pull_files: Vec::new(),
+            review_comments: Vec::new(),
         }
     }
 }
@@ -143,7 +153,10 @@ impl Default for Tracker {
 #[derive(Default)]
 pub struct Record {
     pub mints: u32,
-    /// Label writes, as ("add" | "remove", issue).
+    /// The body of each mint (`null` for an unscoped one) and the
+    /// installation it was asked for.
+    pub mint_bodies: Vec<(u64, Value)>,
+    /// Label writes, as ("add" | "remove" for `tehas:next`, "epic", issue).
     pub writes: Vec<(String, u64)>,
     /// Every request's method and path, query included.
     pub requests: Vec<String>,
@@ -353,11 +366,50 @@ fn respond(
                 json!({"message": "A JSON web token could not be decoded"}),
             );
         }
-        record.lock().unwrap().mints += 1;
+        // A repository named `uninstalled` is one the app is not installed on.
+        if body["repositories"]
+            .as_array()
+            .is_some_and(|r| r.contains(&json!("uninstalled")))
+        {
+            return reply(422, json!({"message": "repositories not accessible"}));
+        }
+        let installation = path
+            .trim_start_matches("/app/installations/")
+            .trim_end_matches("/access_tokens")
+            .parse()
+            .unwrap_or_default();
+        let mut rec = record.lock().unwrap();
+        rec.mints += 1;
+        rec.mint_bodies.push((installation, body.clone()));
+        drop(rec);
         return reply(
             201,
             json!({"token": TOKEN, "expires_at": script.expires_at}),
         );
+    }
+    // The installation of the app on a repository's owner (77; 88 for
+    // `other-owner`; none for `nobody`), and who the app is.
+    if method == Method::GET && path.starts_with("/repos/") && path.ends_with("/installation") {
+        if !auth.starts_with("Bearer eyJ") {
+            return reply(
+                401,
+                json!({"message": "A JSON web token could not be decoded"}),
+            );
+        }
+        return match path.split('/').nth(2) {
+            Some("nobody") => reply(404, json!({"message": "Not Found"})),
+            Some("other-owner") => reply(200, json!({"id": 88})),
+            _ => reply(200, json!({"id": 77})),
+        };
+    }
+    if method == Method::GET && path == "/app" {
+        if !auth.starts_with("Bearer eyJ") {
+            return reply(
+                401,
+                json!({"message": "A JSON web token could not be decoded"}),
+            );
+        }
+        return reply(200, json!({"slug": "acme-industry", "id": 12345}));
     }
     // The sign-in's web flow, which github.com answers, and who signed in.
     if method == Method::POST && path == "/login/oauth/access_token" {
@@ -394,7 +446,7 @@ fn respond(
         // each asks for a field no other query of workshop's names.
         let query = body["query"].as_str().unwrap_or("");
         if query.trim_start().starts_with("mutation") {
-            let field = ["updateIssueIssueType", "setIssueFieldValue", "addBlockedBy"]
+            let field = ["updateIssueIssueType", "addBlockedBy"]
                 .into_iter()
                 .find(|f| query.contains(f))
                 .unwrap_or("unknown");
@@ -415,7 +467,7 @@ fn respond(
         if query.contains("issueTypes(") {
             return reply(200, json!({"data": script.options}));
         }
-        if query.contains("issueFieldValues(") {
+        if query.contains("blockedBy(") {
             let page = match body["variables"]["after"].as_str() {
                 None => 0,
                 Some(c) => c.trim_start_matches('f').parse::<usize>().unwrap_or(99),
@@ -465,6 +517,29 @@ fn respond(
             .collect();
         return reply(200, Value::Array(items));
     }
+    if method == Method::GET
+        && let Some((n, more)) = rest
+            .strip_prefix("pulls/")
+            .map(|r| r.split_once(['/', '?']).unwrap_or((r, "")))
+        && n.parse::<u64>().is_ok()
+    {
+        if script.pull.is_null() {
+            return reply(404, json!({"message": "Not Found"}));
+        }
+        let first = !rest.contains("page=") || rest.contains("&page=1");
+        let page = |items: &Vec<Value>| {
+            reply(
+                200,
+                Value::Array(if first { items.clone() } else { Vec::new() }),
+            )
+        };
+        return match more.split('?').next().unwrap_or("") {
+            "" => reply(200, script.pull.clone()),
+            "files" => page(&script.pull_files),
+            "comments" => page(&script.review_comments),
+            _ => reply(404, json!({"message": "Not Found"})),
+        };
+    }
     if method == Method::GET && rest.starts_with("issues?") {
         if !rest.contains("labels=tehas%3Anext") || !rest.contains("state=open") {
             return reply(400, json!({"message": "unexpected list"}));
@@ -494,11 +569,16 @@ fn respond(
         .and_then(|n| n.parse::<u64>().ok())
         && method == Method::POST
     {
-        if *body != json!({"labels": ["tehas:next"]}) {
+        // `tehas:next` is recorded as "add", an `epic` label as "epic".
+        let kind = if *body == json!({"labels": ["tehas:next"]}) {
+            "add"
+        } else if *body == json!({"labels": ["epic"]}) {
+            "epic"
+        } else {
             return reply(422, json!({"message": "unexpected labels"}));
-        }
-        record.lock().unwrap().writes.push(("add".into(), n));
-        return reply(200, json!([{"name": "tehas:next"}]));
+        };
+        record.lock().unwrap().writes.push((kind.into(), n));
+        return reply(200, body["labels"].clone());
     }
     if let Some(n) = rest
         .strip_prefix("issues/")

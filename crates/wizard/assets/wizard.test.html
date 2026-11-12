@@ -4,21 +4,24 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Wizard page test</title>
+<link rel="stylesheet" href="../../../vendor/tehas/host/fun/theme-beesknees26.css">
+<link rel="stylesheet" href="../../workshop/assets/theme-industry.css">
 <link rel="stylesheet" href="wizard.css">
 <!--
   The wizard's page in a browser, against a stand-in for its API. It is not
   served. It reads wizard.html next to it, so open it with file access:
 
     chrome --headless --allow-file-access-from-files --window-size=420,720 \
-      --virtual-time-budget=5000 --dump-dom "file://.../wizard.test.html?state=talking&theme=dark"
+      --virtual-time-budget=5000 --dump-dom "file://.../wizard.test.html?state=talking"
 
   ?state= is one of: signin, opening, drafts, discard-all, talking, choices,
-  chip-press, issue, close, review, filed, handoff, cannot, busy, behind. ?theme= is light or dark. The page drives the
+  chip-press, issue, close, review, filed, handoff, cannot, busy, behind. The page drives the
   wizard to that state, checks it, and checks the layout: the dock fills
   the width and nothing reaches past it, so there is no sideways scroll.
   The verdict is in #result: "PASS <state>" or "FAIL <state>: <reasons>".
   "handoff" frames a ticket page of this page's own origin, so serve the
-  folder over http for it (python3 -m http.server).
+  folder over http for it (python3 -m http.server). tests/browser.rs runs
+  every state in the gate.
 -->
 </head>
 <body>
@@ -28,7 +31,6 @@
 "use strict";
 const params = new URLSearchParams(location.search);
 const state = params.get("state") || "signin";
-document.documentElement.dataset.theme = params.get("theme") === "dark" ? "dark" : "light";
 
 const LANDING = "http://landing.test";
 const NOW = Math.floor(Date.now() / 1000);
@@ -145,8 +147,11 @@ window.open = function (url) {
 
 const tick = (ms) => new Promise((r) => setTimeout(r, ms || 20));
 
+// Polls a few seconds at most: what the page draws after a fetch comes on
+// its own time, which a slow runner stretches. Only a failing check waits
+// out the bound.
 async function until(what, find) {
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 250; i++) {
     const got = find();
     if (got) return got;
     await tick();
@@ -367,15 +372,14 @@ async function run() {
   main.dataset.tickets = state === "handoff" ? location.origin : "";
   main.dataset.issue = "http://acme.test/host/ticket/{n}";
   document.body.prepend(main);
-  // The stream reader is the workshop's, which the ticket page shares.
-  for (const src of ["../../workshop/assets/kit.js", "../../workshop/assets/stream.js", "wizard.js"]) {
-    const script = document.createElement("script");
-    script.src = src;
-    await new Promise((ok) => {
-      script.onload = ok;
-      document.body.append(script);
-    });
-  }
+  // The page's script imports the workshop's kit and stream reader itself.
+  const script = document.createElement("script");
+  script.type = "module";
+  script.src = "wizard.js";
+  await new Promise((ok) => {
+    script.onload = ok;
+    document.body.append(script);
+  });
   if (!drive[state]) problems.push("no such state");
   else await drive[state]();
   await tick(50);

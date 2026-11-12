@@ -10,6 +10,7 @@ use super::answers;
 use super::bootstrap;
 use super::check;
 use super::creds;
+use super::github_setup::{self, RealClock};
 use super::init::{self, Outcome, Stop};
 use super::layout::{Layout, USER};
 use super::preflight;
@@ -27,6 +28,8 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
        industry secrets set NAME [--factory PROJECT]   (the value on stdin)
        industry secrets list [--factory PROJECT]
        industry developer key NAME
+       industry github setup [--existing --app-id N --app-key-file P] [--owner O] [--name N]
+       industry github check
        industry settings check --repo DIR
        industry version
        industry fleet unlock [--force] INDUSTRY | status INDUSTRY
@@ -51,6 +54,13 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   not touched: concierge create after it gives the
                   concierge the new ones
   secrets         set one secret, or list the names of a layer
+  github setup    make the industry's one GitHub App from a manifest (one
+                  link to open, one code to paste back), or take one with
+                  --existing; its key, client ID and secret go into
+                  industry.env. Prints the [github] lines for industry.toml.
+                  On a host that has its app it only checks
+  github check    the app's login and permissions, one token made, and
+                  whether it reaches every repository the settings name
   developer key   a new gateway key for a [[developer]] of the settings,
                   printed once on stdout; the old one stops working
   settings check  load the settings as the loop would, and say what is wrong;
@@ -68,7 +78,12 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
   the shared secrets";
 
 fn say(line: &str) {
-    eprintln!("industry: {line}");
+    // The GitHub wizard's link is pasted into a browser whole: no prefix.
+    if line.starts_with("data:text/html;base64,") {
+        eprintln!("{line}");
+    } else {
+        eprintln!("industry: {line}");
+    }
 }
 
 /// Whether `/proc/self/status` says the process is root.
@@ -282,6 +297,9 @@ fn waiting(needs: &Needs) {
             "waiting for {name}: printf '%s' \"$VALUE\" | sudo industry secrets set {name}"
         ));
     }
+    if needs.github {
+        say("waiting for the industry's GitHub App: sudo industry github setup");
+    }
     if !needs.nothing() {
         say("then run sudo industry init again");
     }
@@ -470,6 +488,103 @@ fn secrets(args: &[String]) -> Option<ExitCode> {
             }
         },
         _ => None,
+    }
+}
+
+/// `industry github setup …` and `industry github check`.
+fn github(args: &[String]) -> Option<ExitCode> {
+    let (sub, rest) = args.split_first()?;
+    let mut o = github_setup::Options::default();
+    let (mut existing, mut id, mut key) = (false, None, None);
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            _ if sub != "setup" => return None,
+            "--existing" => existing = true,
+            "--app-id" => id = Some(it.next()?.parse::<u64>().ok()?),
+            "--app-key-file" => key = Some(PathBuf::from(it.next()?)),
+            "--owner" => o.owner = Some(it.next()?.clone()),
+            "--name" => o.name = Some(it.next()?.clone()),
+            _ => return None,
+        }
+    }
+    match (existing, id, key) {
+        (true, Some(id), Some(key)) => o.existing = Some((id, key)),
+        (false, None, None) => {}
+        _ => return None,
+    }
+    if sub != "setup" && sub != "check" {
+        return None;
+    }
+    if let Err(c) = root() {
+        return Some(c);
+    }
+    let (l, r) = (Layout::system(), System);
+    let a = match answers::load(&l) {
+        Ok(Some(a)) => a,
+        Ok(None) => {
+            say("init has not run on this host");
+            return code(78);
+        }
+        Err(e) => {
+            say(&e);
+            return code(78);
+        }
+    };
+    let dir = settings_phase::settings_dir(&l, &a);
+    let s = match settings_phase::load(&dir) {
+        Ok(s) => s,
+        Err(e) => {
+            e.lines().for_each(say);
+            return code(78);
+        }
+    };
+    let secrets = match creds::read(&r, &l, &creds::layer(None)) {
+        Ok(t) => t,
+        Err(e) => {
+            say(&e);
+            return code(1);
+        }
+    };
+    settings::obsolete(&s, &secrets).iter().for_each(|w| say(w));
+    let refused = settings::refused_secrets(&secrets);
+    if !refused.is_empty() {
+        refused.iter().for_each(|e| say(e));
+        return code(78);
+    }
+    if sub == "check" {
+        return match github_setup::check(&r, &s, &dir, &a.settings_url, &secrets) {
+            Ok(report) => {
+                report.lines.iter().for_each(|l| say(l));
+                code(if report.ok() { 0 } else { 1 })
+            }
+            Err(e) => {
+                say(&e);
+                code(78)
+            }
+        };
+    }
+    let done = github_setup::setup(
+        &r,
+        &l,
+        &s,
+        &dir,
+        &a.settings_url,
+        &o,
+        &mut Terminal,
+        &mut RealClock,
+        &mut say,
+    );
+    match done {
+        Ok(_) => code(0),
+        Err(github_setup::Stop::NoOne(e)) => {
+            say(&e);
+            code(78)
+        }
+        Err(github_setup::Stop::Failed(e)) => {
+            e.lines().for_each(say);
+            code(1)
+        }
     }
 }
 
@@ -673,9 +788,7 @@ fn fleet_command(rest: &[String]) -> ExitCode {
             return ExitCode::from(fleet::unlock::USAGE);
         }
     };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    let now = web_kit::now();
     match fleet::unlock::host(&fleet::layout::Layout::system(), &form, now) {
         Ok((lines, code)) => {
             lines.iter().for_each(|l| println!("{l}"));
@@ -703,6 +816,7 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         }
         "secrets" => secrets(rest),
         "developer" => developer(rest),
+        "github" => github(rest),
         "settings" if rest.first().map(String::as_str) == Some("check") => {
             check_settings(&rest[1..])
         }

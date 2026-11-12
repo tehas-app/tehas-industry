@@ -1,6 +1,6 @@
 //! The answers of a factory's read-only MCP server (tehas
 //! `host/docs/mcp-server.md`, "Tools"), as industry reads them:
-//! `factory_status`, `factory_issues` for one stage, `factory_sessions` and
+//! `factory_status`, `factory_sessions` and
 //! `factory_events`, and the health page the server serves beside them
 //! (`GET /health`).
 //!
@@ -180,34 +180,6 @@ fn building<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
 
 fn waiting<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
     count_of(d, "demand.waiting")
-}
-
-/// `factory_issues` for the stage `stopped`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-pub struct Stopped {
-    /// An issue without a number is left out.
-    #[serde(default, deserialize_with = "readable_items")]
-    pub stopped: Vec<StageIssue>,
-}
-
-impl Stopped {
-    pub fn read(answer: &Value) -> Result<Self, String> {
-        serde_json::from_value(answer.clone()).map_err(|e| format!("factory_issues: {e}"))
-    }
-
-    pub fn numbers(&self) -> Vec<u64> {
-        self.stopped.iter().map(|i| i.number).collect()
-    }
-}
-
-/// An issue of a `factory_issues` stage.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StageIssue {
-    pub number: u64,
-    /// RFC 3339, as the server gives it.
-    #[serde(default, deserialize_with = "readable")]
-    pub updated_at: Option<String>,
 }
 
 /// A page of `factory_sessions`, newest first.
@@ -537,53 +509,4 @@ pub fn overview(answer: &Value) -> Map<String, Value> {
         .into_iter()
         .filter_map(|k| answer.get(k).map(|v| (k.to_owned(), v.clone())))
         .collect()
-}
-
-/// `factory_issues`'s stages, in the order the dashboard reads them. Each is
-/// a list of rows but `planning`, which holds a list of numbers under
-/// `issues`.
-pub const STAGES: [&str; 6] = [
-    "queued",
-    "planning",
-    "running",
-    "awaiting",
-    "stopped",
-    "completed",
-];
-const PLANNING: &str = "planning";
-
-/// The stage of an issue listed under a key not in [`STAGES`]: a stage tehas
-/// added later. Not none, which says the dashboard lists it nowhere.
-pub const UNKNOWN_STAGE: &str = "unknown";
-
-fn in_rows(rows: &Value, number: u64) -> bool {
-    rows.as_array()
-        .into_iter()
-        .flatten()
-        .any(|row| row["number"].as_u64() == Some(number))
-}
-
-/// The stage a whole `factory_issues` answer lists `number` under, if any.
-/// Rows under a key that is not one of [`STAGES`] give [`UNKNOWN_STAGE`].
-pub fn stage_of(issues: &Value, number: u64) -> Option<&'static str> {
-    for stage in STAGES {
-        let found = if stage == PLANNING {
-            issues[PLANNING]["issues"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|n| n.as_u64() == Some(number))
-        } else {
-            in_rows(&issues[stage], number)
-        };
-        if found {
-            return Some(stage);
-        }
-    }
-    let elsewhere = issues
-        .as_object()
-        .into_iter()
-        .flatten()
-        .any(|(key, rows)| !STAGES.contains(&key.as_str()) && in_rows(rows, number));
-    elsewhere.then_some(UNKNOWN_STAGE)
 }

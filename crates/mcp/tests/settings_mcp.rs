@@ -9,6 +9,9 @@ use std::path::Path;
 use settings::{McpOptions, Settings, load};
 
 const INDUSTRY: &str = r#"
+[github]
+app_id = 123456
+
 [backend]
 kind = "incus"
 user = "tehas"

@@ -17,6 +17,9 @@ use testing::TestDir;
 const NOW: Seconds = 1_800_000_000;
 
 const INDUSTRY: &str = r#"
+[github]
+app_id = 123456
+
 [backend]
 kind = "incus"
 user = "tehas"
@@ -322,8 +325,12 @@ fn the_hosts_release_is_what_the_host_says_never_this_programs_version() {
     // a host that answers something else is never shown as this version.
     let own = format!("v{}", industry::host::release::version());
     assert_ne!(own, "v0.10.1");
-    let text = r.lines().join("\n");
-    assert!(!text.contains(&own), "{text}");
+    // Only the host lines: a factory's tehas tag may be the same number.
+    let lines = r.lines();
+    let text = lines.join("\n");
+    let hosts = lines.iter().filter(|l| l.trim_start().starts_with("host:"));
+    assert!(hosts.clone().count() > 0, "{text}");
+    assert!(hosts.into_iter().all(|l| !l.contains(&own)), "{text}");
     assert_eq!(industries(&r)[0].host.step(), Step::Unplanned);
 }
 

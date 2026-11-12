@@ -16,7 +16,7 @@ use industry::usage;
 use settings::{Backend, Settings};
 use web_kit::now;
 
-const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
+const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR] [--once]
        industry status --state DIR [--records FILE] [--engineer DIR] [--json | --line]
        industry factory create <project> --repo DIR --secrets DIR
        industry factory upgrade <project> --repo DIR --secrets DIR [--tag vX.Y.Z] [--no-drain]
@@ -160,15 +160,15 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
   disk guard      read the disk that holds the Incus storage pool ([disk]
                   pool, by incus storage get <pool> source and df of it),
                   each factory's share of it, and in each factory's machine,
-                  as its user, docker ps --size, docker stats and docker
-                  images. Then say which of the three steps (prune, hold,
+                  as its user, docker ps --size and docker stats. Then
+                  say which of the three steps (prune, hold,
                   pause) each line of [disk] calls for, with the last
                   finding's for the undo lines, and write the finding to
                   disk.json in --state. When the prune step is on, and at
-                  most once an hour, prune each factory's build cache and
-                  keep its two newest sandbox images, as its user, each
-                  action bounded at 1500 s inside its machine; a factory
-                  whose prune failed keeps its images. The hold is the
+                  most once an hour, run each factory's own cleaner,
+                  tehasbot clean, as its user, when its tehas api lists
+                  clean, each run bounded at 1500 s inside its machine.
+                  The hold is the
                   finding's hold step: while it is on or unknown the loop
                   gives every factory a limit of 0, and running cycles go
                   on. While the pause step is on, the cycle that writes
@@ -176,10 +176,10 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   with tehas freeze, as the factory's user, when its tehas
                   api lists freeze; once the step is off, what the guard
                   froze is thawed with tehas thaw. An unknown step keeps
-                  what is frozen. No cycle is stopped, no limit set here,
-                  no work directory removed. --once is the only mode.
+                  what is frozen. No cycle is stopped and no limit set
+                  here. --once is the only mode.
                   Malformed settings exit 78 before anything is read;
-                  anything that could not be read, or an action that
+                  anything that could not be read, or a clean that
                   failed, is said and exits 1; an unread step is unknown,
                   not off, and takes no action
   workshop create  make the workshop's container, `workshop`, or bring it
@@ -196,8 +196,6 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--once]
                   missing, or no industry-gate user with a shell and no
                   other group (run init) exit 78 before anything runs, a
                   missing program or skill exits 1. Safe to run again.
-                  With [workshop] url, ends by setting each factory's Tokens
-                  panel; a panel that fails is said and changes no exit.
                   A container made under the old name, foreman, is
                   renamed workshop first. foreman create is its old name
                   and does the same, for one release. A host still under
@@ -328,6 +326,10 @@ enum Args {
     Loop {
         repo: PathBuf,
         state: PathBuf,
+        /// Industry's secrets, for the App that reads the factories' pull
+        /// requests awaiting review. None: a factory with a `wip` starts
+        /// nothing new.
+        secrets: Option<PathBuf>,
         once: bool,
     },
     Status {
@@ -604,7 +606,7 @@ fn args() -> Option<Args> {
             "--repo" => repo = Some(PathBuf::from(it.next()?)),
             "--state" if op.is_none() => state = Some(PathBuf::from(it.next()?)),
             "--once" if op.is_none() => once = true,
-            "--secrets" if matches!(op, Some(Op::Create | Op::Upgrade | Op::Archive)) => {
+            "--secrets" if matches!(op, None | Some(Op::Create | Op::Upgrade | Op::Archive)) => {
                 secrets = Some(PathBuf::from(it.next()?))
             }
             "--from" if op == Some(Op::Adopt) => from = Some(it.next()?),
@@ -620,6 +622,7 @@ fn args() -> Option<Args> {
         None => Args::Loop {
             repo: repo?,
             state: state?,
+            secrets: credentials(secrets),
             once,
         },
         Some((op, name)) => {
@@ -754,7 +757,12 @@ async fn main() -> ExitCode {
         return ExitCode::from(64);
     };
     match args {
-        Args::Loop { repo, state, once } => run_loop(&repo, &state, once).await,
+        Args::Loop {
+            repo,
+            state,
+            secrets,
+            once,
+        } => run_loop(&repo, &state, secrets.as_deref(), once).await,
         Args::Status {
             state, line: true, ..
         } => status_line(&state),
@@ -1226,9 +1234,7 @@ async fn factory(
             };
             // The export of a factory's history takes longer than a command:
             // Runner, with no bound, as move_at runs tehas update.
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs());
+            let now = u64::try_from(now()).unwrap_or(0);
             industry::archive::archive(&runner, &m, dir, now, job.post().as_ref(), &mut say)
                 .map_err(lifecycle::Stop::Failed)
         }
@@ -1891,7 +1897,7 @@ fn utc_of(t: i64) -> Result<DateTime<Utc>, ExitCode> {
     })
 }
 
-async fn run_loop(repo: &Path, state: &Path, once: bool) -> ExitCode {
+async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool) -> ExitCode {
     if let Err(code) = first_settings(repo) {
         return code;
     }
@@ -1921,6 +1927,15 @@ async fn run_loop(repo: &Path, state: &Path, once: bool) -> ExitCode {
         log(&format!("{e}; the liveness check starts afresh"));
         industry::liveness::State::default()
     });
+
+    // The App that reads the factories' pull requests awaiting review, for
+    // their `wip`. Made once, and kept with what it holds across failed
+    // reads. systemd gives the unit its credentials once, at start, so a
+    // changed secret is taken by the restart `industry secrets set` does
+    // (`host::creds::readers`); until the App can be made, it is tried
+    // again each turn from the same files, with no network.
+    let mut reader: Result<industry::reviews::Reader, String> =
+        Err("no secrets: the loop was started without --secrets".to_owned());
 
     let period = u64::try_from(control::PERIOD).unwrap_or(30);
     let mut interval = tokio::time::interval(Duration::from_secs(period));
@@ -1953,6 +1968,21 @@ async fn run_loop(repo: &Path, state: &Path, once: bool) -> ExitCode {
         let Backend::Incus { user, .. } = &current.backend;
         let backend = Incus { user: user.clone() };
         let t = now();
+        if reader.is_err()
+            && let Some(dir) = secrets
+            && current.factories.values().any(|f| f.wip.is_some())
+        {
+            reader = industry::reviews::Reader::from_secrets(&current, dir, repo);
+        }
+        match &mut reader {
+            // At most `reviews::WITHIN`, so a GitHub that does not answer
+            // never holds the limits back long enough for them to expire.
+            Ok(r) => {
+                r.read(&current, &mut memory.reviews, &memory.running_issues, t)
+                    .await;
+            }
+            Err(why) => industry::reviews::unreadable(&current, &mut memory.reviews, t, why),
+        }
         for line in tick(&backend, &current, Some(state), &mut memory, t).await {
             log(&line);
         }

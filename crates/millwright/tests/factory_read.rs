@@ -95,22 +95,6 @@ fn a_disk_both_paths_share_is_one_line() {
 }
 
 #[test]
-fn the_merge_counts_are_the_three_count_lines() {
-    let lines: Vec<String> = [
-        "waiting 3 41,42",
-        "merged 0 -",
-        "left 1 9",
-        "merge #41 issue=7",
-    ]
-    .map(String::from)
-    .into();
-    assert_eq!(
-        read::merge_counts(&lines),
-        ["merges waiting 3", "merges merged 0", "merges left 1"]
-    );
-}
-
-#[test]
 fn only_the_last_change_of_ready_counts_as_a_hold() {
     let ev = |t: &str, e: &str, l: &str, who: &str| json!({"event": e, "created_at": t, "label": {"name": l}, "actor": {"login": who}});
     let pages = json!([[
@@ -204,6 +188,33 @@ fn a_part_in_review_running_parked_or_unqueued_says_so() {
         read::head_line(&["#1 running  t".into(), "#2 can start  u".into()]),
         "head: #1 #2 "
     );
+}
+
+/// The chain reads a part's marker by the one reading industry's queue uses
+/// (issue #823): a marker that reads names its blockers, and one that does
+/// not names none and says so, where the old reading cut it to what read.
+#[test]
+fn a_parts_marker_reads_as_the_queue_reads_it() {
+    let part = |body: &str| {
+        json!({"data": {"repository": {"p1": {"number": 1, "state": "OPEN", "title": "t",
+            "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:blocked"}]},
+            "comments": {"nodes": [{"body": body}]},
+            "closedByPullRequestsReferences": {"nodes": []}}}}})
+    };
+    let open: std::collections::HashMap<String, String> =
+        [("7".to_owned(), "OPEN".to_owned())].into();
+    let reads = part("<!-- tehas:blocked by=7 -->");
+    assert_eq!(read::blockers(&reads), [7]);
+    assert_eq!(read::part_line(&reads, "1", &open), "#1 waits #7 (open)  t");
+    for bad in ["<!-- tehas:blocked by=7abc -->", "tehas:blocked by=07"] {
+        let info = part(bad);
+        assert!(read::blockers(&info).is_empty(), "{bad}");
+        assert_eq!(
+            read::part_line(&info, "1", &open),
+            "#1 held: its blocked marker does not read  t",
+            "{bad}"
+        );
+    }
 }
 
 #[test]

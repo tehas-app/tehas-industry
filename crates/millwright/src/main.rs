@@ -5,9 +5,7 @@
 //! `stuck` and `titles` read a factory's pull requests, and `titles` writes
 //! their titles. `stale` reads the stopped
 //! issues and the factory's pull requests nobody has touched for some hours.
-//! `merges` reads the factory's pull requests waiting for a person and those
-//! GitHub says it merged within some hours, for "Stop feeding when the line
-//! waits on merges". `held` reads whether a person holds an issue on GitHub,
+//! `held` reads whether a person holds an issue on GitHub,
 //! for `scripts/reserved is`. `reserved` is `scripts/reserved` itself: the
 //! reserved list in the settings `mw-env.sh` loaded, and that hold. `approvals` reads the queue on standard input
 //! and GitHub, and keeps its own record file, for one approval digest a pass.
@@ -27,7 +25,6 @@ use millwright::file_issue;
 use millwright::github::{Gh, GitHub, TrackerGh};
 use millwright::hold;
 use millwright::mem;
-use millwright::merge;
 use millwright::overlap;
 use millwright::pseudonym;
 use millwright::pulls::{self, Titles};
@@ -42,7 +39,6 @@ const USAGE: &str = "usage: industry-millwright factory <verb> [args]
        industry-millwright stuck --repo OWNER/NAME --login FACTORY-LOGIN
        industry-millwright titles --repo OWNER/NAME --login FACTORY-LOGIN --api-stdin
        industry-millwright stale --repo OWNER/NAME --login FACTORY-LOGIN --hours H [--ignore LOGIN]...
-       industry-millwright merges --repo OWNER/NAME --login FACTORY-LOGIN --hours H
        industry-millwright held --repo OWNER/NAME <issue>
        industry-millwright approvals --repo OWNER/NAME --record FILE
        industry-millwright mem <command> [args]
@@ -55,7 +51,8 @@ const USAGE: &str = "usage: industry-millwright factory <verb> [args]
            scripts/factory loaded the settings of; `factory` alone prints
            its verbs, their lines and their exits
   overlap  each running cycle, ready issue and open pull request whose
-           paths meet the paths the issue names in backticks, one a line:
+           paths meet the paths the issue names (its `[paths: ...]`
+           lists, else its backticked paths), one a line:
              running #<n> <shared paths>
              ready #<n> <shared paths>
              pull #<n> <shared paths>
@@ -90,23 +87,6 @@ const USAGE: &str = "usage: industry-millwright factory <verb> [args]
            other pull request closes the issue, so the refresh declined it. An
            issue a run owns, or one whose last touch cannot be known, is left
            out.
-  exit: 0 read, 2 GitHub could not be read, 64 bad argument, 78 a login or
-        the hours are not one
-  merges   whether the line is blocked on merges: the factory's open pull
-           requests waiting for a person, and its own pull requests GitHub
-           says it merged since H hours ago (1 to 720). The word is the
-           label, never the title, and the time is GitHub's mergedAt, so no
-           cycle outcome is read. One a line:
-             waiting <n> <pr,...|->
-             merged <n> <pr,...|->
-             left <n> <pr,...|->
-             merge #<pr> issue=<n|-> mergeable=<yes|no|unknown> draft=<yes|no>
-               url=<url> <title>
-           The merge rows are the waiting ones: what GitHub says merges goes
-           first, then a state it has not computed or a draft, and a conflict
-           last, so it is the owner's list. A pull request GitHub put among the
-           merged counts as a merge only on a mergedAt that reads. A pull
-           request whose state was not read is a left line and counts nowhere.
   exit: 0 read, 2 GitHub could not be read, 64 bad argument, 78 a login or
         the hours are not one
   held     whether a person holds the issue on GitHub: a hold comment with
@@ -181,7 +161,6 @@ enum Verb {
     Stuck(Factory),
     Titles(Factory),
     Stale(Stale),
-    Merges(Merges),
     Approvals(Approvals),
     Release(Release),
 }
@@ -205,23 +184,12 @@ struct Stale {
     ignore: Vec<String>,
 }
 
-/// The merge read takes no one's login to ignore: whose touch a ticket had is
-/// not what the count asks.
-struct Merges {
-    repo: String,
-    login: String,
-    hours: String,
-}
-
 fn parse(args: &[String]) -> Result<Verb, String> {
     let [verb, rest @ ..] = args else {
         return Err(USAGE.into());
     };
     if verb == "stale" {
         return parse_stale(rest);
-    }
-    if verb == "merges" {
-        return parse_merges(rest);
     }
     if verb == "approvals" {
         return parse_approvals(rest);
@@ -306,24 +274,6 @@ fn parse_stale(args: &[String]) -> Result<Verb, String> {
         hours,
         ignore,
     }))
-}
-
-fn parse_merges(args: &[String]) -> Result<Verb, String> {
-    let (mut repo, mut login, mut hours) = (None, None, None);
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        let mut value = || it.next().cloned().ok_or(format!("{a} needs a value"));
-        match a.as_str() {
-            "--repo" if repo.is_none() => repo = Some(checked_repo(&value()?)?),
-            "--login" if login.is_none() => login = Some(value()?),
-            "--hours" if hours.is_none() => hours = Some(value()?),
-            _ => return Err(USAGE.into()),
-        }
-    }
-    let (Some(repo), Some(login), Some(hours)) = (repo, login, hours) else {
-        return Err(USAGE.into());
-    };
-    Ok(Verb::Merges(Merges { repo, login, hours }))
 }
 
 fn parse_approvals(args: &[String]) -> Result<Verb, String> {
@@ -420,7 +370,6 @@ fn dispatch(args: &[String], stdin: Option<String>) -> ExitCode {
         Ok(Verb::Stuck(f)) => stuck_verb(&f),
         Ok(Verb::Titles(f)) => titles_verb(&f, stdin),
         Ok(Verb::Stale(s)) => stale_verb(&s),
-        Ok(Verb::Merges(s)) => merges_verb(&s),
         Ok(Verb::Approvals(a)) => approvals_verb(&a),
         Ok(Verb::Release(r)) => release_verb(&r),
         Err(why) => {
@@ -503,10 +452,7 @@ fn stuck_verb(f: &Factory) -> ExitCode {
         Ok(p) => p,
         Err(why) => return not_read(&f.repo, "stuck", &why),
     };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let now = i64::try_from(now).unwrap_or(i64::MAX);
+    let now = now();
     for line in pulls::stuck(&found, &f.login, now, |p| gh.checks(&f.repo, &p.head_sha)) {
         println!("{line}");
     }
@@ -579,21 +525,6 @@ fn stale_verb(s: &Stale) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(why) => not_read(&s.repo, "stale", &why),
-    }
-}
-
-fn merges_verb(s: &Merges) -> ExitCode {
-    match merge::read(&Gh::ambient(), &s.repo, &s.login, &s.hours, now()) {
-        Ok(lines) => {
-            for line in lines {
-                println!("{line}");
-            }
-            ExitCode::SUCCESS
-        }
-        Err(unread) => {
-            eprintln!("industry-millwright: {}", unread.why);
-            ExitCode::from(unread.code)
-        }
     }
 }
 

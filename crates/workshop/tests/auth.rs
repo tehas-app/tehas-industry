@@ -144,7 +144,10 @@ fn a_query_value_goes_and_comes_back() {
 #[test]
 fn a_flood_of_starts_drops_the_oldest_and_locks_no_one_out() {
     use std::sync::Arc;
-    let gh = Arc::new(workshop::github::Gh::new(1, 2, String::new()));
+    let gh = Arc::new(workshop::github::Gh::new(github_app::App {
+        id: 1,
+        pem: String::new(),
+    }));
     let auth = workshop::auth::Auth::new(oauth(), gh);
     let site = oauth().site(false);
     for _ in 0..workshop::auth::STATES_MAX + 50 {
@@ -166,7 +169,10 @@ use workshop::auth::{Auth, HANDOFF_TTL, Person, challenge};
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 
 fn auth() -> Auth {
-    let gh = std::sync::Arc::new(workshop::github::Gh::new(1, 2, String::new()));
+    let gh = std::sync::Arc::new(workshop::github::Gh::new(github_app::App {
+        id: 1,
+        pem: String::new(),
+    }));
     Auth::new(oauth(), gh)
 }
 
@@ -513,7 +519,10 @@ fn with_host_sites_only_a_host_site_and_the_chat_ask_for_a_hand_off() {
 
 #[test]
 fn an_https_host_site_reads_its_prefixed_cookie_alone() {
-    let gh = std::sync::Arc::new(workshop::github::Gh::new(1, 2, String::new()));
+    let gh = std::sync::Arc::new(workshop::github::Gh::new(github_app::App {
+        id: 1,
+        pem: String::new(),
+    }));
     let mut o = oauth();
     o.origin = "https://industry.example.org".into();
     let a = Auth::new(o, gh)
@@ -560,4 +569,12 @@ fn an_https_host_site_reads_its_prefixed_cookie_alone() {
     );
     a.sign_out_at(site, Some(&mine));
     assert!(a.person_at(site, Some(&mine), 1_004).is_none());
+}
+
+#[test]
+fn a_terminal_code_reads_plainly() {
+    use workshop::auth::terminal_code;
+    assert_eq!(terminal_code(&[0, 1, 2, 3, 28, 29, 30, 31]), "ABCD-6789");
+    // Each byte picks one of 32 letters, so every byte value is a letter.
+    assert_eq!(terminal_code(&[32, 255, 64, 96, 0, 0, 0, 0]), "A9AA-AAAA");
 }

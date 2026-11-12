@@ -2,6 +2,8 @@
 //! a fake factory: what each asks, what it refuses, and that no cycle is
 //! stopped.
 
+mod common;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
@@ -44,6 +46,12 @@ struct Fake {
     /// last one registered first: a command the factory's user runs has the
     /// working directory and the environment in front of it.
     containing: Mutex<Vec<(String, Output)>>,
+    /// GitHub as the app: the installation on a repository's owner and the
+    /// app's login.
+    github: common::GitHub,
+    /// What each `incus file push` carried, by destination, read while the
+    /// source was still there.
+    pushed: Mutex<Vec<(String, String)>>,
 }
 
 impl Fake {
@@ -168,7 +176,22 @@ impl Runner for Fake {
     }
 
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        if program == "incus"
+            && args.len() > 3
+            && args[..2] == ["file", "push"]
+            && let Ok(text) = std::fs::read_to_string(&args[2])
+        {
+            self.pushed.lock().unwrap().push((args[3].clone(), text));
+        }
         self.ask(program, args)
+    }
+
+    fn input(&self, program: &str, args: &[String], _stdin: &[u8]) -> io::Result<Output> {
+        Ok(self.reply(format!("input: {program} {}", args.join(" "))))
+    }
+
+    fn github_api(&self) -> String {
+        self.github.url()
     }
 }
 
@@ -852,6 +875,16 @@ fn destroy_deletes_only_a_stopped_machine() {
 
 // --- Upgrade ----------------------------------------------------------------
 
+/// The industry's app key as its secrets hold it.
+fn key_line() -> String {
+    use base64::Engine;
+    let pem = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
+    format!(
+        "INDUSTRY_GITHUB_APP_KEY={}\n",
+        base64::engine::general_purpose::STANDARD.encode(pem)
+    )
+}
+
 /// A repository with one factory at `tag`, and its tokens outside it.
 struct Dirs {
     root: testing::TestDir,
@@ -897,7 +930,7 @@ impl Dirs {
         std::fs::write(
             repo.join("industry.toml"),
             format!(
-                "[backend]\nkind = \"incus\"\nuser = \"tehas\"\n{from}\n\n\
+                "[github]\napp_id = 123456\n\n[backend]\nkind = \"incus\"\nuser = \"tehas\"\n{from}\n\n\
                  [pool.main]\nceiling = 1\nmax_wait = 86400\n\n\
                  [size.small]\ncpus = 4\nmemory_gib = 8\nconcurrency = 3\n"
             ),
@@ -919,7 +952,7 @@ impl Dirs {
         let env = secrets.join("a.env");
         // A secret the command reads and never exec's, so the 0600 is set
         // here: nothing of ours has it open for writing at an exec.
-        std::fs::write(&env, "GH_TOKEN=x\n").unwrap();
+        std::fs::write(&env, key_line()).unwrap();
         std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
         let settings = settings::Settings {
             backend: settings::Backend::Incus {
@@ -953,6 +986,7 @@ impl Dirs {
                     pool: "main".to_owned(),
                     size: "small".to_owned(),
                     priority: decision::Priority::Normal,
+                    wip: None,
                     machine: settings::FactoryMachine::default(),
                     budget: settings::Budget::default(),
                     tickets: None,
@@ -969,6 +1003,8 @@ impl Dirs {
             millwright: None,
             workshop: None,
             notes: Vec::new(),
+            obsolete: Vec::new(),
+            github: Some(settings::Github { app_id: 1 }),
             concierge: None,
             wizard: None,
             mcp: None,
@@ -1119,9 +1155,9 @@ fn on_an_empty_pool(d: &mut Dirs) {
 
 #[tokio::test]
 async fn upgrade_stops_before_the_drain_on_a_pool_with_no_servers() {
-    let mut d = Dirs::release("v0.9.0");
+    let mut d = Dirs::release("v0.31.0");
     on_an_empty_pool(&mut d);
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     let (r, _) = run_upgrade(&f, &d).await;
     let Err(Stop::Failed(e)) = r else {
         panic!("a refusal: {r:?}");
@@ -1138,26 +1174,26 @@ async fn upgrade_stops_before_the_drain_on_a_pool_with_no_servers() {
 
 #[tokio::test]
 async fn upgrade_without_a_drain_runs_no_setup_so_an_empty_pool_is_no_reason_to_stop() {
-    let mut d = Dirs::release("v0.9.0");
+    let mut d = Dirs::release("v0.31.0");
     on_an_empty_pool(&mut d);
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     let (r, _) = run_upgrade_with(&f, &d, true).await;
     r.unwrap();
 }
 
 #[tokio::test]
 async fn upgrade_at_its_tag_already_has_nothing_to_refuse() {
-    let mut d = Dirs::release("v0.8.0");
+    let mut d = Dirs::release("v0.30.0");
     on_an_empty_pool(&mut d);
-    let f = upgradable("v0.8.0", "v0.8.0");
+    let f = upgradable("v0.30.0", "v0.30.0");
     let (r, _) = run_upgrade(&f, &d).await;
     r.unwrap();
 }
 
 #[tokio::test]
 async fn upgrade_drains_swaps_the_checkout_installs_checks_and_undrains() {
-    let d = Dirs::new("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let d = Dirs::new("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     let (r, said) = run_upgrade(&f, &d).await;
     r.unwrap();
     let calls = f.calls();
@@ -1165,7 +1201,7 @@ async fn upgrade_drains_swaps_the_checkout_installs_checks_and_undrains() {
         &calls,
         &[
             "tehas@a drain --wait",
-            "git clone --quiet --branch v0.9.0",
+            "git clone --quiet --branch v0.31.0",
             "-- rm -rf -- /home/tehas/tehas-upgrade",
             "incus file push --recursive",
             "-- mv -T /home/tehas/tehas/platform /home/tehas/tehas-upgrade/old",
@@ -1183,13 +1219,13 @@ async fn upgrade_drains_swaps_the_checkout_installs_checks_and_undrains() {
                 && c.ends_with("a/home/tehas/tehas-upgrade/")),
         "staged beside ~/tehas, not in it: {calls:#?}"
     );
-    assert!(said.contains(&"at v0.9.0".to_owned()), "{said:?}");
+    assert!(said.contains(&"at v0.31.0".to_owned()), "{said:?}");
 }
 
 #[tokio::test]
 async fn upgrade_at_the_tag_already_does_nothing() {
-    let d = Dirs::new("v0.8.0");
-    let f = upgradable("v0.8.0", "v0.8.0");
+    let d = Dirs::new("v0.30.0");
+    let f = upgradable("v0.30.0", "v0.30.0");
     let (r, said) = run_upgrade(&f, &d).await;
     r.unwrap();
     assert_eq!(
@@ -1199,13 +1235,13 @@ async fn upgrade_at_the_tag_already_does_nothing() {
             "incus config get a user.industry.drain"
         ]
     );
-    assert_eq!(said, ["already at v0.8.0"]);
+    assert_eq!(said, ["already at v0.30.0"]);
 }
 
 #[tokio::test]
 async fn a_factory_drained_before_stays_drained() {
-    let d = Dirs::new("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let d = Dirs::new("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     f.answer("tehas@a limit --json", &[a_drain()]);
     let (r, said) = run_upgrade(&f, &d).await;
     r.unwrap();
@@ -1215,8 +1251,8 @@ async fn a_factory_drained_before_stays_drained() {
 
 #[tokio::test]
 async fn a_drain_an_earlier_upgrade_left_is_cleared_when_this_one_succeeds() {
-    let d = Dirs::new("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let d = Dirs::new("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     f.answer("tehas@a limit --json", &[a_drain()]);
     f.answer(
         "incus config get a user.industry.drain",
@@ -1241,8 +1277,8 @@ async fn a_drain_an_earlier_upgrade_left_is_cleared_when_this_one_succeeds() {
 
 #[tokio::test]
 async fn an_upgrade_marks_its_drain_and_clears_the_mark_after() {
-    let d = Dirs::new("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let d = Dirs::new("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     let (r, _) = run_upgrade(&f, &d).await;
     r.unwrap();
     in_order(
@@ -1258,8 +1294,8 @@ async fn an_upgrade_marks_its_drain_and_clears_the_mark_after() {
 
 #[tokio::test]
 async fn a_factory_at_its_tag_loses_the_drain_an_upgrade_left() {
-    let d = Dirs::new("v0.8.0");
-    let f = upgradable("v0.8.0", "v0.8.0");
+    let d = Dirs::new("v0.30.0");
+    let f = upgradable("v0.30.0", "v0.30.0");
     f.answer("tehas@a limit --json", &[a_drain()]);
     f.answer(
         "incus config get a user.industry.drain",
@@ -1269,13 +1305,13 @@ async fn a_factory_at_its_tag_loses_the_drain_an_upgrade_left() {
     r.unwrap();
     assert!(f.ran("tehas@a limit clear"), "{:#?}", f.calls());
     assert!(f.ran("incus config unset a user.industry.drain"));
-    assert!(said.contains(&"already at v0.8.0".to_owned()), "{said:?}");
+    assert!(said.contains(&"already at v0.30.0".to_owned()), "{said:?}");
 }
 
 #[tokio::test]
 async fn a_failed_upgrade_says_how_its_drain_ends() {
-    let d = Dirs::new("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.8.0");
+    let d = Dirs::new("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.30.0");
     let (r, _) = run_upgrade(&f, &d).await;
     let (_, e) = outcome(r);
     assert!(
@@ -1288,8 +1324,8 @@ async fn a_failed_upgrade_says_how_its_drain_ends() {
 
 #[tokio::test]
 async fn upgrade_refuses_a_persons_limit() {
-    let d = Dirs::new("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let d = Dirs::new("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     f.answer("tehas@a limit --json", &[a_persons_limit()]);
     let (r, _) = run_upgrade(&f, &d).await;
     let (code, e) = outcome(r);
@@ -1300,8 +1336,8 @@ async fn upgrade_refuses_a_persons_limit() {
 
 #[tokio::test]
 async fn a_failed_install_leaves_the_factory_drained() {
-    let d = Dirs::new("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let d = Dirs::new("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     f.answer(
         &format!(
             "incus exec a --cwd /home/tehas/tehas/platform --env XDG_RUNTIME_DIR=/run/user/1001 \
@@ -1330,12 +1366,12 @@ async fn a_failed_install_leaves_the_factory_drained() {
 
 #[tokio::test]
 async fn a_wrong_tag_after_the_install_leaves_the_factory_drained() {
-    let d = Dirs::new("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.8.0");
+    let d = Dirs::new("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.30.0");
     let (r, _) = run_upgrade(&f, &d).await;
     let (code, e) = outcome(r);
     assert_eq!(code, 1, "{e}");
-    assert!(e.contains("reports v0.8.0, not v0.9.0"), "{e}");
+    assert!(e.contains("reports v0.30.0, not v0.31.0"), "{e}");
     assert!(!f.ran("tehas@a limit clear"));
 }
 
@@ -1346,8 +1382,8 @@ const UPDATE: &str = "incus exec a --cwd /home/tehas --env XDG_RUNTIME_DIR=/run/
 
 #[tokio::test]
 async fn upgrade_to_a_release_that_moves_a_pin_levels_the_tools_before_the_check() {
-    let d = Dirs::release("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let d = Dirs::release("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     let check = format!(
         "incus exec a --cwd /home/tehas/tehas/current --env XDG_RUNTIME_DIR=/run/user/1001 \
          --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus --env {PATH} -- runuser -u tehas -- \
@@ -1360,7 +1396,7 @@ async fn upgrade_to_a_release_that_moves_a_pin_levels_the_tools_before_the_check
     in_order(
         &f.calls(),
         &[
-            "exec /home/tehas/tehas/current/bin/tehas update --to v0.9.0",
+            "exec /home/tehas/tehas/current/bin/tehas update --to v0.31.0",
             "/home/tehas/tehas/current/bin/tehas setup",
             "./install.sh --check",
             "./bootstrap.sh user",
@@ -1376,8 +1412,8 @@ async fn upgrade_to_a_release_that_moves_a_pin_levels_the_tools_before_the_check
 
 #[tokio::test]
 async fn upgrade_from_a_release_is_tehas_update_to_then_the_install_again() {
-    let d = Dirs::release("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let d = Dirs::release("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     let (r, said) = run_upgrade(&f, &d).await;
     r.unwrap();
     let calls = f.calls();
@@ -1386,7 +1422,7 @@ async fn upgrade_from_a_release_is_tehas_update_to_then_the_install_again() {
         &[
             "tehas@a drain --wait",
             "runuser -u tehas -- bash -c . /home/tehas/tehas/env.sh; \
-             exec /home/tehas/tehas/current/bin/tehas update --to v0.9.0",
+             exec /home/tehas/tehas/current/bin/tehas update --to v0.31.0",
             "/home/tehas/tehas/current/bin/tehas setup --repo acme/a --labellers alice --control-issue 7",
             "--cwd /home/tehas/tehas/current ",
             "tehas@a api --json",
@@ -1415,17 +1451,17 @@ async fn upgrade_from_a_release_is_tehas_update_to_then_the_install_again() {
             || c.contains("/install --version")),
         "tehas downloads and checks the release itself: {calls:#?}"
     );
-    assert!(said.contains(&"at v0.9.0".to_owned()), "{said:?}");
+    assert!(said.contains(&"at v0.31.0".to_owned()), "{said:?}");
 }
 
 #[tokio::test]
 async fn a_failed_tehas_update_leaves_the_factory_drained() {
-    let d = Dirs::release("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let d = Dirs::release("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     f.answer(
         &format!(
             "{UPDATE} --env {PATH} -- runuser -u tehas -- bash -c . /home/tehas/tehas/env.sh; \
-             exec /home/tehas/tehas/current/bin/tehas update --to v0.9.0"
+             exec /home/tehas/tehas/current/bin/tehas update --to v0.31.0"
         ),
         &[out(1, "", "")],
     );
@@ -1433,7 +1469,7 @@ async fn a_failed_tehas_update_leaves_the_factory_drained() {
     let (code, e) = outcome(r);
     assert_eq!(code, 1, "{e}");
     assert!(
-        e.contains("tehas update --to v0.9.0") && e.contains("stays drained"),
+        e.contains("tehas update --to v0.31.0") && e.contains("stays drained"),
         "{e}"
     );
     assert!(!f.ran("tehas@a limit clear"));
@@ -1456,8 +1492,8 @@ fn early_pushes(calls: &[String]) -> Vec<String> {
 
 #[tokio::test]
 async fn upgrade_from_a_release_pushes_the_instance_files_before_tehas_update() {
-    let d = Dirs::release("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let d = Dirs::release("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     let (r, _) = run_upgrade(&f, &d).await;
     r.unwrap();
     let calls = f.calls();
@@ -1468,9 +1504,20 @@ async fn upgrade_from_a_release_pushes_the_instance_files_before_tehas_update() 
         &[
             "tehas@a drain --wait",
             "instance/instance.env",
-            "tehas update --to v0.9.0",
+            "tehas update --to v0.31.0",
         ],
     );
+    // What the machine's old tehas reads in the pushed file: the app's
+    // installation on the factory's repository and its login (dropped in
+    // the next release), asked of GitHub.
+    let github = f.github.lines();
+    assert!(
+        github
+            .iter()
+            .any(|l| l.starts_with("GET /repos/") && l.ends_with("/installation")),
+        "{github:?}"
+    );
+    assert!(github.iter().any(|l| l == "GET /app"), "{github:?}");
     let instance = industry::create::instance_on_machine("tehas");
     let dir = d.repo.join("factories/a");
     let pushed = early_pushes(&calls);
@@ -1515,10 +1562,68 @@ async fn upgrade_from_a_release_pushes_the_instance_files_before_tehas_update() 
 }
 
 #[tokio::test]
+async fn upgrade_from_a_release_pushes_the_tokens_before_tehas_update() {
+    // A factory's env from an older industry still held GH_CYCLE_TOKEN,
+    // which tehas from v0.27.0 refuses: `tehas update` read it and stopped,
+    // leaving the factory drained (issue 972). The upgrade pushes the tokens
+    // `create` would, first.
+    let d = Dirs::release("v0.31.0");
+    let env = d.secrets.join("a.env");
+    std::fs::write(&env, format!("{}GH_CYCLE_TOKEN=ghp_x\n", key_line())).unwrap();
+    let f = upgradable("v0.30.0", "v0.31.0");
+    let (r, _) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    let calls = f.calls();
+    let to = "a/home/tehas/.config/tehas/env";
+    let update = calls
+        .iter()
+        .position(|c| c.contains("tehas update --to v0.31.0"))
+        .expect("tehas update");
+    assert!(
+        calls[..update]
+            .iter()
+            .any(|c| c.starts_with("incus file push ") && c.contains(&format!(" {to} "))),
+        "the tokens are pushed before tehas update: {calls:#?}"
+    );
+    let pushed = f.pushed.lock().unwrap().clone();
+    let first = pushed
+        .iter()
+        .find(|(dest, _)| dest == to)
+        .map(|(_, text)| text.clone())
+        .expect("a push of the tokens");
+    assert!(!first.contains("GH_CYCLE_TOKEN"), "{first}");
+    assert!(first.contains("INDUSTRY_VERSION="), "{first}");
+    // The install after it pushes the same text.
+    let all: Vec<&String> = pushed
+        .iter()
+        .filter(|(dest, _)| dest == to)
+        .map(|(_, text)| text)
+        .collect();
+    assert_eq!(all.len(), 2, "{pushed:#?}");
+    assert_eq!(all[0], all[1]);
+}
+
+#[tokio::test]
+async fn an_upgrade_that_cannot_make_the_tokens_touches_nothing() {
+    // A token the settings refuse stops the upgrade before the drain, as it
+    // stops `create` before the machine (AGENTS.md rule 2).
+    let d = Dirs::release("v0.31.0");
+    let env = d.secrets.join("a.env");
+    std::fs::write(&env, format!("{}GH_TOKEN=ghp_x\n", key_line())).unwrap();
+    let f = upgradable("v0.30.0", "v0.31.0");
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("GH_TOKEN"), "{e}");
+    assert!(!f.ran("tehas@a drain"), "{:#?}", f.calls());
+    assert!(!f.calls().iter().any(|c| c.contains("tehas update")));
+}
+
+#[tokio::test]
 async fn an_upgrade_pushes_only_the_files_the_factory_has() {
-    let d = Dirs::release("v0.9.0");
+    let d = Dirs::release("v0.31.0");
     std::fs::remove_file(d.repo.join("factories/a/settings.json")).unwrap();
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     let (r, _) = run_upgrade(&f, &d).await;
     r.unwrap();
     let pushed: Vec<String> = early_pushes(&f.calls())
@@ -1544,8 +1649,8 @@ async fn an_upgrade_pushes_only_the_files_the_factory_has() {
 async fn no_drain_upgrade_pushes_no_instance_file() {
     // deploy/README.md: --no-drain runs only `tehas update --to <tag>`, so a
     // change to the instance still needs `industry factory create`.
-    let d = Dirs::release("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let d = Dirs::release("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     let (r, _) = run_upgrade_with(&f, &d, true).await;
     r.unwrap();
     let calls = f.calls();
@@ -1555,13 +1660,17 @@ async fn no_drain_upgrade_pushes_no_instance_file() {
             .any(|c| c.starts_with("incus file push ") && c.contains(".config/tehas/")),
         "--no-drain writes nothing to the machine: {calls:#?}"
     );
-    assert!(calls.iter().any(|c| c.contains("tehas update --to v0.9.0")));
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.contains("tehas update --to v0.31.0"))
+    );
 }
 
 #[tokio::test]
 async fn a_failed_push_of_the_instance_files_leaves_the_factory_drained() {
-    let d = Dirs::release("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let d = Dirs::release("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     f.answer(
         "incus file push",
         &[out(1, "", "incus: the container is read only")],
@@ -1585,25 +1694,25 @@ async fn a_failed_push_of_the_instance_files_leaves_the_factory_drained() {
 
 #[tokio::test]
 async fn no_drain_upgrade_sends_no_drain() {
-    let d = Dirs::release("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let d = Dirs::release("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     let (r, said) = run_upgrade_with(&f, &d, true).await;
     r.unwrap();
     let calls = f.calls();
-    in_order(&calls, &["tehas update --to v0.9.0", "tehas@a api --json"]);
+    in_order(&calls, &["tehas update --to v0.31.0", "tehas@a api --json"]);
     assert!(
         !calls
             .iter()
             .any(|c| c.contains("tehas@a drain") || c.contains("tehas@a limit")),
         "no drain, undrain or limit call: {calls:#?}"
     );
-    assert!(said.contains(&"at v0.9.0".to_owned()), "{said:?}");
+    assert!(said.contains(&"at v0.31.0".to_owned()), "{said:?}");
 }
 
 #[tokio::test]
 async fn no_drain_upgrade_leaves_a_persons_limit() {
-    let d = Dirs::release("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let d = Dirs::release("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     f.answer("tehas@a limit --json", &[a_persons_limit()]);
     let (r, _) = run_upgrade_with(&f, &d, true).await;
     r.unwrap();
@@ -1612,30 +1721,34 @@ async fn no_drain_upgrade_leaves_a_persons_limit() {
 
 #[tokio::test]
 async fn a_failed_no_drain_upgrade_does_not_claim_a_drain() {
-    let d = Dirs::release("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let d = Dirs::release("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     f.answer(
         &format!(
             "{UPDATE} --env {PATH} -- runuser -u tehas -- bash -c . /home/tehas/tehas/env.sh; \
-             exec /home/tehas/tehas/current/bin/tehas update --to v0.9.0"
+             exec /home/tehas/tehas/current/bin/tehas update --to v0.31.0"
         ),
         &[out(1, "", "")],
     );
     let (r, _) = run_upgrade_with(&f, &d, true).await;
     let (code, e) = outcome(r);
     assert_eq!(code, 1, "{e}");
-    assert!(e.contains("tehas update --to v0.9.0"), "{e}");
+    assert!(e.contains("tehas update --to v0.31.0"), "{e}");
     assert!(!e.contains("drained"), "{e}");
 }
 
 #[tokio::test]
 async fn no_drain_upgrade_runs_only_tehas_update() {
-    let d = Dirs::release("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let d = Dirs::release("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     let (r, _) = run_upgrade_with(&f, &d, true).await;
     r.unwrap();
     let calls = f.calls();
-    assert!(calls.iter().any(|c| c.contains("tehas update --to v0.9.0")));
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.contains("tehas update --to v0.31.0"))
+    );
     assert!(
         !calls
             .iter()
@@ -1646,8 +1759,8 @@ async fn no_drain_upgrade_runs_only_tehas_update() {
 
 #[tokio::test]
 async fn no_drain_upgrade_refuses_a_checkout_source() {
-    let d = Dirs::new("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let d = Dirs::new("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     let (r, _) = run_upgrade_with(&f, &d, true).await;
     let (code, e) = outcome(r);
     assert_eq!(code, 1, "{e}");
@@ -1664,11 +1777,11 @@ fn git_status(repo: &str) -> String {
 
 #[tokio::test]
 async fn upgrade_with_a_tag_bumps_factory_toml_before_it_asks_the_machine() {
-    let d = Dirs::release("v0.8.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
-    let (r, said) = run_tag(&f, &d, "v0.9.0").await;
+    let d = Dirs::release("v0.30.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
+    let (r, said) = run_tag(&f, &d, "v0.31.0").await;
     r.unwrap();
-    assert_eq!(d.factory(), factory_toml("v0.9.0"), "the file is the key");
+    assert_eq!(d.factory(), factory_toml("v0.31.0"), "the file is the key");
     let calls = f.calls();
     in_order(
         &calls,
@@ -1676,39 +1789,39 @@ async fn upgrade_with_a_tag_bumps_factory_toml_before_it_asks_the_machine() {
             "git -C ",
             "tehas@a api --json",
             "tehas@a drain --wait",
-            "tehas update --to v0.9.0",
+            "tehas update --to v0.31.0",
             "tehas@a api --json",
             "tehas@a limit clear",
         ],
     );
     assert!(
-        said.contains(&"factories/a/factory.toml now says v0.9.0".to_owned()),
+        said.contains(&"factories/a/factory.toml now says v0.31.0".to_owned()),
         "{said:?}"
     );
     assert!(
         said.iter()
-            .any(|l| l.contains("v0.9.0 and is not committed") && l.contains("pull request")),
+            .any(|l| l.contains("v0.31.0 and is not committed") && l.contains("pull request")),
         "the owner commits the settings change: {said:?}"
     );
 }
 
 #[tokio::test]
 async fn upgrade_moves_to_a_release_candidate_and_on_to_its_release() {
-    let d = Dirs::release("v0.21.0");
-    let f = upgradable("v0.21.0", "v0.22.0-rc.1");
-    let (r, _) = run_tag(&f, &d, "v0.22.0-rc.1").await;
+    let d = Dirs::release("v0.40.0");
+    let f = upgradable("v0.40.0", "v0.41.0-rc.1");
+    let (r, _) = run_tag(&f, &d, "v0.41.0-rc.1").await;
     r.unwrap();
-    assert_eq!(d.factory(), factory_toml("v0.22.0-rc.1"));
+    assert_eq!(d.factory(), factory_toml("v0.41.0-rc.1"));
     assert!(
         f.calls()
             .iter()
-            .any(|c| c.contains("tehas update --to v0.22.0-rc.1")),
+            .any(|c| c.contains("tehas update --to v0.41.0-rc.1")),
         "{:#?}",
         f.calls()
     );
     for (from, to) in [
-        ("v0.22.0-rc.1", "v0.22.0-rc.2"),
-        ("v0.22.0-rc.2", "v0.22.0"),
+        ("v0.41.0-rc.1", "v0.41.0-rc.2"),
+        ("v0.41.0-rc.2", "v0.41.0"),
     ] {
         let f = upgradable(from, to);
         let (r, _) = run_tag(&f, &d, to).await;
@@ -1725,18 +1838,51 @@ async fn upgrade_moves_to_a_release_candidate_and_on_to_its_release() {
 }
 
 #[tokio::test]
+async fn upgrade_to_a_tehas_older_than_the_minimum_is_refused_naming_both() {
+    let d = Dirs::release("v0.30.0");
+    let before = d.factory();
+    let f = upgradable("v0.30.0", "v0.26.9");
+    let (r, _) = run_tag(&f, &d, "v0.26.9").await;
+    let (code, why) = outcome(r);
+    assert_eq!(code, 78, "{why}");
+    assert!(why.contains("v0.26.9") && why.contains("v0.27.0"), "{why}");
+    assert_eq!(d.factory(), before, "factory.toml is not bumped");
+    untouched(&f);
+}
+
+#[tokio::test]
+async fn upgrade_without_a_tag_refuses_a_factory_toml_below_the_minimum() {
+    let d = Dirs::release("v0.25.0");
+    let f = upgradable("v0.25.0", "v0.25.0");
+    let (r, _) = run_at(&f, &d, false, None).await;
+    let (code, why) = outcome(r);
+    assert_eq!(code, 78, "{why}");
+    assert!(why.contains("v0.25.0") && why.contains("v0.27.0"), "{why}");
+    untouched(&f);
+}
+
+#[tokio::test]
+async fn a_checkout_on_a_branch_is_not_a_release_to_refuse() {
+    // --tag must be a release tag; a factory.toml may name a branch.
+    let d = Dirs::new("main");
+    let f = upgradable("main", "main");
+    let (r, _) = run_at(&f, &d, false, None).await;
+    r.unwrap();
+}
+
+#[tokio::test]
 async fn upgrade_with_a_tag_installs_at_it_even_from_a_checkout() {
     // The machine follows factory.toml: the install clones at the tag the
     // file holds now, not the one the command started with.
-    let d = Dirs::new("v0.8.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
-    let (r, _) = run_tag(&f, &d, "v0.9.0").await;
+    let d = Dirs::new("v0.30.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
+    let (r, _) = run_tag(&f, &d, "v0.31.0").await;
     r.unwrap();
-    assert_eq!(d.factory(), factory_toml("v0.9.0"));
+    assert_eq!(d.factory(), factory_toml("v0.31.0"));
     assert!(
         f.calls()
             .iter()
-            .any(|c| c.contains("git clone --quiet --branch v0.9.0")),
+            .any(|c| c.contains("git clone --quiet --branch v0.31.0")),
         "{:#?}",
         f.calls()
     );
@@ -1744,20 +1890,20 @@ async fn upgrade_with_a_tag_installs_at_it_even_from_a_checkout() {
 
 #[tokio::test]
 async fn an_upgrade_that_bumps_the_tag_and_fails_on_the_machine_says_it_is_not_committed() {
-    let d = Dirs::release("v0.8.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let d = Dirs::release("v0.30.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     f.answer(
         &format!(
             "{UPDATE} --env {PATH} -- runuser -u tehas -- bash -c . /home/tehas/tehas/env.sh; \
-             exec /home/tehas/tehas/current/bin/tehas update --to v0.9.0"
+             exec /home/tehas/tehas/current/bin/tehas update --to v0.31.0"
         ),
         &[out(1, "", "")],
     );
-    let (r, said) = run_tag(&f, &d, "v0.9.0").await;
+    let (r, said) = run_tag(&f, &d, "v0.31.0").await;
     let (code, e) = outcome(r);
     assert_eq!(code, 1, "{e}");
     assert!(
-        e.contains("tehas update --to v0.9.0") && e.contains("stays drained"),
+        e.contains("tehas update --to v0.31.0") && e.contains("stays drained"),
         "{e}"
     );
     // The bump stands, so the reminder is said whatever the machine did next.
@@ -1770,26 +1916,26 @@ async fn an_upgrade_that_bumps_the_tag_and_fails_on_the_machine_says_it_is_not_c
     );
     assert!(
         said.iter()
-            .any(|l| l.contains("factories/a/factory.toml now says v0.9.0")
+            .any(|l| l.contains("factories/a/factory.toml now says v0.31.0")
                 && l.contains("pull request")),
         "{said:?}"
     );
     assert_eq!(
         d.factory(),
-        factory_toml("v0.9.0"),
+        factory_toml("v0.31.0"),
         "the bump is left for the owner, not rolled back"
     );
 }
 
 #[tokio::test]
 async fn upgrade_with_a_tag_refuses_a_dirty_factory_toml() {
-    let d = Dirs::release("v0.8.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let d = Dirs::release("v0.30.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     f.answer(
         &git_status(&d.repo.display().to_string()),
         &[out(0, " M factories/a/factory.toml\n", "")],
     );
-    let (r, _) = run_tag(&f, &d, "v0.9.0").await;
+    let (r, _) = run_tag(&f, &d, "v0.31.0").await;
     let (code, e) = outcome(r);
     // 78, not 1: the command refused a setting it cannot use, before it
     // wrote anything.
@@ -1804,30 +1950,30 @@ async fn upgrade_with_a_tag_refuses_a_dirty_factory_toml() {
     );
     assert_eq!(
         d.factory(),
-        factory_toml("v0.8.0"),
+        factory_toml("v0.30.0"),
         "the file is left as it is"
     );
 }
 
 #[tokio::test]
 async fn upgrade_with_a_tag_refuses_a_checkout_it_cannot_read() {
-    let d = Dirs::release("v0.8.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let d = Dirs::release("v0.30.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     f.answer(
         &git_status(&d.repo.display().to_string()),
         &[out(128, "", "fatal: not a git repository")],
     );
-    let (r, _) = run_tag(&f, &d, "v0.9.0").await;
+    let (r, _) = run_tag(&f, &d, "v0.31.0").await;
     let (code, e) = outcome(r);
     assert_eq!(code, 1, "{e}");
     assert!(e.contains("git status"), "{e}");
-    assert_eq!(d.factory(), factory_toml("v0.8.0"));
+    assert_eq!(d.factory(), factory_toml("v0.30.0"));
 }
 
 #[tokio::test]
 async fn upgrade_refuses_a_tag_that_is_not_a_release_tag() {
-    let d = Dirs::release("v0.8.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let d = Dirs::release("v0.30.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     let (r, _) = run_tag(&f, &d, "0.9").await;
     let (code, e) = outcome(r);
     // 78, not 1: a flag value industry cannot use is refused before anything
@@ -1835,15 +1981,15 @@ async fn upgrade_refuses_a_tag_that_is_not_a_release_tag() {
     assert_eq!(code, 78, "{e}");
     assert!(e.contains("release tag"), "{e}");
     assert!(f.calls().is_empty(), "refused before asking anything");
-    assert_eq!(d.factory(), factory_toml("v0.8.0"));
+    assert_eq!(d.factory(), factory_toml("v0.30.0"));
 }
 
 #[tokio::test]
 async fn upgrade_without_a_tag_changes_no_settings() {
-    let d = Dirs::new("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let d = Dirs::new("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     run_upgrade(&f, &d).await.0.unwrap();
-    assert_eq!(d.factory(), factory_toml("v0.9.0"));
+    assert_eq!(d.factory(), factory_toml("v0.31.0"));
     assert!(
         f.calls().iter().all(|c| !c.starts_with("git -C")),
         "no settings check, no settings change: {:#?}",
@@ -1910,11 +2056,11 @@ fn sh(dir: &Path, script: &str) {
 
 #[test]
 fn a_tag_that_is_not_a_release_tag_exits_78_and_writes_nothing() {
-    let d = Dirs::release("v0.8.0");
+    let d = Dirs::release("v0.30.0");
     let (code, err) = command(&d, "0.9");
     assert_eq!(code, 78, "{err}");
     assert!(err.contains("release tag"), "{err}");
-    assert_eq!(d.factory(), factory_toml("v0.8.0"), "nothing was written");
+    assert_eq!(d.factory(), factory_toml("v0.30.0"), "nothing was written");
     let journal = std::fs::read_to_string(d.journal_path()).unwrap_or_default();
     let lines: Vec<_> = journal.lines().collect();
     assert_eq!(lines.len(), 2, "{journal}");
@@ -1931,7 +2077,7 @@ fn a_tag_that_is_not_a_release_tag_exits_78_and_writes_nothing() {
 
 #[test]
 fn an_uncommitted_factory_toml_exits_78_and_writes_nothing() {
-    let d = Dirs::release("v0.8.0");
+    let d = Dirs::release("v0.30.0");
     sh(
         &d.repo,
         "git init -q -b main . && git add factories/a/factory.toml industry.toml \
@@ -1940,42 +2086,42 @@ fn an_uncommitted_factory_toml_exits_78_and_writes_nothing() {
     // A person's edit that is not committed yet.
     std::fs::write(
         d.repo.join("factories/a/factory.toml"),
-        factory_toml("v0.9.9"),
+        factory_toml("v0.31.9"),
     )
     .unwrap();
-    let (code, err) = command(&d, "v0.9.0");
+    let (code, err) = command(&d, "v0.31.0");
     assert_eq!(code, 78, "{err}");
     assert!(err.contains("not committed"), "{err}");
     assert_eq!(
         d.factory(),
-        factory_toml("v0.9.9"),
+        factory_toml("v0.31.9"),
         "the edit is left to its author"
     );
 }
 
 #[tokio::test]
 async fn upgrade_without_a_tag_moves_a_release_factory_to_the_newest_release() {
-    let d = Dirs::release("v0.8.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let d = Dirs::release("v0.30.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     f.answer(
         "tehas@a status --json",
-        &[versions("v0.8.0", "v0.9.0", Some(true))],
+        &[versions("v0.30.0", "v0.31.0", Some(true))],
     );
     let (r, said) = run_upgrade(&f, &d).await;
     r.unwrap();
-    assert_eq!(d.factory(), factory_toml("v0.9.0"), "bumped as --tag does");
+    assert_eq!(d.factory(), factory_toml("v0.31.0"), "bumped as --tag does");
     in_order(
         &f.calls(),
         &[
             "tehas@a status --json",
             "git -C ",
             "tehas@a drain --wait",
-            "tehas update --to v0.9.0",
+            "tehas update --to v0.31.0",
         ],
     );
     assert!(!f.ran("curl"), "the factory names its newest release");
     assert!(
-        said.contains(&"the factory says v0.9.0 is the newest release".to_owned()),
+        said.contains(&"the factory says v0.31.0 is the newest release".to_owned()),
         "{said:?}"
     );
     assert!(
@@ -1988,19 +2134,19 @@ async fn upgrade_without_a_tag_moves_a_release_factory_to_the_newest_release() {
 async fn upgrade_without_a_tag_keeps_a_factory_toml_the_factory_does_not_run() {
     // A release candidate in the file, and the factory still on the release
     // before it, which says it is behind an older one.
-    let d = Dirs::release("v0.9.0-rc.1");
-    let f = upgradable("v0.8.0", "v0.9.0-rc.1");
+    let d = Dirs::release("v0.31.0-rc.1");
+    let f = upgradable("v0.30.0", "v0.31.0-rc.1");
     f.answer(
         "tehas@a status --json",
-        &[versions("v0.8.0", "v0.8.1", Some(true))],
+        &[versions("v0.30.0", "v0.30.1", Some(true))],
     );
     let (r, said) = run_upgrade(&f, &d).await;
     r.unwrap();
-    assert_eq!(d.factory(), factory_toml("v0.9.0-rc.1"));
+    assert_eq!(d.factory(), factory_toml("v0.31.0-rc.1"));
     assert!(
         f.calls()
             .iter()
-            .any(|c| c.ends_with("tehas update --to v0.9.0-rc.1")),
+            .any(|c| c.ends_with("tehas update --to v0.31.0-rc.1")),
         "{:#?}",
         f.calls()
     );
@@ -2012,11 +2158,11 @@ async fn upgrade_without_a_tag_keeps_a_factory_toml_the_factory_does_not_run() {
 
 #[tokio::test]
 async fn upgrade_without_a_tag_of_a_factory_that_is_not_behind_moves_nothing_in_the_file() {
-    let d = Dirs::release("v0.9.0");
-    let f = upgradable("v0.9.0", "v0.9.0");
+    let d = Dirs::release("v0.31.0");
+    let f = upgradable("v0.31.0", "v0.31.0");
     let (r, _) = run_upgrade(&f, &d).await;
     r.unwrap();
-    assert_eq!(d.factory(), factory_toml("v0.9.0"));
+    assert_eq!(d.factory(), factory_toml("v0.31.0"));
     assert!(!f.ran("git -C "), "no bump, so no check of the checkout");
 }
 
@@ -2027,23 +2173,23 @@ async fn upgrade_that_cannot_find_the_newest_release_stops_before_the_machine() 
     let cases = [
         ("unreadable", out(1, "", "tehas: no")),
         ("no versions", out(0, &no_versions.to_string(), "")),
-        ("behind unknown", versions("v0.8.0", "v0.9.0", None)),
+        ("behind unknown", versions("v0.30.0", "v0.31.0", None)),
         ("no latest", {
             let mut v: Value = serde_json::from_str(STATUS).unwrap();
-            v["versions"] = json!({"platform": {"release": "v0.8.0", "behind": true}});
+            v["versions"] = json!({"platform": {"release": "v0.30.0", "behind": true}});
             out(0, &v.to_string(), "")
         }),
-        ("latest not a tag", versions("v0.8.0", "main", Some(true))),
+        ("latest not a tag", versions("v0.30.0", "main", Some(true))),
     ];
     for (case, answer) in cases {
-        let d = Dirs::release("v0.8.0");
-        let f = upgradable("v0.8.0", "v0.9.0");
+        let d = Dirs::release("v0.30.0");
+        let f = upgradable("v0.30.0", "v0.31.0");
         f.answer("tehas@a status --json", &[answer]);
         let (r, _) = run_upgrade(&f, &d).await;
         let (code, e) = outcome(r);
         assert_eq!(code, 1, "{case}");
         assert!(e.contains("Pass --tag"), "{case}: {e}");
-        assert_eq!(d.factory(), factory_toml("v0.8.0"), "{case}");
+        assert_eq!(d.factory(), factory_toml("v0.30.0"), "{case}");
         assert!(
             !f.calls()
                 .iter()
@@ -2056,12 +2202,25 @@ async fn upgrade_that_cannot_find_the_newest_release_stops_before_the_machine() 
 
 #[tokio::test]
 async fn upgrade_with_a_tag_asks_no_one_for_the_newest_release() {
-    let d = Dirs::release("v0.8.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
-    let (r, _) = run_tag(&f, &d, "v0.9.0").await;
+    let d = Dirs::release("v0.30.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
+    let (r, _) = run_tag(&f, &d, "v0.31.0").await;
     r.unwrap();
     assert!(!f.ran("tehas@a status --json"));
     assert!(!f.ran("curl"));
+}
+
+#[test]
+fn newer_orders_release_tags() {
+    use industry::lifecycle::newer;
+    assert!(newer("v0.24.3", "v0.24.2"));
+    assert!(newer("v0.32.0", "v0.31.9"));
+    assert!(newer("v0.31.0", "v0.31.0-rc.1"));
+    assert!(!newer("v0.31.0-rc.1", "v0.31.0"));
+    assert!(!newer("v0.31.0", "v0.31.0"));
+    assert!(!newer("v0.30.0", "v0.31.0-rc.1"));
+    assert!(!newer("latest", "v0.1.0"));
+    assert!(!newer("v1.2", "v0.1.0"));
 }
 
 // --- A factory's keys are read before it is touched (AGENTS.md rule 2) --------
@@ -2074,7 +2233,6 @@ fn with_concierge(d: &mut Dirs) {
         label: "Ask".to_owned(),
         model: "m".to_owned(),
         pool: "main".to_owned(),
-        app: None,
         limits: settings::Limits::default(),
         factories: BTreeMap::from([(
             "a".to_owned(),
@@ -2104,9 +2262,9 @@ fn untouched(f: &Fake) {
 
 #[tokio::test]
 async fn upgrade_with_no_key_stops_before_the_drain() {
-    for mut d in [Dirs::release("v0.9.0"), Dirs::new("v0.9.0")] {
+    for mut d in [Dirs::release("v0.31.0"), Dirs::new("v0.31.0")] {
         with_concierge(&mut d);
-        let f = upgradable("v0.8.0", "v0.9.0");
+        let f = upgradable("v0.30.0", "v0.31.0");
         let (r, _) = run_upgrade(&f, &d).await;
         let (code, why) = outcome(r);
         assert_ne!(code, 0);
@@ -2118,14 +2276,14 @@ async fn upgrade_with_no_key_stops_before_the_drain() {
 
 #[tokio::test]
 async fn upgrade_with_a_malformed_key_stops_before_the_drain() {
-    let mut d = Dirs::release("v0.9.0");
+    let mut d = Dirs::release("v0.31.0");
     with_concierge(&mut d);
     std::fs::write(
         d.secrets.join("a.env"),
-        "GH_TOKEN=x\nINDUSTRY_CONCIERGE_MCP_KEY_A=short\n",
+        format!("{}INDUSTRY_CONCIERGE_MCP_KEY_A=short\n", key_line()),
     )
     .unwrap();
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     let (r, _) = run_upgrade(&f, &d).await;
     let (code, why) = outcome(r);
     assert_ne!(code, 0);
@@ -2135,15 +2293,15 @@ async fn upgrade_with_a_malformed_key_stops_before_the_drain() {
 
 #[tokio::test]
 async fn upgrade_with_a_good_key_goes_on() {
-    let mut d = Dirs::release("v0.9.0");
+    let mut d = Dirs::release("v0.31.0");
     with_concierge(&mut d);
     let key = "k".repeat(40);
     std::fs::write(
         d.secrets.join("a.env"),
-        format!("GH_TOKEN=x\nINDUSTRY_CONCIERGE_MCP_KEY_A={key}\n"),
+        format!("{}INDUSTRY_CONCIERGE_MCP_KEY_A={key}\n", key_line()),
     )
     .unwrap();
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     let (r, _) = run_upgrade(&f, &d).await;
     r.unwrap();
     assert!(f.ran("tehas@a drain --wait"));
@@ -2152,9 +2310,9 @@ async fn upgrade_with_a_good_key_goes_on() {
 
 #[tokio::test]
 async fn no_drain_writes_no_env_so_it_needs_no_key() {
-    let mut d = Dirs::release("v0.9.0");
+    let mut d = Dirs::release("v0.31.0");
     with_concierge(&mut d);
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     let (r, _) = run_upgrade_with(&f, &d, true).await;
     r.unwrap();
 }
@@ -2178,7 +2336,7 @@ fn archived(d: &mut Dirs, f: &Fake) -> PathBuf {
         "tehas/current/bin/tehas api --json",
         out(
             0,
-            r#"{"api":1,"tehas":"v0.8.0","repo":"acme/a","features":["status"]}"#,
+            r#"{"api":1,"tehas":"v0.30.0","repo":"acme/a","features":["status"]}"#,
             "",
         ),
     );
@@ -2187,8 +2345,8 @@ fn archived(d: &mut Dirs, f: &Fake) -> PathBuf {
 
 #[tokio::test]
 async fn an_upgrade_archives_after_the_drain_and_before_the_move() {
-    let mut d = Dirs::release("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let mut d = Dirs::release("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     let dir = archived(&mut d, &f);
     let (r, said) = run_upgrade(&f, &d).await;
     r.unwrap();
@@ -2201,7 +2359,7 @@ async fn an_upgrade_archives_after_the_drain_and_before_the_move() {
             "tehas export --json --after '0-1-1' '/tmp/industry-archive.up'",
             "incus file pull",
             "rm -rf -- /tmp/industry-archive.up",
-            "tehas update --to v0.9.0",
+            "tehas update --to v0.31.0",
             "tehas@a limit clear",
         ],
     );
@@ -2217,8 +2375,8 @@ async fn an_upgrade_archives_after_the_drain_and_before_the_move() {
 
 #[tokio::test]
 async fn a_failed_export_stops_the_upgrade_before_the_move_and_keeps_the_drain() {
-    let mut d = Dirs::release("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let mut d = Dirs::release("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     archived(&mut d, &f);
     f.containing("tehas export --json", out(1, "", "export: disk full"));
     let (r, _) = run_upgrade(&f, &d).await;
@@ -2242,8 +2400,8 @@ async fn a_failed_export_stops_the_upgrade_before_the_move_and_keeps_the_drain()
 
 #[tokio::test]
 async fn a_fetch_of_the_analytics_that_fails_stops_the_upgrade() {
-    let mut d = Dirs::release("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let mut d = Dirs::release("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     archived(&mut d, &f);
     f.containing(
         "tehas/current/bin/tehas api --json",
@@ -2258,8 +2416,8 @@ async fn a_fetch_of_the_analytics_that_fails_stops_the_upgrade() {
 
 #[tokio::test]
 async fn a_warehouse_that_does_not_take_the_copy_does_not_stop_the_upgrade() {
-    let mut d = Dirs::release("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let mut d = Dirs::release("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     let dir = archived(&mut d, &f);
     d.settings.warehouse = Some(settings::Warehouse {
         url: "http://192.0.2.1:7480".to_owned(),
@@ -2280,30 +2438,30 @@ async fn a_warehouse_that_does_not_take_the_copy_does_not_stop_the_upgrade() {
     assert!(
         f.calls()
             .iter()
-            .any(|c| c.contains("tehas update --to v0.9.0"))
+            .any(|c| c.contains("tehas update --to v0.31.0"))
     );
 }
 
 #[tokio::test]
 async fn a_warehouse_with_no_key_stops_the_upgrade_before_anything() {
-    let mut d = Dirs::release("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let mut d = Dirs::release("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     archived(&mut d, &f);
     d.settings.warehouse = Some(settings::Warehouse {
         url: "http://192.0.2.1:7480".to_owned(),
     });
-    let (r, _) = run_tag(&f, &d, "v0.9.1").await;
+    let (r, _) = run_tag(&f, &d, "v0.31.1").await;
     let (code, e) = outcome(r);
     assert_eq!(code, 78, "{e}");
     assert!(e.contains("industry.env"), "{e}");
     assert_eq!(f.calls(), Vec::<String>::new());
-    assert_eq!(d.factory(), factory_toml("v0.9.0"), "nothing is written");
+    assert_eq!(d.factory(), factory_toml("v0.31.0"), "nothing is written");
 }
 
 #[tokio::test]
 async fn an_archive_directory_that_is_not_there_stops_the_upgrade_before_anything() {
-    let mut d = Dirs::release("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let mut d = Dirs::release("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     let dir = archived(&mut d, &f);
     std::fs::remove_dir(&dir).unwrap();
     let (r, _) = run_upgrade(&f, &d).await;
@@ -2315,8 +2473,8 @@ async fn an_archive_directory_that_is_not_there_stops_the_upgrade_before_anythin
 
 #[tokio::test]
 async fn an_archive_another_run_holds_stops_the_upgrade_before_the_drain() {
-    let mut d = Dirs::release("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let mut d = Dirs::release("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     let dir = archived(&mut d, &f);
     let _held = industry::archive::lock(&dir, "a").unwrap();
     let (r, _) = run_upgrade(&f, &d).await;
@@ -2328,13 +2486,16 @@ async fn an_archive_another_run_holds_stops_the_upgrade_before_the_drain() {
 
 #[tokio::test]
 async fn an_upgrade_without_a_drain_still_archives_before_the_move() {
-    let mut d = Dirs::release("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let mut d = Dirs::release("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     archived(&mut d, &f);
     let (r, _) = run_upgrade_with(&f, &d, true).await;
     r.unwrap();
     let calls = f.calls();
-    in_order(&calls, &["tehas export --json", "tehas update --to v0.9.0"]);
+    in_order(
+        &calls,
+        &["tehas export --json", "tehas update --to v0.31.0"],
+    );
     assert!(
         !calls.iter().any(|c| c.contains("tehas@a drain")),
         "{calls:#?}"
@@ -2343,8 +2504,8 @@ async fn an_upgrade_without_a_drain_still_archives_before_the_move() {
 
 #[tokio::test]
 async fn an_upgrade_without_an_archive_says_so_and_goes_on() {
-    let d = Dirs::release("v0.9.0");
-    let f = upgradable("v0.8.0", "v0.9.0");
+    let d = Dirs::release("v0.31.0");
+    let f = upgradable("v0.30.0", "v0.31.0");
     let (r, said) = run_upgrade(&f, &d).await;
     r.unwrap();
     assert!(
@@ -2356,8 +2517,8 @@ async fn an_upgrade_without_an_archive_says_so_and_goes_on() {
 
 #[tokio::test]
 async fn an_upgrade_at_its_tag_already_archives_nothing() {
-    let mut d = Dirs::release("v0.8.0");
-    let f = upgradable("v0.8.0", "v0.8.0");
+    let mut d = Dirs::release("v0.30.0");
+    let f = upgradable("v0.30.0", "v0.30.0");
     archived(&mut d, &f);
     let (r, _) = run_upgrade(&f, &d).await;
     r.unwrap();
@@ -2368,7 +2529,7 @@ async fn an_upgrade_at_its_tag_already_archives_nothing() {
 /// the lock makes it, at the history's mode.
 #[test]
 fn the_archive_lock_makes_the_history_directory() {
-    let d = Dirs::release("v0.9.0");
+    let d = Dirs::release("v0.31.0");
     let dir = d.root.join("archive");
     std::fs::create_dir_all(&dir).unwrap();
     let _lock = industry::archive::lock(&dir, "a").unwrap();

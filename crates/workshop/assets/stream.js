@@ -2,9 +2,8 @@
 // page and the ticket wizard share. Both read with `fetch` rather than
 // EventSource because a framed page sends its session as a header, and
 // EventSource sends none.
-"use strict";
 
-const Stream = (() => {
+export const Stream = (() => {
   // Reads `body` and hands each record to `each`. Records end with `sep`:
   // "\n\n" for an event stream, "\n" for lines of JSON. `live` says whether
   // the page still follows this stream. What `each` returns, when it is

@@ -18,11 +18,11 @@
 //! `<config>/<factory>.eras`). With `mcp`, `industry-mcp` on PATH,
 //! `MW_MCP_URL`, `MW_MCP_KEY_FILE`, `MW_FOLLOW_EVERY` (seconds between
 //! follow's polls, 15 unset) and `MW_GATE` for the reads that go through
-//! industry's gate. `MW_FACTORY_LOGIN` for stuck, titles, stale and merges.
+//! industry's gate. `MW_FACTORY_LOGIN` for stuck, titles and stale.
 
 pub mod read;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -33,8 +33,6 @@ use serde_json::{Value, json};
 
 use crate::bounded::{self, Kill};
 use crate::github::{self, Gh};
-use crate::merge;
-use web_kit::now;
 
 /// What `industry-millwright` does after a factory verb: exit, or run one of
 /// its own verbs in this process, with `stdin` as its input where given.
@@ -110,32 +108,13 @@ pub const USAGE: &str = "usage: MW_FACTORY=<name> scripts/factory <verb> [args]
                        refresh is queued and no other pull request closes
                        the issue, so the factory's refresh declined it.
                        exit 0 read, 2 GitHub not read, 78 a setting
-  merges               whether the line is blocked on merges, for \"Feed the
-                       line\": the factory's open pull requests waiting for a
-                       person, and its own pull requests GitHub says it
-                       merged within MW_MERGE_HOURS (48 unset):
-                         waiting <n> <pr,...|->
-                         merged <n> <pr,...|->
-                         left <n> <pr,...|->
-                         merge #<pr> issue=<n|-> mergeable=<yes|no|unknown>
-                           draft=<yes|no> url=<url> <title>
-                       The word is the label, never the title, and the time
-                       is GitHub's mergedAt, so no cycle outcome is read: a
-                       pull request GitHub puts among the merged counts as a
-                       merge only on a mergedAt that reads, never as one to
-                       do. The merge rows are the waiting ones: what GitHub
-                       says merges goes first, then a state it has not
-                       computed or a draft, and a conflict last, so the list
-                       is the owner's to work down. A pull request whose
-                       state was not read is a left line and counts nowhere.
-                       exit 0 read, 2 GitHub not read, 78 a setting
   disk [--full]        the disk: free and total per file system, and with
                        --full where the space went
   clean [--dry-run]    one run of the factory's own cleaner, or what it
                        would take
 exit: the adapter's; 78 settings missing; 64 an unknown verb; 69 a verb
 the adapter cannot reach this factory for (MW_REACH=mcp, no tool yet).
-For chain, overlap, stuck, titles, stale and merges, 2 is a read that
+For chain, overlap, stuck, titles and stale, 2 is a read that
 failed, with one line on stderr naming the factory or its repository, the
 read and why: never take it for \"nothing found\", which exits 0.
 The tehas adapter's own exits: 0 done, 1 the host did not answer, 77 the
@@ -154,7 +133,6 @@ const VERBS: &[&str] = &[
     "stuck",
     "titles",
     "stale",
-    "merges",
     "disk",
     "clean",
 ];
@@ -593,6 +571,25 @@ impl<'a> Tehas<'a> {
         })
     }
 
+    /// The `stopped` lines, from GitHub: a stop is the newest time the stop
+    /// label went on, and an issue an open pull request closes is in review,
+    /// not stopped. Stops that cannot be read fail the sweep, since none
+    /// would read as no stops (rule 2).
+    fn stops(&self) -> Result<Vec<String>, Next> {
+        let q = format!(
+            "repo:{} is:issue is:open label:{}",
+            self.repo,
+            label::NEEDS_PERSON
+        );
+        self.gh
+            .graphql(read::STOPS_QUERY, json!({"q": q}))
+            .and_then(|v| read::stops(&v))
+            .map_err(|why| {
+                say(format!("{}: the stops not read: {why}", self.factory));
+                exit(1)
+            })
+    }
+
     fn mcp_sweep(&self) -> Next {
         // A factory a person drained or stopped through industry carries a
         // hold note. It is asked first, so a stopped factory, which answers
@@ -622,6 +619,30 @@ impl<'a> Tehas<'a> {
         print_text(&held);
         if !sweep.ok() {
             return exit(if held.is_empty() { sweep.code } else { 0 });
+        }
+        // Which issues are stopped is read from GitHub, as over SSH: the
+        // factory's ticket lists are not read (#826). The factory adds only
+        // the word `refused`, and a read of it that fails leaves the stops
+        // plain.
+        let stops = match self.stops() {
+            Ok(s) => s,
+            Err(next) => return next,
+        };
+        if !stops.is_empty() {
+            let numbers: Vec<&str> = stops
+                .iter()
+                .filter_map(|l| l.split_whitespace().nth(1))
+                .collect();
+            let mut args = vec!["refused"];
+            args.extend(&numbers);
+            let r = capture(&mut self.mcp(&args), None, true);
+            let out = if r.ok() { r.out } else { String::new() };
+            let refused: HashSet<String> = out
+                .lines()
+                .filter_map(|l| l.strip_prefix("refused "))
+                .map(|n| n.trim().to_owned())
+                .collect();
+            print_lines(&read::mark_refused(&stops, &refused));
         }
         if !self.has_gate() {
             return exit(0);
@@ -705,7 +726,7 @@ impl<'a> Tehas<'a> {
                 Ok(n) => self.own(&["overlap", "--repo", self.repo, &n.to_string()], None),
                 Err(next) => next,
             },
-            "stuck" | "titles" | "stale" | "merges" => self.pulls(verb),
+            "stuck" | "titles" | "stale" => self.pulls(verb),
             "follow" => self.follow(),
             "disk" => {
                 // GAP: the factory reports no disk reading of its own.
@@ -826,23 +847,9 @@ impl<'a> Tehas<'a> {
                 return exit(1);
             }
         }
-        // A stop is the newest time the stop label went on. An issue an open
-        // pull request closes is in review, not stopped.
-        let q = format!(
-            "repo:{} is:issue is:open label:{}",
-            self.repo,
-            label::NEEDS_PERSON
-        );
-        let stops = self
-            .gh
-            .graphql(read::STOPS_QUERY, json!({"q": q}))
-            .and_then(|v| read::stops(&v));
-        let stops = match stops {
+        let stops = match self.stops() {
             Ok(s) => s,
-            Err(why) => {
-                say(format!("{}: the stops not read: {why}", self.factory));
-                return exit(1);
-            }
+            Err(next) => return next,
         };
         if !stops.is_empty() {
             // A stop whose newest work run was a start the factory refused
@@ -858,24 +865,6 @@ impl<'a> Tehas<'a> {
             print_lines(&read::mark_refused(&stops, &refused));
         }
         print_lines(&self.disk_line(&self.probe("brief").out));
-        // Whether the line is blocked on merges, so a pass learns it from the
-        // sweep alone (SKILL.md, "Stop feeding when the line waits on
-        // merges"). The same read as `factory merges`, over GitHub. It is an
-        // addition to the sweep, not one of its shared lines: a sweep that
-        // cannot make the read prints no line at all, so that no pass takes a
-        // missing count for a free line (rule 2). A pass that must decide
-        // reads `factory merges`, which fails its verb rather than saying
-        // nothing.
-        let login = self.env.get("MW_FACTORY_LOGIN");
-        if !login.is_empty() {
-            let hours = match self.env.get("MW_MERGE_HOURS") {
-                "" => "48",
-                h => h,
-            };
-            if let Ok(lines) = merge::read(&self.gh, self.repo, login, hours, now()) {
-                print_lines(&read::merge_counts(&lines));
-            }
-        }
         exit(0)
     }
 
@@ -1036,10 +1025,6 @@ impl<'a> Tehas<'a> {
             h => h,
         };
         match verb {
-            "merges" => {
-                own.extend(["--hours", hours("MW_MERGE_HOURS", "48")]);
-                self.own(&own, None)
-            }
             "stale" => {
                 own.extend(["--hours", hours("MW_STALE_HOURS", "12")]);
                 let mw = self.env.get("MW_MILLWRIGHT_LOGIN");

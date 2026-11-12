@@ -17,8 +17,7 @@
 //!    digest): the secrets, the config, the program, the unit, a restart, and
 //!    the service's own answer on its port, and a look at the sandbox it runs
 //!    under.
-//! 3. The label on each repository when `[concierge]` has an App.
-//! 4. [`panel_steps`], on every run: setting a panel is safe to repeat, and a
+//! 3. [`panel_steps`], on every run: setting a panel is safe to repeat, and a
 //!    factory made again has lost it.
 //!
 //! The digest is removed first and written last of all, so a run that stopped
@@ -364,20 +363,6 @@ fn service_secrets(tokens: &str, c: &settings::Concierge) -> Result<Vec<(String,
             Some(k) => out.push((name, k)),
         }
     }
-    if let Some(app) = &c.app {
-        let name = settings::CONCIERGE_APP_KEY;
-        match value_of(tokens, name) {
-            None => problems.push(missing(name)),
-            Some(b64) => match github_app::pem_of_base64(&b64)
-                .and_then(|pem| github_app::jwt(app.id, &pem, github_app::now()).map(|_| pem))
-            {
-                Ok(pem) => out.push((name.to_owned(), pem)),
-                Err(_) => problems.push(format!(
-                    "{name}: not the base64 of the App's .pem file (base64 -w0 key.pem)"
-                )),
-            },
-        }
-    }
     if problems.is_empty() {
         Ok(out)
     } else {
@@ -508,28 +493,21 @@ fn check_factory<R: Runner>(r: &R, m: &Machine<'_>) -> Result<Ids, Stop> {
     }
 }
 
-/// The concierge's label on each of `repos`, as the App. A 422 is the label
-/// that is already there.
-fn make_labels<R: Runner>(
-    r: &R,
-    app: &settings::ConciergeApp,
-    pem: &str,
-    repos: &[&str],
-) -> Result<(), Stop> {
-    let client = github::app(r, app.id, app.installation, pem);
+/// The concierge's label on each of `repos`, as the industry's app. A 422 is
+/// the label that is already there.
+fn make_labels<R: Runner>(r: &R, app: &github::App, repos: &[&str]) -> Result<(), Stop> {
+    let client = github::app(r, app);
     let label = json!({
         "name": settings::CONCIERGE,
         "description": "Filed by the concierge for an anonymous visitor",
         "color": "ededed",
     });
     github::blocking(async {
-        let token = client.token().await.map_err(|e| {
-            format!(
-                "a token of the app's installation {}: {e}",
-                app.installation
-            )
-        })?;
         for repo in repos {
+            let token = client
+                .token_for(repo, None)
+                .await
+                .map_err(|e| format!("a token of the app's installation on {repo}: {e}"))?;
             let what = format!("the label on {repo}");
             client
                 .call(
@@ -613,6 +591,11 @@ pub fn create<R: Runner>(
     let settings::Backend::Incus { user, image, .. } = &s.backend;
     let tokens = create::tokens(secrets, repo, settings::CONCIERGE).map_err(Stop::Settings)?;
     let secret_files = service_secrets(&tokens, c)?;
+    // The factories' label is made as the industry's app, from here: the
+    // key stays on the host and never goes into the container.
+    let app = settings::app_id(s, &tokens)
+        .and_then(|id| github_app::App::from(id, &settings::app_key(&tokens)?))
+        .map_err(Stop::Settings)?;
     let (bridge, _) = settings_phase::bridge(s).map_err(Stop::Settings)?;
     let address = concierge_address(bridge);
     let bin = l.bin();
@@ -622,10 +605,6 @@ pub fn create<R: Runner>(
             bin.join(PROGRAM).display()
         )));
     }
-    let pem = secret_files
-        .iter()
-        .find(|(n, _)| n == settings::CONCIERGE_APP_KEY)
-        .map(|(_, v)| v.clone());
 
     let mut machines = Vec::new();
     for name in c
@@ -676,10 +655,8 @@ pub fn create<R: Runner>(
         if !failed.is_empty() {
             return Err(Stop::Failed(failed.join("; ")));
         }
-        if let (Some(app), Some(pem)) = (&c.app, &pem) {
-            let repos: Vec<&str> = c.factories.values().map(|f| f.repo.as_str()).collect();
-            make_labels(r, app, pem, &repos)?;
-        }
+        let repos: Vec<&str> = c.factories.values().map(|f| f.repo.as_str()).collect();
+        make_labels(r, &app, &repos)?;
     } else {
         say("the concierge's files and program: already applied");
     }

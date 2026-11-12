@@ -188,8 +188,18 @@ tehas-app/tehas#1797:
 - The token page sits behind the sign-in, so the field does too: with a
   sign-in set up it is given only to a visitor with a session on the
   factory site. Everything else in the answer stays public.
-- The Tokens panel and `/factory/<name>` stay until a tehas release draws
-  `tokens` and the factories run it (tehas-industry#782, part 2).
+- tehas v0.25.7 is the first release that draws `tokens` (tehas#1797).
+  On the landing page, a factory that reports it runs that release or a
+  later one links "tokens ↗" to its dashboard's `#period`, and "details"
+  to `/factory/<name>` (`pages::draws_tokens`). A factory that reports an
+  older tehas, no tag, or a tag that does not read as `vX.Y.Z` keeps
+  "tokens" to `/factory/<name>`, so none loses its token view.
+- `/factory/<name>` is not retired. Since this was planned it has come to
+  hold the factory's achievements and the link to its milestones, and a
+  token history longer than the dashboard's 10 days.
+- There is no Tokens panel to stop setting: industry stopped setting
+  dashboard panels for token use on 2026-11-05 (the framed item was
+  dropped; `2026-11-05-ticket-state.md`).
 
 ### 5. Industry's own links (`crates/workshop`)
 

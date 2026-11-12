@@ -14,6 +14,10 @@ use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::achievements;
+use workshop::assets::{
+    BUSINESS_CSS, CHAT_CSS, CHAT_JS, KIT_JS, LANDING_JS, SWAP_JS, THEME_BEESKNEES26_CSS,
+    THEME_INDUSTRY_CSS,
+};
 use workshop::pacer::Input;
 use workshop::pages::{self, Known};
 use workshop::store::Store;
@@ -97,7 +101,7 @@ fn usage() -> Value {
 }
 
 fn seconds_now() -> i64 {
-    i64::try_from(github_app::now()).unwrap()
+    web_kit::now()
 }
 
 struct Server {
@@ -124,6 +128,8 @@ struct Answer {
     kind: String,
     cache: String,
     csp: String,
+    encoding: String,
+    vary: String,
     body: Bytes,
 }
 
@@ -135,16 +141,20 @@ impl Answer {
 
 impl Server {
     async fn get(&self, path: &str, host: &str) -> Answer {
+        self.get_with(path, host, &[]).await
+    }
+
+    async fn get_with(&self, path: &str, host: &str, headers: &[(&str, &str)]) -> Answer {
         let stream = TcpStream::connect(self.addr).await.unwrap();
         let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
             .unwrap();
         tokio::spawn(conn);
-        let req = Request::builder()
-            .uri(path)
-            .header("host", host)
-            .body(Full::new(Bytes::new()))
-            .unwrap();
+        let mut req = Request::builder().uri(path).header("host", host);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let req = req.body(Full::new(Bytes::new())).unwrap();
         let resp = tx.send_request(req).await.unwrap();
         let header = |name: &str| {
             resp.headers()
@@ -157,12 +167,16 @@ impl Server {
         let kind = header("content-type");
         let cache = header("cache-control");
         let csp = header("content-security-policy");
+        let encoding = header("content-encoding");
+        let vary = header("vary");
         let body = resp.into_body().collect().await.unwrap().to_bytes();
         Answer {
             status,
             kind,
             cache,
             csp,
+            encoding,
+            vary,
             body,
         }
     }
@@ -177,49 +191,66 @@ async fn chat_page_is_served() {
     assert_eq!(page.cache, "no-cache");
     let html = page.text();
     for want in [
-        "<script src=\"/kit.js\"></script>\n<script src=\"/markdown.js\"></script>\n<script src=\"/chat.js\"",
-        "href=\"/theme.css\"",
-        "href=\"/chat.css\"",
-        "<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">",
+        // The import map and the modules the page's script imports, in the
+        // head, and the page's module.
+        format!(
+            "<script type=\"importmap\">{}</script>\n\
+             <link rel=\"modulepreload\" href=\"{KIT_JS}\">\n\
+             <link rel=\"modulepreload\" href=\"{SWAP_JS}\">\n</head>",
+            workshop::pages::import_map("")
+        ),
+        format!("<script type=\"module\" src=\"{CHAT_JS}\"></script>"),
+        format!(
+            "href=\"{THEME_BEESKNEES26_CSS}\">\n<link rel=\"stylesheet\" href=\"{BUSINESS_CSS}\">\n\
+             <link rel=\"stylesheet\" href=\"{THEME_INDUSTRY_CSS}\">\n<link rel=\"stylesheet\" href=\"{CHAT_CSS}\">"
+        ),
+        format!("href=\"{CHAT_CSS}\""),
+        "<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">".to_owned(),
     ] {
-        assert!(html.contains(want), "{want} not in {html}");
+        assert!(html.contains(&want), "{want} not in {html}");
     }
 
-    let js = s.get("/chat.js", "chat.example.org").await;
+    let js = s.get(CHAT_JS, "chat.example.org").await;
     assert_eq!(js.status, 200);
     assert!(js.kind.starts_with("text/javascript"), "{}", js.kind);
-    assert_eq!(js.cache, "no-cache");
+    // Named by the hash of its bytes, it is kept for good.
+    assert_eq!(js.cache, "public, max-age=31536000, immutable");
     assert!(js.text().contains("textContent"));
-    // The page sets no text from GitHub or pi as HTML.
+    // The page sets no text from GitHub or pi as HTML: the only markup it
+    // puts in place is the server's rendered Markdown, through swap.js.
     assert!(!js.text().contains("innerHTML"));
+    assert!(js.text().contains("Swap.nodes(html)"));
+    assert!(!js.text().contains("Markdown."));
     // A sender's line is drawn apart from the administrator's, with its
     // name (chat.test.html checks how).
     assert!(js.text().contains("case \"sender\":"));
     assert!(js.text().contains("class: \"msg sender\""));
 
-    for css in ["/chat.css", "/theme.css"] {
+    for css in [CHAT_CSS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS] {
         let a = s.get(css, "chat.example.org").await;
         assert_eq!(a.status, 200, "{css}");
         assert!(a.kind.starts_with("text/css"), "{css}: {}", a.kind);
     }
-    let theme = s.get("/theme.css", "chat.example.org").await.text();
-    assert!(
-        theme.contains("20829f5e"),
-        "the theme names its tehas commit"
-    );
-
-    for font in [
-        "IBMPlexSans-400",
-        "IBMPlexSans-500",
-        "IBMPlexSans-600",
-        "IBMPlexMono-400",
-    ] {
-        let a = s
-            .get(&format!("/fonts/{font}.woff2"), "chat.example.org")
-            .await;
+    // Of the factory dashboard's stylesheet, only the rules the pages share
+    // with it, which is what its name holds the hash of.
+    let business = s.get(BUSINESS_CSS, "chat.example.org").await;
+    assert_eq!(business.cache, "public, max-age=31536000, immutable");
+    assert_eq!(business.text(), web_kit::theme::business().unwrap());
+    assert!(business.text().starts_with("* { box-sizing: border-box; }"));
+    assert!(!business.text().contains(".topbar nav"));
+    // The theme is the pinned tehas release's, naming its fonts where this
+    // server keeps them, and every font it names is served.
+    let theme = s
+        .get(THEME_BEESKNEES26_CSS, "chat.example.org")
+        .await
+        .text();
+    assert_eq!(theme, web_kit::theme::theme_at("/fonts/"));
+    for (font, bytes) in web_kit::theme::FONTS {
+        assert!(theme.contains(&format!("url(\"/fonts/{font}\")")), "{font}");
+        let a = s.get(&format!("/fonts/{font}"), "chat.example.org").await;
         assert_eq!(a.status, 200, "{font}");
         assert_eq!(a.kind, "font/woff2", "{font}");
-        assert!(a.body.starts_with(b"wOF2"), "{font} is not a woff2 file");
+        assert_eq!(a.body, bytes, "{font}");
     }
     let ofl = s.get("/fonts/IBMPlex-OFL.txt", "chat.example.org").await;
     assert_eq!(ofl.status, 200);
@@ -233,14 +264,57 @@ async fn chat_page_is_served() {
     }
 
     // The landing page uses the same theme and fonts.
-    let theme = s.get("/theme.css", "industry.example.org").await;
+    let theme = s.get(THEME_BEESKNEES26_CSS, "industry.example.org").await;
     assert_eq!(theme.status, 200);
 
     assert_eq!(s.get("/nothing.js", "chat.example.org").await.status, 404);
+    // Markdown is rendered on the server, and the browser's renderer is gone.
+    assert_eq!(s.get("/markdown.js", "chat.example.org").await.status, 404);
     assert_eq!(
         s.get("/chat.test.html", "chat.example.org").await.status,
         404
     );
+}
+
+#[tokio::test]
+async fn scripts_and_styles_go_out_gzip_to_a_browser_that_takes_it() {
+    let s = server().await;
+    let gzip = [("accept-encoding", "gzip, deflate, br")];
+    let plain = include_bytes!("../assets/chat.js");
+    let js = s.get_with(CHAT_JS, "chat.example.org", &gzip).await;
+    assert_eq!(js.status, 200);
+    assert_eq!(js.encoding, "gzip");
+    assert_eq!(js.vary, "accept-encoding");
+    assert_eq!(js.cache, "public, max-age=31536000, immutable");
+    assert_eq!(js.body, web_kit::gzip::gzip(plain).unwrap());
+    // Asked again, the same bytes: compressed once.
+    let again = s.get_with(CHAT_JS, "chat.example.org", &gzip).await;
+    assert_eq!(again.body, js.body);
+
+    // A browser that does not take gzip gets the file as it is.
+    let js = s
+        .get_with(CHAT_JS, "chat.example.org", &[("accept-encoding", "br")])
+        .await;
+    assert_eq!(js.encoding, "");
+    assert_eq!(js.vary, "accept-encoding");
+    assert_eq!(&js.body[..], plain);
+
+    // The theme goes out as served, its font paths rewritten, then packed.
+    let theme = s
+        .get_with(THEME_BEESKNEES26_CSS, "chat.example.org", &gzip)
+        .await;
+    assert_eq!(theme.encoding, "gzip");
+    let rewritten = web_kit::theme::theme_at("/fonts/");
+    assert_eq!(
+        theme.body,
+        web_kit::gzip::gzip(rewritten.as_bytes()).unwrap()
+    );
+
+    // A page, a font and the favicon are not packed here.
+    for path in ["/", "/fonts/IBMPlexSans-400.woff2", "/favicon.svg"] {
+        let a = s.get_with(path, "chat.example.org", &gzip).await;
+        assert_eq!(a.encoding, "", "{path}");
+    }
 }
 
 #[tokio::test]
@@ -541,7 +615,9 @@ async fn the_panel_sits_below_the_factories_and_renders_in_the_first_page() {
     assert!(pool < panel, "{html}");
     assert!(html.contains("<svg"), "{html}");
     assert!(
-        html.contains("<script src=\"/landing.js\" defer></script>"),
+        html.contains(&format!(
+            "<script type=\"module\" src=\"{LANDING_JS}\"></script>"
+        )),
         "{html}"
     );
 }
@@ -549,7 +625,7 @@ async fn the_panel_sits_below_the_factories_and_renders_in_the_first_page() {
 #[tokio::test]
 async fn the_landing_script_is_served() {
     let s = server().await;
-    let a = s.get("/landing.js", "industry.example.org").await;
+    let a = s.get(LANDING_JS, "industry.example.org").await;
     assert_eq!(a.status, 200);
     assert!(a.kind.starts_with("text/javascript"), "{}", a.kind);
     assert!(a.text().contains("/usage.json"));
@@ -567,7 +643,7 @@ fn script_const(script: &str, name: &str) -> u64 {
 #[tokio::test]
 async fn a_poll_that_hangs_is_given_up_before_the_next_one() {
     let s = server().await;
-    let script = s.get("/landing.js", "industry.example.org").await.text();
+    let script = s.get(LANDING_JS, "industry.example.org").await.text();
     assert!(
         script.contains("signal: AbortSignal.timeout(WAIT_MS)"),
         "an unanswered read must reach the offline note"
@@ -631,7 +707,9 @@ async fn a_factorys_page_shows_only_that_factory() {
     assert_eq!(page.status, 200);
     assert!(page.kind.starts_with("text/html"), "{}", page.kind);
     let html = page.text();
-    assert!(html.contains("<script src=\"/landing.js\" defer></script>"));
+    assert!(html.contains(&format!(
+        "<script type=\"module\" src=\"{LANDING_JS}\"></script>"
+    )));
     assert!(html.contains("id=\"usage-body\""), "{html}");
     assert!(html.contains("Through the gateway"), "{html}");
     assert!(html.contains("acme-web"), "{html}");
@@ -795,6 +873,73 @@ async fn each_known_factorys_row_links_to_its_page() {
     }
 }
 
+/// A factory whose tehas draws token use in its dashboard's Performance
+/// section (tehas-industry#782) links there, and keeps a link to its page
+/// here. One that reports an older tehas, or no tag, keeps the page as its
+/// token view.
+#[tokio::test]
+async fn a_factory_whose_dashboard_draws_tokens_links_there() {
+    let s = server().await;
+    let mut v = status();
+    assert_eq!(v["pools"][0]["factories"][0]["name"], "acme-web");
+    v["pools"][0]["factories"][0]["installed"] = json!("v0.26.0");
+    s.app.feed_status(v.clone());
+    let html = s.get("/", HOST).await.text();
+    for want in [
+        "<a href=\"//acme-web.example.org/#period\" target=\"_blank\" rel=\"noopener\">tokens ↗</a>",
+        "<a href=\"/factory/acme-web\">details</a>",
+        "<a href=\"/factory/acme-api\">tokens</a>",
+    ] {
+        assert!(html.contains(want), "{want} not in {html}");
+    }
+    assert!(
+        !html.contains("<a href=\"/factory/acme-web\">tokens</a>"),
+        "{html}"
+    );
+    assert!(!html.contains("acme-api.example.org/#period"), "{html}");
+
+    // Without a domain there is no dashboard link to make: the page stays.
+    let opts = pages::Landing {
+        login: None,
+        now: 1793280030,
+        domain: None,
+        usage: String::new(),
+        activity: String::new(),
+        achievements: String::new(),
+    };
+    let known = Known {
+        factories: ["acme-web".to_owned()].into(),
+        ..Known::default()
+    };
+    let html = landing_value(Some(&v), &known, &[], &opts);
+    assert!(
+        html.contains("<a href=\"/factory/acme-web\">tokens</a>"),
+        "{html}"
+    );
+    assert!(!html.contains("#period"), "{html}");
+}
+
+#[test]
+fn which_tehas_draws_tokens() {
+    for yes in ["v0.25.7", "v0.25.8", "v0.26.0", "v1.0.0", "v0.25.8-rc.1"] {
+        assert!(pages::draws_tokens(Some(yes)), "{yes}");
+    }
+    for no in [
+        None,
+        Some(""),
+        Some("v0.25.6"),
+        Some("v0.25.7-rc.1"),
+        Some("v0.9.99"),
+        Some("0.26.0"),
+        Some("v0.26"),
+        Some("v0.26.0.1"),
+        Some("vx.y.z"),
+        Some("main"),
+    ] {
+        assert!(!pages::draws_tokens(no), "{no:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_row_the_settings_do_not_know_has_no_link_to_a_page() {
     let s = server().await;
@@ -809,7 +954,7 @@ async fn a_row_the_settings_do_not_know_has_no_link_to_a_page() {
 #[tokio::test]
 async fn the_script_polls_beside_its_own_page() {
     let s = server().await;
-    let script = s.get("/landing.js", "industry.example.org").await.text();
+    let script = s.get(LANDING_JS, "industry.example.org").await.text();
     assert!(!script.contains("\"/usage.json\""), "{script}");
     assert!(script.contains("location.pathname"), "{script}");
 }
@@ -1830,4 +1975,58 @@ fn no_rule_waits_on_a_mode_nothing_sets() {
         sets || rules.is_empty(),
         "rules on data-mode nothing sets: {rules:?}"
     );
+}
+
+/// Every page is a template, and what it is given goes on the page as text,
+/// escaped as a panel built in code escapes it. Nothing of the template's
+/// own syntax is left for a browser to see.
+#[test]
+fn every_page_writes_what_it_is_given_as_text() {
+    let bad = "\"><b>'&";
+    let text = "&quot;&gt;&lt;b&gt;&#39;&amp;";
+    let opts = pages::Landing {
+        login: Some(bad.to_owned()),
+        now: 1793280030,
+        domain: Some(bad.to_owned()),
+        usage: String::new(),
+        activity: String::new(),
+        achievements: String::new(),
+    };
+    let pages = [
+        pages::chat(Some(bad)),
+        pages::signin(bad),
+        pages::ticket(bad, 7, Some(bad)),
+        pages::ticket_at(pages::TicketHome::Factory, bad, 7, Some(bad)),
+        pages::ticket_frame(bad, 7, bad),
+        pages::factory(bad, "", "", true),
+        pages::milestones(bad, Some(bad)),
+        landing_value(Some(&status()), &known(), &[FACTORY.to_owned()], &opts),
+    ];
+    for html in pages {
+        assert!(html.contains(text), "{html}");
+        assert!(!html.contains(bad), "{html}");
+        assert!(!html.contains("{{") && !html.contains("{%"), "{html}");
+        assert!(
+            html.contains(&format!("tehas industry v{}", pages::VERSION))
+                || html.contains("data-frame=\"1\""),
+            "{html}"
+        );
+    }
+}
+
+#[test]
+fn the_framed_ticket_page_has_no_top_bar_and_no_foot() {
+    let html = pages::ticket_frame(FACTORY, 7, "https://acme.example.org");
+    assert!(
+        html.contains(" data-frame=\"1\" data-parent=\"https://acme.example.org\">"),
+        "{html}"
+    );
+    assert!(!html.contains("class=\"topbar\""), "{html}");
+    assert!(!html.contains("class=\"foot"), "{html}");
+    assert!(html.contains("data-login=\"\""), "{html}");
+    let html = pages::ticket(FACTORY, 7, None);
+    assert!(html.contains("class=\"topbar\""), "{html}");
+    assert!(html.contains("<footer class=\"foot slim\">"), "{html}");
+    assert!(!html.contains("data-frame"), "{html}");
+    assert!(!html.contains("class=\"who\""), "{html}");
 }

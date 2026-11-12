@@ -280,7 +280,7 @@ fn the_answer_has_the_samples_fields_and_passes_every_rule() {
         (false, Some(page)),
         (false, None),
     ] {
-        let v = bridge_answer(tickets, wizard, None, now);
+        let v = bridge_answer(tickets, false, wizard, None, now);
         // Every field is one the contract names, as the full sample has it.
         for k in v.as_object().unwrap().keys() {
             assert!(full.get(k).is_some(), "{k} is not the contract's");
@@ -309,7 +309,7 @@ fn the_answer_has_the_samples_fields_and_passes_every_rule() {
         );
     }
     assert_eq!(TICKET_LINK, "/host/ticket/{n}");
-    let with: Bridge = serde_json::from_value(bridge_answer(true, None, None, now)).unwrap();
+    let with: Bridge = serde_json::from_value(bridge_answer(true, false, None, None, now)).unwrap();
     assert_eq!(with.ticket_link.as_deref(), Some(TICKET_LINK));
 }
 
@@ -358,7 +358,10 @@ async fn server_full(
                     web: "https://github.com".into(),
                     origin: "http://industry.example.org".into(),
                 },
-                Arc::new(Gh::new(1, 1, String::new())),
+                Arc::new(Gh::new(github_app::App {
+                    id: 1,
+                    pem: String::new(),
+                })),
             )
             .with_factories([FACTORY.to_owned()]),
         ));
@@ -417,7 +420,7 @@ async fn a_factory_site_serves_only_host_paths() {
     for path in [
         "/",
         "/health",
-        "/theme.css",
+        workshop::assets::THEME_BEESKNEES26_CSS,
         "/api/factories",
         "/auth/signin",
         "/auth/take?code=x",

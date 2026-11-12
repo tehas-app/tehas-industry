@@ -1,0 +1,2 @@
+Small valid files for the readers in src/attach.rs, made by hand with
+Python zipfile and a hand-written PDF, so each holds known text.

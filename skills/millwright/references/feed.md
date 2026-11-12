@@ -28,8 +28,9 @@ Run `factory overlap <issue>` before every ready, the requeue of a
 stopped issue too, and before naming an issue to the owner as waiting on
 their tick: a ready they give on an overlapping issue parks as surely as
 one you give. It compares against running cycles, issues already
-ready and open pull requests. An issue's paths are the backticked paths
-in its body, so a body that names the files it changes is checked. For an
+ready and open pull requests. An issue's paths are the items of its
+body's `[paths: ...]` lists, or the backticked paths in its body when it
+has no list, so a body that names the files it changes is checked. For an
 issue a planning turn wrote, the paths are in the plan's Deliverables, not
 only the body's prose: read them there and compare those too. On
 exit 3 it names none and nothing was compared: compare by hand, or add
@@ -67,9 +68,9 @@ merged (#759).
 
 A stacked pull request turns conflicting when the one it sits on lands. Read
 the body's stacking line for the base's number, then whether that pull request
-appears in the `merged` list of `factory merges`: when the base has landed,
+merged (`gh pr view <n> --json state,mergedAt`): when the base has landed,
 the ask is a retarget, not a re-run. Where the stacking line is missing or the
-merged list was not read, say what was not read and leave the ask as it is:
+state was not read, say what was not read and leave the ask as it is:
 the pass does not guess which of the two the owner is being asked for.
 
 A draft pull request whose review did not finish may be marked ready by the

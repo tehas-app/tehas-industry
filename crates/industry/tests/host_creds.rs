@@ -134,15 +134,19 @@ fn set_keeps_the_other_names() {
 }
 
 #[test]
-fn set_restarts_the_gateway_for_the_shared_layer() {
+fn set_restarts_the_gateway_and_the_loop_for_the_shared_layer() {
     let r = Fake::default();
     set(&r, &host(), None, "GH_TOKEN", SECRET, &mut |_| {}).unwrap();
-    assert!(
-        r.argv
-            .borrow()
-            .iter()
-            .any(|a| a == "systemctl try-restart industry-gateway.service")
-    );
+    for unit in ["industry-gateway.service", "industry-loop.service"] {
+        assert!(
+            r.argv
+                .borrow()
+                .iter()
+                .any(|a| *a == format!("systemctl try-restart {unit}")),
+            "{unit}: {:?}",
+            r.argv.borrow()
+        );
+    }
     let r = Fake::default();
     set(
         &r,
@@ -348,8 +352,8 @@ fn the_app_path_never_reads_the_github_app_or_the_shared_layer() {
     let src = include_str!("../src/host/creds.rs");
     let deploy = &src[src.find("pub const DEPLOY_TOKEN").unwrap()..];
     for name in [
-        github_app::ID,
-        github_app::INSTALLATION,
+        "INDUSTRY_GITHUB_APP_ID",
+        "INDUSTRY_GITHUB_APP_INSTALLATION",
         github_app::KEY,
         "github_app::",
         "ambient",

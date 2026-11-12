@@ -22,15 +22,14 @@ fn chat() -> settings::Workshop {
         pass_minutes: 10,
         shift_hours: settings::SHIFT_HOURS_DEFAULT,
         shift_context_tokens: settings::SHIFT_CONTEXT_TOKENS_DEFAULT,
-        app_id: 123456,
-        installation: 7890123,
-        login: "acme-millwright[bot]".to_owned(),
         model: "qwen3.8-flash-next".to_owned(),
         pool: "main".to_owned(),
+        vision_model: None,
         url: None,
         host_label: None,
         tickets: settings::Tickets::Labels,
         wizard: false,
+        terminal_chat: false,
         senders: Default::default(),
     }
 }
