@@ -507,6 +507,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "factory-api",
+ "gate-client",
  "github-app",
  "github-client",
  "mcp",
@@ -666,6 +667,16 @@ dependencies = [
  "futures-task",
  "pin-project-lite",
  "slab",
+]
+
+[[package]]
+name = "gate-client"
+version = "0.1.0"
+dependencies = [
+ "factory-api",
+ "serde_json",
+ "testing",
+ "tokio",
 ]
 
 [[package]]
@@ -2177,6 +2188,7 @@ dependencies = [
  "calamine",
  "chrono",
  "factory-api",
+ "gate-client",
  "github-app",
  "github-client",
  "http-body-util",

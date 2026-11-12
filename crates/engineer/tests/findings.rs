@@ -6,7 +6,8 @@ use std::path::Path;
 
 use chrono::{DateTime, Utc};
 use engineer::findings::{
-    self, Action, Done, FactoryReads, Hit, Proposal, Stopped, Target, Why, factory_loop_held,
+    self, Action, Done, FactoryReads, Hit, Proposal, Stopped, Target, Tracks, Why,
+    factory_loop_held, names_repo,
 };
 use engineer::report;
 use engineer::scoring::CycleApi;
@@ -186,6 +187,39 @@ fn cross_project_only_when_another_stack_repository_is_named() {
 }
 
 #[test]
+fn a_stack_repository_is_named_only_whole() {
+    for (text, named) in [
+        ("see acme/tehas#4", true),
+        ("See ACME/Tehas.", true),
+        ("https://github.com/acme/tehas/issues/4", true),
+        ("(acme/tehas)", true),
+        ("acme/tehas-industry stopped", false),
+        ("acme/tehas.io stopped", false),
+        ("bigacme/tehas stopped", false),
+        ("acme/tehas_two", false),
+        ("nothing here", false),
+    ] {
+        assert_eq!(names_repo(text, "acme/tehas"), named, "{text}");
+    }
+}
+
+#[test]
+fn a_stack_repository_that_prefixes_the_own_one_is_not_cross_project() {
+    // The factory is acme/tehas-industry; one component is acme/tehas.
+    let mut own = proposal("Own repository");
+    own.body = "Only acme/tehas-industry, the factory's own.".to_owned();
+    let stack = vec!["acme/tehas".to_owned()];
+    let got = findings::decide(&[own], &[Some(vec![])], BACKLOG, &components(), &stack, 3);
+    assert_eq!(
+        got,
+        vec![Action::File {
+            proposal: 0,
+            cross_project: false
+        }]
+    );
+}
+
+#[test]
 fn a_session_list_entry_reads_only_as_a_stopped_work_run() {
     let s = json!({"id": "work-7-1792240000", "kind": "work", "issue": 7,
         "ended": "2026-10-16T12:30:00Z", "outcome": "parked", "parkReason": "checks",
@@ -279,14 +313,34 @@ fn stopped(n: u64, ended: i64) -> Stopped {
 }
 
 /// GitHub as the filing route reads and writes it, recording each write.
+/// A search for a label answers with `open_findings` open issues.
 #[derive(Default)]
 struct FakeTracker {
     found: Vec<(String, Found)>,
+    open_findings: usize,
     writes: RefCell<Vec<String>>,
 }
 
+impl Tracks for FakeTracker {
+    type Tracker = FakeTracker;
+
+    async fn tracker(&self) -> Result<&FakeTracker, String> {
+        Ok(self)
+    }
+}
+
 impl Tracker for FakeTracker {
-    fn issues(&self, repo: &str, _: &str, _: &str, _: u32) -> Result<Vec<Found>, String> {
+    fn issues(&self, repo: &str, state: &str, search: &str, _: u32) -> Result<Vec<Found>, String> {
+        if search.starts_with("label:") {
+            assert_eq!((repo, state), (BACKLOG, "open"));
+            return Ok((0..self.open_findings)
+                .map(|n| Found {
+                    number: 100 + n as u64,
+                    state: "OPEN".to_owned(),
+                    title: format!("finding {n}"),
+                })
+                .collect());
+        }
         Ok(self
             .found
             .iter()
@@ -536,6 +590,65 @@ async fn a_spent_day_holds_the_pass() {
         .unwrap();
     assert!(d.held.as_deref().unwrap().contains("token limit"));
     assert_eq!(*m.asked.borrow(), 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_full_backlog_holds_the_pass_and_a_near_full_one_files_fewer() {
+    let dir = TestDir::new("engineer-findings-full");
+    let mut s = store(&dir);
+    let f = FakeFactory::held(vec![stopped(7, NOW - 600)]);
+    let gh = FakeTracker {
+        open_findings: findings::OPEN_MAX,
+        ..FakeTracker::default()
+    };
+    let m = model(json!([]));
+    let d = findings::pass(&mut s, &target(&f), &gh, &m, 1_000_000, NOW)
+        .await
+        .unwrap();
+    assert!(
+        d.held
+            .as_deref()
+            .unwrap()
+            .contains("10 open tehas:improvement"),
+        "{d:?}"
+    );
+    assert_eq!(*m.asked.borrow(), 0);
+    // The cycles wait for room, as the factory's loop waited.
+    assert_eq!(s.findings_cursor("tehas").unwrap(), None);
+
+    let gh = FakeTracker {
+        open_findings: findings::OPEN_MAX - 1,
+        ..FakeTracker::default()
+    };
+    let m = model(json!([
+        {"title": "One", "body": "b", "component": "tehas", "severity": "low", "search": "one"},
+        {"title": "Two", "body": "b", "component": "tehas", "severity": "low", "search": "two"},
+    ]));
+    let d = findings::pass(&mut s, &target(&f), &gh, &m, 1_000_000, NOW)
+        .await
+        .unwrap();
+    assert_eq!((d.filed, d.dropped), (1, 1), "{d:?}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_answer_off_the_shape_twice_moves_the_cursor_and_says_so() {
+    let dir = TestDir::new("engineer-findings-offshape");
+    let mut s = store(&dir);
+    let f = FakeFactory::held(vec![stopped(7, NOW - 600)]);
+    let gh = FakeTracker::default();
+    let m = FakeModel {
+        answer: json!({"nope": 1}),
+        asked: RefCell::new(0),
+    };
+    let d = findings::pass(&mut s, &target(&f), &gh, &m, 1_000_000, NOW)
+        .await
+        .unwrap();
+    assert_eq!(*m.asked.borrow(), 2);
+    assert!(d.failed[0].contains("off the shape"), "{d:?}");
+    assert!(gh.writes.borrow().is_empty());
+    // Both answers are paid for, and the same cycles are not asked again.
+    assert_eq!(s.spent(NOW.div_euclid(86_400)).unwrap(), 100);
+    assert_eq!(s.findings_cursor("tehas").unwrap(), Some(NOW - 600));
 }
 
 #[test]

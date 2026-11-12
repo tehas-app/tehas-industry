@@ -17,6 +17,7 @@ use engineer::score;
 use engineer::scoring::{self, CycleApi, Factory, Models, PullApi};
 use engineer::store::Store;
 use factory_api::mcp::Sessions;
+use gate_client::Gate;
 use github_client::Method;
 use model_client::Gateway;
 use rubrics::RubricSet;
@@ -69,7 +70,7 @@ struct Args {
     state: PathBuf,
     secrets: Option<PathBuf>,
     github_api: Option<String>,
-    gate: Option<Vec<String>>,
+    gate: Option<Gate>,
 }
 
 fn args() -> Result<Args, String> {
@@ -91,14 +92,7 @@ fn args() -> Result<Args, String> {
             "--secrets" => secrets = Some(PathBuf::from(value("--secrets")?)),
             "--github-api" => github_api = Some(value("--github-api")?),
             "--gate" => {
-                let words: Vec<String> = value("--gate")?
-                    .split_whitespace()
-                    .map(str::to_owned)
-                    .collect();
-                if words.is_empty() {
-                    return Err("--gate needs a command".to_owned());
-                }
-                gate = Some(words);
+                gate = Some(Gate::command(&value("--gate")?).ok_or("--gate needs a command")?);
             }
             other => return Err(format!("{other:?} is not an option")),
         }
@@ -252,74 +246,46 @@ impl CycleApi for Mcp {
     }
 }
 
-/// The filing route's GitHub, as the App's token on the backlog, minted
-/// only once a pass first files or searches.
+/// The filing route's GitHub, as the App's token on the backlog, minted on
+/// the engineer's own runtime only once a pass has cycles to put to the
+/// model.
 struct Backlog<'a> {
     gh: &'a AppGithub,
     backlog: Option<String>,
-    got: std::sync::OnceLock<Result<millwright::github::Gh, String>>,
+    got: std::cell::OnceCell<Result<millwright::github::Gh, String>>,
 }
 
-impl Backlog<'_> {
-    fn gh(&self) -> Result<&millwright::github::Gh, String> {
-        self.got
-            .get_or_init(|| {
-                let backlog = self.backlog.as_deref().ok_or("no backlog")?;
-                let token = github_client::blocking(self.gh.0.act_token(backlog))
-                    .ok_or("no token: the request did not run")??;
-                let t = millwright::github::Gh::new(token);
-                Ok(match &self.gh.1 {
-                    Some(api) => t.with_api(api),
-                    None => t,
-                })
-            })
-            .as_ref()
-            .map_err(Clone::clone)
+impl findings::Tracks for Backlog<'_> {
+    type Tracker = millwright::github::Gh;
+
+    async fn tracker(&self) -> Result<&millwright::github::Gh, String> {
+        if self.got.get().is_none() {
+            let made = match self.backlog.as_deref() {
+                None => Err("no backlog".to_owned()),
+                Some(backlog) => self.gh.0.act_token(backlog).await.map(|token| {
+                    let t = millwright::github::Gh::new(token);
+                    match &self.gh.1 {
+                        Some(api) => t.with_api(api),
+                        None => t,
+                    }
+                }),
+            };
+            // A pass is one task, so nothing else set it while this waited.
+            let _ = self.got.set(made);
+        }
+        match self.got.get() {
+            Some(Ok(gh)) => Ok(gh),
+            Some(Err(e)) => Err(e.clone()),
+            None => Err("no token".to_owned()),
+        }
     }
 }
-
-impl millwright::file_issue::Tracker for Backlog<'_> {
-    fn issues(
-        &self,
-        repo: &str,
-        state: &str,
-        search: &str,
-        limit: u32,
-    ) -> Result<Vec<millwright::file_issue::Found>, String> {
-        self.gh()?.issues(repo, state, search, limit)
-    }
-
-    fn label(&self, repo: &str, name: &str, color: &str) -> Result<(), String> {
-        self.gh()?.label(repo, name, color)
-    }
-
-    fn create(
-        &self,
-        repo: &str,
-        title: &str,
-        body: &str,
-        labels: &[String],
-    ) -> Result<String, String> {
-        self.gh()?.create(repo, title, body, labels)
-    }
-
-    fn comment(&self, repo: &str, issue: u64, body_file: &Path) -> Result<String, String> {
-        self.gh()?.comment(repo, issue, body_file)
-    }
-
-    fn repository(&self, repo: &str) -> Result<String, String> {
-        self.gh()?.repository(repo)
-    }
-}
-
-/// How long the gate may take to give a factory's status.
-const GATE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// One factory as cycle findings read it: its MCP server, and its status
 /// through industry's gate.
 struct Reads<'a> {
     mcp: &'a Mcp,
-    gate: Option<&'a [String]>,
+    gate: Option<&'a Gate>,
     project: &'a str,
 }
 
@@ -338,26 +304,7 @@ impl FactoryReads for Reads<'_> {
         let gate = self
             .gate
             .ok_or("no --gate: the factory's status is not read")?;
-        let (program, args) = gate.split_first().ok_or("--gate is empty")?;
-        let mut command = tokio::process::Command::new(program);
-        command
-            .args(args)
-            .args(["factory", "status", self.project])
-            .stdin(std::process::Stdio::null())
-            .kill_on_drop(true);
-        let out = tokio::time::timeout(GATE_TIMEOUT, command.output())
-            .await
-            .map_err(|_| "the gate did not answer in time".to_owned())?
-            .map_err(|e| format!("{program}: {e}"))?;
-        // tehas status exits 1 on a failing or stale factory and still
-        // prints the whole status; `stale` in it says the rest.
-        match out.status.code() {
-            Some(0 | 1) => {}
-            Some(c) => return Err(format!("the gate's factory status exited {c}")),
-            None => return Err("the gate's factory status was killed".to_owned()),
-        }
-        let text = String::from_utf8(out.stdout).map_err(|_| "the gate's status is not text")?;
-        factory_api::Status::parse(&text).map_err(|_| "the gate's status does not read".to_owned())
+        gate_client::factory_status(gate, self.project).await
     }
 
     async fn stopped_since(&self, since: i64) -> Result<Vec<Stopped>, String> {
@@ -499,7 +446,7 @@ struct Pair {
 async fn pass(
     store: &mut Store,
     r: &Ready,
-    gate: Option<&[String]>,
+    gate: Option<&Gate>,
     gh: &AppGithub,
     targets: &[Target],
     clients: &[Mcp],
@@ -589,7 +536,7 @@ async fn pass(
 async fn findings_pass(
     store: &mut Store,
     r: &Ready,
-    gate: Option<&[String]>,
+    gate: Option<&Gate>,
     gh: &AppGithub,
     target: &Target,
     setup: &Setup,
@@ -604,7 +551,7 @@ async fn findings_pass(
     let tracker = Backlog {
         gh,
         backlog: setup.filing.as_ref().map(|f| f.backlog.clone()).ok(),
-        got: std::sync::OnceLock::new(),
+        got: std::cell::OnceCell::new(),
     };
     let t = findings::Target {
         name: &target.name,
@@ -702,7 +649,7 @@ async fn serve(a: &Args, r: &Ready) -> Result<(), String> {
         let ok = pass(
             &mut store,
             r,
-            a.gate.as_deref(),
+            a.gate.as_ref(),
             &gh,
             &targets,
             &clients,

@@ -32,11 +32,15 @@ use serde_json::{Value, json};
 
 use crate::decide::utc_day;
 use crate::record::{self, cut};
+use crate::score::ask_twice;
 use crate::scoring::CycleApi;
 use crate::store::Store;
 
 /// The most findings filed in one pass, as the factory's loop did.
 pub const CAP: usize = 3;
+/// The most open findings a backlog holds before a pass files more, as the
+/// factory's loop held at `TEHAS_IMPROVE_MAX_OPEN`'s default.
+pub const OPEN_MAX: usize = 10;
 /// The most findings the model may propose in one pass.
 pub const PROPOSALS_MAX: usize = 6;
 /// The most stopped cycles read in one pass; the rest wait for the next.
@@ -91,6 +95,8 @@ impl fmt::Display for Why {
 
 /// Whether the factory's own improvement loop is held at `now`: tehas holds
 /// it under a limit that is set, says `plan` off and lasts past now. Pure.
+/// A temporary double path: it goes once the lowest supported tehas version
+/// has no loop (tehas-industry#1016).
 pub fn factory_loop_held(status: Option<&Status>, now: DateTime<Utc>) -> Result<(), Why> {
     let s = status.ok_or(Why::NoStatus)?;
     if s.stale {
@@ -203,6 +209,33 @@ fn plain(title: &str) -> String {
         .join(" ")
 }
 
+/// Whether `text` names the repository `repo` (`owner/name`) whole, in any
+/// case: `acme/tehas` is named in "see acme/tehas#4" and in a link to it,
+/// but not in "acme/tehas-industry" or "acme/tehas.io". Pure.
+pub fn names_repo(text: &str, repo: &str) -> bool {
+    // A character that may go on a repository's name, so a match next to
+    // one is part of a longer name.
+    fn slug(c: char) -> bool {
+        c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')
+    }
+    let (text, repo) = (text.to_ascii_lowercase(), repo.to_ascii_lowercase());
+    if repo.is_empty() {
+        return false;
+    }
+    text.match_indices(&repo).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let mut after = text[at + repo.len()..].chars();
+        let starts = !before.is_some_and(slug);
+        let ends = match after.next() {
+            None => true,
+            // A full stop that ends a sentence, not one inside a name.
+            Some('.') => !after.next().is_some_and(slug),
+            Some(c) => !slug(c),
+        };
+        starts && ends
+    })
+}
+
 /// What comes of each proposal, in order. `hits[i]` are the issues the
 /// search for proposal `i` found, open and closed, or None when the search
 /// failed: such a proposal is dropped, since it may be filed already.
@@ -265,8 +298,8 @@ pub fn decide(
             continue;
         }
         filed += 1;
-        let text = format!("{}\n{}", p.title, p.body).to_lowercase();
-        let cross_project = stack.iter().any(|r| text.contains(&r.to_lowercase()));
+        let text = format!("{}\n{}", p.title, p.body);
+        let cross_project = stack.iter().any(|r| names_repo(&text, r));
         out.push(Action::File {
             proposal: i,
             cross_project,
@@ -374,6 +407,14 @@ pub trait FactoryReads: CycleApi {
     fn stopped_since(&self, since: i64) -> impl Future<Output = Result<Vec<Stopped>, String>>;
 }
 
+/// Where the filing route's GitHub comes from. A pass asks for it only once
+/// it has cycles to put to the model, so a held pass mints no token, and it
+/// is async so a token is minted on the caller's own runtime.
+pub trait Tracks {
+    type Tracker: Tracker;
+    fn tracker(&self) -> impl Future<Output = Result<&Self::Tracker, String>>;
+}
+
 /// Where one factory's findings go: the millwright's backlog and the
 /// components, as its `millwright.env` names them.
 pub struct Target<'a, A> {
@@ -401,15 +442,17 @@ pub struct Done {
     pub failed: Vec<String>,
 }
 
-/// One factory's pass at `now`. A factory whose loop is not known held, or
-/// that has nowhere to file, is recorded held with why and read no further.
-/// The cursor moves in the same transaction as the record. An error is the
-/// store, the factory's reads or the model, which leave the cursor where it
-/// was.
+/// One factory's pass at `now`. A factory whose loop is not known held, that
+/// has nowhere to file, or whose backlog already holds [`OPEN_MAX`] open
+/// findings, is recorded held with why and read no further. The cursor
+/// moves in the same transaction as the record. A model that answers off
+/// the shape twice moves it too, so the same cycles are not paid for on
+/// every pass. An error is the store, the factory's reads, GitHub or a
+/// model that does not answer, which leave the cursor where it was.
 pub async fn pass<A: FactoryReads>(
     store: &mut Store,
     target: &Target<'_, A>,
-    gh: &impl Tracker,
+    tracks: &impl Tracks,
     model: &impl Prompt,
     limit: u64,
     now: i64,
@@ -451,6 +494,17 @@ pub async fn pass<A: FactoryReads>(
         store.record_findings(name, &d, None, now)?;
         return Ok(d);
     };
+    let gh = tracks.tracker().await.map_err(|e| format!("{name}: {e}"))?;
+    let open = open_findings(gh, &filing.backlog)?;
+    if open >= OPEN_MAX {
+        let d = held(format!(
+            "{} holds {open} open {}, the most at once",
+            filing.backlog,
+            queue::ticket::industry::IMPROVEMENT
+        ));
+        store.record_findings(name, &d, None, now)?;
+        return Ok(d);
+    }
     let mut reads = Vec::new();
     for s in stopped {
         let log = match target.api.session(&s.id).await {
@@ -465,17 +519,25 @@ pub async fn pass<A: FactoryReads>(
         reads.push(Read { stopped: s, log });
     }
     let components: Vec<String> = filing.components.iter().map(|(n, _)| n.clone()).collect();
-    let reply = model
-        .ask(
-            &prompt(name, &reads, &components),
-            Some(&schema(&components)),
-        )
-        .await?;
-    store.spend(utc_day(now), reply.tokens)?;
-    let proposals = parse(&reply.text).map_err(|e| format!("{name}: the model: {e}"))?;
+    let mut tokens = 0;
+    let answer = ask_twice(
+        model,
+        &prompt(name, &reads, &components),
+        &schema(&components),
+        &mut tokens,
+        parse,
+    )
+    .await;
+    store.spend(utc_day(now), tokens)?;
     let mut done = Done {
         read: reads.len(),
         ..Done::default()
+    };
+    let Some(proposals) = answer? else {
+        done.failed
+            .push("the model answered off the shape twice: these cycles are passed over".into());
+        store.record_findings(name, &done, Some(cursor), now)?;
+        return Ok(done);
     };
     let mut hits = Vec::new();
     for p in &proposals {
@@ -491,10 +553,11 @@ pub async fn pass<A: FactoryReads>(
         .components
         .iter()
         .filter_map(|(_, r)| r.clone())
-        .filter(|r| r != target.repo)
+        .filter(|r| !r.eq_ignore_ascii_case(target.repo))
         .collect();
     let scratch = std::env::temp_dir();
-    for action in decide(&proposals, &hits, &filing.backlog, &components, &stack, CAP) {
+    let cap = CAP.min(OPEN_MAX - open);
+    for action in decide(&proposals, &hits, &filing.backlog, &components, &stack, cap) {
         match action {
             Action::Drop { .. } => done.dropped += 1,
             Action::Comment { proposal, issue } => {
@@ -537,6 +600,15 @@ pub async fn pass<A: FactoryReads>(
     }
     store.record_findings(name, &done, Some(cursor), now)?;
     Ok(done)
+}
+
+/// How many open findings `backlog` holds, counted up to [`OPEN_MAX`].
+fn open_findings(gh: &impl Tracker, backlog: &str) -> Result<usize, String> {
+    let label = format!("label:\"{}\"", queue::ticket::industry::IMPROVEMENT);
+    let most = u32::try_from(OPEN_MAX).unwrap_or(u32::MAX);
+    gh.issues(backlog, "open", &label, most)
+        .map(|found| found.len())
+        .map_err(|e| format!("{backlog}: the open findings: {e}"))
 }
 
 /// The issues the backlog and the components hold for `words`, through the
