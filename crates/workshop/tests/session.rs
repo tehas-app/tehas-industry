@@ -455,9 +455,11 @@ async fn admin_waiting_after_restart_follows_the_summary() {
     // or steers the next pi's first turn; it is never lost, and the next
     // pi hears where it left off first. The keeper can see pi 1 exit before
     // it reads "then this"; then "die" alone is resent, pi 2 dies on it too,
-    // and "then this" goes on to pi 3. Either way is right.
+    // and "then this" goes on to pi 3. Either way is right. Pi 2 dies
+    // within a minute of pi 1, so pi 3 waits for a tick past that minute:
+    // after a second the loop moves the clock as `until_ticking` does.
     let mut records = String::new();
-    for _ in 0..200 {
+    for i in 1..=200 {
         if let Some(t) = ["records-2", "records-3"]
             .map(|n| r.log(n))
             .into_iter()
@@ -465,6 +467,9 @@ async fn admin_waiting_after_restart_follows_the_summary() {
         {
             records = t;
             break;
+        }
+        if i > 20 {
+            r.session.input(Input::Tick(later(i)));
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
