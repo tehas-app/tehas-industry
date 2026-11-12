@@ -36,7 +36,7 @@ pub const THEME_INDUSTRY_CSS: &str = "/theme-industry.e350442f.css";
 /// `ticket.css` as the pages name it.
 pub const TICKET_CSS: &str = "/ticket.75050590.css";
 /// `ticket.js` as the pages name it.
-pub const TICKET_JS: &str = "/ticket.b81fe87d.js";
+pub const TICKET_JS: &str = "/ticket.3e3c4696.js";
 
 /// Every file above, for the server.
 pub const FILES: [Asset; 12] = [

@@ -99,12 +99,12 @@ incus exec <project> -- curl -s -o /dev/null -w '%{http_code}\n' http://industry
 
 Each factory of `[workshop]` has the same door on `/host/*` of its own name,
 `<project>.<suffix>`: that path goes to the workshop, which serves the host
-bridge and the ticket page there (spec `2026-11-08-host-bridge.md`). The
-factory's own pages and `/mcp` on that name stay as they were. A factory only
-under `[concierge]` gets no `/host/*`. With `[workshop] host_label` (see
-"Ticket pages on a host site"), each such factory also has a host site,
-`<project><host_label>.<suffix>`, that goes to the workshop whole behind the
-same door.
+bridge there and sends ticket links on to the host site, with no session
+(spec `2026-11-08-host-bridge.md`). The factory's own pages and `/mcp` on
+that name stay as they were. A factory only under `[concierge]` gets no
+`/host/*`. Each such factory also has a host site,
+`<project><host_label>.<suffix>` (see "Ticket pages on a host site"), that
+goes to the workshop whole behind the same door.
 
 The host bridge is for the tailnet names only. A proxy that publishes a
 dashboard under a public name must keep pointing at the factory's port 8080 and never at its tailnet name. On 8080
@@ -1208,11 +1208,11 @@ restarts the workshop when it changes, after pulling the settings into its clone
 
 ### Ticket pages on a host site
 
-By default a factory's ticket pages and their session are under `/host/` on
-the factory's own name, the same origin as its dashboard. `[workshop]
-host_label` moves them to a host site of their own, where neither the
-dashboard nor a pull-request preview can reach the session's cookie (spec
-`docs/specs/2026-11-08-host-bridge.md`, "The host site"):
+A factory's ticket pages and their session are on a host site of their own,
+named by `[workshop] host_label`, where neither the dashboard nor a
+pull-request preview can reach the session's cookie (spec
+`docs/specs/2026-11-08-host-bridge.md`, "The host site"). The label is
+required whenever `url` is set:
 
 ```toml
 [workshop]
@@ -1220,20 +1220,29 @@ url = "http://industry.tehas"
 host_label = "-host"   # ticket pages at http://<project>-host.tehas
 ```
 
-The label starts with `-`, then lowercase letters, digits and `-`. It needs
-`url`, and the settings refuse it when a host site would take a factory's
+The label starts with `-`, then lowercase letters, digits and `-`. The
+settings refuse `url` without it, and refuse it when a host site would take a factory's
 name, or when `url` is `http` under a suffix of more than one label: there a
 preview could set a cookie the host site is sent. Use https there.
 
-With the label, the factory's own name keeps `/host/bridge.json` and sends
-`/host/ticket/<n>` on to the host site; nothing else of the workshop's is
-there, and no session. The dashboard's ticket links keep working through
-that. Unset, nothing changes.
+The factory's own name keeps `/host/bridge.json` and the terminal's
+`/host/cli/*`, and sends `/host/ticket/<n>` on to the host site; nothing else
+of the workshop's is there, and no session. The dashboard's ticket links keep
+working through that.
 
-To set it: add it to the settings, then `sudo industry workshop create`, which
-writes Caddy's names again and restarts the workshop. No DNS change is needed:
-every name under the suffix already reaches Caddy. A person signs in on the
-host site once, through the same hand-off from the landing site.
+A host that does not have the label yet sets it before it upgrades past the
+release that made it required (tehas-industry#816), in this order:
+
+1. Add `host_label = "-host"` under `[workshop]` in the settings.
+2. Run `sudo industry workshop create`, which writes Caddy's names again and
+   restarts the workshop. No DNS change is needed: every name under the
+   suffix already reaches Caddy.
+3. Then run `sudo industry upgrade`.
+
+An upgrade run first stops at its settings check with "[workshop] host_label
+is needed" and changes nothing, so the host keeps its current release. A
+person signs in on the host site once, through the same hand-off from the
+landing site.
 
 ### Ticket chat from a terminal (experimental)
 

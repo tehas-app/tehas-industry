@@ -13,18 +13,19 @@
 //! `[workshop] listen`'s port, and each factory named in `[workshop]` gets a site of
 //! its own that sends `/mcp` to the factory's MCP server on 8082 (tehas
 //! `host/docs/mcp-server.md`, "Switching it on", step 4), `/host/*` to the
-//! workshop (spec `2026-11-08-host-bridge.md`: the host bridge and the
-//! ticket page on the factory's own name) and the rest to its dashboard.
+//! workshop (spec `2026-11-08-host-bridge.md`: the host bridge, a
+//! terminal's routes and the ticket link on to the host site, with no
+//! session) and the rest to its dashboard.
 //! Caddy takes an exact name over a wildcard, which is why the settings
 //! refuse a factory called `chat` or `industry`.
 //!
-//! With `[workshop] host_label`, each factory of `[workshop]` also gets a
-//! host site, `<factory><label>.<suffix>`, that goes to the workshop whole,
+//! With `[workshop] host_label`, which the settings need with `[workshop]
+//! url`, each factory of `[workshop]` also gets a host site, `<factory><label>.<suffix>`, that goes to the workshop whole,
 //! behind the same door: its ticket pages and their session, on a site apart
 //! from the factory's and the previews under it (spec
 //! `2026-11-08-host-bridge.md`, "The host site"). The factory site keeps
-//! `/host/*`, where the workshop answers the bridge and sends a ticket link
-//! on to the host site. The settings refuse a host site with a factory's
+//! `/host/*`, where the workshop answers the bridge and a terminal, and
+//! sends a ticket link on to the host site. The settings refuse a host site with a factory's
 //! name, so no exact name here takes a factory's.
 //!
 //! With `[workshop]` the workshop's site, and each factory site's `/host/*`,
