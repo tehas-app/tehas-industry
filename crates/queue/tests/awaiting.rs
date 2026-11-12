@@ -23,6 +23,7 @@ fn view(epics: Vec<(u64, Vec<(u64, State)>)>, loose: Vec<(u64, State)>) -> View 
             .into_iter()
             .map(|(n, s)| (n, item((n, s))))
             .collect::<BTreeMap<_, _>>(),
+        releases: BTreeMap::new(),
     }
 }
 
@@ -73,4 +74,26 @@ fn nothing_waits_when_everything_is_approved() {
         loose: vec![30, 31],
     };
     assert!(awaiting(&o, &v).is_empty());
+}
+
+#[test]
+fn awaiting_follows_release_order() {
+    let mut v = view(
+        vec![(1, vec![(2, NeedsApproval)]), (3, vec![(4, NeedsApproval)])],
+        vec![],
+    );
+    v.releases.insert(
+        3,
+        queue::milestone::Version {
+            major: 0,
+            minor: 4,
+            patch: 0,
+        },
+    );
+    let o = Order {
+        priority: vec![],
+        epics: vec![1, 3],
+        loose: vec![],
+    };
+    assert_eq!(awaiting(&o, &v), vec![4, 2]);
 }

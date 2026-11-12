@@ -68,7 +68,11 @@ fn view() -> View {
     let mut loose = BTreeMap::new();
     loose.insert(9, item(9, State::CanStart));
     loose.insert(10, item(10, State::CanStart));
-    View { epics, loose }
+    View {
+        epics,
+        loose,
+        ..View::default()
+    }
 }
 
 struct Server {
@@ -1667,6 +1671,7 @@ fn alone(n: u64, state: State) -> View {
             },
         )]
         .into(),
+        releases: BTreeMap::new(),
     }
 }
 

@@ -6,6 +6,8 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 const ANIMALS: &str = include_str!("names/animals.txt");
 const ADJECTIVES: &str = include_str!("names/adjectives.txt");
 
@@ -30,7 +32,7 @@ fn words(list: &'static str) -> Vec<&'static str> {
 }
 
 /// A release version, `X.Y.Z`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Version {
     pub major: u64,
     pub minor: u64,
