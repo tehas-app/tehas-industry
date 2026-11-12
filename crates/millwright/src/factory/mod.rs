@@ -85,11 +85,13 @@ pub const USAGE: &str = "usage: MW_FACTORY=<name> scripts/factory <verb> [args]
                          left #<pr> <why its state was not read>
                        with - for what GitHub does not say.
                        exit 0 read, 2 GitHub not read, 78 a setting
-  titles               the title prefixes of its pull requests, by the rule
-                       in the adapter's README:
-                         titled #<pr> <title>    written
+  titles               the state labels of its pull requests, by the rule
+                       in the adapter's README, and an old title prefix off:
+                         labelled #<pr> <label>   put on
+                         unlabelled #<pr> <label> taken off
+                         titled #<pr> <title>    an old prefix taken off
                          failed #<pr> <why>      not written
-                         left #<pr> <why>        state not read, title stays
+                         left #<pr> <why>        state not read, nothing written
                        exit 0 read, 2 GitHub not read, 3 tehas api not
                        read, so nothing written, 78 a setting
   stale                the stopped or questioned issues with no open pull
