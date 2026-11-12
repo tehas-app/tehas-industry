@@ -37,6 +37,7 @@ fn each_event_has_the_state_before_and_after_it() {
             event(20, "tehas:ready", false, "acme-factory"),
         ],
         Vec::new(),
+        false,
         None,
     );
     let rows = history(&read, None, None, APP, 30);
@@ -80,6 +81,7 @@ fn events_before_seen_are_not_rows_again() {
             event(20, "tehas:urgent", true, "acme-owner"),
         ],
         Vec::new(),
+        false,
         None,
     );
     let rows = history(&read, Some(&Ticket::Queued), Some(20), APP, 30);
@@ -90,7 +92,14 @@ fn events_before_seen_are_not_rows_again() {
 #[test]
 fn a_change_without_an_event_is_one_row_now() {
     // It waited on #3, which closed: no label changed.
-    let read = Read::new(4, labels(&["tehas:ready"]), Vec::new(), Vec::new(), None);
+    let read = Read::new(
+        4,
+        labels(&["tehas:ready"]),
+        Vec::new(),
+        Vec::new(),
+        false,
+        None,
+    );
     let rows = history(&read, Some(&Ticket::Waits(vec![3])), Some(20), APP, 30);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].at, 30);
@@ -98,6 +107,24 @@ fn a_change_without_an_event_is_one_row_now() {
     assert_eq!(rows[0].after, "Assigned to be worked on");
     // Nothing changed, nothing to say.
     assert!(history(&read, Some(&Ticket::Queued), Some(20), APP, 30).is_empty());
+}
+
+#[test]
+fn a_ticket_held_on_an_unnamed_blocker_reads_blocked() {
+    // A link to another repository holds it in the factory: the history
+    // never says it is assigned to be worked on.
+    let read = Read::new(
+        5,
+        labels(&["tehas:ready"]),
+        Vec::new(),
+        Vec::new(),
+        true,
+        None,
+    );
+    assert_eq!(read.ticket, Ticket::Blocked);
+    let rows = history(&read, Some(&Ticket::Queued), Some(20), APP, 30);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].after, "Blocked on a ticket not named here");
 }
 
 #[test]
@@ -110,6 +137,7 @@ fn a_hold_reads_from_its_comment_on() {
             event(100, "tehas:ready", false, "acme-owner"),
         ],
         Vec::new(),
+        false,
         Some((hold(), 101)),
     );
     let rows = history(&read, None, None, APP, 200);

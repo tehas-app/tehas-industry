@@ -1,8 +1,8 @@
-//! The title rule of a factory's pull request, tehas-app/tehas#1179.
+//! The state label of a factory's pull request, tehas-industry#1004.
 
 use std::collections::BTreeSet;
 
-use queue::pull::{Mark, issue_of, mark, titled};
+use queue::pull::{Mark, STATE_LABELS, bare, issue_of, mark, wanted};
 
 fn labels<'a>(names: &[&'a str]) -> BTreeSet<&'a str> {
     names.iter().copied().collect()
@@ -43,43 +43,73 @@ fn nothing_else_marks_a_title() {
     );
 }
 
+const AWAITING: &str = "tehas:awaiting-merge";
+
 #[test]
-fn each_state_on_a_plain_title() {
-    assert_eq!(titled("fix: x", Mark::Wip), "WIP: fix: x");
-    assert_eq!(titled("fix: x", Mark::Halt), "HALT: fix: x");
-    assert_eq!(titled("fix: x", Mark::Clear), "fix: x");
+fn the_pull_request_carries_the_issues_state_label() {
+    assert_eq!(wanted(&labels(&[RUNNING]), &labels(NONE)), Some(RUNNING));
+    assert_eq!(wanted(&labels(&[NEEDS]), &labels(NONE)), Some(NEEDS));
+    assert_eq!(wanted(&labels(&[AWAITING]), &labels(NONE)), Some(AWAITING));
+    assert_eq!(wanted(&labels(NONE), &labels(NONE)), None);
+    assert_eq!(wanted(&labels(&["tehas:ready"]), &labels(NONE)), None);
 }
 
 #[test]
-fn each_state_on_a_title_with_either_prefix() {
-    for old in ["WIP: fix: x", "HALT: fix: x", "STUCK: fix: x"] {
-        assert_eq!(titled(old, Mark::Wip), "WIP: fix: x");
-        assert_eq!(titled(old, Mark::Halt), "HALT: fix: x");
-        assert_eq!(titled(old, Mark::Clear), "fix: x");
+fn a_running_cycle_wins_over_a_park() {
+    assert_eq!(
+        wanted(&labels(&[RUNNING, NEEDS]), &labels(NONE)),
+        Some(RUNNING)
+    );
+}
+
+#[test]
+fn a_refresh_alone_adds_no_label() {
+    assert_eq!(wanted(&labels(&[NEEDS]), &labels(&[REFRESHING])), None);
+    assert_eq!(wanted(&labels(&[AWAITING]), &labels(&[REFRESHING])), None);
+}
+
+#[test]
+fn a_park_wins_over_a_stale_awaiting_merge() {
+    assert_eq!(
+        wanted(&labels(&[NEEDS, AWAITING]), &labels(NONE)),
+        Some(NEEDS)
+    );
+}
+
+#[test]
+fn labels_on_the_pull_request_itself_do_not_count() {
+    assert_eq!(
+        wanted(&labels(NONE), &labels(&[RUNNING, NEEDS, AWAITING])),
+        None
+    );
+}
+
+#[test]
+fn every_wanted_label_is_a_state_label() {
+    for issue in [&[RUNNING][..], &[NEEDS], &[AWAITING]] {
+        let w = wanted(&labels(issue), &labels(NONE)).unwrap();
+        assert!(STATE_LABELS.contains(&w), "{w}");
     }
 }
 
 #[test]
-fn a_title_already_right_comes_back_unchanged() {
-    for (title, m) in [
-        ("WIP: fix: x", Mark::Wip),
-        ("HALT: fix: x", Mark::Halt),
-        ("fix: x", Mark::Clear),
+fn the_old_prefixes_come_off() {
+    for old in [
+        "WIP: fix: x",
+        "HALT: fix: x",
+        "STUCK: fix: x",
+        "WIP: STUCK: HALT: fix: x",
     ] {
-        assert_eq!(titled(title, m), title);
+        assert_eq!(bare(old), "fix: x");
     }
-}
-
-#[test]
-fn a_prefix_is_never_doubled_and_a_doubled_one_is_mended() {
-    assert_eq!(titled("WIP: STUCK: HALT: x", Mark::Halt), "HALT: x");
-    assert_eq!(titled("HALT: STUCK: x", Mark::Clear), "x");
+    assert_eq!(bare("fix: x"), "fix: x");
 }
 
 #[test]
 fn only_a_prefix_at_the_start_counts() {
-    assert_eq!(titled("fix WIP: x", Mark::Clear), "fix WIP: x");
-    assert_eq!(titled("WIPE: x", Mark::Wip), "WIP: WIPE: x");
+    assert_eq!(bare("fix WIP: x"), "fix WIP: x");
+    assert_eq!(bare("WIPE: x"), "WIPE: x");
+    assert_eq!(bare("WIP:x"), "WIP:x");
 }
 
 #[test]

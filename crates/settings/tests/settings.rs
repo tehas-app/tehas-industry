@@ -2026,7 +2026,7 @@ fn workshop_url_is_kept_when_it_is_an_origin_on_the_industry_name() {
     rewrite_industry(
         &repo,
         "pass_minutes = 10\n",
-        "pass_minutes = 10\nurl = \"http://industry.tehas\"\n",
+        "pass_minutes = 10\nurl = \"http://industry.tehas\"\nhost_label = \"-host\"\n",
     );
     let chat = repo.load().unwrap().workshop.unwrap();
     assert_eq!(chat.url.as_deref(), Some("http://industry.tehas"));
@@ -2080,7 +2080,18 @@ fn host_label_repo(url: &str, label: &str) -> Repo {
 }
 
 #[test]
-fn workshop_host_label_is_unset_unless_given() {
+fn workshop_host_label_is_needed_with_url_and_factories() {
+    // A factory's own site holds no session (#816), so without a host site
+    // its ticket pages would have no home: the settings stop the command.
+    let repo = workshop_repo();
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\nurl = \"http://industry.tehas\"\n",
+    );
+    refused(&repo, "[workshop] host_label is needed");
+    refused(&repo, "sudo industry workshop create");
+    // Without a url there is no sign-in: no label is needed.
     let chat = workshop_repo().load().unwrap().workshop.unwrap();
     assert_eq!(chat.host_label, None);
     for url in [
@@ -3927,7 +3938,7 @@ fn the_endpoints_are_listed_only_with_a_url_and_a_person() {
     rewrite_industry(
         &repo,
         "model = \"qwen3.8-flash-next\"\n",
-        "model = \"qwen3.8-flash-next\"\nurl = \"http://industry.tehas\"\n",
+        "model = \"qwen3.8-flash-next\"\nurl = \"http://industry.tehas\"\nhost_label = \"-host\"\n",
     );
     let e = settings::endpoints(&repo.load().unwrap());
     assert_eq!(e.len(), 2, "each pool with a server: {e:?}");
@@ -5576,7 +5587,16 @@ fn old_fields_warn_and_load() {
                    INDUSTRY_FOREMAN_CLIENT_ID=i\nINDUSTRY_CONCIERGE_APP_KEY=k\n\
                    INDUSTRY_OAUTH_CLIENT_SECRET=s\nINDUSTRY_GATEWAY_KEY_X=ok\nINDUSTRY_GITHUB_APP_KEY=k\n\
                    GH_CYCLE_TOKEN=ghp_x\n";
-    let lines = settings::obsolete(&s, secrets);
+    let mut lines = settings::obsolete(&s, secrets);
+    // The last line names every secret that can go now, for one call: one
+    // call restarts the readers once.
+    assert_eq!(
+        lines.pop().unwrap(),
+        "remove them in one call with industry secrets unset INDUSTRY_GITHUB_APP_ID \
+         INDUSTRY_GITHUB_APP_INSTALLATION INDUSTRY_WORKSHOP_APP_KEY INDUSTRY_FOREMAN_APP_KEY \
+         INDUSTRY_FOREMAN_CLIENT_ID INDUSTRY_CONCIERGE_APP_KEY INDUSTRY_OAUTH_CLIENT_SECRET \
+         GH_CYCLE_TOKEN"
+    );
     let names: Vec<&str> = lines
         .iter()
         .map(|l| {
@@ -5839,5 +5859,255 @@ fn a_factory_with_foreman_and_workshop_tables_is_refused() {
     refused(
         &repo,
         "factories/acme-web/factory.toml: both [workshop] and [foreman]",
+    );
+}
+
+// --- The model of each role --------------------------------------------------
+
+const ROLE_MODELS: &str = r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"small-model"},{"id":"coder"},{"id":"reviewer"}]}}}"#;
+const ENV_NO_MODEL: &str =
+    "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"alice bob\"\n";
+
+/// A gateway on ROLE_MODELS, `extra` added to industry.toml, and factory
+/// acme-web on industry's models with an instance.env that names no model.
+fn roles_repo(extra: &str) -> Repo {
+    let repo = Repo::new();
+    with_gateway(&repo);
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}{extra}"));
+    repo.write("models.json", ROLE_MODELS);
+    repo.factory("acme-web");
+    repo.remove("factories/acme-web/models.json");
+    repo.write("factories/acme-web/instance.env", ENV_NO_MODEL);
+    repo
+}
+
+fn lines(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect()
+}
+
+#[test]
+fn industry_models_give_each_role_its_model_and_provider() {
+    let repo = roles_repo("\n[models]\ndefault = \"small-model\"\ndeveloper = \"coder\"\n");
+    let s = repo.load().unwrap();
+    assert_eq!(
+        s.model_lines(&s.factories["acme-web"]).unwrap(),
+        lines(&[
+            ("PI_ENSEMBLE_SUBAGENT_MODEL", "small-model"),
+            ("PI_ENSEMBLE_SUBAGENT_PROVIDER", "fleet"),
+            ("PI_ENSEMBLE_MODEL_DEVELOPER", "coder"),
+            ("PI_ENSEMBLE_PROVIDER_DEVELOPER", "fleet"),
+        ])
+    );
+}
+
+#[test]
+fn a_factorys_models_win_key_by_key() {
+    let repo = roles_repo("\n[models]\ndefault = \"small-model\"\ndeveloper = \"coder\"\n");
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!(
+            "{FACTORY}\n[models]\ndeveloper = \"reviewer\"\ncode_review_specialist = \"coder\"\n"
+        ),
+    );
+    let s = repo.load().unwrap();
+    assert_eq!(
+        s.model_lines(&s.factories["acme-web"]).unwrap(),
+        lines(&[
+            ("PI_ENSEMBLE_MODEL_CODE_REVIEW_SPECIALIST", "coder"),
+            ("PI_ENSEMBLE_PROVIDER_CODE_REVIEW_SPECIALIST", "fleet"),
+            ("PI_ENSEMBLE_SUBAGENT_MODEL", "small-model"),
+            ("PI_ENSEMBLE_SUBAGENT_PROVIDER", "fleet"),
+            ("PI_ENSEMBLE_MODEL_DEVELOPER", "reviewer"),
+            ("PI_ENSEMBLE_PROVIDER_DEVELOPER", "fleet"),
+        ])
+    );
+}
+
+#[test]
+fn without_models_the_instance_names_its_own() {
+    let repo = roles_repo("");
+    repo.write("factories/acme-web/instance.env", MILLWRIGHT_ENV);
+    let s = repo.load().unwrap();
+    assert!(s.models.is_empty());
+    assert!(s.model_lines(&s.factories["acme-web"]).unwrap().is_empty());
+}
+
+#[test]
+fn models_settings_fail_closed() {
+    refused(
+        &roles_repo("\n[models]\ndefault = \"small-model\"\nreviewer = \"coder\"\n"),
+        "models \"reviewer\" is not a role",
+    );
+    refused(
+        &roles_repo("\n[models]\ndefault = \"small-model\"\ndeveloper = \"nope\"\n"),
+        "industry.toml: models developer \"nope\" is not a model of models.json",
+    );
+    refused(
+        &roles_repo("\n[models]\ndefault = \"has space\"\n"),
+        "is not a model id",
+    );
+    // No default: the instance still has to name one.
+    refused(
+        &roles_repo("\n[models]\ndeveloper = \"coder\"\n"),
+        "PI_ENSEMBLE_SUBAGENT_MODEL \"\" is not a model id",
+    );
+    // What [models] sets, the factory's own copy must not.
+    let repo = roles_repo("\n[models]\ndefault = \"small-model\"\n");
+    repo.write("factories/acme-web/instance.env", MILLWRIGHT_ENV);
+    refused(
+        &repo,
+        "factories/acme-web/instance.env: PI_ENSEMBLE_SUBAGENT_MODEL is set by [models]; take it out",
+    );
+    // A factory's own key is checked as industry's are.
+    let repo = roles_repo("\n[models]\ndefault = \"small-model\"\n");
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[models]\nops = \"missing\"\n"),
+    );
+    refused(
+        &repo,
+        "models ops \"missing\" is not a model of models.json",
+    );
+}
+
+#[test]
+fn a_model_two_providers_offer_is_refused() {
+    let repo = roles_repo("\n[models]\ndefault = \"small-model\"\n");
+    repo.write(
+        "models.json",
+        r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"small-model"}]},"other":{"baseUrl":"http://y/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"small-model"}]}}}"#,
+    );
+    refused(&repo, "is offered by providers fleet, other");
+}
+
+#[test]
+fn models_need_a_gateway() {
+    let repo = Repo::new();
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}\n[models]\ndefault = \"small-model\"\n"),
+    );
+    refused(
+        &repo,
+        "[models] names models of industry's models.json, and there is no [gateway]",
+    );
+}
+
+#[test]
+fn a_factory_with_its_own_models_takes_only_its_own_keys() {
+    let repo = roles_repo("\n[models]\ndefault = \"coder\"\n");
+    // Its own models.json, which has no coder: industry's default is not its.
+    repo.write("factories/acme-web/models.json", MODELS_WITH_IDS);
+    repo.write("factories/acme-web/instance.env", MILLWRIGHT_ENV);
+    let s = repo.load().unwrap();
+    assert!(s.model_lines(&s.factories["acme-web"]).unwrap().is_empty());
+
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[models]\ndeveloper = \"small-model\"\n"),
+    );
+    let s = repo.load().unwrap();
+    assert_eq!(
+        s.model_lines(&s.factories["acme-web"]).unwrap(),
+        lines(&[
+            ("PI_ENSEMBLE_MODEL_DEVELOPER", "small-model"),
+            ("PI_ENSEMBLE_PROVIDER_DEVELOPER", "fleet"),
+        ])
+    );
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[models]\ndeveloper = \"coder\"\n"),
+    );
+    refused(&repo, "(factories/acme-web/models.json)");
+}
+
+/// industry.toml's pool main with its two servers' models as given.
+fn serving(repo: &Repo, first: &str, second: &str) {
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    let text = text
+        .replace(
+            "token_env = \"INDUSTRY_MODEL_TOKEN_MAIN\" }",
+            &format!("token_env = \"INDUSTRY_MODEL_TOKEN_MAIN\"{first} }}"),
+        )
+        .replace(
+            "{ url = \"http://fleet.example/v1\" }",
+            &format!("{{ url = \"http://fleet.example/v1\"{second} }}"),
+        );
+    repo.write("industry.toml", &text);
+}
+
+#[test]
+fn a_server_may_name_the_models_it_takes() {
+    let repo = roles_repo("\n[models]\ndefault = \"small-model\"\ndeveloper = \"coder\"\n");
+    serving(
+        &repo,
+        ", models = [\"coder\"]",
+        ", models = [\"small-model\"]",
+    );
+    let s = repo.load().unwrap();
+    let g = s.gateway.unwrap();
+    assert_eq!(g.servers["main"][0].models, Some(vec!["coder".to_owned()]));
+    assert!(g.serves("main", "coder") && g.serves("main", "small-model"));
+    assert!(!g.serves("main", "reviewer"));
+    assert!(
+        g.serves("slow", "reviewer"),
+        "a server with no list takes all"
+    );
+}
+
+#[test]
+fn every_model_a_factory_runs_on_needs_a_server_of_its_pool() {
+    let repo = roles_repo("\n[models]\ndefault = \"small-model\"\ndeveloper = \"coder\"\n");
+    serving(
+        &repo,
+        ", models = [\"small-model\"]",
+        ", models = [\"small-model\"]",
+    );
+    refused(
+        &repo,
+        "factories/acme-web: PI_ENSEMBLE_MODEL_DEVELOPER \"coder\" is served by no server of pool main",
+    );
+    // So does one its instance.env names.
+    let repo = roles_repo("");
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{MILLWRIGHT_ENV}PI_ENSEMBLE_MODEL_OPS=reviewer\n"),
+    );
+    serving(&repo, ", models = [\"small-model\"]", "");
+    repo.load().unwrap();
+    serving(&repo, "", ", models = [\"coder\"]");
+    refused(
+        &repo,
+        "PI_ENSEMBLE_MODEL_OPS \"reviewer\" is served by no server of pool main",
+    );
+}
+
+#[test]
+fn server_models_fail_closed() {
+    let repo = roles_repo("");
+    repo.write("factories/acme-web/instance.env", MILLWRIGHT_ENV);
+    serving(&repo, ", models = []", "");
+    refused(&repo, "has models = [], so it takes no call");
+    let repo = roles_repo("");
+    repo.write("factories/acme-web/instance.env", MILLWRIGHT_ENV);
+    serving(&repo, ", models = [\"ghost\"]", "");
+    refused(
+        &repo,
+        "names \"ghost\", which is not a model of models.json",
+    );
+}
+
+#[test]
+fn the_workshops_models_need_a_server_too() {
+    let repo = millwright_repo();
+    repo.write("models.json", ROLE_MODELS);
+    serving(&repo, ", models = [\"coder\"]", ", models = [\"coder\"]");
+    refused(
+        &repo,
+        "industry.toml: millwright model \"small-model\" is served by no server of pool main",
     );
 }

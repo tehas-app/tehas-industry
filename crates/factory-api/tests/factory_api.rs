@@ -4,8 +4,9 @@
 //! session building tehas #299 to #301.
 
 use factory_api::{
-    Api, Drain, Error, FREEZE, Freeze, History, LimitSet, LimitShow, LimitState, PANELS_MAX,
-    PanelSet, Panels, Status, freeze_args, history_after, history_issue, panel_clear, thaw_args,
+    Api, CYCLE_WRITES, CycleWrites, Cycles, DiskCycles, Drain, Error, FREEZE, Freeze, History,
+    LimitSet, LimitShow, LimitState, PANELS_MAX, PanelSet, Panels, Status, freeze_args,
+    history_after, history_issue, panel_clear, thaw_args,
 };
 use serde_json::{Value, json};
 
@@ -802,4 +803,186 @@ fn a_freeze_answer_needs_every_field() {
         assert!(Freeze::parse(&text).is_err(), "{field}");
     }
     assert!(Freeze::parse(&changed(whole, |v| v["api"] = json!(2))).is_err());
+}
+
+/// `cycle-writes` is a feature industry uses when a factory has it.
+#[test]
+fn the_cycle_writes_feature() {
+    assert!(factory_api::OPTIONAL.contains(&CYCLE_WRITES));
+    let api = Api::parse(&changed(API_JSON, |v| {
+        v["features"] = json!(["status", "limit", "cycle-writes"])
+    }))
+    .unwrap();
+    assert!(api.has(CYCLE_WRITES));
+    assert!(!Api::parse(API_JSON).unwrap().has(CYCLE_WRITES));
+}
+
+/// The read asks for the cycles as JSON and never publishes, which writes.
+#[test]
+fn the_disk_cycles_arguments() {
+    let args = factory_api::disk_cycles_args();
+    assert_eq!(args, ["disk", "--cycles", "--json"]);
+    assert!(!args.iter().any(|a| a == "--publish"));
+}
+
+const CYCLES: &str = r#"{"api": 1, "generatedAt": "2026-11-12T09:14:07Z", "filesystems": [],
+ "cycles": {"state": "read", "list": [
+   {"issue": 12, "container": "tehas-work-12", "writableBytes": 2100000000,
+    "blockWrittenBytes": 900000000}]}}"#;
+
+#[test]
+fn a_whole_disk_cycles_answer_parses() {
+    let d = DiskCycles::parse(CYCLES).unwrap();
+    assert_eq!(
+        d.cycles,
+        Cycles::Read(vec![CycleWrites {
+            issue: 12,
+            container: "tehas-work-12".to_owned(),
+            writable_bytes: Some(2_100_000_000),
+            block_written_bytes: Some(900_000_000),
+            why: None,
+        }])
+    );
+    let none = changed(CYCLES, |v| v["cycles"]["list"] = json!([]));
+    assert_eq!(
+        DiskCycles::parse(&none).unwrap().cycles,
+        Cycles::Read(vec![])
+    );
+    let unreadable =
+        changed(
+            CYCLES,
+            |v| v["cycles"] = json!({"state": "unreadable", "why": "docker ps: no answer in 10 s"}),
+        );
+    assert_eq!(
+        DiskCycles::parse(&unreadable).unwrap().cycles,
+        Cycles::Unreadable {
+            why: "docker ps: no answer in 10 s".to_owned()
+        }
+    );
+}
+
+/// A null figure with its reason is none, and null and left out are one.
+#[test]
+fn a_figure_tehas_could_not_read_is_none_with_its_reason() {
+    for figure in ["writableBytes", "blockWrittenBytes"] {
+        for gone in [true, false] {
+            let text = changed(CYCLES, |v| {
+                let c = &mut v["cycles"]["list"][0];
+                if gone {
+                    c.as_object_mut().unwrap().remove(figure);
+                } else {
+                    c[figure] = Value::Null;
+                }
+                c["why"] = json!(format!("{figure}: no figure"));
+            });
+            let Cycles::Read(list) = DiskCycles::parse(&text).unwrap().cycles else {
+                panic!("{text}");
+            };
+            let c = &list[0];
+            let value = if figure == "writableBytes" {
+                c.writable_bytes
+            } else {
+                c.block_written_bytes
+            };
+            assert_eq!(value, None, "{text}");
+            assert_eq!(
+                c.why.as_deref(),
+                Some(format!("{figure}: no figure").as_str())
+            );
+        }
+    }
+}
+
+/// Anything that is not a whole reading is refused, never read as a cycle
+/// that wrote nothing.
+#[test]
+fn a_disk_cycles_answer_that_is_not_whole_is_refused() {
+    let refused: Vec<(&str, String)> = vec![
+        ("api 2", changed(CYCLES, |v| v["api"] = json!(2))),
+        (
+            "no cycles",
+            changed(CYCLES, |v| {
+                v.as_object_mut().unwrap().remove("cycles");
+            }),
+        ),
+        (
+            "unknown state",
+            changed(CYCLES, |v| v["cycles"]["state"] = json!("partial")),
+        ),
+        (
+            "state in capitals",
+            changed(CYCLES, |v| v["cycles"]["state"] = json!("Read")),
+        ),
+        (
+            "unreadable with a list",
+            changed(CYCLES, |v| {
+                v["cycles"]["state"] = json!("unreadable");
+                v["cycles"]["why"] = json!("x");
+            }),
+        ),
+        (
+            "unreadable with no why",
+            changed(CYCLES, |v| v["cycles"] = json!({"state": "unreadable"})),
+        ),
+        (
+            "read with no list",
+            changed(CYCLES, |v| v["cycles"] = json!({"state": "read"})),
+        ),
+        (
+            "container of another issue",
+            changed(CYCLES, |v| {
+                v["cycles"]["list"][0]["container"] = json!("tehas-work-13")
+            }),
+        ),
+        (
+            "container of no cycle",
+            changed(CYCLES, |v| {
+                v["cycles"]["list"][0]["container"] = json!("acme-web-docs")
+            }),
+        ),
+        (
+            "issue 0",
+            changed(CYCLES, |v| {
+                v["cycles"]["list"][0]["issue"] = json!(0);
+                v["cycles"]["list"][0]["container"] = json!("tehas-work-0");
+            }),
+        ),
+        (
+            "issue past ISSUE_MAX",
+            changed(CYCLES, |v| {
+                v["cycles"]["list"][0]["issue"] = json!(factory_api::ISSUE_MAX + 1);
+                v["cycles"]["list"][0]["container"] =
+                    json!(format!("tehas-work-{}", factory_api::ISSUE_MAX + 1));
+            }),
+        ),
+        (
+            "null figure with no why",
+            changed(CYCLES, |v| {
+                v["cycles"]["list"][0]["blockWrittenBytes"] = Value::Null
+            }),
+        ),
+        (
+            "null figure with an empty why",
+            changed(CYCLES, |v| {
+                v["cycles"]["list"][0]["writableBytes"] = Value::Null;
+                v["cycles"]["list"][0]["why"] = json!(" ");
+            }),
+        ),
+        (
+            "negative figure",
+            changed(CYCLES, |v| {
+                v["cycles"]["list"][0]["blockWrittenBytes"] = json!(-1)
+            }),
+        ),
+        (
+            "issue listed twice",
+            changed(CYCLES, |v| {
+                let c = v["cycles"]["list"][0].clone();
+                v["cycles"]["list"].as_array_mut().unwrap().push(c);
+            }),
+        ),
+    ];
+    for (what, text) in refused {
+        assert!(DiskCycles::parse(&text).is_err(), "{what}: {text}");
+    }
 }

@@ -99,12 +99,12 @@ incus exec <project> -- curl -s -o /dev/null -w '%{http_code}\n' http://industry
 
 Each factory of `[workshop]` has the same door on `/host/*` of its own name,
 `<project>.<suffix>`: that path goes to the workshop, which serves the host
-bridge and the ticket page there (spec `2026-11-08-host-bridge.md`). The
-factory's own pages and `/mcp` on that name stay as they were. A factory only
-under `[concierge]` gets no `/host/*`. With `[workshop] host_label` (see
-"Ticket pages on a host site"), each such factory also has a host site,
-`<project><host_label>.<suffix>`, that goes to the workshop whole behind the
-same door.
+bridge there and sends ticket links on to the host site, with no session
+(spec `2026-11-08-host-bridge.md`). The factory's own pages and `/mcp` on
+that name stay as they were. A factory only under `[concierge]` gets no
+`/host/*`. Each such factory also has a host site,
+`<project><host_label>.<suffix>` (see "Ticket pages on a host site"), that
+goes to the workshop whole behind the same door.
 
 The host bridge is for the tailnet names only. A proxy that publishes a
 dashboard under a public name must keep pointing at the factory's port 8080 and never at its tailnet name. On 8080
@@ -122,7 +122,7 @@ write them.
 | `industry-gateway.service` | The model gateway, from the settings' `[gateway]` |
 | `industry-loop.service` | The loop: every factory's limit, every 30 seconds |
 | `industry-pull.timer` | `git pull --ff-only` in the settings checkout, every five minutes, then `industry init --units-only` |
-| `industry-disk.timer` | `industry disk guard --once`, every minute: reads the disk that holds the Incus pool and who writes in each factory's Docker, and writes the finding to `/var/lib/industry/state/disk/disk.json`. When the prune step is on, at most once an hour, it runs each factory's own cleaner, `tehasbot clean`, as the factory's user when its `tehas api` lists `clean`: the factory prunes its build cache and keeps its two newest sandbox images by its own rules. While its hold step is on, or the disk cannot be read, the loop reads the finding and gives every factory a limit of 0: running cycles go on and no new one starts, until the guard reads the disk back under the hold's undo line. While its pause step is on, it freezes the cycle that writes most (its container is `tehas-work-<issue>`) with `tehas freeze` as the factory's user, when the factory's `tehas api` lists `freeze`, and once the step is off it thaws what it froze with `tehas thaw`. A frozen cycle keeps its work and its slot; no cycle is stopped. `industry status` and the workshop's Disk panel show what is frozen |
+| `industry-disk.timer` | `industry disk guard --once`, every minute: reads the disk that holds the Incus pool and what each running cycle writes (`tehas disk --cycles --json` as the factory's user when its `tehas api` lists `cycle-writes`; a factory before tehas v0.28.0 is still read with `docker ps` and `docker stats`), and writes the finding to `/var/lib/industry/state/disk/disk.json`. When the prune step is on, at most once an hour, it runs each factory's own cleaner, `tehasbot clean`, as the factory's user when its `tehas api` lists `clean`: the factory prunes its build cache and keeps its two newest sandbox images by its own rules. While its hold step is on, or the disk cannot be read, the loop reads the finding and gives every factory a limit of 0: running cycles go on and no new one starts, until the guard reads the disk back under the hold's undo line. While its pause step is on, it freezes the cycle that writes most (its container is `tehas-work-<issue>`) with `tehas freeze` as the factory's user, when the factory's `tehas api` lists `freeze`, and once the step is off it thaws what it froze with `tehas thaw`. A frozen cycle keeps its work and its slot; no cycle is stopped. `industry status` and the workshop's Disk panel show what is frozen |
 | `industry-millwright.timer` | One run of millwright, every hour, when the settings have `[millwright]` |
 
 `sudo industry init --units-only` writes the units from this program and
@@ -186,7 +186,7 @@ nothing else on the host reads them in plain text.
 ```
 sudo industry secrets set INDUSTRY_GITHUB_CLIENT_SECRET < secret-file
 sudo industry secrets set ANOTHER_NAME --factory acme-web < value-file
-sudo industry secrets unset GH_CYCLE_TOKEN
+sudo industry secrets unset GH_CYCLE_TOKEN INDUSTRY_GITHUB_APP_INSTALLATION
 sudo industry secrets list
 ```
 
@@ -195,13 +195,20 @@ load that layer, so a changed gateway key does not leave factories with 401s.
 For `industry.env` those are the gateway and the loop: systemd gives a unit
 its credentials once, when it starts, and the loop reads the App's key there
 to count pull requests awaiting review. `init` restarts the loop too when it
-writes that layer.
+writes that layer. A unit that systemd refuses to start because it started
+too often in a short time (its start limit) is cleared with `systemctl
+reset-failed` and tried once more.
 
-`secrets unset` removes one name from a layer and restarts the same units.
-The name is checked as `set` checks it, and a name the layer does not set is
-an error that names the layer, with exit 1. Add `--factory PROJECT` for a
-name in that factory's layer. It is meant for the names industry no longer
-uses (see "Names that are no longer used"), whose warnings name the command.
+`secrets unset NAME...` removes one or more names from a layer, writes the
+layer once and restarts the same units once. Each name is checked as `set`
+checks it, and a name the layer does not set is an error that names the
+layer. Every name is checked first: when one fails, nothing is written and
+the command exits 1. Add `--factory PROJECT` for names in that factory's
+layer. It is meant for the names industry no longer uses (see "Names that are
+no longer used"), whose warnings name the command; with two or more of them,
+the last warning names them all in one call. Give them in one call rather
+than one call each: each call restarts the units, and several restarts in a
+row can hit systemd's start limit.
 It changes the layer only: a copy that `workshop create` put in the
 workshop's container stays there.
 
@@ -581,13 +588,16 @@ These are refused: `INDUSTRY_MILLWRIGHT_TOKEN`, and `GH_TOKEN` in
 `industry.env` or a factory's layer. A later release turns the warnings into
 refusals.
 
-For this release only, `factory create` and `factory upgrade` still write
+`factory upgrade` from a tehas older than v0.27.0 writes
 `TEHAS_GITHUB_APP_INSTALLATION` and `TEHAS_BOT_LOGIN` (looked up) beside
-`TEHAS_GITHUB_APP_ID` in the factory's own copy of `instance.env`, so a
-factory's older tehas can run `tehas update` to the new tag. tehas v0.27.0
-ignores them with a warning. Millwright's unit also still loads each of its
-factories' layers, which the previous release's upgrade check expects. Both
-are dropped in the next release.
+`TEHAS_GITHUB_APP_ID` in the copy of `instance.env` it pushes before `tehas
+update`, so the factory's older tehas can run `tehas update` to the new tag.
+`factory create`, and the install at the end of an upgrade, write neither for
+a factory whose tag is v0.27.0 or later, and the copy they push replaces one
+that still has them: tehas v0.27.0 warns of each on every command. A tag that
+is no release, such as a branch of a checkout, still gets both. Millwright's
+unit also still loads each of its factories' layers, which the previous
+release's upgrade check expects; that is dropped in the next release.
 
 #### Moving an existing industry
 
@@ -618,7 +628,49 @@ are dropped in the next release.
 Every factory's `instance.env` sets what tehas requires of an instance:
 `TEHAS_REPO`, `TEHAS_CONTROL_ISSUE`, `TEHAS_ALLOWED_LABELERS`,
 `PI_ENSEMBLE_SUBAGENT_PROVIDER` and `PI_ENSEMBLE_SUBAGENT_MODEL`. The settings
-refuse one that does not.
+refuse one that does not, unless `[models]` gives the model.
+
+#### A model for each role
+
+pi-rukas runs each role on the subagent model unless the role has its own.
+`[models]` in `industry.toml` sets them for every factory on industry's
+models, and `[models]` in a factory's `factory.toml` wins key by key:
+
+```toml
+# industry.toml
+[models]
+default = "qwen3.8-flash-next"   # PI_ENSEMBLE_SUBAGENT_MODEL
+developer = "coder"              # PI_ENSEMBLE_MODEL_DEVELOPER
+
+# factories/acme-web/factory.toml
+[models]
+code_review_specialist = "arex-2"
+```
+
+The keys are `default`, `developer`, `ops`, `explore`,
+`adversarial_developer` and `code_review_specialist`. Each value is a model of
+`models.json` that one provider offers; industry writes the model and that
+provider into the `instance.env` it pushes. A factory's own `instance.env`
+must not set a variable that `[models]` sets. A factory with a `models.json`
+of its own takes only the keys of its own `factory.toml`, found in its file.
+
+When the roles' models are on different endpoints, say which models each
+server takes:
+
+```toml
+[pool.main]
+servers = [
+  { url = "https://big.example/v1", token_env = "INDUSTRY_MODEL_TOKEN_BIG", models = ["coder"] },
+  { url = "https://fleet.example/v1", token_env = "INDUSTRY_MODEL_TOKEN_FLEET" },
+]
+```
+
+The gateway sends a call only to the servers that take its model, in order,
+and answers `GET models` with what each server takes. The settings refuse a
+model that a factory, millwright, the workshop, the wizard, the concierge or
+the engineer runs on when no server of its pool takes it. A change reaches a
+factory with `sudo industry factory create <project>` and the gateway with
+`sudo systemctl restart industry-gateway`.
 
 A product whose gates need a tool the sandbox image lacks puts it in
 `factories/<project>/sandbox.Dockerfile`, which tehas builds on top of its
@@ -1156,11 +1208,11 @@ restarts the workshop when it changes, after pulling the settings into its clone
 
 ### Ticket pages on a host site
 
-By default a factory's ticket pages and their session are under `/host/` on
-the factory's own name, the same origin as its dashboard. `[workshop]
-host_label` moves them to a host site of their own, where neither the
-dashboard nor a pull-request preview can reach the session's cookie (spec
-`docs/specs/2026-11-08-host-bridge.md`, "The host site"):
+A factory's ticket pages and their session are on a host site of their own,
+named by `[workshop] host_label`, where neither the dashboard nor a
+pull-request preview can reach the session's cookie (spec
+`docs/specs/2026-11-08-host-bridge.md`, "The host site"). The label is
+required whenever `url` is set:
 
 ```toml
 [workshop]
@@ -1168,20 +1220,29 @@ url = "http://industry.tehas"
 host_label = "-host"   # ticket pages at http://<project>-host.tehas
 ```
 
-The label starts with `-`, then lowercase letters, digits and `-`. It needs
-`url`, and the settings refuse it when a host site would take a factory's
+The label starts with `-`, then lowercase letters, digits and `-`. The
+settings refuse `url` without it, and refuse it when a host site would take a factory's
 name, or when `url` is `http` under a suffix of more than one label: there a
 preview could set a cookie the host site is sent. Use https there.
 
-With the label, the factory's own name keeps `/host/bridge.json` and sends
-`/host/ticket/<n>` on to the host site; nothing else of the workshop's is
-there, and no session. The dashboard's ticket links keep working through
-that. Unset, nothing changes.
+The factory's own name keeps `/host/bridge.json` and the terminal's
+`/host/cli/*`, and sends `/host/ticket/<n>` on to the host site; nothing else
+of the workshop's is there, and no session. The dashboard's ticket links keep
+working through that.
 
-To set it: add it to the settings, then `sudo industry workshop create`, which
-writes Caddy's names again and restarts the workshop. No DNS change is needed:
-every name under the suffix already reaches Caddy. A person signs in on the
-host site once, through the same hand-off from the landing site.
+A host that does not have the label yet sets it before it upgrades past the
+release that made it required (tehas-industry#816), in this order:
+
+1. Add `host_label = "-host"` under `[workshop]` in the settings.
+2. Run `sudo industry workshop create`, which writes Caddy's names again and
+   restarts the workshop. No DNS change is needed: every name under the
+   suffix already reaches Caddy.
+3. Then run `sudo industry upgrade`.
+
+An upgrade run first stops at its settings check with "[workshop] host_label
+is needed" and changes nothing, so the host keeps its current release. A
+person signs in on the host site once, through the same hand-off from the
+landing site.
 
 ### Ticket chat from a terminal (experimental)
 
@@ -1212,10 +1273,24 @@ A factory whose tickets industry manages (`[workshop] tickets = "managed"`) gets
 a Milestones view at `<url>/factory/<name>/milestones`, linked from its token
 page (spec `docs/specs/2026-11-05-ticket-state.md`, "Milestones"). The workshop keeps
 a current and a next milestone, named from the project's latest `vX.Y.Z` tag,
-and puts closed bugs and chores in the current one. A person pulls epics in,
-makes the next one a major, and presses for a release, which opens a
-version-bump pull request as them. Once a person merges it, the workshop tags the
-merge commit as the App.
+and puts closed bugs and chores in the current one. A person plans later
+milestones for work wanted after the next release, pulls epics into any open
+milestone or moves them between milestones, makes the next one a major (the later
+ones move with it), and presses for a release, which opens a version-bump pull
+request as them. Once a person merges it, the workshop tags the merge commit as
+the App.
+
+The factory works toward the releases in order (spec
+`docs/specs/2026-11-12-release-target.md`): after the Priority pins, the queue
+takes the work in the earliest open milestone first, then each later one, then
+the work in none. Within a milestone the queue's own order holds. Other work fills
+any lane release work leaves free. Only the workshop's own milestone titles count,
+so a project's own milestones change nothing.
+
+With a sign-in, the factory's dashboard gets a "Releases" menu item through
+the host bridge. It opens `<url>/factory/<name>/releases` in the dashboard's
+dock: a read-only view of the releases, served without a sign-in and framed by
+that dashboard alone, with a link to the full view.
 
 The release buttons need a `[release]` in the factory's `factory.toml`: the
 files that carry the version, and the one line in each that holds it.

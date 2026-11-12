@@ -346,7 +346,7 @@ pub fn entry_whole(issue: &Value, id: &str) -> Option<Value> {
 /// alone, in the page's words, never a label's name.
 pub fn ticket_summary(issue: &Value, this: u64) -> Value {
     let n = issue["number"].as_u64().unwrap_or(0);
-    let now = ticket_chat::state(issue, false, &[]);
+    let now = ticket_chat::state(issue, false, &[], false);
     let note = if n == this {
         "this is the ticket the chat is about"
     } else {

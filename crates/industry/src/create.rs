@@ -1025,14 +1025,42 @@ pub fn check_min_tehas(tag: &str) -> Result<(), String> {
 /// app's installation on the factory's repository and the app's login. An
 /// upgrade pushes the new file before the machine's old tehas runs `tehas
 /// update`, and that tehas refuses an app ID with no installation. tehas
-/// from [`MIN_TEHAS`] warns of both and ignores them. Dropped in the next
-/// release.
+/// from [`MIN_TEHAS`] warns of both on every command and ignores them, so
+/// they are written only for a tehas that reads them (see
+/// [`reads_old_app_lines`]).
 pub struct OldTehas {
     pub installation: u64,
     pub login: String,
 }
 
+/// Whether tehas at `tag` reads [`OldTehas`] beside the app ID: a release
+/// older than [`MIN_TEHAS`]. A tag that is no release, or none (an untagged
+/// checkout), cannot be placed, so it gets the lines: a newer tehas only
+/// warns of them, an older one refuses to run without them.
+pub fn reads_old_app_lines(tag: Option<&str>) -> bool {
+    match tag {
+        Some(t) if crate::lifecycle::is_release_tag(t) => crate::lifecycle::newer(MIN_TEHAS, t),
+        _ => true,
+    }
+}
+
 impl OldTehas {
+    /// Looked up when tehas at `tag` reads it ([`reads_old_app_lines`]),
+    /// none otherwise: nothing is asked of GitHub for a tehas that ignores
+    /// it.
+    pub fn when_read<R: Runner>(
+        r: &R,
+        app: &crate::github::App,
+        repo: &str,
+        tag: Option<&str>,
+    ) -> Result<Option<OldTehas>, String> {
+        if reads_old_app_lines(tag) {
+            OldTehas::look_up(r, app, repo).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
     /// Looked up as the app on `repo` (`owner/name`), the JSON Web Token in
     /// a request's header only.
     pub fn look_up<R: Runner>(
@@ -1049,10 +1077,11 @@ impl OldTehas {
 
 /// `text`, a factory's `instance.env`, naming the industry's app and nothing
 /// of an app of the factory's own: the ID is `[github] app_id`, and the
-/// installation and logins are looked up. `old` is written beside it for a
-/// tehas older than [`MIN_TEHAS`] (dropped in the next release). tehas
-/// sources the file as shell, so the ID's line is last.
-pub fn with_app_id(text: &str, app_id: u64, old: &OldTehas) -> String {
+/// installation and logins are looked up. `old`, when given, is written
+/// beside it for a tehas older than [`MIN_TEHAS`]; without it, the file
+/// names neither, even when the factory's copy still does. tehas sources
+/// the file as shell, so the ID's line is last.
+pub fn with_app_id(text: &str, app_id: u64, old: Option<&OldTehas>) -> String {
     let mut out: String = text
         .lines()
         .filter(|l| {
@@ -1063,13 +1092,14 @@ pub fn with_app_id(text: &str, app_id: u64, old: &OldTehas) -> String {
         .map(|l| format!("{l}\n"))
         .collect();
     // An old-tag tehas reads these while it runs `tehas update` to the new
-    // tag; the new tehas ignores them with a warning. Dropped in the next
-    // release.
-    out.push_str(&format!(
-        "# Set by industry for a tehas older than {MIN_TEHAS}: dropped in the next release.\n\
-         TEHAS_GITHUB_APP_INSTALLATION={}\nTEHAS_BOT_LOGIN={}\n",
-        old.installation, old.login
-    ));
+    // tag; the new tehas ignores them with a warning.
+    if let Some(old) = old {
+        out.push_str(&format!(
+            "# Set by industry for a tehas older than {MIN_TEHAS}.\n\
+             TEHAS_GITHUB_APP_INSTALLATION={}\nTEHAS_BOT_LOGIN={}\n",
+            old.installation, old.login
+        ));
+    }
     out.push_str(&format!(
         "# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID={app_id}\n"
     ));
@@ -1350,13 +1380,17 @@ pub fn upgrade_files(
     f: &settings::Factory,
     size: &settings::Size,
     app_id: u64,
-    old: &OldTehas,
+    old: Option<&OldTehas>,
     tokens: &str,
+    models: &[(String, String)],
 ) -> Result<UpgradeFiles, String> {
     let repo_env = f.dir.join("instance.env");
     let text =
         std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
-    let sized = instance_env(&with_app_id(&text, app_id, old), size.concurrency);
+    let sized = instance_env(
+        &settings::with_lines(&with_app_id(&text, app_id, old), models),
+        size.concurrency,
+    );
     let work = Scratch::new(&f.name).map_err(|e| format!("a scratch directory: {e}"))?;
     let env_file = work.0.join("instance.env");
     std::fs::write(&env_file, &sized).map_err(|e| format!("{}: {e}", env_file.display()))?;
@@ -2482,8 +2516,12 @@ pub fn install<R: Runner>(
         None => None,
     };
     let repo_env = f.dir.join("instance.env");
-    let env_text =
-        std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
+    // The repository's copy with the lines [models] adds: what the factory
+    // reads, and what tehas setup is given its model from.
+    let env_text = settings::with_lines(
+        &std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?,
+        &settings.model_lines(f)?,
+    );
     let all_tokens = tokens(secrets, repo, name)?;
     // What is no longer used is said first, once; what is refused stops the
     // command before it touches a machine or GitHub.
@@ -2542,13 +2580,17 @@ pub fn install<R: Runner>(
         .map_err(|e| format!("{}: {e}", app_key_file.display()))?;
     let instance_env_file = work.0.join("instance.env");
     // Written once the platform is at hand and before the machine is
-    // touched: the installation and login an old-tag tehas reads are looked
-    // up on GitHub (dropped in the next release, with OldTehas).
+    // touched. The machine runs the factory's tag when it reads the file;
+    // only a tag older than MIN_TEHAS gets the installation and login,
+    // looked up on GitHub.
     let write_instance_env = || {
-        let old = OldTehas::look_up(runner, &app, &f.repo)?;
+        let old = OldTehas::when_read(runner, &app, &f.repo, Some(&f.tag))?;
         std::fs::write(
             &instance_env_file,
-            instance_env(&with_app_id(&env_text, app.id, &old), size.concurrency),
+            instance_env(
+                &with_app_id(&env_text, app.id, old.as_ref()),
+                size.concurrency,
+            ),
         )
         .map_err(|e| format!("{}: {e}", instance_env_file.display()))
     };

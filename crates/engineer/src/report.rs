@@ -216,6 +216,40 @@ pub fn status_lines(c: &Counts) -> Vec<String> {
     out
 }
 
+/// The lines `industry status` shows of cycle findings: each factory's last
+/// pass and why it held, and each factory of `factories` (those industry
+/// runs) with no pass at all, so none loses the factory's improvement loop
+/// without a sign. Pure.
+pub fn findings_lines(passes: &[crate::store::FindingsPass], factories: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for p in passes {
+        let line = match &p.held {
+            Some(why) => format!("findings: {} held at {}: {why}", p.factory, utc(p.at)),
+            None => format!(
+                "findings: {} at {}: read {} filed {} commented {} dropped {}",
+                p.factory,
+                utc(p.at),
+                p.read,
+                p.filed,
+                p.commented,
+                p.dropped
+            ),
+        };
+        out.push(line);
+        if let Some(f) = &p.failed {
+            out.push(format!("  failed: {f}"));
+        }
+    }
+    for f in factories {
+        if !passes.iter().any(|p| &p.factory == f) {
+            out.push(format!(
+                "findings: {f}: no cycle findings: not in [engineer].factories, or the engineer has not run"
+            ));
+        }
+    }
+    out
+}
+
 /// An instant as RFC 3339 UTC, to the second.
 fn utc(t: i64) -> String {
     DateTime::from_timestamp(t, 0).map_or_else(

@@ -678,8 +678,24 @@ impl Titles for Gh {
         .map(|_| ())
     }
 
-    fn get(&self, path: &str) -> Result<Value, String> {
-        self.json(path)
+    fn add_label(&self, repo: &str, number: u64, label: &str) -> Result<(), String> {
+        GitHub::add_label(self, repo, number, label)
+    }
+
+    /// A label that is not there is gone already.
+    fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<(), String> {
+        match self.write(
+            Method::DELETE,
+            &format!(
+                "repos/{repo}/issues/{number}/labels/{}",
+                escape(label, false)
+            ),
+            &json!({}),
+        ) {
+            Ok(_) => Ok(()),
+            Err(why) if why.contains("404") => Ok(()),
+            Err(why) => Err(why),
+        }
     }
 }
 

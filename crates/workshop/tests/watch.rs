@@ -1121,6 +1121,44 @@ async fn the_settings_pull_gets_a_token_of_its_own_that_reads_the_settings() {
     assert!(watch::pull_scope("not a repo").is_err());
 }
 
+/// The patrol clones its targets with a token of its own: code read over the
+/// targets of the installation pi's token is minted on, so a private target
+/// that is no factory can be read without pi's token reaching it.
+#[tokio::test]
+async fn the_patrol_gets_a_token_of_its_own_that_reads_its_targets() {
+    let fake = fake_github::start(fake_github::Script::default());
+    let d = dir();
+    let gh = app_gh(&fake);
+    let scrub = Scrub::default();
+    let targets: Vec<String> = vec![
+        "acme/acme-web".into(),
+        "acme/acme-store".into(),
+        "elsewhere/public-lib".into(),
+        "acme/acme-store".into(),
+    ];
+    let (home, scope) = watch::patrol_scope("acme/acme-web", &targets).unwrap();
+    assert_eq!(home, "acme/acme-web");
+    watch::token_once(&gh, &d.path().join("patrol-gh"), &scrub, &home, &scope, "")
+        .await
+        .unwrap();
+    let bodies = fake.record.lock().unwrap().mint_bodies.clone();
+    // Read only, over the targets of acme alone, each once: a target of
+    // another owner is another installation's, and is cloned without it.
+    assert_eq!(
+        bodies,
+        vec![(
+            77,
+            json!({"repositories": ["acme-store", "acme-web"],
+                   "permissions": {"contents": "read"}})
+        )]
+    );
+    let hosts = std::fs::read_to_string(d.path().join("patrol-gh").join("hosts.yml")).unwrap();
+    assert!(hosts.contains(fake_github::TOKEN), "{hosts}");
+    assert!(watch::patrol_scope("acme/acme-web", &["elsewhere/public-lib".into()]).is_err());
+    assert!(watch::patrol_scope("acme/acme-web", &[]).is_err());
+    assert!(watch::patrol_scope("not a repo", &targets).is_err());
+}
+
 #[tokio::test]
 async fn chat_agent_token_keeps_to_the_installation_of_the_first_repository() {
     // A repository of another owner is another installation, which a scope

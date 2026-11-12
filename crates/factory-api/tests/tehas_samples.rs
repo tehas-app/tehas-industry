@@ -1,33 +1,31 @@
-//! `tehas status --json` as tehas itself prints it: the samples in
+//! The factory's answers as tehas itself prints them: the samples in
 //! `vendor/tehas/api/`, which `cargo xtask tehas pull` takes from the tag its
 //! manifest names. tehas makes them from its code, so a field it renames or
-//! drops fails here when the step is run with a newer tag. The panel,
-//! history and freeze examples have no tehas sample yet: they stay in
-//! `fixtures/tehas/`, copied by hand from the tag `fixtures/tehas/SOURCE`
-//! names, until tehas ships one.
+//! drops fails here when the step is run with a newer tag.
 //!
 //! A field read through `#[serde(default)]` parses as none when tehas
 //! renames it, so each field the loop reads is asserted to have its value.
 
-use factory_api::{CycleKind, Freeze, History, HistoryLines, LimitState, Panels, Status};
+use factory_api::{
+    CycleKind, Cycles, DiskCycles, Freeze, History, HistoryLines, LimitState, Panels, Status,
+};
 
 const BUSY: &str = include_str!("../../../vendor/tehas/api/status.busy.json");
 const QUIET: &str = include_str!("../../../vendor/tehas/api/status.quiet.json");
-const PANELS: &str = include_str!("fixtures/tehas/panels.json");
-const FREEZE: &str = include_str!("fixtures/tehas/freeze.json");
-const HISTORY: &str = include_str!("fixtures/tehas/history.json");
-const SOURCE: &str = include_str!("fixtures/tehas/SOURCE");
+const PANELS: &str = include_str!("../../../vendor/tehas/api/panel.sample.json");
+const NO_PANELS: &str = include_str!("../../../vendor/tehas/api/panel.empty.json");
+const FROZEN: &str = include_str!("../../../vendor/tehas/api/freeze.frozen.json");
+const ASKED: &str = include_str!("../../../vendor/tehas/api/freeze.asked.json");
+const IDLE: &str = include_str!("../../../vendor/tehas/api/freeze.idle.json");
+const THAW: &str = include_str!("../../../vendor/tehas/api/freeze.thaw.json");
+const HISTORY: &str = include_str!("../../../vendor/tehas/api/history.sample.json");
+const NO_HISTORY: &str = include_str!("../../../vendor/tehas/api/history.empty.json");
+const DISK_CYCLES: &str = include_str!("../../../vendor/tehas/api/disk-cycles.sample.json");
 
 fn unix(rfc3339: &str) -> i64 {
     chrono::DateTime::parse_from_rfc3339(rfc3339)
         .unwrap()
         .timestamp()
-}
-
-#[test]
-fn the_samples_name_where_they_came_from() {
-    assert!(SOURCE.contains("tag:"), "{SOURCE}");
-    assert!(SOURCE.contains("commit:"), "{SOURCE}");
 }
 
 /// Every field present, as on a busy factory.
@@ -158,67 +156,109 @@ fn the_panels_sample_parses() {
     assert_eq!(p.panels[0].id, "support");
     assert_eq!(p.panels[0].label, "Ask us");
     assert_eq!(p.panels[0].url, "https://support.example.org/f/acme");
-    assert!(SOURCE.contains("panels.json"), "{SOURCE}");
+    assert!(Panels::parse(NO_PANELS).unwrap().panels.is_empty());
 }
 
 #[test]
 fn the_history_sample_parses() {
     let h = History::parse(HISTORY).unwrap();
-    assert_eq!(h.cycles.len(), 2);
+    assert_eq!(h.cycles.len(), 4);
     let work = &h.cycles[0];
     assert_eq!((work.kind, work.issue), (CycleKind::Work, 12));
     assert_eq!(
         work.started.map(|t| t.timestamp()),
-        Some(unix("2026-10-17T11:20:00Z"))
+        Some(unix("2025-10-17T11:19:00Z"))
     );
     assert_eq!(
         work.ended.map(|t| t.timestamp()),
-        Some(unix("2026-10-17T13:20:00Z"))
+        Some(unix("2025-10-17T11:20:00Z"))
     );
-    assert_eq!(work.outcome.as_deref(), Some("handoff"));
+    assert_eq!(work.outcome.as_deref(), Some("failed"));
     assert_eq!(
         work.pr.as_deref(),
         Some("https://github.com/acme/widget/pull/9")
     );
-    assert_eq!(work.step.as_deref(), Some("review"));
-    assert_eq!((work.step_number, work.step_total), (Some(9), Some(9)));
-    assert_eq!(work.round, None);
+    assert_eq!(work.step.as_deref(), Some("develop"));
+    assert_eq!((work.step_number, work.step_total), (Some(7), Some(9)));
+    assert_eq!(work.round, Some(3));
     assert_eq!(work.parked, Some(true));
     assert_eq!(work.status, Some(10));
-    assert_eq!(work.cap.as_deref(), Some("awaiting-human-merge"));
+    assert_eq!(work.cap.as_deref(), Some("step-failed:develop"));
     assert_eq!(work.provider, Some(false));
-    let plan = &h.cycles[1];
+    // A cycle that leaves out what it does not know reads as unknown.
+    let short = &h.cycles[2];
+    assert_eq!((short.kind, short.issue), (CycleKind::Work, 9));
+    assert_eq!(
+        (short.step_number, short.step_total, short.round),
+        (None, None, None)
+    );
+    assert_eq!(short.pr, None);
+    let plan = &h.cycles[3];
     assert_eq!(
         (plan.kind, plan.issue, plan.turn),
-        (CycleKind::Plan, 7, Some(3))
+        (CycleKind::Plan, 7, Some(1))
     );
     assert_eq!(plan.step, None);
     assert_eq!((plan.status, plan.cap.as_deref()), (Some(0), None));
-    assert_eq!(h.next.as_deref(), Some("1760700300-7-42"));
-    assert!(SOURCE.contains("history.json"), "{SOURCE}");
+    assert_eq!(h.next.as_deref(), Some("1760700300-7-4"));
+
+    let none = History::parse(NO_HISTORY).unwrap();
+    assert!(none.cycles.is_empty());
+    assert_eq!(none.next, None);
 }
 
-/// The example answer of `tehas freeze --json`, which `tehas thaw --json`
-/// shares: every field the disk guard reads has its value.
+/// The answers of `tehas freeze --json`, which `tehas thaw --json` shares:
+/// every field the disk guard reads has its value.
 #[test]
-fn the_freeze_sample_parses() {
-    let f = Freeze::parse(FREEZE).unwrap();
-    assert_eq!(f.issue, 12);
-    assert!(f.running);
-    assert!(f.asked);
-    assert!(f.frozen);
-    assert!(SOURCE.contains("freeze.json"), "{SOURCE}");
+fn the_freeze_samples_parse() {
+    for (sample, running, asked, frozen) in [
+        (FROZEN, true, true, true),
+        (ASKED, true, true, false),
+        (IDLE, false, false, false),
+        (THAW, true, false, true),
+    ] {
+        let f = Freeze::parse(sample).unwrap();
+        assert_eq!(f.issue, 7, "{sample}");
+        assert_eq!(
+            (f.running, f.asked, f.frozen),
+            (running, asked, frozen),
+            "{sample}"
+        );
+    }
 }
 
 /// The lines kept whole are the sample's own, with every field it printed.
 #[test]
 fn the_history_sample_reads_as_whole_lines() {
     let h = HistoryLines::parse(HISTORY).unwrap();
-    assert_eq!(h.cycles.len(), 2);
-    assert_eq!(h.cycles[0]["failureCause"], "findings open");
+    assert_eq!(h.cycles.len(), 4);
+    assert_eq!(h.cycles[0]["failureCause"], "exit-1");
+    assert_eq!(h.cycles[2]["parkReason"], "findings-open");
     assert_eq!(
         factory_api::line_ended(&h.cycles[1]).map(|t| t.timestamp()),
-        Some(unix("2026-10-17T13:25:00Z"))
+        Some(unix("2025-10-17T11:21:00Z"))
     );
-    assert_eq!(h.next.as_deref(), Some("1760700300-7-42"));
+    assert_eq!(h.next.as_deref(), Some("1760700300-7-4"));
+}
+
+/// `tehas disk --cycles --json`: each cycle's figures, and a figure tehas
+/// could not read as none with its reason.
+#[test]
+fn the_disk_cycles_sample_parses() {
+    let d = DiskCycles::parse(DISK_CYCLES).unwrap();
+    let Cycles::Read(list) = d.cycles else {
+        panic!("{:?}", d.cycles);
+    };
+    assert_eq!(list.len(), 2);
+    assert_eq!(
+        (list[0].issue, list[0].container.as_str()),
+        (1872, "tehas-work-1872")
+    );
+    assert_eq!(list[0].writable_bytes, Some(1_234_567_890));
+    assert_eq!(list[0].block_written_bytes, Some(1_200_000_000));
+    assert_eq!(list[0].why, None);
+    assert_eq!(list[1].issue, 1873);
+    assert_eq!(list[1].writable_bytes, None);
+    assert_eq!(list[1].block_written_bytes, Some(0));
+    assert!(list[1].why.as_deref().unwrap().contains("writableBytes"));
 }

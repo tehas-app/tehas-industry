@@ -28,6 +28,10 @@ ceiling = 1
 #   { url = "https://models.example.org/v1", token_env = "INDUSTRY_MODEL_TOKEN_MAIN" },
 #   { url = "https://backup.models.example.org/v1", token_env = "INDUSTRY_MODEL_TOKEN_BACKUP" },
 # ]
+#
+# A server may take only some models: `models = ["coder"]`. A call for a
+# model goes only to the servers that take it, in this order. A server
+# without `models` takes every model.
 servers = []
 
 # A size is a machine's limits.cpu and limits.memory. `industry factory
@@ -69,9 +73,10 @@ url = "http://192.0.2.1:8480"
 # lines it reads the disk that holds the Incus storage pool against. Each step
 # fires above its percent in use or under its free bytes, whichever comes
 # first, and stays on until the disk is at or under its undo line. The prune
-# step prunes each factory's build cache; while the hold step is on, the loop
-# gives every factory a limit of 0. Nothing is paused yet. Optional: without
-# the section these are used.
+# step runs each factory's own cleaner, tehasbot clean; while the hold step is
+# on, the loop gives every factory a limit of 0; the pause step freezes the
+# cycle that writes most with tehas freeze. Optional: without the section
+# these are used.
 # [disk]
 # pool = "default"
 # prune_above = 75

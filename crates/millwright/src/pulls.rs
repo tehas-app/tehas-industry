@@ -1,9 +1,9 @@
-//! A factory's pull requests: which are stuck, and the title prefixes of
-//! tehas-app/tehas#1179, which industry writes on every factory it hosts. The
-//! rule is in [`queue::pull`], with one more step here: a pull request that
-//! waits for a person loses `HALT: ` once it is proven fine to merge
-//! ([`fine_to_merge`]). Only what the factory's bot opened from a cycle's
-//! branch is read: a person's pull request is never touched.
+//! A factory's pull requests: which are stuck, and the state labels of
+//! tehas-industry#1004, which industry writes on every factory it hosts. The
+//! rule is in [`queue::pull`]: a pull request carries its linked issue's state
+//! label, and an old `WIP: ` / `HALT: ` title prefix comes off. Only what the
+//! factory's bot opened from a cycle's branch is read: a person's pull request
+//! is never touched.
 
 use std::collections::BTreeSet;
 
@@ -16,10 +16,6 @@ pub use queue::ticket::label::NEEDS_PERSON as STOP_LABEL;
 
 const MARKER: &str = "<!-- pi-rukas:handoff issue=";
 const PROSE: &str = "stopped on the cap `";
-/// The marker of the review a cycle leaves on its pull request.
-const REVIEW_MARK: &str = "<!-- pi-rukas:lens-residuals ";
-/// The comments read for that review. A full page may hide a later one.
-const COMMENTS_PAGE: usize = 100;
 
 /// An open pull request as GitHub gives it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,8 +54,8 @@ pub struct Note {
 pub trait Titles {
     fn pulls(&self, repo: &str) -> Result<Vec<Pull>, String>;
     fn set_title(&self, repo: &str, number: u64, title: &str) -> Result<(), String>;
-    /// GitHub's REST answer at `path`, such as `repos/<repo>/pulls/<n>`.
-    fn get(&self, path: &str) -> Result<Value, String>;
+    fn add_label(&self, repo: &str, number: u64, label: &str) -> Result<(), String>;
+    fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<(), String>;
 }
 
 /// Whether what `tehas api --json` printed is of `repo`. An answer that does
@@ -71,80 +67,6 @@ pub fn api_of(api: &str, repo: &str) -> Result<(), String> {
         return Err(format!("tehas api is of {}, not {repo}", api.repo));
     }
     Ok(())
-}
-
-/// Whether a review comment lists only findings a merge may carry. A severity
-/// not known here blocks, so a new one cannot pass unread.
-pub fn nothing_blocks(body: &str) -> bool {
-    body.lines()
-        .filter_map(|line| line.strip_prefix("- ["))
-        .filter_map(|rest| rest.split(']').next())
-        .all(|severity| severity == "MEDIUM" || severity == "LOW")
-}
-
-/// When `login`'s last review in `comments` (REST's list of an issue's
-/// comments) was written, if it left nothing that blocks. A full page may
-/// hide a later review, so it proves nothing.
-pub fn passed_review<'a>(comments: &'a Value, login: &str) -> Option<&'a str> {
-    let comments = comments.as_array().filter(|c| c.len() < COMMENTS_PAGE)?;
-    let review = comments.iter().rev().find(|c| {
-        c["user"]["login"]
-            .as_str()
-            .is_some_and(|by| by.eq_ignore_ascii_case(login))
-            && c["body"].as_str().is_some_and(|b| b.contains(REVIEW_MARK))
-    })?;
-    review["body"].as_str().filter(|b| nothing_blocks(b))?;
-    review["created_at"].as_str()
-}
-
-/// The head commit of a pull request (REST's answer for it) that GitHub calls
-/// clean: no draft, mergeable, merge state `clean`. None for anything else.
-pub fn clean_head(pull: &Value) -> Option<&str> {
-    let clean = pull["draft"] == Value::Bool(false)
-        && pull["mergeable"] == Value::Bool(true)
-        && pull["mergeable_state"].as_str() == Some("clean");
-    pull["head"]["sha"]
-        .as_str()
-        .filter(|sha| clean && !sha.is_empty() && sha.bytes().all(|b| b.is_ascii_hexdigit()))
-}
-
-/// Whether `reviewed` came at or after `committed`. A time that does not read
-/// proves nothing.
-fn reviewed_since(reviewed: &str, committed: &str) -> bool {
-    match (
-        DateTime::parse_from_rfc3339(reviewed),
-        DateTime::parse_from_rfc3339(committed),
-    ) {
-        (Ok(r), Ok(c)) => r >= c,
-        _ => false,
-    }
-}
-
-/// Whether a pull request that waits for a person is proven fine to merge:
-/// GitHub calls it clean, and the factory's last review came after its head
-/// and left no finding above MEDIUM. Anything short of that is not proof.
-/// Err when a read failed, so the title stays as it is. Each read is made only
-/// when the one before it did not already say no.
-pub fn fine_to_merge(
-    host: &impl Titles,
-    repo: &str,
-    number: u64,
-    login: &str,
-) -> Result<bool, String> {
-    let pull = host.get(&format!("repos/{repo}/pulls/{number}"))?;
-    let Some(head) = clean_head(&pull) else {
-        return Ok(false);
-    };
-    let comments = host.get(&format!(
-        "repos/{repo}/issues/{number}/comments?per_page={COMMENTS_PAGE}"
-    ))?;
-    let Some(reviewed) = passed_review(&comments, login) else {
-        return Ok(false);
-    };
-    let commit = host.get(&format!("repos/{repo}/commits/{head}"))?;
-    Ok(commit["commit"]["committer"]["date"]
-        .as_str()
-        .is_some_and(|committed| reviewed_since(reviewed, committed)))
 }
 
 /// A login: `<name>`, or `<slug>[bot]` for an app.
@@ -173,11 +95,17 @@ impl Pull {
         let on_pull: BTreeSet<&str> = self.labels.iter().map(String::as_str).collect();
         pull::mark(&on_issue, &on_pull)
     }
+
+    fn wanted(&self, issue: &Linked) -> Option<&'static str> {
+        let on_issue: BTreeSet<&str> = issue.labels.iter().map(String::as_str).collect();
+        let on_pull: BTreeSet<&str> = self.labels.iter().map(String::as_str).collect();
+        pull::wanted(&on_issue, &on_pull)
+    }
 }
 
-/// Brings each of the factory's titles to the rule, one line for each pull
-/// request that needs a word. A failed read or write is a line, and the rest
-/// go on.
+/// Brings each of the factory's pull requests to the rule: its state label
+/// on, the other state labels off, an old title prefix off. One line for each
+/// write; a failed read or write is a line, and the rest go on.
 pub fn keep(host: &impl Titles, repo: &str, login: &str) -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
     for p in host.pulls(repo)?.iter().filter(|p| p.is_factorys(login)) {
@@ -188,29 +116,30 @@ pub fn keep(host: &impl Titles, repo: &str, login: &str) -> Result<Vec<String>, 
                 continue;
             }
         };
-        let mut mark = p.mark(issue);
-        if mark == Mark::Halt {
-            match fine_to_merge(host, repo, p.number, login) {
-                Ok(true) => mark = Mark::Clear,
-                Ok(false) => {}
-                Err(why) => {
-                    lines.push(format!(
-                        "left #{} its merge state was not read: {why}",
-                        p.number
-                    ));
-                    continue;
-                }
+        let want = p.wanted(issue);
+        let has = |l: &str| p.labels.iter().any(|x| x == l);
+        for label in pull::STATE_LABELS {
+            if Some(label) == want && !has(label) {
+                lines.push(match host.add_label(repo, p.number, label) {
+                    Ok(()) => format!("labelled #{} {label}", p.number),
+                    Err(why) => format!("failed #{} {why}", p.number),
+                });
+            } else if Some(label) != want && has(label) {
+                lines.push(match host.remove_label(repo, p.number, label) {
+                    Ok(()) => format!("unlabelled #{} {label}", p.number),
+                    Err(why) => format!("failed #{} {why}", p.number),
+                });
             }
         }
-        let want = pull::titled(&p.title, mark);
-        if want == p.title {
+        let bare = pull::bare(&p.title);
+        if bare == p.title {
             continue;
         }
-        if want.is_empty() {
+        if bare.is_empty() {
             lines.push(format!("left #{} its title is only a prefix", p.number));
         } else {
-            lines.push(match host.set_title(repo, p.number, &want) {
-                Ok(()) => format!("titled #{} {want}", p.number),
+            lines.push(match host.set_title(repo, p.number, bare) {
+                Ok(()) => format!("titled #{} {bare}", p.number),
                 Err(why) => format!("failed #{} {why}", p.number),
             });
         }

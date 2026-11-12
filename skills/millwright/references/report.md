@@ -35,6 +35,6 @@ park's `Retry from a clean start`, report one event and drop the ask the re-run
 overtook. Where neither read shows which happened, report the repeat and name
 the ambiguity: a false repeat costs one report line, a false collapse costs
 slots. When a
-title prefix or a tidy line follows something the owner just did, report the
+state label or a tidy line follows something the owner just did, report the
 owner's action, not the factory's reaction: check the labels, the closing
 keyword and `mw-mem act` for the pass's own `factory titles` write first.

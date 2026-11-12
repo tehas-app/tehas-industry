@@ -44,9 +44,13 @@ it, and the owner adds the word.
    sync that cannot reach a source keeps the old copy and says so; a scan
    still runs on a copy under seven days old.
 2. **Clone.** Each target is read from a clone of the session's own, in its
-   scratch folder: `gh repo clone <owner/name> <dir>`, or `git -C <dir>
-   fetch --tags` on one already there. Never the host's checkout, a cycle's
-   workspace or the settings clone.
+   scratch folder: `GH_CONFIG_DIR="${MW_PATROL_GH:-$GH_CONFIG_DIR}" gh repo
+   clone <owner/name> <dir>`, or `git -C <dir> fetch --tags` with the same
+   `GH_CONFIG_DIR` on one already there. `MW_PATROL_GH` holds the patrol's
+   own token, which reads every target of the industry's owner, private
+   ones that are no factory included; the session's own token covers the
+   factories alone. Never the host's checkout, a cycle's workspace or the
+   settings clone.
 3. **Next.** `industry-patrol next --clone <owner/name>=<dir> ...`, one
    `--clone` per target. It prints the target that is due, or nothing, and
    says why on stderr. Nothing due: no patrol this time, go on to the
