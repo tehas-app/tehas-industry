@@ -6,7 +6,9 @@
 //! A field read through `#[serde(default)]` parses as none when tehas
 //! renames it, so each field the loop reads is asserted to have its value.
 
-use factory_api::{CycleKind, Freeze, History, HistoryLines, LimitState, Panels, Status};
+use factory_api::{
+    CycleKind, Cycles, DiskCycles, Freeze, History, HistoryLines, LimitState, Panels, Status,
+};
 
 const BUSY: &str = include_str!("../../../vendor/tehas/api/status.busy.json");
 const QUIET: &str = include_str!("../../../vendor/tehas/api/status.quiet.json");
@@ -18,6 +20,7 @@ const IDLE: &str = include_str!("../../../vendor/tehas/api/freeze.idle.json");
 const THAW: &str = include_str!("../../../vendor/tehas/api/freeze.thaw.json");
 const HISTORY: &str = include_str!("../../../vendor/tehas/api/history.sample.json");
 const NO_HISTORY: &str = include_str!("../../../vendor/tehas/api/history.empty.json");
+const DISK_CYCLES: &str = include_str!("../../../vendor/tehas/api/disk-cycles.sample.json");
 
 fn unix(rfc3339: &str) -> i64 {
     chrono::DateTime::parse_from_rfc3339(rfc3339)
@@ -236,4 +239,26 @@ fn the_history_sample_reads_as_whole_lines() {
         Some(unix("2025-10-17T11:21:00Z"))
     );
     assert_eq!(h.next.as_deref(), Some("1760700300-7-4"));
+}
+
+/// `tehas disk --cycles --json`: each cycle's figures, and a figure tehas
+/// could not read as none with its reason.
+#[test]
+fn the_disk_cycles_sample_parses() {
+    let d = DiskCycles::parse(DISK_CYCLES).unwrap();
+    let Cycles::Read(list) = d.cycles else {
+        panic!("{:?}", d.cycles);
+    };
+    assert_eq!(list.len(), 2);
+    assert_eq!(
+        (list[0].issue, list[0].container.as_str()),
+        (1872, "tehas-work-1872")
+    );
+    assert_eq!(list[0].writable_bytes, Some(1_234_567_890));
+    assert_eq!(list[0].block_written_bytes, Some(1_200_000_000));
+    assert_eq!(list[0].why, None);
+    assert_eq!(list[1].issue, 1873);
+    assert_eq!(list[1].writable_bytes, None);
+    assert_eq!(list[1].block_written_bytes, Some(0));
+    assert!(list[1].why.as_deref().unwrap().contains("writableBytes"));
 }
