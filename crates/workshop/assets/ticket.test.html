@@ -297,6 +297,97 @@ check("a_locked_ticket_offers_no_logging", async () => {
   assert(server.posts(BASE + "/say").length === 1, "talking is shut too");
 });
 
+check("the_box_is_locked_while_a_message_goes", async () => {
+  let release = null;
+  const gate = new Promise((r) => (release = r));
+  const { root, server } = await page("base", { ["POST " + BASE + "/say"]: async () => { await gate; return answer("base"); } });
+  const box = root.querySelector(".tk-row textarea");
+  box.value = "How is it going?";
+  box.dispatchEvent(new Event("input", { bubbles: true }));
+  root.querySelector(".tk-row button").click();
+  await settle();
+  const sending = root.querySelector(".tk-row textarea");
+  assert(server.posts(BASE + "/say").length === 1, "the message did not go");
+  assert(sending.readOnly && sending.getAttribute("aria-busy") === "true", "the box is open while it goes");
+  assert(sending.value === "How is it going?", "the text left the box before the server had it");
+  release();
+  await settle();
+  const after = root.querySelector(".tk-row textarea");
+  assert(!after.readOnly && !after.hasAttribute("aria-busy"), "the box stayed locked");
+  assert(after.value === "", "the sent text is still in the box");
+});
+
+check("a_message_that_fails_stays_in_the_box", async () => {
+  const { root } = await page("base", { ["POST " + BASE + "/say"]: [502, { error: "the model did not answer" }] });
+  const box = root.querySelector(".tk-row textarea");
+  box.value = "Try this";
+  box.dispatchEvent(new Event("input", { bubbles: true }));
+  root.querySelector(".tk-row button").click();
+  await settle();
+  const after = root.querySelector(".tk-row textarea");
+  assert(!after.readOnly && after.value === "Try this", "the text is gone or locked");
+  assert(root.querySelector(".tk-said").textContent.includes("did not answer"), "no word why");
+});
+
+// Files put on the box's input, as a person choosing them does.
+function choose(root, files) {
+  const input = root.querySelector(".tk-file-input");
+  const dt = new DataTransfer();
+  for (const f of files) dt.items.add(f);
+  input.files = dt.files;
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+check("files_are_chosen_listed_taken_off_and_sent", async () => {
+  let release = null;
+  const gate = new Promise((r) => (release = r));
+  const { root, server } = await page("attached", { ["POST " + BASE + "/say"]: async () => { await gate; return answer("attached"); } });
+  assert(root.querySelector(".tk-attach"), "no Attach button");
+  assert(root.querySelectorAll(".tk-file").length === 2, "the sent files are not chips");
+  choose(root, [new File(["hello"], "notes.md"), new File(["x"], "spare.txt")]);
+  const chips = root.querySelectorAll(".tk-files li");
+  assert(chips.length === 2 && !root.querySelector(".tk-files").hidden, "the chosen files are not listed");
+  assert(chips[0].textContent.includes("notes.md") && chips[0].textContent.includes("5 B"), chips[0].textContent);
+  root.querySelector('.tk-files [data-unattach="1"]').click();
+  assert(root.querySelectorAll(".tk-files li").length === 1, "a file was not taken off");
+  root.querySelector(".tk-row button[data-send]").click();
+  await settle();
+  await new Promise((r) => setTimeout(r, 20));
+  assert(root.querySelector(".tk-file-input").disabled, "files can be chosen while a message goes");
+  assert(root.querySelector(".tk-files button").disabled, "a file can be taken off while it goes");
+  const posts = server.posts(BASE + "/say");
+  assert(posts.length === 1, "nothing was sent");
+  const body = JSON.parse(posts[0].body);
+  assert(body.text === "" && body.files.length === 1 && body.files[0].name === "notes.md" && atob(body.files[0].data) === "hello", posts[0].body);
+  release();
+  await settle();
+  assert(root.querySelector(".tk-files").hidden && !root.querySelector(".tk-file-input").disabled, "the sent files stayed");
+});
+
+check("a_file_the_chat_does_not_take_is_refused_before_sending", async () => {
+  const { root, server } = await page("attached");
+  choose(root, [new File(["MZ"], "setup.exe"), new File(["ok"], "fine.csv")]);
+  assert(root.querySelectorAll(".tk-files li").length === 1, "the refused file was listed");
+  const said = root.querySelector(".tk-said");
+  assert(!said.hidden && said.textContent.includes("setup.exe: this kind of file is not taken."), said.textContent);
+  assert(server.posts(BASE + "/say").length === 0, "something was sent");
+});
+
+check("files_that_fail_stay_to_send_again", async () => {
+  const { root } = await page("attached", { ["POST " + BASE + "/say"]: [400, { error: "shot.png: could not be read: OCR found no text in the image" }] });
+  choose(root, [new File(["\x89PNG"], "shot.png")]);
+  root.querySelector(".tk-row button[data-send]").click();
+  await settle();
+  await new Promise((r) => setTimeout(r, 20));
+  assert(root.querySelectorAll(".tk-files li").length === 1, "the file is gone");
+  assert(root.querySelector(".tk-said").textContent.includes("OCR found no text"), "no word why");
+});
+
+check("without_the_assistant_the_box_takes_no_files", async () => {
+  const { root } = await page("base");
+  assert(!root.querySelector(".tk-file-input") && !root.querySelector(".tk-attach"), "files are offered with no one to read them");
+});
+
 check("the_waits_line_links_its_tickets", async () => {
   const { root } = await page("waits");
   const links = [...root.querySelectorAll(".tk-banner.waits a")].map((a) => a.getAttribute("href"));

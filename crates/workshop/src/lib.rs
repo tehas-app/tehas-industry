@@ -8,6 +8,7 @@ pub mod alerts;
 pub mod ask;
 pub mod assets;
 pub mod assistant;
+pub mod attach;
 pub mod auth;
 pub mod config;
 pub mod feed;

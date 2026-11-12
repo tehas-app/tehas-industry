@@ -609,7 +609,7 @@ pub fn messages(view: &Value) -> Vec<Value> {
         .filter(|r| {
             matches!(
                 r["kind"].as_str(),
-                Some("say" | "assistant" | "propose" | "edit")
+                Some("say" | "file" | "assistant" | "propose" | "edit")
             )
         })
         // A turn that failed is kept in the chat as NO_ANSWER for the person
@@ -618,10 +618,14 @@ pub fn messages(view: &Value) -> Vec<Value> {
         .filter(|r| !(r["kind"] == "assistant" && r["text"] == NO_ANSWER))
         .collect();
     let skip = rows.len().saturating_sub(DIALOG_MAX);
+    // Whether the row before was a file: the message sent with it, and
+    // the files after it, join its turn.
+    let mut with_file = false;
     for r in rows.into_iter().skip(skip) {
         let text = r["text"].as_str().unwrap_or("");
-        out.push(match r["kind"].as_str() {
+        let next = match r["kind"].as_str() {
             Some("say") => json!({"role": "user", "content": text}),
+            Some("file") => json!({"role": "user", "content": file_content(r)}),
             Some("propose") => {
                 json!({"role": "assistant", "content": format!("(proposed: {text})")})
             }
@@ -634,9 +638,43 @@ pub fn messages(view: &Value) -> Vec<Value> {
                 ),
             }),
             _ => json!({"role": "assistant", "content": text}),
-        });
+        };
+        // A message and the files sent with it are one turn of the
+        // person's: some chat templates refuse two user turns in a row.
+        let file = r["kind"] == "file";
+        let join = (file || with_file) && next["role"] == "user";
+        with_file = file;
+        if let Some(last) = out.last_mut()
+            && join
+            && last["role"] == "user"
+        {
+            let joined = format!(
+                "{}\n\n{}",
+                last["content"].as_str().unwrap_or(""),
+                next["content"].as_str().unwrap_or("")
+            );
+            last["content"] = json!(joined);
+        } else {
+            out.push(next);
+        }
     }
     out
+}
+
+/// A file the person attached, as the assistant reads it: its name, its
+/// kind, how an image was read, and its text.
+fn file_content(r: &Value) -> String {
+    let how = match r["how"].as_str() {
+        Some("vision") => ", described by a vision model",
+        Some("ocr") => ", its text read by OCR",
+        _ => "",
+    };
+    format!(
+        "(The person attached {:?}, {} file{how}. Its text:)\n{}",
+        r["name"].as_str().unwrap_or("a file"),
+        r["file_kind"].as_str().unwrap_or("text"),
+        r["text"].as_str().unwrap_or("")
+    )
 }
 
 /// What a turn gives: the answer, the presses it proposed, and the change
