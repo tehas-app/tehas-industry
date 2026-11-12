@@ -1,10 +1,11 @@
 // The Milestones view: the current and the next milestone side by side, the
 // open epics in neither, and the presses. The server decides what may be
 // pressed; this only draws what it says. Every text goes in by textContent.
-"use strict";
+
+import { Kit } from "./kit.js";
 
 (function () {
-  const main = document.querySelector("main.milestones");
+  const main = /** @type {HTMLElement | null} */ (document.querySelector("main.milestones"));
   if (!main) return;
   const factory = main.dataset.factory;
   const origin = main.dataset.origin || "";
@@ -35,9 +36,10 @@
   }
 
   // A press greys every release button out until the page is read again,
-  // and the one pressed turns (theme.css).
+  // and the one pressed turns (theme-industry.css).
   async function press(body, button) {
-    const was = [...document.querySelectorAll("button.btn")].map((b) => [b, b.disabled]);
+    const buttons = /** @type {NodeListOf<HTMLButtonElement>} */ (document.querySelectorAll("button.btn"));
+    const was = [...buttons].map((b) => /** @type {[HTMLButtonElement, boolean]} */ ([b, b.disabled]));
     for (const [b] of was) b.disabled = true;
     if (button) button.setAttribute("aria-busy", "true");
     try {

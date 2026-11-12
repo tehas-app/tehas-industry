@@ -116,6 +116,9 @@ pub struct Passed {
     pub factory: String,
     pub at: i64,
     pub shift: Option<queue::line::Shift>,
+    /// The merge guard's holds on the pass's day; none when the count could
+    /// not be read.
+    pub holds: Option<queue::line::Holds>,
 }
 
 /// pi's arguments: RPC mode, the system prompt from `<state>/system.md`,
@@ -668,6 +671,7 @@ impl Keeper {
                         factory: self.spec.factory.clone(),
                         at,
                         shift: self.pacer.shift_now(),
+                        holds: self.guard_holds(at),
                     });
                 }
             }
@@ -797,6 +801,32 @@ impl Keeper {
         };
         if let Err(e) = self.store.add_skill_read(id, &path) {
             eprintln!("industry-workshop: {}: {e}", self.spec.factory);
+        }
+    }
+
+    /// Counts a command the merge guard held, for the line's record. For
+    /// watching only, so a failure changes nothing else.
+    fn count_guard_hold(&self, raw: &str) {
+        if !rpc::guard_hold(raw) {
+            return;
+        }
+        let Some(day) = crate::record::day(now()) else {
+            return;
+        };
+        if let Err(e) = self.store.add_guard_hold(&self.spec.factory, &day) {
+            eprintln!("industry-workshop: {}: {e}", self.spec.factory);
+        }
+    }
+
+    /// The merge guard's holds on the day of `at`, as the store counted them.
+    fn guard_holds(&self, at: i64) -> Option<queue::line::Holds> {
+        let day = crate::record::day(at)?;
+        match self.store.guard_holds(&self.spec.factory, &day) {
+            Ok(count) => Some(queue::line::Holds { day, count }),
+            Err(e) => {
+                eprintln!("industry-workshop: {}: {e}", self.spec.factory);
+                None
+            }
         }
     }
 
@@ -952,6 +982,7 @@ impl Keeper {
         };
         self.raw(&raw);
         self.count_skill_read(&raw);
+        self.count_guard_hold(&raw);
         if let Some(t) = self.tool_size(&raw) {
             self.feed(Input::Tool(t)).await;
         }
@@ -1147,6 +1178,7 @@ impl Keeper {
                 let Some(raw) = record else { break };
                 self.raw(&raw);
                 self.count_skill_read(&raw);
+                self.count_guard_hold(&raw);
                 self.turn.push(rpc::parse(&raw));
             }
             if timeout_at(by, child.wait()).await.is_err() {

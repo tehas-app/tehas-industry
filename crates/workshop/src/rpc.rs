@@ -365,6 +365,32 @@ fn without_cd(line: &str) -> &str {
     }
 }
 
+/// How pi-rukas's merge guard begins the reason of a command it held: one it
+/// could not read as a merge, so it refused it without running it. pi gives
+/// the reason back as the call's error result.
+pub const GUARD_HOLD: &str = "command held (not a merge)";
+
+/// Whether this record of pi's stream ends a tool call the merge guard held.
+/// Only the hold counts: a merge the guard refused was read, and is not a
+/// read the session lost.
+pub fn guard_hold(raw: &str) -> bool {
+    if !raw.contains("tool_execution_end") || !raw.contains(GUARD_HOLD) {
+        return false;
+    }
+    let Ok(record) = serde_json::from_str::<Value>(raw) else {
+        return false;
+    };
+    if record["type"] != "tool_execution_end" || record["isError"] == false {
+        return false;
+    }
+    record["result"]["content"].as_array().is_some_and(|parts| {
+        parts
+            .iter()
+            .filter_map(|p| p["text"].as_str())
+            .any(|t| t.trim_start().starts_with(GUARD_HOLD))
+    })
+}
+
 /// A tool call this record of pi's stream ends: its id, the tool's name, and
 /// the bytes of text in its result, which is what reaches the context.
 pub fn tool_result(raw: &str) -> Option<(String, String, u64)> {

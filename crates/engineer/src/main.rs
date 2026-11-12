@@ -1,7 +1,8 @@
 //! `industry-engineer`: the industrial engineer's service (spec
 //! `docs/specs/2026-11-09-cycle-scoring.md`). The library holds the logic;
 //! this reads the arguments, the settings and the secrets, and gives the
-//! finder the workshop's App and each factory's MCP server.
+//! finder and the scoring the App, each factory's MCP server and the two
+//! models through industry's gateway.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -10,9 +11,15 @@ use std::time::Duration;
 use engineer::config::{self, Setup};
 use engineer::decide::{self, Pull, Run};
 use engineer::finder::{self, FactoryApi, Github, Target};
+use engineer::record::Pr;
+use engineer::score;
+use engineer::scoring::{self, CycleApi, Factory, Models, PullApi};
 use engineer::store::Store;
 use factory_api::mcp::Sessions;
-use serde_json::json;
+use github_client::Method;
+use model_client::Gateway;
+use rubrics::RubricSet;
+use serde_json::{Value, json};
 use web_kit::now;
 
 const USAGE: &str = "usage: industry-engineer check --settings DIR [--secrets DIR]
@@ -22,7 +29,9 @@ const USAGE: &str = "usage: industry-engineer check --settings DIR [--secrets DI
   check  load [engineer] and what it needs of each factory, and the
          secrets; print what it would read
   once   one pass: per factory, the pull requests merged since its
-         cursor, matched to the cycles that opened them, into the store
+         cursor, matched to the cycles that opened them, into the store;
+         then the queued cycles, each scored against the rubrics of its
+         factory's MW_TRAITS, until the day's token limit
   run    a pass every five minutes, until stopped
 
   --settings    the folder that holds industry.toml
@@ -31,10 +40,12 @@ const USAGE: &str = "usage: industry-engineer check --settings DIR [--secrets DI
                 variable: INDUSTRY_GITHUB_APP_KEY (the app's key; the old
                 name INDUSTRY_WORKSHOP_APP_KEY is read if it is absent),
                 INDUSTRY_GITHUB_APP_ID while industry.toml has no [github],
-                and each factory's MCP key (default <state>/secrets)
+                INDUSTRY_ENGINEER_GATEWAY_KEY, and each factory's MCP key
+                (default <state>/secrets)
   --github-api  GitHub's API root, for a stand-in in tests
 
-Nothing is scored yet: the scoring and its model calls come later.
+A model that does not answer leaves the cycles queued; nothing is scored
+with another model.
 
 Exit: 0 done, 1 stopped, 64 a bad argument.";
 
@@ -90,6 +101,62 @@ impl Github for AppGithub {
     }
 }
 
+impl AppGithub {
+    /// The first page of the REST list at `path`, up to 100 items.
+    async fn first_page(&self, token: &str, path: &str, what: &str) -> Result<Vec<Value>, String> {
+        let body = self
+            .0
+            .call(
+                token,
+                Method::GET,
+                &format!("{path}?per_page=100&page=1"),
+                None,
+                &[200],
+                what,
+            )
+            .await?;
+        serde_json::from_slice(&body).map_err(|_| format!("the {what} could not be read"))
+    }
+}
+
+impl PullApi for AppGithub {
+    async fn pull(&self, repo: &str, number: u64) -> Result<Pr, String> {
+        github_client::split_repo(repo)?;
+        let token = self.0.act_token(repo).await?;
+        let what = format!("pull request {number}");
+        let body = self
+            .0
+            .call(
+                &token,
+                Method::GET,
+                &format!("/repos/{repo}/pulls/{number}"),
+                None,
+                &[200],
+                &what,
+            )
+            .await?;
+        let pull: Value =
+            serde_json::from_slice(&body).map_err(|_| format!("{what} could not be read"))?;
+        // One page of each: the record keeps fewer than a page, and a list
+        // past the client's page bound would fail the cycle on every pass.
+        let files = self
+            .first_page(
+                &token,
+                &format!("/repos/{repo}/pulls/{number}/files"),
+                &format!("files of {what}"),
+            )
+            .await?;
+        let comments = self
+            .first_page(
+                &token,
+                &format!("/repos/{repo}/pulls/{number}/comments"),
+                &format!("review comments of {what}"),
+            )
+            .await?;
+        Pr::from_rest(&pull, &files, &comments).ok_or(format!("{what} has no title"))
+    }
+}
+
 /// A factory's read-only MCP server.
 struct Mcp(mcp::Client);
 
@@ -123,10 +190,53 @@ impl FactoryApi for Mcp {
     }
 }
 
+impl CycleApi for Mcp {
+    async fn session(&self, id: &str) -> Result<Value, String> {
+        let mut answer = self
+            .0
+            .call("factory_session", json!({"id": id}))
+            .await
+            .map_err(|e| format!("factory_session: {e}"))?;
+        match answer.get_mut("session").map(Value::take) {
+            Some(s) if s.is_object() => Ok(s),
+            _ => Err(format!("factory_session {id}: the answer has no session")),
+        }
+    }
+
+    async fn log_tail(&self, id: &str, word: &str, bytes: usize) -> Result<String, String> {
+        // The size is of the masked text, which the offset counts in: ask
+        // for one byte to learn it, then for the end.
+        let first = self
+            .0
+            .call("factory_log", json!({"id": id, "file": word, "bytes": 1}))
+            .await
+            .map_err(|e| format!("factory_log: {e}"))?;
+        let size = first["size"]
+            .as_u64()
+            .ok_or(format!("factory_log {id} {word}: the answer has no size"))?;
+        let offset = size.saturating_sub(bytes as u64);
+        let tail = self
+            .0
+            .call(
+                "factory_log",
+                json!({"id": id, "file": word, "offset": offset, "bytes": bytes}),
+            )
+            .await
+            .map_err(|e| format!("factory_log: {e}"))?;
+        tail["text"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or(format!("factory_log {id} {word}: the answer has no text"))
+    }
+}
+
 struct Ready {
     engineer: settings::Engineer,
     setups: Vec<(Setup, String)>,
     app: Option<(u64, String)>,
+    /// Industry's gateway and the engineer's key at it.
+    gateway: (String, String),
+    rubrics: RubricSet,
 }
 
 /// The settings, each factory's setup with its MCP key, and the App: every
@@ -147,8 +257,20 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
             "industry.toml: [engineer] needs a [workshop]".to_owned(),
         ]);
     }
+    // load refuses [engineer] without [gateway].
+    let Some(gateway) = s.gateway.clone() else {
+        return Err(vec![
+            "industry.toml: [engineer] needs a [gateway]".to_owned(),
+        ]);
+    };
     let mut problems = Vec::new();
     let secrets = a.secrets.clone().unwrap_or_else(|| a.state.join("secrets"));
+    let rubrics = scoring::shipped()
+        .map_err(|e| problems.push(format!("rubrics: {e}")))
+        .ok();
+    let gateway_key = web_kit::secret(&secrets.join(settings::ENGINEER_GATEWAY_KEY))
+        .map_err(|e| problems.push(e))
+        .ok();
     // [github], else the old ID beside the key, as the workshop finds it.
     let app_id = settings::app_id_in(&s, &secrets, web_kit::secret).unwrap_or_else(|e| {
         problems.push(e);
@@ -169,12 +291,20 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
     }
     let mut with_keys = Vec::new();
     for setup in setups {
+        if let Some(set) = &rubrics
+            && let Err(e) = set.select(&setup.traits)
+        {
+            problems.push(format!("factories/{}: rubrics: {e}", setup.target.name));
+        }
         let name = settings::mcp_key_env(&setup.target.name);
         match web_kit::secret(&secrets.join(&name)) {
             Ok(key) => with_keys.push((setup, key)),
             Err(e) => problems.push(e),
         }
     }
+    let (Some(rubrics), Some(gateway_key)) = (rubrics, gateway_key) else {
+        return Err(problems);
+    };
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -182,21 +312,31 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
         engineer,
         setups: with_keys,
         app: pem.map(|p| (app_id, p)),
+        gateway: (gateway.url, gateway_key),
+        rubrics,
     })
 }
 
 fn github_app_check(app_id: u64, pem: &str) -> Result<(), String> {
-    github_app::jwt(app_id, pem, github_app::now()).map(|_| ())
+    github_app::jwt(app_id, pem, u64::try_from(now()).unwrap_or(0)).map(|_| ())
 }
 
-/// One pass over every factory. A factory that fails is said and the others
-/// go on; the pass fails when any did.
+/// The two models through industry's gateway, under the engineer's key.
+struct Pair {
+    scorer: Gateway,
+    checker: Gateway,
+}
+
+/// One pass over every factory, then the scoring of what is queued. A
+/// factory that fails is said and the others go on; the pass fails when any
+/// did, or a model did not answer.
 async fn pass(
     store: &mut Store,
     r: &Ready,
     gh: &AppGithub,
     targets: &[Target],
     clients: &[Mcp],
+    models: &Pair,
 ) -> bool {
     let mut ok = true;
     for (target, api) in targets.iter().zip(clients) {
@@ -216,6 +356,53 @@ async fn pass(
     match finder::expire(store, t, spent, r.engineer.limits.tokens_per_day) {
         Ok(0) => {}
         Ok(n) => println!("too old: {n}"),
+        Err(e) => {
+            eprintln!("industry-engineer: {e}");
+            ok = false;
+        }
+    }
+    let factories: Vec<Factory<'_, Mcp>> = targets
+        .iter()
+        .zip(&r.setups)
+        .zip(clients)
+        .map(|((target, (setup, _)), api)| Factory {
+            target,
+            traits: &setup.traits,
+            api,
+        })
+        .collect();
+    let pair = Models {
+        scorer: &models.scorer,
+        checker: &models.checker,
+    };
+    match scoring::pass(
+        store,
+        gh,
+        &factories,
+        &pair,
+        &r.rubrics,
+        r.engineer.limits.tokens_per_day,
+        now(),
+    )
+    .await
+    {
+        Ok(rep) => {
+            println!("scored {} unscored {}", rep.scored, rep.unscored);
+            if let Some(why) = rep.held {
+                println!("held: {why}");
+            }
+            for e in rep.no_log {
+                println!("scored without the console: {e}");
+            }
+            for e in rep.failed {
+                eprintln!("industry-engineer: {e}");
+                ok = false;
+            }
+            if let Some(e) = rep.stopped {
+                eprintln!("industry-engineer: scoring stopped: {e}");
+                ok = false;
+            }
+        }
         Err(e) => {
             eprintln!("industry-engineer: {e}");
             ok = false;
@@ -264,8 +451,14 @@ async fn serve(a: &Args, r: &Ready) -> Result<(), String> {
                 .map_err(|e| format!("{}: {e}", s.target.name))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let (url, key) = &r.gateway;
+    let e = &r.engineer;
+    let models = Pair {
+        scorer: score::gateway(url, &e.pool, key.clone(), &e.score_model),
+        checker: score::gateway(url, &e.pool, key.clone(), &e.check_model),
+    };
     loop {
-        let ok = pass(&mut store, r, &gh, &targets, &clients).await;
+        let ok = pass(&mut store, r, &gh, &targets, &clients, &models).await;
         if a.verb == "once" {
             for (state, n) in store.counts()? {
                 println!("{state}: {n}");
@@ -273,7 +466,7 @@ async fn serve(a: &Args, r: &Ready) -> Result<(), String> {
             return if ok {
                 Ok(())
             } else {
-                Err("a factory could not be read".to_owned())
+                Err("a factory could not be read or a model did not answer".to_owned())
             };
         }
         tokio::time::sleep(EVERY).await;
@@ -306,9 +499,19 @@ fn main() -> ExitCode {
             r.engineer.limits.tokens_per_day
         );
         for (s, _) in &r.setups {
+            let names: Vec<&str> = r
+                .rubrics
+                .select(&s.traits)
+                .unwrap_or_default()
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect();
             println!(
-                "factory {} repo {} mcp {}",
-                s.target.name, s.target.repo, s.mcp_url
+                "factory {} repo {} mcp {} rubrics {}",
+                s.target.name,
+                s.target.repo,
+                s.mcp_url,
+                names.join(", ")
             );
         }
         return ExitCode::SUCCESS;

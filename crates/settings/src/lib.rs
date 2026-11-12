@@ -61,6 +61,10 @@
 //! pool = "main"
 //! size = "small"
 //! priority = "high"      # high, normal or low; optional, normal by default
+//! wip = 4                # optional; the most cycles running and pull requests
+//!                        # awaiting review at once, 1 to 100. Industry sends
+//!                        # it as part of the factory's `tehas limit`. None
+//!                        # by default: no cap of industry's own
 //! public = true          # optional; the dashboard without the login (front)
 //!
 //! [budget]               # optional: none by default. What this factory may
@@ -1847,6 +1851,9 @@ pub struct Factory {
     pub pool: String,
     pub size: String,
     pub priority: Priority,
+    /// Its `wip`: the most cycles running and pull requests awaiting review
+    /// it may have at once. None sets no cap.
+    pub wip: Option<u32>,
     pub machine: FactoryMachine,
     /// What the factory may spend, beside its pool's; [`Budget::is_none`]
     /// when it sets none.
@@ -1872,6 +1879,9 @@ pub struct Factory {
     /// repository. False unless it says so.
     pub patrol_product: bool,
 }
+
+/// The largest `wip` a factory may set.
+pub const WIP_MAX: u32 = 100;
 
 /// A factory's `[remanufacture]` (issue #658, part 1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2285,6 +2295,7 @@ struct FactoryFile {
     pool: String,
     size: String,
     priority: Option<String>,
+    wip: Option<u32>,
     public: Option<bool>,
     #[serde(default)]
     machine: FactoryMachine,
@@ -3984,6 +3995,9 @@ fn factory(
             Priority::Normal
         }),
     };
+    if let Some(n) = file.wip.filter(|n| !(1..=WIP_MAX).contains(n)) {
+        problems.push(format!("{at}/factory.toml: wip {n} is not 1 to {WIP_MAX}"));
+    }
     for p in file.machine.packages.iter().filter(|p| !is_package(p)) {
         problems.push(format!("{at}/factory.toml: {p:?} is not a package name"));
     }
@@ -4036,6 +4050,7 @@ fn factory(
         pool: file.pool,
         size: file.size,
         priority: prio,
+        wip: file.wip,
         machine: file.machine,
         budget,
         tickets,

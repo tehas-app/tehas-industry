@@ -385,6 +385,21 @@ fn factory_toml_values() {
             "unknown field",
         ),
         ("tag = \"v0.8.0\"\n", "", "missing field `tag`"),
+        (
+            "priority = \"high\"",
+            "priority = \"high\"\nwip = 0",
+            "wip 0 is not 1 to 100",
+        ),
+        (
+            "priority = \"high\"",
+            "priority = \"high\"\nwip = 101",
+            "wip 101 is not 1 to 100",
+        ),
+        (
+            "priority = \"high\"",
+            "priority = \"high\"\nwip = -1",
+            "wip",
+        ),
     ];
     for (from, to, says) in cases {
         let repo = Repo::new();
@@ -395,6 +410,24 @@ fn factory_toml_values() {
         );
         refused(&repo, says);
     }
+}
+
+#[test]
+fn a_factory_may_set_a_wip() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &FACTORY.replacen("priority = \"high\"", "priority = \"high\"\nwip = 4", 1),
+    );
+    let s = repo.load().unwrap();
+    assert_eq!(s.factories["acme-web"].wip, Some(4));
+    repo.write("factories/acme-web/factory.toml", FACTORY);
+    assert_eq!(
+        repo.load().unwrap().factories["acme-web"].wip,
+        None,
+        "no cap by default"
+    );
 }
 
 #[test]

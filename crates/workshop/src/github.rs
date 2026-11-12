@@ -17,7 +17,7 @@ pub use github_client::{agent_scope, split_repo};
 use queue::blocked::{Held, Marker, held_by, last_marker};
 use queue::pull::{self, Mark};
 use queue::ticket::{self, Hold};
-use queue::{Epic, Item, Order, Pin, State, View};
+use queue::{Epic, Item, Order, Overlap, Picked, Pin, State, View};
 use serde_json::{Value, json};
 
 use crate::line::{Kind, Line};
@@ -240,12 +240,42 @@ pub fn has_sub_issues(issue: &Value) -> bool {
     nodes(&issue["subIssues"]).next().is_some()
 }
 
-/// Whether an issue is an epic: sub-issues or the label `epic`. The one rule
-/// behind the chain: the queue's `view` and the achievements panel both ask
-/// it, so the same ticket cannot read as an epic to one and as two loose
-/// items to the other.
+/// How many label events the issues query reads of each issue: a timeline
+/// with this many may be cut, so an older event can be missing from it.
+const TIMELINE_LAST: usize = 100;
+
+/// What the read of `issue` says of its `epic` label, for
+/// [`queue::epic::to_label`]. A read without a timeline is not whole.
+pub fn epic_read(issue: &Value) -> queue::epic::Read<'_> {
+    let timeline = issue["timelineItems"]["nodes"].as_array();
+    let events = timeline.map_or(0, |t| {
+        t.iter()
+            .filter(|e| e["label"]["name"].as_str() == Some(EPIC))
+            .count()
+    });
+    queue::epic::Read {
+        title: issue["title"].as_str().unwrap_or(""),
+        labelled: labels_of(issue).contains(EPIC),
+        events,
+        whole: timeline.is_some_and(|t| t.len() < TIMELINE_LAST),
+    }
+}
+
+/// Whether industry writes `epic` on this open issue now.
+pub fn epic_to_label(issue: &Value) -> bool {
+    let is_issue = issue["__typename"].as_str().is_none_or(|t| t == "Issue");
+    let is_open = issue["state"].as_str().is_none_or(|s| s == "OPEN");
+    is_issue && is_open && queue::epic::to_label(&epic_read(issue))
+}
+
+/// Whether an issue is an epic: sub-issues, the label `epic`, or a title
+/// that industry labels `epic` on this sync. The one rule behind the chain:
+/// the queue's `view` and the achievements panel both ask it, so the same
+/// ticket cannot read as an epic to one and as two loose items to the other.
+/// An issue being labelled is an epic already, so none of its parts starts
+/// on its own in the sync that writes the label.
 pub fn is_epic(issue: &Value) -> bool {
-    has_sub_issues(issue) || labels_of(issue).contains(EPIC)
+    has_sub_issues(issue) || labels_of(issue).contains(EPIC) || epic_to_label(issue)
 }
 
 /// The queue's view of a factory's open issues. An epic is an open issue
@@ -866,16 +896,21 @@ impl Gh {
     }
 
     pub async fn add_next(&self, repo: &str, n: u64) -> Result<(), String> {
+        self.add_label(repo, n, NEXT).await
+    }
+
+    /// Puts `label` on issue `n` of `repo`, as the App.
+    pub async fn add_label(&self, repo: &str, n: u64, label: &str) -> Result<(), String> {
         split_repo(repo)?;
         let token = self.act_token(repo).await?;
         let url = format!("{}/repos/{repo}/issues/{n}/labels", self.client.api());
         let (status, _) = self
             .client
-            .ask(Method::POST, &url, &token, Some(json!({"labels": [NEXT]})))
+            .ask(Method::POST, &url, &token, Some(json!({"labels": [label]})))
             .await?;
         match status {
             200 | 201 => Ok(()),
-            s => Err(format!("GitHub answered {s} to {NEXT} on #{n}")),
+            s => Err(format!("GitHub answered {s} to {label} on #{n}")),
         }
     }
 
@@ -1430,6 +1465,12 @@ pub struct SyncReport {
     pub view: View,
     /// What the rule picked: the issues that carry `tehas:next` now.
     pub next: Vec<u64>,
+    /// What the overlap hold kept from `tehas:next`, and why.
+    pub held: BTreeMap<u64, Overlap>,
+    /// The issues labelled `epic` on this sync, for their marked titles.
+    pub labelled: Vec<u64>,
+    /// Why each `epic` label this sync meant to write was not written.
+    pub unlabelled: Vec<String>,
     pub added: Vec<u64>,
     pub removed: Vec<u64>,
     /// One note per `tehas:next` taken off, for the factory's chat.
@@ -1479,6 +1520,32 @@ fn running(status: &Value, repo: &str) -> Result<u32, String> {
     Ok(u32::try_from((status.running() as u64).max(building)).unwrap_or(u32::MAX))
 }
 
+/// Why an issue is held for an overlap, in a clause for the chat.
+pub fn overlap_says(o: &Overlap) -> String {
+    let what = if o.busy {
+        "is in progress"
+    } else {
+        "goes first"
+    };
+    format!(
+        "it changes {} too, and #{} {what}",
+        o.shared.join(", "),
+        o.with
+    )
+}
+
+/// The paths each open issue's body names, for the overlap hold.
+pub fn issue_paths(issues: &[Value]) -> BTreeMap<u64, Vec<String>> {
+    issues
+        .iter()
+        .filter_map(|i| {
+            let n = i["number"].as_u64()?;
+            let named = queue::paths::paths(i["body"].as_str().unwrap_or(""));
+            (!named.is_empty()).then_some((n, named))
+        })
+        .collect()
+}
+
 fn names(ns: &[u64]) -> String {
     ns.iter()
         .map(|n| format!("#{n}"))
@@ -1489,7 +1556,11 @@ fn names(ns: &[u64]) -> String {
 /// Why `tehas:next` came off `n`, for the chat, or `None` when that is no
 /// news. tehas leaves the label on an issue it starts, so a running issue
 /// loses it on the next sync, and a reserved one never had a turn.
-fn why_off(n: u64, view: &View, want: &[u64]) -> Option<String> {
+fn why_off(n: u64, view: &View, picked: &Picked) -> Option<String> {
+    let want = &picked.next;
+    if let Some(o) = picked.held.get(&n) {
+        return Some(overlap_says(o));
+    }
     match view.state(n) {
         Some(State::Running | State::Planning | State::Reserved | State::Stuck(_)) => None,
         Some(State::CanStart) if want.is_empty() => Some("no slot is free for it now".to_owned()),
@@ -1502,8 +1573,9 @@ fn why_off(n: u64, view: &View, want: &[u64]) -> Option<String> {
 }
 
 /// Puts `tehas:next` on what the queue rule picks for `order` and takes it
-/// off every other open issue. `factory_status` is read first: when it
-/// cannot be read, no label changes. Under managed tickets a `tehas:next` a
+/// off every other open issue, and puts `epic` on each open issue whose
+/// title marks it an epic (`queue::epic`). `factory_status` is read first:
+/// when it cannot be read, no label changes. Under managed tickets a `tehas:next` a
 /// person set stays, pinned to the top of the order.
 pub async fn sync(
     gh: &Gh,
@@ -1519,6 +1591,21 @@ pub async fn sync(
     let running = running(&status, repo)?;
     let issues = gh.issues(repo).await?;
     let view = view(&issues, rules.reserved, rules.markers);
+    // The label is for people: `view` already reads these issues as epics.
+    // A write that fails is retried on the next sync and keeps nothing else
+    // from being put in step.
+    let mut labelled = Vec::new();
+    let mut unlabelled = Vec::new();
+    for n in issues
+        .iter()
+        .filter(|i| epic_to_label(i))
+        .filter_map(|i| i["number"].as_u64())
+    {
+        match gh.add_label(repo, n, EPIC).await {
+            Ok(()) => labelled.push(n),
+            Err(why) => unlabelled.push(format!("#{n} could not be labelled {EPIC}: {why}")),
+        }
+    }
     let marked = gh.next_labels(repo).await?;
     // An issue the stored order has not met yet still gets a place in it.
     let mut order = queue::reconcile(order, &view);
@@ -1536,18 +1623,19 @@ pub async fn sync(
         order.priority.retain(|p| !pins.contains(p));
         order.priority.splice(0..0, pins);
     }
-    let want = queue::pick(&order, &view, rules.lanes, running);
+    let picked = queue::pick_apart(&order, &view, rules.lanes, running, &issue_paths(&issues));
+    let want = picked.next.clone();
     let mut changes = queue::labels(&want, &marked);
     changes.remove.retain(|n| !by_hand.contains(n));
 
     for &n in &changes.add {
         gh.add_next(repo, n).await?;
     }
-    let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
+    let at = web_kit::now();
     let mut notes = Vec::new();
     for &n in &changes.remove {
         gh.remove_next(repo, n).await?;
-        if let Some(why) = why_off(n, &view, &want) {
+        if let Some(why) = why_off(n, &view, &picked) {
             notes.push(Line {
                 kind: Kind::Note,
                 text: format!("I took {NEXT} off #{n}: {why}"),
@@ -1575,6 +1663,9 @@ pub async fn sync(
     Ok(SyncReport {
         view,
         next,
+        held: picked.held,
+        labelled,
+        unlabelled,
         added: changes.add,
         removed: changes.remove,
         notes,

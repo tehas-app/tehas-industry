@@ -195,6 +195,7 @@ dependencies = [
  "hyper-util",
  "mcp",
  "model-client",
+ "queue",
  "ring",
  "rusqlite",
  "serde",
@@ -741,7 +742,7 @@ dependencies = [
 
 [[package]]
 name = "industry"
-version = "0.22.0"
+version = "0.25.0"
 dependencies = [
  "base64",
  "chrono",
@@ -1616,7 +1617,9 @@ name = "web-kit"
 version = "0.1.0"
 dependencies = [
  "askama",
+ "base64",
  "bytes",
+ "flate2",
  "http-body-util",
  "hyper",
  "hyper-rustls",
@@ -1854,6 +1857,7 @@ dependencies = [
  "sha2",
  "tar",
  "testing",
+ "web-kit",
 ]
 
 [[package]]

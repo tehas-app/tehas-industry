@@ -5,9 +5,11 @@
 //
 // Text from GitHub or pi is set with textContent only, so a title or a reply
 // that holds markup is shown as that text.
-"use strict";
 
-const Chat = (() => {
+import { Kit } from "./kit.js";
+import { Swap } from "./swap.js";
+
+export const Chat = (() => {
   const WARNING =
     "Someone else is using this chat. If you take control, you'll both be acting on the same factory, which can be confusing.";
   const VIEWER = /^[A-Za-z0-9_-]{1,64}$/;
@@ -32,7 +34,7 @@ const Chat = (() => {
   const MARKUP = /[<>"'`\\]/;
   const TEXT_MAX = 160;
 
-  // A press on its way: the button greys out and turns (theme.css), and a
+  // A press on its way: the button greys out and turns (theme-industry.css), and a
   // second press does nothing until the answer is back. Off, the caller
   // says whether the button may be pressed again.
   function busy(button, on) {
@@ -46,11 +48,6 @@ const Chat = (() => {
 
   // Elements come from kit.js, loaded before this file.
   const { el } = Kit;
-
-  // Replies are Markdown (markdown.js, loaded before this file).
-  function markdown(text) {
-    return Markdown.render(text);
-  }
 
   function viewerId(session) {
     try {
@@ -536,7 +533,10 @@ const Chat = (() => {
       return true;
     }
 
-    function lineNode(seq, line) {
+    // What millwright, the administrator or a sender wrote is Markdown, and
+    // the server sends it rendered as `html` (line.rs); the page puts that
+    // in place and never renders the text itself.
+    function lineNode(seq, line, html) {
       const text = String(line.text || "");
       const stamp = () => stampNode(seq, Number(line.at));
       switch (line.kind) {
@@ -545,7 +545,7 @@ const Chat = (() => {
             "div",
             { class: "msg mw" },
             el("div", { class: "who", text: "Millwright" }),
-            el("div", { class: "body md" }, markdown(text)),
+            el("div", { class: "body md" }, Swap.nodes(html)),
             stamp(),
           );
         case "question": {
@@ -559,13 +559,13 @@ const Chat = (() => {
             "div",
             { class: "msg mw ask" },
             el("div", { class: "who", text: "Millwright · needs you" }),
-            el("div", { class: "body md" }, markdown(text)),
+            el("div", { class: "body md" }, Swap.nodes(html)),
             buttons.length ? el("div", { class: "btns" }, ...buttons) : null,
             stamp(),
           );
         }
         case "admin":
-          return el("div", { class: "msg me" }, el("div", { class: "body md" }, markdown(text)), stamp());
+          return el("div", { class: "msg me" }, el("div", { class: "body md" }, Swap.nodes(html)), stamp());
         // A program with a key: on the other side from the administrator, and
         // named, so it is never read as theirs.
         case "sender":
@@ -573,7 +573,7 @@ const Chat = (() => {
             "div",
             { class: "msg sender" },
             el("div", { class: "who", text: String(line.from || "A sender") + " · a program, not the administrator" }),
-            el("div", { class: "body md" }, markdown(text)),
+            el("div", { class: "body md" }, Swap.nodes(html)),
             stamp(),
           );
         case "factory":
@@ -587,7 +587,7 @@ const Chat = (() => {
       }
     }
 
-    function showLine(seq, line) {
+    function showLine(seq, line, html) {
       if (seq <= lastSeq) return;
       lastSeq = seq;
       if (line.kind === "question" || line.kind === "admin") {
@@ -600,7 +600,7 @@ const Chat = (() => {
       if (line.kind === "admin") thinking.hidden = false;
       else if (["millwright", "question", "working"].includes(line.kind)) thinking.hidden = true;
       else if (line.kind === "note" && NO_ANSWER.test(String(line.text || ""))) thinking.hidden = true;
-      const node = lineNode(seq, line);
+      const node = lineNode(seq, line, html);
       if (!node) return;
       node.id = "l" + seq;
       add(node);
@@ -763,7 +763,7 @@ const Chat = (() => {
       chatPanel.classList.add("over");
     });
     chatPanel.addEventListener("dragleave", (e) => {
-      if (!chatPanel.contains(e.relatedTarget)) chatPanel.classList.remove("over");
+      if (!chatPanel.contains(/** @type {Node | null} */ (e.relatedTarget))) chatPanel.classList.remove("over");
     });
     chatPanel.addEventListener("drop", async (e) => {
       chatPanel.classList.remove("over");
@@ -965,6 +965,7 @@ const Chat = (() => {
     function nextText() {
       if (q.paused) return [el("b", { class: "warn", text: "The queue is paused: " }), q.paused + " No label changes until it can be read."];
       if (!q.next || q.next.length === 0) return ["Nothing is marked to go next: every lane is busy, or nothing can start."];
+      /** @type {(string | Node)[]} */
       const out = ["Next up when a slot frees: "];
       q.next.forEach((n, i) => {
         if (i) out.push(", ");
@@ -1063,7 +1064,7 @@ const Chat = (() => {
         list.classList.add("over");
       });
       list.addEventListener("dragleave", (e) => {
-        if (!list.contains(e.relatedTarget)) list.classList.remove("over");
+        if (!list.contains(/** @type {Node | null} */ (e.relatedTarget))) list.classList.remove("over");
       });
       list.addEventListener("drop", async (e) => {
         list.classList.remove("over");
@@ -1152,7 +1153,7 @@ const Chat = (() => {
       };
       s.addEventListener(
         "line",
-        mine((d) => showLine(Number(d.seq), d.line || {})),
+        mine((d) => showLine(Number(d.seq), d.line || {}, d.html)),
       );
       s.addEventListener(
         "queue",
@@ -1285,7 +1286,3 @@ if (typeof document !== "undefined") {
     });
   }
 }
-
-// The reading of a report's waits is checked against the Rust that reads the
-// same shape (tests/ask_report.rs), which needs it outside a browser.
-if (typeof module !== "undefined" && module.exports) module.exports = { Chat };

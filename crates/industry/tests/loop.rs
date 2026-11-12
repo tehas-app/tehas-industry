@@ -163,6 +163,7 @@ fn settings_with(
                     pool: "main".to_owned(),
                     size: "small".to_owned(),
                     priority: *priority,
+                    wip: None,
                     machine: settings::FactoryMachine::default(),
                     budget: budget(spent.contains(name).then_some(BUDGET_TOKENS)),
                     tickets: None,
@@ -2463,4 +2464,203 @@ async fn industry_status_says_what_the_disk_guard_froze() {
         text.contains("disk: acme-web: freeze #12 (tehas-work-12): done: frozen"),
         "{text}"
     );
+}
+
+// --- The work-in-progress cap ---------------------------------------------------
+
+/// `s` with a `wip` of `cap` on `name`.
+fn with_wip(mut s: Settings, name: &str, cap: u32) -> Settings {
+    s.factories.get_mut(name).unwrap().wip = Some(cap);
+    s
+}
+
+fn reviewed(m: &mut Memory, name: &str, at: i64, count: Result<u32, String>) {
+    m.reviews
+        .insert(name.to_owned(), industry::reviews::Read::new(at, count));
+}
+
+#[tokio::test]
+async fn pull_requests_awaiting_review_fill_the_wip_and_the_limit_says_so() {
+    let fake = Fake::default().with("a", machine());
+    let s = with_wip(settings(4, &[("a", Priority::Normal)]), "a", 2);
+    let mut m = Memory::default();
+    reviewed(&mut m, "a", T, Ok(2));
+    let log = tick(&fake, &s, None, &mut m, T).await;
+    assert!(
+        fake.take().contains(&format!(
+            "a: {}",
+            limit(0, "cycles and pull requests awaiting review fill its wip")
+        )),
+        "{log:?}"
+    );
+    assert_eq!(log, ["a: 0 cycles, plan on, wip full"]);
+
+    // A review done leaves room again: the one limit carries it.
+    reviewed(&mut m, "a", T + 30, Ok(1));
+    let log = tick(&fake, &s, None, &mut m, T + 30).await;
+    assert_eq!(log, ["a: 1 cycles, plan on, given"]);
+}
+
+#[tokio::test]
+async fn a_wip_whose_pull_requests_were_not_read_starts_nothing_and_says_why_once() {
+    let fake = Fake::default().with("a", machine());
+    let s = with_wip(settings(4, &[("a", Priority::Normal)]), "a", 3);
+    let mut m = Memory::default();
+    reviewed(&mut m, "a", T, Err("GitHub answered 502".to_owned()));
+    let log = tick(&fake, &s, None, &mut m, T).await;
+    assert_eq!(
+        log,
+        [
+            "a: pull requests awaiting review not read: GitHub answered 502; its wip starts nothing new",
+            "a: 0 cycles, plan on, wip full"
+        ]
+    );
+    reviewed(&mut m, "a", T + 30, Err("GitHub answered 502".to_owned()));
+    assert!(tick(&fake, &s, None, &mut m, T + 30).await.is_empty());
+
+    reviewed(&mut m, "a", T + 60, Ok(0));
+    let log = tick(&fake, &s, None, &mut m, T + 60).await;
+    assert_eq!(
+        log,
+        [
+            "a: pull requests awaiting review read again",
+            "a: 1 cycles, plan on, given"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_stale_count_is_no_count() {
+    let fake = Fake::default().with("a", machine());
+    let s = with_wip(settings(4, &[("a", Priority::Normal)]), "a", 3);
+    let mut m = Memory::default();
+    reviewed(&mut m, "a", T, Ok(0));
+    let later = T + industry::reviews::STALE_AFTER + 1;
+    let log = tick(&fake, &s, None, &mut m, later).await;
+    assert_eq!(
+        log,
+        [
+            "a: pull requests awaiting review not read: the last read is stale; its wip starts nothing new",
+            "a: 0 cycles, plan on, wip full"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn no_wip_reads_no_pull_requests() {
+    let fake = Fake::default().with("a", machine());
+    let s = settings(4, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &mut m, T).await;
+    assert_eq!(log, ["a: 1 cycles, plan on, given"]);
+    assert!(industry::reviews::due(&s, &m.reviews, T).is_empty());
+}
+
+#[test]
+fn only_a_factory_with_a_wip_is_read_and_then_every_so_often() {
+    use industry::reviews::{EVERY, Read, due};
+    let s = with_wip(
+        settings(4, &[("a", Priority::Normal), ("b", Priority::Normal)]),
+        "a",
+        2,
+    );
+    let mut reads = BTreeMap::new();
+    assert_eq!(due(&s, &reads, T), ["a"]);
+    reads.insert("a".to_owned(), Read::new(T, Ok(0)));
+    assert!(due(&s, &reads, T + EVERY - 1).is_empty());
+    assert_eq!(due(&s, &reads, T + EVERY), ["a"]);
+    reads.insert("a".to_owned(), Read::new(T, Err("x".into())));
+    assert!(
+        due(&s, &reads, T + 30).is_empty(),
+        "a failed read waits as long as one that answered"
+    );
+    assert_eq!(due(&s, &reads, T + EVERY), ["a"]);
+}
+
+/// `machine()` running the cycles of `issues`.
+fn running(fake: &Fake, name: &str, issues: &[u64]) {
+    let list: Vec<Value> = issues
+        .iter()
+        .map(|i| json!({"issue": i, "since": "2026-10-17T11:20:00Z", "step": "review"}))
+        .collect();
+    fake.set(name, |m| {
+        m.status = status(|v| v["running"] = json!(list));
+    });
+}
+
+#[tokio::test]
+async fn a_cycle_that_ends_between_reads_still_fills_its_slot() {
+    // wip 2, two cycles running, nothing awaiting review at the read.
+    let fake = Fake::default().with("a", machine());
+    let s = with_wip(settings(4, &[("a", Priority::Normal)]), "a", 2);
+    let mut m = Memory::default();
+    running(&fake, "a", &[1, 2]);
+    reviewed(&mut m, "a", T, Ok(0));
+    let log = tick(&fake, &s, None, &mut m, T).await;
+    assert_eq!(log, ["a: 2 cycles, plan on, wip full"]);
+
+    // #2 ends before the next read: its pull request awaits review, though
+    // the count does not show it yet. No slot opens.
+    running(&fake, "a", &[1]);
+    fake.take();
+    let log = tick(&fake, &s, None, &mut m, T + 30).await;
+    assert_eq!(log, ["a: 1 cycles, plan on, wip full"]);
+    assert!(
+        !fake.take().iter().any(|c| c.contains("--cycles 2")),
+        "the finished cycle's slot is not handed out"
+    );
+
+    // The next read sees #2's pull request; the cap still holds.
+    let mut read = industry::reviews::Read::new(T + industry::reviews::EVERY, Ok(1));
+    read.ran = m.running_issues["a"].clone();
+    m.reviews.insert("a".to_owned(), read);
+    let log = tick(&fake, &s, None, &mut m, T + industry::reviews::EVERY).await;
+    assert!(log.is_empty(), "{log:?}");
+
+    // A review done frees the slot.
+    reviewed(&mut m, "a", T + 2 * industry::reviews::EVERY, Ok(0));
+    m.reviews.get_mut("a").unwrap().ran = [1].into();
+    let log = tick(&fake, &s, None, &mut m, T + 2 * industry::reviews::EVERY).await;
+    assert_eq!(log, ["a: 2 cycles, plan on, given"]);
+}
+
+#[tokio::test]
+async fn a_cycle_that_starts_and_ends_between_reads_is_counted_too() {
+    let fake = Fake::default().with("a", machine());
+    let s = with_wip(settings(4, &[("a", Priority::Normal)]), "a", 3);
+    let mut m = Memory::default();
+    running(&fake, "a", &[1, 2]);
+    reviewed(&mut m, "a", T, Ok(0));
+    assert_eq!(
+        tick(&fake, &s, None, &mut m, T).await,
+        ["a: 3 cycles, plan on, given"]
+    );
+    // The slot given starts #3; then #1 ends. 2 running and 1 awaiting
+    // review fill the wip of 3, though the count still says 0.
+    running(&fake, "a", &[1, 2, 3]);
+    tick(&fake, &s, None, &mut m, T + 30).await;
+    running(&fake, "a", &[2, 3]);
+    let log = tick(&fake, &s, None, &mut m, T + 60).await;
+    assert_eq!(log, ["a: 2 cycles, plan on, wip full"]);
+}
+
+#[tokio::test]
+async fn a_cycle_that_ends_before_the_read_of_its_turn_is_not_lost() {
+    // The read runs before the status: a cycle that ends between the last
+    // status and the read is in neither, but the read starts from the issues
+    // the last status ran.
+    let fake = Fake::default().with("a", machine());
+    let s = with_wip(settings(4, &[("a", Priority::Normal)]), "a", 2);
+    let mut m = Memory::default();
+    running(&fake, "a", &[1, 2]);
+    reviewed(&mut m, "a", T, Ok(0));
+    tick(&fake, &s, None, &mut m, T).await;
+    // #2 ended, and the read at T + industry::reviews::EVERY did not see its pull request
+    // labelled yet.
+    let mut read = industry::reviews::Read::new(T + industry::reviews::EVERY, Ok(0));
+    read.ran = m.running_issues["a"].clone();
+    m.reviews.insert("a".to_owned(), read);
+    running(&fake, "a", &[1]);
+    let log = tick(&fake, &s, None, &mut m, T + industry::reviews::EVERY).await;
+    assert_eq!(log, ["a: 1 cycles, plan on, wip full"], "still full");
 }
