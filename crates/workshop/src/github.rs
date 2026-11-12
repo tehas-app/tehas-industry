@@ -14,10 +14,10 @@ use std::path::Path;
 use github_app::{App, Scope, epoch_of};
 use github_client::{Bytes, Client, Method, parse};
 pub use github_client::{agent_scope, split_repo};
-use queue::blocked::{Held, Marker, held_by, last_marker};
+use queue::blocked::{Held, Marker, held_by, last_marker, links};
 use queue::pull::{self, Mark};
 use queue::ticket::{self, Hold};
-use queue::{Epic, Item, Order, Overlap, Picked, Pin, State, View};
+use queue::{Epic, Item, Order, Overlap, Picked, Pin, State, Unnamed, View};
 use serde_json::{Value, json};
 
 use crate::line::{Kind, Line};
@@ -30,7 +30,10 @@ const AGENT: &str = "tehas-industry-workshop";
 /// The dispatcher reads the newest marker among an issue's last 100
 /// comments, so the same 100 are read here, with when each was made for the
 /// hold comments. The last 100 label events say who set each label and when.
-/// With them, 50 issues a page keeps a page well under GitHub's node limit.
+/// The first 50 "blocked by" links, each with its state and repository, are
+/// what the dispatcher's `links_ok` holds on; an issue with more reads as
+/// cut short, and is held. With them, 50 issues a page asks for about 30,000
+/// nodes, well under GitHub's limit of 500,000.
 /// The issue's address and author and each comment's address are what a
 /// ticket page's first paint takes from this read for its logbook, as
 /// [`ISSUE_QUERY`] names them.
@@ -42,6 +45,7 @@ const ISSUES_QUERY: &str = "query($owner: String!, $name: String!, $after: Strin
         milestone { number title state }
         labels(first: 50) { nodes { name } }
         subIssues(first: 50) { nodes { number } }
+        blockedBy(first: 50) { totalCount nodes { number state repository { nameWithOwner } } }
         comments(last: 100) { nodes { createdAt url author { login } editor { login } body } }
         timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) { nodes { __typename
           ... on LabeledEvent { createdAt actor { login } label { name } }
@@ -61,6 +65,7 @@ const ISSUE_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!)
     issue(number: $number) { __typename number title state url createdAt closedAt body author { login }
       milestone { title }
       labels(first: 50) { nodes { name } }
+      blockedBy(first: 50) { totalCount nodes { number state repository { nameWithOwner } } }
       comments(last: 100) { nodes { createdAt url author { login } editor { login } body } }
       closedByPullRequestsReferences(first: 5, includeClosedPrs: true) { nodes { number url state mergedAt mergedBy { login } } }
       timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT, CLOSED_EVENT]) { nodes { __typename
@@ -194,12 +199,14 @@ fn stuck_pull(issue: &Value) -> Option<u64> {
         .and_then(|p| p["number"].as_u64())
 }
 
-/// Where one open issue stands for the queue. `reserved` is `MW_RESERVED`;
-/// `open` the open issues, which a blocker must be among to hold; `markers`
-/// the accounts whose blocked marker tehas counts (its allowed labellers
-/// and the millwright).
+/// Where one open issue stands for the queue. `repo` is the factory's
+/// `owner/name`, which a link's blocker is named in; `reserved` is
+/// `MW_RESERVED`; `open` the open issues, which a marker's blocker must be
+/// among to hold; `markers` the accounts whose blocked marker tehas counts
+/// (its allowed labellers and the millwright).
 pub fn state(
     issue: &Value,
+    repo: &str,
     reserved: &BTreeSet<u64>,
     open: &BTreeSet<u64>,
     markers: &BTreeSet<String>,
@@ -227,21 +234,33 @@ pub fn state(
     if ticket::industry::held(|l| labels.contains(l)) {
         return State::Reserved;
     }
-    // As the dispatcher reads it: the label holds, and only a marker it
-    // counts says on what. Without one, tehas holds the issue all the same.
+    // As the dispatcher reads it, links before the label: a link to an open
+    // issue holds whatever the labels (`links_ok`). A link the queue cannot
+    // name still holds.
+    let (mut on, link_unnamed) = links(issue, repo).split();
+    // The label holds, and only a marker tehas counts says on what. Without
+    // one, tehas holds the issue all the same.
+    let mut marker_says = None;
     if labels.contains(BLOCKED) {
         match held_by(issue, markers) {
-            Held::Unnamed(why) => return State::Unnamed(why),
+            Held::Unnamed(why) => marker_says = Some(State::Unnamed(why)),
             // tehas holds it, and it waits on a person to mend the marker,
             // not on other issues.
-            Held::Unreadable => return State::Unreadable,
-            Held::On(on) => {
-                let on: Vec<u64> = on.into_iter().filter(|b| open.contains(b)).collect();
-                if !on.is_empty() {
-                    return State::Waits(on);
-                }
-            }
+            Held::Unreadable => marker_says = Some(State::Unreadable),
+            Held::On(by) => on.extend(by.into_iter().filter(|b| open.contains(b))),
         }
+    }
+    on.sort_unstable();
+    on.dedup();
+    // What is named comes first, so a person sees the issues to close.
+    if !on.is_empty() {
+        return State::Waits(on);
+    }
+    if link_unnamed {
+        return State::Unnamed(Unnamed::Linked);
+    }
+    if let Some(held) = marker_says {
+        return held;
     }
     if label::starts(|l| labels.contains(l)) {
         State::CanStart
@@ -302,7 +321,12 @@ pub fn is_epic(issue: &Value) -> bool {
 /// with sub-issues or the label `epic`; a part of an open epic is in that
 /// epic (the lowest numbered, when two name it); every other open issue is
 /// loose. Pull requests are left out.
-pub fn view(issues: &[Value], reserved: &BTreeSet<u64>, markers: &BTreeSet<String>) -> View {
+pub fn view(
+    issues: &[Value],
+    repo: &str,
+    reserved: &BTreeSet<u64>,
+    markers: &BTreeSet<String>,
+) -> View {
     let mut by_number: BTreeMap<u64, &Value> = BTreeMap::new();
     for i in issues {
         let is_issue = i["__typename"].as_str().is_none_or(|t| t == "Issue");
@@ -324,7 +348,7 @@ pub fn view(issues: &[Value], reserved: &BTreeSet<u64>, markers: &BTreeSet<Strin
     let item = |n: u64| Item {
         issue: n,
         title: title(by_number[&n]),
-        state: state(by_number[&n], reserved, &open, markers),
+        state: state(by_number[&n], repo, reserved, &open, markers),
     };
     let mut placed = BTreeSet::new();
     let mut epics = BTreeMap::new();
@@ -443,8 +467,9 @@ pub fn ticket_reads(issues: &[Value], view: &View) -> Vec<Read> {
                 Some(State::Waits(on)) => on.clone(),
                 _ => Vec::new(),
             };
+            let unnamed = crate::ticket_chat::unnamed_of(view, n);
             let labels = labels_of(i).into_iter().map(str::to_owned).collect();
-            Some(Read::new(n, labels, events, waits, hold))
+            Some(Read::new(n, labels, events, waits, unnamed, hold))
         })
         .collect()
 }
@@ -1667,7 +1692,7 @@ pub async fn sync(
         .map_err(|e| format!("the factory's status could not be read: {e}"))?;
     let running = running(&status, repo)?;
     let issues = gh.issues(repo).await?;
-    let view = view(&issues, rules.reserved, rules.markers);
+    let view = view(&issues, repo, rules.reserved, rules.markers);
     // The label is for people: `view` already reads these issues as epics.
     // A write that fails is retried on the next sync and keeps nothing else
     // from being put in step.

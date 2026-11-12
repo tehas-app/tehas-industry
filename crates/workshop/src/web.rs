@@ -2630,15 +2630,20 @@ impl App {
         });
     }
 
-    /// What `n` waits on and where it sits in an epic, as the last sync saw.
-    fn waits_of(&self, f: &str, n: u64) -> (Vec<u64>, Option<(u64, usize)>) {
+    /// What `n` waits on, whether it is held on a blocker nobody can name,
+    /// and where it sits in an epic, as the last sync saw.
+    fn waits_of(&self, f: &str, n: u64) -> (Vec<u64>, bool, Option<(u64, usize)>) {
         let Some(tab) = self.tabs.get(f) else {
-            return (Vec::new(), None);
+            return (Vec::new(), false, None);
         };
         let s = lock(&tab.synced);
         match &s.view {
-            Some(v) => (ticket_chat::waits_of(v, n), ticket_chat::epic_of(v, n)),
-            None => (Vec::new(), None),
+            Some(v) => (
+                ticket_chat::waits_of(v, n),
+                ticket_chat::unnamed_of(v, n),
+                ticket_chat::epic_of(v, n),
+            ),
+            None => (Vec::new(), false, None),
         }
     }
 
@@ -2698,9 +2703,9 @@ impl App {
         issue: &Value,
     ) -> Result<PageView, String> {
         let f = setup.factory.as_str();
-        let (waits, epic) = self.waits_of(f, n);
+        let (waits, unnamed, epic) = self.waits_of(f, n);
         let managed = setup.managed();
-        let now_is = ticket_chat::state(issue, managed, &waits);
+        let now_is = ticket_chat::state(issue, managed, &waits, unnamed);
         let own = self.store.chat(f, n, login)?;
         let presses = self.store.presses(f, n)?;
         let history = if managed {
@@ -3389,8 +3394,8 @@ impl App {
             Ok(None) => return Err(Box::new(not_found())),
             Err(e) => return Err(refuse(StatusCode::BAD_GATEWAY, &e)),
         };
-        let (waits, _) = self.waits_of(f, n);
-        let now_is = ticket_chat::state(&issue, setup.managed(), &waits);
+        let (waits, unnamed, _) = self.waits_of(f, n);
+        let now_is = ticket_chat::state(&issue, setup.managed(), &waits, unnamed);
         if let Some(why) =
             ticket_chat::refused(&now_is, &action, login, setup.markers.contains(login))
         {

@@ -375,7 +375,7 @@ async fn seen(env: &Env<'_>, person: &Person, repo: &str, n: u64) -> Result<Seen
         .map(|(at, by, body)| (*at, by.as_str(), body.as_str()))
         .collect();
     let hold = ticket::hold_live(&refs, ready_at);
-    let now = ticket::read(&labels, &[], hold.as_ref());
+    let now = ticket::read(&labels, &[], false, hold.as_ref());
     // A cycle label on the issue now counts, whatever the timeline held.
     let cycle_started = cycle_started || label::CYCLE.iter().any(|l| labels.contains(l));
     Ok(Seen {

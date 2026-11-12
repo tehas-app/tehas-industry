@@ -26,15 +26,16 @@ const OPTIONS_QUERY: &str = "query($owner: String!, $name: String!) {
     issueTypes(first: 25) { nodes { id name } } } }";
 
 /// The open issues with their fields, and the last 20 type events with who
-/// made them, which says whether a person set or cleared the type.
-/// 50 issues a page, as the queue's read.
+/// made them, which says whether a person set or cleared the type, and the
+/// "blocked by" links in the shape the queue's read asks for them, so
+/// `queue::blocked` reads both. 50 issues a page, as the queue's read.
 const FIELDS_QUERY: &str = "query($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
     issues(first: 50, after: $after, states: OPEN, orderBy: {field: CREATED_AT, direction: ASC}) {
       pageInfo { hasNextPage endCursor }
       nodes { __typename id number title
         issueType { name }
-        blockedBy(first: 50) { nodes { number } }
+        blockedBy(first: 50) { totalCount nodes { number state repository { nameWithOwner } } }
         timelineItems(last: 20, itemTypes: [ISSUE_TYPE_ADDED_EVENT, ISSUE_TYPE_CHANGED_EVENT, ISSUE_TYPE_REMOVED_EVENT]) {
           nodes { __typename
             ... on IssueTypeAddedEvent { actor { __typename login } }
@@ -83,8 +84,9 @@ fn by_person<'a>(events: impl Iterator<Item = &'a Value>, set: bool) -> bool {
     }
 }
 
-/// An issue's fields as GitHub has them, from a node of the fields query.
-pub fn now(issue: &Value) -> Fields {
+/// An issue's fields as GitHub has them, from a node of the fields query of
+/// `repo`.
+pub fn now(issue: &Value, repo: &str) -> Fields {
     let events = || nodes(&issue["timelineItems"]);
     let issue_type = issue["issueType"]["name"].as_str().map(str::to_owned);
     let type_events = events().filter(|e| {
@@ -96,9 +98,7 @@ pub fn now(issue: &Value) -> Fields {
     Fields {
         type_by_person: by_person(type_events, issue_type.is_some()),
         issue_type,
-        blocked_by: nodes(&issue["blockedBy"])
-            .filter_map(|b| b["number"].as_u64())
-            .collect(),
+        blocked_by: queue::blocked::link_numbers(issue, repo),
     }
 }
 
@@ -142,9 +142,10 @@ pub struct Write {
     pub blocking: Vec<String>,
 }
 
-/// What to write to the open `issues` (nodes of the fields query) so each
-/// carries the fields the queue gives it. Pure: the reads are the caller's.
-pub fn plan(issues: &[Value], view: &View, org: &Org) -> Vec<Write> {
+/// What to write to the open `issues` (nodes of the fields query of `repo`)
+/// so each carries the fields the queue gives it. Pure: the reads are the
+/// caller's.
+pub fn plan(issues: &[Value], repo: &str, view: &View, org: &Org) -> Vec<Write> {
     let ids: BTreeMap<u64, &str> = issues
         .iter()
         .filter_map(|i| Some((i["number"].as_u64()?, i["id"].as_str()?)))
@@ -164,7 +165,7 @@ pub fn plan(issues: &[Value], view: &View, org: &Org) -> Vec<Write> {
             let mut changes = fields::fields(
                 i["title"].as_str().unwrap_or(""),
                 &place,
-                &now(i),
+                &now(i, repo),
                 &org.options,
             );
             changes.add_blocked_by.retain(|b| ids.contains_key(b));
@@ -220,7 +221,7 @@ pub async fn keep(gh: &Gh, repo: &str, view: &View) -> Result<Report, String> {
         )
         .await?;
     let mut report = Report::default();
-    for w in plan(&issues, view, &org) {
+    for w in plan(&issues, repo, view, &org) {
         write(gh, repo, &org, &w).await?;
         report.written.push(w.issue);
     }
