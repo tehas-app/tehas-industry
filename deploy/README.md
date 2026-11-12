@@ -1254,10 +1254,24 @@ A factory whose tickets industry manages (`[workshop] tickets = "managed"`) gets
 a Milestones view at `<url>/factory/<name>/milestones`, linked from its token
 page (spec `docs/specs/2026-11-05-ticket-state.md`, "Milestones"). The workshop keeps
 a current and a next milestone, named from the project's latest `vX.Y.Z` tag,
-and puts closed bugs and chores in the current one. A person pulls epics in,
-makes the next one a major, and presses for a release, which opens a
-version-bump pull request as them. Once a person merges it, the workshop tags the
-merge commit as the App.
+and puts closed bugs and chores in the current one. A person plans later
+milestones for work wanted after the next release, pulls epics into any open
+milestone or moves them between milestones, makes the next one a major (the later
+ones move with it), and presses for a release, which opens a version-bump pull
+request as them. Once a person merges it, the workshop tags the merge commit as
+the App.
+
+The factory works toward the releases in order (spec
+`docs/specs/2026-11-12-release-target.md`): after the Priority pins, the queue
+takes the work in the earliest open milestone first, then each later one, then
+the work in none. Within a milestone the queue's own order holds. Other work fills
+any lane release work leaves free. Only the workshop's own milestone titles count,
+so a project's own milestones change nothing.
+
+With a sign-in, the factory's dashboard gets a "Releases" menu item through
+the host bridge. It opens `<url>/factory/<name>/releases` in the dashboard's
+dock: a read-only view of the releases, served without a sign-in and framed by
+that dashboard alone, with a link to the full view.
 
 The release buttons need a `[release]` in the factory's `factory.toml`: the
 files that carry the version, and the one line in each that holds it.

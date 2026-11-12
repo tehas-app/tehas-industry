@@ -263,7 +263,11 @@ fn view() -> View {
     for n in [398, 399, 400] {
         loose.insert(n, item(n, State::CanStart));
     }
-    View { epics, loose }
+    View {
+        epics,
+        loose,
+        ..View::default()
+    }
 }
 
 struct Server {
