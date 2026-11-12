@@ -153,16 +153,19 @@ pub fn set<R: Runner>(
     restart_readers(r, &layer, say)
 }
 
-/// Remove one name from one layer, then restart the units that read it, as
-/// [`set`] does. The name is checked as `set` checks it. A name the layer
+/// Remove `names` from one layer, then restart the units that read it, as
+/// [`set`] does. Each name is checked as `set` checks it. A name the layer
 /// does not set is an error, so a typo is not taken for a removal; that
 /// holds for the names industry no longer uses too, which is what this is
-/// mostly for.
+/// mostly for. Every name is checked before anything is written: one bad
+/// name refuses them all. The layer is written once and each unit restarted
+/// once, however many names go, so a run of removals does not hit systemd's
+/// start limit.
 pub fn unset<R: Runner>(
     r: &R,
     l: &Layout,
     factory: Option<&str>,
-    name: &str,
+    names_out: &[&str],
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     if let Some(f) = factory
@@ -170,33 +173,86 @@ pub fn unset<R: Runner>(
     {
         return Err(format!("{f:?} is not a project name"));
     }
+    if names_out.is_empty() {
+        return Err("no name to remove".to_owned());
+    }
     let layer = layer(factory);
     let before = read(r, l, &layer)?;
-    let text = without(&before, name)?;
-    if !names(&before).iter().any(|n| n == name) {
-        return Err(format!("{name} is not set in {layer}"));
+    let there = names(&before);
+    let mut text = before;
+    let mut problems = Vec::new();
+    for (i, name) in names_out.iter().enumerate() {
+        if names_out[..i].contains(name) {
+            continue;
+        }
+        match without(&text, name) {
+            Err(e) => problems.push(e),
+            Ok(_) if !there.iter().any(|n| n == name) => {
+                problems.push(format!("{name} is not set in {layer}"));
+            }
+            Ok(t) => text = t,
+        }
+    }
+    if !problems.is_empty() {
+        return Err(problems.join("\n"));
     }
     write(r, l, &layer, &text)?;
-    say(&format!("{name} removed from {layer}"));
+    for (i, name) in names_out.iter().enumerate() {
+        if !names_out[..i].contains(name) {
+            say(&format!("{name} removed from {layer}"));
+        }
+    }
     restart_readers(r, &layer, say)
 }
 
 /// Restart the running units that read `layer`, so they see it changed.
+/// A unit that systemd refuses to start because it started too often in a
+/// short time (its start limit) is cleared with `systemctl reset-failed`
+/// and tried once more: otherwise it stays down until someone clears it.
 fn restart_readers<R: Runner>(
     r: &R,
     layer: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     for unit in readers(layer) {
-        let out = r
-            .ask("systemctl", &["try-restart".to_owned(), (*unit).to_owned()])
-            .map_err(|e| e.to_string())?;
+        let restart = || {
+            r.ask("systemctl", &["try-restart".to_owned(), (*unit).to_owned()])
+                .map_err(|e| e.to_string())
+        };
+        let mut out = restart()?;
+        if !out.ok() && start_limit_hit(&out) {
+            say(&format!(
+                "{unit} hit its start limit: systemctl reset-failed {unit}, then one more try"
+            ));
+            let reset = r
+                .ask(
+                    "systemctl",
+                    &["reset-failed".to_owned(), (*unit).to_owned()],
+                )
+                .map_err(|e| e.to_string())?;
+            if !reset.ok() {
+                return Err(format!(
+                    "{unit} did not restart: {}; systemctl reset-failed {unit}: {}",
+                    out.failure(),
+                    reset.failure()
+                ));
+            }
+            out = restart()?;
+        }
         if !out.ok() {
             return Err(format!("{unit} did not restart: {}", out.failure()));
         }
         say(&format!("{unit} restarted"));
     }
     Ok(())
+}
+
+/// Whether a failed `systemctl` said the unit hit its start limit. systemctl
+/// says so in words only: "start of the service was attempted too often",
+/// or "start-limit-hit" from the unit's result.
+fn start_limit_hit(out: &crate::backend::Output) -> bool {
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), out.stderr);
+    text.contains("attempted too often") || text.contains("start-limit-hit")
 }
 
 /// A new key for person `name` of `developers` (spec

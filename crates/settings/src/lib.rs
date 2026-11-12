@@ -1557,6 +1557,7 @@ pub fn obsolete(s: &Settings, secrets: &str) -> Vec<String> {
     let set = assignments(secrets);
     let is_set = |n: &str| set.iter().any(|(name, _)| name == n);
     let mut seen = BTreeSet::new();
+    let mut removable: Vec<&str> = Vec::new();
     let mut out: Vec<String> = s
         .obsolete
         .iter()
@@ -1579,9 +1580,20 @@ pub fn obsolete(s: &Settings, secrets: &str) -> Vec<String> {
             }
             _ => match stands_in_for(name) {
                 Some(new) if !is_set(&new) => standing_in_line(name, &new),
-                _ => obsolete_secret_line(name),
+                _ => {
+                    removable.push(name.as_str());
+                    obsolete_secret_line(name)
+                }
             },
         });
+    }
+    // One call takes them all out: it restarts the readers once, where a
+    // call per name can hit systemd's start limit.
+    if removable.len() > 1 {
+        out.push(format!(
+            "remove them in one call with industry secrets unset {}",
+            removable.join(" ")
+        ));
     }
     out
 }
