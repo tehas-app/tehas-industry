@@ -210,7 +210,7 @@ struct World {
 
 const CHAT: &str = "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
                     model = \"qwen3.8-flash-next\"\npool = \"main\"\n\
-                    url = \"http://industry.lan\"\n";
+                    url = \"http://industry.lan\"\nhost_label = \"-host\"\n";
 
 fn world(chat: bool, secrets: &[(&str, &str)]) -> World {
     let root = testing::TestDir::new("industry-workshop-create");

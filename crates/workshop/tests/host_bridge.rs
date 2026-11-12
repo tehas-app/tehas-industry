@@ -371,7 +371,8 @@ async fn server_full(
                     pem: String::new(),
                 })),
             )
-            .with_factories([FACTORY.to_owned()]),
+            .with_factories([FACTORY.to_owned()])
+            .with_host_label(Some("-host".to_owned())),
         ));
     }
     if let Some(on) = wizard {

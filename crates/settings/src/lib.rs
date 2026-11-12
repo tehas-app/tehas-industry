@@ -948,8 +948,9 @@ pub struct Workshop {
     pub url: Option<String>,
     /// What follows a factory's name in the first label of its host site,
     /// `<factory><host_label>.<suffix>`, where its ticket pages and their
-    /// session are, when set (spec `2026-11-08-host-bridge.md`, "The host
-    /// site"). Unset, they stay under `/host/` on the factory's own site.
+    /// session are (spec `2026-11-08-host-bridge.md`, "The host site").
+    /// Needed with `url` and workshop factories: a factory's own site holds
+    /// no session, so its ticket pages have no other home.
     pub host_label: Option<String>,
     /// How every factory's tickets are kept unless it sets its own.
     pub tickets: Tickets,
@@ -4923,6 +4924,12 @@ fn workshop(
                 }
             }
         }
+    }
+    if c.host_label.is_none() && c.url.is_some() && !c.factories.is_empty() {
+        problems.push(
+            "industry.toml: [workshop] host_label is needed: ticket pages live on <factory><host_label>.<suffix>; add host_label = \"-host\" and run sudo industry workshop create"
+                .to_owned(),
+        );
     }
     if let Some(label) = &c.host_label {
         problems.extend(host_label_problems(
