@@ -211,8 +211,9 @@ also starts the first cycle of an issue no person approved a cycle of, when:
 The hold on an issue with both `tehas:improvement` and `cross-project` is
 industry's queue rule now: the queue never marks such an issue to start,
 whoever readied it, and the millwright's grant skips it (`planning.md`,
-"Cycle findings"). The factory's own copy of the hold goes when its
-improvement loop does.
+"Cycle findings"). The factory's own copy of the hold goes with its
+improvement loop (tehas-app/tehas#1927); industry's check of that loop goes
+once the lowest supported tehas version ships it (tehas-industry#1016).
 
 When the first, third or fourth fails, the label comes off and the issue says
 why: do not apply it again, hand the issue to the owner.

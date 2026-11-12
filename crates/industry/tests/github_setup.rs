@@ -450,6 +450,8 @@ fn check_lists_missing_repos_with_link() {
     let (_root, l) = host();
     let env = l.settings().join("factories/acme-web/instance.env");
     let mut text = std::fs::read_to_string(&env).unwrap();
+    // TEHAS_IMPROVE_REPO goes with the factory's improvement loop
+    // (tehas-industry#1016); any TEHAS_*_REPO serves here.
     text.push_str("TEHAS_IMPROVE_REPO=other-org/improve\n");
     std::fs::write(&env, text).unwrap();
     let s = industry::host::settings_phase::load(&l.settings()).unwrap();
