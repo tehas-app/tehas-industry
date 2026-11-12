@@ -9,7 +9,9 @@ publish.workspace = true
 
 [dependencies]
 askama = { version = "0.14", default-features = false, features = ["std"] }
+base64 = "0.22"
 bytes = "1"
+flate2 = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12", "webpki-tokio"] }

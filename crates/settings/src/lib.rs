@@ -61,6 +61,10 @@
 //! pool = "main"
 //! size = "small"
 //! priority = "high"      # high, normal or low; optional, normal by default
+//! wip = 4                # optional; the most cycles running and pull requests
+//!                        # awaiting review at once, 1 to 100. Industry sends
+//!                        # it as part of the factory's `tehas limit`. None
+//!                        # by default: no cap of industry's own
 //! public = true          # optional; the dashboard without the login (front)
 //!
 //! [budget]               # optional: none by default. What this factory may
@@ -122,6 +126,9 @@
 //!                                # that window must be at least 49491
 //! model = "qwen3.8-flash-next"   # a model of industry's models.json
 //! pool = "main"                  # the gateway pool its model calls go through
+//! vision_model = "qwen3.8-vl"    # optional, a model of models.json whose input
+//!                                # has "image": it reads images attached in the
+//!                                # ticket chats; unset, OCR reads them alone
 //! url = "http://industry.tehas"  # optional, the landing site as a browser
 //!                                # reaches it: an origin named `industry`
 //! tickets = "managed"            # optional, "labels" (the default) or
@@ -129,6 +136,9 @@
 //! wizard = true                  # optional, false by default: the ticket
 //!                                # wizard on each factory's dashboard; a
 //!                                # factory's own wins
+//! terminal_chat = true           # optional, false by default, experimental:
+//!                                # `tehas chat <n>` on a factory signs in
+//!                                # and chats about its tickets
 //!
 //! [workshop.senders.work-session] # optional, a program that may message
 //! factories = ["acme-web"]       # these sessions; each of [workshop]
@@ -908,6 +918,9 @@ pub struct Workshop {
     pub shift_context_tokens: u64,
     pub model: String,
     pub pool: String,
+    /// The model that reads an image attached in a ticket chat, through
+    /// `pool`, when set. OCR reads it when this is unset or does not answer.
+    pub vision_model: Option<String>,
     /// The landing site as a browser reaches it, when set: an origin whose
     /// first label is `industry`.
     pub url: Option<String>,
@@ -920,6 +933,9 @@ pub struct Workshop {
     pub tickets: Tickets,
     /// Whether every factory shows the ticket wizard unless it sets its own.
     pub wizard: bool,
+    /// Whether a terminal on a factory may sign in and chat about its
+    /// tickets (spec `2026-11-11-terminal-chat.md`). Experimental.
+    pub terminal_chat: bool,
     /// The programs that may message a factory's session, by name.
     pub senders: BTreeMap<String, Sender>,
 }
@@ -1640,6 +1656,10 @@ pub struct Model {
     pub id: String,
     #[serde(rename = "contextWindow")]
     pub context_window: Option<u64>,
+    /// What the model reads, as pi names it: "text", and "image" for one
+    /// that sees images. Unset is text only.
+    #[serde(default)]
+    pub input: Vec<String>,
 }
 
 impl Models {
@@ -1656,6 +1676,17 @@ impl Models {
         self.providers
             .values()
             .any(|p| p.models.iter().any(|m| m.id == id))
+    }
+
+    /// Whether `id` reads images under every provider that has it.
+    pub fn sees_images(&self, id: &str) -> bool {
+        let mut found = self
+            .providers
+            .values()
+            .flat_map(|p| p.models.iter())
+            .filter(|m| m.id == id)
+            .peekable();
+        found.peek().is_some() && found.all(|m| m.input.iter().any(|i| i == "image"))
     }
 
     /// The `contextWindow` of a model. An id under several providers gives
@@ -1847,6 +1878,9 @@ pub struct Factory {
     pub pool: String,
     pub size: String,
     pub priority: Priority,
+    /// Its `wip`: the most cycles running and pull requests awaiting review
+    /// it may have at once. None sets no cap.
+    pub wip: Option<u32>,
     pub machine: FactoryMachine,
     /// What the factory may spend, beside its pool's; [`Budget::is_none`]
     /// when it sets none.
@@ -1872,6 +1906,9 @@ pub struct Factory {
     /// repository. False unless it says so.
     pub patrol_product: bool,
 }
+
+/// The largest `wip` a factory may set.
+pub const WIP_MAX: u32 = 100;
 
 /// A factory's `[remanufacture]` (issue #658, part 1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2142,10 +2179,12 @@ struct WorkshopFile {
     login: Option<toml::Value>,
     model: String,
     pool: String,
+    vision_model: Option<String>,
     url: Option<String>,
     host_label: Option<String>,
     tickets: Option<String>,
     wizard: Option<bool>,
+    terminal_chat: Option<bool>,
     #[serde(default)]
     senders: BTreeMap<String, SenderFile>,
 }
@@ -2285,6 +2324,7 @@ struct FactoryFile {
     pool: String,
     size: String,
     priority: Option<String>,
+    wip: Option<u32>,
     public: Option<bool>,
     #[serde(default)]
     machine: FactoryMachine,
@@ -3984,6 +4024,9 @@ fn factory(
             Priority::Normal
         }),
     };
+    if let Some(n) = file.wip.filter(|n| !(1..=WIP_MAX).contains(n)) {
+        problems.push(format!("{at}/factory.toml: wip {n} is not 1 to {WIP_MAX}"));
+    }
     for p in file.machine.packages.iter().filter(|p| !is_package(p)) {
         problems.push(format!("{at}/factory.toml: {p:?} is not a package name"));
     }
@@ -4036,6 +4079,7 @@ fn factory(
         pool: file.pool,
         size: file.size,
         priority: prio,
+        wip: file.wip,
         machine: file.machine,
         budget,
         tickets,
@@ -4368,6 +4412,17 @@ fn workshop(
                     c.pool
                 ));
             }
+            if let (Some(v), Some(m)) = (&c.vision_model, &g.catalog) {
+                if !m.has(v) {
+                    problems.push(format!(
+                        "industry.toml: workshop vision_model {v:?} is not a model in {MODELS}"
+                    ));
+                } else if !m.sees_images(v) {
+                    problems.push(format!(
+                        "industry.toml: workshop vision_model {v:?} has no \"image\" in its input in {MODELS}"
+                    ));
+                }
+            }
             // Without a catalog, models.json's own problem is the only one.
             match &g.catalog {
                 None => {}
@@ -4467,10 +4522,12 @@ fn workshop(
         shift_context_tokens,
         model: c.model,
         pool: c.pool,
+        vision_model: c.vision_model,
         url: c.url,
         host_label: c.host_label,
         tickets,
         wizard: c.wizard.unwrap_or(false),
+        terminal_chat: c.terminal_chat.unwrap_or(false),
         senders,
     })
 }

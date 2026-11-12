@@ -81,6 +81,10 @@ pub struct Fake {
     seen: Arc<Mutex<Vec<Seen>>>,
     answers: Arc<Mutex<HashMap<String, Answer>>>,
     handler: Option<Arc<Handler>>,
+    /// Held by the test's handles only: when the last is dropped the server
+    /// stops, so a test binary does not keep a thread, a runtime and their
+    /// sockets for every fake it made (a sandbox allows 1024 open files).
+    _stop: Option<Arc<Stop>>,
 }
 
 impl Fake {
@@ -131,17 +135,33 @@ pub fn start_with(answer: impl Fn(&Seen) -> Answer + Send + Sync + 'static) -> F
     serve(Some(Arc::new(answer)))
 }
 
+/// Tells the server to stop when dropped.
+struct Stop(Option<tokio::sync::oneshot::Sender<()>>);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        if let Some(tx) = self.0.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
 fn serve(handler: Option<Arc<Handler>>) -> Fake {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
-    let fake = Fake {
+    let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let shared = Fake {
         url: format!("http://127.0.0.1:{port}"),
         seen: Arc::new(Mutex::new(Vec::new())),
         answers: Arc::new(Mutex::new(HashMap::new())),
         handler,
+        _stop: None,
     };
-    let shared = fake.clone();
+    let fake = Fake {
+        _stop: Some(Arc::new(Stop(Some(stop_tx)))),
+        ..shared.clone()
+    };
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -150,14 +170,20 @@ fn serve(handler: Option<Arc<Handler>>) -> Fake {
         rt.block_on(async move {
             let listener = tokio::net::TcpListener::from_std(listener).unwrap();
             loop {
-                let (stream, _) = listener.accept().await.unwrap();
+                let stream = tokio::select! {
+                    got = listener.accept() => got.unwrap().0,
+                    _ = &mut stop_rx => return,
+                };
                 let fake = shared.clone();
                 tokio::spawn(async move {
                     let service = service_fn(move |req: Request<Incoming>| {
                         let fake = fake.clone();
                         async move { Ok::<_, Infallible>(answer(&fake, req).await) }
                     });
+                    // One request a connection: a client's idle keep-alive
+                    // holds no socket of the server's open.
                     let _ = hyper::server::conn::http1::Builder::new()
+                        .keep_alive(false)
                         .serve_connection(TokioIo::new(stream), service)
                         .await;
                 });

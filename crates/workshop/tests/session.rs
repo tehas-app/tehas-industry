@@ -1188,14 +1188,25 @@ async fn a_crash_starts_a_shift_and_no_commit_changes_nothing_else() {
     r.session.input(Input::Admin("die".into()));
     let second = r.log_until("commit-2", |t| !t.is_empty()).await;
     assert_eq!(second.trim(), "none");
+    // The session starts pi before it opens the shift's row, so the fake can
+    // have written commit-2 a moment before the row is there.
     let db = rusqlite::Connection::open(r.dir.path().join("chat.db")).unwrap();
-    let rows: Vec<(Option<i64>, Option<String>)> = db
-        .prepare("SELECT ended, skills FROM shifts ORDER BY id")
-        .unwrap()
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
+    let read = || -> Vec<(Option<i64>, Option<String>)> {
+        db.prepare("SELECT ended, skills FROM shifts ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let mut rows = read();
+    for _ in 0..100 {
+        if rows.len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        rows = read();
+    }
     assert_eq!(
         rows,
         vec![(None, Some(SKILLS_COMMIT.to_string())), (None, None)],
@@ -2032,6 +2043,29 @@ async fn a_settled_pass_is_told_with_its_shift_for_the_line_record() {
     let shift = p.shift.expect("a shift is up");
     assert_eq!(shift.last_end, None);
     assert!(r.log("records-1").contains("Run one millwright pass."));
+    let holds = p.holds.expect("the holds were counted");
+    assert_eq!(holds.count, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_the_merge_guard_held_is_counted_for_the_line_record() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let d = dir();
+    std::fs::write(d.path().join("log/guard-hold"), "").unwrap();
+    let r = start_telling(d, fake_pi(), &[], Scrub::default(), long_shift(), Some(tx));
+    r.log_until("starts", |t| t.trim() == "1").await;
+    r.session.input(Input::Tick(later(1)));
+    let p = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+        .await
+        .expect("no pass was told")
+        .expect("the session is gone");
+    let holds = p.holds.expect("the holds were counted");
+    assert_eq!(Some(holds.day.clone()), workshop::record::day(p.at));
+    assert!(holds.count >= 1, "{holds:?}");
+    assert_eq!(
+        r.store.guard_holds(FACTORY, &holds.day).unwrap(),
+        holds.count
+    );
 }
 
 /// A sender's message, kept as the web route keeps it, and handed to the

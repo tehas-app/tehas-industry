@@ -117,7 +117,7 @@ pub async fn watch(app: Arc<App>, store: Arc<Store>, f: Arc<Watched>, sink: Arc<
             }
         };
         let events = &page.events;
-        let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
+        let at = web_kit::now();
         // Even a read that hands nothing over, so its lines are known.
         let fresh: Vec<&Value> = events.iter().filter(|e| news.is_news(e, at)).collect();
         if cursor.is_some() {
@@ -185,7 +185,7 @@ pub async fn keep_milestones(
         return;
     };
     loop {
-        let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
+        let at = web_kit::now();
         let read = crate::milestones::keep(&*gh, &setup, &store, at).await;
         if let Err(why) = &read {
             eprintln!("industry-workshop: {}: milestones: {why}", setup.factory);
@@ -218,8 +218,11 @@ pub async fn queue_pass(
         managed,
     };
     let r = github::sync(gh, &f.mcp, &f.repo, &order, &rules).await?;
+    for why in &r.unlabelled {
+        eprintln!("industry-workshop: {}: {why}", f.name);
+    }
     if let Some(login) = managed {
-        let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
+        let at = web_kit::now();
         if let Err(e) = tickets::record(store, &f.name, &r.tickets, login, at) {
             eprintln!("industry-workshop: {}: tickets: {e}", f.name);
         }
@@ -511,8 +514,7 @@ pub async fn history_once(gate: &Gate, project: &str) -> Result<achievements::Li
 /// put there is kept in `state`, so a restart does not say it again.
 pub async fn keep_status(app: Arc<App>, gate: Gate, state: PathBuf, factories: Vec<String>) {
     let noted = crate::liveness::noted_path(&state);
-    let mut mark =
-        crate::liveness::read_mark(&noted, i64::try_from(github_app::now()).unwrap_or(i64::MAX));
+    let mut mark = crate::liveness::read_mark(&noted, web_kit::now());
     loop {
         match status_once(&gate).await {
             Ok(v) => {
@@ -540,7 +542,7 @@ pub async fn keep_status(app: Arc<App>, gate: Gate, state: PathBuf, factories: V
 /// only, so `factory` names the one the page is drawn from.
 pub async fn keep_usage(app: Arc<App>, gate: Gate, factory: String) {
     loop {
-        let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
+        let at = web_kit::now();
         let read = usage_once(&gate, &factory).await;
         if let Err(e) = read.and_then(|v| app.set_usage(v, at)) {
             eprintln!("industry-workshop: token use: {e}");
@@ -602,7 +604,7 @@ async fn live_once(app: &App, gate: &Gate) -> Result<Option<i32>, String> {
         .map_err(|_| "the gate's live stream went quiet".to_owned())?
         .map_err(|e| format!("the gate's live stream: {e}"))?
     {
-        let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
+        let at = web_kit::now();
         app.set_live(&line, at)?;
     }
     let status = child.wait().await.map_err(|e| e.to_string())?;
@@ -648,7 +650,7 @@ pub async fn keep_achievements(
 pub async fn achievements_pass(app: &App, gh: &Gh, gate: &Gate, f: &Watched, scrub: &Scrub) {
     // The clock once, and the window read with it: the window arithmetic is
     // the achievements module's, not this reader's.
-    let at = i64::try_from(github_app::now()).unwrap_or(i64::MAX);
+    let at = web_kit::now();
     let since = achievements::since(at);
     let closed = gh.closed_issues(&f.repo, since);
     let history = history_once(gate, &f.project);

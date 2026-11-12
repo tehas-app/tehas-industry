@@ -16,6 +16,7 @@ use testing::TestDir;
 use testing::fake_github::{self, Call, Fake};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
+use web_kit::now;
 use workshop::auth::{Auth, Oauth, Person, WizardAccess, challenge};
 use workshop::pacer::Input;
 use workshop::pages::Known;
@@ -89,13 +90,6 @@ struct Rig {
     session: String,
     store: Arc<Store>,
     auth: Arc<Auth>,
-}
-
-fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64
 }
 
 async fn rig() -> Rig {

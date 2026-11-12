@@ -49,6 +49,9 @@ struct Fake {
     /// GitHub as the app: the installation on a repository's owner and the
     /// app's login.
     github: common::GitHub,
+    /// What each `incus file push` carried, by destination, read while the
+    /// source was still there.
+    pushed: Mutex<Vec<(String, String)>>,
 }
 
 impl Fake {
@@ -173,6 +176,13 @@ impl Runner for Fake {
     }
 
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        if program == "incus"
+            && args.len() > 3
+            && args[..2] == ["file", "push"]
+            && let Ok(text) = std::fs::read_to_string(&args[2])
+        {
+            self.pushed.lock().unwrap().push((args[3].clone(), text));
+        }
         self.ask(program, args)
     }
 
@@ -976,6 +986,7 @@ impl Dirs {
                     pool: "main".to_owned(),
                     size: "small".to_owned(),
                     priority: decision::Priority::Normal,
+                    wip: None,
                     machine: settings::FactoryMachine::default(),
                     budget: settings::Budget::default(),
                     tickets: None,
@@ -1548,6 +1559,64 @@ async fn upgrade_from_a_release_pushes_the_instance_files_before_tehas_update() 
         "every file of the factory's directory, the repository's own copy, \
          to the instance tehas builds its image on"
     );
+}
+
+#[tokio::test]
+async fn upgrade_from_a_release_pushes_the_tokens_before_tehas_update() {
+    // A factory's env from an older industry still held GH_CYCLE_TOKEN,
+    // which tehas from v0.27.0 refuses: `tehas update` read it and stopped,
+    // leaving the factory drained (issue 972). The upgrade pushes the tokens
+    // `create` would, first.
+    let d = Dirs::release("v0.31.0");
+    let env = d.secrets.join("a.env");
+    std::fs::write(&env, format!("{}GH_CYCLE_TOKEN=ghp_x\n", key_line())).unwrap();
+    let f = upgradable("v0.30.0", "v0.31.0");
+    let (r, _) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    let calls = f.calls();
+    let to = "a/home/tehas/.config/tehas/env";
+    let update = calls
+        .iter()
+        .position(|c| c.contains("tehas update --to v0.31.0"))
+        .expect("tehas update");
+    assert!(
+        calls[..update]
+            .iter()
+            .any(|c| c.starts_with("incus file push ") && c.contains(&format!(" {to} "))),
+        "the tokens are pushed before tehas update: {calls:#?}"
+    );
+    let pushed = f.pushed.lock().unwrap().clone();
+    let first = pushed
+        .iter()
+        .find(|(dest, _)| dest == to)
+        .map(|(_, text)| text.clone())
+        .expect("a push of the tokens");
+    assert!(!first.contains("GH_CYCLE_TOKEN"), "{first}");
+    assert!(first.contains("INDUSTRY_VERSION="), "{first}");
+    // The install after it pushes the same text.
+    let all: Vec<&String> = pushed
+        .iter()
+        .filter(|(dest, _)| dest == to)
+        .map(|(_, text)| text)
+        .collect();
+    assert_eq!(all.len(), 2, "{pushed:#?}");
+    assert_eq!(all[0], all[1]);
+}
+
+#[tokio::test]
+async fn an_upgrade_that_cannot_make_the_tokens_touches_nothing() {
+    // A token the settings refuse stops the upgrade before the drain, as it
+    // stops `create` before the machine (AGENTS.md rule 2).
+    let d = Dirs::release("v0.31.0");
+    let env = d.secrets.join("a.env");
+    std::fs::write(&env, format!("{}GH_TOKEN=ghp_x\n", key_line())).unwrap();
+    let f = upgradable("v0.30.0", "v0.31.0");
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("GH_TOKEN"), "{e}");
+    assert!(!f.ran("tehas@a drain"), "{:#?}", f.calls());
+    assert!(!f.calls().iter().any(|c| c.contains("tehas update")));
 }
 
 #[tokio::test]

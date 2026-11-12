@@ -333,6 +333,16 @@ fn data_link_posts_on_load() {
 }
 
 #[test]
+fn page_escapes_every_field_as_the_web_kit_does() {
+    let odd = "a&b\"c'd<e>f";
+    let html = github_setup::page(odd, odd, odd);
+    let escaped = web_kit::escape(odd);
+    assert_eq!(escaped, "a&amp;b&quot;c&#39;d&lt;e&gt;f");
+    assert_eq!(html.matches(escaped.as_str()).count(), 3, "{html}");
+    assert!(!html.contains(odd), "{html}");
+}
+
+#[test]
 fn code_from_url_or_bare() {
     assert_eq!(
         code_of("https://github.com/acme?code=abc123&state=s").as_deref(),

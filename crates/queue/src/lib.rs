@@ -2,8 +2,8 @@
 //! issues of one factory carry `tehas:next`, and which labels change.
 //!
 //! Pure functions (AGENTS.md rule 4). The caller reads the factory and
-//! GitHub, and applies the changes. The only label this decides is
-//! `tehas:next`: the queue only sorts.
+//! GitHub, and applies the changes. The labels this decides are
+//! `tehas:next`, which sorts the queue, and `epic` (see `epic`).
 //!
 //! `awaiting` lists what waits for a person's approval, in start order.
 //!
@@ -14,6 +14,9 @@
 //! on it changes (spec `docs/specs/2026-11-05-ticket-state.md`).
 //!
 //! `line` is the per-pass record of one factory's line, and its table.
+//!
+//! `epic` says which issue's title marks it an epic, and when industry
+//! writes the `epic` label. Epics live here, not in the factory.
 //!
 //! `blocked` is the one reading of a `tehas:blocked` marker: what holds a
 //! ticket and what an epic's comments name as its parts.
@@ -27,6 +30,7 @@
 
 mod awaiting;
 pub mod blocked;
+pub mod epic;
 pub mod fields;
 pub mod line;
 pub mod milestone;

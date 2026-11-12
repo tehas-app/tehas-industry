@@ -1,6 +1,7 @@
 //! What the crates' tests share: the helper that writes a script and then
-//! runs it, a scratch directory that removes itself, a free port, and a fake
-//! host that answers command lines and records them. With
+//! runs it, a scratch directory that removes itself, a free port, a fake
+//! host that answers command lines and records them, and the runner of the
+//! `*.test.html` pages in a headless browser. With
 //! the `fakes` feature, the fake servers too: GitHub, a factory's MCP server
 //! and a plain server that answers each path what the test gives it. One of
 //! each, so a test of any crate stands GitHub in the same way.
@@ -15,6 +16,7 @@
 //! Here the file is only ever open for writing inside the `install` child, so
 //! no fork of the test process can hold it.
 
+pub mod browser;
 #[cfg(feature = "fakes")]
 pub mod fake_github;
 pub mod fake_host;

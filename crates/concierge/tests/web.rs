@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use concierge::assets;
 use concierge::config::Config;
 use concierge::limits::{
     CALLS_AT_ONCE, Refusal, TURNS_WAITING, WAITS_PER_ADDRESS, WAITS_PER_FACTORY,
@@ -1403,7 +1404,19 @@ async fn page_headers() {
     let s = site().await;
     let got = s.get(&format!("/f/{F}"), None).await;
     assert_eq!(got.status, 200);
-    assert_eq!(got.header("content-security-policy"), Some(CSP));
+    // The one script inside the page is its import map, allowed by its hash.
+    let map = web_kit::modules::hash_source(&concierge::web::import_map());
+    let csp = CSP.replace("script-src 'self'", &format!("script-src 'self' {map}"));
+    assert_eq!(got.header("content-security-policy"), Some(csp.as_str()));
+    assert!(
+        got.body.contains(&format!(
+            "{}{}</script>",
+            web_kit::modules::OPEN,
+            concierge::web::import_map()
+        )),
+        "{}",
+        got.body
+    );
     assert_eq!(got.header("referrer-policy"), Some("no-referrer"));
     assert_eq!(got.header("x-content-type-options"), Some("nosniff"));
 
@@ -1670,10 +1683,17 @@ async fn page_has_no_inline_script_or_style() {
     let page = s.get(&format!("/f/{F}"), None).await.body;
     let scripts = tags(&page, "script");
     assert!(!scripts.is_empty());
+    // The import map is data, not code, and the policy allows it by hash.
+    let (maps, scripts): (Vec<&str>, Vec<&str>) = scripts
+        .into_iter()
+        .partition(|t| *t == "<script type=\"importmap\"");
+    assert_eq!(maps.len(), 1, "{page}");
+    assert!(!scripts.is_empty());
     for tag in scripts {
-        assert!(tag.contains("src=\"/assets/"), "{tag}");
+        assert!(tag.contains("type=\"module\" src=\"/assets/"), "{tag}");
     }
-    assert!(page.matches("<script").count() == page.matches("></script>").count());
+    // Every other script is empty: its code is in its file.
+    assert!(page.matches("<script").count() == page.matches("></script>").count() + 1);
     assert!(!page.contains("<style"));
     assert!(!page.contains(" style="));
     for tag in tags(&page, "") {
@@ -1740,7 +1760,7 @@ async fn page_of_a_closed_factory_has_no_box() {
 async fn page_assets_are_all_served() {
     let s = site().await;
     let page = s.get(&format!("/f/{F}"), None).await.body;
-    let theme = s.get("/assets/theme.css", None).await;
+    let theme = s.get(assets::THEME_BEESKNEES26_CSS, None).await;
     assert_eq!(theme.status, 200);
     assert!(
         theme
@@ -1751,8 +1771,10 @@ async fn page_assets_are_all_served() {
 
     let mut paths: Vec<String> = Vec::new();
     for text in [page.as_str(), theme.body.as_str()] {
-        for (i, _) in text.match_indices("/assets/") {
-            let rest = &text[i..];
+        // Each path the page or the theme names, from its opening quote:
+        // the import map's paths a script asks for are names, not files.
+        for (i, _) in text.match_indices("\"/assets/") {
+            let rest = &text[i + 1..];
             let end = rest.find('"').unwrap();
             paths.push(rest[..end].to_owned());
         }
@@ -1760,16 +1782,57 @@ async fn page_assets_are_all_served() {
     assert!(paths.iter().any(|p| p.ends_with(".woff2")), "{paths:?}");
     assert!(paths.iter().any(|p| p.ends_with(".js")), "{paths:?}");
     assert!(
-        !theme.body.contains("url(\"/fonts/"),
+        !theme.body.contains("url(\"/fun/"),
         "CSP aside, no such path"
     );
     for path in paths {
         let got = s.get(&path, None).await;
         assert_eq!(got.status, 200, "{path}");
         assert_eq!(got.header("x-content-type-options"), Some("nosniff"));
+        // A name that holds a hash never changes its bytes; a font may.
+        let hashed = assets::FILES.iter().any(|a| a.path == path);
+        let cache = if hashed {
+            "public, max-age=31536000, immutable"
+        } else {
+            "max-age=3600"
+        };
+        assert_eq!(got.header("cache-control"), Some(cache), "{path}");
+    }
+    for a in &assets::FILES {
+        assert!(page.contains(a.path), "{} is not on the page", a.path);
     }
     let licence = s.get("/assets/IBMPlex-OFL.txt", None).await;
     assert_eq!(licence.status, 200);
+}
+
+#[tokio::test]
+async fn scripts_and_styles_go_out_gzip_to_a_browser_that_takes_it() {
+    let s = site().await;
+    let gzip = "Accept-Encoding: gzip\r\n";
+    let plain = include_bytes!("../assets/concierge.js");
+    let js = request(s.port, "GET", assets::CONCIERGE_JS, gzip, "").await;
+    assert_eq!(js.status, 200);
+    assert_eq!(js.header("content-encoding"), Some("gzip"));
+    assert_eq!(js.header("vary"), Some("accept-encoding"));
+    assert_eq!(
+        js.header("cache-control"),
+        Some("public, max-age=31536000, immutable")
+    );
+    let packed = web_kit::gzip::gzip(plain).unwrap();
+    assert_eq!(
+        js.header("content-length"),
+        Some(packed.len().to_string().as_str())
+    );
+
+    let js = s.get(assets::CONCIERGE_JS, None).await;
+    assert_eq!(js.header("content-encoding"), None);
+    assert_eq!(js.header("vary"), Some("accept-encoding"));
+    assert_eq!(js.body.as_bytes(), plain);
+
+    // A font is compressed already.
+    let font = request(s.port, "GET", "/assets/IBMPlexSans-400.woff2", gzip, "").await;
+    assert_eq!(font.status, 200);
+    assert_eq!(font.header("content-encoding"), None);
 }
 
 #[tokio::test]
@@ -1781,6 +1844,12 @@ async fn page_assets_are_a_fixed_list() {
         "/assets/%2e%2e/Cargo.toml",
         "/assets/",
         "/assets/nothing.css",
+        // The scripts and styles by fixed names: the page names them by hash.
+        "/assets/concierge.js",
+        "/assets/concierge.css",
+        "/assets/kit.js",
+        "/assets/theme-beesknees26.css",
+        "/assets/theme-industry.css",
     ] {
         assert_eq!(s.get(path, None).await.status, 404, "{path}");
     }
@@ -1817,13 +1886,23 @@ async fn page_script_keeps_the_secret_out_of_urls() {
 }
 
 #[tokio::test]
-async fn page_look_comes_from_the_chat() {
+async fn page_look_comes_from_the_factory_release() {
     let s = site().await;
-    let theme = s.get("/assets/theme.css", None).await.body;
-    let chat = std::fs::read_to_string(format!(
-        "{}/../workshop/assets/theme.css",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-    .unwrap();
-    assert_eq!(theme, chat.replace("url(\"/fonts/", "url(\"/assets/"));
+    let theme = s.get(assets::THEME_BEESKNEES26_CSS, None).await.body;
+    assert_eq!(theme, web_kit::theme::theme_at("/assets/"));
+    let page = s.get(&format!("/f/{F}"), None).await.body;
+    let first = page.find(assets::THEME_BEESKNEES26_CSS).unwrap();
+    let added = page.find(assets::THEME_INDUSTRY_CSS).unwrap();
+    assert!(first < added, "industry's additions follow the theme");
+    for (name, bytes) in web_kit::theme::FONTS {
+        let got = s.get(&format!("/assets/{name}"), None).await;
+        assert_eq!(got.status, 200, "{name}");
+        assert_eq!(got.header("content-type"), Some("font/woff2"), "{name}");
+        let length = bytes.len().to_string();
+        assert_eq!(
+            got.header("content-length"),
+            Some(length.as_str()),
+            "{name}"
+        );
+    }
 }

@@ -233,21 +233,6 @@ pub fn disk_lines(probe: &str, floor: &str) -> Vec<String> {
         .collect()
 }
 
-/// The merge read's three counts as the sweep's `merges` lines.
-pub fn merge_counts(lines: &[String]) -> Vec<String> {
-    lines
-        .iter()
-        .filter_map(|l| {
-            let mut w = l.split(' ');
-            let (word, n) = (w.next()?, w.next()?);
-            (matches!(word, "waiting" | "merged" | "left")
-                && !n.is_empty()
-                && n.bytes().all(|b| b.is_ascii_digit()))
-            .then(|| format!("merges {word} {n}"))
-        })
-        .collect()
-}
-
 /// park-evidence's "last runs": the newest three runs of the issue.
 pub fn last_runs(cycles: &[Cycle]) -> Vec<String> {
     cycles[cycles.len().saturating_sub(3)..]

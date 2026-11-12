@@ -13,6 +13,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::{HeaderMap, Request};
 use settings::WizardLimits;
 use wizard::Secret;
+use wizard::assets;
 use wizard::web::App;
 use wizard::workshop::Workshop;
 
@@ -22,6 +23,7 @@ struct Served {
     status: u16,
     headers: HeaderMap,
     text: String,
+    bytes: Bytes,
 }
 
 struct Site {
@@ -49,7 +51,15 @@ fn site() -> Site {
 
 impl Site {
     async fn get(&self, path: &str) -> Served {
-        let req = Request::get(path).body(Full::new(Bytes::new())).unwrap();
+        self.get_with(path, &[]).await
+    }
+
+    async fn get_with(&self, path: &str, headers: &[(&str, &str)]) -> Served {
+        let mut req = Request::get(path);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let req = req.body(Full::new(Bytes::new())).unwrap();
         let res = Arc::clone(&self.app).handle(req).await;
         let status = res.status().as_u16();
         let headers = res.headers().clone();
@@ -57,15 +67,16 @@ impl Site {
         Served {
             status,
             headers,
-            text: String::from_utf8(bytes.to_vec()).unwrap(),
+            text: String::from_utf8_lossy(&bytes).into_owned(),
+            bytes,
         }
     }
 
     /// The page, its script and its styles, as served.
     async fn all(&self) -> (String, String, String) {
         let html = self.get("/f/acme").await;
-        let js = self.get("/assets/wizard.js").await;
-        let css = self.get("/assets/wizard.css").await;
+        let js = self.get(assets::WIZARD_JS).await;
+        let css = self.get(assets::WIZARD_CSS).await;
         for s in [&html, &js, &css] {
             assert_eq!(s.status, 200);
         }
@@ -110,7 +121,15 @@ async fn the_page_is_served_with_its_files_and_no_inline_code() {
     let s = site();
     let page = s.get("/f/acme").await;
     let csp = page.headers["content-security-policy"].to_str().unwrap();
-    assert!(csp.contains("script-src 'self';"), "{csp}");
+    // The one script inside the page is its import map, by its hash alone.
+    let map = wizard::web::import_map();
+    assert!(
+        csp.contains(&format!(
+            "script-src 'self' {};",
+            web_kit::modules::hash_source(&map)
+        )),
+        "{csp}"
+    );
     assert!(csp.contains("style-src 'self';"), "{csp}");
     assert!(csp.contains("connect-src 'self';"), "{csp}");
     assert!(
@@ -119,13 +138,31 @@ async fn the_page_is_served_with_its_files_and_no_inline_code() {
     );
     assert!(!csp.contains("unsafe-inline"), "{csp}");
     let html = &page.text;
-    // Three scripts, the shared helpers and stream reader first, and one
-    // stylesheet, all from here, and nothing inline.
-    assert_eq!(html.matches("<script").count(), 3);
-    assert!(html.contains(
-        "<script src=\"/assets/kit.js\" defer></script>\n<script src=\"/assets/stream.js\" defer></script>\n<script src=\"/assets/wizard.js\" defer></script>"
-    ));
-    assert!(html.contains("<link rel=\"stylesheet\" href=\"/assets/wizard.css\">"));
+    // The import map, then the shared helpers and stream reader preloaded,
+    // then the page's module, and the stylesheets, all from here, and no
+    // code inline.
+    assert_eq!(html.matches("<script").count(), 2);
+    let scripts = format!(
+        "<script type=\"importmap\">{map}</script>\n\
+         <link rel=\"modulepreload\" href=\"{}\">\n\
+         <link rel=\"modulepreload\" href=\"{}\">\n\
+         <script type=\"module\" src=\"{}\"></script>",
+        assets::KIT_JS,
+        assets::STREAM_JS,
+        assets::WIZARD_JS
+    );
+    assert!(html.contains(&scripts), "{html}");
+    assert!(
+        map.contains(&format!(
+            "\"/workshop/assets/kit.js\":\"{}\"",
+            assets::KIT_JS
+        )),
+        "{map}"
+    );
+    assert!(html.contains(&format!(
+        "<link rel=\"stylesheet\" href=\"{}\">",
+        assets::WIZARD_CSS
+    )));
     assert!(!html.contains("<style"));
     assert!(!html.contains(" style="));
     let handler = html.match_indices(" on").any(|(at, _)| {
@@ -136,9 +173,9 @@ async fn the_page_is_served_with_its_files_and_no_inline_code() {
         !name.is_empty() && html[at + 3 + name.len()..].starts_with('=')
     });
     assert!(!handler, "an inline handler");
-    let js = s.get("/assets/wizard.js").await;
+    let js = s.get(assets::WIZARD_JS).await;
     assert_eq!(js.headers["content-type"], "text/javascript; charset=utf-8");
-    let stream = s.get("/assets/stream.js").await;
+    let stream = s.get(assets::STREAM_JS).await;
     assert_eq!(
         stream.headers["content-type"],
         "text/javascript; charset=utf-8"
@@ -147,23 +184,107 @@ async fn the_page_is_served_with_its_files_and_no_inline_code() {
     assert_eq!(stream.text, include_str!("../../workshop/assets/stream.js"));
     assert!(js.text.contains("Stream.read(") && !js.text.contains("getReader("));
     // The shared helpers, the workshop's, and no copy of them here.
-    let kit = s.get("/assets/kit.js").await;
+    let kit = s.get(assets::KIT_JS).await;
     assert_eq!(
         kit.headers["content-type"],
         "text/javascript; charset=utf-8"
     );
     assert_eq!(kit.text, include_str!("../../workshop/assets/kit.js"));
     assert!(js.text.contains("= Kit;") && !js.text.contains("function el("));
-    let css = s.get("/assets/wizard.css").await;
+    let css = s.get(assets::WIZARD_CSS).await;
     assert_eq!(css.headers["content-type"], "text/css; charset=utf-8");
     for a in [&js, &stream, &kit, &css] {
         assert_eq!(a.headers["x-content-type-options"], "nosniff");
-        assert_eq!(a.headers["cache-control"], "no-cache");
+        // Each name holds a hash of the bytes, so a browser keeps it.
+        assert_eq!(
+            a.headers["cache-control"],
+            "public, max-age=31536000, immutable"
+        );
+    }
+    // The page names no file by a fixed name. (The import map's paths are
+    // what a script asks for, and start elsewhere.)
+    for fixed in ["/assets/wizard.js", "/assets/kit.js", "/assets/wizard.css"] {
+        assert!(!html.contains(&format!("\"{fixed}")), "{fixed}");
+        assert_eq!(s.get(fixed).await.status, 404, "{fixed}");
     }
     // The script sets no style attribute, which the policy would refuse.
     assert!(!js.text.contains("setAttribute(\"style\""));
     assert!(!js.text.contains("innerHTML"));
     assert_eq!(s.get("/assets/other.js").await.status, 404);
+}
+
+#[tokio::test]
+async fn scripts_and_styles_go_out_gzip_to_a_browser_that_takes_it() {
+    let s = site();
+    let gzip = [("accept-encoding", "gzip")];
+    let plain = include_bytes!("../assets/wizard.js");
+    let js = s.get_with(assets::WIZARD_JS, &gzip).await;
+    assert_eq!(js.status, 200);
+    assert_eq!(js.headers["content-encoding"], "gzip");
+    assert_eq!(js.headers["vary"], "accept-encoding");
+    assert_eq!(
+        js.headers["cache-control"],
+        "public, max-age=31536000, immutable"
+    );
+    assert_eq!(js.bytes, web_kit::gzip::gzip(plain).unwrap());
+
+    let theme = s.get_with(assets::THEME_BEESKNEES26_CSS, &gzip).await;
+    let rewritten = web_kit::theme::theme_at("/assets/");
+    assert_eq!(theme.headers["content-encoding"], "gzip");
+    assert_eq!(
+        theme.bytes,
+        web_kit::gzip::gzip(rewritten.as_bytes()).unwrap()
+    );
+
+    let js = s.get(assets::WIZARD_JS).await;
+    assert!(js.headers.get("content-encoding").is_none());
+    assert_eq!(js.headers["vary"], "accept-encoding");
+    assert_eq!(&js.bytes[..], plain);
+
+    // A font is compressed already, and a page is not packed here.
+    for path in ["/assets/IBMPlexSans-400.woff2", "/f/acme"] {
+        let a = s.get_with(path, &gzip).await;
+        assert_eq!(a.status, 200, "{path}");
+        assert!(a.headers.get("content-encoding").is_none(), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn the_page_wears_the_factory_s_theme() {
+    let s = site();
+    let page = s.get("/f/acme").await;
+    let csp = page.headers["content-security-policy"].to_str().unwrap();
+    assert!(csp.contains("font-src 'self';"), "{csp}");
+    // The theme first, industry's additions to it, then the page's own.
+    let links = format!(
+        "<link rel=\"stylesheet\" href=\"{}\">\n<link rel=\"stylesheet\" href=\"{}\">\n<link rel=\"stylesheet\" href=\"{}\">",
+        assets::THEME_BEESKNEES26_CSS,
+        assets::THEME_INDUSTRY_CSS,
+        assets::WIZARD_CSS
+    );
+    assert!(page.text.contains(&links), "{}", page.text);
+    let theme = s.get(assets::THEME_BEESKNEES26_CSS).await;
+    assert_eq!(theme.status, 200);
+    assert_eq!(theme.headers["content-type"], "text/css; charset=utf-8");
+    assert_eq!(theme.text, web_kit::theme::theme_at("/assets/"));
+    let added = s.get(assets::THEME_INDUSTRY_CSS).await;
+    assert_eq!(
+        added.text,
+        include_str!("../../workshop/assets/theme-industry.css")
+    );
+    for (name, bytes) in web_kit::theme::FONTS {
+        let font = s.get(&format!("/assets/{name}")).await;
+        assert_eq!(font.status, 200, "{name}");
+        assert_eq!(font.headers["content-type"], "font/woff2", "{name}");
+        assert_eq!(font.headers["cache-control"], "max-age=3600", "{name}");
+        assert_eq!(font.bytes, bytes, "{name}");
+    }
+    assert_eq!(s.get("/assets/IBMPlex-OFL.txt").await.status, 200);
+    // Its colours are the theme's tokens: no palette of its own.
+    let css = s.get(assets::WIZARD_CSS).await.text;
+    assert!(!css.contains(":root"), "{css}");
+    assert!(!css.contains('#'), "a colour of its own: {css}");
+    assert!(!css.contains("@keyframes"), "{css}");
 }
 
 #[tokio::test]
@@ -401,6 +522,7 @@ async fn a_landing_origin_is_written_into_the_page_escaped() {
 
 /// the workshop's ticket page script, which the wizard's frame holds after filing.
 const TICKET_JS: &str = include_str!("../../workshop/assets/ticket.js");
+const TICKET_PARTS: &str = include_str!("../../workshop/src/ticket_parts.rs");
 /// the workshop's chat site beside `LANDING`, where the ticket pages are.
 const TICKETS: &str = "http://chat.example.org";
 
@@ -417,7 +539,7 @@ async fn after_filing_the_frame_shows_the_ticket() {
         "{csp}"
     );
     assert!(page.text.contains(&format!("data-tickets=\"{TICKETS}\"")));
-    let js = s.get("/assets/wizard.js").await.text;
+    let js = s.get(assets::WIZARD_JS).await.text;
 
     // Filing draws the filed view, which holds the ticket's page in the
     // frame form, by its number, with no session in its address.
@@ -459,9 +581,17 @@ async fn after_filing_the_frame_shows_the_ticket() {
     // opens with what was filed and the next steps.
     assert!(TICKET_JS.contains("event.origin !== parent || event.source !== deps.parent"));
     assert!(TICKET_JS.contains("deps.parent.postMessage({ ready: true }, parent)"));
-    assert!(TICKET_JS.contains("\"Filed as #\" + n + \". Nothing is being worked on yet.\""));
-    for b in ["\"Ask for a plan\"", "\"Change it\"", "\"Withdraw\""] {
-        assert!(TICKET_JS.contains(b), "{b}");
+    // The opening is the server's, in the chat it renders, hidden until
+    // the wizard says it filed the ticket.
+    assert!(TICKET_JS.contains("if (data.filed === true) {"));
+    assert!(TICKET_JS.contains("opening.hidden = !state.filed"));
+    assert!(TICKET_PARTS.contains("Filed as #{n}. Nothing is being worked on yet."));
+    for b in [
+        "ASK_PLAN: &str = \"Ask for a plan\"",
+        "CHANGE: &str = \"Change it\"",
+        "WITHDRAW: &str = \"Withdraw\"",
+    ] {
+        assert!(TICKET_PARTS.contains(b), "{b}");
     }
     assert!(TICKET_JS.contains("\"X-Industry-Session\""));
     // The session stays in memory: the one thing the page keeps in the

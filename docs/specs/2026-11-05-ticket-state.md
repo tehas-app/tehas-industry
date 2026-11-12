@@ -281,11 +281,25 @@ wide screen: side by side on a wide one, a Chat and Logbook switch on a phone.
   someone reading GitHub without industry needs it to release the hold.
 - **The logbook is the reference.** A plain read-only list of the ticket's
   comments on GitHub, with who and when, set apart from the chat. It has no
-  message box and no buttons.
+  message box and no buttons. A long entry is cut, and says how many
+  characters are left out and links the rest on GitHub. The assistant is
+  told the same, with the entry's id, and reads an entry whole by that id
+  (`read_entry`), so it never takes a cut text for a whole one.
 - **The chat posts to the logbook only on a press.** A message stays in the
   chat until someone presses "Add to logbook" on it; a decision button or a
   quick action is that press. Each press posts one comment to the ticket on
   GitHub as the person who pressed it, and the bubble then says so.
+- **The box takes files (#970).** While a message goes the box is locked
+  and keeps its text; it grows with the text up to ten lines. Where the
+  assistant answers, a message can carry up to five files: text, Markdown,
+  CSV, PDF, Word, Excel, PowerPoint, OpenDocument, RTF and PNG, JPEG, GIF or
+  WebP images, 10 MB each and 20 MB together. The workshop reads each to
+  text before it keeps any: documents in Rust, images with the
+  `[workshop] vision_model` when one is set and with OCR (tesseract) when it
+  is not or does not answer. A file that cannot be read refuses the whole
+  message, with the reason. The text is kept in the person's own chat for
+  the assistant; the chat shows the file as a chip with its name, kind and
+  size, and nothing of a file goes to the logbook.
 - **Withdraw.** A ticket filed with the ticket wizard can be withdrawn from
   its page until production starts: while it is new, held, queued, or being
   planned between turns. Withdraw closes the issue as not planned, with a
