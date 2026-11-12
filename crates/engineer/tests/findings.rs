@@ -43,7 +43,8 @@ fn the_loop_is_held_only_under_a_live_plan_off_limit() {
 #[test]
 fn every_doubt_refuses_with_its_reason() {
     assert_eq!(factory_loop_held(None, at(NOW)), Err(Why::NoStatus));
-    let cases: Vec<(Box<dyn Fn(&mut Status)>, Why)> = vec![
+    type Change = Box<dyn Fn(&mut Status)>;
+    let cases: Vec<(Change, Why)> = vec![
         (Box::new(|s| s.stale = true), Why::Stale),
         (Box::new(|s| s.limit.state = LimitState::None), Why::Cleared),
         (
