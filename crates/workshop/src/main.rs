@@ -376,6 +376,10 @@ struct Ready {
     shift: Shift,
     gh: Gh,
     gate: Gate,
+    /// Whether industry.toml has `[archive]`: the gate's `factory history
+    /// <p>` refuses without one, so the achievements history is read only
+    /// when it is there.
+    archive: bool,
     scrub: Scrub,
     oauth: auth::Oauth,
     wizard: Option<auth::WizardAccess>,
@@ -420,8 +424,8 @@ fn exists(dir: &Path, name: &str) -> bool {
 fn client_name<'a>(dir: &Path, new: &'a str, old: &'a str) -> &'a str {
     if !exists(dir, new) && exists(dir, old) {
         eprintln!(
-            "industry-workshop: {old} is no longer used: industry acts as the app in [github]; \
-             read as {new}"
+            "industry-workshop: {}",
+            settings::standing_in_line(old, new)
         );
         return old;
     }
@@ -692,6 +696,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         known,
         factories,
         gate,
+        archive: settings.archive.is_some(),
         scrub,
         lines,
         passed,
@@ -769,6 +774,12 @@ async fn serve(s: Serve) -> ExitCode {
     // The gate is asked for the status, the token use, the live stream and
     // each factory's history: one handle, cloned for each loop that needs it.
     let gate = r.gate.clone();
+    // Without [archive] the gate refuses every history read, so none is
+    // asked for, and the log says so once rather than on every pass.
+    let history = r.archive.then(|| gate.clone());
+    if history.is_none() {
+        eprintln!("industry-workshop: achievements history is off: industry.toml has no [archive]");
+    }
 
     let (notify, _) = broadcast::channel(1024);
     let mut tabs: Vec<(String, Arc<dyn Sink>)> = Vec::new();
@@ -825,6 +836,9 @@ async fn serve(s: Serve) -> ExitCode {
     // Each factory of [workshop] has a site of its own for its ticket pages.
     let sites: Vec<String> = tabs.iter().map(|(name, _)| name.clone()).collect();
     let app = App::new(Arc::clone(&store), notify, tabs);
+    if history.is_none() {
+        app.history_off();
+    }
     app.sign_in_with(Arc::new(
         auth::Auth::new(r.oauth, Arc::clone(&gh))
             .with_factories(sites)
@@ -904,7 +918,7 @@ async fn serve(s: Serve) -> ExitCode {
         tokio::spawn(watch::keep_achievements(
             Arc::clone(&app),
             Arc::clone(&gh),
-            gate.clone(),
+            history.clone(),
             w,
             r.scrub.clone(),
         ));
