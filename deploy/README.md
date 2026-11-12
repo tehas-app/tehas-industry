@@ -186,7 +186,7 @@ nothing else on the host reads them in plain text.
 ```
 sudo industry secrets set INDUSTRY_GITHUB_CLIENT_SECRET < secret-file
 sudo industry secrets set ANOTHER_NAME --factory acme-web < value-file
-sudo industry secrets unset GH_CYCLE_TOKEN
+sudo industry secrets unset GH_CYCLE_TOKEN INDUSTRY_GITHUB_APP_INSTALLATION
 sudo industry secrets list
 ```
 
@@ -195,13 +195,20 @@ load that layer, so a changed gateway key does not leave factories with 401s.
 For `industry.env` those are the gateway and the loop: systemd gives a unit
 its credentials once, when it starts, and the loop reads the App's key there
 to count pull requests awaiting review. `init` restarts the loop too when it
-writes that layer.
+writes that layer. A unit that systemd refuses to start because it started
+too often in a short time (its start limit) is cleared with `systemctl
+reset-failed` and tried once more.
 
-`secrets unset` removes one name from a layer and restarts the same units.
-The name is checked as `set` checks it, and a name the layer does not set is
-an error that names the layer, with exit 1. Add `--factory PROJECT` for a
-name in that factory's layer. It is meant for the names industry no longer
-uses (see "Names that are no longer used"), whose warnings name the command.
+`secrets unset NAME...` removes one or more names from a layer, writes the
+layer once and restarts the same units once. Each name is checked as `set`
+checks it, and a name the layer does not set is an error that names the
+layer. Every name is checked first: when one fails, nothing is written and
+the command exits 1. Add `--factory PROJECT` for names in that factory's
+layer. It is meant for the names industry no longer uses (see "Names that are
+no longer used"), whose warnings name the command; with two or more of them,
+the last warning names them all in one call. Give them in one call rather
+than one call each: each call restarts the units, and several restarts in a
+row can hit systemd's start limit.
 It changes the layer only: a copy that `workshop create` put in the
 workshop's container stays there.
 
@@ -581,13 +588,16 @@ These are refused: `INDUSTRY_MILLWRIGHT_TOKEN`, and `GH_TOKEN` in
 `industry.env` or a factory's layer. A later release turns the warnings into
 refusals.
 
-For this release only, `factory create` and `factory upgrade` still write
+`factory upgrade` from a tehas older than v0.27.0 writes
 `TEHAS_GITHUB_APP_INSTALLATION` and `TEHAS_BOT_LOGIN` (looked up) beside
-`TEHAS_GITHUB_APP_ID` in the factory's own copy of `instance.env`, so a
-factory's older tehas can run `tehas update` to the new tag. tehas v0.27.0
-ignores them with a warning. Millwright's unit also still loads each of its
-factories' layers, which the previous release's upgrade check expects. Both
-are dropped in the next release.
+`TEHAS_GITHUB_APP_ID` in the copy of `instance.env` it pushes before `tehas
+update`, so the factory's older tehas can run `tehas update` to the new tag.
+`factory create`, and the install at the end of an upgrade, write neither for
+a factory whose tag is v0.27.0 or later, and the copy they push replaces one
+that still has them: tehas v0.27.0 warns of each on every command. A tag that
+is no release, such as a branch of a checkout, still gets both. Millwright's
+unit also still loads each of its factories' layers, which the previous
+release's upgrade check expects; that is dropped in the next release.
 
 #### Moving an existing industry
 
