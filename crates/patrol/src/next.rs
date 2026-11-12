@@ -3,9 +3,10 @@
 //! are read outside and passed in. No network, clock or files.
 //!
 //! A target is due when it was never patrolled, when its lockfiles at its
-//! newest tag differ from the record (one changed, added or removed), when
-//! they could not be read, or when the copy has an advisory new or changed
-//! since the record's copy that names one of its packages. Never patrolled
+//! newest tag differ from the record (one changed, added or removed, read
+//! by the scanner or not covered), when they could not be read, or when the
+//! copy has an advisory new or changed since the record's copy that names
+//! one of its packages. Never patrolled
 //! comes first, then the most such advisories, then the name.
 
 use std::cmp::Reverse;
@@ -94,17 +95,15 @@ pub fn check(
             advisories: Vec::new(),
         });
     };
-    // A lockfile the scanner does not read is in the record by name only,
-    // so its contents are not compared; one newly found still counts.
+    // Every lockfile found is compared, read or not covered. One recorded
+    // without a hash (an older row) matches nothing, so it counts once.
     let lockfiles = match &target.lockfiles {
         None => Lockfiles::Unread,
         Some(now) => {
-            let read: BTreeMap<&String, &String> = now
-                .iter()
-                .filter(|(p, _)| !r.not_covered.contains(*p))
-                .collect();
-            let recorded: BTreeMap<&String, &String> = r.lockfiles.iter().collect();
-            if read == recorded {
+            let now: BTreeMap<&String, &String> = now.iter().collect();
+            let recorded: BTreeMap<&String, &String> =
+                r.lockfiles.iter().chain(&r.not_covered).collect();
+            if now == recorded {
                 Lockfiles::Same
             } else {
                 Lockfiles::Changed

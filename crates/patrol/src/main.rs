@@ -312,7 +312,11 @@ fn scan_cmd(a: &Args) -> Result<(), String> {
             .map(|l| (l.path.clone(), l.sha256.clone()))
             .collect(),
         packages: r.packages.clone(),
-        not_covered: r.not_covered.iter().cloned().collect(),
+        not_covered: r
+            .not_covered
+            .iter()
+            .map(|l| (l.path.clone(), l.sha256.clone()))
+            .collect(),
     })?;
     if a.json {
         let text = serde_json::to_string_pretty(&r).map_err(|e| e.to_string())?;
@@ -386,7 +390,10 @@ fn table(r: &Report) -> String {
     let read: Vec<&str> = r.lockfiles.iter().map(|l| l.path.as_str()).collect();
     out.push_str(&format!("read: {}\n", read.join(", ")));
     for n in &r.not_covered {
-        out.push_str(&format!("not covered: {n}, the scanner does not read it\n"));
+        out.push_str(&format!(
+            "not covered: {}, the scanner does not read it\n",
+            n.path
+        ));
     }
     if let Some(n) = &r.reach_note {
         out.push_str(&format!("reach: unknown for the Rust candidates: {n}\n"));

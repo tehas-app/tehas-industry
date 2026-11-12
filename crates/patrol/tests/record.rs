@@ -23,7 +23,7 @@ fn scan(target: &str, copy: i64) -> Scan {
         copy_synced_at: copy,
         lockfiles: BTreeMap::from([("Cargo.lock".to_owned(), sha('a'))]),
         packages: BTreeSet::from(["crates.io/idna".to_owned()]),
-        not_covered: BTreeSet::from(["web/bun.lockb".to_owned()]),
+        not_covered: BTreeMap::from([("web/bun.lockb".to_owned(), sha('d'))]),
     }
 }
 
@@ -45,7 +45,11 @@ fn done_records_the_last_scan() {
         .unwrap();
     assert_eq!(r.tag, "v1.2.0");
     assert_eq!(r.packages, BTreeSet::from(["crates.io/idna".to_owned()]));
-    assert_eq!(r.not_covered.len(), 1);
+    // The lockfile the scan found and could not read is kept with its hash.
+    assert_eq!(
+        r.not_covered,
+        BTreeMap::from([("web/bun.lockb".to_owned(), sha('d'))])
+    );
     drop(store);
 
     // It stays across opens, one row per target.
@@ -85,6 +89,107 @@ fn done_refuses_what_the_scan_did_not_read() {
             .is_err()
     );
     assert!(store.records().unwrap().is_empty());
+}
+
+/// The scan found web/bun.lockb and reported it as not covered: the patrol
+/// can record that it looked at it, with the hash the scan saw.
+#[test]
+fn done_accepts_a_lockfile_the_scan_found_and_did_not_read() {
+    let d = TestDir::new("patrol-record-not-covered");
+    let store = Store::open(&d).unwrap();
+    store.save_scan(&scan("tehas/tools", NOW - 3600)).unwrap();
+    let all = BTreeMap::from([
+        ("Cargo.lock".to_owned(), sha('a')),
+        ("web/bun.lockb".to_owned(), sha('d')),
+    ]);
+    let r = store
+        .done("tehas/tools", NOW - 3600, &all, &[], NOW)
+        .unwrap();
+    assert_eq!(
+        r.lockfiles,
+        BTreeMap::from([("Cargo.lock".to_owned(), sha('a'))])
+    );
+    assert_eq!(
+        r.not_covered,
+        BTreeMap::from([("web/bun.lockb".to_owned(), sha('d'))])
+    );
+}
+
+#[test]
+fn done_refuses_a_not_covered_lockfile_with_another_hash() {
+    let d = TestDir::new("patrol-record-not-covered-hash");
+    let store = Store::open(&d).unwrap();
+    store.save_scan(&scan("tehas/tools", NOW - 3600)).unwrap();
+    let wrong = BTreeMap::from([
+        ("Cargo.lock".to_owned(), sha('a')),
+        ("web/bun.lockb".to_owned(), sha('e')),
+    ]);
+    let why = store
+        .done("tehas/tools", NOW - 3600, &wrong, &[], NOW)
+        .unwrap_err();
+    assert!(why.contains("read other lockfiles"), "{why}");
+    // A file the scan never found is refused, whatever its hash.
+    let unseen = BTreeMap::from([
+        ("Cargo.lock".to_owned(), sha('a')),
+        ("site/package-lock.json".to_owned(), sha('d')),
+    ]);
+    let why = store
+        .done("tehas/tools", NOW - 3600, &unseen, &[], NOW)
+        .unwrap_err();
+    assert!(why.contains("read other lockfiles"), "{why}");
+    // A lockfile the scan read cannot be left out.
+    let only = BTreeMap::from([("web/bun.lockb".to_owned(), sha('d'))]);
+    assert!(
+        store
+            .done("tehas/tools", NOW - 3600, &only, &[], NOW)
+            .is_err()
+    );
+    assert!(store.records().unwrap().is_empty());
+}
+
+/// Rows written before the hashes were kept hold `not_covered` as a list
+/// of paths. They still load, with no hash, so the next comparison counts
+/// those lockfiles as changed once.
+#[test]
+fn an_old_row_of_paths_only_loads() {
+    let d = TestDir::new("patrol-record-old-row");
+    drop(Store::open(&d).unwrap());
+    let db = rusqlite::Connection::open(d.join(record::FILE)).unwrap();
+    let locks = format!(r#"{{"Cargo.lock":"{}"}}"#, sha('a'));
+    db.execute(
+        "INSERT INTO scans (target, tag, commit_id, copy_synced_at, lockfiles, packages,
+                            not_covered)
+         VALUES ('tehas/tools', 'v1.2.0', 'c', ?1, ?2, '[]', '[\"web/bun.lockb\"]')",
+        rusqlite::params![NOW - 3600, locks],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO patrols (target, tag, commit_id, copy_synced_at, lockfiles, packages,
+                              not_covered, filed, done_at)
+         VALUES ('tehas/web', 'v1.0.0', 'c', ?1, ?2, '[]', '[\"pi/bun.lockb\"]', '[]', ?3)",
+        rusqlite::params![NOW - 3600, locks, NOW],
+    )
+    .unwrap();
+    drop(db);
+
+    let store = Store::open(&d).unwrap();
+    let s = store.scan("tehas/tools").unwrap().unwrap();
+    assert_eq!(
+        s.not_covered,
+        BTreeMap::from([("web/bun.lockb".to_owned(), record::UNKNOWN.to_owned())])
+    );
+    let all = store.records().unwrap();
+    assert_eq!(
+        all["tehas/web"].not_covered,
+        BTreeMap::from([("pi/bun.lockb".to_owned(), record::UNKNOWN.to_owned())])
+    );
+    // The read lockfiles alone still record from an old scan.
+    let read = BTreeMap::from([("Cargo.lock".to_owned(), sha('a'))]);
+    assert!(
+        store
+            .done("tehas/tools", NOW - 3600, &read, &[], NOW)
+            .is_ok()
+    );
 }
 
 #[test]
@@ -225,6 +330,8 @@ fn next_names_a_due_target_and_done_settles_it() {
         let mut sc = scan("tehas/tools", NOW - 3600);
         sc.lockfiles = BTreeMap::from([("Cargo.lock".to_owned(), lock.clone())]);
         sc.packages = BTreeSet::new();
+        // The clone has no other lockfile.
+        sc.not_covered = BTreeMap::new();
         store.save_scan(&sc).unwrap();
     }
     let arg = format!("Cargo.lock={lock}");

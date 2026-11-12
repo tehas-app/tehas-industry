@@ -27,7 +27,12 @@ fn an_unread_lockfile_is_not_covered() {
     let read: Vec<&str> = r.lockfiles.iter().map(|l| l.path.as_str()).collect();
     assert_eq!(read, ["Cargo.lock", "host/package-lock.json"]);
     assert_eq!(r.lockfiles[0].sha256, sha256_hex(b"version = 4\n"));
-    assert_eq!(r.not_covered, ["pi/bun.lockb"]);
+    let not: Vec<(&str, &str)> = r
+        .not_covered
+        .iter()
+        .map(|l| (l.path.as_str(), l.sha256.as_str()))
+        .collect();
+    assert_eq!(not, [("pi/bun.lockb", sha256_hex(b"binary\n").as_str())]);
     assert_eq!(r.copy_synced_at, NOW - 3600);
 
     let c = &r.candidates;
