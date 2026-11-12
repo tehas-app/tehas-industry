@@ -380,6 +380,9 @@ struct Ready {
     /// <p>` refuses without one, so the achievements history is read only
     /// when it is there.
     archive: bool,
+    /// The night guard's targets, from industry.toml's `[patrol]`: the
+    /// patrol's own token reads them. Empty without a `[patrol]`.
+    patrol: Vec<String>,
     scrub: Scrub,
     oauth: auth::Oauth,
     wizard: Option<auth::WizardAccess>,
@@ -396,6 +399,8 @@ struct Ready {
 /// The settings pull's gh directory under the state, as
 /// `industry-workshop-pull.service` names it.
 const PULL_GH: &str = "pull-gh";
+/// The patrol's gh directory under the state, as `MW_PATROL_GH` names it.
+const PATROL_GH: &str = "patrol-gh";
 
 /// The `owner/name` the settings clone at `repo` was cloned from.
 fn settings_repo(repo: &Path) -> Result<String, String> {
@@ -615,6 +620,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             mcp_key_file: s.secrets.join(&mcp_key_name),
             instance_env: f.dir.join("instance.env"),
             gh_config_dir: s.state.join("gh"),
+            patrol_gh: settings.patrol.is_some().then(|| s.state.join(PATROL_GH)),
         };
         lines.insert(
             name.clone(),
@@ -697,6 +703,11 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         factories,
         gate,
         archive: settings.archive.is_some(),
+        patrol: settings
+            .patrol
+            .as_ref()
+            .map(|p| p.targets.clone())
+            .unwrap_or_default(),
         scrub,
         lines,
         passed,
@@ -770,6 +781,25 @@ async fn serve(s: Serve) -> ExitCode {
             ));
         }
         Err(e) => eprintln!("industry-workshop: the settings pull gets no token: {e}"),
+    }
+    // The patrol's targets need not be factories, so it clones them with a
+    // read token of its own, minted on the installation pi's token is of.
+    if !r.patrol.is_empty() {
+        match r.factories.first() {
+            Some(f) => {
+                tokio::spawn(watch::keep_patrol_token(
+                    Arc::clone(&gh),
+                    s.state.join(PATROL_GH),
+                    r.scrub.clone(),
+                    f.c.repo.clone(),
+                    r.patrol.clone(),
+                    watch::TOKEN_EVERY,
+                ));
+            }
+            None => {
+                eprintln!("industry-workshop: the patrol gets no token: no factory to mint it on")
+            }
+        }
     }
     // The gate is asked for the status, the token use, the live stream and
     // each factory's history: one handle, cloned for each loop that needs it.

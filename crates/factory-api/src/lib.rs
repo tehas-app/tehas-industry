@@ -50,8 +50,6 @@ pub const MCP_DASHBOARD_KEYS: &str = "mcp-dashboard-keys";
 pub const STATE_MOVE: &str = "state-move";
 /// `tehas analytics`.
 pub const ANALYTICS: &str = "analytics";
-/// The factory writes its own pull request title prefixes.
-pub const PR_TITLE: &str = "pr-title";
 /// `tehasbot clean`, the factory's own cleaner (host/docs/api.md, "tehasbot
 /// clean"). The disk guard runs it rather than pruning a factory's Docker
 /// itself.
@@ -64,14 +62,13 @@ pub const CYCLE_WRITES: &str = "cycle-writes";
 pub const NEEDED: [&str; 2] = [STATUS, LIMIT];
 
 /// What industry uses when a factory has it.
-pub const OPTIONAL: [&str; 9] = [
+pub const OPTIONAL: [&str; 8] = [
     FREEZE,
     HISTORY,
     PANELS,
     MCP_DASHBOARD_KEYS,
     STATE_MOVE,
     ANALYTICS,
-    PR_TITLE,
     CLEAN,
     CYCLE_WRITES,
 ];
