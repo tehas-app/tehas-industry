@@ -1,8 +1,10 @@
 //! A managed factory's milestones (spec `docs/specs/2026-11-05-ticket-state.md`,
 //! "Milestones"): there is always a current one and a next one, closed bugs
-//! and chores join the current one, a person pulls epics in, makes the next
-//! one a major, and presses for a release, which opens a version-bump pull
-//! request as them. Once a person merges it, industry tags the merge commit.
+//! and chores join the current one, a person plans later ones, pulls epics
+//! in, makes the next one a major, and presses for a release, which opens a
+//! version-bump pull request as them. Once a person merges it, industry tags
+//! the merge commit. The queue takes work in release order (spec
+//! `docs/specs/2026-11-12-release-target.md`).
 //!
 //! The names, versions and the bump are `queue::milestone`'s pure functions.
 //! GitHub is reached through [`Forge`], which `Gh` implements; what waits for
@@ -96,9 +98,10 @@ pub trait Forge: Sync {
         repo: &str,
         milestone: u64,
     ) -> impl Future<Output = Result<Vec<(u64, String)>, String>> + Send;
-    /// Makes an open milestone as the App, and gives its number.
+    /// Makes an open milestone, and gives its number.
     fn make_milestone(
         &self,
+        who: As<'_>,
         repo: &str,
         title: &str,
     ) -> impl Future<Output = Result<u64, String>> + Send;
@@ -229,6 +232,8 @@ pub struct Buttons {
     pub patch: Option<String>,
     pub minor: Option<String>,
     pub major: Option<String>,
+    /// The version "Plan a later release" makes. It needs no `[release]`.
+    pub plan: Option<String>,
 }
 
 /// The Milestones view.
@@ -238,7 +243,15 @@ pub struct View {
     pub latest: Option<String>,
     pub current: Option<Shown>,
     pub next: Option<Shown>,
-    /// Open epics in neither milestone.
+    /// The open milestones after the next one, in version order.
+    pub later: Vec<Shown>,
+    /// The title of the milestone the factory works toward: the earliest
+    /// open one with open issues.
+    pub target: Option<String>,
+    /// What making the next one a major renames, as (from, to) titles'
+    /// versions: "0.10" to "1.0", then each later one.
+    pub renames: Vec<(String, String)>,
+    /// Open epics in no shown milestone.
     pub epics: Vec<Row>,
     /// What a patch would release now.
     pub patch_holds: Vec<Row>,
@@ -320,9 +333,31 @@ pub fn view(
     };
     out.current = current.map(|m| shown(m, latest.milestone()));
     out.next = next.map(|(v, m)| shown(m, v));
-    let held: Vec<u64> = [current.map(|m| m.number), next.map(|(_, m)| m.number)]
+    let open = open_named(all);
+    out.later = open
+        .iter()
+        .filter(|(v, _)| next.is_some_and(|(n, _)| *v > n))
+        .map(|(v, m)| shown(m, *v))
+        .collect();
+    out.target = out
+        .current
+        .iter()
+        .chain(out.next.iter())
+        .chain(out.later.iter())
+        .find(|m| m.open_issues > 0)
+        .map(|m| m.title.clone());
+    let versions: Vec<Version> = open.iter().map(|(v, _)| *v).collect();
+    out.renames = ms::majors(&versions, latest)
         .into_iter()
-        .flatten()
+        .map(|(from, to)| (short(from), short(to)))
+        .collect();
+    out.buttons.plan = Some(short(ms::later(&versions, latest)));
+    let held: Vec<u64> = out
+        .current
+        .iter()
+        .chain(out.next.iter())
+        .chain(out.later.iter())
+        .map(|m| m.number)
         .collect();
     out.epics = epics
         .iter()
@@ -350,8 +385,13 @@ pub fn view(
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Press {
-    /// Pull an epic and its parts into the current or the next milestone.
+    /// Pull an epic and its parts into an open milestone, or move them from
+    /// one to another.
     Pull { epic: u64, into: Target },
+    /// Make the milestone after the last open one.
+    Plan,
+    /// Close a later milestone that holds no issues.
+    Drop { milestone: u64 },
     /// Make the next milestone a major; `confirm` names the version.
     Major { confirm: String },
     /// Release a patch of the current milestone.
@@ -360,11 +400,14 @@ pub enum Press {
     Release,
 }
 
+/// Where a pull goes: `"current"`, `"next"`, or `{"milestone": 7}`, a later
+/// one by its number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Target {
     Current,
     Next,
+    Milestone(u64),
 }
 
 /// Why a press was refused: a plain message for the person, and whether it
@@ -461,24 +504,7 @@ pub async fn keep<F: Forge>(
         // next and the current one never share a word.
         let mut titles: Vec<String> = all.iter().map(|m| m.title.clone()).collect();
         for v in ms::to_make(&still, latest) {
-            // A closed milestone of the same version is opened again, not
-            // made twice: GitHub refuses a second one of the same title.
-            let again = all
-                .iter()
-                .find(|m| !m.open && ms::parse_title(&m.title).is_some_and(|(o, _)| o == v));
-            match again {
-                Some(m) => {
-                    forge
-                        .edit_milestone(As::App, repo, m.number, None, Some(true))
-                        .await?;
-                }
-                None => {
-                    let name = ms::next_name(&ms::history(&titles, v), v);
-                    let made = ms::title(v, &name);
-                    forge.make_milestone(repo, &made).await?;
-                    titles.push(made);
-                }
-            }
+            open_or_make(forge, As::App, repo, &all, &mut titles, v).await?;
         }
         all = forge.milestones(repo).await?;
         if let (Some(current), _) = current_and_next(&all, latest) {
@@ -512,6 +538,35 @@ pub async fn keep<F: Forge>(
         holds,
         kept.pending.clone(),
     ))
+}
+
+/// Opens the closed milestone of version `v` again, or makes it with a fresh
+/// name when there is none, and gives its title. A closed one is not made
+/// twice: GitHub refuses a second milestone of the same title. `titles` is
+/// every title so far, and gets the new one, so two made in one pass never
+/// share a word.
+async fn open_or_make<F: Forge>(
+    forge: &F,
+    who: As<'_>,
+    repo: &str,
+    all: &[Milestone],
+    titles: &mut Vec<String>,
+    v: Version,
+) -> Result<String, String> {
+    let again = all
+        .iter()
+        .find(|m| !m.open && ms::parse_title(&m.title).is_some_and(|(o, _)| o == v));
+    if let Some(m) = again {
+        forge
+            .edit_milestone(who, repo, m.number, None, Some(true))
+            .await?;
+        return Ok(m.title.clone());
+    }
+    let name = ms::next_name(&ms::history(titles, v), v);
+    let made = ms::title(v, &name);
+    forge.make_milestone(who, repo, &made).await?;
+    titles.push(made.clone());
+    Ok(made)
 }
 
 /// The closed issues of the current milestone no release took yet.
@@ -559,6 +614,12 @@ pub async fn press<F: Forge>(
             let target = match into {
                 Target::Current => current,
                 Target::Next => next.map(|(_, m)| m),
+                // Only an open milestone of industry's, at or after the
+                // current one: an old one or a project's own takes no pulls.
+                Target::Milestone(n) => open_named(&all)
+                    .into_iter()
+                    .find(|(v, m)| m.number == *n && *v >= latest.milestone())
+                    .map(|(_, m)| m),
             }
             .ok_or_else(|| conflict("that milestone is not made yet; try again in a minute"))?;
             let epics = forge.epics(repo).await.map_err(failed)?;
@@ -574,6 +635,34 @@ pub async fn press<F: Forge>(
             }
             Ok(format!("#{epic} and its parts are in {}", target.title))
         }
+        Press::Plan => {
+            let open = open_named(&all);
+            let versions: Vec<Version> = open.iter().map(|(v, _)| *v).collect();
+            let v = ms::later(&versions, latest);
+            let mut titles: Vec<String> = all.iter().map(|m| m.title.clone()).collect();
+            let made = open_or_make(forge, As::Person(token), repo, &all, &mut titles, v)
+                .await
+                .map_err(failed)?;
+            Ok(format!("{made} is planned"))
+        }
+        Press::Drop { milestone } => {
+            let m = open_named(&all)
+                .into_iter()
+                .find(|(v, m)| m.number == *milestone && next.is_some_and(|(n, _)| *v > n))
+                .map(|(_, m)| m)
+                .ok_or_else(|| conflict("only a later milestone can be dropped"))?;
+            if m.open_issues + m.closed_issues > 0 {
+                return Err(conflict(format!(
+                    "{} holds issues: move its epics out first",
+                    m.title
+                )));
+            }
+            forge
+                .edit_milestone(As::Person(token), repo, m.number, None, Some(false))
+                .await
+                .map_err(failed)?;
+            Ok(format!("{} is dropped", m.title))
+        }
         Press::Major { confirm } => {
             let (v, m) = next.ok_or_else(|| conflict("there is no next milestone yet"))?;
             if v.major != latest.major {
@@ -585,14 +674,34 @@ pub async fn press<F: Forge>(
                     "the confirmation must name {want}, the version it becomes"
                 )));
             }
-            let (_, name) = ms::parse_title(&m.title)
-                .ok_or_else(|| conflict("the next milestone's title is not industry's"))?;
-            let title = ms::title(want, &name);
-            forge
-                .edit_milestone(As::Person(token), repo, m.number, Some(&title), None)
-                .await
-                .map_err(failed)?;
-            Ok(format!("The next milestone is {title}"))
+            let open = open_named(&all);
+            let versions: Vec<Version> = open.iter().map(|(v, _)| *v).collect();
+            let mut said = Vec::new();
+            // The later ones keep their names and their order behind the
+            // major. Renamed from the last back, so a pass between the writes
+            // never reads a later one as the next.
+            for (from, to) in ms::majors(&versions, latest).into_iter().rev() {
+                let Some((_, m)) = open.iter().find(|(v, _)| *v == from) else {
+                    continue;
+                };
+                let (_, name) = ms::parse_title(&m.title)
+                    .ok_or_else(|| conflict("a milestone's title is not industry's"))?;
+                let title = ms::title(to, &name);
+                forge
+                    .edit_milestone(As::Person(token), repo, m.number, Some(&title), None)
+                    .await
+                    .map_err(failed)?;
+                said.push(title);
+            }
+            said.reverse();
+            Ok(match said.split_first() {
+                Some((first, [])) => format!("The next milestone is {first}"),
+                Some((first, rest)) => format!(
+                    "The next milestone is {first}, and the later ones are {}",
+                    rest.join(", ")
+                ),
+                None => format!("The next milestone is {}", m.title),
+            })
         }
         Press::Patch | Press::Release => {
             let Some(release) = &setup.release else {

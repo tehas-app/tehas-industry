@@ -1620,7 +1620,7 @@ async fn a_factory_without_release_settings_shows_no_buttons() {
     let v: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(
         v["view"]["buttons"],
-        json!({"patch": null, "minor": null, "major": null})
+        json!({"patch": null, "minor": null, "major": null, "plan": "0.11"})
     );
     assert_eq!(v["view"]["next"]["title"], "0.10 Rohkea Karhu");
 }

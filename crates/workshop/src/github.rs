@@ -1159,9 +1159,14 @@ impl crate::milestones::Forge for Gh {
             .collect())
     }
 
-    async fn make_milestone(&self, repo: &str, title: &str) -> Result<u64, String> {
+    async fn make_milestone(
+        &self,
+        who: crate::milestones::As<'_>,
+        repo: &str,
+        title: &str,
+    ) -> Result<u64, String> {
         split_repo(repo)?;
-        let token = self.act_token(repo).await?;
+        let token = self.as_token(repo, who).await?;
         let body = self
             .client
             .call(
