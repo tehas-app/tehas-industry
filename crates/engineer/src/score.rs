@@ -186,7 +186,7 @@ pub struct Attempt {
 
 /// Asks `model` until `parse` takes its answer, at most twice. `Ok(None)`
 /// when neither answer parsed.
-async fn ask_twice<T>(
+pub(crate) async fn ask_twice<T>(
     model: &impl Prompt,
     ask: &str,
     schema: &Value,

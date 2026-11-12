@@ -136,6 +136,26 @@ fn state_reserved_by_pull_request_in_review() {
     );
 }
 
+#[test]
+fn a_cross_project_finding_never_starts_and_either_label_alone_does() {
+    let with = |labels: &[&str]| {
+        let names: Value = labels.iter().map(|n| json!({"name": n})).collect();
+        json!({"number": 40, "labels": {"nodes": names}, "comments": {"nodes": []}})
+    };
+    let both = with(&["tehas:ready", "tehas:improvement", "cross-project"]);
+    assert_eq!(
+        github::state(&both, &none(), &none(), &markers()),
+        State::Reserved
+    );
+    for one in ["tehas:improvement", "cross-project"] {
+        assert_eq!(
+            github::state(&with(&["tehas:ready", one]), &none(), &none(), &markers()),
+            State::CanStart,
+            "{one}"
+        );
+    }
+}
+
 /// An issue in review: `labels` on it, one open pull request from `head`
 /// with `pull_labels`.
 fn in_review(number: u64, labels: &[&str], head: &str, pull_labels: &[&str]) -> Value {

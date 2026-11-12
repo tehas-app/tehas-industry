@@ -16,6 +16,11 @@ pub struct Setup {
     pub mcp_url: String,
     /// Its `MW_TRAITS` from `millwright.env`; none when unset.
     pub traits: Vec<String>,
+    /// Where its cycle findings are filed: the millwright's backlog and
+    /// components (`MW_BACKLOG`, `MW_COMPONENTS`), read by the filing
+    /// route's own rules. An error says why there is nowhere to file, which
+    /// holds the findings and nothing else.
+    pub filing: Result<millwright::file_issue::Settings, String>,
 }
 
 /// Each factory of `engineer`, or every problem found.
@@ -54,7 +59,15 @@ pub fn setups(settings: &Settings, engineer: &Engineer) -> Result<Vec<Setup>, Ve
                     continue;
                 }
             };
+        let filing = millwright::file_issue::Settings::read(|k| match k {
+            "MW_REPO" => Some(f.repo.clone()),
+            "MW_FACTORY" => Some(name.clone()),
+            // Only the filed body's footer names it.
+            "MW_INDUSTRY" => env_value(&millwright, k).or_else(|| Some("industry".to_owned())),
+            _ => env_value(&millwright, k),
+        });
         out.push(Setup {
+            filing,
             target: Target {
                 name: name.clone(),
                 repo: f.repo.clone(),

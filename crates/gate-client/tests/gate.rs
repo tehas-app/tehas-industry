@@ -1,0 +1,39 @@
+//! The gate client against a shell standing in for the gate.
+
+use gate_client::Gate;
+use testing::TestDir;
+
+const BUSY: &str = include_str!("../../../vendor/tehas/api/status.busy.json");
+
+fn gate_running(script: &str) -> Gate {
+    Gate {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), script.to_owned(), "sh".into()],
+    }
+}
+
+#[test]
+fn a_command_line_splits_into_the_program_and_its_words() {
+    let g = Gate::command("ssh -i key  gate").unwrap();
+    assert_eq!(g.program.to_str(), Some("ssh"));
+    assert_eq!(g.args, ["-i", "key", "gate"]);
+    assert!(Gate::command("  ").is_none());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failing_factory_s_status_is_still_an_answer() {
+    let dir = TestDir::new("gate-client-status");
+    let file = dir.path().join("status.json");
+    std::fs::write(&file, BUSY).unwrap();
+    // The shell checks the request is the whole form the gate matches.
+    let script = format!(
+        r#"[ "$*" = "factory status tehas" ] || exit 77; cat '{}'; exit 1"#,
+        file.display()
+    );
+    let s = gate_client::factory_status(&gate_running(&script), "tehas").await;
+    assert!(s.is_ok(), "{s:?}");
+    let other = gate_client::factory_status(&gate_running("exit 2"), "tehas")
+        .await
+        .unwrap_err();
+    assert_eq!(other, "the gate's factory status tehas exited 2");
+}

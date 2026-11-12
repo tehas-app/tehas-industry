@@ -221,6 +221,12 @@ pub fn state(
     if labels.contains(PLANNING) {
         return State::Planning;
     }
+    // Industry's cross-project hold, which moved here with the factory's
+    // improvement loop: such a finding is held as one in review is, never
+    // marked to start.
+    if ticket::industry::held(|l| labels.contains(l)) {
+        return State::Reserved;
+    }
     // As the dispatcher reads it: the label holds, and only a marker it
     // counts says on what. Without one, tehas holds the issue all the same.
     if labels.contains(BLOCKED) {

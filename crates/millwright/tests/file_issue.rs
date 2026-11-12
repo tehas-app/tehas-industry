@@ -388,6 +388,35 @@ fn new_files_in_the_backlog_with_its_labels() {
             "{way:?}: {}",
             r.log()
         );
+        // A cycle finding gets exactly industry's labels, and says who filed it.
+        r.clear_log();
+        assert_eq!(
+            r.code(&["new", "comp-a", "low", "t4", &body, "improvement"])
+                .0,
+            0
+        );
+        let create: Vec<Value> = r
+            .log()
+            .lines()
+            .filter_map(|l| l.strip_prefix("POST /repos/o/backlog/issues "))
+            .map(|b| serde_json::from_str(b).unwrap())
+            .collect();
+        assert_eq!(
+            create[0]["labels"],
+            json!([
+                "component:comp-a",
+                "severity:low",
+                "from:millwright",
+                "untriaged",
+                "tehas:improvement"
+            ]),
+            "{way:?}"
+        );
+        let filed = std::fs::read_to_string(r.dir.join("stub/body.out")).unwrap();
+        assert!(
+            filed.contains("Filed by the cycle findings of f1"),
+            "{filed}"
+        );
     }
 }
 
@@ -614,8 +643,36 @@ fn parse_takes_the_scripts_shapes() {
             title: "t".into(),
             body: "b.md".into(),
             security: true,
+            marks: vec![],
         })
     );
+    assert_eq!(
+        file_issue::parse(&a(&[
+            "new",
+            "c",
+            "low",
+            "t",
+            "b.md",
+            "improvement",
+            "cross-project"
+        ])),
+        Some(Verb::New {
+            component: "c".into(),
+            severity: "low".into(),
+            title: "t".into(),
+            body: "b.md".into(),
+            security: false,
+            marks: vec!["tehas:improvement", "cross-project"],
+        })
+    );
+    for bad in [
+        &["new", "c", "low", "t", "b.md", "improvement", "improvement"][..],
+        &["new", "c", "low", "t", "b.md", "security", "security"],
+        &["new", "c", "low", "t", "b.md", "ready"],
+        &["new", "c", "low", "t", "b.md", "tehas:ready"],
+    ] {
+        assert_eq!(file_issue::parse(&a(bad)), None, "{bad:?}");
+    }
     assert_eq!(file_issue::parse(&a(&["search", ""])), None);
     assert_eq!(file_issue::parse(&a(&["visibility", "a", "b"])), None);
 }

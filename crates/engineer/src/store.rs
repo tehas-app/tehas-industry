@@ -11,6 +11,12 @@
 //! - `queued`: its cycle is `session`, waiting to be scored.
 //! - `unscored`: no score will come; `reason` says why.
 //! - `scored`: its scores are in `scores`.
+//!
+//! Cycle findings ([`crate::findings`]) keep their own cursor of each
+//! factory in `findings_cursors` and the last pass of each in
+//! `findings_passes`. Those two tables only add to the schema, so a store
+//! of an earlier build gains them when it opens and readers of the scores
+//! are not refused.
 
 use std::collections::BTreeMap;
 use std::fmt::Display;
@@ -73,7 +79,36 @@ CREATE TABLE IF NOT EXISTS spend (
     day INTEGER PRIMARY KEY,
     tokens INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS findings_cursors (
+    factory TEXT PRIMARY KEY,
+    ended_after INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS findings_passes (
+    factory TEXT PRIMARY KEY,
+    at INTEGER NOT NULL,
+    read INTEGER NOT NULL,
+    filed INTEGER NOT NULL,
+    commented INTEGER NOT NULL,
+    dropped INTEGER NOT NULL,
+    held TEXT,
+    failed TEXT
+);
 ";
+
+/// The last cycle findings pass of one factory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FindingsPass {
+    pub factory: String,
+    pub at: i64,
+    pub read: u64,
+    pub filed: u64,
+    pub commented: u64,
+    pub dropped: u64,
+    /// Why no pass ran, when none did.
+    pub held: Option<String>,
+    /// What failed in the filing, joined on one line.
+    pub failed: Option<String>,
+}
 
 /// A cycle the store holds as `found`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -534,6 +569,101 @@ impl Store {
         n.map(|n| unsigned(n, "tokens", format_args!("spend of day {day}")))
             .transpose()
             .map(|n| n.unwrap_or(0))
+    }
+
+    /// Where the factory's next cycle findings read starts: the end of the
+    /// last stopped cycle read. None before its first.
+    pub fn findings_cursor(&self, factory: &str) -> Result<Option<i64>, String> {
+        self.db
+            .query_row(
+                "SELECT ended_after FROM findings_cursors WHERE factory = ?1",
+                [factory],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sqlerr)
+    }
+
+    /// One factory's findings pass at `now`, and its new cursor when it read
+    /// cycles, in one transaction.
+    pub fn record_findings(
+        &mut self,
+        factory: &str,
+        done: &crate::findings::Done,
+        cursor: Option<i64>,
+        now: i64,
+    ) -> Result<(), String> {
+        let n = |v: usize, f: &str| {
+            i64::try_from(v).map_err(|_| format!("store: {f} {v} of {factory} is too large"))
+        };
+        let failed = (!done.failed.is_empty()).then(|| done.failed.join("; "));
+        let tx = self.db.transaction().map_err(sqlerr)?;
+        tx.execute(
+            "INSERT INTO findings_passes
+                 (factory, at, read, filed, commented, dropped, held, failed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT (factory) DO UPDATE SET at = ?2, read = ?3, filed = ?4,
+                 commented = ?5, dropped = ?6, held = ?7, failed = ?8",
+            params![
+                factory,
+                now,
+                n(done.read, "read")?,
+                n(done.filed, "filed")?,
+                n(done.commented, "commented")?,
+                n(done.dropped, "dropped")?,
+                done.held,
+                failed,
+            ],
+        )
+        .map_err(sqlerr)?;
+        if let Some(c) = cursor {
+            tx.execute(
+                "INSERT INTO findings_cursors (factory, ended_after) VALUES (?1, ?2)
+                 ON CONFLICT (factory) DO UPDATE SET ended_after = ?2",
+                params![factory, c],
+            )
+            .map_err(sqlerr)?;
+        }
+        tx.commit().map_err(sqlerr)
+    }
+
+    /// The last findings pass of each factory, by name. A store an earlier
+    /// build wrote, read only, has none.
+    pub fn findings_passes(&self) -> Result<Vec<FindingsPass>, String> {
+        let has: bool = self
+            .db
+            .query_row(
+                "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'findings_passes'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(sqlerr)?;
+        if !has {
+            return Ok(Vec::new());
+        }
+        let mut q = self
+            .db
+            .prepare(
+                "SELECT factory, at, read, filed, commented, dropped, held, failed
+                 FROM findings_passes ORDER BY factory",
+            )
+            .map_err(sqlerr)?;
+        let count = |v: i64| u64::try_from(v).unwrap_or(0);
+        q.query_map([], |r| {
+            Ok(FindingsPass {
+                factory: r.get(0)?,
+                at: r.get(1)?,
+                read: count(r.get(2)?),
+                filed: count(r.get(3)?),
+                commented: count(r.get(4)?),
+                dropped: count(r.get(5)?),
+                held: r.get(6)?,
+                failed: r.get(7)?,
+            })
+        })
+        .map_err(sqlerr)?
+        .collect::<Result<_, _>>()
+        .map_err(sqlerr)
     }
 
     /// Adds `tokens` to what day `day` spent.
