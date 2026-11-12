@@ -66,7 +66,7 @@ coming after it.
 - **Preferred:** the rule goes down the whole list until the lanes are full,
   as it does now. Work that waits, is blocked or overlaps is passed over,
   and the next work takes the lane, whatever its milestone.
-- The rule is `queue::pick_apart`, a pure function (AGENTS.md rule 4). The
+- The rule is `queue::rank`, a pure function (AGENTS.md rule 4). The
   view it reads carries each open issue's milestone version, from the read
   the sync already makes (`milestone { number title state }`). The ticket
   page's place in line uses the same rule, so it says the same order.

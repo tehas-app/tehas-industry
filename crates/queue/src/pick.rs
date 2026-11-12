@@ -154,10 +154,10 @@ impl View {
 }
 
 /// The first `lanes - running` issues of the ranking, in the order they
-/// should start, with no overlap held: the Priority pins, then the rest in
-/// release order ([`View::by_release`]). Where a ticket stands in line, and
-/// the issues to carry `tehas:next` on a factory without `start-order`. An
-/// id in the order but missing from the view is skipped.
+/// should start: the Priority pins, then the rest in release order
+/// ([`View::by_release`]), with no overlap held. Where a ticket stands in
+/// line, and the issues to carry `tehas:next` on a factory without
+/// `start-order`. An id in the order but missing from the view is skipped.
 pub fn pick(order: &Order, view: &View, lanes: u32, running: u32) -> Vec<u64> {
     rank(order, view, lanes, &BTreeMap::new()).first(lanes, running)
 }
