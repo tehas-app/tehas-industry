@@ -201,7 +201,9 @@ pub fn closed(was: &Ticket, at: i64) -> HistoryRow {
 /// Whether the `tehas:next` an issue carries was set by a person: its newest
 /// event adding it is by someone other than the workshop's App. A label whose
 /// event is older than the timeline GitHub gives is taken as the queue's, as
-/// all of them were before tickets were managed.
+/// all of them were before tickets were managed. Read only for a factory
+/// without `start-order`: on one with it, a person's `tehas:next` counts for
+/// nothing, and a person ranks from the queue or the ticket page.
 pub fn next_by_hand(events: &[LabelEvent], app: &str) -> bool {
     events
         .iter()

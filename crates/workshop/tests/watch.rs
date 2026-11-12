@@ -173,6 +173,7 @@ fn setup_with(script: fake_mcp::Script, closed: Option<Vec<Value>>) -> Setup {
         tickets: Tickets::Labels,
         login: APP_LOGIN.into(),
         mcp: Arc::new(mcp::Client::new(&fake.url, fake_mcp::KEY.into()).unwrap()),
+        ordering: None,
         // One factory of one: the achievements spread is not what these tests
         // read, and the pass itself is called directly.
         index: 0,
@@ -862,6 +863,7 @@ fn setup_queue(tickets: Tickets, db: Option<PathBuf>) -> Setup {
         tickets,
         login: APP_LOGIN.into(),
         mcp: Arc::new(mcp::Client::new(&fake.url, fake_mcp::KEY.into()).unwrap()),
+        ordering: None,
         index: 0,
         of: 1,
     });
@@ -1000,6 +1002,36 @@ async fn the_floor_reads_a_failing_factorys_status() {
         "exit 1 is a failing factory's status"
     );
     assert!(floor(2).status("acme").await.is_err());
+}
+
+/// The start order goes through the gate as one request the gate matches
+/// whole: the words it is sent are echoed back inside the answer.
+#[tokio::test]
+async fn the_start_order_goes_through_the_gate_in_its_own_words() {
+    use workshop::github::Orders;
+    use workshop::watch::GateOrders;
+    // The fake gate answers an order holding what it was asked, and names
+    // the words it got in the reason.
+    let orders = GateOrders {
+        gate: Gate {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                r#"printf '{"api":1,"state":"ok","issues":[12,8],"only":true,"reason":"%s"}' "$*""#
+                    .into(),
+                "sh".into(),
+            ],
+        },
+        project: "acme".into(),
+    };
+    let shown = orders.set(&[12, 8]).await.unwrap();
+    assert_eq!(
+        shown.order.reason.as_deref(),
+        Some("factory order acme --issues 12,8 --only")
+    );
+    // A list tehas would refuse is not sent; the empty list is an order.
+    assert!(orders.set(&[]).await.is_ok());
+    assert!(orders.set(&[4, 4]).await.is_err());
 }
 
 // --- pi's gh token ---
