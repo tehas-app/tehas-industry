@@ -606,12 +606,14 @@ and reads (after X-1 to X-9) leave labels.tsv and are defined in industry.
    be hardened under `/host`, and the alternative rests on tehas's
    dashboard never having an XSS.
 2. Minimum supported tehas version. It decides when compatibility code and
-   X-10 can be deleted.
+   X-10 can be deleted. Decided 2026-11-12: v0.25.1, the first release
+   where the factory finishes a stopped cycle itself (#953).
 3. Releases: a supported version range tested in tehas-e2e (recommended),
    or locked pairs. This changes how the 2026-11-04 "synchronised
    releases" rule is carried out.
 4. Standalone tehas loses the flow features listed in part 6. Recommended
-   under the 2026-11-04 rule; confirm, since tehas is public.
+   under the 2026-11-04 rule; confirm, since tehas is public. Confirmed
+   2026-11-12.
 5. X-7 removes fields from status.json. Either `"api": 2`, or the fields
    stay in the schema and are emitted empty until a later version 2.
    Recommended: `"api": 2`, planned once, with the other removals of
@@ -620,7 +622,7 @@ and reads (after X-1 to X-9) leave labels.tsv and are defined in industry.
    loop, the review loop and `TEHAS_OWNER` flow or production? They exist
    only in tehas. Recommended: review stays in tehas as production;
    planning and improvement, which file and rewrite issues, move to
-   industry.
+   industry. Decided 2026-11-12 as recommended (#961).
 7. Dashboard link (X-16): `tehas panel` or bridge `menu`. Recommended
    rule: a host reaches a factory by a verb when the factory must keep the
    state with the host down, and by the bridge for per-person data in the
