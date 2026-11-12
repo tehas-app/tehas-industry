@@ -84,10 +84,6 @@ never name it or quote its runs in a public repository.
   the tag. Never edit that folder by hand. The tests read the samples there,
   so they stay the check of the same seam on every pull request here, and
   the gate fails when a vendored file differs from its manifest.
-- The panel, history and freeze examples under
-  `crates/factory-api/tests/fixtures/tehas/` have no tehas sample yet. Keep
-  `SOURCE` naming the tehas tag or commit they were copied from, and move
-  each to the pull step when tehas ships its sample.
 
 ## Style
 
