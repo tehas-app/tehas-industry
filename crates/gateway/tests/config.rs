@@ -166,6 +166,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             pool: "main".to_owned(),
             size: "small".to_owned(),
             priority: decision::Priority::Normal,
+            wip: None,
             machine: settings::FactoryMachine::default(),
             budget: settings::Budget::default(),
             tickets: None,
@@ -346,10 +347,12 @@ fn chat_alone_is_a_gateway_caller() {
         shift_context_tokens: settings::SHIFT_CONTEXT_TOKENS_DEFAULT,
         model: "m".into(),
         pool: "main".into(),
+        vision_model: None,
         url: None,
         host_label: None,
         tickets: settings::Tickets::Labels,
         wizard: false,
+        terminal_chat: false,
         senders: Default::default(),
     });
     let key = "k".repeat(40);

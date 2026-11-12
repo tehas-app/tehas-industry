@@ -385,6 +385,21 @@ fn factory_toml_values() {
             "unknown field",
         ),
         ("tag = \"v0.8.0\"\n", "", "missing field `tag`"),
+        (
+            "priority = \"high\"",
+            "priority = \"high\"\nwip = 0",
+            "wip 0 is not 1 to 100",
+        ),
+        (
+            "priority = \"high\"",
+            "priority = \"high\"\nwip = 101",
+            "wip 101 is not 1 to 100",
+        ),
+        (
+            "priority = \"high\"",
+            "priority = \"high\"\nwip = -1",
+            "wip",
+        ),
     ];
     for (from, to, says) in cases {
         let repo = Repo::new();
@@ -395,6 +410,24 @@ fn factory_toml_values() {
         );
         refused(&repo, says);
     }
+}
+
+#[test]
+fn a_factory_may_set_a_wip() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &FACTORY.replacen("priority = \"high\"", "priority = \"high\"\nwip = 4", 1),
+    );
+    let s = repo.load().unwrap();
+    assert_eq!(s.factories["acme-web"].wip, Some(4));
+    repo.write("factories/acme-web/factory.toml", FACTORY);
+    assert_eq!(
+        repo.load().unwrap().factories["acme-web"].wip,
+        None,
+        "no cap by default"
+    );
 }
 
 #[test]
@@ -1873,10 +1906,12 @@ fn workshop_loads() {
             shift_context_tokens: 56000,
             model: "qwen3.8-flash-next".to_owned(),
             pool: "main".to_owned(),
+            vision_model: None,
             url: None,
             host_label: None,
             tickets: settings::Tickets::Labels,
             wizard: false,
+            terminal_chat: false,
             senders: Default::default(),
         })
     );
@@ -2018,6 +2053,19 @@ fn workshop_url_refuses_what_is_no_origin_or_not_the_industry_name() {
         );
         refused(&repo, "industry.toml: workshop url");
     }
+}
+
+#[test]
+fn workshop_terminal_chat_is_off_unless_turned_on() {
+    let chat = workshop_repo().load().unwrap().workshop.unwrap();
+    assert!(!chat.terminal_chat);
+    let repo = workshop_repo();
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\nterminal_chat = true\n",
+    );
+    assert!(repo.load().unwrap().workshop.unwrap().terminal_chat);
 }
 
 /// `workshop_repo` with `[workshop] url` and `host_label` set.
@@ -2302,6 +2350,52 @@ fn workshop_keys_are_still_exact() {
         "pass_minutes = 10\nshift_min_minutes = 30\n",
     );
     refused(&repo, "shift_min_minutes");
+}
+
+/// models.json with a model that sees images beside the workshop's.
+const VISION_MODELS: &str = r#"{"providers":{"fleet":{"baseUrl":"http://x/v1","apiKey":"$TEHAS_MODEL_KEY_GATEWAY","models":[{"id":"qwen3.8-flash-next","contextWindow":262144},{"id":"seer","input":["text","image"]},{"id":"blind","input":["text"]}]}}}"#;
+
+#[test]
+fn a_vision_model_must_see_images() {
+    let repo = workshop_repo();
+    repo.write("models.json", VISION_MODELS);
+    rewrite_industry(
+        &repo,
+        "pool = \"main\"",
+        "pool = \"main\"\nvision_model = \"seer\"",
+    );
+    let w = repo.load().unwrap().workshop.unwrap();
+    assert_eq!(w.vision_model.as_deref(), Some("seer"));
+
+    rewrite_industry(&repo, "vision_model = \"seer\"", "vision_model = \"blind\"");
+    let problems = repo.load().unwrap_err();
+    assert_eq!(
+        problems,
+        vec!["industry.toml: workshop vision_model \"blind\" has no \"image\" in its input in models.json".to_owned()]
+    );
+
+    rewrite_industry(&repo, "vision_model = \"blind\"", "vision_model = \"gone\"");
+    let problems = repo.load().unwrap_err();
+    assert_eq!(
+        problems,
+        vec![
+            "industry.toml: workshop vision_model \"gone\" is not a model in models.json"
+                .to_owned()
+        ]
+    );
+}
+
+#[test]
+fn a_vision_model_is_optional() {
+    assert_eq!(
+        workshop_repo()
+            .load()
+            .unwrap()
+            .workshop
+            .unwrap()
+            .vision_model,
+        None
+    );
 }
 
 #[test]

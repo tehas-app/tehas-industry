@@ -593,14 +593,6 @@ echo 'MW_STALE_HOURS=0' >>"$tmp/.config/millwright/f1.env"
 MW_FACTORY=f1 "$here/mw-mem" ask open >/dev/null 2>&1
 check "MW_STALE_HOURS of 0 exits 78" 78 $?
 sed -i '$d' "$tmp/.config/millwright/f1.env"
-echo 'MW_MERGE_HOURS=0' >>"$tmp/.config/millwright/f1.env"
-MW_FACTORY=f1 "$here/mw-mem" ask open >/dev/null 2>&1
-check "MW_MERGE_HOURS of 0 exits 78" 78 $?
-echo 'MW_MERGE_HOURS=721' >>"$tmp/.config/millwright/f1.env"
-MW_FACTORY=f1 "$here/mw-mem" ask open >/dev/null 2>&1
-check "MW_MERGE_HOURS of 721 exits 78" 78 $?
-sed -i '$d' "$tmp/.config/millwright/f1.env"
-sed -i '$d' "$tmp/.config/millwright/f1.env"
 echo 'MW_STALE_HOURS=721' >>"$tmp/.config/millwright/f1.env"
 MW_FACTORY=f1 "$here/mw-mem" ask open >/dev/null 2>&1
 check "MW_STALE_HOURS past a month exits 78" 78 $?

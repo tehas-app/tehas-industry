@@ -3,8 +3,8 @@
 //!
 //! One message from the person is one turn. The model is told the ticket as
 //! the page shows it to that person (its state, the lock or waits line, the
-//! decisions made, the logbook and their own chat), and it may call three
-//! tools: two read and two propose. None of them writes. The tools reach
+//! decisions made, the logbook and their own chat), and it may call five
+//! tools: three read and two propose. None of them writes. The tools reach
 //! GitHub and the factory only through [`Reads`], which has no way to write,
 //! and a proposal is a button in this person's chat that goes through the
 //! page's own press, where the server checks it as it checks every press.
@@ -29,6 +29,7 @@ use crate::ticket_chat::{self, Fut, ISSUE_MAX, proposable};
 pub const SYSTEM: &str = include_str!("assistant.md");
 
 pub const READ_TICKET: &str = "read_ticket";
+pub const READ_ENTRY: &str = "read_entry";
 pub const RUN_PROGRESS: &str = "run_progress";
 pub const PROPOSE: &str = "propose";
 pub const PROPOSE_CHANGE: &str = "propose_change";
@@ -51,8 +52,12 @@ const TEXT_MAX: usize = 8000;
 pub const DIALOG_MAX: usize = 24;
 /// The longest answer kept, in characters.
 pub const REPLY_MAX: usize = 4000;
-/// The longest text of one logbook entry the model is told, in characters.
-const ENTRY_MAX: usize = 1200;
+/// The longest text of one entry [`READ_ENTRY`] gives, in characters. GitHub
+/// takes a comment of up to 65536; past this the rest is on GitHub, and the
+/// result says so.
+const WHOLE_MAX: usize = 20_000;
+/// The longest id of a logbook entry a call takes.
+const ID_MAX: usize = 32;
 /// How many logbook entries the model is told, newest kept.
 const ENTRIES_MAX: usize = 16;
 /// The longest reason or choice a proposal takes, in characters.
@@ -68,6 +73,9 @@ pub const NO_ANSWER: &str =
 const NO_TOOL: &str = "there is no such tool";
 const BAD_NUMBER: &str = "number must be a whole number from 1 to 999999999";
 const NO_TICKET: &str = "there is no such ticket in this project";
+const BAD_ENTRY: &str = "entry must be the id of a logbook entry, as read_ticket or the \
+     ticket's logbook gives it";
+const NO_ENTRY: &str = "that ticket's logbook has no entry with that id";
 const UNREAD: &str = "that could not be read just now";
 const PAST_THE_ROUND: &str = "this call was not run: at most three run at a time";
 const THIS_ONLY: &str = "a proposal is about this ticket only, and takes no number: \
@@ -159,17 +167,29 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
     })
 }
 
-/// The four tools, as the model is told of them.
+/// The five tools, as the model is told of them.
 pub fn schemas() -> Vec<Value> {
     let words = json!({"type": "string", "minLength": 1, "maxLength": WORDS_MAX});
+    let number = json!({"type": "integer", "minimum": 1, "maximum": ISSUE_MAX});
     vec![
         tool(
             READ_TICKET,
             "Read one ticket of this project: this one or another. Its title, whether it is \
              open, its state in plain words, and its logbook (the text it was opened with and \
-             its comments). Another ticket is a reference only.",
-            json!({"number": {"type": "integer", "minimum": 1, "maximum": ISSUE_MAX}}),
+             its comments). A long entry is clipped and says so. Another ticket is a \
+             reference only.",
+            json!({"number": number.clone()}),
             &["number"],
+        ),
+        tool(
+            READ_ENTRY,
+            "Read one logbook entry whole, by the ticket's number and the entry's id. Use it \
+             when an entry says it was clipped, before you answer from it.",
+            json!({
+                "number": number,
+                "entry": {"type": "string", "minLength": 1, "maxLength": ID_MAX},
+            }),
+            &["number", "entry"],
         ),
         tool(
             RUN_PROGRESS,
@@ -263,21 +283,63 @@ fn cut(text: &str, max: usize) -> String {
     }
 }
 
-/// The newest `max` entries of a logbook, each cut to [`ENTRY_MAX`].
+/// The newest `max` entries of a logbook as the page shows them. An entry
+/// the page clipped says so in its text and in `clipped`, with how much was
+/// left out and how to read it whole: a model takes a text that just stops
+/// for a whole one.
 fn entries(logbook: &[Value], max: usize) -> Vec<Value> {
     let skip = logbook.len().saturating_sub(max);
     logbook
         .iter()
         .skip(skip)
         .map(|e| {
-            json!({
+            let text = e["text"].as_str().unwrap_or("");
+            let more = e["more"].as_u64().unwrap_or(0);
+            let mut out = json!({
+                "id": e["id"],
                 "who": e["who"],
                 "at": e["at"],
                 "kind": e["kind"],
-                "text": cut(e["text"].as_str().unwrap_or(""), ENTRY_MAX),
-            })
+                "text": text,
+            });
+            if more > 0 {
+                let shown = text.trim_end_matches('\u{2026}').chars().count() as u64;
+                let id = e["id"].as_str().unwrap_or("");
+                out["text"] = json!(format!(
+                    "{text}\n[clipped: {shown} of {} characters shown; read_entry with entry \"{id}\" gives it whole]",
+                    shown + more
+                ));
+                out["clipped"] = json!({"shown": shown, "of": shown + more});
+            }
+            out
         })
         .collect()
+}
+
+/// One logbook entry of `issue` whole, as [`READ_ENTRY`] gives it: up to
+/// [`WHOLE_MAX`] characters, and past that it says how much is left out and
+/// where the rest is.
+pub fn entry_whole(issue: &Value, id: &str) -> Option<Value> {
+    let e = ticket_chat::entry(issue, id)?;
+    let text = e["text"].as_str().unwrap_or("");
+    let of = text.chars().count();
+    let mut out = json!({
+        "number": issue["number"],
+        "entry": e["id"],
+        "who": e["who"],
+        "at": e["at"],
+        "kind": e["kind"],
+        "text": text,
+    });
+    if of > WHOLE_MAX {
+        let url = e["url"].as_str().unwrap_or("GitHub");
+        out["text"] = json!(format!(
+            "{}\n[clipped: {WHOLE_MAX} of {of} characters shown; the rest is at {url}]",
+            cut(text, WHOLE_MAX)
+        ));
+        out["clipped"] = json!({"shown": WHOLE_MAX, "of": of});
+    }
+    Some(out)
 }
 
 /// A ticket as [`READ_TICKET`] gives it. Its state is read from its labels
@@ -445,6 +507,29 @@ pub async fn run(
                 Err(_) => (error(UNREAD), None),
             }
         }
+        READ_ENTRY => {
+            let n = call.args["number"]
+                .as_u64()
+                .filter(|n| (1..=ISSUE_MAX).contains(n));
+            let Some(n) = n else {
+                return (error(BAD_NUMBER), None);
+            };
+            let id = call.args["entry"]
+                .as_str()
+                .map(str::trim)
+                .filter(|id| !id.is_empty() && id.len() <= ID_MAX);
+            let Some(id) = id else {
+                return (error(BAD_ENTRY), None);
+            };
+            match reads.ticket(n).await {
+                Ok(Some(issue)) => match entry_whole(&issue, id) {
+                    Some(e) => (e, None),
+                    None => (error(NO_ENTRY), None),
+                },
+                Ok(None) => (error(NO_TICKET), None),
+                Err(_) => (error(UNREAD), None),
+            }
+        }
         RUN_PROGRESS => {
             let status = reads.status().await;
             let status = status.as_ref().map_err(String::as_str);
@@ -524,7 +609,7 @@ pub fn messages(view: &Value) -> Vec<Value> {
         .filter(|r| {
             matches!(
                 r["kind"].as_str(),
-                Some("say" | "assistant" | "propose" | "edit")
+                Some("say" | "file" | "assistant" | "propose" | "edit")
             )
         })
         // A turn that failed is kept in the chat as NO_ANSWER for the person
@@ -533,10 +618,14 @@ pub fn messages(view: &Value) -> Vec<Value> {
         .filter(|r| !(r["kind"] == "assistant" && r["text"] == NO_ANSWER))
         .collect();
     let skip = rows.len().saturating_sub(DIALOG_MAX);
+    // Whether the row before was a file: the message sent with it, and
+    // the files after it, join its turn.
+    let mut with_file = false;
     for r in rows.into_iter().skip(skip) {
         let text = r["text"].as_str().unwrap_or("");
-        out.push(match r["kind"].as_str() {
+        let next = match r["kind"].as_str() {
             Some("say") => json!({"role": "user", "content": text}),
+            Some("file") => json!({"role": "user", "content": file_content(r)}),
             Some("propose") => {
                 json!({"role": "assistant", "content": format!("(proposed: {text})")})
             }
@@ -549,9 +638,43 @@ pub fn messages(view: &Value) -> Vec<Value> {
                 ),
             }),
             _ => json!({"role": "assistant", "content": text}),
-        });
+        };
+        // A message and the files sent with it are one turn of the
+        // person's: some chat templates refuse two user turns in a row.
+        let file = r["kind"] == "file";
+        let join = (file || with_file) && next["role"] == "user";
+        with_file = file;
+        if let Some(last) = out.last_mut()
+            && join
+            && last["role"] == "user"
+        {
+            let joined = format!(
+                "{}\n\n{}",
+                last["content"].as_str().unwrap_or(""),
+                next["content"].as_str().unwrap_or("")
+            );
+            last["content"] = json!(joined);
+        } else {
+            out.push(next);
+        }
     }
     out
+}
+
+/// A file the person attached, as the assistant reads it: its name, its
+/// kind, how an image was read, and its text.
+fn file_content(r: &Value) -> String {
+    let how = match r["how"].as_str() {
+        Some("vision") => ", described by a vision model",
+        Some("ocr") => ", its text read by OCR",
+        _ => "",
+    };
+    format!(
+        "(The person attached {:?}, {} file{how}. Its text:)\n{}",
+        r["name"].as_str().unwrap_or("a file"),
+        r["file_kind"].as_str().unwrap_or("text"),
+        r["text"].as_str().unwrap_or("")
+    )
 }
 
 /// What a turn gives: the answer, the presses it proposed, and the change

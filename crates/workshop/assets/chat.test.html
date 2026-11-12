@@ -5,8 +5,13 @@
 <title>chat.js tests</title>
 <!-- Open in a browser (headless Chrome is enough). Each check runs the page's
      own script against a stand-in server; the title ends as PASS or FAIL and
-     the body lists every check. Not served by industry-workshop. -->
-<link rel="stylesheet" href="theme.css">
+     the body lists every check. Not served by industry-workshop. It loads
+     the whole of the dashboard's business.css, of which the server serves
+     only the rules the pages share (web_kit::theme::SHARED).
+     tests/browser.rs runs it in the gate. -->
+<link rel="stylesheet" href="../../../vendor/tehas/host/fun/theme-beesknees26.css">
+<link rel="stylesheet" href="../../../vendor/tehas/host/fun/business.css">
+<link rel="stylesheet" href="theme-industry.css">
 <link rel="stylesheet" href="chat.css">
 <style>
   #report { font: 13px/1.5 monospace; padding: 12px; white-space: pre-wrap; }
@@ -16,11 +21,8 @@
 <body>
 <pre id="report"></pre>
 <div id="stage"></div>
-<script src="kit.js"></script>
-<script src="markdown.js"></script>
-<script src="chat.js"></script>
-<script>
-"use strict";
+<script type="module">
+import { Chat } from "./chat.js";
 
 // A stand-in for the server: routes answer what a test set, and every
 // request is kept.
@@ -39,6 +41,12 @@ function fakeServer(routes) {
   return { fetch, calls, posts: (path) => calls.filter((c) => c.method === "POST" && c.url === path) };
 }
 
+// The kinds of line whose text is Markdown, and text as one paragraph the
+// way the server's renderer (src/markdown.rs) sends plain text: escaped. A
+// stand-in for the server, not a renderer.
+const MARKDOWN = ["millwright", "question", "admin", "sender"];
+const para = (t) => "<p>" + t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") + "</p>";
+
 // A stand-in for EventSource: a test makes it send events.
 function fakeStreams() {
   const all = [];
@@ -55,7 +63,13 @@ function fakeStreams() {
     close() {
       this.closed = true;
     }
+    // A line written in Markdown comes with the server's `html`
+    // (line.rs); a test that gives none gets its text as one escaped
+    // paragraph, as the server would send plain text.
     send(name, data) {
+      if (name === "line" && data.html === undefined && MARKDOWN.includes(data.line && data.line.kind)) {
+        data = Object.assign({}, data, { html: para(String(data.line.text || "")) });
+      }
       for (const fn of this.on[name] || []) fn({ data: JSON.stringify(data) });
     }
   }
@@ -171,6 +185,63 @@ function check(cond, what) {
   if (!cond) throw new Error(what);
 }
 
+// Counts, until stop(), what costs more as the log `log` grows: what makes
+// the browser lay the page out (reading or setting a size or a scroll
+// position, scrolling, focus, a computed style), the frames asked for, and
+// the walks of the log (a query, a list of its children, its text or
+// markup read) on the log, on a node in it or on one that holds it. A page
+// that does any of these once per line does work that grows with the
+// history, which a count shows on any machine. Call stop() in a finally:
+// the wrappers are on the prototypes the other tests use.
+function costSpy(log) {
+  const layout = new Map();
+  const walks = new Map();
+  const undo = [];
+  let frames = 0;
+  const contains = Node.prototype.contains;
+  const onLog = (node) => node instanceof Node && (contains.call(node, log) || contains.call(log, node));
+  const count = (map, name) => map.set(name, (map.get(name) || 0) + 1);
+  // `only` limits the count to a receiver it holds for, `getOnly` to reads.
+  const wrap = (map, proto, name, only, getOnly) => {
+    const d = Object.getOwnPropertyDescriptor(proto, name);
+    if (!d) return;
+    const w = Object.assign({}, d);
+    const hit = (self) => { if (!only || only(self)) count(map, name); };
+    if (d.get) w.get = function () { hit(this); return d.get.call(this); };
+    if (d.set && !getOnly) w.set = function (v) { hit(this); d.set.call(this, v); };
+    if (typeof d.value === "function") w.value = function (...a) { hit(this); return d.value.apply(this, a); };
+    Object.defineProperty(proto, name, w);
+    undo.push(() => Object.defineProperty(proto, name, d));
+  };
+  for (const name of ["scrollTop", "scrollLeft", "scrollHeight", "scrollWidth", "clientHeight", "clientWidth", "getBoundingClientRect", "getClientRects", "scrollIntoView", "scrollTo", "scrollBy", "scroll"]) {
+    wrap(layout, Element.prototype, name);
+  }
+  for (const name of ["offsetHeight", "offsetWidth", "offsetTop", "offsetLeft", "innerText", "outerText", "focus"]) wrap(layout, HTMLElement.prototype, name);
+  const win = (name) => (Object.prototype.hasOwnProperty.call(window, name) ? window : Window.prototype);
+  for (const name of ["getComputedStyle", "scrollTo", "scrollBy", "scroll"]) wrap(layout, win(name), name);
+  for (const proto of [Element.prototype, Document.prototype, DocumentFragment.prototype]) {
+    for (const name of ["querySelector", "querySelectorAll", "getElementsByTagName", "getElementsByClassName", "getElementsByTagNameNS", "children"]) {
+      if (Object.prototype.hasOwnProperty.call(proto, name)) wrap(walks, proto, name, onLog);
+    }
+  }
+  for (const name of ["getElementById", "getElementsByName", "evaluate", "createTreeWalker", "createNodeIterator"]) wrap(walks, Document.prototype, name, onLog);
+  wrap(walks, Node.prototype, "childNodes", onLog);
+  wrap(walks, Node.prototype, "textContent", onLog, true);
+  wrap(walks, Element.prototype, "innerHTML", onLog, true);
+  wrap(walks, Element.prototype, "outerHTML", onLog, true);
+  const raf = window.requestAnimationFrame;
+  window.requestAnimationFrame = (fn) => { frames += 1; return raf.call(window, fn); };
+  undo.push(() => { window.requestAnimationFrame = raf; });
+  const sum = (map) => [...map.values()].reduce((a, b) => a + b, 0);
+  return {
+    get layout() { return sum(layout); },
+    get walks() { return sum(walks); },
+    get frames() { return frames; },
+    what: () => JSON.stringify({ ...Object.fromEntries(layout), ...Object.fromEntries(walks) }),
+    stop: () => { while (undo.length) undo.pop()(); },
+  };
+}
+
 const tests = {
   async titles_are_text_not_html() {
     const p = await page();
@@ -198,18 +269,44 @@ const tests = {
     const url = p.stream().url;
     check(url.includes("tail=" + Chat.SHOWN_MAX), "the stream does not ask for a bounded tail: " + url);
     check(!/[?&]after=/.test(url), "the stream asks for the whole history: " + url);
-    // A server that sends more than asked must still not grow the page.
+    // A server that sends more than asked must still not grow the page, and
+    // a line costs the same however many came before it. Counted, not
+    // timed, so a slow runner cannot fail it: each line adds one node to
+    // the log, only the lines past the bound are taken out, and while the lines come
+    // the page lays itself out, walks the log and asks for frames a few
+    // times in all, not once per line. What is not counted here (work on
+    // the new line's own nodes, or in script alone) this does not prove.
+    // The send stops at the first count past its bound, so a page that
+    // fails fails at once with the count, not at the runner's time limit.
     const n = Chat.SHOWN_MAX + 500;
-    const t0 = performance.now();
-    for (let i = 1; i <= n; i++) {
-      p.stream().send("line", { seq: i, line: { kind: i % 2 ? "millwright" : "note", text: "line " + i, links: [], at: i } });
-    }
-    const took = performance.now() - t0;
-    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
     const log = p.root.querySelector(".stream");
+    check(log.children.length === 0, "the log does not start empty: " + log.children.length);
+    const LAYOUT = 10, WALKS = 10, FRAMES = 2;
+    const changes = new MutationObserver(() => {});
+    changes.observe(log, { childList: true });
+    const spy = costSpy(log);
+    let sent = 0;
+    try {
+      for (let i = 1; i <= n; i++) {
+        p.stream().send("line", { seq: i, line: { kind: i % 2 ? "millwright" : "note", text: "line " + i, links: [], at: i } });
+        sent = i;
+        if (spy.layout > LAYOUT || spy.walks > WALKS || spy.frames > FRAMES) break;
+      }
+    } finally {
+      spy.stop();
+    }
+    const records = changes.takeRecords();
+    changes.disconnect();
+    const added = records.reduce((sum, r) => sum + r.addedNodes.length, 0);
+    const removed = records.reduce((sum, r) => sum + r.removedNodes.length, 0);
+    check(spy.layout <= LAYOUT, sent + " lines laid the page out " + spy.layout + " times: " + spy.what());
+    check(spy.walks <= WALKS, sent + " lines walked the log " + spy.walks + " times: " + spy.what());
+    check(spy.frames <= FRAMES, sent + " lines asked for " + spy.frames + " frames");
+    check(added <= n, n + " lines added " + added + " nodes to the log");
+    check(removed <= n - Chat.SHOWN_MAX, n + " lines took " + removed + " nodes from the log, past the " + (n - Chat.SHOWN_MAX) + " over the bound");
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
     check(log.children.length <= Chat.SHOWN_MAX, "lines drawn: " + log.children.length);
     check(log.lastElementChild.textContent.includes("line " + n), "the last line is not shown");
-    check(took < 2000, n + " lines took " + Math.round(took) + " ms");
     check(log.scrollHeight - log.scrollTop - log.clientHeight < 40, "the log is not at its end");
   },
 
@@ -222,7 +319,9 @@ const tests = {
     check(logo.nextElementSibling.tagName === "SPAN", "the logo comes before the text");
   },
 
-  async replies_are_markdown() {
+  // The server renders the Markdown (src/markdown.rs, tested in
+  // tests/markdown.rs) and sends it as `html`; the page puts it in place.
+  async replies_show_the_markdown_the_server_rendered() {
     const p = await page();
     const text = [
       "## Plan",
@@ -242,9 +341,21 @@ const tests = {
       "```",
       "> [x](javascript:alert(1))",
     ].join("\n");
-    p.stream().send("line", { seq: 1, line: { kind: "millwright", text, links: [], at: 1 } });
-    p.stream().send("line", { seq: 2, line: { kind: "question", text: "Merge **#9**?", links: [], at: 2 } });
-    p.stream().send("line", { seq: 3, line: { kind: "admin", text: "**mine**\nnext line\n\n<img src=x onerror=boom>\n\n- [x](javascript:alert(1))", links: [], at: 3 } });
+    const a = 'target="_blank" rel="noopener noreferrer"';
+    const html =
+      "<h3>Plan</h3><p>Two things, <strong>both</strong> small, and <em>one</em> is <code>cargo test</code>:</p>" +
+      '<ol><li>Merge <a href="https://github.com/acme/acme-web/pull/9" ' + a + ">#9</a></li>" +
+      '<li>Then:<ul><li>read snake_case_names</li><li>see <a href="https://example.org/a" ' + a + ">https://example.org/a</a>.</li></ul></li></ol>" +
+      '<div class="table"><table><thead><tr><th>issue</th><th>state</th></tr></thead><tbody><tr><td>#9</td><td><del>open</del></td></tr></tbody></table></div>' +
+      "<pre><code>**not bold**</code></pre><blockquote><p>[x](javascript:alert(1))</p></blockquote>";
+    p.stream().send("line", { seq: 1, line: { kind: "millwright", text, links: [], at: 1 }, html });
+    p.stream().send("line", { seq: 2, line: { kind: "question", text: "Merge **#9**?", links: [], at: 2 }, html: "<p>Merge <strong>#9</strong>?</p>" });
+    p.stream().send("line", {
+      seq: 3,
+      line: { kind: "admin", text: "**mine**\nnext line\n\n<img src=x onerror=boom>\n\n- [x](javascript:alert(1))", links: [], at: 3 },
+      html: "<p><strong>mine</strong><br>next line</p><p>&lt;img src=x onerror=boom&gt;</p><ul><li>[x](javascript:alert(1))</li></ul>",
+    });
+    p.stream().send("line", { seq: 4, line: { kind: "millwright", text: "**raw**", links: [], at: 4 }, html: "<p>as sent</p>" });
     await settle();
     const [mw, ask, admin] = p.root.querySelectorAll(".stream .msg .body");
     check(mw.querySelector("h3").textContent === "Plan", "no heading: " + mw.innerHTML);
@@ -265,12 +376,18 @@ const tests = {
     check(admin.querySelector("strong").textContent === "mine", "a person's message is not Markdown");
     check(admin.querySelector("p br"), "a line break was lost: " + admin.innerHTML);
     check(!admin.querySelector("img, a") && admin.textContent.includes("<img src=x onerror=boom>"), "pasted HTML ran: " + admin.innerHTML);
+    const raw = p.root.querySelectorAll(".stream .msg .body")[3];
+    check(raw.textContent === "as sent" && !raw.querySelector("strong"), "the page rendered the text itself: " + raw.innerHTML);
   },
 
   async a_senders_message_is_named_and_apart_from_the_administrators() {
     const p = await page();
     p.stream().send("line", { seq: 1, line: { kind: "admin", text: "mine", links: [], at: 1 } });
-    p.stream().send("line", { seq: 2, line: { kind: "sender", from: "work-session", text: "hold **#12**\n\n<img src=x onerror=boom>", links: [], at: 2 } });
+    p.stream().send("line", {
+      seq: 2,
+      line: { kind: "sender", from: "work-session", text: "hold **#12**\n\n<img src=x onerror=boom>", links: [], at: 2 },
+      html: "<p>hold <strong>#12</strong></p><p>&lt;img src=x onerror=boom&gt;</p>",
+    });
     await settle();
     const node = p.root.querySelector(".stream .msg.sender");
     check(node, "no sender line");

@@ -61,7 +61,7 @@ pub struct RealClock;
 
 impl Clock for RealClock {
     fn now(&mut self) -> u64 {
-        github_app::now()
+        u64::try_from(web_kit::now()).unwrap_or(0)
     }
 
     fn sleep(&mut self, d: Duration) {
@@ -159,14 +159,6 @@ pub fn form_url(owner: &str, is_org: bool) -> String {
     }
 }
 
-fn escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
 fn not_a_link(p: &Path) -> Result<(), String> {
     match std::fs::symlink_metadata(p) {
         Ok(m) if m.file_type().is_symlink() => Err(format!(
@@ -224,9 +216,9 @@ pub fn page(manifest: &str, action: &str, state: &str) -> String {
          <input type=\"hidden\" name=\"manifest\" value=\"{}\">\n\
          <p>Sending the app's manifest to GitHub. <button type=\"submit\">Go on to GitHub</button></p>\n\
          </form>\n</body></html>\n",
-        escape(action),
-        escape(state),
-        escape(manifest)
+        web_kit::escape(action),
+        web_kit::escape(state),
+        web_kit::escape(manifest)
     )
 }
 

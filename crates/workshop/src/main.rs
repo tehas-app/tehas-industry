@@ -486,7 +486,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         );
     }
     if let Some(pem) = &pem
-        && let Err(e) = github_app::jwt(app_id, pem, github_app::now())
+        && let Err(e) = github_app::jwt(app_id, pem, u64::try_from(web_kit::now()).unwrap_or(0))
     {
         problems.push(format!("{key_file}: {e}"));
     }
@@ -828,7 +828,8 @@ async fn serve(s: Serve) -> ExitCode {
     app.sign_in_with(Arc::new(
         auth::Auth::new(r.oauth, Arc::clone(&gh))
             .with_factories(sites)
-            .with_host_label(r.workshop.host_label.clone()),
+            .with_host_label(r.workshop.host_label.clone())
+            .with_terminals(r.workshop.terminal_chat),
     ));
     app.senders_with(r.senders);
     if let Some(w) = r.wizard {
@@ -854,6 +855,17 @@ async fn serve(s: Serve) -> ExitCode {
             .collect(),
     }));
     if let Some(relay) = &s.relay {
+        // An image attached in a ticket chat goes to the vision model when
+        // one is set, and to OCR after it (#970).
+        let vision = r.workshop.vision_model.as_deref().map(|m| {
+            let gw = workshop::assistant::through_relay(relay, &r.workshop.pool, m)
+                .timeout(workshop::attach::VISION_WAIT);
+            Box::new(workshop::attach::Vision(gw)) as Box<dyn workshop::attach::See>
+        });
+        app.keep_images(workshop::attach::Images {
+            vision,
+            ocr: Box::new(workshop::attach::Ocr::default()),
+        });
         let ask = workshop::assistant::through_relay(relay, &r.workshop.pool, &r.workshop.model);
         app.keep_assistant(
             Arc::new(ask),

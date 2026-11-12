@@ -5,22 +5,30 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>#{{issue}} · {{factory}}</title>
 <link rel="icon" type="image/svg+xml" href="{{assets}}/favicon.svg">
-<link rel="stylesheet" href="{{assets}}/theme.css">
-<link rel="stylesheet" href="{{assets}}/chat.css">
-<link rel="stylesheet" href="{{assets}}/ticket.css">
-</head>
+<link rel="stylesheet" href="{{assets}}{{ crate::assets::THEME_BEESKNEES26_CSS }}">
+<link rel="stylesheet" href="{{assets}}{{ crate::assets::BUSINESS_CSS }}">
+<link rel="stylesheet" href="{{assets}}{{ crate::assets::THEME_INDUSTRY_CSS }}">
+<link rel="stylesheet" href="{{assets}}{{ crate::assets::CHAT_CSS }}">
+<link rel="stylesheet" href="{{assets}}{{ crate::assets::TICKET_CSS }}">
+<script type="importmap">{{ crate::pages::import_map(assets)|safe }}</script>
+{% for path in crate::assets::TICKET_JS_IMPORTS %}<link rel="modulepreload" href="{{assets}}{{ path }}">
+{% endfor %}</head>
 <body>
 {% if frame.is_none() %}<header class="topbar">
   <a class="mark" href="/"><img src="{{assets}}/favicon.svg" alt="" width="26" height="26"> tehas industry <small>{{factory}}</small></a>
   <nav class="links tk-links">{% if let Some(login) = login %}<span class="who">{{ login }}</span>{% endif %}<form class="signout" method="post" action="{{signout}}"><button type="submit">Sign out</button></form></nav>
 </header>
-{% endif %}<main id="ticket" class="tk" data-factory="{{factory}}" data-issue="{{issue}}" data-login="{{ login.unwrap_or_default() }}" data-api="{{api}}" data-tickets="{{tickets}}"{% if let Some(parent) = frame %} data-frame="1" data-parent="{{ parent }}"{% endif %}>
+{% endif %}<main id="ticket" class="tk" data-factory="{{factory}}" data-issue="{{issue}}" data-login="{{ login.unwrap_or_default() }}" data-api="{{api}}" aria-busy="true"{% if let Some(parent) = frame %} data-frame="1" data-parent="{{ parent }}"{% endif %}>
   <noscript><p class="noscript">The ticket page needs JavaScript.</p></noscript>
+  <div class="tk-head" data-part="head" data-partial><h1>#{{issue}}</h1></div>
+  <section class="tk-progress tk-pending" data-part="progress" data-partial aria-label="Where the ticket is in the factory" aria-busy="true"></section>
+  <div class="tk-switch" role="tablist"><button type="button" role="tab" data-show="chat" aria-selected="true">Chat</button><button type="button" role="tab" data-show="logbook" aria-selected="false">Logbook</button></div>
+  <div class="tk-grid" data-show="chat">
+    <section class="tk-pane tk-chat tk-pending" data-part="chat" data-partial aria-label="Your chat"><div class="tk-ph"><h2>Your chat about #{{issue}}</h2></div></section>
+    <section class="tk-pane tk-logbook tk-pending" data-part="logbook" data-partial aria-label="Logbook"><div class="tk-ph"><h2>Logbook</h2></div></section>
+  </div>
 </main>
 {% if frame.is_none() %}<footer class="foot slim">tehas industry v{{ crate::pages::VERSION }}</footer>
-{% endif %}<script src="{{assets}}/kit.js"></script>
-<script src="{{assets}}/markdown.js"></script>
-<script src="{{assets}}/stream.js"></script>
-<script src="{{assets}}/ticket.js"></script>
+{% endif %}<script type="module" src="{{assets}}{{ crate::assets::TICKET_JS }}"></script>
 </body>
 </html>

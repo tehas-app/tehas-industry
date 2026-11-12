@@ -12,6 +12,7 @@ use queue::{Epic, Item, Order, Pin, State, Unnamed, View};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
+use workshop::assets::{KIT_JS, MILESTONES_JS};
 use workshop::line::{Kind, Line};
 use workshop::pacer::Input;
 use workshop::store::Store;
@@ -820,7 +821,7 @@ fn usage() -> wire::usage::Answer {
 }
 
 fn seconds_now() -> i64 {
-    i64::try_from(github_app::now()).unwrap()
+    web_kit::now()
 }
 
 /// The fixture's view, with #31 running and #32 being planned.
@@ -1245,7 +1246,7 @@ async fn the_frame_page_posts_only_to_the_wizard_origin() {
     );
     assert!(page.contains("window.close()"), "{page}");
     assert!(!page.contains("gho_secret"));
-    assert!(auth.frame_take(&code, VERIFIER, now_secs()).is_some());
+    assert!(auth.frame_take(&code, VERIFIER, web_kit::now()).is_some());
 
     // Any other origin is refused before anything else.
     for other in [
@@ -1321,13 +1322,6 @@ async fn the_frame_page_is_only_on_the_landing_site() {
     let path = frame_path(WIZARD, &challenge(VERIFIER));
     let resp = s.send("GET", &path, CHAT, None, None).await;
     assert_ne!(resp.status(), 200);
-}
-
-fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64
 }
 
 /// A frame session for janit, the way the wizard gets one.
@@ -1467,7 +1461,10 @@ async fn without_a_wizard_there_is_no_frame_page_and_no_wizard_route() {
     ));
     s.app.sign_in_with(Arc::clone(&auth));
     let id = auth
-        .session_for(Person::new("janit".into(), "gho_secret".into()), now_secs())
+        .session_for(
+            Person::new("janit".into(), "gho_secret".into()),
+            web_kit::now(),
+        )
         .unwrap();
     let cookie = format!("industry_session={id}");
     let path = frame_path(WIZARD, &challenge(VERIFIER));
@@ -1584,12 +1581,19 @@ async fn the_milestones_view_is_served_for_a_managed_factory() {
         .industry("GET", "/factory/acme-web/milestones", None)
         .await;
     assert_eq!(status, 200);
-    assert!(page.contains("/milestones.js"), "{page}");
-    let kit = page.find("src=\"/kit.js\"").expect("the shared helpers");
-    assert!(kit < page.find("src=\"/milestones.js\"").unwrap(), "{page}");
+    assert!(page.contains(MILESTONES_JS), "{page}");
+    let kit = page
+        .find(&format!("<link rel=\"modulepreload\" href=\"{KIT_JS}\">"))
+        .expect("the shared helpers");
+    assert!(
+        kit < page
+            .find(&format!("<script type=\"module\" src=\"{MILESTONES_JS}\">"))
+            .unwrap(),
+        "{page}"
+    );
     // Without a sign-in it knows no factory site, so issues link to GitHub.
     assert!(page.contains("data-origin=\"\""), "{page}");
-    for script in ["/milestones.js", "/kit.js"] {
+    for script in [MILESTONES_JS, KIT_JS] {
         let (status, _) = s.industry("GET", script, None).await;
         assert_eq!(status, 200, "{script}");
     }
@@ -2244,14 +2248,14 @@ async fn framed_slow(wizard_on: bool, issue: Duration, rest: Duration) -> Framed
     let mate = auth
         .session_for(
             Person::new("teammate".into(), MATE_TOKEN.into()),
-            now_secs(),
+            web_kit::now(),
         )
         .unwrap();
-    let id = auth.session_for(janit(), now_secs()).unwrap();
+    let id = auth.session_for(janit(), web_kit::now()).unwrap();
     let code = auth
-        .frame_code(&janit(), &challenge(VERIFIER), now_secs())
+        .frame_code(&janit(), &challenge(VERIFIER), web_kit::now())
         .unwrap();
-    let session = auth.frame_take(&code, VERIFIER, now_secs()).unwrap();
+    let session = auth.frame_take(&code, VERIFIER, web_kit::now()).unwrap();
     Framed {
         s,
         cookie: format!("industry_session={id}"),
@@ -2492,7 +2496,14 @@ async fn the_framed_ticket_page_refuses_a_cookie_alone() {
         body: resp.into_body(),
         buf: String::new(),
     };
-    assert_eq!(stream.next_named("ticket").await["issue"], 398);
+    assert!(
+        stream
+            .next_named("chat")
+            .await
+            .as_str()
+            .unwrap()
+            .contains("Your chat about #398")
+    );
     // Outside the frame form the header is nothing and the cookie is all.
     let (status, _) = f.ask("GET", &api, &f.header(), None).await;
     assert_eq!(status, 401);
@@ -2510,7 +2521,7 @@ impl workshop::watch::Floor for SlowFloor {
         let slow = self.0;
         Box::pin(async move {
             tokio::time::sleep(slow).await;
-            let at = chrono::DateTime::from_timestamp(now_secs(), 0)
+            let at = chrono::DateTime::from_timestamp(web_kit::now(), 0)
                 .unwrap()
                 .to_rfc3339();
             factory_api::Status::parse(
@@ -2613,13 +2624,28 @@ async fn a_queue_change_reads_nothing_with_the_persons_token() {
         body: resp.into_body(),
         buf: String::new(),
     };
-    let v = stream.next_named("ticket").await;
-    assert_eq!(v["walk"]["may_withdraw"], true, "{v}");
+    let chat = stream.next_named("chat").await;
+    let chat = chat.as_str().unwrap();
+    assert!(chat.contains("data-open=\"withdraw\""), "{chat}");
+    // Each queue change builds the view again. Nothing in it changed, so
+    // nothing is sent; a message after them comes as the next view, once the
+    // stream has built it for each change before.
     for i in 0..3 {
         f.s.app.paused(FACTORY, format!("pause {i}"));
-        let v = stream.next_named("ticket").await;
-        assert_eq!(v["walk"]["may_withdraw"], true, "{v}");
     }
+    let (status, got) = f
+        .ask(
+            "POST",
+            &format!("/api/{FACTORY}/ticket/398/say?frame=1"),
+            &f.header(),
+            Some(json!({"text": "after the pauses"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{got}");
+    let chat = stream.next_named("chat").await;
+    let chat = chat.as_str().unwrap();
+    assert!(chat.contains("after the pauses"), "{chat}");
+    assert!(chat.contains("data-open=\"withdraw\""), "{chat}");
     // What the person may do with the repository is read once and kept; the
     // issue is never read with their token for the page.
     let calls = f.rest.lock().unwrap().clone();
@@ -2885,7 +2911,15 @@ async fn a_landing_sign_out_ends_the_framed_stream() {
         body: resp.into_body(),
         buf: String::new(),
     };
-    assert_eq!(stream.next_named("ticket").await["issue"], 398);
+    // The logbook is the last part of a view.
+    assert!(
+        stream
+            .next_named("logbook")
+            .await
+            .as_str()
+            .unwrap()
+            .contains("data-part=\"logbook\"")
+    );
     let (status, _, _) = raw(
         &f.s,
         "POST",

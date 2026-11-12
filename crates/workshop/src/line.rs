@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::markdown::{Refs, render};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -50,4 +52,19 @@ pub fn fold(events: &[String], at: i64) -> Option<Line> {
         at,
         from: None,
     })
+}
+
+/// Line `seq` as the chat page takes it. What millwright, the
+/// administrator or a sender wrote is Markdown, so it comes as `html` too,
+/// from the one Markdown renderer; the page shows that and never renders
+/// the text itself.
+pub fn shown(seq: i64, line: &Line) -> serde_json::Value {
+    let mut v = serde_json::json!({ "seq": seq, "line": line });
+    if matches!(
+        line.kind,
+        Kind::Millwright | Kind::Question | Kind::Admin | Kind::Sender
+    ) {
+        v["html"] = render(&line.text, Refs::Plain).into();
+    }
+    v
 }
