@@ -28,6 +28,10 @@ ceiling = 1
 #   { url = "https://models.example.org/v1", token_env = "INDUSTRY_MODEL_TOKEN_MAIN" },
 #   { url = "https://backup.models.example.org/v1", token_env = "INDUSTRY_MODEL_TOKEN_BACKUP" },
 # ]
+#
+# A server may take only some models: `models = ["coder"]`. A call for a
+# model goes only to the servers that take it, in this order. A server
+# without `models` takes every model.
 servers = []
 
 # A size is a machine's limits.cpu and limits.memory. `industry factory

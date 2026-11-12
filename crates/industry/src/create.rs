@@ -1352,11 +1352,15 @@ pub fn upgrade_files(
     app_id: u64,
     old: &OldTehas,
     tokens: &str,
+    models: &[(String, String)],
 ) -> Result<UpgradeFiles, String> {
     let repo_env = f.dir.join("instance.env");
     let text =
         std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
-    let sized = instance_env(&with_app_id(&text, app_id, old), size.concurrency);
+    let sized = instance_env(
+        &settings::with_lines(&with_app_id(&text, app_id, old), models),
+        size.concurrency,
+    );
     let work = Scratch::new(&f.name).map_err(|e| format!("a scratch directory: {e}"))?;
     let env_file = work.0.join("instance.env");
     std::fs::write(&env_file, &sized).map_err(|e| format!("{}: {e}", env_file.display()))?;
@@ -2482,8 +2486,12 @@ pub fn install<R: Runner>(
         None => None,
     };
     let repo_env = f.dir.join("instance.env");
-    let env_text =
-        std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
+    // The repository's copy with the lines [models] adds: what the factory
+    // reads, and what tehas setup is given its model from.
+    let env_text = settings::with_lines(
+        &std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?,
+        &settings.model_lines(f)?,
+    );
     let all_tokens = tokens(secrets, repo, name)?;
     // What is no longer used is said first, once; what is refused stops the
     // command before it touches a machine or GitHub.

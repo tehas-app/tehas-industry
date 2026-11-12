@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::milestone::Version;
+
 /// Where an issue stands, as the factory reports it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum State {
@@ -73,10 +75,14 @@ pub struct Order {
 }
 
 /// The factory's open work, by issue number.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct View {
     pub epics: BTreeMap<u64, Epic>,
     pub loose: BTreeMap<u64, Item>,
+    /// The version of the open industry milestone each issue is in, epics
+    /// included. An issue in none is not here.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub releases: BTreeMap<u64, Version>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +112,36 @@ impl View {
             .map(|p| p.issue)
     }
 
+    /// Where an epic stands in release order: its own milestone, else the
+    /// earliest of its parts'. None: in no milestone.
+    fn epic_release(&self, epic: u64) -> Option<Version> {
+        self.releases.get(&epic).copied().or_else(|| {
+            self.epics
+                .get(&epic)?
+                .parts
+                .iter()
+                .filter_map(|p| self.releases.get(&p.issue).copied())
+                .min()
+        })
+    }
+
+    /// `order` with its epics and loose issues in release order: the
+    /// earliest milestone's first, the work in none last. Within one
+    /// milestone the order is kept, and the Priority pins are left as they
+    /// are (spec `docs/specs/2026-11-12-release-target.md`).
+    pub fn by_release(&self, order: &Order) -> Order {
+        let rank = |v: Option<Version>| (v.is_none(), v);
+        let mut epics = order.epics.clone();
+        epics.sort_by_key(|&e| rank(self.epic_release(e)));
+        let mut loose = order.loose.clone();
+        loose.sort_by_key(|n| rank(self.releases.get(n).copied()));
+        Order {
+            priority: order.priority.clone(),
+            epics,
+            loose,
+        }
+    }
+
     fn loose_can_start(&self, issue: u64) -> bool {
         self.loose
             .get(&issue)
@@ -114,9 +150,10 @@ impl View {
 }
 
 /// The first `lanes - running` issues of the ranking, in the order they
-/// should start, with no overlap held: where a ticket stands in line, and
-/// the issues to carry `tehas:next` on a factory without `start-order`. An
-/// id in the order but missing from the view is skipped.
+/// should start: the Priority pins, then the rest in release order
+/// ([`View::by_release`]), with no overlap held. Where a ticket stands in
+/// line, and the issues to carry `tehas:next` on a factory without
+/// `start-order`. An id in the order but missing from the view is skipped.
 pub fn pick(order: &Order, view: &View, lanes: u32, running: u32) -> Vec<u64> {
     rank(order, view, lanes, &BTreeMap::new()).first(lanes, running)
 }
@@ -206,6 +243,7 @@ pub fn rank(order: &Order, view: &View, lanes: u32, paths: &BTreeMap<u64, Vec<St
 
 /// Every issue the rule would start, in order, repeats included.
 fn candidates(order: &Order, view: &View, lanes: u32) -> Vec<u64> {
+    let order = &view.by_release(order);
     let mut candidates = Vec::new();
     let mut epic_pinned = false;
 

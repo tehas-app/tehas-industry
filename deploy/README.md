@@ -618,7 +618,49 @@ are dropped in the next release.
 Every factory's `instance.env` sets what tehas requires of an instance:
 `TEHAS_REPO`, `TEHAS_CONTROL_ISSUE`, `TEHAS_ALLOWED_LABELERS`,
 `PI_ENSEMBLE_SUBAGENT_PROVIDER` and `PI_ENSEMBLE_SUBAGENT_MODEL`. The settings
-refuse one that does not.
+refuse one that does not, unless `[models]` gives the model.
+
+#### A model for each role
+
+pi-rukas runs each role on the subagent model unless the role has its own.
+`[models]` in `industry.toml` sets them for every factory on industry's
+models, and `[models]` in a factory's `factory.toml` wins key by key:
+
+```toml
+# industry.toml
+[models]
+default = "qwen3.8-flash-next"   # PI_ENSEMBLE_SUBAGENT_MODEL
+developer = "coder"              # PI_ENSEMBLE_MODEL_DEVELOPER
+
+# factories/acme-web/factory.toml
+[models]
+code_review_specialist = "arex-2"
+```
+
+The keys are `default`, `developer`, `ops`, `explore`,
+`adversarial_developer` and `code_review_specialist`. Each value is a model of
+`models.json` that one provider offers; industry writes the model and that
+provider into the `instance.env` it pushes. A factory's own `instance.env`
+must not set a variable that `[models]` sets. A factory with a `models.json`
+of its own takes only the keys of its own `factory.toml`, found in its file.
+
+When the roles' models are on different endpoints, say which models each
+server takes:
+
+```toml
+[pool.main]
+servers = [
+  { url = "https://big.example/v1", token_env = "INDUSTRY_MODEL_TOKEN_BIG", models = ["coder"] },
+  { url = "https://fleet.example/v1", token_env = "INDUSTRY_MODEL_TOKEN_FLEET" },
+]
+```
+
+The gateway sends a call only to the servers that take its model, in order,
+and answers `GET models` with what each server takes. The settings refuse a
+model that a factory, millwright, the workshop, the wizard, the concierge or
+the engineer runs on when no server of its pool takes it. A change reaches a
+factory with `sudo industry factory create <project>` and the gateway with
+`sudo systemctl restart industry-gateway`.
 
 A product whose gates need a tool the sandbox image lacks puts it in
 `factories/<project>/sandbox.Dockerfile`, which tehas builds on top of its
@@ -1212,10 +1254,24 @@ A factory whose tickets industry manages (`[workshop] tickets = "managed"`) gets
 a Milestones view at `<url>/factory/<name>/milestones`, linked from its token
 page (spec `docs/specs/2026-11-05-ticket-state.md`, "Milestones"). The workshop keeps
 a current and a next milestone, named from the project's latest `vX.Y.Z` tag,
-and puts closed bugs and chores in the current one. A person pulls epics in,
-makes the next one a major, and presses for a release, which opens a
-version-bump pull request as them. Once a person merges it, the workshop tags the
-merge commit as the App.
+and puts closed bugs and chores in the current one. A person plans later
+milestones for work wanted after the next release, pulls epics into any open
+milestone or moves them between milestones, makes the next one a major (the later
+ones move with it), and presses for a release, which opens a version-bump pull
+request as them. Once a person merges it, the workshop tags the merge commit as
+the App.
+
+The factory works toward the releases in order (spec
+`docs/specs/2026-11-12-release-target.md`): after the Priority pins, the queue
+takes the work in the earliest open milestone first, then each later one, then
+the work in none. Within a milestone the queue's own order holds. Other work fills
+any lane release work leaves free. Only the workshop's own milestone titles count,
+so a project's own milestones change nothing.
+
+With a sign-in, the factory's dashboard gets a "Releases" menu item through
+the host bridge. It opens `<url>/factory/<name>/releases` in the dashboard's
+dock: a read-only view of the releases, served without a sign-in and framed by
+that dashboard alone, with a link to the full view.
 
 The release buttons need a `[release]` in the factory's `factory.toml`: the
 files that carry the version, and the one line in each that holds it.

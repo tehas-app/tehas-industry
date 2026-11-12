@@ -19,7 +19,9 @@ use workshop::auth::{Auth, Oauth};
 use workshop::github::Gh;
 use workshop::pacer::Input;
 use workshop::store::Store;
-use workshop::web::{App, Sink, TICKET_LINK, WIZARD_ITEM, WIZARD_LABEL, bridge_answer};
+use workshop::web::{
+    App, RELEASES_ITEM, RELEASES_LABEL, Sink, TICKET_LINK, WIZARD_ITEM, WIZARD_LABEL, bridge_answer,
+};
 
 const FULL: &str = include_str!("../../../vendor/tehas/api/host-bridge.full.json");
 const BARE: &str = include_str!("../../../vendor/tehas/api/host-bridge.bare.json");
@@ -274,13 +276,14 @@ fn the_answer_has_the_samples_fields_and_passes_every_rule() {
     let now = seconds();
     let full: Value = serde_json::from_str(FULL).unwrap();
     let page = "http://wizard.example/f/acme-web";
-    for (tickets, wizard) in [
-        (true, Some(page)),
-        (true, None),
-        (false, Some(page)),
-        (false, None),
+    let releases = "http://industry.example/factory/acme-web/releases";
+    for (tickets, wizard, rel) in [
+        (true, Some(page), Some(releases)),
+        (true, None, None),
+        (false, Some(page), None),
+        (false, None, Some(releases)),
     ] {
-        let v = bridge_answer(tickets, false, wizard, None, now);
+        let v = bridge_answer(tickets, false, wizard, rel, None, now);
         // Every field is one the contract names, as the full sample has it.
         for k in v.as_object().unwrap().keys() {
             assert!(full.get(k).is_some(), "{k} is not the contract's");
@@ -290,17 +293,21 @@ fn the_answer_has_the_samples_fields_and_passes_every_rule() {
         assert_eq!(b.host, "industry");
         assert_eq!(b.ticket_link.is_some(), tickets, "{v}");
         assert!(b.notices.is_none() && b.ticket_notes.is_none(), "{v}");
-        match (&b.menu, wizard) {
-            (None, None) => {}
-            (Some(m), Some(url)) => {
-                assert_eq!(m.len(), 1);
-                assert_eq!(
-                    (m[0].id.as_str(), m[0].label.as_str(), m[0].url.as_str()),
-                    (WIZARD_ITEM, WIZARD_LABEL, url)
-                );
-            }
-            other => panic!("menu {other:?} for {v}"),
-        }
+        let want: Vec<(&str, &str, &str)> = [
+            (WIZARD_ITEM, WIZARD_LABEL, wizard),
+            (RELEASES_ITEM, RELEASES_LABEL, rel),
+        ]
+        .into_iter()
+        .filter_map(|(id, label, url)| Some((id, label, url?)))
+        .collect();
+        let got: Vec<(&str, &str, &str)> = b
+            .menu
+            .iter()
+            .flatten()
+            .map(|m| (m.id.as_str(), m.label.as_str(), m.url.as_str()))
+            .collect();
+        assert_eq!(got, want, "{v}");
+        assert_eq!(b.menu.is_none(), want.is_empty(), "no empty menu: {v}");
         assert_eq!(
             chrono::DateTime::parse_from_rfc3339(&b.time)
                 .unwrap()
@@ -309,7 +316,8 @@ fn the_answer_has_the_samples_fields_and_passes_every_rule() {
         );
     }
     assert_eq!(TICKET_LINK, "/host/ticket/{n}");
-    let with: Bridge = serde_json::from_value(bridge_answer(true, false, None, None, now)).unwrap();
+    let with: Bridge =
+        serde_json::from_value(bridge_answer(true, false, None, None, None, now)).unwrap();
     assert_eq!(with.ticket_link.as_deref(), Some(TICKET_LINK));
 }
 

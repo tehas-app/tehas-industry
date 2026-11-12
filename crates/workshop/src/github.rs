@@ -41,7 +41,7 @@ const ISSUES_QUERY: &str = "query($owner: String!, $name: String!, $after: Strin
     issues(first: 50, after: $after, states: OPEN, orderBy: {field: CREATED_AT, direction: ASC}) {
       pageInfo { hasNextPage endCursor }
       nodes { __typename number title state url body createdAt author { login }
-        milestone { number }
+        milestone { number title state }
         labels(first: 50) { nodes { name } }
         subIssues(first: 50) { nodes { number } }
         comments(last: 100) { nodes { createdAt url author { login } editor { login } body } }
@@ -344,7 +344,26 @@ pub fn view(issues: &[Value], reserved: &BTreeSet<u64>, markers: &BTreeSet<Strin
         .filter(|n| !epic_numbers.contains(n) && !placed.contains(n))
         .map(|&n| (n, item(n)))
         .collect();
-    View { epics, loose }
+    let releases = by_number
+        .iter()
+        .filter_map(|(&n, i)| Some((n, release(i)?)))
+        .collect();
+    View {
+        epics,
+        loose,
+        releases,
+    }
+}
+
+/// The version of the open industry milestone an issue is in. Any other
+/// milestone, and a closed one, counts as none, so a project's own
+/// milestones never move its queue.
+fn release(issue: &Value) -> Option<queue::milestone::Version> {
+    let m = &issue["milestone"];
+    if m["state"].as_str() != Some("OPEN") {
+        return None;
+    }
+    queue::milestone::parse_title(m["title"].as_str()?).map(|(v, _)| v)
 }
 
 /// A GitHub time of a node's `createdAt`, in seconds since the epoch.
@@ -1175,9 +1194,14 @@ impl crate::milestones::Forge for Gh {
             .collect())
     }
 
-    async fn make_milestone(&self, repo: &str, title: &str) -> Result<u64, String> {
+    async fn make_milestone(
+        &self,
+        who: crate::milestones::As<'_>,
+        repo: &str,
+        title: &str,
+    ) -> Result<u64, String> {
         split_repo(repo)?;
-        let token = self.act_token(repo).await?;
+        let token = self.as_token(repo, who).await?;
         let body = self
             .client
             .call(
