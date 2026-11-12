@@ -215,6 +215,11 @@ impl Lines {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Kept {
     pub factories: BTreeMap<String, Factory>,
+    /// The history reads are off because industry.toml has no `[archive]`:
+    /// the gate's `factory history <p>` refuses without one, so the workshop
+    /// never asks, and the panel says history is not set up rather than that
+    /// a read failed.
+    pub history_off: bool,
 }
 
 /// What the page keeps of one factory, and when each read was made. `None`

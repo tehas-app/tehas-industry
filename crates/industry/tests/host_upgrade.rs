@@ -424,7 +424,10 @@ fn an_upgrade_says_once_what_is_no_longer_used() {
     })
     .unwrap();
     for name in ["INDUSTRY_WORKSHOP_APP_KEY", "INDUSTRY_GITHUB_APP_ID"] {
-        let line = format!("{name} is no longer used: industry acts as the app in [github]");
+        let line = format!(
+            "{name} is no longer used: industry acts as the app in [github]; \
+             remove it with industry secrets unset {name}"
+        );
         assert_eq!(said.iter().filter(|l| **l == line).count(), 1, "{said:#?}");
     }
 }

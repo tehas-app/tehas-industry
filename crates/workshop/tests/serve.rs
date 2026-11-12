@@ -174,7 +174,15 @@ impl Setup {
                 log = self.d.path().join("log").display(),
             ),
         );
-        write_exe(&bin.join("ssh"), "#!/bin/sh\necho '{\"pools\":[]}'\n");
+        // Each request the gate is asked is logged, one line a request, so a
+        // test can see which reads the workshop made.
+        write_exe(
+            &bin.join("ssh"),
+            &format!(
+                "#!/bin/sh\necho \"$*\" >>'{log}/gate'\necho '{{\"pools\":[]}}'\n",
+                log = self.d.path().join("log").display(),
+            ),
+        );
     }
 
     fn command(&self, secrets: &Path, github: &str) -> tokio::process::Command {
@@ -1168,4 +1176,74 @@ async fn without_github_or_the_old_app_id_is_78_before_pi_starts() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("has no [github]"), "{err}");
     assert!(!s.d.path().join("log/starts").exists(), "pi was started");
+}
+
+/// Runs serve until a line of stderr holds `until`, and returns what serve
+/// printed to stderr up to then. The first achievements pass of acme-web logs
+/// its closed-issue read once both reads of the pass are done, and then its
+/// history read when that failed.
+async fn first_achievements_pass(s: &Setup, until: &str) -> String {
+    use tokio::io::AsyncBufReadExt;
+    let gh = fake_github::start(fake_github::Script::default());
+    s.fakes();
+    let mut child = s.command(&s.secrets(), &gh.url).spawn().unwrap();
+    let mut lines = tokio::io::BufReader::new(child.stderr.take().unwrap()).lines();
+    let mut said = String::new();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while let Some(line) = lines.next_line().await.unwrap() {
+            said.push_str(&line);
+            said.push('\n');
+            if line.contains(until) {
+                return;
+            }
+        }
+        panic!("serve ended before the achievements pass: {said}");
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no achievements pass: {said}"));
+    said
+}
+
+/// The requests the fake gate was asked, one a line.
+fn gate_asked(s: &Setup) -> String {
+    std::fs::read_to_string(s.d.path().join("log/gate")).unwrap_or_default()
+}
+
+#[tokio::test]
+async fn without_an_archive_the_history_is_never_asked_for_and_said_once() {
+    let s = setup("http://127.0.0.1:9/mcp");
+    // The fake GitHub has no closed issues to give, so that read fails and
+    // says so, after the gate was asked whatever the pass asks it.
+    let said = first_achievements_pass(&s, "acme-web: closed issues").await;
+    let off = "achievements history is off: industry.toml has no [archive]";
+    assert_eq!(said.matches(off).count(), 1, "{said}");
+    assert!(!said.contains("acme-web: history:"), "{said}");
+    let asked = gate_asked(&s);
+    assert!(
+        !asked
+            .lines()
+            .any(|l| l.ends_with("factory history acme-web")),
+        "{asked}"
+    );
+}
+
+#[tokio::test]
+async fn with_an_archive_the_history_is_asked_for() {
+    let s = setup("http://127.0.0.1:9/mcp");
+    let archive = s.d.path().join("archive");
+    std::fs::create_dir_all(&archive).unwrap();
+    append(
+        &s.repo.join("industry.toml"),
+        &format!("\n[archive]\ndir = \"{}\"\n", archive.display()),
+    );
+    // The fake gate answers with something that is not a history.
+    let said = first_achievements_pass(&s, "acme-web: history:").await;
+    assert!(!said.contains("achievements history is off"), "{said}");
+    let asked = gate_asked(&s);
+    assert!(
+        asked
+            .lines()
+            .any(|l| l.ends_with("factory history acme-web")),
+        "{asked}"
+    );
 }

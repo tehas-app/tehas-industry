@@ -72,14 +72,14 @@ impl Setup {
 async fn a_closed_issue_read_that_fails_keeps_the_issues_of_the_pass_before() {
     let s = setup_with(fake_mcp::Script::default(), Some(closed_pages_this_week()));
     let gate = gate_running(r#"echo '{"api":1,"lines":[]}'"#);
-    watch::achievements_pass(&s.app, &s.gh, &gate, &s.watched, &Scrub::default()).await;
+    watch::achievements_pass(&s.app, &s.gh, Some(&gate), &s.watched, &Scrub::default()).await;
     let kept = s.app.achievements_view(FACTORY).unwrap();
     assert_eq!(kept.closed.as_ref().unwrap().issues().len(), 4);
     assert_eq!(kept.closed.as_ref().unwrap().failure(), None);
 
     // GitHub answers a second query with nothing: the read fails.
     s.answer_closed(vec![]);
-    watch::achievements_pass(&s.app, &s.gh, &gate, &s.watched, &Scrub::default()).await;
+    watch::achievements_pass(&s.app, &s.gh, Some(&gate), &s.watched, &Scrub::default()).await;
     let kept = s.app.achievements_view(FACTORY).unwrap();
     let closed = kept.closed.as_ref().unwrap();
     assert_eq!(
@@ -92,6 +92,20 @@ async fn a_closed_issue_read_that_fails_keeps_the_issues_of_the_pass_before() {
     assert!(at >= kept.history_at.unwrap().max(0), "{at}");
     // The history of the same pass still reads: the panel keeps its hours.
     assert_eq!(kept.history.as_ref().unwrap().failure(), None);
+}
+
+/// Without `[archive]` the pass has no gate to read the history through: it
+/// reads the closed issues alone and keeps no history, read or failed, so
+/// the panel never says a history read failed.
+#[tokio::test]
+async fn a_pass_with_the_history_off_reads_the_closed_issues_alone() {
+    let s = setup_with(fake_mcp::Script::default(), Some(closed_pages_this_week()));
+    watch::achievements_pass(&s.app, &s.gh, None, &s.watched, &Scrub::default()).await;
+    let kept = s.app.achievements_view(FACTORY).unwrap();
+    assert_eq!(kept.closed.as_ref().unwrap().issues().len(), 4);
+    assert_eq!(kept.closed.as_ref().unwrap().failure(), None);
+    assert_eq!(kept.history, None);
+    assert_eq!(kept.history_at, None);
 }
 
 fn setup(script: fake_mcp::Script) -> Setup {
@@ -561,7 +575,7 @@ async fn keep_achievements_keeps_what_github_and_the_gate_gave() {
     let task = tokio::spawn(watch::keep_achievements(
         s.app.clone(),
         s.gh.clone(),
-        gate_running(&format!("cat {}", fixture.display())),
+        Some(gate_running(&format!("cat {}", fixture.display()))),
         s.watched.clone(),
         Scrub::default(),
     ));
@@ -609,7 +623,7 @@ async fn a_failed_history_read_keeps_the_last_lines() {
     let task = tokio::spawn(watch::keep_achievements(
         s.app.clone(),
         s.gh.clone(),
-        gate_running("exit 77"),
+        Some(gate_running("exit 77")),
         s.watched.clone(),
         Scrub::default(),
     ));
@@ -643,7 +657,9 @@ async fn a_failed_read_records_its_reason_scrubbed() {
     let task = tokio::spawn(watch::keep_achievements(
         s.app.clone(),
         s.gh.clone(),
-        gate_running(&format!("echo 'the gate said {secret}'; exit 77")),
+        Some(gate_running(&format!(
+            "echo 'the gate said {secret}'; exit 77"
+        ))),
         s.watched.clone(),
         scrub,
     ));
@@ -681,7 +697,7 @@ async fn a_failed_closed_issue_read_keeps_the_last_issues() {
     let task = tokio::spawn(watch::keep_achievements(
         s.app.clone(),
         s.gh.clone(),
-        gate_running(r#"echo '{"api":1,"lines":[]}'"#),
+        Some(gate_running(r#"echo '{"api":1,"lines":[]}'"#)),
         s.watched.clone(),
         Scrub::default(),
     ));
