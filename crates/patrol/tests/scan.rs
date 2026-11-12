@@ -40,7 +40,9 @@ fn an_unread_lockfile_is_not_covered() {
         (c[1].advisory.as_str(), c[1].lockfile.as_str()),
         ("GHSA-xvch-5gv4-984h", "host/package-lock.json")
     );
-    // CVE-2021-44906 is in the copy's KEV.
+    // CVE-2021-44906 is in the copy's KEV, and both the group and the
+    // record of c[1] carry it, so this does not tell the join's arms
+    // apart: tests/kev.rs does.
     assert!(!c[0].severity_inputs.kev);
     assert!(c[1].severity_inputs.kev);
     assert_eq!(c[1].severity, patrol::severity::Severity::Critical);
