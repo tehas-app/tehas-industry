@@ -316,25 +316,37 @@ fn without_markers(text: &str) -> String {
     out.trim().to_owned()
 }
 
-fn cut(text: &str, max: usize) -> String {
+/// `text` cut to `max` characters, and how many were left out. A cut text
+/// ends in an ellipsis.
+fn cut(text: &str, max: usize) -> (String, usize) {
     match text.char_indices().nth(max) {
-        Some((i, _)) => format!("{}…", &text[..i]),
-        None => text.to_owned(),
+        Some((i, _)) => (format!("{}…", &text[..i]), text[i..].chars().count()),
+        None => (text.to_owned(), 0),
     }
 }
 
-/// The ticket's logbook: the issue's own text and its comments on GitHub,
-/// oldest first, with who and when. A hold comment is said in plain words,
-/// as the page says every hold, without the label that releases it.
-pub fn logbook(issue: &Value) -> Vec<Value> {
+/// The id of a logbook entry: `opened` for the issue's own text, the
+/// comment's number on GitHub for a comment, or its place when GitHub gave
+/// no address. The number stays the same as comments come and go, where a
+/// place among the last 100 would not.
+fn entry_id(url: Option<&str>, place: usize) -> String {
+    url.and_then(|u| u.rsplit_once("#issuecomment-"))
+        .map(|(_, n)| n)
+        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        .map_or_else(|| format!("c{place}"), str::to_owned)
+}
+
+/// The ticket's logbook with every text whole, as [`logbook`] lists it.
+pub fn whole(issue: &Value) -> Vec<Value> {
     let mut out = vec![json!({
+        "id": "opened",
         "at": github::created(issue),
         "who": issue["author"]["login"].as_str().unwrap_or("someone"),
         "kind": "opened",
-        "text": cut(&without_markers(issue["body"].as_str().unwrap_or("")), LOGBOOK_TEXT_MAX),
+        "text": without_markers(issue["body"].as_str().unwrap_or("")),
         "url": issue["url"].as_str(),
     })];
-    for c in nodes(&issue["comments"]) {
+    for (place, c) in nodes(&issue["comments"]).enumerate() {
         let who = c["author"]["login"].as_str().unwrap_or("someone");
         let body = c["body"].as_str().unwrap_or("");
         let at = github::created(c);
@@ -347,14 +359,37 @@ pub fn logbook(issue: &Value) -> Vec<Value> {
             None => ("", without_markers(body)),
         };
         out.push(json!({
+            "id": entry_id(c["url"].as_str(), place + 1),
             "at": at,
             "who": who,
             "kind": kind,
-            "text": cut(&text, LOGBOOK_TEXT_MAX),
+            "text": text,
             "url": c["url"].as_str(),
         }));
     }
     out
+}
+
+/// One entry of the ticket's logbook by its id, its text whole.
+pub fn entry(issue: &Value, id: &str) -> Option<Value> {
+    whole(issue).into_iter().find(|e| e["id"] == id)
+}
+
+/// The ticket's logbook: the issue's own text and its comments on GitHub,
+/// oldest first, with who and when. A hold comment is said in plain words,
+/// as the page says every hold, without the label that releases it. A long
+/// text is cut, and `more` says how many characters were left out, so a
+/// reader never takes a cut text for a whole one.
+pub fn logbook(issue: &Value) -> Vec<Value> {
+    whole(issue)
+        .into_iter()
+        .map(|mut e| {
+            let (text, more) = cut(e["text"].as_str().unwrap_or(""), LOGBOOK_TEXT_MAX);
+            e["text"] = json!(text);
+            e["more"] = json!(more);
+            e
+        })
+        .collect()
 }
 
 /// One person's chat as the page draws it, oldest first: their own

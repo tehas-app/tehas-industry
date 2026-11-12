@@ -1152,7 +1152,10 @@ async fn the_logbook_has_no_box_and_no_buttons() {
     assert_eq!(book[1]["text"], "Decided: the chat stays in industry.");
     for e in book {
         let keys: BTreeSet<&str> = e.as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(keys, ["at", "html", "kind", "text", "url", "who"].into());
+        assert_eq!(
+            keys,
+            ["at", "html", "id", "kind", "more", "text", "url", "who"].into()
+        );
     }
     // The server renders the logbook as a list with no form, box or button.
     let logbook = ticket_parts::logbook(&v);
@@ -1792,6 +1795,7 @@ async fn the_assistant_has_no_tool_that_writes() {
         names(&assistant::schemas()),
         [
             assistant::READ_TICKET,
+            assistant::READ_ENTRY,
             assistant::RUN_PROGRESS,
             assistant::PROPOSE,
             assistant::PROPOSE_CHANGE
@@ -1823,7 +1827,7 @@ async fn the_assistant_has_no_tool_that_writes() {
     assert!(s.store.presses(MANAGED, 398).unwrap().is_empty());
     assert!(s.store.chat(MANAGED, 398, "teammate").unwrap().is_empty());
     assert!(s.store.chat(MANAGED, 399, "janit").unwrap().is_empty());
-    // The model was offered the four tools until the last round, which is
+    // The model was offered the five tools until the last round, which is
     // its answer.
     let seen = model.seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 3);
@@ -1843,6 +1847,100 @@ async fn the_assistant_has_no_tool_that_writes() {
         !theirs.to_string().contains("A plan could come first"),
         "{theirs}"
     );
+}
+
+fn long_comment(who: &str, id: u64, body: &str) -> Value {
+    let mut c = comment(who, body);
+    c["url"] = json!(format!(
+        "https://github.com/acme/acme-web/issues/398#issuecomment-{id}"
+    ));
+    c
+}
+
+#[tokio::test]
+async fn a_clipped_logbook_entry_says_so_and_reads_whole() {
+    let long = "abcd".repeat(1250);
+    let model = Script::new(vec![
+        calls(&[
+            (assistant::READ_TICKET, json!({"number": 398})),
+            (assistant::READ_ENTRY, json!({"number": 398, "entry": "77"})),
+            (assistant::READ_ENTRY, json!({"number": 398, "entry": "78"})),
+        ]),
+        says("The comment names four defects."),
+    ]);
+    let s = server_with(Some((model.clone(), status()))).await;
+    s.fake.put(issue(
+        398,
+        &[],
+        vec![
+            long_comment("teammate", 77, &long),
+            long_comment("janit", 79, "Short and whole."),
+        ],
+    ));
+    s.say(&s.janit, 398, "What does the long comment say?")
+        .await;
+    answered(&s, 398, "janit", 1).await;
+
+    // The page shows the cut entry and how much it left out.
+    let view = s.view(&s.janit, MANAGED, 398).await;
+    let book = view["logbook"].as_array().unwrap();
+    assert_eq!(book[1]["id"], "77");
+    assert_eq!(book[1]["more"], 3000);
+    assert_eq!(book[2]["more"], 0);
+    let html = ticket_parts::logbook(&view);
+    assert_eq!(html.matches("class=\"tk-more\"").count(), 1, "{html}");
+    assert!(
+        html.contains(
+            "<a href=\"https://github.com/acme/acme-web/issues/398#issuecomment-77\" target=\"_blank\" rel=\"noopener noreferrer\">3000 more characters on GitHub ↗</a>"
+        ),
+        "{html}"
+    );
+
+    // The model is told the entry is clipped, by how much, and how to read
+    // the rest, in the ticket it is given first.
+    let seen = model.seen.lock().unwrap().clone();
+    let first = seen[0].0[0]["content"].as_str().unwrap();
+    assert!(
+        first.contains(
+            "[clipped: 2000 of 5000 characters shown; read_entry with entry \\\"77\\\" gives it whole]"
+        ),
+        "{first}"
+    );
+
+    let results = model.results();
+    let entries = results[0]["logbook"].as_array().unwrap();
+    assert_eq!(entries[1]["clipped"], json!({"shown": 2000, "of": 5000}));
+    assert!(entries[2].get("clipped").is_none(), "{}", entries[2]);
+    assert_eq!(entries[2]["text"], "Short and whole.");
+    assert_eq!(results[1]["entry"], "77");
+    assert_eq!(results[1]["text"], long.as_str());
+    assert!(results[1].get("clipped").is_none(), "{}", results[1]);
+    assert!(
+        results[2]["error"].as_str().unwrap().contains("no entry"),
+        "{}",
+        results[2]
+    );
+    assert!(s.fake.writes().is_empty());
+}
+
+#[test]
+fn a_very_long_entry_is_cut_and_says_where_the_rest_is() {
+    let long = "x".repeat(25_000);
+    let issue = issue(398, &[], vec![long_comment("teammate", 5, &long)]);
+    let e = assistant::entry_whole(&issue, "5").unwrap();
+    assert_eq!(e["clipped"], json!({"shown": 20_000, "of": 25_000}));
+    let text = e["text"].as_str().unwrap();
+    assert!(
+        text.ends_with(
+            "[clipped: 20000 of 25000 characters shown; the rest is at \
+             https://github.com/acme/acme-web/issues/398#issuecomment-5]"
+        ),
+        "{}",
+        &text[text.len() - 200..]
+    );
+    let opened = assistant::entry_whole(&issue, "opened").unwrap();
+    assert_eq!(opened["text"], "What issue 398 asks for.");
+    assert!(assistant::entry_whole(&issue, "6").is_none());
 }
 
 #[tokio::test]
