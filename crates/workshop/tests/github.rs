@@ -2338,12 +2338,6 @@ impl github::Orders for FakeOrders {
             )
         })
     }
-    fn clear(&self) -> workshop::ticket_chat::Fut<'_, factory_api::OrderShow> {
-        Box::pin(async move {
-            self.asked.lock().unwrap().push("clear".to_owned());
-            self.answer(r#"{"api":1,"state":"none"}"#.to_owned())
-        })
-    }
 }
 
 /// `sync` over `pages` with the start order sent through `orders`, under
@@ -2438,9 +2432,9 @@ async fn a_persons_next_is_no_pin_on_a_start_order_factory() {
 }
 
 #[tokio::test]
-async fn with_nothing_ranked_the_running_issues_stand_in() {
-    // #2 and #5 could start, and both meet running #6: the order names #6
-    // alone, so --only still keeps them waiting.
+async fn with_nothing_ranked_the_order_is_empty_and_never_cleared() {
+    // #2 and #5 could start, and both meet running #6: the order is empty,
+    // so --only keeps them waiting. The sync never clears the order.
     let orders = FakeOrders::default();
     let pages = pages_with_bodies(&[
         (6, "Rework `src/`."),
@@ -2472,25 +2466,22 @@ async fn with_nothing_ranked_the_running_issues_stand_in() {
         .unwrap();
     assert!(report.ranked.is_empty(), "{:?}", report.ranked);
     let asked = orders.asked();
-    assert_eq!(asked, vec!["set 6 --only".to_owned()]);
+    assert_eq!(asked, vec!["set  --only".to_owned()]);
+    let shown = report.order.unwrap();
+    assert!(shown.order.issues.is_empty());
+    assert_eq!(shown.order.only, Some(true));
 }
 
 #[test]
-fn an_order_with_nothing_ranked_or_running_is_cleared() {
-    let picked = queue::Picked::default();
-    let view = queue::View {
-        epics: Default::default(),
-        loose: [(
-            3,
-            queue::Item {
-                issue: 3,
-                title: "x".into(),
-                state: State::NeedsApproval,
-            },
-        )]
-        .into(),
+fn the_order_is_the_ranking_cut_to_what_tehas_takes() {
+    assert!(github::order_issues(&queue::Picked::default()).is_empty());
+    let picked = queue::Picked {
+        ranked: (1..=250).collect(),
+        held: Default::default(),
     };
-    assert_eq!(github::order_issues(&picked, &view), None);
+    let issues = github::order_issues(&picked);
+    assert_eq!(issues.len(), factory_api::ORDER_MAX);
+    assert_eq!(issues[..3], [1, 2, 3]);
 }
 
 #[tokio::test]

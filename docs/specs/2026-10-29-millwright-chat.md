@@ -249,8 +249,8 @@ first; with `--only` a ready issue not in the order waits. The order has no
 expiry: the factory keeps it on disk until it is replaced or cleared, so it
 survives a restart of the factory or of industry's host. Setting the same
 order again changes nothing, so a sync sends it each time. When nothing
-ranks, the issues running or being planned stand in, since tehas takes no
-empty order; when nothing ranks or runs, the order is cleared. The rule is
+ranks, the sync sends the empty list with `--only`, and no ready issue
+starts. The sync never clears the order. The rule is
 a pure function with its own tests: the order, the items' states and the
 lane count in, the ranking out. No network, clock or files inside it (as
 AGENTS rule 4 asks of industry's priority decision). An issue needs its
@@ -463,7 +463,7 @@ prints the gateway's last seconds once a second and changes nothing, spec
 <project> [--dry-run]`, which read the factory's disk and run its own
 cleaner as its user, and `factory order <project>`, `factory order
 <project> clear` and `factory order <project> --issues <list> --only`, which
-read, clear and set the factory's start order (the gate adds the reason
+read, clear and set the factory's start order (the sync only sets it) (the gate adds the reason
 `industry queue` itself, and no expiry), for factories in `[chat]`, and
 nothing else. A drain
 started from the chat is shown in the factory's tab until it is undone.

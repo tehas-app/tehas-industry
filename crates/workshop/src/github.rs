@@ -1506,7 +1506,7 @@ pub struct SyncReport {
     /// What the overlap hold kept out of the ranking, and why.
     pub held: BTreeMap<u64, Overlap>,
     /// The start order the factory said it holds after this sync's `tehas
-    /// order set` or `clear`. None on a factory without `start-order`.
+    /// order set`. None on a factory without `start-order`.
     pub order: Option<OrderShow>,
     /// The issues labelled `epic` on this sync, for their marked titles.
     pub labelled: Vec<u64>,
@@ -1540,8 +1540,6 @@ pub trait Orders: Send + Sync {
     /// the factory then holds. The factory keeps it on disk until it is
     /// replaced or cleared.
     fn set<'a>(&'a self, issues: &'a [u64]) -> crate::ticket_chat::Fut<'a, OrderShow>;
-    /// `tehas order clear`, and what the factory then holds.
-    fn clear(&self) -> crate::ticket_chat::Fut<'_, OrderShow>;
 }
 
 /// How the factory gets the queue's order.
@@ -1669,49 +1667,25 @@ fn why_off(n: u64, view: &View, picked: &Picked, want: &[u64]) -> Option<String>
 pub const ORDER_REASON: &str = "industry queue";
 
 /// The issues to send as the start order: the ranking, cut to what tehas
-/// takes. When nothing ranks, the issues running or being planned stand in:
-/// tehas takes no empty order, and with `--only` an issue held for an overlap
-/// must still wait, while an issue that runs is not started again by being
-/// named. None when nothing ranks or runs: the order is cleared, and the
-/// factory starts by its own rule, as it would without industry.
-pub fn order_issues(picked: &Picked, view: &View) -> Option<Vec<u64>> {
-    let mut issues: Vec<u64> = picked
+/// takes. Empty when nothing ranks: with `--only` the factory then starts no
+/// ready issue, so an issue held for an overlap still waits.
+pub fn order_issues(picked: &Picked) -> Vec<u64> {
+    picked
         .ranked
         .iter()
         .take(factory_api::ORDER_MAX)
         .copied()
-        .collect();
-    if issues.is_empty() {
-        issues = view
-            .loose
-            .values()
-            .chain(view.epics.values().flat_map(|e| &e.parts))
-            .filter(|i| matches!(i.state, State::Running | State::Planning))
-            .map(|i| i.issue)
-            .collect::<BTreeSet<u64>>()
-            .into_iter()
-            .take(factory_api::ORDER_MAX)
-            .collect();
-    }
-    (!issues.is_empty()).then_some(issues)
+        .collect()
 }
 
 /// Hands the ranking to a factory with `start-order`, and checks that the
 /// factory holds what was sent. The order has no expiry, so it outlasts a
 /// restart of the factory or of the workshop's host; each sync sends it
-/// again, which the factory takes as no change when it is the same. A
-/// failure changes nothing more: the factory keeps the order it held.
-async fn send_order(
-    orders: &dyn Orders,
-    picked: &Picked,
-    view: &View,
-) -> Result<OrderShow, String> {
-    let Some(issues) = order_issues(picked, view) else {
-        return orders
-            .clear()
-            .await
-            .map_err(|e| format!("the start order could not be cleared: {e}"));
-    };
+/// again, which the factory takes as no change when it is the same. The
+/// sync never clears it. A failure changes nothing more: the factory keeps
+/// the order it held.
+async fn send_order(orders: &dyn Orders, picked: &Picked) -> Result<OrderShow, String> {
+    let issues = order_issues(picked);
     let shown = orders
         .set(&issues)
         .await
@@ -1774,7 +1748,7 @@ pub async fn sync(
     let (picked, next, shown, changes, notes) = match rules.signal {
         Signal::Order(orders) => {
             let picked = queue::rank(&order, &view, rules.lanes, &paths);
-            let shown = send_order(orders, &picked, &view).await?;
+            let shown = send_order(orders, &picked).await?;
             let next = picked.first(rules.lanes, running);
             let none = queue::Changes {
                 add: Vec::new(),

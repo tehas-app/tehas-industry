@@ -547,7 +547,8 @@ impl Floor for GateFloor {
 }
 
 /// One factory's start order through the gate: `factory api <p>` and
-/// `factory order <p> ...`, by the project name the gate takes for it.
+/// `factory order <p> --issues <list> --only`, by the project name the gate
+/// takes for it. An empty list goes as the empty word.
 pub struct GateOrders {
     pub gate: Gate,
     pub project: String,
@@ -593,12 +594,6 @@ impl github::Orders for GateOrders {
                 "--only",
             ];
             order_answer(ask(&self.gate, &words).await?)
-        })
-    }
-
-    fn clear(&self) -> crate::ticket_chat::Fut<'_, factory_api::OrderShow> {
-        Box::pin(async move {
-            order_answer(ask(&self.gate, &["factory", "order", &self.project, "clear"]).await?)
         })
     }
 }
