@@ -309,9 +309,14 @@ workshop, which reads the label when it starts.
 
 **Done in #816.** The `/host` cookie and nonce variants, the hand-off to
 `/host/auth/take`, the ticket page, its API and files under `/host/`, and
-the terminal's approve page there are deleted; `retired.names` lists their
-names. Industry's own links still go through `/host/ticket/<n>` and its 303;
-pointing them straight at the host site is left for later.
+the terminal's approve page there are deleted. Nothing refuses their names
+yet: the list of retired names comes with #1011, and #816 stays open until
+these go in it, with ref #816: `host_cookie`, `clear_host_cookie`,
+`host_nonce_cookie`, `clear_host_nonce`, `HOST_PATH`, `HOST_AUTH_PATH`,
+`/host/auth/`, `/host/api/`, `/host/cli/approve`, `Path=/host`,
+`TicketHome::Factory` and `host_asset`. Industry's own links still go
+through `/host/ticket/<n>` and its 303; pointing them straight at the host
+site is left for later.
 
 ### 6. Later: notices and ticket notes
 
