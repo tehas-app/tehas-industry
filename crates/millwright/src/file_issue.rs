@@ -12,6 +12,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use queue::ticket::industry;
 use regex::Regex;
 use serde_json::Value;
 
@@ -21,9 +22,12 @@ pub const USAGE: &str = "Usage: MW_FACTORY=<name> file-issue <verb> [args]
                                        words, in the backlog and in every
                                        component's repository
   new <component> <severity> <title> <body-file> [security]
-                                       files one issue in the backlog;
+      [improvement] [cross-project]    files one issue in the backlog;
                                        prints its URL. security adds
-                                       that label, for triage's rule
+                                       that label, for triage's rule;
+                                       improvement and cross-project
+                                       add industry's labels of a cycle
+                                       finding
   comment <backlog-issue> <body-file>  comments on one backlog issue; it
                                        never writes anywhere else
   visibility <component>               prints private or public: private
@@ -168,6 +172,9 @@ pub enum Verb {
         title: String,
         body: PathBuf,
         security: bool,
+        /// Industry's labels the issue also gets, each of
+        /// [`industry::ALL`], in the order given. Never `tehas:ready`.
+        marks: Vec<&'static str>,
     },
     Comment {
         issue: u64,
@@ -185,17 +192,30 @@ pub fn parse(args: &[String]) -> Option<Verb> {
             Some(Verb::Search(words.join(" ")))
         }
         ("new", [c, s, t, b, more @ ..]) => {
-            let security = match more {
-                [] => false,
-                [w] if w == "security" => true,
-                _ => return None,
-            };
+            let mut security = false;
+            let mut marks = Vec::new();
+            for w in more {
+                let mark = match w.as_str() {
+                    "security" if !security => {
+                        security = true;
+                        continue;
+                    }
+                    "improvement" => industry::IMPROVEMENT,
+                    w if w == industry::CROSS_PROJECT => industry::CROSS_PROJECT,
+                    _ => return None,
+                };
+                if marks.contains(&mark) {
+                    return None;
+                }
+                marks.push(mark);
+            }
             Some(Verb::New {
                 component: c.clone(),
                 severity: s.clone(),
                 title: t.clone(),
                 body: b.into(),
                 security,
+                marks,
             })
         }
         ("comment", [n, b]) => Some(Verb::Comment {
@@ -227,8 +247,9 @@ pub fn holds_token(text: &str) -> bool {
     TOKEN_RE.is_match(text)
 }
 
-/// The labels a new issue gets, in the order triage reads them.
-pub fn labels(component: &str, severity: &str, security: bool) -> Vec<String> {
+/// The labels a new issue gets, in the order triage reads them, then
+/// industry's `marks`.
+pub fn labels(component: &str, severity: &str, security: bool, marks: &[&str]) -> Vec<String> {
     let mut l = vec![
         format!("component:{component}"),
         format!("severity:{severity}"),
@@ -238,13 +259,21 @@ pub fn labels(component: &str, severity: &str, security: bool) -> Vec<String> {
     if security {
         l.push("security".to_owned());
     }
+    l.extend(marks.iter().map(|m| (*m).to_owned()));
     l
 }
 
-/// The body as filed: the finding, then who filed it.
-pub fn filed_body(body: &str, s: &Settings, component: &str) -> String {
+/// The body as filed: the finding, then who filed it. A cycle finding
+/// (`tehas:improvement` among `marks`) says it came from industry's cycle
+/// findings, not the millwright.
+pub fn filed_body(body: &str, s: &Settings, component: &str, marks: &[&str]) -> String {
+    let by = if marks.contains(&industry::IMPROVEMENT) {
+        "the cycle findings"
+    } else {
+        "the millwright"
+    };
     format!(
-        "{body}\n\n---\nFiled by the millwright of {} ({}). Component: {component}. Untriaged.\n",
+        "{body}\n\n---\nFiled by {by} of {} ({}). Component: {component}. Untriaged.\n",
         s.factory, s.industry
     )
 }
@@ -298,6 +327,7 @@ pub fn run(
             title,
             body,
             security,
+            marks,
         } => {
             if s.component(component).is_none() {
                 say(
@@ -341,9 +371,14 @@ pub fn run(
                 );
                 return ALREADY_OPEN;
             }
-            let labels = labels(component, severity, *security);
+            let labels = labels(component, severity, *security, marks);
             let made = gh.label(&s.backlog, &labels[0], "1d76db").and_then(|()| {
-                gh.create(&s.backlog, title, &filed_body(&text, s, component), &labels)
+                gh.create(
+                    &s.backlog,
+                    title,
+                    &filed_body(&text, s, component, marks),
+                    &labels,
+                )
             });
             match made {
                 Ok(url) => {

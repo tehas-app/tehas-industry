@@ -1445,7 +1445,8 @@ fn the_panel_and_the_queue_call_the_same_node_an_epic() {
         let open = json!({"number": issue, "__typename": "Issue", "state": "OPEN",
                          "title": "x", "labels": node["labels"].clone(),
                          "subIssues": node["subIssues"].clone()});
-        let view = workshop::github::view(&[open], &BTreeSet::new(), &BTreeSet::new());
+        let view =
+            workshop::github::view(&[open], "acme/acme-web", &BTreeSet::new(), &BTreeSet::new());
         assert_eq!(
             view.epics.contains_key(&issue),
             is_epic,

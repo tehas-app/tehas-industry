@@ -34,7 +34,7 @@ is left to do.
      drafts. Where `parks.md` has a row for it, that row comes first; with no
      cap (`cap=-`) or a cause none of it covers, use `millwright-diagnose`.
    - A draft with no cap whose cycle has ended (tehas: status `running` or
-     `handoff`, a `HALT: ` title) is a stalled draft, not a stopped run: do
+     `handoff`, `needs-human-attention` on the pull request) is a stalled draft, not a stopped run: do
      what the adapter's row for it says, never a retry while it is open, and
      name it once in the report with its link and what it needs.
    - What only the owner can do stays stuck and goes in the report. Record the

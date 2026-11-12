@@ -197,7 +197,7 @@ async fn chat_page_is_served() {
             "<script type=\"importmap\">{}</script>\n\
              <link rel=\"modulepreload\" href=\"{KIT_JS}\">\n\
              <link rel=\"modulepreload\" href=\"{SWAP_JS}\">\n</head>",
-            workshop::pages::import_map("")
+            workshop::pages::import_map()
         ),
         format!("<script type=\"module\" src=\"{CHAT_JS}\"></script>"),
         format!(
@@ -1996,7 +1996,7 @@ fn every_page_writes_what_it_is_given_as_text() {
         pages::chat(Some(bad)),
         pages::signin(bad),
         pages::ticket(bad, 7, Some(bad)),
-        pages::ticket_at(pages::TicketHome::Factory, bad, 7, Some(bad)),
+        pages::ticket_at(pages::TicketHome::Host, bad, 7, Some(bad)),
         pages::ticket_frame(bad, 7, bad),
         pages::factory(bad, "", "", true),
         pages::milestones(bad, Some(bad)),

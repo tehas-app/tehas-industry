@@ -487,6 +487,18 @@ pub fn line(f: &Facts<'_>) -> Line {
                 detail: Detail::on(LINE, vec![row]),
             }
         }
+        Ticket::Blocked => Line {
+            stages: r.stages(LINE, Mark::Now, fact("blocked")),
+            detail: Detail::on(
+                LINE,
+                vec![vec![
+                    what("Blocked on a ticket not named here"),
+                    text(
+                        "a link to another repository, or a marker or link list that does not read",
+                    ),
+                ]],
+            ),
+        },
         Ticket::Planning => planning(&r),
         Ticket::Question => question(&r),
         Ticket::Running => production(&r),

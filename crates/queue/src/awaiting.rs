@@ -9,11 +9,13 @@ use crate::pick::{Order, Pin, State, View};
 
 /// Every issue in `NeedsApproval`, once each, in start order: the pins of
 /// priority first (an epic pin gives its parts in chain order), then the
-/// epics in their order, then the loose issues in theirs. That is the order
+/// epics in their order, then the loose issues in theirs, both in release
+/// order ([`View::by_release`]). That is the order
 /// `pick` walks. `pick` keeps one lane for a loose issue when there are
 /// lanes to spare; that turns on what runs at the time of the start, not on
 /// the approval, so it is left out here.
 pub fn awaiting(order: &Order, view: &View) -> Vec<u64> {
+    let order = &view.by_release(order);
     let needs = |n: &u64| view.state(*n) == Some(&State::NeedsApproval);
     let parts = |e: u64| {
         view.epics

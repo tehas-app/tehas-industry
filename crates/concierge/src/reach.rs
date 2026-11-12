@@ -129,7 +129,7 @@ pub fn stage(issue: &Value) -> Option<String> {
         .flatten()
         .filter_map(Value::as_str)
         .collect();
-    Some(ticket::says(&ticket::read(&labels, &[], None)))
+    Some(ticket::says(&ticket::read(&labels, &[], false, None)))
 }
 
 impl Live {

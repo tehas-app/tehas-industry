@@ -23,7 +23,7 @@
 // (stream.js), since EventSource sends no header.
 //
 // The page names its API (`data-api`), so one script serves the chat site
-// and the factory's own site, where it lives under `/host/`.
+// and the factory's host site.
 
 import { Kit } from "./kit.js";
 import { Stream } from "./stream.js";

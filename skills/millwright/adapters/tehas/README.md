@@ -9,7 +9,7 @@ pull requests out, cycles run by pi-rukas in a container). Read with
 The rest of the tehas half is in files of their own, read when the work needs them:
 
 - `writing-issues.md`: what a cycle reads from an issue, how to write one it can finish, and resume notes.
-- `planning.md`: planning a split or a new issue with `tehas:plan`, and the improvement loop's proposals.
+- `planning.md`: planning a split or a new issue with `tehas:plan`, and industry's cycle findings.
 - `causes.md`: telling the causes of a stop apart (with `parks.md`, the caps seen).
 - `releases.md`: the eras by image, and tagging and deploying a release.
 - `triage.md`: where each verdict of the backlog's triage goes, and stuck pull requests.
@@ -167,7 +167,7 @@ gate (`ssh $MW_GATE factory <verb> <project>`), never as the factory's user:
 | --- | --- | --- | --- |
 | The hold note | `status --sweep` | It is industry's own record of a drain or stop, not the factory's: the factory API has nothing to serve | Nothing in tehas; it stays with industry |
 | The disk | `status --sweep`, `disk` | The machine's file systems are not part of the factory API | A disk tool in tehas; none is filed |
-| `tehas api` | `titles` | The server has no tool for the factory's features and title prefixes | A tool in tehas; none is filed |
+| `tehas api` | `titles` | The server has no tool for the factory's features and pull request state labels | A tool in tehas; none is filed |
 
 `clean` goes through the gate too, but it changes the machine, so it stays off
 the read-only server by design. Without `MW_GATE` nothing is read over SSH at
@@ -215,6 +215,13 @@ also starts the first cycle of an issue no person approved a cycle of, when:
 - it carries none of `tehas:improvement`, `cross-project`,
   `needs-human-attention` and `tehas:millwright-escalated`;
 - no allowed labeller took `tehas:ready` off it before.
+
+The hold on an issue with both `tehas:improvement` and `cross-project` is
+industry's queue rule now: the queue never marks such an issue to start,
+whoever readied it, and the millwright's grant skips it (`planning.md`,
+"Cycle findings"). The factory's own copy of the hold goes with its
+improvement loop (tehas-app/tehas#1927); industry's check of that loop goes
+once the lowest supported tehas version ships it (tehas-industry#1016).
 
 When the first, third or fourth fails, the label comes off and the issue says
 why: do not apply it again, hand the issue to the owner.
@@ -371,6 +378,9 @@ apply (`tehas:plan` or `tehas:ready`).
   blocker numbers are issues; the issue starts when they close.
   When shaping or re-checking a blocked issue, put the marker in a comment,
   wrapped as `<!-- tehas:blocked by=12,34 -->`, and delete any copy in the body.
+- A native "blocked by" link to an open issue holds too, with or without
+  `tehas:blocked`, and the queue shows it as a wait. An old link holds after
+  the marker moves on: remove it on GitHub when it no longer applies.
 - **A requeue after a park needs a changed body.** The dispatcher holds it
   ("hold #n: its last cycle parked on <cap> and the body has not changed
   since"), even when the cause is gone. For a millwright whose label counts
@@ -427,52 +437,42 @@ apply (`tehas:plan` or `tehas:ready`).
   closes only what a merged pull request's own text links. Before you count
   such a part done, check the issue's own state.
 
-## Pull request titles
+## Pull request state labels
 
-The rule is tehas's (tehas-app/tehas#1179). A title starts with one prefix or
-none:
+A factory pull request carries the state label of its linked issue, by the
+same name (tehas-industry#1004):
 
-- `WIP: ` while the linked issue carries `tehas:running` or the pull request
-  carries `tehas:refreshing`;
-- `HALT: ` when no cycle runs and the linked issue carries
-  `needs-human-attention`;
-- no prefix otherwise. That is what ok to merge looks like, and a person
-  clearing the label clears the prefix.
+- `tehas:running` while the linked issue carries it;
+- `needs-human-attention` when no cycle runs and the linked issue carries it;
+- `tehas:awaiting-merge` when the linked issue carries it: only the merge is
+  left;
+- none of the three otherwise. A refresh alone adds nothing: the pull request
+  carries `tehas:refreshing` already.
 
-A pull request that would be `HALT: ` has no prefix when it is proven fine to
-merge, though the label stays: GitHub calls it clean (no draft, mergeable,
-merge state `clean`), and the last review the factory's login left on it (the
-comment with the `pi-rukas:lens-residuals` marker) came at or after the head
-commit and lists no finding above `MEDIUM`. A severity not known blocks, and
-so does a full page of 100 comments, which may hide a later review. A read
-that fails here is a `left` line and the title stays.
+`factory titles` puts the one wanted on and takes the other two off; any other
+label on the pull request is left. `is:pr is:open label:tehas:awaiting-merge`
+is the owner's merge queue. Every label search in tehas and industry is over
+issues only, so the same names on a pull request are not counted as issues.
 
-`HALT: ` was `STUCK: ` before; an old `STUCK: ` is taken off like the others.
+The `WIP: ` / `HALT: ` / `STUCK: ` title prefixes these replace are only taken
+off, never written. A title that is nothing but a prefix is a `left` line.
 
 It holds only for the factory's own pull requests: head `feature/issue-<n>-*`,
 author `MW_FACTORY_LOGIN`, closing issue `<n>`. A person's is never touched.
 A cycle's pull request that does not close the issue its branch names is a
-`left` line: its state is not known, so its title stays.
+`left` line: its state is not known, so nothing is written. When `tehas api`
+cannot be read, or is of another repository, the verb writes nothing.
 
-Industry writes the prefixes on every factory it hosts. A factory whose
-`tehas api` lists the feature `pr-title` writes them too, by the same rule and
-the same proof, so the two agree; the factory's copy goes in a later tehas
-release. When `tehas api` cannot be read, or is of another repository, the verb
-writes nothing.
-
-The verb writes through REST, `PATCH repos/<repo>/pulls/<n>`, not `gh pr edit`,
-which asks a GraphQL question a bot's token may not answer (#120). It writes
-as `gh` is logged in. In the chat that is the chat's App, whose "Pull requests:
-read and write" allows it and which needs nothing more; the App's Contents
-stay read. In a session of your own it is your account, and the title's
-history shows it. The millwright's grant in tehas is about starts and does not
+The verb writes through REST (`POST` and `DELETE repos/<repo>/issues/<n>/labels`,
+and `PATCH repos/<repo>/pulls/<n>` for a title), not `gh pr edit`, which asks a
+GraphQL question a bot's token may not answer (#120). It writes as `gh` is
+logged in. In the chat that is the chat's App; in a session of your own it is
+your account. The millwright's grant in tehas is about starts and does not
 come into it.
 
-The prefix follows the state only as often as the verb runs, once a pass. A
-cycle that starts on a `HALT: ` pull request keeps that title until the next
-pass, or the next poll of a factory with the feature. Read the state from
-`factory stuck`, which goes by the labels and not by the title. A title with
-no prefix is not a pull request that is merged: `gh pr view <n> --json
+The labels follow the issue only as often as the verb runs, once a pass. Read
+the state from `factory stuck`, which goes by the issue's labels. A pull
+request with no state label is not one that is merged: `gh pr view <n> --json
 state,mergedAt` says that.
 
 ## Asking the factory to finish

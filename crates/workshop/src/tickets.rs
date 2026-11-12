@@ -35,6 +35,8 @@ pub struct Read {
     pub events: Vec<LabelEvent>,
     /// What it waits on that is still open, as the queue reads it.
     pub waits: Vec<u64>,
+    /// The factory holds it on a blocker nobody can name.
+    pub unnamed: bool,
     /// Its live hold, from the hold comments and when `tehas:ready` came,
     /// and when its comment was posted.
     pub hold: Option<(Hold, i64)>,
@@ -49,14 +51,16 @@ impl Read {
         labels: BTreeSet<String>,
         events: Vec<LabelEvent>,
         waits: Vec<u64>,
+        unnamed: bool,
         hold: Option<(Hold, i64)>,
     ) -> Read {
-        let ticket = state(&labels, &waits, hold.as_ref().map(|(h, _)| h));
+        let ticket = state(&labels, &waits, unnamed, hold.as_ref().map(|(h, _)| h));
         Read {
             issue,
             labels,
             events,
             waits,
+            unnamed,
             hold,
             ticket,
         }
@@ -76,9 +80,9 @@ impl Read {
 /// How far a hold's label change may come before its comment, in seconds.
 const HOLD_SLACK: i64 = 60;
 
-fn state(labels: &BTreeSet<String>, waits: &[u64], hold: Option<&Hold>) -> Ticket {
+fn state(labels: &BTreeSet<String>, waits: &[u64], unnamed: bool, hold: Option<&Hold>) -> Ticket {
     let labels: BTreeSet<&str> = labels.iter().map(String::as_str).collect();
-    ticket::read(&labels, waits, hold)
+    ticket::read(&labels, waits, unnamed, hold)
 }
 
 /// The history rows a sync adds for `read`, given the state kept for it
@@ -126,7 +130,7 @@ pub fn history(
     let states: Vec<Ticket> = after
         .iter()
         .zip(times.chain(std::iter::once(now)))
-        .map(|(l, t)| state(l, &read.waits, read.hold_at(t)))
+        .map(|(l, t)| state(l, &read.waits, read.unnamed, read.hold_at(t)))
         .collect();
 
     let mut rows: Vec<HistoryRow> = events

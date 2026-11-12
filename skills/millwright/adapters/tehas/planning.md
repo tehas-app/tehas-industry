@@ -1,6 +1,6 @@
-# tehas: the planner and the improvement loop
+# tehas: the planner and cycle findings
 
-How to plan a split or a new issue with `tehas:plan`, and what the improvement loop files. Read by `millwright-shape`.
+How to plan a split or a new issue with `tehas:plan`, and what industry's cycle findings file. Read by `millwright-shape`.
 
 ## Planning a split or a new issue
 
@@ -108,9 +108,19 @@ brief and holds the `Descriptor:` and the Prior context inventory. That message
 is not a failure, and editing the body does not become the plan: tick **File this
 plan** on the draft, or reply with what to change.
 
-## The improvement loop's proposals
+## Cycle findings
 
-`tehas:improvement` issues, filed by the bot from its reading of cycle logs.
-`cross-project` on one means the fix has a pi-rukas half: that goes to the
-owner, and the pi-rukas half to the backlog. Their checks have named
-`test/docs_test.sh`, which does not exist; a docs-only change needs no test.
+`tehas:improvement` issues in the backlog, filed by industry's engineer
+(`industry-engineer`, cycle findings) from the cycles that parked or failed:
+it reads each through the factory API (the session list, the session and its
+masked console), never the factory's files, and files at most three a pass.
+The body ends "Filed by the cycle findings of <factory>". It runs only while
+the factory's own improvement loop is held (a limit with plan off), so the
+two never file side by side. `industry status` shows each factory's last
+pass, and why it held.
+
+`cross-project` on one means its text names another repository of the stack.
+Industry's queue holds an issue that carries both labels, and the millwright
+grants it nothing: move it to the repository it is about, or take one label
+off, before it can start. The factory's older loop named test files that do
+not exist (`test/docs_test.sh`); a docs-only change needs no test.

@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 use queue::milestone::{Closed, Version, history, next_name, title};
 use testing::TestDir;
 use workshop::milestones::{
-    As, Base, Bump, Epic, Forge, Kind, Milestone, Press, Pull, READ_MARGIN, Refused, Setup, Target,
-    keep, press, view,
+    As, Base, Bump, Buttons, Epic, Forge, Kind, Milestone, Press, Pull, READ_MARGIN, Refused,
+    Setup, Target, keep, press, view,
 };
 use workshop::store::Store;
 
@@ -20,7 +20,10 @@ const PERSON: &str = "gho_person";
 /// A write, as who made it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Wrote {
-    Made(String),
+    Made {
+        who: String,
+        title: String,
+    },
     Edited {
         who: String,
         number: u64,
@@ -78,6 +81,14 @@ fn who(w: As<'_>) -> String {
     }
 }
 
+/// A milestone the App made, as a pass makes them.
+fn made(title: impl Into<String>) -> Wrote {
+    Wrote::Made {
+        who: APP.to_owned(),
+        title: title.into(),
+    }
+}
+
 impl Fake {
     fn hub(&self) -> std::sync::MutexGuard<'_, Hub> {
         self.0.lock().unwrap()
@@ -132,7 +143,7 @@ impl Forge for Fake {
             .map(|(_, n, t)| (*n, t.clone()))
             .collect())
     }
-    async fn make_milestone(&self, _: &str, title: &str) -> Result<u64, String> {
+    async fn make_milestone(&self, w: As<'_>, _: &str, title: &str) -> Result<u64, String> {
         let mut h = self.hub();
         let number = h.milestones.len() as u64 + 1;
         h.milestones.push(Milestone {
@@ -142,7 +153,10 @@ impl Forge for Fake {
             open_issues: 0,
             closed_issues: 0,
         });
-        h.wrote.push(Wrote::Made(title.to_owned()));
+        h.wrote.push(Wrote::Made {
+            who: who(w),
+            title: title.to_owned(),
+        });
         Ok(number)
     }
     async fn edit_milestone(
@@ -250,6 +264,13 @@ impl Forge for Fake {
     }
 }
 
+fn only_plan(v: &str) -> Buttons {
+    Buttons {
+        plan: Some(v.to_owned()),
+        ..Buttons::default()
+    }
+}
+
 fn dir(name: &str) -> TestDir {
     TestDir::new(&format!("workshop-milestones-{name}"))
 }
@@ -330,10 +351,7 @@ async fn there_is_always_a_current_and_a_next() {
     let got = keep(&f, &setup(true), &s, 1000).await.unwrap();
     let current = named(&[], "0.9.0");
     let next = named(std::slice::from_ref(&current), "0.10.0");
-    assert_eq!(
-        f.wrote(),
-        vec![Wrote::Made(current.clone()), Wrote::Made(next.clone())]
-    );
+    assert_eq!(f.wrote(), vec![made(current.clone()), made(next.clone())]);
     assert_eq!(got.current.unwrap().title, current);
     assert_eq!(got.next.unwrap().title, next);
     // A second pass makes nothing more.
@@ -625,7 +643,7 @@ async fn a_release_press_opens_a_bump_pull_request_as_the_person() {
         "{again:?}"
     );
     let shown = keep(&f, &setup(true), &s, 1002).await.unwrap();
-    assert_eq!(shown.buttons, Default::default());
+    assert_eq!(shown.buttons, only_plan("0.11"));
     assert_eq!(shown.pending.unwrap().pull, 100);
     assert!(!f.wrote().iter().any(|w| matches!(w, Wrote::Tagged { .. })));
 }
@@ -761,7 +779,7 @@ async fn the_tag_follows_a_merge_after_a_restart() {
         }
     );
     let titles: Vec<String> = f.hub().milestones.iter().map(|m| m.title.clone()).collect();
-    assert_eq!(after[2], Wrote::Made(named(&titles[..2], "0.11.0")));
+    assert_eq!(after[2], made(named(&titles[..2], "0.11.0")));
     assert_eq!(got.current.unwrap().version, "0.10");
     assert_eq!(got.next.unwrap().version, "0.11");
     let r = s.releases("acme-web").unwrap();
@@ -816,7 +834,8 @@ async fn a_factory_without_release_settings_shows_no_buttons() {
     let s = store(&d);
     let f = project();
     let got = keep(&f, &setup(false), &s, 1000).await.unwrap();
-    assert_eq!(got.buttons, Default::default());
+    // Planning a later release makes no release, so it needs no settings.
+    assert_eq!(got.buttons, only_plan("0.11"));
     // The milestones are still there, and an epic can still be pulled in.
     assert!(got.current.is_some() && got.next.is_some());
     assert_eq!(got.epics.len(), 1);
@@ -882,6 +901,302 @@ fn a_press_reads_as_the_page_sends_it() {
         r#"{"action":"pull","epic":4,"into":"later"}"#,
         r#"{"action":"major"}"#,
         r#"{}"#,
+    ] {
+        assert!(p(bad).is_err(), "{bad}");
+    }
+}
+
+// --- Later milestones and the target (spec 2026-11-12-release-target.md) ---
+
+/// [`project`] with a later 0.11 planned, holding epic 60.
+fn with_later() -> Fake {
+    let f = project();
+    {
+        let mut h = f.hub();
+        let titles: Vec<String> = h.milestones.iter().map(|m| m.title.clone()).collect();
+        let later = named(&titles, "0.11.0");
+        h.milestones.push(open(3, &later, 2));
+        h.epics.push(Epic {
+            number: 60,
+            title: "Wanted soon".into(),
+            milestone: Some(3),
+            parts: vec![61],
+        });
+    }
+    f
+}
+
+#[tokio::test]
+async fn a_person_plans_a_later_release_as_themselves() {
+    let d = dir("plan");
+    let s = store(&d);
+    let f = project();
+    let titles: Vec<String> = f.hub().milestones.iter().map(|m| m.title.clone()).collect();
+    let said = press(&f, &setup(false), &s, "alice", PERSON, &Press::Plan, 1000)
+        .await
+        .unwrap();
+    let later = named(&titles, "0.11.0");
+    assert_eq!(
+        f.wrote(),
+        vec![Wrote::Made {
+            who: PERSON.into(),
+            title: later.clone()
+        }]
+    );
+    assert!(said.contains(&later), "{said}");
+    // A pass keeps it, makes nothing beside it, and shows it after the next.
+    let got = keep(&f, &setup(false), &s, 1100).await.unwrap();
+    assert_eq!(f.wrote().len(), 1);
+    assert_eq!(
+        got.later
+            .iter()
+            .map(|m| m.title.clone())
+            .collect::<Vec<_>>(),
+        vec![later]
+    );
+    assert_eq!(got.buttons.plan.as_deref(), Some("0.12"));
+}
+
+#[tokio::test]
+async fn a_dropped_later_release_is_opened_again_not_made_twice() {
+    let d = dir("plan-again");
+    let s = store(&d);
+    let f = project();
+    let titles: Vec<String> = f.hub().milestones.iter().map(|m| m.title.clone()).collect();
+    let later = named(&titles, "0.11.0");
+    f.hub().milestones.push(Milestone {
+        open: false,
+        ..open(3, &later, 0)
+    });
+    press(&f, &setup(false), &s, "alice", PERSON, &Press::Plan, 1000)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.wrote(),
+        vec![Wrote::Edited {
+            who: PERSON.into(),
+            number: 3,
+            title: None,
+            open: Some(true)
+        }]
+    );
+}
+
+#[tokio::test]
+async fn an_epic_is_pulled_into_a_later_release_and_moved_between_them() {
+    let d = dir("pull-later");
+    let s = store(&d);
+    let f = with_later();
+    let pull = |epic, into| Press::Pull { epic, into };
+    press(
+        &f,
+        &setup(false),
+        &s,
+        "alice",
+        PERSON,
+        &pull(40, Target::Milestone(3)),
+        1000,
+    )
+    .await
+    .unwrap();
+    press(
+        &f,
+        &setup(false),
+        &s,
+        "alice",
+        PERSON,
+        &pull(60, Target::Next),
+        1000,
+    )
+    .await
+    .unwrap();
+    let placed = |issue, milestone| Wrote::Placed {
+        who: PERSON.into(),
+        issue,
+        milestone,
+    };
+    assert_eq!(
+        f.wrote(),
+        vec![
+            placed(40, 3),
+            placed(41, 3),
+            placed(42, 3),
+            placed(60, 2),
+            placed(61, 2)
+        ]
+    );
+    // Not into an old milestone, nor one of the project's own.
+    f.hub().milestones.push(open(4, "0.8 Sorja Käki", 0));
+    f.hub().milestones.push(open(5, "Q4 launch", 0));
+    for m in [4, 5, 99] {
+        let refused = press(
+            &f,
+            &setup(false),
+            &s,
+            "alice",
+            PERSON,
+            &pull(40, Target::Milestone(m)),
+            1000,
+        )
+        .await;
+        assert!(
+            matches!(refused, Err(Refused::Conflict(_))),
+            "{m}: {refused:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_an_empty_later_release_can_be_dropped() {
+    let d = dir("drop");
+    let s = store(&d);
+    let f = with_later();
+    let drop = |milestone| Press::Drop { milestone };
+    for (m, why) in [
+        (1, "the current one"),
+        (2, "the next one"),
+        (3, "it holds issues"),
+    ] {
+        let refused = press(&f, &setup(false), &s, "alice", PERSON, &drop(m), 1000).await;
+        assert!(
+            matches!(refused, Err(Refused::Conflict(_))),
+            "{why}: {refused:?}"
+        );
+    }
+    let titles: Vec<String> = f.hub().milestones.iter().map(|m| m.title.clone()).collect();
+    let empty = named(&titles, "0.12.0");
+    f.hub().milestones.push(Milestone {
+        closed_issues: 0,
+        ..open(4, &empty, 0)
+    });
+    press(&f, &setup(false), &s, "alice", PERSON, &drop(4), 1000)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.wrote(),
+        vec![Wrote::Edited {
+            who: PERSON.into(),
+            number: 4,
+            title: None,
+            open: Some(false)
+        }]
+    );
+}
+
+#[tokio::test]
+async fn a_major_moves_the_later_releases_and_keeps_their_names() {
+    let d = dir("major-later");
+    let s = store(&d);
+    let f = with_later();
+    let (next, later) = {
+        let h = f.hub();
+        (h.milestones[1].title.clone(), h.milestones[2].title.clone())
+    };
+    let got = keep(&f, &setup(true), &s, 1000).await.unwrap();
+    assert_eq!(
+        got.renames,
+        vec![("0.10".into(), "1.0".into()), ("0.11".into(), "1.1".into())]
+    );
+    let said = press(
+        &f,
+        &setup(true),
+        &s,
+        "alice",
+        PERSON,
+        &Press::Major {
+            confirm: "1.0.0".into(),
+        },
+        1000,
+    )
+    .await
+    .unwrap();
+    let edited = |number, title: String| Wrote::Edited {
+        who: PERSON.into(),
+        number,
+        title: Some(title),
+        open: None,
+    };
+    let (next_to, later_to) = (
+        next.replacen("0.10", "1.0", 1),
+        later.replacen("0.11", "1.1", 1),
+    );
+    // The last one first, so a pass in between never reads it as the next.
+    assert_eq!(
+        f.wrote(),
+        vec![edited(3, later_to.clone()), edited(2, next_to.clone())]
+    );
+    assert!(
+        said.contains(&next_to) && said.contains(&later_to),
+        "{said}"
+    );
+    let got = keep(&f, &setup(true), &s, 1100).await.unwrap();
+    assert_eq!(got.next.unwrap().title, next_to);
+    assert_eq!(got.later[0].title, later_to);
+    assert_eq!(f.wrote().len(), 2, "nothing made beside them");
+}
+
+#[test]
+fn the_view_names_the_target_and_shows_later_releases() {
+    let f = with_later();
+    let mut h = f.hub();
+    let got = view(
+        &setup(true),
+        &h.milestones,
+        &h.tags,
+        &h.epics,
+        Vec::new(),
+        None,
+    );
+    // The current one has an open issue: patch work goes first.
+    assert_eq!(got.target.as_deref(), Some(h.milestones[0].title.as_str()));
+    assert_eq!(got.later.len(), 1);
+    assert_eq!(got.later[0].epics[0].number, 60);
+    assert_eq!(
+        got.epics.iter().map(|e| e.number).collect::<Vec<_>>(),
+        vec![40],
+        "60 is in a shown milestone"
+    );
+    h.milestones[0].open_issues = 0;
+    let got = view(
+        &setup(true),
+        &h.milestones,
+        &h.tags,
+        &h.epics,
+        Vec::new(),
+        None,
+    );
+    // The next one has none open either: the later one is the target.
+    assert_eq!(got.target.as_deref(), Some(h.milestones[2].title.as_str()));
+    h.milestones[2].open_issues = 0;
+    let got = view(
+        &setup(true),
+        &h.milestones,
+        &h.tags,
+        &h.epics,
+        Vec::new(),
+        None,
+    );
+    assert_eq!(got.target, None);
+}
+
+#[test]
+fn the_new_presses_read_as_the_page_sends_them() {
+    let p = |s: &str| serde_json::from_str::<Press>(s);
+    assert_eq!(p(r#"{"action":"plan"}"#).unwrap(), Press::Plan);
+    assert_eq!(
+        p(r#"{"action":"drop","milestone":7}"#).unwrap(),
+        Press::Drop { milestone: 7 }
+    );
+    assert_eq!(
+        p(r#"{"action":"pull","epic":4,"into":{"milestone":7}}"#).unwrap(),
+        Press::Pull {
+            epic: 4,
+            into: Target::Milestone(7)
+        }
+    );
+    for bad in [
+        r#"{"action":"drop"}"#,
+        r#"{"action":"pull","epic":4,"into":{"milestone":"x"}}"#,
     ] {
         assert!(p(bad).is_err(), "{bad}");
     }

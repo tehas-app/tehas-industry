@@ -66,15 +66,18 @@ const USAGE: &str = "usage: industry-millwright factory <verb> [args]
            needs-human-attention last went on the issue. checks is ok,
            failing, pending, none (no check on the head) or unreadable (the
            read failed or was cut short), never a pass it did not read.
-  titles   with the output of `tehas api --json` on standard input, keeps
-           the title rule of the factory's pull requests through REST, and
-           takes HALT: off one GitHub calls clean whose last review by the
-           login came after its head and left nothing above MEDIUM, one a line:
-             titled #<pr> <title>     written
+  titles   with the output of `tehas api --json` on standard input, gives
+           each of the factory's pull requests the state label of its issue
+           (tehas:running, needs-human-attention or tehas:awaiting-merge),
+           takes the other two off, and takes an old WIP:/HALT:/STUCK: prefix
+           off its title, through REST, one a line:
+             labelled #<pr> <label>   put on
+             unlabelled #<pr> <label> taken off
+             titled #<pr> <title>     an old prefix taken off
              failed #<pr> <why>       not written; the rest go on
-             left #<pr> <why>         the state was not read, the title stays
+             left #<pr> <why>         the state was not read, nothing written
   exit: 0 read, 2 GitHub could not be read, 3 (titles) tehas api could not
-        be read or is of another repository so no title was written, 64 bad
+        be read or is of another repository so nothing was written, 64 bad
         argument, 78 the login is not one
   stale    the stopped or questioned issues with no open pull request, and the
            factory's pull requests, that nobody but the --ignore logins has

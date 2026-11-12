@@ -255,6 +255,14 @@ key stops the settings loading (AGENTS.md rule 2). Which millwright
 components map to which repository stays the skill's (`MW_COMPONENTS`,
 `MW_AUDIT_TARGETS`); the code checks the repository, not the word.
 
+A target need not be a factory. The workshop keeps a token of the patrol's
+own for the clone: code read over the targets of the owner the factories'
+token is minted on, renewed like the others and named to the session as
+`MW_PATROL_GH`. The session's own token covers the factories alone, so
+without it a private target that is no factory, such as tehas-warehouse,
+cannot be cloned. A target of another owner is cloned without a token,
+which reads only a public repository.
+
 ## What a finding carries
 
 A candidate the session checks and files becomes a finding. It carries

@@ -75,6 +75,7 @@ export const Chat = (() => {
     Edited: "its blocker marker was edited by another account, so the dispatcher does not count it",
     Unreadable: "its blocker marker does not read; check the numbers after `tehas:blocked by=` and the ` -->` that closes it",
     InBody: "tehas holds it, but its blocker marker is in the body; tehas reads markers in comments only",
+    Linked: "tehas holds it on a blocked-by link the queue cannot name: one to an issue in another repository, or one it could not read",
   };
 
   // Where an issue's state is shown: the words and the pill's colour.

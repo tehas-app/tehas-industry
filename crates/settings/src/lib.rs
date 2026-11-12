@@ -40,7 +40,11 @@
 //! servers = []           # the gateway's model servers, tried in order; empty
 //!                        # until an operator fills them in. A factory on
 //!                        # industry's models, the workshop, millwright and the
-//!                        # concierge each need at least one
+//!                        # concierge each need at least one. A server may say
+//!                        # which models it takes, models = ["coder"]: a call
+//!                        # for a model goes only to the servers that take it,
+//!                        # and every model a factory or service of the pool
+//!                        # runs on needs one. Unset, it takes every model
 //!
 //! [pool.main.budget]     # optional: none by default. What the pool may
 //! tokens_per_day = 4000000 # spend on industry's models in a UTC day or in a
@@ -55,6 +59,17 @@
 //! cpus = 4
 //! memory_gib = 8
 //! concurrency = 1        # the factory's TEHAS_TICKET_CONCURRENCY, set by industry
+//!
+//! [models]               # optional; needs [gateway]. The model of each pi-rukas
+//! default = "qwen3.8-flash-next" # role, for every factory on industry's models:
+//! developer = "coder"    # models of industry's models.json, each offered by
+//!                        # one provider. Keys: default (PI_ENSEMBLE_SUBAGENT_*),
+//!                        # developer, ops, explore, adversarial_developer and
+//!                        # code_review_specialist (PI_ENSEMBLE_MODEL_<ROLE>
+//!                        # and _PROVIDER_<ROLE>). Industry appends those lines
+//!                        # to the instance.env it pushes, so the factory's own
+//!                        # copy must not set them. Without default, the
+//!                        # factory's instance.env names its subagent model
 //!
 //! # factories/<project>/factory.toml
 //! tag = "v0.8.0"
@@ -78,6 +93,10 @@
 //! freeze_after = "90m"   # work waiting and nothing moved this long is `frozen`,
 //!                        # and one ticket holding this long is `held-by-one`.
 //!                        # A span (1m to 30d, in s, m, h or d) or "off"
+//!
+//! [models]               # optional: industry.toml's [models], key by key.
+//! code_review_specialist = "arex-2" # The same keys. A factory with its own
+//!                        # models.json takes only these, from that file
 //!
 //! [machine]              # optional; what the image lacks, kept over a rebuild
 //! packages = ["sqlite3"] # apt packages installed on the machine
@@ -558,6 +577,9 @@ pub struct Settings {
     /// The disk guard's lines. Always there: what `[disk]` does not set is
     /// [`Disk::default`].
     pub disk: Disk,
+    /// `[models]`: the model of each role for every factory on industry's
+    /// models; a factory's own `[models]` wins key by key.
+    pub models: RoleModels,
     /// The GitHub App industry acts as, when `[github]` is there.
     pub github: Option<Github>,
     /// The settings that are no longer used, by name, once each. They loaded
@@ -926,8 +948,9 @@ pub struct Workshop {
     pub url: Option<String>,
     /// What follows a factory's name in the first label of its host site,
     /// `<factory><host_label>.<suffix>`, where its ticket pages and their
-    /// session are, when set (spec `2026-11-08-host-bridge.md`, "The host
-    /// site"). Unset, they stay under `/host/` on the factory's own site.
+    /// session are (spec `2026-11-08-host-bridge.md`, "The host site").
+    /// Needed with `url` and workshop factories: a factory's own site holds
+    /// no session, so its ticket pages have no other home.
     pub host_label: Option<String>,
     /// How every factory's tickets are kept unless it sets its own.
     pub tickets: Tickets,
@@ -1535,6 +1558,7 @@ pub fn obsolete(s: &Settings, secrets: &str) -> Vec<String> {
     let set = assignments(secrets);
     let is_set = |n: &str| set.iter().any(|(name, _)| name == n);
     let mut seen = BTreeSet::new();
+    let mut removable: Vec<&str> = Vec::new();
     let mut out: Vec<String> = s
         .obsolete
         .iter()
@@ -1557,9 +1581,20 @@ pub fn obsolete(s: &Settings, secrets: &str) -> Vec<String> {
             }
             _ => match stands_in_for(name) {
                 Some(new) if !is_set(&new) => standing_in_line(name, &new),
-                _ => obsolete_secret_line(name),
+                _ => {
+                    removable.push(name.as_str());
+                    obsolete_secret_line(name)
+                }
             },
         });
+    }
+    // One call takes them all out: it restarts the readers once, where a
+    // call per name can hit systemd's start limit.
+    if removable.len() > 1 {
+        out.push(format!(
+            "remove them in one call with industry secrets unset {}",
+            removable.join(" ")
+        ));
     }
     out
 }
@@ -1736,12 +1771,29 @@ impl Models {
             .min()
             .flatten()
     }
+
+    /// The providers that offer `id`, in their order.
+    pub fn providers_of(&self, id: &str) -> Vec<&str> {
+        self.providers
+            .iter()
+            .filter(|(_, p)| p.models.iter().any(|m| m.id == id))
+            .map(|(name, _)| name.as_str())
+            .collect()
+    }
 }
 
 impl Gateway {
     /// The pool has a model server to send a call to.
     pub fn has_servers(&self, pool: &str) -> bool {
         self.servers.get(pool).is_some_and(|s| !s.is_empty())
+    }
+
+    /// A server of the pool takes calls for `model`. A pool without servers
+    /// serves nothing; that is its own problem, said apart.
+    pub fn serves(&self, pool: &str, model: &str) -> bool {
+        self.servers
+            .get(pool)
+            .is_some_and(|s| s.iter().any(|s| s.serves(model)))
     }
 }
 
@@ -1752,6 +1804,128 @@ pub struct Server {
     /// The variable in industry's secrets that holds its token, if it
     /// takes one.
     pub token_env: Option<String>,
+    /// The models this server takes calls for. Unset, it takes every
+    /// model, and the gateway tries it for each call in its turn.
+    #[serde(default)]
+    pub models: Option<Vec<String>>,
+}
+
+impl Server {
+    /// Whether the gateway may send a call for `model` here.
+    pub fn serves(&self, model: &str) -> bool {
+        self.models
+            .as_ref()
+            .is_none_or(|m| m.iter().any(|m| m == model))
+    }
+}
+
+/// The roles pi-rukas runs on a model of their own, as `[models]` names
+/// them. Each is `PI_ENSEMBLE_MODEL_<ROLE>` upper cased.
+pub const ROLES: [&str; 5] = [
+    "developer",
+    "ops",
+    "explore",
+    "adversarial_developer",
+    "code_review_specialist",
+];
+
+/// The key of `[models]` for the model every role without its own runs on:
+/// `PI_ENSEMBLE_SUBAGENT_MODEL`.
+pub const DEFAULT_ROLE: &str = "default";
+
+/// A `[models]` table, in `industry.toml` or a factory's `factory.toml`:
+/// the model of each role, by its key ([`DEFAULT_ROLE`] or one of
+/// [`ROLES`]). Industry writes the matching `PI_ENSEMBLE_*` lines into the
+/// `instance.env` it pushes, each with the provider of `models.json` that
+/// offers the model ([`RoleModels::env`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RoleModels(pub BTreeMap<String, String>);
+
+impl RoleModels {
+    /// These, with `base`'s for each key these do not set.
+    pub fn over(&self, base: &RoleModels) -> RoleModels {
+        let mut out = base.0.clone();
+        out.extend(self.0.iter().map(|(k, v)| (k.clone(), v.clone())));
+        RoleModels(out)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The `instance.env` lines for these: `PI_ENSEMBLE_SUBAGENT_MODEL` and
+    /// `_PROVIDER` for the default, `PI_ENSEMBLE_MODEL_<ROLE>` and
+    /// `PI_ENSEMBLE_PROVIDER_<ROLE>` for a role. The provider is the one of
+    /// `catalog` that offers the model; a model no provider or several
+    /// offer is refused, since pi could not tell which one to call.
+    pub fn env(&self, catalog: &Models) -> Result<Vec<(String, String)>, Vec<String>> {
+        let mut lines = Vec::new();
+        let mut problems = Vec::new();
+        for (role, model) in &self.0 {
+            let [m, p] = role_vars(role);
+            match catalog.providers_of(model).as_slice() {
+                [provider] => {
+                    lines.push((m, model.clone()));
+                    lines.push((p, (*provider).to_owned()));
+                }
+                [] => problems.push(format!(
+                    "models {role} {model:?} is not a model of models.json"
+                )),
+                several => problems.push(format!(
+                    "models {role} {model:?} is offered by providers {} of models.json; give each model one provider",
+                    several.join(", ")
+                )),
+            }
+        }
+        if problems.is_empty() {
+            Ok(lines)
+        } else {
+            Err(problems)
+        }
+    }
+
+    /// The variables of `instance.env` these set, so the factory's own copy
+    /// must not.
+    pub fn vars(&self) -> Vec<String> {
+        self.0.keys().flat_map(|r| role_vars(r)).collect()
+    }
+}
+
+/// The model and provider variables of a `[models]` key.
+fn role_vars(role: &str) -> [String; 2] {
+    if role == DEFAULT_ROLE {
+        [
+            "PI_ENSEMBLE_SUBAGENT_MODEL".to_owned(),
+            "PI_ENSEMBLE_SUBAGENT_PROVIDER".to_owned(),
+        ]
+    } else {
+        let r = role.to_ascii_uppercase();
+        [
+            format!("PI_ENSEMBLE_MODEL_{r}"),
+            format!("PI_ENSEMBLE_PROVIDER_{r}"),
+        ]
+    }
+}
+
+/// A `[models]` table as written, its keys and values checked.
+fn role_models(
+    at: &str,
+    table: Option<BTreeMap<String, String>>,
+    problems: &mut Vec<String>,
+) -> RoleModels {
+    let table = table.unwrap_or_default();
+    for (role, model) in &table {
+        if role != DEFAULT_ROLE && !ROLES.contains(&role.as_str()) {
+            problems.push(format!(
+                "{at}: models {role:?} is not a role; the keys are {DEFAULT_ROLE}, {}",
+                ROLES.join(", ")
+            ));
+        }
+        if !is_model(model) {
+            problems.push(format!("{at}: models {role} {model:?} is not a model id"));
+        }
+    }
+    RoleModels(table)
 }
 
 /// What every caller's key in industry's secrets is named with.
@@ -1940,6 +2114,8 @@ pub struct Factory {
     /// Its own `[patrol] product`: whether the night guard may scan its
     /// repository. False unless it says so.
     pub patrol_product: bool,
+    /// Its own `[models]`, which wins over industry's key by key.
+    pub models: RoleModels,
 }
 
 /// The largest `wip` a factory may set.
@@ -2088,6 +2264,7 @@ struct IndustryFile {
     patrol: Option<PatrolFile>,
     engineer: Option<EngineerFile>,
     alerts: Option<AlertsFile>,
+    models: Option<BTreeMap<String, String>>,
     /// Each `[[app]]` is read on its own by [`apps`], so an unknown key drops
     /// that app alone, not the whole file.
     #[serde(rename = "app", default)]
@@ -2371,6 +2548,7 @@ struct FactoryFile {
     alerts: Option<AlertsFile>,
     remanufacture: Option<RemanufactureFile>,
     patrol: Option<FactoryPatrolFile>,
+    models: Option<BTreeMap<String, String>>,
 }
 
 /// A factory's `[remanufacture]` as written.
@@ -3459,6 +3637,22 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         file.alerts.as_ref(),
         &mut problems,
     );
+    let models = role_models("industry.toml", file.models, &mut problems);
+    if !models.is_empty() {
+        match gateway.as_ref().map(|g| g.catalog.as_ref()) {
+            None => problems.push(
+                "industry.toml: [models] names models of industry's models.json, and there is no [gateway] to serve them"
+                    .to_owned(),
+            ),
+            // Its own problem says why it could not be read.
+            Some(None) => {}
+            Some(Some(catalog)) => {
+                if let Err(p) = models.env(catalog) {
+                    problems.extend(p.into_iter().map(|p| format!("industry.toml: {p}")));
+                }
+            }
+        }
+    }
 
     let mut factories = BTreeMap::new();
     let dir = root.join("factories");
@@ -3529,12 +3723,32 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             ));
             continue;
         }
-        match factory(&name, &at, &path, &pools, &file.size, alerts, &mut obsolete) {
+        let given = Given {
+            pools: &pools,
+            sizes: &file.size,
+            alerts,
+            models: &models,
+            catalog: gateway.as_ref().and_then(|g| g.catalog.as_ref()),
+        };
+        match factory(&name, &at, &path, &given, &mut obsolete) {
             Ok(f) => {
                 if gateway.is_none() && !f.has_own_models() {
                     problems.push(format!(
                         "{at}/{MODELS}: missing, and industry.toml has no [gateway] to give the factory industry's"
                     ));
+                }
+                if let Some(g) = &gateway
+                    && !f.has_own_models()
+                    && g.has_servers(&f.pool)
+                {
+                    for (var, model) in factory_models_in(&f, &models) {
+                        if !g.serves(&f.pool, &model) {
+                            problems.push(format!(
+                                "{at}: {var} {model:?} is served by no server of pool {}; add it to a server's models in industry.toml",
+                                f.pool
+                            ));
+                        }
+                    }
                 }
                 factories.insert(name, f);
             }
@@ -3613,6 +3827,35 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         )
     });
 
+    if let Some(g) = &gateway {
+        let mut uses: Vec<(&str, &str, &str)> = Vec::new();
+        if let Some(w) = &workshop {
+            uses.push(("workshop model", &w.pool, &w.model));
+            if let Some(v) = &w.vision_model {
+                uses.push(("workshop vision_model", &w.pool, v));
+            }
+        }
+        if let Some(m) = &millwright {
+            uses.push(("millwright model", &m.pool, &m.model));
+        }
+        if let Some(w) = &wizard {
+            uses.push(("wizard model", &w.pool, &w.model));
+        }
+        if let Some(c) = &concierge {
+            uses.push(("concierge model", &c.pool, &c.model));
+        }
+        if let Some(e) = &engineer {
+            uses.push(("engineer score_model", &e.pool, &e.score_model));
+            uses.push(("engineer check_model", &e.pool, &e.check_model));
+        }
+        for (what, pool, model) in uses {
+            if g.has_servers(pool) && !g.serves(pool, model) {
+                problems.push(format!(
+                    "industry.toml: {what} {model:?} is served by no server of pool {pool}; add it to a server's models"
+                ));
+            }
+        }
+    }
     let developers = developers(file.developers, &pools, &factories, &mut problems);
     let apps = apps(file.apps, &factories, &mut notes);
     let skills = skill_repos(file.skills, &mut problems);
@@ -3642,6 +3885,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             engineer,
             disk,
             github,
+            models,
             obsolete,
             notes,
         }),
@@ -3903,15 +4147,25 @@ fn apps(
     out
 }
 
+/// What industry.toml gives each factory it reads.
+struct Given<'a> {
+    pools: &'a BTreeMap<String, Pool>,
+    sizes: &'a BTreeMap<String, Size>,
+    alerts: Alerts,
+    /// Industry's `[models]`.
+    models: &'a RoleModels,
+    /// Industry's `models.json`, read, when it could be.
+    catalog: Option<&'a Models>,
+}
+
 fn factory(
     name: &str,
     at: &str,
     path: &Path,
-    pools: &BTreeMap<String, Pool>,
-    sizes: &BTreeMap<String, Size>,
-    industry_alerts: Alerts,
+    given: &Given<'_>,
     obsolete: &mut Vec<String>,
 ) -> Result<Factory, Vec<String>> {
+    let (pools, sizes, industry_alerts) = (given.pools, given.sizes, given.alerts);
     let mut problems = Vec::new();
     let mut present = Vec::new();
     match std::fs::read_dir(path) {
@@ -3968,9 +4222,6 @@ fn factory(
                 )
             });
         }
-        if let Err(p) = instance_in_env(env) {
-            problems.extend(p.into_iter().map(|p| format!("{at}/instance.env: {p}")));
-        }
     }
     // millwright.env is read by the skill, not copied to the factory, but it
     // is still in the repository, so the same rule holds.
@@ -3987,8 +4238,9 @@ fn factory(
         }
     }
     let own_models = present.iter().any(|p| p == MODELS);
-    if let Some(models) = own_models.then(|| text(MODELS, &mut problems)).flatten() {
-        match secrets_in_models(&models) {
+    let own_text = own_models.then(|| text(MODELS, &mut problems)).flatten();
+    if let Some(models) = own_text.as_deref() {
+        match secrets_in_models(models) {
             Ok(keys) => {
                 for k in keys {
                     problems.push(format!(
@@ -3998,7 +4250,7 @@ fn factory(
             }
             Err(e) => problems.push(format!("{at}/models.json: {e}")),
         }
-        if let Ok(found) = credentials_in_models(&models) {
+        if let Ok(found) = credentials_in_models(models) {
             problems.extend(
                 found
                     .iter()
@@ -4091,6 +4343,43 @@ fn factory(
         file.alerts.as_ref(),
         &mut problems,
     );
+    let fmodels = role_models(&format!("{at}/factory.toml"), file.models, &mut problems);
+    // A factory with a models.json of its own does not take industry's
+    // [models]: those are models of industry's file, which it does not use.
+    let (roles, catalog, whose) = match &own_text {
+        Some(t) => (
+            fmodels.clone(),
+            serde_json::from_str::<Models>(t).ok(),
+            format!("{at}/{MODELS}"),
+        ),
+        None => (
+            fmodels.over(given.models),
+            given.catalog.cloned(),
+            MODELS.to_owned(),
+        ),
+    };
+    let lines = match &catalog {
+        Some(c) => roles.env(c).unwrap_or_else(|p| {
+            problems.extend(p.into_iter().map(|p| format!("{at}: {p} ({whose})")));
+            Vec::new()
+        }),
+        // Its own problem says why it could not be read.
+        None => Vec::new(),
+    };
+    if let Some(env) = &env {
+        for var in roles.vars() {
+            if env_value(env, &var).is_some() {
+                problems.push(format!(
+                    "{at}/instance.env: {var} is set by [models]; take it out"
+                ));
+            }
+        }
+        if (catalog.is_some() || roles.is_empty())
+            && let Err(p) = instance_in_env(&with_lines(env, &lines))
+        {
+            problems.extend(p.into_iter().map(|p| format!("{at}/instance.env: {p}")));
+        }
+    }
     let env = env.unwrap_or_default();
     let repo = env_value(&env, "TEHAS_REPO").unwrap_or_default();
     let domain = env_value(&env, "TEHAS_DOMAIN").filter(|d| is_domain(d));
@@ -4125,7 +4414,80 @@ fn factory(
         domain,
         remanufacture,
         patrol_product: file.patrol.and_then(|p| p.product).unwrap_or(false),
+        models: fmodels,
     })
+}
+
+/// `text` with `lines` after it, as `instance.env` is pushed: tehas
+/// sources the file as shell, so a later line wins.
+pub fn with_lines(text: &str, lines: &[(String, String)]) -> String {
+    let mut out = text.to_owned();
+    if lines.is_empty() {
+        return out;
+    }
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str("# Set by industry from [models].\n");
+    for (k, v) in lines {
+        out.push_str(&format!("{k}={v}\n"));
+    }
+    out
+}
+
+/// The roles of factory `f` on industry's models: its own `[models]` over
+/// `industry`'s.
+pub fn roles_of(f: &Factory, industry: &RoleModels) -> RoleModels {
+    if f.has_own_models() {
+        f.models.clone()
+    } else {
+        f.models.over(industry)
+    }
+}
+
+/// Every model factory `f` runs on, by the variable that names it: what
+/// `[models]` gives it, and the model variables its `instance.env` sets
+/// for the rest.
+fn factory_models_in(f: &Factory, industry: &RoleModels) -> Vec<(String, String)> {
+    let roles = roles_of(f, industry);
+    let mut out: Vec<(String, String)> = roles
+        .0
+        .iter()
+        .map(|(r, m)| (role_vars(r)[0].clone(), m.clone()))
+        .collect();
+    let env = std::fs::read_to_string(f.dir.join("instance.env")).unwrap_or_default();
+    for (name, value) in envfile::parse(&env) {
+        let model_var = name == "PI_ENSEMBLE_SUBAGENT_MODEL"
+            || name
+                .strip_prefix("PI_ENSEMBLE_MODEL_")
+                .is_some_and(|r| ROLES.iter().any(|x| x.to_ascii_uppercase() == r));
+        if model_var && !value.is_empty() && !out.iter().any(|(n, _)| *n == name) {
+            out.push((name, value));
+        }
+    }
+    out
+}
+
+impl Settings {
+    /// The `instance.env` lines industry adds for factory `f` from
+    /// `[models]`, with each model's provider in the `models.json` it uses.
+    pub fn model_lines(&self, f: &Factory) -> Result<Vec<(String, String)>, String> {
+        let roles = roles_of(f, &self.models);
+        if roles.is_empty() {
+            return Ok(Vec::new());
+        }
+        let catalog = if f.has_own_models() {
+            let p = f.dir.join(MODELS);
+            let t = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            serde_json::from_str::<Models>(&t).map_err(|e| format!("{}: {e}", p.display()))?
+        } else {
+            self.gateway
+                .as_ref()
+                .and_then(|g| g.catalog.clone())
+                .ok_or_else(|| format!("{}: no models.json to find [models] in", f.name))?
+        };
+        roles.env(&catalog).map_err(|p| p.join("; "))
+    }
 }
 
 /// A model server's URL: http(s), with a host, and no user or query, so no
@@ -4179,6 +4541,21 @@ fn server_problems(pool: &str, server: &Server) -> Vec<String> {
             "industry.toml: pool {pool}: token_env {var:?} must be INDUSTRY_<NAME>, a variable in industry's secrets"
         ));
     }
+    match &server.models {
+        Some(m) if m.is_empty() => problems.push(format!(
+            "industry.toml: pool {pool}: server {:?} has models = [], so it takes no call; leave models out to send it every model",
+            server.url
+        )),
+        Some(m) => {
+            for id in m.iter().filter(|id| !is_model(id)) {
+                problems.push(format!(
+                    "industry.toml: pool {pool}: server {:?}: {id:?} is not a model id",
+                    server.url
+                ));
+            }
+        }
+        None => {}
+    }
     problems
 }
 
@@ -4228,6 +4605,18 @@ fn gateway(
             };
             if catalog.as_ref().is_some_and(|m| m.providers.is_empty()) {
                 problems.push(format!("{MODELS}: no providers"));
+            }
+            if let Some(c) = &catalog {
+                for (pool, list) in &servers {
+                    for s in list {
+                        for id in s.models.iter().flatten().filter(|id| !c.has(id)) {
+                            problems.push(format!(
+                                "industry.toml: pool {pool}: server {:?} names {id:?}, which is not a model of {MODELS}",
+                                s.url
+                            ));
+                        }
+                    }
+                }
             }
             (text, catalog)
         }
@@ -4535,6 +4924,12 @@ fn workshop(
                 }
             }
         }
+    }
+    if c.host_label.is_none() && c.url.is_some() && !c.factories.is_empty() {
+        problems.push(
+            "industry.toml: [workshop] host_label is needed: ticket pages live on <factory><host_label>.<suffix>; add host_label = \"-host\" and run sudo industry workshop create"
+                .to_owned(),
+        );
     }
     if let Some(label) = &c.host_label {
         problems.extend(host_label_problems(

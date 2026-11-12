@@ -16,15 +16,15 @@ const CSS: &str = "text/css; charset=utf-8";
 /// `business.css` as the pages name it.
 pub const BUSINESS_CSS: &str = "/business.f1aa6cca.css";
 /// `chat.css` as the pages name it.
-pub const CHAT_CSS: &str = "/chat.82bb2600.css";
+pub const CHAT_CSS: &str = "/chat.7d9c1529.css";
 /// `chat.js` as the pages name it.
-pub const CHAT_JS: &str = "/chat.be27b771.js";
+pub const CHAT_JS: &str = "/chat.3bddab98.js";
 /// `kit.js` as the pages name it.
 pub const KIT_JS: &str = "/kit.f86f0e8b.js";
 /// `landing.js` as the pages name it.
 pub const LANDING_JS: &str = "/landing.b9ac809d.js";
 /// `milestones.js` as the pages name it.
-pub const MILESTONES_JS: &str = "/milestones.a6fa7794.js";
+pub const MILESTONES_JS: &str = "/milestones.51d9350b.js";
 /// `stream.js` as the pages name it.
 pub const STREAM_JS: &str = "/stream.9a99cb3b.js";
 /// `swap.js` as the pages name it.
@@ -36,7 +36,7 @@ pub const THEME_INDUSTRY_CSS: &str = "/theme-industry.e350442f.css";
 /// `ticket.css` as the pages name it.
 pub const TICKET_CSS: &str = "/ticket.75050590.css";
 /// `ticket.js` as the pages name it.
-pub const TICKET_JS: &str = "/ticket.b81fe87d.js";
+pub const TICKET_JS: &str = "/ticket.3e3c4696.js";
 
 /// Every file above, for the server.
 pub const FILES: [Asset; 12] = [

@@ -16,19 +16,13 @@
 //! so the code never leaves it, and the chat's nonce cookie ties the code to
 //! the browser that asked, as it does a GitHub sign-in.
 //!
-//! A factory site of `[workshop]`, `<factory>.<suffix>`, holds a cookie of
-//! its own on `/host` alone, filled by the same hand-off, which comes back
-//! to its `/host/auth/take` (spec `docs/specs/2026-11-08-host-bridge.md`,
-//! "Sign-in on a factory site"). The path keeps the cookie off the
-//! factory's own pages' requests; it does not keep it from a script there,
-//! as the site is one origin, which the owner accepted.
-//!
-//! With `[workshop] host_label`, each factory's ticket pages and their
-//! session move to a host site of their own, `<factory><label>.<suffix>`
-//! (same spec, "The host site"), a sibling of the factory's site and not a
-//! name under it. Its cookie is at `Path=/`, with the `__Host-` prefix on
-//! https, and the same hand-off fills it at its `/auth/take`. A factory site
-//! then holds no session at all.
+//! Each factory's ticket pages and their session are on a host site of
+//! their own, `<factory><host_label>.<suffix>` (spec
+//! `docs/specs/2026-11-08-host-bridge.md`, "The host site"), a sibling of
+//! the factory's site and not a name under it. Its cookie is at `Path=/`,
+//! with the `__Host-` prefix on https, and the same hand-off fills it at its
+//! `/auth/take`. A factory's own site, `<factory>.<suffix>`, holds no
+//! session at all: a script of the factory's could read it there (#816).
 //!
 //! The ticket wizard is shown in a frame on each factory's dashboard, on a
 //! name of its own, where neither site's cookie reaches (spec
@@ -58,10 +52,6 @@ pub const COOKIE: &str = "industry_session";
 /// The cookie that ties a sign-in to the browser that started it, so no one
 /// can hand a person a callback that signs them in as someone else.
 pub const NONCE: &str = "industry_signin";
-/// Where a factory site's cookie goes: the paths the workshop serves there.
-pub const HOST_PATH: &str = "/host";
-/// Where a factory site's nonce goes: its hand-off alone.
-pub const HOST_AUTH_PATH: &str = "/host/auth";
 /// [`COOKIE`] on an https host site. A browser takes a `__Host-` cookie only
 /// from that origin itself, over https, at `Path=/` and with no `Domain`, so
 /// no other name under the suffix can set one the host site reads.
@@ -296,11 +286,6 @@ impl Auth {
         self.terminals_on
     }
 
-    /// Whether ticket pages are on host sites rather than under `/host/`.
-    pub fn host_sites(&self) -> bool {
-        self.host_label.is_some()
-    }
-
     /// The origin of `factory`'s host site, when there are host sites and it
     /// is a factory of `[workshop]`.
     pub fn host_site(&self, factory: &str) -> Option<String> {
@@ -353,19 +338,10 @@ impl Auth {
     }
 
     /// Where a site that may ask for a hand-off takes its code: the chat
-    /// site's `/auth/take`, a factory site's `/host/auth/take`. None for
-    /// any other origin.
+    /// site's or a host site's `/auth/take`. None for any other origin, a
+    /// factory's own site among them, which holds no session.
     fn take_path(&self, site: &str) -> Option<&'static str> {
-        if site == self.oauth.site(true) || self.is_host_site(site) {
-            return Some("/auth/take");
-        }
-        // With host sites, a factory site holds no session to take.
-        if self.host_sites() {
-            return None;
-        }
-        let (_, rest) = site.split_once("://")?;
-        let name = rest.split(['.', ':']).next()?;
-        (self.factory_site(name).as_deref() == Some(site)).then_some("/host/auth/take")
+        (site == self.oauth.site(true) || self.is_host_site(site)).then_some("/auth/take")
     }
 
     /// The person a request's `Cookie` header names, if their session is
@@ -434,7 +410,7 @@ impl Auth {
     /// The asking site's side of a hand-off, for someone on `site` without
     /// a session who will come back to `path` there: the landing site's
     /// `/auth/pass` for a new state, and the nonce cookie to set on `site`.
-    /// `site` is the chat site's origin or a factory site's; any other is
+    /// `site` is the chat site's origin or a host site's; any other is
     /// refused.
     pub fn ask(&self, site: &str, path: &str, now: i64) -> Result<Started, String> {
         if self.take_path(site).is_none() {
@@ -511,7 +487,7 @@ impl Auth {
         Ok(Some(format!("{}{take}?code={code}", handoff_site)))
     }
 
-    /// `site`, the chat site or a factory site, takes a code the landing
+    /// `site`, the chat site or a host site, takes a code the landing
     /// site handed it: once, within [`HANDOFF_TTL`] seconds, only on the
     /// site that asked, and only in the browser holding the nonce of the
     /// hand-off it asked for. Opens that site's session, of the same family
@@ -978,26 +954,6 @@ pub fn clear_nonce(site: &str) -> String {
     cookie(site, &format!("{NONCE}="), "/auth", 0)
 }
 
-/// [`set_cookie`] on a factory site: sent to its `/host` paths alone.
-pub fn host_cookie(site: &str, id: &str) -> String {
-    cookie(site, &format!("{COOKIE}={id}"), HOST_PATH, IDLE)
-}
-
-/// [`clear_cookie`] on a factory site.
-pub fn clear_host_cookie(site: &str) -> String {
-    cookie(site, &format!("{COOKIE}="), HOST_PATH, 0)
-}
-
-/// [`nonce_cookie`] on a factory site: sent back to its hand-off alone.
-pub fn host_nonce_cookie(site: &str, nonce: &str) -> String {
-    cookie(site, &format!("{NONCE}={nonce}"), HOST_AUTH_PATH, STATE_TTL)
-}
-
-/// [`clear_nonce`] on a factory site.
-pub fn clear_host_nonce(site: &str) -> String {
-    cookie(site, &format!("{NONCE}="), HOST_AUTH_PATH, 0)
-}
-
 fn cookie(site: &str, pair: &str, path: &str, max_age: i64) -> String {
     let mut c = format!("{pair}; Path={path}; HttpOnly; SameSite=Lax; Max-Age={max_age}");
     if site.starts_with("https://") {
@@ -1029,7 +985,6 @@ pub fn back_of(path: Option<&str>) -> String {
 /// session, rather than a page, which answers with the sign-in page.
 pub fn wants_data(path: &str) -> bool {
     path.starts_with("/api/")
-        || path.starts_with("/host/api/")
         || path.ends_with(".json")
         || path == "/live"
         || path.ends_with("/live")

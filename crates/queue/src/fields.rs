@@ -30,6 +30,8 @@ pub struct Fields {
     pub issue_type: Option<String>,
     /// The type was last set by a person, not by the App.
     pub type_by_person: bool,
+    /// Every issue it is linked as blocked by, open or closed, as
+    /// `queue::blocked::link_numbers` reads them.
     pub blocked_by: Vec<u64>,
 }
 

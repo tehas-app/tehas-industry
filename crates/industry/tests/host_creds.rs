@@ -18,6 +18,11 @@ struct Fake {
     stored: RefCell<String>,
     argv: RefCell<Vec<String>>,
     stdin: RefCell<Vec<String>>,
+    /// What each `systemctl try-restart` answers, in order, as an exit code
+    /// and standard error; 0 once these run out.
+    restarts: RefCell<std::collections::VecDeque<(i32, &'static str)>>,
+    /// The exit code of `systemctl reset-failed`.
+    reset_fails: bool,
 }
 
 impl Runner for Fake {
@@ -30,10 +35,17 @@ impl Runner for Fake {
         } else {
             Vec::new()
         };
+        let (status, stderr) = match (program, args.first().map(String::as_str)) {
+            ("systemctl", Some("try-restart")) => {
+                self.restarts.borrow_mut().pop_front().unwrap_or((0, ""))
+            }
+            ("systemctl", Some("reset-failed")) if self.reset_fails => (1, "no such unit"),
+            _ => (0, ""),
+        };
         Ok(Output {
-            status: Some(0),
+            status: Some(status),
             stdout,
-            stderr: String::new(),
+            stderr: stderr.to_owned(),
         })
     }
 
@@ -171,7 +183,7 @@ fn unset_removes_one_name_and_keeps_the_others() {
     let r = Fake::default();
     *r.stored.borrow_mut() = "INDUSTRY_MODEL_TOKEN_MAIN=m\nGH_CYCLE_TOKEN=old\nB=2\n".to_owned();
     let mut said = Vec::new();
-    unset(&r, &host(), None, "GH_CYCLE_TOKEN", &mut |l| {
+    unset(&r, &host(), None, &["GH_CYCLE_TOKEN"], &mut |l| {
         said.push(l.to_owned())
     })
     .unwrap();
@@ -204,7 +216,7 @@ fn unset_takes_out_each_name_industry_no_longer_uses() {
     ] {
         let r = Fake::default();
         *r.stored.borrow_mut() = format!("INDUSTRY_GITHUB_APP_KEY=k\n{name}=old\n");
-        unset(&r, &host(), None, name, &mut |_| {}).unwrap();
+        unset(&r, &host(), None, &[name], &mut |_| {}).unwrap();
         assert_eq!(
             names(&r.stored.borrow()),
             ["INDUSTRY_GITHUB_APP_KEY"],
@@ -217,9 +229,9 @@ fn unset_takes_out_each_name_industry_no_longer_uses() {
 fn unset_of_a_name_that_is_not_there_is_an_error_and_writes_nothing() {
     let r = Fake::default();
     *r.stored.borrow_mut() = "A=1\n".to_owned();
-    let e = unset(&r, &host(), None, "GH_CYCLE_TOKEN", &mut |_| {}).unwrap_err();
+    let e = unset(&r, &host(), None, &["GH_CYCLE_TOKEN"], &mut |_| {}).unwrap_err();
     assert_eq!(e, "GH_CYCLE_TOKEN is not set in industry.env");
-    let e = unset(&r, &host(), Some("acme-web"), "B", &mut |_| {}).unwrap_err();
+    let e = unset(&r, &host(), Some("acme-web"), &["B"], &mut |_| {}).unwrap_err();
     assert!(e.contains("acme-web.env"), "{e}");
     assert!(
         !r.argv
@@ -235,11 +247,180 @@ fn unset_of_a_name_that_is_not_there_is_an_error_and_writes_nothing() {
 fn unset_checks_the_name_and_the_layer_as_set_does() {
     let r = Fake::default();
     *r.stored.borrow_mut() = "A=1\n".to_owned();
-    let e = unset(&r, &host(), None, "not a name", &mut |_| {}).unwrap_err();
+    let e = unset(&r, &host(), None, &["not a name"], &mut |_| {}).unwrap_err();
     assert!(e.contains("is not a variable name"), "{e}");
-    let e = unset(&r, &host(), Some("../etc/x"), "A", &mut |_| {}).unwrap_err();
+    let e = unset(&r, &host(), Some("../etc/x"), &["A"], &mut |_| {}).unwrap_err();
     assert!(e.contains("not a project"), "{e}");
     assert_eq!(*r.stored.borrow(), "A=1\n", "nothing written");
+}
+
+/// What systemctl says when a unit started too often in a short time.
+const START_LIMIT: &str = "Job for industry-gateway.service failed because start of the \
+                           service was attempted too often.";
+
+#[test]
+fn unset_takes_several_names_writes_once_and_restarts_each_reader_once() {
+    let r = Fake::default();
+    *r.stored.borrow_mut() =
+        "INDUSTRY_GITHUB_APP_KEY=k\nGH_CYCLE_TOKEN=a\nINDUSTRY_GITHUB_APP_ID=1\n\
+         INDUSTRY_GITHUB_APP_INSTALLATION=2\nB=2\n"
+            .to_owned();
+    let mut said = Vec::new();
+    unset(
+        &r,
+        &host(),
+        None,
+        &[
+            "GH_CYCLE_TOKEN",
+            "INDUSTRY_GITHUB_APP_ID",
+            "INDUSTRY_GITHUB_APP_INSTALLATION",
+        ],
+        &mut |l| said.push(l.to_owned()),
+    )
+    .unwrap();
+    assert_eq!(*r.stored.borrow(), "INDUSTRY_GITHUB_APP_KEY=k\nB=2\n");
+    let argv = r.argv.borrow();
+    let count = |what: &str| argv.iter().filter(|a| a.starts_with(what)).count();
+    assert_eq!(count("systemd-creds encrypt"), 1, "{argv:?}");
+    for unit in ["industry-gateway.service", "industry-loop.service"] {
+        assert_eq!(
+            count(&format!("systemctl try-restart {unit}")),
+            1,
+            "{argv:?}"
+        );
+    }
+    assert_eq!(
+        said[..3],
+        [
+            "GH_CYCLE_TOKEN removed from industry.env",
+            "INDUSTRY_GITHUB_APP_ID removed from industry.env",
+            "INDUSTRY_GITHUB_APP_INSTALLATION removed from industry.env",
+        ]
+    );
+}
+
+#[test]
+fn unset_refuses_every_name_when_one_is_bad_and_writes_nothing() {
+    let r = Fake::default();
+    *r.stored.borrow_mut() = "A=1\nB=2\n".to_owned();
+    let e = unset(
+        &r,
+        &host(),
+        None,
+        &["A", "C", "not a name", "B"],
+        &mut |_| {},
+    )
+    .unwrap_err();
+    assert!(e.contains("C is not set in industry.env"), "{e}");
+    assert!(e.contains("is not a variable name"), "{e}");
+    assert!(
+        !e.contains("A is not set") && !e.contains("B is not set"),
+        "{e}"
+    );
+    assert_eq!(*r.stored.borrow(), "A=1\nB=2\n", "nothing written");
+    assert!(
+        !r.argv
+            .borrow()
+            .iter()
+            .any(|a| a.contains("encrypt ") || a.contains("try-restart")),
+        "{:?}",
+        r.argv.borrow()
+    );
+    // No name at all is refused too.
+    let e = unset(&r, &host(), None, &[], &mut |_| {}).unwrap_err();
+    assert!(e.contains("no name"), "{e}");
+}
+
+#[test]
+fn unset_takes_a_name_given_twice_once() {
+    let r = Fake::default();
+    *r.stored.borrow_mut() = "A=1\nB=2\n".to_owned();
+    let mut said = Vec::new();
+    unset(&r, &host(), None, &["A", "A"], &mut |l| {
+        said.push(l.to_owned())
+    })
+    .unwrap();
+    assert_eq!(*r.stored.borrow(), "B=2\n");
+    assert_eq!(
+        said.iter().filter(|l| l.contains("removed from")).count(),
+        1,
+        "{said:?}"
+    );
+}
+
+#[test]
+fn a_unit_at_its_start_limit_is_reset_and_tried_once_more() {
+    let r = Fake::default();
+    r.restarts.borrow_mut().push_back((1, START_LIMIT));
+    let mut said = Vec::new();
+    set(&r, &host(), None, "GH_X", SECRET, &mut |l| {
+        said.push(l.to_owned())
+    })
+    .unwrap();
+    let argv = r.argv.borrow();
+    let systemctl: Vec<&String> = argv.iter().filter(|a| a.starts_with("systemctl")).collect();
+    assert_eq!(
+        systemctl,
+        [
+            "systemctl try-restart industry-gateway.service",
+            "systemctl reset-failed industry-gateway.service",
+            "systemctl try-restart industry-gateway.service",
+            "systemctl try-restart industry-loop.service",
+        ],
+        "{argv:?}"
+    );
+    assert!(said.iter().any(|l| l.contains("start limit")), "{said:?}");
+    assert!(said.contains(&"industry-gateway.service restarted".to_owned()));
+}
+
+#[test]
+fn a_unit_that_fails_again_after_the_reset_is_an_error() {
+    let r = Fake::default();
+    r.restarts
+        .borrow_mut()
+        .extend([(1, START_LIMIT), (1, START_LIMIT)]);
+    let e = set(&r, &host(), None, "GH_X", SECRET, &mut |_| {}).unwrap_err();
+    assert!(
+        e.starts_with("industry-gateway.service did not restart") && e.contains("too often"),
+        "{e}"
+    );
+    // Once more and no more: no loop of resets.
+    let resets = r
+        .argv
+        .borrow()
+        .iter()
+        .filter(|a| a.contains("reset-failed"))
+        .count();
+    assert_eq!(resets, 1);
+}
+
+#[test]
+fn a_reset_that_fails_is_said_with_the_restart() {
+    let r = Fake {
+        reset_fails: true,
+        ..Fake::default()
+    };
+    r.restarts.borrow_mut().push_back((1, START_LIMIT));
+    let e = set(&r, &host(), None, "GH_X", SECRET, &mut |_| {}).unwrap_err();
+    assert!(
+        e.contains("too often") && e.contains("reset-failed industry-gateway.service"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_restart_that_fails_for_another_reason_is_not_retried() {
+    let r = Fake::default();
+    r.restarts
+        .borrow_mut()
+        .push_back((1, "Job for industry-gateway.service failed: exit-code"));
+    let e = set(&r, &host(), None, "GH_X", SECRET, &mut |_| {}).unwrap_err();
+    assert!(e.contains("did not restart"), "{e}");
+    assert!(
+        !r.argv.borrow().iter().any(|a| a.contains("reset-failed")),
+        "{:?}",
+        r.argv.borrow()
+    );
 }
 
 #[test]

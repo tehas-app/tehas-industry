@@ -48,7 +48,7 @@ The feed's value, as the settings have it now, and how a pass states it:
 `SKILL.md`, "The feed's value".
 
 Keep the line full. When nothing shaped is left, shape the next work in the
-same pass: the open epics' parts, true backlog items, the factory's
-improvement proposals, bug tickets. When there is nothing left to shape
+same pass: the open epics' parts, true backlog items, industry's
+cycle findings, bug tickets. When there is nothing left to shape
 either, the idle time goes to an audit (`../millwright-audit/SKILL.md`),
 which files work for later.

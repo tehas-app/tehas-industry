@@ -61,7 +61,7 @@ Run every script from `../millwright/scripts/` with `MW_FACTORY=<factory>`.
    `scripts/test.sh`, and the repository's gate. Commit, push and open one
    small, focused pull request. If an earlier review's pull request is still
    open, add to it instead.
-4. **Triage the factory's own improvement proposals**, as
+4. **Triage industry's cycle findings** (`tehas:improvement`), as
    `../millwright-shape/SKILL.md` says.
 5. **Merge only as the owner allows.** Some harnesses refuse a merge an agent
    asks for; then leave it to the owner and say so.

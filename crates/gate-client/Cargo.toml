@@ -1,0 +1,20 @@
+[package]
+name = "gate-client"
+version = "0.1.0"
+description = "How industry's own services ask industry through its gate: the command, the exit codes that are an answer, and a factory's status"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+factory-api = { path = "../factory-api" }
+serde_json = "1"
+tokio = { version = "1", features = ["process", "time"] }
+
+[dev-dependencies]
+testing = { path = "../testing" }
+tokio = { version = "1", features = ["macros", "process", "rt", "time"] }
+
+[lints]
+workspace = true
