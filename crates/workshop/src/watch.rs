@@ -305,6 +305,46 @@ pub fn pi_scope(repos: &[String]) -> Result<(String, github_app::Scope), String>
     Ok((home, scope))
 }
 
+/// The patrol's: code read over those of `targets` (`owner/name`) whose owner
+/// is `home`'s, minted on `home`'s installation, the one pi's token is of.
+/// A target need not be a factory, so pi's token, which covers the
+/// factories alone, cannot clone a private one. A target of another owner
+/// is left out: the patrol clones it without this token, which reads only a
+/// public repository.
+pub fn patrol_scope(home: &str, targets: &[String]) -> Result<(String, github_app::Scope), String> {
+    let (owner, _) = github::split_repo(home)?;
+    let mut names: Vec<String> = targets
+        .iter()
+        .filter_map(|t| github::split_repo(t).ok())
+        .filter(|(o, _)| *o == owner)
+        .map(|(_, n)| n.to_owned())
+        .collect();
+    names.sort();
+    names.dedup();
+    if names.is_empty() {
+        return Err(format!("no patrol target belongs to {owner}"));
+    }
+    Ok((home.to_owned(), github_app::Scope::read(&names)))
+}
+
+/// Keeps the patrol's own `gh` configuration in `dir` on a fresh token of
+/// [`patrol_scope`]. A session clones its targets with it (`MW_PATROL_GH`);
+/// pi's own token keeps covering the factories alone. pi runs as the same
+/// user, so `scrub` is told each token too.
+pub async fn keep_patrol_token(
+    gh: Arc<Gh>,
+    dir: PathBuf,
+    scrub: Scrub,
+    home: String,
+    targets: Vec<String>,
+    every: Duration,
+) {
+    match patrol_scope(&home, &targets) {
+        Ok((home, scope)) => keep(&gh, &dir, &scrub, &home, &scope, every).await,
+        Err(e) => eprintln!("industry-workshop: the patrol gets no token: {e}"),
+    }
+}
+
 /// The settings pull's: code read over `settings_repo` alone.
 pub fn pull_scope(settings_repo: &str) -> Result<(String, github_app::Scope), String> {
     let (_, name) = github::split_repo(settings_repo)?;
