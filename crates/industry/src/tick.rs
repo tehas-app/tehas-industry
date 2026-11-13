@@ -7,13 +7,22 @@
 //! here besides the factories themselves, and it is read outside the
 //! decision, which stays pure. The alerts are decided here too, as pure as
 //! the decision (`alerts::observe`); writing them is the caller's.
+//!
+//! After the limits, the turn decides the refreshes to ask the factories
+//! for, from the last read of their pull requests (`control::refresh`).
+//! The caller sends them off the turn ([`send_refreshes`]), on a task of
+//! their own, and a later turn keeps what they answered. So no ask, however
+//! slow, delays this turn or the next one's limits.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::time::Duration;
 
+use control::refresh::{self as refreshes, Answer as RefreshAnswer, Ask};
 use control::{Answer, Sent, limit_to_send, observe};
 use decision::{Allowance, Seconds, State, Why};
-use factory_api::{Api, Limit, LimitShow, Status};
+use factory_api::{Api, Limit, LimitShow, RefreshAsk, Status};
+use futures_util::FutureExt as _;
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use settings::{Budget, Settings};
@@ -45,6 +54,15 @@ enum AsPool {
 /// answer is not part of the decision; it is what makes a machine that runs
 /// something other than its `factory.toml` tag visible.
 pub const API_EVERY: Seconds = 300;
+
+/// The longest one flight of refresh asks waits on the factories'
+/// answers. The asks run off the turn, so this bounds only how long new
+/// asks wait: while a flight is out, no other is decided. It leaves the
+/// first ask its whole `backend::REFRESH_TIMEOUT`. An ask the bound cuts
+/// short is no answer, not a failed try, and is made again at the next
+/// read.
+pub const REFRESH_WITHIN: Duration =
+    Duration::from_secs(crate::backend::REFRESH_TIMEOUT.as_secs() + 5);
 
 /// What the loop keeps between turns.
 #[derive(Debug, Default)]
@@ -111,6 +129,52 @@ pub struct Memory {
     /// Why a factory with a `wip` has no count of pull requests awaiting
     /// review, said once while it lasts.
     pub reviews_said: BTreeMap<String, String>,
+    /// Each factory's features from its last `tehas api --json`, for the
+    /// refresh scheduler. Not saved, as `host_messages`.
+    pub features: BTreeMap<String, Vec<String>>,
+    /// The time of the read of each factory's pull requests its refreshes
+    /// were last decided from: each read is decided once.
+    pub refresh_decided: BTreeMap<String, Seconds>,
+    /// The last refresh warning said for each factory, said once while it
+    /// lasts.
+    pub refresh_said: BTreeMap<String, String>,
+    /// Why a factory whose refreshes industry schedules has no read of its
+    /// pull requests, said once while it lasts, and that it ended.
+    pub refresh_unread: BTreeMap<String, String>,
+    /// The refresh asks decided and not yet kept: due to be sent, out on
+    /// their own task, or answered. One at a time.
+    pub refresh_flight: Option<Flight>,
+}
+
+/// One turn's refresh asks, from the turn that decides them to the turn
+/// that keeps their answers.
+#[derive(Debug)]
+pub struct Flight {
+    /// When they were decided: the records take this time.
+    at: Seconds,
+    stage: Stage,
+}
+
+#[derive(Debug)]
+enum Stage {
+    Due(Vec<(String, Vec<Ask>)>),
+    Out(tokio::task::JoinHandle<Vec<Landed>>),
+    Back(Result<Vec<Landed>, String>),
+}
+
+/// One factory's answers, and the ask the bound cut short, if any.
+type Landed = (String, Vec<RefreshAnswer>, Option<Ask>);
+
+impl Memory {
+    /// The factories whose refreshes industry schedules: their last
+    /// `tehas api --json` lists both `refresh-pr` and `refresh-pr-starts`.
+    pub fn refresh_by_industry(&self) -> BTreeSet<String> {
+        self.features
+            .iter()
+            .filter(|(_, f)| refreshes::by_industry(f))
+            .map(|(n, _)| n.clone())
+            .collect()
+    }
 }
 
 /// What survives a restart of the loop.
@@ -135,6 +199,10 @@ pub struct Saved {
     /// hold (tehas-industry#470).
     #[serde(default)]
     pub alerts: BTreeMap<String, alerts::Watch>,
+    /// Each factory's refresh asks, by pull request, so a restart does not
+    /// ask again at a head it asked for (`control::refresh`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub refreshes: BTreeMap<String, refreshes::Records>,
 }
 
 /// Run one turn at `now`. Returns the lines to log. `state` is the loop's
@@ -174,7 +242,8 @@ pub async fn tick<B: Backend + Sync>(
     for (name, answer) in due_api.iter().zip(api) {
         memory.saved.asked.insert((*name).to_owned(), now);
         match answer {
-            Ok((runs, speaks)) => {
+            Ok((runs, speaks, features)) => {
+                memory.features.insert((*name).to_owned(), features);
                 if speaks {
                     memory.host_messages.insert((*name).to_owned());
                 } else {
@@ -453,6 +522,11 @@ pub async fn tick<B: Backend + Sync>(
     memory.reviews.retain(|n, _| known(n));
     memory.running_issues.retain(|n, _| known(n));
     memory.reviews_said.retain(|n, _| known(n));
+    memory.saved.refreshes.retain(|n, _| known(n));
+    memory.features.retain(|n, _| known(n));
+    memory.refresh_decided.retain(|n, _| known(n));
+    memory.refresh_said.retain(|n, _| known(n));
+    memory.refresh_unread.retain(|n, _| known(n));
 
     for (name, a) in &allowances {
         if memory.allowed.get(name) != Some(a) {
@@ -503,7 +577,223 @@ pub async fn tick<B: Backend + Sync>(
             }
         }
     }
+    log.extend(land_refreshes(settings, memory));
+    if memory.refresh_flight.is_none() {
+        decide_refreshes(settings, memory, now, &mut log);
+    }
     log
+}
+
+/// Decide the refreshes to ask each managed factory for, from its newest
+/// read of pull requests, once per read. They wait in
+/// [`Memory::refresh_flight`] for [`send_refreshes`].
+fn decide_refreshes(settings: &Settings, memory: &mut Memory, now: Seconds, log: &mut Vec<String>) {
+    let mut plans: Vec<(String, Vec<Ask>)> = Vec::new();
+    let by_industry = memory.refresh_by_industry();
+    for name in settings.factories.keys() {
+        if memory.managed.get(name) != Some(&true) {
+            continue;
+        }
+        let Some(read) = memory.reviews.get(name) else {
+            continue;
+        };
+        // A read with no count is no list: past one page, or no answer.
+        // Nothing else asks for this factory's refreshes, so say so.
+        if reviews::fresh(Some(read), now).is_none() {
+            let why = reviews::unread_why(Some(read), now);
+            if by_industry.contains(name) && memory.refresh_unread.get(name) != Some(&why) {
+                log.push(format!(
+                    "{name}: pull requests not read: {why}; no refresh asked until they are"
+                ));
+                memory.refresh_unread.insert(name.clone(), why);
+            }
+            continue;
+        }
+        if memory.refresh_unread.remove(name).is_some() {
+            log.push(format!("{name}: pull requests read again; refreshes asked"));
+        }
+        if memory
+            .refresh_decided
+            .get(name)
+            .is_some_and(|at| *at >= read.at)
+        {
+            continue;
+        }
+        memory.refresh_decided.insert(name.clone(), read.at);
+        let features = memory.features.get(name).map_or(&[][..], Vec::as_slice);
+        let records = memory.saved.refreshes.remove(name).unwrap_or_default();
+        let d = refreshes::decide(&read.pulls, features, &records, now);
+        if !d.records.is_empty() {
+            memory.saved.refreshes.insert(name.clone(), d.records);
+        }
+        if !d.asks.is_empty() {
+            plans.push((name.clone(), d.asks));
+        }
+    }
+    if !plans.is_empty() {
+        memory.refresh_flight = Some(Flight {
+            at: now,
+            stage: Stage::Due(plans),
+        });
+    }
+}
+
+/// Send the refresh asks the last turn decided, on a task of their own, so
+/// the loop goes on at once. A factory's asks go one after another and
+/// stop at the first broken command or at [`REFRESH_WITHIN`]; factories are
+/// asked side by side. A later turn keeps the answers.
+pub fn send_refreshes<B: Backend + Clone + Send + Sync + 'static>(
+    backend: &B,
+    memory: &mut Memory,
+) {
+    let Some(flight) = &mut memory.refresh_flight else {
+        return;
+    };
+    let Stage::Due(plans) = &mut flight.stage else {
+        return;
+    };
+    let plans = std::mem::take(plans);
+    let backend = backend.clone();
+    flight.stage = Stage::Out(tokio::spawn(async move {
+        let deadline = tokio::time::Instant::now() + REFRESH_WITHIN;
+        let answers = join_all(
+            plans
+                .iter()
+                .map(|(name, asks)| ask_refreshes(&backend, name, asks, deadline)),
+        )
+        .await;
+        plans
+            .into_iter()
+            .zip(answers)
+            .map(|((name, _), (answers, cut))| (name, answers, cut))
+            .collect()
+    }));
+}
+
+/// Wait for the refresh asks out, if any, to answer: for a loop that runs
+/// one turn, so it keeps them before it ends.
+pub async fn wait_refreshes(memory: &mut Memory) {
+    if let Some(flight) = &mut memory.refresh_flight
+        && let Stage::Out(task) = &mut flight.stage
+    {
+        flight.stage = Stage::Back(task.await.map_err(|e| e.to_string()));
+    }
+}
+
+/// Keep what the refresh asks answered, once they are back, and the lines
+/// to log. Asks still out are left to a later turn.
+pub fn land_refreshes(settings: &Settings, memory: &mut Memory) -> Vec<String> {
+    let mut log = Vec::new();
+    let Some(flight) = &mut memory.refresh_flight else {
+        return log;
+    };
+    if let Stage::Out(task) = &mut flight.stage
+        && task.is_finished()
+    {
+        let back = task.now_or_never().map_or_else(
+            || Err("the asks did not end".to_owned()),
+            |r| r.map_err(|e| e.to_string()),
+        );
+        flight.stage = Stage::Back(back);
+    }
+    let at = flight.at;
+    let landed = match &mut flight.stage {
+        Stage::Back(back) => std::mem::replace(back, Ok(Vec::new())),
+        Stage::Due(_) | Stage::Out(_) => return log,
+    };
+    memory.refresh_flight = None;
+    let landed = match landed {
+        Ok(landed) => landed,
+        Err(e) => {
+            log.push(format!(
+                "refresh asks stopped: {e}; asked again at the next read"
+            ));
+            return log;
+        }
+    };
+    for (name, answers, cut) in landed {
+        // A factory taken out of the settings while its asks were out.
+        if !settings.factories.contains_key(&name) {
+            continue;
+        }
+        for a in &answers {
+            log.push(format!("{name}: {}", refresh_line(a)));
+        }
+        if let Some(ask) = cut {
+            log.push(format!(
+                "{name}: refresh ask of #{} at {} had no answer within {REFRESH_WITHIN:?}; asked again at the next read",
+                ask.pr,
+                refreshes::short(&ask.head_sha)
+            ));
+        }
+        let records = memory.saved.refreshes.remove(&name).unwrap_or_default();
+        let (records, warnings) = refreshes::settle(&records, &answers, at);
+        if !records.is_empty() {
+            memory.saved.refreshes.insert(name.clone(), records);
+        }
+        match warnings.last() {
+            Some(last) => {
+                if memory.refresh_said.get(&name) != Some(last) {
+                    for w in &warnings {
+                        log.push(format!("{name}: {w}"));
+                    }
+                    memory.refresh_said.insert(name.clone(), last.clone());
+                }
+            }
+            None => {
+                memory.refresh_said.remove(&name);
+            }
+        }
+    }
+    log
+}
+
+/// Send `asks` to one factory in turn, until one is broken or `deadline`
+/// passes. The answers, and the ask the deadline cut short, if any. That
+/// one and those not sent have no answer and are decided again at the next
+/// read.
+async fn ask_refreshes<B: Backend>(
+    backend: &B,
+    name: &str,
+    asks: &[Ask],
+    deadline: tokio::time::Instant,
+) -> (Vec<RefreshAnswer>, Option<Ask>) {
+    let mut out = Vec::new();
+    for ask in asks {
+        let Ok(answer) = tokio::time::timeout_at(deadline, backend.refresh(name, ask.pr)).await
+        else {
+            return (out, Some(ask.clone()));
+        };
+        let (result, said) = match answer {
+            Err(e) => (RefreshAsk::Retry, e.to_string()),
+            Ok(o) => match o.status {
+                Some(code) => (RefreshAsk::from_exit(code, &o.stderr), o.failure()),
+                None => (RefreshAsk::Retry, o.failure()),
+            },
+        };
+        let broken = matches!(result, RefreshAsk::Broken(_));
+        out.push(RefreshAnswer {
+            ask: ask.clone(),
+            result,
+            said,
+        });
+        if broken {
+            break;
+        }
+    }
+    (out, None)
+}
+
+/// One answer to a refresh ask, for the log.
+fn refresh_line(a: &RefreshAnswer) -> String {
+    let at = refreshes::short(&a.ask.head_sha);
+    let pr = a.ask.pr;
+    match &a.result {
+        RefreshAsk::Written => format!("asked for the refresh of #{pr} at {at}"),
+        RefreshAsk::Declined(why) => format!("refresh of #{pr} at {at} declined: {why}"),
+        RefreshAsk::Retry => format!("refresh ask of #{pr} at {at} failed: {}", a.said),
+        RefreshAsk::Broken(_) => format!("refresh ask of #{pr} at {at} broken: {}", a.said),
+    }
 }
 
 /// Why `tehas api --json` did not say what the factory speaks. `Lacks` is the
@@ -559,9 +849,12 @@ fn usable_tag(tag: &str) -> bool {
     tag.chars().count() <= REPORTED_MAX && !tag.chars().any(char::is_control)
 }
 
-/// Run `tehas api --json` and say what the factory reports it runs, and
-/// whether it takes industry's alerts as host messages.
-async fn ask_api<B: Backend>(backend: &B, name: &str) -> Result<(Runs, bool), AskFailed> {
+/// Run `tehas api --json` and say what the factory reports it runs,
+/// whether it takes industry's alerts as host messages, and its features.
+async fn ask_api<B: Backend>(
+    backend: &B,
+    name: &str,
+) -> Result<(Runs, bool, Vec<String>), AskFailed> {
     let args = ["api", "--json"].map(str::to_owned);
     let out: Output = backend
         .run(name, &args)
@@ -582,7 +875,7 @@ async fn ask_api<B: Backend>(backend: &B, name: &str) -> Result<(Runs, bool), As
     api.check_manageable()
         .map_err(|e| AskFailed::Lacks(e.to_string()))?;
     let speaks = api.has(factory_api::HOST_MESSAGE) && api.has(factory_api::HOST_MESSAGE_HEALTH);
-    Ok((runs, speaks))
+    Ok((runs, speaks, api.features))
 }
 
 /// Whether the factory last reported running something other than the tag

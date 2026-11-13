@@ -199,7 +199,7 @@ A role of its own, separate from the two that unblock PRs today:
 
 | Role | Who | What it does |
 | --- | --- | --- |
-| refresh | tehas, the factory | rebases a conflicting cycle PR, in its own lane |
+| refresh | industry asks, tehas runs it | merges the base into a conflicting cycle PR, in its own lane |
 | conflict takeover | the millwright | takes a conflicting PR the refresh declined and nobody touched for `MW_STALE_HOURS` |
 | **track-worker** | the merge queue | keeps the lanes clear: every conflicted approved PR, by priority |
 

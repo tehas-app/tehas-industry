@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 decision = { path = "../decision" }
 factory-api = { path = "../factory-api" }
+queue = { path = "../queue" }
+serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std"] }

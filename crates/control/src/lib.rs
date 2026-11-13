@@ -2,6 +2,10 @@
 //! `tehas status --json` means for the decision, and which
 //! `tehas limit set` an allowance becomes and when it is sent. No network,
 //! clock or files: the loop passes them in.
+//!
+//! `refresh` decides which pull requests the loop asks a factory to refresh.
+
+pub mod refresh;
 
 use decision::{Allowance, Factory, Priority, Report, Seconds, Why};
 use factory_api::{LimitSet, Status};
