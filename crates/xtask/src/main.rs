@@ -6,6 +6,9 @@
 //! `cargo xtask web check` fails when one is not the one it would write.
 //! Both then check the scripts' types with the pinned `tsc`, when it is
 //! there.
+//! `cargo xtask quick [base]` is the light check for while a change is made:
+//! the format, clippy, and the tests of the crates changed since `base`
+//! (origin/main when not named). `scripts/verify.sh` stays the gate.
 
 use std::process::ExitCode;
 
@@ -13,7 +16,8 @@ use xtask::{KEY, MANIFEST, VENDOR, check_folder, differences, pull, root, write}
 
 const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
        cargo xtask tehas check
-       cargo xtask web [check]";
+       cargo xtask web [check]
+       cargo xtask quick [base]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -24,6 +28,8 @@ fn main() -> ExitCode {
         ["tehas", "check"] => check(),
         ["web"] => web(false),
         ["web", "check"] => web(true),
+        ["quick"] => quick("origin/main"),
+        ["quick", base] => quick(base),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -119,4 +125,82 @@ fn web(check: bool) -> Result<(), String> {
         ),
     }
     Ok(())
+}
+
+/// The light check: format, clippy, and the tests of what changed since the
+/// point where this branch left `base`, committed or not.
+fn quick(base: &str) -> Result<(), String> {
+    use std::process::Command;
+    use xtask::quick::{package_of, test_args, tests_for};
+    let root = root();
+    let git = |args: &[&str]| -> Result<Vec<String>, String> {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .map_err(|e| format!("git: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(String::from)
+            .collect())
+    };
+    let fork = git(&["merge-base", base, "HEAD"])?
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("no merge base with {base}"))?;
+    let mut changed = git(&["diff", "--name-only", &fork])?;
+    changed.extend(git(&["ls-files", "--others", "--exclude-standard"])?);
+    let tests = tests_for(&changed, |dir| package_of(&root, dir));
+
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let mut steps: Vec<(String, Vec<String>)> = vec![
+        (
+            "format (cargo fmt --check)".into(),
+            ["fmt", "--all", "--check"].map(String::from).to_vec(),
+        ),
+        (
+            "lints (cargo clippy -D warnings)".into(),
+            [
+                "clippy",
+                "--workspace",
+                "--all-targets",
+                "--locked",
+                "--",
+                "-D",
+                "warnings",
+            ]
+            .map(String::from)
+            .to_vec(),
+        ),
+    ];
+    match test_args(&tests) {
+        Some(args) => steps.push((format!("tests ({})", args[3..].join(" ")), args)),
+        None => println!("skip  tests: only docs changed since {base}"),
+    }
+    let mut failed = Vec::new();
+    for (name, args) in steps {
+        let ok = Command::new(&cargo)
+            .args(&args)
+            .current_dir(&root)
+            .status()
+            .map_err(|e| format!("{cargo}: {e}"))?
+            .success();
+        println!("{}  {name}", if ok { "ok  " } else { "FAIL" });
+        if !ok {
+            failed.push(name);
+        }
+    }
+    if failed.is_empty() {
+        println!("quick check passed; scripts/verify.sh is the gate before a pull request");
+        Ok(())
+    } else {
+        Err(format!("failed: {}", failed.join(", ")))
+    }
 }

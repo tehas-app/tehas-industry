@@ -104,6 +104,14 @@ Rust, and when you touch one that holds logic, consider moving it into Rust.
 clippy with every warning an error, and every test. Only the owner changes
 the gate. A change that needs it changed says so and leaves it to them.
 
+While a change is being made, check it with `cargo xtask quick`: the format,
+clippy, and the tests of the crates changed since the branch left
+origin/main (every test when a change is outside one crate, none when it is
+only docs). Run the full gate once, before the pull request, not after every
+edit. Run one test file with `cargo test -p <crate> --test <file>`, or one
+module of a crate's single test binary with `cargo test -p <crate> --test it
+<module>::`.
+
 A pull request that deletes a name (a setting, a route, a function, a label)
 adds it to `retired.names`, and `crates/xtask/tests/retired.rs` fails when it
 comes back anywhere but tests and docs. The list's header names the files it
