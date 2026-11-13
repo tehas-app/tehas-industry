@@ -1,10 +1,14 @@
 # One turn of the host disk guard: read the disk that holds the Incus
-# storage pool, each factory's share and its Docker, and write the finding
-# to disk.json. When the prune step is on it prunes each factory's build
-# cache and keeps its two newest sandbox images, each action bounded inside
-# the guard; a oneshot has no start timeout of its own, so none is set here
-# to cut an action short. The loop reads the hold from the finding; the
-# guard sets no limit and pauses nothing. It reaches the pool and the
+# storage pool, each factory's share, what each running cycle writes
+# (`tehas disk --cycles --json`) and what ended since the last turn
+# (`tehas history --json --after <cursor>`), as the factory's user, and
+# write the finding to disk.json. When the prune step is on, or a factory
+# stopped a cycle at the cap `disk`, it runs that factory's own cleaner,
+# `tehasbot clean`, each run bounded inside the guard; a oneshot has no
+# start timeout of its own, so none is set here to cut a run short. The
+# guard thaws what an earlier guard froze and freezes nothing. Industry
+# makes no Docker call inside a factory. The loop reads the hold from the
+# finding; the guard sets no limit. It reaches the pool and the
 # factories' machines through Incus, so it runs with the incus-admin group.
 # It needs no secret.
 [Unit]
