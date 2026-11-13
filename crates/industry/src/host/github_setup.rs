@@ -78,6 +78,8 @@ pub struct Options {
     pub owner: Option<String>,
     /// `--name N`: a new app's name.
     pub name: Option<String>,
+    /// `--factory F`: the app of that factory alone, in place of industry's.
+    pub factory: Option<String>,
 }
 
 /// What the wizard did.
@@ -324,7 +326,17 @@ pub fn convert<R: Runner>(r: &R, code: &str) -> Result<Converted, String> {
 
 /// Set `pairs` in the shared layer, `industry.env`, in one write.
 fn write_secrets<R: Runner>(r: &R, l: &Layout, pairs: &[(&str, &str)]) -> Result<(), String> {
-    let layer = creds::layer(None);
+    write_layer(r, l, None, pairs)
+}
+
+/// Set `pairs` in `factory`'s layer, or the shared one, in one write.
+fn write_layer<R: Runner>(
+    r: &R,
+    l: &Layout,
+    factory: Option<&str>,
+    pairs: &[(&str, &str)],
+) -> Result<(), String> {
+    let layer = creds::layer(factory);
     let mut text = creds::read(r, l, &layer)?;
     for (name, value) in pairs {
         text = creds::set_value(&text, name, value)?;
@@ -445,14 +457,7 @@ pub fn repos(s: &Settings, dir: &Path, settings_url: &str) -> Vec<String> {
         }
     };
     for (name, f) in &s.factories {
-        add(&f.repo);
-        let env = dir.join("factories").join(name).join("instance.env");
-        let text = std::fs::read_to_string(env).unwrap_or_default();
-        for (k, v) in envfile::parse(&text) {
-            if k != "TEHAS_REPO" && k.starts_with("TEHAS_") && k.ends_with("_REPO") {
-                add(&v);
-            }
-        }
+        factory_repos(name, f, dir).iter().for_each(|r| add(r));
     }
     if let Some(r) = github_repo(settings_url) {
         add(&r);
@@ -463,6 +468,27 @@ pub fn repos(s: &Settings, dir: &Path, settings_url: &str) -> Vec<String> {
         Source::Checkout { .. } => add(settings::RELEASE_REPO_DEFAULT),
     }
     add(release::REPO);
+    out
+}
+
+/// The repositories a factory works on, once each, in order: its
+/// `TEHAS_REPO` and the `TEHAS_*_REPO` its `instance.env` sets. An app of
+/// the factory's own must reach these, and needs no other.
+pub fn factory_repos(name: &str, f: &settings::Factory, dir: &Path) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |r: &str| {
+        if github_app::installation_path(r).is_ok() && !out.iter().any(|o| o == r) {
+            out.push(r.to_owned());
+        }
+    };
+    add(&f.repo);
+    let env = dir.join("factories").join(name).join("instance.env");
+    let text = std::fs::read_to_string(env).unwrap_or_default();
+    for (k, v) in envfile::parse(&text) {
+        if k != "TEHAS_REPO" && k.starts_with("TEHAS_") && k.ends_with("_REPO") {
+            add(&v);
+        }
+    }
     out
 }
 
@@ -501,13 +527,7 @@ fn app_info<R: Runner>(
 /// The check of `app` against what the settings name: its login, its
 /// permissions, one token made, and its reach per repository. Never the
 /// token.
-fn check_app<R: Runner>(
-    r: &R,
-    app: &App,
-    s: &Settings,
-    dir: &Path,
-    settings_url: &str,
-) -> Result<Report, String> {
+fn check_app<R: Runner>(r: &R, app: &App, repos: Vec<String>) -> Result<Report, String> {
     let mut report = Report::default();
     let (slug, have) = app_info(r, app)?;
     report
@@ -533,7 +553,7 @@ fn check_app<R: Runner>(
         }
     }
     let mut reached = None;
-    for repo in repos(s, dir, settings_url) {
+    for repo in repos {
         match github::installation(r, app, &repo) {
             Ok(_) => {
                 report.lines.push(format!("{repo}: ok"));
@@ -570,7 +590,45 @@ pub fn check<R: Runner>(
     secrets: &str,
 ) -> Result<Report, String> {
     let app = App::from(settings::app_id(s, secrets)?, &settings::app_key(secrets)?)?;
-    check_app(r, &app, s, dir, settings_url)
+    check_app(r, &app, repos(s, dir, settings_url))
+}
+
+/// `industry github check --factory F`, and the part of `industry github
+/// check` for each factory with `[github] app_id`: the factory's own app
+/// and its key in `secrets` (the factory's layer as text), checked against
+/// the factory's repositories alone.
+pub fn check_factory<R: Runner>(
+    r: &R,
+    s: &Settings,
+    dir: &Path,
+    name: &str,
+    secrets: &str,
+) -> Result<Report, String> {
+    let f = factory_of(s, name)?;
+    let Some(g) = &f.app else {
+        return Err(format!(
+            "{name} has no [github] app_id in its factory.toml: it acts as industry's app"
+        ));
+    };
+    let app = App::from(g.app_id, &settings::factory_app_key(secrets, name)?)?;
+    let mut report = check_app(r, &app, factory_repos(name, f, dir))?;
+    report.lines.insert(0, format!("{name}: its own app"));
+    // check_app's first line names the app GitHub knows the key by.
+    let want = format!("the app: {}, ID {}", g.login(), g.app_id);
+    if report.lines.get(1).is_some_and(|l| *l != want) {
+        report.bad(format!(
+            "{name}'s factory.toml names {} (ID {}), and the key is of another app",
+            g.login(),
+            g.app_id
+        ));
+    }
+    Ok(report)
+}
+
+fn factory_of<'a>(s: &'a Settings, name: &str) -> Result<&'a settings::Factory, String> {
+    s.factories
+        .get(name)
+        .ok_or_else(|| format!("no factory {name} in the settings"))
 }
 
 /// The lines that name the app in `industry.toml`. init clones the settings
@@ -639,6 +697,9 @@ pub fn setup<R: Runner, P: Prompt>(
     clock: &mut impl Clock,
     say: &mut impl FnMut(&str),
 ) -> Result<Done, Stop> {
+    if let Some(name) = &o.factory {
+        return setup_factory(r, l, s, dir, name, o, p, clock, say);
+    }
     let secrets = creds::read(r, l, &creds::layer(None)).map_err(failed)?;
     let configured = settings::app_id(s, &secrets).is_ok() && settings::app_key(&secrets).is_ok();
     if configured && o.existing.is_none() {
@@ -748,7 +809,7 @@ fn take<R: Runner, P: Prompt>(
         "took the app {slug}[bot], ID {id}: its ID and key are in industry.env"
     ));
     say_app_id(id, say);
-    let report = check_app(r, &app, s, dir, settings_url).map_err(failed)?;
+    let report = check_app(r, &app, repos(s, dir, settings_url)).map_err(failed)?;
     say_report(&report, say);
     Ok(Done::Taken(id))
 }
@@ -810,15 +871,209 @@ fn make<R: Runner, P: Prompt>(
              https://chat.<domain>/auth/callback on the app's settings page",
         );
     }
-    let json = manifest(&name, &owner, callback.as_deref());
+    let c = by_manifest(
+        r,
+        l,
+        &manifest(&name, &owner, callback.as_deref()),
+        &owner,
+        org,
+        p,
+        say,
+    )?;
+    store(r, l, &c, say).map_err(failed)?;
+    say(&format!("made the app {}[bot], ID {}", c.slug, c.id));
+    say(&format!(
+        "install it on {owner} (All repositories, unless you pick them): {}",
+        install_link(&c.slug)
+    ));
+    let app = App {
+        id: c.id,
+        pem: c.pem.clone(),
+    };
+    let found = poll(r, &app, &c.slug, clock, say).map_err(failed)?;
+    for (id, account) in &found {
+        say(&format!("installed on {account}: installation {id}"));
+    }
+    say_app_id(c.id, say);
+    let report = check_app(r, &app, repos(s, dir, settings_url)).map_err(failed)?;
+    say_report(&report, say);
+    Ok(Done::Made(c.id))
+}
+
+/// The lines that name a factory's own app in its `factory.toml`, which
+/// the owner adds in a pull request, as for industry's.
+fn say_factory_app_id(name: &str, id: u64, slug: &str, say: &mut impl FnMut(&str)) {
+    say(&format!(
+        "add these lines to factories/{name}/factory.toml in the settings repository, in a pull request:"
+    ));
+    say("[github]");
+    say(&format!("app_id = {id}"));
+    say(&format!("slug = \"{slug}\""));
+    say(&format!(
+        "then sudo industry factory create {name}: it acts as its own app, and trusts industry's app as its millwright"
+    ));
+}
+
+/// `industry github setup --factory F`: an app of the factory's own, made
+/// from the same manifest as industry's (no sign-in callback: sign-in stays
+/// on industry's app), or taken with `--existing`. Its key goes into the
+/// factory's layer as [`settings::FACTORY_APP_KEY`]; its ID goes into the
+/// factory's `factory.toml` by a pull request. A factory that has both is
+/// only checked.
+#[allow(clippy::too_many_arguments)]
+fn setup_factory<R: Runner, P: Prompt>(
+    r: &R,
+    l: &Layout,
+    s: &Settings,
+    dir: &Path,
+    name: &str,
+    o: &Options,
+    p: &mut P,
+    clock: &mut impl Clock,
+    say: &mut impl FnMut(&str),
+) -> Result<Done, Stop> {
+    let f = factory_of(s, name).map_err(failed)?;
+    let secrets = creds::read(r, l, &creds::layer(Some(name))).map_err(failed)?;
+    let has_key = settings::factory_app_key(&secrets, name).is_ok();
+    if let (Some(g), true, None) = (&f.app, has_key, &o.existing) {
+        let id = g.app_id;
+        say(&format!(
+            "{name} has its own app (ID {id} and its key): checking it, making none"
+        ));
+        let report = check_factory(r, s, dir, name, &secrets).map_err(failed)?;
+        say_report(&report, say);
+        return Ok(Done::Checked);
+    }
+    if has_key && o.existing.is_none() {
+        return Err(failed(format!(
+            "{} is in {name}.env and {name}'s factory.toml has no [github] app_id: \
+             a new app would replace that key. Add the app_id of the app it belongs to, \
+             or take it: sudo industry github setup --factory {name} --existing --app-id N --app-key-file P",
+            settings::FACTORY_APP_KEY
+        )));
+    }
+    let repos = factory_repos(name, f, dir);
+    let (app, slug) = match &o.existing {
+        Some((id, key)) => {
+            let pem = std::fs::read_to_string(key)
+                .map_err(|e| failed(format!("{}: {e}", key.display())))?;
+            let app = App::from(*id, &STANDARD.encode(pem.as_bytes())).map_err(failed)?;
+            let (slug, _) = app_info(r, &app).map_err(failed)?;
+            keep_factory_key(r, l, name, &pem, say)?;
+            say(&format!("took the app {slug}[bot], ID {id}, for {name}"));
+            (app, slug)
+        }
+        None => {
+            let owner = f.repo.split_once('/').map(|(o, _)| o.to_owned());
+            let owner = o.owner.clone().or(owner).unwrap_or_default();
+            if !is_login(&owner) {
+                return Err(failed(format!("{owner:?} is not a GitHub account")));
+            }
+            let app_name = match &o.name {
+                Some(n) => n.clone(),
+                None => p.line("The app's name", Some(name)).map_err(Stop::NoOne)?,
+            };
+            let app_name = app_name.trim().to_owned();
+            if !is_app_name(&app_name) {
+                return Err(failed(format!(
+                    "{app_name:?} is not an app name: at most 34 letters, digits, spaces, '-', '_' or '.'"
+                )));
+            }
+            let org = match is_org(r, &owner) {
+                Some(org) => org,
+                None => p
+                    .line(
+                        &format!("Is {owner} an organisation? (yes/no)"),
+                        Some("yes"),
+                    )
+                    .map_err(Stop::NoOne)?
+                    .trim()
+                    .eq_ignore_ascii_case("yes"),
+            };
+            let c = by_manifest(
+                r,
+                l,
+                &manifest(&app_name, &owner, None),
+                &owner,
+                org,
+                p,
+                say,
+            )?;
+            keep_factory_key(r, l, name, &c.pem, say)?;
+            say(&format!(
+                "made the app {}[bot], ID {}, for {name}",
+                c.slug, c.id
+            ));
+            (
+                App {
+                    id: c.id,
+                    pem: c.pem,
+                },
+                c.slug,
+            )
+        }
+    };
+    say(&format!(
+        "install it on {} with Only select repositories: {}",
+        repos
+            .first()
+            .and_then(|r| r.split_once('/'))
+            .map_or("the factory's owner", |(o, _)| o),
+        repos.join(", ")
+    ));
+    say(&install_link(&slug));
+    let found = poll(r, &app, &slug, clock, say).map_err(failed)?;
+    for (id, account) in &found {
+        say(&format!("installed on {account}: installation {id}"));
+    }
+    say_factory_app_id(name, app.id, &slug, say);
+    let report = check_app(r, &app, repos).map_err(failed)?;
+    say_report(&report, say);
+    Ok(match o.existing {
+        Some(_) => Done::Taken(app.id),
+        None => Done::Made(app.id),
+    })
+}
+
+/// Keep a factory app's key (the base64 of its `.pem`) in the factory's
+/// layer.
+fn keep_factory_key<R: Runner>(
+    r: &R,
+    l: &Layout,
+    name: &str,
+    pem: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), Stop> {
+    let key = STANDARD.encode(pem.as_bytes());
+    write_layer(r, l, Some(name), &[(settings::FACTORY_APP_KEY, &key)]).map_err(failed)?;
+    say(&format!(
+        "{}: written to {}",
+        settings::FACTORY_APP_KEY,
+        creds::layer(Some(name))
+    ));
+    Ok(())
+}
+
+/// The hand-off of `json`, a manifest, to GitHub for `owner`: the link and
+/// the page that post it, the code the owner pastes back, and the app GitHub
+/// made of it. The page is gone once the code is traded.
+fn by_manifest<R: Runner, P: Prompt>(
+    r: &R,
+    l: &Layout,
+    json: &str,
+    owner: &str,
+    org: bool,
+    p: &mut P,
+    say: &mut impl FnMut(&str),
+) -> Result<Converted, Stop> {
     let state = settings_phase::new_key().map_err(failed)?;
-    let action = form_url(&owner, org);
-    let file = write_page(&l.state("github"), &page(&json, &action, &state)).map_err(failed)?;
+    let action = form_url(owner, org);
+    let file = write_page(&l.state("github"), &page(json, &action, &state)).map_err(failed)?;
     say(&format!(
         "open this link in a browser signed in to GitHub as an owner of {owner}, \
          check the permissions and click Create GitHub App:"
     ));
-    say(&data_link(&json, &action, &state));
+    say(&data_link(json, &action, &state));
     say(&format!(
         "a browser that refuses the link opens the page {} instead: it is on this host, \
          so copy it to the machine your browser runs on first",
@@ -850,28 +1105,11 @@ fn make<R: Runner, P: Prompt>(
     }
     let code = code_of(pasted).ok_or_else(|| failed("no code in what was pasted"))?;
     let c = convert(r, &code).map_err(failed)?;
-    store(r, l, &c, say).map_err(failed)?;
     // The page has done its work; its state is spent.
     match std::fs::remove_file(&file) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => say(&format!("{}: {e}", file.display())),
     }
-    say(&format!("made the app {}[bot], ID {}", c.slug, c.id));
-    say(&format!(
-        "install it on {owner} (All repositories, unless you pick them): {}",
-        install_link(&c.slug)
-    ));
-    let app = App {
-        id: c.id,
-        pem: c.pem.clone(),
-    };
-    let found = poll(r, &app, &c.slug, clock, say).map_err(failed)?;
-    for (id, account) in &found {
-        say(&format!("installed on {account}: installation {id}"));
-    }
-    say_app_id(c.id, say);
-    let report = check_app(r, &app, s, dir, settings_url).map_err(failed)?;
-    say_report(&report, say);
-    Ok(Done::Made(c.id))
+    Ok(c)
 }

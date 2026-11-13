@@ -43,7 +43,8 @@ pub enum Stop {
 
 /// Who the batch millwright acts as and the token it acts with.
 pub struct Acts {
-    /// The app's login, `<slug>[bot]`: millwright's and the factories' both.
+    /// The app's login, `<slug>[bot]`: millwright's, and the factories' that
+    /// have no app of their own.
     pub me: String,
     pub token: String,
 }
@@ -130,7 +131,11 @@ pub async fn once(
         .map_err(Stop::Settings)?;
     let acts = act_as(&create::System, b, &app)?;
     let gh = Gh::new(acts.token);
-    let factories = factories(b, &acts.me);
+    let mut factories = factories(b, &acts.me);
+    // A factory with an app of its own posts as that app, not as millwright.
+    for f in &mut factories {
+        f.bot = s.bot_of(&f.project, &acts.me);
+    }
 
     let mut index = Index::open(&b.tickets).map_err(Stop::Settings)?;
     let model = run::gateway(&g.url, &b.pool, key, &b.model);

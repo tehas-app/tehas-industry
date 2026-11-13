@@ -157,12 +157,12 @@ pub struct Reach {
 
 /// The logins pi is told once the workshop knows the app's (`GET /app`):
 /// `MW_MILLWRIGHT_LOGIN`, its own, and `MW_FACTORY_LOGIN`, the factory's bot.
-/// Both are the app's: tehas acts as it too, and a factory's `instance.env`
-/// no longer names a bot.
-pub fn app_logins(login: &str) -> [(String, String); 2] {
+/// The factory's is the same app's unless the factory has one of its own
+/// (`[github]` in its `factory.toml`), whose login the settings name.
+pub fn app_logins(login: &str, factory: &str) -> [(String, String); 2] {
     [
         ("MW_MILLWRIGHT_LOGIN".to_owned(), login.to_owned()),
-        ("MW_FACTORY_LOGIN".to_owned(), login.to_owned()),
+        ("MW_FACTORY_LOGIN".to_owned(), factory.to_owned()),
     ]
 }
 

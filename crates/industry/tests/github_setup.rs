@@ -975,3 +975,186 @@ fn converted_debug_leaves_out_the_secrets() {
     let d = format!("{c:?}");
     assert!(!d.contains("BEGIN") && !d.contains(SECRET), "{d}");
 }
+
+// --- A factory's own app: `--factory` ----------------------------------------
+
+/// The example's factory, with an app of its own when `id` is given.
+fn factory_app_id(l: &Layout, id: Option<u64>) {
+    let toml = l.settings().join("factories/acme-web/factory.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    if let Some(id) = id {
+        text.push_str(&format!(
+            "\n[github]\napp_id = {id}\nslug = \"acme-web-app\"\n"
+        ));
+    }
+    std::fs::write(&toml, text).unwrap();
+}
+
+fn factory_options() -> Options {
+    Options {
+        factory: Some("acme-web".to_owned()),
+        ..Options::default()
+    }
+}
+
+/// GitHub's answers for an app that is installed and reaches everything.
+fn installed(r: &Fake) {
+    r.on(
+        "/app/installations\n",
+        0,
+        r#"[{"id":77,"account":{"login":"example-org"}}]"#,
+        "",
+    )
+    .on(
+        "https://api.github.com/app\n",
+        0,
+        r#"{"slug":"acme-web-app","permissions":{"contents":"write","issues":"write","pull_requests":"write","metadata":"read","actions":"read","checks":"read","statuses":"read"}}"#,
+        "",
+    )
+    .on(
+        "access_tokens",
+        0,
+        r#"{"token":"ghs_x","expires_at":"2026-10-24T20:00:00Z"}"#,
+        "",
+    )
+    .on("/installation", 0, r#"{"id":77}"#, "");
+}
+
+#[test]
+fn setup_makes_a_factory_app_with_its_key_in_the_factorys_layer() {
+    let (_root, l) = host();
+    factory_app_id(&l, None);
+    let s = industry::host::settings_phase::load(&l.settings()).unwrap();
+    let r = Fake::default();
+    r.on(
+        "https://api.github.com/users/example-org",
+        0,
+        r#"{"type":"Organization"}"#,
+        "",
+    )
+    .on("app-manifests", 0, &conversion(), "");
+    installed(&r);
+    let mut p = Script::default();
+    // The name by default, then the code.
+    p.lines.extend([String::new(), "abc123".into()]);
+    let mut said = Vec::new();
+    let done = github_setup::setup(
+        &r,
+        &l,
+        &s,
+        &l.settings(),
+        &answers().settings_url,
+        &factory_options(),
+        &mut p,
+        &mut ticks(),
+        &mut |m| said.push(m.to_owned()),
+    )
+    .unwrap();
+    assert_eq!(done, Done::Made(9));
+    let all = said.join("\n");
+    // The manifest has no sign-in callback: sign-in stays on industry's app.
+    let link = all
+        .lines()
+        .find_map(|l| l.strip_prefix("data:text/html;base64,"))
+        .unwrap();
+    let html = String::from_utf8(STANDARD.decode(link).unwrap()).unwrap();
+    assert!(html.contains("&quot;callback_urls&quot;:[]"), "{html}");
+    assert!(html.contains("acme-web"), "named for the factory: {html}");
+    let written = r
+        .input_of("systemd-creds encrypt --name=acme-web.env")
+        .expect("the factory's layer");
+    assert_eq!(
+        settings::envfile::value_of(&written, "INDUSTRY_FACTORY_APP_KEY"),
+        Some(b64(KEY))
+    );
+    assert_eq!(
+        r.count("--name=industry.env"),
+        0,
+        "industry's layer untouched"
+    );
+    assert!(
+        all.contains("factories/acme-web/factory.toml")
+            && all.contains("[github]\napp_id = 9\nslug = \"example-org-industry\""),
+        "{all}"
+    );
+    assert!(
+        all.contains("Only select repositories: example-org/acme-web"),
+        "{all}"
+    );
+    // Only the factory's repositories are checked.
+    assert!(all.contains("example-org/acme-web: ok"), "{all}");
+    assert_eq!(r.count("/repos/example-org/settings/installation"), 0);
+    assert_eq!(r.count("/repos/tehas-app/tehas/installation"), 0);
+    for bad in ["BEGIN", SECRET, &b64(KEY)] {
+        assert!(!all.contains(bad), "{all}");
+    }
+}
+
+#[test]
+fn a_factory_with_its_app_and_key_is_only_checked() {
+    let (_root, l) = host();
+    factory_app_id(&l, Some(9));
+    let s = industry::host::settings_phase::load(&l.settings()).unwrap();
+    let r = Fake::default();
+    r.on(
+        "decrypt",
+        0,
+        &format!("INDUSTRY_FACTORY_APP_KEY={}\n", b64(KEY)),
+        "",
+    );
+    installed(&r);
+    let mut said = Vec::new();
+    let done = github_setup::setup(
+        &r,
+        &l,
+        &s,
+        &l.settings(),
+        &answers().settings_url,
+        &factory_options(),
+        &mut Never,
+        &mut ticks(),
+        &mut |m| said.push(m.to_owned()),
+    )
+    .unwrap();
+    assert_eq!(done, Done::Checked);
+    let all = said.join("\n");
+    assert!(all.contains("acme-web: its own app"), "{all}");
+    assert!(all.contains("example-org/acme-web: ok"), "{all}");
+    assert_eq!(r.count("app-manifests"), 0);
+    assert_eq!(r.count("systemd-creds encrypt"), 0, "nothing written");
+}
+
+#[test]
+fn a_factory_key_without_an_app_id_refuses_a_new_app() {
+    let (_root, l) = host();
+    factory_app_id(&l, None);
+    let s = industry::host::settings_phase::load(&l.settings()).unwrap();
+    let r = Fake::default();
+    r.on("decrypt", 0, "INDUSTRY_FACTORY_APP_KEY=abc\n", "");
+    let e = github_setup::setup(
+        &r,
+        &l,
+        &s,
+        &l.settings(),
+        &answers().settings_url,
+        &factory_options(),
+        &mut Never,
+        &mut ticks(),
+        &mut |_| {},
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("--factory acme-web --existing"), "{e}");
+    assert_eq!(r.count("app-manifests"), 0);
+}
+
+#[test]
+fn a_factory_without_an_app_of_its_own_has_none_to_check() {
+    let (_root, l) = host();
+    let s = industry::host::settings_phase::load(&l.settings()).unwrap();
+    let r = Fake::default();
+    let e = github_setup::check_factory(&r, &s, &l.settings(), "acme-web", "").unwrap_err();
+    assert!(e.contains("it acts as industry's app"), "{e}");
+    let e = github_setup::check_factory(&r, &s, &l.settings(), "nope", "").unwrap_err();
+    assert!(e.contains("no factory nope"), "{e}");
+}

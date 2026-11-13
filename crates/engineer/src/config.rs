@@ -71,8 +71,9 @@ pub fn setups(settings: &Settings, engineer: &Engineer) -> Result<Vec<Setup>, Ve
             target: Target {
                 name: name.clone(),
                 repo: f.repo.clone(),
-                // The app's login, which GitHub gives the running engineer.
-                login: None,
+                // The factory's own app's login when it has one, else
+                // industry's app's, which GitHub gives the running engineer.
+                login: f.app.as_ref().map(settings::FactoryGithub::login),
             },
             mcp_url,
             traits,

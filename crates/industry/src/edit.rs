@@ -21,6 +21,10 @@ pub struct FactoryChange {
     /// it: a factory with no budget is not held by the loop (spec, "Limits,
     /// later").
     pub budget: Option<Option<settings::Budget>>,
+    /// The factory's own app, written as `[github]` with its `app_id` and
+    /// `slug`. `Some(None)` takes it out: the factory acts as industry's app
+    /// again.
+    pub app: Option<Option<settings::FactoryGithub>>,
 }
 
 impl FactoryChange {
@@ -76,6 +80,25 @@ pub fn edit_factory(text: &str, change: &FactoryChange) -> Result<String, String
                     .as_table_mut()
                     .ok_or("factory.toml: budget is not a table")?;
                 put_budget(table, b)?;
+            }
+        }
+    }
+    if let Some(app) = &change.app {
+        match app {
+            None => {
+                doc.as_table_mut().remove("github");
+            }
+            Some(g) => {
+                let id = i64::try_from(g.app_id)
+                    .map_err(|_| format!("app_id: {} is too large", g.app_id))?;
+                let table = doc
+                    .as_table_mut()
+                    .entry("github")
+                    .or_insert_with(|| Item::Table(Table::new()))
+                    .as_table_mut()
+                    .ok_or("factory.toml: github is not a table")?;
+                put(table, "app_id", id);
+                put(table, "slug", g.slug.as_str());
             }
         }
     }

@@ -135,6 +135,26 @@ pub struct GitHub {
     answers: Arc<Mutex<HashMap<String, fake_http::Answer>>>,
 }
 
+/// The ID and slug of a factory's own app on the fake GitHub.
+pub const FACTORY_APP: (&str, &str) = ("77", "acme-web-app");
+
+/// The `iss` of the JSON Web Token in a request's authorization header.
+fn jwt_issuer(s: &fake_http::Seen) -> Option<String> {
+    use base64::Engine;
+    let auth = s.headers.get("authorization")?;
+    let jwt = auth.strip_prefix("Bearer ")?;
+    let payload = jwt.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    match &v["iss"] {
+        serde_json::Value::String(t) => Some(t.clone()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
 impl Default for GitHub {
     fn default() -> GitHub {
         let answers: Arc<Mutex<HashMap<String, fake_http::Answer>>> = Arc::default();
@@ -160,6 +180,14 @@ impl Default for GitHub {
                 return fake_http::Answer::new(200, format!(r#"{{"id":{INSTALLATION}}}"#));
             }
             if s.method == "GET" && s.path == "/app" {
+                // The app is the one the JSON Web Token was signed as: a
+                // factory's own app ([`FACTORY_APP`]) or industry's.
+                if jwt_issuer(s).as_deref() == Some(FACTORY_APP.0) {
+                    return fake_http::Answer::new(
+                        200,
+                        format!(r#"{{"slug":"{}","id":{}}}"#, FACTORY_APP.1, FACTORY_APP.0),
+                    );
+                }
                 return fake_http::Answer::new(200, r#"{"slug":"acme-industry","id":5452597}"#);
             }
             fake_http::Answer::new(404, "")
