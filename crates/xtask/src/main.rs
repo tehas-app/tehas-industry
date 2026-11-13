@@ -6,6 +6,9 @@
 //! `cargo xtask web check` fails when one is not the one it would write.
 //! Both then check the scripts' types with the pinned `tsc`, when it is
 //! there.
+//! `cargo xtask quick [base]` is the light check for while a change is made:
+//! the format, clippy, and the tests of the crates changed since `base`
+//! (origin/main when not named). `scripts/verify.sh` stays the gate.
 
 use std::process::ExitCode;
 
@@ -13,7 +16,8 @@ use xtask::{KEY, MANIFEST, VENDOR, check_folder, differences, pull, root, write}
 
 const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
        cargo xtask tehas check
-       cargo xtask web [check]";
+       cargo xtask web [check]
+       cargo xtask quick [base]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -24,6 +28,8 @@ fn main() -> ExitCode {
         ["tehas", "check"] => check(),
         ["web"] => web(false),
         ["web", "check"] => web(true),
+        ["quick"] => quick("origin/main"),
+        ["quick", base] => quick(base),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -119,4 +125,121 @@ fn web(check: bool) -> Result<(), String> {
         ),
     }
     Ok(())
+}
+
+/// The light check: format, clippy, and the tests of what changed since the
+/// point where this branch left `base`, committed or not.
+fn quick(base: &str) -> Result<(), String> {
+    use std::process::Command;
+    use xtask::quick::{BUILD, Tests, executables, package_name, package_of, tests_for};
+    let root = root();
+    let git = |args: &[&str]| -> Result<Vec<String>, String> {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .map_err(|e| format!("git: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(String::from)
+            .collect())
+    };
+    let fork = git(&["merge-base", base, "HEAD"])?
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("no merge base with {base}"))?;
+    let mut changed = git(&["diff", "--name-only", &fork])?;
+    changed.extend(git(&["ls-files", "--others", "--exclude-standard"])?);
+    let tests = tests_for(&changed, |dir| package_of(&root, dir));
+
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let mut failed = Vec::new();
+    let mut step = |name: &str, command: &mut Command| -> Result<bool, String> {
+        let ok = command
+            .status()
+            .map_err(|e| format!("{name}: {e}"))?
+            .success();
+        println!("{}  {name}", if ok { "ok  " } else { "FAIL" });
+        if !ok {
+            failed.push(name.to_string());
+        }
+        Ok(ok)
+    };
+    let in_root = |args: &[&str]| {
+        let mut c = Command::new(&cargo);
+        c.args(args).current_dir(&root);
+        c
+    };
+    step(
+        "format (cargo fmt --check)",
+        &mut in_root(&["fmt", "--all", "--check"]),
+    )?;
+    step(
+        "lints (cargo clippy -D warnings)",
+        &mut in_root(&[
+            "clippy",
+            "--workspace",
+            "--all-targets",
+            "--locked",
+            "--",
+            "-D",
+            "warnings",
+        ]),
+    )?;
+    match &tests {
+        Tests::None => println!("skip  tests: only docs changed since {base}"),
+        Tests::All => {
+            step(
+                "tests (every test: a change outside one crate)",
+                &mut in_root(&["test", "--workspace", "--all-targets", "--locked"]),
+            )?;
+        }
+        Tests::Packages(names) => {
+            let out = in_root(&BUILD)
+                .stderr(std::process::Stdio::inherit())
+                .output()
+                .map_err(|e| format!("{cargo}: {e}"))?;
+            println!(
+                "{}  build of every test",
+                if out.status.success() { "ok  " } else { "FAIL" }
+            );
+            if !out.status.success() {
+                return Err("the tests do not build".into());
+            }
+            for exe in executables(&String::from_utf8_lossy(&out.stdout)) {
+                let Some(name) = std::fs::read_to_string(exe.package_dir.join("Cargo.toml"))
+                    .ok()
+                    .and_then(|t| package_name(&t))
+                else {
+                    continue;
+                };
+                if !names.contains(&name) {
+                    continue;
+                }
+                let file = exe.path.file_name().unwrap_or_default().to_string_lossy();
+                // As cargo test runs it: from the package's folder, which
+                // some tests read at run time.
+                step(
+                    &format!("tests of {name} ({file})"),
+                    Command::new(&exe.path)
+                        .current_dir(&exe.package_dir)
+                        .env("CARGO", &cargo)
+                        .env("CARGO_MANIFEST_DIR", &exe.package_dir),
+                )?;
+            }
+        }
+    }
+    if failed.is_empty() {
+        println!("quick check passed; scripts/verify.sh is the gate before a pull request");
+        Ok(())
+    } else {
+        Err(format!("failed: {}", failed.join(", ")))
+    }
 }

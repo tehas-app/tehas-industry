@@ -10,7 +10,7 @@ publish.workspace = true
 [dependencies]
 factory-api = { path = "../factory-api" }
 queue = { path = "../queue" }
-serde = { version = "1", features = ["derive"] }
+serde.workspace = true
 
 [lints]
 workspace = true

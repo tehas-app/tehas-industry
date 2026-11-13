@@ -12,7 +12,7 @@
 #   not set at all, or industry-millwright not on PATH.
 #
 # The rules live in industry-millwright reserved, with Rust tests
-# (crates/millwright/tests/reserved.rs). This script loads the settings.
+# (crates/millwright/tests/it/reserved.rs). This script loads the settings.
 set -uo pipefail
 # shellcheck source=mw-env.sh
 . "$(dirname "$0")/mw-env.sh"

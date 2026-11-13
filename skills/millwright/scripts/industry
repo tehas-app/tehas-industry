@@ -35,7 +35,7 @@
 #   others are still swept), or industry-millwright not on PATH.
 #
 # The rules live in industry-millwright industry, with Rust tests
-# (crates/millwright/tests/industry.rs). It loads each factory's settings
+# (crates/millwright/tests/it/industry.rs). It loads each factory's settings
 # with this folder's mw-env.sh.
 set -uo pipefail
 command -v industry-millwright >/dev/null || { echo "millwright: industry needs industry-millwright on PATH" >&2; exit 78; }

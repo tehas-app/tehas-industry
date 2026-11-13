@@ -1,0 +1,932 @@
+use crate::common;
+use testing::fake_http as fake;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use bytes::Bytes;
+use common::{Script, Shared, call, calls, memory_call, propose_call, says};
+use http_body_util::{BodyExt, Full};
+use hyper::{HeaderMap, Request};
+use serde_json::{Value, json};
+use settings::WizardLimits;
+use wizard::Secret;
+use wizard::decide::Kind;
+use wizard::web::{self, App};
+use wizard::workshop::Workshop;
+
+const NOW: i64 = 1_800_000_000;
+const DAY: i64 = 86_400;
+const SESSION: &str = "frame-session-1";
+
+struct World {
+    app: Arc<App<Shared>>,
+    model: Arc<Script>,
+    workshop: fake::Fake,
+    github: fake::Fake,
+    clock: Arc<AtomicI64>,
+    _dir: testing::TestDir,
+}
+
+fn who(login: &str, can_read: bool, can_file: bool, visibility: &str) -> Value {
+    json!({"login": login, "can_read": can_read, "can_file": can_file, "visibility": visibility})
+}
+
+fn world_with(limits: WizardLimits, answers: Vec<model_client::Answer>) -> World {
+    world_gated(limits, answers, None)
+}
+
+fn world_gated(
+    limits: WizardLimits,
+    answers: Vec<model_client::Answer>,
+    gate: Option<Arc<tokio::sync::Semaphore>>,
+) -> World {
+    let dir = testing::TestDir::new("wizard-web");
+    let github = fake::start();
+    let workshop = fake::start();
+    workshop.set("/wizard/who", 200, &who("ann", true, true, "public"));
+    let (tools, _) = common::tools(&dir, &github.url);
+    let tools = tools.with_limits(limits);
+    let model = Arc::new(Script::new(answers));
+    let clock = Arc::new(AtomicI64::new(NOW));
+    let at = Arc::clone(&clock);
+    let f = Workshop::new(
+        &workshop.url,
+        "http://industry.example.org",
+        Secret::new("wizard-key"),
+    )
+    .unwrap();
+    let mut app = App::new(
+        Shared(Arc::clone(&model), gate),
+        common::store(&dir),
+        f,
+        limits,
+    )
+    .with_clock(move || at.load(Ordering::Relaxed));
+    app.add("acme", tools, Some("http://acme.example.org".to_owned()));
+    World {
+        app: Arc::new(app),
+        model,
+        workshop,
+        github,
+        clock,
+        _dir: dir,
+    }
+}
+
+fn world(answers: Vec<model_client::Answer>) -> World {
+    world_with(WizardLimits::default(), answers)
+}
+
+impl World {
+    async fn ask_full(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (u16, Value, HeaderMap) {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("x-industry-session", SESSION);
+        if body.is_some() {
+            req = req.header("content-type", "application/json");
+        }
+        let body = body.map_or_else(Bytes::new, |b| Bytes::from(b.to_string()));
+        let res = Arc::clone(&self.app)
+            .handle(req.body(Full::new(body)).unwrap())
+            .await;
+        let status = res.status().as_u16();
+        let headers = res.headers().clone();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let v = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, v, headers)
+    }
+
+    async fn ask(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+        let (s, v, _) = self.ask_full(method, path, body).await;
+        (s, v)
+    }
+
+    /// A new draft of ann's, and its version.
+    async fn start(&self, kind: &str) -> (i64, u64) {
+        let (s, v) = self
+            .ask("POST", "/api/acme/drafts", Some(json!({"kind": kind})))
+            .await;
+        assert_eq!(s, 201, "{v}");
+        (v["id"].as_i64().unwrap(), v["version"].as_u64().unwrap())
+    }
+
+    /// Says `text` and waits for the turn. Gives the version the draft is
+    /// at after it: a ticket the turn proposed moves it on.
+    async fn say(&self, id: i64, version: u64, text: &str) -> u64 {
+        let (s, v) = self.say_only(id, version, text).await;
+        assert_eq!(s, 202, "{v}");
+        self.app.settled().await;
+        self.show(id).await.1["draft"]["version"].as_u64().unwrap()
+    }
+
+    async fn say_only(&self, id: i64, version: u64, text: &str) -> (u16, Value) {
+        self.ask(
+            "POST",
+            &format!("/api/acme/drafts/{id}/say"),
+            Some(json!({"text": text, "version": version})),
+        )
+        .await
+    }
+
+    async fn show(&self, id: i64) -> (u16, Value) {
+        self.ask("GET", &format!("/api/acme/drafts/{id}"), None)
+            .await
+    }
+
+    fn github_writes(&self) -> Vec<fake::Seen> {
+        self.github
+            .seen()
+            .into_iter()
+            .filter(|s| s.method != "GET")
+            .collect()
+    }
+}
+
+/// A talk that matches, shapes and proposes.
+fn talk() -> Vec<model_client::Answer> {
+    vec![
+        calls(vec![
+            memory_call(),
+            call("search_issues", json!({"words": "token panel"})),
+        ]),
+        says("That sounds close to the Token use panel. Is this a change to it?"),
+        calls(vec![propose_call()]),
+        says("The ticket is on the card."),
+    ]
+}
+
+#[tokio::test]
+async fn a_whole_talk_closed_before_filing_makes_no_github_write() {
+    let w = world(talk());
+    w.github.set("/search/issues", 200, &json!({"items": []}));
+    let (id, v) = w.start("feature").await;
+    let v = w.say(id, v, "I want tokens per day").await;
+    w.say(id, v, "yes, the token panel").await;
+    let (_, shown) = w.show(id).await;
+    assert_eq!(
+        shown["draft"]["title"],
+        "Show tokens per day in the Token use panel"
+    );
+    // Close, keep it for later.
+    let (s, _) = w
+        .ask("POST", &format!("/api/acme/drafts/{id}/keep"), None)
+        .await;
+    assert_eq!(s, 200);
+    assert!(w.github.asked("/search/issues") > 0);
+    assert!(w.github_writes().is_empty(), "{:?}", w.github_writes());
+    assert_eq!(w.workshop.asked("/wizard/file"), 0);
+    let (_, list) = w.ask("GET", "/api/acme/drafts", None).await;
+    assert_eq!(list["drafts"][0]["id"], id);
+    assert_eq!(list["drafts"][0]["kept"], true);
+}
+
+async fn filed_world() -> (World, i64, u64) {
+    let w = world(talk());
+    w.github.set("/search/issues", 200, &json!({"items": []}));
+    w.workshop.set(
+        "/wizard/file",
+        200,
+        &json!({"number": 12, "url": "https://github.com/acme/app/issues/12"}),
+    );
+    let (id, v) = w.start("feature").await;
+    let v = w.say(id, v, "I want tokens per day").await;
+    let v = w.say(id, v, "yes, the token panel").await;
+    (w, id, v)
+}
+
+#[tokio::test]
+async fn file_twice_files_once() {
+    let (w, id, v) = filed_world().await;
+    let path = format!("/api/acme/drafts/{id}/file");
+    let (s, first) = w.ask("POST", &path, Some(json!({"version": v}))).await;
+    assert_eq!(s, 200, "{first}");
+    assert_eq!(first["number"], 12);
+    // Pressed again, as after a lost answer, with the version it had.
+    let (s, second) = w.ask("POST", &path, Some(json!({"version": v}))).await;
+    assert_eq!(s, 200, "{second}");
+    assert_eq!(second, first);
+    assert_eq!(w.workshop.asked("/wizard/file"), 1);
+    let sent = w
+        .workshop
+        .seen()
+        .into_iter()
+        .find(|s| s.path == "/wizard/file")
+        .unwrap();
+    assert_eq!(sent.headers["x-industry-wizard"], "wizard-key");
+    assert_eq!(sent.headers["x-industry-session"], SESSION);
+    assert_eq!(sent.headers["host"], "industry.example.org");
+    let body: Value = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(body["factory"], "acme");
+    // The key is the draft's id and its token.
+    let key = body["draft"].as_str().unwrap();
+    let token = key.strip_prefix(&format!("w{id}-")).unwrap();
+    assert_eq!(token.len(), 32, "{key}");
+    assert!(token.bytes().all(|b| b.is_ascii_hexdigit()), "{key}");
+    assert_eq!(key, w.app.store().filing_key(id).unwrap());
+    assert_eq!(body["title"], "Show tokens per day in the Token use panel");
+    // A filed draft is not discarded here.
+    let (s, _) = w
+        .ask("DELETE", &format!("/api/acme/drafts/{id}"), None)
+        .await;
+    assert_eq!(s, 409);
+    // A filed draft leaves the list.
+    let (_, list) = w.ask("GET", "/api/acme/drafts", None).await;
+    assert_eq!(list["drafts"], json!([]));
+    // Opened again, it says where the issue is.
+    let (_, snap) = w.show(id).await;
+    assert_eq!(
+        snap["draft"]["filed_url"],
+        "https://github.com/acme/app/issues/12"
+    );
+    assert!(w.github_writes().is_empty());
+}
+
+#[tokio::test]
+async fn a_409_from_workshop_passes_through_and_the_draft_stays_unfiled() {
+    let (w, id, v) = filed_world().await;
+    w.workshop.set(
+        "/wizard/file",
+        409,
+        &json!({"error": "Wait a few minutes, then press File again."}),
+    );
+    let (s, a) = w
+        .ask(
+            "POST",
+            &format!("/api/acme/drafts/{id}/file"),
+            Some(json!({"version": v})),
+        )
+        .await;
+    assert_eq!(s, 409);
+    assert_eq!(a["error"], "Wait a few minutes, then press File again.");
+    let (_, shown) = w.show(id).await;
+    assert_eq!(shown["draft"]["filed_number"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_stale_version_is_refused() {
+    let w = world(vec![says("Tell me more."), says("And then?")]);
+    let (id, v) = w.start("bug").await;
+    let newer = w.say(id, v, "the panel is empty").await;
+    assert!(newer > v);
+    // An older tab still holds the first version.
+    let (s, a) = w
+        .ask(
+            "POST",
+            &format!("/api/acme/drafts/{id}/say"),
+            Some(json!({"text": "from the old tab", "version": v})),
+        )
+        .await;
+    assert_eq!(s, 409);
+    assert_eq!(a["error"], web::STALE);
+    assert_eq!(
+        a["error"],
+        "This draft changed in another tab. It has been loaded again."
+    );
+    let (_, shown) = w.show(id).await;
+    let texts: Vec<&str> = shown["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["text"].as_str().unwrap())
+        .collect();
+    assert!(!texts.contains(&"from the old tab"));
+    let (s, _) = w
+        .ask(
+            "POST",
+            &format!("/api/acme/drafts/{id}/change"),
+            Some(json!({"step": 1, "version": v})),
+        )
+        .await;
+    assert_eq!(s, 409);
+}
+
+#[tokio::test]
+async fn discard_all_with_a_wrong_count_is_refused() {
+    let w = world(Vec::new());
+    w.start("bug").await;
+    w.start("feature").await;
+    w.start("feature").await;
+    let (s, a) = w
+        .ask(
+            "POST",
+            "/api/acme/drafts/discard-all",
+            Some(json!({"count": 2})),
+        )
+        .await;
+    assert_eq!(s, 409);
+    assert_eq!(a["count"], 3);
+    let (s, _) = w
+        .ask("POST", "/api/acme/drafts/discard-all", Some(json!({})))
+        .await;
+    assert_eq!(s, 409);
+    let (_, list) = w.ask("GET", "/api/acme/drafts", None).await;
+    assert_eq!(list["drafts"].as_array().unwrap().len(), 3);
+    let (s, a) = w
+        .ask(
+            "POST",
+            "/api/acme/drafts/discard-all",
+            Some(json!({"count": 3})),
+        )
+        .await;
+    assert_eq!((s, a["discarded"].as_u64()), (200, Some(3)));
+    let (_, list) = w.ask("GET", "/api/acme/drafts", None).await;
+    assert_eq!(list["drafts"], json!([]));
+}
+
+#[tokio::test]
+async fn a_person_who_cannot_read_gets_no_tool() {
+    let w = world(talk());
+    let (id, v) = w.start("feature").await;
+    w.workshop
+        .set("/wizard/who", 200, &who("ann", false, false, "private"));
+    for (method, path, body) in [
+        ("GET", "/api/acme/drafts".to_owned(), None),
+        (
+            "POST",
+            "/api/acme/drafts".to_owned(),
+            Some(json!({"kind": "bug"})),
+        ),
+        ("GET", format!("/api/acme/drafts/{id}"), None),
+        (
+            "POST",
+            format!("/api/acme/drafts/{id}/say"),
+            Some(json!({"text": "hello", "version": v})),
+        ),
+    ] {
+        let (s, a) = w.ask(method, &path, body).await;
+        assert_eq!(s, 403, "{method} {path}");
+        assert_eq!(a["error"], "You can't see this project on GitHub.");
+    }
+    w.app.settled().await;
+    assert_eq!(w.model.calls(), 0);
+    assert!(w.github.seen().is_empty());
+}
+
+#[tokio::test]
+async fn a_person_who_cannot_file_is_told_before_starting() {
+    let w = world(Vec::new());
+    w.workshop
+        .set("/wizard/who", 200, &who("ann", true, false, "public"));
+    let (_, list) = w.ask("GET", "/api/acme/drafts", None).await;
+    assert_eq!(list["can_file"], false);
+    assert!(
+        list["notice"]
+            .as_str()
+            .unwrap()
+            .contains("can't open issues on acme/app")
+    );
+    let (s, _) = w
+        .ask("POST", "/api/acme/drafts", Some(json!({"kind": "bug"})))
+        .await;
+    assert_eq!(s, 403);
+}
+
+#[tokio::test]
+async fn a_signed_out_session_keeps_the_draft() {
+    let w = world(vec![says("What went wrong?")]);
+    let (id, v) = w.start("bug").await;
+    w.say(id, v, "the panel is empty").await;
+    w.workshop
+        .set("/wizard/who", 401, &json!({"error": "sign in first"}));
+    let (s, a) = w.ask("GET", "/api/acme/drafts", None).await;
+    assert_eq!(s, 401);
+    assert_eq!(a["sign_in"], true);
+    let (s, _) = w.show(id).await;
+    assert_eq!(s, 401);
+    // Signed in again, the draft is there as it was.
+    w.workshop
+        .set("/wizard/who", 200, &who("ann", true, true, "public"));
+    let (_, list) = w.ask("GET", "/api/acme/drafts", None).await;
+    assert_eq!(list["drafts"][0]["id"], id);
+    let (_, shown) = w.show(id).await;
+    assert_eq!(shown["lines"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn another_persons_draft_is_404() {
+    let w = world(Vec::new());
+    let (id, v) = w.start("bug").await;
+    w.workshop
+        .set("/wizard/who", 200, &who("bob", true, true, "public"));
+    let base = format!("/api/acme/drafts/{id}");
+    for (method, path, body) in [
+        ("GET", base.clone(), None),
+        ("DELETE", base.clone(), None),
+        (
+            "POST",
+            format!("{base}/say"),
+            Some(json!({"text": "mine now", "version": v})),
+        ),
+        ("POST", format!("{base}/keep"), None),
+        ("POST", format!("{base}/file"), Some(json!({"version": v}))),
+        (
+            "POST",
+            format!("{base}/change"),
+            Some(json!({"step": 1, "version": v})),
+        ),
+    ] {
+        let (s, _) = w.ask(method, &path, body).await;
+        assert_eq!(s, 404, "{method} {path}");
+    }
+    let (_, list) = w.ask("GET", "/api/acme/drafts", None).await;
+    assert_eq!(list["drafts"], json!([]));
+    // Ann's draft is still there for her.
+    assert!(w.app.store().owned(id, "acme", "ann").unwrap().is_some());
+    assert_eq!(w.workshop.asked("/wizard/file"), 0);
+}
+
+#[tokio::test]
+async fn change_supersedes_later_lines() {
+    let w = world(vec![
+        says("Which part?"),
+        says("What should change there?"),
+        says("Which part, then?"),
+    ]);
+    let (id, v) = w.start("feature").await;
+    let v = w.say(id, v, "a row per day").await;
+    let v = w.say(id, v, "the token panel").await;
+    let (s, a) = w
+        .ask(
+            "POST",
+            &format!("/api/acme/drafts/{id}/change"),
+            Some(json!({"step": 2, "version": v})),
+        )
+        .await;
+    assert_eq!(s, 200, "{a}");
+    assert_eq!(a["superseded"], 2);
+    let v = a["version"].as_u64().unwrap();
+    w.say(id, v, "the activity panel").await;
+    let (_, shown) = w.show(id).await;
+    let lines = shown["lines"].as_array().unwrap();
+    let superseded: Vec<&str> = lines
+        .iter()
+        .filter(|l| l["superseded"] == true)
+        .map(|l| l["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(superseded, ["the token panel", "What should change there?"]);
+    // The model was not given what was changed.
+    let last = w.model.asked().last().unwrap().clone();
+    let sent = serde_json::to_string(&last).unwrap();
+    assert!(!sent.contains("the token panel"));
+    assert!(sent.contains("the activity panel"));
+    assert!(sent.contains("a row per day"));
+}
+
+#[tokio::test]
+async fn change_before_the_card_leaves_nothing_to_file() {
+    let (w, id, v) = filed_world().await;
+    let (_, shown) = w.show(id).await;
+    assert!(shown["draft"]["title"].is_string());
+    // Back to the answer the card followed.
+    let (s, a) = w
+        .ask(
+            "POST",
+            &format!("/api/acme/drafts/{id}/change"),
+            Some(json!({"step": 2, "version": v})),
+        )
+        .await;
+    assert_eq!(s, 200, "{a}");
+    assert_eq!(a["card_cleared"], true);
+    let v = a["version"].as_u64().unwrap();
+    let (_, shown) = w.show(id).await;
+    assert_eq!(shown["draft"]["version"].as_u64(), Some(v));
+    assert_eq!(shown["draft"]["title"], Value::Null);
+    assert_eq!(shown["draft"]["body"], Value::Null);
+    assert_eq!(shown["draft"]["part"], Value::Null);
+    let (s, a) = w
+        .ask(
+            "POST",
+            &format!("/api/acme/drafts/{id}/file"),
+            Some(json!({"version": v})),
+        )
+        .await;
+    assert_eq!((s, a["error"].as_str()), (409, Some(web::NOTHING_TO_FILE)));
+    assert_eq!(w.workshop.asked("/wizard/file"), 0);
+}
+
+#[tokio::test]
+async fn sweep_deletes_a_31_day_draft_but_not_a_filed_one() {
+    let w = world(Vec::new());
+    let store = w.app.store();
+    let old = store
+        .new_draft("acme", "ann", Kind::Bug, NOW - 31 * DAY)
+        .unwrap();
+    let filed = store
+        .new_draft("acme", "ann", Kind::Bug, NOW - 31 * DAY)
+        .unwrap();
+    store
+        .mark_filed(filed, 9, "https://github.com/acme/app/issues/9")
+        .unwrap();
+    let soon = store
+        .new_draft("acme", "ann", Kind::Bug, NOW - 28 * DAY)
+        .unwrap();
+    assert_eq!(store.sweep(NOW).unwrap(), 1);
+    assert!(store.draft(old).unwrap().is_none());
+    assert!(store.draft(filed).unwrap().is_some());
+    let (_, list) = w.ask("GET", "/api/acme/drafts", None).await;
+    assert_eq!(list["drafts"][0]["id"], soon);
+    assert_eq!(
+        list["drafts"][0]["expiry"],
+        json!({"state": "soon", "days_left": 2})
+    );
+}
+
+#[tokio::test]
+async fn a_limit_hit_keeps_the_draft_and_says_which() {
+    let limits = WizardLimits {
+        messages_per_draft: 1,
+        ..WizardLimits::default()
+    };
+    let w = world_with(limits, vec![says("Tell me more.")]);
+    let (id, v) = w.start("bug").await;
+    let v = w.say(id, v, "the panel is empty").await;
+    let (s, a) = w
+        .ask(
+            "POST",
+            &format!("/api/acme/drafts/{id}/say"),
+            Some(json!({"text": "since Monday", "version": v})),
+        )
+        .await;
+    assert_eq!(s, 429);
+    let why = a["error"].as_str().unwrap();
+    assert!(why.contains("reached its length"), "{why}");
+    assert!(why.contains("Your draft is kept"), "{why}");
+    w.app.settled().await;
+    assert_eq!(w.model.calls(), 1);
+    let (s, shown) = w.show(id).await;
+    assert_eq!(s, 200);
+    let lines = shown["lines"].as_array().unwrap();
+    assert_eq!(lines.last().unwrap()["who"], "note");
+    assert_eq!(lines.last().unwrap()["text"], why);
+    assert_eq!(shown["draft"]["version"], v);
+    // The rate per person says its own words.
+    let limits = WizardLimits {
+        messages_per_10_minutes: 1,
+        ..WizardLimits::default()
+    };
+    let w = world_with(limits, vec![says("Tell me more.")]);
+    let (id, v) = w.start("bug").await;
+    let v = w.say(id, v, "the panel is empty").await;
+    let (s, a) = w
+        .ask(
+            "POST",
+            &format!("/api/acme/drafts/{id}/say"),
+            Some(json!({"text": "since Monday", "version": v})),
+        )
+        .await;
+    assert_eq!(s, 429);
+    assert!(a["error"].as_str().unwrap().contains("wait a few minutes"));
+    // Ten minutes on, it is taken.
+    w.clock.fetch_add(601, Ordering::Relaxed);
+    w.model.push(vec![says("Since when?")]);
+    w.say(id, v, "since Monday").await;
+    assert_eq!(w.model.calls(), 2);
+}
+
+#[tokio::test]
+async fn pages_send_frame_ancestors_of_their_dashboard_only() {
+    let dir = testing::TestDir::new("wizard-web-pages");
+    let github = fake::start();
+    let workshop = fake::start();
+    let f = Workshop::new(
+        &workshop.url,
+        "http://industry.example.org",
+        Secret::new("k"),
+    )
+    .unwrap();
+    let mut app = App::new(
+        Shared::default(),
+        common::store(&dir),
+        f,
+        WizardLimits::default(),
+    );
+    let (a, _) = common::tools(&dir.join("a"), &github.url);
+    let (b, _) = common::tools(&dir.join("b"), &github.url);
+    app.add("acme", a, Some("http://acme.example.org".to_owned()));
+    app.add("beta", b, None);
+    let app = Arc::new(app);
+    let get = |path: &str| {
+        let app = Arc::clone(&app);
+        let req = Request::get(path).body(Full::new(Bytes::new())).unwrap();
+        async move { app.handle(req).await }
+    };
+    let res = get("/f/acme").await;
+    assert_eq!(res.status(), 200);
+    let csp = res.headers()["content-security-policy"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        csp.ends_with("frame-ancestors http://acme.example.org"),
+        "{csp}"
+    );
+    assert_eq!(csp.matches("frame-ancestors").count(), 1);
+    assert!(!csp.contains("beta"));
+    let res = get("/f/beta").await;
+    let csp = res.headers()["content-security-policy"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(csp.ends_with("frame-ancestors 'none'"), "{csp}");
+    assert_eq!(get("/f/other").await.status(), 404);
+    // The API's answers may not be framed at all.
+    let res = get("/api/acme/drafts").await;
+    let csp = res.headers()["content-security-policy"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
+    // Without a session nothing is asked of workshop.
+    assert_eq!(res.status(), 401);
+    assert!(workshop.seen().is_empty());
+}
+
+#[tokio::test]
+async fn session_takes_the_code_through_workshop() {
+    let w = world(Vec::new());
+    w.workshop
+        .set("/wizard/take", 200, &json!({"session": "new-session"}));
+    let req = Request::post("/api/acme/session")
+        .header("content-type", "application/json")
+        .body(Full::new(Bytes::from(
+            json!({"code": "one-use", "verifier": "made-in-frame"}).to_string(),
+        )))
+        .unwrap();
+    let res = Arc::clone(&w.app).handle(req).await;
+    assert_eq!(res.status(), 200);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["session"], "new-session");
+    let sent = w.workshop.seen();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].path, "/wizard/take");
+    assert_eq!(sent[0].headers["x-industry-wizard"], "wizard-key");
+    let body: Value = serde_json::from_str(&sent[0].body).unwrap();
+    assert_eq!(
+        body,
+        json!({"code": "one-use", "verifier": "made-in-frame"})
+    );
+    // No session header is needed, and none was sent on.
+    assert!(!sent[0].headers.contains_key("x-industry-session"));
+}
+
+#[tokio::test]
+async fn the_stream_gives_the_lines_after_the_one_named() {
+    let w = world(vec![says("What went wrong?")]);
+    let (id, v) = w.start("bug").await;
+    w.say(id, v, "the panel is empty").await;
+    let req = Request::get(format!("/api/acme/drafts/{id}?after=1"))
+        .header("x-industry-session", SESSION)
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    let res = Arc::clone(&w.app).handle(req).await;
+    assert_eq!(res.status(), 200);
+    let mut body = res.into_body();
+    let frame = body.frame().await.unwrap().unwrap();
+    let line: Value = serde_json::from_slice(frame.data_ref().unwrap()).unwrap();
+    assert_eq!(line["seq"], 2);
+    assert_eq!(line["who"], "wizard");
+}
+
+#[tokio::test]
+async fn file_while_a_turn_runs_is_busy() {
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let w = world_gated(WizardLimits::default(), talk(), Some(Arc::clone(&gate)));
+    w.github.set("/search/issues", 200, &json!({"items": []}));
+    w.workshop
+        .set("/wizard/file", 200, &json!({"number": 3, "url": "u"}));
+    let (id, v) = w.start("feature").await;
+    gate.add_permits(2);
+    let v = w.say(id, v, "I want tokens per day").await;
+    // This turn proposes, and waits at its first call.
+    let (s, a) = w.say_only(id, v, "yes, the token panel").await;
+    assert_eq!(s, 202, "{a}");
+    let now = a["version"].as_u64().unwrap();
+    let (s, a) = w
+        .ask(
+            "POST",
+            &format!("/api/acme/drafts/{id}/file"),
+            Some(json!({"version": now})),
+        )
+        .await;
+    assert_eq!(s, 409, "{a}");
+    assert_eq!(a["error"], web::BUSY_FILE);
+    assert_eq!(w.workshop.asked("/wizard/file"), 0);
+    gate.add_permits(2);
+    w.app.settled().await;
+}
+
+#[tokio::test]
+async fn a_press_from_before_propose_ticket_is_stale() {
+    let w = world(talk());
+    w.github.set("/search/issues", 200, &json!({"items": []}));
+    w.workshop
+        .set("/wizard/file", 200, &json!({"number": 3, "url": "u"}));
+    let (id, v) = w.start("feature").await;
+    let v = w.say(id, v, "I want tokens per day").await;
+    let (s, a) = w.say_only(id, v, "yes, the token panel").await;
+    assert_eq!(s, 202);
+    let before = a["version"].as_u64().unwrap();
+    w.app.settled().await;
+    let path = format!("/api/acme/drafts/{id}/file");
+    let (s, a) = w.ask("POST", &path, Some(json!({"version": before}))).await;
+    assert_eq!(s, 409, "{a}");
+    assert_eq!(a["stale"], true);
+    assert_eq!(w.workshop.asked("/wizard/file"), 0);
+    let now = w.show(id).await.1["draft"]["version"].as_u64().unwrap();
+    assert!(now > before);
+    let (s, _) = w.ask("POST", &path, Some(json!({"version": now}))).await;
+    assert_eq!(s, 200);
+}
+
+#[tokio::test]
+async fn propose_on_a_filed_draft_leaves_the_title_and_body() {
+    let (w, id, v) = filed_world().await;
+    let (s, _) = w
+        .ask(
+            "POST",
+            &format!("/api/acme/drafts/{id}/file"),
+            Some(json!({"version": v})),
+        )
+        .await;
+    assert_eq!(s, 200);
+    let before = w.app.store().draft(id).unwrap().unwrap();
+    let mut changed = propose_call();
+    changed.args["title"] = json!("Something else entirely");
+    let tools = &w.app.sites()["acme"].tools;
+    let got = wizard::tools::run(tools, w.app.store(), id, &changed, NOW).await;
+    assert!(got["error"].as_str().unwrap().contains("filed"), "{got}");
+    let after = w.app.store().draft(id).unwrap().unwrap();
+    assert_eq!(after.title, before.title);
+    assert_eq!(after.body, before.body);
+    assert_eq!(after.version, before.version);
+}
+
+#[tokio::test]
+async fn the_stream_ends_when_the_draft_is_gone() {
+    let w = world(Vec::new());
+    let (id, _) = w.start("bug").await;
+    let req = Request::get(format!("/api/acme/drafts/{id}?after=0"))
+        .header("x-industry-session", SESSION)
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    let res = Arc::clone(&w.app).handle(req).await;
+    assert!(
+        res.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .contains("frame-ancestors 'none'")
+    );
+    let mut body = res.into_body();
+    let first = body.frame().await.unwrap().unwrap();
+    let v: Value = serde_json::from_slice(first.data_ref().unwrap()).unwrap();
+    assert_eq!(v["version"], 1);
+    w.app.store().discard(id).unwrap();
+    let last = body.frame().await.unwrap().unwrap();
+    let v: Value = serde_json::from_slice(last.data_ref().unwrap()).unwrap();
+    assert_eq!(v["gone"], true);
+    assert!(body.frame().await.is_none());
+}
+
+/// workshop that takes its time to file: `who` answers at once, `file` after
+/// half a second.
+fn slow_workshop(files: Arc<std::sync::atomic::AtomicUsize>) -> String {
+    use hyper::service::service_fn;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let files = Arc::clone(&files);
+            tokio::spawn(async move {
+                let service = service_fn(move |req: Request<hyper::body::Incoming>| {
+                    let files = Arc::clone(&files);
+                    async move {
+                        let body = if req.uri().path() == "/wizard/file" {
+                            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                            files.fetch_add(1, Ordering::Relaxed);
+                            json!({"number": 21, "url": "https://github.com/acme/app/issues/21"})
+                        } else {
+                            who("ann", true, true, "public")
+                        };
+                        Ok::<_, std::convert::Infallible>(hyper::Response::new(Full::new(
+                            Bytes::from(body.to_string()),
+                        )))
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+    url
+}
+
+/// A world whose workshop takes half a second to file, and how many it filed.
+fn slow_world(name: &str) -> (World, Arc<std::sync::atomic::AtomicUsize>) {
+    let dir = testing::TestDir::new(&format!("wizard-{name}"));
+    let github = fake::start();
+    github.set("/search/issues", 200, &json!({"items": []}));
+    let files = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let url = slow_workshop(Arc::clone(&files));
+    let (tools, _) = common::tools(&dir, &github.url);
+    let model = Arc::new(Script::new(talk()));
+    let f = Workshop::new(&url, "http://industry.example.org", Secret::new("k")).unwrap();
+    let mut app = App::new(
+        Shared(Arc::clone(&model), None),
+        common::store(&dir),
+        f,
+        WizardLimits::default(),
+    )
+    .with_clock(|| NOW);
+    app.add("acme", tools, None);
+    let w = World {
+        app: Arc::new(app),
+        model,
+        workshop: fake::start(),
+        github,
+        clock: Arc::new(AtomicI64::new(NOW)),
+        _dir: dir,
+    };
+    (w, files)
+}
+
+#[tokio::test]
+async fn a_press_whose_page_goes_away_still_files_and_frees_the_draft() {
+    let (w, files) = slow_world("web-gone");
+    let (id, v) = w.start("feature").await;
+    let v = w.say(id, v, "I want tokens per day").await;
+    let v = w.say(id, v, "yes, the token panel").await;
+    let req = Request::post(format!("/api/acme/drafts/{id}/file"))
+        .header("x-industry-session", SESSION)
+        .body(Full::new(Bytes::from(json!({"version": v}).to_string())))
+        .unwrap();
+    let press = tokio::spawn(Arc::clone(&w.app).handle(req));
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    // The page goes away while workshop files.
+    press.abort();
+    let mut filed = None;
+    for _ in 0..100 {
+        filed = w.app.store().draft(id).unwrap().unwrap().filed_number;
+        if filed.is_some() && !w.app.filing_kept(id) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(filed, Some(21));
+    assert_eq!(files.load(Ordering::Relaxed), 1);
+    assert!(!w.app.filing_kept(id));
+    let (_, a) = w.say_only(id, v, "one more thing").await;
+    assert_ne!(a["error"], web::BUSY, "{a}");
+}
+
+#[tokio::test]
+async fn a_draft_being_filed_is_not_discarded() {
+    let (w, files) = slow_world("web-held");
+    let (id, v) = w.start("feature").await;
+    let v = w.say(id, v, "I want tokens per day").await;
+    let v = w.say(id, v, "yes, the token panel").await;
+    let (other, _) = w.start("bug").await;
+    let req = Request::post(format!("/api/acme/drafts/{id}/file"))
+        .header("x-industry-session", SESSION)
+        .body(Full::new(Bytes::from(json!({"version": v}).to_string())))
+        .unwrap();
+    let press = tokio::spawn(Arc::clone(&w.app).handle(req));
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let (s, a) = w
+        .ask("DELETE", &format!("/api/acme/drafts/{id}"), None)
+        .await;
+    assert_eq!((s, a["error"].as_str()), (409, Some(web::BUSY)));
+    // Discard-all leaves the draft being filed and counts only the others.
+    let (s, a) = w
+        .ask(
+            "POST",
+            "/api/acme/drafts/discard-all",
+            Some(json!({"count": 2})),
+        )
+        .await;
+    assert_eq!(s, 200, "{a}");
+    assert_eq!(
+        (a["discarded"].as_u64(), a["filing"].as_u64()),
+        (Some(1), Some(1))
+    );
+    assert!(w.app.store().draft(other).unwrap().is_none());
+    let res = press.await.unwrap();
+    assert_eq!(res.status().as_u16(), 200);
+    assert_eq!(files.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        w.app.store().draft(id).unwrap().unwrap().filed_number,
+        Some(21)
+    );
+    assert!(!w.app.filing_kept(id));
+}
