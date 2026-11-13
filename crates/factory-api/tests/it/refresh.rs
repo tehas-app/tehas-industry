@@ -4,14 +4,29 @@
 //! 512023a9). The release carries no sample of it, so it is copied here;
 //! copy it again from the tag `vendor/tehas/MANIFEST` names when that moves.
 
-use factory_api::{OPTIONAL, REFRESH_PR, REFRESH_PR_STARTS, RefreshAsk, refresh_pr_args};
+use factory_api::{
+    Api, NEEDED, OPTIONAL, REFRESH_PR, REFRESH_PR_STARTS, RefreshAsk, refresh_pr_args,
+};
 
 const USAGE: &str = include_str!("../fixtures/refresh-usage.txt");
 
+/// Industry schedules every factory's refreshes (#1041): a factory without
+/// both features is not managed.
 #[test]
-fn both_features_are_optional() {
-    assert!(OPTIONAL.contains(&REFRESH_PR));
-    assert!(OPTIONAL.contains(&REFRESH_PR_STARTS));
+fn both_features_are_needed() {
+    for f in [REFRESH_PR, REFRESH_PR_STARTS] {
+        assert!(NEEDED.contains(&f), "{f}");
+        assert!(!OPTIONAL.contains(&f), "{f}");
+        let rest: Vec<&str> = NEEDED.iter().copied().filter(|g| *g != f).collect();
+        let api = Api::parse(
+            &serde_json::json!({"api": 1, "repo": "acme/web", "features": rest}).to_string(),
+        )
+        .unwrap();
+        assert!(
+            matches!(api.check_manageable(), Err(factory_api::Error::Missing(m)) if m == f),
+            "{f}"
+        );
+    }
 }
 
 #[test]
