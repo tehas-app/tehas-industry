@@ -160,10 +160,12 @@ there; when it is a person, read what they said first.
 ## Conflict takeover
 
 Only to resolve a conflict, and only on a `takeover=yes` line with
-`mw=-`: the pull request conflicts, the factory declined the refresh
-industry asked for (it has gone the hours untouched, as the adapter's README
-says), no run owns the issue,
-no refresh is queued and no other open pull request closes the issue. Read the line again from `factory stale` right before you push.
+`mw=-`: the pull request conflicts, industry asked for its refresh at this
+head, and the factory took or declined that ask `MW_STALE_HOURS` ago or more
+(`industry status --json`, read through `MW_GATE`), no run owns the issue,
+no refresh is queued and no other open pull request closes the issue.
+Without `MW_GATE`, `factory stale` marks no pull request and says so on
+standard error. Read the line again from `factory stale` right before you push.
 
 It needs a login that can push a branch to `MW_REPO`: a session of the
 owner's. The chat's app has no write to a factory's code, by design. There,

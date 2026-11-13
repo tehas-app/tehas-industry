@@ -77,24 +77,26 @@ pub const HOST_MESSAGE_HEALTH: &str = "host-message-health";
 /// tehas#1879, v0.29.0). [`settings_rules`] reads them.
 pub const SETTINGS_RULES: &str = "settings-rules";
 /// `tehasbot refresh --pr N` asks for the refresh of one pull request
-/// (host/docs/api.md, v0.29.0). [`refresh_pr_args`] builds it.
+/// (host/docs/api.md, v0.29.0). [`refresh_pr_args`] builds it. Industry
+/// schedules every factory's refreshes this way (tehas-industry#1041).
 pub const REFRESH_PR: &str = "refresh-pr";
 /// The dispatcher starts a refresh `tehasbot refresh --pr N` asked for while
-/// the factory's own scan is off (v0.29.0). Industry asks for refreshes only
-/// of a factory with both this and [`REFRESH_PR`].
+/// the factory's own scan is off (v0.29.0).
 pub const REFRESH_PR_STARTS: &str = "refresh-pr-starts";
 
 /// What industry needs a factory to have before it manages it.
-pub const NEEDED: [&str; 5] = [
+pub const NEEDED: [&str; 7] = [
     STATUS,
     LIMIT,
     START_ORDER,
     HOST_MESSAGE,
     HOST_MESSAGE_HEALTH,
+    REFRESH_PR,
+    REFRESH_PR_STARTS,
 ];
 
 /// What industry uses when a factory has it.
-pub const OPTIONAL: [&str; 11] = [
+pub const OPTIONAL: [&str; 9] = [
     FREEZE,
     HISTORY,
     PANELS,
@@ -104,8 +106,6 @@ pub const OPTIONAL: [&str; 11] = [
     CLEAN,
     CYCLE_WRITES,
     SETTINGS_RULES,
-    REFRESH_PR,
-    REFRESH_PR_STARTS,
 ];
 
 #[derive(Debug)]
@@ -420,7 +420,7 @@ fn readable_items<'de, D: Deserializer<'de>, T: DeserializeOwned>(
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Demand {
     pub waiting: u32,
@@ -428,6 +428,10 @@ pub struct Demand {
     /// nothing waits.
     #[serde(default)]
     pub oldest_wait: Option<u64>,
+    /// Why the factory holds a refresh it was asked for, for a person. None
+    /// when nothing holds one.
+    #[serde(default)]
+    pub refresh_hold: Option<String>,
 }
 
 /// What holds the factory. `why` is an open list of words; `text` is for a

@@ -97,10 +97,15 @@ impl Fake {
                 ("incus config get a limits.memory", "8GiB\n"),
                 ("incus exec a -- systemctl show tehas.slice", "6442450944\n"),
             ];
-            // A release before tehas v0.29.0 has no settings rules for the
-            // install's check, unless a test answers otherwise.
+            // The release prints its settings rules for the install's
+            // check, unless a test answers otherwise.
             if line.ends_with("/tehas/current/libexec/console settings rules --json") {
-                return out(64, "", "usage: console settings ...");
+                return out(
+                    0,
+                    r#"{"api":1,"required":["TEHAS_REPO"],"roles":[],"settings":[
+{"name":"TEHAS_REPO","rule":"repo","when":"required","default":null,"reason":"expected owner/name"}]}"#,
+                    "",
+                );
             }
             let stdout = sized
                 .iter()
@@ -191,8 +196,20 @@ impl Runner for Fake {
         self.ask(program, args)
     }
 
-    fn input(&self, program: &str, args: &[String], _stdin: &[u8]) -> io::Result<Output> {
-        Ok(self.reply(format!("input: {program} {}", args.join(" "))))
+    fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
+        let line = format!("input: {program} {}", args.join(" "));
+        // The release takes every value of the install's check: one answer
+        // per name and value pair.
+        if line.ends_with("/tehas/current/libexec/console settings valid") {
+            self.calls.lock().unwrap().push(line);
+            let pairs = stdin.iter().filter(|b| **b == 0).count() / 2;
+            return Ok(Output {
+                status: Some(0),
+                stdout: b"0\0\0".repeat(pairs),
+                stderr: String::new(),
+            });
+        }
+        Ok(self.reply(line))
     }
 
     fn github_api(&self) -> String {
@@ -1178,6 +1195,32 @@ async fn upgrade_stops_before_the_drain_on_a_pool_with_no_servers() {
             .any(|c| c.contains("drain") || c.contains("update")),
         "{calls:#?}"
     );
+}
+
+#[tokio::test]
+async fn upgrade_of_an_instance_env_that_leaves_out_a_required_setting_stops_before_the_drain() {
+    for d in [Dirs::release("v0.31.0"), Dirs::new("v0.31.0")] {
+        std::fs::write(
+            d.repo.join("factories/a/instance.env"),
+            "TEHAS_REPO=acme/a\nTEHAS_CONTROL_ISSUE=7\n\
+             PI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=m\n",
+        )
+        .unwrap();
+        let f = upgradable("v0.30.0", "v0.31.0");
+        let (r, _) = run_upgrade(&f, &d).await;
+        let (code, e) = outcome(r);
+        assert_eq!(code, 78, "{e}");
+        assert!(e.contains("TEHAS_ALLOWED_LABELERS"), "{e}");
+        assert!(e.contains("requires it"), "{e}");
+        let calls = f.calls();
+        assert!(
+            !calls.iter().any(|c| c.contains("drain")
+                || c.contains("limit")
+                || c.contains("archive")
+                || c.contains("update")),
+            "{calls:#?}"
+        );
+    }
 }
 
 #[tokio::test]

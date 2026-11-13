@@ -241,55 +241,60 @@ fn factories_come_from_signed_releases_unless_a_checkout_is_named() {
 }
 
 #[test]
-fn a_factorys_instance_env_sets_what_tehas_requires() {
+fn every_load_refuses_an_instance_env_without_its_repository() {
+    // Industry builds its own GitHub API paths from TEHAS_REPO, so every
+    // command that loads the settings stops on it, not only factory create.
     let repo = Repo::new();
     repo.factory("acme-web");
     repo.write(
         "factories/acme-web/instance.env",
-        "TEHAS_REPO=acme/web\nTEHAS_CONTROL_ISSUE=1\n",
+        &ENV.replace("TEHAS_REPO=acme/web\n", ""),
     );
     refused(
         &repo,
-        "factories/acme-web/instance.env: TEHAS_ALLOWED_LABELERS",
-    );
-    refused(
-        &repo,
-        "factories/acme-web/instance.env: PI_ENSEMBLE_SUBAGENT_PROVIDER",
-    );
-    refused(
-        &repo,
-        "factories/acme-web/instance.env: PI_ENSEMBLE_SUBAGENT_MODEL",
+        "factories/acme-web/instance.env: TEHAS_REPO is not set",
     );
     repo.write(
         "factories/acme-web/instance.env",
-        "TEHAS_REPO=acme/web\nTEHAS_ALLOWED_LABELERS=\"alice\"\nPI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=m\n",
+        &ENV.replace("TEHAS_REPO=acme/web", "TEHAS_REPO="),
     );
-    refused(&repo, "TEHAS_CONTROL_ISSUE");
+    refused(
+        &repo,
+        "factories/acme-web/instance.env: TEHAS_REPO is not set",
+    );
+}
+
+#[test]
+fn millwright_does_not_decide_for_a_factory_without_its_repository() {
+    let e =
+        settings::decides_in_env(&ENV.replace("TEHAS_REPO=acme/web", "TEHAS_REPO=")).unwrap_err();
+    assert!(e.iter().any(|p| p == "TEHAS_REPO is not set"), "{e:#?}");
+    assert!(settings::decides_in_env(ENV).is_ok());
 }
 
 #[test]
 fn the_instance_is_read_from_instance_env() {
     assert_eq!(
-        instance_in_env(ENV).unwrap(),
+        instance_in_env(ENV),
         Instance {
             repo: "acme/web".to_owned(),
-            control: 1,
+            control: "1".to_owned(),
             labellers: vec!["alice".to_owned(), "bob".to_owned()],
             provider: "local".to_owned(),
             model: "small-model".to_owned(),
         }
     );
-    let e = instance_in_env(
-        "TEHAS_REPO=web\nTEHAS_CONTROL_ISSUE=0\nTEHAS_ALLOWED_LABELERS=\"a b;rm\"\n\
-         PI_ENSEMBLE_SUBAGENT_PROVIDER=Fleet\nPI_ENSEMBLE_SUBAGENT_MODEL=\"m x\"\n",
-    )
-    .unwrap_err();
+    // Industry checks no value: the factory's console does, before setup.
     assert_eq!(
-        e.len(),
-        5,
-        "every problem, each value goes on a command line: {e:#?}"
+        instance_in_env("TEHAS_REPO=web\nTEHAS_ALLOWED_LABELERS=\"a b;rm\"\n"),
+        Instance {
+            repo: "web".to_owned(),
+            control: String::new(),
+            labellers: vec!["a".to_owned(), "b;rm".to_owned()],
+            provider: String::new(),
+            model: String::new(),
+        }
     );
-    assert!(e.iter().any(|p| p.contains("b;rm")), "{e:#?}");
 }
 
 #[test]
@@ -1404,14 +1409,6 @@ fn a_factory_must_be_reachable_at_its_name() {
     );
     front_refused(&repo, "TEHAS_DOMAIN is \"example.org\"");
     front_refused(&repo, "TEHAS_HOST_ADDR is \"127.0.0.1\"; set it to 0.0.0.0");
-
-    // A repository that is not owner/name is every command's problem, found
-    // before the front's own checks.
-    repo.write(
-        "factories/acme-web/instance.env",
-        &FRONT_ENV.replace("TEHAS_REPO=acme/web", "TEHAS_REPO=acme"),
-    );
-    front_refused(&repo, "TEHAS_REPO \"acme\" is not owner/name");
 }
 
 #[test]
@@ -3099,8 +3096,16 @@ fn concierge_managed_keeps_an_mcp_url_it_is_given() {
 fn concierge_managed_needs_a_domain_for_its_mcp_url() {
     for (env, says) in [
         ("", "TEHAS_DOMAIN is not set"),
-        ("TEHAS_DOMAIN=me@acme.example.org\n", "is not a domain"),
-        ("TEHAS_DOMAIN=acme.example.org/x\n", "is not a domain"),
+        // The domain's shape is the factory's to check; the address made
+        // of it is industry's.
+        (
+            "TEHAS_DOMAIN=me@acme.example.org\n",
+            "does not make an address",
+        ),
+        (
+            "TEHAS_DOMAIN=acme.example.org/x\n",
+            "does not make an address",
+        ),
     ] {
         let repo = concierge_repo();
         repo.write("factories/acme-web/instance.env", &format!("{ENV}{env}"));
@@ -5949,11 +5954,6 @@ fn models_settings_fail_closed() {
     refused(
         &roles_repo("\n[models]\ndefault = \"has space\"\n"),
         "is not a model id",
-    );
-    // No default: the instance still has to name one.
-    refused(
-        &roles_repo("\n[models]\ndeveloper = \"coder\"\n"),
-        "PI_ENSEMBLE_SUBAGENT_MODEL \"\" is not a model id",
     );
     // What [models] sets, the factory's own copy must not.
     let repo = roles_repo("\n[models]\ndefault = \"small-model\"\n");

@@ -569,6 +569,55 @@ pub fn unsupported(s: &settings::Settings) -> Vec<String> {
         .collect()
 }
 
+/// The settings rules of the tehas release `cargo xtask tehas pull` put in
+/// `vendor/tehas`, and that release's tag. Industry holds no copy of a rule:
+/// the file says which settings an instance has to set, and the console of
+/// the factory's own release checks each value when `factory create` runs.
+const PULLED_RULES: &str = include_str!("../../../vendor/tehas/api/settings-rules.json");
+const PULLED_MANIFEST: &str = include_str!("../../../vendor/tehas/MANIFEST");
+
+/// What `industry settings check` says of each factory whose `instance.env`,
+/// with the lines `[models]` adds, leaves out a setting the pulled release's
+/// rules require, in name order.
+pub fn unset_required(s: &settings::Settings) -> Vec<String> {
+    s.factories
+        .keys()
+        .flat_map(|name| unset_required_of(s, name))
+        .collect()
+}
+
+/// The same for the factory `name` alone, which `factory create` asks before
+/// it touches a machine. Rules that do not read, or a file that does not,
+/// are said too, so the check fails closed.
+pub fn unset_required_of(s: &settings::Settings, name: &str) -> Vec<String> {
+    let at = format!("factories/{name}/instance.env");
+    let tag = PULLED_MANIFEST
+        .lines()
+        .find_map(|l| l.strip_prefix("tag "))
+        .unwrap_or("the pulled release");
+    let rules = match factory_api::settings_rules::Rules::parse(PULLED_RULES) {
+        Ok(r) => r,
+        Err(e) => return vec![format!("tehas {tag}'s settings rules: {e}")],
+    };
+    let Some(f) = s.factories.get(name) else {
+        return vec![format!("{at}: no factory {name}")];
+    };
+    let text = match std::fs::read_to_string(f.dir.join("instance.env")) {
+        Ok(t) => t,
+        Err(e) => return vec![format!("{at}: {e}")],
+    };
+    let lines = match s.model_lines(f) {
+        Ok(l) => l,
+        Err(e) => return vec![format!("{at}: {e}")],
+    };
+    let values = settings::envfile::parse(&settings::with_lines(&text, &lines));
+    rules
+        .unset_required(&values)
+        .into_iter()
+        .map(|n| format!("{at}: {n} is not set; tehas {tag} requires it"))
+        .collect()
+}
+
 /// Move the factory to the tag in its `factory.toml`: drain, run the archive
 /// job when the settings have `[archive]`, move tehas to that tag, run tehas's install again as `create` does, check the factory
 /// reports the tag, then undrain. From a release the move is tehas's own
@@ -612,6 +661,12 @@ pub async fn upgrade<R: Runner, B: Backend>(
     let f = settings.factories.get(name).ok_or_else(|| {
         Stop::Settings(format!("no factory {name} in {}/factories", repo.display()))
     })?;
+    // The upgrade pushes instance.env before the release's console can check
+    // it, so a setting the rules require is looked for first.
+    let unset = unset_required_of(settings, name);
+    if !unset.is_empty() {
+        return Err(Stop::Settings(unset.join("\n")));
+    }
     // The archive job's settings before anything is written or asked: a
     // warehouse with no key, or an archive directory that is not there,
     // would stop the upgrade later, after the drain (AGENTS.md rule 2).

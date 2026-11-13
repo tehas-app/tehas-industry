@@ -124,18 +124,14 @@ pub struct Memory {
     /// Why a factory with a `wip` has no count of pull requests awaiting
     /// review, said once while it lasts.
     pub reviews_said: BTreeMap<String, String>,
-    /// Each factory's features from its last `tehas api --json`, for the
-    /// refresh scheduler. Not saved: a loop that starts asks every factory
-    /// what it speaks on its first turn.
-    pub features: BTreeMap<String, Vec<String>>,
     /// The time of the read of each factory's pull requests its refreshes
     /// were last decided from: each read is decided once.
     pub refresh_decided: BTreeMap<String, Seconds>,
     /// The last refresh warning said for each factory, said once while it
     /// lasts.
     pub refresh_said: BTreeMap<String, String>,
-    /// Why a factory whose refreshes industry schedules has no read of its
-    /// pull requests, said once while it lasts, and that it ended.
+    /// Why a managed factory has no read of its pull requests, said once
+    /// while it lasts, and that it ended.
     pub refresh_unread: BTreeMap<String, String>,
     /// The refresh asks decided and not yet kept: due to be sent, out on
     /// their own task, or answered. One at a time.
@@ -162,12 +158,12 @@ enum Stage {
 type Landed = (String, Vec<RefreshAnswer>, Option<Ask>);
 
 impl Memory {
-    /// The factories whose refreshes industry schedules: their last
-    /// `tehas api --json` lists both `refresh-pr` and `refresh-pr-starts`.
-    pub fn refresh_by_industry(&self) -> BTreeSet<String> {
-        self.features
+    /// The factories industry manages, whose refreshes it schedules
+    /// (tehas-industry#1041).
+    pub fn managed_names(&self) -> BTreeSet<String> {
+        self.managed
             .iter()
-            .filter(|(_, f)| refreshes::by_industry(f))
+            .filter(|(_, m)| **m)
             .map(|(n, _)| n.clone())
             .collect()
     }
@@ -199,6 +195,18 @@ pub struct Saved {
     /// ask again at a head it asked for (`control::refresh`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub refreshes: BTreeMap<String, refreshes::Records>,
+    /// Each factory's `demand.refreshHold` while it says something, and
+    /// since when, so `industry status` warns of one that lasts
+    /// (tehas-industry#1042).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub refresh_holds: BTreeMap<String, RefreshHold>,
+}
+
+/// A factory's `demand.refreshHold`, and when the loop first read it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefreshHold {
+    pub text: String,
+    pub since: Seconds,
 }
 
 /// Run one turn at `now`. Returns the lines to log. `state` is the loop's
@@ -238,8 +246,7 @@ pub async fn tick<B: Backend + Sync>(
     for (name, answer) in due_api.iter().zip(api) {
         memory.saved.asked.insert((*name).to_owned(), now);
         match answer {
-            Ok((runs, features)) => {
-                memory.features.insert((*name).to_owned(), features);
+            Ok(runs) => {
                 // The last report is what drift compares with, so a report
                 // of no tag replaces the one before it. A stale tag kept
                 // forever would claim drift for a factory that answers
@@ -380,6 +387,29 @@ pub async fn tick<B: Backend + Sync>(
         if s.stale {
             continue;
         }
+        // A poll that could not read the queue says nothing of the hold.
+        if let Some(d) = &s.demand {
+            match d.refresh_hold.as_deref().filter(|t| !t.trim().is_empty()) {
+                Some(text) => {
+                    let since = memory
+                        .saved
+                        .refresh_holds
+                        .get(*name)
+                        .filter(|h| h.text == text)
+                        .map_or(now, |h| h.since);
+                    memory.saved.refresh_holds.insert(
+                        (*name).to_owned(),
+                        RefreshHold {
+                            text: text.to_owned(),
+                            since,
+                        },
+                    );
+                }
+                None => {
+                    memory.saved.refresh_holds.remove(*name);
+                }
+            }
+        }
         let links = alerts::Links {
             repo: &f.repo,
             domain: f.domain.as_deref(),
@@ -514,7 +544,7 @@ pub async fn tick<B: Backend + Sync>(
     memory.running_issues.retain(|n, _| known(n));
     memory.reviews_said.retain(|n, _| known(n));
     memory.saved.refreshes.retain(|n, _| known(n));
-    memory.features.retain(|n, _| known(n));
+    memory.saved.refresh_holds.retain(|n, _| known(n));
     memory.refresh_decided.retain(|n, _| known(n));
     memory.refresh_said.retain(|n, _| known(n));
     memory.refresh_unread.retain(|n, _| known(n));
@@ -580,7 +610,6 @@ pub async fn tick<B: Backend + Sync>(
 /// [`Memory::refresh_flight`] for [`send_refreshes`].
 fn decide_refreshes(settings: &Settings, memory: &mut Memory, now: Seconds, log: &mut Vec<String>) {
     let mut plans: Vec<(String, Vec<Ask>)> = Vec::new();
-    let by_industry = memory.refresh_by_industry();
     for name in settings.factories.keys() {
         if memory.managed.get(name) != Some(&true) {
             continue;
@@ -592,7 +621,7 @@ fn decide_refreshes(settings: &Settings, memory: &mut Memory, now: Seconds, log:
         // Nothing else asks for this factory's refreshes, so say so.
         if reviews::fresh(Some(read), now).is_none() {
             let why = reviews::unread_why(Some(read), now);
-            if by_industry.contains(name) && memory.refresh_unread.get(name) != Some(&why) {
+            if memory.refresh_unread.get(name) != Some(&why) {
                 log.push(format!(
                     "{name}: pull requests not read: {why}; no refresh asked until they are"
                 ));
@@ -611,9 +640,8 @@ fn decide_refreshes(settings: &Settings, memory: &mut Memory, now: Seconds, log:
             continue;
         }
         memory.refresh_decided.insert(name.clone(), read.at);
-        let features = memory.features.get(name).map_or(&[][..], Vec::as_slice);
         let records = memory.saved.refreshes.remove(name).unwrap_or_default();
-        let d = refreshes::decide(&read.pulls, features, &records, now);
+        let d = refreshes::decide(&read.pulls, &records, now);
         if !d.records.is_empty() {
             memory.saved.refreshes.insert(name.clone(), d.records);
         }
@@ -840,9 +868,8 @@ fn usable_tag(tag: &str) -> bool {
     tag.chars().count() <= REPORTED_MAX && !tag.chars().any(char::is_control)
 }
 
-/// Run `tehas api --json` and say what the factory reports it runs and its
-/// features.
-async fn ask_api<B: Backend>(backend: &B, name: &str) -> Result<(Runs, Vec<String>), AskFailed> {
+/// Run `tehas api --json` and say what the factory reports it runs.
+async fn ask_api<B: Backend>(backend: &B, name: &str) -> Result<Runs, AskFailed> {
     let args = ["api", "--json"].map(str::to_owned);
     let out: Output = backend
         .run(name, &args)
@@ -862,7 +889,7 @@ async fn ask_api<B: Backend>(backend: &B, name: &str) -> Result<(Runs, Vec<Strin
     };
     api.check_manageable()
         .map_err(|e| AskFailed::Lacks(e.to_string()))?;
-    Ok((runs, api.features))
+    Ok(runs)
 }
 
 /// Whether the factory last reported running something other than the tag
