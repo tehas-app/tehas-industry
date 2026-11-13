@@ -33,6 +33,7 @@ fn view(epics: Vec<(u64, Vec<(u64, State)>)>, loose: Vec<(u64, State)>) -> View 
             .map(|(n, s)| (n, item(n, s)))
             .collect::<BTreeMap<_, _>>(),
         releases: BTreeMap::new(),
+        working: Default::default(),
     }
 }
 
@@ -241,6 +242,28 @@ fn a_planning_turn_holds_as_a_run_does() {
     let got = rank(&o, &v, 2, &named(&[(5, &["a.rs"]), (6, &["a.rs"])]));
     assert!(got.ranked.is_empty());
     assert_eq!(got.held[&6].with, 5);
+}
+
+#[test]
+fn a_refresh_of_a_pull_request_in_review_holds_as_a_run_does() {
+    // #4 is in review, so it reads as Reserved, and a refresh of its pull
+    // request changes its paths. The factory never holds a refresh with
+    // --only, so #5 waits here until the refresh ends.
+    let mut v = view(vec![], vec![(4, State::Reserved), (5, CanStart)]);
+    let o = order(vec![], vec![], vec![4, 5]);
+    let paths = named(&[(4, &["src/q.rs"]), (5, &["src/"])]);
+    assert_eq!(rank(&o, &v, 2, &paths).ranked, vec![5]);
+    v.working.insert(4);
+    let got = rank(&o, &v, 2, &paths);
+    assert!(got.ranked.is_empty(), "{:?}", got.ranked);
+    assert_eq!(
+        got.held[&5],
+        Overlap {
+            with: 4,
+            busy: true,
+            shared: vec!["src/q.rs".into()],
+        }
+    );
 }
 
 #[test]

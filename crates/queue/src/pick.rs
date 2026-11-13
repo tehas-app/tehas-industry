@@ -87,6 +87,13 @@ pub struct View {
     /// included. An issue in none is not here.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub releases: BTreeMap<u64, Version>,
+    /// The issues a cycle works on now, by their labels: the issue carries
+    /// `tehas:running`, or its pull request `tehas:refreshing`. The overlap
+    /// hold counts them as running whatever their state, because an issue in
+    /// review reads as Reserved while a refresh of its pull request changes
+    /// its paths, and the factory's `--only` never holds a refresh.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub working: BTreeSet<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,10 +207,11 @@ impl Picked {
 /// issue. `paths` are the paths each issue says it changes
 /// ([`crate::paths::paths`] of its body). An issue that could start is held,
 /// and left out of the ranking, when one of its paths meets a path of an
-/// issue that is running or being planned, or of one ranked ahead of it. So
-/// two issues that change the same files are never handed to the factory
-/// together. An issue that names no paths is never held: nothing can be
-/// compared, as in the factory's own hold.
+/// issue that is running or being planned (a refresh of its pull request
+/// included, [`View::working`]), or of one ranked ahead of it. So two issues
+/// that change the same files are never handed to the factory together. An
+/// issue that names no paths is never held: nothing can be compared, as in
+/// the factory's own hold.
 pub fn rank(order: &Order, view: &View, lanes: u32, paths: &BTreeMap<u64, Vec<String>>) -> Picked {
     let busy: Vec<u64> = view
         .loose
@@ -211,6 +219,7 @@ pub fn rank(order: &Order, view: &View, lanes: u32, paths: &BTreeMap<u64, Vec<St
         .chain(view.epics.values().flat_map(|e| &e.parts))
         .filter(|i| matches!(i.state, State::Running | State::Planning))
         .map(|i| i.issue)
+        .chain(view.working.iter().copied())
         .collect::<BTreeSet<u64>>()
         .into_iter()
         .collect();
