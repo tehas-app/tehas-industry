@@ -115,11 +115,6 @@ pub struct Memory {
     pub answered: BTreeSet<String>,
     /// The last problem sending each factory's alerts, said once.
     pub unwritten: BTreeMap<String, String>,
-    /// The factories whose last `tehas api --json` lists both
-    /// `host-message` and `host-message-health`: their alerts go as host
-    /// messages. Any other is written the alerts file. Not saved: a loop
-    /// that starts asks every factory what it speaks on its first turn.
-    pub host_messages: BTreeSet<String>,
     /// The last read of each factory's pull requests awaiting review, for
     /// its `wip`. The caller reads them before the turn (`reviews::Reader`).
     pub reviews: BTreeMap<String, crate::reviews::Read>,
@@ -130,7 +125,8 @@ pub struct Memory {
     /// review, said once while it lasts.
     pub reviews_said: BTreeMap<String, String>,
     /// Each factory's features from its last `tehas api --json`, for the
-    /// refresh scheduler. Not saved, as `host_messages`.
+    /// refresh scheduler. Not saved: a loop that starts asks every factory
+    /// what it speaks on its first turn.
     pub features: BTreeMap<String, Vec<String>>,
     /// The time of the read of each factory's pull requests its refreshes
     /// were last decided from: each read is decided once.
@@ -242,13 +238,8 @@ pub async fn tick<B: Backend + Sync>(
     for (name, answer) in due_api.iter().zip(api) {
         memory.saved.asked.insert((*name).to_owned(), now);
         match answer {
-            Ok((runs, speaks, features)) => {
+            Ok((runs, features)) => {
                 memory.features.insert((*name).to_owned(), features);
-                if speaks {
-                    memory.host_messages.insert((*name).to_owned());
-                } else {
-                    memory.host_messages.remove(*name);
-                }
                 // The last report is what drift compares with, so a report
                 // of no tag replaces the one before it. A stale tag kept
                 // forever would claim drift for a factory that answers
@@ -849,12 +840,9 @@ fn usable_tag(tag: &str) -> bool {
     tag.chars().count() <= REPORTED_MAX && !tag.chars().any(char::is_control)
 }
 
-/// Run `tehas api --json` and say what the factory reports it runs,
-/// whether it takes industry's alerts as host messages, and its features.
-async fn ask_api<B: Backend>(
-    backend: &B,
-    name: &str,
-) -> Result<(Runs, bool, Vec<String>), AskFailed> {
+/// Run `tehas api --json` and say what the factory reports it runs and its
+/// features.
+async fn ask_api<B: Backend>(backend: &B, name: &str) -> Result<(Runs, Vec<String>), AskFailed> {
     let args = ["api", "--json"].map(str::to_owned);
     let out: Output = backend
         .run(name, &args)
@@ -874,8 +862,7 @@ async fn ask_api<B: Backend>(
     };
     api.check_manageable()
         .map_err(|e| AskFailed::Lacks(e.to_string()))?;
-    let speaks = api.has(factory_api::HOST_MESSAGE) && api.has(factory_api::HOST_MESSAGE_HEALTH);
-    Ok((runs, speaks, api.features))
+    Ok((runs, api.features))
 }
 
 /// Whether the factory last reported running something other than the tag

@@ -69,8 +69,8 @@ pub const START_ORDER: &str = "start-order";
 /// short messages a host posts for the factory.
 pub const HOST_MESSAGE: &str = "host-message";
 /// Health, `tehas status`, the MCP server and the dashboard show the host
-/// messages (v0.29.0). Industry sends its alerts as host messages only to a
-/// factory with both this and [`HOST_MESSAGE`].
+/// messages (v0.29.0), so industry's alerts sent with [`HOST_MESSAGE`] show
+/// with the workshop down.
 pub const HOST_MESSAGE_HEALTH: &str = "host-message-health";
 /// The release carries its settings rules, and its console checks a value
 /// with the factory's own reason (host/docs/api.md, "Settings rules",
@@ -85,10 +85,16 @@ pub const REFRESH_PR: &str = "refresh-pr";
 pub const REFRESH_PR_STARTS: &str = "refresh-pr-starts";
 
 /// What industry needs a factory to have before it manages it.
-pub const NEEDED: [&str; 3] = [STATUS, LIMIT, START_ORDER];
+pub const NEEDED: [&str; 5] = [
+    STATUS,
+    LIMIT,
+    START_ORDER,
+    HOST_MESSAGE,
+    HOST_MESSAGE_HEALTH,
+];
 
 /// What industry uses when a factory has it.
-pub const OPTIONAL: [&str; 13] = [
+pub const OPTIONAL: [&str; 11] = [
     FREEZE,
     HISTORY,
     PANELS,
@@ -97,8 +103,6 @@ pub const OPTIONAL: [&str; 13] = [
     ANALYTICS,
     CLEAN,
     CYCLE_WRITES,
-    HOST_MESSAGE,
-    HOST_MESSAGE_HEALTH,
     SETTINGS_RULES,
     REFRESH_PR,
     REFRESH_PR_STARTS,

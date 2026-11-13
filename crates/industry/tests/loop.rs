@@ -2669,33 +2669,17 @@ async fn a_cycle_that_ends_before_the_read_of_its_turn_is_not_lost() {
 }
 
 #[tokio::test]
-async fn a_factory_takes_host_messages_only_when_it_lists_both_features() {
-    let mut features: Vec<&str> = vec!["status", "limit", "start-order", "host-message"];
+async fn a_factory_without_host_message_health_is_not_managed() {
     let fake = Fake::default().with("a", machine());
-    fake.set("a", |m| m.api = api_with(&features));
+    fake.set("a", |m| {
+        m.api = api_with(&["status", "limit", "start-order", "host-message"])
+    });
     let s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();
-    tick(&fake, &s, None, &mut m, T).await;
-    assert!(m.managed["a"]);
-    assert!(
-        m.host_messages.is_empty(),
-        "the verb alone, with no health that shows it, is not enough"
+    let log = tick(&fake, &s, None, &mut m, T).await;
+    assert!(!m.managed["a"]);
+    assert_eq!(
+        log[0], "a: not managed: the factory lacks \"host-message-health\"",
+        "{log:?}"
     );
-
-    features.push("host-message-health");
-    fake.set("a", |m| m.api = api_with(&features));
-    tick(&fake, &s, None, &mut m, T + API_EVERY).await;
-    assert!(m.host_messages.contains("a"));
-
-    // A turn that cannot read what it speaks keeps what it last said.
-    fake.set("a", |m| m.api = failed(78, "tehas: no instance"));
-    tick(&fake, &s, None, &mut m, T + 2 * API_EVERY).await;
-    assert!(m.host_messages.contains("a"));
-
-    // A factory that no longer lists them is written the file again.
-    fake.set("a", |m| {
-        m.api = api_with(&["status", "limit", "start-order"])
-    });
-    tick(&fake, &s, None, &mut m, T + 3 * API_EVERY).await;
-    assert!(m.host_messages.is_empty());
 }
