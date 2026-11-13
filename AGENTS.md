@@ -108,17 +108,22 @@ While a change is being made, check it with `cargo xtask quick`: the format,
 clippy, and the tests of the crates changed since the branch left
 origin/main (every test when a change is outside one crate, none when it is
 only docs). Run the full gate once, before the pull request, not after every
-edit. Run one test file with `cargo test -p <crate> --test <file>`, or one
-module of a crate's single test binary with `cargo test -p <crate> --test it
-<module>::`.
+edit.
+
+A crate's integration tests are one binary, `tests/it/main.rs`, and each file
+beside it is a module: a binary per file would link every dependency into
+each. Add a test file as a module there, not as a new `tests/*.rs`, unless
+its tests need a process of their own (as fleet's lock tests do: see its
+`tests/it/main.rs`). Run one file's tests with
+`cargo test -p <crate> --test it <file>::`.
 
 A pull request that deletes a name (a setting, a route, a function, a label)
-adds it to `retired.names`, and `crates/xtask/tests/retired.rs` fails when it
+adds it to `retired.names`, and `crates/xtask/tests/it/retired.rs` fails when it
 comes back anywhere but tests and docs. The list's header names the files it
 reads.
 
-The time budget: no single test file runs over 60 s, and the whole gate
-takes 210 s or less with a warm build cache on a 16-core machine (202 s when
+The time budget: no single test file (a module of `tests/it/`) runs over
+60 s, and the whole gate takes 210 s or less with a warm build cache on a 16-core machine (202 s when
 this was written, 185 s of it the tests). A test that waits out a real
 timeout waits it once: give it a bound of its own where the code takes one,
 or wait several questions out at once. A change that goes over the budget
@@ -135,7 +140,7 @@ compressed once, through `web_kit::gzip`.
 Those scripts carry JSDoc types, and TypeScript's native `tsc` 7.0.2 checks
 them (`--checkJs --noEmit`, not strict yet). `cargo xtask web` runs the check
 when that `tsc` is named in `INDUSTRY_TSC` or is on `PATH`, and so do the
-tests in `crates/xtask/tests/types.rs`; CI installs it, so a type error fails
+tests in `crates/xtask/tests/it/types.rs`; CI installs it, so a type error fails
 the run.
 
 The scripts are JavaScript modules. A script imports another by its relative
