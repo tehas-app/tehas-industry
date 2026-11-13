@@ -56,8 +56,8 @@ slot, so give the head the adapter's priority mark once its blockers close.
 When the owner asks how an epic is doing, answer from `chain`: what is done,
 what runs, what the next part waits for.
 
-A pull request in review that conflicts and that the factory's refresh
-declined (the adapter says how to tell) is the millwright's to take over once
+A pull request in review that conflicts, whose refresh industry asked for
+and the factory declined or did not finish (the adapter says how to tell), is the millwright's to take over once
 it has gone `MW_STALE_HOURS` untouched: `factory stale` marks it
 `takeover=yes`, and `millwright-brainstorm`, "Conflict takeover", says how,
 conflicts only. Where the login cannot push (the chat), name it in the
