@@ -41,7 +41,7 @@ case "$1 $2" in
   "disk --json"|"disk --full")
     [ ! -e "$STUB/df-down" ] || exit 1
     full=
-    [ "$2" != --full ] || full=', "full": {"places": [{"path": "'$HOME'/tehas/work", "bytes": 4096, "cut": "whole"}], "docker": {"state": "unreadable"}, "stoppedContainers": 0}'
+    [ "$2" != --full ] || full=', "full": {"places": [{"path": "'$HOME'/tehas/work", "bytes": 4096}], "docker": {"state": "unreadable"}, "stoppedContainers": 0}'
     printf '{"api": 1, "generatedAt": "2026-11-13T10:00:00Z", "filesystems": [{"paths": ["%s/tehas"], "mount": "/", "freeBytes": 1024, "totalBytes": 9216}]%s}\n' "$HOME" "$full" ;;
 esac
 "#;
