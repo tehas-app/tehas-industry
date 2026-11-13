@@ -346,7 +346,7 @@ apply (`tehas:plan` or `tehas:ready`).
 | in review | an open PR from `feature/issue-<n>-*` that closes the issue |
 | owns the issue | `tehas:running` |
 | block | `tehas:blocked` plus `<!-- tehas:blocked by=12,34 -->` in a comment |
-| refresh | a cycle that rebases a conflicting cycle PR, in its own lane |
+| refresh | a cycle that brings a conflicting cycle PR up to the default branch, in its own lane: industry asks, the factory runs it |
 | stuck | a cycle PR with no cycle running whose issue carries `needs-human-attention` |
 
 ## Facts that drive everything
@@ -404,13 +404,20 @@ apply (`tehas:plan` or `tehas:ready`).
   review is the owner's call (the auto mode refused it).
 - The refresh takes a draft and a handed-off pull request alike since
   tehas#821 (fixes tehas#817, 2026-10-26), and its start takes
-  `needs-human-attention` and `tehas:question` off the issue. It runs every
-  hour, on the bot's pull requests whose issue carries `tehas:awaiting-merge`
-  or `needs-human-attention` and no `tehas:running`, and only when the pull
-  request is the one open pull request that closes the issue. The dispatcher
+  `needs-human-attention` and `tehas:question` off the issue. Industry asks
+  for a refresh while it conflicts; the factory starts it on its next poll.
+  It takes the bot's pull requests whose issue carries
+  `tehas:awaiting-merge` or `needs-human-attention` and no `tehas:running`,
+  and only when the pull request is the one open pull request that closes
+  the issue. The dispatcher
   then drops it for reasons GitHub mostly does not show: a refresh of it
-  that parked (never retried on its own), its cap, a changed body, the
-  setting off.
+  that parked (never retried on its own), its cap, a changed body. Industry
+  asks again when the head or the labels change, and every 10 minutes while
+  they do not: `tehasbot refresh --pr N` declines one it does not take with
+  its reason, and industry logs that reason. A failed ask is made at each
+  read, and after three failures hourly, with one warning. A factory older
+  than v0.29.0 still finds its own conflicts on a timer
+  (`TEHAS_REFRESH_CONFLICTS`).
 - So a conflict that stays untouched for `MW_STALE_HOURS` is one the refresh
   declined. `factory stale` marks it `takeover=yes` unless `tehas:refreshing`
   says a refresh is queued or another open pull request closes the issue
@@ -584,8 +591,9 @@ put its commits and yours on a new branch and open a pull request from it that
 closes the issue (#857 for #852). The old one closes when the new one merges
 its commits.
 
-Use that new branch instead of a refresh when a handed-off pull request
-conflicts with the default branch: the refresh rebuilds the cycle's
+Use that new branch when a handed-off pull request conflicts with the
+default branch and its refresh parked. Industry asks for the refresh and the
+factory runs it, but the refresh rebuilds the cycle's
 workstreams on the new base, and their commits did not cherry-pick there, so
 it parked `consolidated-verify-conflict` both times (#744, #838), while
 merging the default branch into the commits took minutes (#1085). A clean

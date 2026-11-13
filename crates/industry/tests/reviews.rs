@@ -4,8 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use control::refresh::{Closing, Mergeable, Pull};
 use industry::reviews::{
-    EVERY, PAGE_MAX, Read, STALE_AFTER, count, fresh, query, refused, unreadable, waiting,
+    EVERY, PAGE_MAX, Read, STALE_AFTER, count, fresh, pulls, query, refused, unreadable, waiting,
 };
 use serde_json::{Value, json};
 
@@ -236,10 +237,14 @@ async fn the_reader_asks_github_as_the_app_and_counts() {
     let mut reads = BTreeMap::new();
     let mut r = reader(&fake);
     let running = BTreeMap::from([("web".to_owned(), BTreeSet::from([7]))]);
-    r.read(&s, &mut reads, &running, 1_000).await;
+    r.read(&s, &mut reads, &running, &BTreeSet::new(), 1_000)
+        .await;
     let mut want = Read::new(1_000, Ok(1));
     want.ran = [7].into();
+    want.pulls = reads["web"].pulls.clone();
     assert_eq!(reads["web"], want, "it starts from the issues last running");
+    let closes: Vec<u64> = want.pulls.iter().map(|p| p.closes[0].number).collect();
+    assert_eq!(closes, [1, 2]);
     let asked = fake.graphql();
     assert_eq!(asked.len(), 1);
     assert_eq!(
@@ -248,7 +253,8 @@ async fn the_reader_asks_github_as_the_app_and_counts() {
     );
 
     // Not due again yet: nothing is asked.
-    r.read(&s, &mut reads, &running, 1_030).await;
+    r.read(&s, &mut reads, &running, &BTreeSet::new(), 1_030)
+        .await;
     assert_eq!(fake.graphql().len(), 1);
 }
 
@@ -260,11 +266,12 @@ async fn a_failed_read_keeps_the_client_and_waits_the_same_interval() {
     let mut reads = BTreeMap::new();
     let mut r = reader(&fake);
     let none = BTreeMap::new();
-    r.read(&s, &mut reads, &none, 1_000).await;
+    r.read(&s, &mut reads, &none, &BTreeSet::new(), 1_000).await;
     assert!(reads["web"].count.is_err(), "{:?}", reads["web"]);
-    r.read(&s, &mut reads, &none, 1_030).await;
+    r.read(&s, &mut reads, &none, &BTreeSet::new(), 1_030).await;
     assert_eq!(fake.graphql().len(), 1, "not asked again within EVERY");
-    r.read(&s, &mut reads, &none, 1_000 + EVERY).await;
+    r.read(&s, &mut reads, &none, &BTreeSet::new(), 1_000 + EVERY)
+        .await;
     assert_eq!(fake.graphql().len(), 2);
     assert_eq!(fake.mints(), 1, "the token is kept across the failure");
     let asked = |what: &str| {
@@ -293,7 +300,8 @@ async fn a_github_that_does_not_answer_is_waited_on_only_so_long() {
     let s = settings_with(Some(3));
     let mut reads = BTreeMap::new();
     let started = std::time::Instant::now();
-    r.read(&s, &mut reads, &BTreeMap::new(), 1_000).await;
+    r.read(&s, &mut reads, &BTreeMap::new(), &BTreeSet::new(), 1_000)
+        .await;
     assert!(started.elapsed() < Duration::from_secs(5));
     let e = reads["web"].count.clone().unwrap_err();
     assert!(e.contains("did not answer within"), "{e}");
@@ -303,11 +311,11 @@ async fn a_github_that_does_not_answer_is_waited_on_only_so_long() {
 fn no_reader_marks_the_wip_unread_and_keeps_the_time_of_the_first_mark() {
     let s = settings_with(Some(3));
     let mut reads = BTreeMap::new();
-    unreadable(&s, &mut reads, 1_000, "no secrets");
-    unreadable(&s, &mut reads, 1_030, "no secrets");
+    unreadable(&s, &mut reads, &BTreeSet::new(), 1_000, "no secrets");
+    unreadable(&s, &mut reads, &BTreeSet::new(), 1_030, "no secrets");
     assert_eq!(reads["web"].at, 1_000);
-    assert!(industry::reviews::due(&s, &reads, 1_000 + EVERY).contains(&"web"));
-    unreadable(&s, &mut reads, 1_060, "another reason");
+    assert!(industry::reviews::due(&s, &reads, &BTreeSet::new(), 1_000 + EVERY).contains(&"web"));
+    unreadable(&s, &mut reads, &BTreeSet::new(), 1_060, "another reason");
     assert_eq!(reads["web"].at, 1_060);
 }
 
@@ -317,8 +325,93 @@ async fn a_factory_without_a_wip_is_never_asked_about() {
     let s = settings_with(None);
     let mut reads = BTreeMap::new();
     reader(&fake)
-        .read(&s, &mut reads, &BTreeMap::new(), 1_000)
+        .read(&s, &mut reads, &BTreeMap::new(), &BTreeSet::new(), 1_000)
         .await;
     assert!(reads.is_empty());
     assert!(fake.requests().is_empty(), "{:?}", fake.requests());
+}
+
+/// The same read gives the refresh scheduler each open pull request.
+#[test]
+fn the_read_names_each_pull_request_for_the_refresh_scheduler() {
+    let mut p = pull(
+        "feature/issue-4-x",
+        "acme-industry[bot]",
+        &["tehas:awaiting-merge"],
+        Some((4, &["tehas:running"])),
+    );
+    p["number"] = json!(9);
+    p["headRefOid"] = json!("abc1234");
+    p["mergeable"] = json!("CONFLICTING");
+    p["isCrossRepository"] = json!(false);
+    p["isDraft"] = json!(false);
+    let mut theirs = pull("fix/x", "someone", &[], None);
+    theirs["number"] = json!(10);
+    let got = pulls(&data(vec![p, theirs]), APP);
+    assert_eq!(
+        got[0],
+        Pull {
+            number: 9,
+            head_sha: "abc1234".to_owned(),
+            by_bot: true,
+            cross_repo: false,
+            draft: false,
+            mergeable: Mergeable::Conflicting,
+            labels: ["tehas:awaiting-merge".to_owned()].into(),
+            closes: vec![Closing {
+                number: 4,
+                labels: ["tehas:running".to_owned()].into(),
+            }],
+        }
+    );
+    // What GitHub leaves out is read the safe way: not ours to ask for.
+    assert!(!got[1].by_bot);
+    assert!(got[1].cross_repo);
+    assert!(!got[1].draft);
+    assert_eq!(got[1].mergeable, Mergeable::Unknown);
+    let q = query("acme/web").unwrap();
+    let text = q["query"].as_str().unwrap();
+    for field in ["headRefOid", "mergeable", "isCrossRepository", "isDraft"] {
+        assert!(text.contains(field), "{field}");
+    }
+}
+
+/// A cycle's pull request from any branch is asked for, as the factory's own
+/// scan refreshed it: a `finish/issue-<n>` draft after a stop, a
+/// `lean/issue-<n>`, a `feature/issue-<n>`. The factory checks it again.
+#[test]
+fn a_bot_pull_request_from_any_branch_is_asked_for() {
+    let v029: Vec<String> = ["status", "limit", "refresh-pr", "refresh-pr-starts"]
+        .map(str::to_owned)
+        .to_vec();
+    let cases = [
+        ("finish/issue-5", true, "needs-human-attention"),
+        ("lean/issue-6", false, "tehas:awaiting-merge"),
+        ("feature/issue-7-x", false, "tehas:awaiting-merge"),
+    ];
+    let mut nodes = Vec::new();
+    for (i, (branch, draft, label)) in cases.iter().enumerate() {
+        let n = 5 + i as u64;
+        let mut p = pull(branch, APP, &[], Some((n, &[label])));
+        p["number"] = json!(n + 10);
+        p["headRefOid"] = json!("abc1234");
+        p["mergeable"] = json!("CONFLICTING");
+        p["isCrossRepository"] = json!(false);
+        p["isDraft"] = json!(draft);
+        nodes.push(p);
+    }
+    let read = pulls(&data(nodes), APP);
+    let d = control::refresh::decide(&read, &v029, &BTreeMap::new(), 1_000);
+    let asked: Vec<u64> = d.asks.iter().map(|a| a.pr).collect();
+    assert_eq!(asked, [15, 16, 17]);
+}
+
+/// A factory whose refreshes industry schedules is read with no `wip`.
+#[test]
+fn a_factory_industry_refreshes_is_due_without_a_wip() {
+    let s = settings_with(None);
+    let reads = BTreeMap::new();
+    assert!(industry::reviews::due(&s, &reads, &BTreeSet::new(), 1_000).is_empty());
+    let refresh = BTreeSet::from(["web".to_owned()]);
+    assert_eq!(industry::reviews::due(&s, &reads, &refresh, 1_000), ["web"]);
 }
