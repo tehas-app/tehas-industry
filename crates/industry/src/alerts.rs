@@ -9,9 +9,14 @@
 //! [`observe`], which is pure: the clock comes in, and what to keep comes back
 //! as the factory's [`Watch`]. An alert ends on its own when its condition
 //! clears; [`changes`] says which alerts started and ended between two turns,
-//! for the loop's journal. [`write_all`] writes each answering factory's
-//! alerts into it as `state/industry/alerts.json`, an empty list when there
-//! are none, so the factory can tell "no alerts" from "no industry".
+//! for the loop's journal. [`write_all`] sends each answering factory its
+//! alerts: as host messages (`tehas host-message`, tehas v0.29.0) to a
+//! factory that lists `host-message` and `host-message-health`, which shows
+//! them in its health, status, MCP and dashboard with the workshop down.
+//! An older factory is written them as `state/industry/alerts.json`, an
+//! empty list when there are none, so it can tell "no alerts" from "no
+//! industry". That file goes when `factory_api::LOWEST` reaches v0.29.0
+//! (#812).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -19,13 +24,16 @@ use std::io;
 
 use chrono::{DateTime, SecondsFormat};
 use decision::Seconds;
-use factory_api::Status;
+use factory_api::{
+    HostMessageLevel, HostMessageSet, HostMessages, Status, host_message_clear,
+    host_message_link_ok, host_message_list,
+};
 use futures_util::future::join_all;
 use queue::ticket::label::PAUSE;
 use serde::{Deserialize, Serialize};
 pub use wire::alerts::{Alert, Kind};
 
-use crate::backend::Output;
+use crate::backend::{Backend, Output};
 use crate::tick::Memory;
 
 /// A ticket that starts this many times within [`RESTART_WINDOW`] holds the
@@ -33,8 +41,12 @@ use crate::tick::Memory;
 pub const RESTARTS: usize = 3;
 /// The window [`RESTARTS`] are counted in: six hours.
 pub const RESTART_WINDOW: Seconds = 6 * 3600;
-/// Where the alerts are written, under the factory's tehas home.
+/// Where the alerts are written, under the factory's tehas home, for a
+/// factory older than host messages.
 pub const FILE: &str = "state/industry/alerts.json";
+/// What every host message industry sets begins its id with. Industry
+/// clears only these, so a message an operator set stays.
+pub const MESSAGE_PREFIX: &str = "industry-";
 
 /// The cycle that alone fills the factory's slice, and since when.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -396,18 +408,130 @@ pub trait Writer {
     ) -> impl Future<Output = io::Result<Output>> + Send;
 }
 
-/// Write every factory that answered this turn its alerts, an empty list
-/// when there are none: its own, then those of `liveness`, by factory.
-/// Returns the lines to log: a factory whose file cannot be written is said
-/// once, and again when it can.
-pub async fn write_all<W: Writer + Sync>(
+/// The host message an alert is sent as. Its id is
+/// [`MESSAGE_PREFIX`], the kind and a hash of what makes it the same alert
+/// from turn to turn ([`Alert::key`]; for a liveness alert, its part, since
+/// every one links the factory's page), so a text that changes sets the same
+/// message again. Level `warn`, which makes the factory's health `warn` as
+/// the alerts file did. The text is cut to what tehas takes, and a link
+/// tehas would refuse is left out.
+pub fn message(a: &Alert) -> HostMessageSet {
+    let same = match a.kind {
+        Kind::Liveness => a.text.split(" is failing").next().unwrap_or(&a.text),
+        _ => a.link.as_str(),
+    };
+    HostMessageSet {
+        id: format!("{MESSAGE_PREFIX}{}-{:08x}", a.kind.word(), fnv(same)),
+        level: HostMessageLevel::Warn,
+        text: message_text(&a.text),
+        link: host_message_link_ok(&a.link).then(|| a.link.clone()),
+    }
+}
+
+/// FNV-1a, 32 bits: stable across releases and machines, which the
+/// standard library's hasher is not.
+fn fnv(text: &str) -> u32 {
+    text.bytes().fold(0x811c_9dc5, |h: u32, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    })
+}
+
+/// `text` as tehas keeps a host message's text, cut with an ellipsis when it
+/// is longer than tehas takes. An alert's text is never empty.
+fn message_text(text: &str) -> String {
+    let max = factory_api::HOST_MESSAGE_TEXT_MAX;
+    let folded: String = text
+        .chars()
+        .map(|c| {
+            if c.is_control() || c == '\u{2028}' || c == '\u{2029}' {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let kept = folded.trim_matches(' ');
+    let cut = if kept.chars().count() > max {
+        let mut c: String = kept.chars().take(max - 1).collect();
+        c = c.trim_end_matches(' ').to_owned();
+        c.push('…');
+        c
+    } else {
+        kept.to_owned()
+    };
+    factory_api::host_message_text(&cut).unwrap_or_else(|| "Industry raised an alert.".to_owned())
+}
+
+/// Bring the factory's host messages in line with `alerts`: clear each of
+/// industry's that no alert holds, then set each alert that is not shown as
+/// it is. A message already shown as it is is not set again, so its time
+/// stays when it was set. Fails closed: a list that cannot be read changes
+/// nothing. Returns why it did not all go, or None.
+async fn send_messages<B: Backend>(backend: &B, factory: &str, alerts: &[Alert]) -> Option<String> {
+    let run = |args: Vec<String>| async move {
+        match backend.run(factory, &args).await {
+            Ok(out) if out.ok() => Ok(out),
+            Ok(out) => Err(out.failure()),
+            Err(e) => Err(e.to_string()),
+        }
+    };
+    let shown = match run(host_message_list()).await {
+        Ok(out) => match std::str::from_utf8(&out.stdout)
+            .map_err(|_| "not UTF-8".to_owned())
+            .and_then(|t| HostMessages::parse(t).map_err(|e| e.to_string()))
+        {
+            Ok(list) => list.messages,
+            Err(e) => return Some(format!("host messages unreadable: {e}")),
+        },
+        Err(e) => return Some(format!("host messages unreadable: {e}")),
+    };
+    let mut wanted: Vec<HostMessageSet> = Vec::new();
+    for a in alerts {
+        let m = message(a);
+        if !wanted.iter().any(|w| w.id == m.id) {
+            wanted.push(m);
+        }
+    }
+    let mut problems = Vec::new();
+    for old in shown
+        .iter()
+        .filter(|m| m.id.starts_with(MESSAGE_PREFIX) && !wanted.iter().any(|w| w.id == m.id))
+    {
+        let Some(args) = host_message_clear(&old.id) else {
+            continue;
+        };
+        if let Err(e) = run(args).await {
+            problems.push(format!("{} not cleared: {e}", old.id));
+        }
+    }
+    for m in wanted
+        .iter()
+        .filter(|m| !shown.iter().any(|s| m.shown_by(s)))
+    {
+        let result = match m.args() {
+            Some(args) => run(args).await.map(|_| ()),
+            None => Err("tehas would refuse it".to_owned()),
+        };
+        if let Err(e) = result {
+            problems.push(format!("{} not set: {e}", m.id));
+        }
+    }
+    (!problems.is_empty()).then(|| problems.join("; "))
+}
+
+/// Send every factory that answered this turn its alerts: its own, then
+/// those of `liveness`, by factory. A factory in `memory.host_messages` gets
+/// them as host messages; any other is written the alerts file, an empty
+/// list when there are none. Returns the lines to log: a factory whose
+/// alerts cannot be sent is said once, and again when they can.
+pub async fn write_all<W: Writer + Backend + Sync>(
     writer: &W,
     memory: &mut Memory,
     liveness: &BTreeMap<String, Vec<Alert>>,
     now: Seconds,
 ) -> Vec<String> {
     let mut log = Vec::new();
-    let due: Vec<(String, Vec<u8>)> = memory
+    let due: Vec<(String, Vec<Alert>, bool)> = memory
         .answered
         .iter()
         .map(|name| {
@@ -418,30 +542,40 @@ pub async fn write_all<W: Writer + Sync>(
                 .map(|w| w.alerts.clone())
                 .unwrap_or_default();
             alerts.extend(liveness.get(name).into_iter().flatten().cloned());
-            (name.clone(), file(&alerts, now))
+            (name.clone(), alerts, memory.host_messages.contains(name))
         })
         .collect();
-    let results = join_all(
-        due.into_iter()
-            .map(|(name, bytes)| async move { (writer.write_alerts(&name, bytes).await, name) }),
-    )
-    .await;
-    for (result, name) in results {
-        let problem = match result {
-            Ok(out) if out.ok() => None,
-            Ok(out) => Some(out.failure()),
-            Err(e) => Some(e.to_string()),
+    let results = join_all(due.into_iter().map(|(name, alerts, messages)| async move {
+        let problem = if messages {
+            send_messages(writer, &name, &alerts)
+                .await
+                .map(|p| format!("host messages not sent: {p}"))
+        } else {
+            match writer.write_alerts(&name, file(&alerts, now)).await {
+                Ok(out) if out.ok() => None,
+                Ok(out) => Some(format!("{FILE} not written: {}", out.failure())),
+                Err(e) => Some(format!("{FILE} not written: {e}")),
+            }
         };
+        (problem, name, messages)
+    }))
+    .await;
+    for (problem, name, messages) in results {
         match problem {
             Some(p) => {
                 if memory.unwritten.get(&name) != Some(&p) {
-                    log.push(format!("{name}: {FILE} not written: {p}"));
+                    log.push(format!("{name}: {p}"));
                     memory.unwritten.insert(name, p);
                 }
             }
             None => {
                 if memory.unwritten.remove(&name).is_some() {
-                    log.push(format!("{name}: {FILE} written again"));
+                    let what = if messages {
+                        "host messages sent".to_owned()
+                    } else {
+                        format!("{FILE} written")
+                    };
+                    log.push(format!("{name}: {what} again"));
                 }
             }
         }
