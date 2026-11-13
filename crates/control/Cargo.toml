@@ -11,7 +11,7 @@ publish.workspace = true
 decision = { path = "../decision" }
 factory-api = { path = "../factory-api" }
 queue = { path = "../queue" }
-serde = { version = "1", features = ["derive"] }
+serde.workspace = true
 
 [dev-dependencies]
 chrono.workspace = true

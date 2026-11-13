@@ -6,5 +6,6 @@ mod factory_api;
 mod host_message;
 mod mcp;
 mod order;
+mod refresh;
 mod settings_rules;
 mod tehas_samples;

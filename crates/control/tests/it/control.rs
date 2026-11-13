@@ -5,7 +5,7 @@ use decision::{Allowance, Priority, Why};
 use factory_api::Status;
 use serde_json::{Value, json};
 
-const STATUS: &str = include_str!("../../factory-api/tests/fixtures/status.json");
+const STATUS: &str = include_str!("../../../factory-api/tests/fixtures/status.json");
 
 fn status(change: impl FnOnce(&mut Value)) -> Status {
     let mut v: Value = serde_json::from_str(STATUS).unwrap();
