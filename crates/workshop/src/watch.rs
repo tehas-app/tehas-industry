@@ -65,9 +65,8 @@ pub struct Watched {
     /// The workshop's App login, `<slug>[bot]`: a label it set is the queue's.
     pub login: String,
     pub mcp: Arc<mcp::Client>,
-    /// How the queue hands the factory its start order. None sends none, and
-    /// the queue keeps `tehas:next` as for a factory without `start-order`.
-    pub ordering: Option<Ordering>,
+    /// How the queue hands the factory its start order.
+    pub ordering: Ordering,
     /// Where this factory sits in the workshop's list, and how many are read: the
     /// achievements passes of the factories are spread over their interval by
     /// these, so none of them asks its gate at the instant its neighbour does.
@@ -93,8 +92,7 @@ impl Ordering {
     /// Whether the factory has `start-order`, from its `tehas api --json`
     /// read at most once a [`FEATURES_EVERY`]. A read that fails keeps the
     /// last answer. With none yet the sync fails and changes nothing: a
-    /// guess of either way could start an issue industry holds, or write
-    /// labels a new factory does not read.
+    /// guess could start an issue industry holds.
     pub async fn start_order(&self) -> Result<bool, String> {
         let last = *self.known.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((has, at)) = last
@@ -198,9 +196,8 @@ pub async fn watch(app: Arc<App>, store: Arc<Store>, f: Arc<Watched>, sink: Arc<
 /// Hands the queue rule's ranking for `f` to the factory: now, after every
 /// move and event that asks, and every `SYNC_EVERY`. A sync that fails
 /// changes nothing, and the tab says the queue is paused and why. The start
-/// order (`tehas order set`, or `tehas:next` on a factory without it) is the
-/// one signal of order the factory gets (#822, #1001). For a managed
-/// factory, each sync that worked is followed by a pass over GitHub's own
+/// order (`tehas order set`) is the one signal of order the factory gets
+/// (#822, #1001, #1029). For a managed factory, each sync that worked is followed by a pass over GitHub's own
 /// fields; one that fails is logged and leaves the queue as it is, since the
 /// order is what tehas reads. While GitHub's rate limit holds the App's
 /// requests, the log says so when the hold starts and when it ends, not on
@@ -276,10 +273,9 @@ pub async fn keep_milestones(
     }
 }
 
-/// One sync of `f`'s queue: the rule's ranking handed to the factory, by
-/// `tehas order set` when it has `start-order` and by `tehas:next`
-/// otherwise, and, for a factory whose tickets are managed, each ticket's
-/// state, hold and history kept in the store. A store that cannot keep the
+/// One sync of `f`'s queue: the rule's ranking handed to the factory by
+/// `tehas order set`, and, for a factory whose tickets are managed, each
+/// ticket's state, hold and history kept in the store. A store that cannot keep the
 /// tickets is logged and does not pause the queue: the order was already
 /// sent, and the next sync records what this one missed.
 pub async fn queue_pass(
@@ -290,16 +286,21 @@ pub async fn queue_pass(
 ) -> Result<queue::View, String> {
     let order = store.order(&f.name)?;
     let managed = (f.tickets == settings::Tickets::Managed).then_some(f.login.as_str());
-    let signal = match &f.ordering {
-        Some(o) if o.start_order().await? => github::Signal::Order(o.orders()),
-        _ => github::Signal::Label,
-    };
+    // A factory without `start-order` is older than industry manages
+    // (`factory_api::LOWEST`): its queue waits, and nothing is written.
+    if !f.ordering.start_order().await? {
+        return Err(format!(
+            "the factory lacks {:?}: industry needs tehas {} or later",
+            factory_api::START_ORDER,
+            factory_api::LOWEST
+        ));
+    }
     let rules = github::Rules {
         lanes: f.lanes,
         reserved: &f.reserved,
         markers: &f.markers,
         managed,
-        signal,
+        orders: f.ordering.orders(),
     };
     let r = github::sync(gh, &f.mcp, &f.repo, &order, &rules).await?;
     for why in &r.unlabelled {
@@ -313,7 +314,7 @@ pub async fn queue_pass(
     }
     let kept = r.view.clone();
     app.open_read(&f.name, r.open);
-    app.synced(&f.name, r.view, r.next, r.notes).await?;
+    app.synced(&f.name, r.view, r.next).await?;
     app.line_read(&f.name, r.created, r.running);
     Ok(kept)
 }

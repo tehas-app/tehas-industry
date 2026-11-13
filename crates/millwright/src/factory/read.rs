@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use chrono::{DateTime, SecondsFormat, Utc};
 use factory_api::{Cycle, CycleKind, HistoryLines, Status};
 use queue::blocked::{self, Marker};
-use queue::ticket::label::{BLOCKED, NEEDS_PERSON, NEXT, READY, RUNNING};
+use queue::ticket::label::{BLOCKED, NEEDS_PERSON, READY, RUNNING};
 use serde_json::Value;
 
 /// A value as jq's string interpolation writes it: a string bare, null as
@@ -496,12 +496,11 @@ pub fn part_line(info: &Value, part: &str, repo: &str, states: &HashMap<String, 
     } else {
         "can start".into()
     };
-    let next = if has(NEXT) && !closed { " [next]" } else { "" };
     let title = match &i["title"] {
         Value::String(t) => t.chars().take(60).collect(),
         other => text(other),
     };
-    format!("#{part} {place}{next}  {title}")
+    format!("#{part} {place}  {title}")
 }
 
 /// The chain's last line: the parts that run or can start. The list ends

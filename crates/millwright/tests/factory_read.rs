@@ -177,7 +177,7 @@ fn a_part_in_review_running_parked_or_unqueued_says_so() {
     );
     assert_eq!(line(part("OPEN", &[], json!([]))), "#1 not queued  t");
     assert_eq!(
-        line(part("CLOSED", &["tehas:next"], json!([]))),
+        line(part("CLOSED", &["tehas:ready"], json!([]))),
         "#1 done  t"
     );
     assert_eq!(

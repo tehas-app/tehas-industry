@@ -1,6 +1,6 @@
 //! A fake GitHub API on 127.0.0.1: the installation token, the sign-in, the
-//! GraphQL issues query and the GraphQL closed issues query, the REST list of
-//! `tehas:next` and the label writes, which it records in the order they came,
+//! GraphQL issues query and the GraphQL closed issues query, the `epic` label
+//! writes, which it records in the order they came,
 //! a release's git writes, a pull request with its files and review comments,
 //! and the issues a person files and changes with their own token. It is the
 //! one fake GitHub of the workspace's tests.
@@ -41,8 +41,6 @@ pub struct Script {
     /// Answer a closed issues query with this status instead of 200. An
     /// answer that is not 200 is a failed read whatever its body holds.
     pub closed_status: Option<u16>,
-    /// The issues the REST list of `tehas:next` gives.
-    pub next: Vec<u64>,
     /// Answer every closed issues request with the script's first page and a
     /// cursor of the fake's own making (`mark` under the count of pages handed
     /// out), so a read is walked page by page over cursors it has never seen.
@@ -100,7 +98,6 @@ impl Default for Script {
             pages: Vec::new(),
             closed: Vec::new(),
             closed_status: None,
-            next: Vec::new(),
             closed_fresh_cursor: None,
             fresh_issued: Arc::new(AtomicUsize::new(0)),
             file: String::new(),
@@ -170,7 +167,7 @@ pub struct Record {
     /// The body of each mint (`null` for an unscoped one) and the
     /// installation it was asked for.
     pub mint_bodies: Vec<(u64, Value)>,
-    /// Label writes, as ("add" | "remove" for `tehas:next`, "epic", issue).
+    /// Label writes, as ("epic", issue).
     pub writes: Vec<(String, u64)>,
     /// Every request's method and path, query included.
     pub requests: Vec<String>,
@@ -563,54 +560,17 @@ fn respond(
             _ => reply(404, json!({"message": "Not Found"})),
         };
     }
-    if method == Method::GET && rest.starts_with("issues?") {
-        if !rest.contains("labels=tehas%3Anext") || !rest.contains("state=open") {
-            return reply(400, json!({"message": "unexpected list"}));
-        }
-        let page = rest
-            .split('&')
-            .find_map(|kv| kv.strip_prefix("page="))
-            .and_then(|p| p.parse::<usize>().ok())
-            .unwrap_or(1);
-        let items: Vec<Value> = if page == 1 {
-            script
-                .next
-                .iter()
-                .map(|n| json!({"number": n, "labels": [{"name": "tehas:next"}]}))
-                .chain(std::iter::once(
-                    json!({"number": 999, "pull_request": {"url": "x"}}),
-                ))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        return reply(200, Value::Array(items));
-    }
     if let Some(n) = rest
         .strip_prefix("issues/")
         .and_then(|r| r.strip_suffix("/labels"))
         .and_then(|n| n.parse::<u64>().ok())
         && method == Method::POST
     {
-        // `tehas:next` is recorded as "add", an `epic` label as "epic".
-        let kind = if *body == json!({"labels": ["tehas:next"]}) {
-            "add"
-        } else if *body == json!({"labels": ["epic"]}) {
-            "epic"
-        } else {
+        if *body != json!({"labels": ["epic"]}) {
             return reply(422, json!({"message": "unexpected labels"}));
-        };
-        record.lock().unwrap().writes.push((kind.into(), n));
+        }
+        record.lock().unwrap().writes.push(("epic".into(), n));
         return reply(200, body["labels"].clone());
-    }
-    if let Some(n) = rest
-        .strip_prefix("issues/")
-        .and_then(|r| r.strip_suffix("/labels/tehas%3Anext"))
-        .and_then(|n| n.parse::<u64>().ok())
-        && method == Method::DELETE
-    {
-        record.lock().unwrap().writes.push(("remove".into(), n));
-        return reply(200, json!([]));
     }
     reply(404, json!({"message": "Not Found"}))
 }
