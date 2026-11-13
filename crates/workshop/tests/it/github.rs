@@ -2113,6 +2113,128 @@ fn issue_paths_leave_out_bodies_that_name_none() {
     assert_eq!(got[&1], vec!["a/b.rs".to_owned(), "c.md".to_owned()]);
 }
 
+/// #824: the files a refreshed pull request changes are paths of its
+/// issue, so an issue whose body names nothing still holds one that meets
+/// its pull request; files not all read hold every issue that names a path.
+#[test]
+fn a_refreshed_pull_requests_files_are_its_issues_paths() {
+    let mut review = in_review(4, &["tehas:awaiting-merge"], "feature/issue-4-a-word", &[]);
+    review["body"] = json!("Nothing named.");
+    let ready = |n: u64, body: &str| json!({"number": n, "labels": {"nodes": [{"name": "tehas:ready"}]}, "comments": {"nodes": []}, "body": body});
+    let issues = [
+        review,
+        ready(5, "Fix `src/`."),
+        ready(6, "Fix `docs/x.md`."),
+        ready(7, "Nothing named either."),
+    ];
+    let order = Order {
+        priority: vec![],
+        epics: vec![],
+        loose: vec![4, 5, 6, 7],
+    };
+    let mut v = view(&issues, &none(), &markers());
+    github::refreshes_asked(&mut v, &issues, &set(&[104]));
+    let rank = |files: &[(u64, &[&str])]| {
+        let files = files
+            .iter()
+            .map(|(n, f)| (*n, f.iter().map(|s| (*s).to_owned()).collect()))
+            .collect();
+        let mut paths = github::issue_paths(&issues);
+        github::refresh_paths(&mut paths, &v, &files);
+        queue::rank(&order, &v, 3, &paths)
+    };
+    // Its body names nothing, and its pull request changes src/q.rs.
+    let got = rank(&[(104, &["src/q.rs"])]);
+    assert_eq!(got.ranked, vec![6, 7]);
+    let held = &got.held[&5];
+    assert_eq!((held.with, held.refresh), (4, Some(104)));
+    assert_eq!(held.shared, vec!["src/q.rs".to_owned()]);
+    // A pull request that changes no file holds nothing.
+    assert_eq!(rank(&[(104, &[])]).ranked, vec![5, 6, 7]);
+    // Its files were not all read: what names a path waits.
+    let got = rank(&[]);
+    assert_eq!(got.ranked, vec![7]);
+    assert_eq!(got.held.keys().copied().collect::<Vec<_>>(), vec![5, 6]);
+}
+
+#[test]
+fn pull_files_leave_out_a_pull_request_not_all_read() {
+    let data = json!({"repository": {
+        "p1": {"number": 1, "files": {"totalCount": 2, "nodes": [{"path": "a.rs"}, {"path": "b/c.md"}]}},
+        "p2": {"number": 2, "files": {"totalCount": 101, "nodes": [{"path": "a.rs"}]}},
+        "p3": {"number": 3, "files": {"nodes": [{"path": "a.rs"}]}},
+        "p4": {"number": 4, "files": {"totalCount": 0, "nodes": []}},
+    }});
+    let got = github::pull_files(&data);
+    assert_eq!(got.keys().copied().collect::<Vec<_>>(), vec![1, 4]);
+    assert_eq!(got[&1], vec!["a.rs".to_owned(), "b/c.md".to_owned()]);
+    let q = github::files_query(REPO, &set(&[40, 7])).unwrap().unwrap();
+    let text = q["query"].as_str().unwrap();
+    assert!(text.contains("p7: pullRequest(number: 7)"), "{text}");
+    assert!(text.contains("p40: pullRequest(number: 40)"), "{text}");
+    assert!(github::files_query(REPO, &none()).unwrap().is_none());
+}
+
+/// #824 end to end: a refresh industry asked for, of a pull request whose
+/// issue names no paths, keeps out of the order sent an issue that meets
+/// the files it changes; when they cannot be read, the issue waits too.
+#[tokio::test]
+async fn sync_holds_an_issue_that_meets_an_asked_refreshs_files() {
+    let mut pages = pages_with_bodies(&[(2, "Change `src/main.rs`.")]);
+    let mut review = in_review(
+        40,
+        &["tehas:awaiting-merge"],
+        "feature/issue-40-a-word",
+        &[],
+    );
+    review["body"] = json!("Nothing named.");
+    pages[0]["data"]["repository"]["issues"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(review);
+    let files = json!({"repository": {"p140": {"number": 140, "files": {"totalCount": 1, "nodes": [{"path": "src/main.rs"}]}}}});
+    for (data, unread) in [(files, false), (Value::Null, true)] {
+        let orders = FakeOrders::default();
+        let gh_fake = fake_github::start(fake_github::Script {
+            pages: pages.clone(),
+            pull_files_data: data,
+            ..Default::default()
+        });
+        let mcp_fake = fake_mcp::start(
+            fake_mcp::Script::default().tool("factory_status", status_running_one()),
+        );
+        let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+        let order = Order {
+            priority: vec![],
+            epics: vec![1, 4],
+            loose: vec![2, 5, 8, 10, 40],
+        };
+        let report = github::sync(
+            &gh(&gh_fake),
+            &mcp,
+            REPO,
+            &order,
+            &github::Rules {
+                lanes: 2,
+                reserved: &none(),
+                markers: &markers(),
+                managed: None,
+                orders: &orders,
+                refreshes: &set(&[140]),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!report.ranked.contains(&2), "{:?}", report.ranked);
+        let held = &report.held[&2];
+        assert_eq!((held.with, held.refresh), (40, Some(140)));
+        assert_eq!(report.files_unread.is_some(), unread);
+        let sent = orders.asked();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(!sent[0].split([' ', ',']).any(|w| w == "2"), "{sent:?}");
+    }
+}
+
 // --- one app, installations looked up ---
 
 fn one_app(fake: &fake_github::Fake) -> Gh {

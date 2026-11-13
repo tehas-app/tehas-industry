@@ -65,6 +65,9 @@ pub struct Script {
     pub options: Value,
     /// The GraphQL answers to the issue fields query, one per page.
     pub fields: Vec<Value>,
+    /// The `data` of the answer to the workshop's read of refreshed pull
+    /// requests' files. Null: a GraphQL error.
+    pub pull_files_data: Value,
     /// Answer a mutation whose query holds this word with a GraphQL error.
     pub refuse_mutation: Option<String>,
     /// The closed pull requests the REST list gives, in the order given, 100
@@ -106,6 +109,7 @@ impl Default for Script {
             branch_commit: None,
             options: json!({"repository": {"issueTypes": {"nodes": []}, "owner": {}}}),
             fields: Vec::new(),
+            pull_files_data: Value::Null,
             refuse_mutation: None,
             pulls: Vec::new(),
             pull: Value::Null,
@@ -480,6 +484,15 @@ fn respond(
                 .mutations
                 .push((field.to_owned(), body["variables"].clone()));
             return reply(200, json!({"data": {field: {"issue": {"number": 1}}}}));
+        }
+        if query.contains("pullRequest(number:") {
+            if script.pull_files_data.is_null() {
+                return reply(
+                    200,
+                    json!({"errors": [{"message": "no such pull request"}]}),
+                );
+            }
+            return reply(200, json!({"data": script.pull_files_data}));
         }
         if query.contains("issueTypes(") {
             return reply(200, json!({"data": script.options}));

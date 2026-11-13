@@ -264,6 +264,23 @@ const tests = {
     check(hrefs.length === 1 && hrefs[0] === "https://github.com/acme/acme-web/issues/9", "links: " + JSON.stringify(hrefs));
   },
 
+  async a_held_start_says_why() {
+    const p = await page();
+    const q = queue();
+    q.held = { 10: "it changes src/q.rs too, and a refresh of #104, the pull request of #4, is asked or running" };
+    p.stream().send("queue", q);
+    await settle();
+    const next = p.root.querySelector(".next").textContent;
+    check(
+      next.includes("Held out of the start order: #10, as it changes src/q.rs too, and a refresh of #104"),
+      "the hold is not said: " + next,
+    );
+    q.held = {};
+    p.stream().send("queue", q);
+    await settle();
+    check(!p.root.querySelector(".next").textContent.includes("Held"), "a hold that ended is still said");
+  },
+
   async long_history_opens_on_its_tail() {
     const p = await page();
     const url = p.stream().url;

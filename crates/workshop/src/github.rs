@@ -840,6 +840,23 @@ impl Gh {
         Ok(issues)
     }
 
+    /// The files each of `prs` changes, by pull request, for the start
+    /// hold (#824): only those whose every changed file was read, up to
+    /// [`FILES_MAX`]. A pull request left out may change anything.
+    pub async fn pull_files(
+        &self,
+        repo: &str,
+        prs: &BTreeSet<u64>,
+    ) -> Result<BTreeMap<u64, Vec<String>>, String> {
+        let Some(q) = files_query(repo, prs)? else {
+            return Ok(BTreeMap::new());
+        };
+        let data = self
+            .graphql(repo, q, "read of refreshed pull requests' files")
+            .await?;
+        Ok(pull_files(&data))
+    }
+
     /// The epics among `repo`'s open issues: those of the last
     /// [`Gh::issues`] when it is younger than [`EPICS_REUSE`] and this App
     /// has written nothing since it began, else a read of their own.
@@ -1546,6 +1563,9 @@ pub struct SyncReport {
     pub ranked: Vec<u64>,
     /// What the overlap hold kept out of the ranking, and why.
     pub held: BTreeMap<u64, Overlap>,
+    /// Why the files of the pull requests being refreshed were not read,
+    /// when they were not: their issues then count every path.
+    pub files_unread: Option<String>,
     /// The start order the factory said it holds after this sync's `tehas
     /// order set`.
     pub order: OrderShow,
@@ -1662,6 +1682,79 @@ pub fn issue_paths(issues: &[Value]) -> BTreeMap<u64, Vec<String>> {
         .collect()
 }
 
+/// The most changed files of one pull request the start hold reads. Past
+/// it the pull request may change anything, as the refresh hold reads it
+/// (`industry::reviews::FILES_MAX`).
+pub const FILES_MAX: u64 = 100;
+
+/// The query of the changed files of `prs`, one field each, or None when
+/// there are none to read.
+pub fn files_query(repo: &str, prs: &BTreeSet<u64>) -> Result<Option<Value>, String> {
+    let (owner, name) = split_repo(repo)?;
+    if prs.is_empty() {
+        return Ok(None);
+    }
+    let fields: String = prs
+        .iter()
+        .map(|n| {
+            format!(
+                "    p{n}: pullRequest(number: {n}) {{ number files(first: {FILES_MAX}) {{ totalCount nodes {{ path }} }} }}\n"
+            )
+        })
+        .collect();
+    let text = format!(
+        "query($owner: String!, $name: String!) {{\n  repository(owner: $owner, name: $name) {{\n{fields}  }}\n}}"
+    );
+    Ok(Some(
+        json!({"query": text, "variables": {"owner": owner, "name": name}}),
+    ))
+}
+
+/// The files of each pull request in GitHub's `data` for [`files_query`]
+/// whose every changed file it gave. One with more, or with no count, is
+/// left out: it may change anything.
+pub fn pull_files(data: &Value) -> BTreeMap<u64, Vec<String>> {
+    data["repository"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.values())
+        .filter_map(|p| {
+            let n = p["number"].as_u64()?;
+            let files: Vec<String> = nodes(&p["files"])
+                .filter_map(|f| f["path"].as_str().map(str::to_owned))
+                .collect();
+            let total = p["files"]["totalCount"].as_u64()?;
+            (total <= FILES_MAX && u64::try_from(files.len()).is_ok_and(|l| l == total))
+                .then_some((n, files))
+        })
+        .collect()
+}
+
+/// Adds to `paths` the files of the pull request a refresh is asked for or
+/// runs on ([`View::refreshing`]) as paths of its issue, so the start hold
+/// meets what the refresh changes and not only what the issue's body names,
+/// as the refresh hold and `industry-millwright overlap` read it (#824).
+/// `files` are those read ([`pull_files`]): a pull request whose files were
+/// not all read may change anything, so its issue counts every path an
+/// issue names, and each issue that names one waits.
+pub fn refresh_paths(
+    paths: &mut BTreeMap<u64, Vec<String>>,
+    view: &View,
+    files: &BTreeMap<u64, Vec<String>>,
+) {
+    let every: Vec<String> = paths.values().flatten().cloned().collect();
+    for (&issue, pr) in &view.refreshing {
+        let more = files.get(pr).unwrap_or(&every);
+        if more.is_empty() {
+            continue;
+        }
+        let p = paths.entry(issue).or_default();
+        p.extend(more.iter().cloned());
+        p.sort();
+        p.dedup();
+    }
+}
+
 /// The reason the gate gives every order it sends, so a person reading
 /// `tehas order` on the factory knows whose it is.
 pub const ORDER_REASON: &str = "industry queue";
@@ -1743,7 +1836,18 @@ pub async fn sync(
     }
     // An issue the stored order has not met yet still gets a place in it.
     let order = queue::reconcile(order, &view);
-    let paths = issue_paths(&issues);
+    let mut paths = issue_paths(&issues);
+    let refreshed: BTreeSet<u64> = view.refreshing.values().copied().collect();
+    let (files, files_unread) = match gh.pull_files(repo, &refreshed).await {
+        Ok(f) => (f, None),
+        Err(e) => (
+            BTreeMap::new(),
+            Some(format!(
+                "the files of the pull requests being refreshed could not be read, so each counts as changing every path an issue names: {e}"
+            )),
+        ),
+    };
+    refresh_paths(&mut paths, &view, &files);
     let picked = queue::rank(&order, &view, rules.lanes, &paths);
     let shown = send_order(rules.orders, &picked).await?;
     let next = picked.first(rules.lanes, running);
@@ -1764,6 +1868,7 @@ pub async fn sync(
         next,
         ranked: picked.ranked,
         held: picked.held,
+        files_unread,
         order: shown,
         labelled,
         unlabelled,
