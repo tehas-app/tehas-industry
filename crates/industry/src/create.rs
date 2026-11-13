@@ -1009,6 +1009,76 @@ pub struct Setup {
 /// is all industry gives it: the app's ID and key.
 pub const MIN_TEHAS: &str = "v0.27.0";
 
+/// The first tehas release that trusts a second app as its millwright,
+/// `TEHAS_MILLWRIGHT_APP`. A factory with an app of its own needs it:
+/// industry's millwright acts as industry's app, which is then not the
+/// factory's.
+pub const MIN_TEHAS_FACTORY_APP: &str = "v0.30.0";
+
+/// The app a factory acts as, industry's app, and, when the two differ, the
+/// login of industry's app, which the factory trusts as its millwright.
+pub struct FactoryApp {
+    pub app: crate::github::App,
+    pub industry: crate::github::App,
+    pub millwright: Option<String>,
+}
+
+impl FactoryApp {
+    /// For `f` at `tag`, from its tokens: its own `[github]` with
+    /// [`settings::FACTORY_APP_KEY`], else industry's app. Both logins are
+    /// looked up only for a factory with an app of its own, whose slug must
+    /// be its key's. A release
+    /// older than [`MIN_TEHAS_FACTORY_APP`] cannot have one; a tag that is no
+    /// release is the owner's to place.
+    pub fn of<R: Runner>(
+        r: &R,
+        s: &settings::Settings,
+        f: &settings::Factory,
+        tokens: &str,
+        tag: Option<&str>,
+    ) -> Result<FactoryApp, String> {
+        let industry =
+            crate::github::App::from(settings::app_id(s, tokens)?, &settings::app_key(tokens)?)?;
+        let Some(g) = &f.app else {
+            return Ok(FactoryApp {
+                app: industry.clone(),
+                industry,
+                millwright: None,
+            });
+        };
+        if let Some(t) = tag
+            && crate::lifecycle::is_release_tag(t)
+            && crate::lifecycle::newer(MIN_TEHAS_FACTORY_APP, t)
+        {
+            return Err(format!(
+                "{}: tehas {t} is older than {MIN_TEHAS_FACTORY_APP}, the first release that trusts industry's app \
+                 as its millwright while acting as an app of its own; set the tag to {MIN_TEHAS_FACTORY_APP} or later, \
+                 or take [github] out of its factory.toml",
+                f.name
+            ));
+        }
+        let app = crate::github::App::from(g.app_id, &settings::factory_app_key(tokens, &f.name)?)?;
+        // The slug in the settings is what the workshop knows the factory's
+        // pull requests by: it must be the key's.
+        let login = crate::github::login(r, &app)?;
+        if login != g.login() {
+            return Err(format!(
+                "{}: the key in its secrets is of the app {login}, and its factory.toml names {} (ID {}): \
+                 put the slug and the key of one app",
+                f.name,
+                g.login(),
+                g.app_id
+            ));
+        }
+        let millwright = crate::github::login(r, &industry)?;
+        Ok(FactoryApp {
+            app,
+            industry,
+            millwright: Some(millwright),
+        })
+    }
+}
+
 /// Refuse a tehas release older than [`MIN_TEHAS`], naming both. A tag that
 /// is no release, such as a branch of a checkout, is the owner's to place.
 pub fn check_min_tehas(tag: &str) -> Result<(), String> {
@@ -1081,12 +1151,19 @@ impl OldTehas {
 /// beside it for a tehas older than [`MIN_TEHAS`]; without it, the file
 /// names neither, even when the factory's copy still does. tehas sources
 /// the file as shell, so the ID's line is last.
-pub fn with_app_id(text: &str, app_id: u64, old: Option<&OldTehas>) -> String {
+pub fn with_app_id(
+    text: &str,
+    app_id: u64,
+    millwright: Option<&str>,
+    old: Option<&OldTehas>,
+) -> String {
     let mut out: String = text
         .lines()
         .filter(|l| {
             sets(l).is_none_or(|n| {
-                n != "TEHAS_GITHUB_APP_ID" && !settings::OBSOLETE_INSTANCE.contains(&n)
+                n != "TEHAS_GITHUB_APP_ID"
+                    && n != MILLWRIGHT_APP
+                    && !settings::OBSOLETE_INSTANCE.contains(&n)
             })
         })
         .map(|l| format!("{l}\n"))
@@ -1103,8 +1180,18 @@ pub fn with_app_id(text: &str, app_id: u64, old: Option<&OldTehas>) -> String {
     out.push_str(&format!(
         "# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID={app_id}\n"
     ));
+    if let Some(login) = millwright {
+        out.push_str(&format!(
+            "# Set by industry: its millwright, industry's app.\n{MILLWRIGHT_APP}={login}\n"
+        ));
+    }
     out
 }
+
+/// The setting of tehas [`MIN_TEHAS_FACTORY_APP`] and later that names a
+/// second app the factory trusts as its millwright. Industry writes it and
+/// drops any line of the factory's own copy.
+pub const MILLWRIGHT_APP: &str = "TEHAS_MILLWRIGHT_APP";
 
 impl Setup {
     /// The arguments after `tehas`.
@@ -1380,6 +1467,7 @@ pub fn upgrade_files(
     f: &settings::Factory,
     size: &settings::Size,
     app_id: u64,
+    millwright: Option<&str>,
     old: Option<&OldTehas>,
     tokens: &str,
     models: &[(String, String)],
@@ -1388,7 +1476,7 @@ pub fn upgrade_files(
     let text =
         std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
     let sized = instance_env(
-        &settings::with_lines(&with_app_id(&text, app_id, old), models),
+        &settings::with_lines(&with_app_id(&text, app_id, millwright, old), models),
         size.concurrency,
     );
     let work = Scratch::new(&f.name).map_err(|e| format!("a scratch directory: {e}"))?;
@@ -2380,6 +2468,19 @@ pub fn shared_tokens(secrets: &Path, repo: &Path) -> Result<String, String> {
 pub fn tokens(secrets: &Path, repo: &Path, name: &str) -> Result<String, String> {
     let shared = tokens_file(secrets, repo, SHARED)?;
     let own = tokens_file(secrets, repo, &format!("{name}.env"))?;
+    // A factory's own app is its own: its key in the shared layer would be
+    // every factory's.
+    if let Some(p) = &shared
+        && std::fs::read_to_string(p)
+            .is_ok_and(|t| value_of(&t, settings::FACTORY_APP_KEY).is_some())
+    {
+        return Err(format!(
+            "{}: {} is a factory's own key; set it with sudo industry secrets set {} --factory <factory> and unset it here",
+            p.display(),
+            settings::FACTORY_APP_KEY,
+            settings::FACTORY_APP_KEY
+        ));
+    }
     if shared.is_none() && own.is_none() {
         return Err(format!(
             "no tokens: put them in {}/{SHARED}, or {}/{name}.env for this factory alone",
@@ -2532,10 +2633,10 @@ pub fn install<R: Runner>(
     if !refused.is_empty() {
         return Err(refused.join("\n"));
     }
-    let app_id = settings::app_id(settings, &all_tokens)?;
     // The key is checked before anything is touched: a bad one would stop at
     // tehas setup, after the machine.
-    let app = github_app::App::from(app_id, &settings::app_key(&all_tokens)?)?;
+    let apps = FactoryApp::of(runner, settings, f, &all_tokens, Some(&f.tag))?;
+    let app = apps.app.clone();
     let tokens = env_tokens(settings, name, &all_tokens, gateway_providers.as_deref())?;
     let (chat, concierge) = mcp_readers(settings, name);
     let mcp = chat || concierge;
@@ -2588,7 +2689,7 @@ pub fn install<R: Runner>(
         std::fs::write(
             &instance_env_file,
             instance_env(
-                &with_app_id(&env_text, app.id, old.as_ref()),
+                &with_app_id(&env_text, app.id, apps.millwright.as_deref(), old.as_ref()),
                 size.concurrency,
             ),
         )
@@ -2668,7 +2769,8 @@ pub fn install<R: Runner>(
                 std::fs::write(&key, RELEASE_KEY).map_err(|e| format!("{}: {e}", key.display()))?;
                 // The installation on the release repository's owner is
                 // looked up, not read from the instance.
-                let token = crate::github::mint(runner, &app, release_repo, None)?;
+                // Industry's app: a factory's own is on its repositories alone.
+                let token = crate::github::mint(runner, &apps.industry, release_repo, None)?;
                 fetch_release(runner, release_repo, &f.tag, &dir, &key, Some(&token), say)?;
             }
             write_instance_env()?;

@@ -265,8 +265,9 @@ pub fn due<'a>(
         .collect()
 }
 
-/// The industry's App, asking GitHub for the factories' pull requests. The
-/// factories act as the App, so their pull requests are the App's login's.
+/// The industry's App, asking GitHub for the factories' pull requests. A
+/// factory acts as the App, so its pull requests are the App's login's,
+/// unless it has an app of its own ([`Settings::bot_of`]).
 pub struct Reader {
     client: Client,
     login: Option<String>,
@@ -363,13 +364,13 @@ impl Reader {
         let client = &self.client;
         futures_util::future::join_all(names.iter().map(|n| {
             let repo = settings.factories[*n].repo.clone();
-            let login = login.as_str();
+            let login = settings.bot_of(n, &login);
             async move {
                 let q = query(&repo)?;
                 let data = client
                     .graphql(&repo, q, "read of pull requests awaiting review")
                     .await?;
-                Ok((count(&data, login)?, pulls(&data, login)))
+                Ok((count(&data, &login)?, pulls(&data, &login)))
             }
         }))
         .await

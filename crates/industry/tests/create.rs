@@ -494,13 +494,23 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         domain: None,
         remanufacture: settings::Remanufacture::default(),
         patrol_product: false,
+        app: None,
     };
     let size = settings::Size {
         cpus: 4,
         memory_gib: 8,
         concurrency: 3,
     };
-    let src = upgrade_files(&f, &size, APP_ID, Some(&old_tehas()), "TEHAS_X=1\n", &[]).unwrap();
+    let src = upgrade_files(
+        &f,
+        &size,
+        APP_ID,
+        None,
+        Some(&old_tehas()),
+        "TEHAS_X=1\n",
+        &[],
+    )
+    .unwrap();
     let steps = src.push_steps(
         &machine(),
         Ids {
@@ -564,13 +574,20 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
     // its directory is not followed into the instance.
     std::fs::remove_file(dir.join("settings.json")).unwrap();
     std::os::unix::fs::symlink("/etc/passwd", dir.join("settings.json")).unwrap();
-    let what: Vec<String> =
-        upgrade_files(&f, &size, APP_ID, Some(&old_tehas()), "TEHAS_X=1\n", &[])
-            .unwrap()
-            .push_steps(&machine(), Ids { uid: 1, gid: 1 })
-            .iter()
-            .map(|s| s.what.clone())
-            .collect();
+    let what: Vec<String> = upgrade_files(
+        &f,
+        &size,
+        APP_ID,
+        None,
+        Some(&old_tehas()),
+        "TEHAS_X=1\n",
+        &[],
+    )
+    .unwrap()
+    .push_steps(&machine(), Ids { uid: 1, gid: 1 })
+    .iter()
+    .map(|s| s.what.clone())
+    .collect();
     assert_eq!(
         what,
         [
@@ -609,6 +626,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         domain: None,
         remanufacture: settings::Remanufacture::default(),
         patrol_product: false,
+        app: None,
     };
     let size = settings::Size {
         cpus: 4,
@@ -617,8 +635,16 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
     };
     // The one line industry appends is allowed, and is the whole of what it
     // adds.
-    upgrade_files(&f, &size, APP_ID, Some(&old_tehas()), "TEHAS_X=1\n", &[])
-        .expect("the plain case");
+    upgrade_files(
+        &f,
+        &size,
+        APP_ID,
+        None,
+        Some(&old_tehas()),
+        "TEHAS_X=1\n",
+        &[],
+    )
+    .expect("the plain case");
     // A file that sets the variable itself: the size sets it, so settings
     // would refuse the factory in the end, but the copy reaches the machine
     // first and tehas sources it as shell.
@@ -627,7 +653,15 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         format!("{ENV}TEHAS_TICKET_CONCURRENCY=99\n"),
     )
     .unwrap();
-    let e = match upgrade_files(&f, &size, APP_ID, Some(&old_tehas()), "TEHAS_X=1\n", &[]) {
+    let e = match upgrade_files(
+        &f,
+        &size,
+        APP_ID,
+        None,
+        Some(&old_tehas()),
+        "TEHAS_X=1\n",
+        &[],
+    ) {
         Ok(_) => panic!("a file that sets the size's own variable is refused"),
         Err(e) => e,
     };
@@ -1043,6 +1077,7 @@ impl Dirs {
                     domain: None,
                     remanufacture: settings::Remanufacture::default(),
                     patrol_product: false,
+                    app: None,
                 },
             )]),
             gateway: None,
@@ -2265,7 +2300,7 @@ fn the_instance_env_names_only_the_industrys_app() {
     // written: tehas from v0.27.0 warns of the installation and the login on
     // every command.
     let text = format!("{ENV}{OLD_APP_ENV}");
-    let got = industry::create::with_app_id(&text, APP_ID, None);
+    let got = industry::create::with_app_id(&text, APP_ID, None, None);
     assert_eq!(got, format!("{ENV}{ID_LINES}"));
     for gone in [
         "TEHAS_GITHUB_APP_INSTALLATION",
@@ -2276,7 +2311,7 @@ fn the_instance_env_names_only_the_industrys_app() {
     }
     // A tehas older than v0.27.0 still reads the installation and login
     // while it runs `tehas update` to the new tag.
-    let got = industry::create::with_app_id(&text, APP_ID, Some(&old_tehas()));
+    let got = industry::create::with_app_id(&text, APP_ID, None, Some(&old_tehas()));
     assert_eq!(got, format!("{ENV}{OLD_LINES}{ID_LINES}"));
     assert!(!got.contains("TEHAS_MILLWRIGHT_LOGIN"), "{got}");
 }
@@ -4074,5 +4109,148 @@ fn an_upgrade_pushes_the_models_lines_too() {
         text,
         "TEHAS_REPO=acme/web\n# Set by industry from [models].\nPI_ENSEMBLE_MODEL_DEVELOPER=coder\n\
          # Set by industry from the factory's size.\nTEHAS_TICKET_CONCURRENCY=3\n"
+    );
+}
+
+// --- A factory's own app ------------------------------------------------------
+
+/// The ID of a factory's own app in these tests. Its key is the test key too:
+/// only the ID tells the two apps apart here.
+const FACTORY_APP_ID: u64 = 77;
+
+/// Settings whose factory acts as an app of its own at `tag`, its key in
+/// its own layer beside industry's.
+fn with_factory_app(d: &Dirs, tag: &str, key: bool) -> settings::Settings {
+    let mut s = d.release();
+    let f = s.factories.get_mut("acme-web").unwrap();
+    f.app = Some(settings::FactoryGithub {
+        app_id: FACTORY_APP_ID,
+        slug: "acme-web-app".to_owned(),
+    });
+    f.tag = tag.to_owned();
+    let own = if key {
+        format!("{}INDUSTRY_FACTORY_APP_KEY={}\n", own_layer(), b64(APP_KEY))
+    } else {
+        own_layer()
+    };
+    d.layer("acme-web.env", &own);
+    s
+}
+
+#[test]
+fn the_instance_env_of_a_factory_app_names_industrys_app_as_its_millwright() {
+    let text = format!("{ENV}TEHAS_MILLWRIGHT_APP=someone[bot]\n");
+    let got = industry::create::with_app_id(&text, 77, Some("acme-industry[bot]"), None);
+    assert_eq!(
+        got,
+        format!(
+            "{ENV}# Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID=77\n\
+             # Set by industry: its millwright, industry's app.\n\
+             TEHAS_MILLWRIGHT_APP=acme-industry[bot]\n"
+        )
+    );
+    // Without an app of its own the factory's line goes too: its millwright
+    // is the app it acts as.
+    let got = industry::create::with_app_id(&text, APP_ID, None, None);
+    assert_eq!(got, format!("{ENV}{ID_LINES}"));
+}
+
+#[test]
+fn create_gives_a_factory_its_own_app_and_industrys_app_as_its_millwright() {
+    let d = Dirs::new();
+    let s = with_factory_app(&d, "v0.30.0", true);
+    // tehas v0.30.0 is already on the machine: nothing is downloaded.
+    let fake = fresh_machine();
+    run_create(&fake, &d, &s).unwrap();
+    let env = Dirs::instance_env_pushed(&fake);
+    let ids: Vec<&str> = env
+        .lines()
+        .filter(|l| l.starts_with("TEHAS_GITHUB_APP_ID=") || l.starts_with("TEHAS_MILLWRIGHT_APP="))
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "TEHAS_GITHUB_APP_ID=77",
+            "TEHAS_MILLWRIGHT_APP=acme-industry[bot]"
+        ],
+        "{env}"
+    );
+    assert!(
+        fake.github.lines().iter().any(|c| c == APP_LOGIN),
+        "industry's login is looked up"
+    );
+    let pushed = fake.pushed.borrow();
+    let (_, tokens) = pushed
+        .iter()
+        .find(|(k, _)| k.ends_with(".config/tehas/env"))
+        .expect("the tokens");
+    for key in ["INDUSTRY_FACTORY_APP_KEY", "INDUSTRY_GITHUB_APP_KEY"] {
+        assert!(!tokens.contains(key), "{key} in {tokens}");
+    }
+}
+
+#[test]
+fn a_factory_app_needs_a_tehas_that_trusts_a_second_millwright() {
+    let d = Dirs::new();
+    let s = with_factory_app(&d, "v0.29.0", true);
+    let fake = fresh_release_machine();
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(
+        e.contains("tehas v0.29.0 is older than v0.30.0") && e.contains("take [github] out"),
+        "{e}"
+    );
+    assert!(
+        fake.calls().is_empty(),
+        "nothing touched: {:#?}",
+        fake.calls()
+    );
+}
+
+#[test]
+fn a_factory_app_without_its_key_names_the_command_that_sets_it() {
+    let d = Dirs::new();
+    let s = with_factory_app(&d, "v0.30.0", false);
+    let fake = fresh_release_machine();
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(
+        e.contains("sudo industry secrets set INDUSTRY_FACTORY_APP_KEY --factory acme-web"),
+        "{e}"
+    );
+    assert!(
+        fake.calls().is_empty(),
+        "nothing touched: {:#?}",
+        fake.calls()
+    );
+}
+
+#[test]
+fn a_factorys_app_key_in_the_shared_layer_is_refused() {
+    let d = Dirs::new();
+    d.layer(SHARED, "INDUSTRY_FACTORY_APP_KEY=x\n");
+    let e = tokens(&d.secrets, &d.repo, "acme-web").unwrap_err();
+    assert!(
+        e.contains("INDUSTRY_FACTORY_APP_KEY is a factory's own key"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_factory_app_whose_slug_is_not_its_keys_is_refused() {
+    let d = Dirs::new();
+    let mut s = with_factory_app(&d, "v0.30.0", true);
+    if let Some(g) = &mut s.factories.get_mut("acme-web").unwrap().app {
+        g.slug = "someone-else".to_owned();
+    }
+    let fake = fresh_machine();
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(
+        e.contains("the key in its secrets is of the app acme-web-app[bot]")
+            && e.contains("names someone-else[bot]"),
+        "{e}"
+    );
+    assert!(
+        fake.calls().is_empty(),
+        "nothing touched: {:#?}",
+        fake.calls()
     );
 }
