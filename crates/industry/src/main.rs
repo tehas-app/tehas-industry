@@ -1558,7 +1558,29 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
             return pass_through(backend.run(name, &args).await, &asked, record);
         }
         Gated::Disk { name, full } => {
-            return pass_through(backend.disk(name, *full).await, &asked, record);
+            use industry::backend::{DiskUnread, read_disk};
+            // 69 for a factory without the command, as the millwright's
+            // adapter says of a read the factory does not serve.
+            return match read_disk(&backend, name, *full).await {
+                Ok(lines) => {
+                    for l in &lines {
+                        println!("{l}");
+                    }
+                    record(&format!("{asked}: done"));
+                    ExitCode::SUCCESS
+                }
+                Err(DiskUnread::Lacks) => {
+                    record(&format!(
+                        "{asked}: refused: the factory lacks {:?}",
+                        factory_api::DISK
+                    ));
+                    ExitCode::from(69)
+                }
+                Err(DiskUnread::Failed(e)) => {
+                    record(&format!("{asked}: failed: {e}"));
+                    ExitCode::from(1)
+                }
+            };
         }
         Gated::Clean { name, dry_run } => {
             return pass_through(backend.clean(name, *dry_run).await, &asked, record);

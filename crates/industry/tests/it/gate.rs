@@ -338,9 +338,11 @@ fn the_disk_and_the_cleaner_run_as_the_factorys_user() {
     assert_eq!(i.clean_args("acme-web", false).last().unwrap(), "clean");
     let disk = i.disk_args("acme-web", false);
     assert_eq!(disk[..9], prefix);
-    assert_eq!(disk[9..11], ["bash", "-c"]);
-    assert_eq!(disk[12..], ["disk-probe", "/home/tehas", "brief"]);
-    assert_eq!(i.disk_args("acme-web", true).last().unwrap(), "full");
+    assert_eq!(disk[9..], ["/home/tehas/tehas/bin/tehas", "disk", "--json"]);
+    assert_eq!(
+        i.disk_args("acme-web", true)[9..],
+        ["/home/tehas/tehas/bin/tehas", "disk", "--full", "--json"]
+    );
 }
 
 // --- The command ---------------------------------------------------------------
