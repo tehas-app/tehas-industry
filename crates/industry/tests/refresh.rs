@@ -1,0 +1,360 @@
+//! The loop asks a factory for the refreshes `control::refresh` decides,
+//! after the limits, against a fake backend. No real timeout is waited:
+//! the slow case runs on tokio's paused clock.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use control::refresh::{Closing, Mergeable, Outcome, Pull};
+use industry::backend::{Backend, Incus, Output};
+use industry::reviews::Read;
+use industry::tick::{Memory, Saved, tick};
+use serde_json::{Value, json};
+
+const STATUS: &str = include_str!("../../factory-api/tests/fixtures/status.json");
+const T: i64 = 1_800_000_000;
+const HEAD: &str = "abc1234def";
+
+fn ok(text: String) -> Output {
+    Output {
+        status: Some(0),
+        stdout: text.into_bytes(),
+        stderr: String::new(),
+    }
+}
+
+fn exit(code: i32, stderr: &str) -> Output {
+    Output {
+        status: Some(code),
+        stdout: Vec::new(),
+        stderr: stderr.to_owned(),
+    }
+}
+
+fn api(features: &[&str]) -> String {
+    json!({"api": 1, "tehas": "v0.29.0", "repo": "acme/acme-web", "features": features}).to_string()
+}
+
+const V028: &[&str] = &["status", "limit", "refresh-conflicts"];
+const V029: &[&str] = &[
+    "status",
+    "limit",
+    "refresh-conflicts",
+    "refresh-pr",
+    "refresh-pr-starts",
+];
+
+/// One factory, `web`. Its refresh answers come from `answers` in turn,
+/// then exit 0; with `slow`, a refresh never answers.
+struct Fake {
+    api: String,
+    answers: Mutex<VecDeque<Output>>,
+    slow: bool,
+    calls: Mutex<Vec<String>>,
+}
+
+impl Fake {
+    fn new(features: &[&str]) -> Fake {
+        Fake {
+            api: api(features),
+            answers: Mutex::new(VecDeque::new()),
+            slow: false,
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn answer(&self, out: Output) {
+        self.answers.lock().unwrap().push_back(out);
+    }
+
+    /// The calls since the last take, in the order made.
+    fn take(&self) -> Vec<String> {
+        self.calls.lock().unwrap().drain(..).collect()
+    }
+
+    fn refreshes(&self) -> Vec<String> {
+        self.take()
+            .into_iter()
+            .filter(|c| c.starts_with("refresh"))
+            .collect()
+    }
+}
+
+impl Backend for Fake {
+    async fn run(&self, factory: &str, args: &[String]) -> io::Result<Output> {
+        assert_eq!(factory, "web");
+        self.calls.lock().unwrap().push(args.join(" "));
+        let mut status: Value = serde_json::from_str(STATUS).unwrap();
+        status["running"] = json!([]);
+        status["demand"]["waiting"] = json!(1);
+        Ok(match (args[0].as_str(), args.get(1).map(String::as_str)) {
+            ("api", _) => ok(self.api.clone()),
+            ("status", _) => ok(status.to_string()),
+            ("limit", Some("--json")) => ok(json!({"api": 1, "state": "none"}).to_string()),
+            ("limit", _) => ok("{}".to_owned()),
+            (other, _) => panic!("unexpected tehas {other}"),
+        })
+    }
+
+    async fn refresh(&self, factory: &str, pr: u64) -> io::Result<Output> {
+        assert_eq!(factory, "web");
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("refresh --pr {pr}"));
+        if self.slow {
+            tokio::time::sleep(Duration::from_secs(3_600)).await;
+        }
+        Ok(self
+            .answers
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| exit(0, "")))
+    }
+}
+
+/// The settings of one factory, `web`, with no `wip`.
+fn settings() -> settings::Settings {
+    let dir = testing::TestDir::new("refresh");
+    let put = |path: &str, text: &str| {
+        let p = dir.join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    put(
+        "industry.toml",
+        "[github]\napp_id = 1\n\n[backend]\nkind = \"incus\"\nuser = \"tehas\"\n\
+         platform = \"git@github.com:acme/tehas.git\"\n\n[pool.main]\nceiling = 2\n\n\
+         [size.small]\ncpus = 2\nmemory_gib = 4\nconcurrency = 1\n",
+    );
+    put(
+        "factories/web/factory.toml",
+        "tag = \"v0.29.0\"\npool = \"main\"\nsize = \"small\"\n",
+    );
+    put(
+        "factories/web/instance.env",
+        "TEHAS_REPO=acme/acme-web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"alice\"\n\
+         PI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=small-model\n",
+    );
+    put(
+        "factories/web/models.json",
+        r#"{"providers":{"local":{"baseUrl":"https://models.example/main/v1","apiKey":"$TEHAS_MODEL_KEY_MAIN"}}}"#,
+    );
+    settings::load(&dir).unwrap()
+}
+
+/// The bot's conflicting pull request `n`, closing issue `n`, at `head`.
+fn pull(n: u64, head: &str) -> Pull {
+    Pull {
+        number: n,
+        head_ref: format!("feature/issue-{n}-x"),
+        head_sha: head.to_owned(),
+        by_bot: true,
+        cross_repo: false,
+        mergeable: Mergeable::Conflicting,
+        labels: BTreeSet::new(),
+        closes: vec![Closing {
+            number: n,
+            labels: ["tehas:awaiting-merge".to_owned()].into(),
+        }],
+    }
+}
+
+/// One turn at `now`, with a read of `pulls` made at the same time.
+async fn turn(fake: &Fake, m: &mut Memory, now: i64, pulls: Vec<Pull>) -> Vec<String> {
+    let mut read = Read::new(now, Ok(0));
+    read.pulls = pulls;
+    m.reviews.insert("web".to_owned(), read);
+    tick(fake, &settings(), None, m, now).await
+}
+
+fn outcome(m: &Memory, pr: u64) -> Option<&Outcome> {
+    m.saved.refreshes.get("web")?.get(&pr).map(|r| &r.outcome)
+}
+
+#[tokio::test]
+async fn a_factory_before_v0_29_0_is_never_asked() {
+    let fake = Fake::new(V028);
+    let mut m = Memory::default();
+    turn(&fake, &mut m, T, vec![pull(1, HEAD)]).await;
+    assert!(fake.refreshes().is_empty());
+    assert!(m.refresh_by_industry().is_empty());
+    assert!(m.saved.refreshes.is_empty());
+}
+
+#[tokio::test]
+async fn each_head_is_asked_for_once_and_a_new_head_again() {
+    let fake = Fake::new(V029);
+    let mut m = Memory::default();
+    let log = turn(&fake, &mut m, T, vec![pull(1, HEAD)]).await;
+    assert_eq!(fake.refreshes(), ["refresh --pr 1"]);
+    assert!(
+        log.iter()
+            .any(|l| l == "web: asked for the refresh of #1 at abc1234"),
+        "{log:?}"
+    );
+    assert_eq!(m.refresh_by_industry(), BTreeSet::from(["web".to_owned()]));
+    assert_eq!(outcome(&m, 1), Some(&Outcome::Asked));
+
+    // The same head on the next read: nothing more.
+    turn(&fake, &mut m, T + 120, vec![pull(1, HEAD)]).await;
+    assert!(fake.refreshes().is_empty());
+
+    // A turn with no new read decides nothing.
+    tick(&fake, &settings(), None, &mut m, T + 150).await;
+    assert!(fake.refreshes().is_empty());
+
+    // A new head is asked for again.
+    turn(&fake, &mut m, T + 240, vec![pull(1, "fff0000")]).await;
+    assert_eq!(fake.refreshes(), ["refresh --pr 1"]);
+
+    // Closed: its record goes.
+    turn(&fake, &mut m, T + 360, vec![]).await;
+    assert!(m.saved.refreshes.is_empty());
+}
+
+#[tokio::test]
+async fn a_restart_does_not_ask_again() {
+    let fake = Fake::new(V029);
+    let mut m = Memory::default();
+    turn(&fake, &mut m, T, vec![pull(1, HEAD)]).await;
+    assert_eq!(fake.refreshes().len(), 1);
+
+    let text = serde_json::to_string(&m.saved).unwrap();
+    let saved: Saved = serde_json::from_str(&text).unwrap();
+    let mut m = Memory {
+        saved,
+        ..Memory::default()
+    };
+    turn(&fake, &mut m, T + 120, vec![pull(1, HEAD)]).await;
+    assert!(fake.refreshes().is_empty());
+}
+
+#[tokio::test]
+async fn exit_3_is_kept_as_declined() {
+    let fake = Fake::new(V029);
+    fake.answer(exit(
+        3,
+        "tehasbot refresh: pull request #1 is not refreshed: its issue is closed",
+    ));
+    let mut m = Memory::default();
+    let log = turn(&fake, &mut m, T, vec![pull(1, HEAD)]).await;
+    assert_eq!(
+        outcome(&m, 1),
+        Some(&Outcome::Declined {
+            why: "its issue is closed".to_owned()
+        })
+    );
+    assert!(
+        log.iter()
+            .any(|l| l == "web: refresh of #1 at abc1234 declined: its issue is closed"),
+        "{log:?}"
+    );
+    assert_eq!(fake.refreshes().len(), 1);
+    turn(&fake, &mut m, T + 120, vec![pull(1, HEAD)]).await;
+    assert!(fake.refreshes().is_empty());
+}
+
+#[tokio::test]
+async fn exit_78_stops_the_asks_of_that_turn() {
+    let fake = Fake::new(V029);
+    fake.answer(exit(78, "instance settings are missing"));
+    let mut m = Memory::default();
+    let log = turn(&fake, &mut m, T, vec![pull(1, HEAD), pull(2, HEAD)]).await;
+    assert_eq!(fake.refreshes(), ["refresh --pr 1"]);
+    assert!(m.saved.refreshes.is_empty());
+    let warned = |log: &[String]| {
+        log.iter()
+            .filter(|l| l.contains("tehasbot refresh exits 78"))
+            .count()
+    };
+    assert_eq!(warned(&log), 1, "{log:?}");
+
+    // Asked again on the next read, and the same warning is not said twice.
+    fake.answer(exit(78, "instance settings are missing"));
+    let log = turn(&fake, &mut m, T + 120, vec![pull(1, HEAD), pull(2, HEAD)]).await;
+    assert_eq!(fake.refreshes(), ["refresh --pr 1"]);
+    assert_eq!(warned(&log), 0, "{log:?}");
+
+    // Mended: both are asked for.
+    turn(&fake, &mut m, T + 240, vec![pull(1, HEAD), pull(2, HEAD)]).await;
+    assert_eq!(fake.refreshes(), ["refresh --pr 1", "refresh --pr 2"]);
+}
+
+#[tokio::test]
+async fn three_failed_asks_warn_and_stop_at_that_head() {
+    let fake = Fake::new(V029);
+    let mut m = Memory::default();
+    let mut warnings = Vec::new();
+    for n in 0..3 {
+        fake.answer(exit(1, "GitHub did not answer"));
+        let log = turn(&fake, &mut m, T + 120 * n, vec![pull(1, HEAD)]).await;
+        assert_eq!(fake.refreshes().len(), 1, "turn {n}");
+        warnings.extend(log.into_iter().filter(|l| l.contains("tries failed")));
+    }
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(matches!(outcome(&m, 1), Some(Outcome::GaveUp { .. })));
+    turn(&fake, &mut m, T + 480, vec![pull(1, HEAD)]).await;
+    assert!(fake.refreshes().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_runner_does_not_hold_the_limit_back() {
+    let mut fake = Fake::new(V029);
+    fake.slow = true;
+    let mut m = Memory::default();
+    let started = tokio::time::Instant::now();
+    let log = turn(&fake, &mut m, T, vec![pull(1, HEAD), pull(2, HEAD)]).await;
+    assert!(started.elapsed() <= industry::tick::REFRESH_WITHIN + Duration::from_secs(1));
+    let calls = fake.take();
+    let limit = calls.iter().position(|c| c.starts_with("limit set"));
+    let refresh = calls.iter().position(|c| c.starts_with("refresh"));
+    assert!(limit.unwrap() < refresh.unwrap(), "{calls:?}");
+    assert!(m.sent.contains_key("web"));
+    // The second ask is not sent once the bound has passed.
+    assert_eq!(calls.iter().filter(|c| c.starts_with("refresh")).count(), 1);
+    assert!(
+        matches!(outcome(&m, 1), Some(Outcome::Retry { times: 1, .. })),
+        "{log:?}"
+    );
+    assert_eq!(outcome(&m, 2), None);
+}
+
+#[test]
+fn incus_runs_tehasbot_refresh_as_the_factory_s_user() {
+    let i = Incus {
+        user: "tehas".to_owned(),
+    };
+    let args = i.refresh_pr_args("acme-web", 50).unwrap();
+    assert_eq!(
+        args,
+        [
+            "exec",
+            "acme-web",
+            "--cwd",
+            "/home/tehas",
+            "--",
+            "runuser",
+            "-u",
+            "tehas",
+            "--",
+            "env",
+            "HOME=/home/tehas",
+            "/home/tehas/tehas/bin/tehasbot",
+            "refresh",
+            "--pr",
+            "50",
+        ]
+    );
+    assert_eq!(i.refresh_pr_args("acme-web", 0), None);
+}
+
+#[test]
+fn an_old_saved_file_loads_with_no_refreshes() {
+    let saved: Saved = serde_json::from_str(r#"{"pools": {}, "running": {}}"#).unwrap();
+    assert_eq!(saved.refreshes, BTreeMap::new());
+    assert!(!serde_json::to_string(&saved).unwrap().contains("refreshes"));
+}

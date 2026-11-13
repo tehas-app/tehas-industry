@@ -15,11 +15,16 @@
 //! and [`waiting`] counts each of them that no longer runs as awaiting
 //! review until the next read: the wip never shows room a finished cycle's
 //! pull request still holds (AGENTS.md rule 2).
+//!
+//! The same read gives the refresh scheduler its pull requests
+//! (`control::refresh`, tehas-industry#821): a factory that schedules its
+//! refreshes through industry is read whether or not it sets a `wip`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
+use control::refresh::{Closing, Mergeable, Pull};
 use decision::Seconds;
 use github_client::Client;
 use queue::pull::{self, Mark};
@@ -51,6 +56,9 @@ pub struct Read {
     /// status before it, and each turn's after. One that no longer runs may
     /// have a pull request the count has not seen yet ([`waiting`]).
     pub ran: BTreeSet<u64>,
+    /// The open pull requests the read saw, for the refresh scheduler. None
+    /// when the count is none.
+    pub pulls: Vec<Pull>,
 }
 
 impl Read {
@@ -60,6 +68,7 @@ impl Read {
             at,
             count,
             ran: BTreeSet::new(),
+            pulls: Vec::new(),
         }
     }
 }
@@ -106,7 +115,7 @@ pub fn query(repo: &str) -> Result<Value, String> {
     pullRequests(states: OPEN, first: {PAGE_MAX}) {{
       totalCount
       nodes {{
-        number headRefName
+        number headRefName headRefOid mergeable isCrossRepository
         author {{ login }}
         labels(first: 30) {{ nodes {{ name }} }}
         closingIssuesReferences(first: 5) {{ nodes {{ number labels(first: 30) {{ nodes {{ name }} }} }} }}
@@ -197,18 +206,56 @@ pub fn count(data: &Value, login: &str) -> Result<u32, String> {
     Ok(n)
 }
 
+/// The open pull requests in GitHub's `data` for [`query`], each as the
+/// refresh scheduler reads it, with `login`'s marked the bot's. Read only
+/// where [`count`] read the same answer, so a list past one page is never
+/// half read here.
+pub fn pulls(data: &Value, login: &str) -> Vec<Pull> {
+    let set = |v: &Value| names(v).map(str::to_owned).collect::<BTreeSet<String>>();
+    nodes(&data["repository"]["pullRequests"])
+        .iter()
+        .filter_map(|p| {
+            Some(Pull {
+                number: p["number"].as_u64()?,
+                head_ref: p["headRefName"].as_str().unwrap_or_default().to_owned(),
+                head_sha: p["headRefOid"].as_str().unwrap_or_default().to_owned(),
+                by_bot: settings::same_login(
+                    p["author"]["login"].as_str().unwrap_or_default(),
+                    login,
+                ),
+                // Unsaid is read as a fork: industry asks only for a branch
+                // it knows is in the repository.
+                cross_repo: p["isCrossRepository"].as_bool().unwrap_or(true),
+                mergeable: Mergeable::from_github(p["mergeable"].as_str().unwrap_or_default()),
+                labels: set(p),
+                closes: nodes(&p["closingIssuesReferences"])
+                    .iter()
+                    .filter_map(|i| {
+                        Some(Closing {
+                            number: i["number"].as_u64()?,
+                            labels: set(i),
+                        })
+                    })
+                    .collect(),
+            })
+        })
+        .collect()
+}
+
 /// The factories whose pull requests are due a read at `now`: those that
-/// set a `wip`, not read within [`EVERY`]. A failed read waits the same
+/// set a `wip` or are in `refresh`, the factories whose refreshes industry
+/// schedules, not read within [`EVERY`]. A failed read waits the same
 /// [`EVERY`] before the next, so a lasting failure costs GitHub no more.
 pub fn due<'a>(
     settings: &'a Settings,
     reads: &BTreeMap<String, Read>,
+    refresh: &BTreeSet<String>,
     now: Seconds,
 ) -> Vec<&'a str> {
     settings
         .factories
         .values()
-        .filter(|f| f.wip.is_some())
+        .filter(|f| f.wip.is_some() || refresh.contains(&f.name))
         .filter(|f| {
             reads
                 .get(&f.name)
@@ -256,16 +303,18 @@ impl Reader {
     /// Read every factory that is due at `now` into `reads`, waiting at most
     /// [`WITHIN`] on GitHub. `running` holds each factory's issues seen
     /// running on the last turn, which a new read starts from
-    /// ([`Read::ran`]). The client, with what it keeps, outlives a failed
-    /// read; only a refused installation or token is forgotten.
+    /// ([`Read::ran`]); `refresh` the factories whose refreshes industry
+    /// schedules ([`due`]). The client, with what it keeps, outlives a
+    /// failed read; only a refused installation or token is forgotten.
     pub async fn read(
         &mut self,
         settings: &Settings,
         reads: &mut BTreeMap<String, Read>,
         running: &BTreeMap<String, BTreeSet<u64>>,
+        refresh: &BTreeSet<String>,
         now: Seconds,
     ) {
-        let names = due(settings, reads, now);
+        let names = due(settings, reads, refresh, now);
         if names.is_empty() {
             return;
         }
@@ -277,20 +326,30 @@ impl Reader {
                 names.iter().map(|_| Err(why.clone())).collect()
             }
         };
-        for (n, count) in names.into_iter().zip(answers) {
-            if let Err(e) = &count
+        for (n, answer) in names.into_iter().zip(answers) {
+            if let Err(e) = &answer
                 && refused(e)
             {
                 self.client.forget(&settings.factories[n].repo);
             }
+            let (count, pulls) = match answer {
+                Ok((count, pulls)) => (Ok(count), pulls),
+                Err(e) => (Err(e), Vec::new()),
+            };
             let mut read = Read::new(now, count);
+            read.pulls = pulls;
             read.ran = running.get(n).cloned().unwrap_or_default();
             reads.insert(n.to_owned(), read);
         }
     }
 
-    /// The count of each of `names`, in order, or why there is none.
-    async fn ask(&mut self, settings: &Settings, names: &[&str]) -> Vec<Result<u32, String>> {
+    /// The count and the open pull requests of each of `names`, in order,
+    /// or why there are none.
+    async fn ask(
+        &mut self,
+        settings: &Settings,
+        names: &[&str],
+    ) -> Vec<Result<(u32, Vec<Pull>), String>> {
         if self.login.is_none() {
             match self.client.login().await {
                 Ok(l) => self.login = Some(l),
@@ -310,24 +369,29 @@ impl Reader {
                 let data = client
                     .graphql(&repo, q, "read of pull requests awaiting review")
                     .await?;
-                count(&data, login)
+                Ok((count(&data, login)?, pulls(&data, login)))
             }
         }))
         .await
     }
 }
 
-/// Mark every factory with a `wip` unread at `now`, because no [`Reader`]
-/// could be made: `why` says what was missing. A factory already unread for
-/// the same reason keeps the time of that mark, so a [`Reader`] made later
-/// finds it due at once.
+/// Mark every factory with a `wip` or in `refresh` unread at `now`, because
+/// no [`Reader`] could be made: `why` says what was missing. A factory
+/// already unread for the same reason keeps the time of that mark, so a
+/// [`Reader`] made later finds it due at once.
 pub fn unreadable(
     settings: &Settings,
     reads: &mut BTreeMap<String, Read>,
+    refresh: &BTreeSet<String>,
     now: Seconds,
     why: &str,
 ) {
-    for f in settings.factories.values().filter(|f| f.wip.is_some()) {
+    for f in settings
+        .factories
+        .values()
+        .filter(|f| f.wip.is_some() || refresh.contains(&f.name))
+    {
         let same = reads
             .get(&f.name)
             .is_some_and(|r| r.count.as_ref().err().map(String::as_str) == Some(why));
