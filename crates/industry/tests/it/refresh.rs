@@ -13,7 +13,7 @@ use industry::reviews::Read;
 use industry::tick::{Memory, Saved, land_refreshes, send_refreshes, tick, wait_refreshes};
 use serde_json::{Value, json};
 
-const STATUS: &str = include_str!("../../factory-api/tests/fixtures/status.json");
+const STATUS: &str = include_str!("../../../factory-api/tests/fixtures/status.json");
 const T: i64 = 1_800_000_000;
 const HEAD: &str = "abc1234def";
 

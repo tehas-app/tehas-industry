@@ -6,7 +6,7 @@
 
 use factory_api::{OPTIONAL, REFRESH_PR, REFRESH_PR_STARTS, RefreshAsk, refresh_pr_args};
 
-const USAGE: &str = include_str!("fixtures/refresh-usage.txt");
+const USAGE: &str = include_str!("../fixtures/refresh-usage.txt");
 
 #[test]
 fn both_features_are_optional() {
