@@ -131,7 +131,7 @@ fn web(check: bool) -> Result<(), String> {
 /// point where this branch left `base`, committed or not.
 fn quick(base: &str) -> Result<(), String> {
     use std::process::Command;
-    use xtask::quick::{package_of, test_args, tests_for};
+    use xtask::quick::{BUILD, Tests, executables, package_name, package_of, tests_for};
     let root = root();
     let git = |args: &[&str]| -> Result<Vec<String>, String> {
         let out = Command::new("git")
@@ -160,41 +160,80 @@ fn quick(base: &str) -> Result<(), String> {
     let tests = tests_for(&changed, |dir| package_of(&root, dir));
 
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let mut steps: Vec<(String, Vec<String>)> = vec![
-        (
-            "format (cargo fmt --check)".into(),
-            ["fmt", "--all", "--check"].map(String::from).to_vec(),
-        ),
-        (
-            "lints (cargo clippy -D warnings)".into(),
-            [
-                "clippy",
-                "--workspace",
-                "--all-targets",
-                "--locked",
-                "--",
-                "-D",
-                "warnings",
-            ]
-            .map(String::from)
-            .to_vec(),
-        ),
-    ];
-    match test_args(&tests) {
-        Some(args) => steps.push((format!("tests ({})", args[3..].join(" ")), args)),
-        None => println!("skip  tests: only docs changed since {base}"),
-    }
     let mut failed = Vec::new();
-    for (name, args) in steps {
-        let ok = Command::new(&cargo)
-            .args(&args)
-            .current_dir(&root)
+    let mut step = |name: &str, command: &mut Command| -> Result<bool, String> {
+        let ok = command
             .status()
-            .map_err(|e| format!("{cargo}: {e}"))?
+            .map_err(|e| format!("{name}: {e}"))?
             .success();
         println!("{}  {name}", if ok { "ok  " } else { "FAIL" });
         if !ok {
-            failed.push(name);
+            failed.push(name.to_string());
+        }
+        Ok(ok)
+    };
+    let in_root = |args: &[&str]| {
+        let mut c = Command::new(&cargo);
+        c.args(args).current_dir(&root);
+        c
+    };
+    step(
+        "format (cargo fmt --check)",
+        &mut in_root(&["fmt", "--all", "--check"]),
+    )?;
+    step(
+        "lints (cargo clippy -D warnings)",
+        &mut in_root(&[
+            "clippy",
+            "--workspace",
+            "--all-targets",
+            "--locked",
+            "--",
+            "-D",
+            "warnings",
+        ]),
+    )?;
+    match &tests {
+        Tests::None => println!("skip  tests: only docs changed since {base}"),
+        Tests::All => {
+            step(
+                "tests (every test: a change outside one crate)",
+                &mut in_root(&["test", "--workspace", "--all-targets", "--locked"]),
+            )?;
+        }
+        Tests::Packages(names) => {
+            let out = in_root(&BUILD)
+                .stderr(std::process::Stdio::inherit())
+                .output()
+                .map_err(|e| format!("{cargo}: {e}"))?;
+            println!(
+                "{}  build of every test",
+                if out.status.success() { "ok  " } else { "FAIL" }
+            );
+            if !out.status.success() {
+                return Err("the tests do not build".into());
+            }
+            for exe in executables(&String::from_utf8_lossy(&out.stdout)) {
+                let Some(name) = std::fs::read_to_string(exe.package_dir.join("Cargo.toml"))
+                    .ok()
+                    .and_then(|t| package_name(&t))
+                else {
+                    continue;
+                };
+                if !names.contains(&name) {
+                    continue;
+                }
+                let file = exe.path.file_name().unwrap_or_default().to_string_lossy();
+                // As cargo test runs it: from the package's folder, which
+                // some tests read at run time.
+                step(
+                    &format!("tests of {name} ({file})"),
+                    Command::new(&exe.path)
+                        .current_dir(&exe.package_dir)
+                        .env("CARGO", &cargo)
+                        .env("CARGO_MANIFEST_DIR", &exe.package_dir),
+                )?;
+            }
         }
     }
     if failed.is_empty() {

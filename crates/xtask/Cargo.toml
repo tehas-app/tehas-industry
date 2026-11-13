@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 flate2.workspace = true
 minisign-verify.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 tar.workspace = true
 web-kit = { path = "../web-kit" }

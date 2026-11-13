@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use xtask::quick::{Tests, package_name, test_args, tests_for};
+use xtask::quick::{BUILD, Executable, Tests, executables, package_name, tests_for};
 
 fn package(dir: &str) -> Option<String> {
     match dir {
@@ -60,24 +60,26 @@ fn a_change_outside_one_crate_runs_every_test() {
 }
 
 #[test]
-fn the_arguments_name_each_package() {
-    assert_eq!(test_args(&Tests::None), None);
+fn the_test_executables_are_read_from_cargo_s_messages() {
+    let messages = r#"{"reason":"compiler-artifact","manifest_path":"/r/crates/settings/Cargo.toml","profile":{"test":true},"executable":"/t/deps/it-1"}
+{"reason":"compiler-artifact","manifest_path":"/r/crates/settings/Cargo.toml","profile":{"test":false},"executable":null}
+{"reason":"compiler-artifact","manifest_path":"/r/crates/xtask/Cargo.toml","profile":{"test":false},"executable":"/t/xtask"}
+{"reason":"build-finished","success":true}
+not json"#;
     assert_eq!(
-        test_args(&Tests::All).unwrap(),
-        ["test", "--locked", "--all-targets", "--workspace"]
+        executables(messages),
+        [Executable {
+            package_dir: "/r/crates/settings".into(),
+            path: "/t/deps/it-1".into(),
+        }]
     );
-    assert_eq!(
-        test_args(&packages(&["settings", "web-kit"])).unwrap(),
-        [
-            "test",
-            "--locked",
-            "--all-targets",
-            "-p",
-            "settings",
-            "-p",
-            "web-kit"
-        ]
-    );
+}
+
+#[test]
+fn the_build_is_the_gate_s_build_of_every_test() {
+    for arg in ["--workspace", "--all-targets", "--locked", "--no-run"] {
+        assert!(BUILD.contains(&arg), "{arg}");
+    }
 }
 
 #[test]

@@ -105,9 +105,11 @@ clippy with every warning an error, and every test. Only the owner changes
 the gate. A change that needs it changed says so and leaves it to them.
 
 While a change is being made, check it with `cargo xtask quick`: the format,
-clippy, and the tests of the crates changed since the branch left
-origin/main (every test when a change is outside one crate, none when it is
-only docs). Run the full gate once, before the pull request, not after every
+clippy, the gate's build of every test, and a run of only the tests of the
+crates changed since the branch left origin/main (every test when a change
+is outside one crate, none when it is only docs). Do not build a crate's
+tests alone with `cargo test -p` to save time: it resolves other features
+than the workspace build and compiles most of it again. Run the full gate once, before the pull request, not after every
 edit.
 
 A crate's integration tests are one binary, `tests/it/main.rs`, and each file

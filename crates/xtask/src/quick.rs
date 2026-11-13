@@ -1,11 +1,11 @@
 //! `cargo xtask quick`: the light check for while a change is made. The
-//! format and clippy over the workspace, then the tests of the crates the
-//! change touches. `scripts/verify.sh` stays the gate before a pull request:
-//! it runs every test, and so catches what a change breaks in another crate's
-//! tests.
+//! format and clippy over the workspace, a build of every test, then a run
+//! of only the tests of the crates the change touches. `scripts/verify.sh`
+//! stays the gate before a pull request: it runs every test, and so catches
+//! what a change breaks in another crate's tests.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Which tests the light check runs.
 #[derive(Debug, PartialEq, Eq)]
@@ -74,20 +74,39 @@ pub fn package_of(root: &Path, dir: &str) -> Option<String> {
     package_name(&text)
 }
 
-/// The cargo arguments that run those tests, or None for no test.
-pub fn test_args(tests: &Tests) -> Option<Vec<String>> {
-    let mut args: Vec<String> = ["test", "--locked", "--all-targets"]
-        .map(String::from)
-        .to_vec();
-    match tests {
-        Tests::None => return None,
-        Tests::All => args.push("--workspace".into()),
-        Tests::Packages(names) => {
-            for name in names {
-                args.push("-p".into());
-                args.push(name.clone());
-            }
-        }
-    }
-    Some(args)
+/// The build of every test, as the gate builds them: the same packages give
+/// the same features, so it reuses the gate's build and the gate reuses it.
+/// A build of a few packages alone would resolve tokio without industry's
+/// test-util and compile everything above tokio a second time.
+pub const BUILD: [&str; 6] = [
+    "test",
+    "--workspace",
+    "--all-targets",
+    "--locked",
+    "--no-run",
+    "--message-format=json-render-diagnostics",
+];
+
+/// A test executable cargo built, and the folder of the package it tests.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Executable {
+    pub package_dir: PathBuf,
+    pub path: PathBuf,
+}
+
+/// The test executables in cargo's JSON messages, one message per line.
+pub fn executables(messages: &str) -> Vec<Executable> {
+    messages
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|m| m["reason"] == "compiler-artifact" && m["profile"]["test"] == true)
+        .filter_map(|m| {
+            let path = m["executable"].as_str()?;
+            let manifest = Path::new(m["manifest_path"].as_str()?);
+            Some(Executable {
+                package_dir: manifest.parent()?.to_path_buf(),
+                path: PathBuf::from(path),
+            })
+        })
+        .collect()
 }
