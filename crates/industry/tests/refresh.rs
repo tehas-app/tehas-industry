@@ -41,6 +41,7 @@ const V028: &[&str] = &["status", "limit", "refresh-conflicts"];
 const V029: &[&str] = &[
     "status",
     "limit",
+    "start-order",
     "refresh-conflicts",
     "refresh-pr",
     "refresh-pr-starts",
