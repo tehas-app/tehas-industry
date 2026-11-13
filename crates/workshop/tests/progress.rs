@@ -897,6 +897,7 @@ fn the_place_is_the_start_order_of_what_can_start() {
         .into_iter()
         .collect(),
         releases: Default::default(),
+        working: Default::default(),
     };
     let order = Order {
         priority: vec![Pin::Issue(4)],
