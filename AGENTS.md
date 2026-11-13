@@ -72,8 +72,8 @@ tehas-app/tehas-e2e runs released parts of the tehas system together. Its
 pull request to it is the gate for adopting a new version. It is private:
 never name it or quote its runs in a public repository.
 
-- It builds this repository's `factory-api` crate at the commit the
-  manifest names and drives a factory made from a signed tehas release with
+- It builds this repository's `factory-api` crate at a release tag
+  and drives a factory made from a signed tehas release with
   it (`tests/allowance.rs`). A change to the public items of `factory-api`,
   or to the `tehas` arguments it builds, can break that run: say so in the
   pull request, and update tehas-e2e in a pull request of its own. A public

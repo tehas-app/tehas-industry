@@ -1458,7 +1458,8 @@ applied is removed, so turning the wizard on again starts it. A container
 that is stopped or gone is left as it is.
 
 A host that ran `wizard create` before v0.20.0 set a `ticket` panel on each
-factory. Every `wizard create` from v0.20.0 on cleared it. If one is left,
+factory. Every `wizard create` from v0.20.0 until #813 cleared it; nothing in
+industry clears it now. If one is left,
 clear it as the factory's user with `tehas panel clear ticket`.
 
 The wizard never holds the App's key. It reads repositories with
