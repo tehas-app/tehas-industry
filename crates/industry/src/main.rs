@@ -2086,7 +2086,7 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
                 .page()
             })
         });
-        for line in industry::alerts::write_all(&backend, &mut memory, &live_alerts, t).await {
+        for line in industry::alerts::write_all(&backend, &mut memory, &live_alerts).await {
             log(&line);
         }
         if let Err(e) = industry::save(state, &memory.saved) {

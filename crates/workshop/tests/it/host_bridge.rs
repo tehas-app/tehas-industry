@@ -283,7 +283,7 @@ fn the_answer_has_the_samples_fields_and_passes_every_rule() {
         (false, Some(page), None),
         (false, None, Some(releases)),
     ] {
-        let v = bridge_answer(tickets, false, wizard, rel, None, now);
+        let v = bridge_answer(tickets, false, wizard, rel, now);
         // Every field is one the contract names, as the full sample has it.
         for k in v.as_object().unwrap().keys() {
             assert!(full.get(k).is_some(), "{k} is not the contract's");
@@ -316,8 +316,7 @@ fn the_answer_has_the_samples_fields_and_passes_every_rule() {
         );
     }
     assert_eq!(TICKET_LINK, "/host/ticket/{n}");
-    let with: Bridge =
-        serde_json::from_value(bridge_answer(true, false, None, None, None, now)).unwrap();
+    let with: Bridge = serde_json::from_value(bridge_answer(true, false, None, None, now)).unwrap();
     assert_eq!(with.ticket_link.as_deref(), Some(TICKET_LINK));
 }
 
@@ -487,53 +486,32 @@ async fn the_bridge_names_the_wizard_in_the_menu_where_it_is_on() {
     }
 }
 
-// --- token use (tehas-app/tehas#1797) ---------------------------------------
+// --- no token use (#829) ----------------------------------------------------
 
-/// A gate's answer with rows of this factory and another on today's UTC date.
+/// A gate's answer with rows of this factory on today's UTC date.
 fn usage_today() -> Value {
     let now = chrono::DateTime::from_timestamp(seconds(), 0).unwrap();
     let today = now.format("%Y-%m-%d").to_string();
-    let row = |factory: &str, model: &str, unknown: u64, input: u64| {
-        serde_json::json!({"at": today, "factory": factory, "pool": "main",
-            "model": model, "requests": 5, "unknown": unknown, "input": input,
-            "output": 50, "cached": 100})
-    };
     serde_json::json!({
         "at": now.to_rfc3339(), "behind_bytes": 0, "in_flight": [],
         "last_5m": [], "hours": [], "unreadable": 0, "first_error": null,
-        "days": [row(FACTORY, "small", 1, 400), row("acme-api", "secret", 0, 9000)]
+        "days": [{"at": today, "factory": FACTORY, "pool": "main",
+            "model": "small", "requests": 5, "unknown": 1, "input": 400,
+            "output": 50, "cached": 100}]
     })
 }
 
+/// Token spend is shown in the workshop only: the bridge never carries
+/// `tokens`, even with a usage read and no sign-in, for any factory version.
 #[tokio::test]
-async fn the_bridge_carries_the_factorys_tokens_where_its_token_page_is_open() {
+async fn the_bridge_carries_no_tokens() {
     let host = format!("{FACTORY}.example.org");
-    let (_d, addr) = server_full(None, false, Some(usage_today())).await;
-    let (status, _, body) = get(addr, &host, "/host/bridge.json").await;
-    assert_eq!(status, 200, "{body}");
-    let b: Bridge = serde_json::from_str(&body).unwrap();
-    assert_eq!(breaches(&b, seconds()), Vec::<&str>::new(), "{body}");
-    let v: Value = serde_json::from_str(&body).unwrap();
-    let t = &v["tokens"];
-    assert_eq!(t["days"].as_array().unwrap().len(), 1, "{body}");
-    assert_eq!(t["days"][0]["input"], 400, "{body}");
-    assert_eq!(t["models"][0]["model"], "small", "{body}");
-    assert_eq!(t["unknown"], 1, "{body}");
-    // Another factory's rows never show on this one's site.
-    assert!(!body.contains("secret") && !body.contains("9000"), "{body}");
-}
-
-#[tokio::test]
-async fn the_bridge_leaves_tokens_out_without_a_session_or_a_read() {
-    let host = format!("{FACTORY}.example.org");
-    // A sign-in is set up and the visitor has no session: the token page
-    // would ask them to sign in, so the bridge says nothing of tokens.
-    let (_d, addr) = server_full(None, true, Some(usage_today())).await;
-    let (_, _, body) = get(addr, &host, "/host/bridge.json").await;
-    assert!(!body.contains("tokens"), "{body}");
-    // No usage read yet: no field, never zeros.
-    let (_d, addr) = server_full(None, false, None).await;
-    let (status, _, body) = get(addr, &host, "/host/bridge.json").await;
-    assert_eq!(status, 200, "{body}");
-    assert!(!body.contains("tokens"), "{body}");
+    for signin in [false, true] {
+        let (_d, addr) = server_full(None, signin, Some(usage_today())).await;
+        let (status, _, body) = get(addr, &host, "/host/bridge.json").await;
+        assert_eq!(status, 200, "{body}");
+        let b: Bridge = serde_json::from_str(&body).unwrap();
+        assert_eq!(breaches(&b, seconds()), Vec::<&str>::new(), "{body}");
+        assert!(!body.contains("tokens"), "{signin}: {body}");
+    }
 }
