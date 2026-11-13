@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 
 use crate::tickets::{LabelEvent, Read};
 
-use queue::ticket::label::{self, BLOCKED, EPIC, PLANNING, READY, RUNNING};
+use queue::ticket::label::{self, BLOCKED, EPIC, PLANNING, READY, REFRESHING, RUNNING};
 
 const AGENT: &str = "tehas-industry-workshop";
 /// The dispatcher reads the newest marker among an issue's last 100
@@ -380,11 +380,38 @@ pub fn view(
         .filter(|(_, i)| cycle_works(i))
         .map(|(&n, _)| n)
         .collect();
+    let refreshing = by_number
+        .iter()
+        .filter_map(|(&n, i)| {
+            let pr = nodes(&i["closedByPullRequestsReferences"])
+                .find(|p| labels_of(p).contains(REFRESHING))?;
+            Some((n, pr["number"].as_u64()?))
+        })
+        .collect();
     View {
         epics,
         loose,
         releases,
         working,
+        refreshing,
+    }
+}
+
+/// Puts on `view` each issue whose open pull request is among `asked`, the
+/// pull requests industry asked a refresh of and the factory took
+/// (`wire::refreshes::Ask::pending`), so the overlap hold counts it as
+/// running (#824).
+pub fn refreshes_asked(view: &mut View, issues: &[Value], asked: &BTreeSet<u64>) {
+    for i in issues {
+        let Some(n) = i["number"].as_u64() else {
+            continue;
+        };
+        if let Some(pr) = nodes(&i["closedByPullRequestsReferences"])
+            .filter_map(|p| p["number"].as_u64())
+            .find(|pr| asked.contains(pr))
+        {
+            view.refreshing.entry(n).or_insert(pr);
+        }
     }
 }
 
@@ -1564,6 +1591,10 @@ pub struct Rules<'a> {
     pub managed: Option<&'a str>,
     /// The factory's start order, which gets the whole ranking.
     pub orders: &'a dyn Orders,
+    /// The pull requests whose refresh industry asked for and the factory
+    /// took, from `industry status --json`: an issue whose paths meet one is
+    /// held out of the start order until the refresh is done (#824).
+    pub refreshes: &'a BTreeSet<u64>,
 }
 
 /// The epics among `issues`, as the milestones read them.
@@ -1600,6 +1631,13 @@ fn running(status: &Value, repo: &str) -> Result<u32, String> {
 
 /// Why an issue is held for an overlap, in a clause for the chat.
 pub fn overlap_says(o: &Overlap) -> String {
+    if let Some(pr) = o.refresh {
+        return format!(
+            "it changes {} too, and a refresh of #{pr}, the pull request of #{}, is asked or running",
+            o.shared.join(", "),
+            o.with
+        );
+    }
     let what = if o.busy {
         "is in progress"
     } else {
@@ -1686,7 +1724,8 @@ pub async fn sync(
         .map_err(|e| format!("the factory's status could not be read: {e}"))?;
     let running = running(&status, repo)?;
     let issues = gh.issues(repo).await?;
-    let view = view(&issues, repo, rules.reserved, rules.markers);
+    let mut view = view(&issues, repo, rules.reserved, rules.markers);
+    refreshes_asked(&mut view, &issues, rules.refreshes);
     // The label is for people: `view` already reads these issues as epics.
     // A write that fails is retried on the next sync and keeps nothing else
     // from being put in step.

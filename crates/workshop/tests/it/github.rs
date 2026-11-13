@@ -213,6 +213,46 @@ fn a_cycle_on_an_issue_in_review_is_work_going_on() {
     let v = view(&issues, &none(), &markers());
     assert_eq!(v.working, set(&[4, 5]));
     assert_eq!(v.state(4), Some(&State::Reserved));
+    assert_eq!(v.refreshing, [(4, 104)].into());
+}
+
+/// #824: a refresh industry asked for holds an issue out of the start order
+/// before any label shows it, and the hold says it is the refresh.
+#[test]
+fn an_asked_refresh_holds_an_issue_whose_paths_meet_it() {
+    let head = |n: u64| format!("feature/issue-{n}-a-word");
+    let mut review = in_review(4, &["tehas:awaiting-merge"], &head(4), &[]);
+    review["body"] = json!("Change `src/q.rs`.");
+    let ready = |n: u64, body: &str| json!({"number": n, "labels": {"nodes": [{"name": "tehas:ready"}]}, "comments": {"nodes": []}, "body": body});
+    let issues = [
+        review,
+        ready(5, "Fix `src/`."),
+        ready(6, "Fix `docs/x.md`."),
+    ];
+    let order = Order {
+        priority: vec![],
+        epics: vec![],
+        loose: vec![4, 5, 6],
+    };
+    let paths = github::issue_paths(&issues);
+    let rank = |asked: &[u64]| {
+        let mut v = view(&issues, &none(), &markers());
+        github::refreshes_asked(&mut v, &issues, &asked.iter().copied().collect());
+        queue::rank(&order, &v, 2, &paths)
+    };
+    // Nothing asked: both start.
+    assert_eq!(rank(&[]).ranked, vec![5, 6]);
+    // #104 asked: #5 meets it and waits, #6 does not.
+    let got = rank(&[104]);
+    assert_eq!(got.ranked, vec![6]);
+    let held = &got.held[&5];
+    assert_eq!((held.with, held.refresh), (4, Some(104)));
+    assert_eq!(
+        github::overlap_says(held),
+        "it changes src/q.rs too, and a refresh of #104, the pull request of #4, is asked or running"
+    );
+    // Another pull request's ask holds nothing here.
+    assert_eq!(rank(&[999]).ranked, vec![5, 6]);
 }
 
 #[test]
@@ -1581,6 +1621,7 @@ async fn unreadable_status_sends_no_order() {
             markers: &markers(),
             managed: None,
             orders: &orders,
+            refreshes: &BTreeSet::new(),
         },
     )
     .await;
@@ -1611,6 +1652,7 @@ async fn status_of_another_repo_sends_no_order() {
             markers: &markers(),
             managed: None,
             orders: &orders,
+            refreshes: &BTreeSet::new(),
         },
     )
     .await
@@ -1654,6 +1696,7 @@ async fn sync_reads_the_links_and_starts_no_linked_issue() {
             markers: &markers(),
             managed: None,
             orders: &orders,
+            refreshes: &BTreeSet::new(),
         },
     )
     .await
@@ -1957,6 +2000,7 @@ async fn sync_with(status: Value) -> (Result<github::SyncReport, String>, Vec<(S
             markers: &markers(),
             managed: None,
             orders: &orders,
+            refreshes: &BTreeSet::new(),
         },
     )
     .await;
@@ -2039,6 +2083,7 @@ async fn sync_holds_an_issue_whose_paths_meet_running_work() {
             markers: &markers(),
             managed: None,
             orders: &orders,
+            refreshes: &BTreeSet::new(),
         },
     )
     .await
@@ -2201,6 +2246,7 @@ async fn sync_labels_a_marked_epic_and_starts_its_parts() {
             markers: &markers(),
             managed: None,
             orders: &orders,
+            refreshes: &BTreeSet::new(),
         },
     )
     .await
@@ -2327,6 +2373,7 @@ async fn order_sync(
             markers: &markers(),
             managed,
             orders,
+            refreshes: &BTreeSet::new(),
         },
     )
     .await;
@@ -2401,6 +2448,7 @@ async fn with_nothing_ranked_the_order_is_empty_and_never_cleared() {
         markers: &markers(),
         managed: None,
         orders: &orders,
+        refreshes: &BTreeSet::new(),
     };
     let report = github::sync(&gh(&gh_fake), &mcp, REPO, &order, &rules)
         .await
