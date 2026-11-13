@@ -10,17 +10,10 @@
 //! as the factory's [`Watch`]. An alert ends on its own when its condition
 //! clears; [`changes`] says which alerts started and ended between two turns,
 //! for the loop's journal. [`write_all`] sends each answering factory its
-//! alerts: as host messages (`tehas host-message`, tehas v0.29.0) to a
-//! factory that lists `host-message` and `host-message-health`, which shows
-//! them in its health, status, MCP and dashboard with the workshop down.
-//! An older factory is written them as `state/industry/alerts.json`, an
-//! empty list when there are none, so it can tell "no alerts" from "no
-//! industry". That file goes when `factory_api::LOWEST` reaches v0.29.0
-//! (#812).
+//! alerts as host messages (`tehas host-message`), which it shows in its
+//! health, status, MCP and dashboard with the workshop down.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::Future;
-use std::io;
 
 use chrono::{DateTime, SecondsFormat};
 use decision::Seconds;
@@ -33,7 +26,7 @@ use queue::ticket::label::PAUSE;
 use serde::{Deserialize, Serialize};
 pub use wire::alerts::{Alert, Kind};
 
-use crate::backend::{Backend, Output};
+use crate::backend::Backend;
 use crate::tick::Memory;
 
 /// A ticket that starts this many times within [`RESTART_WINDOW`] holds the
@@ -41,9 +34,6 @@ use crate::tick::Memory;
 pub const RESTARTS: usize = 3;
 /// The window [`RESTARTS`] are counted in: six hours.
 pub const RESTART_WINDOW: Seconds = 6 * 3600;
-/// Where the alerts are written, under the factory's tehas home, for a
-/// factory older than host messages.
-pub const FILE: &str = "state/industry/alerts.json";
 /// What every host message industry sets begins its id with. Industry
 /// clears only these, so a message an operator set stays.
 pub const MESSAGE_PREFIX: &str = "industry-";
@@ -354,7 +344,7 @@ pub fn changes(prev: &[Alert], next: &[Alert]) -> Vec<Change> {
     out
 }
 
-/// A moment as the file says it: RFC 3339 in UTC, to the second, the way
+/// A moment as the journal says it: RFC 3339 in UTC, to the second, the way
 /// tehas stamps its own `status --json`.
 pub fn stamp(at: Seconds) -> String {
     DateTime::from_timestamp(at, 0)
@@ -362,59 +352,13 @@ pub fn stamp(at: Seconds) -> String {
         .unwrap_or_default()
 }
 
-/// One alert as the file holds it.
-#[derive(Serialize)]
-struct FileAlert<'a> {
-    kind: &'static str,
-    since: String,
-    text: &'a str,
-    link: &'a str,
-}
-
-#[derive(Serialize)]
-struct FileBody<'a> {
-    time: String,
-    alerts: Vec<FileAlert<'a>>,
-}
-
-/// `state/industry/alerts.json` for `alerts` at `now`:
-/// `{ "time", "alerts": [{ "kind", "since", "text", "link" }] }`, with an
-/// empty list when there are none.
-pub fn file(alerts: &[Alert], now: Seconds) -> Vec<u8> {
-    let body = FileBody {
-        time: stamp(now),
-        alerts: alerts
-            .iter()
-            .map(|a| FileAlert {
-                kind: a.kind.word(),
-                since: stamp(a.since),
-                text: &a.text,
-                link: &a.link,
-            })
-            .collect(),
-    };
-    let mut out = serde_json::to_vec_pretty(&body).expect("the alerts are JSON");
-    out.push(b'\n');
-    out
-}
-
-/// How the alerts reach a factory: `bytes` written as its
-/// `state/industry/alerts.json`, as its user, whole or not at all.
-pub trait Writer {
-    fn write_alerts(
-        &self,
-        factory: &str,
-        bytes: Vec<u8>,
-    ) -> impl Future<Output = io::Result<Output>> + Send;
-}
-
 /// The host message an alert is sent as. Its id is
 /// [`MESSAGE_PREFIX`], the kind and a hash of what makes it the same alert
 /// from turn to turn ([`Alert::key`]; for a liveness alert, its part, since
 /// every one links the factory's page), so a text that changes sets the same
-/// message again. Level `warn`, which makes the factory's health `warn` as
-/// the alerts file did. The text is cut to what tehas takes, and a link
-/// tehas would refuse is left out.
+/// message again. Level `warn`, which makes the factory's health `warn`.
+/// The text is cut to what tehas takes, and a link tehas would refuse is
+/// left out.
 pub fn message(a: &Alert) -> HostMessageSet {
     let same = match a.kind {
         Kind::Liveness => a.text.split(" is failing").next().unwrap_or(&a.text),
@@ -519,19 +463,17 @@ async fn send_messages<B: Backend>(backend: &B, factory: &str, alerts: &[Alert])
     (!problems.is_empty()).then(|| problems.join("; "))
 }
 
-/// Send every factory that answered this turn its alerts: its own, then
-/// those of `liveness`, by factory. A factory in `memory.host_messages` gets
-/// them as host messages; any other is written the alerts file, an empty
-/// list when there are none. Returns the lines to log: a factory whose
-/// alerts cannot be sent is said once, and again when they can.
-pub async fn write_all<W: Writer + Backend + Sync>(
-    writer: &W,
+/// Send every factory that answered this turn its alerts as host messages:
+/// its own, then those of `liveness`, by factory. Returns the lines to log:
+/// a factory whose alerts cannot be sent is said once, and again when they
+/// can.
+pub async fn write_all<B: Backend + Sync>(
+    backend: &B,
     memory: &mut Memory,
     liveness: &BTreeMap<String, Vec<Alert>>,
-    now: Seconds,
 ) -> Vec<String> {
     let mut log = Vec::new();
-    let due: Vec<(String, Vec<Alert>, bool)> = memory
+    let due: Vec<(String, Vec<Alert>)> = memory
         .answered
         .iter()
         .map(|name| {
@@ -542,25 +484,17 @@ pub async fn write_all<W: Writer + Backend + Sync>(
                 .map(|w| w.alerts.clone())
                 .unwrap_or_default();
             alerts.extend(liveness.get(name).into_iter().flatten().cloned());
-            (name.clone(), alerts, memory.host_messages.contains(name))
+            (name.clone(), alerts)
         })
         .collect();
-    let results = join_all(due.into_iter().map(|(name, alerts, messages)| async move {
-        let problem = if messages {
-            send_messages(writer, &name, &alerts)
-                .await
-                .map(|p| format!("host messages not sent: {p}"))
-        } else {
-            match writer.write_alerts(&name, file(&alerts, now)).await {
-                Ok(out) if out.ok() => None,
-                Ok(out) => Some(format!("{FILE} not written: {}", out.failure())),
-                Err(e) => Some(format!("{FILE} not written: {e}")),
-            }
-        };
-        (problem, name, messages)
+    let results = join_all(due.into_iter().map(|(name, alerts)| async move {
+        let problem = send_messages(backend, &name, &alerts)
+            .await
+            .map(|p| format!("host messages not sent: {p}"));
+        (problem, name)
     }))
     .await;
-    for (problem, name, messages) in results {
+    for (problem, name) in results {
         match problem {
             Some(p) => {
                 if memory.unwritten.get(&name) != Some(&p) {
@@ -570,12 +504,7 @@ pub async fn write_all<W: Writer + Backend + Sync>(
             }
             None => {
                 if memory.unwritten.remove(&name).is_some() {
-                    let what = if messages {
-                        "host messages sent".to_owned()
-                    } else {
-                        format!("{FILE} written")
-                    };
-                    log.push(format!("{name}: {what} again"));
+                    log.push(format!("{name}: host messages sent again"));
                 }
             }
         }

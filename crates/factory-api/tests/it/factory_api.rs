@@ -504,7 +504,9 @@ fn the_limit_and_drain_features() {
             "all-hands",
             "limit",
             "drain",
-            "start-order"
+            "start-order",
+            "host-message",
+            "host-message-health"
         ])
     }))
     .unwrap();
@@ -637,7 +639,14 @@ fn api_2_panels_is_refused() {
 #[test]
 fn the_panels_feature() {
     let api = Api::parse(&changed(API_JSON, |v| {
-        v["features"] = json!(["status", "limit", "panels", "start-order"])
+        v["features"] = json!([
+            "status",
+            "limit",
+            "panels",
+            "start-order",
+            "host-message",
+            "host-message-health"
+        ])
     }))
     .unwrap();
     assert!(api.has("panels"));
