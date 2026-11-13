@@ -273,11 +273,16 @@ minutes and the factory took the ask (`refreshes` in `industry status
 --json`). The factory's `--only` never holds a refresh, so these are the
 places a refresh holds overlapping work: this hold keeps an issue out of
 the order, and the loop asks no refresh for a pull request whose paths meet
-an issue that runs or that the order lets start (#824). The workshop's log
-says once why each issue is held. An issue's paths
+an issue that runs or that the order lets start (#824). The queue's page
+says beside "Next up" why each issue is held, and the workshop's log says it
+once. An issue's paths
 are its body's `[paths: ...]` list items, or its backticked paths when it
 has no list (`queue::paths`, the reading `industry-millwright overlap`
-uses too). A body that names no paths is never held. With `--only` a held
+uses too). An issue whose pull request a refresh is asked for or runs on
+also has that pull request's changed files as paths, as the loop's hold
+reads them; when they cannot all be read (more than 100, or the read
+failed) it counts every path an issue names. A body that names no paths is
+never held. With `--only` a held
 issue waits on the factory.
 
 **One signal** (#822, #1001). The start order sent with `tehas order set`

@@ -312,7 +312,7 @@ pub async fn queue_pass(
         refreshes: &refreshes,
     };
     let r = github::sync(gh, &f.mcp, &f.repo, &order, &rules).await?;
-    for why in &r.unlabelled {
+    for why in r.unlabelled.iter().chain(&r.files_unread) {
         eprintln!("industry-workshop: {}: {why}", f.name);
     }
     if let Some(login) = managed {
@@ -323,6 +323,13 @@ pub async fn queue_pass(
     }
     let kept = r.view.clone();
     app.open_read(&f.name, r.open);
+    app.held_read(
+        &f.name,
+        r.held
+            .iter()
+            .map(|(&n, o)| (n, github::overlap_says(o)))
+            .collect(),
+    );
     app.synced(&f.name, r.view, r.next).await?;
     app.line_read(&f.name, r.created, r.running);
     Ok((kept, r.held))
