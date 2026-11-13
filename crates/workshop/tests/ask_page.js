@@ -1,5 +1,5 @@
 // The reading of what a report says waits, checked here as it is checked in
-// Rust (tests/ask_report.rs). The page and the library read the same shape,
+// Rust (tests/it/ask_report.rs). The page and the library read the same shape,
 // so a line that is a row on one side is a row on the other, and a line that
 // is not is refused by both. Run with: node crates/workshop/tests/ask_page.js
 "use strict";

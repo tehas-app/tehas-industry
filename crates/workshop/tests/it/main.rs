@@ -1,0 +1,50 @@
+//! workshop's integration tests, one binary: each file here is a module.
+//! A test file of its own would link a program of its own, with every
+//! dependency in it again.
+
+mod achievements;
+mod achievements_kept;
+mod achievements_panel;
+mod activity;
+mod alerts;
+mod ask;
+mod ask_readers;
+mod ask_report;
+mod attach;
+mod auth;
+mod browser;
+mod config;
+mod feed;
+mod fields;
+mod github;
+mod host_bridge;
+mod issues_kept;
+mod kit;
+mod liveness;
+mod markdown;
+mod milestones;
+mod news;
+mod pacer;
+mod pages;
+mod presence;
+mod progress;
+mod record;
+mod relay;
+mod rpc;
+mod scratch;
+mod scrub;
+mod serve;
+mod session;
+mod session_bounds;
+mod shell;
+mod shift;
+mod store;
+mod terminal;
+mod ticket_page;
+mod ticket_parts;
+mod tickets;
+mod usage;
+mod waits;
+mod watch;
+mod web;
+mod wizard_api;

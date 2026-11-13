@@ -1,4 +1,4 @@
-# Names this repository retired. crates/xtask/tests/retired.rs fails when one
+# Names this repository retired. crates/xtask/tests/it/retired.rs fails when one
 # comes back in crates/*/src, crates/*/assets, a crate's Cargo.toml, build.rs
 # or askama.toml, the root Cargo.toml or README.md, example/, scripts/,
 # .github/workflows/, skills/ or deploy/.

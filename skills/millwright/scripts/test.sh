@@ -2,9 +2,9 @@
 # Tests the parts of the millwright scripts that need no factory: settings
 # loading, reserved issues, traits and the memory, with gh and ssh stubbed.
 # The factory verbs themselves are industry-millwright's, with Rust tests
-# (crates/millwright/tests/factory.rs), and so are all of the memory's verbs,
-# run through the mw-mem shim (crates/millwright/tests/mem.rs), the industry
-# sweep (tests/industry.rs) and pseudonym (tests/pseudonym.rs): the binary
+# (crates/millwright/tests/it/factory.rs), and so are all of the memory's verbs,
+# run through the mw-mem shim (crates/millwright/tests/it/mem.rs), the industry
+# sweep (tests/it/industry.rs) and pseudonym (tests/it/pseudonym.rs): the binary
 # is built here first, and the
 # cases that run them run it. Uses a scratch home; touches nothing else but
 # the build.
@@ -382,7 +382,7 @@ check "the security row keeps its flag" 1 "$(sqlite3 "$MW_MEMORY" "select securi
 
 # A stub gh that logs its arguments and answers lists from $GH_OPEN and
 # GraphQL from $GH_GRAPHQL, for the adapter's cases below. file-issue's cases
-# are Rust tests now: crates/millwright/tests/file_issue.rs.
+# are Rust tests now: crates/millwright/tests/it/file_issue.rs.
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/gh" <<'SH'
 #!/usr/bin/env bash
@@ -414,7 +414,7 @@ check "that error is one line" 1 \
 
 # Reserved issues. scripts/reserved loads the settings and hands the verb to
 # industry-millwright reserved, whose cases are Rust tests
-# (crates/millwright/tests/reserved.rs). This stub logs what it is handed and
+# (crates/millwright/tests/it/reserved.rs). This stub logs what it is handed and
 # runs the memory's verbs.
 cat >"$tmp/bin/industry-millwright" <<'SH'
 #!/usr/bin/env bash
@@ -583,7 +583,7 @@ check "an older memory gains reviewed_at and keeps its rows" "1 $rows" \
   "$(sqlite3 -separator ' ' "$tmp/prior.db" "select (select count(*) from pragma_table_info('lessons') where name = 'reviewed_at'), (select count(*) from lessons)")"
 
 # The industry sweep is industry-millwright's, with Rust tests
-# (crates/millwright/tests/industry.rs). An ask older than MW_STALE_HOURS
+# (crates/millwright/tests/it/industry.rs). An ask older than MW_STALE_HOURS
 # is what `ask stale` lists, and the sweep reads it from there.
 aid=$(MW_FACTORY=f1 "$here/mw-mem" ask add 14 "split it?")
 sqlite3 "$MW_MEMORY" "update asks set at = '2026-01-01T00:00:00Z' where issue = 14"
@@ -762,7 +762,7 @@ PATH="$tmp/bin:/usr/bin:/bin" MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$
 check "queue with only industry-foreman on PATH exits 78" 78 $?
 check "and industry-foreman was not run" "" "$(cat "$tmp/queue.out")"
 rm "$tmp/bin/industry-foreman"
-# release: its cases are Rust tests now, in crates/millwright/tests/release.rs,
+# release: its cases are Rust tests now, in crates/millwright/tests/it/release.rs,
 # run through this script's shim.
 # Pseudonyms: stable, private, numbered on a clash.
 ps() { "$here/pseudonym" "$@"; }
