@@ -8,7 +8,6 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use wire::alerts::{Alert, Kind};
-use wire::disk::State;
 use wire::status::Snapshot;
 
 use crate::pages::{escape, when};
@@ -37,11 +36,11 @@ fn safe_link(link: &str) -> Option<&str> {
     link.starts_with("https://").then_some(link)
 }
 
-/// The disk guard's banner: its hold or its pause on, or its word on them
-/// incomplete, with a link to the Disk panel at the foot of the page, which
-/// says why. Nothing with both off, or from a loop that says nothing of the
-/// disk. A hold sets every limit to 0, so the allowances below it would read
-/// wrong without this.
+/// The disk guard's banner: its hold on, or a cycle an earlier guard froze
+/// still waiting for its thaw, with a link to the Disk panel at the foot of
+/// the page, which says why. Nothing otherwise, or from a loop that says
+/// nothing of the disk. A hold sets every limit to 0, so the allowances below
+/// it would read wrong without this.
 fn disk(status: &Snapshot) -> String {
     let Some(d) = &status.disk else {
         return String::new();
@@ -56,28 +55,12 @@ fn disk(status: &Snapshot) -> String {
         );
     }
     let n = h.frozen.len();
-    let cycles = if n == 1 { "cycle" } else { "cycles" };
-    // A loop older than the pause step says nothing of it, and what it froze
-    // says the step is on.
-    let step = h.pause.or((n > 0).then_some(State::On));
-    let pause = match (step, n) {
-        (Some(State::Unknown), _) => Some(
-            "the guard could not read the disk, so whether it pauses the cycle \
-             that writes most is not known."
-                .to_owned(),
-        ),
-        (Some(State::On), 0) => {
-            Some("the guard pauses the cycle that writes most; none is frozen yet.".to_owned())
-        }
-        (Some(State::On), _) => Some(format!(
-            "the guard froze {n} {cycles}. Each holds its slot and goes on once thawed."
-        )),
-        // Off: what it froze is thawed on its next turn, and the
-        // Disk panel lists it until then.
-        _ => None,
-    };
-    if let Some(p) = pause {
-        lines.push(format!("<li><b class=\"alert-kind\">Pause</b>: {p}</li>"));
+    if n > 0 {
+        let cycles = if n == 1 { "cycle" } else { "cycles" };
+        lines.push(format!(
+            "<li><b class=\"alert-kind\">Frozen</b>: an earlier guard froze {n} {cycles}. \
+             The guard thaws each on its next turn.</li>"
+        ));
     }
     if lines.is_empty() {
         return String::new();
