@@ -72,11 +72,14 @@ tehas-app/tehas-e2e runs released parts of the tehas system together. Its
 pull request to it is the gate for adopting a new version. It is private:
 never name it or quote its runs in a public repository.
 
-- It builds this repository's `factory-api` crate at the commit the
-  manifest names and drives a factory made from a signed tehas release with
+- It builds this repository's `factory-api` crate at a release tag
+  and drives a factory made from a signed tehas release with
   it (`tests/allowance.rs`). A change to the public items of `factory-api`,
   or to the `tehas` arguments it builds, can break that run: say so in the
-  pull request, and update tehas-e2e in a pull request of its own.
+  pull request, and update tehas-e2e in a pull request of its own. A public
+  item is deleted only once nothing there uses it; one it does not use goes
+  with no change there, since it pins `factory-api` by release tag and
+  takes the deletion with its next tag.
 - Adopt a new tehas release (`industry factory upgrade`, a settings change)
   only once tehas-e2e is green with that release in its manifest.
 - The factory's files come into this repository one way only: `cargo xtask

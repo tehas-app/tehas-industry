@@ -1458,7 +1458,8 @@ applied is removed, so turning the wizard on again starts it. A container
 that is stopped or gone is left as it is.
 
 A host that ran `wizard create` before v0.20.0 set a `ticket` panel on each
-factory. Every `wizard create` from v0.20.0 on cleared it. If one is left,
+factory. Every `wizard create` from v0.20.0 until #813 cleared it; nothing in
+industry clears it now. If one is left,
 clear it as the factory's user with `tehas panel clear ticket`.
 
 The wizard never holds the App's key. It reads repositories with
@@ -1482,13 +1483,17 @@ A customer service bot for visitors nobody knows: it reads a factory through
 its MCP server with a dashboard key, explains why a ticket waits, and offers
 the ticket wizard's card (spec `docs/specs/2026-10-30-concierge.md`). It runs
 in one Incus system container, `concierge`, beside the factories, and shows on
-each factory's dashboard as a panel. Off until `industry.toml` has
+a factory's dashboard as a panel that a person sets there. Off until `industry.toml` has
 `[concierge]`; `example/industry.toml` shows every field. It serves only
 factories whose repository is public.
 
 A factory under `[concierge]` that is in `factories/` is managed: industry
-gives it its key and sets its panel. One that is not, a standalone factory,
-names its `mcp_url`, and a person does both on that host.
+gives it its key. One that is not, a standalone factory, names its
+`mcp_url`, and a person gives it its key on that host. Industry sets no
+factory's panel, managed or not: the bridge menu carries the team's links,
+and the concierge's panel is set by hand (decision 7 of
+`docs/plans/2026-11-09-refactoring.md`). A panel set before stays and keeps
+working; industry never clears it.
 
 ### The secrets
 
@@ -1520,9 +1525,9 @@ printf '%s' "$key" | sudo industry secrets set INDUSTRY_CONCIERGE_MCP_KEY_ACME_S
 1. The host runs a release with `industry-concierge` in `/usr/local/bin`
    before `[concierge]` reaches it. The settings arrive by the settings pull,
    and an older binary refuses an unknown table, so `industry upgrade` first.
-2. Each factory's tehas reports `panels` and `mcp-dashboard-keys` in `tehas
-   api --json`. `concierge create` refuses a managed factory without them
-   before it touches anything.
+2. Each factory's tehas reports `mcp-dashboard-keys` in `tehas api --json`,
+   and `panels` for its panel. `concierge create` refuses a managed factory
+   without `mcp-dashboard-keys` before it touches anything.
 3. In a pull request to the settings: `[concierge]`, with `[gateway]` and a
    pool with servers. Not `TEHAS_MCP` in a managed factory's `instance.env`,
    and not `TEHAS_MCP_DASHBOARD_KEYS` in any: the check refuses both.
@@ -1538,20 +1543,24 @@ printf '%s' "$key" | sudo industry secrets set INDUSTRY_CONCIERGE_MCP_KEY_ACME_S
    settings landed and before `init` starts without the concierge and says
    so in its log; `init` brings it in.
 5. Try it on the tailnet: `http://concierge.<suffix>/f/<project>`.
-6. For a factory that is not managed, as its user on its host:
+6. For each factory, managed or not, as its user on its host, the line
+   `concierge create` prints for it:
 
    ```
-   tehas panel set concierge --label "Ask the concierge" --url <url>/f/<project>
+   tehas panel set concierge --label 'Ask the concierge' --url <url>/f/<project>
    ```
+
+   A factory that already has the panel needs nothing. One made again or
+   adopted has lost it: run the line there again.
 
 `concierge create` does, for each factory: the feature and public repository
 checks, the container at its fixed address on the bridge, the secrets and
-`config.json`, the program and the unit, a restart and the service's answer on
-`/health`, and as each managed factory's user `tehas panel set concierge`. A
-run that fails on the way leaves the old secrets in place, and the next run
-does it all again. Run it again after `industry upgrade`, which does not touch
-the concierge's container, and after a factory is made again or adopted, which
-loses its panel. For the wizard's card, see "The ticket wizard" above.
+`config.json`, the program and the unit, and a restart and the service's
+answer on `/health`. It runs nothing on a factory for its panel, and prints
+each factory's `tehas panel set concierge` line last. A run that fails on the
+way leaves the old secrets in place, and the next run does it all again. Run
+it again after `industry upgrade`, which does not touch the concierge's
+container. For the wizard's card, see "The ticket wizard" above.
 
 ### Watching it
 
@@ -1586,7 +1595,7 @@ No pull request does these:
 
 1. Choose the first factory. It needs a public repository.
 2. Move that factory to a tehas release whose `tehas api --json` lists
-   `panels` and `mcp-dashboard-keys`.
+   `mcp-dashboard-keys`, and `panels` for its panel.
 3. Add `[concierge]` to the settings by a pull request, after the host runs
    the release with `industry-concierge`.
 4. Run `industry init`, `factory create` if managed, then `concierge create`.
@@ -1595,4 +1604,5 @@ No pull request does these:
    public that ends TLS at `url`'s name, forwards to the container's port, and
    sets `address_header` itself on every request, overwriting what the client
    sent. A Cloudflare tunnel or a proxy on a public machine both do.
-7. `tehas panel set` if not managed. Watch `concierge status`.
+7. `tehas panel set` as each factory's user, as `concierge create` printed
+   it. Watch `concierge status`.
