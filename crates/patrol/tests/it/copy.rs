@@ -35,7 +35,7 @@ fn the_sync_drops_other_prefixes() {
         w.finish().unwrap().into_inner()
     };
     t.body(&osv_url("crates.io"), &crates, "\"c2\"");
-    let c = copy::sync(&d, &t, NOW).unwrap();
+    let c = common::sync(&d, &t, NOW).unwrap();
 
     let at = d.join("copy/osv/osv-scalibr");
     assert_eq!(
@@ -177,7 +177,7 @@ fn the_sync_downloads_only_what_changed() {
         )]),
         "\"n2\"",
     );
-    let c = copy::sync(&d, &t, NOW).unwrap();
+    let c = common::sync(&d, &t, NOW).unwrap();
     let asked = t.asked.borrow();
     assert!(asked.contains(&(osv_url("crates.io"), Some("\"c1\"".to_owned()))));
     assert!(asked.contains(&(osv_url("npm"), Some("\"n1\"".to_owned()))));
@@ -213,7 +213,7 @@ fn two_syncs_never_run_at_once() {
         "another sync is running"
     );
     drop(held);
-    assert!(testing::take_released(|| copy::sync(&d, &sources(), NOW)).is_ok());
+    assert!(common::sync(&d, &sources(), NOW).is_ok());
 }
 
 #[test]
