@@ -300,7 +300,7 @@ contract's limits.
   by one verb, `tehas host-message` (tehas v0.29.0), which works with the
   workshop down and reaches the factory's health and MCP server, which the
   bridge cannot. Industry's alerts (paused, frozen, held by one, liveness)
-  go that way; an older factory still reads them from the alerts file.
+  go that way.
   Industry sends no `notices` in `bridge.json`. The night guard's heads-ups
   (epic #683), meant for signed-in people only, need a design of their own,
   since a host message is public.

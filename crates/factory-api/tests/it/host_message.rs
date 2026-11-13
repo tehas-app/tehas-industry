@@ -21,12 +21,13 @@ fn set(id: &str, text: &str, link: Option<&str>) -> HostMessageSet {
 }
 
 #[test]
-fn both_features_are_optional() {
+fn both_features_are_needed() {
     assert_eq!(HOST_MESSAGE, "host-message");
     assert_eq!(HOST_MESSAGE_HEALTH, "host-message-health");
-    assert!(factory_api::OPTIONAL.contains(&HOST_MESSAGE));
-    assert!(factory_api::OPTIONAL.contains(&HOST_MESSAGE_HEALTH));
-    assert!(!factory_api::NEEDED.contains(&HOST_MESSAGE));
+    assert!(factory_api::NEEDED.contains(&HOST_MESSAGE));
+    assert!(factory_api::NEEDED.contains(&HOST_MESSAGE_HEALTH));
+    assert!(!factory_api::OPTIONAL.contains(&HOST_MESSAGE));
+    assert!(!factory_api::OPTIONAL.contains(&HOST_MESSAGE_HEALTH));
 }
 
 #[test]

@@ -733,10 +733,9 @@ fn each_failure_is_an_alert_on_the_pages_it_affects() {
             .any(|a| a.text.contains("acme-web millwright is failing"))
     );
 
-    // As the file tehas reads: a kind it shows by its word.
-    let file: serde_json::Value =
-        serde_json::from_slice(&industry::alerts::file(api, T + MAX + 150)).unwrap();
-    assert_eq!(file["alerts"][0]["kind"], "liveness");
+    // As the host message the factory is sent: a kind it shows by its word.
+    let id = industry::alerts::message(&api[0]).id;
+    assert!(id.starts_with("industry-liveness-"), "{id}");
 
     assert!(factory_alerts(&State::default(), &factories, page).is_empty());
 }

@@ -97,22 +97,6 @@ pub const CLEAN_TIMEOUT: Duration = Duration::from_secs(1800);
 /// over SSH.
 const DISK_PROBE: &str = include_str!("../../../skills/millwright/adapters/tehas/disk-probe.sh");
 
-/// The script that writes the alerts into a factory: what it reads on its
-/// standard input becomes `<home>/tehas/state/industry/alerts.json`, written
-/// beside and renamed into place, mode 644 and owned by the factory's user,
-/// who runs it. A fixed text; only the home reaches it, as an argument.
-pub const ALERTS_WRITE: &str = r#"set -eu
-umask 022
-dir="$1/tehas/state/industry"
-mkdir -p "$dir"
-tmp=$(mktemp "$dir/.alerts.json.XXXXXX")
-trap 'rm -f "$tmp"' EXIT
-cat >"$tmp"
-chmod 644 "$tmp"
-mv -f "$tmp" "$dir/alerts.json"
-trap - EXIT
-"#;
-
 /// The most of standard error kept for the log.
 const STDERR_MAX: usize = 200;
 
@@ -196,14 +180,6 @@ impl Incus {
         Some(out)
     }
 
-    /// The arguments after `incus` that write the factory's alerts from
-    /// standard input, as its user (`ALERTS_WRITE`).
-    pub fn alerts_args(&self, factory: &str) -> Vec<String> {
-        let mut out = self.as_user(factory);
-        out.extend(["sh", "-c", ALERTS_WRITE, "alerts-write", &self.home()].map(str::to_owned));
-        out
-    }
-
     /// Read the factory's disk.
     pub async fn disk(&self, factory: &str, full: bool) -> io::Result<Output> {
         incus(&self.disk_args(factory, full), DISK_TIMEOUT).await
@@ -249,45 +225,6 @@ impl crate::liveness::Probe for Incus {
     async fn exec(&self, args: &[String]) -> io::Result<Output> {
         incus(&crate::liveness::exec_args(args), RUN_TIMEOUT).await
     }
-}
-
-impl crate::alerts::Writer for Incus {
-    async fn write_alerts(&self, factory: &str, bytes: Vec<u8>) -> io::Result<Output> {
-        incus_with_input(&self.alerts_args(factory), bytes, RUN_TIMEOUT).await
-    }
-}
-
-/// Run `incus` with `input` on its standard input.
-async fn incus_with_input(
-    args: &[String],
-    input: Vec<u8>,
-    timeout: Duration,
-) -> io::Result<Output> {
-    use tokio::io::AsyncWriteExt;
-    let mut child = Command::new("incus")
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| io::Error::new(e.kind(), format!("incus: {e}")))?;
-    let run = async move {
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(&input).await?;
-            // Closed, so the script's `cat` ends.
-            drop(stdin);
-        }
-        child.wait_with_output().await
-    };
-    let out = tokio::time::timeout(timeout, run)
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "no answer in time"))??;
-    Ok(Output {
-        status: out.status.code(),
-        stdout: out.stdout,
-        stderr: first_line(&out.stderr),
-    })
 }
 
 async fn incus(args: &[String], timeout: Duration) -> io::Result<Output> {
