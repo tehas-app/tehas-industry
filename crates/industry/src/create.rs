@@ -2810,11 +2810,12 @@ pub fn install<R: Runner>(
 /// would check goes to its `settings valid`; a value it refuses stops the
 /// command with its own reason. The console is told the factory's trees
 /// ([`factory_trees`]) on its environment, as its load would be, so a path
-/// it refuses under one of them is refused here, before the push (#1035). `tehas api` exits 78 before the instance is
-/// set up, which this comes before, so the console is asked for the verb
-/// itself: one without it, a release before v0.29.0, exits 64, and industry's
-/// own checks of the file, which ran before the machine was touched, are all
-/// it gets. Any other failure stops the command (AGENTS.md rule 2).
+/// it refuses under one of them is refused here, before the push (#1035).
+/// `tehas api` exits 78 before the instance is set up, which this comes
+/// before, so the console is asked for the verb itself: one without it, a
+/// release before v0.29.0, exits 64, and industry's own checks of the file,
+/// which ran before the machine was touched, are all it gets. Any other
+/// failure stops the command (AGENTS.md rule 2).
 pub fn factory_settings_check<R: Runner>(
     runner: &R,
     m: &Machine<'_>,

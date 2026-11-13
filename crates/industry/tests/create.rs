@@ -2061,6 +2061,29 @@ fn the_factorys_own_trees_in_instance_env_are_the_ones_the_console_is_told() {
 }
 
 #[test]
+fn a_home_of_its_own_carries_into_the_work_repository_and_the_instance_dir_is_its_own() {
+    let d = Dirs::new();
+    with_instance_lines(&d, "TEHAS_HOME=/srv/tehas\nTEHAS_INSTANCE_DIR=/srv/inst/\n");
+    let fake = machine_with_rules(RULES);
+    fake.responders
+        .borrow_mut()
+        .push((VALID_ASKED.to_owned(), takes_all));
+    run_create(&fake, &d, &d.release()).unwrap();
+    let calls = fake.calls();
+    let valid = calls
+        .iter()
+        .find(|c| c.starts_with("input: ") && c.ends_with(VALID_ASKED))
+        .expect("the console is asked");
+    for want in [
+        " --env TEHAS_HOME=/srv/tehas ",
+        " --env TEHAS_INSTANCE_DIR=/srv/inst ",
+        " --env TEHAS_WORK_REPO=/srv/tehas/repos/web ",
+    ] {
+        assert!(valid.contains(want), "{want:?} in {valid}");
+    }
+}
+
+#[test]
 fn a_tree_industry_cannot_name_stops_the_create_before_the_console_is_asked() {
     let d = Dirs::new();
     with_instance_lines(&d, "TEHAS_WORK_REPO=$HOME/repos/web\n");
