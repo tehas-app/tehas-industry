@@ -135,6 +135,10 @@ pub async fn read_disk<B: Backend + Sync>(
         .map_err(|e| failed(format!("{shown}: {e}")))
 }
 
+/// The system part of the `PATH` a factory command run by industry gets,
+/// after the factory's own `tehas/shim` and `tehas/bin`.
+const FACTORY_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
 /// A command that takes longer is taken as no answer. Reading makes no
 /// network call and takes no lock, so this is generous.
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(20);
@@ -210,14 +214,17 @@ impl Incus {
     }
 
     /// The arguments after `incus` for `tehasbot refresh --pr <pr>`, with
-    /// the factory user's `HOME` as for the cleaner. None for a number
-    /// `factory_api::refresh_pr_args` refuses.
+    /// the factory user's `HOME` as for the cleaner. The ask reads the pull
+    /// request with `gh`, which in a factory is the shim under `tehas/shim`
+    /// that only a login shell puts on `PATH`, so the `PATH` is given too.
+    /// None for a number `factory_api::refresh_pr_args` refuses.
     pub fn refresh_pr_args(&self, factory: &str, pr: u64) -> Option<Vec<String>> {
         let home = self.home();
         let mut out = self.as_user(factory);
         out.extend([
             "env".to_owned(),
             format!("HOME={home}"),
+            format!("PATH={home}/tehas/shim:{home}/tehas/bin:{FACTORY_PATH}"),
             format!("{home}/tehas/bin/tehasbot"),
         ]);
         out.extend(factory_api::refresh_pr_args(pr)?);
