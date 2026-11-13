@@ -96,12 +96,6 @@ pub struct View {
     pub working: BTreeSet<u64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Changes {
-    pub add: Vec<u64>,
-    pub remove: Vec<u64>,
-}
-
 impl View {
     pub fn state(&self, issue: u64) -> Option<&State> {
         if let Some(item) = self.loose.get(&issue) {
@@ -162,9 +156,8 @@ impl View {
 
 /// The first `lanes - running` issues of the ranking, in the order they
 /// should start: the Priority pins, then the rest in release order
-/// ([`View::by_release`]), with no overlap held. Where a ticket stands in
-/// line, and the issues to carry `tehas:next` on a factory without
-/// `start-order`. An id in the order but missing from the view is skipped.
+/// ([`View::by_release`]), with no overlap held: where a ticket stands in
+/// line. An id in the order but missing from the view is skipped.
 pub fn pick(order: &Order, view: &View, lanes: u32, running: u32) -> Vec<u64> {
     rank(order, view, lanes, &BTreeMap::new()).first(lanes, running)
 }
@@ -297,22 +290,4 @@ fn candidates(order: &Order, view: &View, lanes: u32) -> Vec<u64> {
             .filter(|&n| view.loose_can_start(n)),
     );
     candidates
-}
-
-/// What to add and remove so that exactly `want` carries `tehas:next`.
-/// `marked` are the open issues carrying it now, whoever set it: a label a
-/// person set on an issue the rule did not pick is removed too. Only for a
-/// factory without `start-order`, which gets its order by this label; it
-/// goes once the lowest tehas industry manages has that feature.
-pub fn labels(want: &[u64], marked: &BTreeSet<u64>) -> Changes {
-    let wanted: BTreeSet<u64> = want.iter().copied().collect();
-    let mut seen = BTreeSet::new();
-    Changes {
-        add: want
-            .iter()
-            .copied()
-            .filter(|n| !marked.contains(n) && seen.insert(*n))
-            .collect(),
-        remove: marked.difference(&wanted).copied().collect(),
-    }
 }

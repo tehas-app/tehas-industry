@@ -1,11 +1,10 @@
 //! The queue rule (spec `docs/specs/2026-10-29-millwright-chat.md`): the
 //! order one factory's ready issues should start in, which the workshop sends
-//! with `tehas order set`. A factory without that command gets `tehas:next`
-//! on the first few instead (`labels`).
+//! with `tehas order set`.
 //!
 //! Pure functions (AGENTS.md rule 4). The caller reads the factory and
-//! GitHub, and applies the changes. The only label this decides besides
-//! that fallback is `epic` (see `epic`).
+//! GitHub, and applies the changes. The only label this decides is `epic`
+//! (see `epic`).
 //!
 //! `awaiting` lists what waits for a person's approval, in start order.
 //!
@@ -44,6 +43,4 @@ pub mod ticket;
 
 pub use awaiting::awaiting;
 pub use order::{Move, apply, describe, held_back, reconcile, settle};
-pub use pick::{
-    Changes, Epic, Item, Order, Overlap, Picked, Pin, State, Unnamed, View, labels, pick, rank,
-};
+pub use pick::{Epic, Item, Order, Overlap, Picked, Pin, State, Unnamed, View, pick, rank};

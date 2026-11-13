@@ -852,7 +852,7 @@ async fn serve(s: Serve) -> ExitCode {
                 tickets,
                 login: login.clone(),
                 mcp,
-                ordering: Some(ordering),
+                ordering,
                 index,
                 of,
             }),

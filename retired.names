@@ -29,3 +29,15 @@
 Path=/host	#816
 TicketHome::Factory	#816
 \bhost_asset\b	#816
+
+# The tehas:next fallback for factories without start-order, and the labels
+# tehas v0.29.0 dropped: the lowest tehas industry manages is v0.29.0.
+tehas:next	#1029
+tehas%3Anext	#1029
+tehas:urgent	#1029
+\bnext_labels\b	#1029
+\badd_next\b	#1029
+\bremove_next\b	#1029
+\bnext_by_hand\b	#1029
+\bwhy_off\b	#1029
+Signal::Label	#1029

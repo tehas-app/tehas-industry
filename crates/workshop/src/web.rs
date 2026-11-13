@@ -1529,13 +1529,7 @@ impl App {
     /// A sync of `factory` went through: the order is put in step with
     /// `view` and Priority loses what it no longer holds back, under the
     /// lock a move takes, so a move made while GitHub was read is kept.
-    pub async fn synced(
-        &self,
-        factory: &str,
-        view: View,
-        next: Vec<u64>,
-        notes: Vec<Line>,
-    ) -> Result<(), String> {
+    pub async fn synced(&self, factory: &str, view: View, next: Vec<u64>) -> Result<(), String> {
         let tab = self
             .tabs
             .get(factory)
@@ -1550,9 +1544,6 @@ impl App {
             s.read_at = Some(now());
             s.next = next;
             s.paused = None;
-        }
-        for n in &notes {
-            self.append(factory, n);
         }
         let _ = self.changes.send(Change::Queue(factory.to_owned()));
         Ok(())

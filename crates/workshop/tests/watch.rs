@@ -32,6 +32,45 @@ fn dir() -> TestDir {
     TestDir::new("chat-watch")
 }
 
+/// A factory's start order as the gate would answer: its features, and an
+/// order that holds what it was sent, which it keeps.
+struct FakeOrders {
+    features: Vec<&'static str>,
+    asked: Arc<Mutex<Vec<Vec<u64>>>>,
+}
+
+impl workshop::github::Orders for FakeOrders {
+    fn api(&self) -> workshop::ticket_chat::Fut<'_, factory_api::Api> {
+        let json = json!({"api": 1, "repo": "acme/acme-web", "features": self.features});
+        Box::pin(
+            async move { factory_api::Api::parse(&json.to_string()).map_err(|e| e.to_string()) },
+        )
+    }
+    fn set<'a>(
+        &'a self,
+        issues: &'a [u64],
+    ) -> workshop::ticket_chat::Fut<'a, factory_api::OrderShow> {
+        Box::pin(async move {
+            self.asked.lock().unwrap().push(issues.to_vec());
+            let json = json!({"api": 1, "state": "ok", "issues": issues, "only": true,
+                              "reason": "industry queue"});
+            factory_api::OrderShow::parse(&json.to_string()).map_err(|e| e.to_string())
+        })
+    }
+}
+
+/// The start order of a factory with `features`, and what it was sent.
+fn ordering(features: Vec<&'static str>) -> (watch::Ordering, Arc<Mutex<Vec<Vec<u64>>>>) {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let orders = FakeOrders {
+        features,
+        asked: Arc::clone(&asked),
+    };
+    (watch::Ordering::new(Arc::new(orders)), asked)
+}
+
+const START_ORDER: [&str; 3] = ["status", "limit", "start-order"];
+
 #[derive(Default)]
 struct Double(Mutex<Vec<Input>>);
 
@@ -173,7 +212,7 @@ fn setup_with(script: fake_mcp::Script, closed: Option<Vec<Value>>) -> Setup {
         tickets: Tickets::Labels,
         login: APP_LOGIN.into(),
         mcp: Arc::new(mcp::Client::new(&fake.url, fake_mcp::KEY.into()).unwrap()),
-        ordering: None,
+        ordering: ordering(START_ORDER.to_vec()).0,
         // One factory of one: the achievements spread is not what these tests
         // read, and the pass itself is called directly.
         index: 0,
@@ -830,6 +869,16 @@ async fn a_good_answer_of_one_pass_stays_when_the_next_fails() {
 /// `ticket-pages.json`, its tickets kept as `tickets` says, with the store
 /// at `db` so a test can open a second one.
 fn setup_queue(tickets: Tickets, db: Option<PathBuf>) -> Setup {
+    setup_queue_of(tickets, db, START_ORDER.to_vec()).0
+}
+
+/// [`setup_queue`] of a factory with `features`, and the start orders it was
+/// sent.
+fn setup_queue_of(
+    tickets: Tickets,
+    db: Option<PathBuf>,
+    features: Vec<&'static str>,
+) -> (Setup, Arc<Mutex<Vec<Vec<u64>>>>) {
     let d = dir();
     let path = db.unwrap_or_else(|| d.path().join("chat.db"));
     let store = Arc::new(Store::open(&path).unwrap());
@@ -843,7 +892,6 @@ fn setup_queue(tickets: Tickets, db: Option<PathBuf>) -> Setup {
     ));
     let github = fake_github::start(fake_github::Script {
         pages: serde_json::from_str(include_str!("fixtures/ticket-pages.json")).unwrap(),
-        next: vec![5, 8],
         ..Default::default()
     });
     let gh = Arc::new(
@@ -853,6 +901,7 @@ fn setup_queue(tickets: Tickets, db: Option<PathBuf>) -> Setup {
         })
         .with_api(&github.url),
     );
+    let (ordering, asked) = ordering(features);
     let watched = Arc::new(Watched {
         name: FACTORY.into(),
         repo: "acme/acme-web".into(),
@@ -863,11 +912,11 @@ fn setup_queue(tickets: Tickets, db: Option<PathBuf>) -> Setup {
         tickets,
         login: APP_LOGIN.into(),
         mcp: Arc::new(mcp::Client::new(&fake.url, fake_mcp::KEY.into()).unwrap()),
-        ordering: None,
+        ordering,
         index: 0,
         of: 1,
     });
-    Setup {
+    let setup = Setup {
         _dir: d,
         store,
         app,
@@ -876,7 +925,8 @@ fn setup_queue(tickets: Tickets, db: Option<PathBuf>) -> Setup {
         gh,
         _fake: fake,
         github: Some(github),
-    }
+    };
+    (setup, asked)
 }
 
 async fn queue_pass(s: &Setup) {
@@ -887,15 +937,14 @@ async fn queue_pass(s: &Setup) {
 
 #[tokio::test]
 async fn a_labels_factory_gets_no_rows() {
-    let s = setup_queue(Tickets::Labels, None);
+    let (s, asked) = setup_queue_of(Tickets::Labels, None, START_ORDER.to_vec());
     queue_pass(&s).await;
     for n in [2, 5, 7, 8] {
         assert_eq!(s.store.ticket(FACTORY, n).unwrap(), None, "#{n}");
     }
     assert!(s.store.tickets(FACTORY).unwrap().is_empty());
-    // The queue still ran: a person's tehas:next comes off under labels.
-    let writes = s.github.as_ref().unwrap().writes();
-    assert!(writes.contains(&("remove".to_owned(), 8)), "{writes:?}");
+    // The queue still ran: the factory got its start order.
+    assert_eq!(asked.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -918,19 +967,32 @@ async fn a_sync_records_who_set_a_label() {
     assert_eq!(again, history);
 }
 
+/// The ranking goes to the factory as its start order, and no label of
+/// order is written.
 #[tokio::test]
-async fn the_app_s_own_next_is_the_queue_s() {
-    let s = setup_queue(Tickets::Managed, None);
+async fn a_queue_pass_sends_the_start_order_and_writes_no_label() {
+    let (s, asked) = setup_queue_of(Tickets::Managed, None, START_ORDER.to_vec());
     queue_pass(&s).await;
-    let (_, history) = s.store.ticket(FACTORY, 5).unwrap().unwrap();
-    let next = history
-        .iter()
-        .find(|r| r.what == "this is next in the queue")
-        .unwrap_or_else(|| panic!("{history:?}"));
-    assert_eq!(next.source, Source::App);
-    // The App's label is the queue's to take off; a person's #8 is left.
+    let asked = asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(asked[0].contains(&2), "{asked:?}");
     let writes = s.github.as_ref().unwrap().writes();
-    assert_eq!(writes, vec![("remove".to_owned(), 5)]);
+    assert!(writes.is_empty(), "{writes:?}");
+}
+
+/// A factory whose tehas has no `start-order` is older than industry
+/// manages: its queue waits and says why, and nothing is sent or written.
+#[tokio::test]
+async fn a_factory_without_start_order_is_not_synced() {
+    let (s, asked) = setup_queue_of(Tickets::Managed, None, vec!["status", "limit"]);
+    let err = watch::queue_pass(&s.app, &s.store, &s.gh, &s.watched)
+        .await
+        .unwrap_err();
+    assert!(err.contains("start-order"), "{err}");
+    assert!(err.contains(factory_api::LOWEST), "{err}");
+    assert!(asked.lock().unwrap().is_empty());
+    assert!(s.github.as_ref().unwrap().writes().is_empty());
+    assert!(s.store.tickets(FACTORY).unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -1269,7 +1331,7 @@ async fn the_epics_come_from_the_sync_s_read_until_a_write() {
     let expected: Vec<Value> = all.into_iter().filter(workshop::github::is_epic).collect();
     assert_eq!(epics, expected);
 
-    s.gh.add_next(repo, 2).await.unwrap();
+    s.gh.add_label(repo, 2, "epic").await.unwrap();
     s.gh.open_epics(repo).await.unwrap();
     assert_eq!(github.graphql().len(), 2, "a write drops the kept read");
     s.gh.open_epics(repo).await.unwrap();

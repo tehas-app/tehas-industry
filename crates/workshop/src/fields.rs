@@ -4,9 +4,8 @@
 //! carry is `queue::fields`, which is pure; this module reads GitHub into its
 //! inputs and writes its changes.
 //!
-//! No Priority field: the start order (`tehas order set`, or `tehas:next` on
-//! a factory without it) is the one signal of order the factory gets (#822,
-//! #1001). A Priority a person sets is theirs and is not read here.
+//! No Priority field: the start order (`tehas order set`) is the one signal
+//! of order the factory gets (#822, #1001). A Priority a person sets is theirs and is not read here.
 //!
 //! No assignee: GitHub takes no App's bot account as one, and the owner
 //! chose to assign nobody (#430). Labels stay tehas's; nothing here writes

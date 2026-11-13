@@ -19,11 +19,9 @@ pub use label::{
 /// tehas's labels, each named once. tehas owns them and lists them in
 /// `host/labels.tsv`, which the pull step vendors to `vendor/tehas/`; a test
 /// holds [`ALL`](label::ALL) to that file, so a label tehas adds or drops
-/// fails it until it is named or dropped here. Labels tehas dropped that an
-/// older supported factory still reads are in [`OLDER`](label::OLDER).
+/// fails it until it is named or dropped here.
 pub mod label {
     pub const READY: &str = "tehas:ready";
-    pub const URGENT: &str = "tehas:urgent";
     pub const RUNNING: &str = "tehas:running";
     pub const AWAITING_MERGE: &str = "tehas:awaiting-merge";
     pub const SHIPPED: &str = "tehas:shipped";
@@ -40,16 +38,13 @@ pub mod label {
     /// The millwright left the issue to a person.
     pub const ESCALATED: &str = "tehas:millwright-escalated";
     pub const LEAN: &str = "tehas:lean";
-    /// The one label the queue sets and clears.
-    pub const NEXT: &str = "tehas:next";
     pub const BLOCKED: &str = "tehas:blocked";
     pub const REFRESHING: &str = "tehas:refreshing";
     pub const ALL_HANDS: &str = "tehas:all-hands";
     pub const EPIC: &str = "epic";
     pub const FINISH: &str = "tehas:finish";
 
-    /// Every label above but those in [`OLDER`], in the order of
-    /// `labels.tsv`.
+    /// Every label above, in the order of `labels.tsv`.
     pub const ALL: [&str; 19] = [
         READY,
         RUNNING,
@@ -71,11 +66,6 @@ pub mod label {
         EPIC,
         FINISH,
     ];
-
-    /// Labels tehas v0.29.0 dropped for `tehas order` (`start-order`), which
-    /// factories before it still read. They go once `factory_api::LOWEST`
-    /// is v0.29.0 or later (#1029).
-    pub const OLDER: [&str; 2] = [URGENT, NEXT];
 
     /// The flows the dispatcher keeps a `tehas:blocked` issue out of its
     /// ready list for. A lone `tehas:blocked` starts once its blockers
@@ -462,10 +452,6 @@ pub fn words(label: &str, added: bool, by: Option<&str>) -> String {
         (READY, false) => format!("{who} took this off the line"),
         (PLAN, true) => format!("{who} asked for a plan"),
         (REFINE, true) => format!("{who} asked to refine this"),
-        (label::URGENT, true) => format!("{who} made this urgent"),
-        (label::URGENT, false) => format!("{who} made this no longer urgent"),
-        (label::NEXT, true) => "this is next in the queue".into(),
-        (label::NEXT, false) => "this is no longer next".into(),
         (BLOCKED, true) => format!("{who} set this to wait on other tickets"),
         (BLOCKED, false) => format!("{who} set this to wait on nothing"),
         (label::LEAN, true) => format!("{who} chose the lean driver"),

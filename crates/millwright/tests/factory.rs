@@ -1043,7 +1043,7 @@ const EPIC: &str = r#"{"data":{"repository":{"issue":{"title":"E","body":"- one 
 
 const PARTS: &str = r#"{"data":{"repository":{
   "p11":{"number":11,"state":"CLOSED","title":"a","labels":{"nodes":[]},"comments":{"nodes":[]},"blockedBy":{"totalCount":0,"nodes":[]},"closedByPullRequestsReferences":{"nodes":[]}},
-  "p12":{"number":12,"state":"OPEN","title":"b","labels":{"nodes":[{"name":"tehas:ready"},{"name":"tehas:blocked"},{"name":"tehas:next"}]},
+  "p12":{"number":12,"state":"OPEN","title":"b","labels":{"nodes":[{"name":"tehas:ready"},{"name":"tehas:blocked"}]},
     "comments":{"nodes":[{"body":"x <!-- tehas:blocked by=11,30 -->"}]},"blockedBy":{"totalCount":0,"nodes":[]},"closedByPullRequestsReferences":{"nodes":[]}}}}}"#;
 
 #[test]
@@ -1060,7 +1060,7 @@ fn chain_lists_the_parts_where_they_are_and_the_head() {
     // The head line ends with a blank, as the adapter always printed it.
     assert_eq!(
         o.out,
-        "#10 epic: E\n#11 done  a\n#12 can start [next]  b\nhead: #12 \n"
+        "#10 epic: E\n#11 done  a\n#12 can start  b\nhead: #12 \n"
     );
     let log = f.read("gh.log");
     assert!(
@@ -1074,7 +1074,7 @@ fn chain_lists_the_parts_where_they_are_and_the_head() {
     );
     assert_eq!(
         f.run(&["chain", "10"]).grep("#12"),
-        "#12 waits #30 (open) [next]  b"
+        "#12 waits #30 (open)  b"
     );
     f.put(
         "gh.epic.json",
@@ -1082,7 +1082,7 @@ fn chain_lists_the_parts_where_they_are_and_the_head() {
     );
     assert_eq!(
         f.run(&["chain", "10"]).grep("#1"),
-        "#10 epic: E|#12 waits #30 (open) [next]  b",
+        "#10 epic: E|#12 waits #30 (open)  b",
         "sub-issues come before the body's list"
     );
     assert_eq!(f.run(&["chain", "x"]).code, 64);
