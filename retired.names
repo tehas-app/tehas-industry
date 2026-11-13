@@ -64,3 +64,16 @@ alerts::file	#1036
 alerts::FILE	#1036
 alerts::Writer	#1036
 \bhost_messages\b	#1036
+
+# The disk guard's own Docker read, deleted in #1010: every tehas industry
+# manages lists cycle-writes, so who writes is read with tehas disk --cycles.
+\bparse_ps\b	#1010
+\bparse_stats\b	#1010
+disk::bytes	#1010
+\bcycle_issue\b	#1010
+\bCYCLE_PREFIX\b	#1010
+\bNotACycle\b	#1010
+Via::Docker	#1010
+\bps_read\b	#1010
+\bstats_read\b	#1010
+\bread_docker\b	#1010
