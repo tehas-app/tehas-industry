@@ -1,7 +1,7 @@
-// Written by tests/ticket_parts.rs from the server's renderer: the
+// Written by tests/it/ticket_parts.rs from the server's renderer: the
 // page's skeleton and the parts ticket.test.html sends on its stand-in
 // streams. Do not edit; write it again with
-// UPDATE_TICKET_PARTS=1 cargo test -p workshop --test ticket_parts
+// UPDATE_TICKET_PARTS=1 cargo test -p workshop --test it ticket_parts::
 "use strict";
 
 const SKELETON = "<noscript><p class=\"noscript\">The ticket page needs JavaScript.</p></noscript>\n  <div class=\"tk-head\" data-part=\"head\" data-partial><h1>#398</h1></div>\n  <section class=\"tk-progress tk-pending\" data-part=\"progress\" data-partial aria-label=\"Where the ticket is in the factory\" aria-busy=\"true\"></section>\n  <div class=\"tk-switch\" role=\"tablist\"><button type=\"button\" role=\"tab\" data-show=\"chat\" aria-selected=\"true\">Chat</button><button type=\"button\" role=\"tab\" data-show=\"logbook\" aria-selected=\"false\">Logbook</button></div>\n  <div class=\"tk-grid\" data-show=\"chat\">\n    <section class=\"tk-pane tk-chat tk-pending\" data-part=\"chat\" data-partial aria-label=\"Your chat\"><div class=\"tk-ph\"><h2>Your chat about #398</h2></div></section>\n    <section class=\"tk-pane tk-logbook tk-pending\" data-part=\"logbook\" data-partial aria-label=\"Logbook\"><div class=\"tk-ph\"><h2>Logbook</h2></div></section>\n  </div>";
