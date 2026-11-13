@@ -12,24 +12,24 @@ name = "industry-mcp"
 path = "src/main.rs"
 
 [dependencies]
-bytes = "1"
-chrono = { version = "0.4", default-features = false, features = ["std"] }
+bytes.workspace = true
+chrono.workspace = true
 factory-api = { path = "../factory-api" }
-http-body-util = "0.1"
-hyper = { version = "1", features = ["client", "http1", "server"] }
-hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12", "webpki-tokio"] }
-hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-rustls.workspace = true
+hyper-util.workspace = true
 queue = { path = "../queue" }
-rusqlite = { version = "0.41", features = ["bundled"] }
-serde_json = "1"
+rusqlite.workspace = true
+serde_json.workspace = true
 settings = { path = "../settings" }
-sha2 = "0.10"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
+sha2.workspace = true
+tokio.workspace = true
 # Pinned to the major zero the connectors already depend on: hyper-util and
 # hyper-rustls each bring their own `tower-service`, and `Bounded` satisfies
 # hyper-util's sealed `Connect` through it. A major move by either of them
 # would leave this crate implementing a trait the client does not ask for.
-tower-service = "0.3"
+tower-service.workspace = true
 web-kit = { path = "../web-kit" }
 
 [dev-dependencies]
