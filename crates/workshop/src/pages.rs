@@ -649,8 +649,9 @@ fn disk_panel(status: &Snapshot) -> String {
 /// `industry status --json`, read at `now`. With `domain`, each factory
 /// links to its dashboard and, when it is one of `chat`, to its tab there.
 /// The page opens with how long ago industry last turned, then the banners
-/// (`alerts::banners`): the disk guard's when a hold or pause is on or not
-/// known, and one per factory with alerts. Then the pools with their
+/// (`alerts::banners`): the disk guard's when a hold is on or not known, or
+/// a cycle an earlier guard froze waits for its thaw, and one per factory
+/// with alerts. Then the pools with their
 /// factories and the token panel, then the line's record and the workshop's
 /// liveness side by side, then millwright's activity and the achievements.
 /// The panels of `opts` come drawn already. The endpoints, the features
@@ -711,7 +712,8 @@ pub fn landing(
     body.push_str(&opts.achievements);
     body.push_str(&endpoints(&known.endpoints));
     body.push_str(&features(status));
-    // Last: the banner at the top says when a hold or a pause is on.
+    // Last: the banner at the top says when a hold is on or a frozen cycle
+    // waits for its thaw.
     if let Some(s) = status {
         body.push_str(&disk_panel(s));
     }
