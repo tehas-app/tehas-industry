@@ -327,7 +327,7 @@ async fn landing_opens_with_the_last_turn_and_the_pools() {
         factory: "acme-web".to_owned(),
         issue: 42,
         verb: "label".to_owned(),
-        detail: "owner priority: queued with tehas:next".to_owned(),
+        detail: "owner priority: queued with tehas:ready".to_owned(),
     }]);
     s.app.feed_usage(usage(), seconds_now()).unwrap();
     let html = s.get("/", "industry.example.org").await.text();
@@ -345,7 +345,7 @@ async fn landing_opens_with_the_last_turn_and_the_pools() {
         "{html}"
     );
     assert!(
-        html.contains("owner priority: queued with tehas:next"),
+        html.contains("owner priority: queued with tehas:ready"),
         "{html}"
     );
     for f in ["acme-api", "acme-docs", "acme-web"] {

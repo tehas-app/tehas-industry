@@ -90,9 +90,7 @@ async fn server() -> Server {
     let session = Arc::new(Double::default());
     let sink: Arc<dyn Sink> = session.clone();
     let app = App::new(store.clone(), notify, vec![(FACTORY.to_string(), sink)]);
-    app.synced(FACTORY, view(), vec![2], Vec::new())
-        .await
-        .unwrap();
+    app.synced(FACTORY, view(), vec![2]).await.unwrap();
     app.senders_with(vec![
         Sender {
             name: "work-session".into(),
@@ -842,10 +840,7 @@ async fn a_running_issue_gets_its_tokens_from_the_gates_by_issue() {
     // gateway's records by factory and issue. Nothing here is a number
     // workshop was not given: 1200 and 300 are the fixture's row for #31.
     let s = server().await;
-    s.app
-        .synced(FACTORY, working(), vec![2], Vec::new())
-        .await
-        .unwrap();
+    s.app.synced(FACTORY, working(), vec![2]).await.unwrap();
     s.app.set_usage(usage(), seconds_now()).unwrap();
     let mut a = s.stream("wa").await;
     let got = a.next_named("activity").await;
@@ -864,10 +859,7 @@ async fn a_running_issue_gets_its_tokens_from_the_gates_by_issue() {
 #[tokio::test]
 async fn a_running_issue_with_no_reading_is_unknown_and_never_zero() {
     let s = server().await;
-    s.app
-        .synced(FACTORY, working(), vec![2], Vec::new())
-        .await
-        .unwrap();
+    s.app.synced(FACTORY, working(), vec![2]).await.unwrap();
     let mut a = s.stream("wa").await;
     // No answer of the gate yet: both are unknown, a null and not a 0.
     let got = a.next_named("activity").await;
@@ -888,7 +880,7 @@ async fn activity_has_no_tokens_of_another_factory() {
     let s = server().await;
     let mut v = view();
     v.loose.insert(7, item(7, State::Running));
-    s.app.synced(FACTORY, v, vec![2], Vec::new()).await.unwrap();
+    s.app.synced(FACTORY, v, vec![2]).await.unwrap();
     s.app.set_usage(usage(), seconds_now()).unwrap();
     let mut a = s.stream("wa").await;
     let got = a.next_named("activity").await;
@@ -959,10 +951,7 @@ async fn sync_settles_priority_without_losing_a_move() {
     // #9 started: it leaves Priority once the sync sees it running.
     let mut v = view();
     v.loose.get_mut(&9).unwrap().state = State::Running;
-    s.app
-        .synced(FACTORY, v, vec![10], Vec::new())
-        .await
-        .unwrap();
+    s.app.synced(FACTORY, v, vec![10]).await.unwrap();
     let order = s.store.order(FACTORY).unwrap();
     assert_eq!(
         order,
@@ -3023,10 +3012,7 @@ async fn a_landing_sign_out_ends_the_framed_stream() {
     .await;
     assert_eq!(status, 303);
     // The next change sends the page to sign in, and nothing of the ticket.
-    f.s.app
-        .synced(FACTORY, view(), vec![2], Vec::new())
-        .await
-        .unwrap();
+    f.s.app.synced(FACTORY, view(), vec![2]).await.unwrap();
     let (name, v) = stream.next().await;
     assert_eq!(
         (name.as_str(), v),

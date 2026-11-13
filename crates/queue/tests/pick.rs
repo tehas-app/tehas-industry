@@ -1,6 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use queue::{Changes, Epic, Item, Order, Overlap, Pin, State, View, labels, pick, rank};
+use queue::{Epic, Item, Order, Overlap, Pin, State, View, pick, rank};
 
 fn item(issue: u64, state: State) -> Item {
     Item {
@@ -167,42 +167,6 @@ fn ids_missing_from_the_view_are_skipped() {
         vec![96, 7],
     );
     assert_eq!(pick(&o, &v, 3, 0), vec![7, 2]);
-}
-
-#[test]
-fn labels_add_and_remove() {
-    let marked = BTreeSet::from([3, 5]);
-    assert_eq!(
-        labels(&[2, 3], &marked),
-        Changes {
-            add: vec![2],
-            remove: vec![5],
-        }
-    );
-}
-
-#[test]
-fn labels_remove_every_unwanted_next() {
-    let marked = BTreeSet::from([6, 7]);
-    assert_eq!(
-        labels(&[2], &marked),
-        Changes {
-            add: vec![2],
-            remove: vec![6, 7],
-        }
-    );
-}
-
-#[test]
-fn labels_keep_what_is_already_marked() {
-    let marked = BTreeSet::from([6]);
-    assert_eq!(
-        labels(&[6], &marked),
-        Changes {
-            add: vec![],
-            remove: vec![],
-        }
-    );
 }
 
 // --- the overlap hold ---

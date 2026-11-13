@@ -48,10 +48,10 @@ coming after it.
 
 ## The queue works toward the releases
 
-- **The rule:** after the Priority pins (and a `tehas:next` a person set by
-  hand, which pins itself), the queue rule takes epics and loose issues in
-  release order: those in the earliest open milestone first, then the next
-  milestone's, then each later one's, then the work in no milestone. The
+- **The rule:** after the Priority pins, the queue rule takes epics and
+  loose issues in release order: those in the earliest open milestone first,
+  then the next milestone's, then each later one's, then the work in no
+  milestone. The
   current milestone counts as the earliest, so patch work a person pulled
   into it goes first.
 - **Within one milestone the administrator's order holds,** as it does today

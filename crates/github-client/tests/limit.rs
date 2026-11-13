@@ -11,7 +11,7 @@ use serde_json::json;
 use testing::fake_github::{self, Limited};
 
 const PEM: &str = include_str!("../../github-app/tests/fixtures/test-app-key.pem");
-const NEXT: &str = "/repos/acme/acme-web/issues?labels=tehas%3Anext&state=open";
+const PULLS: &str = "/repos/acme/acme-web/pulls?state=closed&sort=updated";
 
 fn client(fake: &fake_github::Fake) -> Client {
     Client::new(
@@ -51,15 +51,15 @@ async fn a_spent_rest_budget_holds_rest_calls_until_the_reset() {
     });
     let c = client(&fake);
 
-    let why = c.list("acme/acme-web", NEXT, "list").await.unwrap_err();
+    let why = c.list("acme/acme-web", PULLS, "list").await.unwrap_err();
     assert!(limit::is_spent(&why), "{why}");
     assert!(why.ends_with(" UTC"), "{why}");
-    assert_eq!(asked(&fake, "labels=tehas"), 1);
+    assert_eq!(asked(&fake, "/pulls?"), 1);
 
     // Held: no request goes out.
-    let again = c.list("acme/acme-web", NEXT, "list").await.unwrap_err();
+    let again = c.list("acme/acme-web", PULLS, "list").await.unwrap_err();
     assert!(limit::is_spent(&again), "{again}");
-    assert_eq!(asked(&fake, "labels=tehas"), 1, "{:?}", fake.requests());
+    assert_eq!(asked(&fake, "/pulls?"), 1, "{:?}", fake.requests());
 
     // GraphQL has a budget of its own and still asks.
     let _ = c.graphql("acme/acme-web", query(), "viewer query").await;
@@ -79,8 +79,8 @@ async fn a_spent_rest_budget_holds_rest_calls_until_the_reset() {
     // After the reset, the calls go out again.
     fake.with(|s| fake_github::Script { limited: None, ..s });
     past(reset).await;
-    c.list("acme/acme-web", NEXT, "list").await.unwrap();
-    assert_eq!(asked(&fake, "labels=tehas"), 2);
+    c.list("acme/acme-web", PULLS, "list").await.unwrap();
+    assert_eq!(asked(&fake, "/pulls?"), 2);
 }
 
 #[tokio::test]
@@ -109,7 +109,7 @@ async fn a_rate_limited_graphql_answer_holds_graphql_until_the_reset() {
     assert_eq!(asked(&fake, "/graphql"), 1, "{:?}", fake.requests());
 
     // REST still asks.
-    c.list("acme/acme-web", NEXT, "list").await.unwrap();
+    c.list("acme/acme-web", PULLS, "list").await.unwrap();
 
     fake.with(|s| fake_github::Script { limited: None, ..s });
     past(reset).await;

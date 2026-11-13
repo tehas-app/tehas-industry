@@ -25,7 +25,7 @@
        "comments": {"nodes": []},
        "closedByPullRequestsReferences": {"nodes": []}},
       {"__typename": "Issue", "number": 5, "title": "Fix the footer", "state": "OPEN", "body": "",
-       "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:next"}]},
+       "labels": {"nodes": [{"name": "tehas:ready"}]},
        "subIssues": {"nodes": []},
        "comments": {"nodes": []},
        "closedByPullRequestsReferences": {"nodes": []}}

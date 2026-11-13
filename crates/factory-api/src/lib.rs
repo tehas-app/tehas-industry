@@ -29,9 +29,9 @@ pub const API: u64 = 1;
 /// The lowest tehas release industry manages. `industry settings check`
 /// refuses a factory whose tag is older. Within the supported range a
 /// capability is decided by `"api"` and the features below, never by the tag.
-/// v0.25.1 is the first that finishes a stopped cycle itself (`finish`), so
-/// industry has no path of its own for that.
-pub const LOWEST: &str = "v0.25.1";
+/// v0.29.0 is the first with `tehas order` ([`START_ORDER`]), the one way
+/// industry hands a factory its queue's order (#1029).
+pub const LOWEST: &str = "v0.29.0";
 
 // Every feature of `tehas api --json` industry reads, in one table. A factory
 // that lacks one of [`NEEDED`] is not managed; each of [`OPTIONAL`] turns on
@@ -63,7 +63,7 @@ pub const CLEAN: &str = "clean";
 pub const CYCLE_WRITES: &str = "cycle-writes";
 /// `tehas order set`, `tehas order` and `tehas order clear` (tehas#1918,
 /// v0.29.0): the order ready issues start in. The workshop sends its queue's
-/// ranking this way; a factory without it gets `tehas:next` instead.
+/// ranking this way, and has no other.
 pub const START_ORDER: &str = "start-order";
 /// `tehas host-message` (host/docs/api.md, "tehas host-message", v0.29.0):
 /// short messages a host posts for the factory.
@@ -85,10 +85,10 @@ pub const REFRESH_PR: &str = "refresh-pr";
 pub const REFRESH_PR_STARTS: &str = "refresh-pr-starts";
 
 /// What industry needs a factory to have before it manages it.
-pub const NEEDED: [&str; 2] = [STATUS, LIMIT];
+pub const NEEDED: [&str; 3] = [STATUS, LIMIT, START_ORDER];
 
 /// What industry uses when a factory has it.
-pub const OPTIONAL: [&str; 14] = [
+pub const OPTIONAL: [&str; 13] = [
     FREEZE,
     HISTORY,
     PANELS,
@@ -97,7 +97,6 @@ pub const OPTIONAL: [&str; 14] = [
     ANALYTICS,
     CLEAN,
     CYCLE_WRITES,
-    START_ORDER,
     HOST_MESSAGE,
     HOST_MESSAGE_HEALTH,
     SETTINGS_RULES,

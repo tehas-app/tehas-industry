@@ -13,9 +13,7 @@ frees ("Holds on the line"): a retry of an issue a person approved,
 its body unchanged since, fewer times than the factory's
 `TEHAS_MILLWRIGHT_MAX_RETRIES`. Set the queue's order only with
 `scripts/queue`: `industry-workshop` sends its ranking with `tehas order
-set` on every sync (on a factory without `start-order`, it puts `tehas:next`
-on what it picks and takes it off every other issue), so never set the order
-or `tehas:next` by hand. A state `scripts/queue` prints (`Running`, `Reserved`,
+set` on every sync, so never set the order by hand. A state `scripts/queue` prints (`Running`, `Reserved`,
 `NeedsApproval`) is the queue's own reading, not evidence of who holds a
 ticket: before you say a person or a session holds one, or that it waits
 on an approval, confirm it from the issue's labels and its label events
