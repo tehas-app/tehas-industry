@@ -118,6 +118,7 @@ const STDERR_MAX: usize = 200;
 
 /// One Incus system container per factory, named after the project, with
 /// the factory's user in `/home/<user>` (spec, "`incus`").
+#[derive(Clone)]
 pub struct Incus {
     pub user: String,
 }

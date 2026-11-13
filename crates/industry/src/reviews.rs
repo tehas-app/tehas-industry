@@ -217,7 +217,6 @@ pub fn pulls(data: &Value, login: &str) -> Vec<Pull> {
         .filter_map(|p| {
             Some(Pull {
                 number: p["number"].as_u64()?,
-                head_ref: p["headRefName"].as_str().unwrap_or_default().to_owned(),
                 head_sha: p["headRefOid"].as_str().unwrap_or_default().to_owned(),
                 by_bot: settings::same_login(
                     p["author"]["login"].as_str().unwrap_or_default(),

@@ -27,12 +27,10 @@ fn labels(l: &[&str]) -> BTreeSet<String> {
     l.iter().map(|n| (*n).to_owned()).collect()
 }
 
-/// The bot's conflicting pull request `n` from `feature/issue-<n>-x`,
-/// closing issue `n`.
+/// The bot's conflicting pull request `n`, closing issue `n`.
 fn pull(n: u64) -> Pull {
     Pull {
         number: n,
-        head_ref: format!("feature/issue-{n}-x"),
         head_sha: HEAD.to_owned(),
         by_bot: true,
         cross_repo: false,
@@ -143,14 +141,12 @@ fn only_the_bot_s_own_pull_request_of_one_issue_is_asked_for() {
             false,
         ),
         (
-            "branch names another issue",
-            other(pull(1), |p| p.head_ref = "feature/issue-9-x".to_owned()),
-            false,
-        ),
-        (
-            "not a cycle's branch",
-            other(pull(1), |p| p.head_ref = "fix/x".to_owned()),
-            false,
+            "a finish/issue-1 draft after a stop: tehas checks it",
+            other(pull(1), |p| {
+                p.draft = true;
+                p.closes[0].labels = labels(&["needs-human-attention"]);
+            }),
+            true,
         ),
         (
             "a refresh works on it",
@@ -176,7 +172,7 @@ fn only_the_bot_s_own_pull_request_of_one_issue_is_asked_for() {
             false,
         ),
         (
-            "its issue is planned",
+            "its issue is planned: tehas would drop it",
             other(pull(1), |p| {
                 p.closes[0].labels.insert("tehas:plan".to_owned());
             }),
@@ -208,7 +204,6 @@ fn only_the_bot_s_own_pull_request_of_one_issue_is_asked_for() {
 #[test]
 fn a_second_open_pull_request_for_the_issue_holds_both() {
     let mut takeover = pull(2);
-    takeover.head_ref = "unblock/pr-1".to_owned();
     takeover.by_bot = false;
     takeover.closes[0].number = 1;
     assert!(asked(&[pull(1), takeover], &Records::new()).is_empty());

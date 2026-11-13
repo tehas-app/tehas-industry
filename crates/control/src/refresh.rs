@@ -14,7 +14,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use decision::Seconds;
 use factory_api::{REFRESH_PR, REFRESH_PR_STARTS, RefreshAsk};
-use queue::pull::issue_of;
 use queue::ticket::label::{AWAITING_MERGE, ESCALATED, NEEDS_PERSON, PLAN, REFRESHING, RUNNING};
 use serde::{Deserialize, Serialize};
 
@@ -64,7 +63,6 @@ pub struct Closing {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pull {
     pub number: u64,
-    pub head_ref: String,
     pub head_sha: String,
     /// Opened by the factory's own account.
     pub by_bot: bool,
@@ -160,11 +158,13 @@ pub fn by_industry(features: &[String]) -> bool {
 /// open `pulls` and the `records` of earlier asks.
 ///
 /// A pull request is asked for when GitHub says it conflicts, it is the
-/// bot's own from a branch in the repository, it closes exactly the one
-/// issue its branch names, and no other open pull request closes that
-/// issue. The issue carries `tehas:awaiting-merge` or, after a handoff,
+/// bot's own from a branch in the repository, it closes exactly one issue,
+/// and no other open pull request closes that issue. The branch's name is
+/// not read: a cycle's `finish/issue-<n>` draft or `lean/issue-<n>` is
+/// asked for as `feature/issue-<n>` is, as the factory's own scan did. The issue carries `tehas:awaiting-merge` or, after a handoff,
 /// `needs-human-attention`. Not while a refresh works on it, nor while the
-/// issue runs, is escalated or is planned. The factory checks the rest
+/// issue runs, is escalated or is planned: the factory drops a request for
+/// those at the start, so asking would only be declined. It checks the rest
 /// (a draft among them) and declines with its reason.
 ///
 /// A record holds while the pull request is open at the same head with the
@@ -224,7 +224,7 @@ fn askable(p: &Pull, closers: &BTreeMap<u64, u32>) -> bool {
     let [issue] = p.closes.as_slice() else {
         return false;
     };
-    if issue_of(&p.head_ref) != Some(issue.number) || closers.get(&issue.number) != Some(&1) {
+    if closers.get(&issue.number) != Some(&1) {
         return false;
     }
     !p.labels.contains(REFRESHING)
