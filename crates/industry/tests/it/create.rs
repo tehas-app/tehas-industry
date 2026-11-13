@@ -17,8 +17,8 @@ use industry::create::{
     Setup, Sources, Step, boot_state, check_step, create, endpoint, factory_tokens, factory_trees,
     forget_steps, gateway_models, install_steps, instance_env, instance_on_machine,
     instance_push_steps, keep_steps, machine_extra_steps, machine_steps, memory_bytes,
-    merge_tokens, panel_note, providers, release_files, release_steps, restore_steps, run_steps,
-    slice_check, tokens, upgrade_files, with_mcp,
+    merge_tokens, providers, release_files, release_steps, restore_steps, run_steps, slice_check,
+    tokens, upgrade_files, with_mcp,
 };
 
 const TOKEN: &str = "ghp_not_a_real_token_0123456789";
@@ -3103,19 +3103,6 @@ fn a_concierge_factory_without_its_key_touches_nothing() {
     let e = run_create(&fake, &d, &s).unwrap_err();
     assert!(e.contains("INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB"), "{e}");
     assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
-}
-
-#[test]
-fn a_factory_the_concierge_manages_is_told_of_its_panel() {
-    let d = Dirs::new();
-    let mut s = d.release();
-    assert_eq!(panel_note(&s, "acme-web"), None);
-    s.concierge = Some(concierge_of("acme-web", false));
-    assert_eq!(panel_note(&s, "acme-web"), None, "not managed: not ours");
-    s.concierge = Some(concierge_of("acme-web", true));
-    let note = panel_note(&s, "acme-web").unwrap();
-    assert!(note.contains("sudo industry concierge create"), "{note}");
-    assert_eq!(panel_note(&s, "acme-api"), None);
 }
 
 #[test]

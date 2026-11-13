@@ -1301,8 +1301,9 @@ pub struct ConciergeFactory {
     /// The one origin that may frame its page: an origin, see [`is_origin`].
     pub dashboard: String,
     pub mcp_url: String,
-    /// It is in `factories/`, so `concierge create` sets its panel and
-    /// `factory create` gives it its key. For one that is not, a person does.
+    /// It is in `factories/`, so `factory create` gives it its key. For one
+    /// that is not, a person does. No factory's panel is set by industry:
+    /// `concierge create` prints the line a person runs for it.
     pub managed: bool,
 }
 
@@ -1410,7 +1411,8 @@ pub const WIZARD_KEY: &str = "INDUSTRY_WIZARD_KEY";
 pub const CONCIERGE: &str = "concierge";
 /// The variable in industry's secrets that holds the concierge App's private key.
 pub const CONCIERGE_APP_KEY: &str = "INDUSTRY_CONCIERGE_APP_KEY";
-/// The panel's name when `[concierge]` sets none.
+/// The label of the concierge's panel, in the line `concierge create`
+/// prints, when `[concierge]` sets none.
 pub const CONCIERGE_LABEL_DEFAULT: &str = "Ask the concierge";
 /// The longest label `tehas panel set` takes.
 const CONCIERGE_LABEL_MAX: usize = 24;

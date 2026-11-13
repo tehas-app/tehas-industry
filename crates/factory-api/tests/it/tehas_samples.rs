@@ -7,13 +7,11 @@
 //! renames it, so each field the loop reads is asserted to have its value.
 
 use factory_api::{
-    CycleKind, Cycles, DiskCycles, Freeze, History, HistoryLines, LimitState, Panels, Status,
+    CycleKind, Cycles, DiskCycles, Freeze, History, HistoryLines, LimitState, Status,
 };
 
 const BUSY: &str = include_str!("../../../../vendor/tehas/api/status.busy.json");
 const QUIET: &str = include_str!("../../../../vendor/tehas/api/status.quiet.json");
-const PANELS: &str = include_str!("../../../../vendor/tehas/api/panel.sample.json");
-const NO_PANELS: &str = include_str!("../../../../vendor/tehas/api/panel.empty.json");
 const FROZEN: &str = include_str!("../../../../vendor/tehas/api/freeze.frozen.json");
 const ASKED: &str = include_str!("../../../../vendor/tehas/api/freeze.asked.json");
 const IDLE: &str = include_str!("../../../../vendor/tehas/api/freeze.idle.json");
@@ -151,16 +149,6 @@ fn a_quiet_factory() {
     assert_eq!(s.room, None);
     // tehas says it does not know: every value stays unknown.
     assert_eq!(s.versions, Some(factory_api::Versions::default()));
-}
-
-#[test]
-fn the_panels_sample_parses() {
-    let p = Panels::parse(PANELS).unwrap();
-    assert_eq!(p.panels.len(), 1);
-    assert_eq!(p.panels[0].id, "support");
-    assert_eq!(p.panels[0].label, "Ask us");
-    assert_eq!(p.panels[0].url, "https://support.example.org/f/acme");
-    assert!(Panels::parse(NO_PANELS).unwrap().panels.is_empty());
 }
 
 #[test]
