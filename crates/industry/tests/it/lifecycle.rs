@@ -97,10 +97,15 @@ impl Fake {
                 ("incus config get a limits.memory", "8GiB\n"),
                 ("incus exec a -- systemctl show tehas.slice", "6442450944\n"),
             ];
-            // A release before tehas v0.29.0 has no settings rules for the
-            // install's check, unless a test answers otherwise.
+            // The release prints its settings rules for the install's
+            // check, unless a test answers otherwise.
             if line.ends_with("/tehas/current/libexec/console settings rules --json") {
-                return out(64, "", "usage: console settings ...");
+                return out(
+                    0,
+                    r#"{"api":1,"required":["TEHAS_REPO"],"roles":[],"settings":[
+{"name":"TEHAS_REPO","rule":"repo","when":"required","default":null,"reason":"expected owner/name"}]}"#,
+                    "",
+                );
             }
             let stdout = sized
                 .iter()
@@ -191,8 +196,20 @@ impl Runner for Fake {
         self.ask(program, args)
     }
 
-    fn input(&self, program: &str, args: &[String], _stdin: &[u8]) -> io::Result<Output> {
-        Ok(self.reply(format!("input: {program} {}", args.join(" "))))
+    fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
+        let line = format!("input: {program} {}", args.join(" "));
+        // The release takes every value of the install's check: one answer
+        // per name and value pair.
+        if line.ends_with("/tehas/current/libexec/console settings valid") {
+            self.calls.lock().unwrap().push(line);
+            let pairs = stdin.iter().filter(|b| **b == 0).count() / 2;
+            return Ok(Output {
+                status: Some(0),
+                stdout: b"0\0\0".repeat(pairs),
+                stderr: String::new(),
+            });
+        }
+        Ok(self.reply(line))
     }
 
     fn github_api(&self) -> String {
