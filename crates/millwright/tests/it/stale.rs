@@ -194,6 +194,9 @@ fn takeover_reads_industry_s_ask_at_this_head() {
         (vec![ask(202, HEAD, "asked", old)], false),
         // The factory never answered: industry's part is not done.
         (vec![ask(201, HEAD, "retry", old)], false),
+        // Hours of failed asks, then one the factory took just now: its
+        // refresh is only queued, and the clock starts at the answer.
+        (vec![ask(201, HEAD, "asked", 0)], false),
     ] {
         assert_eq!(p.takeover(&asks, 12, NOW), want, "{asks:?}");
     }
@@ -220,6 +223,11 @@ fn asks_come_from_industry_status_json() {
     assert_eq!(asks[0].pr, 201);
     assert_eq!(asks[0].since, NOW - 100);
     assert!(asks[0].answered());
+    let failed = Ask {
+        outcome: "retry".into(),
+        ..asks[0].clone()
+    };
+    assert!(!failed.answered());
     assert!(
         stale::asks(&snapshot, "api")
             .unwrap_err()

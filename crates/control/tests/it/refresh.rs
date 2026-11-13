@@ -408,6 +408,51 @@ fn since_is_the_first_ask_at_the_head() {
     assert_eq!(old.since(), 5);
 }
 
+/// A failed ask never reached the factory, so it does not start the clock
+/// the takeover reads: the first answer after failures does.
+#[test]
+fn since_starts_at_the_first_answer_after_failures() {
+    let d = decide(&[pull(1)], &Records::new(), NOW);
+    let (records, _) = settle(&d.records, &answers(&d.asks, RefreshAsk::Retry), NOW);
+    assert_eq!(records[&1].since(), NOW);
+
+    let later = NOW + 13 * 3600;
+    let d = decide(&[pull(1)], &records, later);
+    let (records, _) = settle(&d.records, &answers(&d.asks, RefreshAsk::Written), later);
+    assert_eq!(records[&1].outcome, Outcome::Asked);
+    assert_eq!(records[&1].since(), later);
+}
+
+/// Failed asks count in a row only while what was read stays the same: a
+/// label change at the same head starts the count again, and the warning
+/// waits for RETRIES failures at the new labels.
+#[test]
+fn a_label_change_starts_the_failed_count_again() {
+    let mut records = Records::new();
+    for _ in 1..RETRIES {
+        let d = decide(&[pull(1)], &records, NOW);
+        let (next, warnings) = settle(&d.records, &answers(&d.asks, RefreshAsk::Retry), NOW);
+        assert!(warnings.is_empty());
+        records = next;
+    }
+    let since = records[&1].since();
+
+    let mut handed = pull(1);
+    handed.closes[0].labels = labels(&["needs-human-attention"]);
+    let d = decide(std::slice::from_ref(&handed), &records, NOW + 1);
+    assert_eq!(d.asks.len(), 1);
+    let (records, warnings) = settle(&d.records, &answers(&d.asks, RefreshAsk::Retry), NOW + 1);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(
+        records[&1].outcome,
+        Outcome::Retry {
+            times: 1,
+            why: "said".to_owned()
+        }
+    );
+    assert_eq!(records[&1].since(), since);
+}
+
 #[test]
 fn a_record_survives_a_restart() {
     let records = Records::from([

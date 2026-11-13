@@ -116,8 +116,10 @@ pub struct Record {
     pub seen: Vec<String>,
     /// When the last ask was answered.
     pub at: Seconds,
-    /// When the first ask at this head was answered. None in a record from
-    /// before it was kept, which reads as `at`.
+    /// When the factory first took or declined an ask at this head. A
+    /// failed ask carries the time of the record before it, so the first
+    /// answer after failures starts it. None in a record from before it was
+    /// kept, which reads as `at`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<Seconds>,
     #[serde(flatten)]
@@ -125,7 +127,7 @@ pub struct Record {
 }
 
 impl Record {
-    /// When industry first asked at this head.
+    /// When the factory first took or declined an ask at this head.
     pub fn since(&self) -> Seconds {
         self.since.unwrap_or(self.at)
     }
@@ -252,7 +254,7 @@ fn askable(p: &Pull, closers: &BTreeMap<u64, u32>) -> bool {
 /// What the factory's answers make of `records`, at `now`, and the lines
 /// to warn with. An answer for a pull request at another head than the
 /// record's starts a new record; one at the same head keeps its
-/// [`Record::since`]. Failed asks count in a row only at the same
+/// [`Record::since`], unless the ask before it failed. Failed asks count in a row only at the same
 /// [`Pull::seen`], and warn once, at the [`RETRIES`]th.
 pub fn settle(records: &Records, answers: &[Answer], now: Seconds) -> (Records, Vec<String>) {
     let mut records = records.clone();
@@ -261,7 +263,6 @@ pub fn settle(records: &Records, answers: &[Answer], now: Seconds) -> (Records, 
         let pr = a.ask.pr;
         let short = short(&a.ask.head_sha);
         let head = records.get(&pr).filter(|r| r.head_sha == a.ask.head_sha);
-        let since = head.map_or(now, Record::since);
         let earlier = head
             .filter(|r| r.seen == a.ask.seen)
             .map(|r| r.outcome.clone());
@@ -292,6 +293,14 @@ pub fn settle(records: &Records, answers: &[Answer], now: Seconds) -> (Records, 
                 ));
                 continue;
             }
+        };
+        // Only an answered ask starts the clock: a failed one never reached
+        // the factory. A failure carries the clock it found; an answer after
+        // failures starts it now.
+        let since = match (&outcome, head) {
+            (Outcome::Retry { .. }, Some(r)) => r.since(),
+            (_, Some(r)) if !matches!(r.outcome, Outcome::Retry { .. }) => r.since(),
+            _ => now,
         };
         records.insert(
             pr,
