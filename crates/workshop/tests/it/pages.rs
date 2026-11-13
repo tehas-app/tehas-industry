@@ -873,70 +873,23 @@ async fn each_known_factorys_row_links_to_its_page() {
     }
 }
 
-/// A factory whose tehas draws token use in its dashboard's Performance
-/// section (tehas-industry#782) links there, and keeps a link to its page
-/// here. One that reports an older tehas, or no tag, keeps the page as its
-/// token view.
+/// Token spend is shown here only (#829): a factory on any tehas, old or
+/// new, links "tokens" to its page here and never to its dashboard.
 #[tokio::test]
-async fn a_factory_whose_dashboard_draws_tokens_links_there() {
+async fn every_factorys_tokens_link_to_its_page_here() {
     let s = server().await;
     let mut v = status();
     assert_eq!(v["pools"][0]["factories"][0]["name"], "acme-web");
-    v["pools"][0]["factories"][0]["installed"] = json!("v0.26.0");
-    s.app.feed_status(v.clone());
-    let html = s.get("/", HOST).await.text();
-    for want in [
-        "<a href=\"//acme-web.example.org/#period\" target=\"_blank\" rel=\"noopener\">tokens ↗</a>",
-        "<a href=\"/factory/acme-web\">details</a>",
-        "<a href=\"/factory/acme-api\">tokens</a>",
-    ] {
-        assert!(html.contains(want), "{want} not in {html}");
-    }
-    assert!(
-        !html.contains("<a href=\"/factory/acme-web\">tokens</a>"),
-        "{html}"
-    );
-    assert!(!html.contains("acme-api.example.org/#period"), "{html}");
-
-    // Without a domain there is no dashboard link to make: the page stays.
-    let opts = pages::Landing {
-        login: None,
-        now: 1793280030,
-        domain: None,
-        usage: String::new(),
-        activity: String::new(),
-        achievements: String::new(),
-    };
-    let known = Known {
-        factories: ["acme-web".to_owned()].into(),
-        ..Known::default()
-    };
-    let html = landing_value(Some(&v), &known, &[], &opts);
-    assert!(
-        html.contains("<a href=\"/factory/acme-web\">tokens</a>"),
-        "{html}"
-    );
-    assert!(!html.contains("#period"), "{html}");
-}
-
-#[test]
-fn which_tehas_draws_tokens() {
-    for yes in ["v0.25.7", "v0.25.8", "v0.26.0", "v1.0.0", "v0.25.8-rc.1"] {
-        assert!(pages::draws_tokens(Some(yes)), "{yes}");
-    }
-    for no in [
-        None,
-        Some(""),
-        Some("v0.25.6"),
-        Some("v0.25.7-rc.1"),
-        Some("v0.9.99"),
-        Some("0.26.0"),
-        Some("v0.26"),
-        Some("v0.26.0.1"),
-        Some("vx.y.z"),
-        Some("main"),
-    ] {
-        assert!(!pages::draws_tokens(no), "{no:?}");
+    for installed in ["v0.25.7", "v0.30.0", "v1.0.0"] {
+        v["pools"][0]["factories"][0]["installed"] = json!(installed);
+        s.app.feed_status(v.clone());
+        let html = s.get("/", HOST).await.text();
+        for name in ["acme-web", "acme-api"] {
+            let link = format!("<a href=\"/factory/{name}\">tokens</a>");
+            assert!(html.contains(&link), "{installed}: {link} not in {html}");
+        }
+        assert!(!html.contains("#period"), "{installed}: {html}");
+        assert!(!html.contains(">details<"), "{installed}: {html}");
     }
 }
 
