@@ -43,9 +43,11 @@ pub mod label {
     pub const ALL_HANDS: &str = "tehas:all-hands";
     pub const EPIC: &str = "epic";
     pub const FINISH: &str = "tehas:finish";
+    /// At the prototype stage, published in the Protolab. A person applies it.
+    pub const PROTOTYPE: &str = "tehas:prototype";
 
     /// Every label above, in the order of `labels.tsv`.
-    pub const ALL: [&str; 19] = [
+    pub const ALL: [&str; 20] = [
         READY,
         RUNNING,
         AWAITING_MERGE,
@@ -65,6 +67,7 @@ pub mod label {
         ALL_HANDS,
         EPIC,
         FINISH,
+        PROTOTYPE,
     ];
 
     /// The flows the dispatcher keeps a `tehas:blocked` issue out of its
