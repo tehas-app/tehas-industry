@@ -2814,10 +2814,13 @@ pub fn install<R: Runner>(
 /// factory's user, before any instance file is pushed. The release prints
 /// its rules, and every value a load would check goes to its `settings
 /// valid`; a value it refuses stops the command with its own reason.
-/// Industry keeps no copy of these rules. `tehas api` exits 78 before the
-/// instance is set up, which this comes before, so the console is asked for
-/// the verb itself. A release without it (feature `settings-rules`, tehas
-/// v0.29.0) is refused, as is any other failure (AGENTS.md rule 2).
+/// Industry keeps no copy of these rules. The console is told the factory's
+/// trees ([`factory_trees`]) on its environment, as its load would be, so a
+/// path it refuses under one of them is refused here, before the push
+/// (#1035). `tehas api` exits 78 before the instance is set up, which this
+/// comes before, so the console is asked for the verb itself. A release
+/// without it (feature `settings-rules`, tehas v0.29.0) is refused, as is
+/// any other failure (AGENTS.md rule 2).
 pub fn factory_settings_check<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
@@ -2858,10 +2861,31 @@ pub fn factory_settings_check<R: Runner>(
         .into_iter()
         .map(|name| format!("{name} is not set"))
         .collect();
+    let trees = match factory_trees(m, &values) {
+        Ok(trees) => trees,
+        Err(why) => {
+            refused.push(why);
+            return Err(format!(
+                "tehas {tag} cannot check instance.env: {}",
+                refused.join("; ")
+            ));
+        }
+    };
     let pairs = rules.to_check(&values);
     let input =
         valid_input(&pairs).ok_or("a value holds a NUL, which tehas cannot be asked about")?;
-    let check = step("check instance.env with tehas's rules", valid_args());
+    let mut check = step("check instance.env with tehas's rules", valid_args());
+    // The console checks a path against the factory's trees only when it is
+    // told them, and it is told them on its own environment.
+    let at = check
+        .args
+        .iter()
+        .position(|a| a == "--")
+        .ok_or("the command as the factory's user has no end of options")?;
+    let told = trees
+        .iter()
+        .flat_map(|(name, path)| ["--env".to_owned(), format!("{name}={path}")]);
+    check.args.splice(at..at, told);
     let out = runner
         .input(check.program, &check.args, &input)
         .map_err(|e| format!("{}: {e}", check.what))?;
@@ -2880,6 +2904,62 @@ pub fn factory_settings_check<R: Runner>(
     }
     say(&format!("tehas {tag} takes instance.env"));
     Ok(())
+}
+
+/// The trees a merged pull request writes on the factory's machine, as its
+/// load will see them once `pushed` is its `instance.env`: `TEHAS_HOME`,
+/// `TEHAS_INSTANCE_DIR` and `TEHAS_WORK_REPO`, each the file's own value or
+/// where industry places it (`~/tehas`, the instance directory it names in
+/// `~/.config/tehas/instance-dir`, and tehas's checkout of `TEHAS_REPO` under
+/// the home). A value industry cannot read as a path, or a work repository
+/// with no `TEHAS_REPO` to name it, is an error: the check is not run
+/// without them (AGENTS.md rule 2).
+pub fn factory_trees(
+    m: &Machine<'_>,
+    pushed: &std::collections::BTreeMap<String, String>,
+) -> Result<[(&'static str, String); 3], String> {
+    let given = |name: &str| -> Result<Option<String>, String> {
+        match pushed.get(name).filter(|v| !v.is_empty()) {
+            None => Ok(None),
+            Some(v) if is_plain_path(v) => Ok(Some(v.trim_end_matches('/').to_owned())),
+            Some(v) => Err(format!(
+                "{name} is {v:?}, which industry cannot name as a path for the check"
+            )),
+        }
+    };
+    let home = given("TEHAS_HOME")?.unwrap_or_else(|| format!("{}/tehas", m.home()));
+    let instance = given("TEHAS_INSTANCE_DIR")?.unwrap_or_else(|| instance_on_machine(m.user));
+    let work_repo = match given("TEHAS_WORK_REPO")? {
+        Some(path) => path,
+        None => match pushed.get("TEHAS_REPO").filter(|r| settings::is_repo(r)) {
+            Some(repo) => {
+                let (_, name) = repo.split_once('/').unwrap_or_default();
+                format!("{home}/repos/{name}")
+            }
+            None => {
+                return Err(
+                    "no TEHAS_REPO names the work repository, so it cannot be checked".to_owned(),
+                );
+            }
+        },
+    };
+    Ok([
+        ("TEHAS_HOME", home),
+        ("TEHAS_INSTANCE_DIR", instance),
+        ("TEHAS_WORK_REPO", work_repo),
+    ])
+}
+
+/// An absolute path a shell reads as it is: `instance.env` is shell, so a
+/// value that expands or quotes is not the path its text shows. The root
+/// alone is not one: its trailing slashes trimmed, it names nothing, and the
+/// console would check no tree.
+fn is_plain_path(v: &str) -> bool {
+    v.starts_with('/')
+        && !v.trim_end_matches('/').is_empty()
+        && v.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b'+' | b'@' | b',')
+        })
 }
 
 /// Download the release and check its installer, stopping before any
@@ -2953,5 +3033,20 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_plain_path;
+
+    #[test]
+    fn a_plain_path_is_absolute_unquoted_and_more_than_the_root() {
+        for yes in ["/srv/x", "/srv/x/", "/home/tehas/tehas"] {
+            assert!(is_plain_path(yes), "{yes:?}");
+        }
+        for no in ["/", "//", "$HOME/x", "relative", "/srv/a b", "~/x", ""] {
+            assert!(!is_plain_path(no), "{no:?}");
+        }
     }
 }

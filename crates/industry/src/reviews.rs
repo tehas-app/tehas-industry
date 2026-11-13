@@ -17,8 +17,8 @@
 //! pull request still holds (AGENTS.md rule 2).
 //!
 //! The same read gives the refresh scheduler its pull requests
-//! (`control::refresh`, tehas-industry#821): a factory that schedules its
-//! refreshes through industry is read whether or not it sets a `wip`.
+//! (`control::refresh`, tehas-industry#821): industry schedules every managed
+//! factory's refreshes, so each is read whether or not it sets a `wip`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;

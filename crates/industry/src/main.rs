@@ -2025,11 +2025,11 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
         if reader.is_err()
             && let Some(dir) = secrets
             && (current.factories.values().any(|f| f.wip.is_some())
-                || !memory.refresh_by_industry().is_empty())
+                || !memory.managed_names().is_empty())
         {
             reader = industry::reviews::Reader::from_secrets(&current, dir, repo);
         }
-        let refresh = memory.refresh_by_industry();
+        let refresh = memory.managed_names();
         match &mut reader {
             // At most `reviews::WITHIN`, so a GitHub that does not answer
             // never holds the limits back long enough for them to expire.
@@ -2086,7 +2086,7 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
                 .page()
             })
         });
-        for line in industry::alerts::write_all(&backend, &mut memory, &live_alerts, t).await {
+        for line in industry::alerts::write_all(&backend, &mut memory, &live_alerts).await {
             log(&line);
         }
         if let Err(e) = industry::save(state, &memory.saved) {
