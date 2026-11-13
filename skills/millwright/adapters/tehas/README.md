@@ -419,14 +419,17 @@ apply (`tehas:plan` or `tehas:ready`).
   asks again when the head or the labels change, and every 10 minutes while
   they do not: `tehasbot refresh --pr N` declines one it does not take with
   its reason, and industry logs that reason. A failed ask is made at each
-  read, and after three failures hourly, with one warning. A factory older
-  than v0.29.0 still finds its own conflicts on a timer
-  (`TEHAS_REFRESH_CONFLICTS`).
-- So a conflict that stays untouched for `MW_STALE_HOURS` is one the refresh
-  declined. `factory stale` marks it `takeover=yes` unless `tehas:refreshing`
-  says a refresh is queued or another open pull request closes the issue
-  (`also=`), and `millwright-brainstorm` resolves its conflicts on a new
-  branch. Once that branch's pull request is open the refresh leaves the old
+  read, and after three failures hourly, with one warning. `industry status`
+  shows each factory's asks, and warns when the factory's own refresh hold
+  (`demand.refreshHold`) lasts an hour.
+- So a conflict industry asked for at its head, that the factory took or
+  declined `MW_STALE_HOURS` ago or more and that still conflicts, is one the
+  refresh did not resolve. `factory stale` reads the asks from `industry
+  status --json` through `MW_GATE` and marks it `takeover=yes` unless
+  `tehas:refreshing` says a refresh is queued or another open pull request
+  closes the issue (`also=`), and `millwright-brainstorm` resolves its
+  conflicts on a new branch. With no gate, or no answer from it, `factory
+  stale` says so on standard error and marks none. Once that branch's pull request is open the refresh leaves the old
   one alone, and `factory stale` reads it `also=<new>`, `takeover=no`.
   `factory stale` reads the stopped
   (`needs-human-attention`) and questioned (`tehas:question`) issues with no

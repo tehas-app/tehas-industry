@@ -2515,7 +2515,8 @@ async fn a_wip_whose_pull_requests_were_not_read_starts_nothing_and_says_why_onc
         log,
         [
             "a: pull requests awaiting review not read: GitHub answered 502; its wip starts nothing new",
-            "a: 0 cycles, plan on, wip full"
+            "a: 0 cycles, plan on, wip full",
+            "a: pull requests not read: GitHub answered 502; no refresh asked until they are"
         ]
     );
     reviewed(&mut m, "a", T + 30, Err("GitHub answered 502".to_owned()));
@@ -2527,7 +2528,8 @@ async fn a_wip_whose_pull_requests_were_not_read_starts_nothing_and_says_why_onc
         log,
         [
             "a: pull requests awaiting review read again",
-            "a: 1 cycles, plan on, given"
+            "a: 1 cycles, plan on, given",
+            "a: pull requests read again; refreshes asked"
         ]
     );
 }
@@ -2544,7 +2546,8 @@ async fn a_stale_count_is_no_count() {
         log,
         [
             "a: pull requests awaiting review not read: the last read is stale; its wip starts nothing new",
-            "a: 0 cycles, plan on, wip full"
+            "a: 0 cycles, plan on, wip full",
+            "a: pull requests not read: the last read is stale; no refresh asked until they are"
         ]
     );
 }
@@ -2672,7 +2675,14 @@ async fn a_cycle_that_ends_before_the_read_of_its_turn_is_not_lost() {
 async fn a_factory_without_host_message_health_is_not_managed() {
     let fake = Fake::default().with("a", machine());
     fake.set("a", |m| {
-        m.api = api_with(&["status", "limit", "start-order", "host-message"])
+        m.api = api_with(&[
+            "status",
+            "limit",
+            "start-order",
+            "host-message",
+            "refresh-pr",
+            "refresh-pr-starts",
+        ])
     });
     let s = settings(1, &[("a", Priority::Normal)]);
     let mut m = Memory::default();

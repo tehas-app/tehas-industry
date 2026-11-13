@@ -37,14 +37,12 @@ fn api(features: &[&str]) -> String {
     json!({"api": 1, "tehas": "v0.29.0", "repo": "acme/acme-web", "features": features}).to_string()
 }
 
-const V028: &[&str] = &["status", "limit", "refresh-conflicts"];
 const V029: &[&str] = &[
     "status",
     "limit",
     "start-order",
     "host-message",
     "host-message-health",
-    "refresh-conflicts",
     "refresh-pr",
     "refresh-pr-starts",
 ];
@@ -57,6 +55,8 @@ struct Fake {
     api: String,
     answers: Arc<Mutex<VecDeque<Output>>>,
     slow: bool,
+    /// The factory's `demand.refreshHold`.
+    hold: Arc<Mutex<Option<String>>>,
     calls: Arc<Mutex<Vec<String>>>,
 }
 
@@ -66,6 +66,7 @@ impl Fake {
             api: api(features),
             answers: Arc::new(Mutex::new(VecDeque::new())),
             slow: false,
+            hold: Arc::new(Mutex::new(None)),
             calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -94,6 +95,15 @@ impl Backend for Fake {
         let mut status: Value = serde_json::from_str(STATUS).unwrap();
         status["running"] = json!([]);
         status["demand"]["waiting"] = json!(1);
+        match self.hold.lock().unwrap().as_deref() {
+            Some(h) => status["demand"]["refreshHold"] = json!(h),
+            None => {
+                status["demand"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("refreshHold");
+            }
+        }
         Ok(match (args[0].as_str(), args.get(1).map(String::as_str)) {
             ("api", _) => ok(self.api.clone()),
             ("status", _) => ok(status.to_string()),
@@ -190,13 +200,15 @@ fn outcome(m: &Memory, pr: u64) -> Option<&Outcome> {
     m.saved.refreshes.get("web")?.get(&pr).map(|r| &r.outcome)
 }
 
+/// A factory that lacks a refresh feature is not managed (#1041), so it is
+/// not read for refreshes and never asked.
 #[tokio::test]
-async fn a_factory_before_v0_29_0_is_never_asked() {
-    let fake = Fake::new(V028);
+async fn a_factory_without_the_refresh_features_is_never_asked() {
+    let fake = Fake::new(&["status", "limit", "start-order", "refresh-pr"]);
     let mut m = Memory::default();
     turn(&fake, &mut m, T, vec![pull(1, HEAD)]).await;
     assert!(fake.refreshes().is_empty());
-    assert!(m.refresh_by_industry().is_empty());
+    assert!(m.managed_names().is_empty());
     assert!(m.saved.refreshes.is_empty());
 }
 
@@ -211,7 +223,7 @@ async fn each_head_is_asked_for_once_and_a_new_head_again() {
             .any(|l| l == "web: asked for the refresh of #1 at abc1234"),
         "{log:?}"
     );
-    assert_eq!(m.refresh_by_industry(), BTreeSet::from(["web".to_owned()]));
+    assert_eq!(m.managed_names(), BTreeSet::from(["web".to_owned()]));
     assert_eq!(outcome(&m, 1), Some(&Outcome::Asked));
 
     // The same head on the next read: nothing more.
@@ -388,7 +400,7 @@ async fn an_unread_factory_says_no_refresh_is_asked() {
     let fake = Fake::new(V029);
     let mut m = Memory::default();
     turn(&fake, &mut m, T, vec![]).await;
-    assert!(m.refresh_by_industry().contains("web"));
+    assert!(m.managed_names().contains("web"));
 
     let past = "120 open pull requests, more than one page of 100";
     let mut said = Vec::new();
@@ -509,4 +521,96 @@ fn an_old_saved_file_loads_with_no_refreshes() {
     let saved: Saved = serde_json::from_str(r#"{"pools": {}, "running": {}}"#).unwrap();
     assert_eq!(saved.refreshes, BTreeMap::new());
     assert!(!serde_json::to_string(&saved).unwrap().contains("refreshes"));
+}
+
+/// `industry status` shows each factory's asks, in its JSON and as one line
+/// of text (#1042).
+#[tokio::test]
+async fn status_shows_the_asks() {
+    let fake = Fake::new(V029);
+    fake.answer(exit(
+        3,
+        "tehasbot refresh: pull request #50 is not refreshed: it does not conflict",
+    ));
+    fake.answer(exit(0, ""));
+    fake.answer(exit(1, "GitHub did not answer"));
+    let mut m = Memory::default();
+    turn(
+        &fake,
+        &mut m,
+        T,
+        vec![pull(50, HEAD), pull(51, HEAD), pull(52, HEAD)],
+    )
+    .await;
+    let snap = industry::status::snapshot(&settings(), &m, T + 240);
+    let web = &snap.pools[0].factories[0];
+    let json = serde_json::to_value(web).unwrap();
+    assert_eq!(
+        json["refreshes"]["asks"],
+        json!([
+            {"pr": 50, "head_sha": HEAD, "since": T, "at": T, "outcome": "declined", "why": "it does not conflict"},
+            {"pr": 51, "head_sha": HEAD, "since": T, "at": T, "outcome": "asked", "why": null},
+            {"pr": 52, "head_sha": HEAD, "since": T, "at": T, "outcome": "retry", "why": "exit 1: GitHub did not answer"}
+        ])
+    );
+    assert_eq!(json["refreshes"]["hold"], Value::Null);
+    let text = industry::status::render(&snap, T + 240, None);
+    assert!(
+        text.contains(
+            "refreshes: declined #50 at abc1234: it does not conflict; asked #51 at abc1234 4m ago; ask of #52 at abc1234 failed: exit 1: GitHub did not answer"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("warning"), "{text}");
+}
+
+/// A `demand.refreshHold` shows at once, and once it lasts an hour status
+/// warns of it: a request the factory's own scan wrote is never silent.
+#[tokio::test]
+async fn a_lasting_refresh_hold_warns_in_status() {
+    let fake = Fake::new(V029);
+    *fake.hold.lock().unwrap() = Some("refreshes are off on this host".to_owned());
+    let mut m = Memory::default();
+    turn(&fake, &mut m, T, vec![]).await;
+    let s = settings();
+    let snap = industry::status::snapshot(&s, &m, T);
+    let hold = snap.pools[0].factories[0].refreshes.hold.clone().unwrap();
+    assert_eq!(hold.text, "refreshes are off on this host");
+    assert_eq!(hold.since, T);
+    assert!(!hold.lasts);
+    let text = industry::status::render(&snap, T, None);
+    assert!(
+        text.contains("refreshes: held: refreshes are off on this host"),
+        "{text}"
+    );
+    assert!(!text.contains("warning"), "{text}");
+
+    let later = T + control::refresh::HOLD_WARN_AFTER;
+    turn(&fake, &mut m, later, vec![]).await;
+    let snap = industry::status::snapshot(&s, &m, later);
+    assert!(
+        snap.pools[0].factories[0]
+            .refreshes
+            .hold
+            .as_ref()
+            .unwrap()
+            .lasts
+    );
+    let text = industry::status::render(&snap, later, None);
+    assert!(
+        text.contains(
+            "warning: the factory has held a refresh for 1h: refreshes are off on this host"
+        ),
+        "{text}"
+    );
+
+    // A restart keeps when it began.
+    let saved: Saved = serde_json::from_str(&serde_json::to_string(&m.saved).unwrap()).unwrap();
+    assert_eq!(saved.refresh_holds["web"].since, T);
+
+    // Gone: so is the warning.
+    *fake.hold.lock().unwrap() = None;
+    turn(&fake, &mut m, later + 120, vec![]).await;
+    let snap = industry::status::snapshot(&s, &m, later + 120);
+    assert_eq!(snap.pools[0].factories[0].refreshes.hold, None);
 }
