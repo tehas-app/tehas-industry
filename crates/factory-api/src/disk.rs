@@ -56,8 +56,15 @@ pub struct Place {
     pub path: String,
     #[serde(default)]
     pub bytes: Option<u64>,
-    /// `whole`, or the bound the walk ran out of.
+    /// `whole`, or the bound the walk ran out of. tehas leaves `cut` out
+    /// of a place whose walk finished, though its schema lists it as
+    /// required.
+    #[serde(default = "whole")]
     pub cut: String,
+}
+
+fn whole() -> String {
+    "whole".to_owned()
 }
 
 /// The bounds a place's walk can run out of, and `whole` for none.

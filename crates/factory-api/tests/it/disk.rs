@@ -189,6 +189,18 @@ fn a_full_answer_reads_as_lines() {
     );
 }
 
+/// tehas writes `cut` only when a walk ran out of a bound, as host/docs/api.md's
+/// `--full` example shows, though its schema lists `cut` as required.
+#[test]
+fn a_place_with_no_cut_was_walked_whole() {
+    let text = FULL.replace(r#", "cut": "whole""#, "");
+    assert!(!text.contains(r#""whole""#));
+    let d = Disk::parse(&text).unwrap();
+    let full = d.full.as_ref().unwrap();
+    assert_eq!(full.places[0].cut, "whole");
+    assert_eq!(d.lines(), Disk::parse(FULL).unwrap().lines());
+}
+
 #[test]
 fn a_tehas_that_names_no_stopped_containers_says_so() {
     let text = FULL

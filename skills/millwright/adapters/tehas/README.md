@@ -151,13 +151,14 @@ not answer either. A 401 or 502 from `/mcp` while `/health` answers 200 is a
 broken read path, not a factory that is down: read `/health` and GitHub, and
 say in the report what was not read.
 
-`disk` runs the factory's own `tehas disk --json` (`--full` with `--full`),
-and `clean` runs `tehasbot clean`, as the factory's user. Both print the same
-lines over SSH and through the gate: `fs <path> <free> <total> <mount>` for
-the home and Docker's root, `fs-other` for `/tmp` and a scratch disk, which
-the floor does not apply to, and with `--full` `place`, `docker` and `stopped`
-lines; a `cut` line names what tehas could not read. The gate has no way to
-run anything else on the machine.
+`disk` runs the factory's own `tehas disk --json` (`--full` with `--full`)
+as the factory's user, and prints the same lines over SSH and through the
+gate: `fs <path> <free> <total> <mount>` for the home and Docker's root,
+`fs-other` for `/tmp` and a scratch disk, which the floor does not apply to,
+and with `--full` `place`, `docker` and `stopped` lines; a `cut` line names
+what tehas could not read. `clean` runs `tehasbot clean` as the factory's
+user and prints the cleaner's own lines. The gate has no way to run anything
+else on the machine.
 
 #### Still read over SSH
 
