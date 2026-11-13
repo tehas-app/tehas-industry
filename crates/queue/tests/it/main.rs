@@ -1,0 +1,16 @@
+//! queue's integration tests, one binary: each file here is a module.
+//! A test file of its own would link a program of its own, with every
+//! dependency in it again.
+
+mod awaiting;
+mod epic;
+mod fields;
+mod labels;
+mod line;
+mod milestone;
+mod offer;
+mod order;
+mod paths;
+mod pick;
+mod pull;
+mod ticket;
