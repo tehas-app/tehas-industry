@@ -11,18 +11,18 @@ name = "industry-millwright"
 path = "src/main.rs"
 
 [dependencies]
-chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono.workspace = true
 factory-api = { path = "../factory-api" }
 model-client = { path = "../model-client" }
 queue = { path = "../queue" }
-regex = "1"
+regex.workspace = true
 rubrics = { path = "../rubrics" }
-rusqlite = { version = "0.41", features = ["bundled"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 settings = { path = "../settings" }
-sha2 = "0.10"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+sha2.workspace = true
+tokio.workspace = true
 github-client = { path = "../github-client" }
 web-kit = { path = "../web-kit" }
 wire = { path = "../wire" }
