@@ -97,6 +97,11 @@ impl Fake {
                 ("incus config get a limits.memory", "8GiB\n"),
                 ("incus exec a -- systemctl show tehas.slice", "6442450944\n"),
             ];
+            // A release before tehas v0.29.0 has no settings rules for the
+            // install's check, unless a test answers otherwise.
+            if line.ends_with("/tehas/current/libexec/console settings rules --json") {
+                return out(64, "", "usage: console settings ...");
+            }
             let stdout = sized
                 .iter()
                 .find(|(starts, _)| line.starts_with(starts))

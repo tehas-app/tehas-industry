@@ -42,6 +42,13 @@ const LOOKUP: &str = "GET /repos/";
 const APP_LOGIN: &str = "GET /app";
 const MODELS: &str = r#"{"providers":{"local":{"api":"openai-completions","baseUrl":"https://models.example/v1","apiKey":"$TEHAS_MODEL_KEY_LOCAL","models":[{"id":"small-model"}]}}}"#;
 
+/// The end of the line that asks the console of the machine's release for
+/// its settings rules.
+const RULES_ASKED: &str = "/home/tehas/tehas/current/libexec/console settings rules --json";
+
+/// What answers an `input` call from what it was given.
+type Responder = fn(&[u8]) -> Output;
+
 /// Answers by the command line's start; anything else exits 0.
 #[derive(Default)]
 struct Fake {
@@ -54,6 +61,9 @@ struct Fake {
     envs: RefCell<BTreeMap<String, Vec<(String, String)>>>,
     /// What each `input` call was given on stdin, by its line.
     inputs: RefCell<BTreeMap<String, String>>,
+    /// Answers to `input` calls made from what they were given: (the line's
+    /// end, the answer).
+    responders: RefCell<Vec<(String, Responder)>>,
     /// What each single-file push carried, by where it went on the machine.
     pushed: RefCell<BTreeMap<String, String>>,
     /// The machine's files by path, a directory as None: what the pushes
@@ -267,6 +277,14 @@ impl Fake {
                 "6442450944\n",
             ),
         ];
+        // A release before tehas v0.29.0 has no settings rules, unless a
+        // test answers otherwise.
+        if line.ends_with(RULES_ASKED) {
+            return Ok(Output {
+                status: Some(64),
+                ..Output::default()
+            });
+        }
         let minted = format!(r#"{{"token":"{APP_TOKEN}","expires_at":"2030-01-01T00:00:00Z"}}"#);
         let stdout = sized
             .iter()
@@ -330,7 +348,16 @@ impl Runner for Fake {
         self.inputs
             .borrow_mut()
             .insert(line.clone(), String::from_utf8_lossy(stdin).into_owned());
-        self.reply(&line, args)
+        let responder = self
+            .responders
+            .borrow()
+            .iter()
+            .find(|(end, _)| line.ends_with(end.as_str()))
+            .map(|(_, f)| *f);
+        match responder {
+            Some(f) => Ok(f(stdin)),
+            None => self.reply(&line, args),
+        }
     }
 }
 
@@ -1715,6 +1742,252 @@ fn a_machine_already_at_the_tag_is_neither_downloaded_nor_installed_again() {
             .unwrap()
             .ends_with("./install.sh --check")
     );
+}
+
+// --- The factory's own check of instance.env (#809) ------------------------
+
+/// The end of the line that hands the console of the machine's release the
+/// values to check.
+const VALID_ASKED: &str = "/home/tehas/tehas/current/libexec/console settings valid";
+
+/// The rules a release from tehas v0.29.0 prints, cut to what these tests
+/// use: the shape is host/docs/api.md's "Settings rules".
+const RULES: &str = r#"{"api":1,"required":["TEHAS_REPO","TEHAS_CONTROL_ISSUE"],"roles":["DEVELOPER"],"settings":[
+{"name":"TEHAS_REPO","rule":"repo","when":"required","default":null,"reason":"expected owner/name"},
+{"name":"TEHAS_INDEXING","rule":"one-of","when":"always","default":"0","words":["0","1"],"reason":"expected 0 or 1"}]}"#;
+
+/// A machine already at the tag, whose release answers `rules` for its
+/// settings rules.
+fn machine_with_rules(rules: &str) -> Fake {
+    let fake = Fake::default();
+    fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
+    fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
+    let line = format!("ask: {}", Fake::line("incus", &rules_step().args));
+    fake.answer(&line, 0, rules);
+    fake
+}
+
+/// How the create asks the machine's console for its rules.
+fn rules_step() -> Step {
+    industry::create::as_user(
+        &machine(),
+        Ids {
+            uid: 1001,
+            gid: 1001,
+        },
+        "/home/tehas",
+        "ask tehas for its settings rules",
+        &[
+            "/home/tehas/tehas/current/libexec/console",
+            "settings",
+            "rules",
+            "--json",
+        ],
+    )
+}
+
+/// The pairs of a `settings valid` input.
+fn pairs_of(stdin: &[u8]) -> Vec<(String, String)> {
+    let words: Vec<String> = stdin
+        .strip_suffix(b"\0")
+        .unwrap_or(stdin)
+        .split(|b| *b == 0)
+        .map(|w| String::from_utf8_lossy(w).into_owned())
+        .collect();
+    words
+        .chunks(2)
+        .map(|p| (p[0].clone(), p[1].clone()))
+        .collect()
+}
+
+fn answered(stdout: Vec<u8>) -> Output {
+    Output {
+        status: Some(0),
+        stdout,
+        stderr: String::new(),
+    }
+}
+
+/// The console takes every value.
+fn takes_all(stdin: &[u8]) -> Output {
+    answered(pairs_of(stdin).iter().flat_map(|_| *b"0\0\0").collect())
+}
+
+/// The console refuses the value of `TEHAS_REPO`, as tehas words it.
+fn refuses_repo(stdin: &[u8]) -> Output {
+    let mut out = Vec::new();
+    for (name, _) in pairs_of(stdin) {
+        if name == "TEHAS_REPO" {
+            out.extend_from_slice(b"1\0expected owner/name\0");
+        } else {
+            out.extend_from_slice(b"0\0\0");
+        }
+    }
+    answered(out)
+}
+
+/// The console answers one value fewer than it was asked.
+fn answers_short(stdin: &[u8]) -> Output {
+    let n = pairs_of(stdin).len().saturating_sub(1);
+    answered((0..n).flat_map(|_| *b"0\0\0").collect())
+}
+
+fn the_instance_env_was_pushed(fake: &Fake) -> bool {
+    fake.calls()
+        .iter()
+        .any(|c| c.contains("incus file push") && c.contains("instance/instance.env"))
+}
+
+#[test]
+fn a_release_with_settings_rules_checks_the_pushed_instance_env_with_its_console_first() {
+    let d = Dirs::new();
+    let fake = machine_with_rules(RULES);
+    fake.responders
+        .borrow_mut()
+        .push((VALID_ASKED.to_owned(), takes_all));
+    let said = run_create(&fake, &d, &d.release()).unwrap();
+    assert!(
+        said.contains(&"tehas v0.27.0 takes instance.env".to_owned()),
+        "{said:?}"
+    );
+    let calls = fake.calls();
+    let valid = calls
+        .iter()
+        .position(|c| c.starts_with("input: ") && c.ends_with(VALID_ASKED))
+        .expect("the console is asked");
+    let push = calls
+        .iter()
+        .position(|c| c.contains("incus file push") && c.contains("instance/instance.env"))
+        .expect("the file is pushed");
+    assert!(valid < push, "checked before it is pushed: {calls:#?}");
+    assert!(
+        calls[valid].contains("runuser -u tehas -- "),
+        "as the factory's user: {}",
+        calls[valid]
+    );
+    let inputs = fake.inputs.borrow();
+    let pairs = pairs_of(inputs[&calls[valid]].as_bytes());
+    // The values of the file as pushed: the factory's own and the lines
+    // industry adds, each once.
+    for want in [
+        ("TEHAS_REPO", "acme/web"),
+        ("TEHAS_ALLOWED_LABELERS", "alice"),
+        ("TEHAS_TICKET_CONCURRENCY", "1"),
+    ] {
+        assert!(
+            pairs.contains(&(want.0.to_owned(), want.1.to_owned())),
+            "{want:?} in {pairs:?}"
+        );
+    }
+}
+
+#[test]
+fn a_value_the_factorys_rules_refuse_stops_the_create_with_its_reason_before_the_push() {
+    let d = Dirs::new();
+    let fake = machine_with_rules(RULES);
+    fake.responders
+        .borrow_mut()
+        .push((VALID_ASKED.to_owned(), refuses_repo));
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(
+        e.ends_with("instance.env: tehas v0.27.0 refuses: TEHAS_REPO: expected owner/name"),
+        "{e}"
+    );
+    assert!(!the_instance_env_was_pushed(&fake), "{:#?}", fake.calls());
+    assert!(!fake.calls().iter().any(|c| c.contains("/bin/tehas setup ")));
+}
+
+#[test]
+fn a_setting_the_factorys_rules_require_and_the_file_leaves_out_stops_the_create() {
+    let d = Dirs::new();
+    let rules = RULES.replace(
+        r#""required":["TEHAS_REPO","TEHAS_CONTROL_ISSUE"]"#,
+        r#""required":["TEHAS_REPO","TEHAS_NEW_REQUIRED"]"#,
+    );
+    let fake = machine_with_rules(&rules);
+    fake.responders
+        .borrow_mut()
+        .push((VALID_ASKED.to_owned(), takes_all));
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(
+        e.ends_with("tehas v0.27.0 refuses: TEHAS_NEW_REQUIRED is not set"),
+        "{e}"
+    );
+    assert!(!the_instance_env_was_pushed(&fake));
+}
+
+#[test]
+fn rules_that_do_not_read_stop_the_create_before_the_push() {
+    for rules in [
+        "",
+        "not json",
+        r#"{"api":2,"required":[],"roles":[],"settings":[]}"#,
+        r#"{"api":1,"required":[],"roles":[],"settings":[]}"#,
+    ] {
+        let d = Dirs::new();
+        let fake = machine_with_rules(rules);
+        let e = run_create(&fake, &d, &d.release()).unwrap_err();
+        assert!(
+            e.contains("ask tehas for its settings rules: "),
+            "{rules:?}: {e}"
+        );
+        assert!(!the_instance_env_was_pushed(&fake), "{rules:?}");
+        assert!(
+            !fake.calls().iter().any(|c| c.ends_with(VALID_ASKED)),
+            "{rules:?}: nothing is checked against rules that do not read"
+        );
+    }
+}
+
+#[test]
+fn a_console_that_fails_or_answers_short_stops_the_create_before_the_push() {
+    let d = Dirs::new();
+    let fake = machine_with_rules(RULES);
+    fake.responders
+        .borrow_mut()
+        .push((VALID_ASKED.to_owned(), answers_short));
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(e.contains("check instance.env with tehas's rules: "), "{e}");
+    assert!(!the_instance_env_was_pushed(&fake));
+
+    let d = Dirs::new();
+    let fake = machine_with_rules(RULES);
+    fake.answer_err("input: incus exec acme-web", 1, "console: broken");
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(e.contains("check instance.env with tehas's rules: "), "{e}");
+    assert!(!the_instance_env_was_pushed(&fake));
+}
+
+#[test]
+fn a_release_before_settings_rules_keeps_industrys_own_checks_and_says_so() {
+    let d = Dirs::new();
+    let fake = Fake::default();
+    fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
+    fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
+    let said = run_create(&fake, &d, &d.release()).unwrap();
+    assert!(
+        said.contains(
+            &"tehas v0.27.0 has no feature \"settings-rules\": industry's own checks of instance.env hold"
+                .to_owned()
+        ),
+        "{said:?}"
+    );
+    assert!(fake.calls().iter().any(|c| c.ends_with(RULES_ASKED)));
+    assert!(!fake.calls().iter().any(|c| c.ends_with(VALID_ASKED)));
+    assert!(the_instance_env_was_pushed(&fake));
+}
+
+#[test]
+fn a_console_that_will_not_say_its_rules_stops_the_create() {
+    let d = Dirs::new();
+    let fake = Fake::default();
+    fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
+    fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
+    let line = format!("ask: {}", Fake::line("incus", &rules_step().args));
+    fake.answer_err(&line, 1, "console: cannot read");
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(e.contains("ask tehas for its settings rules: "), "{e}");
+    assert!(!the_instance_env_was_pushed(&fake));
 }
 
 #[test]

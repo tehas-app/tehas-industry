@@ -2680,6 +2680,10 @@ pub fn install<R: Runner>(
                 run_steps(runner, &release_steps(&m, &dir, &f.tag), say)?;
             }
             let ids = ids(runner, &m)?;
+            let pushed = std::fs::read_to_string(&instance_env_file)
+                .map_err(|e| format!("{}: {e}", instance_env_file.display()))?;
+            factory_settings_check(runner, &m, ids, &f.tag, &pushed, say)
+                .map_err(|e| format!("{}: {e}", repo_env.display()))?;
             run_steps(runner, &machine_extra_steps(&m, ids, &f.machine), say)?;
             let src = Sources {
                 from: From::Release { setup: &setup },
@@ -2695,6 +2699,80 @@ pub fn install<R: Runner>(
             apply(runner, &m, ids, &src, say)
         }
     }
+}
+
+/// The factory's own check of the `instance.env` it is about to be given
+/// (#809): the console of the release the machine now runs, asked as the
+/// factory's user, before any instance file is pushed. A release that has
+/// the feature `settings-rules` prints its rules, and every value a load
+/// would check goes to its `settings valid`; a value it refuses stops the
+/// command with its own reason. `tehas api` exits 78 before the instance is
+/// set up, which this comes before, so the console is asked for the verb
+/// itself: one without it, a release before v0.29.0, exits 64, and industry's
+/// own checks of the file, which ran before the machine was touched, are all
+/// it gets. Any other failure stops the command (AGENTS.md rule 2).
+pub fn factory_settings_check<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    ids: Ids,
+    tag: &str,
+    pushed: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    use factory_api::settings_rules::{
+        CONSOLE, NO_SUCH_VERB, Rules, rules_args, valid_answers, valid_args, valid_input,
+    };
+    let console = format!("{}/{CONSOLE}", m.current());
+    let home = m.home();
+    let step = |what: &str, args: Vec<String>| {
+        let mut cmd = vec![console.as_str()];
+        cmd.extend(args.iter().map(String::as_str));
+        as_user(m, ids, &home, what, &cmd)
+    };
+    let ask = step("ask tehas for its settings rules", rules_args());
+    let out = runner
+        .ask(ask.program, &ask.args)
+        .map_err(|e| format!("{}: {e}", ask.what))?;
+    if out.status == Some(NO_SUCH_VERB) {
+        say(&format!(
+            "tehas {tag} has no feature {:?}: industry's own checks of instance.env hold",
+            factory_api::SETTINGS_RULES
+        ));
+        return Ok(());
+    }
+    if !out.ok() {
+        return Err(format!("{}: {}", ask.what, out.failure()));
+    }
+    let rules = Rules::parse(&String::from_utf8_lossy(&out.stdout))
+        .map_err(|e| format!("{}: {e}", ask.what))?;
+    let values = settings::envfile::parse(pushed);
+    let mut refused: Vec<String> = rules
+        .unset_required(&values)
+        .into_iter()
+        .map(|name| format!("{name} is not set"))
+        .collect();
+    let pairs = rules.to_check(&values);
+    let input =
+        valid_input(&pairs).ok_or("a value holds a NUL, which tehas cannot be asked about")?;
+    let check = step("check instance.env with tehas's rules", valid_args());
+    let out = runner
+        .input(check.program, &check.args, &input)
+        .map_err(|e| format!("{}: {e}", check.what))?;
+    if !out.ok() {
+        return Err(format!("{}: {}", check.what, out.failure()));
+    }
+    let answers =
+        valid_answers(&out.stdout, pairs.len()).map_err(|e| format!("{}: {e}", check.what))?;
+    for ((name, _), why) in pairs.iter().zip(answers) {
+        if let Some(why) = why {
+            refused.push(format!("{name}: {why}"));
+        }
+    }
+    if !refused.is_empty() {
+        return Err(format!("tehas {tag} refuses: {}", refused.join("; ")));
+    }
+    say(&format!("tehas {tag} takes instance.env"));
+    Ok(())
 }
 
 /// Download the release and check its installer, stopping before any
