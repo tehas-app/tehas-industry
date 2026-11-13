@@ -19,7 +19,8 @@ pub use label::{
 /// tehas's labels, each named once. tehas owns them and lists them in
 /// `host/labels.tsv`, which the pull step vendors to `vendor/tehas/`; a test
 /// holds [`ALL`](label::ALL) to that file, so a label tehas adds or drops
-/// fails it until it is named or dropped here.
+/// fails it until it is named or dropped here. Labels tehas dropped that an
+/// older supported factory still reads are in [`OLDER`](label::OLDER).
 pub mod label {
     pub const READY: &str = "tehas:ready";
     pub const URGENT: &str = "tehas:urgent";
@@ -47,10 +48,10 @@ pub mod label {
     pub const EPIC: &str = "epic";
     pub const FINISH: &str = "tehas:finish";
 
-    /// Every label above, in the order of `labels.tsv`.
-    pub const ALL: [&str; 21] = [
+    /// Every label above but those in [`OLDER`], in the order of
+    /// `labels.tsv`.
+    pub const ALL: [&str; 19] = [
         READY,
-        URGENT,
         RUNNING,
         AWAITING_MERGE,
         SHIPPED,
@@ -64,13 +65,17 @@ pub mod label {
         REFINED,
         ESCALATED,
         LEAN,
-        NEXT,
         BLOCKED,
         REFRESHING,
         ALL_HANDS,
         EPIC,
         FINISH,
     ];
+
+    /// Labels tehas v0.29.0 dropped for `tehas order` (`start-order`), which
+    /// factories before it still read. They go once `factory_api::LOWEST`
+    /// is v0.29.0 or later (#1029).
+    pub const OLDER: [&str; 2] = [URGENT, NEXT];
 
     /// The flows the dispatcher keeps a `tehas:blocked` issue out of its
     /// ready list for. A lone `tehas:blocked` starts once its blockers

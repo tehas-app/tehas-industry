@@ -1,14 +1,16 @@
 //! The console's check of the instance settings (tehas#1879, v0.29.0): its
-//! rules answer and the `settings valid` stream. The vendored files are at a
-//! release before the rules file, so the shapes here are the contract
-//! host/docs/api.md states ("Settings rules"). Once the pull step reaches
-//! v0.29.0, `vendor/tehas/api/settings-rules.json` is the sample to read.
+//! rules answer and the `settings valid` stream. The release's own
+//! `api/settings-rules.json`, vendored by the pull step, is the sample of the
+//! rules; the shapes written here add what the sample cannot show, such as a
+//! field a later release adds.
 
 use factory_api::settings_rules::{
     CONSOLE, NO_SUCH_VERB, Rules, When, rules_args, valid_answers, valid_args, valid_input,
 };
 use factory_api::{NEEDED, OPTIONAL, SETTINGS_RULES};
 use std::collections::BTreeMap;
+
+const SAMPLE: &str = include_str!("../../../vendor/tehas/api/settings-rules.json");
 
 const RULES: &str = r#"{
   "api": 1,
@@ -60,6 +62,28 @@ fn the_rules_read_with_fields_they_do_not_know() {
     assert_eq!(r.settings[1].default, None);
     assert_eq!(r.settings[1].reason, "expected owner/name");
     assert_eq!(r.settings[3].when, When::Named);
+}
+
+#[test]
+fn the_vendored_rules_parse() {
+    let r = Rules::parse(SAMPLE).unwrap();
+    assert!(r.required.iter().any(|n| n == "TEHAS_REPO"));
+    assert!(r.roles.iter().any(|n| n == "DEVELOPER"));
+    // Every required name has a row that says so.
+    for name in &r.required {
+        let row = r.settings.iter().find(|s| &s.name == name);
+        assert_eq!(row.map(|s| s.when), Some(When::Required), "{name}");
+    }
+    // A one-of row carries its words, and no other row does.
+    for s in &r.settings {
+        assert_eq!(s.rule == "one-of", s.words.is_some(), "{}", s.name);
+        assert!(!s.reason.is_empty(), "{}", s.name);
+    }
+    let indexing = r.settings.iter().find(|s| s.name == "TEHAS_INDEXING");
+    assert_eq!(indexing.and_then(|s| s.default.as_deref()), Some("0"));
+    let given: Vec<(&str, &str)> = r.required.iter().map(|n| (n.as_str(), "x")).collect();
+    assert!(r.unset_required(&values(&given)).is_empty());
+    assert_eq!(r.unset_required(&values(&[])).len(), r.required.len());
 }
 
 #[test]
