@@ -554,7 +554,7 @@ pub async fn read<B: Backend>(
 /// so a read of the lines and a run of the export of one project can be open
 /// at once. The directory is made first: a factory whose history was never read
 /// has no directory yet, and [`crate::lock_as`] will not make one.
-pub fn lock(dir: &Path, project: &str) -> Result<File, crate::Locked> {
+pub fn lock(dir: &Path, project: &str) -> Result<crate::Held, crate::Locked> {
     let history = archive::history_dir(dir, project);
     std::fs::create_dir_all(&history)
         .map_err(|e| crate::Locked::Failed(format!("{}: {e}", history.display())))?;

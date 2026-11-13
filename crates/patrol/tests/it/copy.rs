@@ -35,7 +35,7 @@ fn the_sync_drops_other_prefixes() {
         w.finish().unwrap().into_inner()
     };
     t.body(&osv_url("crates.io"), &crates, "\"c2\"");
-    let c = common::sync(&d, &t, NOW).unwrap();
+    let c = copy::sync(&d, &t, NOW).unwrap();
 
     let at = d.join("copy/osv/osv-scalibr");
     assert_eq!(
@@ -177,7 +177,7 @@ fn the_sync_downloads_only_what_changed() {
         )]),
         "\"n2\"",
     );
-    let c = common::sync(&d, &t, NOW).unwrap();
+    let c = copy::sync(&d, &t, NOW).unwrap();
     let asked = t.asked.borrow();
     assert!(asked.contains(&(osv_url("crates.io"), Some("\"c1\"".to_owned()))));
     assert!(asked.contains(&(osv_url("npm"), Some("\"n1\"".to_owned()))));
@@ -212,8 +212,10 @@ fn two_syncs_never_run_at_once() {
         copy::sync(&d, &sources(), NOW).unwrap_err(),
         "another sync is running"
     );
+    // Unlocked, not only closed: a child another test forks may hold a copy.
+    held.unlock().unwrap();
     drop(held);
-    assert!(common::sync(&d, &sources(), NOW).is_ok());
+    assert!(copy::sync(&d, &sources(), NOW).is_ok());
 }
 
 #[test]

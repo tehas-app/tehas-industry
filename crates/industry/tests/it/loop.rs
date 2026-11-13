@@ -1272,7 +1272,7 @@ fn only_one_loop_holds_the_lock() {
     let e = industry::lock(&d).unwrap_err();
     assert!(e.contains("another loop holds"), "{e}");
     drop(first);
-    testing::take_released(|| industry::lock(&d)).unwrap();
+    industry::lock(&d).unwrap();
     std::fs::remove_dir_all(&d).unwrap();
 }
 

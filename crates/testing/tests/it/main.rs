@@ -7,7 +7,6 @@ mod fake_github;
 mod fake_host;
 mod free_port;
 mod one_of_each;
-mod released;
 mod test_dir;
 mod workspace_members;
 mod write_exe;
