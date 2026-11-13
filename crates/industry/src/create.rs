@@ -2600,6 +2600,13 @@ pub fn install<R: Runner>(
         .factories
         .get(name)
         .ok_or_else(|| format!("no factory {name} in {}/factories", repo.display()))?;
+    // A setting the factory's rules require and the file leaves out stops
+    // the command before it touches a machine or GitHub. Each value is the
+    // console's of the factory's own release to check, before the push.
+    let unset = crate::lifecycle::unset_required_of(settings, name);
+    if !unset.is_empty() {
+        return Err(unset.join("\n"));
+    }
     let size = settings
         .sizes
         .get(&f.size)
@@ -2739,10 +2746,9 @@ pub fn install<R: Runner>(
             apply(runner, &m, ids, &src, say)
         }
         settings::Source::Release { repo: release_repo } => {
-            // What tehas setup is given is checked before anything is
-            // downloaded or touched: each value goes on a command line.
-            let instance = settings::instance_in_env(&env_text)
-                .map_err(|p| format!("{}: {}", repo_env.display(), p.join("; ")))?;
+            // What tehas setup is given. The release's console checks each
+            // value below, before setup runs.
+            let instance = settings::instance_in_env(&env_text);
             let models_text = match &models {
                 Some(text) => text.clone(),
                 None => {
@@ -2805,14 +2811,13 @@ pub fn install<R: Runner>(
 
 /// The factory's own check of the `instance.env` it is about to be given
 /// (#809): the console of the release the machine now runs, asked as the
-/// factory's user, before any instance file is pushed. A release that has
-/// the feature `settings-rules` prints its rules, and every value a load
-/// would check goes to its `settings valid`; a value it refuses stops the
-/// command with its own reason. `tehas api` exits 78 before the instance is
-/// set up, which this comes before, so the console is asked for the verb
-/// itself: one without it, a release before v0.29.0, exits 64, and industry's
-/// own checks of the file, which ran before the machine was touched, are all
-/// it gets. Any other failure stops the command (AGENTS.md rule 2).
+/// factory's user, before any instance file is pushed. The release prints
+/// its rules, and every value a load would check goes to its `settings
+/// valid`; a value it refuses stops the command with its own reason.
+/// Industry keeps no copy of these rules. `tehas api` exits 78 before the
+/// instance is set up, which this comes before, so the console is asked for
+/// the verb itself. A release without it (feature `settings-rules`, tehas
+/// v0.29.0) is refused, as is any other failure (AGENTS.md rule 2).
 pub fn factory_settings_check<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
@@ -2836,11 +2841,11 @@ pub fn factory_settings_check<R: Runner>(
         .ask(ask.program, &ask.args)
         .map_err(|e| format!("{}: {e}", ask.what))?;
     if out.status == Some(NO_SUCH_VERB) {
-        say(&format!(
-            "tehas {tag} has no feature {:?}: industry's own checks of instance.env hold",
-            factory_api::SETTINGS_RULES
+        return Err(format!(
+            "tehas {tag} has no feature {:?}, so it cannot check instance.env; move the factory to tehas {} or later",
+            factory_api::SETTINGS_RULES,
+            factory_api::LOWEST
         ));
-        return Ok(());
     }
     if !out.ok() {
         return Err(format!("{}: {}", ask.what, out.failure()));

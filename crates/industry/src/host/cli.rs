@@ -74,8 +74,11 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   printed once on stdout; the old one stops working
   settings check  load the settings as the loop would, and say what is wrong;
                   a factory whose tag is older than the lowest tehas
-                  release industry supports is refused
-  version         the release this program is, as vX.Y.Z
+                  release industry supports is refused, and so is an
+                  instance.env that leaves out a setting the rules of the
+                  pulled tehas release require. Each value is checked by
+                  the factory's own release at factory create
+  version        the release this program is, as vX.Y.Z
   fleet           industry-fleet's host side, run as industry: unlock voids
                   the rollout's ticket so a running rollout stops before its
                   next step, never killed; --force also clears the lock a
@@ -681,9 +684,10 @@ fn check_settings(args: &[String]) -> Option<ExitCode> {
     match settings::load(Path::new(dir)) {
         Ok(s) => {
             s.notes.iter().for_each(|n| say(n));
-            let unsupported = crate::lifecycle::unsupported(&s);
-            if !unsupported.is_empty() {
-                unsupported.iter().for_each(|p| say(p));
+            let mut refused = crate::lifecycle::unsupported(&s);
+            refused.extend(crate::lifecycle::unset_required(&s));
+            if !refused.is_empty() {
+                refused.iter().for_each(|p| say(p));
                 return code(78);
             }
             say("the settings are good");

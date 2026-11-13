@@ -277,11 +277,12 @@ impl Fake {
                 "6442450944\n",
             ),
         ];
-        // A release before tehas v0.29.0 has no settings rules, unless a
-        // test answers otherwise.
+        // The release prints its settings rules, unless a test answers
+        // otherwise.
         if line.ends_with(RULES_ASKED) {
             return Ok(Output {
-                status: Some(64),
+                status: Some(0),
+                stdout: RULES.as_bytes().to_vec(),
                 ..Output::default()
             });
         }
@@ -356,6 +357,11 @@ impl Runner for Fake {
             .map(|(_, f)| *f);
         match responder {
             Some(f) => Ok(f(stdin)),
+            // The release takes every value, unless a test answers
+            // otherwise.
+            None if line.ends_with(VALID_ASKED) && self.answered(&line).is_none() => {
+                Ok(takes_all(stdin))
+            }
             None => self.reply(&line, args),
         }
     }
@@ -779,7 +785,7 @@ fn setup() -> Setup {
     Setup {
         instance: settings::Instance {
             repo: "acme/web".to_owned(),
-            control: 1,
+            control: "1".to_owned(),
             labellers: vec!["alice".to_owned(), "bob".to_owned()],
             provider: "local".to_owned(),
             model: "small-model".to_owned(),
@@ -1994,22 +2000,23 @@ fn a_console_that_fails_or_answers_short_stops_the_create_before_the_push() {
 }
 
 #[test]
-fn a_release_before_settings_rules_keeps_industrys_own_checks_and_says_so() {
+fn a_release_without_settings_rules_stops_the_create_before_the_push() {
     let d = Dirs::new();
     let fake = Fake::default();
     fake.answer("ask: incus exec acme-web -- id -u tehas", 0, "1001\n");
     fake.answer("ask: incus exec acme-web -- id -g tehas", 0, "1001\n");
-    let said = run_create(&fake, &d, &d.release()).unwrap();
+    let line = format!("ask: {}", Fake::line("incus", &rules_step().args));
+    fake.answer(&line, 64, "");
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
-        said.contains(
-            &"tehas v0.27.0 has no feature \"settings-rules\": industry's own checks of instance.env hold"
-                .to_owned()
+        e.contains(
+            "tehas v0.27.0 has no feature \"settings-rules\", so it cannot check instance.env"
         ),
-        "{said:?}"
+        "{e}"
     );
-    assert!(fake.calls().iter().any(|c| c.ends_with(RULES_ASKED)));
     assert!(!fake.calls().iter().any(|c| c.ends_with(VALID_ASKED)));
-    assert!(the_instance_env_was_pushed(&fake));
+    assert!(!the_instance_env_was_pushed(&fake));
+    assert!(!fake.calls().iter().any(|c| c.contains("/bin/tehas setup ")));
 }
 
 #[test]
