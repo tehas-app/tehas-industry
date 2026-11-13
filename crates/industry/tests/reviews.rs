@@ -243,8 +243,8 @@ async fn the_reader_asks_github_as_the_app_and_counts() {
     want.ran = [7].into();
     want.pulls = reads["web"].pulls.clone();
     assert_eq!(reads["web"], want, "it starts from the issues last running");
-    let heads: Vec<&str> = want.pulls.iter().map(|p| p.head_ref.as_str()).collect();
-    assert_eq!(heads, ["feature/issue-1", "feature/issue-2"]);
+    let closes: Vec<u64> = want.pulls.iter().map(|p| p.closes[0].number).collect();
+    assert_eq!(closes, [1, 2]);
     let asked = fake.graphql();
     assert_eq!(asked.len(), 1);
     assert_eq!(
@@ -352,7 +352,6 @@ fn the_read_names_each_pull_request_for_the_refresh_scheduler() {
         got[0],
         Pull {
             number: 9,
-            head_ref: "feature/issue-4-x".to_owned(),
             head_sha: "abc1234".to_owned(),
             by_bot: true,
             cross_repo: false,
@@ -375,6 +374,36 @@ fn the_read_names_each_pull_request_for_the_refresh_scheduler() {
     for field in ["headRefOid", "mergeable", "isCrossRepository", "isDraft"] {
         assert!(text.contains(field), "{field}");
     }
+}
+
+/// A cycle's pull request from any branch is asked for, as the factory's own
+/// scan refreshed it: a `finish/issue-<n>` draft after a stop, a
+/// `lean/issue-<n>`, a `feature/issue-<n>`. The factory checks it again.
+#[test]
+fn a_bot_pull_request_from_any_branch_is_asked_for() {
+    let v029: Vec<String> = ["status", "limit", "refresh-pr", "refresh-pr-starts"]
+        .map(str::to_owned)
+        .to_vec();
+    let cases = [
+        ("finish/issue-5", true, "needs-human-attention"),
+        ("lean/issue-6", false, "tehas:awaiting-merge"),
+        ("feature/issue-7-x", false, "tehas:awaiting-merge"),
+    ];
+    let mut nodes = Vec::new();
+    for (i, (branch, draft, label)) in cases.iter().enumerate() {
+        let n = 5 + i as u64;
+        let mut p = pull(branch, APP, &[], Some((n, &[label])));
+        p["number"] = json!(n + 10);
+        p["headRefOid"] = json!("abc1234");
+        p["mergeable"] = json!("CONFLICTING");
+        p["isCrossRepository"] = json!(false);
+        p["isDraft"] = json!(draft);
+        nodes.push(p);
+    }
+    let read = pulls(&data(nodes), APP);
+    let d = control::refresh::decide(&read, &v029, &BTreeMap::new(), 1_000);
+    let asked: Vec<u64> = d.asks.iter().map(|a| a.pr).collect();
+    assert_eq!(asked, [15, 16, 17]);
 }
 
 /// A factory whose refreshes industry schedules is read with no `wip`.

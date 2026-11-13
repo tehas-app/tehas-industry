@@ -8,9 +8,11 @@
 //! decision, which stays pure. The alerts are decided here too, as pure as
 //! the decision (`alerts::observe`); writing them is the caller's.
 //!
-//! After the limits, the turn asks the factories for the refreshes
-//! `control::refresh` decides from the last read of their pull requests,
-//! under a bound of its own ([`REFRESH_WITHIN`]).
+//! After the limits, the turn decides the refreshes to ask the factories
+//! for, from the last read of their pull requests (`control::refresh`).
+//! The caller sends them off the turn ([`send_refreshes`]), on a task of
+//! their own, and a later turn keeps what they answered. So no ask, however
+//! slow, delays this turn or the next one's limits.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -20,6 +22,7 @@ use control::refresh::{self as refreshes, Answer as RefreshAnswer, Ask};
 use control::{Answer, Sent, limit_to_send, observe};
 use decision::{Allowance, Seconds, State, Why};
 use factory_api::{Api, Limit, LimitShow, RefreshAsk, Status};
+use futures_util::FutureExt as _;
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use settings::{Budget, Settings};
@@ -52,12 +55,12 @@ enum AsPool {
 /// something other than its `factory.toml` tag visible.
 pub const API_EVERY: Seconds = 300;
 
-/// The longest one turn waits on the factories' answers to its refresh
-/// asks. They are sent after the limits, so a slow GitHub or machine delays
-/// no limit of this turn, and the next turn starts at most this late. It
-/// leaves the first ask its whole `backend::REFRESH_TIMEOUT`. An ask the
-/// turn cuts short is no answer, not a failed try, and is made again at the
-/// next read.
+/// The longest one flight of refresh asks waits on the factories'
+/// answers. The asks run off the turn, so this bounds only how long new
+/// asks wait: while a flight is out, no other is decided. It leaves the
+/// first ask its whole `backend::REFRESH_TIMEOUT`. An ask the bound cuts
+/// short is no answer, not a failed try, and is made again at the next
+/// read.
 pub const REFRESH_WITHIN: Duration =
     Duration::from_secs(crate::backend::REFRESH_TIMEOUT.as_secs() + 5);
 
@@ -138,7 +141,29 @@ pub struct Memory {
     /// Why a factory whose refreshes industry schedules has no read of its
     /// pull requests, said once while it lasts, and that it ended.
     pub refresh_unread: BTreeMap<String, String>,
+    /// The refresh asks decided and not yet kept: due to be sent, out on
+    /// their own task, or answered. One at a time.
+    pub refresh_flight: Option<Flight>,
 }
+
+/// One turn's refresh asks, from the turn that decides them to the turn
+/// that keeps their answers.
+#[derive(Debug)]
+pub struct Flight {
+    /// When they were decided: the records take this time.
+    at: Seconds,
+    stage: Stage,
+}
+
+#[derive(Debug)]
+enum Stage {
+    Due(Vec<(String, Vec<Ask>)>),
+    Out(tokio::task::JoinHandle<Vec<Landed>>),
+    Back(Result<Vec<Landed>, String>),
+}
+
+/// One factory's answers, and the ask the bound cut short, if any.
+type Landed = (String, Vec<RefreshAnswer>, Option<Ask>);
 
 impl Memory {
     /// The factories whose refreshes industry schedules: their last
@@ -552,22 +577,17 @@ pub async fn tick<B: Backend + Sync>(
             }
         }
     }
-    refresh(backend, settings, memory, now, &mut log).await;
+    log.extend(land_refreshes(settings, memory));
+    if memory.refresh_flight.is_none() {
+        decide_refreshes(settings, memory, now, &mut log);
+    }
     log
 }
 
-/// Ask each managed factory for the refreshes `control::refresh` decides
-/// from its newest read of pull requests, once per read, and keep what the
-/// answers say. A factory's asks go one after another and stop at the
-/// first broken command or at [`REFRESH_WITHIN`]; factories are asked side
-/// by side.
-async fn refresh<B: Backend + Sync>(
-    backend: &B,
-    settings: &Settings,
-    memory: &mut Memory,
-    now: Seconds,
-    log: &mut Vec<String>,
-) {
+/// Decide the refreshes to ask each managed factory for, from its newest
+/// read of pull requests, once per read. They wait in
+/// [`Memory::refresh_flight`] for [`send_refreshes`].
+fn decide_refreshes(settings: &Settings, memory: &mut Memory, now: Seconds, log: &mut Vec<String>) {
     let mut plans: Vec<(String, Vec<Ask>)> = Vec::new();
     let by_industry = memory.refresh_by_industry();
     for name in settings.factories.keys() {
@@ -610,17 +630,92 @@ async fn refresh<B: Backend + Sync>(
             plans.push((name.clone(), d.asks));
         }
     }
-    if plans.is_empty() {
-        return;
+    if !plans.is_empty() {
+        memory.refresh_flight = Some(Flight {
+            at: now,
+            stage: Stage::Due(plans),
+        });
     }
-    let deadline = tokio::time::Instant::now() + REFRESH_WITHIN;
-    let answers = join_all(
+}
+
+/// Send the refresh asks the last turn decided, on a task of their own, so
+/// the loop goes on at once. A factory's asks go one after another and
+/// stop at the first broken command or at [`REFRESH_WITHIN`]; factories are
+/// asked side by side. A later turn keeps the answers.
+pub fn send_refreshes<B: Backend + Clone + Send + Sync + 'static>(
+    backend: &B,
+    memory: &mut Memory,
+) {
+    let Some(flight) = &mut memory.refresh_flight else {
+        return;
+    };
+    let Stage::Due(plans) = &mut flight.stage else {
+        return;
+    };
+    let plans = std::mem::take(plans);
+    let backend = backend.clone();
+    flight.stage = Stage::Out(tokio::spawn(async move {
+        let deadline = tokio::time::Instant::now() + REFRESH_WITHIN;
+        let answers = join_all(
+            plans
+                .iter()
+                .map(|(name, asks)| ask_refreshes(&backend, name, asks, deadline)),
+        )
+        .await;
         plans
-            .iter()
-            .map(|(name, asks)| ask_refreshes(backend, name, asks, deadline)),
-    )
-    .await;
-    for ((name, _), (answers, cut)) in plans.iter().zip(answers) {
+            .into_iter()
+            .zip(answers)
+            .map(|((name, _), (answers, cut))| (name, answers, cut))
+            .collect()
+    }));
+}
+
+/// Wait for the refresh asks out, if any, to answer: for a loop that runs
+/// one turn, so it keeps them before it ends.
+pub async fn wait_refreshes(memory: &mut Memory) {
+    if let Some(flight) = &mut memory.refresh_flight
+        && let Stage::Out(task) = &mut flight.stage
+    {
+        flight.stage = Stage::Back(task.await.map_err(|e| e.to_string()));
+    }
+}
+
+/// Keep what the refresh asks answered, once they are back, and the lines
+/// to log. Asks still out are left to a later turn.
+pub fn land_refreshes(settings: &Settings, memory: &mut Memory) -> Vec<String> {
+    let mut log = Vec::new();
+    let Some(flight) = &mut memory.refresh_flight else {
+        return log;
+    };
+    if let Stage::Out(task) = &mut flight.stage
+        && task.is_finished()
+    {
+        let back = task.now_or_never().map_or_else(
+            || Err("the asks did not end".to_owned()),
+            |r| r.map_err(|e| e.to_string()),
+        );
+        flight.stage = Stage::Back(back);
+    }
+    let at = flight.at;
+    let landed = match &mut flight.stage {
+        Stage::Back(back) => std::mem::replace(back, Ok(Vec::new())),
+        Stage::Due(_) | Stage::Out(_) => return log,
+    };
+    memory.refresh_flight = None;
+    let landed = match landed {
+        Ok(landed) => landed,
+        Err(e) => {
+            log.push(format!(
+                "refresh asks stopped: {e}; asked again at the next read"
+            ));
+            return log;
+        }
+    };
+    for (name, answers, cut) in landed {
+        // A factory taken out of the settings while its asks were out.
+        if !settings.factories.contains_key(&name) {
+            continue;
+        }
         for a in &answers {
             log.push(format!("{name}: {}", refresh_line(a)));
         }
@@ -631,14 +726,14 @@ async fn refresh<B: Backend + Sync>(
                 refreshes::short(&ask.head_sha)
             ));
         }
-        let records = memory.saved.refreshes.remove(name).unwrap_or_default();
-        let (records, warnings) = refreshes::settle(&records, &answers, now);
+        let records = memory.saved.refreshes.remove(&name).unwrap_or_default();
+        let (records, warnings) = refreshes::settle(&records, &answers, at);
         if !records.is_empty() {
             memory.saved.refreshes.insert(name.clone(), records);
         }
         match warnings.last() {
             Some(last) => {
-                if memory.refresh_said.get(name) != Some(last) {
+                if memory.refresh_said.get(&name) != Some(last) {
                     for w in &warnings {
                         log.push(format!("{name}: {w}"));
                     }
@@ -646,10 +741,11 @@ async fn refresh<B: Backend + Sync>(
                 }
             }
             None => {
-                memory.refresh_said.remove(name);
+                memory.refresh_said.remove(&name);
             }
         }
     }
+    log
 }
 
 /// Send `asks` to one factory in turn, until one is broken or `deadline`

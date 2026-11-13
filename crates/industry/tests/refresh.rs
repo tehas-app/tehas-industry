@@ -1,16 +1,16 @@
 //! The loop asks a factory for the refreshes `control::refresh` decides,
-//! after the limits, against a fake backend. No real timeout is waited:
-//! the slow case runs on tokio's paused clock.
+//! off the turn, against a fake backend. No real timeout is waited: the
+//! slow case runs on tokio's paused clock.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use control::refresh::{Closing, Mergeable, Outcome, Pull};
 use industry::backend::{Backend, Incus, Output};
 use industry::reviews::Read;
-use industry::tick::{Memory, Saved, tick};
+use industry::tick::{Memory, Saved, land_refreshes, send_refreshes, tick, wait_refreshes};
 use serde_json::{Value, json};
 
 const STATUS: &str = include_str!("../../factory-api/tests/fixtures/status.json");
@@ -47,21 +47,23 @@ const V029: &[&str] = &[
 ];
 
 /// One factory, `web`. Its refresh answers come from `answers` in turn,
-/// then exit 0; with `slow`, a refresh never answers.
+/// then exit 0; with `slow`, a refresh never answers. A clone shares them,
+/// as the asks run on a task of their own.
+#[derive(Clone)]
 struct Fake {
     api: String,
-    answers: Mutex<VecDeque<Output>>,
+    answers: Arc<Mutex<VecDeque<Output>>>,
     slow: bool,
-    calls: Mutex<Vec<String>>,
+    calls: Arc<Mutex<Vec<String>>>,
 }
 
 impl Fake {
     fn new(features: &[&str]) -> Fake {
         Fake {
             api: api(features),
-            answers: Mutex::new(VecDeque::new()),
+            answers: Arc::new(Mutex::new(VecDeque::new())),
             slow: false,
-            calls: Mutex::new(Vec::new()),
+            calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -150,7 +152,6 @@ fn settings() -> settings::Settings {
 fn pull(n: u64, head: &str) -> Pull {
     Pull {
         number: n,
-        head_ref: format!("feature/issue-{n}-x"),
         head_sha: head.to_owned(),
         by_bot: true,
         cross_repo: false,
@@ -164,12 +165,22 @@ fn pull(n: u64, head: &str) -> Pull {
     }
 }
 
-/// One turn at `now`, with a read of `pulls` made at the same time.
+/// One turn at `now`, with a read of `pulls` made at the same time, as the
+/// loop runs it with `--once`: the asks are sent and their answers kept.
 async fn turn(fake: &Fake, m: &mut Memory, now: i64, pulls: Vec<Pull>) -> Vec<String> {
+    read(m, now, pulls);
+    let s = settings();
+    let mut log = tick(fake, &s, None, m, now).await;
+    send_refreshes(fake, m);
+    wait_refreshes(m).await;
+    log.extend(land_refreshes(&s, m));
+    log
+}
+
+fn read(m: &mut Memory, now: i64, pulls: Vec<Pull>) {
     let mut read = Read::new(now, Ok(0));
     read.pulls = pulls;
     m.reviews.insert("web".to_owned(), read);
-    tick(fake, &settings(), None, m, now).await
 }
 
 fn outcome(m: &Memory, pr: u64) -> Option<&Outcome> {
@@ -402,21 +413,44 @@ async fn an_unread_factory_says_no_refresh_is_asked() {
     assert_eq!(fake.refreshes(), ["refresh --pr 1"]);
 }
 
+/// The asks run off the turn: a machine that never answers delays no
+/// turn and no limit, and no other asks are decided while they are out.
 #[tokio::test(start_paused = true)]
 async fn a_slow_runner_does_not_hold_the_limit_back() {
     let mut fake = Fake::new(V029);
     fake.slow = true;
+    let s = settings();
     let mut m = Memory::default();
     let started = tokio::time::Instant::now();
-    let log = turn(&fake, &mut m, T, vec![pull(1, HEAD), pull(2, HEAD)]).await;
-    assert!(started.elapsed() <= industry::tick::REFRESH_WITHIN + Duration::from_secs(1));
-    let calls = fake.take();
-    let limit = calls.iter().position(|c| c.starts_with("limit set"));
-    let refresh = calls.iter().position(|c| c.starts_with("refresh"));
-    assert!(limit.unwrap() < refresh.unwrap(), "{calls:?}");
+    read(&mut m, T, vec![pull(1, HEAD), pull(2, HEAD)]);
+    let mut log = tick(&fake, &s, None, &mut m, T).await;
+    send_refreshes(&fake, &mut m);
     assert!(m.sent.contains_key("web"));
+
+    // The next turns go on while the ask is out. A new read decides
+    // nothing more until it is back.
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    read(
+        &mut m,
+        T + 20,
+        vec![pull(1, HEAD), pull(2, HEAD), pull(3, HEAD)],
+    );
+    log.extend(tick(&fake, &s, None, &mut m, T + 20).await);
+    send_refreshes(&fake, &mut m);
+    tokio::time::sleep(Duration::from_secs(40)).await;
+    log.extend(tick(&fake, &s, None, &mut m, T + 60).await);
+    assert!(
+        started.elapsed() < Duration::from_secs(61),
+        "no turn waited on the ask"
+    );
+    let calls = fake.take();
+    let limits = calls.iter().filter(|c| c.starts_with("limit set")).count();
+    assert_eq!(
+        limits, 2,
+        "the limit was renewed while the ask was out: {calls:?}"
+    );
     // The second ask is not sent once the bound has passed, and the one the
-    // turn cut short is no answer, not a failed try.
+    // bound cut short is no answer, not a failed try.
     assert_eq!(calls.iter().filter(|c| c.starts_with("refresh")).count(), 1);
     assert_eq!(outcome(&m, 1), None, "{log:?}");
     assert_eq!(outcome(&m, 2), None);
@@ -425,12 +459,15 @@ async fn a_slow_runner_does_not_hold_the_limit_back() {
             .any(|l| l.contains("#1 at abc1234 had no answer")),
         "{log:?}"
     );
+    // Back: the turn that kept the answers decides from the newest read.
+    send_refreshes(&fake, &mut m);
+    assert!(m.refresh_flight.is_some());
 }
 
-/// The turn leaves the first ask the backend's whole bound, which is over
+/// The asks leave the first one the backend's whole bound, which is over
 /// tehasbot's own 20 s on GitHub.
 #[test]
-fn the_turn_waits_out_one_whole_refresh() {
+fn the_asks_wait_out_one_whole_refresh() {
     assert!(industry::backend::REFRESH_TIMEOUT > Duration::from_secs(20));
     assert!(industry::tick::REFRESH_WITHIN > industry::backend::REFRESH_TIMEOUT);
 }

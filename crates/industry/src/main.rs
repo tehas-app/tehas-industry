@@ -2031,6 +2031,15 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
         for line in tick(&backend, &current, Some(state), &mut memory, t).await {
             log(&line);
         }
+        // Off the turn: a slow ask delays no limit, of this turn or the
+        // next. A later turn keeps the answers; one turn waits for them.
+        industry::tick::send_refreshes(&backend, &mut memory);
+        if once {
+            industry::tick::wait_refreshes(&mut memory).await;
+            for line in industry::tick::land_refreshes(&current, &mut memory) {
+                log(&line);
+            }
+        }
         // After the turn, so a slow container never holds a limit back.
         let verdicts = match industry::liveness::gather(&backend, &current).await {
             Some(reading) => industry::liveness::verdicts(&reading, &mut live.restarts, t),
