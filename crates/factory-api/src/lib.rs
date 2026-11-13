@@ -853,6 +853,17 @@ impl History {
     }
 }
 
+/// The arguments after `tehas` for `tehas history --json`: every line,
+/// for a reader that holds no cursor yet.
+pub fn history_all() -> Vec<String> {
+    ["history", "--json"].map(str::to_owned).to_vec()
+}
+
+/// The cap of a cycle the factory stopped for its disk: its scratch over
+/// `TEHAS_SCRATCH_MAX`, or the scratch's disk under `TEHAS_CYCLE_STOP_FREE`
+/// (tehas host/docs/tools.md). `tehas history` gives it as `cap`.
+pub const CAP_DISK: &str = "disk";
+
 /// `tehas history --json` with each line kept as tehas printed it, for a
 /// reader that stores or passes on the lines rather than reading them. A
 /// list left out or null is no lines; one that is not a list does not read.

@@ -576,7 +576,8 @@ fn human_bytes(b: u64) -> String {
 }
 
 /// The disk guard's panel: whether a hold is in force on the host, and why,
-/// and the cycles the guard froze and what its last turn froze and thawed.
+/// and the cycles an earlier guard froze and what this one's last turn
+/// thawed.
 /// Nothing when the status says nothing of the disk, as from a loop older
 /// than the hold. Every value from the status is escaped, the host's name
 /// among them.
@@ -612,8 +613,8 @@ fn disk_panel(status: &Snapshot) -> String {
     for f in &h.frozen {
         let _ = writeln!(
             frozen,
-            "<li><span class=\"problem\">Frozen by the guard:</span> <b>{}</b> #{} \
-             (<code>{}</code>). It holds its slot and goes on once thawed.</li>",
+            "<li><span class=\"problem\">Frozen by an earlier guard:</span> <b>{}</b> #{} \
+             (<code>{}</code>). It holds its slot; the guard thaws it on its next turn.</li>",
             escape(&f.factory),
             f.issue,
             escape(&f.container)

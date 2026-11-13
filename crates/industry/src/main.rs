@@ -170,24 +170,26 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   each factory's share of it, and what each running cycle
                   writes: tehas disk --cycles --json as the factory's user
                   when its tehas api lists cycle-writes; without it, who
-                  writes there is unknown. Then
-                  say which of the three steps (prune, hold,
-                  pause) each line of [disk] calls for, with the last
-                  finding's for the undo lines, and write the finding to
+                  writes there is unknown, and what ended since the last
+                  turn: tehas history --json --after <cursor> when its
+                  tehas api lists history. Then
+                  say which of the two steps (prune, hold) each line of
+                  [disk] calls for, with the last finding's for the undo
+                  lines, and write the finding to
                   disk.json in --state. When the prune step is on, and at
                   most once an hour, run each factory's own cleaner,
                   tehasbot clean, as its user, when its tehas api lists
                   clean, each run bounded at 1500 s inside its machine.
-                  The hold is the
+                  A factory that stopped a cycle for its disk (the cap
+                  disk in its history) runs its cleaner on the same turn,
+                  whatever the prune step says; one that fails is tried
+                  again an hour later. The hold is the
                   finding's hold step: while it is on or unknown the loop
                   gives every factory a limit of 0, and running cycles go
-                  on. While the pause step is on, the cycle that writes
-                  most (a container named tehas-work-<issue>) is frozen
-                  with tehas freeze, as the factory's user, when its tehas
-                  api lists freeze; once the step is off, what the guard
-                  froze is thawed with tehas thaw. An unknown step keeps
-                  what is frozen. No cycle is stopped and no limit set
-                  here. --once is the only mode.
+                  on. On a low disk the factory's own cycle stop acts;
+                  the guard freezes nothing, and thaws with tehas thaw
+                  what an earlier guard froze. No cycle is stopped and
+                  no limit set here. --once is the only mode.
                   Malformed settings exit 78 before anything is read;
                   anything that could not be read, or a clean that
                   failed, is said and exits 1; an unread step is unknown,
@@ -961,9 +963,9 @@ fn first_settings(repo: &Path) -> Result<Settings, ExitCode> {
     Ok(s)
 }
 
-/// One turn of the disk guard: read, say, record, then freeze or thaw as the
-/// pause step calls for, record, take the safe actions when the prune step
-/// calls for them, and record again.
+/// One turn of the disk guard: read, say, record, then thaw what an earlier
+/// guard froze, record, take the safe actions when the prune step or a stop
+/// for the disk calls for them, and record again.
 fn disk_guard(repo: &Path, state: &Path) -> ExitCode {
     let s = match first_settings(repo) {
         Ok(s) => s,
@@ -994,10 +996,10 @@ fn disk_guard(repo: &Path, state: &Path) -> ExitCode {
     if let Err(code) = save(&finding) {
         return code;
     }
-    // The pause first: the actions can take minutes, and a freeze is the
-    // step for a disk that is nearly full.
+    // The thaw first: the actions can take minutes, and a frozen cycle
+    // holds its slot.
     let before = finding.lines.clone();
-    let guarded = industry::disk::guard(&industry::create::System, &s, &mut finding);
+    let guarded = industry::disk::thaw(&industry::create::System, &s, &mut finding);
     finding
         .lines
         .iter()
