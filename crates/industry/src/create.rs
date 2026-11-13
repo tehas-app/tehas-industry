@@ -2283,19 +2283,6 @@ fn mcp_readers(settings: &settings::Settings, name: &str) -> (bool, bool) {
     (chat, concierge)
 }
 
-/// What to say of a factory the concierge manages, whose dashboard has the
-/// panel only once `concierge create` has set it: a factory made again or
-/// adopted has lost it. The ticket wizard's "New ticket" needs no note: the
-/// host bridge gives it to the dashboard, whatever the factory had before.
-pub fn panel_note(settings: &settings::Settings, name: &str) -> Option<String> {
-    mcp_readers(settings, name).1.then(|| {
-        format!(
-            "{name} is managed by the concierge: if it was made again or adopted its dashboard \
-             has lost the panel, and sudo industry concierge create sets it"
-        )
-    })
-}
-
 /// Refused unless factory `name` has the MCP keys an install will write. A
 /// command that drains or moves a factory before it installs asks this first
 /// (AGENTS.md rule 2).

@@ -25,7 +25,7 @@ const APP_TOKEN: &str = common::MINTED;
 const PUBLIC: &str = r#"{"private":false,"visibility":"public"}"#;
 /// The repositories of the example's concierge.
 const REPOS: [&str; 2] = ["example-org/acme-web", "example-org/acme-site"];
-const API: &str = r#"{"api":1,"tehas":"v0.20.0","repo":"example-org/acme-web","features":["status","panels","mcp-dashboard-keys"]}"#;
+const API: &str = r#"{"api":1,"tehas":"v0.20.0","repo":"example-org/acme-web","features":["status","mcp-dashboard-keys"]}"#;
 
 const CONCIERGE: &str = r#"
 [concierge]
@@ -412,7 +412,7 @@ fn visibility_is_asked_anonymously() {
 
 #[test]
 fn feature_missing_is_refused_before_anything_runs() {
-    for features in ["[\"panels\"]", "[\"mcp-dashboard-keys\"]", "[]"] {
+    for features in ["[\"panels\"]", "[]"] {
         let w = full_world();
         let f = Fake::default();
         fresh(&f);
@@ -788,7 +788,6 @@ fn steps_in_order() {
         "systemctl enable industry-concierge.service",
         "systemctl restart industry-concierge.service",
         "industry-concierge answers",
-        "tehas panel set",
         "put /var/lib/industry-concierge.applied",
     ]
     .iter()
@@ -1046,34 +1045,30 @@ fn without_the_wizard_config_json_names_none() {
 
 // --- The panel and the label ------------------------------------------------
 
+/// Industry sets no panel and clears none (decision 7): it says the one line
+/// a person runs as each factory's user, managed or not.
 #[test]
-fn panel_is_set_for_managed_factories_only() {
+fn no_panel_is_set_and_each_factory_is_given_its_line() {
     let w = full_world();
     let f = Fake::default();
     fresh(&f);
-    run(&f, &w).unwrap();
-    let panels: Vec<String> = f
-        .ran()
-        .into_iter()
-        .filter(|l| l.contains("panel"))
-        .collect();
-    assert_eq!(panels.len(), 1, "{panels:#?}");
+    let said = run(&f, &w).unwrap();
     assert!(
-        panels[0].starts_with("incus exec acme-web --cwd /home/tehas"),
-        "{}",
-        panels[0]
+        !f.every_line().iter().any(|l| l.contains("panel")),
+        "{:#?}",
+        f.every_line()
     );
-    assert!(
-        panels[0].ends_with(
-            "-- runuser -u tehas -- tehas panel set concierge --label Ask us \
-             --url https://concierge.example.org/f/acme-web"
-        ),
-        "{}",
-        panels[0]
-    );
+    for name in ["acme-web", "acme-site"] {
+        let line = &said[position(&said, &format!("as {name}'s user"))];
+        assert!(
+            line.ends_with(&format!(
+                ": tehas panel set concierge --label 'Ask us' \
+                 --url https://concierge.example.org/f/{name}"
+            )),
+            "{line}"
+        );
+    }
 }
-
-// --- A second run -----------------------------------------------------------
 
 #[test]
 fn concierge_create_labels_with_the_app() {
@@ -1259,7 +1254,6 @@ fn applied_digest_leaves_it_alone() {
         .ran()
         .into_iter()
         .filter(|l| !l.contains("systemctl is-system-running"))
-        .filter(|l| !l.contains("tehas panel set"))
         // Repairs what an upgrade in the container brought back, and no more.
         .filter(|l| !l.contains("-perm /6000"))
         .collect();
@@ -1271,15 +1265,15 @@ fn applied_digest_leaves_it_alone() {
 }
 
 #[test]
-fn the_panel_is_set_again_on_every_run() {
-    // Safe to repeat, and a factory made again has lost it.
+fn the_lines_are_said_again_on_every_run() {
     let w = full_world();
     let first = Fake::default();
     fresh(&first);
     run(&first, &w).unwrap();
     let again = again_after(&first);
-    run(&again, &w).unwrap();
-    position(&again.ran(), "tehas panel set concierge");
+    let said = run(&again, &w).unwrap();
+    position(&said, "tehas panel set concierge");
+    assert!(!again.every_line().iter().any(|l| l.contains("panel")));
 }
 
 #[test]

@@ -218,11 +218,12 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   container, industry-concierge from /usr/local/bin, its
                   config.json, the secrets as root's files of mode 640 that
                   it reads through its group, and its unit, then its label on
-                  each repository when [concierge] has an App, and its panel
-                  on each managed factory, by tehas panel set as the factory's
-                  user. Settings without [concierge], a
+                  each repository when [concierge] has an App. It sets no
+                  panel on a factory's dashboard: it prints, for each
+                  factory, the tehas panel set line to run as its user, and
+                  a panel set before stays. Settings without [concierge], a
                   secret it needs missing, a repository a stranger cannot see,
-                  or a managed factory's tehas without the features panels and
+                  or a managed factory's tehas without the feature
                   mcp-dashboard-keys exit 78 before anything runs, a missing
                   program or an unreadable answer exits 1. Installs no package.
                   Safe to run again
@@ -1153,9 +1154,6 @@ async fn factory(
                         say(&format!(
                             "adopted; the timers and paths are stopped. The product's clone is as the source left it: create fast-forwards it through tehas setup from a tehas v0.25.0 or later release; on an older release or a tehas checkout, if create stops at the gates, fast-forward it as the factory's user. Next: sudo industry factory create {name}"
                         ));
-                        if let Some(note) = industry::create::panel_note(&s, name) {
-                            say(&note);
-                        }
                     }
                 })
         }
@@ -1165,9 +1163,6 @@ async fn factory(
                 .map_err(lifecycle::Stop::Failed)
                 .map(|()| {
                     say("installed; install.sh --check passed");
-                    if let Some(note) = industry::create::panel_note(&s, name) {
-                        say(&note);
-                    }
                 })
         }
         Op::Upgrade => {

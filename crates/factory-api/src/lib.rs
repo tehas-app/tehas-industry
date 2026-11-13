@@ -1,9 +1,9 @@
 //! The JSON a tehas factory prints, as industry reads it: `tehas api --json`,
 //! `tehas status --json`, `tehas limit --json`, `tehas drain --json` and
-//! `tehas history --json`, `tehas panel --json`, `tehas freeze --json` and
+//! `tehas history --json`, `tehas freeze --json` and
 //! `tehas disk --cycles --json`, `tehas order --json` and `tehas
 //! host-message list --json`, and the arguments of `tehas limit set`, `tehas
-//! history` (`--after` and `--issue`), `tehas panel`, `tehas freeze`, `tehas
+//! history` (`--after` and `--issue`), `tehas freeze`, `tehas
 //! thaw`, `tehas disk --cycles`, `tehas order set` and `tehas host-message`.
 //! The shapes are tehas's, in its `docs/specs/2026-10-17-factories.md`,
 //! tehas#1145, tehas#1918 and tehas#1873.
@@ -48,8 +48,6 @@ pub const LIMIT: &str = "limit";
 pub const FREEZE: &str = "freeze";
 /// `tehas history --json`.
 pub const HISTORY: &str = "history";
-/// `tehas panel`.
-pub const PANELS: &str = "panels";
 /// `TEHAS_MCP_DASHBOARD_KEYS` in the factory's settings.
 pub const MCP_DASHBOARD_KEYS: &str = "mcp-dashboard-keys";
 /// `tehas state pack` and `tehas state unpack`, for adopting a factory.
@@ -101,10 +99,9 @@ pub const NEEDED: [&str; 7] = [
 ];
 
 /// What industry uses when a factory has it.
-pub const OPTIONAL: [&str; 10] = [
+pub const OPTIONAL: [&str; 9] = [
     FREEZE,
     HISTORY,
-    PANELS,
     MCP_DASHBOARD_KEYS,
     STATE_MOVE,
     ANALYTICS,
@@ -1132,95 +1129,13 @@ impl DiskCycles {
     }
 }
 
-/// How many panels tehas keeps; a fifth `set` is refused.
-pub const PANELS_MAX: usize = 4;
-
-/// One entry of `tehas panel --json`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct Panel {
-    pub id: String,
-    pub label: String,
-    pub url: String,
-}
-
-/// `tehas panel --json`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct Panels {
-    pub api: V1,
-    pub panels: Vec<Panel>,
-}
-
-impl Panels {
-    pub fn parse(json: &str) -> Result<Self, Error> {
-        Ok(serde_json::from_str(json)?)
-    }
-}
-
-fn panel_id_ok(id: &str) -> bool {
+/// tehas's rule for the id of a host message: 1 to 32 of `a-z`, `0-9` and
+/// `-`.
+fn id_ok(id: &str) -> bool {
     (1..=32).contains(&id.len())
         && id
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-}
-
-/// tehas's rules for a panel URL (`tehas panel`, host/docs/api.md), minus the
-/// one it checks against `TEHAS_DOMAIN`, which only the factory knows.
-fn panel_url_ok(url: &str) -> bool {
-    if url.len() > 512 || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return false;
-    }
-    let Some(rest) = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))
-    else {
-        return false;
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = authority.rsplit_once(':').map_or(authority, |(h, port)| {
-        if port.bytes().all(|b| b.is_ascii_digit()) {
-            h
-        } else {
-            authority
-        }
-    });
-    !host.is_empty() && !authority.contains('@')
-}
-
-/// `tehas panel set`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PanelSet {
-    pub id: String,
-    pub label: String,
-    pub url: String,
-}
-
-impl PanelSet {
-    /// The arguments after `tehas`. None when tehas would refuse a field.
-    pub fn args(&self) -> Option<Vec<String>> {
-        let label_len = self.label.chars().count();
-        let ok = panel_id_ok(&self.id)
-            && (1..=24).contains(&label_len)
-            && !self.label.chars().any(char::is_control)
-            && panel_url_ok(&self.url);
-        ok.then(|| {
-            [
-                "panel",
-                "set",
-                &self.id,
-                "--label",
-                &self.label,
-                "--url",
-                &self.url,
-            ]
-            .map(str::to_owned)
-            .to_vec()
-        })
-    }
-}
-
-/// `tehas panel clear`. None when `id` is not one tehas accepts.
-pub fn panel_clear(id: &str) -> Option<Vec<String>> {
-    panel_id_ok(id).then(|| ["panel", "clear", id].map(str::to_owned).to_vec())
 }
 
 /// The most messages `tehas host-message` keeps; a 21st `set` is refused.
@@ -1282,7 +1197,7 @@ pub fn host_message_list() -> Vec<String> {
 
 /// `tehas host-message clear <id>`. None when `id` is not one tehas accepts.
 pub fn host_message_clear(id: &str) -> Option<Vec<String>> {
-    panel_id_ok(id).then(|| [HOST_MESSAGE, "clear", id].map(str::to_owned).to_vec())
+    id_ok(id).then(|| [HOST_MESSAGE, "clear", id].map(str::to_owned).to_vec())
 }
 
 /// The characters tehas turns into spaces in a host message's text.
@@ -1358,7 +1273,7 @@ impl HostMessageSet {
     /// The arguments after `tehas`. None when tehas would refuse a field or
     /// change the text.
     pub fn args(&self) -> Option<Vec<String>> {
-        let ok = panel_id_ok(&self.id)
+        let ok = id_ok(&self.id)
             && host_message_text(&self.text).as_deref() == Some(self.text.as_str())
             && self.link.as_deref().is_none_or(host_message_link_ok);
         if !ok {
