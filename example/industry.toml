@@ -74,9 +74,10 @@ url = "http://192.0.2.1:8480"
 # fires above its percent in use or under its free bytes, whichever comes
 # first, and stays on until the disk is at or under its undo line. The prune
 # step runs each factory's own cleaner, tehasbot clean; while the hold step is
-# on, the loop gives every factory a limit of 0; the pause step freezes the
-# cycle that writes most with tehas freeze. Optional: without the section
-# these are used.
+# on, the loop gives every factory a limit of 0. A factory that stops a cycle
+# for low disk (its own TEHAS_CYCLE_STOP_FREE and TEHAS_SCRATCH_MAX) is
+# cleaned on the guard's next turn too. Optional: without the section these
+# are used.
 # [disk]
 # pool = "default"
 # prune_above = 75
@@ -85,9 +86,6 @@ url = "http://192.0.2.1:8480"
 # hold_above = 85
 # hold_undo = 80
 # hold_free_bytes = 17179869184
-# pause_above = 92
-# pause_undo = 87
-# pause_free_bytes = 8589934592
 
 # Where the archive job posts each factory's analytics copy
 # (docs/specs/2026-10-17-industry.md, "The analytics copy"). Optional, and

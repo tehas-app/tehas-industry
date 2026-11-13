@@ -92,3 +92,11 @@ Via::Docker	#1010
 \bps_read\b	#1010
 \bstats_read\b	#1010
 \bread_docker\b	#1010
+
+# The disk guard's pause step, which froze the cycle that writes most: on a
+# low disk the factory's own cycle stop acts (#828, decision 10).
+disk::guard	#828
+Move::Freeze	#828
+steps.pause	#828
+disk.pause	#828
+\bfreeze_call\b	#828

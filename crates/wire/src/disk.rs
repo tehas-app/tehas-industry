@@ -39,7 +39,8 @@ pub enum State {
     Unknown,
 }
 
-/// A cycle the guard froze.
+/// A cycle an earlier guard froze, before the pause step was removed
+/// (#828). The guard now only thaws these.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Frozen {
     pub factory: String,
@@ -68,16 +69,11 @@ pub struct Hold {
     /// not be read or there was no finding.
     #[serde(deserialize_with = "crate::present")]
     pub fs: Option<Fs>,
-    /// The cycles the guard holds frozen. Default, so a status written
-    /// before the pause still reads.
+    /// The cycles an earlier guard froze that this one has not yet thawed.
+    /// Default, so a status written before the pause still reads.
     #[serde(default)]
     pub frozen: Vec<Frozen>,
-    /// What the guard's last turn froze and thawed, one line each.
+    /// What the guard's last turn thawed, one line each.
     #[serde(default)]
     pub freezes: Vec<String>,
-    /// The finding's pause step, so the workshop can say it is on before
-    /// anything is frozen. None with no finding to read. Default, so a status
-    /// written before this existed still reads.
-    #[serde(default)]
-    pub pause: Option<State>,
 }

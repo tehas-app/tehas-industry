@@ -1,8 +1,8 @@
 //! `industry disk guard --once` against a fake host (issue #449): what it
 //! reads, what it says for each line, what it records, the factory's own
-//! cleaner it runs when the prune step is on, its bounds, the hold the loop reads
-//! from each finding, and the pause: the writer's cycle frozen with `tehas
-//! freeze` and thawed with `tehas thaw`. Every answer comes from a string.
+//! cleaner it runs when the prune step is on or a factory stopped a cycle for
+//! its disk, its bounds, the hold the loop reads from each finding, and the
+//! thaw of what an earlier guard froze. Every answer comes from a string.
 
 use crate::common;
 
@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use common::Host;
 use industry::create::Runner;
-use industry::disk::{self, Act, Finding, Frozen, Fs, Hand, Move, Outcome, State, Steps, Via};
+use industry::disk::{
+    self, Act, Finding, Frozen, Fs, Hand, Outcome, Owed, State, Steps, Stop, Via,
+};
 use settings::{Disk, Settings};
 
 const SOURCE: &str = "/srv/pool";
@@ -120,6 +122,7 @@ fn host(total: u64, free: u64, held: u64) -> Host {
         };
         h.answer(&disk_cycles(f), 0, &cycles);
         h.answer(&tehas(f, "api --json"), 0, API_CYCLES);
+        h.answer(&tehas(f, "history --json"), 0, NO_HISTORY);
     }
     h
 }
@@ -131,10 +134,11 @@ fn asked_more(h: &Host, factory: &str) -> bool {
         tehas(factory, "api --json"),
         tehas(factory, "disk --cycles --json"),
     ];
-    h.calls
-        .borrow()
-        .iter()
-        .any(|c| c.starts_with(&tehas(factory, "")) && !reads.contains(c))
+    h.calls.borrow().iter().any(|c| {
+        c.starts_with(&tehas(factory, ""))
+            && !reads.contains(c)
+            && !c.starts_with(&tehas(factory, "history --json"))
+    })
 }
 
 /// The factory's cleaner, as the guard runs it in `factory`'s machine.
@@ -155,8 +159,8 @@ fn said(f: &Finding, text: &str) -> bool {
     f.lines.iter().any(|l| l.contains(text))
 }
 
-fn steps(prune: State, hold: State, pause: State) -> Steps {
-    Steps { prune, hold, pause }
+fn steps(prune: State, hold: State) -> Steps {
+    Steps { prune, hold }
 }
 
 use State::{Off, On, Unknown};
@@ -166,10 +170,9 @@ use State::{Off, On, Unknown};
 fn each_line_crossed_is_said() {
     let s = settings();
     for (percent, want, line) in [
-        (60, steps(Off, Off, Off), "prune: off"),
-        (76, steps(On, Off, Off), "prune: on"),
-        (86, steps(On, On, Off), "hold: on"),
-        (93, steps(On, On, On), "pause: on"),
+        (60, steps(Off, Off), "prune: off"),
+        (76, steps(On, Off), "prune: on"),
+        (86, steps(On, On), "hold: on"),
     ] {
         let f = disk::read(&at(percent), &s, T, None);
         assert_eq!(f.steps, want, "{percent}%: {:#?}", f.lines);
@@ -185,9 +188,9 @@ fn each_line_crossed_is_said() {
 fn a_floor_fires_before_the_percentage() {
     let total = 100 * GIB;
     let f = disk::read(&host(total, 30 * GIB, 10 * GIB), &settings(), T, None);
-    assert_eq!(f.steps, steps(On, Off, Off), "{:#?}", f.lines);
+    assert_eq!(f.steps, steps(On, Off), "{:#?}", f.lines);
     let f = disk::read(&host(total, 7 * GIB, 10 * GIB), &settings(), T, None);
-    assert_eq!(f.steps, steps(On, On, On), "{:#?}", f.lines);
+    assert_eq!(f.steps, steps(On, On), "{:#?}", f.lines);
 }
 
 /// The reading is of the file system that holds the pool, never of `/`.
@@ -216,7 +219,7 @@ fn the_pool_s_file_system_is_read_not_root() {
 fn a_step_on_stays_on_until_its_undo_line() {
     let s = settings();
     let on = Finding {
-        steps: steps(On, On, Off),
+        steps: steps(On, On),
         ..disk::read(&at(86), &s, T - 60, None)
     };
     let f = disk::read(&at(82), &s, T, Some(&on));
@@ -225,7 +228,7 @@ fn a_step_on_stays_on_until_its_undo_line() {
     assert_eq!(f.steps.hold, Off, "{:#?}", f.lines);
     // The same 82% with the step off before stays off: no line was crossed.
     let off = Finding {
-        steps: steps(On, Off, Off),
+        steps: steps(On, Off),
         ..on.clone()
     };
     assert_eq!(disk::read(&at(82), &s, T, Some(&off)).steps.hold, Off);
@@ -257,7 +260,7 @@ fn a_pool_that_cannot_be_read_is_unknown_not_off() {
     let h = at(50);
     h.answer("incus storage get default source", 1, "");
     let f = disk::read(&h, &settings(), T, None);
-    assert_eq!(f.steps, steps(Unknown, Unknown, Unknown));
+    assert_eq!(f.steps, steps(Unknown, Unknown));
     assert!(f.fs.is_none());
     assert!(said(&f, "the disk could not be read"), "{:#?}", f.lines);
     assert!(said(&f, "could not read: pool default"), "{:#?}", f.lines);
@@ -266,7 +269,7 @@ fn a_pool_that_cannot_be_read_is_unknown_not_off() {
     let h = at(50);
     h.answer(&format!("df -Pk -- {SOURCE}"), 0, "Filesystem\n");
     let f = disk::read(&h, &settings(), T, None);
-    assert_eq!(f.steps, steps(Unknown, Unknown, Unknown));
+    assert_eq!(f.steps, steps(Unknown, Unknown));
 }
 
 /// A turn that cannot read the disk does not lift a step that was on: the
@@ -275,11 +278,11 @@ fn a_pool_that_cannot_be_read_is_unknown_not_off() {
 fn a_step_on_stays_on_across_an_unread_turn() {
     let s = settings();
     let on = disk::read(&at(86), &s, T - 120, None);
-    assert_eq!(on.steps, steps(On, On, Off), "{:#?}", on.lines);
+    assert_eq!(on.steps, steps(On, On), "{:#?}", on.lines);
     let h = at(50);
     h.answer("incus storage get default source", 1, "");
     let unread = disk::read(&h, &s, T - 60, Some(&on));
-    assert_eq!(unread.steps, steps(Unknown, Unknown, Unknown));
+    assert_eq!(unread.steps, steps(Unknown, Unknown));
     let f = disk::read(&at(82), &s, T, Some(&unread));
     assert_eq!(
         f.steps.hold, On,
@@ -295,7 +298,7 @@ fn a_step_on_stays_on_across_an_unread_turn() {
     );
     // At or under the undo lines, an unknown step goes off as an on one does.
     let f = disk::read(&at(60), &s, T, Some(&unread));
-    assert_eq!(f.steps, steps(Off, Off, Off), "{:#?}", f.lines);
+    assert_eq!(f.steps, steps(Off, Off), "{:#?}", f.lines);
 }
 
 /// A last finding that does not read is said in the finding, and its steps
@@ -309,9 +312,9 @@ fn a_last_finding_that_does_not_read_is_said_and_not_off() {
         "{:#?}",
         f.lines
     );
-    assert_eq!(f.steps, steps(On, On, Off), "{:#?}", f.lines);
+    assert_eq!(f.steps, steps(On, On), "{:#?}", f.lines);
     let f = disk::read_after(&at(60), &s, T, Err("disk.json: expected value"));
-    assert_eq!(f.steps, steps(Off, Off, Off), "{:#?}", f.lines);
+    assert_eq!(f.steps, steps(Off, Off), "{:#?}", f.lines);
 }
 
 /// When every container is known and none wrote, the finding says so.
@@ -422,7 +425,7 @@ fn the_finding_says_when_others_hold_most_of_the_disk() {
 fn nothing_is_acted_on() {
     let h = at(95);
     let f = disk::read(&h, &settings(), T, None);
-    assert_eq!(f.steps, steps(On, On, On));
+    assert_eq!(f.steps, steps(On, On));
     let h2 = at(60);
     let mut quiet = disk::read(&h2, &settings(), T, None);
     assert!(disk::act(&h2, &settings(), &mut quiet));
@@ -435,6 +438,8 @@ fn nothing_is_acted_on() {
         &tehas("acme-docs", "api --json"),
         &disk_cycles("acme-web"),
         &disk_cycles("acme-docs"),
+        &tehas("acme-web", "history --json"),
+        &tehas("acme-docs", "history --json"),
     ];
     for call in h.calls.borrow().iter().chain(h2.calls.borrow().iter()) {
         assert!(
@@ -580,7 +585,7 @@ fn the_prune_step_runs_each_factory_s_cleaner() {
     );
     let s = settings();
     let mut f = disk::read(&h, &s, T, None);
-    assert_eq!(f.steps, steps(On, Off, Off));
+    assert_eq!(f.steps, steps(On, Off));
     let before = h.calls.borrow().len();
     assert!(disk::act(&h, &s, &mut f), "{:#?}", f.lines);
     assert_eq!(f.acted, Some(T));
@@ -713,15 +718,11 @@ fn only_a_factory_with_the_cleaner_is_cleaned() {
 /// hour while it stays on.
 #[test]
 fn the_actions_wait_for_the_step_and_the_hour() {
-    assert!(!disk::due(&steps(Off, Off, Off), None, T));
-    assert!(!disk::due(&steps(Unknown, Unknown, Unknown), None, T));
-    assert!(disk::due(&steps(On, Off, Off), None, T));
-    assert!(!disk::due(&steps(On, Off, Off), Some(T - 60), T));
-    assert!(disk::due(
-        &steps(On, Off, Off),
-        Some(T - disk::ACT_AGAIN),
-        T
-    ));
+    assert!(!disk::due(&steps(Off, Off), None, T));
+    assert!(!disk::due(&steps(Unknown, Unknown), None, T));
+    assert!(disk::due(&steps(On, Off), None, T));
+    assert!(!disk::due(&steps(On, Off), Some(T - 60), T));
+    assert!(disk::due(&steps(On, Off), Some(T - disk::ACT_AGAIN), T));
 
     let s = settings();
     let h = at(50);
@@ -862,36 +863,25 @@ fn the_hold_fails_closed() {
     let hold = disk::hold(Ok(Some(&unread)), T);
     assert!(hold.holding && hold.fs.is_none(), "{hold:?}");
     assert!(hold.why.contains("could not read"), "{hold:?}");
-    assert_eq!(hold.pause, Some(State::Unknown), "{hold:?}");
 
     let hold = disk::hold(Err("disk.json: EOF"), T);
     assert!(
         hold.holding && hold.why.contains("disk.json: EOF"),
         "{hold:?}"
     );
-    assert_eq!(hold.pause, Some(State::Unknown), "{hold:?}");
 
     let hold = disk::hold(Ok(None), T);
     assert!(!hold.holding && hold.at.is_none(), "{hold:?}");
-    assert_eq!(hold.pause, None, "{hold:?}");
 }
 
-/// The hold carries the finding's pause step, so the workshop can say it is
-/// on while nothing is frozen yet, and the status says it as a word.
+/// A status written while the hold carried the pause step still reads.
 #[test]
-fn the_hold_carries_the_pause_step() {
-    let h = at(50);
-    let mut f = disk::read(&h, &settings(), T, None);
-    f.steps = steps(State::Off, State::Off, State::On);
-    let hold = disk::hold(Ok(Some(&f)), T);
-    assert_eq!(hold.pause, Some(State::On), "{hold:?}");
-    let json = serde_json::to_value(&hold).unwrap();
-    assert_eq!(json["pause"], "on", "{json}");
-    // A status written before the step was carried still reads.
-    let mut old = json.clone();
-    old.as_object_mut().unwrap().remove("pause");
-    let back: disk::Hold = serde_json::from_value(old).unwrap();
-    assert_eq!(back.pause, None);
+fn a_hold_with_the_pause_step_still_reads() {
+    let f = disk::read(&at(50), &settings(), T, None);
+    let mut json = serde_json::to_value(disk::hold(Ok(Some(&f)), T)).unwrap();
+    json["pause"] = "on".into();
+    let back: disk::Hold = serde_json::from_value(json).unwrap();
+    assert!(!back.holding);
 }
 
 /// A stale finding is told from a fresh one, and keeps what it said: a hold
@@ -923,7 +913,7 @@ fn the_finding_is_found_beside_the_loop_s_state() {
     assert_eq!(disk::dir_beside(std::path::Path::new("loop")), None);
 }
 
-// The pause: freeze the writer's cycle, thaw what the guard froze.
+// What an earlier guard froze is thawed, and nothing is frozen any more.
 
 /// `tehas <args>` as `factory`'s user, as the guard runs it.
 fn tehas(factory: &str, args: &str) -> String {
@@ -932,375 +922,453 @@ fn tehas(factory: &str, args: &str) -> String {
     )
 }
 
-/// tehas's own answer of a freeze that took, from the vendored samples. It is
-/// about #7; [`frozen`] puts it on another issue.
-const FREEZE_SAMPLE: &str = include_str!("../../../../vendor/tehas/api/freeze.frozen.json");
-
-/// [`FREEZE_SAMPLE`] about `issue`.
-fn frozen(issue: u64) -> String {
-    let same = FREEZE_SAMPLE.replace("\"issue\": 7,", &format!("\"issue\": {issue},"));
-    assert_ne!(same, FREEZE_SAMPLE, "the sample is no longer about #7");
-    same
-}
 const THAWED: &str = r#"{"api": 1, "issue": 12, "running": true, "asked": false, "frozen": false}"#;
-/// `cycle-writes` without `freeze`.
+/// `cycle-writes` and `history` without `freeze`.
 const API_NO_FREEZE: &str =
-    r#"{"api": 1, "repo": "acme/web", "features": ["status", "limit", "cycle-writes"]}"#;
+    r#"{"api": 1, "repo": "acme/web", "features": ["status", "limit", "history", "cycle-writes"]}"#;
 const API_OLD: &str = r#"{"api": 1, "repo": "acme/web", "features": ["status", "limit"]}"#;
+/// An empty `tehas history --json`.
+const NO_HISTORY: &str = r#"{"api": 1, "cycles": [], "next": null}"#;
 
-/// A host at `percent` in use on which acme-web runs the cycle of #12 in
-/// its container `tehas-work-12`, which has written `gb` GB, and acme-docs
-/// the cycle of #7, which has written 1 GB. Both factories have `freeze`
-/// and `cycle-writes`.
-fn cycles(h: &Host, percent: u64, gb: u64) {
-    let total = 1000 * GIB;
-    h.answer(
-        &format!("df -Pk -- {SOURCE}"),
-        0,
-        &df(total, total * (100 - percent) / 100),
-    );
-    h.answer(
-        &disk_cycles("acme-web"),
-        0,
-        &cycles_answer(&[(12, Some(2_100_000_000), Some(gb * 1_000_000_000), None)]),
-    );
-    h.answer(
-        &disk_cycles("acme-docs"),
-        0,
-        &cycles_answer(&[(7, Some(1_000_000_000), Some(1_000_000_000), None)]),
-    );
-    for f in ["acme-web", "acme-docs"] {
-        h.answer(&tehas(f, "api --json"), 0, API_CYCLES);
+/// acme-web's #12, as an earlier guard froze it.
+fn web_12() -> Frozen {
+    Frozen {
+        factory: "acme-web".to_owned(),
+        issue: 12,
+        container: "tehas-work-12".to_owned(),
+        at: T - 600,
     }
-    h.answer(&tehas("acme-web", "freeze 12 --json"), 0, &frozen(12));
-    h.answer(&tehas("acme-web", "thaw 12 --json"), 0, THAWED);
 }
 
-/// One turn as the guard's unit takes it: read, then freeze or thaw.
+/// A last finding at `percent` in use that holds what an earlier guard
+/// froze: acme-web's #12.
+fn earlier_froze(s: &Settings, percent: u64) -> Finding {
+    Finding {
+        frozen: vec![web_12()],
+        ..disk::read(&at(percent), s, T - 60, None)
+    }
+}
+
+/// One turn as the guard's unit takes it: read, thaw, act.
 fn turn(h: &Host, s: &Settings, at: i64, last: Option<&Finding>) -> (Finding, bool) {
     let mut f = disk::read(h, s, at, last);
-    let ok = disk::guard(h, s, &mut f);
-    (f, ok)
+    let thawed = disk::thaw(h, s, &mut f);
+    let acted = disk::act(h, s, &mut f);
+    (f, thawed && acted)
 }
 
-fn frozen_issues(f: &Finding) -> Vec<(String, u64)> {
-    f.frozen
-        .iter()
-        .map(|z| (z.factory.clone(), z.issue))
-        .collect()
-}
-
-/// Nothing the guard runs stops, kills, removes or pauses a container by
-/// itself, and no cycle is stopped: the pause is `tehas freeze` alone.
+/// Nothing the guard runs freezes, stops, kills, removes or pauses a cycle:
+/// it asks tehas only what it reads, the cleaner, and a thaw.
 fn no_stop_in(h: &Host) {
     for call in h.calls.borrow().iter() {
         let words: Vec<&str> = call.split_whitespace().collect();
-        for w in ["pause", "unpause", "stop", "kill", "rm", "drain", "limit"] {
+        for w in [
+            "freeze", "pause", "unpause", "stop", "kill", "rm", "drain", "limit",
+        ] {
             assert!(!words.contains(&w), "{w} in {call}");
         }
-        if call.contains("/tehas/bin/tehas ") {
-            let after = call.split("/tehas/bin/tehas ").nth(1).unwrap();
+        if let Some(after) = call.split("/tehas/bin/tehas ").nth(1) {
             assert!(
-                [
-                    "api --json",
-                    "disk --cycles --json",
-                    "freeze 12 --json",
-                    "thaw 12 --json"
-                ]
-                .contains(&after),
+                after == "api --json"
+                    || after == "disk --cycles --json"
+                    || after.starts_with("history --json")
+                    || after.starts_with("thaw "),
                 "{call}"
             );
         }
     }
 }
 
-/// 90, 93, 90, 88, 87, 90% in use: the pause step goes off, on, stays on
-/// between its lines, lifts at its undo line, and stays off. The writer's
-/// cycle is frozen once when the step goes on and thawed once when it lifts.
+/// On a disk over every line, the guard freezes nothing: the factory's own
+/// stop acts. It asks no `tehas freeze` and has no pause step to say.
 #[test]
-fn the_pause_freezes_the_writer_and_thaws_it_at_the_undo_line() {
+fn a_full_disk_freezes_nothing() {
     let s = settings();
-    let h = at(50);
-    let mut last: Option<Finding> = None;
-    let want = [
-        (90, Off, 0, 0),
-        (93, On, 1, 0),
-        (90, On, 1, 0),
-        (88, On, 1, 0),
-        (87, Off, 1, 1),
-        (90, Off, 1, 1),
-    ];
-    for (n, (percent, pause, freezes, thaws)) in want.into_iter().enumerate() {
-        let gb = 10 + 5 * n as u64;
-        cycles(&h, percent, gb);
-        let (f, ok) = turn(&h, &s, T + 60 * n as i64, last.as_ref());
-        assert!(ok, "{percent}%: {:#?}", f.lines);
-        assert_eq!(f.steps.pause, pause, "{percent}%: {:#?}", f.lines);
-        assert_eq!(
-            h.count(&tehas("acme-web", "freeze 12")),
-            freezes,
-            "{percent}%"
-        );
-        assert_eq!(h.count(&tehas("acme-web", "thaw 12")), thaws, "{percent}%");
-        let held = if pause == On {
-            vec![("acme-web".to_owned(), 12)]
-        } else {
-            vec![]
-        };
-        assert_eq!(frozen_issues(&f), held, "{percent}%: {:#?}", f.lines);
-        last = Some(f);
-    }
-    // Neither the other factory's cycle nor anything else was asked.
-    assert_eq!(h.count(&tehas("acme-docs", "freeze")), 0);
-    assert_eq!(h.count(&tehas("acme-docs", "thaw")), 0);
-    no_stop_in(&h);
-}
-
-/// The turn that froze says so, records when, and the next turns say the
-/// cycle is frozen; the thaw is said too.
-#[test]
-fn freezes_and_thaws_are_said_and_recorded() {
-    let s = settings();
-    let h = at(50);
-    cycles(&h, 93, 10);
+    let h = at(97);
     let (f, _) = turn(&h, &s, T, None);
-    assert_eq!(
-        f.frozen,
-        vec![Frozen {
-            factory: "acme-web".to_owned(),
-            issue: 12,
-            container: "tehas-work-12".to_owned(),
-            at: T,
-        }]
-    );
-    assert_eq!(f.freezes.len(), 1);
-    assert_eq!(f.freezes[0].hand, Hand::Freeze);
+    assert_eq!(f.steps, steps(On, On));
+    assert!(f.frozen.is_empty() && f.freezes.is_empty());
     assert!(
-        said(&f, "acme-web: freeze #12 (tehas-work-12): done: frozen"),
+        !f.lines.iter().any(|l| l.starts_with("pause")),
         "{:#?}",
         f.lines
     );
-    assert!(said(&f, "#12 (tehas-work-12) is frozen by the disk guard"));
-
-    // What was frozen reaches the loop's hold, and from it the status.
-    let hold = disk::hold(Ok(Some(&f)), T);
-    assert_eq!(hold.frozen, f.frozen);
-    assert_eq!(
-        hold.freezes,
-        ["acme-web: freeze #12 (tehas-work-12): done: frozen"]
-    );
-
-    cycles(&h, 80, 11);
-    let (g, _) = turn(&h, &s, T + 60, Some(&f));
-    assert!(g.frozen.is_empty());
-    assert!(
-        said(&g, "acme-web: thaw #12 (tehas-work-12): done: thawed"),
-        "{:#?}",
-        g.lines
-    );
+    no_stop_in(&h);
 }
 
-/// A turn that cannot read the disk keeps what is frozen: unknown is not
-/// room. It freezes nothing more either.
+/// What an earlier guard froze is thawed on the first turn, whatever the
+/// disk, said, and forgotten. The hold carries it until then.
 #[test]
-fn an_unknown_disk_keeps_the_freeze() {
+fn what_an_earlier_guard_froze_is_thawed() {
     let s = settings();
-    let h = at(50);
-    cycles(&h, 93, 10);
-    let (f, _) = turn(&h, &s, T, None);
-    assert_eq!(frozen_issues(&f), [("acme-web".to_owned(), 12)]);
-    h.answer(&format!("df -Pk -- {SOURCE}"), 1, "");
-    let (g, _) = turn(&h, &s, T + 60, Some(&f));
-    assert_eq!(g.steps.pause, Unknown);
-    assert_eq!(g.frozen, f.frozen);
-    assert!(g.freezes.is_empty());
+    let last = earlier_froze(&s, 95);
+    let hold = disk::hold(Ok(Some(&last)), T - 60);
+    assert_eq!(hold.frozen, vec![web_12()]);
     assert!(
-        said(&g, "what the guard froze stays frozen"),
-        "{:#?}",
-        g.lines
+        disk::lines(&s.disk, &last)
+            .iter()
+            .any(|l| l.contains("#12 (tehas-work-12) is frozen by an earlier disk guard")),
     );
-    assert_eq!(h.count(&tehas("acme-web", "thaw")), 0);
-    // And the disk read back under the undo line thaws it.
-    cycles(&h, 80, 12);
-    let (k, _) = turn(&h, &s, T + 120, Some(&g));
-    assert!(k.frozen.is_empty());
+
+    let h = at(95);
+    h.answer(&tehas("acme-web", "thaw 12 --json"), 0, THAWED);
+    let (f, ok) = turn(&h, &s, T, Some(&last));
+    assert!(ok, "{:#?}", f.lines);
+    assert!(f.frozen.is_empty());
+    assert_eq!(f.freezes.len(), 1);
+    assert_eq!(f.freezes[0].hand, Hand::Thaw);
+    assert!(
+        said(&f, "acme-web: thaw #12 (tehas-work-12): done: thawed"),
+        "{:#?}",
+        f.lines
+    );
+    assert_eq!(h.count(&tehas("acme-web", "thaw 12")), 1);
+    no_stop_in(&h);
+
+    // The next turn has nothing to thaw.
+    let (g, _) = turn(&h, &s, T + 60, Some(&f));
+    assert!(g.frozen.is_empty() && g.freezes.is_empty());
     assert_eq!(h.count(&tehas("acme-web", "thaw 12")), 1);
 }
 
-/// A factory whose tehas does not list `freeze` is asked nothing but
-/// `tehas api`, and one line says why its writer was not frozen.
-#[test]
-fn a_factory_without_freeze_gets_no_command() {
-    let s = settings();
-    let h = at(50);
-    cycles(&h, 93, 10);
-    h.answer(&tehas("acme-web", "api --json"), 0, API_NO_FREEZE);
-    let (f, ok) = turn(&h, &s, T, None);
-    assert!(ok, "a factory without the feature is not a failure");
-    assert!(f.frozen.is_empty());
-    assert_eq!(h.count(&tehas("acme-web", "freeze")), 0);
-    let lines: Vec<&String> = f
-        .lines
-        .iter()
-        .filter(|l| l.contains("\"freeze\""))
-        .collect();
-    assert_eq!(lines.len(), 1, "{:#?}", f.lines);
-    assert!(lines[0].contains("not run"), "{lines:?}");
-    no_stop_in(&h);
-}
-
-/// No writer known with the pause step on freezes nothing, and says so.
-#[test]
-fn no_writer_freezes_nothing() {
-    let s = settings();
-    let h = at(93);
-    h.answer(&disk_cycles("acme-web"), 1, "");
-    let (f, _) = turn(&h, &s, T, None);
-    assert_eq!(f.writer, None);
-    assert!(f.frozen.is_empty());
-    assert!(
-        said(&f, "nothing is frozen: no writer is known"),
-        "{:#?}",
-        f.lines
-    );
-    assert!(!asked_more(&h, "acme-web"));
-}
-
-/// The guard thaws only what it froze: a cycle frozen by someone else, or
-/// running unfrozen, is never thawed.
-#[test]
-fn the_guard_thaws_only_what_it_froze() {
-    let s = settings();
-    let h = at(50);
-    cycles(&h, 80, 10);
-    let (f, _) = turn(&h, &s, T, None);
-    assert!(f.freezes.is_empty());
-    assert!(!asked_more(&h, "acme-web"));
-    assert!(!asked_more(&h, "acme-docs"));
-
-    // The pure decision, with acme-web's #12 frozen by the guard.
-    let mine = Frozen {
-        factory: "acme-web".to_owned(),
-        issue: 12,
-        container: "tehas-work-12".to_owned(),
-        at: T,
-    };
-    assert_eq!(
-        disk::moves(Off, None, std::slice::from_ref(&mine), &f.factories),
-        vec![Move::Thaw {
-            frozen: mine.clone(),
-            ended: false
-        }]
-    );
-    assert_eq!(disk::moves(Off, None, &[], &f.factories), vec![]);
-    assert_eq!(
-        disk::moves(
-            Unknown,
-            f.writer.as_ref(),
-            std::slice::from_ref(&mine),
-            &f.factories
-        ),
-        vec![]
-    );
-    // On, with the writer frozen already, nothing more.
-    assert_eq!(
-        disk::moves(
-            On,
-            f.writer.as_ref(),
-            std::slice::from_ref(&mine),
-            &f.factories
-        ),
-        vec![]
-    );
-}
-
-/// A freeze ends with its cycle: a frozen cycle whose container is gone is
-/// thawed, which tehas answers with nothing to do, and forgotten.
+/// A frozen cycle that has ended is thawed too, which tehas answers with
+/// nothing to do, and the line says its cycle ended.
 #[test]
 fn a_freeze_whose_cycle_ended_is_forgotten() {
     let s = settings();
     let h = at(50);
-    cycles(&h, 93, 10);
-    let (f, _) = turn(&h, &s, T, None);
-    assert_eq!(f.frozen.len(), 1);
     h.answer(&disk_cycles("acme-web"), 0, &cycles_answer(&[]));
     h.answer(
         &tehas("acme-web", "thaw 12 --json"),
         0,
         r#"{"api": 1, "issue": 12, "running": false, "asked": false, "frozen": false}"#,
     );
-    let (g, ok) = turn(&h, &s, T + 60, Some(&f));
-    assert!(ok);
-    assert_eq!(g.steps.pause, On);
-    assert!(g.frozen.is_empty(), "{:#?}", g.lines);
-    assert!(said(&g, "its cycle has ended"), "{:#?}", g.lines);
-}
-
-/// What tehas answers decides what is recorded: no running cycle records
-/// nothing, and an exit of 1, 64 or 78 is a failure that records nothing.
-#[test]
-fn only_an_asked_freeze_is_recorded() {
-    let s = settings();
-    let h = at(50);
-    cycles(&h, 93, 10);
-    h.answer(
-        &tehas("acme-web", "freeze 12 --json"),
-        0,
-        r#"{"api": 1, "issue": 12, "running": false, "asked": false, "frozen": false}"#,
-    );
-    let (f, ok) = turn(&h, &s, T, None);
+    let (f, ok) = turn(&h, &s, T, Some(&earlier_froze(&s, 50)));
     assert!(ok);
     assert!(f.frozen.is_empty());
-    assert!(said(&f, "no cycle of #12 is running"), "{:#?}", f.lines);
-
-    for code in [1, 64, 78] {
-        h.answer(&tehas("acme-web", "freeze 12 --json"), code, "");
-        let (f, ok) = turn(&h, &s, T, None);
-        assert!(!ok, "exit {code}");
-        assert!(f.frozen.is_empty(), "exit {code}");
-        assert!(
-            said(&f, "acme-web: freeze #12 (tehas-work-12): failed"),
-            "{:#?}",
-            f.lines
-        );
-    }
-
-    // An answer about another issue is not taken for this one.
-    h.answer(&tehas("acme-web", "freeze 12 --json"), 0, &frozen(13));
-    let (f, ok) = turn(&h, &s, T, None);
-    assert!(!ok);
-    assert!(f.frozen.is_empty());
+    assert!(said(&f, "its cycle has ended"), "{:#?}", f.lines);
 }
 
-/// A thaw that fails keeps the freeze for the next turn to try again.
+/// A thaw that fails, or that tehas answers is still asked, keeps the
+/// freeze for the next turn to try again.
 #[test]
 fn a_failed_thaw_keeps_the_freeze() {
     let s = settings();
+    let last = earlier_froze(&s, 50);
     let h = at(50);
-    cycles(&h, 93, 10);
-    let (f, _) = turn(&h, &s, T, None);
-    cycles(&h, 80, 11);
     h.answer(&tehas("acme-web", "thaw 12 --json"), 1, "");
+    let (f, ok) = turn(&h, &s, T, Some(&last));
+    assert!(!ok);
+    assert_eq!(f.frozen, last.frozen);
+    h.answer(
+        &tehas("acme-web", "thaw 12 --json"),
+        0,
+        r#"{"api": 1, "issue": 12, "running": true, "asked": true, "frozen": true}"#,
+    );
     let (g, ok) = turn(&h, &s, T + 60, Some(&f));
     assert!(!ok);
-    assert_eq!(g.frozen, f.frozen);
-    let (k, ok) = turn(&h, &s, T + 120, Some(&g));
-    assert!(!ok);
-    assert_eq!(k.frozen, f.frozen);
+    assert_eq!(g.frozen, last.frozen);
+    assert!(said(&g, "the freeze is still asked"), "{:#?}", g.lines);
 }
 
-/// A finding written before the pause, without `frozen` or `freezes`,
-/// still reads, as one with nothing frozen.
+/// A factory whose tehas does not list `freeze` gets no command, and one
+/// line says why.
+#[test]
+fn a_factory_without_freeze_gets_no_command() {
+    let s = settings();
+    let h = at(50);
+    h.answer(&tehas("acme-web", "api --json"), 0, API_NO_FREEZE);
+    let (f, ok) = turn(&h, &s, T, Some(&earlier_froze(&s, 50)));
+    assert!(ok, "a factory without the feature is not a failure");
+    assert_eq!(h.count(&tehas("acme-web", "thaw")), 0);
+    assert_eq!(f.frozen.len(), 1);
+    assert!(
+        said(
+            &f,
+            r#"thaw #12 (tehas-work-12): not run: its tehas does not list the feature "freeze""#
+        ),
+        "{:#?}",
+        f.lines
+    );
+}
+
+/// A finding without `frozen`, `freezes`, the history fields, or with the
+/// pause step and an earlier guard's freezes, still reads.
 #[test]
 fn an_older_finding_still_reads() {
     let f = disk::read(&at(60), &settings(), T, None);
     let mut v = serde_json::to_value(&f).unwrap();
     let o = v.as_object_mut().unwrap();
-    o.remove("frozen");
-    o.remove("freezes");
+    for key in ["frozen", "freezes", "cursors", "stops", "owed"] {
+        o.remove(key);
+    }
+    let back: Finding = serde_json::from_value(v.clone()).unwrap();
+    assert!(back.frozen.is_empty() && back.freezes.is_empty());
+    assert!(back.cursors.is_empty() && back.owed.is_empty());
+
+    v["steps"]["pause"] = "on".into();
+    v["freezes"] = serde_json::json!([{"factory": "acme-web", "container": "tehas-work-12",
+        "issue": 12, "hand": "freeze", "outcome": {"state": "done", "line": "frozen"}}]);
     let back: Finding = serde_json::from_value(v).unwrap();
-    assert!(back.frozen.is_empty());
-    assert!(back.freezes.is_empty());
+    assert_eq!(back.steps, steps(Off, Off));
+    assert_eq!(back.freezes[0].hand, Hand::Freeze);
+}
+
+// After a factory stops a cycle for its disk, the guard cleans it.
+
+/// One line of `tehas history --json`: a work line of `issue` that ended at
+/// `ended`, at `cap`.
+fn line(issue: u64, ended: i64, cap: &str) -> serde_json::Value {
+    serde_json::json!({
+        "cursor": format!("{ended}-{issue}-1"),
+        "kind": "work",
+        "issue": issue,
+        "ended": chrono::DateTime::from_timestamp(ended, 0).unwrap().to_rfc3339(),
+        "status": 1,
+        "outcome": "stopped",
+        "cap": cap,
+    })
+}
+
+/// A `tehas history --json` of these lines, whose `next` is `next`.
+fn history(lines: &[serde_json::Value], next: &str) -> String {
+    serde_json::json!({"api": 1, "cycles": lines, "next": next}).to_string()
+}
+
+/// A last finding of a quiet disk whose acme-web and acme-docs cursors are
+/// `1-1-1`.
+fn with_cursors(s: &Settings) -> Finding {
+    let mut f = disk::read(&at(50), s, T - 60, None);
+    f.cursors = BTreeMap::from([
+        ("acme-web".to_owned(), "1-1-1".to_owned()),
+        ("acme-docs".to_owned(), "1-1-1".to_owned()),
+    ]);
+    f
+}
+
+/// A cycle the factory stopped at the cap `disk` cleans that factory on the
+/// same turn, with the prune step off, and only that factory. The cursor
+/// moves to what tehas named next, and nothing is owed after.
+#[test]
+fn a_disk_stop_cleans_its_factory_on_the_same_turn() {
+    let s = settings();
+    let h = at(50);
+    h.answer(
+        &tehas("acme-web", "history --json --after 1-1-1"),
+        0,
+        &history(
+            &[line(12, T - 30, "disk"), line(13, T - 20, "wall-clock")],
+            "5-12-9",
+        ),
+    );
+    h.answer(&cleaner("acme-web"), 0, "clean: freed 9000000000 bytes\n");
+    let (f, ok) = turn(&h, &s, T, Some(&with_cursors(&s)));
+    assert!(ok, "{:#?}", f.lines);
+    assert_eq!(f.steps.prune, Off);
+    assert_eq!(
+        f.stops,
+        vec![Stop {
+            factory: "acme-web".to_owned(),
+            issue: 12,
+            ended: Some(T - 30),
+        }]
+    );
+    assert!(h.ran(&cleaner("acme-web")));
+    assert!(!h.ran(&cleaner("acme-docs")));
+    assert_eq!(f.actions.len(), 1, "{:#?}", f.actions);
+    assert_eq!(f.actions[0].act, Act::AfterStop);
+    assert!(f.owed.is_empty(), "{:#?}", f.owed);
+    assert_eq!(
+        f.acted, None,
+        "a clean after a stop is not the prune step's"
+    );
+    assert_eq!(f.cursors["acme-web"], "5-12-9");
+    assert_eq!(f.cursors["acme-docs"], "1-1-1");
+    assert!(
+        said(&f, "acme-web: #12 was stopped by its factory for its disk"),
+        "{:#?}",
+        f.lines
+    );
+    assert!(
+        said(
+            &f,
+            "acme-web: clean after a disk stop (tehasbot clean): done: clean: freed"
+        ),
+        "{:#?}",
+        f.lines
+    );
+    no_stop_in(&h);
+
+    // The next turn reads from the new cursor and cleans nothing more.
+    let (g, ok) = turn(&h, &s, T + 60, Some(&f));
+    assert!(ok, "{:#?}", g.lines);
+    assert!(h.ran(&tehas("acme-web", "history --json --after 5-12-9")));
+    assert_eq!(h.count(&cleaner("acme-web")), 1);
+    assert!(g.stops.is_empty());
+}
+
+/// With the prune step on too, the factory is cleaned once that turn, as
+/// the prune step's clean, and owes nothing after.
+#[test]
+fn a_disk_stop_with_the_prune_step_cleans_once() {
+    let s = settings();
+    let h = at(80);
+    h.answer(
+        &tehas("acme-web", "history --json --after 1-1-1"),
+        0,
+        &history(&[line(12, T - 30, "disk")], "5-12-9"),
+    );
+    let (f, ok) = turn(&h, &s, T, Some(&with_cursors(&s)));
+    assert!(ok, "{:#?}", f.lines);
+    assert_eq!(h.count(&cleaner("acme-web")), 1);
+    assert_eq!(h.count(&cleaner("acme-docs")), 1);
+    assert!(f.actions.iter().all(|a| a.act == Act::Clean));
+    assert!(f.owed.is_empty());
+    assert_eq!(f.acted, Some(T));
+}
+
+/// A factory with no cursor yet is read whole once, and only a stop of the
+/// last hour counts: an upgrade does not clean for every stop of its life.
+#[test]
+fn a_first_read_counts_only_the_last_hour() {
+    let s = settings();
+    let h = at(50);
+    h.answer(
+        &tehas("acme-web", "history --json"),
+        0,
+        &history(&[line(3, T - 2 * disk::ACT_AGAIN, "disk")], "7-3-2"),
+    );
+    let (f, ok) = turn(&h, &s, T, None);
+    assert!(ok, "{:#?}", f.lines);
+    assert!(f.stops.is_empty());
+    assert!(!h.ran(&cleaner("acme-web")));
+    assert_eq!(f.cursors["acme-web"], "7-3-2");
+
+    let h = at(50);
+    h.answer(
+        &tehas("acme-web", "history --json"),
+        0,
+        &history(&[line(3, T - 600, "disk")], "7-3-2"),
+    );
+    let (f, _) = turn(&h, &s, T, None);
+    assert_eq!(f.stops.len(), 1);
+    assert!(h.ran(&cleaner("acme-web")));
+}
+
+/// A clean after a stop that fails is owed, said, and tried again no sooner
+/// than an hour later; once done it is settled.
+#[test]
+fn a_failed_clean_after_a_stop_is_tried_again_in_an_hour() {
+    let s = settings();
+    let h = at(50);
+    h.answer(
+        &tehas("acme-web", "history --json --after 1-1-1"),
+        0,
+        &history(&[line(12, T - 30, "disk")], "5-12-9"),
+    );
+    h.answer(&cleaner("acme-web"), 1, "clean: step 1 failed\n");
+    let (f, ok) = turn(&h, &s, T, Some(&with_cursors(&s)));
+    assert!(!ok);
+    assert_eq!(
+        f.owed,
+        vec![Owed {
+            factory: "acme-web".to_owned(),
+            since: T,
+            tried: Some(T),
+        }]
+    );
+    assert!(
+        said(&f, "the clean after a disk stop failed"),
+        "{:#?}",
+        f.lines
+    );
+
+    let (g, ok) = turn(&h, &s, T + 60, Some(&f));
+    assert!(ok, "{:#?}", g.lines);
+    assert_eq!(h.count(&cleaner("acme-web")), 1);
+    assert_eq!(g.owed, f.owed);
+
+    h.answer(&cleaner("acme-web"), 0, "clean: freed 5 bytes\n");
+    let (k, ok) = turn(&h, &s, T + disk::ACT_AGAIN, Some(&g));
+    assert!(ok, "{:#?}", k.lines);
+    assert_eq!(h.count(&cleaner("acme-web")), 2);
+    assert!(k.owed.is_empty());
+}
+
+/// A stop in a factory without the cleaner owes nothing: it is said, not
+/// run, and settled.
+#[test]
+fn a_disk_stop_without_the_cleaner_is_settled() {
+    let s = settings();
+    let h = at(50);
+    h.answer(&tehas("acme-web", "api --json"), 0, API_NO_FREEZE);
+    h.answer(
+        &tehas("acme-web", "history --json --after 1-1-1"),
+        0,
+        &history(&[line(12, T - 30, "disk")], "5-12-9"),
+    );
+    let (f, ok) = turn(&h, &s, T, Some(&with_cursors(&s)));
+    assert!(ok, "{:#?}", f.lines);
+    assert!(!h.ran(&cleaner("acme-web")));
+    assert!(f.owed.is_empty());
+    assert!(
+        said(
+            &f,
+            r#"clean after a disk stop (tehasbot clean): not run: its tehas does not list the feature "clean""#
+        ),
+        "{:#?}",
+        f.lines
+    );
+}
+
+/// A history that does not answer is said, keeps its cursor, and cleans
+/// nothing; a factory without `history` is said too.
+#[test]
+fn an_unread_history_keeps_its_cursor() {
+    let s = settings();
+    let h = at(50);
+    h.answer(&tehas("acme-web", "history --json --after 1-1-1"), 1, "");
+    let (f, ok) = turn(&h, &s, T, Some(&with_cursors(&s)));
+    assert!(ok, "the actions did not fail");
+    assert_eq!(f.cursors["acme-web"], "1-1-1");
+    assert!(
+        f.unread
+            .iter()
+            .any(|u| u.starts_with("acme-web: tehas history --json --after 1-1-1")),
+        "{:#?}",
+        f.unread
+    );
+
+    let h = at(50);
+    h.answer(&tehas("acme-docs", "api --json"), 0, API_OLD);
+    let (f, _) = turn(&h, &s, T, None);
+    assert!(
+        f.unread
+            .iter()
+            .any(|u| u.starts_with(r#"acme-docs: its tehas does not list the feature "history""#)),
+        "{:#?}",
+        f.unread
+    );
+    assert!(!h.ran(&tehas("acme-docs", "history")));
+}
+
+/// The pure parts: only work lines at the cap `disk` are stops, and a
+/// factory already owed is owed once.
+#[test]
+fn only_a_work_line_at_the_cap_disk_is_a_stop() {
+    let mut plan = line(9, T - 10, "disk");
+    plan["kind"] = "plan".into();
+    let h = factory_api::History::parse(&history(
+        &[line(1, T - 10, "disk"), line(2, T - 10, "stall"), plan],
+        "x",
+    ))
+    .unwrap();
+    let stops = disk::disk_stops("acme-web", &h, true, T);
+    assert_eq!(stops.iter().map(|s| s.issue).collect::<Vec<_>>(), [1]);
+    let owed = disk::owe(&[], &stops, T);
+    let again = disk::owe(&owed, &stops, T + 60);
+    assert_eq!(again, owed);
+    assert_eq!(again[0].since, T);
 }
 
 /// A finding a guard before #1010 wrote, which read Docker itself, still
@@ -1336,9 +1404,9 @@ fn a_finding_from_the_docker_read_still_reads() {
 // The read of who writes: a factory whose tehas lists `cycle-writes` is read
 // with `tehas disk --cycles --json`, and no Docker call is made inside it.
 
-/// A factory's `tehas api --json` with the cleaner, the freeze and
-/// `cycle-writes`.
-const API_CYCLES: &str = r#"{"api": 1, "repo": "acme/web", "features": ["status", "limit", "freeze", "clean", "cycle-writes"]}"#;
+/// A factory's `tehas api --json` with the cleaner, the freeze, the history
+/// and `cycle-writes`.
+const API_CYCLES: &str = r#"{"api": 1, "repo": "acme/web", "features": ["status", "limit", "freeze", "history", "clean", "cycle-writes"]}"#;
 
 /// tehas's own answer, from the vendored samples: #1872 wrote 1.2 GB, and
 /// the writable layer of #1873 could not be read.
@@ -1479,7 +1547,7 @@ fn a_factory_without_cycle_writes_is_asked_nothing_more() {
 }
 
 /// `tehas api` is asked once per factory in a turn: the read asks it, and
-/// the cleaner and the freeze go by that answer.
+/// the history, the cleaner and the thaw go by that answer.
 #[test]
 fn tehas_api_is_asked_once_per_factory_per_turn() {
     let h = all_on_cycles(
@@ -1487,13 +1555,18 @@ fn tehas_api_is_asked_once_per_factory_per_turn() {
         &cycles_answer(&[(12, Some(GIB), Some(30 * GIB), None)]),
         &cycles_answer(&[]),
     );
-    h.answer(&tehas("acme-web", "freeze 12 --json"), 0, &frozen(12));
+    h.answer(&tehas("acme-web", "thaw 12 --json"), 0, THAWED);
     let s = settings();
-    let mut f = disk::read(&h, &s, T, None);
-    assert_eq!(f.steps, steps(On, On, On));
+    let last = disk::read(&at(50), &s, T - 60, None);
+    let last = Finding {
+        frozen: vec![web_12()],
+        ..last
+    };
+    let mut f = disk::read(&h, &s, T, Some(&last));
+    assert_eq!(f.steps, steps(On, On));
     assert!(disk::act(&h, &s, &mut f), "{:#?}", f.lines);
-    assert!(disk::guard(&h, &s, &mut f), "{:#?}", f.lines);
-    assert_eq!(f.frozen.len(), 1, "{:#?}", f.lines);
+    assert!(disk::thaw(&h, &s, &mut f), "{:#?}", f.lines);
+    assert!(f.frozen.is_empty(), "{:#?}", f.lines);
     for factory in ["acme-web", "acme-docs"] {
         assert_eq!(h.count(&tehas(factory, "api --json")), 1, "{factory}");
     }
@@ -1530,8 +1603,7 @@ fn an_unreadable_tehas_api_reads_nothing_more() {
     );
 }
 
-/// tehas saying the cycles are unreadable gives no writer and no thaw, and
-/// is said, with no Docker call in its place. So is an answer that does not
+/// tehas saying the cycles are unreadable gives no writer, and is said, with no Docker call in its place. So is an answer that does not
 /// parse, and a read that fails.
 #[test]
 fn unreadable_cycles_give_no_writer() {
@@ -1549,15 +1621,7 @@ fn unreadable_cycles_give_no_writer() {
     ] {
         let h = all_on_cycles(93, &cycles_answer(&[]), &cycles_answer(&[]));
         h.answer(&disk_cycles("acme-web"), status, answer);
-        let mine = Frozen {
-            factory: "acme-web".to_owned(),
-            issue: 12,
-            container: "tehas-work-12".to_owned(),
-            at: T,
-        };
-        let mut last = disk::read(&at(93), &settings(), T - 60, None);
-        last.frozen = vec![mine];
-        let (f, _) = turn(&h, &settings(), T, Some(&last));
+        let (f, _) = turn(&h, &settings(), T, None);
         assert_eq!(docker_calls_in(&h, "acme-web"), Vec::<String>::new());
         assert_eq!(f.writer, None, "{line}");
         let web = f.factories.iter().find(|x| x.name == "acme-web").unwrap();
@@ -1576,9 +1640,6 @@ fn unreadable_cycles_give_no_writer() {
             f.unread
         );
         assert!(!said(&f, "no container wrote"), "{:#?}", f.lines);
-        // Not read is not ended: what the guard froze stays frozen.
-        assert_eq!(frozen_issues(&f), [("acme-web".to_owned(), 12)], "{line}");
-        assert_eq!(h.count(&tehas("acme-web", "thaw")), 0, "{line}");
     }
 }
 
@@ -1610,11 +1671,6 @@ fn a_cycle_whose_writes_are_unknown_names_no_writer() {
         f.lines
     );
     assert!(!said(&f, "no container wrote"), "{:#?}", f.lines);
-    assert!(
-        said(&f, "nothing is frozen: no writer is known"),
-        "{:#?}",
-        f.lines
-    );
     assert!(!asked_more(&h, "acme-web"));
 
     // The other factory's writer is still named.
@@ -1650,60 +1706,6 @@ fn an_unknown_writable_layer_shows_as_unknown() {
         (w.container.as_str(), w.issue),
         ("tehas-work-1872", Some(1872))
     );
-}
-
-/// The pause on the cycles path: the writer is frozen by the issue tehas
-/// gave, stays frozen while tehas lists its cycle, and is thawed once the
-/// cycle is gone from the list or the step is off.
-#[test]
-fn the_pause_works_off_the_issue_tehas_gives() {
-    let s = settings();
-    let writing = cycles_answer(&[(12, Some(GIB), Some(30 * GIB), None)]);
-    let h = all_on_cycles(93, &writing, &cycles_answer(&[]));
-    h.answer(&tehas("acme-web", "freeze 12 --json"), 0, &frozen(12));
-    h.answer(&tehas("acme-web", "thaw 12 --json"), 0, THAWED);
-    let (f, ok) = turn(&h, &s, T, None);
-    assert!(ok, "{:#?}", f.lines);
-    assert_eq!(frozen_issues(&f), [("acme-web".to_owned(), 12)]);
-    assert!(
-        said(&f, "acme-web: freeze #12 (tehas-work-12): done: frozen"),
-        "{:#?}",
-        f.lines
-    );
-
-    // Still listed, still over the line: kept, nothing more asked.
-    let (g, _) = turn(&h, &s, T + 60, Some(&f));
-    assert_eq!(frozen_issues(&g), [("acme-web".to_owned(), 12)]);
-    assert_eq!(h.count(&tehas("acme-web", "thaw")), 0);
-
-    // The cycle ended: tehas no longer lists it, so the freeze goes with it.
-    h.answer(&disk_cycles("acme-web"), 0, &cycles_answer(&[]));
-    let (e, ok) = turn(&h, &s, T + 120, Some(&g));
-    assert!(ok, "{:#?}", e.lines);
-    assert!(e.frozen.is_empty(), "{:#?}", e.lines);
-    assert!(
-        said(
-            &e,
-            "acme-web: thaw #12 (tehas-work-12): done: its cycle has ended"
-        ),
-        "{:#?}",
-        e.lines
-    );
-
-    // Off: thawed by the undo line.
-    let h = all_on_cycles(50, &writing, &cycles_answer(&[]));
-    h.answer(&tehas("acme-web", "thaw 12 --json"), 0, THAWED);
-    let (t, ok) = turn(&h, &s, T + 180, Some(&g));
-    assert!(ok, "{:#?}", t.lines);
-    assert!(t.frozen.is_empty());
-    assert!(
-        said(&t, "acme-web: thaw #12 (tehas-work-12): done: thawed"),
-        "{:#?}",
-        t.lines
-    );
-    no_stop_in(&h);
-    assert_eq!(docker_calls_in(&h, "acme-web"), Vec::<String>::new());
-    assert_eq!(docker_calls_in(&h, "acme-docs"), Vec::<String>::new());
 }
 
 /// A finding written on the cycles path reads back the same, with each
