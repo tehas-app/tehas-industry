@@ -7,8 +7,9 @@
 //! thaw`, `tehas disk --cycles`, `tehas order set` and `tehas host-message`.
 //! The shapes are tehas's, in its `docs/specs/2026-10-17-factories.md`,
 //! tehas#1145, tehas#1918 and tehas#1873.
-//! [`mcp`] reads the answers of the factory's MCP server, and
-//! [`settings_rules`] the console's check of the instance settings.
+//! [`mcp`] reads the answers of the factory's MCP server,
+//! [`settings_rules`] the console's check of the instance settings, and
+//! [`disk`] `tehas disk [--full] --json`.
 //!
 //! Every object must say `"api": 1`; anything else is refused, so a factory
 //! that speaks another version is never managed by guesswork. Within version
@@ -20,6 +21,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+pub mod disk;
 pub mod mcp;
 pub mod settings_rules;
 
@@ -58,6 +60,9 @@ pub const ANALYTICS: &str = "analytics";
 /// clean"). The disk guard runs it rather than pruning a factory's Docker
 /// itself.
 pub const CLEAN: &str = "clean";
+/// `tehas disk [--full] --json`, how full the factory's machine is and what
+/// fills it (host/docs/api.md, "tehas disk"). [`disk`] reads it.
+pub const DISK: &str = "disk";
 /// `tehas disk --cycles`, what each running cycle writes (host/docs/api.md,
 /// "tehas disk"). First in tehas v0.28.0.
 pub const CYCLE_WRITES: &str = "cycle-writes";
@@ -94,7 +99,7 @@ pub const NEEDED: [&str; 5] = [
 ];
 
 /// What industry uses when a factory has it.
-pub const OPTIONAL: [&str; 11] = [
+pub const OPTIONAL: [&str; 12] = [
     FREEZE,
     HISTORY,
     PANELS,
@@ -102,6 +107,7 @@ pub const OPTIONAL: [&str; 11] = [
     STATE_MOVE,
     ANALYTICS,
     CLEAN,
+    DISK,
     CYCLE_WRITES,
     SETTINGS_RULES,
     REFRESH_PR,

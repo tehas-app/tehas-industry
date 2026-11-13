@@ -139,10 +139,6 @@ const VERBS: &[&str] = &[
     "clean",
 ];
 
-/// The probe `disk` sends: its whole text goes over ssh, so nothing need be
-/// installed on the machine.
-const DISK_PROBE: &str = include_str!("../../../../skills/millwright/adapters/tehas/disk-probe.sh");
-
 /// How long a read the adapter captures may take before it is given up.
 const READ_BOUND: Duration = Duration::from_secs(300);
 
@@ -462,15 +458,35 @@ impl<'a> Tehas<'a> {
         !self.env.get("MW_GATE").is_empty()
     }
 
-    /// The disk probe over ssh, read here.
-    fn probe(&self, depth: &str) -> Read {
-        let mut c = self.ssh();
-        c.arg(format!("bash -s -- \"$HOME\" {depth}"));
-        capture(&mut c, Some(DISK_PROBE.as_bytes()), false)
+    /// The factory's own `tehas disk [--full] --json` over ssh, as the lines
+    /// of `factory_api::disk`: the text `factory disk` gives through
+    /// industry's gate too. A command that failed, or an answer that does not
+    /// read, is an error and never an empty disk.
+    fn disk_read(&self, full: bool) -> Result<Vec<String>, String> {
+        let shown = format!("tehas {}", factory_api::disk::disk_args(full).join(" "));
+        let r = capture(
+            &mut self.on_host(&format!("tehas/bin/{shown}")),
+            None,
+            false,
+        );
+        if !r.ok() {
+            return Err(format!("{shown}: exit {}", r.code));
+        }
+        factory_api::disk::Disk::parse(r.out.trim())
+            .map(|d| d.lines())
+            .map_err(|e| format!("{shown}: {e}"))
     }
 
-    fn disk_line(&self, probe: &str) -> Vec<String> {
-        let lines = read::disk_lines(probe, self.floor());
+    /// The sweep's disk lines over ssh: none when the read failed, which
+    /// [`Self::disk_line`] says as `disk unknown`.
+    fn disk_brief(&self) -> String {
+        self.disk_read(false)
+            .map(|l| l.join("\n"))
+            .unwrap_or_default()
+    }
+
+    fn disk_line(&self, disk: &str) -> Vec<String> {
+        let lines = read::disk_lines(disk, self.floor());
         if lines.is_empty() {
             vec!["disk unknown".into()]
         } else {
@@ -731,20 +747,24 @@ impl<'a> Tehas<'a> {
             "stuck" | "titles" | "stale" => self.pulls(verb),
             "follow" => self.follow(),
             "disk" => {
-                // GAP: the factory reports no disk reading of its own.
-                let depth = match arg(1) {
-                    "" => "brief",
-                    "--full" => "full",
+                let full = match arg(1) {
+                    "" => false,
+                    "--full" => true,
                     other => {
                         say(format!("disk: unknown argument: {other}"));
                         return exit(64);
                     }
                 };
-                let mut c = self.ssh();
-                c.arg(format!("bash -s -- \"$HOME\" {depth}"));
-                let r = capture(&mut c, Some(DISK_PROBE.as_bytes()), false);
-                print!("{}", r.out);
-                exit(if r.ok() { 0 } else { 1 })
+                match self.disk_read(full) {
+                    Ok(lines) => {
+                        print_lines(&lines);
+                        exit(0)
+                    }
+                    Err(e) => {
+                        say(e);
+                        exit(1)
+                    }
+                }
             }
             "clean" => {
                 // GAP: tehasbot's, not yet in the factory API. The cleaner
@@ -866,7 +886,7 @@ impl<'a> Tehas<'a> {
             let refused = read::refused(&read::cycles(&history.out));
             print_lines(&read::mark_refused(&stops, &refused));
         }
-        print_lines(&self.disk_line(&self.probe("brief").out));
+        print_lines(&self.disk_line(&self.disk_brief()));
         exit(0)
     }
 
@@ -899,7 +919,7 @@ impl<'a> Tehas<'a> {
         // A build that ran out of room fails like a bad change: read this
         // first.
         print_lines(&["== disk now (bytes: mount, free, total, floor)"]);
-        print_lines(&self.disk_line(&self.probe("brief").out));
+        print_lines(&self.disk_line(&self.disk_brief()));
         print_lines(&["== last runs"]);
         let history = capture(
             &mut self.on_host(&format!("tehas/bin/tehas history --json --issue {n}")),

@@ -218,17 +218,19 @@ pub fn cycle_lines(history: &str) -> Result<Vec<String>, String> {
     Ok(h.cycles.iter().map(Value::to_string).collect())
 }
 
-/// The disk probe's reading as the sweep's lines, at the floor given in
-/// bytes. A file system both paths share is one line.
-pub fn disk_lines(probe: &str, floor: &str) -> Vec<String> {
+/// The `fs` lines of `factory disk` (`factory_api::disk`) as the sweep's
+/// lines, at the floor given in bytes. A file system both paths share is one
+/// line. `fs-other` (`/tmp`, a scratch disk) is smaller by design and not
+/// held to the floor.
+pub fn disk_lines(disk: &str, floor: &str) -> Vec<String> {
     let mut seen = HashSet::new();
-    probe
-        .lines()
+    disk.lines()
         .filter_map(|l| {
             let w: Vec<&str> = l.split_whitespace().collect();
             let field = |i: usize| w.get(i).copied().unwrap_or("");
-            (field(0) == "fs" && seen.insert(field(4).to_owned()))
-                .then(|| format!("disk {} {} {} {floor}", field(4), field(2), field(3)))
+            let one = (field(4), field(2), field(3));
+            (field(0) == "fs" && seen.insert(one))
+                .then(|| format!("disk {} {} {} {floor}", one.0, one.1, one.2))
         })
         .collect()
 }

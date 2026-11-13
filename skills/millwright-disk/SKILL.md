@@ -53,8 +53,10 @@ sweep records it by hand: `mw-mem observe disk "<mount>=<free bytes>"`.
 3. **Read why it kept what it kept.** The cleaner names a reason per issue:
    read each line. A held lock is a running cycle and is right. Any other
    reason, repeated, is a finding.
-4. **Under the floor still: find it.** `factory disk --full`. Lines are biggest
-   first and nested, so a parent counts its children: find the leaves.
+4. **Under the floor still: find it.** `factory disk --full`. `place` lines
+   are biggest first, at most twelve: the entries of `~/tehas` and
+   `~/.pi/agent`, each `tehas dev` clone's `target`, and the scratch disk's.
+   A `cut place` line says a walk ran out of a bound and its figure is short.
    Everything big goes in one of the three rows below.
 5. **Match it against the map.** Read `cruft/adapter-<MW_ADAPTER>.md`, the
    `cruft/<key>-<value>.md` files for this factory's `MW_TRAITS`, and
@@ -99,8 +101,10 @@ one: a place that matters today goes in `cruft.md` first.
 
 To place something unknown, read the names in the path: which run, which tool.
 Read it again a day later: does it grow, and does a new run make another?
-`stopped` lines in `factory disk --full` are containers a run left behind, and
-a run that was killed leaves things no normal end would.
+`stopped` lines in `factory disk --full` are containers the daemon holds
+back, by id, image and command, often what a run left behind, and a run that
+was killed leaves things no normal end would. A `cut stopped` line is a tehas
+that names them only in its published file: read them on the host.
 
 ## What is a person's
 

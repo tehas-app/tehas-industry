@@ -64,3 +64,8 @@ alerts::file	#1036
 alerts::FILE	#1036
 alerts::Writer	#1036
 \bhost_messages\b	#1036
+
+# The disk probe industry and the millwright sent into a factory, replaced
+# by the factory's own `tehas disk [--full] --json`.
+disk-probe	#828
+\bDISK_PROBE\b	#828
