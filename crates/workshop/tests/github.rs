@@ -197,6 +197,26 @@ fn in_review(number: u64, labels: &[&str], head: &str, pull_labels: &[&str]) -> 
 }
 
 #[test]
+fn a_cycle_on_an_issue_in_review_is_work_going_on() {
+    // In review reads as Reserved; the overlap hold still counts a refresh
+    // of the pull request, or a cycle on the issue, as running work.
+    let head = |n: u64| format!("feature/issue-{n}-a-word");
+    let issues = [
+        in_review(4, &[], &head(4), &["tehas:refreshing"]),
+        in_review(5, &["tehas:running"], &head(5), &[]),
+        in_review(
+            6,
+            &["tehas:awaiting-merge"],
+            &head(6),
+            &["tehas:awaiting-merge"],
+        ),
+    ];
+    let v = view(&issues, &none(), &markers());
+    assert_eq!(v.working, set(&[4, 5]));
+    assert_eq!(v.state(4), Some(&State::Reserved));
+}
+
+#[test]
 fn a_stopped_cycle_with_a_pull_request_is_stuck() {
     let needs = "needs-human-attention";
     let i = in_review(5, &[needs], "feature/issue-5-a-word", &[]);

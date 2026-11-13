@@ -378,11 +378,27 @@ pub fn view(
         .iter()
         .filter_map(|(&n, i)| Some((n, release(i)?)))
         .collect();
+    let working = by_number
+        .iter()
+        .filter(|(_, i)| cycle_works(i))
+        .map(|(&n, _)| n)
+        .collect();
     View {
         epics,
         loose,
         releases,
+        working,
     }
+}
+
+/// Whether a cycle works on the issue now, as its labels and its open pull
+/// requests' say ([`Mark::Wip`]): for the overlap hold, which `state` alone
+/// misses on an issue in review.
+fn cycle_works(issue: &Value) -> bool {
+    let labels = labels_of(issue);
+    labels.contains(RUNNING)
+        || nodes(&issue["closedByPullRequestsReferences"])
+            .any(|p| pull::mark(&labels, &labels_of(p)) == Mark::Wip)
 }
 
 /// The version of the open industry milestone an issue is in. Any other
