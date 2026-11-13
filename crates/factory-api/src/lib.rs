@@ -76,12 +76,19 @@ pub const HOST_MESSAGE_HEALTH: &str = "host-message-health";
 /// with the factory's own reason (host/docs/api.md, "Settings rules",
 /// tehas#1879, v0.29.0). [`settings_rules`] reads them.
 pub const SETTINGS_RULES: &str = "settings-rules";
+/// `tehasbot refresh --pr N` asks for the refresh of one pull request
+/// (host/docs/api.md, v0.29.0). [`refresh_pr_args`] builds it.
+pub const REFRESH_PR: &str = "refresh-pr";
+/// The dispatcher starts a refresh `tehasbot refresh --pr N` asked for while
+/// the factory's own scan is off (v0.29.0). Industry asks for refreshes only
+/// of a factory with both this and [`REFRESH_PR`].
+pub const REFRESH_PR_STARTS: &str = "refresh-pr-starts";
 
 /// What industry needs a factory to have before it manages it.
 pub const NEEDED: [&str; 2] = [STATUS, LIMIT];
 
 /// What industry uses when a factory has it.
-pub const OPTIONAL: [&str; 12] = [
+pub const OPTIONAL: [&str; 14] = [
     FREEZE,
     HISTORY,
     PANELS,
@@ -94,6 +101,8 @@ pub const OPTIONAL: [&str; 12] = [
     HOST_MESSAGE,
     HOST_MESSAGE_HEALTH,
     SETTINGS_RULES,
+    REFRESH_PR,
+    REFRESH_PR_STARTS,
 ];
 
 #[derive(Debug)]
@@ -764,6 +773,53 @@ pub fn history_issue(n: u64) -> Option<Vec<String>> {
             n.to_string(),
         ]
     })
+}
+
+/// The arguments after `tehasbot` for `tehasbot refresh --pr <n>`: ask the
+/// factory to refresh pull request `n` (host/docs/api.md, "tehasbot
+/// refresh"). None for 0 or a number past [`ISSUE_MAX`].
+pub fn refresh_pr_args(pr: u64) -> Option<Vec<String>> {
+    (1..=ISSUE_MAX)
+        .contains(&pr)
+        .then(|| vec!["refresh".to_owned(), "--pr".to_owned(), pr.to_string()])
+}
+
+/// What `tehasbot refresh --pr N` said, from its exit status and the first
+/// line of its standard error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RefreshAsk {
+    /// 0: the request was written. The dispatcher checks it again at the
+    /// start.
+    Written,
+    /// 3: not a pull request the factory refreshes, or it does not conflict.
+    /// Nothing was written. Holds why, as tehas said it.
+    Declined(String),
+    /// 1: a call to GitHub failed or its answer could not be read. Nothing
+    /// was written or removed, so asking again is safe.
+    Retry,
+    /// 64, 78 or any other: an argument it does not know, or its settings
+    /// are missing or malformed. Asking again changes nothing.
+    Broken(i32),
+}
+
+/// What tehas puts before the reason of a decline on standard error.
+const DECLINED: &str = "is not refreshed: ";
+
+impl RefreshAsk {
+    pub fn from_exit(code: i32, stderr: &str) -> RefreshAsk {
+        match code {
+            0 => RefreshAsk::Written,
+            3 => {
+                let why = stderr
+                    .split_once(DECLINED)
+                    .map_or(stderr, |(_, why)| why)
+                    .trim();
+                RefreshAsk::Declined(why.to_owned())
+            }
+            1 => RefreshAsk::Retry,
+            other => RefreshAsk::Broken(other),
+        }
+    }
 }
 
 /// `tehas history --json`: what has ended, oldest first.
