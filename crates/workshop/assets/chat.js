@@ -965,7 +965,7 @@ export const Chat = (() => {
 
     function nextText() {
       if (q.paused) return [el("b", { class: "warn", text: "The queue is paused: " }), q.paused + " No label changes until it can be read."];
-      if (!q.next || q.next.length === 0) return ["Nothing is marked to go next: every lane is busy, or nothing can start."];
+      if (!q.next || q.next.length === 0) return ["Nothing is marked to go next: every lane is busy, or nothing can start.", ...heldText()];
       /** @type {(string | Node)[]} */
       const out = ["Next up when a slot frees: "];
       q.next.forEach((n, i) => {
@@ -976,6 +976,21 @@ export const Chat = (() => {
         if (pinned) out.push(" (from Priority)");
         else if (found && found.epic) out.push(" (part of epic #" + found.epic + ")");
       });
+      out.push(...heldText());
+      return out;
+    }
+
+    // What the overlap hold kept out of the start order, and why (#824).
+    function heldText() {
+      const held = Object.entries(q.held || {});
+      if (!held.length) return [];
+      /** @type {(string | Node)[]} */
+      const out = [" Held out of the start order: "];
+      held.forEach(([n, why], i) => {
+        if (i) out.push("; ");
+        out.push(el("b", { text: "#" + n }), ", as " + why);
+      });
+      out.push(".");
       return out;
     }
 

@@ -1354,3 +1354,58 @@ async fn a_press_reads_the_epics_fresh_after_a_recent_sync() {
     s.gh.epics(repo).await.unwrap();
     assert_eq!(github.graphql().len(), 2, "the press reads again");
 }
+
+/// #824: the refreshes the loop asked for and the factory took, as its last
+/// snapshot says, for the overlap hold; a decline, a failed ask, an old ask
+/// and another factory's are not.
+#[test]
+fn refreshes_asked_are_the_pending_asks_of_the_factory() {
+    let now = 1_800_000_000;
+    let ask = |pr: u64, at: i64, outcome: &str| json!({"pr": pr, "head_sha": "abc1234", "since": at, "at": at, "outcome": outcome});
+    let status: wire::status::Snapshot = serde_json::from_value(json!({
+        "at": now,
+        "pools": [{"name": "main", "ceiling": 4, "max_wait": 86400, "factories": [
+            {"name": "web", "priority": "high", "tag": "v0.30.0", "running": 0, "held": 0,
+             "refreshes": {"asks": [
+                ask(1, now - 60, "asked"),
+                ask(2, now - 60, "declined"),
+                ask(3, now - 60, "retry"),
+                ask(4, now - wire::refreshes::ASKED_HOLDS, "asked"),
+                ask(5, now + 60, "asked"),
+             ]}},
+            {"name": "api", "priority": "high", "tag": "v0.30.0", "running": 0, "held": 0,
+             "refreshes": {"asks": [ask(9, now, "asked")]}}
+        ]}]
+    }))
+    .unwrap();
+    assert_eq!(
+        watch::refreshes_asked(Some(&status), "web", now),
+        [1, 5].into()
+    );
+    assert!(watch::refreshes_asked(None, "web", now).is_empty());
+}
+
+/// A held issue is logged once while its reason stands, and again when the
+/// reason changes.
+#[test]
+fn a_held_issue_is_said_once() {
+    let o = |with: u64, refresh: Option<u64>| queue::Overlap {
+        with,
+        busy: true,
+        shared: vec!["src/q.rs".to_owned()],
+        refresh,
+    };
+    let mut said = std::collections::BTreeMap::new();
+    let held = [(5, o(4, Some(104)))].into();
+    assert_eq!(
+        watch::held_lines("web", &mut said, &held),
+        [
+            "web: #5 held out of the start order: it changes src/q.rs too, and a refresh of #104, the pull request of #4, is asked or running"
+        ]
+    );
+    assert!(watch::held_lines("web", &mut said, &held).is_empty());
+    let held = [(5, o(4, None))].into();
+    assert_eq!(watch::held_lines("web", &mut said, &held).len(), 1);
+    assert!(watch::held_lines("web", &mut said, &Default::default()).is_empty());
+    assert!(said.is_empty());
+}

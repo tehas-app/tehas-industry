@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use control::refresh::{Closing, Mergeable, Pull};
 use industry::reviews::{
-    EVERY, PAGE_MAX, Read, STALE_AFTER, count, fresh, pulls, query, refused, unreadable, waiting,
+    EVERY, PAGE_MAX, Read, STALE_AFTER, bodies, bodies_query, count, fresh, pulls, query, refused,
+    unreadable, waiting,
 };
 use serde_json::{Value, json};
 
@@ -237,8 +238,15 @@ async fn the_reader_asks_github_as_the_app_and_counts() {
     let mut reads = BTreeMap::new();
     let mut r = reader(&fake);
     let running = BTreeMap::from([("web".to_owned(), BTreeSet::from([7]))]);
-    r.read(&s, &mut reads, &running, &BTreeSet::new(), 1_000)
-        .await;
+    r.read(
+        &s,
+        &mut reads,
+        &running,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        1_000,
+    )
+    .await;
     let mut want = Read::new(1_000, Ok(1));
     want.ran = [7].into();
     want.pulls = reads["web"].pulls.clone();
@@ -253,8 +261,15 @@ async fn the_reader_asks_github_as_the_app_and_counts() {
     );
 
     // Not due again yet: nothing is asked.
-    r.read(&s, &mut reads, &running, &BTreeSet::new(), 1_030)
-        .await;
+    r.read(
+        &s,
+        &mut reads,
+        &running,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        1_030,
+    )
+    .await;
     assert_eq!(fake.graphql().len(), 1);
 }
 
@@ -266,12 +281,35 @@ async fn a_failed_read_keeps_the_client_and_waits_the_same_interval() {
     let mut reads = BTreeMap::new();
     let mut r = reader(&fake);
     let none = BTreeMap::new();
-    r.read(&s, &mut reads, &none, &BTreeSet::new(), 1_000).await;
+    r.read(
+        &s,
+        &mut reads,
+        &none,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        1_000,
+    )
+    .await;
     assert!(reads["web"].count.is_err(), "{:?}", reads["web"]);
-    r.read(&s, &mut reads, &none, &BTreeSet::new(), 1_030).await;
+    r.read(
+        &s,
+        &mut reads,
+        &none,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        1_030,
+    )
+    .await;
     assert_eq!(fake.graphql().len(), 1, "not asked again within EVERY");
-    r.read(&s, &mut reads, &none, &BTreeSet::new(), 1_000 + EVERY)
-        .await;
+    r.read(
+        &s,
+        &mut reads,
+        &none,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        1_000 + EVERY,
+    )
+    .await;
     assert_eq!(fake.graphql().len(), 2);
     assert_eq!(fake.mints(), 1, "the token is kept across the failure");
     let asked = |what: &str| {
@@ -300,8 +338,15 @@ async fn a_github_that_does_not_answer_is_waited_on_only_so_long() {
     let s = settings_with(Some(3));
     let mut reads = BTreeMap::new();
     let started = std::time::Instant::now();
-    r.read(&s, &mut reads, &BTreeMap::new(), &BTreeSet::new(), 1_000)
-        .await;
+    r.read(
+        &s,
+        &mut reads,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        1_000,
+    )
+    .await;
     assert!(started.elapsed() < Duration::from_secs(5));
     let e = reads["web"].count.clone().unwrap_err();
     assert!(e.contains("did not answer within"), "{e}");
@@ -325,7 +370,14 @@ async fn a_factory_without_a_wip_is_never_asked_about() {
     let s = settings_with(None);
     let mut reads = BTreeMap::new();
     reader(&fake)
-        .read(&s, &mut reads, &BTreeMap::new(), &BTreeSet::new(), 1_000)
+        .read(
+            &s,
+            &mut reads,
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            1_000,
+        )
         .await;
     assert!(reads.is_empty());
     assert!(fake.requests().is_empty(), "{:?}", fake.requests());
@@ -345,6 +397,8 @@ fn the_read_names_each_pull_request_for_the_refresh_scheduler() {
     p["mergeable"] = json!("CONFLICTING");
     p["isCrossRepository"] = json!(false);
     p["isDraft"] = json!(false);
+    p["files"] = json!({"totalCount": 1, "nodes": [{"path": "src/a.rs"}]});
+    p["closingIssuesReferences"]["nodes"][0]["body"] = json!("Change `lib/b.sh`.");
     let mut theirs = pull("fix/x", "someone", &[], None);
     theirs["number"] = json!(10);
     let got = pulls(&data(vec![p, theirs]), APP);
@@ -361,7 +415,10 @@ fn the_read_names_each_pull_request_for_the_refresh_scheduler() {
             closes: vec![Closing {
                 number: 4,
                 labels: ["tehas:running".to_owned()].into(),
+                paths: vec!["lib/b.sh".to_owned()],
             }],
+            files: vec!["src/a.rs".to_owned()],
+            all_files: true,
         }
     );
     // What GitHub leaves out is read the safe way: not ours to ask for.
@@ -369,9 +426,18 @@ fn the_read_names_each_pull_request_for_the_refresh_scheduler() {
     assert!(got[1].cross_repo);
     assert!(!got[1].draft);
     assert_eq!(got[1].mergeable, Mergeable::Unknown);
+    // Files GitHub did not count may be more than were read.
+    assert!(!got[1].all_files);
     let q = query("acme/web").unwrap();
     let text = q["query"].as_str().unwrap();
-    for field in ["headRefOid", "mergeable", "isCrossRepository", "isDraft"] {
+    for field in [
+        "headRefOid",
+        "mergeable",
+        "isCrossRepository",
+        "isDraft",
+        "files(first: 100)",
+        "number body",
+    ] {
         assert!(text.contains(field), "{field}");
     }
 }
@@ -395,10 +461,16 @@ fn a_bot_pull_request_from_any_branch_is_asked_for() {
         p["mergeable"] = json!("CONFLICTING");
         p["isCrossRepository"] = json!(false);
         p["isDraft"] = json!(draft);
+        p["files"] = json!({"totalCount": 0, "nodes": []});
         nodes.push(p);
     }
     let read = pulls(&data(nodes), APP);
-    let d = control::refresh::decide(&read, &BTreeMap::new(), 1_000);
+    let d = control::refresh::decide(
+        &read,
+        &BTreeMap::new(),
+        &control::refresh::Line::default(),
+        1_000,
+    );
     let asked: Vec<u64> = d.asks.iter().map(|a| a.pr).collect();
     assert_eq!(asked, [15, 16, 17]);
 }
@@ -411,4 +483,33 @@ fn a_factory_industry_refreshes_is_due_without_a_wip() {
     assert!(industry::reviews::due(&s, &reads, &BTreeSet::new(), 1_000).is_empty());
     let refresh = BTreeSet::from(["web".to_owned()]);
     assert_eq!(industry::reviews::due(&s, &reads, &refresh, 1_000), ["web"]);
+}
+
+/// #824: the bodies of the issues that run or may start are read in a query
+/// of their own, and each gives the paths it names.
+#[test]
+fn the_bodies_of_busy_issues_are_read_for_their_paths() {
+    assert_eq!(bodies_query("acme/web", &BTreeSet::new()).unwrap(), None);
+    let q = bodies_query("acme/web", &BTreeSet::from([4, 9]))
+        .unwrap()
+        .unwrap();
+    assert_eq!(q["variables"], json!({"owner": "acme", "name": "web"}));
+    let text = q["query"].as_str().unwrap();
+    assert!(
+        text.contains("i4: issue(number: 4) { number body }"),
+        "{text}"
+    );
+    assert!(
+        text.contains("i9: issue(number: 9) { number body }"),
+        "{text}"
+    );
+    let got = bodies(&json!({"repository": {
+        "i4": {"number": 4, "body": "Edit `src/q.rs`."},
+        "i9": {"number": 9, "body": "Nothing named."},
+        "i10": null,
+    }}));
+    assert_eq!(
+        got,
+        BTreeMap::from([(4, vec!["src/q.rs".to_owned()]), (9, Vec::new())])
+    );
 }

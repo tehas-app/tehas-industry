@@ -13,7 +13,7 @@ use crate::liveness;
 use crate::tick::{Memory, why_text};
 use crate::usage;
 use control::refresh::{self, Outcome};
-use wire::refreshes::{Ask as RefreshAsk, Hold as RefreshHold, Refreshes};
+use wire::refreshes::{Ask as RefreshAsk, Held as RefreshHeld, Hold as RefreshHold, Refreshes};
 
 /// The snapshot's file in the loop's state directory.
 pub const STATUS: &str = "status.json";
@@ -97,7 +97,8 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
 }
 
 /// What the snapshot says of `name`'s refreshes at `now`: the asks the
-/// loop keeps, and the factory's hold with whether it has lasted
+/// loop keeps, those the overlap hold keeps it from asking, and the
+/// factory's hold with whether it has lasted
 /// [`refresh::HOLD_WARN_AFTER`].
 fn refreshes_of(memory: &Memory, name: &str, now: Seconds) -> Refreshes {
     let asks = memory
@@ -127,7 +128,17 @@ fn refreshes_of(memory: &Memory, name: &str, now: Seconds) -> Refreshes {
         since: h.since,
         lasts: now - h.since >= refresh::HOLD_WARN_AFTER,
     });
-    Refreshes { asks, hold }
+    let held = memory
+        .refresh_held
+        .get(name)
+        .into_iter()
+        .flatten()
+        .map(|h| RefreshHeld {
+            pr: h.pr,
+            why: h.says(),
+        })
+        .collect();
+    Refreshes { asks, hold, held }
 }
 
 /// The text status's line of a factory's refreshes, read at `now`, or none
@@ -147,6 +158,7 @@ pub fn refreshes_line(r: &Refreshes, now: Seconds) -> Option<String> {
             }
         })
         .collect();
+    parts.extend(r.held.iter().map(|h| h.why.clone()));
     if let Some(h) = &r.hold {
         parts.push(format!("held: {}", h.text));
     }

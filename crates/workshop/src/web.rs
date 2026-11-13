@@ -115,6 +115,9 @@ struct Synced {
     /// the queue's age says how old what it shows is.
     read_at: Option<i64>,
     next: Vec<u64>,
+    /// Each issue the overlap hold kept out of the start order on the last
+    /// sync, with why (`github::overlap_says`), for the page (#824).
+    held: BTreeMap<u64, String>,
     /// Why the labels are left as they are, when the last sync failed.
     paused: Option<String>,
     /// What the line's record takes from the last sync: each open issue's
@@ -1549,6 +1552,15 @@ impl App {
     pub fn open_read(&self, factory: &str, open: BTreeMap<u64, Value>) {
         if let Some(tab) = self.tabs.get(factory) {
             lock(&tab.synced).open = open;
+        }
+    }
+
+    /// What the overlap hold kept out of `factory`'s start order on its
+    /// last sync, each issue with why, for the queue's page. The next
+    /// [`App::synced`] sends it.
+    pub fn held_read(&self, factory: &str, held: BTreeMap<u64, String>) {
+        if let Some(tab) = self.tabs.get(factory) {
+            lock(&tab.synced).held = held;
         }
     }
 
@@ -3841,7 +3853,8 @@ impl App {
     }
 
     /// The queue as the page draws it: the stored order in step with the
-    /// last view, the view, what the rule marks, and why it is paused. With
+    /// last view, the view, what the rule marks, what the overlap hold kept
+    /// out of the start order and why (`held`), and why it is paused. With
     /// them `generatedAt`, when the view was read from GitHub, and `age`, its
     /// seconds at this answer, so a reader can tell a fresh queue from one
     /// read minutes ago; both are null before the first read.
@@ -3861,6 +3874,7 @@ impl App {
             "order": order,
             "view": s.view,
             "next": s.next,
+            "held": s.held,
             "paused": s.paused,
             "generatedAt": generated,
             "age": s.read_at.map(|t| now().saturating_sub(t).max(0)),
