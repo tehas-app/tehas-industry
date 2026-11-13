@@ -34,6 +34,7 @@ fn view(epics: Vec<(u64, Vec<(u64, State)>)>, loose: Vec<(u64, State)>) -> View 
             .collect::<BTreeMap<_, _>>(),
         releases: BTreeMap::new(),
         working: Default::default(),
+        refreshing: Default::default(),
     }
 }
 
@@ -193,6 +194,7 @@ fn an_issue_meeting_running_work_is_held_and_its_lane_goes_on() {
             with: 2,
             busy: true,
             shared: vec!["lib/a.sh".into()],
+            refresh: None,
         })
     );
     // Without paths nothing is held: the same as pick.
@@ -226,8 +228,44 @@ fn a_refresh_of_a_pull_request_in_review_holds_as_a_run_does() {
             with: 4,
             busy: true,
             shared: vec!["src/q.rs".into()],
+            refresh: None,
         }
     );
+}
+
+#[test]
+fn an_asked_refresh_holds_an_issue_and_says_so() {
+    // #824: industry asked for a refresh of #40, the pull request of #4, and
+    // the factory took it, so #5 waits though no label shows it yet.
+    let mut v = view(
+        vec![],
+        vec![(4, State::Reserved), (5, CanStart), (6, CanStart)],
+    );
+    let o = order(vec![], vec![], vec![4, 5, 6]);
+    let paths = named(&[(4, &["src/q.rs"]), (5, &["src/"]), (6, &["README.md"])]);
+    v.refreshing.insert(4, 40);
+    let got = rank(&o, &v, 2, &paths);
+    assert_eq!(got.ranked, vec![6]);
+    assert_eq!(
+        got.held[&5],
+        Overlap {
+            with: 4,
+            busy: true,
+            shared: vec!["src/q.rs".into()],
+            refresh: Some(40),
+        }
+    );
+}
+
+#[test]
+fn a_refresh_that_meets_nothing_holds_nothing() {
+    let mut v = view(vec![], vec![(4, State::Reserved), (5, CanStart)]);
+    let o = order(vec![], vec![], vec![4, 5]);
+    let paths = named(&[(4, &["src/q.rs"]), (5, &["docs/"])]);
+    v.refreshing.insert(4, 40);
+    let got = rank(&o, &v, 2, &paths);
+    assert_eq!(got.ranked, vec![5]);
+    assert!(got.held.is_empty());
 }
 
 #[test]
@@ -244,6 +282,7 @@ fn two_issues_that_meet_are_not_picked_together() {
             with: 5,
             busy: false,
             shared: vec!["src/q.rs".into()],
+            refresh: None,
         }
     );
 }

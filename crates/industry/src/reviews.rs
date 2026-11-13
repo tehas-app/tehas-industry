@@ -19,6 +19,10 @@
 //! The same read gives the refresh scheduler its pull requests
 //! (`control::refresh`, tehas-industry#821): industry schedules every managed
 //! factory's refreshes, so each is read whether or not it sets a `wip`.
+//! For the overlap hold (tehas-industry#824) it reads each pull request's
+//! changed files and its issues' bodies, and, for a factory whose
+//! refreshes industry schedules, the bodies of the issues that run or the
+//! start order lets start ([`bodies_query`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -59,6 +63,10 @@ pub struct Read {
     /// The open pull requests the read saw, for the refresh scheduler. None
     /// when the count is none.
     pub pulls: Vec<Pull>,
+    /// The paths the body of each issue that ran or that the start order
+    /// let start names, when the read was made: the refresh scheduler's
+    /// overlap hold reads them. An issue not here was not read.
+    pub bodies: BTreeMap<u64, Vec<String>>,
 }
 
 impl Read {
@@ -69,6 +77,7 @@ impl Read {
             count,
             ran: BTreeSet::new(),
             pulls: Vec::new(),
+            bodies: BTreeMap::new(),
         }
     }
 }
@@ -105,8 +114,13 @@ pub fn unread_why(read: Option<&Read>, now: Seconds) -> String {
     }
 }
 
+/// The most changed files of one pull request a read takes. Past it the
+/// pull request may change anything ([`Pull::all_files`]).
+pub const FILES_MAX: u64 = 100;
+
 /// The query [`count`] reads: the repository's open pull requests, one page,
-/// with their labels and those of the issues they close.
+/// with their labels and those of the issues they close, their changed files
+/// and those issues' bodies.
 pub fn query(repo: &str) -> Result<Value, String> {
     let (owner, name) = github_client::split_repo(repo)?;
     let text = format!(
@@ -118,13 +132,52 @@ pub fn query(repo: &str) -> Result<Value, String> {
         number headRefName headRefOid mergeable isCrossRepository isDraft
         author {{ login }}
         labels(first: 30) {{ nodes {{ name }} }}
-        closingIssuesReferences(first: 5) {{ nodes {{ number labels(first: 30) {{ nodes {{ name }} }} }} }}
+        files(first: {FILES_MAX}) {{ totalCount nodes {{ path }} }}
+        closingIssuesReferences(first: 5) {{ nodes {{ number body labels(first: 30) {{ nodes {{ name }} }} }} }}
       }}
     }}
   }}
 }}"
     );
     Ok(json!({"query": text, "variables": {"owner": owner, "name": name}}))
+}
+
+/// The query of the bodies of `issues`, one field each, or None when there
+/// are none to read. Separate from [`query`], so an issue that cannot be
+/// read never costs a factory its count.
+pub fn bodies_query(repo: &str, issues: &BTreeSet<u64>) -> Result<Option<Value>, String> {
+    let (owner, name) = github_client::split_repo(repo)?;
+    if issues.is_empty() {
+        return Ok(None);
+    }
+    let fields: String = issues
+        .iter()
+        .map(|n| format!("    i{n}: issue(number: {n}) {{ number body }}\n"))
+        .collect();
+    let text = format!(
+        "query($owner: String!, $name: String!) {{
+  repository(owner: $owner, name: $name) {{
+{fields}  }}
+}}"
+    );
+    Ok(Some(
+        json!({"query": text, "variables": {"owner": owner, "name": name}}),
+    ))
+}
+
+/// The paths each issue's body names, from GitHub's `data` for
+/// [`bodies_query`]. An issue GitHub gave no body for is left out.
+pub fn bodies(data: &Value) -> BTreeMap<u64, Vec<String>> {
+    data["repository"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.values())
+        .filter_map(|i| {
+            let n = i["number"].as_u64()?;
+            let body = i["body"].as_str()?;
+            Some((n, queue::paths::paths(body)))
+        })
+        .collect()
 }
 
 fn nodes(v: &Value) -> &[Value] {
@@ -234,9 +287,18 @@ pub fn pulls(data: &Value, login: &str) -> Vec<Pull> {
                         Some(Closing {
                             number: i["number"].as_u64()?,
                             labels: set(i),
+                            paths: queue::paths::paths(i["body"].as_str().unwrap_or_default()),
                         })
                     })
                     .collect(),
+                files: nodes(&p["files"])
+                    .iter()
+                    .filter_map(|f| f["path"].as_str().map(str::to_owned))
+                    .collect(),
+                // Unsaid is read as more than was read.
+                all_files: p["files"]["totalCount"].as_u64().is_some_and(|t| {
+                    t <= FILES_MAX && u64::try_from(nodes(&p["files"]).len()).is_ok_and(|n| n == t)
+                }),
             })
         })
         .collect()
@@ -305,14 +367,17 @@ impl Reader {
     /// [`WITHIN`] on GitHub. `running` holds each factory's issues seen
     /// running on the last turn, which a new read starts from
     /// ([`Read::ran`]); `refresh` the factories whose refreshes industry
-    /// schedules ([`due`]). The client, with what it keeps, outlives a
-    /// failed read; only a refused installation or token is forgotten.
+    /// schedules ([`due`]), and `busy` the issues of each whose bodies the
+    /// overlap hold reads ([`Read::bodies`]). The client, with what it keeps,
+    /// outlives a failed read; only a refused installation or token is
+    /// forgotten.
     pub async fn read(
         &mut self,
         settings: &Settings,
         reads: &mut BTreeMap<String, Read>,
         running: &BTreeMap<String, BTreeSet<u64>>,
         refresh: &BTreeSet<String>,
+        busy: &BTreeMap<String, BTreeSet<u64>>,
         now: Seconds,
     ) {
         let names = due(settings, reads, refresh, now);
@@ -320,7 +385,19 @@ impl Reader {
             return;
         }
         let within = self.within;
-        let answers = match tokio::time::timeout(within, self.ask(settings, &names)).await {
+        let none = BTreeSet::new();
+        let wanted: Vec<&BTreeSet<u64>> = names
+            .iter()
+            .map(|n| {
+                if refresh.contains(*n) {
+                    busy.get(*n).unwrap_or(&none)
+                } else {
+                    &none
+                }
+            })
+            .collect();
+        let answers = match tokio::time::timeout(within, self.ask(settings, &names, &wanted)).await
+        {
             Ok(a) => a,
             Err(_) => {
                 let why = format!("GitHub did not answer within {within:?}");
@@ -333,24 +410,28 @@ impl Reader {
             {
                 self.client.forget(&settings.factories[n].repo);
             }
-            let (count, pulls) = match answer {
-                Ok((count, pulls)) => (Ok(count), pulls),
-                Err(e) => (Err(e), Vec::new()),
+            let (count, pulls, bodies) = match answer {
+                Ok((count, pulls, bodies)) => (Ok(count), pulls, bodies),
+                Err(e) => (Err(e), Vec::new(), BTreeMap::new()),
             };
             let mut read = Read::new(now, count);
             read.pulls = pulls;
+            read.bodies = bodies;
             read.ran = running.get(n).cloned().unwrap_or_default();
             reads.insert(n.to_owned(), read);
         }
     }
 
     /// The count and the open pull requests of each of `names`, in order,
-    /// or why there are none.
+    /// and the paths of the bodies of its `wanted` issues, or why there are
+    /// none. Bodies that could not be read are none: the overlap hold then
+    /// holds what they might meet.
     async fn ask(
         &mut self,
         settings: &Settings,
         names: &[&str],
-    ) -> Vec<Result<(u32, Vec<Pull>), String>> {
+        wanted: &[&BTreeSet<u64>],
+    ) -> Vec<Result<Answered, String>> {
         if self.login.is_none() {
             match self.client.login().await {
                 Ok(l) => self.login = Some(l),
@@ -362,7 +443,7 @@ impl Reader {
         }
         let login = self.login.clone().unwrap_or_default();
         let client = &self.client;
-        futures_util::future::join_all(names.iter().map(|n| {
+        futures_util::future::join_all(names.iter().zip(wanted).map(|(n, wanted)| {
             let repo = settings.factories[*n].repo.clone();
             let login = settings.bot_of(n, &login);
             async move {
@@ -370,12 +451,25 @@ impl Reader {
                 let data = client
                     .graphql(&repo, q, "read of pull requests awaiting review")
                     .await?;
-                Ok((count(&data, &login)?, pulls(&data, &login)))
+                let counted = count(&data, &login)?;
+                let read = match bodies_query(&repo, wanted)? {
+                    Some(q) => client
+                        .graphql(&repo, q, "read of issue bodies")
+                        .await
+                        .map(|d| bodies(&d))
+                        .unwrap_or_default(),
+                    None => BTreeMap::new(),
+                };
+                Ok((counted, pulls(&data, &login), read))
             }
         }))
         .await
     }
 }
+
+/// What one factory's read answered: the count, the pull requests and the
+/// bodies' paths.
+type Answered = (u32, Vec<Pull>, BTreeMap<u64, Vec<String>>);
 
 /// Mark every factory with a `wip` or in `refresh` unread at `now`, because
 /// no [`Reader`] could be made: `why` says what was missing. A factory

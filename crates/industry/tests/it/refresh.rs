@@ -57,6 +57,9 @@ struct Fake {
     slow: bool,
     /// The factory's `demand.refreshHold`.
     hold: Arc<Mutex<Option<String>>>,
+    /// The start order its status shows, and the issues it says run.
+    order: Arc<Mutex<Option<Value>>>,
+    running: Arc<Mutex<Vec<u64>>>,
     calls: Arc<Mutex<Vec<String>>>,
 }
 
@@ -67,6 +70,8 @@ impl Fake {
             answers: Arc::new(Mutex::new(VecDeque::new())),
             slow: false,
             hold: Arc::new(Mutex::new(None)),
+            order: Arc::new(Mutex::new(None)),
+            running: Arc::new(Mutex::new(Vec::new())),
             calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -93,7 +98,17 @@ impl Backend for Fake {
         assert_eq!(factory, "web");
         self.calls.lock().unwrap().push(args.join(" "));
         let mut status: Value = serde_json::from_str(STATUS).unwrap();
-        status["running"] = json!([]);
+        let running: Vec<Value> = self
+            .running
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|n| json!({"issue": n, "since": "2026-11-13T10:00:00Z"}))
+            .collect();
+        status["running"] = json!(running);
+        if let Some(o) = self.order.lock().unwrap().clone() {
+            status["order"] = o;
+        }
         status["demand"]["waiting"] = json!(1);
         match self.hold.lock().unwrap().as_deref() {
             Some(h) => status["demand"]["refreshHold"] = json!(h),
@@ -174,7 +189,10 @@ fn pull(n: u64, head: &str) -> Pull {
         closes: vec![Closing {
             number: n,
             labels: ["tehas:awaiting-merge".to_owned()].into(),
+            paths: Vec::new(),
         }],
+        files: Vec::new(),
+        all_files: true,
     }
 }
 
@@ -613,4 +631,100 @@ async fn a_lasting_refresh_hold_warns_in_status() {
     turn(&fake, &mut m, later + 120, vec![]).await;
     let snap = industry::status::snapshot(&s, &m, later + 120);
     assert_eq!(snap.pools[0].factories[0].refreshes.hold, None);
+}
+
+/// #824, end to end: a pull request whose files meet an issue that runs or
+/// that the start order lets start is not asked for, the log and status say
+/// why, and it is asked for once nothing it meets may start.
+#[tokio::test]
+async fn a_refresh_meeting_running_or_ordered_work_is_held_and_said() {
+    let fake = Fake::new(V029);
+    *fake.order.lock().unwrap() =
+        Some(json!({"state": "ok", "issues": [7], "only": true, "reason": "industry queue"}));
+    *fake.running.lock().unwrap() = vec![8];
+    let mut m = Memory::default();
+    let p = Pull {
+        files: vec!["src/q.rs".to_owned()],
+        ..pull(1, HEAD)
+    };
+    // The first turn learns the order and what runs; the read after it has
+    // their bodies, as the loop asks for them.
+    turn(&fake, &mut m, T, vec![]).await;
+    assert_eq!(
+        m.busy_issues()["web"],
+        BTreeSet::from([7, 8]),
+        "the bodies a read asks for"
+    );
+    fake.take();
+
+    let with_bodies = |m: &mut Memory, now: i64, bodies: &[(u64, &str)]| {
+        let r = m.reviews.get_mut("web").unwrap();
+        assert_eq!(r.at, now);
+        r.bodies = bodies
+            .iter()
+            .map(|(n, p)| (*n, vec![(*p).to_owned()]))
+            .collect::<BTreeMap<_, _>>();
+    };
+    // #7 may start and names src/: held. #8 runs elsewhere.
+    read(&mut m, T + 120, vec![p.clone()]);
+    with_bodies(&mut m, T + 120, &[(7, "src/"), (8, "docs/")]);
+    let s = settings();
+    let log = tick(&fake, &s, None, &mut m, T + 120).await;
+    send_refreshes(&fake, &mut m);
+    wait_refreshes(&mut m).await;
+    assert!(fake.refreshes().is_empty());
+    let why = "refresh of #1 held: it changes src/q.rs too, and #7: the start order lets it start";
+    assert!(log.iter().any(|l| l == &format!("web: {why}")), "{log:?}");
+    let snap = industry::status::snapshot(&s, &m, T + 120);
+    let text = industry::status::render(&snap, T + 120, None);
+    assert!(text.contains(&format!("refreshes: {why}")), "{text}");
+
+    // #7 leaves the order and #8, which runs, meets it now.
+    *fake.order.lock().unwrap() =
+        Some(json!({"state": "ok", "issues": [], "only": true, "reason": "industry queue"}));
+    tick(&fake, &s, None, &mut m, T + 150).await;
+    read(&mut m, T + 240, vec![p.clone()]);
+    with_bodies(&mut m, T + 240, &[(8, "src/q.rs")]);
+    let log = tick(&fake, &s, None, &mut m, T + 240).await;
+    assert!(
+        log.iter()
+            .any(|l| l == "web: refresh of #1 held: it changes src/q.rs too, and #8: it runs"),
+        "{log:?}"
+    );
+
+    // #8 is done and nothing else may start: asked.
+    *fake.running.lock().unwrap() = vec![];
+    tick(&fake, &s, None, &mut m, T + 270).await;
+    fake.take();
+    turn(&fake, &mut m, T + 360, vec![p.clone()]).await;
+    assert_eq!(fake.refreshes(), ["refresh --pr 1"]);
+    let snap = industry::status::snapshot(&s, &m, T + 360);
+    assert!(snap.pools[0].factories[0].refreshes.held.is_empty());
+}
+
+/// Without a start order any ready issue may start, so a pull request with
+/// paths is held; one with none is asked for as before.
+#[tokio::test]
+async fn no_start_order_holds_a_refresh_with_paths() {
+    let fake = Fake::new(V029);
+    let mut m = Memory::default();
+    let p = Pull {
+        files: vec!["src/q.rs".to_owned()],
+        ..pull(1, HEAD)
+    };
+    let log = turn(&fake, &mut m, T, vec![p, pull(2, HEAD)]).await;
+    assert_eq!(fake.refreshes(), ["refresh --pr 2"]);
+    assert!(
+        log.iter().any(|l| l
+            == "web: refresh of #1 held: the factory holds no start order, so any ready issue may start"),
+        "{log:?}"
+    );
+}
+
+/// The workshop counts an ask as pending for two of the loop's rechecks, so
+/// an ask the loop makes again while the pull request conflicts never lapses
+/// between two of them.
+#[test]
+fn an_ask_holds_in_the_workshop_for_two_rechecks() {
+    assert_eq!(wire::refreshes::ASKED_HOLDS, 2 * control::refresh::RECHECK);
 }

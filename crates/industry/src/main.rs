@@ -2051,6 +2051,7 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             reader = industry::reviews::Reader::from_secrets(&current, dir, repo);
         }
         let refresh = memory.managed_names();
+        let busy = memory.busy_issues();
         match &mut reader {
             // At most `reviews::WITHIN`, so a GitHub that does not answer
             // never holds the limits back long enough for them to expire.
@@ -2060,6 +2061,7 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
                     &mut memory.reviews,
                     &memory.running_issues,
                     &refresh,
+                    &busy,
                     t,
                 )
                 .await;

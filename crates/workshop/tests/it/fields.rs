@@ -66,6 +66,7 @@ fn view() -> View {
         ]),
         releases: BTreeMap::new(),
         working: Default::default(),
+        refreshing: Default::default(),
     }
 }
 

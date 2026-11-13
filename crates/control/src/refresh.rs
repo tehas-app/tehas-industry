@@ -8,6 +8,13 @@
 //!
 //! Every managed factory is asked: `refresh-pr` and `refresh-pr-starts` are
 //! among `factory_api::NEEDED` (tehas-industry#1041).
+//!
+//! The overlap hold (tehas-industry#824): no refresh is asked for a pull
+//! request whose paths meet those of an issue a cycle runs on or the start
+//! order lets start ([`Line`]). The workshop holds the other way: it keeps an
+//! issue out of the start order while a refresh of a pull request whose
+//! paths meet it is asked or running. Both read paths by the queue's one
+//! rule, [`queue::paths`], which `industry-millwright overlap` reads by too.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -61,6 +68,8 @@ impl Mergeable {
 pub struct Closing {
     pub number: u64,
     pub labels: BTreeSet<String>,
+    /// The paths its body names ([`queue::paths::paths`]).
+    pub paths: Vec<String>,
 }
 
 /// One open pull request of the factory's repository, as GitHub said it.
@@ -76,9 +85,24 @@ pub struct Pull {
     pub mergeable: Mergeable,
     pub labels: BTreeSet<String>,
     pub closes: Vec<Closing>,
+    /// The files it changes, as far as they were read.
+    pub files: Vec<String>,
+    /// Every changed file was read. A pull request with more files than
+    /// one read takes may change anything.
+    pub all_files: bool,
 }
 
 impl Pull {
+    /// The paths it changes: its files and the paths its issues' bodies
+    /// name.
+    pub fn paths(&self) -> Vec<String> {
+        let mut out = self.files.clone();
+        for c in &self.closes {
+            out.extend(c.paths.iter().cloned());
+        }
+        out
+    }
+
     /// What a decision about it reads besides the head: whether it is a
     /// draft, its labels and its issues' labels. A change asks again.
     pub fn seen(&self) -> Vec<String> {
@@ -146,13 +170,154 @@ pub struct Ask {
     pub seen: Vec<String>,
 }
 
+/// An issue whose paths no refresh may meet: a cycle runs on it, or the
+/// start order lets it start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Busy {
+    pub issue: u64,
+    /// The start order lets it start; false: a cycle runs on it.
+    pub ordered: bool,
+    /// The paths its body names. None when its body was not read.
+    pub paths: Option<Vec<String>>,
+}
+
+/// What the overlap hold reads of a factory's line, besides its pull
+/// requests.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Line {
+    /// The issues running and those the start order lets start.
+    pub busy: Vec<Busy>,
+    /// The factory holds a start order with `--only`, so no issue outside
+    /// it starts. Without one any ready issue may start.
+    pub ordered: bool,
+}
+
+/// Why a refresh is held.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum By {
+    /// Its paths meet those of `issue`, which runs or, with `ordered`, the
+    /// start order lets start.
+    Meets {
+        issue: u64,
+        ordered: bool,
+        shared: Vec<String>,
+    },
+    /// `issue` runs or may start, and its body or the pull request's files
+    /// were not all read: they may meet.
+    Unread { issue: u64, ordered: bool },
+    /// The factory holds no start order with `--only`: any ready issue may
+    /// start.
+    NoOrder,
+}
+
+/// A pull request [`decide`] asks no refresh for, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Held {
+    pub pr: u64,
+    pub by: By,
+}
+
+impl Held {
+    /// Why, for `industry status` and the log.
+    pub fn says(&self) -> String {
+        let what = |ordered: bool| {
+            if ordered {
+                "the start order lets it start"
+            } else {
+                "it runs"
+            }
+        };
+        match &self.by {
+            By::Meets {
+                issue,
+                ordered,
+                shared,
+            } => format!(
+                "refresh of #{} held: it changes {} too, and #{issue}: {}",
+                self.pr,
+                shared.join(", "),
+                what(*ordered)
+            ),
+            By::Unread { issue, ordered } => format!(
+                "refresh of #{} held: its paths or those of #{issue} are not all read, and #{issue}: {}",
+                self.pr,
+                what(*ordered)
+            ),
+            By::NoOrder => format!(
+                "refresh of #{} held: the factory holds no start order, so any ready issue may start",
+                self.pr
+            ),
+        }
+    }
+}
+
 /// What [`decide`] gives back.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Decision {
     pub asks: Vec<Ask>,
+    /// The pull requests that would be asked for but are held, and why.
+    pub held: Vec<Held>,
     /// The records to keep: only those of open pull requests at their
     /// current head.
     pub records: Records,
+}
+
+/// Why no refresh of `p` may be asked while `line` stands, if one may not.
+/// `pulls` are the open pull requests: a busy issue's paths are its body's
+/// and the files of the pull requests that close it, as
+/// `millwright::overlap` reads them. The issues `p` closes are its own work.
+/// A pull request with no paths, every file read, is never held: nothing
+/// can be compared, as an issue that names no paths is never held in the
+/// queue. A busy issue whose paths are none is passed by for the same
+/// reason.
+pub fn hold(p: &Pull, pulls: &[Pull], line: &Line) -> Option<By> {
+    let ours = p.paths();
+    if ours.is_empty() && p.all_files {
+        return None;
+    }
+    if !line.ordered {
+        return Some(By::NoOrder);
+    }
+    let own = |n: u64| p.closes.iter().any(|c| c.number == n);
+    for b in line.busy.iter().filter(|b| !own(b.issue)) {
+        let Some(body) = &b.paths else {
+            return Some(By::Unread {
+                issue: b.issue,
+                ordered: b.ordered,
+            });
+        };
+        let mut theirs = body.clone();
+        for q in pulls
+            .iter()
+            .filter(|q| q.number != p.number && q.closes.iter().any(|c| c.number == b.issue))
+        {
+            if !q.all_files {
+                return Some(By::Unread {
+                    issue: b.issue,
+                    ordered: b.ordered,
+                });
+            }
+            theirs.extend(q.files.iter().cloned());
+        }
+        if theirs.is_empty() {
+            continue;
+        }
+        if !p.all_files {
+            return Some(By::Unread {
+                issue: b.issue,
+                ordered: b.ordered,
+            });
+        }
+        let shared = queue::paths::shared(&ours, &theirs);
+        if !shared.is_empty() {
+            return Some(By::Meets {
+                issue: b.issue,
+                ordered: b.ordered,
+                shared,
+            });
+        }
+    }
+    None
 }
 
 /// What one ask answered: the factory's word, and the text that came with
@@ -175,7 +340,8 @@ pub struct Answer {
 /// `needs-human-attention`. Not while a refresh works on it, nor while the
 /// issue runs, is escalated or is planned: the factory drops a request for
 /// those at the start, so asking would only be declined. It checks the rest
-/// (a draft among them) and declines with its reason.
+/// (a draft among them) and declines with its reason. Nor while [`hold`]
+/// holds it for `line`: it is then in [`Decision::held`].
 ///
 /// A record holds while the pull request is open at the same head. A
 /// change in [`Pull::seen`] asks again at once. Otherwise a written or
@@ -183,7 +349,7 @@ pub struct Answer {
 /// next read, or after [`RETRY_AFTER`] once it failed [`RETRIES`] times. A
 /// record from later than `now` is due, so a clock set back never stops the
 /// asks.
-pub fn decide(pulls: &[Pull], records: &Records, now: Seconds) -> Decision {
+pub fn decide(pulls: &[Pull], records: &Records, line: &Line, now: Seconds) -> Decision {
     let open: BTreeMap<u64, &Pull> = pulls.iter().map(|p| (p.number, p)).collect();
     let mut records: Records = records
         .iter()
@@ -196,9 +362,17 @@ pub fn decide(pulls: &[Pull], records: &Records, now: Seconds) -> Decision {
             *closers.entry(c.number).or_default() += 1;
         }
     }
+    let mut held = Vec::new();
     let asks = pulls
         .iter()
         .filter(|p| askable(p, &closers))
+        .filter(|p| match hold(p, pulls, line) {
+            Some(by) => {
+                held.push(Held { pr: p.number, by });
+                false
+            }
+            None => true,
+        })
         .filter(|p| {
             records
                 .get(&p.number)
@@ -219,7 +393,11 @@ pub fn decide(pulls: &[Pull], records: &Records, now: Seconds) -> Decision {
             r.seen = p.seen();
         }
     }
-    Decision { asks, records }
+    Decision {
+        asks,
+        held,
+        records,
+    }
 }
 
 /// Whether the pull request of record `r` is asked for again at `now`.
