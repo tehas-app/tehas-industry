@@ -6,7 +6,8 @@
 //! panel`, `tehas freeze`, `tehas thaw`, `tehas disk --cycles` and `tehas
 //! order set`. The shapes are tehas's, in its
 //! `docs/specs/2026-10-17-factories.md`, tehas#1145 and tehas#1918.
-//! [`mcp`] reads the answers of the factory's MCP server.
+//! [`mcp`] reads the answers of the factory's MCP server, and
+//! [`settings_rules`] the console's check of the instance settings.
 //!
 //! Every object must say `"api": 1`; anything else is refused, so a factory
 //! that speaks another version is never managed by guesswork. Within version
@@ -19,6 +20,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 pub mod mcp;
+pub mod settings_rules;
 
 /// The API version industry speaks.
 pub const API: u64 = 1;
@@ -62,12 +64,16 @@ pub const CYCLE_WRITES: &str = "cycle-writes";
 /// v0.29.0): the order ready issues start in. The workshop sends its queue's
 /// ranking this way; a factory without it gets `tehas:next` instead.
 pub const START_ORDER: &str = "start-order";
+/// The release carries its settings rules, and its console checks a value
+/// with the factory's own reason (host/docs/api.md, "Settings rules",
+/// tehas#1879, v0.29.0). [`settings_rules`] reads them.
+pub const SETTINGS_RULES: &str = "settings-rules";
 
 /// What industry needs a factory to have before it manages it.
 pub const NEEDED: [&str; 2] = [STATUS, LIMIT];
 
 /// What industry uses when a factory has it.
-pub const OPTIONAL: [&str; 9] = [
+pub const OPTIONAL: [&str; 10] = [
     FREEZE,
     HISTORY,
     PANELS,
@@ -77,6 +83,7 @@ pub const OPTIONAL: [&str; 9] = [
     CLEAN,
     CYCLE_WRITES,
     START_ORDER,
+    SETTINGS_RULES,
 ];
 
 #[derive(Debug)]
