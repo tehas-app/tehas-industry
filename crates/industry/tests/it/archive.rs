@@ -606,11 +606,7 @@ fn one_run_of_a_project_holds_its_archive_lock() {
     }
     drop(held);
     assert!(
-        testing::take_released(|| industry::lock_as(
-            &archive::history_dir(d.path(), "acme-web"),
-            archive::LOCK
-        ))
-        .is_ok(),
+        industry::lock_as(&archive::history_dir(d.path(), "acme-web"), archive::LOCK).is_ok(),
         "the lock is free again once the run ends"
     );
 }

@@ -315,7 +315,7 @@ fn seconds(t: std::io::Result<std::time::SystemTime>, path: &Path) -> Result<Sec
 /// Look at the lock without waiting. A lock a process holds is reported and
 /// left. A free one is taken for the moment it takes to read its record,
 /// and with `clear` the record is emptied under it; it is let go when this
-/// returns, by closing the file. The file is never made here and never
+/// returns, by an unlock (see [`crate::lock::Held`]). The file is never made here and never
 /// removed: `industry init` owns it, and only the `flock` decides.
 fn probe(layout: &Layout, clear: bool) -> Result<Lock, String> {
     let path = layout.fleet().join(LOCK);
@@ -336,13 +336,15 @@ fn probe(layout: &Layout, clear: bool) -> Result<Lock, String> {
         Err(TryLockError::WouldBlock) => return Ok(Lock::Held(record(&mut file))),
         Err(TryLockError::Error(e)) => return Err(format!("{shown}: {e}")),
     }
-    let found = record(&mut file);
+    let mut held = crate::lock::Held(file);
+    let found = record(&mut held.0);
     if !clear {
         return Ok(Lock::Free(found));
     }
     if found != Record::Empty {
-        file.set_len(0)
-            .and_then(|()| file.sync_data())
+        held.0
+            .set_len(0)
+            .and_then(|()| held.0.sync_data())
             .map_err(|e| format!("{shown}: clear the record: {e}"))?;
     }
     Ok(Lock::Cleared(found))

@@ -158,6 +158,11 @@ const SCRATCH_REMOVALS: [&str; 2] = [
     "let _ = std::fs::remove_dir_all(&self.0);",
 ];
 
+/// The one unlock the crate may hold: `Held` letting go of the lock this
+/// process took, when it drops, so a child forked in that moment cannot
+/// keep it. It touches no file and no other process's lock.
+const OWN_UNLOCK: &str = "let _ = self.0.unlock();";
+
 #[test]
 fn nothing_in_the_crate_clears_a_lock_file() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -165,12 +170,14 @@ fn nothing_in_the_crate_clears_a_lock_file() {
         let path = entry.unwrap().path();
         let text = std::fs::read_to_string(&path).unwrap();
         let scratch = path.file_name().is_some_and(|n| n == "push.rs");
+        let held = path.file_name().is_some_and(|n| n == "lock.rs");
         for line in text.lines() {
             for word in ["remove_file", "remove_dir", "unlock("] {
                 if !line.contains(word) {
                     continue;
                 }
-                let allowed = scratch && SCRATCH_REMOVALS.contains(&line.trim());
+                let allowed = (scratch && SCRATCH_REMOVALS.contains(&line.trim()))
+                    || (held && word == "unlock(" && line.trim() == OWN_UNLOCK);
                 assert!(allowed, "{} has {word}: {}", path.display(), line.trim());
             }
         }
@@ -211,7 +218,7 @@ fn a_process_that_dies_holding_the_lock_strands_nothing() {
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "helper_holds_the_lock_until_it_ends",
+            "lock::helper_holds_the_lock_until_it_ends",
             "--nocapture",
             "--test-threads=1",
         ])

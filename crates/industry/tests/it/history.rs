@@ -964,5 +964,5 @@ fn one_read_of_a_project_holds_the_lock() {
     // reader of its own cursor and neither waits for the other.
     assert!(e.contains("history/acme-web"), "{e}");
     drop(held);
-    assert!(testing::take_released(|| history::lock(d.path(), "acme-web")).is_ok());
+    assert!(history::lock(d.path(), "acme-web").is_ok());
 }

@@ -148,12 +148,5 @@ pub fn sources() -> Table {
 
 /// A copy in the patrol's folder `dir`, synced at `at`.
 pub fn synced(dir: &Path, at: i64) -> copy::Copy {
-    sync(dir, &sources(), at).unwrap()
-}
-
-/// `copy::sync` for a test that syncs a folder it synced before. The sync
-/// takes its lock before anything else, and the lock the last sync let go
-/// can still be held for a moment by a process another test forked.
-pub fn sync(dir: &Path, fetch: &dyn Fetch, at: i64) -> Result<copy::Copy, String> {
-    testing::take_released(|| copy::sync(dir, fetch, at))
+    copy::sync(dir, &sources(), at).unwrap()
 }

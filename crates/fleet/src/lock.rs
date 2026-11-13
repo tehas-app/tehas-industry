@@ -136,11 +136,25 @@ impl Locked {
     }
 }
 
+/// A held `flock`, let go when this drops. It is unlocked before the file
+/// closes: a child another thread forks in that moment holds a copy of the
+/// open file until it execs, and the lock with it, but an unlock through
+/// any copy frees it for all. A process that dies still lets go, as the
+/// kernel closes its files.
+#[derive(Debug)]
+pub struct Held(pub(crate) File);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Take `holder.industry`'s rollout lock under `layout`, or say who holds
-/// it. The lock lasts as long as the returned file is open. The fleet state
+/// it. The lock lasts as long as the returned value lives. The fleet state
 /// directory is `industry init`'s to make, at its owner and mode: a missing
 /// one fails the take rather than being made here.
-pub fn take(layout: &Layout, holder: &Holder) -> Result<File, Locked> {
+pub fn take(layout: &Layout, holder: &Holder) -> Result<Held, Locked> {
     if !settings::is_name(&holder.industry) {
         return Err(Locked::Failed(format!(
             "{:?} is not an industry name",
@@ -175,11 +189,41 @@ pub fn take(layout: &Layout, holder: &Holder) -> Result<File, Locked> {
         file.sync_data()
     };
     write(&mut file).map_err(|e| Locked::Failed(format!("{shown}: the holder record: {e}")))?;
-    Ok(file)
+    Ok(Held(file))
 }
 
 pub(crate) fn read(file: &mut File) -> Option<Holder> {
     let mut text = String::new();
     file.read_to_string(&mut text).ok()?;
     Holder::parse(&text)
+}
+
+#[cfg(test)]
+mod held_tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    /// The moment a fork has not yet exec'd, made to last: a child holds a
+    /// copy of the lock's open file, as its standard input, and keeps it for
+    /// three seconds.
+    #[test]
+    fn a_dropped_lock_is_free_while_a_child_still_holds_its_file() {
+        let dir = testing::TestDir::new("fleet-held");
+        let layout = Layout::under(&dir);
+        std::fs::create_dir_all(layout.fleet()).unwrap();
+        let holder = Holder::this("tehas", 5);
+        let held = take(&layout, &holder).unwrap();
+        let mut child = Command::new("sleep")
+            .arg("3")
+            .stdin(Stdio::from(held.0.try_clone().unwrap()))
+            .spawn()
+            .unwrap();
+        assert!(matches!(take(&layout, &holder), Err(Locked::Held { .. })));
+        drop(held);
+        let again = take(&layout, &holder);
+        assert!(again.is_ok(), "{again:?}");
+        // Still running, so the copy was held the whole time.
+        assert!(child.try_wait().unwrap().is_none());
+        child.wait().unwrap();
+    }
 }

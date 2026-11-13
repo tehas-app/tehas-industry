@@ -114,10 +114,8 @@ edit.
 
 A crate's integration tests are one binary, `tests/it/main.rs`, and each file
 beside it is a module: a binary per file would link every dependency into
-each. Add a test file as a module there, not as a new `tests/*.rs`, unless
-its tests need a process of their own (as fleet's lock tests do: see its
-`tests/it/main.rs`). Run one file's tests with
-`cargo test -p <crate> --test it <file>::`.
+each. Add a test file as a module there, not as a new `tests/*.rs`. Run one
+file's tests with `cargo test -p <crate> --test it <file>::`.
 
 A pull request that deletes a name (a setting, a route, a function, a label)
 adds it to `retired.names`, and `crates/xtask/tests/it/retired.rs` fails when it
