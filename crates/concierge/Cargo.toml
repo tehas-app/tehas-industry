@@ -12,22 +12,22 @@ name = "industry-concierge"
 path = "src/main.rs"
 
 [dependencies]
-askama = { version = "0.14", default-features = false, features = ["config", "derive", "std"] }
-bytes = "1"
+askama.workspace = true
+bytes.workspace = true
 factory-api = { path = "../factory-api" }
 github-client = { path = "../github-client" }
-http-body-util = "0.1"
-hyper = { version = "1", features = ["http1", "server"] }
-hyper-util = { version = "0.1", features = ["http1", "tokio"] }
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 mcp = { path = "../mcp" }
 model-client = { path = "../model-client" }
 queue = { path = "../queue" }
-ring = "0.17"
-rusqlite = { version = "0.41", features = ["bundled"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+ring.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 settings = { path = "../settings" }
-tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio.workspace = true
 web-kit = { path = "../web-kit" }
 
 [dev-dependencies]
