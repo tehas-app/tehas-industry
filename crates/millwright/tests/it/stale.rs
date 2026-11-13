@@ -1,8 +1,23 @@
-use millwright::stale::{self, Item, Kind, Touch};
+use millwright::stale::{self, Ask, Item, Kind, Touch};
 use serde_json::json;
 
 // 2026-11-02T12:00:00Z
 const NOW: i64 = 1_793_620_800;
+const HOUR: i64 = 3_600;
+const HEAD: &str = "abc1234def";
+
+/// Industry's ask for pull request `pr` at `head`, first answered `ago`
+/// seconds before [`NOW`].
+fn ask(pr: u64, head: &str, outcome: &str, ago: i64) -> Ask {
+    Ask {
+        pr,
+        head_sha: head.into(),
+        since: NOW - ago,
+        at: NOW - 60,
+        outcome: outcome.into(),
+        why: None,
+    }
+}
 
 fn t(who: &str, at: &str) -> Touch {
     Touch {
@@ -21,6 +36,7 @@ fn issue(n: u64, touches: Vec<Touch>) -> Item {
         cut: false,
         labels: vec!["needs-human-attention".into()],
         issue: None,
+        head: String::new(),
         draft: false,
         conflicting: false,
         others: Vec::new(),
@@ -31,6 +47,7 @@ fn pull(n: u64, draft: bool, conflicting: bool, labels: &[&str]) -> Item {
     Item {
         kind: Kind::Pull,
         issue: Some(n - 100),
+        head: HEAD.into(),
         draft,
         conflicting,
         labels: labels.iter().map(|l| (*l).to_owned()).collect(),
@@ -48,6 +65,7 @@ fn now_is_the_time_the_tests_say() {
         stale::stale(
             &[issue(1, vec![t("a", "2026-11-02T00:00:00Z")])],
             &[],
+            &[],
             12,
             NOW
         )
@@ -57,6 +75,7 @@ fn now_is_the_time_the_tests_say() {
     assert!(
         stale::stale(
             &[issue(1, vec![t("a", "2026-11-02T00:00:01Z")])],
+            &[],
             &[],
             12,
             NOW
@@ -68,14 +87,14 @@ fn now_is_the_time_the_tests_say() {
 #[test]
 fn a_ticket_touched_within_the_hours_is_not_stale() {
     let fresh = issue(1, vec![t("owner", "2026-11-02T06:00:00Z")]);
-    assert!(stale::stale(&[fresh], &mw(), 12, NOW).is_empty());
+    assert!(stale::stale(&[fresh], &[], &mw(), 12, NOW).is_empty());
 }
 
 #[test]
 fn a_ticket_untouched_for_the_hours_is_stale_with_who_and_how_long() {
     let old = issue(7, vec![t("owner", "2026-11-01T10:00:00Z")]);
     assert_eq!(
-        stale::stale(&[old], &mw(), 12, NOW),
+        stale::stale(&[old], &[], &mw(), 12, NOW),
         ["stale issue #7 last=2026-11-01T10:00:00Z by=owner for=1d2h mw=- issue 7"]
     );
 }
@@ -91,7 +110,7 @@ fn the_millwrights_own_touches_do_not_reset_the_clock() {
             t("To-Millwright[bot]", "2026-11-02T11:30:00Z"),
         ],
     );
-    let lines = stale::stale(&[touched], &mw(), 12, NOW);
+    let lines = stale::stale(&[touched], &[], &mw(), 12, NOW);
     assert_eq!(lines.len(), 1);
     assert!(lines[0].contains("by=owner"), "{lines:?}");
     // It has acted since: the line says when, so a pass does not act again.
@@ -107,37 +126,38 @@ fn the_millwrights_touch_before_the_last_other_one_is_not_an_act_since() {
             t("owner", "2026-11-01T10:00:00Z"),
         ],
     );
-    let lines = stale::stale(&[answered], &mw(), 12, NOW);
+    let lines = stale::stale(&[answered], &[], &mw(), 12, NOW);
     assert!(lines[0].contains(" mw=- "), "{lines:?}");
 }
 
 #[test]
 fn a_factorys_or_a_persons_touch_does_reset_it() {
     let run = issue(7, vec![t("tehas-bot", "2026-11-02T11:00:00Z")]);
-    assert!(stale::stale(&[run], &mw(), 12, NOW).is_empty());
+    assert!(stale::stale(&[run], &[], &mw(), 12, NOW).is_empty());
 }
 
 #[test]
 fn a_cut_timeline_of_only_the_millwrights_touches_is_not_known_so_left_out() {
     let mut cut = issue(7, vec![t("to-millwright", "2026-11-02T11:00:00Z")]);
     cut.cut = true;
-    assert!(stale::stale(&[cut.clone()], &mw(), 12, NOW).is_empty());
+    assert!(stale::stale(&[cut.clone()], &[], &mw(), 12, NOW).is_empty());
     // Not cut: the opening is the last touch that counts.
     cut.cut = false;
-    assert_eq!(stale::stale(&[cut], &mw(), 12, NOW).len(), 1);
+    assert_eq!(stale::stale(&[cut], &[], &mw(), 12, NOW).len(), 1);
 }
 
 #[test]
 fn an_issue_a_run_owns_is_never_stale() {
     let mut owned = issue(7, vec![]);
     owned.labels.push("tehas:running".into());
-    assert!(stale::stale(&[owned], &mw(), 12, NOW).is_empty());
+    assert!(stale::stale(&[owned], &[], &mw(), 12, NOW).is_empty());
 }
 
 #[test]
-fn takeover_for_a_conflict_the_refresh_declined_draft_or_not() {
+fn takeover_for_a_conflict_the_refresh_did_not_resolve_draft_or_not() {
     // The refresh takes drafts and handed-off pull requests (tehas#821), so
-    // neither decides: hours of quiet on a conflict say it declined.
+    // neither decides: an ask answered hours ago at this head, and the
+    // conflict still there, say the refresh did not resolve it.
     let mut taken = pull(206, false, true, &[]);
     taken.others = vec![300];
     let cases = [
@@ -149,11 +169,72 @@ fn takeover_for_a_conflict_the_refresh_declined_draft_or_not() {
         // Taken over already, or a person's pull request carries it.
         (taken, "also=300 takeover=no"),
     ];
+    let asks: Vec<Ask> = (201..=206)
+        .map(|n| ask(n, HEAD, "asked", 12 * HOUR))
+        .collect();
     for (p, want) in cases {
-        let lines = stale::stale(std::slice::from_ref(&p), &mw(), 12, NOW);
+        let lines = stale::stale(std::slice::from_ref(&p), &asks, &mw(), 12, NOW);
         assert_eq!(lines.len(), 1, "{}", p.number);
         assert!(lines[0].contains(want), "{}: {}", p.number, lines[0]);
     }
+}
+
+/// The ask decides: it is at this head, the factory took or declined it,
+/// and it is `MW_STALE_HOURS` old.
+#[test]
+fn takeover_reads_industry_s_ask_at_this_head() {
+    let p = pull(201, false, true, &[]);
+    let old = 12 * HOUR;
+    for (asks, want) in [
+        (vec![ask(201, HEAD, "asked", old)], true),
+        (vec![ask(201, HEAD, "declined", old)], true),
+        (vec![], false),
+        (vec![ask(201, HEAD, "asked", old - 1)], false),
+        (vec![ask(201, "fff0000", "asked", old)], false),
+        (vec![ask(202, HEAD, "asked", old)], false),
+        // The factory never answered: industry's part is not done.
+        (vec![ask(201, HEAD, "retry", old)], false),
+        // Hours of failed asks, then one the factory took just now: its
+        // refresh is only queued, and the clock starts at the answer.
+        (vec![ask(201, HEAD, "asked", 0)], false),
+    ] {
+        assert_eq!(p.takeover(&asks, 12, NOW), want, "{asks:?}");
+    }
+    // A pull request whose head was not read is never one.
+    let headless = Item {
+        head: String::new(),
+        ..p.clone()
+    };
+    assert!(!headless.takeover(&[ask(201, "", "asked", old)], 12, NOW));
+}
+
+#[test]
+fn asks_come_from_industry_status_json() {
+    let snapshot =
+        json!({"at": NOW, "pools": [{"name": "main", "ceiling": 2, "max_wait": 0, "factories": [{
+        "name": "web", "priority": "normal", "tag": "v0.29.0", "installed": null, "running": 0,
+        "cycles": null, "plan": null, "why": null, "held": 0, "problem": null, "limit_at": null,
+        "refreshes": {"asks": [{"pr": 201, "head_sha": HEAD, "since": NOW - 100, "at": NOW,
+                                "outcome": "declined", "why": "its cap"}],
+                      "hold": null}}]}]})
+        .to_string();
+    let asks = stale::asks(&snapshot, "web").unwrap();
+    assert_eq!(asks.len(), 1);
+    assert_eq!(asks[0].pr, 201);
+    assert_eq!(asks[0].since, NOW - 100);
+    assert!(asks[0].answered());
+    let failed = Ask {
+        outcome: "retry".into(),
+        ..asks[0].clone()
+    };
+    assert!(!failed.answered());
+    assert!(
+        stale::asks(&snapshot, "api")
+            .unwrap_err()
+            .contains("\"api\"")
+    );
+    assert!(stale::asks("", "web").is_err());
+    assert!(stale::asks("{}", "web").is_err());
 }
 
 #[test]
@@ -163,6 +244,7 @@ fn oldest_first() {
             issue(2, vec![t("a", "2026-11-01T09:00:00Z")]),
             issue(1, vec![t("a", "2026-10-30T09:00:00Z")]),
         ],
+        &[],
         &[],
         12,
         NOW,
@@ -218,7 +300,7 @@ fn items_reads_issues_once_and_skips_those_in_review() {
 fn items_reads_only_the_factorys_cycle_pull_requests() {
     let p = |n: u64, head: &str, who: &str| {
         json!({"number": n, "title": "t", "isDraft": true, "mergeable": "CONFLICTING",
-               "headRefName": head, "createdAt": "2026-10-01T00:00:00Z", "author": {"login": who},
+               "headRefName": head, "headRefOid": "abc1234", "createdAt": "2026-10-01T00:00:00Z", "author": {"login": who},
                "labels": {"nodes": []},
                "closingIssuesReferences": {"nodes": [{"number": 34, "labels": {"nodes": [{"name": "tehas:question"}]},
                    "closedByPullRequestsReferences": {"nodes": [{"number": n}]}}]},
@@ -235,7 +317,8 @@ fn items_reads_only_the_factorys_cycle_pull_requests() {
     assert_eq!(pull.len(), 1);
     assert_eq!(pull[0].number, 10);
     assert_eq!(pull[0].issue, Some(34));
-    assert!(pull[0].takeover());
+    assert_eq!(pull[0].head, "abc1234");
+    assert!(pull[0].takeover(&[ask(10, "abc1234", "asked", 12 * HOUR)], 12, NOW));
     assert!(pull[0].others.is_empty());
     assert_eq!(pull[0].last(&[]).unwrap().at, "2026-10-02T00:00:00Z");
 }
@@ -260,5 +343,5 @@ fn items_reads_the_other_open_pull_requests_of_the_issue() {
     let items = stale::items(&answer(pulls), "tehas-bot").unwrap();
     let pull = items.iter().find(|i| i.kind == Kind::Pull).unwrap();
     assert_eq!(pull.others, [41]);
-    assert!(!pull.takeover());
+    assert!(!pull.takeover(&[ask(10, "", "asked", 12 * HOUR)], 12, NOW));
 }

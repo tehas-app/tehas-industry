@@ -57,11 +57,11 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
   factory create  make the factory's machine, or bring it up to date: the
                   container, tehas from its signed release at the factory's
                   tag (or from a checkout, with [backend] platform), its
-                  instance directory and tokens, then tehas setup. From a
-                  release with the feature settings-rules (tehas v0.29.0),
-                  its console checks instance.env as pushed before any
-                  instance file is, and a value it refuses stops the create
-                  with its reason. What
+                  instance directory and tokens, then tehas setup. The
+                  release's console checks instance.env as pushed before
+                  any instance file is, and a value it refuses stops the
+                  create with its reason; a release without the feature
+                  settings-rules (tehas v0.29.0) is refused. What
                   [machine] in factory.toml names goes on the machine too, and
                   the edge router starts where its timers are enabled. When
                   install.sh --check does not pass, the release's
@@ -2025,11 +2025,11 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
         if reader.is_err()
             && let Some(dir) = secrets
             && (current.factories.values().any(|f| f.wip.is_some())
-                || !memory.refresh_by_industry().is_empty())
+                || !memory.managed_names().is_empty())
         {
             reader = industry::reviews::Reader::from_secrets(&current, dir, repo);
         }
-        let refresh = memory.refresh_by_industry();
+        let refresh = memory.managed_names();
         match &mut reader {
             // At most `reviews::WITHIN`, so a GitHub that does not answer
             // never holds the limits back long enough for them to expire.
