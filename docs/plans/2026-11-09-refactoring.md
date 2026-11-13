@@ -437,8 +437,9 @@ Order matters: build or port in industry first, then delete in tehas.
 - X-17 disk cleanup. #957 shipped the clean step (`tehasbot clean`). The
   read goes through `tehas disk --cycles` where `cycle-writes` is listed;
   the Docker read stays for v0.25.1 to v0.27.x until #1010.
-- X-18 and X-19: delete the copy that decision 8 does not keep (spend
-  table, work orders or achievements).
+- X-18 and X-19: the workshop keeps spend and achievements (decision 8).
+  The dashboard's drawing of bridge `tokens` and its work orders view go in
+  tehas first; bridge `tokens` goes in industry after that release.
 - X-11: move what decision 6 names as flow to industry, then delete it in
   tehas.
 - Write the standalone baseline into the tehas manual (end of part 6).
@@ -505,8 +506,8 @@ code (part 7), so each job has one owner and the other side calls it.
 | X-15 | Host messages on the dashboard | Two channels. Alerts file: industry writes `state/industry/alerts.json`, tehas health reads it, versions.js draws it. Bridge `notices`: tehas draws them, industry never sends any | One host-message verb in tehas (name to choose; `notice` is already the preview notice module). It works with the workshop down and reaches health and MCP, which the bridge cannot | The alerts file writer and reader, `industry-alerts.schema.json`, the versions.js banner, bridge `notices` and its drawing code, the `TEHAS_INDUSTRY_VERSION` switch. tehas v0.29.0 has `tehas host-message` (`host-message`, `host-message-health`); industry sends its alerts that way to a factory that lists both (#812), and no notices on the bridge. The alerts file writer stays as a double path for older factories until `LOWEST` reaches v0.29.0 |
 | X-16 | Dashboard link to the ticket page | `tehas panel set` from industry and bridge `menu`, both live with the same id | decision 7 | The other one |
 | X-17 | Disk cleanup inside a factory | tehas `src/clean.rs`, the clean timer, the cycle's disk stop; industry `industry/src/disk.rs` prunes build cache and images by direct docker calls (1077-1140) | tehas cleans, industry decides when and guards the pool | Industry's prune and image rule: gone in #957, which runs `tehasbot clean`. The read of what each cycle writes uses `tehas disk --cycles` (tehas v0.28.0, `cycle-writes`); the Docker read stays as a double path until `LOWEST` reaches v0.28.0 (#1010). `industry factory disk` still sends its probe until tehas#1924. Settle which of the two stops (tehas cycle stop, industry freeze) acts on low disk |
-| X-18 | Token spend shown to people | Workshop usage page, and the same table drawn on the dashboard through bridge `tokens` (tehas #1797) | decision 8 | The other one |
-| X-19 | Work orders and achievements | tehas `host/fun/work-orders.js`, `analytics/src/orders.rs`; industry `workshop/src/achievements.rs`, `achievements_panel.rs` | decision 8 | The other one |
+| X-18 | Token spend shown to people | Workshop usage page, and the same table drawn on the dashboard through bridge `tokens` (tehas #1797) | industry, workshop (decision 8) | tehas: the dashboard's drawing of bridge `tokens` and the `host-bridge-tokens` feature; industry: bridge `tokens`, after the factory stops reading it |
+| X-19 | Work orders and achievements | tehas `host/fun/work-orders.js`, `analytics/src/orders.rs`; industry `workshop/src/achievements.rs`, `achievements_panel.rs` | industry, workshop (decision 8) | tehas: the work orders view and `analytics/src/orders.rs` |
 | X-20 | Hand copies | Status, bridge, panel, history and freeze samples; theme.css, fonts, favicon, part of chat.css; `STAGES` in `concierge/tests/reach.rs`; edge-router names; image name constants. The bridge sample copy is already stale | tehas | Every copy; the phase 1 pull step replaces them |
 
 Confirmed as layered, not duplicated: drain, limit and freeze (industry
@@ -647,6 +648,7 @@ and reads (after X-1 to X-9) leave labels.tsv and are defined in industry.
 8. Spend and achievements (X-18, X-19): shown in workshop or on the
    factory dashboard, not both. Recommended: workshop, since they are per
    person and per ticket. This removes bridge `tokens`, added two days ago
-   in tehas #1797.
+   in tehas #1797. Decided 2026-11-13 as recommended: both stay in the
+   workshop, and the dashboard's copies go.
 9. Types in front-end code: JSDoc with `tsc --checkJs` (recommended, no
    strip stage), or TypeScript stripped by oxc.
