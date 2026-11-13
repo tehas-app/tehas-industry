@@ -81,6 +81,10 @@ pub trait Backend {
 /// network call and takes no lock, so this is generous.
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// How long `tehasbot refresh --pr N` may take. Its own calls to GitHub wait
+/// up to 20 s, and the exec into the machine comes on top.
+pub const REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// The read of the disk walks the factory's home with `du`, bounded in the
 /// probe at less than this.
 pub const DISK_TIMEOUT: Duration = Duration::from_secs(300);
@@ -236,7 +240,7 @@ impl Backend for Incus {
                 format!("{pr} is not a pull request number"),
             ));
         };
-        incus(&args, RUN_TIMEOUT).await
+        incus(&args, REFRESH_TIMEOUT).await
     }
 }
 

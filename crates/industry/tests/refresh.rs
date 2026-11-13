@@ -154,6 +154,7 @@ fn pull(n: u64, head: &str) -> Pull {
         head_sha: head.to_owned(),
         by_bot: true,
         cross_repo: false,
+        draft: false,
         mergeable: Mergeable::Conflicting,
         labels: BTreeSet::new(),
         closes: vec![Closing {
@@ -285,7 +286,7 @@ async fn exit_78_stops_the_asks_of_that_turn() {
 }
 
 #[tokio::test]
-async fn three_failed_asks_warn_and_stop_at_that_head() {
+async fn three_failed_asks_warn_once_and_ask_hourly_after() {
     let fake = Fake::new(V029);
     let mut m = Memory::default();
     let mut warnings = Vec::new();
@@ -296,9 +297,109 @@ async fn three_failed_asks_warn_and_stop_at_that_head() {
         warnings.extend(log.into_iter().filter(|l| l.contains("tries failed")));
     }
     assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(matches!(outcome(&m, 1), Some(Outcome::GaveUp { .. })));
+    assert!(matches!(
+        outcome(&m, 1),
+        Some(Outcome::Retry { times: 3, .. })
+    ));
+    // Not at the next read.
     turn(&fake, &mut m, T + 480, vec![pull(1, HEAD)]).await;
     assert!(fake.refreshes().is_empty());
+
+    // An hour after the last try it is asked again, with no new warning.
+    let last = T + 240;
+    fake.answer(exit(1, "GitHub did not answer"));
+    let log = turn(
+        &fake,
+        &mut m,
+        last + control::refresh::RETRY_AFTER,
+        vec![pull(1, HEAD)],
+    )
+    .await;
+    assert_eq!(fake.refreshes(), ["refresh --pr 1"]);
+    assert!(!log.iter().any(|l| l.contains("tries failed")), "{log:?}");
+
+    // The machine is back: the ask is written.
+    turn(
+        &fake,
+        &mut m,
+        last + 2 * control::refresh::RETRY_AFTER,
+        vec![pull(1, HEAD)],
+    )
+    .await;
+    assert_eq!(fake.refreshes(), ["refresh --pr 1"]);
+    assert_eq!(outcome(&m, 1), Some(&Outcome::Asked));
+}
+
+/// A decline for a reason that clears without a new head is asked again:
+/// at once when the labels change, and after `RECHECK` when they do not.
+#[tokio::test]
+async fn a_decline_is_asked_again_when_its_reason_may_have_cleared() {
+    // A cycle started after the read: the factory declines.
+    let fake = Fake::new(V029);
+    fake.answer(exit(
+        3,
+        "tehasbot refresh: pull request #1 is not refreshed: #1 carries tehas:running",
+    ));
+    let mut m = Memory::default();
+    turn(&fake, &mut m, T, vec![pull(1, HEAD)]).await;
+    assert_eq!(fake.refreshes().len(), 1);
+    assert!(matches!(outcome(&m, 1), Some(Outcome::Declined { .. })));
+
+    // The next read sees it run, and asks nothing.
+    let mut running = pull(1, HEAD);
+    running.closes[0].labels.insert("tehas:running".to_owned());
+    turn(&fake, &mut m, T + 120, vec![running]).await;
+    assert!(fake.refreshes().is_empty());
+
+    // The cycle parked without a push: asked again at the same head.
+    turn(&fake, &mut m, T + 240, vec![pull(1, HEAD)]).await;
+    assert_eq!(fake.refreshes(), ["refresh --pr 1"]);
+    assert_eq!(outcome(&m, 1), Some(&Outcome::Asked));
+
+    // Nothing changed, but the record's time ran out.
+    turn(
+        &fake,
+        &mut m,
+        T + 240 + control::refresh::RECHECK,
+        vec![pull(1, HEAD)],
+    )
+    .await;
+    assert_eq!(fake.refreshes(), ["refresh --pr 1"]);
+}
+
+/// A factory that sets no `wip` whose pull requests cannot be read says
+/// once that no refresh is asked, and says when the asks resume.
+#[tokio::test]
+async fn an_unread_factory_says_no_refresh_is_asked() {
+    let fake = Fake::new(V029);
+    let mut m = Memory::default();
+    turn(&fake, &mut m, T, vec![]).await;
+    assert!(m.refresh_by_industry().contains("web"));
+
+    let past = "120 open pull requests, more than one page of 100";
+    let mut said = Vec::new();
+    for n in 1..=2 {
+        let now = T + 120 * n;
+        m.reviews
+            .insert("web".to_owned(), Read::new(now, Err(past.to_owned())));
+        let log = tick(&fake, &settings(), None, &mut m, now).await;
+        said.extend(log.into_iter().filter(|l| l.contains("not read")));
+    }
+    assert_eq!(
+        said,
+        [format!(
+            "web: pull requests not read: {past}; no refresh asked until they are"
+        )]
+    );
+    assert!(fake.refreshes().is_empty());
+
+    let log = turn(&fake, &mut m, T + 480, vec![pull(1, HEAD)]).await;
+    assert!(
+        log.iter()
+            .any(|l| l == "web: pull requests read again; refreshes asked"),
+        "{log:?}"
+    );
+    assert_eq!(fake.refreshes(), ["refresh --pr 1"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -314,13 +415,24 @@ async fn a_slow_runner_does_not_hold_the_limit_back() {
     let refresh = calls.iter().position(|c| c.starts_with("refresh"));
     assert!(limit.unwrap() < refresh.unwrap(), "{calls:?}");
     assert!(m.sent.contains_key("web"));
-    // The second ask is not sent once the bound has passed.
+    // The second ask is not sent once the bound has passed, and the one the
+    // turn cut short is no answer, not a failed try.
     assert_eq!(calls.iter().filter(|c| c.starts_with("refresh")).count(), 1);
+    assert_eq!(outcome(&m, 1), None, "{log:?}");
+    assert_eq!(outcome(&m, 2), None);
     assert!(
-        matches!(outcome(&m, 1), Some(Outcome::Retry { times: 1, .. })),
+        log.iter()
+            .any(|l| l.contains("#1 at abc1234 had no answer")),
         "{log:?}"
     );
-    assert_eq!(outcome(&m, 2), None);
+}
+
+/// The turn leaves the first ask the backend's whole bound, which is over
+/// tehasbot's own 20 s on GitHub.
+#[test]
+fn the_turn_waits_out_one_whole_refresh() {
+    assert!(industry::backend::REFRESH_TIMEOUT > Duration::from_secs(20));
+    assert!(industry::tick::REFRESH_WITHIN > industry::backend::REFRESH_TIMEOUT);
 }
 
 #[test]

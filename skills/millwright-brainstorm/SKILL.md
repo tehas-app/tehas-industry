@@ -149,7 +149,7 @@ first.
 | Line | What to do |
 | --- | --- |
 | `stale issue #n` | It stopped or asks a question, and nobody moved it. Verify it, settle its asks, shape it, and queue it as the pass would. Where only the owner can start it (the grant), hand it over with its link. |
-| `stale pull #n ... takeover=yes` | It conflicts and its refresh did not land: industry asks for one at each new conflicting head, and the factory declined it or would have taken it by now. Take it over ("Conflict takeover"). |
+| `stale pull #n ... takeover=yes` | It conflicts and its refresh did not land: industry asks for one while it conflicts, and the factory declined it or would have taken it by now. Take it over ("Conflict takeover"). |
 | `stale pull #n ... also=<m>` | Another open pull request closes the same issue: a takeover's or a person's. It carries the work. Leave this one, and name both in the report. |
 | `stale pull #n ... takeover=no` | Find why it does not move: failing checks the fixer does not take, review findings nobody answered, a draft whose review did not finish (the pass's "Stuck pull requests"). Leave one comment on it naming the cause and the smallest fix, or a follow-up issue for the work left over through the planner. A change you may not make is an ask. |
 | `mw-mem ask stale` | An ask nobody answered for the hours. On your side of the line: take your own suggested answer, `mw-mem ask answer <id> "<answer> (millwright, unanswered for <hours>h)"`, write it as a decision, and act. On the owner's side: keep it, and list it as overdue in every hourly report. |

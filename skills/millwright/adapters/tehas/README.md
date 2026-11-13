@@ -413,15 +413,18 @@ apply (`tehas:plan` or `tehas:ready`).
 - The refresh takes a draft and a handed-off pull request alike since
   tehas#821 (fixes tehas#817, 2026-10-26), and its start takes
   `needs-human-attention` and `tehas:question` off the issue. Industry asks
-  for a refresh at each new conflicting head; the factory starts it on its
-  next poll. It takes the bot's pull requests whose issue carries `tehas:awaiting-merge`
-  or `needs-human-attention` and no `tehas:running`, and only when the pull
-  request is the one open pull request that closes the issue. The dispatcher
+  for a refresh while it conflicts; the factory starts it on its next poll.
+  It takes the bot's pull requests whose issue carries
+  `tehas:awaiting-merge` or `needs-human-attention` and no `tehas:running`,
+  and only when the pull request is the one open pull request that closes
+  the issue. The dispatcher
   then drops it for reasons GitHub mostly does not show: a refresh of it
   that parked (never retried on its own), its cap, a changed body. Industry
-  asks once per head: `tehasbot refresh --pr N` declines one it does not
-  take with its reason, and industry keeps that reason. A factory older than
-  v0.29.0 still finds its own conflicts on a timer
+  asks again when the head or the labels change, and every 10 minutes while
+  they do not: `tehasbot refresh --pr N` declines one it does not take with
+  its reason, and industry logs that reason. A failed ask is made at each
+  read, and after three failures hourly, with one warning. A factory older
+  than v0.29.0 still finds its own conflicts on a timer
   (`TEHAS_REFRESH_CONFLICTS`).
 - So a conflict that stays untouched for `MW_STALE_HOURS` is one the refresh
   declined. `factory stale` marks it `takeover=yes` unless `tehas:refreshing`

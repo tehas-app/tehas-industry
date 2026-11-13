@@ -344,6 +344,7 @@ fn the_read_names_each_pull_request_for_the_refresh_scheduler() {
     p["headRefOid"] = json!("abc1234");
     p["mergeable"] = json!("CONFLICTING");
     p["isCrossRepository"] = json!(false);
+    p["isDraft"] = json!(false);
     let mut theirs = pull("fix/x", "someone", &[], None);
     theirs["number"] = json!(10);
     let got = pulls(&data(vec![p, theirs]), APP);
@@ -355,6 +356,7 @@ fn the_read_names_each_pull_request_for_the_refresh_scheduler() {
             head_sha: "abc1234".to_owned(),
             by_bot: true,
             cross_repo: false,
+            draft: false,
             mergeable: Mergeable::Conflicting,
             labels: ["tehas:awaiting-merge".to_owned()].into(),
             closes: vec![Closing {
@@ -366,10 +368,11 @@ fn the_read_names_each_pull_request_for_the_refresh_scheduler() {
     // What GitHub leaves out is read the safe way: not ours to ask for.
     assert!(!got[1].by_bot);
     assert!(got[1].cross_repo);
+    assert!(!got[1].draft);
     assert_eq!(got[1].mergeable, Mergeable::Unknown);
     let q = query("acme/web").unwrap();
     let text = q["query"].as_str().unwrap();
-    for field in ["headRefOid", "mergeable", "isCrossRepository"] {
+    for field in ["headRefOid", "mergeable", "isCrossRepository", "isDraft"] {
         assert!(text.contains(field), "{field}");
     }
 }

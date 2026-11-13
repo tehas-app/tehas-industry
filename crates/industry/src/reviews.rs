@@ -115,7 +115,7 @@ pub fn query(repo: &str) -> Result<Value, String> {
     pullRequests(states: OPEN, first: {PAGE_MAX}) {{
       totalCount
       nodes {{
-        number headRefName headRefOid mergeable isCrossRepository
+        number headRefName headRefOid mergeable isCrossRepository isDraft
         author {{ login }}
         labels(first: 30) {{ nodes {{ name }} }}
         closingIssuesReferences(first: 5) {{ nodes {{ number labels(first: 30) {{ nodes {{ name }} }} }} }}
@@ -226,6 +226,7 @@ pub fn pulls(data: &Value, login: &str) -> Vec<Pull> {
                 // Unsaid is read as a fork: industry asks only for a branch
                 // it knows is in the repository.
                 cross_repo: p["isCrossRepository"].as_bool().unwrap_or(true),
+                draft: p["isDraft"].as_bool().unwrap_or_default(),
                 mergeable: Mergeable::from_github(p["mergeable"].as_str().unwrap_or_default()),
                 labels: set(p),
                 closes: nodes(&p["closingIssuesReferences"])
