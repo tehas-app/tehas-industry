@@ -65,6 +65,7 @@ fn view() -> View {
             (6, item(6, State::NeedsApproval)),
         ]),
         releases: BTreeMap::new(),
+        working: Default::default(),
     }
 }
 

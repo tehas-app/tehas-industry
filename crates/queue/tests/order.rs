@@ -33,6 +33,7 @@ fn view(epics: Vec<(u64, Vec<(u64, State)>)>, loose: Vec<(u64, State)>) -> View 
             .map(|(n, s)| (n, item(n, s)))
             .collect::<BTreeMap<_, _>>(),
         releases: BTreeMap::new(),
+        working: Default::default(),
     }
 }
 
