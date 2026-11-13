@@ -229,9 +229,10 @@ fn status_reads_its_order_object() {
 fn start_order_is_a_needed_feature() {
     assert!(factory_api::NEEDED.contains(&START_ORDER));
     assert!(!factory_api::OPTIONAL.contains(&START_ORDER));
-    let api =
-        Api::parse(r#"{"api":1,"repo":"acme/web","features":["status","limit","start-order"]}"#)
-            .unwrap();
+    let api = Api::parse(
+        r#"{"api":1,"repo":"acme/web","features":["status","limit","start-order","host-message","host-message-health","refresh-pr","refresh-pr-starts"]}"#,
+    )
+    .unwrap();
     assert!(api.has(START_ORDER));
     assert!(api.check_manageable().is_ok());
     // A tehas before v0.29.0 has no `tehas order`: industry does not manage it.

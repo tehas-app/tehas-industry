@@ -46,3 +46,31 @@ Signal::Label	#1029
 # the factory's own release checks each value.
 \bis_provider\b	#1034
 industry's own checks of instance.env hold	#1034
+
+# The refresh feature gate: every managed factory lists refresh-pr and
+# refresh-pr-starts, and industry schedules its refreshes.
+\bby_industry\b	#1041
+\brefresh_by_industry\b	#1041
+
+# The bridge's `tokens` and the landing page's link to the dashboard's
+# token table: token spend is shown in the workshop only (owner decision 8).
+\bbridge_tokens\b	#829
+\bbridge_model\b	#829
+\bBRIDGE_DAYS\b	#829
+\bBRIDGE_MODELS\b	#829
+\bBRIDGE_MODEL_CHARS\b	#829
+\bBRIDGE_MAX\b	#829
+\bdraws_tokens\b	#829
+\bTOKENS_IN_DASHBOARD\b	#829
+
+# The alerts file written into a factory's state directory: every factory
+# industry manages takes host messages (tehas v0.29.0).
+alerts.json	#1036
+\bALERTS_WRITE\b	#1036
+\balerts_args\b	#1036
+\bwrite_alerts\b	#1036
+\bincus_with_input\b	#1036
+alerts::file	#1036
+alerts::FILE	#1036
+alerts::Writer	#1036
+\bhost_messages\b	#1036

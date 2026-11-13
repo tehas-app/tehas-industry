@@ -332,9 +332,8 @@ pub fn parts(state: &State, verdicts: &[Verdict]) -> Vec<Part> {
 /// single factory, such as the workshop's service, on the page of each of
 /// `factories`, the factories of `[workshop]`. `page` is where a factory's
 /// alert points; a factory without one is left out. They reach each factory
-/// as a host message, or as its `state/industry/alerts.json` before tehas
-/// v0.29.0 (`alerts::write_all`), so a failure shows there while the
-/// workshop, which shows it in the chat, is down.
+/// as host messages (`alerts::write_all`), so a failure shows there while
+/// the workshop, which shows it in the chat, is down.
 pub fn factory_alerts(
     state: &State,
     factories: &[String],

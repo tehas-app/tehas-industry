@@ -512,6 +512,7 @@ fn factory(name: &str) -> industry::status::Factory {
         analytics: None,
         versions: None,
         alerts: Vec::new(),
+        refreshes: Default::default(),
     }
 }
 

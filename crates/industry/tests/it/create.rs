@@ -14,11 +14,11 @@ use decision::Priority;
 use industry::backend::Output;
 use industry::create::{
     Boot, From, Ids, InstancePush, LEVEL_TOOLS, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED,
-    Setup, Sources, Step, boot_state, check_step, create, endpoint, factory_tokens, forget_steps,
-    gateway_models, install_steps, instance_env, instance_on_machine, instance_push_steps,
-    keep_steps, machine_extra_steps, machine_steps, memory_bytes, merge_tokens, panel_note,
-    providers, release_files, release_steps, restore_steps, run_steps, slice_check, tokens,
-    upgrade_files, with_mcp,
+    Setup, Sources, Step, boot_state, check_step, create, endpoint, factory_tokens, factory_trees,
+    forget_steps, gateway_models, install_steps, instance_env, instance_on_machine,
+    instance_push_steps, keep_steps, machine_extra_steps, machine_steps, memory_bytes,
+    merge_tokens, panel_note, providers, release_files, release_steps, restore_steps, run_steps,
+    slice_check, tokens, upgrade_files, with_mcp,
 };
 
 const TOKEN: &str = "ghp_not_a_real_token_0123456789";
@@ -1386,6 +1386,13 @@ fn create_again_keeps_adopted_state() {
         .unwrap();
     }
     for call in fake.calls() {
+        // The settings check names the work repository to the console
+        // (#1035); naming it does not touch it.
+        let call: String = call
+            .split(' ')
+            .filter(|w| !w.starts_with("TEHAS_WORK_REPO="))
+            .collect::<Vec<_>>()
+            .join(" ");
         for kept in ["tehas/state", "tehas/repos"] {
             assert!(!call.contains(kept), "{kept} is adopted state: {call}");
         }
@@ -1977,6 +1984,190 @@ fn rules_that_do_not_read_stop_the_create_before_the_push() {
             !fake.calls().iter().any(|c| c.ends_with(VALID_ASKED)),
             "{rules:?}: nothing is checked against rules that do not read"
         );
+    }
+}
+
+/// The factory's trees as industry places them on the machine.
+const TREES: [(&str, &str); 3] = [
+    ("TEHAS_HOME", "/home/tehas/tehas"),
+    ("TEHAS_INSTANCE_DIR", "/home/tehas/.config/tehas/instance"),
+    ("TEHAS_WORK_REPO", "/home/tehas/tehas/repos/web"),
+];
+
+/// The console refuses a `TEHAS_LOW_GATE` under one of the factory's trees,
+/// as tehas words it. The trees it is told on its environment are checked
+/// on the command line by the test.
+fn refuses_a_gate_in_a_tree(stdin: &[u8]) -> Output {
+    let mut out = Vec::new();
+    for (name, value) in pairs_of(stdin) {
+        let under = TREES
+            .iter()
+            .any(|(_, tree)| value.starts_with(&format!("{tree}/")));
+        if name == "TEHAS_LOW_GATE" && under {
+            out.extend_from_slice(b"1\0expected a command outside the tehas home, the instance directory and the work repository\0");
+        } else {
+            out.extend_from_slice(b"0\0\0");
+        }
+    }
+    answered(out)
+}
+
+fn with_instance_lines(d: &Dirs, lines: &str) {
+    let file = d.repo.join("factories/acme-web/instance.env");
+    std::fs::write(&file, format!("{ENV}{lines}")).unwrap();
+}
+
+#[test]
+fn a_low_gate_under_a_factory_tree_stops_the_create_with_the_factorys_reason_before_the_push() {
+    for (_, tree) in TREES {
+        let d = Dirs::new();
+        with_instance_lines(&d, &format!("TEHAS_LOW_GATE={tree}/gate.sh\n"));
+        let fake = machine_with_rules(RULES);
+        fake.responders
+            .borrow_mut()
+            .push((VALID_ASKED.to_owned(), refuses_a_gate_in_a_tree));
+        let e = run_create(&fake, &d, &d.release()).unwrap_err();
+        assert!(
+            e.ends_with(
+                "tehas v0.27.0 refuses: TEHAS_LOW_GATE: expected a command outside the tehas home, the instance directory and the work repository"
+            ),
+            "{tree}: {e}"
+        );
+        assert!(!the_instance_env_was_pushed(&fake), "{tree}");
+        let calls = fake.calls();
+        let valid = calls
+            .iter()
+            .find(|c| c.starts_with("input: ") && c.ends_with(VALID_ASKED))
+            .expect("the console is asked");
+        let (options, _) = valid.split_once(" -- runuser ").unwrap();
+        for (name, path) in TREES {
+            assert!(
+                options.contains(&format!(" --env {name}={path}")),
+                "{name} on the console's environment: {valid}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_factorys_own_trees_in_instance_env_are_the_ones_the_console_is_told() {
+    let d = Dirs::new();
+    with_instance_lines(&d, "TEHAS_WORK_REPO=/srv/web\n");
+    let fake = machine_with_rules(RULES);
+    fake.responders
+        .borrow_mut()
+        .push((VALID_ASKED.to_owned(), takes_all));
+    run_create(&fake, &d, &d.release()).unwrap();
+    let calls = fake.calls();
+    let valid = calls
+        .iter()
+        .find(|c| c.starts_with("input: ") && c.ends_with(VALID_ASKED))
+        .expect("the console is asked");
+    assert!(
+        valid.contains(" --env TEHAS_WORK_REPO=/srv/web "),
+        "{valid}"
+    );
+    assert!(
+        valid.contains(" --env TEHAS_HOME=/home/tehas/tehas "),
+        "{valid}"
+    );
+}
+
+#[test]
+fn a_home_of_its_own_carries_into_the_work_repository_and_the_instance_dir_is_its_own() {
+    let d = Dirs::new();
+    with_instance_lines(&d, "TEHAS_HOME=/srv/tehas\nTEHAS_INSTANCE_DIR=/srv/inst/\n");
+    let fake = machine_with_rules(RULES);
+    fake.responders
+        .borrow_mut()
+        .push((VALID_ASKED.to_owned(), takes_all));
+    run_create(&fake, &d, &d.release()).unwrap();
+    let calls = fake.calls();
+    let valid = calls
+        .iter()
+        .find(|c| c.starts_with("input: ") && c.ends_with(VALID_ASKED))
+        .expect("the console is asked");
+    for want in [
+        " --env TEHAS_HOME=/srv/tehas ",
+        " --env TEHAS_INSTANCE_DIR=/srv/inst ",
+        " --env TEHAS_WORK_REPO=/srv/tehas/repos/web ",
+    ] {
+        assert!(valid.contains(want), "{want:?} in {valid}");
+    }
+}
+
+#[test]
+fn a_tree_industry_cannot_name_stops_the_create_before_the_console_is_asked() {
+    let d = Dirs::new();
+    with_instance_lines(&d, "TEHAS_WORK_REPO=$HOME/repos/web\n");
+    let fake = machine_with_rules(RULES);
+    fake.responders
+        .borrow_mut()
+        .push((VALID_ASKED.to_owned(), takes_all));
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(e.contains("TEHAS_WORK_REPO is \"$HOME/repos/web\""), "{e}");
+    assert!(!fake.calls().iter().any(|c| c.ends_with(VALID_ASKED)));
+    assert!(!the_instance_env_was_pushed(&fake));
+}
+
+/// The settings check refuses a missing or malformed `TEHAS_REPO` first, so
+/// the create stops before the console either way; the trees check refuses
+/// it again on its own, as it would for any caller.
+#[test]
+fn a_work_repository_no_tehas_repo_names_stops_the_create_before_the_console_is_asked() {
+    for repo in ["", "TEHAS_REPO=acme\n"] {
+        let d = Dirs::new();
+        let env = ENV.replace("TEHAS_REPO=acme/web\n", repo);
+        std::fs::write(d.repo.join("factories/acme-web/instance.env"), &env).unwrap();
+        let fake = machine_with_rules(RULES);
+        fake.responders
+            .borrow_mut()
+            .push((VALID_ASKED.to_owned(), takes_all));
+        let e = run_create(&fake, &d, &d.release()).unwrap_err();
+        assert!(e.contains("TEHAS_REPO"), "{repo:?}: {e}");
+        assert!(!fake.calls().iter().any(|c| c.ends_with(VALID_ASKED)));
+        assert!(!the_instance_env_was_pushed(&fake));
+
+        let e = factory_trees(&machine(), &settings::envfile::parse(&env)).unwrap_err();
+        assert!(
+            e.contains("no TEHAS_REPO names the work repository"),
+            "{repo:?}: {e}"
+        );
+    }
+}
+
+#[test]
+fn the_factory_trees_trim_a_trailing_slash_and_refuse_the_root() {
+    let env = |extra: &str| settings::envfile::parse(&format!("{ENV}{extra}"));
+    let trees = factory_trees(&machine(), &env("TEHAS_HOME=/srv/a/\n")).unwrap();
+    assert_eq!(trees[0], ("TEHAS_HOME", "/srv/a".to_owned()));
+    assert_eq!(trees[2], ("TEHAS_WORK_REPO", "/srv/a/repos/web".to_owned()));
+    for bad in [
+        "TEHAS_HOME=/\n",
+        "TEHAS_INSTANCE_DIR=//\n",
+        "TEHAS_WORK_REPO=\"/srv/a b\"\n",
+    ] {
+        let e = factory_trees(&machine(), &env(bad)).unwrap_err();
+        assert!(e.contains("cannot name as a path"), "{bad:?}: {e}");
+    }
+}
+
+#[test]
+fn the_root_as_a_tree_stops_the_create_before_the_console_is_asked() {
+    for line in ["TEHAS_HOME=/\n", "TEHAS_INSTANCE_DIR=//\n"] {
+        let d = Dirs::new();
+        with_instance_lines(&d, line);
+        let fake = machine_with_rules(RULES);
+        fake.responders
+            .borrow_mut()
+            .push((VALID_ASKED.to_owned(), takes_all));
+        let e = run_create(&fake, &d, &d.release()).unwrap_err();
+        assert!(
+            e.contains("which industry cannot name as a path for the check"),
+            "{line:?}: {e}"
+        );
+        assert!(!fake.calls().iter().any(|c| c.ends_with(VALID_ASKED)));
+        assert!(!the_instance_env_was_pushed(&fake));
     }
 }
 
