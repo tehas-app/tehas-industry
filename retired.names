@@ -41,3 +41,15 @@ tehas:urgent	#1029
 \bnext_by_hand\b	#1029
 \bwhy_off\b	#1029
 Signal::Label	#1029
+
+# The alerts file written into a factory's state directory: every factory
+# industry manages takes host messages (tehas v0.29.0).
+alerts.json	#1036
+\bALERTS_WRITE\b	#1036
+\balerts_args\b	#1036
+\bwrite_alerts\b	#1036
+\bincus_with_input\b	#1036
+alerts::file	#1036
+alerts::FILE	#1036
+alerts::Writer	#1036
+\bhost_messages\b	#1036
