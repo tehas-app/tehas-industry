@@ -2666,3 +2666,33 @@ async fn a_cycle_that_ends_before_the_read_of_its_turn_is_not_lost() {
     let log = tick(&fake, &s, None, &mut m, T + industry::reviews::EVERY).await;
     assert_eq!(log, ["a: 1 cycles, plan on, wip full"], "still full");
 }
+
+#[tokio::test]
+async fn a_factory_takes_host_messages_only_when_it_lists_both_features() {
+    let mut features: Vec<&str> = vec!["status", "limit", "host-message"];
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| m.api = api_with(&features));
+    let s = settings(1, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &mut m, T).await;
+    assert!(m.managed["a"]);
+    assert!(
+        m.host_messages.is_empty(),
+        "the verb alone, with no health that shows it, is not enough"
+    );
+
+    features.push("host-message-health");
+    fake.set("a", |m| m.api = api_with(&features));
+    tick(&fake, &s, None, &mut m, T + API_EVERY).await;
+    assert!(m.host_messages.contains("a"));
+
+    // A turn that cannot read what it speaks keeps what it last said.
+    fake.set("a", |m| m.api = failed(78, "tehas: no instance"));
+    tick(&fake, &s, None, &mut m, T + 2 * API_EVERY).await;
+    assert!(m.host_messages.contains("a"));
+
+    // A factory moved back to an older tehas is written the file again.
+    fake.set("a", |m| m.api = api_with(&["status", "limit"]));
+    tick(&fake, &s, None, &mut m, T + 3 * API_EVERY).await;
+    assert!(m.host_messages.is_empty());
+}
