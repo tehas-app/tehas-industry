@@ -22,30 +22,30 @@ fleet = { path = "../fleet" }
 gateway = { path = "../gateway" }
 # The patrol's scan user and sudoers rule, which `workshop create` makes.
 patrol = { path = "../patrol" }
-chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+chrono.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 settings = { path = "../settings" }
 queue = { path = "../queue" }
 remanufacture = { path = "../remanufacture" }
-tokio = { version = "1", features = ["io-util", "macros", "process", "rt-multi-thread", "signal", "time"] }
-toml_edit = "0.22"
-toml = "0.8"
-rpassword = "7"
-minisign-verify = "0.2"
+tokio.workspace = true
+toml_edit.workspace = true
+toml.workspace = true
+rpassword.workspace = true
+minisign-verify.workspace = true
 github-app = { path = "../github-app" }
 github-client = { path = "../github-client" }
-rusqlite = { version = "0.41", features = ["bundled"] }
-sha2 = "0.10"
+rusqlite.workspace = true
+sha2.workspace = true
 web-kit = { path = "../web-kit" }
 # `industry github setup` keeps the app's key as the base64 of its .pem.
-base64 = "0.22"
+base64.workspace = true
 
 [dev-dependencies]
 testing = { path = "../testing", features = ["fakes"] }
 # The clock a drain test pauses and moves on.
-tokio = { version = "1", features = ["test-util"] }
+tokio = { workspace = true, features = ["test-util"] }
 concierge_service = { package = "concierge", path = "../concierge" }
 # The config `wizard create` writes is checked against the one the wizard reads.
 wizard_service = { package = "wizard", path = "../wizard" }
