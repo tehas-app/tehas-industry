@@ -942,8 +942,9 @@ A factory named here need not be in `factories/`: the service needs only an MCP
 URL, a key and a repository, so a standalone factory can be served *(my call,
 because of "First deployment")*. `mcp_url` defaults to `http://<TEHAS_DOMAIN>/mcp`
 for one in `factories/`, and is required otherwise. Such a factory is called
-managed: `concierge create` sets its panel and `factory create` gives it its key.
-For one that is not, a person does both on that host, with the same commands.
+managed: `factory create` gives it its key. For one that is not, a person puts the
+key there by hand. For every factory a person sets the panel by hand, with the
+line `concierge create` prints (decision 7, #813).
 
 `industry settings check` refuses, listing every problem:
 
@@ -964,14 +965,14 @@ keys and restarts the gateway, which reads its callers only at its start.
 `TEHAS_MCP_DASHBOARD_KEYS=<key>` into the factory's `~/.config/tehas/env`, beside
 the chat's `TEHAS_MCP_KEYS` if it has one, and restarts `tehas-mcp.service`.
 `concierge create` then, for each factory, reads `tehas api --json` and refuses
-one without the features `panels` and `mcp-dashboard-keys` before anything is
+one without the feature `mcp-dashboard-keys` before anything is
 touched; checks the repository is public; makes the container; forgets the
 digest of the last run; writes the secrets and the config; starts the service and
 sees it answer `/health` on its port, because `systemctl restart` says 0 for a
 service that then refuses its settings; removes the secrets the settings dropped;
-makes the label when `app_id` is set; runs `tehas panel set concierge --label
-<label> --url <url>/f/<project>` as the factory's user; and writes the digest last
-of all. A run that fails on the way leaves the old secrets in place and is done
+makes the label when `app_id` is set; writes the digest; and prints last, for
+each factory, the line `tehas panel set concierge --label <label> --url
+<url>/f/<project>` that a person runs as the factory's user. It runs none of them. A run that fails on the way leaves the old secrets in place and is done
 again in full by the next run.
 
 A factory taken out of `[concierge]` and `[foreman]`: the next `factory create` writes
@@ -980,12 +981,13 @@ the old key stops working at once. A server the factory's own env switches on st
 again on that env.
 
 A factory made again or adopted has lost its panel, which is in tehas's `live/`.
-`factory adopt` and `factory create` say so for a managed factory, and `concierge
-create` sets it again, as it does on every run. `concierge create` after `industry upgrade` brings the program
+A person runs the printed line there again; industry neither sets nor clears the
+panel (decision 7, #813). `concierge create` after `industry upgrade` brings the program
 up to date, as `foreman create` does.
 
 For a factory that is not managed, a person puts the key in that host's
-`TEHAS_MCP_DASHBOARD_KEYS` and runs the `tehas panel set` line there.
+`TEHAS_MCP_DASHBOARD_KEYS`. For every factory, a person runs the `tehas panel set`
+line on that factory's host.
 
 The gateway does not wait for that order. `[concierge]` arrives by the settings
 pull, and `init` may run days later, so a gateway restarted in between starts
