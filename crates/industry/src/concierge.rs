@@ -17,8 +17,11 @@
 //!    digest): the secrets, the config, the program, the unit, a restart, and
 //!    the service's own answer on its port, and a look at the sandbox it runs
 //!    under.
-//! 3. [`panel_steps`], on every run: setting a panel is safe to repeat, and a
-//!    factory made again has lost it.
+//!
+//! It sets nothing on a factory's dashboard. The link there is the one line
+//! of [`panel_lines`], which it prints for a person to run as each factory's
+//! user (decision 7 of `docs/plans/2026-11-09-refactoring.md`). A panel set
+//! before is left as it is.
 //!
 //! The digest is removed first and written last of all, so a run that stopped
 //! halfway does its work again, whatever the settings say by then. Every secret reaches the container on a command's standard
@@ -34,7 +37,7 @@ use settings::Settings;
 use settings::envfile::value_of;
 use sha2::{Digest, Sha256};
 
-use crate::create::{self, Ids, Machine, Runner, Step, as_user, run_steps};
+use crate::create::{self, Machine, Runner, Step, as_user, run_steps};
 use crate::github;
 use crate::host::layout::Layout;
 use crate::host::settings_phase::{self, concierge_address};
@@ -85,7 +88,7 @@ const STATUS_SH: &str =
 /// `RestartSec`, so this ends with no answer from it.
 const ANSWER_WAIT: &str = "30";
 /// What a managed factory's `tehas api --json` must list.
-pub const FEATURES: [&str; 2] = [factory_api::PANELS, factory_api::MCP_DASHBOARD_KEYS];
+pub const FEATURES: [&str; 1] = [factory_api::MCP_DASHBOARD_KEYS];
 
 /// What the container gets, all of it read and checked before the first
 /// step. It holds the secrets, so it has no `Debug`.
@@ -279,28 +282,20 @@ pub fn start_steps(c: &ConciergeMachine<'_>) -> Vec<Step> {
     ]
 }
 
-/// `tehas panel set` as each managed factory's user. Its failure quotes what
-/// tehas refused.
-pub fn panel_steps(c: &settings::Concierge, machines: &[(Machine<'_>, Ids)]) -> Vec<Step> {
-    machines
-        .iter()
-        .map(|(m, ids)| {
-            let url = format!("{}/f/{}", c.url, m.name);
-            let cmd = [
-                "tehas",
-                "panel",
-                "set",
+/// What `concierge create` says for each factory of `[concierge]`, managed
+/// or not: the one `tehas panel set` line a person runs as its user to link
+/// the concierge from its dashboard. Industry runs none of them.
+pub fn panel_lines(c: &settings::Concierge) -> Vec<String> {
+    c.factories
+        .keys()
+        .map(|name| {
+            format!(
+                "as {name}'s user, for the concierge on its dashboard: tehas panel set {} \
+                 --label {} --url {}/f/{name}",
                 settings::CONCIERGE,
-                "--label",
-                &c.label,
-                "--url",
-                &url,
-            ];
-            let what = format!("the panel on {}", m.name);
-            Step {
-                last_error: true,
-                ..as_user(m, *ids, &m.home(), &what, &cmd)
-            }
+                create::quote(&c.label),
+                c.url,
+            )
         })
         .collect()
 }
@@ -464,9 +459,8 @@ fn check_public<R: Runner>(r: &R, repo: &str) -> Result<(), Stop> {
     })
 }
 
-/// Refused unless `m`'s tehas has [`FEATURES`]. Gives its user's ids, which
-/// the panel's command needs.
-fn check_factory<R: Runner>(r: &R, m: &Machine<'_>) -> Result<Ids, Stop> {
+/// Refused unless `m`'s tehas has [`FEATURES`].
+fn check_factory<R: Runner>(r: &R, m: &Machine<'_>) -> Result<(), Stop> {
     let name = m.name;
     let ids = create::ids(r, m).map_err(|e| {
         Stop::Failed(format!(
@@ -489,7 +483,7 @@ fn check_factory<R: Runner>(r: &R, m: &Machine<'_>) -> Result<Ids, Stop> {
         Some(missing) => Err(Stop::Settings(format!(
             "{name}: its tehas has no {missing}; move it to a release that has it first"
         ))),
-        None => Ok(ids),
+        None => Ok(()),
     }
 }
 
@@ -606,7 +600,6 @@ pub fn create<R: Runner>(
         )));
     }
 
-    let mut machines = Vec::new();
     for name in c
         .factories
         .iter()
@@ -625,8 +618,7 @@ pub fn create<R: Runner>(
             cpus: size.cpus,
             memory_gib: size.memory_gib,
         };
-        let ids = check_factory(r, &m)?;
-        machines.push((m, ids));
+        check_factory(r, &m)?;
     }
     for f in c.factories.values() {
         check_public(r, &f.repo)?;
@@ -660,7 +652,6 @@ pub fn create<R: Runner>(
     } else {
         say("the concierge's files and program: already applied");
     }
-    run_steps(r, &panel_steps(c, &machines), say).map_err(Stop::Failed)?;
     if changed {
         let done = Put {
             path: APPLIED.to_owned(),
@@ -669,6 +660,9 @@ pub fn create<R: Runner>(
             text: format!("{digest}\n"),
         };
         run_steps(r, &[put_in(CONTAINER, &done)], say).map_err(Stop::Failed)?;
+    }
+    for line in panel_lines(c) {
+        say(&line);
     }
     Ok(())
 }

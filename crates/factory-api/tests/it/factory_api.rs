@@ -5,8 +5,7 @@
 
 use factory_api::{
     Api, CYCLE_WRITES, CycleWrites, Cycles, DiskCycles, Drain, Error, FREEZE, Freeze, History,
-    LimitSet, LimitShow, LimitState, PANELS_MAX, PanelSet, Panels, Status, freeze_args,
-    history_after, history_issue, panel_clear, thaw_args,
+    LimitSet, LimitShow, LimitState, Status, freeze_args, history_after, history_issue, thaw_args,
 };
 use serde_json::{Value, json};
 
@@ -549,112 +548,6 @@ fn history_after_refuses_what_is_not_a_cursor() {
     ] {
         assert_eq!(history_after(bad), None, "{bad:?} was taken as a cursor");
     }
-}
-
-// --- tehas panel -------------------------------------------------------------
-
-fn panel(id: &str, label: &str, url: &str) -> PanelSet {
-    PanelSet {
-        id: id.to_owned(),
-        label: label.to_owned(),
-        url: url.to_owned(),
-    }
-}
-
-#[test]
-fn a_panel_set_builds_tehas_arguments() {
-    let args = panel("support", "Ask us", "https://support.example.org/f/acme").args();
-    assert_eq!(
-        args.unwrap(),
-        [
-            "panel",
-            "set",
-            "support",
-            "--label",
-            "Ask us",
-            "--url",
-            "https://support.example.org/f/acme"
-        ]
-    );
-    assert!(panel("a-1", "x", "http://localhost:8080/").args().is_some());
-    assert_eq!(PANELS_MAX, 4);
-    assert_eq!(
-        panel_clear("support").unwrap(),
-        ["panel", "clear", "support"]
-    );
-}
-
-#[test]
-fn a_label_of_25_characters_is_refused() {
-    let url = "https://a.example.org/";
-    assert!(panel("p", &"x".repeat(24), url).args().is_some());
-    assert!(panel("p", &"x".repeat(25), url).args().is_none());
-    assert!(panel("p", &"\u{e4}".repeat(24), url).args().is_some());
-    for bad in ["", "two\nlines", "tab\there"] {
-        assert!(panel("p", bad, url).args().is_none(), "{bad:?}");
-    }
-}
-
-#[test]
-fn a_url_with_a_user_is_refused() {
-    for bad in [
-        "https://user@example.org/",
-        "https://user:pw@example.org/",
-        "ftp://example.org/",
-        "example.org",
-        "https://",
-        "https:///path",
-        "https://:8080/",
-        "https://example.org/a b",
-        &format!("https://example.org/{}", "a".repeat(512)),
-    ] {
-        assert!(panel("p", "x", bad).args().is_none(), "{bad}");
-    }
-    let edge = format!("https://example.org/{}", "a".repeat(512 - 20));
-    assert_eq!(edge.len(), 512);
-    assert!(panel("p", "x", &edge).args().is_some());
-}
-
-#[test]
-fn an_id_with_a_capital_is_refused() {
-    let url = "https://a.example.org/";
-    for bad in ["Support", "a b", "a_b", "", &"a".repeat(33), "\u{e4}"] {
-        assert!(panel(bad, "x", url).args().is_none(), "{bad:?}");
-        assert!(panel_clear(bad).is_none(), "{bad:?}");
-    }
-    assert!(panel(&"a".repeat(32), "x", url).args().is_some());
-}
-
-#[test]
-fn api_2_panels_is_refused() {
-    let json = r#"{"api": 2, "panels": []}"#;
-    assert!(Panels::parse(json).is_err());
-    assert!(Panels::parse(r#"{"api": 1}"#).is_err());
-    assert!(
-        Panels::parse(r#"{"api": 1, "panels": []}"#)
-            .unwrap()
-            .panels
-            .is_empty()
-    );
-}
-
-#[test]
-fn the_panels_feature() {
-    let api = Api::parse(&changed(API_JSON, |v| {
-        v["features"] = json!([
-            "status",
-            "limit",
-            "panels",
-            "start-order",
-            "host-message",
-            "host-message-health",
-            "refresh-pr",
-            "refresh-pr-starts"
-        ])
-    }))
-    .unwrap();
-    assert!(api.has("panels"));
-    assert!(api.check_manageable().is_ok());
 }
 
 // --- tehas#1579 (tehas v0.25.0): where a run is, for the ticket page -------
