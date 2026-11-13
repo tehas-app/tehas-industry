@@ -1198,6 +1198,32 @@ async fn upgrade_stops_before_the_drain_on_a_pool_with_no_servers() {
 }
 
 #[tokio::test]
+async fn upgrade_of_an_instance_env_that_leaves_out_a_required_setting_stops_before_the_drain() {
+    for d in [Dirs::release("v0.31.0"), Dirs::new("v0.31.0")] {
+        std::fs::write(
+            d.repo.join("factories/a/instance.env"),
+            "TEHAS_REPO=acme/a\nTEHAS_CONTROL_ISSUE=7\n\
+             PI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=m\n",
+        )
+        .unwrap();
+        let f = upgradable("v0.30.0", "v0.31.0");
+        let (r, _) = run_upgrade(&f, &d).await;
+        let (code, e) = outcome(r);
+        assert_eq!(code, 78, "{e}");
+        assert!(e.contains("TEHAS_ALLOWED_LABELERS"), "{e}");
+        assert!(e.contains("requires it"), "{e}");
+        let calls = f.calls();
+        assert!(
+            !calls.iter().any(|c| c.contains("drain")
+                || c.contains("limit")
+                || c.contains("archive")
+                || c.contains("update")),
+            "{calls:#?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn upgrade_without_a_drain_runs_no_setup_so_an_empty_pool_is_no_reason_to_stop() {
     let mut d = Dirs::release("v0.31.0");
     on_an_empty_pool(&mut d);
