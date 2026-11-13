@@ -29,6 +29,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                 --pool NAME --size NAME [--priority high|normal|low]
        industry factory set <project> --repo DIR [--tag vX.Y.Z] [--pool NAME]
                 [--size NAME] [--priority high|normal|low]
+                [--app-id N --app-slug SLUG | --no-app]
        industry pool set <name> --repo DIR [--ceiling N] [--max-wait SECONDS]
        industry millwright --repo DIR --state DIR --secrets DIR
        industry millwright-gate --repo DIR [--state DIR]
@@ -135,7 +136,10 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   [warehouse], INDUSTRY_WAREHOUSE_ARCHIVE_KEY in the secrets'
                   industry.env is needed, or it exits 78
   factory add     make factories/<project>/ from a tehas instance directory
-  factory set     change a factory's factory.toml
+  factory set     change a factory's factory.toml. --app-id N --app-slug S
+                  gives it a GitHub App of its own ([github]; its key is
+                  INDUSTRY_FACTORY_APP_KEY in its own secrets layer);
+                  --no-app takes it out
   millwright        one run of millwright: bring its tickets index up to date,
                   read each of its factories' parked issues, ask the model
                   through the gateway and act on GitHub as its account
@@ -673,6 +677,8 @@ fn edit_args(
     // one to be set or cleared. `none` says it was cleared.
     let (mut day, mut month, mut none) = (None, None, false);
     let factory = sub.is_some();
+    // A factory's own app: its ID and slug together, or --no-app alone.
+    let (mut app_id, mut app_slug, mut no_app) = (None, None, false);
     while let Some(a) = it.next() {
         match a.as_str() {
             "--repo" => repo = Some(PathBuf::from(it.next()?)),
@@ -688,6 +694,9 @@ fn edit_args(
             "--tokens-per-day" => day = Some(it.next()?.parse().ok()?),
             "--tokens-per-month" => month = Some(it.next()?.parse().ok()?),
             "--no-budget" => none = true,
+            "--app-id" if factory && app_id.is_none() => app_id = Some(it.next()?.parse().ok()?),
+            "--app-slug" if factory && app_slug.is_none() => app_slug = Some(it.next()?),
+            "--no-app" if factory => no_app = true,
             _ => return None,
         }
     }
@@ -712,7 +721,17 @@ fn edit_args(
             (Some(_), Some(_)) => return None,
         }
     };
-    let change = industry::edit::FactoryChange { budget, ..change };
+    let app = match (app_id, app_slug, no_app) {
+        (None, None, false) => None,
+        (None, None, true) => Some(None),
+        (Some(app_id), Some(slug), false) => Some(Some(settings::FactoryGithub { app_id, slug })),
+        _ => return None,
+    };
+    let change = industry::edit::FactoryChange {
+        budget,
+        app,
+        ..change
+    };
     let edit = match sub.as_deref() {
         Some("add") => Edit::Add {
             name,
