@@ -1,12 +1,15 @@
 //! Host messages (tehas#1873, tehas#1875, tehas v0.29.0): the arguments of
 //! `tehas host-message set` and `clear`, and `tehas host-message list --json`
-//! as industry reads it. The vendored samples predate v0.29.0, so the shapes
-//! here are the ones host/docs/api.md gives at that tag.
+//! as industry reads it. The list's shape is the vendored sample,
+//! `vendor/tehas/api/host-messages.sample.json`; the rules of `set` are the
+//! ones host/docs/api.md gives at v0.29.0, which ships no sample of them.
 
 use factory_api::{
     HOST_MESSAGE, HOST_MESSAGE_HEALTH, HostMessage, HostMessageLevel, HostMessageSet, HostMessages,
     host_message_clear, host_message_link_ok, host_message_list, host_message_text,
 };
+
+const SAMPLE: &str = include_str!("../../../vendor/tehas/api/host-messages.sample.json");
 
 fn set(id: &str, text: &str, link: Option<&str>) -> HostMessageSet {
     HostMessageSet {
@@ -146,6 +149,22 @@ fn the_list_reads_as_the_docs_print_it() {
     ] {
         assert!(HostMessages::parse(bad).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn the_vendored_list_parses() {
+    let list = HostMessages::parse(SAMPLE).unwrap();
+    assert_eq!(list.messages.len(), 1);
+    let m = &list.messages[0];
+    assert_eq!(m.id, "disk-low");
+    assert_eq!(m.level, HostMessageLevel::Warn);
+    assert_eq!(m.text, "Disk 91% full");
+    assert_eq!(m.link.as_deref(), Some("https://example.org/disks"));
+    assert_eq!(m.at.to_rfc3339(), "2026-11-12T21:19:49+00:00");
+    // What the sample shows, industry would set in the same words.
+    let again = set(&m.id, &m.text, m.link.as_deref());
+    assert!(again.args().is_some());
+    assert!(again.shown_by(m));
 }
 
 #[test]

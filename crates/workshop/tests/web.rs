@@ -1747,6 +1747,7 @@ fn alone(n: u64, state: State) -> View {
         )]
         .into(),
         releases: BTreeMap::new(),
+        working: Default::default(),
     }
 }
 
