@@ -122,8 +122,10 @@ When: the pull request has had no activity for 12 hours, no run owns the
 issue, it conflicts with the default branch, and the refresh does not take it
 and is not queued to. Industry asks for a refresh while it conflicts, and
 again at least every 10 minutes; the factory starts it on its next poll. A refresh takes drafts and
-handed-off pull requests alike (tehas#821), so hours of quiet on a conflict
-say it declined (adapter README, "Facts that drive everything").
+handed-off pull requests alike (tehas#821). The takeover reads industry's
+refresh asks: the pull request still conflicts at a head where the factory
+took or declined industry's ask `MW_STALE_HOURS` ago or more
+(tehas-industry#1042).
 Not when another open pull request closes the issue: that one carries the
 work. Check all of it again right before pushing.
 

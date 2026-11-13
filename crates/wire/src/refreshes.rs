@@ -24,7 +24,8 @@ pub struct Refreshes {
 pub struct Ask {
     pub pr: u64,
     pub head_sha: String,
-    /// When the first ask at this head was answered.
+    /// When the factory first took or declined an ask at this head. A failed
+    /// ask never starts it.
     pub since: Seconds,
     /// When the last ask was answered.
     pub at: Seconds,

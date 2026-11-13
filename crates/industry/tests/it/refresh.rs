@@ -530,8 +530,16 @@ async fn status_shows_the_asks() {
         3,
         "tehasbot refresh: pull request #50 is not refreshed: it does not conflict",
     ));
+    fake.answer(exit(0, ""));
+    fake.answer(exit(1, "GitHub did not answer"));
     let mut m = Memory::default();
-    turn(&fake, &mut m, T, vec![pull(50, HEAD), pull(51, HEAD)]).await;
+    turn(
+        &fake,
+        &mut m,
+        T,
+        vec![pull(50, HEAD), pull(51, HEAD), pull(52, HEAD)],
+    )
+    .await;
     let snap = industry::status::snapshot(&settings(), &m, T + 240);
     let web = &snap.pools[0].factories[0];
     let json = serde_json::to_value(web).unwrap();
@@ -539,14 +547,15 @@ async fn status_shows_the_asks() {
         json["refreshes"]["asks"],
         json!([
             {"pr": 50, "head_sha": HEAD, "since": T, "at": T, "outcome": "declined", "why": "it does not conflict"},
-            {"pr": 51, "head_sha": HEAD, "since": T, "at": T, "outcome": "asked", "why": null}
+            {"pr": 51, "head_sha": HEAD, "since": T, "at": T, "outcome": "asked", "why": null},
+            {"pr": 52, "head_sha": HEAD, "since": T, "at": T, "outcome": "retry", "why": "exit 1: GitHub did not answer"}
         ])
     );
     assert_eq!(json["refreshes"]["hold"], Value::Null);
     let text = industry::status::render(&snap, T + 240, None);
     assert!(
         text.contains(
-            "refreshes: declined #50 at abc1234: it does not conflict; asked #51 at abc1234 4m ago"
+            "refreshes: declined #50 at abc1234: it does not conflict; asked #51 at abc1234 4m ago; ask of #52 at abc1234 failed: exit 1: GitHub did not answer"
         ),
         "{text}"
     );
