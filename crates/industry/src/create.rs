@@ -2946,9 +2946,12 @@ pub fn factory_trees(
 }
 
 /// An absolute path a shell reads as it is: `instance.env` is shell, so a
-/// value that expands or quotes is not the path its text shows.
+/// value that expands or quotes is not the path its text shows. The root
+/// alone is not one: its trailing slashes trimmed, it names nothing, and the
+/// console would check no tree.
 fn is_plain_path(v: &str) -> bool {
     v.starts_with('/')
+        && !v.trim_end_matches('/').is_empty()
         && v.bytes().all(|b| {
             b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b'+' | b'@' | b',')
         })
@@ -3025,5 +3028,20 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_plain_path;
+
+    #[test]
+    fn a_plain_path_is_absolute_unquoted_and_more_than_the_root() {
+        for yes in ["/srv/x", "/srv/x/", "/home/tehas/tehas"] {
+            assert!(is_plain_path(yes), "{yes:?}");
+        }
+        for no in ["/", "//", "$HOME/x", "relative", "/srv/a b", "~/x", ""] {
+            assert!(!is_plain_path(no), "{no:?}");
+        }
     }
 }
