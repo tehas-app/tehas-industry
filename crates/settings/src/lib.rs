@@ -359,9 +359,13 @@
 //!
 //! Anything else missing or malformed is refused, with every problem listed, so a
 //! command stops before it touches a machine (AGENTS.md rule 2). So is a
-//! secret in an instance directory (rule 5). Each factory's `instance.env`
-//! must set what tehas requires of an instance, because `create` hands those
-//! values to `tehas setup` on a command line.
+//! secret in an instance directory (rule 5). The values of a factory's
+//! `instance.env` are the factory's to check: this crate holds no copy of its
+//! rules. `industry` reads the settings an instance must set from the pulled
+//! release's rules, and `factory create` asks the console of the factory's
+//! own release about each value before it pushes the file (#809, #1034).
+//! `TEHAS_REPO` is the one setting every load requires, since industry
+//! builds its own GitHub API paths from it.
 
 pub mod atomic;
 pub mod deploy_gate;
@@ -2133,8 +2137,8 @@ pub struct Factory {
     pub alerts: Alerts,
     /// `TEHAS_REPO`, `owner/name`, for the alerts' links.
     pub repo: String,
-    /// `TEHAS_DOMAIN`, where its dashboard is, when it sets one that is a
-    /// domain.
+    /// `TEHAS_DOMAIN`, where its dashboard is, when it sets one. Its shape
+    /// is the factory's to check.
     pub domain: Option<String>,
     /// How `industry remanufacture count` splits its product into modules.
     pub remanufacture: Remanufacture,
@@ -4419,14 +4423,12 @@ fn factory(
             MODELS.to_owned(),
         ),
     };
-    let lines = match &catalog {
-        Some(c) => roles.env(c).unwrap_or_else(|p| {
-            problems.extend(p.into_iter().map(|p| format!("{at}: {p} ({whose})")));
-            Vec::new()
-        }),
-        // Its own problem says why it could not be read.
-        None => Vec::new(),
-    };
+    // A catalog that could not be read has its own problem saying why.
+    if let Some(c) = &catalog
+        && let Err(p) = roles.env(c)
+    {
+        problems.extend(p.into_iter().map(|p| format!("{at}: {p} ({whose})")));
+    }
     if let Some(env) = &env {
         for var in roles.vars() {
             if env_value(env, &var).is_some() {
@@ -4435,15 +4437,16 @@ fn factory(
                 ));
             }
         }
-        if (catalog.is_some() || roles.is_empty())
-            && let Err(p) = instance_in_env(&with_lines(env, &lines))
-        {
-            problems.extend(p.into_iter().map(|p| format!("{at}/instance.env: {p}")));
+        // Industry builds its own GitHub API paths from the repository, for
+        // the loop, millwright, the workshop and the concierge, so every load
+        // needs one, not only factory create. Its shape is the factory's.
+        if env_value(env, "TEHAS_REPO").is_none_or(|r| r.is_empty()) {
+            problems.push(format!("{at}/instance.env: TEHAS_REPO is not set"));
         }
     }
     let env = env.unwrap_or_default();
     let repo = env_value(&env, "TEHAS_REPO").unwrap_or_default();
-    let domain = env_value(&env, "TEHAS_DOMAIN").filter(|d| is_domain(d));
+    let domain = env_value(&env, "TEHAS_DOMAIN").filter(|d| !d.is_empty());
     let remanufacture = match file.remanufacture.and_then(|r| r.depth) {
         None => Remanufacture::default(),
         Some(depth) if (1..=REMANUFACTURE_DEPTH_MAX).contains(&depth) => Remanufacture { depth },
@@ -4719,31 +4722,7 @@ fn gateway(
     })
 }
 
-/// What tehas requires every instance to set (`tehas_require_instance_settings`
-/// in its `lib/config.sh`), read from a factory's `instance.env`. `create`
-/// hands them to `tehas setup`, so each is checked as a command-line argument.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Instance {
-    /// `TEHAS_REPO`, `owner/name`.
-    pub repo: String,
-    /// `TEHAS_CONTROL_ISSUE`.
-    pub control: u64,
-    /// `TEHAS_ALLOWED_LABELERS`, the logins whose labels start work.
-    pub labellers: Vec<String>,
-    /// `PI_ENSEMBLE_SUBAGENT_PROVIDER`, a provider of the factory's `models.json`.
-    pub provider: String,
-    /// `PI_ENSEMBLE_SUBAGENT_MODEL`, a model that provider offers.
-    pub model: String,
-}
-
-/// A provider's name in `models.json`, as `tehas setup` takes one.
-pub fn is_provider(s: &str) -> bool {
-    s.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
-}
-
-/// A model id, as `tehas setup` takes one.
+/// A model id, as industry's own settings name one.
 pub fn is_model(s: &str) -> bool {
     !s.is_empty()
         && s.bytes().all(|b| {
@@ -4756,55 +4735,38 @@ pub fn is_model(s: &str) -> bool {
         })
 }
 
-/// The settings tehas requires, from an `instance.env`, or every one that is
-/// missing or malformed.
-pub fn instance_in_env(text: &str) -> Result<Instance, Vec<String>> {
-    let mut problems = Vec::new();
-    let repo = env_value(text, "TEHAS_REPO").unwrap_or_default();
-    if !is_repo(&repo) {
-        problems.push(format!("TEHAS_REPO {repo:?} is not owner/name"));
+/// What `tehas setup` is given, read from a factory's `instance.env`.
+/// Industry checks none of the values: the factory's own console refuses a
+/// value it would not take before `tehas setup` runs (#809), and each goes
+/// to `tehas setup` as an argument of its own, never through a shell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Instance {
+    /// `TEHAS_REPO`, `owner/name`.
+    pub repo: String,
+    /// `TEHAS_CONTROL_ISSUE`.
+    pub control: String,
+    /// `TEHAS_ALLOWED_LABELERS`, the logins whose labels start work.
+    pub labellers: Vec<String>,
+    /// `PI_ENSEMBLE_SUBAGENT_PROVIDER`, a provider of the factory's `models.json`.
+    pub provider: String,
+    /// `PI_ENSEMBLE_SUBAGENT_MODEL`, a model that provider offers.
+    pub model: String,
+}
+
+/// What `tehas setup` is given, from an `instance.env`. A setting it leaves
+/// out is empty.
+pub fn instance_in_env(text: &str) -> Instance {
+    let value = |name| env_value(text, name).unwrap_or_default();
+    Instance {
+        repo: value("TEHAS_REPO"),
+        control: value("TEHAS_CONTROL_ISSUE"),
+        labellers: value("TEHAS_ALLOWED_LABELERS")
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect(),
+        provider: value("PI_ENSEMBLE_SUBAGENT_PROVIDER"),
+        model: value("PI_ENSEMBLE_SUBAGENT_MODEL"),
     }
-    let control = env_value(text, "TEHAS_CONTROL_ISSUE").and_then(|v| v.parse::<u64>().ok());
-    if control.is_none_or(|n| n == 0) {
-        problems.push("TEHAS_CONTROL_ISSUE is not an issue number".to_owned());
-    }
-    let labellers: Vec<String> = env_value(text, "TEHAS_ALLOWED_LABELERS")
-        .unwrap_or_default()
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect();
-    if labellers.is_empty() {
-        problems.push("TEHAS_ALLOWED_LABELERS is empty; no person can approve work".to_owned());
-    }
-    for l in &labellers {
-        if !is_login(l) {
-            problems.push(format!(
-                "TEHAS_ALLOWED_LABELERS: {l:?} is not a GitHub login"
-            ));
-        }
-    }
-    let provider = env_value(text, "PI_ENSEMBLE_SUBAGENT_PROVIDER").unwrap_or_default();
-    if !is_provider(&provider) {
-        problems.push(format!(
-            "PI_ENSEMBLE_SUBAGENT_PROVIDER {provider:?} is not a provider name"
-        ));
-    }
-    let model = env_value(text, "PI_ENSEMBLE_SUBAGENT_MODEL").unwrap_or_default();
-    if !is_model(&model) {
-        problems.push(format!(
-            "PI_ENSEMBLE_SUBAGENT_MODEL {model:?} is not a model id"
-        ));
-    }
-    if !problems.is_empty() {
-        return Err(problems);
-    }
-    Ok(Instance {
-        repo,
-        control: control.unwrap_or_default(),
-        labellers,
-        provider,
-        model,
-    })
 }
 
 /// A GitHub login: letters, digits and single hyphens, up to 39.
@@ -4821,8 +4783,8 @@ pub fn is_login(s: &str) -> bool {
 pub fn decides_in_env(text: &str) -> Result<Decides, Vec<String>> {
     let mut problems = Vec::new();
     let repo = env_value(text, "TEHAS_REPO").unwrap_or_default();
-    if !is_repo(&repo) {
-        problems.push(format!("TEHAS_REPO {repo:?} is not owner/name"));
+    if repo.is_empty() {
+        problems.push("TEHAS_REPO is not set".to_owned());
     }
     let control = env_value(text, "TEHAS_CONTROL_ISSUE").and_then(|v| v.parse::<u64>().ok());
     if control.is_none_or(|n| n == 0) {
@@ -5940,8 +5902,13 @@ fn concierge_managed(
         }
         return None;
     };
-    if !is_domain(&domain) {
-        problems.push(format!("{at}: TEHAS_DOMAIN {domain:?} is not a domain"));
+    // The domain's shape is the factory's to check; the address industry
+    // makes of it is industry's.
+    let mcp_url = format!("http://{domain}/mcp");
+    if !is_server_url(&mcp_url) || domain.contains('/') {
+        problems.push(format!(
+            "{at}: TEHAS_DOMAIN {domain:?} does not make an address http://<domain>/mcp"
+        ));
         return None;
     }
     if origin_host(url) == Some(domain.as_str()) {
@@ -5949,7 +5916,7 @@ fn concierge_managed(
             "{at}: TEHAS_DOMAIN is the concierge's own host; tehas frames a panel only on another origin"
         ));
     }
-    Some(format!("http://{domain}/mcp"))
+    Some(mcp_url)
 }
 
 fn concierge(
@@ -6122,7 +6089,8 @@ pub struct Exposed {
     pub public: bool,
 }
 
-/// A domain as tehas takes `TEHAS_DOMAIN`: lowercase labels, at least two.
+/// A domain as industry's front proxy serves one: lowercase labels, at least
+/// two.
 pub fn is_domain(s: &str) -> bool {
     s.len() <= 253 && s.split('.').count() >= 2 && s.split('.').all(is_name)
 }
@@ -6132,7 +6100,7 @@ pub fn is_client_id(s: &str) -> bool {
     (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.')
 }
 
-/// `owner/name`, as tehas takes `TEHAS_REPO`.
+/// `owner/name` on GitHub, as industry's own settings name a repository.
 pub fn is_repo(s: &str) -> bool {
     let ok = |p: &str| {
         !p.is_empty()
@@ -6204,10 +6172,8 @@ pub fn env_value(text: &str, name: &str) -> Option<String> {
 /// `domain`, if it cannot.
 pub fn front_env_problems(text: &str, project: &str, domain: &str) -> Vec<String> {
     let mut problems = Vec::new();
-    match env_value(text, "TEHAS_REPO") {
-        Some(r) if is_repo(&r) => {}
-        Some(r) => problems.push(format!("TEHAS_REPO {r:?} is not owner/name")),
-        None => problems.push("TEHAS_REPO is not set; the login checks who may read it".into()),
+    if env_value(text, "TEHAS_REPO").is_none_or(|r| r.is_empty()) {
+        problems.push("TEHAS_REPO is not set; the login checks who may read it".into());
     }
     let want = format!("{project}.{domain}");
     match env_value(text, "TEHAS_DOMAIN") {
