@@ -2,20 +2,13 @@
 //! file that cannot be read stops the command, and a snapshot that is not
 //! there says so, so a script can tell the two apart by the exit code alone.
 
-use std::env::current_exe;
 use std::path::{Path, PathBuf};
 use std::process;
 use testing::TestDir;
 
-/// The command. `cargo test` puts a test harness beside the bins of its own
-/// package in the profile directory, one level above this executable.
+/// The command, as Cargo builds it for this package's integration tests.
 fn industry() -> Result<PathBuf, String> {
-    let exe = current_exe().map_err(|e| e.to_string())?;
-    let deps = exe.parent().ok_or("the test binary has no directory")?;
-    let bin = deps
-        .parent()
-        .map(|profile| profile.join("industry"))
-        .ok_or("no profile directory beside the test binary")?;
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_industry"));
     if bin.is_file() {
         Ok(bin)
     } else {
