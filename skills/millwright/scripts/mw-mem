@@ -15,7 +15,7 @@
 # settings missing or malformed, or industry-millwright not on PATH.
 #
 # The rules live in industry-millwright mem, with Rust tests
-# (crates/millwright/tests/mem.rs). This script loads the settings, and says
+# (crates/millwright/tests/it/mem.rs). This script loads the settings, and says
 # which of the settings a lesson can be written under came from the
 # environment before the files, so recall can say where each was read.
 set -uo pipefail

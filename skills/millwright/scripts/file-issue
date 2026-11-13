@@ -34,7 +34,7 @@
 #   industry-millwright is not on PATH.
 #
 # The rules live in industry-millwright file-issue, with Rust tests
-# (crates/millwright/tests/file_issue.rs). This script loads the settings.
+# (crates/millwright/tests/it/file_issue.rs). This script loads the settings.
 set -uo pipefail
 # shellcheck source=mw-env.sh
 . "$(dirname "$0")/mw-env.sh"
