@@ -826,21 +826,30 @@ async fn move_at<R: Runner, B: Backend>(
         if let Some((tokens, all)) = &pushed {
             // `run` takes the pushes itself: the steps name a file in the
             // scratch directory the guard owns, and no caller holds one.
-            let app_id = settings::app_id(settings, all).map_err(|e| format!("{e}{stays}"))?;
             // The machine's tehas, at the tag it is upgraded from, runs
             // `tehas update` on the pushed file, and a tag older than
             // create::MIN_TEHAS still reads the installation and the login
-            // there. The install after it pushes the file without them.
-            let app = settings::app_key(all)
-                .and_then(|k| crate::github::App::from(app_id, &k))
+            // there. The install after it pushes the file without them. A
+            // factory with an app of its own needs the tag it goes to to
+            // trust industry's app as its millwright.
+            let apps = create::FactoryApp::of(runner, settings, f, all, Some(to))
                 .map_err(|e| format!("{e}{stays}"))?;
-            let old = create::OldTehas::when_read(runner, &app, &f.repo, from.as_deref())
+            let app = &apps.app;
+            let old = create::OldTehas::when_read(runner, app, &f.repo, from.as_deref())
                 .map_err(|e| format!("{e}{stays}"))?;
             let models = settings.model_lines(f).map_err(|e| format!("{e}{stays}"))?;
-            create::upgrade_files(f, size, app_id, old.as_ref(), tokens, &models)
-                .map_err(|e| format!("{e}{stays}"))?
-                .run(runner, &m, ids, say)
-                .map_err(|e| format!("{e}{stays}"))?;
+            create::upgrade_files(
+                f,
+                size,
+                app.id,
+                apps.millwright.as_deref(),
+                old.as_ref(),
+                tokens,
+                &models,
+            )
+            .map_err(|e| format!("{e}{stays}"))?
+            .run(runner, &m, ids, say)
+            .map_err(|e| format!("{e}{stays}"))?;
         }
         // tehas update downloads the release with gh, signed in as the bot.
         // A login shell is signed in through tehas's env.sh, with the app's

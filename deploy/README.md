@@ -477,7 +477,9 @@ must reach the release repository while it is private, besides the product.
 The industry has one GitHub App. Every factory, the millwright, the workshop
 (including its sign-in), the engineer, `industry upgrade`, the settings clone
 and the skills fetch act as it, so GitHub shows one `<slug>[bot]`. No user
-token and no second or per-factory app is used. The settings name it:
+token is used. A factory may act as an app of its own instead (see "A
+factory's own app" below); everything else stays on industry's. The settings
+name it:
 
 ```toml
 [github]
@@ -557,6 +559,64 @@ cycles hold a token of the same app, so the app's comments are not
 millwright's to trust. `install` and `deploy/install` download as the app with
 `--app-id` and `--app-key-file`; `--token-file` serves only the first download
 of a host with no app yet.
+
+#### A factory's own app
+
+All factories on one app share one installation, and so one rate budget of
+GitHub's: a busy factory can spend what the workshop and the other factories
+need. A factory may act as an app of its own, with its own budget and a key
+that reaches only its own repositories. It is optional: a factory without one
+acts as industry's app, and an industry may run on one app alone.
+
+| | Industry's app (`[github]` in `industry.toml`) | A factory's own app (`[github]` in its `factory.toml`) |
+| --- | --- | --- |
+| Acts for | sign-in (workshop, chat, wizard), the millwright, `industry github check`, every other host task | the factory's cycles, pull requests, labels, comments and CI reads |
+| Installed on | every factory's repositories, the settings and the release repositories | the factory's repositories alone |
+| Key | `INDUSTRY_GITHUB_APP_KEY` in `industry.env` | `INDUSTRY_FACTORY_APP_KEY` in `<factory>.env` |
+
+Sign-in stays on industry's app: adding a factory app never touches the
+client ID, the client secret or the callback URLs. The millwright still acts
+as industry's app on the factory's repositories, so `factory create` writes
+`TEHAS_MILLWRIGHT_APP=<industry's login>` into the factory's `instance.env`
+beside the factory's own `TEHAS_GITHUB_APP_ID`, and the factory takes the
+millwright's labels and answers from industry's app. That needs tehas
+v0.30.0 or later: `factory create` and `factory upgrade` stop on an older
+tag of a factory with its own app. A `TEHAS_MILLWRIGHT_APP` line in the
+factory's own copy of `instance.env` is dropped; industry writes it.
+
+To give a factory its own app, one factory at a time:
+
+```
+sudo industry github setup --factory acme-web    # make it: one link, one code
+sudo industry github setup --factory acme-web --existing --app-id 77 --app-key-file ~/acme-web.pem
+```
+
+The wizard is the one above with the factory's name as the app's default
+name and no sign-in callback. It stores the key in the factory's layer
+(never `industry.env`: `factory create` refuses `INDUSTRY_FACTORY_APP_KEY`
+there), prints the install link with the factory's repositories to pick
+under "Only select repositories", waits for the installation, checks the
+app on those repositories and prints the lines to add to the factory's
+`factory.toml`:
+
+```toml
+[github]
+app_id = 77
+slug = "acme-web"
+```
+
+The slug is the app's name in `https://github.com/apps/<slug>`. It is written
+down because the workshop's chat, which holds no key of the factory's, tells
+the factory's pull requests by it; the batch millwright and the mcp verbs read
+it too. `factory create` checks it against the app GitHub knows the key by and
+stops when they differ. `industry factory set acme-web --repo DIR --app-id 77
+--app-slug acme-web` writes the table, and `--no-app` takes it out. Merge them, then `sudo industry factory create
+acme-web`. Industry's app stays installed on the factory's repositories:
+the millwright and the sign-in still need it there.
+
+`industry github check` checks industry's app as before, then each factory
+with an app of its own on that factory's repositories alone;
+`industry github check --factory acme-web` checks one.
 
 #### Names that are no longer used
 

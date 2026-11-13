@@ -80,6 +80,7 @@ fn change(
         size: size.map(str::to_owned),
         priority: prio.map(str::to_owned),
         budget: None,
+        app: None,
     }
 }
 
@@ -381,4 +382,26 @@ fn a_pool_set_that_would_leave_the_settings_malformed_is_put_back() {
     assert!(e.contains("not changed"), "{e}");
     assert_eq!(r.read("repo/industry.toml"), INDUSTRY);
     assert!(pool_set(&r.repo(), "main", None, None, None).is_err());
+}
+
+#[test]
+fn a_factory_app_is_set_and_taken_out_as_github_app_id_and_slug() {
+    let with = |app: Option<(u64, &str)>| FactoryChange {
+        app: Some(app.map(|(app_id, slug)| settings::FactoryGithub {
+            app_id,
+            slug: slug.to_owned(),
+        })),
+        ..FactoryChange::default()
+    };
+    let out = edit_factory(FACTORY, &with(Some((77, "acme-web")))).unwrap();
+    assert_eq!(
+        out,
+        format!("{FACTORY}\n[github]\napp_id = 77\nslug = \"acme-web\"\n")
+    );
+    let out = edit_factory(&out, &with(Some((78, "acme-web-2")))).unwrap();
+    assert!(
+        out.ends_with("[github]\napp_id = 78\nslug = \"acme-web-2\"\n"),
+        "{out}"
+    );
+    assert_eq!(edit_factory(&out, &with(None)).unwrap(), FACTORY);
 }

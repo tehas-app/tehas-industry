@@ -379,6 +379,7 @@ fn millwright() -> Result<Millwright, String> {
     let settings = settings::load(&at).map_err(|p| format!("{MISSING}{}", p.0.join("\n")))?;
     let m = settings
         .millwright
+        .clone()
         .ok_or_else(|| format!("{MISSING}industry.toml has no [millwright]"))
         .map_err(|p| format!("{MISSING}{p}"))?;
     // Millwright is the app, and the workshop that resolved the app's login
@@ -392,14 +393,15 @@ fn millwright() -> Result<Millwright, String> {
                 "{MISSING}MW_MILLWRIGHT_LOGIN is not set to the app's login (the workshop sets it)"
             )
         })?;
-    // Each factory's bot is the same app: tehas acts as it too, as the
+    // Each factory's bot is the same app unless the factory has one of its
+    // own (`[github]` in its `factory.toml`): tehas acts as it too, as the
     // engineer reads it. A park is told from millwright's own comments by
     // its marker, which the index reads into park_sig. The factories'
     // `instance.env` no longer names a bot.
     let factories: Vec<(String, String)> = m
         .factories
         .keys()
-        .map(|name| (name.clone(), login.clone()))
+        .map(|name| (name.clone(), settings.bot_of(name, &login)))
         .collect();
     Ok(Millwright {
         db: db.unwrap_or(m.tickets),

@@ -29,8 +29,8 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
        industry secrets unset NAME... [--factory PROJECT]
        industry secrets list [--factory PROJECT]
        industry developer key NAME
-       industry github setup [--existing --app-id N --app-key-file P] [--owner O] [--name N]
-       industry github check
+       industry github setup [--existing --app-id N --app-key-file P] [--owner O] [--name N] [--factory F]
+       industry github check [--factory F]
        industry settings check --repo DIR
        industry version
        industry fleet unlock [--force] INDUSTRY | status INDUSTRY
@@ -62,9 +62,14 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   link to open, one code to paste back), or take one with
                   --existing; its key, client ID and secret go into
                   industry.env. Prints the [github] lines for industry.toml.
-                  On a host that has its app it only checks
+                  On a host that has its app it only checks. --factory
+                  makes or takes an app of that factory alone: its key goes
+                  into <factory>.env, and it prints the [github] lines for
+                  the factory's factory.toml
   github check    the app's login and permissions, one token made, and
-                  whether it reaches every repository the settings name
+                  whether it reaches every repository the settings name;
+                  then each factory with an app of its own, on its own
+                  repositories. --factory checks that factory's app alone
   developer key   a new gateway key for a [[developer]] of the settings,
                   printed once on stdout; the old one stops working
   settings check  load the settings as the loop would, and say what is wrong;
@@ -518,6 +523,7 @@ fn github(args: &[String]) -> Option<ExitCode> {
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
+            "--factory" => o.factory = Some(it.next()?.clone()),
             _ if sub != "setup" => return None,
             "--existing" => existing = true,
             "--app-id" => id = Some(it.next()?.parse::<u64>().ok()?),
@@ -572,16 +578,43 @@ fn github(args: &[String]) -> Option<ExitCode> {
         return code(78);
     }
     if sub == "check" {
-        return match github_setup::check(&r, &s, &dir, &a.settings_url, &secrets) {
-            Ok(report) => {
-                report.lines.iter().for_each(|l| say(l));
-                code(if report.ok() { 0 } else { 1 })
-            }
-            Err(e) => {
-                say(&e);
-                code(78)
-            }
+        let industry = match &o.factory {
+            Some(_) => None,
+            None => Some(github_setup::check(&r, &s, &dir, &a.settings_url, &secrets)),
         };
+        // Each factory with an app of its own, or the one --factory names.
+        let own: Vec<&String> = match &o.factory {
+            Some(name) => vec![name],
+            None => s
+                .factories
+                .iter()
+                .filter(|(_, f)| f.app.is_some())
+                .map(|(n, _)| n)
+                .collect(),
+        };
+        let mut reports = industry.into_iter().collect::<Vec<_>>();
+        for name in own {
+            reports.push(
+                creds::read(&r, &l, &creds::layer(Some(name)))
+                    .and_then(|t| github_setup::check_factory(&r, &s, &dir, name, &t)),
+            );
+        }
+        let mut status = 0;
+        for report in reports {
+            match report {
+                Ok(report) => {
+                    report.lines.iter().for_each(|l| say(l));
+                    if !report.ok() && status == 0 {
+                        status = 1;
+                    }
+                }
+                Err(e) => {
+                    say(&e);
+                    status = 78;
+                }
+            }
+        }
+        return code(status);
     }
     let done = github_setup::setup(
         &r,

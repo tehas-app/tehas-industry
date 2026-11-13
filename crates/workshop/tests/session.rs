@@ -744,8 +744,23 @@ fn the_factorys_login_is_the_apps_never_what_instance_env_names() {
     assert_eq!(login(pi_env(FACTORY, &reach)), None);
     // Serve adds the app's login for both, once GitHub has said it.
     let mut env = pi_env(FACTORY, &reach);
-    env.extend(workshop::session::app_logins("acme-industry[bot]"));
+    env.extend(workshop::session::app_logins(
+        "acme-industry[bot]",
+        "acme-industry[bot]",
+    ));
     assert_eq!(login(env.clone()).as_deref(), Some("acme-industry[bot]"));
+    assert!(env.contains(&(
+        "MW_MILLWRIGHT_LOGIN".to_owned(),
+        "acme-industry[bot]".to_owned()
+    )));
+    // A factory with an app of its own opens its pull requests as that app;
+    // the millwright is still industry's.
+    let mut env = pi_env(FACTORY, &reach);
+    env.extend(workshop::session::app_logins(
+        "acme-industry[bot]",
+        "acme-web-app[bot]",
+    ));
+    assert_eq!(login(env.clone()).as_deref(), Some("acme-web-app[bot]"));
     assert!(env.contains(&(
         "MW_MILLWRIGHT_LOGIN".to_owned(),
         "acme-industry[bot]".to_owned()

@@ -6111,3 +6111,70 @@ fn the_workshops_models_need_a_server_too() {
         "industry.toml: millwright model \"small-model\" is served by no server of pool main",
     );
 }
+
+// --- A factory's own app: `[github]` in factory.toml -------------------------
+
+#[test]
+fn a_factory_may_name_an_app_of_its_own() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    assert_eq!(repo.load().unwrap().factories["acme-web"].app, None);
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[github]\napp_id = 77\nslug = \"acme-web\"\n"),
+    );
+    let app = repo.load().unwrap().factories["acme-web"]
+        .app
+        .clone()
+        .unwrap();
+    assert_eq!((app.app_id, app.login().as_str()), (77, "acme-web[bot]"));
+}
+
+#[test]
+fn a_factorys_app_is_an_id_and_a_slug_and_not_industrys() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let github = |lines: &str| {
+        repo.write(
+            "factories/acme-web/factory.toml",
+            &format!("{FACTORY}\n[github]\n{lines}"),
+        );
+    };
+    github("app_id = 0\nslug = \"acme-web\"\n");
+    refused(&repo, "acme-web/factory.toml: github app_id 0 is not an ID");
+    github("app_id = 1\nslug = \"acme-web\"\n");
+    refused(&repo, "github app_id 1 is industry's own app");
+    github("app_id = 77\nslug = \"acme web\"\n");
+    refused(&repo, "github slug \"acme web\" is not an app's slug");
+    github("app_id = 77\n");
+    refused(&repo, "slug");
+    github("app_id = 77\nslug = \"acme-web\"\ninstallation = 3\n");
+    refused(&repo, "installation");
+}
+
+#[test]
+fn a_factorys_app_key_is_named_with_the_command_that_sets_it() {
+    let key = settings::factory_app_key("INDUSTRY_FACTORY_APP_KEY=abc\n", "acme-web");
+    assert_eq!(key, Ok("abc".to_owned()));
+    let e = settings::factory_app_key("INDUSTRY_GITHUB_APP_KEY=abc\n", "acme-web").unwrap_err();
+    assert!(
+        e.contains("sudo industry secrets set INDUSTRY_FACTORY_APP_KEY --factory acme-web"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_factory_posts_as_its_own_app_or_as_industrys() {
+    let repo = Repo::new();
+    repo.factory("acme-web").factory("acme-api");
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[github]\napp_id = 77\nslug = \"acme-web\"\n"),
+    );
+    let s = repo.load().unwrap();
+    assert_eq!(s.bot_of("acme-web", "acme-industry[bot]"), "acme-web[bot]");
+    assert_eq!(
+        s.bot_of("acme-api", "acme-industry[bot]"),
+        "acme-industry[bot]"
+    );
+}

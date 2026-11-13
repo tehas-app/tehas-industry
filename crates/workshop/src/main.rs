@@ -366,6 +366,9 @@ struct ReadyFactory {
     /// `ready` where it is read.
     project: String,
     tickets: settings::Tickets,
+    /// The login of the factory's own app, when it has one: its pull
+    /// requests and comments are that app's, not industry's.
+    own_login: Option<String>,
 }
 
 /// Everything serve needs, read and checked before anything starts.
@@ -657,6 +660,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             mcp_key,
             project,
             tickets: settings.tickets(name),
+            own_login: f.app.as_ref().map(settings::FactoryGithub::login),
         });
     }
     if !problems.is_empty() {
@@ -813,11 +817,19 @@ async fn serve(s: Serve) -> ExitCode {
             mcp_key,
             project,
             tickets,
+            own_login,
         } = ready;
         // The App's own touches do not keep a ticket from going stale, and
-        // the factory's bot is the same app.
-        spec.env.extend(session::app_logins(&login));
+        // the factory's bot is the same app unless it has one of its own,
+        // whose touches do not either.
+        spec.env.extend(session::app_logins(
+            &login,
+            own_login.as_deref().unwrap_or(&login),
+        ));
         c.markers.insert(login.clone());
+        if let Some(own) = own_login {
+            c.markers.insert(own);
+        }
         let started = Arc::new(Session::start(
             spec,
             Arc::clone(&store),

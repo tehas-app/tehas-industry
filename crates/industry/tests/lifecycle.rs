@@ -1004,6 +1004,7 @@ impl Dirs {
                     domain: None,
                     remanufacture: settings::Remanufacture::default(),
                     patrol_product: false,
+                    app: None,
                 },
             )]),
             gateway: None,
