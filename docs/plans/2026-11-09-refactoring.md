@@ -438,6 +438,10 @@ Order matters: build or port in industry first, then delete in tehas.
   read goes through `tehas disk --cycles` (`cycle-writes`); #1010 deleted
   the Docker read, since every supported tehas lists it. `factory disk`
   reads `tehas disk [--full] --json`, and `disk-probe.sh` is deleted (#828).
+  On a low disk the factory's own cycle stop acts (decision 10): industry's
+  pause step, which froze the cycle writing most, is deleted, and the guard
+  runs the factory's cleaner on the turn it reads a stop at the cap `disk`
+  in `tehas history`. Industry's hold stays: it guards the shared pool.
 - X-18 and X-19: the workshop keeps spend and achievements (decision 8).
   The dashboard's drawing of bridge `tokens` and its work orders view go in
   tehas first (tehas#1968, v0.30.0); bridge `tokens` and the landing page's
@@ -507,7 +511,7 @@ code (part 7), so each job has one owner and the other side calls it.
 | X-14 | Release ordering, newest release | tehas `src/update/release.rs`, `src/platform.rs`; industry `lifecycle.rs` `newest_release`, `newer`, `tick.rs` `off_tag`, and a hand-copied release key (create.rs:909) | tehas verifies and orders, industry decides when | Industry's `newer` and `newest_release` (read `versions.platform.latest`). The key comes through the pull step. tehas stops saying "run tehas update" when a host runs updates |
 | X-15 | Host messages on the dashboard | Two channels. Alerts file: industry writes `state/industry/alerts.json`, tehas health reads it, versions.js draws it. Bridge `notices`: tehas draws them, industry never sends any | One host-message verb in tehas (name to choose; `notice` is already the preview notice module). It works with the workshop down and reaches health and MCP, which the bridge cannot | The alerts file writer and reader, `industry-alerts.schema.json`, the versions.js banner, bridge `notices` and its drawing code, the `TEHAS_INDUSTRY_VERSION` switch. tehas v0.29.0 has `tehas host-message` (`host-message`, `host-message-health`); industry sends its alerts that way to a factory that lists both (#812), and no notices on the bridge. With `LOWEST` at v0.29.0 the alerts file writer is gone (#1036); `TEHAS_INDUSTRY_VERSION` stays, since tehas v0.29.0 health still reads it for `checks.industry` and the footers |
 | X-16 | Dashboard link to the ticket page | `tehas panel set` from industry and bridge `menu`, both live with the same id | decision 7 | The other one |
-| X-17 | Disk cleanup inside a factory | tehas `src/clean.rs`, the clean timer, the cycle's disk stop; industry `industry/src/disk.rs` prunes build cache and images by direct docker calls (1077-1140) | tehas cleans, industry decides when and guards the pool | Industry's prune and image rule: gone in #957, which runs `tehasbot clean`. The read of what each cycle writes uses `tehas disk --cycles` (tehas v0.28.0, `cycle-writes`); the Docker read went in #1010. `industry factory disk` and the millwright read `tehas disk [--full] --json` (feature `disk`) since #828; the probe is gone. Settle which of the two stops (tehas cycle stop, industry freeze) acts on low disk |
+| X-17 | Disk cleanup inside a factory | tehas `src/clean.rs`, the clean timer, the cycle's disk stop; industry `industry/src/disk.rs` prunes build cache and images by direct docker calls (1077-1140) | tehas cleans, industry decides when and guards the pool | Industry's prune and image rule: gone in #957, which runs `tehasbot clean`. The read of what each cycle writes uses `tehas disk --cycles` (tehas v0.28.0, `cycle-writes`); the Docker read went in #1010. `industry factory disk` and the millwright read `tehas disk [--full] --json` (feature `disk`) since #828; the probe is gone. Industry's freeze on low disk (the pause step): gone in #828, decision 10; the guard cleans a factory after it stops a cycle at the cap `disk`. Industry's hold of the pool stays |
 | X-18 | Token spend shown to people | Workshop usage page, and the same table drawn on the dashboard through bridge `tokens` (tehas #1797) | industry, workshop (decision 8) | tehas: the dashboard's drawing of bridge `tokens` and the `host-bridge-tokens` feature; industry: bridge `tokens`, after the factory stops reading it (gone in #829) |
 | X-19 | Work orders and achievements | tehas `host/fun/work-orders.js`, `analytics/src/orders.rs`; industry `workshop/src/achievements.rs`, `achievements_panel.rs` | industry, workshop (decision 8) | tehas: the work orders view and `analytics/src/orders.rs` |
 | X-20 | Hand copies | Status, bridge, panel, history and freeze samples; theme.css, fonts, favicon, part of chat.css; `STAGES` in `concierge/tests/reach.rs`; edge-router names; image name constants. The bridge sample copy is already stale | tehas | Every copy; the phase 1 pull step replaces them |
@@ -654,3 +658,13 @@ and reads (after X-1 to X-9) leave labels.tsv and are defined in industry.
    workshop, and the dashboard's copies go.
 9. Types in front-end code: JSDoc with `tsc --checkJs` (recommended, no
    strip stage), or TypeScript stripped by oxc.
+10. Low disk (X-17): which stop acts in the hosted case, the factory's
+   cycle stop or industry's freeze of the cycle that writes most. Decided
+   2026-11-13: the factory's own stop acts, and industry makes sure the
+   factory is cleaned up after it. #828 deletes the freeze (the pause step
+   and its `[disk] pause_*` keys, which still load and are said as no
+   longer used) and runs `tehasbot clean` on the guard turn that reads a
+   stop at the cap `disk`, not only when the prune step is on. Industry's
+   hold stays: it reads the Incus pool every factory and other tenant
+   shares and holds every factory at once, which no single factory's
+   lines can see.

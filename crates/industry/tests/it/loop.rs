@@ -2191,11 +2191,7 @@ fn guard_wrote(d: &std::path::Path, at: i64, percent: u64, hold: disk::State) {
             total,
             free: total * (100 - percent) / 100,
         }),
-        steps: disk::Steps {
-            prune: hold,
-            hold,
-            pause: disk::State::Off,
-        },
+        steps: disk::Steps { prune: hold, hold },
         factories: Vec::new(),
         writer: None,
         unread: Vec::new(),
@@ -2203,6 +2199,9 @@ fn guard_wrote(d: &std::path::Path, at: i64, percent: u64, hold: disk::State) {
         acted: None,
         frozen: Vec::new(),
         freezes: Vec::new(),
+        cursors: Default::default(),
+        stops: Vec::new(),
+        owed: Vec::new(),
         lines: Vec::new(),
     };
     std::fs::create_dir_all(d.join("disk")).unwrap();
@@ -2356,7 +2355,7 @@ async fn no_finding_holds_nothing() {
     assert_eq!(
         keys,
         [
-            "at", "freezes", "frozen", "fs", "holding", "host", "pause", "stale", "why"
+            "at", "freezes", "frozen", "fs", "holding", "host", "stale", "why"
         ],
         "{snap}"
     );
@@ -2428,10 +2427,10 @@ async fn a_drained_factory_raises_paused_and_undraining_clears_it() {
     );
 }
 
-/// What the disk guard froze reaches `industry status` through the loop's
-/// hold, with what its last turn froze.
+/// What an earlier disk guard froze reaches `industry status` through the
+/// loop's hold, with what the guard's last turn did.
 #[tokio::test]
-async fn industry_status_says_what_the_disk_guard_froze() {
+async fn industry_status_says_what_an_earlier_disk_guard_froze() {
     let d = dir();
     let state = d.join("loop");
     std::fs::create_dir_all(&state).unwrap();
@@ -2460,7 +2459,9 @@ async fn industry_status_says_what_the_disk_guard_froze() {
     let snap = industry::status::snapshot(&s, &m, T);
     let text = industry::status::render(&snap, T, None);
     assert!(
-        text.contains("disk: acme-web: #12 (tehas-work-12) is frozen by the disk guard since"),
+        text.contains(
+            "disk: acme-web: #12 (tehas-work-12) is frozen by an earlier disk guard since"
+        ),
         "{text}"
     );
     assert!(

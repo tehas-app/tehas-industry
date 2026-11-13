@@ -287,8 +287,12 @@
 //! its undo line and the floor has the same margin of free bytes again (the
 //! undo line's points of the disk). Without the margin a cycle writing near a
 //! line would switch the step on and off every minute. Every key is optional;
-//! these are the defaults. The lines rise from prune to pause and the floors
-//! fall, and an undo line at or above its fire line is refused.
+//! these are the defaults. The lines rise from prune to hold and the floors
+//! fall, and an undo line at or above its fire line is refused. The pause
+//! step and its keys `pause_above`, `pause_undo` and `pause_free_bytes` are
+//! gone (#828): on a low disk the factory's own cycle stop acts, and the
+//! guard cleans the factory after it. The keys still load, are ignored, and
+//! each is said in a note.
 //!
 //! ```toml
 //! [disk]
@@ -299,9 +303,6 @@
 //! hold_above = 85
 //! hold_undo = 80
 //! hold_free_bytes = 17179869184  # 16 GiB
-//! pause_above = 92
-//! pause_undo = 87
-//! pause_free_bytes = 8589934592  # 8 GiB
 //! ```
 //!
 //! The warehouse is optional too: `url` is where the archive job posts each
@@ -694,8 +695,6 @@ pub struct Disk {
     pub prune: DiskLine,
     /// Start no new cycle.
     pub hold: DiskLine,
-    /// Pause the cycle that writes most.
-    pub pause: DiskLine,
 }
 
 /// One step's lines: percent of the file system in use, and free bytes.
@@ -724,11 +723,6 @@ impl Default for Disk {
                 above: 85,
                 undo: 80,
                 free_bytes: 16 * GIB,
-            },
-            pause: DiskLine {
-                above: 92,
-                undo: 87,
-                free_bytes: 8 * GIB,
             },
         }
     }
@@ -2383,9 +2377,31 @@ struct DiskFile {
     hold_above: Option<u8>,
     hold_undo: Option<u8>,
     hold_free_bytes: Option<u64>,
+    // The pause step's keys, gone in #828: read only to say they are no
+    // longer used, so a host that still sets them loads.
     pause_above: Option<u8>,
     pause_undo: Option<u8>,
     pause_free_bytes: Option<u64>,
+}
+
+impl DiskFile {
+    /// A note for each key of the gone pause step this `[disk]` still sets.
+    fn gone(&self) -> Vec<String> {
+        [
+            ("pause_above", self.pause_above.is_some()),
+            ("pause_undo", self.pause_undo.is_some()),
+            ("pause_free_bytes", self.pause_free_bytes.is_some()),
+        ]
+        .into_iter()
+        .filter(|(_, set)| *set)
+        .map(|(key, _)| {
+            format!(
+                "industry.toml: disk {key} is no longer used: the pause step is gone, and on a \
+                 low disk the factory's own cycle stop acts; take it out in a pull request"
+            )
+        })
+        .collect()
+    }
 }
 
 /// `[patrol]` as written: `targets` and `toolchain`, which [`patrol`]
@@ -3874,7 +3890,9 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
     }
     let mcp = file.mcp.and_then(|m| mcp(m, &factories, &mut problems));
     let archive = file.archive.and_then(|a| archive(a, &mut problems));
-    let disk = disk(file.disk.unwrap_or_default(), &mut problems);
+    let disk_file = file.disk.unwrap_or_default();
+    notes.extend(disk_file.gone());
+    let disk = disk(disk_file, &mut problems);
     let warehouse = file
         .warehouse
         .and_then(|w| warehouse(w, archive.is_some(), &mut problems));
@@ -5300,7 +5318,6 @@ fn disk(d: DiskFile, problems: &mut Vec<String>) -> Disk {
         pool: d.pool.unwrap_or(def.pool),
         prune: line(d.prune_above, d.prune_undo, d.prune_free_bytes, def.prune),
         hold: line(d.hold_above, d.hold_undo, d.hold_free_bytes, def.hold),
-        pause: line(d.pause_above, d.pause_undo, d.pause_free_bytes, def.pause),
     };
     // The pool's name reaches `incus storage get` as an argument.
     if !is_name(&out.pool) {
@@ -5309,11 +5326,7 @@ fn disk(d: DiskFile, problems: &mut Vec<String>) -> Disk {
             out.pool
         ));
     }
-    let steps = [
-        ("prune", out.prune),
-        ("hold", out.hold),
-        ("pause", out.pause),
-    ];
+    let steps = [("prune", out.prune), ("hold", out.hold)];
     for (step, l) in steps {
         // 100 is a line no disk is above, so the step would never fire.
         if !(1..=99).contains(&l.above) {

@@ -5063,7 +5063,6 @@ fn every_disk_line_has_its_default() {
     let lines = [
         (disk.prune, 75, 70, 32 * gib),
         (disk.hold, 85, 80, 16 * gib),
-        (disk.pause, 92, 87, 8 * gib),
     ];
     for (line, above, undo, free) in lines {
         assert_eq!(
@@ -5101,13 +5100,47 @@ fn a_disk_line_is_moved_alone() {
         }
     );
     assert_eq!(disk.prune, settings::Disk::default().prune);
-    assert_eq!(disk.pause, settings::Disk::default().pause);
+}
+
+/// The gone pause step's keys still load, change nothing, and each is said
+/// in a note (#828).
+#[test]
+fn the_pause_keys_load_and_are_said_as_no_longer_used() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "industry.toml",
+        &format!(
+            "{INDUSTRY}\n[disk]\npause_above = 92\npause_undo = 87\npause_free_bytes = 8589934592\n"
+        ),
+    );
+    let s = repo.load().unwrap();
+    assert_eq!(s.disk, settings::Disk::default());
+    for key in ["pause_above", "pause_undo", "pause_free_bytes"] {
+        assert!(
+            s.notes
+                .iter()
+                .any(|n| n.contains(&format!("disk {key} is no longer used"))),
+            "{key}: {:#?}",
+            s.notes
+        );
+    }
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    assert!(
+        !repo
+            .load()
+            .unwrap()
+            .notes
+            .iter()
+            .any(|n| n.contains("pause")),
+    );
 }
 
 /// An undo line at or above its fire line is refused, naming the step.
 #[test]
 fn an_undo_line_at_or_above_its_fire_line_is_refused() {
-    for (step, undo) in [("prune", 75), ("hold", 90), ("pause", 92)] {
+    for (step, undo) in [("prune", 75), ("hold", 90)] {
         let repo = Repo::new();
         repo.factory("acme-web");
         repo.write(
@@ -5131,18 +5164,14 @@ fn disk_lines_out_of_order_are_refused() {
             "disk prune_above 86 is not below hold_above 85",
         ),
         (
-            "pause_above = 85\npause_undo = 80",
-            "disk hold_above 85 is not below pause_above 85",
-        ),
-        (
             "hold_above = 100",
             "disk hold_above 100 is not a percent between 1 and 99",
         ),
         (
-            "pause_free_bytes = 17179869184",
-            "disk hold_free_bytes 17179869184 is not above pause_free_bytes 17179869184",
+            "hold_free_bytes = 34359738368",
+            "disk prune_free_bytes 34359738368 is not above hold_free_bytes 34359738368",
         ),
-        ("pause_free_bytes = 0", "disk pause_free_bytes is 0"),
+        ("hold_free_bytes = 0", "disk hold_free_bytes is 0"),
         (
             "pool = \"a b\"",
             "disk pool \"a b\" is not a storage pool name",
