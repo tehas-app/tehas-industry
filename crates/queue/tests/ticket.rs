@@ -508,11 +508,11 @@ fn a_label_s_source_is_the_app_the_factory_or_a_person() {
     use queue::ticket::{Source, source_of};
     let app = "acme-workshop[bot]";
     assert_eq!(
-        source_of("tehas:next", Some("acme-workshop"), app),
+        source_of("tehas:ready", Some("acme-workshop"), app),
         Source::App
     );
     assert_eq!(
-        source_of("tehas:next", Some("acme-workshop[bot]"), app),
+        source_of("tehas:ready", Some("acme-workshop[bot]"), app),
         Source::App
     );
     assert_eq!(

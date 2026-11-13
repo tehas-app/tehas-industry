@@ -11,12 +11,11 @@
        ]},
        "closedByPullRequestsReferences": {"nodes": []}},
       {"__typename": "Issue", "number": 5, "title": "Fix the footer", "state": "OPEN", "body": "",
-       "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:next"}]},
+       "labels": {"nodes": [{"name": "tehas:ready"}]},
        "subIssues": {"nodes": []},
        "comments": {"nodes": []},
        "timelineItems": {"nodes": [
-         {"__typename": "LabeledEvent", "createdAt": "2026-11-05T09:00:00Z", "actor": {"login": "acme-owner"}, "label": {"name": "tehas:ready"}},
-         {"__typename": "LabeledEvent", "createdAt": "2026-11-05T09:30:00Z", "actor": {"login": "acme-workshop"}, "label": {"name": "tehas:next"}}
+         {"__typename": "LabeledEvent", "createdAt": "2026-11-05T09:00:00Z", "actor": {"login": "acme-owner"}, "label": {"name": "tehas:ready"}}
        ]},
        "closedByPullRequestsReferences": {"nodes": []}},
       {"__typename": "Issue", "number": 7, "title": "Search page", "state": "OPEN", "body": "",
@@ -32,12 +31,11 @@
        ]},
        "closedByPullRequestsReferences": {"nodes": []}},
       {"__typename": "Issue", "number": 8, "title": "Rename a setting", "state": "OPEN", "body": "",
-       "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:next"}]},
+       "labels": {"nodes": [{"name": "tehas:ready"}]},
        "subIssues": {"nodes": []},
        "comments": {"nodes": []},
        "timelineItems": {"nodes": [
-         {"__typename": "LabeledEvent", "createdAt": "2026-11-05T08:00:00Z", "actor": {"login": "acme-owner"}, "label": {"name": "tehas:ready"}},
-         {"__typename": "LabeledEvent", "createdAt": "2026-11-05T12:00:00Z", "actor": {"login": "acme-owner"}, "label": {"name": "tehas:next"}}
+         {"__typename": "LabeledEvent", "createdAt": "2026-11-05T08:00:00Z", "actor": {"login": "acme-owner"}, "label": {"name": "tehas:ready"}}
        ]},
        "closedByPullRequestsReferences": {"nodes": []}}
     ]}}}}

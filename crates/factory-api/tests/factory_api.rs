@@ -498,7 +498,14 @@ fn room_limit_is_read_and_not_the_factorys_own_room() {
 #[test]
 fn the_limit_and_drain_features() {
     let api = Api::parse(&changed(API_JSON, |v| {
-        v["features"] = json!(["status", "millwright-grant", "all-hands", "limit", "drain"])
+        v["features"] = json!([
+            "status",
+            "millwright-grant",
+            "all-hands",
+            "limit",
+            "drain",
+            "start-order"
+        ])
     }))
     .unwrap();
     api.check_manageable().unwrap();
@@ -630,7 +637,7 @@ fn api_2_panels_is_refused() {
 #[test]
 fn the_panels_feature() {
     let api = Api::parse(&changed(API_JSON, |v| {
-        v["features"] = json!(["status", "limit", "panels"])
+        v["features"] = json!(["status", "limit", "panels", "start-order"])
     }))
     .unwrap();
     assert!(api.has("panels"));

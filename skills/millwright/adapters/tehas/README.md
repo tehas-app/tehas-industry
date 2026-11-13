@@ -72,17 +72,15 @@ issues already ready, so ready them in order and overlap the next one.
 
 The workshop's queue holds by the same reading on every sync: an issue whose
 paths meet a running or planned issue's, or one it ranked first, is left out
-of the start order. That is industry's overlap hold. A factory whose `tehas
-api --json` lists `start-order` (tehas v0.29.0 on) gets the order by `tehas
-order set --issues <list> --only --reason "industry queue"`, sent again on
+of the start order. That is industry's overlap hold. The factory gets the
+order by `tehas order set --issues <list> --only --reason "industry queue"`
+(`start-order` in `tehas api --json`, tehas v0.29.0 on), sent again on
 every sync, and with `--only` a ready issue left out waits (`wait #N: not in
 the start order (--only)`), so the hold holds. The order has no expiry: the
 factory keeps it on disk until the workshop replaces it, through a restart
 of either side. When nothing ranks, the order is empty and no ready issue
-starts. `tehas order --json` shows what it holds. An older
-factory gets `tehas:next` on what starts next instead, which orders and does
-not gate: there a held issue can still start, so keep that factory's
-`TEHAS_OVERLAP_HOLD` on.
+starts. `tehas order --json` shows what it holds. Industry manages no tehas
+older than v0.29.0, and has no other way to hand a factory its order.
 
 Every verb runs `industry-millwright factory`, which holds the adapter;
 `scripts/factory` loads the settings and hands over. An industry release
@@ -200,9 +198,8 @@ guidance, below), within ten minutes of the label and not edited after:
 that comment reaches the cycle, as `retry-context.md`, where the instance
 gives cycles images or files (`TEHAS_WORK_IMAGES=1` or `TEHAS_WORK_FILES=1`);
 elsewhere it reaches none. `tehas:millwright-escalated` says a person
-decides. The order of the queue is `scripts/queue`'s, never a hand-set
-`tehas:next` or a `tehas order set` of your own: the workshop replaces the
-order on its next sync.
+decides. The order of the queue is `scripts/queue`'s, never a `tehas order
+set` of your own: the workshop replaces the order on its next sync.
 
 `MW_FEED=1` says the factory's `instance.env` sets `TEHAS_MILLWRIGHT_FEED=1`
 (tehas v0.18.0 on, Rust dispatcher only). Then the millwright's `tehas:ready`
@@ -366,13 +363,11 @@ apply (`tehas:plan` or `tehas:ready`).
   and a chain of edits then skipped the body but kept the relabel.
 - `tehas:ready` from an allowed labeller starts a fresh cycle whatever other
   labels the issue carries.
-- On a factory with `start-order`, the dispatcher starts the ranked ready
-  issues in the start order, then refreshes, then other ready issues lowest
-  number first; with `--only`, which the workshop always sends, ready issues
-  outside the order wait. The order never starts an issue on its own: it
-  still needs `tehas:ready` from an allowed account. An older factory takes
-  `tehas:urgent`, then refreshes, then `tehas:next`, then the lowest issue
-  number.
+- The dispatcher starts the ranked ready issues in the start order, then
+  refreshes, then other ready issues lowest number first; with `--only`,
+  which the workshop always sends, ready issues outside the order wait. The
+  order never starts an issue on its own: it still needs `tehas:ready` from
+  an allowed account.
 - **Blocking:** the `by=` marker is read only from a **comment** by an allowed
   account. In the body it is ignored and the issue waits for good. The
   blocker numbers are issues; the issue starts when they close.
@@ -393,10 +388,7 @@ apply (`tehas:plan` or `tehas:ready`).
   parked issues on the fix's pull request itself, and they start the poll
   after it merges (#727, #740).
 - The workshop's ranking puts an epic's chain in order, and the next part
-  joins the start order once its blockers close. On an older factory without
-  `start-order` the dispatcher takes the lowest number first, so a chain waits
-  behind every older queued issue at each step unless its head (`factory
-  chain <epic>`) carries `tehas:next` (#676), which the workshop's queue sets.
+  joins the start order once its blockers close.
 - A cycle's pull request opens as a draft and is marked ready only when its
   review ends cleanly. When the review's fix step fails (`lens-fix-*`,
   `step-failed:lens-fix`), it stays a draft, though CI and the adversarial
@@ -479,7 +471,7 @@ state,mergedAt` says that.
 
 A stopped cycle whose change is done, with its failure outside it, is the
 factory's to finish: the millwright never moves the work out of the
-factory's files. Every tehas industry supports (v0.25.1 on) opens the pull
+factory's files. Every tehas industry supports (v0.29.0 on) opens the pull
 request itself: an ask on the issue has the poll run
 `tehas-cycle finish`, which pushes the kept workspace's commits to
 `finish/issue-<n>` and opens a draft (tehas `host/docs/api.md`, "The finish

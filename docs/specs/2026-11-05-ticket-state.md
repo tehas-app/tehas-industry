@@ -52,8 +52,7 @@ factory builds it, asks with `tehas:question` or parks with
 reads every label into its state database, works out one state per ticket
 and keeps it. Foreman's pages show that state and are where a person changes
 it. Industry writes the labels that follow from a change, and sends the queue
-order to the factory with `tehas order set` (`tehas:next` on a factory without
-`start-order`).
+order to the factory with `tehas order set`.
 
 ## Configuration
 
@@ -124,8 +123,7 @@ sign-out on either site ends both sessions.
   only in foreman's memory for the session and never written to the store,
   a log or the repository (AGENTS.md rule 5). A restart signs everyone out.
 - What the queue sends on its own (the start order, through industry's gate)
-  is sent as industry, and a `tehas:next` on an older factory is written as
-  the App, as before.
+  is sent as industry.
 
 ## What lives where
 
@@ -135,7 +133,7 @@ sign-out on either site ends both sessions.
 | What a person decided and why | a comment on the ticket | linked to the comment |
 | Holds | a comment, and no `tehas:ready` | the hold and its reason |
 | The ticket state | follows from the labels | one row per ticket |
-| Queue order and pins | no; the factory holds the start order (`tehas order`), or `tehas:next` before tehas v0.29.0 | yes, as today |
+| Queue order and pins | no; the factory holds the start order (`tehas order`) | yes, as today |
 | History of states | no | yes |
 | The ticket chat (#398), one per person | what someone pressed "Add to logbook" on, decisions and actions, as comments | each person's conversation, seen only by them |
 | Tokens per ticket | no | read from the gateway, as today |
@@ -158,7 +156,7 @@ The inputs are:
    `tehas:planning`, `tehas:refreshing`, `tehas:awaiting-merge`,
    `tehas:shipped`, `tehas:question`, `needs-human-attention`) moves the state
    and is never written back by industry. A label a person writes
-   (`tehas:ready`, `tehas:blocked`, `tehas:urgent`, `tehas:plan`,
+   (`tehas:ready`, `tehas:blocked`, `tehas:plan`,
    `tehas:refine`, `tehas:lean`) is an action by that person: industry takes
    it, records who and when, and does not undo it.
 2. **An action on foreman's pages** by a signed-in person: move, pin, hold,
@@ -213,15 +211,11 @@ A button answers a `tehas:question` or a plan question, and offers a retry
 (`tehas:ready` again) on a parked ticket. Anything else is a written reply,
 posted as a comment.
 
-### `tehas:next` set by hand
+### Ranking by hand
 
-On a factory with `start-order` a `tehas:next` counts for nothing: the factory
-no longer reads it, and the queue does not read it either. A person ranks from
-the workshop's queue or the ticket page, which feed the same ranking. On an
-older factory `queue::labels` removes a `tehas:next` the rule did not pick,
-whoever set it, and under managed state one a person adds is read as a pin to
-the top of the priority order, which the queue leaves alone until a person
-takes it off.
+A person ranks from the workshop's queue or the ticket page, which feed the
+same ranking. Since tehas v0.29.0 there is no `tehas:next` label: the factory
+does not read one, and industry neither writes nor reads it (#1029).
 
 ## The ticket page
 

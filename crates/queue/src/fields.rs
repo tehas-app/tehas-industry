@@ -3,8 +3,8 @@
 //! issue type and "blocked by" links.
 //!
 //! No Priority field: the order reaches the factory by one signal, `tehas
-//! order set` (`tehas:next` on a factory without it; spec
-//! `docs/specs/2026-10-29-millwright-chat.md`, "How the factory follows it").
+//! order set` (spec `docs/specs/2026-10-29-millwright-chat.md`, "How the
+//! factory follows it").
 //! A second one would let the factory order the queue again (#822, #1001).
 //!
 //! Not the assignee: GitHub takes no App's bot account as one (its

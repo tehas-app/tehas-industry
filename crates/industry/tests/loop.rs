@@ -2669,7 +2669,7 @@ async fn a_cycle_that_ends_before_the_read_of_its_turn_is_not_lost() {
 
 #[tokio::test]
 async fn a_factory_takes_host_messages_only_when_it_lists_both_features() {
-    let mut features: Vec<&str> = vec!["status", "limit", "host-message"];
+    let mut features: Vec<&str> = vec!["status", "limit", "start-order", "host-message"];
     let fake = Fake::default().with("a", machine());
     fake.set("a", |m| m.api = api_with(&features));
     let s = settings(1, &[("a", Priority::Normal)]);
@@ -2691,8 +2691,10 @@ async fn a_factory_takes_host_messages_only_when_it_lists_both_features() {
     tick(&fake, &s, None, &mut m, T + 2 * API_EVERY).await;
     assert!(m.host_messages.contains("a"));
 
-    // A factory moved back to an older tehas is written the file again.
-    fake.set("a", |m| m.api = api_with(&["status", "limit"]));
+    // A factory that no longer lists them is written the file again.
+    fake.set("a", |m| {
+        m.api = api_with(&["status", "limit", "start-order"])
+    });
     tick(&fake, &s, None, &mut m, T + 3 * API_EVERY).await;
     assert!(m.host_messages.is_empty());
 }

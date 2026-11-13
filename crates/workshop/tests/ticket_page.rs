@@ -319,12 +319,8 @@ async fn server_full(
             (LABELS.to_owned(), sink),
         ],
     );
-    app.synced(MANAGED, view(), Vec::new(), Vec::new())
-        .await
-        .unwrap();
-    app.synced(LABELS, view(), Vec::new(), Vec::new())
-        .await
-        .unwrap();
+    app.synced(MANAGED, view(), Vec::new()).await.unwrap();
+    app.synced(LABELS, view(), Vec::new()).await.unwrap();
     let auth = Arc::new(
         Auth::new(
             Oauth {

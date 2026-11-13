@@ -3,8 +3,7 @@
 # grant mode this is the only way to change it: on each sync industry-workshop
 # sends its queue rule's ranking to the factory with
 # `tehas order set --issues <list> --only`, so a ready issue it leaves out
-# waits. A factory without start-order in `tehas api` gets tehas:next on what
-# starts next instead.
+# waits.
 #
 # Usage: MW_FACTORY=<name> queue               read the queue
 #        MW_FACTORY=<name> queue '<move json>'  make one move, then read it
