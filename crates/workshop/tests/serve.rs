@@ -176,11 +176,12 @@ impl Setup {
         );
         // Each request the gate is asked is logged, one line a request, so a
         // test can see which reads the workshop made. `factory api` answers
-        // as a factory without `start-order`, so the queue keeps tehas:next.
+        // as a factory with `start-order`, and `factory order` holds the
+        // issues it was sent.
         write_exe(
             &bin.join("ssh"),
             &format!(
-                "#!/bin/sh\necho \"$*\" >>'{log}/gate'\ncase \"$*\" in\n*' factory api '*) echo '{{\"api\":1,\"repo\":\"acme/acme-web\",\"features\":[\"status\",\"limit\"]}}' ;;\n*) echo '{{\"pools\":[]}}' ;;\nesac\n",
+                "#!/bin/sh\necho \"$*\" >>'{log}/gate'\ncase \"$*\" in\n*' factory api '*) echo '{{\"api\":1,\"repo\":\"acme/acme-web\",\"features\":[\"status\",\"limit\",\"start-order\"]}}' ;;\n*' factory order '*) i=$(printf '%s' \"$*\" | sed -n 's/.*--issues \\([0-9,]*\\).*/\\1/p'); echo \"{{\\\"api\\\":1,\\\"state\\\":\\\"ok\\\",\\\"issues\\\":[$i],\\\"only\\\":true,\\\"reason\\\":\\\"industry queue\\\"}}\" ;;\n*) echo '{{\"pools\":[]}}' ;;\nesac\n",
                 log = self.d.path().join("log").display(),
             ),
         );
@@ -504,7 +505,8 @@ async fn serves_a_factory_end_to_end() {
     );
     assert!(headers.get("set-cookie").is_none(), "{headers:?}");
 
-    // The queue is read from GitHub, and the rule marks #9.
+    // The queue is read from GitHub, and the rule's ranking goes to the
+    // factory as its start order.
     let mut q = Value::Null;
     for _ in 0..200 {
         q = serde_json::from_str(&s.ask("GET", "/api/acme-web/queue", None).await.1).unwrap();
@@ -515,7 +517,11 @@ async fn serves_a_factory_end_to_end() {
     }
     assert_eq!(q["view"]["loose"]["9"]["title"], "Fix <b>map</b>", "{q}");
     assert_eq!(q["next"], json!([9]));
-    assert!(gh.writes().contains(&("add".to_owned(), 9)));
+    assert!(
+        gate_asked(&s).contains("factory order acme-web --issues 9 --only"),
+        "{}",
+        gate_asked(&s)
+    );
 
     // A message reaches pi and its reply comes back as a line.
     let (status, _) = s

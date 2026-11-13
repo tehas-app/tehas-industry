@@ -271,12 +271,12 @@ fn the_panel_leaves_out_what_changed_nothing() {
 #[test]
 fn a_short_why_is_one_line_as_written() {
     assert_eq!(
-        activity::line("queued with tehas:next"),
-        ("queued with tehas:next".to_owned(), false)
+        activity::line("queued with tehas:ready"),
+        ("queued with tehas:ready".to_owned(), false)
     );
     assert_eq!(
-        activity::line("  queued   with\ttehas:next "),
-        ("queued with tehas:next".to_owned(), true)
+        activity::line("  queued   with\ttehas:ready "),
+        ("queued with tehas:ready".to_owned(), true)
     );
 }
 

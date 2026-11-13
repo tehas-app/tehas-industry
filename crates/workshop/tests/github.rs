@@ -8,7 +8,6 @@ use queue::{Order, Pin, State, Unnamed};
 use serde_json::{Value, json};
 use workshop::achievements;
 use workshop::github::{self, Gh};
-use workshop::line::Kind;
 
 use testing::fake_github;
 use testing::fake_mcp;
@@ -806,9 +805,9 @@ fn marker_without_the_label_holds_nothing() {
 
 /// Issue #823: industry decides whether a ticket is held, and hands the
 /// factory only work that may start. Every way the one reading of a marker
-/// holds a ticket keeps it from `tehas:next`, pinned or not, in an epic or
-/// loose, with every lane free; a ticket already marked is unmarked; and the
-/// one ticket nothing holds is the one handed over.
+/// holds a ticket keeps it out of what starts, pinned or not, in an epic or
+/// loose, with every lane free; and the one ticket nothing holds is the one
+/// handed over.
 #[test]
 fn a_held_ticket_is_never_handed_to_the_factory() {
     let owner =
@@ -821,7 +820,7 @@ fn a_held_ticket_is_never_handed_to_the_factory() {
             "closedByPullRequestsReferences": {"nodes": []},
         })
     };
-    let held = ["tehas:ready", "tehas:blocked", "tehas:next"];
+    let held = ["tehas:ready", "tehas:blocked"];
     let all = vec![
         // The blocker every hold names, open and not ready.
         ticket(1, &[], "", vec![]),
@@ -868,7 +867,7 @@ fn a_held_ticket_is_never_handed_to_the_factory() {
         ),
         // Held only by a "blocked by" link, with no tehas:blocked at all.
         linked(
-            ticket(18, &["tehas:ready", "tehas:next"], "", vec![]),
+            ticket(18, &["tehas:ready"], "", vec![]),
             vec![link(1, "OPEN", REPO)],
         ),
     ];
@@ -886,10 +885,6 @@ fn a_held_ticket_is_never_handed_to_the_factory() {
     };
     let want = queue::pick(&order, &v, 20, 0);
     assert_eq!(want, vec![20]);
-    let marked = set(&[11, 13, 14, 15, 16, 17, 18, 31]);
-    let changes = queue::labels(&want, &marked);
-    assert_eq!(changes.add, vec![20]);
-    assert_eq!(changes.remove, vec![11, 13, 14, 15, 16, 17, 18, 31]);
 }
 
 // --- blocked-by links, as the dispatcher's links_ok holds on them ---
@@ -928,7 +923,6 @@ fn a_hand_set_link_holds_the_ticket() {
     };
     let want = queue::pick(&order, &v, 5, 0);
     assert_eq!(want, vec![5], "#9 was handed to the factory");
-    assert_eq!(queue::labels(&want, &set(&[9])).remove, vec![9]);
 }
 
 #[test]
@@ -1450,47 +1444,15 @@ async fn a_repo_that_is_not_owner_name_is_refused() {
     for bad in ["acme", "acme/web/x", "acme/../x", "acme/we b", "/x"] {
         assert!(g.issues(bad).await.is_err(), "{bad}");
         assert!(g.closed_issues(bad, 1_793_277_005).await.is_err(), "{bad}");
-        assert!(g.add_next(bad, 1).await.is_err(), "{bad}");
+        assert!(g.add_label(bad, 1, "epic").await.is_err(), "{bad}");
     }
     assert!(fake.requests().is_empty(), "{:?}", fake.requests());
-}
-
-#[tokio::test]
-async fn next_labels_are_open_issues_only() {
-    let fake = fake_github::start(fake_github::Script {
-        next: vec![5, 6],
-        ..Default::default()
-    });
-    assert_eq!(gh(&fake).next_labels(REPO).await.unwrap(), set(&[5, 6]));
-}
-
-#[tokio::test]
-async fn labels_are_added_and_removed() {
-    let fake = fake_github::start(fake_github::Script::default());
-    let g = gh(&fake);
-    g.add_next(REPO, 2).await.unwrap();
-    g.remove_next(REPO, 5).await.unwrap();
-    assert_eq!(
-        fake.writes(),
-        vec![("add".to_owned(), 2), ("remove".to_owned(), 5)]
-    );
-}
-
-#[tokio::test]
-async fn removing_a_label_that_is_gone_is_done() {
-    // The fake answers 404 for an issue it does not know, as GitHub does
-    // for a label the issue no longer has.
-    let fake = fake_github::start(fake_github::Script::default());
-    let g = gh(&fake);
-    let path_404 = g.remove_next("acme/other", 5).await;
-    assert!(path_404.is_ok(), "{path_404:?}");
 }
 
 // --- sync ---
 
 /// The fake's answers for the ticket state: label events with who and when,
-/// a hold comment, and a `tehas:next` set by the App on #5 and by a person on
-/// #8.
+/// and a hold comment.
 fn ticket_pages() -> Vec<Value> {
     serde_json::from_str(include_str!("fixtures/ticket-pages.json")).unwrap()
 }
@@ -1574,56 +1536,18 @@ async fn the_issues_query_asks_for_label_events_and_comment_times() {
     );
 }
 
-async fn ticket_sync(managed: Option<&str>) -> (github::SyncReport, Vec<(String, u64)>) {
-    let gh_fake = fake_github::start(fake_github::Script {
-        pages: ticket_pages(),
-        next: vec![5, 8],
-        ..Default::default()
-    });
-    let mcp_fake =
-        fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status_running_one()));
-    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
-    let report = github::sync(
-        &gh(&gh_fake),
-        &mcp,
-        REPO,
-        &order_two_first(),
-        &github::Rules {
-            lanes: 2,
-            reserved: &none(),
-            markers: &markers(),
-            managed,
-            signal: github::Signal::Label,
-        },
-    )
-    .await
-    .unwrap();
-    (report, gh_fake.writes())
+async fn ticket_sync(managed: Option<&str>) -> github::SyncReport {
+    let orders = FakeOrders::default();
+    let (report, writes) = order_sync(ticket_pages(), status_running_one(), &orders, managed).await;
+    assert!(writes.is_empty(), "{writes:?}");
+    report.unwrap()
 }
 
 #[tokio::test]
-async fn a_hand_set_next_is_a_pin_and_is_not_removed() {
-    let (report, writes) = ticket_sync(Some("acme-workshop[bot]")).await;
-    // #8's tehas:next was set by a person: it goes to the top and stays. #5's
-    // was the App's, so the queue takes it off as before.
-    assert_eq!(writes, vec![("remove".to_owned(), 5)]);
-    assert_eq!(report.next, vec![8]);
+async fn managed_tickets_are_read_on_each_sync() {
+    let report = ticket_sync(Some("acme-workshop[bot]")).await;
     assert_eq!(report.tickets.len(), 4);
-}
-
-#[tokio::test]
-async fn under_labels_a_hand_set_next_comes_off_as_before() {
-    let (report, writes) = ticket_sync(None).await;
-    assert_eq!(
-        writes,
-        vec![
-            ("add".to_owned(), 2),
-            ("remove".to_owned(), 5),
-            ("remove".to_owned(), 8)
-        ]
-    );
-    assert_eq!(report.next, vec![2]);
-    assert!(report.tickets.is_empty());
+    assert!(ticket_sync(None).await.tickets.is_empty());
 }
 
 fn order_two_first() -> Order {
@@ -1635,10 +1559,10 @@ fn order_two_first() -> Order {
 }
 
 #[tokio::test]
-async fn unreadable_status_changes_no_labels() {
+async fn unreadable_status_sends_no_order() {
+    let orders = FakeOrders::default();
     let gh_fake = fake_github::start(fake_github::Script {
         pages: pages(),
-        next: vec![5],
         ..Default::default()
     });
     let mcp_fake = fake_mcp::start(fake_mcp::Script {
@@ -1656,19 +1580,20 @@ async fn unreadable_status_changes_no_labels() {
             reserved: &none(),
             markers: &markers(),
             managed: None,
-            signal: github::Signal::Label,
+            orders: &orders,
         },
     )
     .await;
     assert!(got.is_err(), "{got:?}");
+    assert!(orders.asked().is_empty(), "{:?}", orders.asked());
     assert!(gh_fake.writes().is_empty(), "{:?}", gh_fake.writes());
 }
 
 #[tokio::test]
-async fn status_of_another_repo_changes_no_labels() {
+async fn status_of_another_repo_sends_no_order() {
+    let orders = FakeOrders::default();
     let gh_fake = fake_github::start(fake_github::Script {
         pages: pages(),
-        next: vec![5],
         ..Default::default()
     });
     let mut status = status_running_one();
@@ -1685,53 +1610,19 @@ async fn status_of_another_repo_changes_no_labels() {
             reserved: &none(),
             markers: &markers(),
             managed: None,
-            signal: github::Signal::Label,
+            orders: &orders,
         },
     )
     .await
     .unwrap_err();
     assert!(err.contains("acme/elsewhere"), "{err}");
+    assert!(orders.asked().is_empty(), "{:?}", orders.asked());
     assert!(gh_fake.writes().is_empty());
 }
 
 #[tokio::test]
-async fn sync_marks_what_pick_chose() {
-    let gh_fake = fake_github::start(fake_github::Script {
-        pages: pages(),
-        next: vec![5],
-        ..Default::default()
-    });
-    let mcp_fake =
-        fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status_running_one()));
-    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
-    let report = github::sync(
-        &gh(&gh_fake),
-        &mcp,
-        REPO,
-        &order_two_first(),
-        &github::Rules {
-            lanes: 2,
-            reserved: &none(),
-            markers: &markers(),
-            managed: None,
-            signal: github::Signal::Label,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        gh_fake.writes(),
-        vec![("add".to_owned(), 2), ("remove".to_owned(), 5)]
-    );
-    assert_eq!(report.added, vec![2]);
-    assert_eq!(report.removed, vec![5]);
-    // What carries tehas:next now, for the page's "next up" line.
-    assert_eq!(report.next, vec![2]);
-    assert_eq!(report.view.loose.len(), 3);
-}
-
-#[tokio::test]
-async fn sync_reads_the_links_and_marks_no_linked_issue() {
+async fn sync_reads_the_links_and_starts_no_linked_issue() {
+    let orders = FakeOrders::default();
     // #2 goes first by the order, but a person linked it as blocked by the
     // open #5: tehas holds it, so the sync marks nothing it would refuse.
     let mut pages = pages();
@@ -1747,7 +1638,6 @@ async fn sync_reads_the_links_and_marks_no_linked_issue() {
     }
     let gh_fake = fake_github::start(fake_github::Script {
         pages,
-        next: vec![5],
         ..Default::default()
     });
     let mcp_fake =
@@ -1763,7 +1653,7 @@ async fn sync_reads_the_links_and_marks_no_linked_issue() {
             reserved: &none(),
             markers: &markers(),
             managed: None,
-            signal: github::Signal::Label,
+            orders: &orders,
         },
     )
     .await
@@ -1777,210 +1667,7 @@ async fn sync_reads_the_links_and_marks_no_linked_issue() {
     );
     assert_eq!(report.view.state(2), Some(&State::Waits(vec![5])));
     assert!(!report.next.contains(&2), "{:?}", report.next);
-    assert!(!report.added.contains(&2), "{:?}", report.added);
-}
-
-#[tokio::test]
-async fn sync_notes_removed_label() {
-    let gh_fake = fake_github::start(fake_github::Script {
-        pages: pages(),
-        next: vec![5],
-        ..Default::default()
-    });
-    let mcp_fake =
-        fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status_running_one()));
-    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
-    let report = github::sync(
-        &gh(&gh_fake),
-        &mcp,
-        REPO,
-        &order_two_first(),
-        &github::Rules {
-            lanes: 2,
-            reserved: &none(),
-            markers: &markers(),
-            managed: None,
-            signal: github::Signal::Label,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(report.notes.len(), 1, "{:?}", report.notes);
-    assert_eq!(report.notes[0].kind, Kind::Note);
-    assert_eq!(
-        report.notes[0].text,
-        "I took tehas:next off #5: the queue puts #2 first"
-    );
-}
-
-#[tokio::test]
-async fn sync_with_nothing_to_start_says_so() {
-    let gh_fake = fake_github::start(fake_github::Script {
-        pages: pages(),
-        next: vec![5],
-        ..Default::default()
-    });
-    let mcp_fake =
-        fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status_running_one()));
-    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
-    // One lane and it is taken: nothing is marked, #5 loses its label.
-    let report = github::sync(
-        &gh(&gh_fake),
-        &mcp,
-        REPO,
-        &order_two_first(),
-        &github::Rules {
-            lanes: 1,
-            reserved: &none(),
-            markers: &markers(),
-            managed: None,
-            signal: github::Signal::Label,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(gh_fake.writes(), vec![("remove".to_owned(), 5)]);
-    assert_eq!(
-        report.notes[0].text,
-        "I took tehas:next off #5: no slot is free for it now"
-    );
-}
-
-#[tokio::test]
-async fn sync_takes_next_off_running_and_reserved_without_a_note() {
-    // tehas leaves tehas:next on an issue it starts, so the issue the queue
-    // just started still carries it. Taking it off is no news to anyone.
-    let gh_fake = fake_github::start(fake_github::Script {
-        pages: pages(),
-        next: vec![2, 6, 8],
-        ..Default::default()
-    });
-    let mcp_fake =
-        fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status_running_one()));
-    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
-    let report = github::sync(
-        &gh(&gh_fake),
-        &mcp,
-        REPO,
-        &order_two_first(),
-        &github::Rules {
-            lanes: 2,
-            reserved: &none(),
-            markers: &markers(),
-            managed: None,
-            signal: github::Signal::Label,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        gh_fake.writes(),
-        vec![("remove".to_owned(), 6), ("remove".to_owned(), 8)]
-    );
-    assert_eq!(report.removed, vec![6, 8]);
-    assert!(report.notes.is_empty(), "{:?}", report.notes);
-}
-
-#[tokio::test]
-async fn sync_with_a_free_slot_says_why_the_issue_cannot_start() {
-    let gh_fake = fake_github::start(fake_github::Script {
-        pages: pages(),
-        next: vec![3],
-        ..Default::default()
-    });
-    let mcp_fake =
-        fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status_running_one()));
-    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
-    // Two lanes free, but #2 and #5 are reserved: nothing can start.
-    let report = github::sync(
-        &gh(&gh_fake),
-        &mcp,
-        REPO,
-        &order_two_first(),
-        &github::Rules {
-            lanes: 3,
-            reserved: &set(&[2, 5]),
-            markers: &markers(),
-            managed: None,
-            signal: github::Signal::Label,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(gh_fake.writes(), vec![("remove".to_owned(), 3)]);
-    assert_eq!(
-        report
-            .notes
-            .iter()
-            .map(|l| l.text.as_str())
-            .collect::<Vec<_>>(),
-        vec!["I took tehas:next off #3: it waits on #2"]
-    );
-}
-
-#[tokio::test]
-async fn sync_says_an_epic_does_not_start_itself() {
-    let gh_fake = fake_github::start(fake_github::Script {
-        pages: pages(),
-        next: vec![2, 4],
-        ..Default::default()
-    });
-    let mcp_fake =
-        fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status_running_one()));
-    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
-    let report = github::sync(
-        &gh(&gh_fake),
-        &mcp,
-        REPO,
-        &order_two_first(),
-        &github::Rules {
-            lanes: 2,
-            reserved: &none(),
-            markers: &markers(),
-            managed: None,
-            signal: github::Signal::Label,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(gh_fake.writes(), vec![("remove".to_owned(), 4)]);
-    assert_eq!(
-        report
-            .notes
-            .iter()
-            .map(|l| l.text.as_str())
-            .collect::<Vec<_>>(),
-        vec!["I took tehas:next off #4: it is an epic, and only its parts start"]
-    );
-}
-
-#[tokio::test]
-async fn sync_already_in_step_writes_nothing() {
-    let gh_fake = fake_github::start(fake_github::Script {
-        pages: pages(),
-        next: vec![2],
-        ..Default::default()
-    });
-    let mcp_fake =
-        fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status_running_one()));
-    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
-    let report = github::sync(
-        &gh(&gh_fake),
-        &mcp,
-        REPO,
-        &order_two_first(),
-        &github::Rules {
-            lanes: 2,
-            reserved: &none(),
-            markers: &markers(),
-            managed: None,
-            signal: github::Signal::Label,
-        },
-    )
-    .await
-    .unwrap();
-    assert!(gh_fake.writes().is_empty());
-    assert!(report.notes.is_empty());
+    assert!(!report.ranked.contains(&2), "{:?}", report.ranked);
 }
 
 // --- gh's config ---
@@ -2252,9 +1939,9 @@ async fn the_tag_is_made_as_the_app_and_kept_when_it_is_there() {
 /// `sync` over the usual issues with `status` as the factory's answer, and
 /// the writes it made to GitHub.
 async fn sync_with(status: Value) -> (Result<github::SyncReport, String>, Vec<(String, u64)>) {
+    let orders = FakeOrders::default();
     let gh_fake = fake_github::start(fake_github::Script {
         pages: pages(),
-        next: vec![5],
         ..Default::default()
     });
     let mcp_fake = fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status));
@@ -2269,7 +1956,7 @@ async fn sync_with(status: Value) -> (Result<github::SyncReport, String>, Vec<(S
             reserved: &none(),
             markers: &markers(),
             managed: None,
-            signal: github::Signal::Label,
+            orders: &orders,
         },
     )
     .await;
@@ -2277,7 +1964,7 @@ async fn sync_with(status: Value) -> (Result<github::SyncReport, String>, Vec<(S
 }
 
 #[tokio::test]
-async fn a_malformed_building_count_changes_no_labels() {
+async fn a_malformed_building_count_fails_the_sync() {
     // Read as 0, a damaged count would free every lane.
     for bad in [json!(2.5), json!(-1), json!("x")] {
         let mut status = status_running_one();
@@ -2322,15 +2009,15 @@ fn pages_with_bodies(bodies: &[(u64, &str)]) -> Vec<Value> {
 
 #[tokio::test]
 async fn sync_holds_an_issue_whose_paths_meet_running_work() {
-    // #6 runs and changes `lib/`; #5 carries tehas:next and says, in the
-    // factory's list form, that it changes a file under it.
+    let orders = FakeOrders::default();
+    // #6 runs and changes `lib/`; #5 says, in the factory's list form, that
+    // it changes a file under it.
     let gh_fake = fake_github::start(fake_github::Script {
         pages: pages_with_bodies(&[
             (6, "Rework `lib/`."),
             (5, "Fix it. [paths: `lib/a.sh`, docs/x.md (new)]"),
             (2, "Change `src/main.rs`."),
         ]),
-        next: vec![5],
         ..Default::default()
     });
     let mcp_fake =
@@ -2351,23 +2038,21 @@ async fn sync_holds_an_issue_whose_paths_meet_running_work() {
             reserved: &none(),
             markers: &markers(),
             managed: None,
-            signal: github::Signal::Label,
+            orders: &orders,
         },
     )
     .await
     .unwrap();
     // Pinned first, #5 is held all the same, and its lane goes to #2.
-    assert_eq!(
-        gh_fake.writes(),
-        vec![("add".to_owned(), 2), ("remove".to_owned(), 5)]
-    );
+    assert!(gh_fake.writes().is_empty(), "{:?}", gh_fake.writes());
     assert_eq!(report.next, vec![2]);
+    assert!(!report.ranked.contains(&5), "{:?}", report.ranked);
     let held = &report.held[&5];
     assert_eq!((held.with, held.busy), (6, true));
     assert_eq!(held.shared, vec!["lib/a.sh".to_owned()]);
     assert_eq!(
-        report.notes[0].text,
-        "I took tehas:next off #5: it changes lib/a.sh too, and #6 is in progress"
+        github::overlap_says(held),
+        "it changes lib/a.sh too, and #6 is in progress"
     );
 }
 
@@ -2463,6 +2148,7 @@ async fn login_is_the_slug_and_bot_and_debug_shows_no_key() {
 /// could not be read is not labelled.
 #[tokio::test]
 async fn sync_labels_a_marked_epic_and_starts_its_parts() {
+    let orders = FakeOrders::default();
     let issue = |n: u64, title: &str, labels: &[&str], body: &str, timeline: Value| {
         let labels: Vec<Value> = labels.iter().map(|l| json!({"name": l})).collect();
         let mut i = json!({
@@ -2514,19 +2200,12 @@ async fn sync_labels_a_marked_epic_and_starts_its_parts() {
             reserved: &none(),
             markers: &markers(),
             managed: None,
-            signal: github::Signal::Label,
+            orders: &orders,
         },
     )
     .await
     .unwrap();
-    assert_eq!(
-        gh_fake.writes(),
-        vec![
-            ("epic".to_owned(), 40),
-            ("add".to_owned(), 41),
-            ("add".to_owned(), 42),
-        ]
-    );
+    assert_eq!(gh_fake.writes(), vec![("epic".to_owned(), 40)]);
     assert_eq!(report.labelled, vec![40]);
     assert!(report.unlabelled.is_empty(), "{:?}", report.unlabelled);
     assert_eq!(report.next, vec![41, 42]);
@@ -2633,7 +2312,6 @@ async fn order_sync(
 ) -> (Result<github::SyncReport, String>, Vec<(String, u64)>) {
     let gh_fake = fake_github::start(fake_github::Script {
         pages,
-        next: vec![5, 8],
         ..Default::default()
     });
     let mcp_fake = fake_mcp::start(fake_mcp::Script::default().tool("factory_status", status));
@@ -2648,7 +2326,7 @@ async fn order_sync(
             reserved: &none(),
             markers: &markers(),
             managed,
-            signal: github::Signal::Order(orders),
+            orders,
         },
     )
     .await;
@@ -2661,14 +2339,11 @@ async fn a_start_order_factory_gets_the_whole_ranking_and_no_label() {
     let (report, writes) = order_sync(pages(), status_running_one(), &orders, None).await;
     let report = report.unwrap();
     // The whole ranking goes, with --only, in one call: #5 too, though one
-    // lane is free and under labels only #2 got tehas:next. #5 and #8 still
-    // carry an old tehas:next, which is neither taken off nor counted.
+    // lane is free.
     assert_eq!(orders.asked(), vec!["set 2,5 --only".to_owned()]);
     assert_eq!(report.ranked, vec![2, 5]);
     assert!(writes.is_empty(), "{writes:?}");
-    assert!(report.added.is_empty() && report.removed.is_empty());
-    assert!(report.notes.is_empty(), "{:?}", report.notes);
-    let shown = report.order.unwrap();
+    let shown = report.order;
     assert_eq!(shown.order.issues, vec![2, 5]);
     assert_eq!(shown.order.only, Some(true));
     assert_eq!(report.next, vec![2]);
@@ -2695,23 +2370,6 @@ async fn a_held_issue_is_left_out_of_the_order() {
         asked[0].ends_with(" --only") && !asked[0].contains('5'),
         "{asked:?}"
     );
-}
-
-#[tokio::test]
-async fn a_persons_next_is_no_pin_on_a_start_order_factory() {
-    let orders = FakeOrders::default();
-    let (report, writes) = order_sync(
-        ticket_pages(),
-        status_running_one(),
-        &orders,
-        Some("acme-workshop[bot]"),
-    )
-    .await;
-    let report = report.unwrap();
-    // Under labels #8's hand-set tehas:next went to the top (see
-    // a_hand_set_next_is_a_pin_and_is_not_removed); here it counts for nothing.
-    assert_eq!(report.ranked.first(), Some(&2), "{:?}", report.ranked);
-    assert!(writes.is_empty(), "{writes:?}");
 }
 
 #[tokio::test]
@@ -2742,7 +2400,7 @@ async fn with_nothing_ranked_the_order_is_empty_and_never_cleared() {
         reserved: &none(),
         markers: &markers(),
         managed: None,
-        signal: github::Signal::Order(&orders),
+        orders: &orders,
     };
     let report = github::sync(&gh(&gh_fake), &mcp, REPO, &order, &rules)
         .await
@@ -2750,7 +2408,7 @@ async fn with_nothing_ranked_the_order_is_empty_and_never_cleared() {
     assert!(report.ranked.is_empty(), "{:?}", report.ranked);
     let asked = orders.asked();
     assert_eq!(asked, vec!["set  --only".to_owned()]);
-    let shown = report.order.unwrap();
+    let shown = report.order;
     assert!(shown.order.issues.is_empty());
     assert_eq!(shown.order.only, Some(true));
 }
@@ -2780,20 +2438,6 @@ async fn an_order_the_factory_refuses_fails_the_sync() {
 }
 
 #[tokio::test]
-async fn an_older_factory_still_gets_tehas_next() {
-    // Signal::Label is what the workshop picks for a factory whose `tehas
-    // api` lacks start-order: the labels are written as before.
-    let (report, writes) = sync_with(status_running_one()).await;
-    assert_eq!(
-        writes,
-        vec![("add".to_owned(), 2), ("remove".to_owned(), 5)]
-    );
-    let report = report.unwrap();
-    assert_eq!(report.order, None);
-    assert_eq!(report.next, vec![2]);
-}
-
-#[tokio::test]
 async fn the_signal_follows_the_factorys_features() {
     use std::sync::Arc;
     use workshop::watch::Ordering;
@@ -2811,7 +2455,7 @@ async fn the_signal_follows_the_factorys_features() {
 
 #[tokio::test]
 async fn a_linked_block_keeps_an_issue_out_of_the_start_order() {
-    // As sync_reads_the_links_and_marks_no_linked_issue, on a factory with
+    // As sync_reads_the_links_and_starts_no_linked_issue, on a factory with
     // start-order: #2 is blocked by the open #5, so the ranking sent with
     // --only leaves it out and the factory does not start it.
     let mut pages = pages();

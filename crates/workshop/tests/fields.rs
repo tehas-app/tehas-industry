@@ -292,7 +292,7 @@ async fn keep_writes_the_changes_as_the_app() {
     );
 }
 
-/// `tehas:next` is the one signal of order the factory gets (#822): an
+/// The start order is the one signal of order the factory gets (#822): an
 /// organisation with a Priority field gets no write to it.
 #[tokio::test]
 async fn keep_writes_no_priority_even_where_the_field_exists() {

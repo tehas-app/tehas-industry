@@ -190,7 +190,7 @@ phone width.
 GitHub has few tools for ordering work. The queue is industry's own order of
 a factory's work, which the administrator drags and millwright changes on
 request. It only sorts: nothing is created, closed, approved or labelled
-here, except `tehas:next` on a factory older than the start order (below).
+here.
 
 Three regions:
 
@@ -256,12 +256,11 @@ lane count in, the ranking out. No network, clock or files inside it (as
 AGENTS rule 4 asks of industry's priority decision). An issue needs its
 `tehas:ready` still; the order never starts what a person has not approved.
 
-A factory whose `tehas api --json` lacks the feature `start-order` (before
-tehas v0.29.0) gets the old signal instead: `tehas:next` on the first issues
-of the ranking, as many as there are free lanes, and off every other open
-issue. Its dispatcher takes `tehas:urgent`, then refreshes, then
-`tehas:next`, then the lowest number. That path goes once the lowest tehas
-industry manages has `start-order`.
+Every factory industry manages has `start-order`: the lowest tehas it
+manages is v0.29.0. A factory whose `tehas api --json` lacks the feature is
+not managed, and the workshop's queue for it waits and says why. Before
+#1029 such a factory got the `tehas:next` label on the first issues of the
+ranking instead; that path is gone.
 
 **Overlap hold** (#824). Industry holds overlapping work before it hands
 it over. An issue that could start is left out of the ranking while one of
@@ -274,19 +273,14 @@ holds overlapping work. An issue's paths
 are its body's `[paths: ...]` list items, or its backticked paths when it
 has no list (`queue::paths`, the reading `industry-millwright overlap`
 uses too). A body that names no paths is never held. With `--only` a held
-issue waits on the factory. On a factory without `start-order`, `tehas:next`
-orders and does not gate: a ready issue without it still starts once no
-issue carrying it can, the chat says which issue and paths took the label
-off, and the factory's own hold (`TEHAS_OVERLAP_HOLD`) stays on there.
+issue waits on the factory.
 
 **One signal** (#822, #1001). The start order sent with `tehas order set`
 is the only thing industry gives the factory to order by. Industry writes no
 ordering label, and sets no Priority field and no other field that ranks
 work. The order a factory starts work in is the order the rule above chose.
-tehas v0.29.0 drops its own ordering by `tehas:urgent`, `tehas:next`, a
-Priority field and its low gate. On an older factory `tehas:next` is the one
-signal, as above. A `tehas:next` a person sets is not read on a factory with
-the start order.
+tehas v0.29.0 dropped its own ordering by the `tehas:urgent` and
+`tehas:next` labels, a Priority field and its low gate.
 
 **Epics** (#825). Epics are industry's. An epic is an open issue with
 sub-issues or the label `epic`. It is never in the start order: only its parts

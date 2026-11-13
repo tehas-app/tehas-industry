@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use queue::ticket::{Hold, Source, Ticket};
-use workshop::tickets::{LabelEvent, Read, history, next_by_hand};
+use workshop::tickets::{LabelEvent, Read, history};
 
 const APP: &str = "acme-workshop[bot]";
 
@@ -75,10 +75,10 @@ fn each_event_has_the_state_before_and_after_it() {
 fn events_before_seen_are_not_rows_again() {
     let read = Read::new(
         2,
-        labels(&["tehas:ready", "tehas:urgent"]),
+        labels(&["tehas:ready", "tehas:lean"]),
         vec![
             event(10, "tehas:ready", true, "acme-owner"),
-            event(20, "tehas:urgent", true, "acme-owner"),
+            event(20, "tehas:lean", true, "acme-owner"),
         ],
         Vec::new(),
         false,
@@ -86,7 +86,7 @@ fn events_before_seen_are_not_rows_again() {
     );
     let rows = history(&read, Some(&Ticket::Queued), Some(20), APP, 30);
     assert_eq!(rows.len(), 1, "{rows:?}");
-    assert_eq!(rows[0].what, "acme-owner made this urgent");
+    assert_eq!(rows[0].what, "acme-owner chose the lean driver");
 }
 
 #[test]
@@ -145,18 +145,4 @@ fn a_hold_reads_from_its_comment_on() {
     assert_eq!(rows[1].what, "acme-owner held this");
     assert_eq!(rows[1].after, "Held: waits for the design review");
     assert_eq!(rows[1].source, Source::Person("acme-owner".into()));
-}
-
-#[test]
-fn a_next_by_hand_is_a_person_s_newest_add() {
-    let by_app = vec![event(10, "tehas:next", true, "acme-workshop")];
-    assert!(!next_by_hand(&by_app, APP));
-    let by_person = vec![
-        event(10, "tehas:next", true, "acme-workshop"),
-        event(11, "tehas:next", false, "acme-workshop"),
-        event(12, "tehas:next", true, "acme-owner"),
-    ];
-    assert!(next_by_hand(&by_person, APP));
-    // No event read: the queue's, as before tickets were managed.
-    assert!(!next_by_hand(&[], APP));
 }

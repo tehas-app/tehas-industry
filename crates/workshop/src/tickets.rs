@@ -1,14 +1,13 @@
 //! A managed factory's ticket state as the workshop keeps it (spec
 //! `docs/specs/2026-11-05-ticket-state.md`, "How state changes", "The
-//! history" and "Storage"): what a sync read of each ticket, the history
-//! rows that follow from it, and the `tehas:next` a person set by hand.
+//! history" and "Storage"): what a sync read of each ticket, and the history
+//! rows that follow from it.
 //!
 //! Everything here is pure but [`record`], which writes what the pure parts
 //! give to the store. The labels stay GitHub's: nothing here writes one.
 
 use std::collections::BTreeSet;
 
-use queue::ticket::label::NEXT;
 use queue::ticket::{self, Hold, Source, Ticket};
 
 use crate::store::{HistoryRow, Store};
@@ -196,25 +195,6 @@ pub fn closed(was: &Ticket, at: i64) -> HistoryRow {
         source: Source::Factory,
         what: "this was closed".to_owned(),
     }
-}
-
-/// Whether the `tehas:next` an issue carries was set by a person: its newest
-/// event adding it is by someone other than the workshop's App. A label whose
-/// event is older than the timeline GitHub gives is taken as the queue's, as
-/// all of them were before tickets were managed. Read only for a factory
-/// without `start-order`: on one with it, a person's `tehas:next` counts for
-/// nothing, and a person ranks from the queue or the ticket page.
-pub fn next_by_hand(events: &[LabelEvent], app: &str) -> bool {
-    events
-        .iter()
-        .filter(|e| e.added && e.label == NEXT)
-        .max_by_key(|e| e.at)
-        .is_some_and(|e| {
-            matches!(
-                ticket::source_of(NEXT, e.actor.as_deref(), app),
-                Source::Person(_)
-            )
-        })
 }
 
 /// Keeps what a sync of `factory` read: each open ticket's state, hold and
