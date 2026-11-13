@@ -1,18 +1,16 @@
 //! The alerts (tehas-industry#470): recorded statuses drive the decision
-//! turn by turn, each alert's start and its end; the host messages a factory
-//! of tehas v0.29.0 is sent, and the file an older one is written; and the
-//! script that writes it, run here against a directory.
+//! turn by turn, each alert's start and its end; and the host messages a
+//! factory is sent.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::Mutex;
 
 use factory_api::Status;
-use industry::alerts::{self, Alert, Change, Kind, Links, Watch, Writer};
-use industry::backend::{ALERTS_WRITE, Backend, Incus, Output};
+use industry::alerts::{self, Alert, Change, Kind, Links, Watch};
+use industry::backend::{Backend, Output};
 use industry::tick::Memory;
 use serde_json::{Value, json};
-use testing::TestDir;
 
 /// 2026-11-05T08:00:00Z.
 const T0: i64 = 1_793_865_600;
@@ -377,249 +375,63 @@ fn a_watch_survives_a_restart() {
     assert!(old.alerts.is_empty());
 }
 
-#[test]
-fn the_file_holds_the_alerts_or_an_empty_list() {
-    let empty: Value = serde_json::from_slice(&alerts::file(&[], T0)).unwrap();
-    assert_eq!(empty, json!({"time": "2026-11-05T08:00:00Z", "alerts": []}));
-    let one = Alert {
-        kind: Kind::HeldByOne,
-        since: T0 - HOUR,
-        text: "#9 holds".to_owned(),
-        link: "https://github.com/acme/web/issues/9".to_owned(),
-    };
-    let v: Value = serde_json::from_slice(&alerts::file(&[one], T0)).unwrap();
-    assert_eq!(
-        v,
-        json!({"time": "2026-11-05T08:00:00Z", "alerts": [{
-            "kind": "held-by-one",
-            "since": "2026-11-05T07:00:00Z",
-            "text": "#9 holds",
-            "link": "https://github.com/acme/web/issues/9"
-        }]})
-    );
-}
-
-#[derive(Default)]
-struct FakeWriter {
-    written: Mutex<Vec<(String, Vec<u8>)>>,
-    fails: Mutex<bool>,
-}
-
-impl Writer for FakeWriter {
-    async fn write_alerts(&self, factory: &str, bytes: Vec<u8>) -> io::Result<Output> {
-        if *self.fails.lock().unwrap() {
-            return Ok(Output {
-                status: Some(1),
-                stdout: Vec::new(),
-                stderr: "mkdir: Permission denied".to_owned(),
-            });
-        }
-        self.written
-            .lock()
-            .unwrap()
-            .push((factory.to_owned(), bytes));
-        Ok(Output {
-            status: Some(0),
-            ..Output::default()
-        })
-    }
-}
-
-/// An older factory runs no tehas command for its alerts.
-impl Backend for FakeWriter {
-    async fn run(&self, _: &str, args: &[String]) -> io::Result<Output> {
-        panic!("a factory without host messages is run {args:?}");
-    }
-}
-
-#[tokio::test]
-async fn every_answering_factory_is_written_and_a_failure_said_once() {
-    let mut memory = Memory {
-        answered: ["quiet".to_owned(), "web".to_owned()].into(),
-        ..Memory::default()
-    };
-    let mut r = Run::new(defaults());
-    r.turn(&drained(), T0);
-    r.turn(&drained(), T0 + 2 * HOUR);
-    memory
-        .saved
-        .alerts
-        .insert("web".to_owned(), r.watch.clone());
-
-    let w = FakeWriter::default();
-    assert!(
-        alerts::write_all(&w, &mut memory, &BTreeMap::new(), T0)
-            .await
-            .is_empty()
-    );
-    let written = w.written.lock().unwrap().clone();
-    assert_eq!(written.len(), 2);
-    let quiet: Value = serde_json::from_slice(&written[0].1).unwrap();
-    assert_eq!(written[0].0, "quiet");
-    assert_eq!(quiet["alerts"], json!([]), "nothing is an empty list");
-    let web: Value = serde_json::from_slice(&written[1].1).unwrap();
-    assert_eq!(web["alerts"][0]["kind"], "paused");
-
-    *w.fails.lock().unwrap() = true;
-    let log = alerts::write_all(&w, &mut memory, &BTreeMap::new(), T0).await;
-    assert_eq!(log.len(), 2);
-    assert!(log[0].contains("state/industry/alerts.json not written: exit 1: mkdir"));
-    assert!(
-        alerts::write_all(&w, &mut memory, &BTreeMap::new(), T0)
-            .await
-            .is_empty(),
-        "said once"
-    );
-    *w.fails.lock().unwrap() = false;
-    let log = alerts::write_all(&w, &mut memory, &BTreeMap::new(), T0).await;
-    assert_eq!(
-        log,
-        [
-            "quiet: state/industry/alerts.json written again",
-            "web: state/industry/alerts.json written again"
-        ]
-    );
-}
-
-#[test]
-fn the_write_runs_as_the_factory_user_with_the_fixed_script() {
-    let args = Incus {
-        user: "tehas".to_owned(),
-    }
-    .alerts_args("web");
-    assert_eq!(
-        args,
-        [
-            "exec",
-            "web",
-            "--cwd",
-            "/home/tehas",
-            "--",
-            "runuser",
-            "-u",
-            "tehas",
-            "--",
-            "sh",
-            "-c",
-            ALERTS_WRITE,
-            "alerts-write",
-            "/home/tehas"
-        ]
-    );
-}
-
-fn dir() -> TestDir {
-    TestDir::new("industry-alerts")
-}
-
-/// The script, run here as it runs on the machine: the home as its one
-/// argument and the file on its standard input.
-fn write_here(home: &std::path::Path, bytes: &[u8]) -> std::process::Output {
-    use std::io::Write as _;
-    let mut child = std::process::Command::new("sh")
-        .args(["-c", ALERTS_WRITE, "alerts-write"])
-        .arg(home)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(bytes).unwrap();
-    child.wait_with_output().unwrap()
-}
-
-#[test]
-fn the_script_writes_beside_and_renames_into_place() {
-    use std::os::unix::fs::PermissionsExt;
-    let home = dir();
-    let empty = alerts::file(&[], T0);
-    let out = write_here(home.path(), &empty);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let dir = home.path().join("tehas/state/industry");
-    let path = dir.join("alerts.json");
-    assert_eq!(std::fs::read(&path).unwrap(), empty);
-    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o644, "readable by the factory's user and its pages");
-    // Written again over the first, with nothing left beside it.
-    let later = alerts::file(&[], T0 + 30);
-    assert!(write_here(home.path(), &later).status.success());
-    assert_eq!(std::fs::read(&path).unwrap(), later);
-    let names: Vec<String> = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(names, ["alerts.json"]);
-}
-
-#[test]
-fn a_write_that_fails_leaves_the_last_file_whole() {
-    use std::os::unix::fs::PermissionsExt;
-    let home = dir();
-    let first = alerts::file(&[], T0);
-    assert!(write_here(home.path(), &first).status.success());
-    let dir = home.path().join("tehas/state/industry");
-    // A directory that takes no new file: the temporary cannot be made,
-    // and the file that was there stays as it was.
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let out = write_here(home.path(), &alerts::file(&[], T0 + 30));
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-    if out.status.success() {
-        // Root writes anyway; nothing to show then.
-        return;
-    }
-    assert_eq!(std::fs::read(dir.join("alerts.json")).unwrap(), first);
-}
-
-// --- Host messages, for a factory that lists `host-message-health` ---------
+// --- Host messages ----------------------------------------------------------
 
 /// One kept message: id, level, text, link and when it was set.
 type Shown = (String, String, String, Option<String>, i64);
 
-/// A factory's `tehas host-message`, as host/docs/api.md says it behaves:
+/// Factories' `tehas host-message`, as host/docs/api.md says it behaves:
 /// `set` replaces an id in its place and stamps it, `clear` of a missing id
-/// is fine, a 21st is refused. Every call is kept.
+/// is fine, a 21st is refused. Each factory keeps its own messages, and
+/// every call is kept with the factory it went to.
 #[derive(Default)]
 struct FakeFactory {
-    messages: Mutex<Vec<Shown>>,
-    calls: Mutex<Vec<Vec<String>>>,
+    messages: Mutex<BTreeMap<String, Vec<Shown>>>,
+    calls: Mutex<Vec<(String, Vec<String>)>>,
     clock: Mutex<i64>,
-    list_fails: Mutex<bool>,
+    list_fails: Mutex<BTreeSet<String>>,
 }
 
 impl FakeFactory {
-    fn ids(&self) -> Vec<String> {
+    fn add(&self, factory: &str, m: Shown) {
         self.messages
             .lock()
             .unwrap()
-            .iter()
-            .map(|m| m.0.clone())
-            .collect()
+            .entry(factory.to_owned())
+            .or_default()
+            .push(m);
     }
 
-    fn writes(&self) -> Vec<Vec<String>> {
+    fn shown(&self, factory: &str) -> Vec<Shown> {
+        self.messages
+            .lock()
+            .unwrap()
+            .get(factory)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn ids(&self, factory: &str) -> Vec<String> {
+        self.shown(factory).into_iter().map(|m| m.0).collect()
+    }
+
+    fn writes(&self, factory: &str) -> Vec<Vec<String>> {
         self.calls
             .lock()
             .unwrap()
             .iter()
-            .filter(|c| c[1] != "list")
-            .cloned()
+            .filter(|(f, c)| f == factory && c[1] != "list")
+            .map(|(_, c)| c.clone())
             .collect()
     }
 }
 
-impl Writer for FakeFactory {
-    async fn write_alerts(&self, factory: &str, _: Vec<u8>) -> io::Result<Output> {
-        panic!("{factory} speaks host messages and is written no file");
-    }
-}
-
 impl Backend for FakeFactory {
-    async fn run(&self, _: &str, args: &[String]) -> io::Result<Output> {
-        self.calls.lock().unwrap().push(args.to_vec());
+    async fn run(&self, factory: &str, args: &[String]) -> io::Result<Output> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((factory.to_owned(), args.to_vec()));
         assert_eq!(args[0], "host-message");
         let done = |stdout: String| {
             Ok(Output {
@@ -628,10 +440,11 @@ impl Backend for FakeFactory {
                 stderr: String::new(),
             })
         };
-        let mut messages = self.messages.lock().unwrap();
+        let mut all = self.messages.lock().unwrap();
+        let messages = all.entry(factory.to_owned()).or_default();
         match args[1].as_str() {
             "list" => {
-                if *self.list_fails.lock().unwrap() {
+                if self.list_fails.lock().unwrap().contains(factory) {
                     return Ok(Output {
                         status: Some(1),
                         stdout: Vec::new(),
@@ -705,7 +518,6 @@ fn held(issue: u64) -> Alert {
 fn speaking(name: &str, alerts: Vec<Alert>) -> Memory {
     let mut memory = Memory {
         answered: [name.to_owned()].into(),
-        host_messages: [name.to_owned()].into(),
         ..Memory::default()
     };
     memory.saved.alerts.insert(
@@ -770,47 +582,44 @@ fn a_long_or_odd_alert_is_made_one_tehas_takes() {
 async fn alerts_become_host_messages_set_once_and_cleared_when_they_end() {
     let f = FakeFactory::default();
     // An operator's message, which industry leaves alone.
-    f.messages.lock().unwrap().push((
-        "disk-low".to_owned(),
-        "warn".to_owned(),
-        "Disk 91% full".to_owned(),
-        None,
-        T0 - HOUR,
-    ));
+    f.add(
+        "web",
+        (
+            "disk-low".to_owned(),
+            "warn".to_owned(),
+            "Disk 91% full".to_owned(),
+            None,
+            T0 - HOUR,
+        ),
+    );
     let mut memory = speaking("web", vec![paused_alert("Takes no new work."), held(9)]);
     let none = BTreeMap::new();
-    assert!(
-        alerts::write_all(&f, &mut memory, &none, T0)
-            .await
-            .is_empty()
-    );
+    assert!(alerts::write_all(&f, &mut memory, &none).await.is_empty());
     let paused = alerts::message(&paused_alert("x")).id;
     let nine = alerts::message(&held(9)).id;
-    assert_eq!(f.ids(), ["disk-low", paused.as_str(), nine.as_str()]);
-    assert_eq!(f.writes().len(), 2);
-    assert!(f.writes()[0].ends_with(&["--link".to_owned(), "https://web.example.org/".to_owned()]));
+    assert_eq!(f.ids("web"), ["disk-low", paused.as_str(), nine.as_str()]);
+    assert_eq!(f.writes("web").len(), 2);
+    assert!(
+        f.writes("web")[0].ends_with(&["--link".to_owned(), "https://web.example.org/".to_owned()])
+    );
 
     // Next turn, nothing changed: only the list is read, nothing is set
     // again, so each message keeps the time it was set.
     *f.clock.lock().unwrap() = 30;
-    assert!(
-        alerts::write_all(&f, &mut memory, &none, T0 + 30)
-            .await
-            .is_empty()
-    );
-    assert_eq!(f.writes().len(), 2);
+    assert!(alerts::write_all(&f, &mut memory, &none).await.is_empty());
+    assert_eq!(f.writes("web").len(), 2);
 
     // A text that changes is set again in its place.
     memory.saved.alerts.get_mut("web").unwrap().alerts[1].text = "#9 holds still".to_owned();
-    alerts::write_all(&f, &mut memory, &none, T0 + 60).await;
-    assert_eq!(f.writes().len(), 3);
-    assert_eq!(f.messages.lock().unwrap()[2].2, "#9 holds still");
+    alerts::write_all(&f, &mut memory, &none).await;
+    assert_eq!(f.writes("web").len(), 3);
+    assert_eq!(f.shown("web")[2].2, "#9 holds still");
 
     // The alerts end: industry's messages are cleared, the operator's stays.
     memory.saved.alerts.get_mut("web").unwrap().alerts.clear();
-    alerts::write_all(&f, &mut memory, &none, T0 + 90).await;
-    assert_eq!(f.ids(), ["disk-low"]);
-    let cleared: Vec<String> = f.writes()[3..].iter().map(|c| c[1].clone()).collect();
+    alerts::write_all(&f, &mut memory, &none).await;
+    assert_eq!(f.ids("web"), ["disk-low"]);
+    let cleared: Vec<String> = f.writes("web")[3..].iter().map(|c| c[1].clone()).collect();
     assert_eq!(cleared, ["clear", "clear"]);
 }
 
@@ -827,8 +636,8 @@ async fn liveness_alerts_go_as_host_messages_too() {
             link: "https://web.example.org/".to_owned(),
         }],
     )]);
-    alerts::write_all(&f, &mut memory, &live, T0).await;
-    let ids = f.ids();
+    alerts::write_all(&f, &mut memory, &live).await;
+    let ids = f.ids("web");
     assert_eq!(ids.len(), 1);
     assert!(ids[0].starts_with("industry-liveness-"), "{ids:?}");
 }
@@ -836,91 +645,101 @@ async fn liveness_alerts_go_as_host_messages_too() {
 #[tokio::test]
 async fn an_unreadable_list_changes_nothing_and_is_said_once() {
     let f = FakeFactory::default();
-    *f.list_fails.lock().unwrap() = true;
+    f.list_fails.lock().unwrap().insert("web".to_owned());
     let mut memory = speaking("web", vec![held(9)]);
     let none = BTreeMap::new();
-    let log = alerts::write_all(&f, &mut memory, &none, T0).await;
+    let log = alerts::write_all(&f, &mut memory, &none).await;
     assert_eq!(log.len(), 1);
     assert!(
         log[0].starts_with("web: host messages not sent: host messages unreadable: exit 1"),
         "{log:?}"
     );
-    assert!(f.writes().is_empty(), "fails closed");
+    assert!(f.writes("web").is_empty(), "fails closed");
     assert!(
-        alerts::write_all(&f, &mut memory, &none, T0)
-            .await
-            .is_empty(),
+        alerts::write_all(&f, &mut memory, &none).await.is_empty(),
         "said once"
     );
-    *f.list_fails.lock().unwrap() = false;
+    f.list_fails.lock().unwrap().remove("web");
     assert_eq!(
-        alerts::write_all(&f, &mut memory, &none, T0).await,
+        alerts::write_all(&f, &mut memory, &none).await,
         ["web: host messages sent again"]
     );
-    assert_eq!(f.ids(), [alerts::message(&held(9)).id]);
+    assert_eq!(f.ids("web"), [alerts::message(&held(9)).id]);
 }
 
 #[tokio::test]
 async fn a_full_list_is_said_and_the_rest_still_goes() {
     let f = FakeFactory::default();
     for i in 0..19 {
-        f.messages.lock().unwrap().push((
-            format!("op-{i}"),
-            "info".to_owned(),
-            "x".to_owned(),
-            None,
-            T0,
-        ));
+        f.add(
+            "web",
+            (
+                format!("op-{i}"),
+                "info".to_owned(),
+                "x".to_owned(),
+                None,
+                T0,
+            ),
+        );
     }
     let mut memory = speaking("web", vec![held(9), held(10)]);
-    let log = alerts::write_all(&f, &mut memory, &BTreeMap::new(), T0).await;
+    let log = alerts::write_all(&f, &mut memory, &BTreeMap::new()).await;
     assert_eq!(log.len(), 1);
     assert!(
         log[0].contains("not set: exit 64: tehas host-message: at most 20 messages"),
         "{log:?}"
     );
-    assert_eq!(f.ids().len(), 20);
+    assert_eq!(f.ids("web").len(), 20);
 }
 
 #[tokio::test]
-async fn each_factory_goes_the_way_it_speaks() {
-    struct Both {
-        file: FakeWriter,
-        messages: FakeFactory,
-    }
-    impl Writer for Both {
-        async fn write_alerts(&self, factory: &str, bytes: Vec<u8>) -> io::Result<Output> {
-            self.file.write_alerts(factory, bytes).await
-        }
-    }
-    impl Backend for Both {
-        async fn run(&self, factory: &str, args: &[String]) -> io::Result<Output> {
-            assert_eq!(factory, "new");
-            self.messages.run(factory, args).await
-        }
-    }
-    let both = Both {
-        file: FakeWriter::default(),
-        messages: FakeFactory::default(),
-    };
-    let mut memory = speaking("new", vec![held(9)]);
-    memory.answered.insert("old".to_owned());
-    memory.saved.alerts.insert(
-        "old".to_owned(),
-        Watch {
-            alerts: vec![held(9)],
-            ..Watch::default()
-        },
+async fn each_answering_factory_gets_its_own_messages_only() {
+    let f = FakeFactory::default();
+    // quiet has no watch of its own, only a message left from an alert
+    // that has ended.
+    let leftover = alerts::message(&held(4)).id;
+    f.add(
+        "quiet",
+        (
+            leftover.clone(),
+            "warn".to_owned(),
+            "#4 holds".to_owned(),
+            None,
+            T0 - HOUR,
+        ),
     );
+    let mut memory = speaking("web", vec![held(9)]);
+    memory.answered.insert("quiet".to_owned());
+    let live = Alert {
+        kind: Kind::Liveness,
+        since: T0,
+        text: "Industry's liveness check: workshop is failing: inactive.".to_owned(),
+        link: "https://quiet.example.org/".to_owned(),
+    };
+    let liveness = BTreeMap::from([("quiet".to_owned(), vec![live.clone()])]);
     assert!(
-        alerts::write_all(&both, &mut memory, &BTreeMap::new(), T0)
+        alerts::write_all(&f, &mut memory, &liveness)
             .await
             .is_empty()
     );
-    let written = both.file.written.lock().unwrap().clone();
-    assert_eq!(written.len(), 1);
-    assert_eq!(written[0].0, "old");
-    let old: Value = serde_json::from_slice(&written[0].1).unwrap();
-    assert_eq!(old["alerts"][0]["kind"], "held-by-one");
-    assert_eq!(both.messages.ids(), [alerts::message(&held(9)).id]);
+    assert_eq!(f.ids("web"), [alerts::message(&held(9)).id]);
+    assert_eq!(f.ids("quiet"), [alerts::message(&live).id]);
+    assert!(
+        f.writes("quiet")
+            .iter()
+            .any(|c| c[1] == "clear" && c[2] == leftover),
+        "{:?}",
+        f.writes("quiet")
+    );
+
+    // A failure on one factory is said for that one alone.
+    f.list_fails.lock().unwrap().insert("quiet".to_owned());
+    let log = alerts::write_all(&f, &mut memory, &liveness).await;
+    assert_eq!(log.len(), 1);
+    assert!(
+        log[0].starts_with("quiet: host messages not sent"),
+        "{log:?}"
+    );
+    assert!(memory.unwritten.contains_key("quiet"));
+    assert!(!memory.unwritten.contains_key("web"));
 }

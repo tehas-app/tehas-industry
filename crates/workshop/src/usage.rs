@@ -15,7 +15,6 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Timelike, Utc};
-use serde_json::{Value, json};
 use wire::usage::{Answer, Flow, Group, LIVE_SECONDS, LiveLine, NO_PERSON, Seconds as LiveSeconds};
 
 use crate::pages::escape;
@@ -1252,76 +1251,4 @@ pub fn section(v: &Panel<'_>) -> String {
          These numbers are not updating.</p><div id=\"usage-body\">{}</div></section>\n",
         body(v)
     )
-}
-
-/// How many UTC days the dashboard's Performance section covers, and so the
-/// bridge's `tokens` (tehas-app/tehas#1797).
-pub const BRIDGE_DAYS: i64 = 10;
-/// The most models `tokens` may name.
-pub const BRIDGE_MODELS: usize = 20;
-/// The longest model name `tokens` may carry, in characters.
-pub const BRIDGE_MODEL_CHARS: usize = 80;
-/// The largest count the dashboard takes. A bigger one is held at it, so a
-/// day or model is not dropped whole for one count no gateway reaches.
-pub const BRIDGE_MAX: u64 = 1_000_000_000_000_000;
-
-/// The bridge's `tokens` for one factory: `u`, already narrowed to that
-/// factory, over the [`BRIDGE_DAYS`] UTC days that end on `today`. A day or
-/// model with no tokens is left out; requests whose usage could not be read
-/// are counted in `unknown` and never as zero tokens. Models are the biggest
-/// first, and a name the dashboard would refuse is left out rather than
-/// changed, so no two models are merged under one name.
-pub fn bridge_tokens(u: &Usage, today: NaiveDate) -> Value {
-    let first = today - Duration::days(BRIDGE_DAYS - 1);
-    let rows: Vec<&Group> = u
-        .days
-        .iter()
-        .filter(|r| {
-            NaiveDate::parse_from_str(&r.at, "%Y-%m-%d").is_ok_and(|d| d >= first && d <= today)
-        })
-        .collect();
-    let mut days: BTreeMap<&str, Sum> = BTreeMap::new();
-    let mut models: BTreeMap<&str, Sum> = BTreeMap::new();
-    for r in &rows {
-        days.entry(r.at.as_str()).or_default().add(r.sum());
-        models.entry(r.model.as_str()).or_default().add(r.sum());
-    }
-    let counts = |s: &Sum| {
-        json!({
-            "requests": s.requests.min(BRIDGE_MAX),
-            "input": s.input.min(BRIDGE_MAX),
-            "output": s.output.min(BRIDGE_MAX),
-            "cached": s.cached.min(BRIDGE_MAX),
-        })
-    };
-    let days: Vec<Value> = days
-        .iter()
-        .filter(|(_, s)| s.tokens() > 0)
-        .map(|(d, s)| {
-            let mut v = counts(s);
-            v["date"] = json!(d);
-            v
-        })
-        .collect();
-    let mut ranked: Vec<(&str, Sum)> = models
-        .into_iter()
-        .filter(|(m, s)| s.tokens() > 0 && bridge_model(m))
-        .collect();
-    ranked.sort_by_key(|(m, s)| (Reverse(s.tokens()), *m));
-    let models: Vec<Value> = ranked
-        .iter()
-        .take(BRIDGE_MODELS)
-        .map(|(m, s)| {
-            let mut v = counts(s);
-            v["model"] = json!(m);
-            v
-        })
-        .collect();
-    let unknown = total(rows.iter().map(|r| r.unknown)).min(BRIDGE_MAX);
-    json!({"days": days, "models": models, "unknown": unknown})
-}
-
-/// A model name as the dashboard shows it: one line of 1 to 80 characters.
-fn bridge_model(m: &str) -> bool {
-    (1..=BRIDGE_MODEL_CHARS).contains(&m.chars().count()) && !m.chars().any(char::is_control)
 }

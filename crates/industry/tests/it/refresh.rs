@@ -41,6 +41,8 @@ const V029: &[&str] = &[
     "status",
     "limit",
     "start-order",
+    "host-message",
+    "host-message-health",
     "refresh-pr",
     "refresh-pr-starts",
 ];

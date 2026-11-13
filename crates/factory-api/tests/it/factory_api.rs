@@ -505,6 +505,8 @@ fn the_limit_and_drain_features() {
             "limit",
             "drain",
             "start-order",
+            "host-message",
+            "host-message-health",
             "refresh-pr",
             "refresh-pr-starts"
         ])
@@ -644,6 +646,8 @@ fn the_panels_feature() {
             "limit",
             "panels",
             "start-order",
+            "host-message",
+            "host-message-health",
             "refresh-pr",
             "refresh-pr-starts"
         ])
