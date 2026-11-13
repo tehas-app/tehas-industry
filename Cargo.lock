@@ -330,6 +330,8 @@ dependencies = [
  "chrono",
  "decision",
  "factory-api",
+ "queue",
+ "serde",
  "serde_json",
 ]
 
