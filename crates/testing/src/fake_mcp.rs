@@ -60,6 +60,8 @@ pub struct Fake {
     pub url: String,
     pub seen: Arc<Mutex<Vec<Seen>>>,
     script: Arc<Mutex<Script>>,
+    /// Dropped with the fake, which ends its thread and closes its sockets.
+    _stop: tokio::sync::oneshot::Sender<()>,
 }
 
 impl Fake {
@@ -89,6 +91,7 @@ pub fn start(script: Script) -> Fake {
     let record = seen.clone();
     let script = Arc::new(Mutex::new(script));
     let shared = script.clone();
+    let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -97,7 +100,10 @@ pub fn start(script: Script) -> Fake {
         rt.block_on(async move {
             let listener = tokio::net::TcpListener::from_std(listener).unwrap();
             loop {
-                let (stream, _) = listener.accept().await.unwrap();
+                let stream = tokio::select! {
+                    got = listener.accept() => got.unwrap().0,
+                    _ = &mut stopped => return,
+                };
                 let script = shared.clone();
                 let record = record.clone();
                 tokio::spawn(async move {
@@ -117,6 +123,7 @@ pub fn start(script: Script) -> Fake {
         url: format!("http://127.0.0.1:{port}/mcp"),
         seen,
         script,
+        _stop: stop,
     }
 }
 

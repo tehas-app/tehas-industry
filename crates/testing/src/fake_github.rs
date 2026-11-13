@@ -197,6 +197,10 @@ pub struct Fake {
     pub record: Arc<Mutex<Record>>,
     script: Arc<Mutex<Script>>,
     tracker: Arc<Mutex<Tracker>>,
+    /// Dropped with the fake, which ends its thread: a test binary of a
+    /// thousand tests would otherwise keep every fake's runtime and sockets
+    /// open to its end, and run out of files under a limit of 1024.
+    _stop: tokio::sync::oneshot::Sender<()>,
 }
 
 impl Fake {
@@ -282,6 +286,7 @@ pub fn start(script: Script) -> Fake {
     let answers = Arc::clone(&script);
     let tracker = Arc::new(Mutex::new(Tracker::default()));
     let issues = Arc::clone(&tracker);
+    let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -290,7 +295,10 @@ pub fn start(script: Script) -> Fake {
         rt.block_on(async move {
             let listener = tokio::net::TcpListener::from_std(listener).unwrap();
             loop {
-                let (stream, _) = listener.accept().await.unwrap();
+                let stream = tokio::select! {
+                    got = listener.accept() => got.unwrap().0,
+                    _ = &mut stopped => return,
+                };
                 let script = answers.clone();
                 let record = shared.clone();
                 let tracker = issues.clone();
@@ -317,6 +325,7 @@ pub fn start(script: Script) -> Fake {
         record,
         script,
         tracker,
+        _stop: stop,
     }
 }
 
