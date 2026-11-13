@@ -54,9 +54,12 @@ pub const API_EVERY: Seconds = 300;
 
 /// The longest one turn waits on the factories' answers to its refresh
 /// asks. They are sent after the limits, so a slow GitHub or machine delays
-/// no limit of this turn, and the next turn starts at most this late. An
-/// ask with no answer by then is made again at the next read.
-pub const REFRESH_WITHIN: Duration = Duration::from_secs(10);
+/// no limit of this turn, and the next turn starts at most this late. It
+/// leaves the first ask its whole `backend::REFRESH_TIMEOUT`. An ask the
+/// turn cuts short is no answer, not a failed try, and is made again at the
+/// next read.
+pub const REFRESH_WITHIN: Duration =
+    Duration::from_secs(crate::backend::REFRESH_TIMEOUT.as_secs() + 5);
 
 /// What the loop keeps between turns.
 #[derive(Debug, Default)]
@@ -132,6 +135,9 @@ pub struct Memory {
     /// The last refresh warning said for each factory, said once while it
     /// lasts.
     pub refresh_said: BTreeMap<String, String>,
+    /// Why a factory whose refreshes industry schedules has no read of its
+    /// pull requests, said once while it lasts, and that it ended.
+    pub refresh_unread: BTreeMap<String, String>,
 }
 
 impl Memory {
@@ -495,6 +501,7 @@ pub async fn tick<B: Backend + Sync>(
     memory.features.retain(|n, _| known(n));
     memory.refresh_decided.retain(|n, _| known(n));
     memory.refresh_said.retain(|n, _| known(n));
+    memory.refresh_unread.retain(|n, _| known(n));
 
     for (name, a) in &allowances {
         if memory.allowed.get(name) != Some(a) {
@@ -562,6 +569,7 @@ async fn refresh<B: Backend + Sync>(
     log: &mut Vec<String>,
 ) {
     let mut plans: Vec<(String, Vec<Ask>)> = Vec::new();
+    let by_industry = memory.refresh_by_industry();
     for name in settings.factories.keys() {
         if memory.managed.get(name) != Some(&true) {
             continue;
@@ -570,18 +578,31 @@ async fn refresh<B: Backend + Sync>(
             continue;
         };
         // A read with no count is no list: past one page, or no answer.
-        if reviews::fresh(Some(read), now).is_none()
-            || memory
-                .refresh_decided
-                .get(name)
-                .is_some_and(|at| *at >= read.at)
+        // Nothing else asks for this factory's refreshes, so say so.
+        if reviews::fresh(Some(read), now).is_none() {
+            let why = reviews::unread_why(Some(read), now);
+            if by_industry.contains(name) && memory.refresh_unread.get(name) != Some(&why) {
+                log.push(format!(
+                    "{name}: pull requests not read: {why}; no refresh asked until they are"
+                ));
+                memory.refresh_unread.insert(name.clone(), why);
+            }
+            continue;
+        }
+        if memory.refresh_unread.remove(name).is_some() {
+            log.push(format!("{name}: pull requests read again; refreshes asked"));
+        }
+        if memory
+            .refresh_decided
+            .get(name)
+            .is_some_and(|at| *at >= read.at)
         {
             continue;
         }
         memory.refresh_decided.insert(name.clone(), read.at);
         let features = memory.features.get(name).map_or(&[][..], Vec::as_slice);
         let records = memory.saved.refreshes.remove(name).unwrap_or_default();
-        let d = refreshes::decide(&read.pulls, features, &records);
+        let d = refreshes::decide(&read.pulls, features, &records, now);
         if !d.records.is_empty() {
             memory.saved.refreshes.insert(name.clone(), d.records);
         }
@@ -599,9 +620,16 @@ async fn refresh<B: Backend + Sync>(
             .map(|(name, asks)| ask_refreshes(backend, name, asks, deadline)),
     )
     .await;
-    for ((name, _), answers) in plans.iter().zip(answers) {
+    for ((name, _), (answers, cut)) in plans.iter().zip(answers) {
         for a in &answers {
             log.push(format!("{name}: {}", refresh_line(a)));
+        }
+        if let Some(ask) = cut {
+            log.push(format!(
+                "{name}: refresh ask of #{} at {} had no answer within {REFRESH_WITHIN:?}; asked again at the next read",
+                ask.pr,
+                refreshes::short(&ask.head_sha)
+            ));
         }
         let records = memory.saved.refreshes.remove(name).unwrap_or_default();
         let (records, warnings) = refreshes::settle(&records, &answers, now);
@@ -625,25 +653,24 @@ async fn refresh<B: Backend + Sync>(
 }
 
 /// Send `asks` to one factory in turn, until one is broken or `deadline`
-/// passes. An ask not sent has no answer and is decided again at the next
+/// passes. The answers, and the ask the deadline cut short, if any. That
+/// one and those not sent have no answer and are decided again at the next
 /// read.
 async fn ask_refreshes<B: Backend>(
     backend: &B,
     name: &str,
     asks: &[Ask],
     deadline: tokio::time::Instant,
-) -> Vec<RefreshAnswer> {
+) -> (Vec<RefreshAnswer>, Option<Ask>) {
     let mut out = Vec::new();
     for ask in asks {
-        let answer = tokio::time::timeout_at(deadline, backend.refresh(name, ask.pr)).await;
-        let late = answer.is_err();
+        let Ok(answer) = tokio::time::timeout_at(deadline, backend.refresh(name, ask.pr)).await
+        else {
+            return (out, Some(ask.clone()));
+        };
         let (result, said) = match answer {
-            Err(_) => (
-                RefreshAsk::Retry,
-                format!("no answer within {REFRESH_WITHIN:?}"),
-            ),
-            Ok(Err(e)) => (RefreshAsk::Retry, e.to_string()),
-            Ok(Ok(o)) => match o.status {
+            Err(e) => (RefreshAsk::Retry, e.to_string()),
+            Ok(o) => match o.status {
                 Some(code) => (RefreshAsk::from_exit(code, &o.stderr), o.failure()),
                 None => (RefreshAsk::Retry, o.failure()),
             },
@@ -654,11 +681,11 @@ async fn ask_refreshes<B: Backend>(
             result,
             said,
         });
-        if broken || late {
+        if broken {
             break;
         }
     }
-    out
+    (out, None)
 }
 
 /// One answer to a refresh ask, for the log.

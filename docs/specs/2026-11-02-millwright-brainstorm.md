@@ -120,8 +120,8 @@ in `mw-mem act`, so the case's outcome later says whether it held.
 
 When: the pull request has had no activity for 12 hours, no run owns the
 issue, it conflicts with the default branch, and the refresh does not take it
-and is not queued to. Industry asks for a refresh at each new conflicting
-head; the factory starts it on its next poll. A refresh takes drafts and
+and is not queued to. Industry asks for a refresh while it conflicts, and
+again at least every 10 minutes; the factory starts it on its next poll. A refresh takes drafts and
 handed-off pull requests alike (tehas#821), so hours of quiet on a conflict
 say it declined (adapter README, "Facts that drive everything").
 Not when another open pull request closes the issue: that one carries the
