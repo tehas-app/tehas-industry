@@ -21,7 +21,7 @@
 //! The export and `mktemp` are asked quietly, because what matters is their
 //! answer and not their progress; the copy and the cleanup are said.
 
-use std::fs::{File, Permissions};
+use std::fs::Permissions;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -557,7 +557,7 @@ pub fn check_dir(dir: &Path) -> Result<(), String> {
 /// Take the lock one run of `project` holds, making its history directory
 /// first: on a factory never archived the directory is not there yet, and
 /// the lock is the first thing a run writes.
-pub fn lock(dir: &Path, project: &str) -> Result<File, crate::Locked> {
+pub fn lock(dir: &Path, project: &str) -> Result<crate::Held, crate::Locked> {
     let history = history_dir(dir, project);
     std::fs::create_dir_all(&history)
         .map_err(|e| crate::Locked::Failed(format!("{}: {e}", history.display())))?;

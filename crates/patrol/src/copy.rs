@@ -169,6 +169,7 @@ pub fn sync(dir: &Path, fetch: &dyn Fetch, now: i64) -> Result<Copy, String> {
     let lock = File::create(&lock_path).map_err(|e| format!("{}: {e}", lock_path.display()))?;
     lock.try_lock()
         .map_err(|_| "another sync is running".to_owned())?;
+    let _held = Unlock(lock);
     let old = Copy::open(dir).ok();
     let new = dir.join("copy.new");
     let _ = std::fs::remove_dir_all(&new);
@@ -193,6 +194,18 @@ pub fn sync(dir: &Path, fetch: &dyn Fetch, now: i64) -> Result<Copy, String> {
     }
     let _ = std::fs::remove_dir_all(&gone);
     Ok(Copy { dir: current, meta })
+}
+
+/// Unlocks the sync's `flock` when it drops, before the file closes: a
+/// child another thread forks in that moment holds a copy of the open file
+/// until it execs, and the lock with it, but an unlock through any copy
+/// frees it for all.
+struct Unlock(File);
+
+impl Drop for Unlock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 fn build(new: &Path, old: Option<&Copy>, fetch: &dyn Fetch, now: i64) -> Result<Meta, String> {
