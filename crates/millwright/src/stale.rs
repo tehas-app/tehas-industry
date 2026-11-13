@@ -1,12 +1,14 @@
 //! Abandoned work (spec 2026-11-02, "Finding abandoned work"): a stopped
 //! issue or a factory's pull request that nobody has touched for some hours.
 //! The millwright's own activity does not count, so it cannot keep a ticket
-//! looking fresh by touching it. What GitHub answers is read by [`items`];
-//! [`stale`] decides, with no network, clock or files.
+//! looking fresh by touching it. What GitHub answers is read by [`items`],
+//! and industry's refresh asks by [`asks`]; [`stale`] decides, with no
+//! network, clock or files.
 
 use chrono::DateTime;
 use queue::pull;
 use serde_json::Value;
+pub use wire::refreshes::Ask;
 
 use crate::pulls::{STOP_LABEL, ago};
 
@@ -53,6 +55,8 @@ pub struct Item {
     pub labels: Vec<String>,
     /// For a pull request: the issue its branch names.
     pub issue: Option<u64>,
+    /// For a pull request: its head commit.
+    pub head: String,
     pub draft: bool,
     pub conflicting: bool,
     /// For a pull request: the other open pull requests that close its issue.
@@ -100,18 +104,29 @@ impl Item {
             .map(|(_, t)| t)
     }
 
-    /// A conflict that is the millwright's to resolve. A refresh takes a
-    /// draft and a handed-off pull request alike (tehas#821), and the
-    /// takeover waits `MW_STALE_HOURS` after the conflict was seen, so one
-    /// that still conflicts then is one the refresh declined, for a reason GitHub does not show: a refresh
-    /// that parked, its cap, a changed body. Not while a refresh is queued,
-    /// and not when another open pull request closes the issue: that one
-    /// carries the work, a takeover's or a person's.
-    pub fn takeover(&self) -> bool {
+    /// A conflict that is the millwright's to resolve. Industry asks the
+    /// factory to refresh a conflicting pull request (tehas-industry#821),
+    /// and `asks` are its asks from `industry status --json`. One the
+    /// factory took or declined at this head at least `hours` before `now`,
+    /// and that still conflicts, is one the refresh did not resolve, for a
+    /// reason GitHub does not show: a refresh that parked, its cap, a changed
+    /// body. Not while a refresh is queued, and not when another open pull
+    /// request closes the issue: that one carries the work, a takeover's or
+    /// a person's. With no ask at this head it is never a takeover: industry
+    /// has not had its turn.
+    pub fn takeover(&self, asks: &[Ask], hours: u64, now: i64) -> bool {
+        let bound = i64::try_from(hours.saturating_mul(3600)).unwrap_or(i64::MAX);
         self.kind == Kind::Pull
             && self.conflicting
             && !self.has(REFRESHING)
             && self.others.is_empty()
+            && !self.head.is_empty()
+            && asks.iter().any(|a| {
+                a.pr == self.number
+                    && a.head_sha == self.head
+                    && a.answered()
+                    && now.saturating_sub(a.since) >= bound
+            })
     }
 }
 
@@ -125,9 +140,9 @@ impl Item {
 /// An issue a run owns is not stale. `mw=` is the millwright's touch since
 /// the last one by anyone else: it has acted, and acting again only repeats
 /// it. `also=` the other open pull requests that close the issue.
-/// `takeover=yes` is [`Item::takeover`]. An item whose last touch cannot be
-/// known is left out: a wrong `stale` would act on it.
-pub fn stale(items: &[Item], ignore: &[String], hours: u64, now: i64) -> Vec<String> {
+/// `takeover=yes` is [`Item::takeover`] with `asks`. An item whose last
+/// touch cannot be known is left out: a wrong `stale` would act on it.
+pub fn stale(items: &[Item], asks: &[Ask], ignore: &[String], hours: u64, now: i64) -> Vec<String> {
     let bound = i64::try_from(hours.saturating_mul(3600)).unwrap_or(i64::MAX);
     let mut found: Vec<(i64, String)> = Vec::new();
     for it in items {
@@ -168,7 +183,7 @@ pub fn stale(items: &[Item], ignore: &[String], hours: u64, now: i64) -> Vec<Str
                         .collect::<Vec<_>>()
                         .join(",")
                 },
-                yes(it.takeover()),
+                yes(it.takeover(asks, hours, now)),
                 it.title
             ),
         };
@@ -214,7 +229,7 @@ pub fn query() -> String {
     stopped: issues(states: OPEN, labels: [\"{STOP_LABEL}\"], first: 100) {{ totalCount nodes {{ ...I }} }}
     asked: issues(states: OPEN, labels: [\"{QUESTION}\"], first: 100) {{ totalCount nodes {{ ...I }} }}
     pullRequests(states: OPEN, first: 100) {{ totalCount nodes {{
-      number title isDraft mergeable headRefName createdAt lastEditedAt
+      number title isDraft mergeable headRefName headRefOid createdAt lastEditedAt
       author {{ login }} editor {{ login }}
       labels(first: 50) {{ nodes {{ name }} }}
       closingIssuesReferences(first: 5) {{ nodes {{ number labels(first: 50) {{ nodes {{ name }} }}
@@ -293,6 +308,7 @@ fn base(v: &Value, kind: Kind) -> Option<Item> {
         cut,
         labels: names(v),
         issue: None,
+        head: String::new(),
         draft: false,
         conflicting: false,
         others: Vec::new(),
@@ -358,9 +374,24 @@ pub fn items(answer: &Value, login: &str) -> Result<Vec<Item>, String> {
                 .collect();
         }
         it.issue = Some(number);
+        it.head = text(p, "headRefOid");
         it.draft = p["isDraft"].as_bool().unwrap_or(false);
         it.conflicting = p["mergeable"].as_str() == Some("CONFLICTING");
         found.push(it);
     }
     Ok(found)
+}
+
+/// The refresh asks of `factory` in `snapshot`, what `industry status
+/// --json` prints. A snapshot that does not read, or does not name the
+/// factory, is an error: no ask read is no takeover, never a guess.
+pub fn asks(snapshot: &str, factory: &str) -> Result<Vec<Ask>, String> {
+    let s: wire::status::Snapshot =
+        serde_json::from_str(snapshot).map_err(|e| format!("industry status --json: {e}"))?;
+    s.pools
+        .into_iter()
+        .flat_map(|p| p.factories)
+        .find(|f| f.name == factory)
+        .map(|f| f.refreshes.asks)
+        .ok_or_else(|| format!("industry status --json names no factory {factory:?}"))
 }

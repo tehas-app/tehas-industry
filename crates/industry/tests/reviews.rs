@@ -381,9 +381,6 @@ fn the_read_names_each_pull_request_for_the_refresh_scheduler() {
 /// `lean/issue-<n>`, a `feature/issue-<n>`. The factory checks it again.
 #[test]
 fn a_bot_pull_request_from_any_branch_is_asked_for() {
-    let v029: Vec<String> = ["status", "limit", "refresh-pr", "refresh-pr-starts"]
-        .map(str::to_owned)
-        .to_vec();
     let cases = [
         ("finish/issue-5", true, "needs-human-attention"),
         ("lean/issue-6", false, "tehas:awaiting-merge"),
@@ -401,7 +398,7 @@ fn a_bot_pull_request_from_any_branch_is_asked_for() {
         nodes.push(p);
     }
     let read = pulls(&data(nodes), APP);
-    let d = control::refresh::decide(&read, &v029, &BTreeMap::new(), 1_000);
+    let d = control::refresh::decide(&read, &BTreeMap::new(), 1_000);
     let asked: Vec<u64> = d.asks.iter().map(|a| a.pr).collect();
     assert_eq!(asked, [15, 16, 17]);
 }

@@ -76,7 +76,7 @@ pub fn status_lines(status: &str) -> Result<Vec<String>, String> {
             .min()
             .map_or(0, |m| m.max(0))
     });
-    let waiting = status.demand.map_or(0, |d| d.waiting);
+    let waiting = status.demand.as_ref().map_or(0, |d| d.waiting);
     Ok(
         [health, format!("free {free}"), format!("waiting {waiting}")]
             .into_iter()

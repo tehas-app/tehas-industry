@@ -230,7 +230,7 @@ fn start_order_is_a_needed_feature() {
     assert!(factory_api::NEEDED.contains(&START_ORDER));
     assert!(!factory_api::OPTIONAL.contains(&START_ORDER));
     let api =
-        Api::parse(r#"{"api":1,"repo":"acme/web","features":["status","limit","start-order"]}"#)
+        Api::parse(r#"{"api":1,"repo":"acme/web","features":["status","limit","start-order","refresh-pr","refresh-pr-starts"]}"#)
             .unwrap();
     assert!(api.has(START_ORDER));
     assert!(api.check_manageable().is_ok());

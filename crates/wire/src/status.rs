@@ -143,6 +143,10 @@ pub struct Factory {
     /// a snapshot of an older loop still reads.
     #[serde(default)]
     pub alerts: Vec<crate::alerts::Alert>,
+    /// Its refresh asks and what holds a refresh (tehas-industry#1042).
+    /// Default, so a snapshot of an older loop still reads.
+    #[serde(default)]
+    pub refreshes: crate::refreshes::Refreshes,
 }
 
 impl Snapshot {

@@ -38,7 +38,7 @@ const USAGE: &str = "usage: industry-millwright factory <verb> [args]
        industry-millwright overlap --repo OWNER/NAME <issue>
        industry-millwright stuck --repo OWNER/NAME --login FACTORY-LOGIN
        industry-millwright titles --repo OWNER/NAME --login FACTORY-LOGIN --api-stdin
-       industry-millwright stale --repo OWNER/NAME --login FACTORY-LOGIN --hours H [--ignore LOGIN]...
+       industry-millwright stale --repo OWNER/NAME --login FACTORY-LOGIN --hours H [--ignore LOGIN]... [--industry-stdin FACTORY]
        industry-millwright held --repo OWNER/NAME <issue>
        industry-millwright approvals --repo OWNER/NAME --record FILE
        industry-millwright mem <command> [args]
@@ -86,8 +86,12 @@ const USAGE: &str = "usage: industry-millwright factory <verb> [args]
              stale pull #<n> issue=<n> last=<ISO> by=<login> for=<age> mw=<ISO|-> draft=<yes|no> conflict=<yes|no> also=<n,...|-> takeover=<yes|no> <title>
            mw=: an --ignore login's touch since the last other one, so it has
            acted already. also=: the other open pull requests that close the
-           issue. takeover=yes: it conflicts, no refresh is queued and no
-           other pull request closes the issue, so the refresh declined it. An
+           issue. takeover=yes: it conflicts at a head industry asked FACTORY
+           to refresh, and the factory took or declined that ask H hours ago
+           or more; no refresh is queued and no other pull request closes the
+           issue. --industry-stdin reads the asks from `industry status
+           --json` on standard input. Without it, or when it does not read,
+           every pull request is takeover=no and standard error says why. An
            issue a run owns, or one whose last touch cannot be known, is left
            out.
   exit: 0 read, 2 GitHub could not be read, 64 bad argument, 78 a login or
@@ -185,6 +189,9 @@ struct Stale {
     login: String,
     hours: String,
     ignore: Vec<String>,
+    /// The factory whose refresh asks `industry status --json` on standard
+    /// input holds.
+    industry: Option<String>,
 }
 
 fn parse(args: &[String]) -> Result<Verb, String> {
@@ -257,6 +264,7 @@ fn parse_factory(verb: &str, args: &[String]) -> Result<Verb, String> {
 
 fn parse_stale(args: &[String]) -> Result<Verb, String> {
     let (mut repo, mut login, mut hours, mut ignore) = (None, None, None, Vec::new());
+    let mut industry = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{a} needs a value"));
@@ -265,6 +273,7 @@ fn parse_stale(args: &[String]) -> Result<Verb, String> {
             "--login" if login.is_none() => login = Some(value()?),
             "--hours" if hours.is_none() => hours = Some(value()?),
             "--ignore" => ignore.push(value()?),
+            "--industry-stdin" if industry.is_none() => industry = Some(value()?),
             _ => return Err(USAGE.into()),
         }
     }
@@ -276,6 +285,7 @@ fn parse_stale(args: &[String]) -> Result<Verb, String> {
         login,
         hours,
         ignore,
+        industry,
     }))
 }
 
@@ -372,7 +382,7 @@ fn dispatch(args: &[String], stdin: Option<String>) -> ExitCode {
         Ok(Verb::Held(o)) => held_verb(&o),
         Ok(Verb::Stuck(f)) => stuck_verb(&f),
         Ok(Verb::Titles(f)) => titles_verb(&f, stdin),
-        Ok(Verb::Stale(s)) => stale_verb(&s),
+        Ok(Verb::Stale(s)) => stale_verb(&s, stdin),
         Ok(Verb::Approvals(a)) => approvals_verb(&a),
         Ok(Verb::Release(r)) => release_verb(&r),
         Err(why) => {
@@ -502,7 +512,7 @@ fn release_verb(r: &Release) -> ExitCode {
     ExitCode::from(release::run(&r.args, &gh, &MwMem(r.mem.clone()), &mut io))
 }
 
-fn stale_verb(s: &Stale) -> ExitCode {
+fn stale_verb(s: &Stale, stdin: Option<String>) -> ExitCode {
     // A malformed setting stops the verb before it reads anything (rule 2).
     let hours = match stale::hours(&s.hours) {
         Ok(h) => h,
@@ -517,12 +527,31 @@ fn stale_verb(s: &Stale) -> ExitCode {
             return ExitCode::from(78);
         }
     }
+    // No ask read is no takeover: said once, and the rest is read as ever.
+    let asks = match &s.industry {
+        None => Err("no --industry-stdin".to_owned()),
+        Some(factory) => match stdin {
+            Some(text) => stale::asks(&text, factory),
+            None => {
+                let mut text = String::new();
+                std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+                    .map_err(|e| e.to_string())
+                    .and_then(|_| stale::asks(&text, factory))
+            }
+        },
+    };
+    let asks = asks.unwrap_or_else(|why| {
+        eprintln!(
+            "industry-millwright: refresh asks not read: {why}; takeover=no on every pull request"
+        );
+        Vec::new()
+    });
     let found = Gh::ambient()
         .stale_answer(&s.repo)
         .and_then(|a| stale::items(&a, &s.login));
     match found {
         Ok(items) => {
-            for line in stale::stale(&items, &s.ignore, hours, now()) {
+            for line in stale::stale(&items, &asks, &s.ignore, hours, now()) {
                 println!("{line}");
             }
             ExitCode::SUCCESS

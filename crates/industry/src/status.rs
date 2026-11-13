@@ -12,6 +12,8 @@ use crate::line;
 use crate::liveness;
 use crate::tick::{Memory, why_text};
 use crate::usage;
+use control::refresh::{self, Outcome};
+use wire::refreshes::{Ask as RefreshAsk, Hold as RefreshHold, Refreshes};
 
 /// The snapshot's file in the loop's state directory.
 pub const STATUS: &str = "status.json";
@@ -70,6 +72,7 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
                             .get(&f.name)
                             .map(|w| w.alerts.clone())
                             .unwrap_or_default(),
+                        refreshes: refreshes_of(memory, &f.name, now),
                     }
                 })
                 .collect();
@@ -90,6 +93,73 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
         lines: Vec::new(),
         disk: memory.disk.clone().map(|hold| Disk { host: None, hold }),
         skill_repos: Vec::new(),
+    }
+}
+
+/// What the snapshot says of `name`'s refreshes at `now`: the asks the
+/// loop keeps, and the factory's hold with whether it has lasted
+/// [`refresh::HOLD_WARN_AFTER`].
+fn refreshes_of(memory: &Memory, name: &str, now: Seconds) -> Refreshes {
+    let asks = memory
+        .saved
+        .refreshes
+        .get(name)
+        .into_iter()
+        .flatten()
+        .map(|(pr, r)| {
+            let (outcome, why) = match &r.outcome {
+                Outcome::Asked => ("asked", None),
+                Outcome::Declined { why } => ("declined", Some(why.clone())),
+                Outcome::Retry { why, .. } => ("retry", Some(why.clone())),
+            };
+            RefreshAsk {
+                pr: *pr,
+                head_sha: r.head_sha.clone(),
+                since: r.since(),
+                at: r.at,
+                outcome: outcome.to_owned(),
+                why,
+            }
+        })
+        .collect();
+    let hold = memory.saved.refresh_holds.get(name).map(|h| RefreshHold {
+        text: h.text.clone(),
+        since: h.since,
+        lasts: now - h.since >= refresh::HOLD_WARN_AFTER,
+    });
+    Refreshes { asks, hold }
+}
+
+/// The text status's line of a factory's refreshes, read at `now`, or none
+/// when nothing was asked and nothing holds.
+pub fn refreshes_line(r: &Refreshes, now: Seconds) -> Option<String> {
+    let mut parts: Vec<String> = r
+        .asks
+        .iter()
+        .map(|a| {
+            let at = refresh::short(&a.head_sha);
+            let ago = ago(now - a.at);
+            let why = a.why.as_deref().unwrap_or("");
+            match a.outcome.as_str() {
+                "asked" => format!("asked #{} at {at} {ago} ago", a.pr),
+                "declined" => format!("declined #{} at {at}: {why}", a.pr),
+                _ => format!("ask of #{} at {at} failed: {why}", a.pr),
+            }
+        })
+        .collect();
+    if let Some(h) = &r.hold {
+        parts.push(format!("held: {}", h.text));
+    }
+    (!parts.is_empty()).then(|| format!("refreshes: {}", parts.join("; ")))
+}
+
+/// A span of seconds as the text status says it: 45s, 4m, 2h.
+fn ago(s: Seconds) -> String {
+    let s = s.max(0);
+    match s {
+        0..60 => format!("{s}s"),
+        60..3_600 => format!("{}m", s / 60),
+        _ => format!("{}h", s / 3_600),
     }
 }
 
@@ -277,6 +347,17 @@ pub fn render(s: &Snapshot, now: Seconds, usage: Option<&usage::Totals>) -> Stri
                 for b in &f.blockers {
                     out.push(format!("  {:width$}  {b}", ""));
                 }
+            }
+            if let Some(l) = refreshes_line(&f.refreshes, now) {
+                out.push(format!("  {:width$}  {l}", ""));
+            }
+            if let Some(h) = f.refreshes.hold.as_ref().filter(|h| h.lasts) {
+                out.push(format!(
+                    "  {:width$}  warning: the factory has held a refresh for {}: {}",
+                    "",
+                    ago((now - h.since).max(0)),
+                    h.text
+                ));
             }
             for a in &f.alerts {
                 out.push(format!(

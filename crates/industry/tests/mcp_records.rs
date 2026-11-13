@@ -40,6 +40,7 @@ fn factory(name: &str, running: u32) -> Factory {
         analytics: None,
         versions: None,
         alerts: Vec::new(),
+        refreshes: Default::default(),
     }
 }
 
