@@ -19,11 +19,13 @@ const SOURCE: &str = "/srv/pool";
 const GIB: u64 = 1024 * 1024 * 1024;
 const T: i64 = 1_763_000_000;
 
-const PS: &str = "acme-web-issue-12\t2.1GB (virtual 13.6GB)\nacme-web-docs\t12MB (virtual 300MB)\n";
-const STATS: &str = "acme-web-issue-12\t1.2GB / 34.7GB\nacme-web-docs\t3MB / 120MB\n";
-/// A factory's `tehas api --json` with the cleaner and the freeze.
-const API_CLEAN: &str =
-    r#"{"api": 1, "repo": "acme/web", "features": ["status", "limit", "freeze", "clean"]}"#;
+/// acme-web's cycles in [`host`]: #12 wrote 34.7 GB, #13 120 MB.
+fn web_cycles() -> String {
+    cycles_answer(&[
+        (12, Some(2_100_000_000), Some(34_700_000_000), None),
+        (13, Some(12_000_000), Some(120_000_000), None),
+    ])
+}
 
 fn settings() -> Settings {
     let factory = |name: &str| {
@@ -85,10 +87,6 @@ fn settings() -> Settings {
     }
 }
 
-fn docker(factory: &str, cmd: &str) -> String {
-    format!("incus exec {factory} --cwd /home/tehas -- runuser -u tehas -- docker {cmd}")
-}
-
 /// `df -Pk` of a file system of `total` bytes with `free` free.
 fn df(total: u64, free: u64) -> String {
     format!(
@@ -115,14 +113,13 @@ fn host(total: u64, free: u64, held: u64) -> Host {
             0,
             &format!(r#"{{"status":"Running","disk":{{"root":{{"usage":{held},"total":0}}}}}}"#),
         );
-        let (ps, stats) = if f == "acme-web" {
-            (PS, STATS)
+        let cycles = if f == "acme-web" {
+            web_cycles()
         } else {
-            ("", "")
+            cycles_answer(&[])
         };
-        h.answer(&docker(f, "ps"), 0, ps);
-        h.answer(&docker(f, "stats"), 0, stats);
-        h.answer(&tehas(f, "api --json"), 0, API_CLEAN);
+        h.answer(&disk_cycles(f), 0, &cycles);
+        h.answer(&tehas(f, "api --json"), 0, API_CYCLES);
     }
     h
 }
@@ -317,75 +314,17 @@ fn a_last_finding_that_does_not_read_is_said_and_not_off() {
     assert_eq!(f.steps, steps(Off, Off, Off), "{:#?}", f.lines);
 }
 
-/// A failed `docker stats` is a failure in the finding, never "nothing
-/// wrote": no writer is named and the finding says who writes is unknown.
-#[test]
-fn a_failed_docker_stats_says_it_could_not_read() {
-    let h = at(50);
-    h.answer(&docker("acme-web", "stats"), 1, "");
-    let f = disk::read(&h, &settings(), T, None);
-    assert_eq!(f.writer, None);
-    assert!(
-        said(
-            &f,
-            "who writes is unknown in acme-web: docker stats could not be read"
-        ),
-        "{:#?}",
-        f.lines
-    );
-    assert!(!said(&f, "no container wrote"), "{:#?}", f.lines);
-    assert!(
-        f.unread
-            .iter()
-            .any(|u| u.starts_with("acme-web: docker stats")),
-        "{:#?}",
-        f.unread
-    );
-    let web = f.factories.iter().find(|x| x.name == "acme-web").unwrap();
-    assert!(!web.stats_read);
-    assert!(web.containers.iter().all(|c| c.written.is_none()));
-}
-
-/// A failed `docker ps` leaves no containers to count even when `docker
-/// stats` answers. That is not "nothing wrote" either: no writer is named and
-/// the finding says who writes is unknown.
-#[test]
-fn a_failed_docker_ps_with_stats_answering_says_who_writes_is_unknown() {
-    let h = at(50);
-    h.answer(&docker("acme-web", "ps"), 1, "");
-    let f = disk::read(&h, &settings(), T, None);
-    assert_eq!(f.writer, None);
-    assert!(
-        said(
-            &f,
-            "who writes is unknown in acme-web: docker ps could not be read"
-        ),
-        "{:#?}",
-        f.lines
-    );
-    assert!(!said(&f, "no container wrote"), "{:#?}", f.lines);
-    assert!(!said(&f, "acme-docs: docker"), "{:#?}", f.lines);
-    assert!(
-        f.unread
-            .iter()
-            .any(|u| u.starts_with("acme-web: docker ps")),
-        "{:#?}",
-        f.unread
-    );
-    let web = f.factories.iter().find(|x| x.name == "acme-web").unwrap();
-    assert!(!web.ps_read);
-    assert!(web.stats_read);
-    assert!(web.containers.is_empty());
-}
-
 /// When every container is known and none wrote, the finding says so.
 #[test]
 fn nothing_written_with_everything_read_says_no_container_wrote() {
     let h = at(50);
     h.answer(
-        &docker("acme-web", "stats"),
+        &disk_cycles("acme-web"),
         0,
-        "acme-web-issue-12\t1.2GB / 0B\nacme-web-docs\t3MB / 0B\n",
+        &cycles_answer(&[
+            (12, Some(GIB), Some(0), None),
+            (13, Some(GIB), Some(0), None),
+        ]),
     );
     let f = disk::read(&h, &settings(), T, None);
     assert_eq!(f.writer, None);
@@ -402,26 +341,29 @@ fn the_writer_is_the_container_that_wrote_most() {
     let w = f.writer.clone().expect("a writer");
     assert_eq!(
         (w.factory.as_str(), w.container.as_str()),
-        ("acme-web", "acme-web-issue-12")
+        ("acme-web", "tehas-work-12")
     );
     assert_eq!(w.written, 34_700_000_000);
     assert_eq!(w.since, None);
     assert!(
-        said(&f, "writing most: acme-web's acme-web-issue-12"),
+        said(&f, "writing most: acme-web's tehas-work-12"),
         "{:#?}",
         f.lines
     );
 
-    // A minute later the docs server wrote 1 GB more, the cycle nothing.
+    // A minute later #13 wrote 1 GB more, #12 nothing.
     let h = at(50);
     h.answer(
-        &docker("acme-web", "stats"),
+        &disk_cycles("acme-web"),
         0,
-        "acme-web-issue-12\t1.2GB / 34.7GB\nacme-web-docs\t3MB / 1.12GB\n",
+        &cycles_answer(&[
+            (12, Some(GIB), Some(34_700_000_000), None),
+            (13, Some(GIB), Some(1_120_000_000), None),
+        ]),
     );
     let next = disk::read(&h, &s, T, Some(&f));
     let w = next.writer.expect("a writer");
-    assert_eq!(w.container, "acme-web-docs");
+    assert_eq!(w.container, "tehas-work-13");
     assert_eq!(w.written, 1_000_000_000);
     assert_eq!(w.since, Some(T - 60));
 }
@@ -491,10 +433,8 @@ fn nothing_is_acted_on() {
         "incus query /1.0/instances/",
         &tehas("acme-web", "api --json"),
         &tehas("acme-docs", "api --json"),
-        &docker("acme-web", "ps --size"),
-        &docker("acme-web", "stats --no-stream"),
-        &docker("acme-docs", "ps --size"),
-        &docker("acme-docs", "stats --no-stream"),
+        &disk_cycles("acme-web"),
+        &disk_cycles("acme-docs"),
     ];
     for call in h.calls.borrow().iter().chain(h2.calls.borrow().iter()) {
         assert!(
@@ -531,64 +471,6 @@ fn the_finding_is_recorded_and_ages() {
 
     std::fs::write(dir.join(disk::FINDING), "{").unwrap();
     assert!(disk::load(&dir).is_err());
-}
-
-#[test]
-fn docker_sizes_read_in_bytes() {
-    for (text, want) in [
-        ("0B", Some(0)),
-        ("512B", Some(512)),
-        ("1.2kB", Some(1200)),
-        ("11.5GB", Some(11_500_000_000)),
-        ("34.7GB", Some(34_700_000_000)),
-        ("2TB", Some(2_000_000_000_000)),
-        ("512MiB", Some(512 * 1024 * 1024)),
-        ("1.5GiB", Some(1_610_612_736)),
-        ("12", None),
-        ("GB", None),
-        ("-1GB", None),
-        ("1.2 bananas", None),
-        ("", None),
-    ] {
-        assert_eq!(disk::bytes(text), want, "{text:?}");
-    }
-}
-
-#[test]
-fn docker_lines_parse_or_are_refused() {
-    assert_eq!(
-        disk::parse_ps(PS).unwrap(),
-        vec![
-            ("acme-web-issue-12".to_owned(), 2_100_000_000),
-            ("acme-web-docs".to_owned(), 12_000_000),
-        ]
-    );
-    assert!(disk::parse_ps("acme-web-docs 12MB\n").is_err());
-    assert_eq!(
-        disk::parse_stats("acme-web-issue-12\t1.2GB / 34.7GB\nstarting\t-- / --\n").unwrap(),
-        vec![
-            ("acme-web-issue-12".to_owned(), Some(34_700_000_000)),
-            ("starting".to_owned(), None),
-        ]
-    );
-    assert!(disk::parse_stats("acme-web-issue-12\tlots\n").is_err());
-    assert_eq!(disk::parse_ps("").unwrap(), vec![]);
-}
-
-/// A docker line that does not parse makes that read a failure, not a
-/// shorter list.
-#[test]
-fn a_docker_answer_that_does_not_parse_is_unread() {
-    let h = at(50);
-    h.answer(&docker("acme-docs", "ps"), 0, "garbage\n");
-    let f = disk::read(&h, &settings(), T, None);
-    assert!(
-        f.unread
-            .iter()
-            .any(|u| u.starts_with("acme-docs: docker ps")),
-        "{:#?}",
-        f.unread
-    );
 }
 
 #[test]
@@ -649,7 +531,10 @@ fn each_action_is_bounded_by_its_documented_constant() {
     let mut f = disk::read(&h, &s, T, None);
     assert!(disk::act(&h, &s, &mut f), "{:#?}", f.lines);
     let bounds = h.bounds.borrow();
-    let acts: Vec<&(String, Duration)> = bounds.iter().collect();
+    let acts: Vec<&(String, Duration)> = bounds
+        .iter()
+        .filter(|(line, _)| !line.ends_with("disk --cycles --json"))
+        .collect();
     // One run of the cleaner in each factory, each at the step bound.
     assert_eq!(acts.len(), 2, "{acts:#?}");
     for (line, bound) in acts {
@@ -684,7 +569,7 @@ fn the_system_runner_keeps_the_bound_it_is_given() {
 
 /// With the prune step on, each factory runs its own cleaner as its user,
 /// and the finding says what it freed. Industry makes no Docker call of its
-/// own to clean: the only Docker calls are the reads of who writes.
+/// own, to clean or to read.
 #[test]
 fn the_prune_step_runs_each_factory_s_cleaner() {
     let h = at(80);
@@ -724,15 +609,7 @@ fn the_prune_step_runs_each_factory_s_cleaner() {
     );
     for call in h.calls.borrow().iter() {
         let words: Vec<&str> = call.split_whitespace().collect();
-        if words.contains(&"docker") {
-            assert!(
-                call.starts_with(&docker("acme-web", "ps --size"))
-                    || call.starts_with(&docker("acme-web", "stats --no-stream"))
-                    || call.starts_with(&docker("acme-docs", "ps --size"))
-                    || call.starts_with(&docker("acme-docs", "stats --no-stream")),
-                "a Docker call that is no read: {call}"
-            );
-        }
+        assert!(!words.contains(&"docker"), "{call}");
         for word in [
             "prune", "rm", "rmi", "image", "volume", "pause", "limit", "drain", "stop", "kill",
         ] {
@@ -852,7 +729,12 @@ fn the_actions_wait_for_the_step_and_the_hour() {
     let mut f = disk::read(&h, &s, T, None);
     assert!(disk::act(&h, &s, &mut f));
     assert!(f.actions.is_empty());
-    assert!(h.bounds.borrow().is_empty());
+    assert!(
+        h.bounds
+            .borrow()
+            .iter()
+            .all(|(line, _)| line.ends_with("disk --cycles --json"))
+    );
 
     let h = at(80);
     let mut first = disk::read(&h, &s, T, None);
@@ -1061,13 +943,15 @@ fn frozen(issue: u64) -> String {
     same
 }
 const THAWED: &str = r#"{"api": 1, "issue": 12, "running": true, "asked": false, "frozen": false}"#;
-const API_FREEZE: &str =
-    r#"{"api": 1, "repo": "acme/web", "features": ["status", "limit", "freeze"]}"#;
+/// `cycle-writes` without `freeze`.
+const API_NO_FREEZE: &str =
+    r#"{"api": 1, "repo": "acme/web", "features": ["status", "limit", "cycle-writes"]}"#;
 const API_OLD: &str = r#"{"api": 1, "repo": "acme/web", "features": ["status", "limit"]}"#;
 
 /// A host at `percent` in use on which acme-web runs the cycle of #12 in
 /// its container `tehas-work-12`, which has written `gb` GB, and acme-docs
-/// the cycle of #7, which has written 1 GB. Both factories have `freeze`.
+/// the cycle of #7, which has written 1 GB. Both factories have `freeze`
+/// and `cycle-writes`.
 fn cycles(h: &Host, percent: u64, gb: u64) {
     let total = 1000 * GIB;
     h.answer(
@@ -1076,27 +960,17 @@ fn cycles(h: &Host, percent: u64, gb: u64) {
         &df(total, total * (100 - percent) / 100),
     );
     h.answer(
-        &docker("acme-web", "ps"),
+        &disk_cycles("acme-web"),
         0,
-        "tehas-work-12\t2.1GB (virtual 13.6GB)\nacme-web-docs\t12MB (virtual 300MB)\n",
+        &cycles_answer(&[(12, Some(2_100_000_000), Some(gb * 1_000_000_000), None)]),
     );
     h.answer(
-        &docker("acme-web", "stats"),
+        &disk_cycles("acme-docs"),
         0,
-        &format!("tehas-work-12\t1.2GB / {gb}GB\nacme-web-docs\t3MB / 120MB\n"),
-    );
-    h.answer(
-        &docker("acme-docs", "ps"),
-        0,
-        "tehas-work-7\t1GB (virtual 9GB)\n",
-    );
-    h.answer(
-        &docker("acme-docs", "stats"),
-        0,
-        "tehas-work-7\t1MB / 1GB\n",
+        &cycles_answer(&[(7, Some(1_000_000_000), Some(1_000_000_000), None)]),
     );
     for f in ["acme-web", "acme-docs"] {
-        h.answer(&tehas(f, "api --json"), 0, API_FREEZE);
+        h.answer(&tehas(f, "api --json"), 0, API_CYCLES);
     }
     h.answer(&tehas("acme-web", "freeze 12 --json"), 0, &frozen(12));
     h.answer(&tehas("acme-web", "thaw 12 --json"), 0, THAWED);
@@ -1260,7 +1134,7 @@ fn a_factory_without_freeze_gets_no_command() {
     let s = settings();
     let h = at(50);
     cycles(&h, 93, 10);
-    h.answer(&tehas("acme-web", "api --json"), 0, API_OLD);
+    h.answer(&tehas("acme-web", "api --json"), 0, API_NO_FREEZE);
     let (f, ok) = turn(&h, &s, T, None);
     assert!(ok, "a factory without the feature is not a failure");
     assert!(f.frozen.is_empty());
@@ -1275,31 +1149,12 @@ fn a_factory_without_freeze_gets_no_command() {
     no_stop_in(&h);
 }
 
-/// A writer whose container is not named as a cycle's freezes nothing, and
-/// a line says why. Nothing is asked of the factory.
-#[test]
-fn a_writer_that_is_no_cycle_freezes_nothing() {
-    let s = settings();
-    // The fixture's writer, acme-web-issue-12, is not `tehas-work-<n>`.
-    let h = at(93);
-    let (f, ok) = turn(&h, &s, T, None);
-    assert!(ok);
-    assert_eq!(f.steps.pause, On);
-    assert!(f.frozen.is_empty());
-    assert!(
-        said(&f, "acme-web: freeze acme-web-issue-12: not run"),
-        "{:#?}",
-        f.lines
-    );
-    assert!(!asked_more(&h, "acme-web"));
-}
-
 /// No writer known with the pause step on freezes nothing, and says so.
 #[test]
 fn no_writer_freezes_nothing() {
     let s = settings();
     let h = at(93);
-    h.answer(&docker("acme-web", "stats"), 1, "");
+    h.answer(&disk_cycles("acme-web"), 1, "");
     let (f, _) = turn(&h, &s, T, None);
     assert_eq!(f.writer, None);
     assert!(f.frozen.is_empty());
@@ -1368,16 +1223,7 @@ fn a_freeze_whose_cycle_ended_is_forgotten() {
     cycles(&h, 93, 10);
     let (f, _) = turn(&h, &s, T, None);
     assert_eq!(f.frozen.len(), 1);
-    h.answer(
-        &docker("acme-web", "ps"),
-        0,
-        "acme-web-docs\t12MB (virtual 300MB)\n",
-    );
-    h.answer(
-        &docker("acme-web", "stats"),
-        0,
-        "acme-web-docs\t3MB / 120MB\n",
-    );
+    h.answer(&disk_cycles("acme-web"), 0, &cycles_answer(&[]));
     h.answer(
         &tehas("acme-web", "thaw 12 --json"),
         0,
@@ -1443,25 +1289,6 @@ fn a_failed_thaw_keeps_the_freeze() {
     assert_eq!(k.frozen, f.frozen);
 }
 
-/// Only `tehas-work-<issue>` names a cycle's container.
-#[test]
-fn a_cycle_is_known_by_its_container_s_name() {
-    assert_eq!(disk::cycle_issue("tehas-work-12"), Some(12));
-    assert_eq!(disk::cycle_issue("tehas-work-1"), Some(1));
-    for name in [
-        "acme-web-issue-12",
-        "tehas-work-",
-        "tehas-work-012",
-        "tehas-work-0",
-        "tehas-work-12a",
-        "tehas-work--12",
-        "x-tehas-work-12",
-        "tehas-work-12 ",
-    ] {
-        assert_eq!(disk::cycle_issue(name), None, "{name:?}");
-    }
-}
-
 /// A finding written before the pause, without `frozen` or `freezes`,
 /// still reads, as one with nothing frozen.
 #[test]
@@ -1476,8 +1303,38 @@ fn an_older_finding_still_reads() {
     assert!(back.freezes.is_empty());
 }
 
-// The cycles path: a factory whose tehas lists `cycle-writes` is read with
-// `tehas disk --cycles --json`, and no Docker call is made inside it.
+/// A finding a guard before #1010 wrote, which read Docker itself, still
+/// reads: its factories were read by an earlier guard, and its containers
+/// have no issue.
+#[test]
+fn a_finding_from_the_docker_read_still_reads() {
+    let f = disk::read(&at(60), &settings(), T, None);
+    let mut v = serde_json::to_value(&f).unwrap();
+    for factory in v["factories"].as_array_mut().unwrap() {
+        let o = factory.as_object_mut().unwrap();
+        o.remove("read");
+        o.insert("ps_read".to_owned(), true.into());
+        o.insert("stats_read".to_owned(), true.into());
+        o.insert("via".to_owned(), "docker".into());
+        for c in o["containers"].as_array_mut().unwrap() {
+            c.as_object_mut().unwrap().remove("issue");
+        }
+    }
+    v["writer"].as_object_mut().unwrap().remove("issue");
+    let back: Finding = serde_json::from_value(v.clone()).unwrap();
+    assert!(back.factories.iter().all(|x| x.via == Via::Earlier));
+    assert_eq!(back.writer.as_ref().unwrap().issue, None);
+
+    // With no `via` at all, as before #828, too.
+    for factory in v["factories"].as_array_mut().unwrap() {
+        factory.as_object_mut().unwrap().remove("via");
+    }
+    let back: Finding = serde_json::from_value(v).unwrap();
+    assert!(back.factories.iter().all(|x| x.via == Via::Earlier));
+}
+
+// The read of who writes: a factory whose tehas lists `cycle-writes` is read
+// with `tehas disk --cycles --json`, and no Docker call is made inside it.
 
 /// A factory's `tehas api --json` with the cleaner, the freeze and
 /// `cycle-writes`.
@@ -1521,19 +1378,10 @@ fn cycles_answer(list: &[Cycle]) -> String {
     .to_string()
 }
 
-/// [`at`], with acme-web on the cycles path answering `answer`. acme-docs
-/// stays on the Docker path.
-fn on_cycles(percent: u64, answer: &str) -> Host {
-    let h = at(percent);
-    h.answer(&tehas("acme-web", "api --json"), 0, API_CYCLES);
-    h.answer(&disk_cycles("acme-web"), 0, answer);
-    h
-}
-
-/// Both factories on the cycles path.
+/// [`at`], with acme-web answering `web` and acme-docs `docs`.
 fn all_on_cycles(percent: u64, web: &str, docs: &str) -> Host {
-    let h = on_cycles(percent, web);
-    h.answer(&tehas("acme-docs", "api --json"), 0, API_CYCLES);
+    let h = at(percent);
+    h.answer(&disk_cycles("acme-web"), 0, web);
     h.answer(&disk_cycles("acme-docs"), 0, docs);
     h
 }
@@ -1562,13 +1410,13 @@ fn a_cycle_writes_factory_is_read_through_tehas_disk() {
     }
     let web = f.factories.iter().find(|x| x.name == "acme-web").unwrap();
     assert_eq!(web.via, Via::Cycles);
-    assert!(web.ps_read && web.stats_read);
+    assert!(web.read);
     let issues: Vec<Option<u64>> = web.containers.iter().map(|c| c.issue).collect();
     assert_eq!(issues, [Some(1872), Some(1873)]);
     assert_eq!(web.containers[0].size, Some(1_234_567_890));
     assert_eq!(web.containers[0].written, Some(1_200_000_000));
     let docs = f.factories.iter().find(|x| x.name == "acme-docs").unwrap();
-    assert!(docs.containers.is_empty() && docs.ps_read);
+    assert!(docs.containers.is_empty() && docs.read);
     assert!(f.unread.is_empty(), "{:#?}", f.unread);
 }
 
@@ -1587,22 +1435,45 @@ fn the_cycles_read_has_its_own_bound() {
     }
 }
 
-/// Each factory takes its own path in one turn: acme-web through tehas,
-/// acme-docs, whose tehas has no `cycle-writes`, through Docker still.
+/// A factory whose tehas does not list `cycle-writes` is asked nothing more,
+/// with no Docker call in its place: who writes there is unknown, and the
+/// finding says so. The other factory's writer is still named.
 #[test]
-fn mixed_factories_each_take_their_own_path() {
-    let h = on_cycles(50, &cycles_answer(&[(12, Some(GIB), Some(3 * GIB), None)]));
+fn a_factory_without_cycle_writes_is_asked_nothing_more() {
+    let h = all_on_cycles(
+        50,
+        &cycles_answer(&[(12, Some(GIB), Some(3 * GIB), None)]),
+        &cycles_answer(&[]),
+    );
+    h.answer(&tehas("acme-docs", "api --json"), 0, API_OLD);
     let f = disk::read(&h, &settings(), T, None);
-    assert_eq!(docker_calls_in(&h, "acme-web"), Vec::<String>::new());
-    assert!(h.ran(&docker("acme-docs", "ps --size")));
-    assert!(h.ran(&docker("acme-docs", "stats --no-stream")));
+    assert_eq!(docker_calls_in(&h, "acme-docs"), Vec::<String>::new());
     assert!(!h.ran(&disk_cycles("acme-docs")));
     let via: Vec<(&str, Via)> = f
         .factories
         .iter()
         .map(|x| (x.name.as_str(), x.via))
         .collect();
-    assert_eq!(via, [("acme-docs", Via::Docker), ("acme-web", Via::Cycles)]);
+    assert_eq!(
+        via,
+        [("acme-docs", Via::Feature), ("acme-web", Via::Cycles)]
+    );
+    assert!(
+        said(
+            &f,
+            r#"who writes is unknown in acme-docs: its tehas api does not list "cycle-writes""#
+        ),
+        "{:#?}",
+        f.lines
+    );
+    assert!(
+        f.unread
+            .iter()
+            .any(|u| u
+                .starts_with(r#"acme-docs: its tehas does not list the feature "cycle-writes""#)),
+        "{:#?}",
+        f.unread
+    );
     let w = f.writer.unwrap();
     assert_eq!((w.container.as_str(), w.issue), ("tehas-work-12", Some(12)));
 }
@@ -1639,7 +1510,7 @@ fn an_unreadable_tehas_api_reads_nothing_more() {
     assert!(!h.ran(&disk_cycles("acme-web")));
     let web = f.factories.iter().find(|x| x.name == "acme-web").unwrap();
     assert_eq!(web.via, Via::Api);
-    assert!(!web.ps_read && !web.stats_read && web.containers.is_empty());
+    assert!(!web.read && web.containers.is_empty());
     assert_eq!(f.writer, None);
     assert!(
         said(
@@ -1690,7 +1561,7 @@ fn unreadable_cycles_give_no_writer() {
         assert_eq!(docker_calls_in(&h, "acme-web"), Vec::<String>::new());
         assert_eq!(f.writer, None, "{line}");
         let web = f.factories.iter().find(|x| x.name == "acme-web").unwrap();
-        assert!(!web.ps_read && !web.stats_read, "{line}");
+        assert!(!web.read, "{line}");
         assert!(
             said(
                 &f,
