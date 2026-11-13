@@ -158,11 +158,11 @@ fn a_mint_github_refuses_says_why() {
 
 #[test]
 fn an_unreachable_github_is_a_reason() {
-    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", gone.local_addr().unwrap());
-    drop(gone);
+    // Port 1 is privileged and nothing listens there. A port bound and
+    // dropped here could be taken by another test's fake GitHub before the
+    // mint, which then answers it.
     let mut h = host();
-    h.0.url = url;
+    h.0.url = "http://127.0.0.1:1".to_owned();
     let e = mint(&h, &app(), "acme/w", None).unwrap_err();
     assert!(e.contains("could not be reached"), "{e}");
 }
