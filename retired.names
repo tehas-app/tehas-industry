@@ -41,3 +41,14 @@ tehas:urgent	#1029
 \bnext_by_hand\b	#1029
 \bwhy_off\b	#1029
 Signal::Label	#1029
+
+# The bridge's `tokens` and the landing page's link to the dashboard's
+# token table: token spend is shown in the workshop only (owner decision 8).
+\bbridge_tokens\b	#829
+\bbridge_model\b	#829
+\bBRIDGE_DAYS\b	#829
+\bBRIDGE_MODELS\b	#829
+\bBRIDGE_MODEL_CHARS\b	#829
+\bBRIDGE_MAX\b	#829
+\bdraws_tokens\b	#829
+\bTOKENS_IN_DASHBOARD\b	#829
