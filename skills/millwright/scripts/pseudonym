@@ -19,7 +19,7 @@
 #   industry-millwright not on PATH.
 #
 # The rules live in industry-millwright pseudonym, with Rust tests
-# (crates/millwright/tests/pseudonym.rs).
+# (crates/millwright/tests/it/pseudonym.rs).
 set -uo pipefail
 command -v industry-millwright >/dev/null || { echo "pseudonym: needs industry-millwright on PATH" >&2; exit 78; }
 exec industry-millwright pseudonym "$@"

@@ -2220,6 +2220,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "minisign-verify",
+ "serde_json",
  "sha2",
  "tar",
  "testing",

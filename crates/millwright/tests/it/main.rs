@@ -1,0 +1,26 @@
+//! millwright's integration tests, one binary: each file here is a module.
+//! A test file of its own would link a program of its own, with every
+//! dependency in it again.
+
+mod github_reach;
+
+mod adapter_docs;
+mod approvals;
+mod deploy_reader;
+mod factory;
+mod factory_read;
+mod file_issue;
+mod github;
+mod hold;
+mod industry;
+mod mem;
+mod overlap;
+mod pseudonym;
+mod pulls;
+mod release;
+mod reserved;
+mod rules;
+mod run;
+mod skill_core;
+mod stale;
+mod tickets;

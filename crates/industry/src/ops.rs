@@ -35,7 +35,7 @@ impl Op {
     ];
 
     /// The names of every factory command, in the order of [`Op::ALL`],
-    /// which `tests/ops.rs` says agrees with it entry for entry: `const`
+    /// which `tests/it/ops.rs` says agrees with it entry for entry: `const`
     /// cannot build one array from another, so the round trip is the check.
     pub const NAMES: [&'static str; 9] = [
         "create", "adopt", "upgrade", "drain", "undrain", "start", "stop", "destroy", "archive",

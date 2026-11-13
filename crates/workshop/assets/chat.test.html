@@ -8,7 +8,7 @@
      the body lists every check. Not served by industry-workshop. It loads
      the whole of the dashboard's business.css, of which the server serves
      only the rules the pages share (web_kit::theme::SHARED).
-     tests/browser.rs runs it in the gate. -->
+     tests/it/browser.rs runs it in the gate. -->
 <link rel="stylesheet" href="../../../vendor/tehas/host/fun/theme-beesknees26.css">
 <link rel="stylesheet" href="../../../vendor/tehas/host/fun/business.css">
 <link rel="stylesheet" href="theme-industry.css">
@@ -320,7 +320,7 @@ const tests = {
   },
 
   // The server renders the Markdown (src/markdown.rs, tested in
-  // tests/markdown.rs) and sends it as `html`; the page puts it in place.
+  // tests/it/markdown.rs) and sends it as `html`; the page puts it in place.
   async replies_show_the_markdown_the_server_rendered() {
     const p = await page();
     const text = [
