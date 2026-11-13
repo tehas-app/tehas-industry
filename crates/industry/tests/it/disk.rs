@@ -1295,6 +1295,29 @@ fn a_failed_clean_after_a_stop_is_tried_again_in_an_hour() {
     assert!(k.owed.is_empty());
 }
 
+/// A clean the prune step runs settles what the factory owes, even when the
+/// owed run is still waiting out its hour, so it is not cleaned again later.
+#[test]
+fn a_prune_clean_settles_an_owed_run_not_yet_ready() {
+    let s = settings();
+    let h = at(50);
+    h.answer(
+        &tehas("acme-web", "history --json --after 1-1-1"),
+        0,
+        &history(&[line(12, T - 30, "disk")], "5-12-9"),
+    );
+    h.answer(&cleaner("acme-web"), 1, "clean: step 1 failed\n");
+    let (f, _) = turn(&h, &s, T, Some(&with_cursors(&s)));
+    assert_eq!(f.owed.len(), 1);
+
+    let h = at(80);
+    let (g, ok) = turn(&h, &s, T + 60, Some(&f));
+    assert!(ok, "{:#?}", g.lines);
+    assert_eq!(h.count(&cleaner("acme-web")), 1);
+    assert!(g.actions.iter().all(|a| a.act == Act::Clean));
+    assert!(g.owed.is_empty(), "{:#?}", g.owed);
+}
+
 /// A stop in a factory without the cleaner owes nothing: it is said, not
 /// run, and settled.
 #[test]
