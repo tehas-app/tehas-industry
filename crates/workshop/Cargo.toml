@@ -12,36 +12,36 @@ name = "industry-workshop"
 path = "src/main.rs"
 
 [dependencies]
-askama = { version = "0.14", default-features = false, features = ["config", "derive", "std"] }
-base64 = "0.22"
-bytes = "1"
-chrono = { version = "0.4", default-features = false, features = ["serde", "std"] }
+askama.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
 model-client = { path = "../model-client" }
 factory-api = { path = "../factory-api" }
 gate-client = { path = "../gate-client" }
 wire = { path = "../wire" }
 github-app = { path = "../github-app" }
 github-client = { path = "../github-client" }
-http-body-util = "0.1"
-hyper = { version = "1", features = ["client", "http1", "server"] }
-hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 mcp = { path = "../mcp" }
 queue = { path = "../queue" }
-rusqlite = { version = "0.41", features = ["bundled"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 settings = { path = "../settings" }
-sha2 = "0.10"
-tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+sha2.workspace = true
+tokio.workspace = true
 web-kit = { path = "../web-kit" }
-zip = { version = "9.4.2", default-features = false, features = ["deflate"] }
-quick-xml = "0.42.0"
-calamine = { version = "0.38.0", default-features = false }
-pdf-extract = "0.12.1"
+zip.workspace = true
+quick-xml.workspace = true
+calamine.workspace = true
+pdf-extract.workspace = true
 
 [dev-dependencies]
 # The tests read the clock (chrono::Utc::now), which the library does not.
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono.workspace = true
 millwright = { path = "../millwright" }
 testing = { path = "../testing", features = ["fakes"] }
 

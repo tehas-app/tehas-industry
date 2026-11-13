@@ -1,5 +1,5 @@
 // The shared page helpers (assets/kit.js), checked outside a browser with a
-// stand-in document that is just enough for them. Run by tests/kit.rs, or
+// stand-in document that is just enough for them. Run by tests/it/kit.rs, or
 // with: node crates/workshop/tests/kit_page.js
 "use strict";
 
