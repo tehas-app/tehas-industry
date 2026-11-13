@@ -421,7 +421,9 @@ apply (`tehas:plan` or `tehas:ready`).
   its reason, and industry logs that reason. A failed ask is made at each
   read, and after three failures hourly, with one warning. `industry status`
   shows each factory's asks, and warns when the factory's own refresh hold
-  (`demand.refreshHold`) lasts an hour.
+  (`demand.refreshHold`) lasts an hour. It asks for none while the pull
+  request's paths meet an issue that runs or that the start order lets
+  start, and says so (`refreshes.held`, #824).
 - So a conflict industry asked for at its head, that the factory took or
   declined `MW_STALE_HOURS` ago or more and that still conflicts, is one the
   refresh did not resolve. `factory stale` reads the asks from `industry

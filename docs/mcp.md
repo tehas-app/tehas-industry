@@ -56,7 +56,7 @@ reads), its pool, and what follows from the two.
 | `at`, `age` | The turn the snapshot was written at, and its age in seconds |
 | `stopped` | The snapshot is older than three periods: the loop may have stopped, and its limits have expired |
 | `pool` | `name`, `ceiling`, `max_wait`, and `running`: the cycles running across the pool |
-| `factory` | The row `industry status --json` shows: `priority`, `running`, `waiting`, `all_hands`, `held`, `passed_over`, the allowance `cycles` and `plan`, `why`, `stuck`, `problem`, `limit_at`, the person's `hold`, `versions` and `refreshes` (the asks and the factory's refresh hold) |
+| `factory` | The row `industry status --json` shows: `priority`, `running`, `waiting`, `all_hands`, `held`, `passed_over`, the allowance `cycles` and `plan`, `why`, `stuck`, `problem`, `limit_at`, the person's `hold`, `versions` and `refreshes` (the asks, those the overlap hold keeps back and why, and the factory's refresh hold) |
 | `held_since` | When the held clock started, while it holds anything |
 | `limit_until` | When the last limit set runs out: `limit_at` plus `control::LIMIT_FOR` |
 | `limit_expired` | The last limit set has run out |

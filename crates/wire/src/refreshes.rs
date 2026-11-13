@@ -1,7 +1,9 @@
 //! A factory's refresh asks, as the snapshot carries them
 //! (tehas-industry#1042): what industry asked of each conflicting pull
 //! request and what came of it, and what the factory says holds a refresh.
-//! The millwright's takeover reads the asks from `industry status --json`.
+//! The millwright's takeover reads the asks from `industry status --json`,
+//! and the workshop's overlap hold the asks still pending
+//! (tehas-industry#824).
 
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +19,24 @@ pub struct Refreshes {
     /// The factory's `demand.refreshHold`, while it says something.
     #[serde(default)]
     pub hold: Option<Hold>,
+    /// Each pull request the loop asks no refresh for because its paths
+    /// may meet an issue that runs or the start order lets start, and why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<Held>,
+}
+
+/// How long after the loop asked for a refresh the workshop counts it as
+/// asked: twice the loop's `control::refresh::RECHECK`, which asks again
+/// while the pull request still conflicts. An ask the factory dropped
+/// stops holding after it.
+pub const ASKED_HOLDS: Seconds = 1_200;
+
+/// A refresh the loop holds for the overlap hold.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Held {
+    pub pr: u64,
+    /// Why, for a person.
+    pub why: String,
 }
 
 /// The last ask for one pull request.
@@ -42,6 +62,14 @@ impl Ask {
     /// its part at this head.
     pub fn answered(&self) -> bool {
         self.outcome == "asked" || self.outcome == "declined"
+    }
+
+    /// The factory took the ask within [`ASKED_HOLDS`] of `now`, so a
+    /// refresh may be about to change the pull request's paths. An ask from
+    /// later than `now` counts, so a clock set back never lets an issue
+    /// start beside it.
+    pub fn pending(&self, now: Seconds) -> bool {
+        self.outcome == "asked" && (self.at > now || now - self.at < ASKED_HOLDS)
     }
 }
 

@@ -812,6 +812,21 @@ async fn stream_sends_the_queue() {
     assert_eq!(q["order"]["priority"], json!([{"issue": 9}]));
 }
 
+/// #824: what the overlap hold kept out of the start order, with why, goes
+/// to the page with the next sync's queue.
+#[tokio::test]
+async fn the_queue_says_what_the_overlap_hold_keeps_out() {
+    let s = server().await;
+    let mut a = s.stream("wa").await;
+    let q = a.next_named("queue").await;
+    assert_eq!(q["held"], json!({}));
+    s.app
+        .held_read(FACTORY, [(10, "it changes src/q.rs too".to_owned())].into());
+    s.app.synced(FACTORY, view(), vec![2]).await.unwrap();
+    let q = a.next_named("queue").await;
+    assert_eq!(q["held"], json!({"10": "it changes src/q.rs too"}));
+}
+
 // --- activity of the work going on -----------------------------------------------
 
 /// The gate's `usage --json` as the golden fixture holds it. Its `by_issue`
@@ -1737,6 +1752,7 @@ fn alone(n: u64, state: State) -> View {
         .into(),
         releases: BTreeMap::new(),
         working: Default::default(),
+        refreshing: Default::default(),
     }
 }
 

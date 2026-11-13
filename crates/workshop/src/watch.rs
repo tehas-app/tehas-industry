@@ -2,7 +2,7 @@
 //! session, its queue kept in step with GitHub, the App's token kept fresh
 //! for pi's `gh`, and industry's status and token use for the landing page.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -208,11 +208,15 @@ pub async fn keep_queue(app: Arc<App>, store: Arc<Store>, gh: Arc<Gh>, f: Arc<Wa
     };
     let mut queue = Notice::default();
     let mut issue_fields = Notice::default();
+    let mut held_said = BTreeMap::new();
     loop {
         match queue_pass(&app, &store, &gh, &f).await {
-            Ok(view) => {
+            Ok((view, held)) => {
                 if let Some(said) = queue.worked() {
                     eprintln!("industry-workshop: {}: queue: {said}", f.name);
+                }
+                for line in held_lines(&f.name, &mut held_said, &held) {
+                    eprintln!("industry-workshop: {line}");
                 }
                 if f.tickets == settings::Tickets::Managed {
                     match fields::keep(&gh, &f.repo, &view).await {
@@ -275,7 +279,10 @@ pub async fn keep_milestones(
 
 /// One sync of `f`'s queue: the rule's ranking handed to the factory by
 /// `tehas order set`, and, for a factory whose tickets are managed, each
-/// ticket's state, hold and history kept in the store. A store that cannot keep the
+/// ticket's state, hold and history kept in the store. It gives back the
+/// view and what the overlap hold kept out of the order, and why. A refresh
+/// industry asked for holds an issue as a running one does
+/// ([`refreshes_asked`]). A store that cannot keep the
 /// tickets is logged and does not pause the queue: the order was already
 /// sent, and the next sync records what this one missed.
 pub async fn queue_pass(
@@ -283,7 +290,7 @@ pub async fn queue_pass(
     store: &Store,
     gh: &Gh,
     f: &Watched,
-) -> Result<queue::View, String> {
+) -> Result<(queue::View, BTreeMap<u64, queue::Overlap>), String> {
     let order = store.order(&f.name)?;
     let managed = (f.tickets == settings::Tickets::Managed).then_some(f.login.as_str());
     // A factory without `start-order` is older than industry manages
@@ -295,15 +302,17 @@ pub async fn queue_pass(
             factory_api::LOWEST
         ));
     }
+    let refreshes = refreshes_asked(app.status().as_ref(), &f.name, web_kit::now());
     let rules = github::Rules {
         lanes: f.lanes,
         reserved: &f.reserved,
         markers: &f.markers,
         managed,
         orders: f.ordering.orders(),
+        refreshes: &refreshes,
     };
     let r = github::sync(gh, &f.mcp, &f.repo, &order, &rules).await?;
-    for why in &r.unlabelled {
+    for why in r.unlabelled.iter().chain(&r.files_unread) {
         eprintln!("industry-workshop: {}: {why}", f.name);
     }
     if let Some(login) = managed {
@@ -314,9 +323,56 @@ pub async fn queue_pass(
     }
     let kept = r.view.clone();
     app.open_read(&f.name, r.open);
+    app.held_read(
+        &f.name,
+        r.held
+            .iter()
+            .map(|(&n, o)| (n, github::overlap_says(o)))
+            .collect(),
+    );
     app.synced(&f.name, r.view, r.next).await?;
     app.line_read(&f.name, r.created, r.running);
-    Ok(kept)
+    Ok((kept, r.held))
+}
+
+/// The pull requests of `factory` whose refresh industry asked for and the
+/// factory took, as `status` (the loop's last snapshot) says at `now`
+/// (`wire::refreshes::Ask::pending`). None without a snapshot: then only a
+/// pull request's `tehas:refreshing` holds an issue.
+pub fn refreshes_asked(
+    status: Option<&wire::status::Snapshot>,
+    factory: &str,
+    now: i64,
+) -> BTreeSet<u64> {
+    status
+        .into_iter()
+        .flat_map(|s| &s.pools)
+        .flat_map(|p| &p.factories)
+        .filter(|f| f.name == factory)
+        .flat_map(|f| &f.refreshes.asks)
+        .filter(|a| a.pending(now))
+        .map(|a| a.pr)
+        .collect()
+}
+
+/// The lines to log for the issues `held` holds that `said` has not said
+/// yet, each once while its reason stands; `said` becomes `held`'s.
+pub fn held_lines(
+    factory: &str,
+    said: &mut BTreeMap<u64, String>,
+    held: &BTreeMap<u64, queue::Overlap>,
+) -> Vec<String> {
+    let now: BTreeMap<u64, String> = held
+        .iter()
+        .map(|(n, o)| (*n, github::overlap_says(o)))
+        .collect();
+    let lines = now
+        .iter()
+        .filter(|(n, why)| said.get(n) != Some(why))
+        .map(|(n, why)| format!("{factory}: #{n} held out of the start order: {why}"))
+        .collect();
+    *said = now;
+    lines
 }
 
 /// Keeps pi's `gh` configuration in `dir` on a fresh installation token,

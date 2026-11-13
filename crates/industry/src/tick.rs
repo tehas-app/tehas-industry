@@ -136,6 +136,14 @@ pub struct Memory {
     /// The refresh asks decided and not yet kept: due to be sent, out on
     /// their own task, or answered. One at a time.
     pub refresh_flight: Option<Flight>,
+    /// The start order each factory said it holds on the last status that
+    /// answered: the issues it lets start, or None when it holds no order
+    /// with `--only` and any ready issue may start. A factory not here was
+    /// never read, which reads as None.
+    pub orders: BTreeMap<String, Option<BTreeSet<u64>>>,
+    /// The refreshes the overlap hold keeps from being asked, decided from
+    /// each factory's last read of its pull requests (tehas-industry#824).
+    pub refresh_held: BTreeMap<String, Vec<refreshes::Held>>,
 }
 
 /// One turn's refresh asks, from the turn that decides them to the turn
@@ -158,6 +166,47 @@ enum Stage {
 type Landed = (String, Vec<RefreshAnswer>, Option<Ask>);
 
 impl Memory {
+    /// The issues of each factory no refresh may meet: those running on its
+    /// last status and those its start order lets start. A read of its pull
+    /// requests reads their bodies.
+    pub fn busy_issues(&self) -> BTreeMap<String, BTreeSet<u64>> {
+        let mut out = self.running_issues.clone();
+        for (name, order) in &self.orders {
+            out.entry(name.clone())
+                .or_default()
+                .extend(order.iter().flatten().copied());
+        }
+        out
+    }
+
+    /// What the overlap hold reads of `name`'s line, with the bodies `read`
+    /// holds.
+    fn line(&self, name: &str, read: &reviews::Read) -> refreshes::Line {
+        let running = self.running_issues.get(name);
+        let order = self.orders.get(name).cloned().flatten();
+        let busy = |issue: u64, ordered: bool| refreshes::Busy {
+            issue,
+            ordered,
+            paths: read.bodies.get(&issue).cloned(),
+        };
+        let mut busy_issues: Vec<refreshes::Busy> = running
+            .into_iter()
+            .flatten()
+            .map(|&n| busy(n, false))
+            .collect();
+        busy_issues.extend(
+            order
+                .iter()
+                .flatten()
+                .filter(|n| running.is_none_or(|r| !r.contains(n)))
+                .map(|&n| busy(n, true)),
+        );
+        refreshes::Line {
+            busy: busy_issues,
+            ordered: order.is_some(),
+        }
+    }
+
     /// The factories industry manages, whose refreshes it schedules
     /// (tehas-industry#1041).
     pub fn managed_names(&self) -> BTreeSet<String> {
@@ -482,6 +531,9 @@ pub async fn tick<B: Backend + Sync>(
                     r.ran.extend(issues.iter().copied());
                 }
                 memory.running_issues.insert(f.name.clone(), issues.clone());
+                if let Some(s) = statuses.get(f.name.as_str()) {
+                    memory.orders.insert(f.name.clone(), only_order(s));
+                }
                 let read = memory.reviews.get(&f.name);
                 seen.waiting_review = reviews::waiting(read, now, &issues);
                 let why = (f.wip.is_some() && seen.waiting_review.is_none())
@@ -548,6 +600,8 @@ pub async fn tick<B: Backend + Sync>(
     memory.refresh_decided.retain(|n, _| known(n));
     memory.refresh_said.retain(|n, _| known(n));
     memory.refresh_unread.retain(|n, _| known(n));
+    memory.orders.retain(|n, _| known(n));
+    memory.refresh_held.retain(|n, _| known(n));
 
     for (name, a) in &allowances {
         if memory.allowed.get(name) != Some(a) {
@@ -605,6 +659,14 @@ pub async fn tick<B: Backend + Sync>(
     log
 }
 
+/// The issues `status`'s start order lets start, or None when it holds no
+/// order with `--only` in force: then any ready issue may start.
+fn only_order(status: &factory_api::Status) -> Option<BTreeSet<u64>> {
+    let o = status.order.as_ref()?;
+    (o.state == factory_api::OrderState::Ok && o.only == Some(true))
+        .then(|| o.issues.iter().copied().collect())
+}
+
 /// Decide the refreshes to ask each managed factory for, from its newest
 /// read of pull requests, once per read. They wait in
 /// [`Memory::refresh_flight`] for [`send_refreshes`].
@@ -641,7 +703,15 @@ fn decide_refreshes(settings: &Settings, memory: &mut Memory, now: Seconds, log:
         }
         memory.refresh_decided.insert(name.clone(), read.at);
         let records = memory.saved.refreshes.remove(name).unwrap_or_default();
-        let d = refreshes::decide(&read.pulls, &records, now);
+        let line = memory.line(name, read);
+        let d = refreshes::decide(&read.pulls, &records, &line, now);
+        let before = memory.refresh_held.remove(name).unwrap_or_default();
+        for h in d.held.iter().filter(|h| !before.contains(h)) {
+            log.push(format!("{name}: {}", h.says()));
+        }
+        if !d.held.is_empty() {
+            memory.refresh_held.insert(name.clone(), d.held);
+        }
         if !d.records.is_empty() {
             memory.saved.refreshes.insert(name.clone(), d.records);
         }

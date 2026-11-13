@@ -94,6 +94,13 @@ pub struct View {
     /// its paths, and the factory's `--only` never holds a refresh.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub working: BTreeSet<u64>,
+    /// The issues whose pull request a refresh is asked for or runs on, each
+    /// with that pull request: its pull request carries `tehas:refreshing`,
+    /// or industry asked for its refresh and the factory took the ask
+    /// (#824). The overlap hold counts them as running, as it does
+    /// [`View::working`], and says it holds for the refresh.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub refreshing: BTreeMap<u64, u64>,
 }
 
 impl View {
@@ -173,6 +180,10 @@ pub struct Overlap {
     pub busy: bool,
     /// The paths where the two meet.
     pub shared: Vec<String>,
+    /// The pull request of `with` a refresh is asked for or runs on, when
+    /// that is what holds it ([`View::refreshing`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<u64>,
 }
 
 /// What [`rank`] chose.
@@ -201,7 +212,8 @@ impl Picked {
 /// ([`crate::paths::paths`] of its body). An issue that could start is held,
 /// and left out of the ranking, when one of its paths meets a path of an
 /// issue that is running or being planned (a refresh of its pull request
-/// included, [`View::working`]), or of one ranked ahead of it. So two issues
+/// asked or running included, [`View::working`] and
+/// [`View::refreshing`]), or of one ranked ahead of it. So two issues
 /// that change the same files are never handed to the factory together. An
 /// issue that names no paths is never held: nothing can be compared, as in
 /// the factory's own hold.
@@ -213,6 +225,7 @@ pub fn rank(order: &Order, view: &View, lanes: u32, paths: &BTreeMap<u64, Vec<St
         .filter(|i| matches!(i.state, State::Running | State::Planning))
         .map(|i| i.issue)
         .chain(view.working.iter().copied())
+        .chain(view.refreshing.keys().copied())
         .collect::<BTreeSet<u64>>()
         .into_iter()
         .collect();
@@ -231,10 +244,11 @@ pub fn rank(order: &Order, view: &View, lanes: u32, paths: &BTreeMap<u64, Vec<St
             .chain(out.ranked.iter().map(|&m| (m, false)));
         let hit = ahead.filter(|&(m, _)| m != n).find_map(|(m, is_busy)| {
             let shared = meet(n, m);
-            (!shared.is_empty()).then_some(Overlap {
+            (!shared.is_empty()).then(|| Overlap {
                 with: m,
                 busy: is_busy,
                 shared,
+                refresh: is_busy.then(|| view.refreshing.get(&m).copied()).flatten(),
             })
         });
         match hit {
