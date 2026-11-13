@@ -356,8 +356,9 @@ pub fn stamp(at: Seconds) -> String {
 /// [`MESSAGE_PREFIX`], the kind and a hash of what makes it the same alert
 /// from turn to turn ([`Alert::key`]; for a liveness alert, its part, since
 /// every one links the factory's page), so a text that changes sets the same
-/// message again. Level `warn`, which makes the factory's health `warn`. The text is cut to what tehas takes, and a link
-/// tehas would refuse is left out.
+/// message again. Level `warn`, which makes the factory's health `warn`.
+/// The text is cut to what tehas takes, and a link tehas would refuse is
+/// left out.
 pub fn message(a: &Alert) -> HostMessageSet {
     let same = match a.kind {
         Kind::Liveness => a.text.split(" is failing").next().unwrap_or(&a.text),
