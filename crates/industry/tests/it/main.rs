@@ -11,6 +11,7 @@ mod concierge;
 mod create;
 mod disk;
 mod edit;
+mod factory_disk;
 mod gate;
 mod github;
 mod github_setup;

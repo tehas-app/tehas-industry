@@ -75,6 +75,64 @@ pub trait Backend {
             ))
         }
     }
+
+    /// Run `tehas disk [--full] --json` as the factory's user. A backend
+    /// with no bound of its own for the walk runs it as any other command.
+    fn disk(&self, factory: &str, full: bool) -> impl Future<Output = io::Result<Output>> + Send
+    where
+        Self: Sync,
+    {
+        let args = factory_api::disk::disk_args(full);
+        async move { self.run(factory, &args).await }
+    }
+}
+
+/// Why `factory disk` printed no reading.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DiskUnread {
+    /// The factory's `tehas api --json` does not name `disk`.
+    Lacks,
+    /// A command did not answer, failed, or printed what does not read.
+    Failed(String),
+}
+
+/// The factory's disk by its own `tehas disk [--full] --json`, as the lines
+/// of [`factory_api::disk`]. Asked only of a factory whose `tehas api`
+/// names [`factory_api::DISK`]; nothing else runs in the machine.
+pub async fn read_disk<B: Backend + Sync>(
+    backend: &B,
+    factory: &str,
+    full: bool,
+) -> Result<Vec<String>, DiskUnread> {
+    let failed = DiskUnread::Failed;
+    let api = backend
+        .run(factory, &["api".to_owned(), "--json".to_owned()])
+        .await
+        .map_err(|e| failed(format!("tehas api: {e}")))?;
+    if !api.ok() {
+        return Err(failed(format!("tehas api: {}", api.failure())));
+    }
+    let api = std::str::from_utf8(&api.stdout)
+        .map_err(|_| failed("tehas api: its answer is not UTF-8".to_owned()))
+        .and_then(|t| {
+            factory_api::Api::parse(t.trim()).map_err(|e| failed(format!("tehas api: {e}")))
+        })?;
+    if !api.has(factory_api::DISK) {
+        return Err(DiskUnread::Lacks);
+    }
+    let shown = format!("tehas {}", factory_api::disk::disk_args(full).join(" "));
+    let out = backend
+        .disk(factory, full)
+        .await
+        .map_err(|e| failed(format!("{shown}: {e}")))?;
+    if !out.ok() {
+        return Err(failed(format!("{shown}: {}", out.failure())));
+    }
+    let text = std::str::from_utf8(&out.stdout)
+        .map_err(|_| failed(format!("{shown}: its answer is not UTF-8")))?;
+    factory_api::disk::Disk::parse(text.trim())
+        .map(|d| d.lines())
+        .map_err(|e| failed(format!("{shown}: {e}")))
 }
 
 /// A command that takes longer is taken as no answer. Reading makes no
@@ -85,17 +143,14 @@ pub const RUN_TIMEOUT: Duration = Duration::from_secs(20);
 /// up to 20 s, and the exec into the machine comes on top.
 pub const REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The read of the disk walks the factory's home with `du`, bounded in the
-/// probe at less than this.
+/// `tehas disk --full` walks the factory's home, each outside call bounded
+/// by the factory's `TEHAS_DISK_WAIT` and each walk by twice it, so this is
+/// generous.
 pub const DISK_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The cleaner removes build output and prunes Docker, so it can run for a
 /// while on a full host.
 pub const CLEAN_TIMEOUT: Duration = Duration::from_secs(1800);
-
-/// The probe `factory disk` runs, the same text the skill's adapter sends
-/// over SSH.
-const DISK_PROBE: &str = include_str!("../../../skills/millwright/adapters/tehas/disk-probe.sh");
 
 /// The most of standard error kept for the log.
 const STDERR_MAX: usize = 200;
@@ -128,22 +183,11 @@ impl Incus {
         out
     }
 
-    /// The arguments after `incus` for the read of the factory's disk. The
-    /// probe is a fixed text; nothing the workshop wrote reaches the shell.
+    /// The arguments after `incus` for the read of the factory's disk,
+    /// `tehas disk [--full] --json`: the factory's own command, never one
+    /// of industry's in the machine.
     pub fn disk_args(&self, factory: &str, full: bool) -> Vec<String> {
-        let mut out = self.as_user(factory);
-        out.extend(
-            [
-                "bash",
-                "-c",
-                DISK_PROBE,
-                "disk-probe",
-                &self.home(),
-                if full { "full" } else { "brief" },
-            ]
-            .map(str::to_owned),
-        );
-        out
+        self.args(factory, &factory_api::disk::disk_args(full))
     }
 
     /// The arguments after `incus` for one run of the factory's cleaner.
@@ -180,11 +224,6 @@ impl Incus {
         Some(out)
     }
 
-    /// Read the factory's disk.
-    pub async fn disk(&self, factory: &str, full: bool) -> io::Result<Output> {
-        incus(&self.disk_args(factory, full), DISK_TIMEOUT).await
-    }
-
     /// Run the factory's cleaner.
     pub async fn clean(&self, factory: &str, dry_run: bool) -> io::Result<Output> {
         incus(&self.clean_args(factory, dry_run), CLEAN_TIMEOUT).await
@@ -218,6 +257,10 @@ impl Backend for Incus {
             ));
         };
         incus(&args, REFRESH_TIMEOUT).await
+    }
+
+    async fn disk(&self, factory: &str, full: bool) -> io::Result<Output> {
+        incus(&self.disk_args(factory, full), DISK_TIMEOUT).await
     }
 }
 

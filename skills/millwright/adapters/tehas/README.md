@@ -151,10 +151,14 @@ not answer either. A 401 or 502 from `/mcp` while `/health` answers 200 is a
 broken read path, not a factory that is down: read `/health` and GitHub, and
 say in the report what was not read.
 
-`disk` sends `disk-probe.sh`, and `clean` runs `tehasbot clean`, as the
-factory's user. Neither is in the factory API yet: both are marked GAP in
-the adapter's code, for tehas to take over with a verb of its own. The gate has no
-way to run anything else on the machine.
+`disk` runs the factory's own `tehas disk --json` (`--full` with `--full`)
+as the factory's user, and prints the same lines over SSH and through the
+gate: `fs <path> <free> <total> <mount>` for the home and Docker's root,
+`fs-other` for `/tmp` and a scratch disk, which the floor does not apply to,
+and with `--full` `place`, `docker` and `stopped` lines; a `cut` line names
+what tehas could not read. `clean` runs `tehasbot clean` as the factory's
+user and prints the cleaner's own lines. The gate has no way to run anything
+else on the machine.
 
 #### Still read over SSH
 
@@ -164,7 +168,7 @@ gate (`ssh $MW_GATE factory <verb> <project>`), never as the factory's user:
 | Read | Verb | Why it is not over MCP | What would move it |
 | --- | --- | --- | --- |
 | The hold note | `status --sweep` | It is industry's own record of a drain or stop, not the factory's: the factory API has nothing to serve | Nothing in tehas; it stays with industry |
-| The disk | `status --sweep`, `disk` | The machine's file systems are not part of the factory API | A disk tool in tehas; none is filed |
+| The disk | `status --sweep`, `disk` | The server's `factory_disk` reads the file the cleaner publishes hourly, not a reading now; the gate runs `tehas disk --json` | A reading on demand from the server; none is filed |
 | `tehas api` | `titles` | The server has no tool for the factory's features and pull request state labels | A tool in tehas; none is filed |
 
 `clean` goes through the gate too, but it changes the machine, so it stays off

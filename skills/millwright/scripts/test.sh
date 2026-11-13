@@ -602,22 +602,6 @@ MW_FACTORY=f1 "$here/mw-mem" ask open >/dev/null 2>&1
 check "a malformed MW_MILLWRIGHT_LOGIN exits 78" 78 $?
 sed -i '$d' "$tmp/.config/millwright/f1.env"
 
-# The probe itself, on a scratch home: df and du are real, docker is absent.
-mkdir -p "$tmp/phome/tehas/work/p-1/target" "$tmp/nodocker"
-head -c 200000 /dev/zero >"$tmp/phome/tehas/work/p-1/target/big"
-printf '#!/bin/sh\nexit 1\n' >"$tmp/nodocker/docker"
-chmod +x "$tmp/nodocker/docker"
-probe=$(cd "$here/../adapters/tehas" && pwd)/disk-probe.sh
-brief=$(PATH=$tmp/nodocker:$PATH bash "$probe" "$tmp/phome" brief)
-check "the brief read is one file system, in bytes" 1 "$(grep -c '^fs .*/tehas [0-9]* [0-9]* /' <<<"$brief")"
-check "and says nothing of places" 0 "$(grep -c '^place' <<<"$brief")"
-full=$(PATH=$tmp/nodocker:$PATH bash "$probe" "$tmp/phome" full)
-check "the full read names the build output" 1 "$(grep -c '^place [0-9]* .*/work/p-1/target$' <<<"$full")"
-check "a docker that does not answer is cut, not a failure" "cut docker system df|cut docker ps" \
-  "$(grep '^cut' <<<"$full" | tr '\n' '|' | sed 's/|$//')"
-PATH=$tmp/nodocker:$PATH bash "$probe" "$tmp/no-such-home" brief >/dev/null 2>&1
-check "no file system read exits 1" 1 $?
-
 # The floor is a size; anything else stops, before a factory is touched.
 for good in 30g 800m; do
   printf 'MW_INDUSTRY=i1\nMW_FACTORY=fl\nMW_REPO=o/r\nMW_ADAPTER=tehas\nMW_DISK_FLOOR=%s\n' "$good" >"$tmp/other/fl.env"
