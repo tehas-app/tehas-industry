@@ -364,6 +364,8 @@
 //! rules. `industry` reads the settings an instance must set from the pulled
 //! release's rules, and `factory create` asks the console of the factory's
 //! own release about each value before it pushes the file (#809, #1034).
+//! `TEHAS_REPO` is the one setting every load requires, since industry
+//! builds its own GitHub API paths from it.
 
 pub mod atomic;
 pub mod deploy_gate;
@@ -4435,6 +4437,12 @@ fn factory(
                 ));
             }
         }
+        // Industry builds its own GitHub API paths from the repository, for
+        // the loop, millwright, the workshop and the concierge, so every load
+        // needs one, not only factory create. Its shape is the factory's.
+        if env_value(env, "TEHAS_REPO").is_none_or(|r| r.is_empty()) {
+            problems.push(format!("{at}/instance.env: TEHAS_REPO is not set"));
+        }
     }
     let env = env.unwrap_or_default();
     let repo = env_value(&env, "TEHAS_REPO").unwrap_or_default();
@@ -4775,6 +4783,9 @@ pub fn is_login(s: &str) -> bool {
 pub fn decides_in_env(text: &str) -> Result<Decides, Vec<String>> {
     let mut problems = Vec::new();
     let repo = env_value(text, "TEHAS_REPO").unwrap_or_default();
+    if repo.is_empty() {
+        problems.push("TEHAS_REPO is not set".to_owned());
+    }
     let control = env_value(text, "TEHAS_CONTROL_ISSUE").and_then(|v| v.parse::<u64>().ok());
     if control.is_none_or(|n| n == 0) {
         problems.push("TEHAS_CONTROL_ISSUE is not an issue number".to_owned());
@@ -6078,7 +6089,8 @@ pub struct Exposed {
     pub public: bool,
 }
 
-/// A domain as tehas takes `TEHAS_DOMAIN`: lowercase labels, at least two.
+/// A domain as industry's front proxy serves one: lowercase labels, at least
+/// two.
 pub fn is_domain(s: &str) -> bool {
     s.len() <= 253 && s.split('.').count() >= 2 && s.split('.').all(is_name)
 }
@@ -6088,7 +6100,7 @@ pub fn is_client_id(s: &str) -> bool {
     (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.')
 }
 
-/// `owner/name`, as tehas takes `TEHAS_REPO`.
+/// `owner/name` on GitHub, as industry's own settings name a repository.
 pub fn is_repo(s: &str) -> bool {
     let ok = |p: &str| {
         !p.is_empty()

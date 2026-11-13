@@ -241,6 +241,38 @@ fn factories_come_from_signed_releases_unless_a_checkout_is_named() {
 }
 
 #[test]
+fn every_load_refuses_an_instance_env_without_its_repository() {
+    // Industry builds its own GitHub API paths from TEHAS_REPO, so every
+    // command that loads the settings stops on it, not only factory create.
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/instance.env",
+        &ENV.replace("TEHAS_REPO=acme/web\n", ""),
+    );
+    refused(
+        &repo,
+        "factories/acme-web/instance.env: TEHAS_REPO is not set",
+    );
+    repo.write(
+        "factories/acme-web/instance.env",
+        &ENV.replace("TEHAS_REPO=acme/web", "TEHAS_REPO="),
+    );
+    refused(
+        &repo,
+        "factories/acme-web/instance.env: TEHAS_REPO is not set",
+    );
+}
+
+#[test]
+fn millwright_does_not_decide_for_a_factory_without_its_repository() {
+    let e =
+        settings::decides_in_env(&ENV.replace("TEHAS_REPO=acme/web", "TEHAS_REPO=")).unwrap_err();
+    assert!(e.iter().any(|p| p == "TEHAS_REPO is not set"), "{e:#?}");
+    assert!(settings::decides_in_env(ENV).is_ok());
+}
+
+#[test]
 fn the_instance_is_read_from_instance_env() {
     assert_eq!(
         instance_in_env(ENV),
