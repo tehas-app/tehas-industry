@@ -172,19 +172,3 @@ fn install(staged: &Path, path: &Path) -> Result<(), String> {
         ))
     }
 }
-
-/// Takes a lock the test has just let go: calls `take` until it succeeds,
-/// for at most five seconds, and returns its last answer. An `flock` the
-/// test drops is not free at once when another test of the same process
-/// forks in that moment: the child holds a copy of the open file until it
-/// execs. Use it only where the test released the lock itself.
-pub fn take_released<T, E>(mut take: impl FnMut() -> Result<T, E>) -> Result<T, E> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        let got = take();
-        if got.is_ok() || std::time::Instant::now() >= deadline {
-            return got;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-}
