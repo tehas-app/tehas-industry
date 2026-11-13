@@ -14,11 +14,11 @@ use decision::Priority;
 use industry::backend::Output;
 use industry::create::{
     Boot, From, Ids, InstancePush, LEVEL_TOOLS, Machine, RELEASE_DIR, RELEASE_KEY, Runner, SHARED,
-    Setup, Sources, Step, boot_state, check_step, create, endpoint, factory_tokens, forget_steps,
-    gateway_models, install_steps, instance_env, instance_on_machine, instance_push_steps,
-    keep_steps, machine_extra_steps, machine_steps, memory_bytes, merge_tokens, panel_note,
-    providers, release_files, release_steps, restore_steps, run_steps, slice_check, tokens,
-    upgrade_files, with_mcp,
+    Setup, Sources, Step, boot_state, check_step, create, endpoint, factory_tokens, factory_trees,
+    forget_steps, gateway_models, install_steps, instance_env, instance_on_machine,
+    instance_push_steps, keep_steps, machine_extra_steps, machine_steps, memory_bytes,
+    merge_tokens, panel_note, providers, release_files, release_steps, restore_steps, run_steps,
+    slice_check, tokens, upgrade_files, with_mcp,
 };
 
 const TOKEN: &str = "ghp_not_a_real_token_0123456789";
@@ -2095,6 +2095,67 @@ fn a_tree_industry_cannot_name_stops_the_create_before_the_console_is_asked() {
     assert!(e.contains("TEHAS_WORK_REPO is \"$HOME/repos/web\""), "{e}");
     assert!(!fake.calls().iter().any(|c| c.ends_with(VALID_ASKED)));
     assert!(!the_instance_env_was_pushed(&fake));
+}
+
+/// The settings check refuses a missing or malformed `TEHAS_REPO` first, so
+/// the create stops before the console either way; the trees check refuses
+/// it again on its own, as it would for any caller.
+#[test]
+fn a_work_repository_no_tehas_repo_names_stops_the_create_before_the_console_is_asked() {
+    for repo in ["", "TEHAS_REPO=acme\n"] {
+        let d = Dirs::new();
+        let env = ENV.replace("TEHAS_REPO=acme/web\n", repo);
+        std::fs::write(d.repo.join("factories/acme-web/instance.env"), &env).unwrap();
+        let fake = machine_with_rules(RULES);
+        fake.responders
+            .borrow_mut()
+            .push((VALID_ASKED.to_owned(), takes_all));
+        let e = run_create(&fake, &d, &d.release()).unwrap_err();
+        assert!(e.contains("TEHAS_REPO"), "{repo:?}: {e}");
+        assert!(!fake.calls().iter().any(|c| c.ends_with(VALID_ASKED)));
+        assert!(!the_instance_env_was_pushed(&fake));
+
+        let e = factory_trees(&machine(), &settings::envfile::parse(&env)).unwrap_err();
+        assert!(
+            e.contains("no TEHAS_REPO names the work repository"),
+            "{repo:?}: {e}"
+        );
+    }
+}
+
+#[test]
+fn the_factory_trees_trim_a_trailing_slash_and_refuse_the_root() {
+    let env = |extra: &str| settings::envfile::parse(&format!("{ENV}{extra}"));
+    let trees = factory_trees(&machine(), &env("TEHAS_HOME=/srv/a/\n")).unwrap();
+    assert_eq!(trees[0], ("TEHAS_HOME", "/srv/a".to_owned()));
+    assert_eq!(trees[2], ("TEHAS_WORK_REPO", "/srv/a/repos/web".to_owned()));
+    for bad in [
+        "TEHAS_HOME=/\n",
+        "TEHAS_INSTANCE_DIR=//\n",
+        "TEHAS_WORK_REPO=\"/srv/a b\"\n",
+    ] {
+        let e = factory_trees(&machine(), &env(bad)).unwrap_err();
+        assert!(e.contains("cannot name as a path"), "{bad:?}: {e}");
+    }
+}
+
+#[test]
+fn the_root_as_a_tree_stops_the_create_before_the_console_is_asked() {
+    for line in ["TEHAS_HOME=/\n", "TEHAS_INSTANCE_DIR=//\n"] {
+        let d = Dirs::new();
+        with_instance_lines(&d, line);
+        let fake = machine_with_rules(RULES);
+        fake.responders
+            .borrow_mut()
+            .push((VALID_ASKED.to_owned(), takes_all));
+        let e = run_create(&fake, &d, &d.release()).unwrap_err();
+        assert!(
+            e.contains("which industry cannot name as a path for the check"),
+            "{line:?}: {e}"
+        );
+        assert!(!fake.calls().iter().any(|c| c.ends_with(VALID_ASKED)));
+        assert!(!the_instance_env_was_pushed(&fake));
+    }
 }
 
 #[test]
