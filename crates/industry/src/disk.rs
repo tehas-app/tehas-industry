@@ -671,7 +671,7 @@ pub fn lines(disk: &Disk, finding: &Finding) -> Vec<String> {
             .map(|t| format!(" at {}", crate::alerts::stamp(t)))
             .unwrap_or_default();
         out.push(format!(
-            "{}: #{} was stopped by its factory for its disk{when}; the factory is cleaned",
+            "{}: #{} was stopped by its factory for its disk{when}",
             stop.factory, stop.issue
         ));
     }
@@ -1056,9 +1056,9 @@ fn clean<R: Runner>(r: &R, incus: &Incus, factory: &str) -> Outcome {
 /// not is said and left, and owes nothing more; one whose `tehas api` cannot
 /// be read is a failure. Each factory has its own Docker, so one that fails
 /// does not stop the next. Industry makes no Docker call here. Each run is put
-/// in the finding, and the prune step's turn in `acted`. A run owed that is
-/// done, or cannot be, settles what is owed; one that fails is tried again
-/// [`ACT_AGAIN`] later. Gives whether every run was done.
+/// in the finding, and the prune step's turn in `acted`. A run of a factory
+/// that owes one, owed or the prune step's, settles what is owed when it is
+/// done or cannot be; one that fails is tried again [`ACT_AGAIN`] later. Gives whether every run was done.
 pub fn act<R: Runner>(r: &R, s: &Settings, finding: &mut Finding) -> bool {
     let all = due(&finding.steps, finding.acted, finding.at);
     let at = finding.at;
@@ -1091,7 +1091,10 @@ pub fn act<R: Runner>(r: &R, s: &Settings, finding: &mut Finding) -> bool {
             Err((false, e)) => Outcome::NotRun(e),
         };
         ok &= !matches!(outcome, Outcome::Failed(_));
-        if after_stop {
+        // A clean of this factory settles what it owes, even one not yet
+        // ready to be tried again, so a clean the prune step ran is not
+        // run a second time later as owed.
+        if finding.owed.iter().any(|o| o.factory == f.name) {
             let failed = matches!(outcome, Outcome::Failed(_));
             finding.owed.retain_mut(|o| {
                 if o.factory != f.name {
