@@ -203,7 +203,7 @@ pub fn observe(
 
     // A poll that could not read the queue says nothing about it: the last
     // count that read stands.
-    if let Some(d) = status.demand {
+    if let Some(d) = &status.demand {
         w.waiting = Some(d.waiting);
     }
     let waiting = w.waiting.unwrap_or(0);

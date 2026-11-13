@@ -41,6 +41,10 @@ fn a_busy_factory() {
     assert!(!s.paused.label);
     assert!(s.is_paused());
     assert_eq!(s.all_hands, Some(true));
+    assert_eq!(
+        s.demand.as_ref().and_then(|d| d.refresh_hold.as_deref()),
+        Some("refreshes are off on this host")
+    );
 
     assert_eq!(s.limit.state, LimitState::Ok);
     assert_eq!(s.limit.cycles, Some(3));

@@ -8,6 +8,7 @@ pub mod disk;
 pub mod hold;
 pub mod line;
 pub mod liveness;
+pub mod refreshes;
 pub mod status;
 pub mod usage;
 

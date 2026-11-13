@@ -103,3 +103,42 @@ fn settings_check_refuses_a_factory_below_the_lowest_release() {
     assert!(said.contains(factory_api::LOWEST), "{said}");
     assert!(!said.contains("the settings are good"), "{said}");
 }
+
+#[test]
+fn settings_check_refuses_a_setting_the_pulled_rules_require_and_the_factory_leaves_out() {
+    let d = TestDir::new("industry-required");
+    let repo = d.path().join("settings");
+    copy_tree(&example_dir(), &repo);
+    let env = repo.join("factories/acme-web/instance.env");
+    let text = std::fs::read_to_string(&env).unwrap();
+    let without: String = text
+        .lines()
+        .filter(|l| !l.starts_with("TEHAS_CONTROL_ISSUE="))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_ne!(without, text, "the example sets the control issue");
+    std::fs::write(&env, without).unwrap();
+    let (code, said) = check(&repo);
+    assert_eq!(code, Some(78), "{said}");
+    // The release named is the pulled one, so a pull does not change this.
+    assert!(
+        said.contains("factories/acme-web/instance.env: TEHAS_CONTROL_ISSUE is not set; tehas v"),
+        "{said}"
+    );
+    assert!(said.contains(" requires it"), "{said}");
+    assert!(!said.contains("the settings are good"), "{said}");
+}
+
+#[test]
+fn settings_check_leaves_each_value_to_the_factorys_own_release() {
+    let d = TestDir::new("industry-shapes");
+    let repo = d.path().join("settings");
+    copy_tree(&example_dir(), &repo);
+    let env = repo.join("factories/acme-web/instance.env");
+    let text = std::fs::read_to_string(&env).unwrap();
+    let odd = text.replace("TEHAS_REPO=example-org/acme-web", "TEHAS_REPO=acme-web");
+    assert_ne!(odd, text, "the example sets the repository");
+    std::fs::write(&env, odd).unwrap();
+    let (code, said) = check(&repo);
+    assert_eq!(code, Some(0), "factory create's console refuses it: {said}");
+}

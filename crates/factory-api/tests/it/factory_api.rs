@@ -506,7 +506,9 @@ fn the_limit_and_drain_features() {
             "drain",
             "start-order",
             "host-message",
-            "host-message-health"
+            "host-message-health",
+            "refresh-pr",
+            "refresh-pr-starts"
         ])
     }))
     .unwrap();
@@ -645,7 +647,9 @@ fn the_panels_feature() {
             "panels",
             "start-order",
             "host-message",
-            "host-message-health"
+            "host-message-health",
+            "refresh-pr",
+            "refresh-pr-starts"
         ])
     }))
     .unwrap();

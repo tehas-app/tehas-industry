@@ -19,6 +19,7 @@ if [ "$1" = gate ]; then
     "factory disk "*) cat "$STUB/gate.disk" 2>/dev/null ;;
     "factory clean "*) echo "freed 5 bytes" ;;
     "factory api "*) cat "$STUB/gate.api" 2>/dev/null ;;
+    "status --json") cat "$STUB/gate.status" 2>/dev/null ;;
   esac
   exit "${GATE_RC:-0}"
 fi
@@ -1168,6 +1169,48 @@ fn the_github_verbs_get_the_repository_and_keep_their_exits() {
     // Over MCP they read GitHub the same way.
     f.mcp(&[]);
     assert_eq!(f.run(&["overlap", "12"]).code, 2);
+}
+
+/// The takeover reads industry's refresh asks from `industry status --json`
+/// through the gate (#1042). With no gate, or no answer, it reads none, says
+/// so, and takes nothing over.
+#[test]
+fn stale_reads_the_refresh_asks_through_the_gate() {
+    let f = F::new();
+    f.settings(&[
+        "MW_SSH_HOST=h",
+        "MW_SSH_USER=u",
+        "MW_FACTORY_LOGIN=f-bot[bot]",
+    ]);
+    let o = f.run(&["stale"]);
+    assert!(
+        o.err
+            .contains("refresh asks not read: no --industry-stdin; takeover=no"),
+        "{}",
+        o.err
+    );
+
+    f.mcp(&["MW_GATE=gate", "MW_FACTORY_LOGIN=f-bot[bot]"]);
+    f.rm("ssh.log");
+    let o = f.run(&["stale"]);
+    assert_eq!(f.read("ssh.log"), "gate status --json\n");
+    assert!(
+        o.err
+            .contains("refresh asks not read: industry status --json"),
+        "{}",
+        o.err
+    );
+
+    f.put(
+        "gate.status",
+        r#"{"at": 1, "pools": [{"name": "main", "ceiling": 1, "max_wait": 0, "factories": [{
+            "name": "t1", "priority": "normal", "tag": "v0.29.0", "installed": null,
+            "running": 0, "cycles": null, "plan": null, "why": null, "held": 0,
+            "problem": null, "limit_at": null}]}]}"#,
+    );
+    let o = f.run(&["stale"]);
+    assert!(!o.err.contains("refresh asks not read"), "{}", o.err);
+    assert_eq!(o.code, 2, "GitHub is still read, and its exit kept");
 }
 
 #[test]
