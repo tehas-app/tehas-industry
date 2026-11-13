@@ -92,10 +92,16 @@ fn queued_leaves_out_running_stopped_and_held() {
 
 #[test]
 fn a_disk_both_paths_share_is_one_line() {
-    let probe = "fs /h/tehas 10 90 /\nfs /var/lib/docker 10 90 /\nplace 5 /h\nfs /srv 20 90 /srv\n";
+    let disk = "fs /h/tehas 10 90 /\nfs /var/lib/docker 10 90 /\nplace 5 /h\nfs /srv 20 90 /srv\n\
+                fs-other /tmp 1 2 tmpfs\ncut fs /scratch: df gave no second line\n";
     assert_eq!(
-        read::disk_lines(probe, "7"),
+        read::disk_lines(disk, "7"),
         ["disk / 10 90 7", "disk /srv 20 90 7"]
+    );
+    // Two file systems that print the same name are two lines.
+    assert_eq!(
+        read::disk_lines("fs /h 10 90 overlay\nfs /d 30 90 overlay\n", "7"),
+        ["disk overlay 10 90 7", "disk overlay 30 90 7"]
     );
 }
 

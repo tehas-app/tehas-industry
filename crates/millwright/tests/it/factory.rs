@@ -37,6 +37,13 @@ case "$1 $2" in
   "status ") echo "the factory, in short" ;;
   "history --json") cat "$STUB/history.json" 2>/dev/null || exit 1 ;;
   "api --json") cat "$STUB/api.json" 2>/dev/null || exit 1 ;;
+  # One file system with 1 KiB free of 9 KiB, unless the case says it cannot
+  # be read; --full adds a place and a daemon that did not answer.
+  "disk --json"|"disk --full")
+    [ ! -e "$STUB/df-down" ] || exit 1
+    full=
+    [ "$2" != --full ] || full=', "full": {"places": [{"path": "'$HOME'/tehas/work", "bytes": 4096}], "docker": {"state": "unreadable"}, "stoppedContainers": 0}'
+    printf '{"api": 1, "generatedAt": "2026-11-13T10:00:00Z", "filesystems": [{"paths": ["%s/tehas"], "mount": "/", "freeBytes": 1024, "totalBytes": 9216}]%s}\n' "$HOME" "$full" ;;
 esac
 "#;
 
@@ -68,13 +75,6 @@ case "$1" in
     exit "${MCP_REFUSED_RC:-0}" ;;
   *) echo "mcp $*" ;;
 esac
-"#;
-
-// The probe's df: one file system with 1 KiB free of 9 KiB, unless the
-// case says it cannot be read.
-const DF: &str = r#"#!/usr/bin/env bash
-[ ! -e "$STUB/df-down" ] || exit 1
-printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/x 9 8 1 90%% /\n'
 "#;
 
 const DOCKER: &str = r#"#!/usr/bin/env bash
@@ -166,7 +166,7 @@ fn github(stub: &Path, a: &Seen) -> Answer {
     answer.with_header("link", &next)
 }
 
-/// The disk line the df stub gives, at the default floor of 30g.
+/// The disk line the stub tehas's disk gives, at the default floor of 30g.
 const DISK: &str = "disk / 1024 9216 32212254720";
 
 struct F {
@@ -217,7 +217,6 @@ impl F {
             ("ssh", SSH),
             ("gh", GH),
             ("industry-mcp", MCP),
-            ("df", DF),
             ("docker", DOCKER),
         ] {
             write_exe(&f.dir.join("bin").join(name), body);
@@ -756,13 +755,22 @@ fn disk_and_clean_run_on_the_machine() {
     let f = F::new();
     let o = f.run(&["disk"]);
     assert_eq!(o.code, 0);
-    assert!(
-        o.out.starts_with("fs ") && o.out.contains(" 1024 9216 /"),
-        "{}",
-        o.out
+    let home = f.dir.join("home");
+    assert_eq!(
+        o.out,
+        format!("fs {}/tehas 1024 9216 /\n", home.display()),
+        "the factory's own answer, as lines"
     );
+    assert!(f.read("tehas.log").contains("disk --json\n"));
     let full = f.run(&["disk", "--full"]);
-    assert!(full.out.contains("cut docker system df"), "{}", full.out);
+    assert_eq!(
+        full.out.lines().skip(1).collect::<Vec<_>>(),
+        [
+            format!("place 4096 {}/tehas/work", home.display()),
+            "cut docker system df".to_owned()
+        ]
+    );
+    assert!(f.read("tehas.log").contains("disk --full --json\n"));
     assert_eq!(f.run(&["disk", "--deep"]).code, 64);
     f.put("df-down", "");
     assert_eq!(f.run(&["disk"]).code, 1);
