@@ -62,6 +62,19 @@ pub trait Backend {
         factory: &str,
         args: &[String],
     ) -> impl Future<Output = io::Result<Output>> + Send;
+
+    /// Run `tehasbot refresh --pr <pr>` as the factory's user: ask it to
+    /// refresh one pull request (`control::refresh`). A backend that cannot
+    /// says so, and the ask is made again next turn.
+    fn refresh(&self, factory: &str, pr: u64) -> impl Future<Output = io::Result<Output>> + Send {
+        let _ = (factory, pr);
+        async {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "this backend runs no tehasbot refresh",
+            ))
+        }
+    }
 }
 
 /// A command that takes longer is taken as no answer. Reading makes no
@@ -163,6 +176,21 @@ impl Incus {
         out
     }
 
+    /// The arguments after `incus` for `tehasbot refresh --pr <pr>`, with
+    /// the factory user's `HOME` as for the cleaner. None for a number
+    /// `factory_api::refresh_pr_args` refuses.
+    pub fn refresh_pr_args(&self, factory: &str, pr: u64) -> Option<Vec<String>> {
+        let home = self.home();
+        let mut out = self.as_user(factory);
+        out.extend([
+            "env".to_owned(),
+            format!("HOME={home}"),
+            format!("{home}/tehas/bin/tehasbot"),
+        ]);
+        out.extend(factory_api::refresh_pr_args(pr)?);
+        Some(out)
+    }
+
     /// The arguments after `incus` that write the factory's alerts from
     /// standard input, as its user (`ALERTS_WRITE`).
     pub fn alerts_args(&self, factory: &str) -> Vec<String> {
@@ -199,6 +227,16 @@ impl Incus {
 impl Backend for Incus {
     async fn run(&self, factory: &str, args: &[String]) -> io::Result<Output> {
         incus(&self.args(factory, args), RUN_TIMEOUT).await
+    }
+
+    async fn refresh(&self, factory: &str, pr: u64) -> io::Result<Output> {
+        let Some(args) = self.refresh_pr_args(factory, pr) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{pr} is not a pull request number"),
+            ));
+        };
+        incus(&args, RUN_TIMEOUT).await
     }
 }
 

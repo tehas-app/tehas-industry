@@ -2005,18 +2005,28 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
         let t = now();
         if reader.is_err()
             && let Some(dir) = secrets
-            && current.factories.values().any(|f| f.wip.is_some())
+            && (current.factories.values().any(|f| f.wip.is_some())
+                || !memory.refresh_by_industry().is_empty())
         {
             reader = industry::reviews::Reader::from_secrets(&current, dir, repo);
         }
+        let refresh = memory.refresh_by_industry();
         match &mut reader {
             // At most `reviews::WITHIN`, so a GitHub that does not answer
             // never holds the limits back long enough for them to expire.
             Ok(r) => {
-                r.read(&current, &mut memory.reviews, &memory.running_issues, t)
-                    .await;
+                r.read(
+                    &current,
+                    &mut memory.reviews,
+                    &memory.running_issues,
+                    &refresh,
+                    t,
+                )
+                .await;
             }
-            Err(why) => industry::reviews::unreadable(&current, &mut memory.reviews, t, why),
+            Err(why) => {
+                industry::reviews::unreadable(&current, &mut memory.reviews, &refresh, t, why);
+            }
         }
         for line in tick(&backend, &current, Some(state), &mut memory, t).await {
             log(&line);

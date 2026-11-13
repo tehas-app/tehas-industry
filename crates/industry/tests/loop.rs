@@ -1,7 +1,7 @@
 //! The loop against a fake backend: what it asks each factory, what it
 //! decides and which limits it sets.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -2555,7 +2555,7 @@ async fn no_wip_reads_no_pull_requests() {
     let mut m = Memory::default();
     let log = tick(&fake, &s, None, &mut m, T).await;
     assert_eq!(log, ["a: 1 cycles, plan on, given"]);
-    assert!(industry::reviews::due(&s, &m.reviews, T).is_empty());
+    assert!(industry::reviews::due(&s, &m.reviews, &BTreeSet::new(), T).is_empty());
 }
 
 #[test]
@@ -2567,16 +2567,16 @@ fn only_a_factory_with_a_wip_is_read_and_then_every_so_often() {
         2,
     );
     let mut reads = BTreeMap::new();
-    assert_eq!(due(&s, &reads, T), ["a"]);
+    assert_eq!(due(&s, &reads, &BTreeSet::new(), T), ["a"]);
     reads.insert("a".to_owned(), Read::new(T, Ok(0)));
-    assert!(due(&s, &reads, T + EVERY - 1).is_empty());
-    assert_eq!(due(&s, &reads, T + EVERY), ["a"]);
+    assert!(due(&s, &reads, &BTreeSet::new(), T + EVERY - 1).is_empty());
+    assert_eq!(due(&s, &reads, &BTreeSet::new(), T + EVERY), ["a"]);
     reads.insert("a".to_owned(), Read::new(T, Err("x".into())));
     assert!(
-        due(&s, &reads, T + 30).is_empty(),
+        due(&s, &reads, &BTreeSet::new(), T + 30).is_empty(),
         "a failed read waits as long as one that answered"
     );
-    assert_eq!(due(&s, &reads, T + EVERY), ["a"]);
+    assert_eq!(due(&s, &reads, &BTreeSet::new(), T + EVERY), ["a"]);
 }
 
 /// `machine()` running the cycles of `issues`.
