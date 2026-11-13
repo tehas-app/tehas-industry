@@ -120,12 +120,12 @@ fn settings_check_refuses_a_setting_the_pulled_rules_require_and_the_factory_lea
     std::fs::write(&env, without).unwrap();
     let (code, said) = check(&repo);
     assert_eq!(code, Some(78), "{said}");
+    // The release named is the pulled one, so a pull does not change this.
     assert!(
-        said.contains(
-            "factories/acme-web/instance.env: TEHAS_CONTROL_ISSUE is not set; tehas v0.29.0 requires it"
-        ),
+        said.contains("factories/acme-web/instance.env: TEHAS_CONTROL_ISSUE is not set; tehas v"),
         "{said}"
     );
+    assert!(said.contains(" requires it"), "{said}");
     assert!(!said.contains("the settings are good"), "{said}");
 }
 
