@@ -24,7 +24,7 @@ hold the slower work:
 - `../millwright-brainstorm/SKILL.md`: the first tool whenever work does not
   move: checks an issue against what stops a run, settles its open questions
   with the safest choice instead of waiting, takes on abandoned tickets, and
-  resolves a conflict the refresh declined.
+  resolves a conflict whose refresh, asked by industry, the factory declined.
 - `../millwright-diagnose/SKILL.md`: a stop whose cause is not known, and
   filing a finding.
 - `../millwright-improve/SKILL.md`: eras, and improving this skill from what

@@ -100,10 +100,10 @@ impl Item {
             .map(|(_, t)| t)
     }
 
-    /// A conflict that is the millwright's to resolve. The factory's refresh
-    /// runs every hour and takes a draft and a handed-off pull request alike
-    /// (tehas#821), so one that still conflicts after the hours untouched is
-    /// one the refresh declined, for a reason GitHub does not show: a refresh
+    /// A conflict that is the millwright's to resolve. A refresh takes a
+    /// draft and a handed-off pull request alike (tehas#821), and the
+    /// takeover waits `MW_STALE_HOURS` after the conflict was seen, so one
+    /// that still conflicts then is one the refresh declined, for a reason GitHub does not show: a refresh
     /// that parked, its cap, a changed body. Not while a refresh is queued,
     /// and not when another open pull request closes the issue: that one
     /// carries the work, a takeover's or a person's.

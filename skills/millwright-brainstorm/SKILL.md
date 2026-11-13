@@ -149,7 +149,7 @@ first.
 | Line | What to do |
 | --- | --- |
 | `stale issue #n` | It stopped or asks a question, and nobody moved it. Verify it, settle its asks, shape it, and queue it as the pass would. Where only the owner can start it (the grant), hand it over with its link. |
-| `stale pull #n ... takeover=yes` | It conflicts and the factory's refresh declined it: the refresh runs every hour and would have taken it by now. Take it over ("Conflict takeover"). |
+| `stale pull #n ... takeover=yes` | It conflicts and its refresh did not land: industry asks for one while it conflicts, and the factory declined it or would have taken it by now. Take it over ("Conflict takeover"). |
 | `stale pull #n ... also=<m>` | Another open pull request closes the same issue: a takeover's or a person's. It carries the work. Leave this one, and name both in the report. |
 | `stale pull #n ... takeover=no` | Find why it does not move: failing checks the fixer does not take, review findings nobody answered, a draft whose review did not finish (the pass's "Stuck pull requests"). Leave one comment on it naming the cause and the smallest fix, or a follow-up issue for the work left over through the planner. A change you may not make is an ask. |
 | `mw-mem ask stale` | An ask nobody answered for the hours. On your side of the line: take your own suggested answer, `mw-mem ask answer <id> "<answer> (millwright, unanswered for <hours>h)"`, write it as a decision, and act. On the owner's side: keep it, and list it as overdue in every hourly report. |
@@ -160,8 +160,9 @@ there; when it is a person, read what they said first.
 ## Conflict takeover
 
 Only to resolve a conflict, and only on a `takeover=yes` line with
-`mw=-`: the pull request conflicts, the refresh declined it (it has gone
-the hours untouched, as the adapter's README says), no run owns the issue,
+`mw=-`: the pull request conflicts, the factory declined the refresh
+industry asked for (it has gone the hours untouched, as the adapter's README
+says), no run owns the issue,
 no refresh is queued and no other open pull request closes the issue. Read the line again from `factory stale` right before you push.
 
 It needs a login that can push a branch to `MW_REPO`: a session of the
