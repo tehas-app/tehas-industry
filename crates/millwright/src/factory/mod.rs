@@ -106,9 +106,13 @@ pub const USAGE: &str = "usage: MW_FACTORY=<name> scripts/factory <verb> [args]
                            <title>
                        mw=<ISO>: the millwright acted since anyone else
                        touched it. also=: other open pull requests that
-                       close the issue. takeover=yes: it conflicts, no
-                       refresh is queued and no other pull request closes
-                       the issue, so the factory's refresh declined it.
+                       close the issue. takeover=yes: it conflicts at a
+                       head industry asked the factory to refresh, the
+                       factory took or declined that ask MW_STALE_HOURS
+                       ago or more, no refresh is queued and no other pull
+                       request closes the issue. The asks come from
+                       industry status --json through MW_GATE; without
+                       it every pull request is takeover=no.
                        exit 0 read, 2 GitHub not read, 78 a setting
   disk [--full]        the disk: free and total per file system, and with
                        --full where the space went
@@ -1033,7 +1037,14 @@ impl<'a> Tehas<'a> {
                 if !mw.is_empty() {
                     own.extend(["--ignore", mw]);
                 }
-                self.own(&own, None)
+                // The takeover reads industry's refresh asks. With no gate
+                // the verb says it read none, and takes nothing over.
+                if !self.has_gate() {
+                    return self.own(&own, None);
+                }
+                let status = capture(&mut self.gate("status --json"), None, false).out;
+                own.extend(["--industry-stdin", self.factory]);
+                self.own(&own, Some(status))
             }
             "titles" => {
                 // The verb reads the features and holds the rule. No answer

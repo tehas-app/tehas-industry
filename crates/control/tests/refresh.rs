@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use control::refresh::{
     Answer, Ask, Closing, Mergeable, Outcome, Pull, RECHECK, RETRIES, RETRY_AFTER, Record, Records,
-    by_industry, decide, settle,
+    decide, settle,
 };
 use factory_api::RefreshAsk;
 
@@ -14,14 +14,6 @@ const HEAD: &str = "abc1234def5678";
 /// The time of each decision, unless a test says otherwise. A [`record`] is
 /// from 100.
 const NOW: i64 = 200;
-
-fn features(list: &[&str]) -> Vec<String> {
-    list.iter().map(|f| (*f).to_owned()).collect()
-}
-
-fn v029() -> Vec<String> {
-    features(&["status", "limit", "refresh-pr", "refresh-pr-starts"])
-}
 
 fn labels(l: &[&str]) -> BTreeSet<String> {
     l.iter().map(|n| (*n).to_owned()).collect()
@@ -45,7 +37,7 @@ fn pull(n: u64) -> Pull {
 }
 
 fn asked_at(pulls: &[Pull], records: &Records, now: i64) -> Vec<u64> {
-    decide(pulls, &v029(), records, now)
+    decide(pulls, records, now)
         .asks
         .iter()
         .map(|a| a.pr)
@@ -62,24 +54,8 @@ fn record(n: u64, head: &str, outcome: Outcome) -> Record {
         head_sha: head.to_owned(),
         seen: pull(n).seen(),
         at: 100,
+        since: Some(100),
         outcome,
-    }
-}
-
-#[test]
-fn only_a_factory_with_both_features_is_asked() {
-    assert!(by_industry(&v029()));
-    for list in [
-        features(&["status", "limit", "refresh-conflicts"]),
-        features(&["refresh-pr"]),
-        features(&["refresh-pr-starts"]),
-    ] {
-        assert!(!by_industry(&list), "{list:?}");
-        assert!(
-            decide(&[pull(1)], &list, &Records::new(), NOW)
-                .asks
-                .is_empty()
-        );
     }
 }
 
@@ -212,7 +188,7 @@ fn a_second_open_pull_request_for_the_issue_holds_both() {
 
 #[test]
 fn each_head_is_asked_for_once_within_recheck() {
-    let d = decide(&[pull(1)], &v029(), &Records::new(), NOW);
+    let d = decide(&[pull(1)], &Records::new(), NOW);
     assert_eq!(
         d.asks,
         [Ask {
@@ -236,7 +212,7 @@ fn each_head_is_asked_for_once_within_recheck() {
         head_sha: "fff0000".to_owned(),
         ..pull(1)
     };
-    let d = decide(std::slice::from_ref(&moved), &v029(), &records, NOW);
+    let d = decide(std::slice::from_ref(&moved), &records, NOW);
     assert!(d.records.is_empty());
     assert_eq!(d.asks[0].head_sha, "fff0000");
 }
@@ -253,7 +229,7 @@ fn answers(asks: &[Ask], result: RefreshAsk) -> Vec<Answer> {
 
 #[test]
 fn a_decline_is_kept_with_its_reason_until_recheck() {
-    let d = decide(&[pull(1)], &v029(), &Records::new(), NOW);
+    let d = decide(&[pull(1)], &Records::new(), NOW);
     let (records, warnings) = settle(
         &d.records,
         &answers(
@@ -279,7 +255,7 @@ fn a_decline_is_kept_with_its_reason_until_recheck() {
 /// the same but the labels changed, and the pull request is asked for again.
 #[test]
 fn a_decline_for_a_reason_that_clears_is_asked_again_at_the_same_head() {
-    let d = decide(&[pull(1)], &v029(), &Records::new(), NOW);
+    let d = decide(&[pull(1)], &Records::new(), NOW);
     let (records, _) = settle(
         &d.records,
         &answers(
@@ -291,9 +267,9 @@ fn a_decline_for_a_reason_that_clears_is_asked_again_at_the_same_head() {
 
     let mut running = pull(1);
     running.closes[0].labels.insert("tehas:running".to_owned());
-    let d = decide(std::slice::from_ref(&running), &v029(), &records, NOW + 120);
+    let d = decide(std::slice::from_ref(&running), &records, NOW + 120);
     assert!(d.asks.is_empty());
-    assert!(d.records.is_empty());
+    assert_eq!(d.records[&1].seen, running.seen());
 
     assert_eq!(asked_at(&[pull(1)], &d.records, NOW + 240), [1]);
 
@@ -308,7 +284,7 @@ fn a_decline_for_a_reason_that_clears_is_asked_again_at_the_same_head() {
 fn a_failed_ask_is_made_again_and_after_three_hourly() {
     let mut records = Records::new();
     for turn in 1..=RETRIES {
-        let d = decide(&[pull(1)], &v029(), &records, 100);
+        let d = decide(&[pull(1)], &records, 100);
         assert_eq!(d.asks.len(), 1, "turn {turn}");
         let (next, warnings) = settle(&d.records, &answers(&d.asks, RefreshAsk::Retry), 100);
         records = next;
@@ -330,7 +306,7 @@ fn a_failed_ask_is_made_again_and_after_three_hourly() {
     // Never given up: asked again once RETRY_AFTER has passed.
     assert!(asked_at(&[pull(1)], &records, 100 + RETRY_AFTER - 1).is_empty());
     let later = 100 + RETRY_AFTER;
-    let d = decide(&[pull(1)], &v029(), &records, later);
+    let d = decide(&[pull(1)], &records, later);
     assert_eq!(d.asks.len(), 1);
     // A fourth failure does not warn again.
     let (records, warnings) = settle(&d.records, &answers(&d.asks, RefreshAsk::Retry), later);
@@ -353,7 +329,7 @@ fn a_failed_ask_is_made_again_and_after_three_hourly() {
             },
         ),
     )]);
-    let d = decide(&[pull(1)], &v029(), &records, NOW);
+    let d = decide(&[pull(1)], &records, NOW);
     records = settle(&d.records, &answers(&d.asks, RefreshAsk::Written), NOW).0;
     assert_eq!(records[&1].outcome, Outcome::Asked);
 }
@@ -366,7 +342,7 @@ fn a_clock_set_back_does_not_stop_the_asks() {
 
 #[test]
 fn a_broken_command_warns_and_records_nothing() {
-    let d = decide(&[pull(1)], &v029(), &Records::new(), NOW);
+    let d = decide(&[pull(1)], &Records::new(), NOW);
     let (records, warnings) = settle(&d.records, &answers(&d.asks, RefreshAsk::Broken(78)), NOW);
     assert!(records.is_empty());
     assert_eq!(warnings.len(), 1);
@@ -381,12 +357,55 @@ fn records_of_closed_pull_requests_are_dropped() {
         (1, record(1, HEAD, Outcome::Asked)),
         (7, record(7, HEAD, Outcome::Asked)),
     ]);
-    let d = decide(&[pull(1)], &v029(), &records, NOW);
+    let d = decide(&[pull(1)], &records, NOW);
     assert_eq!(d.records.keys().copied().collect::<Vec<_>>(), [1]);
-    // Kept too where industry does not ask, so a factory that loses the
-    // feature for a turn keeps what it was asked.
-    let d = decide(&[pull(1)], &features(&["status"]), &records, NOW);
-    assert_eq!(d.records.keys().copied().collect::<Vec<_>>(), [1]);
+}
+
+/// The takeover reads how long industry has asked at one head: `since`
+/// holds across the asks at that head, whatever the labels did, and a new
+/// head starts it again.
+#[test]
+fn since_is_the_first_ask_at_the_head() {
+    let d = decide(&[pull(1)], &Records::new(), NOW);
+    let (records, _) = settle(&d.records, &answers(&d.asks, RefreshAsk::Written), NOW);
+    assert_eq!(records[&1].since(), NOW);
+
+    let later = NOW + RECHECK;
+    let d = decide(&[pull(1)], &records, later);
+    let (records, _) = settle(
+        &d.records,
+        &answers(&d.asks, RefreshAsk::Declined("its cap".to_owned())),
+        later,
+    );
+    assert_eq!(records[&1].at, later);
+    assert_eq!(records[&1].since(), NOW);
+
+    let mut handed = pull(1);
+    handed.closes[0].labels = labels(&["needs-human-attention"]);
+    let d = decide(std::slice::from_ref(&handed), &records, later + 1);
+    let (records, _) = settle(
+        &d.records,
+        &answers(&d.asks, RefreshAsk::Written),
+        later + 1,
+    );
+    assert_eq!(records[&1].since(), NOW);
+
+    let moved = Pull {
+        head_sha: "fff0000".to_owned(),
+        ..handed
+    };
+    let d = decide(std::slice::from_ref(&moved), &records, later + 2);
+    let (records, _) = settle(
+        &d.records,
+        &answers(&d.asks, RefreshAsk::Written),
+        later + 2,
+    );
+    assert_eq!(records[&1].since(), later + 2);
+
+    // A record saved before `since` was kept reads as its last ask.
+    let old: Record =
+        serde_json::from_str(r#"{"head_sha":"abc","at":5,"outcome":"asked"}"#).unwrap();
+    assert_eq!(old.since(), 5);
 }
 
 #[test]

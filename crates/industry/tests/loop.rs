@@ -2515,7 +2515,8 @@ async fn a_wip_whose_pull_requests_were_not_read_starts_nothing_and_says_why_onc
         log,
         [
             "a: pull requests awaiting review not read: GitHub answered 502; its wip starts nothing new",
-            "a: 0 cycles, plan on, wip full"
+            "a: 0 cycles, plan on, wip full",
+            "a: pull requests not read: GitHub answered 502; no refresh asked until they are"
         ]
     );
     reviewed(&mut m, "a", T + 30, Err("GitHub answered 502".to_owned()));
@@ -2527,7 +2528,8 @@ async fn a_wip_whose_pull_requests_were_not_read_starts_nothing_and_says_why_onc
         log,
         [
             "a: pull requests awaiting review read again",
-            "a: 1 cycles, plan on, given"
+            "a: 1 cycles, plan on, given",
+            "a: pull requests read again; refreshes asked"
         ]
     );
 }
@@ -2544,7 +2546,8 @@ async fn a_stale_count_is_no_count() {
         log,
         [
             "a: pull requests awaiting review not read: the last read is stale; its wip starts nothing new",
-            "a: 0 cycles, plan on, wip full"
+            "a: 0 cycles, plan on, wip full",
+            "a: pull requests not read: the last read is stale; no refresh asked until they are"
         ]
     );
 }
@@ -2670,7 +2673,14 @@ async fn a_cycle_that_ends_before_the_read_of_its_turn_is_not_lost() {
 
 #[tokio::test]
 async fn a_factory_takes_host_messages_only_when_it_lists_both_features() {
-    let mut features: Vec<&str> = vec!["status", "limit", "start-order", "host-message"];
+    let mut features: Vec<&str> = vec![
+        "status",
+        "limit",
+        "start-order",
+        "refresh-pr",
+        "refresh-pr-starts",
+        "host-message",
+    ];
     let fake = Fake::default().with("a", machine());
     fake.set("a", |m| m.api = api_with(&features));
     let s = settings(1, &[("a", Priority::Normal)]);
@@ -2694,7 +2704,13 @@ async fn a_factory_takes_host_messages_only_when_it_lists_both_features() {
 
     // A factory that no longer lists them is written the file again.
     fake.set("a", |m| {
-        m.api = api_with(&["status", "limit", "start-order"])
+        m.api = api_with(&[
+            "status",
+            "limit",
+            "start-order",
+            "refresh-pr",
+            "refresh-pr-starts",
+        ])
     });
     tick(&fake, &s, None, &mut m, T + 3 * API_EVERY).await;
     assert!(m.host_messages.is_empty());
