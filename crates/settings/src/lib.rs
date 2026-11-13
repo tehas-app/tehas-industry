@@ -591,6 +591,15 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// The login factory `name` posts as: its own app's when its
+    /// `factory.toml` has `[github]`, else `industry`, industry's app's.
+    pub fn bot_of(&self, name: &str, industry: &str) -> String {
+        self.factories
+            .get(name)
+            .and_then(|f| f.app.as_ref())
+            .map_or_else(|| industry.to_owned(), FactoryGithub::login)
+    }
+
     /// How `factory`'s tickets are kept: its own `[workshop] tickets`, else
     /// industry's, else by labels.
     pub fn tickets(&self, factory: &str) -> Tickets {
@@ -1493,6 +1502,11 @@ pub const GITHUB_CLIENT_SECRET: &str = "INDUSTRY_GITHUB_CLIENT_SECRET";
 /// container then, so the workshop and the engineer find the ID as every
 /// command does.
 pub const GITHUB_APP_ID: &str = "INDUSTRY_GITHUB_APP_ID";
+/// The variable in a factory's own secrets layer, `<factory>.env`, that
+/// holds the private key of the factory's own app (`[github] app_id` in its
+/// `factory.toml`), the base64 of its `.pem` file. Named `INDUSTRY_` so it is
+/// never pushed to the factory as a token.
+pub const FACTORY_APP_KEY: &str = "INDUSTRY_FACTORY_APP_KEY";
 
 /// The token a factory's cycles used before tehas v0.27.0, which refuses it:
 /// `factory create` leaves it out of the factory's tokens.
@@ -1682,6 +1696,19 @@ pub fn app_key(secrets: &str) -> Result<String, String> {
         .iter()
         .find_map(|n| envfile::value_of(secrets, n).filter(|v| !v.trim().is_empty()))
         .ok_or_else(|| format!("{GITHUB_APP_KEY} is not in industry's secrets"))
+}
+
+/// The private key of a factory's own app from `secrets` (the factory's
+/// tokens, its own layer over the shared one): [`FACTORY_APP_KEY`].
+pub fn factory_app_key(secrets: &str, factory: &str) -> Result<String, String> {
+    envfile::value_of(secrets, FACTORY_APP_KEY)
+        .filter(|v| !v.trim().is_empty())
+        .ok_or_else(|| {
+            format!(
+                "{factory} has [github] app_id and {FACTORY_APP_KEY} is not in its secrets: \
+                 sudo industry secrets set {FACTORY_APP_KEY} --factory {factory}"
+            )
+        })
 }
 
 /// The model gateway (spec, "The model gateway"): one endpoint per pool in
@@ -2116,6 +2143,28 @@ pub struct Factory {
     pub patrol_product: bool,
     /// Its own `[models]`, which wins over industry's key by key.
     pub models: RoleModels,
+    /// Its own `[github]`: the GitHub App it acts as in place of
+    /// industry's, with its own installation and rate budget. Its key is
+    /// [`FACTORY_APP_KEY`] in its own secrets layer. None: it acts as
+    /// industry's app.
+    pub app: Option<FactoryGithub>,
+}
+
+/// A factory's own `[github]`: its app's ID and slug. The slug is written
+/// down, not looked up, because the hosts that need the factory's login
+/// (the workshop's chat) hold no key of the factory's; `factory create`
+/// checks it against GitHub's answer for the key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FactoryGithub {
+    pub app_id: u64,
+    pub slug: String,
+}
+
+impl FactoryGithub {
+    /// The app's login as REST gives it, `<slug>[bot]`.
+    pub fn login(&self) -> String {
+        format!("{}[bot]", self.slug)
+    }
 }
 
 /// The largest `wip` a factory may set.
@@ -2549,6 +2598,15 @@ struct FactoryFile {
     remanufacture: Option<RemanufactureFile>,
     patrol: Option<FactoryPatrolFile>,
     models: Option<BTreeMap<String, String>>,
+    github: Option<FactoryGithubFile>,
+}
+
+/// A factory's `[github]` as written.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FactoryGithubFile {
+    app_id: u64,
+    slug: String,
 }
 
 /// A factory's `[remanufacture]` as written.
@@ -3729,6 +3787,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             alerts,
             models: &models,
             catalog: gateway.as_ref().and_then(|g| g.catalog.as_ref()),
+            github,
         };
         match factory(&name, &at, &path, &given, &mut obsolete) {
             Ok(f) => {
@@ -4156,6 +4215,8 @@ struct Given<'a> {
     models: &'a RoleModels,
     /// Industry's `models.json`, read, when it could be.
     catalog: Option<&'a Models>,
+    /// Industry's `[github]`.
+    github: Option<Github>,
 }
 
 fn factory(
@@ -4393,6 +4454,26 @@ fn factory(
             Remanufacture::default()
         }
     };
+    let app = file.github.map(|g| FactoryGithub {
+        app_id: g.app_id,
+        slug: g.slug,
+    });
+    if let Some(g) = &app {
+        let id = g.app_id;
+        if id == 0 {
+            problems.push(format!("{at}/factory.toml: github app_id 0 is not an ID"));
+        } else if given.github.is_some_and(|i| i.app_id == id) {
+            problems.push(format!(
+                "{at}/factory.toml: github app_id {id} is industry's own app; take [github] out to act as it"
+            ));
+        }
+        if !is_login(&g.slug) {
+            problems.push(format!(
+                "{at}/factory.toml: github slug {:?} is not an app's slug: the name in https://github.com/apps/<slug>",
+                g.slug
+            ));
+        }
+    }
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -4415,6 +4496,7 @@ fn factory(
         remanufacture,
         patrol_product: file.patrol.and_then(|p| p.product).unwrap_or(false),
         models: fmodels,
+        app,
     })
 }
 

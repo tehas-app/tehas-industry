@@ -619,13 +619,14 @@ async fn serve(a: &Args, r: &Ready) -> Result<(), String> {
     if let Some(api) = &a.github_api {
         gh = gh.with_api(api);
     }
-    // The factories' cycles open pull requests as the App itself.
+    // The factories' cycles open pull requests as the App itself, unless a
+    // factory has an app of its own, whose login its target already holds.
     let login = gh.login().await?;
     let targets: Vec<Target> = r
         .setups
         .iter()
         .map(|(s, _)| Target {
-            login: Some(login.clone()),
+            login: Some(s.target.login.clone().unwrap_or_else(|| login.clone())),
             ..s.target.clone()
         })
         .collect();
