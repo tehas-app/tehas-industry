@@ -36,7 +36,7 @@ repository, and nowhere in tehas.
   queue and waits) link tickets to the same URL.
 - The ticket page links to the issue on GitHub.
 - Later parts of the same bridge, designed here, built as their own
-  tickets: notices and ticket notes.
+  tickets: ticket notes. Notices are not sent on the bridge (#812).
 
 ## Non-goals
 
@@ -318,21 +318,19 @@ these go in it, with ref #816: `host_cookie`, `clear_host_cookie`,
 through `/host/ticket/<n>` and its 303; pointing them straight at the host
 site is left for later.
 
-### 6. Later: notices and ticket notes
+### 6. Later: ticket notes, and no notices
 
 Designed now, built as their own tickets once 1 to 5 run. Each follows the
 contract's limits.
 
-- **Notices.**
-  - Industry alerts (paused, frozen, held by one), to everyone, linking to
-    the factory's page on the landing site. They already show as tehas's
-    banner from the alerts file; the bridge carries them only if the owner
-    wants the alerts file retired, which is a separate decision.
-  - Night guard heads-ups (epic #683), to signed-in people only: a line
-    such as "A fix for a dependency is being prepared", never the advisory,
-    the package or the version, linking to a page under `/host/` that shows
-    the detail to people who may read the repository. Never on a public
-    answer.
+- **Notices: not on the bridge (#812).** A host message to a factory goes
+  by one verb, `tehas host-message` (tehas v0.29.0), which works with the
+  workshop down and reaches the factory's health and MCP server, which the
+  bridge cannot. Industry's alerts (paused, frozen, held by one, liveness)
+  go that way; an older factory still reads them from the alerts file.
+  Industry sends no `notices` in `bridge.json`. The night guard's heads-ups
+  (epic #683), meant for signed-in people only, need a design of their own,
+  since a host message is public.
 - **Ticket notes.**
   - Blocked by a ticket of another factory, from the GitHub fields the
     ticket state keeps (spec `2026-11-05-ticket-state.md`, blocked-by), text

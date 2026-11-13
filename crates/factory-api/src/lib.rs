@@ -1,11 +1,12 @@
 //! The JSON a tehas factory prints, as industry reads it: `tehas api --json`,
 //! `tehas status --json`, `tehas limit --json`, `tehas drain --json` and
 //! `tehas history --json`, `tehas panel --json`, `tehas freeze --json` and
-//! `tehas disk --cycles --json` and `tehas order --json`, and the arguments
-//! of `tehas limit set`, `tehas history` (`--after` and `--issue`), `tehas
-//! panel`, `tehas freeze`, `tehas thaw`, `tehas disk --cycles` and `tehas
-//! order set`. The shapes are tehas's, in its
-//! `docs/specs/2026-10-17-factories.md`, tehas#1145 and tehas#1918.
+//! `tehas disk --cycles --json`, `tehas order --json` and `tehas
+//! host-message list --json`, and the arguments of `tehas limit set`, `tehas
+//! history` (`--after` and `--issue`), `tehas panel`, `tehas freeze`, `tehas
+//! thaw`, `tehas disk --cycles`, `tehas order set` and `tehas host-message`.
+//! The shapes are tehas's, in its `docs/specs/2026-10-17-factories.md`,
+//! tehas#1145, tehas#1918 and tehas#1873.
 //! [`mcp`] reads the answers of the factory's MCP server, and
 //! [`settings_rules`] the console's check of the instance settings.
 //!
@@ -64,6 +65,13 @@ pub const CYCLE_WRITES: &str = "cycle-writes";
 /// v0.29.0): the order ready issues start in. The workshop sends its queue's
 /// ranking this way; a factory without it gets `tehas:next` instead.
 pub const START_ORDER: &str = "start-order";
+/// `tehas host-message` (host/docs/api.md, "tehas host-message", v0.29.0):
+/// short messages a host posts for the factory.
+pub const HOST_MESSAGE: &str = "host-message";
+/// Health, `tehas status`, the MCP server and the dashboard show the host
+/// messages (v0.29.0). Industry sends its alerts as host messages only to a
+/// factory with both this and [`HOST_MESSAGE`].
+pub const HOST_MESSAGE_HEALTH: &str = "host-message-health";
 /// The release carries its settings rules, and its console checks a value
 /// with the factory's own reason (host/docs/api.md, "Settings rules",
 /// tehas#1879, v0.29.0). [`settings_rules`] reads them.
@@ -73,7 +81,7 @@ pub const SETTINGS_RULES: &str = "settings-rules";
 pub const NEEDED: [&str; 2] = [STATUS, LIMIT];
 
 /// What industry uses when a factory has it.
-pub const OPTIONAL: [&str; 10] = [
+pub const OPTIONAL: [&str; 12] = [
     FREEZE,
     HISTORY,
     PANELS,
@@ -83,6 +91,8 @@ pub const OPTIONAL: [&str; 10] = [
     CLEAN,
     CYCLE_WRITES,
     START_ORDER,
+    HOST_MESSAGE,
+    HOST_MESSAGE_HEALTH,
     SETTINGS_RULES,
 ];
 
@@ -1131,4 +1141,173 @@ impl PanelSet {
 /// `tehas panel clear`. None when `id` is not one tehas accepts.
 pub fn panel_clear(id: &str) -> Option<Vec<String>> {
     panel_id_ok(id).then(|| ["panel", "clear", id].map(str::to_owned).to_vec())
+}
+
+/// The most messages `tehas host-message` keeps; a 21st `set` is refused.
+pub const HOST_MESSAGES_MAX: usize = 20;
+
+/// The longest text of a host message, in characters.
+pub const HOST_MESSAGE_TEXT_MAX: usize = 200;
+
+/// How loud a host message is. `warn` and `alert` make the factory's health
+/// `warn`; `info` changes no status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HostMessageLevel {
+    Info,
+    Warn,
+    Alert,
+}
+
+impl HostMessageLevel {
+    /// The level as `--level` takes it.
+    pub fn word(self) -> &'static str {
+        match self {
+            HostMessageLevel::Info => "info",
+            HostMessageLevel::Warn => "warn",
+            HostMessageLevel::Alert => "alert",
+        }
+    }
+}
+
+/// One message of `tehas host-message list --json`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct HostMessage {
+    pub id: String,
+    pub level: HostMessageLevel,
+    pub text: String,
+    #[serde(default)]
+    pub link: Option<String>,
+    /// When it was last set, UTC.
+    pub at: DateTime<Utc>,
+}
+
+/// `tehas host-message list --json`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct HostMessages {
+    pub api: V1,
+    pub messages: Vec<HostMessage>,
+}
+
+impl HostMessages {
+    pub fn parse(json: &str) -> Result<Self, Error> {
+        Ok(serde_json::from_str(json)?)
+    }
+}
+
+/// The arguments after `tehas` for `tehas host-message list --json`.
+pub fn host_message_list() -> Vec<String> {
+    [HOST_MESSAGE, "list", "--json"].map(str::to_owned).to_vec()
+}
+
+/// `tehas host-message clear <id>`. None when `id` is not one tehas accepts.
+pub fn host_message_clear(id: &str) -> Option<Vec<String>> {
+    panel_id_ok(id).then(|| [HOST_MESSAGE, "clear", id].map(str::to_owned).to_vec())
+}
+
+/// The characters tehas turns into spaces in a host message's text.
+fn host_text_replaced(c: char) -> bool {
+    matches!(c, '\u{1}'..='\u{1f}' | '\u{7f}'..='\u{9f}' | '\u{2028}' | '\u{2029}')
+}
+
+/// `text` as `tehas host-message set` keeps it: control characters and line
+/// separators become spaces and the spaces around it go. None when what is
+/// left is empty or longer than [`HOST_MESSAGE_TEXT_MAX`] characters.
+pub fn host_message_text(text: &str) -> Option<String> {
+    let folded: String = text
+        .chars()
+        .map(|c| if host_text_replaced(c) { ' ' } else { c })
+        .collect();
+    let kept = folded.trim_matches(' ');
+    (1..=HOST_MESSAGE_TEXT_MAX)
+        .contains(&kept.chars().count())
+        .then(|| kept.to_owned())
+}
+
+/// tehas's rules for a host message's link (`url_host` in its
+/// console/src/panel.rs): at most 512 printable ASCII characters, `https://`
+/// or `http://`, no user or password, a numeric port if any, and a host
+/// name or a bracketed address.
+pub fn host_message_link_ok(url: &str) -> bool {
+    if url.len() > 512 || !url.bytes().all(|b| b.is_ascii_graphic()) {
+        return false;
+    }
+    let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return false;
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) if !p.contains(']') => (h, Some(p)),
+        _ => (authority, None),
+    };
+    if port.is_some_and(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit())) {
+        return false;
+    }
+    let named = !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        && host.split('.').any(|l| !l.is_empty());
+    let literal = host.len() > 2
+        && host.starts_with('[')
+        && host.ends_with(']')
+        && host[1..host.len() - 1]
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.');
+    named || literal
+}
+
+/// `tehas host-message set`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostMessageSet {
+    pub id: String,
+    pub level: HostMessageLevel,
+    /// As tehas keeps it ([`host_message_text`]), so what is sent is what
+    /// a later list shows.
+    pub text: String,
+    pub link: Option<String>,
+}
+
+impl HostMessageSet {
+    /// The arguments after `tehas`. None when tehas would refuse a field or
+    /// change the text.
+    pub fn args(&self) -> Option<Vec<String>> {
+        let ok = panel_id_ok(&self.id)
+            && host_message_text(&self.text).as_deref() == Some(self.text.as_str())
+            && self.link.as_deref().is_none_or(host_message_link_ok);
+        if !ok {
+            return None;
+        }
+        let mut args = [
+            HOST_MESSAGE,
+            "set",
+            &self.id,
+            "--level",
+            self.level.word(),
+            "--text",
+            &self.text,
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        if let Some(link) = &self.link {
+            args.push("--link".to_owned());
+            args.push(link.clone());
+        }
+        Some(args)
+    }
+
+    /// Whether `shown` already says this, so setting it again would only
+    /// move its time.
+    pub fn shown_by(&self, shown: &HostMessage) -> bool {
+        shown.id == self.id
+            && shown.level == self.level
+            && shown.text == self.text
+            && shown.link == self.link
+    }
 }
