@@ -1,7 +1,9 @@
 //! The start order (tehas#1918): the arguments of `tehas order set`, and
 //! `tehas order --json` and the `order` object of `tehas status --json` as
-//! industry reads them. tehas ships no sample of these yet, so the shapes
-//! here are the contract the issue states.
+//! industry reads them. The vendored samples (`order.*.json` and the
+//! `order` of `status.busy.json`) are the shapes tehas prints; the ones
+//! written here add what the samples do not show, such as an order set
+//! without an expiry.
 
 use factory_api::{
     Api, ORDER_MAX, OrderSet, OrderShow, OrderState, START_ORDER, Status, issue_list, order_clear,
@@ -10,6 +12,10 @@ use factory_api::{
 use serde_json::{Value, json};
 
 const STATUS_JSON: &str = include_str!("fixtures/status.json");
+const ORDER_OK: &str = include_str!("../../../vendor/tehas/api/order.sample.json");
+const ORDER_EXPIRED: &str = include_str!("../../../vendor/tehas/api/order.expired.json");
+const ORDER_NONE: &str = include_str!("../../../vendor/tehas/api/order.empty.json");
+const BUSY: &str = include_str!("../../../vendor/tehas/api/status.busy.json");
 
 fn set(issues: &[u64], only: bool, for_seconds: Option<u32>, reason: Option<&str>) -> OrderSet {
     OrderSet {
@@ -147,6 +153,34 @@ fn order_show_reads_all_four_states() {
 
     let unreadable = OrderShow::parse(r#"{"api":1,"state":"unreadable"}"#).unwrap();
     assert_eq!(unreadable.order.state, OrderState::Unreadable);
+}
+
+#[test]
+fn the_vendored_orders_parse() {
+    let ok = OrderShow::parse(ORDER_OK).unwrap();
+    assert_eq!(ok.order.state, OrderState::Ok);
+    assert_eq!(ok.order.issues, vec![12, 8]);
+    assert_eq!(ok.order.only, Some(true));
+    assert_eq!(
+        ok.order.until.map(|t| t.to_rfc3339()),
+        Some("2026-10-17T15:00:20+00:00".to_owned())
+    );
+    assert_eq!(ok.order.reason.as_deref(), Some("held"));
+    assert!(ok.holds(&set(&[12, 8], true, None, None)));
+
+    let expired = OrderShow::parse(ORDER_EXPIRED).unwrap();
+    assert_eq!(expired.order.state, OrderState::Expired);
+    assert!(!expired.holds(&set(&[12, 8], true, None, None)));
+
+    let none = OrderShow::parse(ORDER_NONE).unwrap();
+    assert_eq!(none.order.state, OrderState::None);
+    assert!(none.order.issues.is_empty());
+
+    let busy = Status::parse(BUSY).unwrap().order.unwrap();
+    assert_eq!(busy.state, OrderState::Ok);
+    assert_eq!(busy.issues, vec![42, 40]);
+    assert_eq!(busy.only, Some(true));
+    assert_eq!(busy.reason.as_deref(), Some("industry queue"));
 }
 
 #[test]

@@ -29,6 +29,16 @@ fn every_label_is_the_vendored_list_in_its_order() {
     assert_eq!(named, tsv(), "label::ALL differs from labels.tsv");
 }
 
+/// A label tehas dropped stays named only while an older factory reads it.
+#[test]
+fn older_labels_are_gone_from_the_vendored_list() {
+    let tsv = tsv();
+    for l in label::OLDER {
+        assert!(!ALL.contains(&l), "{l} is in label::ALL");
+        assert!(!tsv.iter().any(|t| t == l), "{l} is back in labels.tsv");
+    }
+}
+
 #[test]
 fn industry_labels_are_apart_from_the_vendored_list() {
     let tsv = tsv();
@@ -115,6 +125,7 @@ fn no_source_spells_a_label_out() {
         let text = fs::read_to_string(&f).unwrap();
         for l in ALL
             .iter()
+            .chain(&label::OLDER)
             .chain(&industry::ALL)
             .filter(|l| **l != label::EPIC)
         {
