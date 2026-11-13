@@ -78,7 +78,7 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   instance.env that leaves out a setting the rules of the
                   pulled tehas release require. Each value is checked by
                   the factory's own release at factory create
-  version        the release this program is, as vX.Y.Z
+  version         the release this program is, as vX.Y.Z
   fleet           industry-fleet's host side, run as industry: unlock voids
                   the rollout's ticket so a running rollout stops before its
                   next step, never killed; --force also clears the lock a
