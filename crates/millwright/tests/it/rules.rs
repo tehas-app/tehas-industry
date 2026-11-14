@@ -6,7 +6,9 @@ use std::collections::BTreeSet;
 
 use millwright::check::{self, Decision, Precedent};
 use millwright::comment;
-use millwright::facts::{self, Comment, Event, EventKind, Factory, Facts, Issue, Read, Skip};
+use millwright::facts::{
+    self, Comment, Event, EventKind, Factory, Facts, Issue, Read, Skip, StartBy,
+};
 use millwright::marker::{self, Action};
 
 const SIG_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -22,6 +24,7 @@ fn factory() -> Factory {
         control: 1,
         max_starts: 2,
         gives_files: true,
+        start_by: StartBy::Label,
     }
 }
 
@@ -467,6 +470,85 @@ fn a_factory_that_gives_no_files_gets_no_change() {
         panic!()
     };
     assert_eq!(f.actions, [Action::Retry, Action::Person, Action::Ask]);
+}
+
+fn decide_by_host(issue: &Issue) -> Facts {
+    let fac = Factory {
+        start_by: StartBy::Host,
+        ..factory()
+    };
+    match facts::read(issue, &fac, &BTreeSet::new()) {
+        Read::Decide(f) => *f,
+        Read::Skip(s) => panic!("skipped: {s:?}"),
+    }
+}
+
+/// A start from the host carries no comment to the cycle, so a change
+/// would reach it as a plain retry: it is not offered there.
+#[test]
+fn a_factory_that_starts_from_the_host_gets_no_change() {
+    let f = decide_by_host(&parked());
+    assert_eq!(f.actions, [Action::Retry, Action::Person, Action::Ask]);
+}
+
+/// A host start leaves no label event, so millwright's decisions to start
+/// are its starts: the limit holds with no `tehas:ready` of the app's.
+#[test]
+fn a_host_start_counts_by_millwright_s_decision() {
+    let mut i = parked();
+    i.comments
+        .push(mine(7, Action::Retry, 12, 101, &decision(Action::Retry)));
+    i.comments
+        .push(said(102, "acme-bot", 30, &park(7, SIG_B, false)));
+    let f = decide_by_host(&i);
+    assert_eq!(f.starts, 1);
+    assert_eq!(f.actions, [Action::Person, Action::Ask]);
+
+    i.comments
+        .push(mine(7, Action::Retry, 32, 103, &decision(Action::Retry)));
+    i.comments
+        .push(said(104, "acme-bot", 50, &park(7, SIG_A, false)));
+    let f = decide_by_host(&i);
+    assert_eq!(f.starts, 2);
+    assert_eq!(f.actions, [Action::Person]);
+    assert!(f.only_person.unwrap().contains("the limit"));
+}
+
+/// A decision and its label are one start, not two; and a person's new
+/// approval counts the decisions before it out too.
+#[test]
+fn a_decision_and_its_label_are_one_start() {
+    let mut i = parked();
+    i.events.push(labeled(facts::READY, "acme-millwright", 12));
+    i.comments
+        .push(mine(7, Action::Retry, 12, 101, &decision(Action::Retry)));
+    i.comments
+        .push(said(102, "acme-bot", 30, &park(7, SIG_B, false)));
+    assert_eq!(decide(&i).starts, 1);
+    assert_eq!(decide_by_host(&i).starts, 1);
+
+    i.events.push(labeled(facts::READY, "alice", 40));
+    i.comments
+        .push(said(103, "acme-bot", 50, &park(7, SIG_A, false)));
+    assert_eq!(decide_by_host(&i).starts, 0);
+}
+
+/// The comment says how the start is asked for.
+#[test]
+fn the_comment_names_the_host_start_where_there_is_one() {
+    let d = decision(Action::Retry);
+    let label = comment::render_by(&d, "acme/web", "m", StartBy::Label);
+    assert_eq!(label, comment::render(&d, "acme/web", "m"));
+    assert!(label.contains("`tehas:ready`"));
+    let host = comment::render_by(&d, "acme/web", "m", StartBy::Host);
+    assert!(host.contains("`tehas start`"), "{host}");
+    assert!(!host.contains("grant"), "{host}");
+    assert!(host.starts_with("<!-- tehas:millwright issue=7 action=retry -->\n"));
+    let person = decision(Action::Person);
+    assert_eq!(
+        comment::render_by(&person, "acme/web", "m", StartBy::Host),
+        comment::render(&person, "acme/web", "m")
+    );
 }
 
 #[test]

@@ -2,11 +2,12 @@
 //! `tehas status --json`, `tehas limit --json`, `tehas drain --json` and
 //! `tehas history --json`, `tehas freeze --json` and
 //! `tehas disk --cycles --json`, `tehas order --json` and `tehas
-//! host-message list --json`, and the arguments of `tehas limit set`, `tehas
-//! history` (`--after` and `--issue`), `tehas freeze`, `tehas
-//! thaw`, `tehas disk --cycles`, `tehas order set` and `tehas host-message`.
+//! host-message list --json`, `tehas start --json`, and the arguments of
+//! `tehas limit set`, `tehas history` (`--after` and `--issue`), `tehas
+//! freeze`, `tehas thaw`, `tehas disk --cycles`, `tehas order set`, `tehas
+//! host-message` and `tehas start`.
 //! The shapes are tehas's, in its `docs/specs/2026-10-17-factories.md`,
-//! tehas#1145, tehas#1918 and tehas#1873.
+//! tehas#1145, tehas#1918, tehas#1873 and tehas#1967.
 //! [`mcp`] reads the answers of the factory's MCP server,
 //! [`settings_rules`] the console's check of the instance settings, and
 //! [`disk`] `tehas disk [--full] --json`.
@@ -87,6 +88,14 @@ pub const REFRESH_PR: &str = "refresh-pr";
 /// the factory's own scan is off (v0.29.0).
 pub const REFRESH_PR_STARTS: &str = "refresh-pr-starts";
 
+/// `tehas start <issue>` approves an issue from the host, in place of a
+/// `tehas:ready` label (host/docs/api.md, "tehas start", tehas#1967,
+/// v0.30.2). [`start_args`] builds it. Where a factory has it, industry's
+/// millwright starts work this way and decides the retries itself
+/// (tehas-industry#819); without it the millwright applies `tehas:ready`
+/// under the factory's grant.
+pub const HOST_START: &str = "host-start";
+
 /// What industry needs a factory to have before it manages it.
 pub const NEEDED: [&str; 7] = [
     STATUS,
@@ -99,7 +108,7 @@ pub const NEEDED: [&str; 7] = [
 ];
 
 /// What industry uses when a factory has it.
-pub const OPTIONAL: [&str; 9] = [
+pub const OPTIONAL: [&str; 10] = [
     FREEZE,
     HISTORY,
     MCP_DASHBOARD_KEYS,
@@ -109,6 +118,7 @@ pub const OPTIONAL: [&str; 9] = [
     DISK,
     CYCLE_WRITES,
     SETTINGS_RULES,
+    HOST_START,
 ];
 
 #[derive(Debug)]
@@ -792,6 +802,78 @@ pub fn refresh_pr_args(pr: u64) -> Option<Vec<String>> {
     (1..=ISSUE_MAX)
         .contains(&pr)
         .then(|| vec!["refresh".to_owned(), "--pr".to_owned(), pr.to_string()])
+}
+
+/// The arguments after `tehas` for `tehas start <issue> --json`: approve
+/// issue `issue` from the host, for the factory's next poll to start under
+/// every hold (host/docs/api.md, "tehas start"). None for 0 or a number past
+/// [`ISSUE_MAX`].
+pub fn start_args(issue: u64) -> Option<Vec<String>> {
+    (1..=ISSUE_MAX)
+        .contains(&issue)
+        .then(|| vec!["start".to_owned(), issue.to_string(), "--json".to_owned()])
+}
+
+/// What `tehas start <issue> --json` printed.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Start {
+    pub api: V1,
+    pub issue: u64,
+    /// What was recorded, or taken back by `--clear`; None from a `--clear`
+    /// that found none.
+    #[serde(default)]
+    pub approval: Option<HostApproval>,
+    #[serde(default)]
+    pub cleared: bool,
+}
+
+/// The approval `tehas start` recorded: `by` and `how` are both `host`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct HostApproval {
+    pub at: DateTime<Utc>,
+    pub by: String,
+    pub how: String,
+}
+
+impl Start {
+    pub fn parse(json: &str) -> Result<Self, Error> {
+        Ok(serde_json::from_str(json)?)
+    }
+
+    /// The answer records a host approval of `issue` and takes none back.
+    pub fn approved(&self, issue: u64) -> bool {
+        self.issue == issue
+            && !self.cleared
+            && self
+                .approval
+                .as_ref()
+                .is_some_and(|a| a.by == "host" && a.how == "host")
+    }
+}
+
+/// What `tehas start <issue>` said, from its exit status and the first line
+/// of its standard error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartAsk {
+    /// 0: the approval was recorded. The next poll starts the issue when
+    /// there is room and nothing holds it.
+    Approved,
+    /// 1: GitHub has no open issue of that number or did not answer, or the
+    /// state store refused. Nothing was recorded. Holds tehas's reason.
+    Refused(String),
+    /// 64, 78 or any other: a bad argument or settings that do not read.
+    /// Nothing was recorded, and asking again changes nothing.
+    Broken(i32),
+}
+
+impl StartAsk {
+    pub fn from_exit(code: i32, stderr: &str) -> StartAsk {
+        match code {
+            0 => StartAsk::Approved,
+            1 => StartAsk::Refused(stderr.trim().to_owned()),
+            other => StartAsk::Broken(other),
+        }
+    }
 }
 
 /// What `tehasbot refresh --pr N` said, from its exit status and the first

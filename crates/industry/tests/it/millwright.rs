@@ -127,3 +127,126 @@ fn a_factory_at_the_minimum_or_on_a_branch_is_trusted() {
         );
     }
 }
+
+fn answered(status: i32, stdout: &str, stderr: &str) -> io::Result<Output> {
+    Ok(Output {
+        status: Some(status),
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: stderr.to_owned(),
+    })
+}
+
+fn api_with(features: &[&str]) -> String {
+    serde_json::json!({"api": 1, "tehas": "v0.30.2", "repo": "acme/web", "features": features})
+        .to_string()
+}
+
+/// The three states of #819: the feature listed, the feature absent, and
+/// an answer that does not read, which starts nothing.
+#[test]
+fn a_start_goes_by_what_the_factory_s_api_lists() {
+    use industry::millwright::start_by;
+    use millwright::facts::StartBy;
+
+    let mut with: Vec<&str> = factory_api::NEEDED.to_vec();
+    with.push(factory_api::HOST_START);
+    assert_eq!(
+        start_by(answered(0, &api_with(&with), "")),
+        Ok(StartBy::Host)
+    );
+    assert_eq!(
+        start_by(answered(0, &api_with(&factory_api::NEEDED), "")),
+        Ok(StartBy::Label)
+    );
+    // A feature of a similar name is not the feature.
+    assert_eq!(
+        start_by(answered(0, &api_with(&["host-start-later"]), "")),
+        Ok(StartBy::Label)
+    );
+
+    let unread = [
+        start_by(Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "no answer in time",
+        ))),
+        start_by(answered(1, "", "boom")),
+        start_by(answered(0, "not json", "")),
+        start_by(answered(
+            0,
+            &api_with(&with).replace(r#""api":1"#, r#""api":2"#),
+            "",
+        )),
+        start_by(Ok(Output {
+            status: None,
+            stdout: Vec::new(),
+            stderr: String::new(),
+        })),
+    ];
+    for e in unread {
+        let e = e.unwrap_err();
+        assert!(e.starts_with("tehas api: "), "{e}");
+    }
+}
+
+/// Only an answer that records the host's approval of the issue asked for
+/// is a start.
+#[test]
+fn a_host_start_is_taken_only_from_an_answer_that_records_it() {
+    use industry::millwright::started;
+
+    let ok = r#"{"api": 1, "issue": 7, "approval": {"at": "2026-11-14T10:00:00Z", "by": "host", "how": "host", "body_sha256": "a", "title_sha256": "b"}, "cleared": false}"#;
+    assert_eq!(started(answered(0, ok, ""), 7), Ok(()));
+
+    let e = started(answered(0, ok, ""), 8).unwrap_err();
+    assert!(e.contains("no host approval of #8"), "{e}");
+    let e = started(answered(1, "", "#7 is closed"), 7).unwrap_err();
+    assert_eq!(e, "tehas start 7: refused: #7 is closed");
+    let e = started(answered(78, "", "TEHAS_REPO unset"), 7).unwrap_err();
+    assert_eq!(e, "tehas start 7: exit 78: TEHAS_REPO unset");
+    let e = started(answered(0, "approved #7", ""), 7).unwrap_err();
+    assert!(e.starts_with("tehas start 7: "), "{e}");
+    let e = started(Err(io::Error::other("incus: gone")), 7).unwrap_err();
+    assert_eq!(e, "tehas start 7: incus: gone");
+}
+
+/// `tehas start` reads the issue with `gh`, which in a factory is the shim
+/// on the login `PATH`, so the command gets that `PATH` and the user's
+/// `HOME`, as the refresh ask does.
+#[test]
+fn incus_runs_tehas_start_as_the_factory_s_user() {
+    let i = industry::backend::Incus {
+        user: "tehas".to_owned(),
+    };
+    assert_eq!(
+        i.start_args("acme-web", 7).unwrap(),
+        [
+            "exec",
+            "acme-web",
+            "--cwd",
+            "/home/tehas",
+            "--",
+            "runuser",
+            "-u",
+            "tehas",
+            "--",
+            "env",
+            "HOME=/home/tehas",
+            "PATH=/home/tehas/tehas/shim:/home/tehas/tehas/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "/home/tehas/tehas/bin/tehas",
+            "start",
+            "7",
+            "--json",
+        ]
+    );
+    assert_eq!(i.start_args("acme-web", 0), None);
+    assert_eq!(i.start_args("acme-web", factory_api::ISSUE_MAX + 1), None);
+}
+
+/// A factory millwright decides for starts on a label until its `tehas api`
+/// is read.
+#[test]
+fn a_factory_starts_on_a_label_until_its_api_is_read() {
+    for f in factories(&millwright(), "acme-industry[bot]") {
+        assert_eq!(f.start_by, millwright::facts::StartBy::Label);
+    }
+}
