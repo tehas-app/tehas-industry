@@ -267,13 +267,19 @@ fn kept_gate(
         Arc::new(move |line: &str| logs.lock().unwrap().push(line.to_owned()))
     };
     let factories = vec![F.to_owned()];
-    tokio::spawn(keep_gate(
+    let keeper = keep_gate(
         Arc::clone(&live),
         Arc::clone(&store),
         factories,
         rounds,
         log,
-    ));
+    );
+    // The fake factory stops when it drops, so the keeper holds it.
+    let mcp = s.mcp;
+    tokio::spawn(async move {
+        let _mcp = mcp;
+        keeper.await;
+    });
     (live, s.github, store, logs, dir)
 }
 
