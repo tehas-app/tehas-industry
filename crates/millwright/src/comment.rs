@@ -5,6 +5,7 @@
 use queue::ticket::label::{ESCALATED, READY};
 
 use crate::check::Decision;
+use crate::facts::StartBy;
 use crate::marker::{self, Action};
 
 const CHANGE_HEAD: &str = "**What the next cycle does differently**";
@@ -34,8 +35,14 @@ fn quoted(text: &str) -> String {
         .join("\n")
 }
 
-/// The comment for `d` on an issue of `repo`, read by `model`.
+/// The comment for `d` on an issue of `repo`, read by `model`, for a
+/// factory that starts on millwright's `tehas:ready`.
 pub fn render(d: &Decision, repo: &str, model: &str) -> String {
+    render_by(d, repo, model, StartBy::Label)
+}
+
+/// The comment for `d`, saying how the start is asked for: `by`.
+pub fn render_by(d: &Decision, repo: &str, model: &str, by: StartBy) -> String {
     let mut out = vec![
         marker::line(d.issue, d.action),
         format!(
@@ -102,6 +109,7 @@ pub fn render(d: &Decision, repo: &str, model: &str) -> String {
         out.push(String::new());
     }
     out.push(match d.action {
+        Action::Retry | Action::Change if by == StartBy::Host => "Millwright approves it from the host now, with `tehas start`; the dispatcher starts the cycle at a poll, under the holds every start passes.".to_owned(),
         Action::Retry | Action::Change => format!(
             "Millwright applies `{READY}` now; the dispatcher starts the cycle within the millwright's grant."
         ),
