@@ -76,6 +76,19 @@ pub trait Backend {
         }
     }
 
+    /// Run `tehas start <issue> --json` as the factory's user: approve the
+    /// issue from the host, for the factory's next poll (feature
+    /// `host-start`). A backend that cannot says so, and nothing starts.
+    fn start(&self, factory: &str, issue: u64) -> impl Future<Output = io::Result<Output>> + Send {
+        let _ = (factory, issue);
+        async {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "this backend runs no tehas start",
+            ))
+        }
+    }
+
     /// Run `tehas disk [--full] --json` as the factory's user. A backend
     /// with no bound of its own for the walk runs it as any other command.
     fn disk(&self, factory: &str, full: bool) -> impl Future<Output = io::Result<Output>> + Send
@@ -146,6 +159,10 @@ pub const RUN_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long `tehasbot refresh --pr N` may take. Its own calls to GitHub wait
 /// up to 20 s, and the exec into the machine comes on top.
 pub const REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long `tehas start <issue>` may take. It reads the issue from GitHub
+/// once and writes one row of the state store.
+pub const START_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// `tehas disk --full` walks the factory's home, each outside call bounded
 /// by the factory's `TEHAS_DISK_WAIT` and each walk by twice it, so this is
@@ -231,6 +248,23 @@ impl Incus {
         Some(out)
     }
 
+    /// The arguments after `incus` for `tehas start <issue> --json`, with
+    /// the factory user's `HOME` and `PATH` as for the refresh ask: the start
+    /// reads the issue with `gh`, the shim a login shell puts on `PATH`.
+    /// None for a number `factory_api::start_args` refuses.
+    pub fn start_args(&self, factory: &str, issue: u64) -> Option<Vec<String>> {
+        let home = self.home();
+        let mut out = self.as_user(factory);
+        out.extend([
+            "env".to_owned(),
+            format!("HOME={home}"),
+            format!("PATH={home}/tehas/shim:{home}/tehas/bin:{FACTORY_PATH}"),
+            format!("{home}/tehas/bin/tehas"),
+        ]);
+        out.extend(factory_api::start_args(issue)?);
+        Some(out)
+    }
+
     /// Run the factory's cleaner.
     pub async fn clean(&self, factory: &str, dry_run: bool) -> io::Result<Output> {
         incus(&self.clean_args(factory, dry_run), CLEAN_TIMEOUT).await
@@ -264,6 +298,16 @@ impl Backend for Incus {
             ));
         };
         incus(&args, REFRESH_TIMEOUT).await
+    }
+
+    async fn start(&self, factory: &str, issue: u64) -> io::Result<Output> {
+        let Some(args) = self.start_args(factory, issue) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{issue} is not an issue number"),
+            ));
+        };
+        incus(&args, START_TIMEOUT).await
     }
 
     async fn disk(&self, factory: &str, full: bool) -> io::Result<Output> {

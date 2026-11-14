@@ -3,6 +3,7 @@
 //! the answer and carry it out on GitHub.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::time::Duration;
 
 use model_client::{Gateway, Prompt};
@@ -10,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::check::{self, Decision, Plan};
 use crate::comment;
-use crate::facts::{self, ESCALATED, Factory, Facts, Issue, READY, Read};
+use crate::facts::{self, ESCALATED, Factory, Facts, Issue, READY, Read, StartBy};
 use crate::github::GitHub;
 use crate::marker::Action;
 use crate::tickets::Index;
@@ -109,6 +110,26 @@ fn input(f: &Factory, issue: &Issue, x: &Facts, index: &Index) -> Result<Value, 
     }))
 }
 
+/// The factory's own `tehas start <n>`, run as its user. Asked only for a
+/// factory whose [`Factory::start_by`] is [`StartBy::Host`].
+pub trait HostStart {
+    /// Approve `issue` of factory `project` from the host. An error is
+    /// anything but a recorded approval.
+    fn start(&self, project: &str, issue: u64) -> impl Future<Output = Result<(), String>>;
+}
+
+/// For a run that asks no factory to start from the host: every factory
+/// starts on a label.
+pub struct NoHostStart;
+
+impl HostStart for NoHostStart {
+    async fn start(&self, project: &str, issue: u64) -> Result<(), String> {
+        Err(format!(
+            "{project}: #{issue}: this run starts nothing from the host"
+        ))
+    }
+}
+
 /// What a run did for one factory, for the log.
 #[derive(Debug, Default)]
 pub struct Report {
@@ -150,12 +171,14 @@ impl Report {
     }
 }
 
-/// One run for factory `f`.
+/// One run for factory `f`. A start goes as `f.start_by` says: a label, or
+/// `host`'s `tehas start`.
 pub async fn run(
     gh: &impl GitHub,
     model: &impl Prompt,
     index: &Index,
     f: &Factory,
+    host: &impl HostStart,
 ) -> Result<Report, String> {
     let mut report = Report::default();
     let mut read: Vec<(Issue, Facts)> = Vec::new();
@@ -238,13 +261,17 @@ pub async fn run(
         gh.comment(
             &f.repo,
             d.issue,
-            &comment::render(&d, &f.repo, model.name()),
+            &comment::render_by(&d, &f.repo, model.name(), f.start_by),
         )?;
-        let label = match d.action {
-            Action::Retry | Action::Change => READY,
-            Action::Person | Action::Ask => ESCALATED,
-        };
-        gh.add_label(&f.repo, d.issue, label)?;
+        match (d.action, f.start_by) {
+            (Action::Retry | Action::Change, StartBy::Host) => {
+                host.start(&f.project, d.issue).await?
+            }
+            (Action::Retry | Action::Change, StartBy::Label) => {
+                gh.add_label(&f.repo, d.issue, READY)?
+            }
+            (Action::Person | Action::Ask, _) => gh.add_label(&f.repo, d.issue, ESCALATED)?,
+        }
         report.done.push((d.issue, d.action));
     }
     Ok(report)

@@ -21,6 +21,22 @@ use queue::ticket::label::{PLAN, PLANNING, RUNNING};
 /// A cycle or a planning session owns the issue, or a start is asked for.
 pub const BUSY: [&str; 5] = [RUNNING, READY, PLAN, PLANNING, REFINE];
 
+/// How the factory is asked to start an issue millwright decided to start
+/// again (tehas-industry#819).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StartBy {
+    /// Millwright applies `tehas:ready`, which the factory takes only within
+    /// its millwright grant: a factory whose `tehas api` lacks `host-start`.
+    #[default]
+    Label,
+    /// Millwright runs the factory's `tehas start <n>` as its user (feature
+    /// `host-start`). The factory checks no grant on that, so the limits
+    /// here are the check: a person's approval, the text unchanged since,
+    /// fewer starts than `max_starts`. The approval carries no comment to
+    /// the cycle, so `change` is not offered.
+    Host,
+}
+
 /// The factory, as millwright deals with it.
 #[derive(Clone, Debug)]
 pub struct Factory {
@@ -38,6 +54,8 @@ pub struct Factory {
     pub max_starts: u32,
     /// The factory gives a cycle images or files, so a change reaches it.
     pub gives_files: bool,
+    /// How a start is asked for.
+    pub start_by: StartBy,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -263,13 +281,13 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
     // safe: the wind-up only follows a millwright-started plan, both writers
     // are host code, and nothing untrusted can add labels (cycles have no
     // Issues write and the cycle relay refuses label changes).
-    let starts = issue
+    let labelled = issue
         .events
         .iter()
         .filter(|e| {
             e.kind == EventKind::Labeled(READY.into()) && e.actor == f.me && e.at > approved.at
         })
-        .count() as u32;
+        .count();
 
     let parks: Vec<ParkAt> = issue
         .comments
@@ -299,6 +317,14 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
             })
         })
         .collect();
+    // A start from the host leaves no label event, so millwright's own
+    // decisions to start count too, the higher of the two: a decision whose
+    // start failed counts, which only leaves more to a person.
+    let decided = mine
+        .iter()
+        .filter(|m| matches!(m.action, Action::Retry | Action::Change) && m.at > approved.at)
+        .count();
+    let starts = labelled.max(decided) as u32;
     let escalated = issue.labels.iter().any(|l| l == ESCALATED);
     let last = mine.iter().rev().find(|m| m.at > since);
 
@@ -359,7 +385,7 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
         if starts == 0 {
             actions.push(Action::Retry);
         }
-        if f.gives_files {
+        if f.gives_files && f.start_by == StartBy::Label {
             actions.push(Action::Change);
         }
     }
