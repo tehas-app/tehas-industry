@@ -205,6 +205,14 @@ elsewhere it reaches none. `tehas:millwright-escalated` says a person
 decides. The order of the queue is `scripts/queue`'s, never a `tehas order
 set` of your own: the workshop replaces the order on its next sync.
 
+A factory whose `tehas api` lists `host-start` (tehas v0.30.2 on) also takes
+a start from the host, `tehas start <n>`, which industry's hourly millwright
+run uses there in place of its `tehas:ready`. Such a retry has the same
+`action=retry` comment and no label; the issue's history says the cycle was
+started from the host. Count it as a millwright start toward
+`TEHAS_MILLWRIGHT_MAX_RETRIES` before a ready of yours: the factory does not.
+Your own ready stays the label under the grant on every factory.
+
 `MW_FEED=1` says the factory's `instance.env` sets `TEHAS_MILLWRIGHT_FEED=1`
 (tehas v0.18.0 on, Rust dispatcher only). Then the millwright's `tehas:ready`
 also starts the first cycle of an issue no person approved a cycle of, when:

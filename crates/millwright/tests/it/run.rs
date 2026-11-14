@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use millwright::facts::{self, Comment, Event, EventKind, Factory, Issue};
+use millwright::facts::{self, Comment, Event, EventKind, Factory, Issue, StartBy};
 use millwright::github::GitHub;
 use millwright::run;
 use millwright::tickets::{Index, Ticket, TicketComment};
@@ -115,6 +115,7 @@ fn factory() -> Factory {
         control: 1,
         max_starts: 2,
         gives_files: true,
+        start_by: StartBy::Label,
     }
 }
 
@@ -195,7 +196,9 @@ async fn a_retry_is_commented_with_the_marker_then_labelled() {
     let model = canned(
         "Here it is:\n```json\n{\"decisions\": [{\"issue\": 7, \"action\": \"retry\", \"why\": \"The gate was flaky before.\", \"precedent\": [{\"issue\": 3, \"comment\": 31}]}]}\n```",
     );
-    let report = run::run(&h, &model, &index, &factory()).await.unwrap();
+    let report = run::run(&h, &model, &index, &factory(), &run::NoHostStart)
+        .await
+        .unwrap();
 
     let asked = model.asked.borrow();
     assert_eq!(asked.len(), 1);
@@ -227,7 +230,9 @@ async fn a_decision_on_an_issue_that_changed_meanwhile_is_left() {
     let model = canned(
         r#"{"decisions": [{"issue": 7, "action": "retry", "why": "x", "precedent": [{"issue": 3}]}]}"#,
     );
-    let report = run::run(&h, &model, &index, &factory()).await.unwrap();
+    let report = run::run(&h, &model, &index, &factory(), &run::NoHostStart)
+        .await
+        .unwrap();
     assert!(h.writes.borrow().is_empty());
     assert_eq!(report.changed, [7]);
 }
@@ -237,7 +242,9 @@ async fn a_park_without_a_marker_is_asked_about_without_the_model() {
     let h = hub(vec![parked(8, false)]);
     let index = synced(&h);
     let model = canned("not called");
-    let report = run::run(&h, &model, &index, &factory()).await.unwrap();
+    let report = run::run(&h, &model, &index, &factory(), &run::NoHostStart)
+        .await
+        .unwrap();
     assert!(model.asked.borrow().is_empty());
     let writes = h.writes.borrow();
     assert_eq!(writes[0], "make acme/web tehas:millwright-escalated");
@@ -254,7 +261,9 @@ async fn a_model_answer_without_json_fails_the_run_and_writes_nothing() {
     let h = hub(vec![parked(7, true)]);
     let index = synced(&h);
     let model = canned("I cannot decide.");
-    let e = run::run(&h, &model, &index, &factory()).await.unwrap_err();
+    let e = run::run(&h, &model, &index, &factory(), &run::NoHostStart)
+        .await
+        .unwrap_err();
     assert!(e.contains("no JSON object"), "{e}");
     assert!(h.writes.borrow().is_empty());
 }
@@ -266,7 +275,105 @@ async fn nothing_to_decide_asks_no_model() {
     let h = hub(vec![i]);
     let index = synced(&h);
     let model = canned("not called");
-    let report = run::run(&h, &model, &index, &factory()).await.unwrap();
+    let report = run::run(&h, &model, &index, &factory(), &run::NoHostStart)
+        .await
+        .unwrap();
     assert!(model.asked.borrow().is_empty());
     assert!(report.line("acme-web").ends_with(" busy=1"));
+}
+
+/// Records each host start it is asked for, and answers with `fails`.
+#[derive(Default)]
+struct Host {
+    asked: RefCell<Vec<(String, u64)>>,
+    fails: Option<String>,
+}
+
+impl run::HostStart for Host {
+    async fn start(&self, project: &str, issue: u64) -> Result<(), String> {
+        self.asked.borrow_mut().push((project.to_owned(), issue));
+        self.fails.clone().map_or(Ok(()), Err)
+    }
+}
+
+fn by_host() -> Factory {
+    Factory {
+        start_by: StartBy::Host,
+        ..factory()
+    }
+}
+
+const RETRY: &str = r#"{"decisions": [{"issue": 7, "action": "retry", "why": "Flaky.", "precedent": [{"issue": 3, "comment": 31}]}]}"#;
+
+/// Where the factory has `host-start`, the retry is the factory's own
+/// `tehas start`, and millwright applies no label.
+#[tokio::test(flavor = "current_thread")]
+async fn a_retry_at_a_factory_with_host_start_is_started_from_the_host() {
+    let h = hub(vec![parked(7, true)]);
+    let index = synced(&h);
+    let model = canned(RETRY);
+    let host = Host::default();
+    let report = run::run(&h, &model, &index, &by_host(), &host)
+        .await
+        .unwrap();
+
+    assert_eq!(*host.asked.borrow(), [("acme-web".to_owned(), 7)]);
+    let writes = h.writes.borrow();
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert!(
+        writes[0]
+            .starts_with("comment acme/web#7\n<!-- tehas:millwright issue=7 action=retry -->\n")
+    );
+    assert!(writes[0].contains("`tehas start`"), "{}", writes[0]);
+    assert!(!writes[0].contains("grant"), "{}", writes[0]);
+    assert!(report.line("acme-web").contains("retry=1"));
+}
+
+/// A host start that fails fails the run; the decision's comment is there,
+/// so the next run reads the issue as decided and starts nothing more.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_host_start_fails_the_run_and_labels_nothing() {
+    let h = hub(vec![parked(7, true)]);
+    let index = synced(&h);
+    let model = canned(RETRY);
+    let host = Host {
+        fails: Some("tehas start 7: exit 1".into()),
+        ..Host::default()
+    };
+    let e = run::run(&h, &model, &index, &by_host(), &host)
+        .await
+        .unwrap_err();
+    assert!(e.contains("tehas start 7"), "{e}");
+    assert!(!h.writes.borrow().iter().any(|w| w.starts_with("label ")));
+}
+
+/// A person's decision is a label at either kind of factory: a host start
+/// is only ever a start.
+#[tokio::test(flavor = "current_thread")]
+async fn an_escalation_at_a_factory_with_host_start_is_a_label() {
+    let h = hub(vec![parked(8, false)]);
+    let index = synced(&h);
+    let model = canned("not called");
+    let host = Host::default();
+    run::run(&h, &model, &index, &by_host(), &host)
+        .await
+        .unwrap();
+    assert!(host.asked.borrow().is_empty());
+    let writes = h.writes.borrow();
+    assert_eq!(writes[2], "label acme/web#8 tehas:millwright-escalated");
+}
+
+/// A run with no host start at a factory that starts on a label asks the
+/// host nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn a_retry_at_a_factory_without_host_start_asks_no_host() {
+    let h = hub(vec![parked(7, true)]);
+    let index = synced(&h);
+    let model = canned(RETRY);
+    let host = Host::default();
+    run::run(&h, &model, &index, &factory(), &host)
+        .await
+        .unwrap();
+    assert!(host.asked.borrow().is_empty());
+    assert_eq!(h.writes.borrow()[1], "label acme/web#7 tehas:ready");
 }

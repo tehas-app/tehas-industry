@@ -4,15 +4,24 @@
 //! an installation token narrowed to the factories' repositories. Comments
 //! are told apart by marker, not by author. Its gateway key comes from
 //! industry's secrets.
+//!
+//! A start goes by the factory's `tehas api` (tehas-industry#819): where it
+//! lists `host-start`, millwright runs the factory's `tehas start <n>` as
+//! its user and its own limits are the only check; where it does not,
+//! millwright applies `tehas:ready` under the factory's grant, as before;
+//! where the answer does not read, the factory is skipped and nothing
+//! starts there this run.
 
+use std::io;
 use std::path::Path;
 
-use millwright::facts::Factory;
+use millwright::facts::{Factory, StartBy};
 use millwright::github::Gh;
-use millwright::run;
+use millwright::run::{self, HostStart};
 use millwright::tickets::Index;
 use settings::Settings;
 
+use crate::backend::{Backend, Incus, Output};
 use crate::create::{self, Runner};
 use crate::github::{self, App, Scope};
 
@@ -85,6 +94,7 @@ pub fn factories(b: &settings::Millwright, me: &str) -> Vec<Factory> {
             control: d.control,
             max_starts: d.max_starts,
             gives_files: d.gives_files,
+            start_by: StartBy::Label,
         })
         .collect()
 }
@@ -104,6 +114,66 @@ pub fn skipped(s: &Settings, name: &str) -> Option<String> {
             create::MIN_TEHAS
         )
     })
+}
+
+/// How millwright starts work at a factory, from what its `tehas api
+/// --json` gave: `host-start` listed is [`StartBy::Host`], not listed is
+/// [`StartBy::Label`]. A command that failed, or an answer that does not
+/// read, is an error, and nothing starts at that factory (rule 2).
+pub fn start_by(answer: io::Result<Output>) -> Result<StartBy, String> {
+    let out = answer.map_err(|e| format!("tehas api: {e}"))?;
+    if !out.ok() {
+        return Err(format!("tehas api: {}", out.failure()));
+    }
+    let text = std::str::from_utf8(&out.stdout).map_err(|_| "tehas api: not UTF-8".to_owned())?;
+    let api = factory_api::Api::parse(text.trim()).map_err(|e| format!("tehas api: {e}"))?;
+    Ok(if api.has(factory_api::HOST_START) {
+        StartBy::Host
+    } else {
+        StartBy::Label
+    })
+}
+
+/// Ask factory `project` how it starts work, by its `tehas api --json`.
+pub async fn ask_start_by<B: Backend>(backend: &B, project: &str) -> Result<StartBy, String> {
+    let args = ["api", "--json"].map(str::to_owned);
+    start_by(backend.run(project, &args).await)
+}
+
+/// Whether what `tehas start <n> --json` gave records the host's approval
+/// of `issue`. Anything else is an error, which the run reports: the
+/// decision comment stays, and the next run leaves the issue to a person.
+pub fn started(answer: io::Result<Output>, issue: u64) -> Result<(), String> {
+    let out = answer.map_err(|e| format!("tehas start {issue}: {e}"))?;
+    let code = out.status.unwrap_or(-1);
+    match factory_api::StartAsk::from_exit(code, &out.stderr) {
+        factory_api::StartAsk::Approved => {}
+        factory_api::StartAsk::Refused(why) => {
+            return Err(format!("tehas start {issue}: refused: {why}"));
+        }
+        factory_api::StartAsk::Broken(_) => {
+            return Err(format!("tehas start {issue}: {}", out.failure()));
+        }
+    }
+    let text = std::str::from_utf8(&out.stdout)
+        .map_err(|_| format!("tehas start {issue}: its answer is not UTF-8"))?;
+    let answer =
+        factory_api::Start::parse(text.trim()).map_err(|e| format!("tehas start {issue}: {e}"))?;
+    if !answer.approved(issue) {
+        return Err(format!(
+            "tehas start {issue}: its answer records no host approval of #{issue}"
+        ));
+    }
+    Ok(())
+}
+
+/// The host start through a factory backend.
+pub struct ByBackend<'a, B>(pub &'a B);
+
+impl<B: Backend + Sync> HostStart for ByBackend<'_, B> {
+    async fn start(&self, project: &str, issue: u64) -> Result<(), String> {
+        started(self.0.start(project, issue).await, issue)
+    }
 }
 
 /// One run. Returns a line per factory, and whether every factory's run went
@@ -137,13 +207,28 @@ pub async fn once(
         f.bot = s.bot_of(&f.project, &acts.me);
     }
 
+    let settings::Backend::Incus { user, .. } = &s.backend;
+    let backend = Incus { user: user.clone() };
+    let host = ByBackend(&backend);
+
     let mut index = Index::open(&b.tickets).map_err(Stop::Settings)?;
     let model = run::gateway(&g.url, &b.pool, key, &b.model);
     let mut all = true;
-    for f in &factories {
+    for f in &mut factories {
         if let Some(line) = skipped(s, &f.project) {
             say(&line);
             continue;
+        }
+        match ask_start_by(&backend, &f.project).await {
+            Ok(by) => f.start_by = by,
+            Err(e) => {
+                say(&format!(
+                    "{}: skipped: {e}, so nothing starts there this run",
+                    f.project
+                ));
+                all = false;
+                continue;
+            }
         }
         match run::sync(&gh, &mut index, &f.project, &f.repo) {
             Ok((t, c)) => say(&format!(
@@ -156,7 +241,7 @@ pub async fn once(
                 continue;
             }
         }
-        match run::run(&gh, &model, &index, f).await {
+        match run::run(&gh, &model, &index, f, &host).await {
             Ok(report) => say(&report.line(&f.project)),
             Err(e) => {
                 say(&format!("{}: failed: {e}", f.project));

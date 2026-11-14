@@ -620,6 +620,14 @@ is a person's: millwright prepares it, then asks in the chat with the link.
 The skill's tehas adapter learns this as a grant mode, set by the chat's
 local settings.
 
+The chat's `tehas:ready` stays under the grant on every factory, also one
+whose `tehas api` lists `host-start`: the chat has no `tehas start` of its
+own, and on such a factory the grant is still the only check that does not
+rest on the model. Industry's batch run starts from the host there instead
+(tehas-industry#819, `2026-10-17-industry.md`, "Split between tehas and
+industry"). A gated `factory start` for the chat waits on industry checking
+the feed and the retries itself before it runs one.
+
 With `TEHAS_MILLWRIGHT_FEED=1` in a factory's `instance.env` (tehas v0.18.0
 on), the chat passes `MW_FEED=1` from the settings repository's copy, and
 `0` when that file sets anything else or cannot be read. Then millwright
