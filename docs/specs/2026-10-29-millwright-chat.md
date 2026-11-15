@@ -474,7 +474,8 @@ prints the gateway's last seconds once a second and changes nothing, spec
 <project> [--dry-run]`, which read the factory's disk and run its own
 cleaner as its user, and `factory order <project>`, `factory order
 <project> clear` and `factory order <project> --issues <list> --only`, which
-read, clear and set the factory's start order (the sync only sets it) (the gate adds the reason
+read, clear and set the factory's start order (the sync sets it, and clears it
+when its queue has nothing to say) (the gate adds the reason
 `industry queue` itself, and no expiry), for factories in `[chat]`, and
 nothing else. A drain
 started from the chat is shown in the factory's tab until it is undone.

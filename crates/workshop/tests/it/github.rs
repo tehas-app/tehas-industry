@@ -2429,6 +2429,9 @@ struct FakeOrders {
     asked: std::sync::Mutex<Vec<String>>,
     features: Vec<&'static str>,
     refuse: Option<String>,
+    /// What the factory answers after a clear. None answers that it holds none,
+    /// as tehas does; some other state stands for an order that survived it.
+    clear_state: Option<&'static str>,
 }
 
 impl FakeOrders {
@@ -2472,7 +2475,12 @@ impl github::Orders for FakeOrders {
     fn clear(&self) -> workshop::ticket_chat::Fut<'_, factory_api::OrderShow> {
         Box::pin(async move {
             self.asked.lock().unwrap().push("clear".to_owned());
-            self.answer(json!({"api": 1, "state": "none"}).to_string())
+            let state = self.clear_state.unwrap_or("none");
+            let mut shown = json!({"api": 1, "state": state});
+            if state != "none" {
+                shown["only"] = json!(true);
+            }
+            self.answer(shown.to_string())
         })
     }
 }
@@ -2499,6 +2507,33 @@ async fn order_sync(
     orders: &FakeOrders,
     managed: Option<&str>,
 ) -> (Result<github::SyncReport, String>, Vec<(String, u64)>) {
+    order_reserved(pages, status, orders, managed, &none()).await
+}
+
+/// `pages()` with every label taken off except `tehas:ready` on one issue.
+fn pages_one_ready(n: u64) -> Vec<Value> {
+    let mut pages = pages_unlabelled();
+    for page in &mut pages {
+        for node in page["data"]["repository"]["issues"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+        {
+            if node["number"] == n {
+                node["labels"] = json!({"nodes": [{"name": "tehas:ready"}]});
+            }
+        }
+    }
+    pages
+}
+
+/// [`order_sync`] with the numbers the millwright reserves for a person.
+async fn order_reserved(
+    pages: Vec<Value>,
+    status: Value,
+    orders: &FakeOrders,
+    managed: Option<&str>,
+    reserved: &BTreeSet<u64>,
+) -> (Result<github::SyncReport, String>, Vec<(String, u64)>) {
     let gh_fake = fake_github::start(fake_github::Script {
         pages,
         ..Default::default()
@@ -2512,7 +2547,7 @@ async fn order_sync(
         &order_two_first(),
         &github::Rules {
             lanes: 2,
-            reserved: &none(),
+            reserved,
             markers: &markers(),
             managed,
             orders,
@@ -2618,6 +2653,71 @@ async fn with_nothing_to_say_the_order_is_cleared() {
     assert!(report.held.is_empty(), "{:?}", report.held);
     assert_eq!(orders.asked(), vec!["clear".to_owned()]);
     assert_eq!(report.order.order.state, factory_api::OrderState::None);
+    assert!(writes.is_empty(), "{writes:?}");
+}
+
+#[tokio::test]
+async fn a_readied_epic_clears_the_order_it_holds_itself() {
+    // The shape of the deadlock: #4 is an epic, readied by a person, and none
+    // of its parts can start. An epic is never in the ranking, so the order
+    // named no issue, and tehas does not reach its epic rule for an issue the
+    // order holds, so no part was ever fed.
+    let mut pages = pages_unlabelled();
+    for page in &mut pages {
+        for node in page["data"]["repository"]["issues"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+        {
+            if node["number"] == 4 {
+                node["labels"] = json!({"nodes": [{"name": "epic"}, {"name": "tehas:ready"}]});
+            }
+        }
+    }
+    let orders = FakeOrders::default();
+    let (report, _) = order_sync(pages, status_running_one(), &orders, None).await;
+    let report = report.unwrap();
+    assert!(report.ranked.is_empty(), "{:?}", report.ranked);
+    assert!(report.held.is_empty(), "{:?}", report.held);
+    assert_eq!(orders.asked(), vec!["clear".to_owned()]);
+    assert_eq!(report.order.order.state, factory_api::OrderState::None);
+}
+
+#[tokio::test]
+async fn a_reserved_issue_tehas_would_start_keeps_the_empty_order() {
+    // Industry keeps a reserved number out of its queue and tehas has no rule
+    // for it, so the order naming no issue is the only thing holding such an
+    // issue back: clearing would let the factory start work its owner kept.
+    let mut reserved = none();
+    reserved.insert(2);
+    let orders = FakeOrders::default();
+    let (report, writes) = order_reserved(
+        pages_one_ready(2),
+        status_running_one(),
+        &orders,
+        None,
+        &reserved,
+    )
+    .await;
+    let report = report.unwrap();
+    assert!(report.ranked.is_empty(), "{:?}", report.ranked);
+    assert_eq!(orders.asked(), vec!["set  --only".to_owned()]);
+    assert_eq!(report.order.order.only, Some(true));
+    assert!(writes.is_empty(), "{writes:?}");
+}
+
+#[tokio::test]
+async fn a_clear_that_leaves_an_order_fails_the_sync() {
+    // Fail closed: the sync says so and writes nothing, so a factory is never
+    // told its order is gone while it still holds one.
+    let orders = FakeOrders {
+        clear_state: Some("ok"),
+        ..Default::default()
+    };
+    let (report, writes) =
+        order_sync(pages_unlabelled(), status_running_one(), &orders, None).await;
+    let err = report.unwrap_err();
+    assert!(err.contains("after a clear"), "{err}");
+    assert_eq!(orders.asked(), vec!["clear".to_owned()]);
     assert!(writes.is_empty(), "{writes:?}");
 }
 
