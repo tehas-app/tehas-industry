@@ -562,9 +562,17 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         ["--uid", "1001", "--gid", "1002", "--mode", "0600"]
     );
     // The copy with the size's concurrency, in the directory the guard owns:
-    // the steps name it only while `src` is alive.
+    // the steps name it only while `src` is alive. The prefix is the temp
+    // directory the code under test writes into, which is what `create` uses
+    // (crates/industry/src/create.rs:3008): a host with TMPDIR set elsewhere,
+    // as a factory's sandbox has, puts the copy there, and naming `/tmp` here
+    // fails on where the file was rather than on what it holds.
+    let owned = format!(
+        "{}/industry-create-acme-web-",
+        std::env::temp_dir().display()
+    );
     assert!(
-        steps[0].args[2].starts_with("/tmp/industry-create-acme-web-"),
+        steps[0].args[2].starts_with(&owned),
         "{}",
         steps[0].args.join(" ")
     );
