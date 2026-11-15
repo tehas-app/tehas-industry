@@ -1,0 +1,24 @@
+# One run of the archive job for one project, the instance name: `industry
+# factory archive <project>`, which copies the factory's new cycles into the
+# settings' [archive] dir and posts its waiting analytics copies to
+# [warehouse] url. %i, not %I: a project name keeps its dashes, which %I
+# would turn into slashes. Its secrets are industry.env, for the
+# warehouse's key; the job reads it only when the settings have
+# [warehouse]. It reaches the factory's machine through Incus, so it runs
+# with the incus-admin group. It writes only under the archive dir, which
+# the settings name and `industry` owns, so it has no state directory. A
+# oneshot has no start timeout of its own: the first run of a factory
+# copies its whole history, and the job bounds its own pull. 75 is another
+# run holding the project's archive.lock (a run by hand, or an upgrade):
+# that run does the same work, so this one is not a failure. 78, a
+# missing [archive], is.
+[Unit]
+Description=industry: archive the history of factory %i
+
+[Service]
+Type=oneshot
+User=industry
+SupplementaryGroups=incus-admin
+LoadCredentialEncrypted=industry.env
+SuccessExitStatus=75
+ExecStart=@BIN@/industry factory archive %i --repo @SETTINGS@ --secrets ${CREDENTIALS_DIRECTORY}
