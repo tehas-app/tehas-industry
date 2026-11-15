@@ -77,9 +77,14 @@ order by `tehas order set --issues <list> --only --reason "industry queue"`
 (`start-order` in `tehas api --json`, tehas v0.29.0 on), sent again on
 every sync, and with `--only` a ready issue left out waits (`wait #N: not in
 the start order (--only)`), so the hold holds. The order has no expiry: the
-factory keeps it on disk until the workshop replaces it, through a restart
-of either side. When nothing ranks, the order is empty and no ready issue
-starts. `tehas order --json` shows what it holds. Industry manages no tehas
+factory keeps it on disk until the workshop replaces it or clears it, through
+a restart of either side. When nothing ranks because issues are held for an
+overlap, the order is empty and those issues wait. When nothing ranks and
+nothing is held, and no reserved number carries a ready label, the workshop
+clears the order instead and tehas starts ready issues by its own rule: with
+`--only` naming no issue, a readied epic never reaches the factory's epic
+rule, so nothing of it is ever fed and the factory waits idle. `tehas order
+--json` shows what it holds. Industry manages no tehas
 older than v0.29.0, and has no other way to hand a factory its order.
 
 Every verb runs `industry-millwright factory`, which holds the adapter;
@@ -377,7 +382,9 @@ apply (`tehas:plan` or `tehas:ready`).
   labels the issue carries.
 - The dispatcher starts the ranked ready issues in the start order, then
   refreshes, then other ready issues lowest number first; with `--only`,
-  which the workshop always sends, ready issues outside the order wait. The
+  which the workshop sends with every order it sends, ready issues outside
+  the order wait, and with no order in force tehas starts them by its own
+  rule. The
   order never starts an issue on its own: it still needs `tehas:ready` from
   an allowed account.
 - **Blocking:** the `by=` marker is read only from a **comment** by an allowed
