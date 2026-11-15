@@ -57,6 +57,15 @@ impl workshop::github::Orders for FakeOrders {
             factory_api::OrderShow::parse(&json.to_string()).map_err(|e| e.to_string())
         })
     }
+    fn clear(&self) -> workshop::ticket_chat::Fut<'_, factory_api::OrderShow> {
+        // A clear is recorded as no issues sent: what these tests ask is which
+        // issues the watch handed the factory, not which verb did it.
+        Box::pin(async move {
+            self.asked.lock().unwrap().push(Vec::new());
+            let json = json!({"api": 1, "state": "none"});
+            factory_api::OrderShow::parse(&json.to_string()).map_err(|e| e.to_string())
+        })
+    }
 }
 
 /// The start order of a factory with `features`, and what it was sent.
