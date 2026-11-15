@@ -1593,8 +1593,13 @@ async fn upgrade_from_a_release_pushes_the_instance_files_before_tehas_update() 
     // directory of its own: the copy with the size's concurrency, which is
     // gone once the run ends. Its contents are the install's tests.
     let copy = parts(&pushed[0]).0;
+    // The prefix is the temp directory `create` writes into, not `/tmp`: a host
+    // with TMPDIR set elsewhere, as a factory's sandbox has, puts that copy
+    // there, and this assertion is about the copy's shape, not about where the
+    // host keeps its temp files.
+    let owned = format!("{}/industry-create-a-", std::env::temp_dir().display());
     assert!(
-        copy.starts_with("/tmp/industry-create-a-") && copy.ends_with("/instance.env"),
+        copy.starts_with(&owned) && copy.ends_with("/instance.env"),
         "industry's own copy of instance.env: {copy}"
     );
     let dir_name = dir.display().to_string();
