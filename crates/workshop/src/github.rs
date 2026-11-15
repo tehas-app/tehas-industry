@@ -1595,6 +1595,10 @@ pub trait Orders: Send + Sync {
     /// the factory then holds. The factory keeps it on disk until it is
     /// replaced or cleared.
     fn set<'a>(&'a self, issues: &'a [u64]) -> crate::ticket_chat::Fut<'a, OrderShow>;
+    /// `tehas order clear`, and what the factory then holds. Industry sends
+    /// it when its own ranking has nothing to say, so the factory goes back
+    /// to starting ready issues by its own rule.
+    fn clear(&self) -> crate::ticket_chat::Fut<'_, OrderShow>;
 }
 
 /// What the queue of one factory is kept by.
@@ -1771,14 +1775,59 @@ pub fn order_issues(picked: &Picked) -> Vec<u64> {
         .collect()
 }
 
+/// Whether a number industry reserves is one tehas would start: it carries a
+/// label tehas reads as ready, which is all tehas reads about it. `state`
+/// answers Reserved before it looks at labels, so this is where the two facts
+/// meet.
+fn reserved_starts(issues: &[Value], reserved: &BTreeSet<u64>) -> bool {
+    issues.iter().any(|i| {
+        i["number"]
+            .as_u64()
+            .is_some_and(|n| reserved.contains(&n) && label::starts(|l| labels_of(i).contains(l)))
+    })
+}
+
+/// Whether the queue has nothing to say about this factory's line. Issues held
+/// for an overlap say "these wait", and the empty list with `--only` is what
+/// keeps them waiting. Nothing ranked and nothing held is a different fact: the
+/// queue has no opinion at all, while the factory counts issues as ready by its
+/// own labels. An empty order with `--only` would then hold them indefinitely,
+/// and tehas never reaches its epic rule for an issue the order holds, so a
+/// readied epic is never handed to the millwright, no part of it ever becomes
+/// startable, and the factory stays idle however long it waits. A reserved
+/// number carrying a ready label says something too: industry keeps reserved
+/// numbers out of its queue, tehas has no rule for them, and the order naming no
+/// issue is the only thing holding such an issue back.
+fn order_has_nothing_to_say(picked: &Picked, reserved_ready: bool) -> bool {
+    picked.ranked.is_empty() && picked.held.is_empty() && !reserved_ready
+}
+
 /// Hands the ranking to a factory with `start-order`, and checks that the
 /// factory holds what was sent. The order has no expiry, so it outlasts a
 /// restart of the factory or of the workshop's host; each sync sends it
-/// again, which the factory takes as no change when it is the same. The
-/// sync never clears it. A failure changes nothing more: the factory keeps
-/// the order it held.
-async fn send_order(orders: &dyn Orders, picked: &Picked) -> Result<OrderShow, String> {
+/// again, which the factory takes as no change when it is the same. With
+/// nothing to say the sync clears the order instead, which is the only way a
+/// factory holding ready issues on an old order starts them again. A failure
+/// changes nothing more: the factory keeps the order it held.
+async fn send_order(
+    orders: &dyn Orders,
+    picked: &Picked,
+    reserved_ready: bool,
+) -> Result<OrderShow, String> {
     let issues = order_issues(picked);
+    if order_has_nothing_to_say(picked, reserved_ready) {
+        let shown = orders
+            .clear()
+            .await
+            .map_err(|e| format!("the start order could not be cleared: {e}"))?;
+        if shown.order.state != factory_api::OrderState::None {
+            return Err(format!(
+                "the factory holds a start order after a clear: {:?}",
+                shown.order
+            ));
+        }
+        return Ok(shown);
+    }
     let shown = orders
         .set(&issues)
         .await
@@ -1849,7 +1898,12 @@ pub async fn sync(
     };
     refresh_paths(&mut paths, &view, &files);
     let picked = queue::rank(&order, &view, rules.lanes, &paths);
-    let shown = send_order(rules.orders, &picked).await?;
+    let shown = send_order(
+        rules.orders,
+        &picked,
+        reserved_starts(&issues, rules.reserved),
+    )
+    .await?;
     let next = picked.first(rules.lanes, running);
     let tickets = match rules.managed {
         Some(_) => ticket_reads(&issues, &view),
