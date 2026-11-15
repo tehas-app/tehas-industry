@@ -621,6 +621,13 @@ impl github::Orders for GateOrders {
             order_answer(ask(&self.gate, &words).await?)
         })
     }
+
+    fn clear(&self) -> crate::ticket_chat::Fut<'_, factory_api::OrderShow> {
+        Box::pin(async move {
+            let words = ["factory", "order", &self.project, "clear"];
+            order_answer(ask(&self.gate, &words).await?)
+        })
+    }
 }
 
 /// Industry's status once, as the gate prints it.

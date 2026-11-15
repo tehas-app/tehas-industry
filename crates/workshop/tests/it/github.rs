@@ -2468,6 +2468,27 @@ impl github::Orders for FakeOrders {
             )
         })
     }
+
+    fn clear(&self) -> workshop::ticket_chat::Fut<'_, factory_api::OrderShow> {
+        Box::pin(async move {
+            self.asked.lock().unwrap().push("clear".to_owned());
+            self.answer(json!({"api": 1, "state": "none"}).to_string())
+        })
+    }
+}
+
+/// `pages()` with every label taken off: no issue can start and none is held.
+fn pages_unlabelled() -> Vec<Value> {
+    let mut pages = pages();
+    for page in &mut pages {
+        for node in page["data"]["repository"]["issues"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+        {
+            node["labels"] = json!({"nodes": []});
+        }
+    }
+    pages
 }
 
 /// `sync` over `pages` with the start order sent through `orders`, under
@@ -2542,7 +2563,7 @@ async fn a_held_issue_is_left_out_of_the_order() {
 }
 
 #[tokio::test]
-async fn with_nothing_ranked_the_order_is_empty_and_never_cleared() {
+async fn with_issues_held_the_order_is_empty_and_never_cleared() {
     // #2 and #5 could start, and both meet running #6: the order is empty,
     // so --only keeps them waiting. The sync never clears the order.
     let orders = FakeOrders::default();
@@ -2581,6 +2602,23 @@ async fn with_nothing_ranked_the_order_is_empty_and_never_cleared() {
     let shown = report.order;
     assert!(shown.order.issues.is_empty());
     assert_eq!(shown.order.only, Some(true));
+}
+
+#[tokio::test]
+async fn with_nothing_to_say_the_order_is_cleared() {
+    // Nothing ranks and nothing is held: the queue has no opinion. The empty
+    // list with --only would hold whatever the factory counts as ready by its
+    // own labels, and tehas does not reach its epic rule for an issue the
+    // order holds, so a readied epic would never be handed to the millwright.
+    let orders = FakeOrders::default();
+    let (report, writes) =
+        order_sync(pages_unlabelled(), status_running_one(), &orders, None).await;
+    let report = report.unwrap();
+    assert!(report.ranked.is_empty(), "{:?}", report.ranked);
+    assert!(report.held.is_empty(), "{:?}", report.held);
+    assert_eq!(orders.asked(), vec!["clear".to_owned()]);
+    assert_eq!(report.order.order.state, factory_api::OrderState::None);
+    assert!(writes.is_empty(), "{writes:?}");
 }
 
 #[test]
