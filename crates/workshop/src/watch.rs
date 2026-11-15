@@ -571,9 +571,10 @@ impl Floor for GateFloor {
     }
 }
 
-/// One factory's start order through the gate: `factory api <p>` and
-/// `factory order <p> --issues <list> --only`, by the project name the gate
-/// takes for it. An empty list goes as the empty word.
+/// One factory's start order through the gate: `factory api <p>`,
+/// `factory order <p> --issues <list> --only` and `factory order <p> clear`,
+/// by the project name the gate takes for it. An empty list goes as the empty
+/// word.
 pub struct GateOrders {
     pub gate: Gate,
     pub project: String,

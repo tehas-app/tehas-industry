@@ -1103,6 +1103,12 @@ async fn the_start_order_goes_through_the_gate_in_its_own_words() {
     // A list tehas would refuse is not sent; the empty list is an order.
     assert!(orders.set(&[]).await.is_ok());
     assert!(orders.set(&[4, 4]).await.is_err());
+    // A clear goes as its own verb, which the gate matches whole.
+    let cleared = orders.clear().await.unwrap();
+    assert_eq!(
+        cleared.order.reason.as_deref(),
+        Some("factory order acme clear")
+    );
 }
 
 // --- pi's gh token ---
