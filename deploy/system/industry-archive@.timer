@@ -1,0 +1,13 @@
+# Daily, at a random time in the first hours after midnight, so the
+# factories of one host do not all export at once. Persistent: a day the
+# host was down runs once when it is back.
+[Unit]
+Description=industry: archive the history of factory %i every day
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=4h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

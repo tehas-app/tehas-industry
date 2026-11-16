@@ -15,7 +15,10 @@ pub const ENABLE: [&str; 4] = [
     "industry-disk.timer",
 ];
 
-const ALWAYS: [(&str, &str); 6] = [
+/// Every host has the archive job's units, but `init` enables none: they
+/// are templates, one instance per project, enabled by hand
+/// (`deploy/README.md`, "Archiving a factory's history").
+const ALWAYS: [(&str, &str); 8] = [
     (
         "industry-gateway.service",
         include_str!("../../../../deploy/system/industry-gateway.service"),
@@ -39,6 +42,14 @@ const ALWAYS: [(&str, &str); 6] = [
     (
         "industry-pull.timer",
         include_str!("../../../../deploy/system/industry-pull.timer"),
+    ),
+    (
+        "industry-archive@.service",
+        include_str!("../../../../deploy/system/industry-archive@.service"),
+    ),
+    (
+        "industry-archive@.timer",
+        include_str!("../../../../deploy/system/industry-archive@.timer"),
     ),
 ];
 
