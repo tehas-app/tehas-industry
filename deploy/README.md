@@ -124,6 +124,7 @@ write them.
 | `industry-pull.timer` | `git pull --ff-only` in the settings checkout, every five minutes, then `industry init --units-only` |
 | `industry-disk.timer` | `industry disk guard --once`, every minute: reads the disk that holds the Incus pool and what each running cycle writes (`tehas disk --cycles --json` as the factory's user when its `tehas api` lists `cycle-writes`; industry makes no Docker call inside a factory), and writes the finding to `/var/lib/industry/state/disk/disk.json`. When the prune step is on, at most once an hour, it runs each factory's own cleaner, `tehasbot clean`, as the factory's user when its `tehas api` lists `clean`: the factory prunes its build cache and keeps its two newest sandbox images by its own rules. While its hold step is on, or the disk cannot be read, the loop reads the finding and gives every factory a limit of 0: running cycles go on and no new one starts, until the guard reads the disk back under the hold's undo line. On a low disk the factory's own stop acts: tehas ends the cycle whose scratch is the largest at the cap `disk` (`TEHAS_CYCLE_STOP_FREE`, `TEHAS_SCRATCH_MAX`) and starts none under `TEHAS_CYCLE_MIN_FREE`. Each turn the guard reads what ended since the last one (`tehas history --json --after <cursor>`), and a factory that stopped a cycle at the cap `disk` runs its cleaner on that turn, whatever the prune step says; a run that fails is tried again an hour later. The guard freezes nothing (#828). A cycle an earlier guard froze is thawed with `tehas thaw` on the first turn, and `industry status` and the workshop's Disk panel show it until then |
 | `industry-millwright.timer` | One run of millwright, every hour, when the settings have `[millwright]` |
+| `industry-archive@<project>.timer` | `industry factory archive <project>`, once a day at a random time in the first four hours after midnight. A template: every host has it and `init` enables no instance. See "Archiving a factory's history" |
 
 `sudo industry init --units-only` writes the units from this program and
 the current settings, and has systemd read them when one changed. Each pull
@@ -441,9 +442,47 @@ retention of its own: nothing prunes or compresses what has accumulated, so
 filesystem holds the gateway's `usage.db` and the loop's snapshot. An export
 says how many cycles it wrote and the run says the cursor it moved to.
 
-`industry factory upgrade` runs it too, before it moves the factory. Nothing
-runs it on a schedule yet (epic #244's part 3). Until the timer exists, run
-it by hand, or from a timer of your own:
+`industry factory upgrade` runs it too, before it moves the factory.
+
+#### On a timer
+
+`industry-archive@.timer` runs it once a day for one project, the instance
+name, at a random time in the first four hours after midnight, so the
+factories of a host do not export at once. A day the host was down runs
+once when it is back. `init` writes the template on every host and enables
+no instance: enable one per factory whose history you keep, once `[archive]`
+is in `industry.toml` and its directory exists.
+
+```
+sudo systemctl enable --now industry-archive@acme-web.timer
+```
+
+The service runs as `industry` with the `incus-admin` group, with the same
+settings path as the other units and the secrets of `industry.env` as its
+credentials, for `[warehouse]`'s key. Type the project's name as it is: the
+unit passes the instance name (`%i`) to the command as written.
+
+Read its last run and when the next one is due:
+
+```
+systemctl list-timers 'industry-archive@*'
+systemctl status industry-archive@acme-web.service
+journalctl -u industry-archive@acme-web.service -n 50
+```
+
+The journal holds the job's lines: how many cycles the export wrote, the
+cursor it moved to, and each analytics copy posted or left waiting. A run
+that found `archive.lock` held (a run by hand or an upgrade of that factory)
+exits 75 and counts as a success: the other run does the same work. A
+missing `[archive]` (78) or a failed export or copy (1) leaves the service
+failed until the next run. `industry status` shows a last copy older than
+seven days, as above, so a timer that stopped running is seen there too.
+
+Stop it for a factory with `sudo systemctl disable --now
+industry-archive@acme-web.timer`. A factory removed from the settings
+keeps its timer until then, and each run of it fails with 78.
+
+By hand, at any time; a run holds the same lock as the timer's:
 
 ```
 sudo -u industry industry factory archive acme-web --repo /var/lib/industry/settings

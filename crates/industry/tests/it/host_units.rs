@@ -134,3 +134,71 @@ fn the_disk_guard_is_a_oneshot_turn_on_a_timer() {
     assert!(timer.contains("\nOnUnitActiveSec=1min\n"), "{timer}");
     assert!(ENABLE.contains(&"industry-disk.timer"));
 }
+
+/// The archive job's units are templates, one instance per project: every
+/// host has them, `init` enables none, and the service runs the command
+/// that exists, as the other units run theirs, with the project as its
+/// instance name.
+#[test]
+fn the_archive_job_is_a_template_per_project_on_a_daily_timer() {
+    let l = Layout::under(Path::new("/tmp/x"));
+    let units = units(&l, &l.settings(), None);
+    let find = |name: &str| {
+        units
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, t)| t.clone())
+            .unwrap_or_else(|| panic!("{name} is not written"))
+    };
+    let service = find("industry-archive@.service");
+    assert!(service.contains("\nType=oneshot\n"), "{service}");
+    assert!(
+        service.contains(
+            "\nExecStart=/tmp/x/usr/local/bin/industry factory archive %i --repo /tmp/x/var/lib/industry/settings --secrets ${CREDENTIALS_DIRECTORY}\n"
+        ),
+        "{service}"
+    );
+    // %I would unescape a project's dashes into slashes.
+    assert!(
+        !service
+            .lines()
+            .any(|l| !l.starts_with('#') && l.contains("%I")),
+        "{service}"
+    );
+    assert!(
+        service.contains("\nLoadCredentialEncrypted=industry.env\n"),
+        "{service}"
+    );
+    assert!(service.contains("\nSuccessExitStatus=75\n"), "{service}");
+    // 78 is a missing [archive]: that stays a failed run.
+    assert!(
+        !service
+            .lines()
+            .any(|l| l.starts_with("SuccessExitStatus=") && l.contains("78")),
+        "{service}"
+    );
+    let timer = find("industry-archive@.timer");
+    assert!(timer.contains("\nOnCalendar=daily\n"), "{timer}");
+    assert!(timer.contains("\nRandomizedDelaySec="), "{timer}");
+    assert!(timer.contains("\nPersistent=true\n"), "{timer}");
+    assert!(timer.contains("\nWantedBy=timers.target\n"), "{timer}");
+    assert!(!ENABLE.iter().any(|u| u.starts_with("industry-archive")));
+}
+
+/// A file in `deploy/system/` reaches a host only through `units`: one left
+/// out of it would sit in the repository and never be installed.
+#[test]
+fn every_file_of_deploy_system_is_written() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/system");
+    let written: Vec<String> = all(true).into_iter().map(|(n, _)| n).collect();
+    let mut seen = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        assert!(
+            written.contains(&name),
+            "{name} is in deploy/system but not written"
+        );
+        seen += 1;
+    }
+    assert_eq!(seen, written.len(), "{written:?}");
+}
