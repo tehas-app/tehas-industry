@@ -471,6 +471,18 @@ pub fn repos(s: &Settings, dir: &Path, settings_url: &str) -> Vec<String> {
     out
 }
 
+/// The release repositories of `repos`: those industry only downloads
+/// releases from. A public one needs no installation.
+pub fn release_repos(s: &Settings) -> Vec<String> {
+    let Backend::Incus { source, .. } = &s.backend;
+    let mut out = vec![release::REPO.to_owned()];
+    out.push(match source {
+        Source::Release { repo } => repo.clone(),
+        Source::Checkout { .. } => settings::RELEASE_REPO_DEFAULT.to_owned(),
+    });
+    out
+}
+
 /// The repositories a factory works on, once each, in order: its
 /// `TEHAS_REPO` and the `TEHAS_*_REPO` its `instance.env` sets. An app of
 /// the factory's own must reach these, and needs no other.
@@ -527,7 +539,12 @@ fn app_info<R: Runner>(
 /// The check of `app` against what the settings name: its login, its
 /// permissions, one token made, and its reach per repository. Never the
 /// token.
-fn check_app<R: Runner>(r: &R, app: &App, repos: Vec<String>) -> Result<Report, String> {
+fn check_app<R: Runner>(
+    r: &R,
+    app: &App,
+    repos: Vec<String>,
+    releases: &[String],
+) -> Result<Report, String> {
     let mut report = Report::default();
     let (slug, have) = app_info(r, app)?;
     report
@@ -554,6 +571,12 @@ fn check_app<R: Runner>(r: &R, app: &App, repos: Vec<String>) -> Result<Report, 
     }
     let mut reached = None;
     for repo in repos {
+        if releases.contains(&repo) && github::is_public(r, &repo) {
+            report
+                .lines
+                .push(format!("{repo}: ok (public, no installation needed)"));
+            continue;
+        }
         match github::installation(r, app, &repo) {
             Ok(_) => {
                 report.lines.push(format!("{repo}: ok"));
@@ -590,7 +613,7 @@ pub fn check<R: Runner>(
     secrets: &str,
 ) -> Result<Report, String> {
     let app = App::from(settings::app_id(s, secrets)?, &settings::app_key(secrets)?)?;
-    check_app(r, &app, repos(s, dir, settings_url))
+    check_app(r, &app, repos(s, dir, settings_url), &release_repos(s))
 }
 
 /// `industry github check --factory F`, and the part of `industry github
@@ -611,7 +634,7 @@ pub fn check_factory<R: Runner>(
         ));
     };
     let app = App::from(g.app_id, &settings::factory_app_key(secrets, name)?)?;
-    let mut report = check_app(r, &app, factory_repos(name, f, dir))?;
+    let mut report = check_app(r, &app, factory_repos(name, f, dir), &[])?;
     report.lines.insert(0, format!("{name}: its own app"));
     // check_app's first line names the app GitHub knows the key by.
     let want = format!("the app: {}, ID {}", g.login(), g.app_id);
@@ -809,7 +832,8 @@ fn take<R: Runner, P: Prompt>(
         "took the app {slug}[bot], ID {id}: its ID and key are in industry.env"
     ));
     say_app_id(id, say);
-    let report = check_app(r, &app, repos(s, dir, settings_url)).map_err(failed)?;
+    let report =
+        check_app(r, &app, repos(s, dir, settings_url), &release_repos(s)).map_err(failed)?;
     say_report(&report, say);
     Ok(Done::Taken(id))
 }
@@ -895,7 +919,8 @@ fn make<R: Runner, P: Prompt>(
         say(&format!("installed on {account}: installation {id}"));
     }
     say_app_id(c.id, say);
-    let report = check_app(r, &app, repos(s, dir, settings_url)).map_err(failed)?;
+    let report =
+        check_app(r, &app, repos(s, dir, settings_url), &release_repos(s)).map_err(failed)?;
     say_report(&report, say);
     Ok(Done::Made(c.id))
 }
@@ -1027,7 +1052,7 @@ fn setup_factory<R: Runner, P: Prompt>(
         say(&format!("installed on {account}: installation {id}"));
     }
     say_factory_app_id(name, app.id, &slug, say);
-    let report = check_app(r, &app, repos).map_err(failed)?;
+    let report = check_app(r, &app, repos, &[]).map_err(failed)?;
     say_report(&report, say);
     Ok(match o.existing {
         Some(_) => Done::Taken(app.id),

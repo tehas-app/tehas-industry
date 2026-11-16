@@ -496,6 +496,46 @@ fn check_lists_missing_repos_with_link() {
 }
 
 #[test]
+fn check_lists_a_public_release_repository_as_needing_no_installation() {
+    let (_root, l) = host();
+    let s = industry::host::settings_phase::load(&l.settings()).unwrap();
+    let r = Fake::default();
+    r.on(
+        "https://api.github.com/app\n",
+        0,
+        r#"{"slug":"example-org-industry","permissions":{"contents":"write","issues":"write","pull_requests":"write","metadata":"read","actions":"read","checks":"read","statuses":"read"}}"#,
+        "",
+    )
+    // A stranger sees tehas-app/tehas, and the installation lookup there
+    // would be a 404: it must not be asked.
+    .on("GET https://api.github.com/repos/tehas-app/tehas\n", 0, "{}", "")
+    .on(
+        "/repos/tehas-app/tehas/installation",
+        22,
+        "",
+        "curl: (22) The requested URL returned error: 404",
+    )
+    .on(
+        "access_tokens",
+        0,
+        r#"{"token":"ghs_secret_token","expires_at":"2026-10-24T20:00:00Z"}"#,
+        "",
+    )
+    .on("/installation", 0, r#"{"id":77}"#, "");
+    let secrets = format!("INDUSTRY_GITHUB_APP_KEY={}\n", b64(KEY));
+    let report =
+        github_setup::check(&r, &s, &l.settings(), &answers().settings_url, &secrets).unwrap();
+    let lines = report.lines.join("\n");
+    assert!(
+        lines.contains("tehas-app/tehas: ok (public, no installation needed)"),
+        "{lines}"
+    );
+    // Industry's own repository is private on the fake: still looked up.
+    assert!(lines.contains("tehas-app/tehas-industry: ok"), "{lines}");
+    assert!(report.ok(), "{lines}");
+}
+
+#[test]
 fn rerun_on_configured_host_does_not_create() {
     let (_root, l) = host();
     let s = industry::host::settings_phase::load(&l.settings()).unwrap();

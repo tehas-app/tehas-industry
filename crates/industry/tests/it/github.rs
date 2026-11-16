@@ -7,7 +7,9 @@ use std::io;
 
 use industry::backend::Output;
 use industry::create::Runner;
-use industry::github::{App, Scope, ambient_token, get_anonymous, login, mint};
+use industry::github::{
+    App, Scope, ambient_token, get_anonymous, is_public, login, mint, mint_read, release_token,
+};
 use industry::host::bootstrap::download;
 use industry::host::release::files;
 use serde_json::json;
@@ -97,6 +99,57 @@ fn a_scoped_token_names_its_repositories_and_permissions() {
     let seen = h.0.seen();
     let sent: serde_json::Value = serde_json::from_str(&seen[1].body).unwrap();
     assert_eq!(sent, scope.json());
+}
+
+#[test]
+fn a_release_is_read_with_a_token_that_reads_code_of_that_repository_alone() {
+    let h = host();
+    h.0.set(
+        MINT,
+        201,
+        &json!({"token": "ghs_read", "expires_at": "2099-01-01T00:00:00Z"}),
+    );
+    assert_eq!(mint_read(&h, &app(), "acme/w").unwrap(), "ghs_read");
+    let seen = h.0.seen();
+    let sent: serde_json::Value = serde_json::from_str(&seen[1].body).unwrap();
+    assert_eq!(
+        sent,
+        json!({"repositories": ["w"], "permissions": {"contents": "read"}})
+    );
+}
+
+#[test]
+fn a_public_release_repository_is_read_with_no_token_and_no_installation() {
+    let h = host();
+    h.0.set("/repos/acme/w", 200, &json!({"private": false}));
+    assert!(is_public(&h, "acme/w"));
+    assert_eq!(release_token(&h, &app(), "acme/w").unwrap(), None);
+    let lines: Vec<String> = h.0.seen().iter().map(|s| s.line()).collect();
+    assert!(
+        lines
+            .iter()
+            .all(|l| !l.contains("installation") && !l.contains("access_tokens")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_private_release_repository_gets_a_read_token_and_an_unanswered_check_counts_as_private() {
+    let h = host();
+    h.0.set("/repos/acme/w", 404, &json!({"message": "Not Found"}));
+    h.0.set(
+        MINT,
+        201,
+        &json!({"token": "ghs_read", "expires_at": "2099-01-01T00:00:00Z"}),
+    );
+    assert!(!is_public(&h, "acme/w"));
+    assert_eq!(
+        release_token(&h, &app(), "acme/w").unwrap(),
+        Some("ghs_read".to_owned())
+    );
+    // A malformed name is never asked about, and never public.
+    assert!(!is_public(&h, "not-a-repo"));
+    assert!(mint_read(&h, &app(), "not-a-repo").is_err());
 }
 
 #[test]
