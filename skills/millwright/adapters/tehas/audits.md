@@ -18,7 +18,7 @@ refuses any other. The trial's targets, and the lockfiles each has today:
 | Target | Visibility | Lockfiles |
 | --- | --- | --- |
 | tehas-industry | private | `Cargo.lock` |
-| tehas-warehouse | private | `Cargo.lock` |
+| tehas-yokoten | private | `Cargo.lock` |
 | tehas | public | `console/Cargo.lock`, the npm lockfiles under `host/` |
 | pi-rukas | public | `bun.lock` |
 | tehas-polyfill | public | `bun.lock` |
