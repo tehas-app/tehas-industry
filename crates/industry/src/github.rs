@@ -56,6 +56,32 @@ pub fn mint<R: Runner>(
         .map_err(|e| format!("a token of the app's installation on {repo}: {e}"))
 }
 
+/// A token of the app's installation on `repo` (`owner/name`) that reads its
+/// code and nothing else, over that repository alone. A release is read with
+/// this, so whatever the installation allows, the token cannot write.
+pub fn mint_read<R: Runner>(r: &R, a: &App, repo: &str) -> Result<String, String> {
+    github_app::installation_path(repo)?;
+    let name = repo.split_once('/').map(|(_, n)| n).unwrap_or_default();
+    mint(r, a, repo, Some(&Scope::read(&[name.to_owned()])))
+}
+
+/// Whether a stranger can read `repo`: GitHub answers 200 to a request with
+/// no credential. Any other answer, or none, counts as private, so a token
+/// is asked for and the failure, if any, is that one's.
+pub fn is_public<R: Runner>(r: &R, repo: &str) -> bool {
+    github_app::installation_path(repo).is_ok()
+        && matches!(get_anonymous(r, &format!("/repos/{repo}")), Ok((200, _)))
+}
+
+/// What a release of `repo` is read with: no token when the repository is
+/// public (the app need not be installed there), else a read-only token.
+pub fn release_token<R: Runner>(r: &R, a: &App, repo: &str) -> Result<Option<String>, String> {
+    if is_public(r, repo) {
+        return Ok(None);
+    }
+    mint_read(r, a, repo).map(Some)
+}
+
 /// The login the app acts under, `<slug>[bot]`, from `GET /app`.
 pub fn login<R: Runner>(r: &R, a: &App) -> Result<String, String> {
     let client = app(r, a);

@@ -2763,8 +2763,18 @@ pub fn install<R: Runner>(
                 // The installation on the release repository's owner is
                 // looked up, not read from the instance.
                 // Industry's app: a factory's own is on its repositories alone.
-                let token = crate::github::mint(runner, &apps.industry, release_repo, None)?;
-                fetch_release(runner, release_repo, &f.tag, &dir, &key, Some(&token), say)?;
+                // Read-only, and none for a public repository: the release
+                // is only downloaded.
+                let token = crate::github::release_token(runner, &apps.industry, release_repo)?;
+                fetch_release(
+                    runner,
+                    release_repo,
+                    &f.tag,
+                    &dir,
+                    &key,
+                    token.as_deref(),
+                    say,
+                )?;
             }
             write_instance_env()?;
             resize(runner, &m, say)?;
