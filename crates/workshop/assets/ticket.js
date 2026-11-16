@@ -73,14 +73,15 @@ export const Ticket = (() => {
     button.textContent = shown ? "Hide status" : "Show status";
   }
 
-  // Whether the person hid the box, kept in their browser across tickets
-  // and reloads. Storage that cannot be read shows the box.
+  // Whether the box is hidden, kept in their browser across tickets and
+  // reloads. It starts hidden: only a person who showed it sees it, and
+  // storage that cannot be read hides it.
   const HIDE_KEY = "tehas.ticket.status-hidden";
   function readHidden(local) {
     try {
-      return Boolean(local) && local.getItem(HIDE_KEY) === "1";
+      return !local || local.getItem(HIDE_KEY) !== "0";
     } catch (_) {
-      return false;
+      return true;
     }
   }
   function writeHidden(local, hidden) {
