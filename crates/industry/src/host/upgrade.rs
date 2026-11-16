@@ -164,13 +164,14 @@ fn old_app_id(tokens: &str) -> Result<u64, String> {
         })
 }
 
-/// What industry reads its own releases with: a token of its app's
-/// installation on the releases' owner. `app_id` is `[github] app_id`, or
+/// What industry reads its own releases with: none when the release
+/// repository is public, else a token of its app's installation on the
+/// releases' owner that can read code and nothing else. `app_id` is `[github] app_id`, or
 /// the old ID secret; the key is in the shared secrets
 /// (`INDUSTRY_GITHUB_APP_KEY`, else the workshop's old name for it).
-pub fn github_token<R: Runner>(r: &R, tokens: &str, app_id: u64) -> Result<String, String> {
+pub fn github_token<R: Runner>(r: &R, tokens: &str, app_id: u64) -> Result<Option<String>, String> {
     let app = github_app::App::from(app_id, &settings::app_key(tokens)?)?;
-    crate::github::mint(r, &app, release::REPO, None)
+    crate::github::release_token(r, &app, release::REPO)
 }
 
 /// Upgrade to `wanted`, or the newest release. `verify` checks the
@@ -221,7 +222,7 @@ pub fn run<R: Runner>(
 
     let tag = match wanted {
         Some(t) => t.to_owned(),
-        None => crate::github::latest_release(r, release::REPO, Some(&token))
+        None => crate::github::latest_release(r, release::REPO, token.as_deref())
             .map_err(|e| format!("the newest release: {e}"))?,
     };
     let current = release::version();
@@ -290,7 +291,7 @@ pub fn run<R: Runner>(
         &tag,
         &release::files(&tag, arch),
         &work,
-        Some(&token),
+        token.as_deref(),
     )
     .map_err(|e| format!("download {tag} for {arch}: {e}"))?;
     verify(&work, &tag, arch)?;
@@ -372,7 +373,7 @@ pub fn run<R: Runner>(
             .and_then(|k| github_app::App::from(app_id, &k))
             .map_err(|e| format!("{e}\nnothing was changed"))?;
         let mint = |repo: &str| {
-            crate::github::mint(r, &app, repo, None).map_err(|e| format!("skills {repo}: {e}"))
+            crate::github::mint_read(r, &app, repo).map_err(|e| format!("skills {repo}: {e}"))
         };
         let fetched = skill_repos::fetch(r, &s.skills, &work.join("repos"), &mint, say)
             .map_err(|e| format!("{e}\nnothing was changed"))?;
