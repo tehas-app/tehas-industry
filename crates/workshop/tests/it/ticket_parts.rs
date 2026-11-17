@@ -183,7 +183,7 @@ fn production_draws_the_step_its_rounds_its_time_and_its_ticks() {
         "<li class=\"tk-sn tk-m-done tk-c-line\"><span class=\"tk-dot\" aria-hidden=\"true\">✓</span><b>In line</b><small>&nbsp;</small></li>",
         "<li class=\"tk-sn tk-m-now tk-c-prod\" aria-current=\"step\">",
         "<b>Production</b><small>step 9 of 11</small>",
-        "<div class=\"tk-detail tk-c-prod\" id=\"tk-status\">",
+        "<div class=\"tk-detail tk-c-prod\" id=\"tk-status\" hidden>",
         "<span class=\"tk-what\">Reviewing through lenses</span>",
         "round <b>2 of 3</b><span class=\"tk-rounds\" aria-hidden=\"true\"><i class=\"d\"></i><i class=\"n\"></i><i></i></span>",
         &format!(
@@ -191,7 +191,7 @@ fn production_draws_the_step_its_rounds_its_time_and_its_ticks() {
             NOW - 18 * 60
         ),
         "<div class=\"tk-usl\">step 9 of 11</div>",
-        "<button type=\"button\" class=\"tk-hide\" aria-controls=\"tk-status\" aria-expanded=\"true\">Hide status</button>",
+        "<button type=\"button\" class=\"tk-hide\" aria-controls=\"tk-status\" aria-expanded=\"false\">Show status</button>",
     ] {
         assert!(html.contains(want), "{want}\n in {html}");
     }

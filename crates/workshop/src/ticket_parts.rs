@@ -213,7 +213,7 @@ pub fn progress(v: &Value) -> String {
     }
     let _ = write!(
         out,
-        "</ol><button type=\"button\" class=\"tk-hide\" aria-controls=\"{STATUS_ID}\" aria-expanded=\"true\">Hide status</button></div>{}</section>",
+        "</ol><button type=\"button\" class=\"tk-hide\" aria-controls=\"{STATUS_ID}\" aria-expanded=\"false\">Show status</button></div>{}</section>",
         status_box(detail)
     );
     out
@@ -245,7 +245,7 @@ fn status_box(d: &Value) -> String {
         .unwrap_or("idle");
     let free = if d["at"].is_u64() { "" } else { " tk-free" };
     let ask = d["ask"] == true;
-    let mut out = format!("<div class=\"tk-detail tk-c-{tone}{free}\" id=\"{STATUS_ID}\">");
+    let mut out = format!("<div class=\"tk-detail tk-c-{tone}{free}\" id=\"{STATUS_ID}\" hidden>");
     for row in d["rows"].as_array().into_iter().flatten() {
         let class = if ask { "tk-ask" } else { "tk-dl" };
         let _ = write!(out, "<div class=\"{class}\">");
