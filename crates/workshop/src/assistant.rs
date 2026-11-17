@@ -109,6 +109,52 @@ impl Ask for Gateway {
     }
 }
 
+/// How many times one question goes to the model before the chat gives up,
+/// and the wait between them. A busy or slow model is the usual reason a
+/// question fails, and it often answers a few seconds later. The person's
+/// chat shows the assistant at work all the while.
+pub const TRIES: usize = 10;
+pub const TRY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A model asked again when it fails, up to `tries` times with `wait`
+/// between. An answer, even an empty one, is not asked again: it was paid for.
+pub struct Patient<A> {
+    pub ask: A,
+    pub tries: usize,
+    pub wait: std::time::Duration,
+}
+
+impl<A: Ask> Patient<A> {
+    pub fn new(ask: A) -> Patient<A> {
+        Patient {
+            ask,
+            tries: TRIES,
+            wait: TRY_WAIT,
+        }
+    }
+}
+
+impl<A: Ask> Ask for Patient<A> {
+    fn ask<'a>(&'a self, messages: &'a [Value], tools: &'a [Value]) -> Fut<'a, Answer> {
+        Box::pin(async move {
+            let mut tried = 1;
+            loop {
+                match self.ask.ask(messages, tools).await {
+                    Err(why) if tried < self.tries => {
+                        eprintln!(
+                            "industry-workshop: assistant: {why}, try {tried} of {}",
+                            self.tries
+                        );
+                        tried += 1;
+                        tokio::time::sleep(self.wait).await;
+                    }
+                    other => return other,
+                }
+            }
+        })
+    }
+}
+
 /// The model through the relay at `relay`, in `pool`. The relay puts the
 /// gateway's key on the request, so the one sent here is a word.
 pub fn through_relay(relay: &str, pool: &str, model: &str) -> Gateway {

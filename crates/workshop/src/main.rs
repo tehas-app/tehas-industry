@@ -920,7 +920,7 @@ async fn serve(s: Serve) -> ExitCode {
         });
         let ask = workshop::assistant::through_relay(relay, &r.workshop.pool, &r.workshop.model);
         app.keep_assistant(
-            Arc::new(ask),
+            Arc::new(workshop::assistant::Patient::new(ask)),
             watched
                 .iter()
                 .map(|(w, _)| {
