@@ -730,6 +730,14 @@ function noScroll() {
   assert(wide <= window.innerWidth, "the page is " + wide + "px wide in a " + window.innerWidth + "px window");
 }
 
+// A browser where the person showed the status box, for the checks that
+// measure it: it starts hidden.
+function shownStorage() {
+  const local = memoryStorage();
+  local.setItem("tehas.ticket.status-hidden", "0");
+  return local;
+}
+
 function boxInCard(root) {
   const card = root.querySelector(".tk-progress").getBoundingClientRect();
   const box = root.querySelector(".tk-detail").getBoundingClientRect();
@@ -749,7 +757,7 @@ check("the_progress_line_sits_above_chat_and_logbook", async () => {
 });
 
 check("production_draws_the_step_its_rounds_its_time_and_its_ticks", async () => {
-  const { root } = await page("production");
+  const { root } = await page("production", {}, shownStorage());
   const sns = [...root.querySelectorAll(".tk-sn")];
   assert(sns[0].classList.contains("tk-m-skip") && sns[1].classList.contains("tk-m-done") && sns[3].classList.contains("tk-m-now"), "the marks are not drawn");
   assert(sns[3].getAttribute("aria-current") === "step", "the current stage is not said");
@@ -793,7 +801,7 @@ check("no_line_is_drawn_from_no_data", async () => {
 check("the_box_keeps_its_height_in_every_state", async () => {
   const heights = [];
   for (const p of ["in_line", "production", "review", "stopped", "shipped"]) {
-    const { root } = await page(p);
+    const { root } = await page(p, {}, shownStorage());
     heights.push(Math.round(boxInCard(root).height));
     noScroll();
   }
@@ -833,18 +841,18 @@ function statusParts(root) {
   return { box: root.querySelector(".tk-detail"), button: root.querySelector(".tk-progress .tk-hide") };
 }
 
-check("the_status_box_shows_by_default_with_a_button_that_controls_it", async () => {
+check("the_status_box_is_hidden_by_default_with_a_button_that_controls_it", async () => {
   const { root } = await page("stopped");
   const { box, button } = statusParts(root);
   assert(button && button.tagName === "BUTTON" && button.type === "button", "no button");
-  assert(!box.hidden && box.offsetHeight > 0, "the box is not shown");
-  assert(button.textContent === "Hide status" && button.getAttribute("aria-expanded") === "true", "the button: " + button.textContent);
+  assert(box.hidden && box.offsetHeight === 0, "the box is shown");
+  assert(button.textContent === "Show status" && button.getAttribute("aria-expanded") === "false", "the button: " + button.textContent);
   assert(button.getAttribute("aria-controls") === box.id && box.id, "the button does not point at the box");
   noScroll();
 });
 
 check("hide_and_show_the_status_box", async () => {
-  const local = memoryStorage();
+  const local = shownStorage();
   const { root } = await page("stopped", {}, local);
   const card = root.querySelector(".tk-progress");
   const tall = card.offsetHeight;
@@ -868,8 +876,23 @@ check("hide_and_show_the_status_box", async () => {
   boxInCard(root);
 });
 
-check("a_hidden_status_box_stays_hidden_on_a_redraw_and_a_reload", async () => {
+check("a_shown_status_box_stays_shown_on_a_redraw_and_a_reload", async () => {
   const local = memoryStorage();
+  const first = await page("stopped", {}, local);
+  statusParts(first.root).button.click();
+  first.streams.all[0].view("review");
+  await settle();
+  let { box, button } = statusParts(first.root);
+  assert(box.querySelector(".tk-ask") && !box.hidden, "a redraw hid the box");
+  assert(button.textContent === "Hide status", "the redraw lost the choice");
+  const again = await page("production", {}, local);
+  ({ box, button } = statusParts(again.root));
+  assert(!box.hidden && button.getAttribute("aria-expanded") === "true", "a reload hid the box");
+  boxInCard(again.root);
+});
+
+check("a_hidden_status_box_stays_hidden_on_a_redraw_and_a_reload", async () => {
+  const local = shownStorage();
   const first = await page("stopped", {}, local);
   statusParts(first.root).button.click();
   first.streams.all[0].view("review");
@@ -922,15 +945,15 @@ check("a_first_view_never_replaces_a_full_one", async () => {
   assert(!root.querySelector(".tk-head h1").textContent.includes("older"), "the first view drew over the full one");
 });
 
-check("storage_that_throws_shows_the_box_and_still_toggles", async () => {
+check("storage_that_throws_hides_the_box_and_still_toggles", async () => {
   const broken = { getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("blocked"); } };
   const { root } = await page("stopped", {}, broken);
   let { box, button } = statusParts(root);
-  assert(!box.hidden, "storage that throws hid the box");
+  assert(box.hidden, "storage that throws showed the box");
   button.click();
-  assert(statusParts(root).box.hidden, "the box does not hide without storage");
+  assert(!statusParts(root).box.hidden, "the box does not show without storage");
   button.click();
-  assert(!statusParts(root).box.hidden, "the box does not show again without storage");
+  assert(statusParts(root).box.hidden, "the box does not hide again without storage");
 });
 
 (async () => {
