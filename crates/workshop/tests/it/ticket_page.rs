@@ -1716,6 +1716,59 @@ impl Ask for Script {
     }
 }
 
+/// A model that fails its first `fails` questions, then says "ok".
+struct Flaky {
+    fails: usize,
+    asked: Mutex<usize>,
+}
+
+impl Ask for Flaky {
+    fn ask<'a>(&'a self, _: &'a [Value], _: &'a [Value]) -> Fut<'a, Answer> {
+        let mut asked = self.asked.lock().unwrap();
+        *asked += 1;
+        let fail = *asked <= self.fails;
+        Box::pin(async move {
+            if fail {
+                Err("the models are busy".to_owned())
+            } else {
+                Ok(says("ok"))
+            }
+        })
+    }
+}
+
+fn patient(fails: usize) -> assistant::Patient<Flaky> {
+    assistant::Patient {
+        ask: Flaky {
+            fails,
+            asked: Mutex::new(0),
+        },
+        tries: 10,
+        wait: Duration::from_millis(1),
+    }
+}
+
+#[tokio::test]
+async fn a_failed_question_is_asked_again_until_it_is_answered() {
+    let p = patient(9);
+    let answer = p.ask(&[], &[]).await.unwrap();
+    assert_eq!(answer.text.as_deref(), Some("ok"));
+    assert_eq!(*p.ask.asked.lock().unwrap(), 10);
+}
+
+#[tokio::test]
+async fn the_chat_gives_up_after_ten_tries() {
+    let p = patient(usize::MAX);
+    assert!(p.ask(&[], &[]).await.is_err());
+    assert_eq!(*p.ask.asked.lock().unwrap(), 10);
+}
+
+#[test]
+fn the_chat_tries_ten_times_five_seconds_apart() {
+    assert_eq!(assistant::TRIES, 10);
+    assert_eq!(assistant::TRY_WAIT, Duration::from_secs(5));
+}
+
 fn calls(calls: &[(&str, Value)]) -> Answer {
     Answer {
         text: None,
