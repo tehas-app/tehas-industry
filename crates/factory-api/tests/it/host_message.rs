@@ -20,14 +20,24 @@ fn set(id: &str, text: &str, link: Option<&str>) -> HostMessageSet {
     }
 }
 
+/// tehas 1.0 folds `host-message-health` into `host-message` and names only
+/// that; every release from `LOWEST` that names it shows the messages. So
+/// only `host-message` is needed, and a factory that names only it is
+/// managed.
 #[test]
-fn both_features_are_needed() {
+fn host_message_is_needed_and_its_health_word_is_not() {
     assert_eq!(HOST_MESSAGE, "host-message");
     assert_eq!(HOST_MESSAGE_HEALTH, "host-message-health");
     assert!(factory_api::NEEDED.contains(&HOST_MESSAGE));
-    assert!(factory_api::NEEDED.contains(&HOST_MESSAGE_HEALTH));
+    assert!(!factory_api::NEEDED.contains(&HOST_MESSAGE_HEALTH));
     assert!(!factory_api::OPTIONAL.contains(&HOST_MESSAGE));
     assert!(!factory_api::OPTIONAL.contains(&HOST_MESSAGE_HEALTH));
+    let api = factory_api::Api::parse(
+        &serde_json::json!({"api": 1, "repo": "acme/web", "features": factory_api::NEEDED})
+            .to_string(),
+    )
+    .unwrap();
+    assert!(api.check_manageable().is_ok());
 }
 
 #[test]

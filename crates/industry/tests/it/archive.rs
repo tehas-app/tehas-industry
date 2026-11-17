@@ -978,14 +978,16 @@ fn analytics_steps(f: &Fake, tmp: &str) {
     mktemp_answers(f, &format!("{tmp}\n"));
     f.as_user_answer(&["bash", "-c"], exported(2, "5-1-1"));
     f.containing("tehas api --json", api(&["status", "analytics"]));
-    f.containing(
-        "tehas analytics export",
-        out(
-            0,
-            r#"{"api":1,"schema":3,"from":1792022400,"to":1792800000,"runs":42}"#,
-            "",
-        ),
-    );
+    for form in ["tehas analytics copy", "tehas analytics export"] {
+        f.containing(
+            form,
+            out(
+                0,
+                r#"{"api":1,"schema":3,"from":1792022400,"to":1792800000,"runs":42}"#,
+                "",
+            ),
+        );
+    }
 }
 
 /// A waiting copy of `project` fetched at `at`, put there by hand.
@@ -1027,7 +1029,7 @@ fn the_analytics_are_fetched_into_pending_after_the_export() {
     let export = at("tehas export --json");
     let api = at("tehas api --json");
     let fetch = at(
-        "/home/tehas/tehas/current/bin/tehas analytics export '/tmp/industry-archive.exp/analytics.db' --json",
+        "/home/tehas/tehas/current/bin/tehas analytics copy --to '/tmp/industry-archive.exp/analytics.db' --json",
     );
     let pull = at("incus file pull acme-web/tmp/industry-archive.exp/analytics.db");
     let rm = at("runuser -u tehas -- rm -rf -- /tmp/industry-archive.exp");
@@ -1041,6 +1043,10 @@ fn the_analytics_are_fetched_into_pending_after_the_export() {
         "bounded, one file: {line}"
     );
     assert!(!line.contains("--recursive"), "{line}");
+    assert!(
+        !f.ran("analytics export"),
+        "the old form only on usage: {calls:#?}"
+    );
 
     let name = "acme-web-1792800000.db";
     assert_eq!(analytics::pending_name("acme-web", NOW), name);
@@ -1072,6 +1078,7 @@ fn a_factory_without_the_analytics_feature_is_skipped() {
     let f = Fake::new();
     steps(&f, "/tmp/industry-archive.exp", "5-1-1");
     run_archive(&f, d.path()).unwrap();
+    assert!(!f.ran("analytics copy"), "{:?}", f.calls());
     assert!(!f.ran("analytics export"), "{:?}", f.calls());
     assert!(analytics::pending(d.path(), "acme-web").unwrap().is_empty());
     assert_eq!(
@@ -1085,7 +1092,7 @@ fn analytics_switched_off_is_not_a_failure() {
     let d = dir();
     let f = Fake::new();
     analytics_steps(&f, "/tmp/industry-archive.exp");
-    f.containing("tehas analytics export", out(69, "", "analytics: off"));
+    f.containing("tehas analytics copy", out(69, "", "analytics: off"));
     run_archive(&f, d.path()).unwrap();
     assert!(
         !f.ran("analytics.db /"),
@@ -1103,11 +1110,54 @@ fn a_failed_analytics_export_fails_the_run_after_the_cursor_moves() {
     let d = dir();
     let f = Fake::new();
     analytics_steps(&f, "/tmp/industry-archive.exp");
+    f.containing("tehas analytics copy", out(1, "", "disk full"));
+    let e = run_archive(&f, d.path()).unwrap_err();
+    assert!(e.contains("copy the analytics: exit 1: disk full"), "{e}");
+    assert!(
+        !f.ran("analytics export"),
+        "only usage falls back: {:?}",
+        f.calls()
+    );
+    assert_eq!(cursor_file(d.path(), "acme-web").unwrap(), "5-1-1");
+    assert!(f.removed("/tmp/industry-archive.exp"), "{:?}", f.calls());
+}
+
+/// tehas before v0.31.0 has `analytics export <file>` and answers `analytics
+/// copy` with usage, exit 64. Usage, and only usage, falls back to the old
+/// form, and its copy is fetched as the new one's is.
+#[test]
+fn a_tehas_before_the_copy_command_is_asked_with_export() {
+    let d = dir();
+    let f = Fake::new();
+    analytics_steps(&f, "/tmp/industry-archive.exp");
+    f.containing(
+        "tehas analytics copy",
+        out(64, "", "usage: tehas analytics ..."),
+    );
+    run_archive(&f, d.path()).unwrap();
+    let calls = f.calls();
+    let at = |t: &str| calls.iter().position(|c| c.contains(t)).unwrap();
+    let copy = at("tehas analytics copy --to '/tmp/industry-archive.exp/analytics.db' --json");
+    let export = at("tehas analytics export '/tmp/industry-archive.exp/analytics.db' --json");
+    let pull = at("incus file pull acme-web/tmp/industry-archive.exp/analytics.db");
+    assert!(copy < export && export < pull, "{calls:#?}");
+    assert!(
+        analytics::pending_dir(d.path())
+            .join("acme-web-1792800000.db")
+            .is_file()
+    );
+}
+
+/// A failed old form is said as the export it is.
+#[test]
+fn a_failed_export_after_usage_fails_the_run_naming_the_export() {
+    let d = dir();
+    let f = Fake::new();
+    analytics_steps(&f, "/tmp/industry-archive.exp");
+    f.containing("tehas analytics copy", out(64, "", "usage"));
     f.containing("tehas analytics export", out(1, "", "disk full"));
     let e = run_archive(&f, d.path()).unwrap_err();
     assert!(e.contains("export the analytics: exit 1: disk full"), "{e}");
-    assert_eq!(cursor_file(d.path(), "acme-web").unwrap(), "5-1-1");
-    assert!(f.removed("/tmp/industry-archive.exp"), "{:?}", f.calls());
 }
 
 #[test]

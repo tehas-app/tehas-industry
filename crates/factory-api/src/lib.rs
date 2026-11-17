@@ -74,7 +74,9 @@ pub const START_ORDER: &str = "start-order";
 pub const HOST_MESSAGE: &str = "host-message";
 /// Health, `tehas status`, the MCP server and the dashboard show the host
 /// messages (v0.29.0), so industry's alerts sent with [`HOST_MESSAGE`] show
-/// with the workshop down.
+/// with the workshop down. tehas 1.0 folds it into [`HOST_MESSAGE`] and no
+/// longer names it; every release from [`LOWEST`] that names
+/// [`HOST_MESSAGE`] shows them, so [`NEEDED`] does not ask for it.
 pub const HOST_MESSAGE_HEALTH: &str = "host-message-health";
 /// The release carries its settings rules, and its console checks a value
 /// with the factory's own reason (host/docs/api.md, "Settings rules",
@@ -85,7 +87,9 @@ pub const SETTINGS_RULES: &str = "settings-rules";
 /// schedules every factory's refreshes this way (tehas-industry#1041).
 pub const REFRESH_PR: &str = "refresh-pr";
 /// The dispatcher starts a refresh `tehasbot refresh --pr N` asked for while
-/// the factory's own scan is off (v0.29.0).
+/// the factory's own scan is off (v0.29.0). tehas 1.0 folds it into
+/// [`REFRESH_PR`] and no longer names it; every release from [`LOWEST`] that
+/// names [`REFRESH_PR`] starts them, so [`NEEDED`] does not ask for it.
 pub const REFRESH_PR_STARTS: &str = "refresh-pr-starts";
 
 /// `tehas start <issue>` approves an issue from the host, in place of a
@@ -97,15 +101,7 @@ pub const REFRESH_PR_STARTS: &str = "refresh-pr-starts";
 pub const HOST_START: &str = "host-start";
 
 /// What industry needs a factory to have before it manages it.
-pub const NEEDED: [&str; 7] = [
-    STATUS,
-    LIMIT,
-    START_ORDER,
-    HOST_MESSAGE,
-    HOST_MESSAGE_HEALTH,
-    REFRESH_PR,
-    REFRESH_PR_STARTS,
-];
+pub const NEEDED: [&str; 5] = [STATUS, LIMIT, START_ORDER, HOST_MESSAGE, REFRESH_PR];
 
 /// What industry uses when a factory has it.
 pub const OPTIONAL: [&str; 10] = [

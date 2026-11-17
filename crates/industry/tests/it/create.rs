@@ -685,7 +685,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
     );
     // The copy itself is checked too, from the file that would be pushed:
     // whatever the reader, the last line of the copy must be the size's.
-    let sized = instance_env(&format!("{ENV}TEHAS_TICKET_CONCURRENCY=99\n"), 3);
+    let sized = instance_env(&format!("{ENV}TEHAS_TICKET_CONCURRENCY=99\n"), 3, "v0.30.0").unwrap();
     assert!(
         sized.ends_with("TEHAS_TICKET_CONCURRENCY=3\n"),
         "the last line wins for the shell: {sized:?}"
@@ -1321,19 +1321,45 @@ fn the_tokens_files_are_private_and_outside_the_repository() {
 }
 
 /// The factory's `instance.env` with the size's concurrency appended: what
-/// The factory's `instance.env` with the size's concurrency appended: what
 /// the instance gets, and what the upgrade pushes before `tehas update`.
 #[test]
 fn instance_env_gets_the_size_concurrency_last() {
     assert_eq!(
-        instance_env("TEHAS_REPO=acme/web", 3),
+        instance_env("TEHAS_REPO=acme/web", 3, "v0.30.0").unwrap(),
         "TEHAS_REPO=acme/web\n# Set by industry from the factory's size.\n\
          TEHAS_TICKET_CONCURRENCY=3\n"
     );
     assert_eq!(
-        instance_env("", 1),
-        "# Set by industry from the factory's size.\nTEHAS_TICKET_CONCURRENCY=1\n"
+        instance_env("", 1, "v1.0.0-beta.1").unwrap(),
+        "# Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n"
     );
+}
+
+/// tehas v0.31.0 renamed the setting and refuses the old name with exit 78;
+/// v0.30.x ignores the new one. So the tag picks it, a prerelease as its
+/// release, and a tag that places no release stops before any machine.
+#[test]
+fn the_size_setting_is_named_for_the_factorys_tehas() {
+    use industry::create::cycles_setting;
+    for tag in ["v0.29.0", "v0.30.0", "v0.30.6", "v0.30.99-rc.1"] {
+        assert_eq!(cycles_setting(tag), Ok("TEHAS_TICKET_CONCURRENCY"), "{tag}");
+    }
+    for tag in [
+        "v0.31.0",
+        "v0.31.0-rc.1",
+        "v0.32.0",
+        "v1.0.0-beta.1",
+        "v1.0.0-rc.2",
+        "v1.0.0",
+        "v2.3.4",
+    ] {
+        assert_eq!(cycles_setting(tag), Ok("TEHAS_MAX_CYCLES"), "{tag}");
+    }
+    for tag in ["main", "0.31.0", "v1.0", ""] {
+        let e = cycles_setting(tag).unwrap_err();
+        assert!(e.contains("no release tag"), "{tag}: {e}");
+        assert!(instance_env("", 1, tag).is_err(), "{tag}");
+    }
 }
 
 #[test]
@@ -4222,10 +4248,13 @@ fn a_create_over_a_release_at_its_pins_does_not_bootstrap() {
 fn a_factory_is_given_industrys_version_whatever_the_secrets_set() {
     use industry::create::with_industry_version;
     assert_eq!(
-        with_industry_version("GH_TOKEN=gh\nTEHAS_INDUSTRY_VERSION=v0.0.1\n", "0.9.4"),
+        with_industry_version(
+            "GH_TOKEN=gh\nTEHAS_INDUSTRY_VERSION=v0.0.1\nTEHAS_MANAGER_VERSION=v0.0.2\n",
+            "0.9.4"
+        ),
         "GH_TOKEN=gh\n# Set by industry: the industry that runs this factory.\n\
-         TEHAS_INDUSTRY_VERSION=v0.9.4\n",
-        "industry's line alone"
+         TEHAS_INDUSTRY_VERSION=v0.9.4\nTEHAS_MANAGER_VERSION=v0.9.4\n",
+        "industry's lines alone, under the name before v0.31.0 and the one after"
     );
 }
 
@@ -4237,7 +4266,7 @@ fn create_hands_the_factory_industrys_version() {
     let env = fake.pushed.borrow()[ENV_AT].clone();
     assert!(
         env.ends_with(&format!(
-            "TEHAS_INDUSTRY_VERSION=v{}\n",
+            "TEHAS_INDUSTRY_VERSION=v{0}\nTEHAS_MANAGER_VERSION=v{0}\n",
             env!("CARGO_PKG_VERSION")
         )),
         "{env}"
@@ -4297,7 +4326,9 @@ fn an_upgrade_pushes_the_models_lines_too() {
             &[("PI_ENSEMBLE_MODEL_DEVELOPER".to_owned(), "coder".to_owned())],
         ),
         3,
-    );
+        "v0.30.0",
+    )
+    .unwrap();
     assert_eq!(
         text,
         "TEHAS_REPO=acme/web\n# Set by industry from [models].\nPI_ENSEMBLE_MODEL_DEVELOPER=coder\n\

@@ -6,8 +6,9 @@
 //! Pure (AGENTS.md rule 4). The caller reads the pull requests from GitHub,
 //! runs the asks, and passes the clock in.
 //!
-//! Every managed factory is asked: `refresh-pr` and `refresh-pr-starts` are
-//! among `factory_api::NEEDED` (tehas-industry#1041).
+//! Every managed factory is asked: `refresh-pr` is among
+//! `factory_api::NEEDED` (tehas-industry#1041), and every release that names
+//! it starts a refresh asked while the factory's own scan is off.
 //!
 //! The overlap hold (tehas-industry#824): no refresh is asked for a pull
 //! request whose paths meet those of an issue a cycle runs on or the start

@@ -1047,6 +1047,18 @@ fn ticket_concurrency_in_instance_env_is_refused() {
     );
 }
 
+/// tehas v0.31.0's name for the same setting is the size's too.
+#[test]
+fn max_cycles_in_instance_env_is_refused() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}TEHAS_MAX_CYCLES=3\n"),
+    );
+    refused(&repo, "TEHAS_MAX_CYCLES is set by the factory's size");
+}
+
 #[test]
 fn concurrency_above_one_needs_a_size_of_one() {
     let repo = Repo::new();
@@ -1278,6 +1290,8 @@ fn names_and_tags() {
         "v1.0.0-rc.1",
         "v0.22.0-rc.10",
         "v1.0.0-beta-2",
+        "v1.0.0-beta.1",
+        "v1.0.0-rc.2",
     ] {
         assert!(is_tag(good), "{good}");
     }
