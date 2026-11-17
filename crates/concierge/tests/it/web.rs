@@ -19,6 +19,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 
+/// Held by the two tests that hold [`CONNECTIONS`] connections open. Each
+/// needs two descriptors per connection, so the pair at once would pass a
+/// 1024 open-files limit (the factory sandbox's) with the other tests'.
+static MANY_CONNECTIONS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 const F: &str = "acme-web";
 const OTHER: &str = "acme-site";
 const HEADER: &str = "x-visitor";
@@ -770,6 +775,7 @@ async fn two_chats_wait_side_by_side() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_secret_cannot_hold_the_connections() {
+    let _turn = MANY_CONNECTIONS.lock().await;
     let s = held().start().await;
     let secret = opened(&s, F, "203.0.113.7").await;
     let mut held = Vec::new();
@@ -1630,6 +1636,7 @@ async fn a_connection_answers_one_request() {
 
 #[tokio::test]
 async fn connections_are_bounded() {
+    let _turn = MANY_CONNECTIONS.lock().await;
     assert_eq!(CONNECTIONS, 256);
     let s = site().await;
     let mut held = Vec::new();
