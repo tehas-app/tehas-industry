@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "autoMerge": false,
+  "verify": {
+    "full": "bash scripts/verify.sh",
+    "test": "bash .pi/lean-test.sh {file}"
+  }
+}
