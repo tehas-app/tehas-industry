@@ -1540,6 +1540,8 @@ fn managed(release: bool) -> workshop::milestones::Setup {
             files: vec!["Cargo.toml".to_owned()],
             pattern: "version = \"{version}\"".to_owned(),
         }),
+        obeya: false,
+        control: None,
     }
 }
 

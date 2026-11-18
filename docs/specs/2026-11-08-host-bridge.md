@@ -332,8 +332,12 @@ its menu item and ticket notes join the answer.
   the answer as it was. Otherwise one menu item of id `obeya`, labelled
   `Obeya`, with the address `<[obeya] url>/f/<factory>/` exactly, goes
   after industry's items while there are fewer than four, and never takes
-  another item's place. Its `open` is not passed on until the vendored
-  tehas has the field. Ticket notes go after industry's own: issue 1 to
+  another item's place. Its `open` is passed on only when it is a value
+  the vendored tehas contract's `menu[].open` takes
+  (`vendor/tehas/api/host-bridge.schema.json`, read by
+  `workshop::fragment::opens`). The vendored tehas has no such field yet,
+  so today it is dropped; pulling a tehas that has it passes it on with
+  no code change, and a test says when that happens. Ticket notes go after industry's own: issue 1 to
   999999999, at most three a ticket and 200 in all, and only the texts the
   Obeya spec names for a ticket's state ("A question waits for an
   answer", "Stopped, waiting for a person"). The bridge is public, so no

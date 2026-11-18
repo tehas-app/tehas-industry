@@ -115,6 +115,54 @@ fn the_item_goes_after_industrys_and_the_notes_link_through_the_workshop() {
     assert_eq!(ids(&v), ["obeya"], "{v}");
 }
 
+/// tehas's host bridge schema once a menu item may open as a page of its
+/// own: the menu item's part of it, as tehas's change has it.
+const PAGE_ITEMS: &str = r#"{"properties": {"menu": {"type": "array", "maxItems": 4,
+  "items": {"type": "object", "required": ["id", "label", "url"], "properties": {
+    "id": {"type": "string", "pattern": "^[a-z0-9-]{1,32}$"},
+    "label": {"type": "string", "minLength": 1, "maxLength": 24},
+    "url": {"type": "string", "maxLength": 512, "pattern": "^https?://\\S*$"},
+    "open": {"enum": ["dock", "page"]}}}}}}"#;
+
+#[test]
+fn the_vendored_tehas_knows_no_open_yet() {
+    let vendored = include_str!("../../../../vendor/tehas/api/host-bridge.schema.json");
+    assert!(
+        fragment::opens(vendored).is_empty(),
+        "tehas's contract has `open` now: the merge passes it on, so check \
+         the bridge samples and this test"
+    );
+    assert!(fragment::opens("not json").is_empty());
+}
+
+#[test]
+fn once_tehas_knows_open_the_item_keeps_it() {
+    let opens = fragment::opens(PAGE_ITEMS);
+    assert_eq!(opens, ["dock", "page"]);
+    let at = |open: Value| {
+        let mut f = good();
+        f["menu"][0]["open"] = open;
+        fragment::merge_as(answer(), Some(&kept(f)), OBEYA, FACTORY, NOW, &opens)["menu"][2].clone()
+    };
+    assert_eq!(
+        at(json!("page")),
+        json!({"id": "obeya", "label": "Obeya",
+               "url": "http://obeya.example.org/f/acme-web/", "open": "page"})
+    );
+    assert_eq!(at(json!("dock"))["open"], "dock");
+    // An `open` tehas does not know, or none: the item without it.
+    for odd in [json!("window"), json!(1), Value::Null] {
+        let item = at(odd.clone());
+        assert_eq!(item["id"], "obeya", "{odd}");
+        assert!(item.get("open").is_none(), "{odd}: {item}");
+    }
+    // The vendored contract's merge is the one `merge` makes.
+    assert_eq!(
+        merged(good()),
+        fragment::merge_as(answer(), Some(&kept(good())), OBEYA, FACTORY, NOW, &[])
+    );
+}
+
 #[test]
 fn no_fragment_an_old_one_or_another_factorys_leaves_the_answer_as_it_is() {
     let a = answer();

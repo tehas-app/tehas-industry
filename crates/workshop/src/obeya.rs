@@ -110,16 +110,48 @@ fn listed(body: &str, head: &str) -> Vec<String> {
     got
 }
 
-/// The millwright's ask on ticket `n` that no person has answered yet: its
-/// newest ask comment with no comment of a person after it. The millwright
-/// takes the first person's comment after its ask as the answer, so a
-/// comment posted there answers it (millwright's `facts.rs`).
-pub fn open_ask(issue: &Value, n: u64) -> Option<Ask> {
+/// Where the newest ask of the millwright on ticket `n` is among the
+/// issue's comments, and the comments.
+fn last_ask(issue: &Value, n: u64) -> Option<(usize, Vec<&Value>)> {
     let all: Vec<&Value> = comments(issue).collect();
     let at = all
         .iter()
         .rposition(|c| decision(body(c), n) == Some("ask"))?;
-    if all[at + 1..].iter().any(|c| !machine(body(c))) {
+    Some((at, all))
+}
+
+fn author(c: &Value) -> &str {
+    c["author"]["login"].as_str().unwrap_or("")
+}
+
+/// The logins of the people who commented on ticket `n` after the
+/// millwright's newest ask, each once, in lower case: whose write access
+/// decides whether the ask is answered ([`open_ask`]).
+pub fn ask_candidates(issue: &Value, n: u64) -> BTreeSet<String> {
+    let Some((at, all)) = last_ask(issue, n) else {
+        return BTreeSet::new();
+    };
+    all[at + 1..]
+        .iter()
+        .filter(|c| !machine(body(c)))
+        .map(|c| author(c).to_ascii_lowercase())
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+/// The millwright's ask on ticket `n` that no person has answered yet: its
+/// newest ask comment with no comment after it from a person who may write
+/// to the repository. The millwright takes the first such comment after its
+/// ask as the answer and passes over anyone else's (millwright's
+/// `facts.rs`), so a comment posted there by a writer answers it. `writers`
+/// holds the logins known to have write access, in lower case; a login not
+/// in it counts as not answering, so the ask stays open and the guard warns.
+pub fn open_ask(issue: &Value, n: u64, writers: &BTreeSet<String>) -> Option<Ask> {
+    let (at, all) = last_ask(issue, n)?;
+    let answered = all[at + 1..]
+        .iter()
+        .any(|c| !machine(body(c)) && writers.contains(&author(c).to_ascii_lowercase()));
+    if answered {
         return None;
     }
     let b = body(all[at]);
@@ -209,7 +241,7 @@ pub fn place(next: &[u64], n: u64) -> Option<usize> {
 }
 
 /// One open ticket as the list shows it. `next` is the start order of the
-/// last sync.
+/// last sync; `writers` the logins known to write to the repository.
 pub fn ticket_row(
     n: u64,
     issue: &Value,
@@ -217,6 +249,7 @@ pub fn ticket_row(
     order: &Order,
     next: &[u64],
     managed: bool,
+    writers: &BTreeSet<String>,
 ) -> Value {
     let now = state_of(issue, view, n, managed);
     let hold = match &now {
@@ -251,7 +284,7 @@ pub fn ticket_row(
         "labels": shown_labels(&github::labels_of(issue)),
         "urgent": urgent_of(issue, view, n, managed),
         "pinned": pinned(order, view, n),
-        "asked": open_ask(issue, n).is_some(),
+        "asked": open_ask(issue, n, writers).is_some(),
     })
 }
 
@@ -447,6 +480,55 @@ pub fn unit_of(view: &View, pin: &Pin) -> Pin {
 /// refused. Such a person signs in again, on every page at once.
 pub fn sign_in_refused(failure: &str) -> bool {
     failure.contains("GitHub answered 401 ")
+}
+
+/// Whether `issue` is the tracking issue of a release the millwright keeps
+/// (its `millwright-release` skill): a title that names a version `vX.Y.Z`
+/// and a body with a `## Parts` section. The tracker carries no label or
+/// marker of its own, so this is the closest sign there is; a person's
+/// issue shaped the same way is left out of the strays too, which only
+/// leaves it where it is.
+pub fn release_tracker(issue: &Value) -> bool {
+    let title = issue["title"].as_str().unwrap_or("");
+    let named = title.match_indices('v').any(|(i, _)| {
+        let mut parts = title[i + 1..].splitn(3, '.');
+        let mut number = || {
+            parts
+                .next()
+                .map(|p| p.split(|c: char| !c.is_ascii_digit()).next().unwrap_or(""))
+                .is_some_and(|d| !d.is_empty())
+        };
+        let (a, b) = (number(), number());
+        a && b && number()
+    });
+    named
+        && issue["body"]
+            .as_str()
+            .unwrap_or("")
+            .lines()
+            .any(|l| l.trim_end() == "## Parts")
+}
+
+/// Whether `issue` is in an open milestone of the project's own, not one
+/// of industry's naming: a release pass leaves it there.
+pub fn in_own_milestone(issue: &Value) -> bool {
+    let m = &issue["milestone"];
+    m.is_object()
+        && m["state"].as_str() != Some("CLOSED")
+        && m["title"]
+            .as_str()
+            .is_none_or(|t| ms::parse_title(t).is_none())
+}
+
+/// The open issues a milestones pass never places in a release, of those
+/// the last sync read: the releases' tracking issues, and issues in a
+/// milestone of the project's own. The control issue is the pass's own to
+/// add, from the factory's settings.
+pub fn not_placed(open: &BTreeMap<u64, Value>) -> BTreeSet<u64> {
+    open.iter()
+        .filter(|(_, i)| release_tracker(i) || in_own_milestone(i))
+        .map(|(n, _)| *n)
+        .collect()
 }
 
 /// The most sub-tickets one filing makes.

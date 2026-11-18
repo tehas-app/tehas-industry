@@ -77,12 +77,46 @@ pub fn read(body: &[u8], factory: &str, at: i64) -> Option<Kept> {
 /// each linked to [`NOTE_LINK`], one of [`NOTE_TEXTS`] and at most three a
 /// ticket. `obeya` is `[obeya] url`. No fragment, or
 /// one older than [`MAX_AGE`] or not for `factory`: `answer` as it is.
-pub fn merge(
+pub fn merge(answer: Value, kept: Option<&Kept>, obeya: &str, factory: &str, now: i64) -> Value {
+    merge_as(answer, kept, obeya, factory, now, vendored_opens())
+}
+
+/// The vendored tehas contract's host bridge schema
+/// (`vendor/tehas/api/host-bridge.schema.json`).
+const BRIDGE_SCHEMA: &str = include_str!("../../../vendor/tehas/api/host-bridge.schema.json");
+
+/// The values a menu item's `open` may take in the host bridge `schema`:
+/// the enum of `menu.items.properties.open`. Empty while tehas's contract
+/// has no such field, and for a schema that does not read: then `open` is
+/// never passed on.
+pub fn opens(schema: &str) -> Vec<String> {
+    let Ok(v) = serde_json::from_str::<Value>(schema) else {
+        return Vec::new();
+    };
+    v["properties"]["menu"]["items"]["properties"]["open"]["enum"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|o| o.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// [`opens`] of the vendored tehas, read once.
+fn vendored_opens() -> &'static [String] {
+    static OPENS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    OPENS.get_or_init(|| opens(BRIDGE_SCHEMA))
+}
+
+/// [`merge`] against a tehas whose host bridge takes the menu `open`
+/// values `opens`: Obeya's item keeps its `open` only when it is one of
+/// them.
+pub fn merge_as(
     mut answer: Value,
     kept: Option<&Kept>,
     obeya: &str,
     factory: &str,
     now: i64,
+    opens: &[String],
 ) -> Value {
     let Some(k) = kept else {
         return answer;
@@ -98,7 +132,7 @@ pub fn merge(
         .as_array()
         .into_iter()
         .flatten()
-        .find_map(|m| item(m, obeya, factory))
+        .find_map(|m| item(m, obeya, factory, opens))
     {
         let menu = answer["menu"].as_array().map_or(0, Vec::len);
         let taken = answer["menu"]
@@ -147,16 +181,22 @@ pub fn merge(
 /// Obeya's menu item, when `m` is one: id [`ITEM`], the label [`LABEL`],
 /// and the address `<obeya>/f/<factory>/` exactly. Nothing else is taken,
 /// so a chat's address or a person's words cannot reach the public bridge
-/// this way. Its `open` is not passed on until the vendored tehas has the
-/// field: industry sends a field only once tehas's contract and samples
-/// have it (tehas-obeya's `docs/architecture.md`, section 3).
-fn item(m: &Value, obeya: &str, factory: &str) -> Option<Value> {
+/// this way. Its `open` is passed on only when it is one of `opens`, the
+/// values the vendored tehas contract knows: industry sends a field only
+/// once tehas's contract and samples have it (tehas-obeya's
+/// `docs/architecture.md`, section 3). An `open` tehas does not know is
+/// left out and the item kept, so the dashboard opens it its own way.
+fn item(m: &Value, obeya: &str, factory: &str, opens: &[String]) -> Option<Value> {
     let url = format!("{obeya}/f/{factory}/");
     let ok = !obeya.is_empty()
         && m["id"].as_str() == Some(ITEM)
         && m["label"].as_str() == Some(LABEL)
         && m["url"].as_str() == Some(url.as_str());
-    ok.then(|| json!({"id": ITEM, "label": LABEL, "url": url}))
+    let open = m["open"].as_str().filter(|o| opens.iter().any(|k| k == o));
+    ok.then(|| match open {
+        Some(o) => json!({"id": ITEM, "label": LABEL, "url": url, "open": o}),
+        None => json!({"id": ITEM, "label": LABEL, "url": url}),
+    })
 }
 
 /// A ticket note's issue and text, when `n` is one: an issue of 1 to

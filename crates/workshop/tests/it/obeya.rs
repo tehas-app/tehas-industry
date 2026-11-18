@@ -57,6 +57,18 @@ fn comment(body: &str) -> Value {
     })
 }
 
+/// A comment by `login`.
+fn said_by(login: &str, body: &str) -> Value {
+    let mut c = comment(body);
+    c["author"]["login"] = json!(login);
+    c
+}
+
+/// Logins known to write to the repository.
+fn writers(logins: &[&str]) -> BTreeSet<String> {
+    logins.iter().map(|l| l.to_string()).collect()
+}
+
 fn issue(n: u64, labels: &[&str], comments: Vec<Value>) -> Value {
     json!({
         "number": n,
@@ -154,7 +166,7 @@ fn each_state_has_its_kind() {
 fn an_ask_with_no_answer_after_it_is_open() {
     let i = issue(431, &[], vec![comment("hello"), comment(&ask(431))]);
     assert_eq!(
-        obeya::open_ask(&i, 431),
+        obeya::open_ask(&i, 431, &writers(&["acme-bot"])),
         Some(Ask {
             question: "Per account,\nor per address?".into(),
             options: vec!["Per account".into(), "Per address".into()],
@@ -163,9 +175,31 @@ fn an_ask_with_no_answer_after_it_is_open() {
 }
 
 #[test]
-fn a_persons_comment_after_the_ask_answers_it() {
-    let i = issue(431, &[], vec![comment(&ask(431)), comment("Per account.")]);
-    assert_eq!(obeya::open_ask(&i, 431), None);
+fn a_writers_comment_after_the_ask_answers_it() {
+    let i = issue(
+        431,
+        &[],
+        vec![comment(&ask(431)), said_by("Janit", "Per account.")],
+    );
+    assert_eq!(obeya::open_ask(&i, 431, &writers(&["janit"])), None);
+    assert_eq!(obeya::ask_candidates(&i, 431), writers(&["janit"]));
+}
+
+#[test]
+fn a_comment_of_someone_who_cannot_write_answers_nothing() {
+    // The millwright passes over a reader's comment (facts.rs), so the ask
+    // stays open, and a writer's comment would still be taken as the answer.
+    let i = issue(
+        431,
+        &[],
+        vec![comment(&ask(431)), said_by("passer-by", "Per address!")],
+    );
+    assert!(obeya::open_ask(&i, 431, &writers(&["janit"])).is_some());
+    assert!(
+        obeya::open_ask(&i, 431, &BTreeSet::new()).is_some(),
+        "a login not known to write counts as not answering"
+    );
+    assert_eq!(obeya::ask_candidates(&i, 431), writers(&["passer-by"]));
 }
 
 #[test]
@@ -177,13 +211,14 @@ fn the_factorys_and_the_millwrights_own_comments_answer_nothing() {
         &[],
         vec![comment(&ask(431)), comment(park), comment(retry)],
     );
-    assert!(obeya::open_ask(&i, 431).is_some());
+    assert!(obeya::open_ask(&i, 431, &writers(&["acme-bot"])).is_some());
+    assert!(obeya::ask_candidates(&i, 431).is_empty());
 }
 
 #[test]
 fn an_ask_about_another_ticket_is_not_this_ones() {
     let i = issue(431, &[], vec![comment(&ask(9))]);
-    assert_eq!(obeya::open_ask(&i, 431), None);
+    assert_eq!(obeya::open_ask(&i, 431, &writers(&["acme-bot"])), None);
 }
 
 #[test]
@@ -241,6 +276,7 @@ fn a_tickets_row_says_its_state_its_epic_and_what_is_urgent() {
         &order(),
         &[431, 432],
         true,
+        &BTreeSet::new(),
     );
     assert_eq!(row["state"]["kind"], "not_ready");
     assert_eq!(row["urgent"], true, "{row}");
@@ -257,6 +293,7 @@ fn a_tickets_row_says_its_state_its_epic_and_what_is_urgent() {
         &order(),
         &[431, 432],
         true,
+        &BTreeSet::new(),
     );
     assert_eq!(
         row["state"]["kind"], "waits",
@@ -277,6 +314,7 @@ fn a_tickets_row_says_its_state_its_epic_and_what_is_urgent() {
         &order(),
         &[431, 432],
         true,
+        &BTreeSet::new(),
     );
     assert_eq!(row["isEpic"], true);
     assert_eq!(row["parts"], json!([406, 407]));
@@ -442,4 +480,34 @@ fn a_refused_token_is_told_from_any_other_failure() {
     ));
     assert!(!obeya::sign_in_refused("GitHub answered 4010 to it"));
     assert!(!obeya::sign_in_refused("the connection was refused"));
+}
+
+#[test]
+fn a_release_tracker_is_named_by_a_version_and_lists_its_parts() {
+    let tracker = json!({"title": "Release v0.10.0: exports",
+                         "body": "## Parts\n\n1. [ ] #431 Export\n\n## Done when\n"});
+    assert!(obeya::release_tracker(&tracker));
+    let no_parts = json!({"title": "Release v0.10.0", "body": "What ships."});
+    assert!(!obeya::release_tracker(&no_parts));
+    let no_version = json!({"title": "The vision of v1", "body": "## Parts\n- #1"});
+    assert!(!obeya::release_tracker(&no_version));
+    let open = BTreeMap::from([(9, tracker), (10, no_parts)]);
+    assert_eq!(obeya::not_placed(&open), BTreeSet::from([9]));
+}
+
+#[test]
+fn an_issue_in_the_projects_own_milestone_is_not_placed() {
+    let mut own = issue(7, &[], vec![]);
+    own["milestone"] = json!({"number": 3, "title": "Q4 goals", "state": "OPEN"});
+    let mut ours = issue(8, &[], vec![]);
+    ours["milestone"] = json!({"number": 4, "title": title(0, 10), "state": "OPEN"});
+    let mut closed = issue(9, &[], vec![]);
+    closed["milestone"] = json!({"number": 5, "title": "Old goals", "state": "CLOSED"});
+    let none = issue(10, &[], vec![]);
+    assert!(obeya::in_own_milestone(&own));
+    assert!(!obeya::in_own_milestone(&ours));
+    assert!(!obeya::in_own_milestone(&closed));
+    assert!(!obeya::in_own_milestone(&none));
+    let open = BTreeMap::from([(7, own), (8, ours), (9, closed), (10, none)]);
+    assert_eq!(obeya::not_placed(&open), BTreeSet::from([7]));
 }

@@ -73,6 +73,42 @@ coming after it.
 - The Milestones view says what the factory works toward: the earliest open
   milestone with open issues, and that other work only fills free lanes.
 
+## With Obeya on
+
+A factory with Obeya on (`[workshop] obeya`, tehas-obeya's decisions A8 to
+A10) plans with live, current, next and a backlog, and the milestones pass
+keeps them. A factory without Obeya keeps everything above exactly; its
+store gains no field.
+
+- **Four milestones.** The pass makes live (the latest release's minor) and
+  three after it: Obeya's current, next and the backlog, the last open one
+  (`queue::release::to_make`, `slots`). The first pass with Obeya takes the
+  latest release as handled.
+- **The roll.** After a minor or a major is released, two are open after
+  live. The backlog is retitled one minor up under its own name, then a
+  fresh next is made at the backlog's old version, with a name that is not
+  the backlog's (`queue::release::roll`). A patch rolls nothing.
+- **Strays.** Every open ticket in no industry milestone goes to the
+  backlog, and an epic's parts to the epic's release
+  (`queue::release::strays_except`). Left alone: the control issue
+  (`TEHAS_CONTROL_ISSUE`; when it does not read as a number, no stray is
+  placed at all), a release's tracking issue, and an issue in an open
+  milestone of the project's own. The tracking issue carries no label or
+  marker, so it is known by a title naming `vX.Y.Z` and a `## Parts`
+  section, as the `millwright-release` skill writes it.
+- **The refill.** Once per completed release (`Releases.refilled`), when
+  the next release holds no ticket, the tracker counts none open in it and
+  no person chose a ticket for it (`Releases.chosen`), up to as many
+  tickets as the release shipped, within 1 to 10, move from the backlog,
+  urgent ones first and epics whole (`queue::release::refill`). The
+  millwright's chat gets a note, and each Obeya stream of the factory a
+  `refill` event with the release's title and the tickets.
+- **What it reads.** Strays and the refill use the queue's last sync, and
+  wait for one that began after the pass last made or retitled a milestone
+  (`Releases.slots_at`), so a sync that read the old milestones never
+  places anything. Every write is the App's. The work order is not
+  rewritten: the queue already takes work in release order.
+
 ## On the factory's dashboard
 
 - The host bridge's answer for a managed factory with milestones gets a menu

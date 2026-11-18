@@ -143,6 +143,9 @@ pub struct Tracker {
     pub create_on_drop: bool,
     /// Make the next filed issue, then answer 502.
     pub fail_after_create: bool,
+    /// The logins with write access to the repository, as its collaborator
+    /// permission answers: any other login may only read.
+    pub writers: Vec<String>,
 }
 
 impl Default for Tracker {
@@ -161,6 +164,7 @@ impl Default for Tracker {
             drop_post: false,
             create_on_drop: false,
             fail_after_create: false,
+            writers: Vec::new(),
         }
     }
 }
@@ -739,6 +743,18 @@ fn filing(
     let rest = path.strip_prefix("/repos/acme/acme-web")?;
     if let Some(r) = placing(t, method, rest, auth, body) {
         return Some(Some(r));
+    }
+    if *method == Method::GET
+        && let Some(login) = rest
+            .strip_prefix("/collaborators/")
+            .and_then(|r| r.strip_suffix("/permission"))
+    {
+        let write = t.writers.iter().any(|w| w.eq_ignore_ascii_case(login));
+        let permission = if write { "write" } else { "read" };
+        return Some(Some(reply(
+            200,
+            json!({"permission": permission, "user": {"login": login}}),
+        )));
     }
     let one = t.issue["number"]
         .as_u64()

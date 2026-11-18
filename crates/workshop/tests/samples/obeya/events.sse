@@ -13,6 +13,9 @@ data: {}
 event: releases
 data: {}
 
+event: refill
+data: {"release":"0.11 Yöllinen Varpuspöllö","tickets":[432]}
+
 event: signed_out
 data: {"error":"sign in first"}
 

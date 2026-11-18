@@ -11,9 +11,11 @@
 //! a merge is in the store, so a restart between a press and its merge still
 //! tags it.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
 use queue::milestone::{self as ms, Closed, Version};
+use queue::release::{self, Due, Facts};
 use serde::{Deserialize, Serialize};
 
 use crate::store::Store;
@@ -25,6 +27,38 @@ pub struct Setup {
     pub repo: String,
     /// None: the factory shows no release buttons (AGENTS.md rule 2).
     pub release: Option<settings::Release>,
+    /// Obeya is on for the factory: the pass keeps the four milestones
+    /// Obeya plans with, rolls them on a release, places strays and refills
+    /// the next release ([`keep_with`]). Off, the pass is as it always was.
+    pub obeya: bool,
+    /// The factory's control issue, `TEHAS_CONTROL_ISSUE`, which no release
+    /// takes. None when it does not read as a number: then no stray is
+    /// placed at all (AGENTS.md rule 2).
+    pub control: Option<u64>,
+}
+
+/// What the queue's last sync read, for the Obeya part of a pass: the
+/// board is made from it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lineup {
+    pub order: queue::Order,
+    pub view: queue::View,
+    /// The open issues the caller found urgent (`queue::release::urgent`).
+    pub urgent: BTreeSet<u64>,
+    /// Issues no pass places in a release: a release's tracking issue, and
+    /// an issue in an open milestone of the project's own. The control
+    /// issue is added from [`Setup::control`].
+    pub skip: BTreeSet<u64>,
+    /// When the sync that read `view` began, in seconds since the epoch.
+    pub read_from: i64,
+}
+
+/// A refill a pass made: the next release's title and the tickets moved
+/// into it, for the note Obeya puts in the chats about them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refilled {
+    pub release: String,
+    pub tickets: Vec<u64>,
 }
 
 /// A GitHub milestone as the view reads it.
@@ -208,8 +242,17 @@ pub struct Releases {
     /// Each issue a person put in a milestone through Obeya, with that
     /// milestone's number: the refill leaves a next release alone while it
     /// holds a ticket a person chose for it.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub chosen: std::collections::BTreeMap<u64, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub chosen: BTreeMap<u64, u64>,
+    /// The release, `X.Y.0`, whose roll and refill a pass with Obeya
+    /// handled last: each completed release is refilled once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refilled: Option<String>,
+    /// When a pass with Obeya last made, opened or retitled a milestone. A
+    /// sync that began before it read the old ones, so strays and the
+    /// refill wait for a later one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slots_at: Option<i64>,
 }
 
 /// How far before the last read the next one starts, in seconds: room for
@@ -455,13 +498,36 @@ fn conflict(s: impl Into<String>) -> Refused {
 
 /// One pass over a managed factory: tags a merged release, keeps a current
 /// and a next milestone, puts closed bugs and chores in the current one, and
-/// gives the view. `now` is seconds since the epoch.
+/// gives the view. `now` is seconds since the epoch. With Obeya on for the
+/// factory, the pass is [`keep_with`]'s with no lineup.
 pub async fn keep<F: Forge>(
     forge: &F,
     setup: &Setup,
     store: &Store,
     now: i64,
 ) -> Result<View, String> {
+    keep_with(forge, setup, store, now, None)
+        .await
+        .map(|(v, _)| v)
+}
+
+/// [`keep`], and with Obeya on for the factory (tehas-obeya's decisions A8
+/// to A10) also: the live, current, next and backlog milestones made
+/// (`queue::release::to_make`); after a release completes, the backlog
+/// rolled one minor up under its name and a fresh next made
+/// (`queue::release::roll`); every open ticket in no release placed
+/// (`queue::release::strays`); and the empty next refilled from the
+/// backlog once per release (`queue::release::refill`). All written as the
+/// App. Strays and the refill need `lineup`, read by a sync that began
+/// after the milestones last changed; without one they wait. Gives the
+/// view and the refill made, if one was.
+pub async fn keep_with<F: Forge>(
+    forge: &F,
+    setup: &Setup,
+    store: &Store,
+    now: i64,
+    lineup: Option<&Lineup>,
+) -> Result<(View, Option<Refilled>), String> {
     let repo = setup.repo.as_str();
     let factory = setup.factory.as_str();
     // A press may write the releases while this pass waits on GitHub, so
@@ -512,6 +578,7 @@ pub async fn keep<F: Forge>(
         }
     }
     let mut all = forge.milestones(repo).await?;
+    let mut refilled = None;
     if let Some(latest) = ms::latest(&tags) {
         let open: Vec<Version> = open_named(&all).into_iter().map(|(v, _)| v).collect();
         for v in ms::to_close(&open, latest) {
@@ -521,15 +588,44 @@ pub async fn keep<F: Forge>(
                     .await?;
             }
         }
-        let still: Vec<Version> = open
+        let mut still: Vec<Version> = open
             .into_iter()
             .filter(|v| *v >= latest.milestone())
             .collect();
         // Every title so far, the ones this pass makes included, so the
         // next and the current one never share a word.
         let mut titles: Vec<String> = all.iter().map(|m| m.title.clone()).collect();
-        for v in ms::to_make(&still, latest) {
+        let due = setup.obeya.then(|| {
+            let handled = kept.refilled.as_deref().and_then(Version::parse);
+            release::due(handled, latest)
+        });
+        let mut moved = false;
+        if due == Some(Due::Released)
+            && let Some(r) = release::roll(&still, latest)
+        {
+            roll(forge, repo, &all, &mut titles, r).await?;
+            moved = true;
+            all = forge.milestones(repo).await?;
+            still = open_named(&all)
+                .into_iter()
+                .map(|(v, _)| v)
+                .filter(|v| *v >= latest.milestone())
+                .collect();
+        }
+        let make = if setup.obeya {
+            release::to_make(&still, latest)
+        } else {
+            ms::to_make(&still, latest)
+        };
+        moved |= setup.obeya && !make.is_empty();
+        for v in make {
             open_or_make(forge, As::App, repo, &all, &mut titles, v).await?;
+        }
+        if moved {
+            store.update_releases(factory, |r| {
+                r.slots_at = Some(now);
+                Ok(())
+            })?;
         }
         all = forge.milestones(repo).await?;
         if let (Some(current), _) = current_and_next(&all, latest) {
@@ -547,6 +643,19 @@ pub async fn keep<F: Forge>(
                 Ok(())
             })?;
         }
+        if let Some(due) = due {
+            let pass = Pass {
+                forge,
+                setup,
+                store,
+                all: &all,
+                latest,
+            };
+            refilled = pass.obeya(due, moved, lineup).await?;
+            if refilled.is_some() {
+                all = forge.milestones(repo).await?;
+            }
+        }
     }
     let epics = forge.recent_epics(repo).await?;
     // As they are now, a press during this pass included.
@@ -555,14 +664,163 @@ pub async fn keep<F: Forge>(
         Some(current) => unreleased(forge, setup, &kept, current.number).await?,
         None => Vec::new(),
     };
-    Ok(view(
-        setup,
-        &all,
-        &tags,
-        &epics,
-        holds,
-        kept.pending.clone(),
+    Ok((
+        view(setup, &all, &tags, &epics, holds, kept.pending.clone()),
+        refilled,
     ))
+}
+
+/// The roll after a release: the backlog retitled one minor up under its
+/// own name, then a fresh next made at the backlog's old version. In that
+/// order, so a pass between the two never reads a backlog that is gone.
+async fn roll<F: Forge>(
+    forge: &F,
+    repo: &str,
+    all: &[Milestone],
+    titles: &mut Vec<String>,
+    r: release::Roll,
+) -> Result<(), String> {
+    let (from, to) = r.backlog;
+    let (_, backlog) = open_named(all)
+        .into_iter()
+        .find(|(v, _)| *v == from)
+        .ok_or_else(|| format!("the backlog {from} is not open"))?;
+    let (_, name) = ms::parse_title(&backlog.title)
+        .ok_or_else(|| format!("{:?} is not industry's title", backlog.title))?;
+    let title = ms::title(to, &name);
+    forge
+        .edit_milestone(As::App, repo, backlog.number, Some(&title), None)
+        .await?;
+    titles.push(title);
+    // The backlog's name was given to its old version, which the next
+    // takes now: the same history would give the same name again.
+    let mut history = ms::history(titles, r.next);
+    history.push(name);
+    let made = ms::title(r.next, &ms::next_name(&history, r.next));
+    forge.make_milestone(As::App, repo, &made).await?;
+    titles.push(made);
+    Ok(())
+}
+
+/// What the Obeya part of a pass reads from.
+struct Pass<'a, F> {
+    forge: &'a F,
+    setup: &'a Setup,
+    store: &'a Store,
+    /// Every milestone, as they are after this pass made its own.
+    all: &'a [Milestone],
+    latest: Version,
+}
+
+impl<F: Forge> Pass<'_, F> {
+    /// The open milestone of version `v`.
+    fn milestone(&self, v: Version) -> Option<&Milestone> {
+        open_named(self.all)
+            .into_iter()
+            .find(|(o, _)| *o == v.milestone())
+            .map(|(_, m)| m)
+    }
+
+    /// Strays placed, then the refill when a release is due. `moved`: this
+    /// pass changed the milestones, so no sync has read them yet.
+    async fn obeya(
+        &self,
+        due: Due,
+        moved: bool,
+        lineup: Option<&Lineup>,
+    ) -> Result<Option<Refilled>, String> {
+        let factory = self.setup.factory.as_str();
+        let repo = self.setup.repo.as_str();
+        let handled = self.latest.milestone().to_string();
+        if due == Due::Start {
+            store_handled(self.store, factory, &handled)?;
+        }
+        let versions: Vec<Version> = open_named(self.all).into_iter().map(|(v, _)| v).collect();
+        let Some(slots) = release::slots(&versions, self.latest) else {
+            return Ok(None);
+        };
+        let slots_at = self.store.releases(factory)?.slots_at;
+        let Some(l) = lineup.filter(|l| !moved && slots_at.is_none_or(|t| l.read_from > t)) else {
+            return Ok(None);
+        };
+        let mut view = l.view.clone();
+        if let Some(control) = self.setup.control {
+            let mut skip = l.skip.clone();
+            skip.insert(control);
+            for w in release::strays_except(&view, &slots, &skip) {
+                let Some(m) = self.milestone(w.to) else {
+                    continue;
+                };
+                self.forge
+                    .set_milestone(As::App, repo, w.issue, m.number)
+                    .await?;
+                view.releases.insert(w.issue, w.to);
+            }
+        }
+        if due != Due::Released {
+            return Ok(None);
+        }
+        let next = self
+            .milestone(slots.next)
+            .ok_or_else(|| format!("the next release {} is not open", slots.next))?;
+        let kept = self.store.releases(factory)?;
+        let facts = Facts {
+            finished: BTreeMap::new(),
+            urgent: l.urgent.clone(),
+        };
+        let board = release::board(&l.order, &view, &slots, &facts);
+        let in_next: Vec<u64> = board
+            .next
+            .iter()
+            .flat_map(|u| u.tickets.iter().map(|t| t.issue))
+            .collect();
+        let chosen = release::chosen_in(&in_next, &kept.chosen, next.number);
+        let shipped = kept
+            .done
+            .iter()
+            .rev()
+            .find(|d| {
+                d.kind != Kind::Patch
+                    && Version::parse(&d.version)
+                        .is_some_and(|v| v.milestone() == self.latest.milestone())
+            })
+            .map(|d| d.holds.len())
+            .or_else(|| {
+                self.milestone(self.latest)
+                    .and_then(|m| usize::try_from(m.closed_issues).ok())
+            })
+            .unwrap_or(0);
+        // The tracker's own count as well as the sync's: an issue the sync
+        // did not read keeps the next release from being taken as empty.
+        let plan = (next.open_issues == 0)
+            .then(|| release::refill(&board, chosen, release::refill_size(shipped)))
+            .flatten();
+        let mut told = None;
+        if let Some(plan) = plan {
+            for w in release::writes(&plan, &slots) {
+                let Some(m) = self.milestone(w.to) else {
+                    continue;
+                };
+                self.forge
+                    .set_milestone(As::App, repo, w.issue, m.number)
+                    .await?;
+            }
+            told = Some(Refilled {
+                release: next.title.clone(),
+                tickets: release::moved_tickets(&plan),
+            });
+        }
+        store_handled(self.store, factory, &handled)?;
+        Ok(told)
+    }
+}
+
+/// Keeps `handled` as the release whose roll and refill are done.
+fn store_handled(store: &Store, factory: &str, handled: &str) -> Result<(), String> {
+    store.update_releases(factory, |r| {
+        r.refilled = Some(handled.to_owned());
+        Ok(())
+    })
 }
 
 /// Opens the closed milestone of version `v` again, or makes it with a fresh

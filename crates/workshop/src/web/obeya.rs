@@ -9,7 +9,7 @@
 //! see an ordinary press. What one person's chat holds never reaches another
 //! person's stream.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use queue::milestone::Version;
 use queue::release::{self, CAP, Moved, Plan, Slot, Write};
@@ -33,6 +33,9 @@ const UNREAD_QUEUE: &str = "The work order has not been read yet.";
 const UNREAD_RELEASES: &str = "The releases have not been read yet.";
 const NOT_MADE: &str = "The current release, the next one and the backlog are not all made yet.";
 const NO_RELEASES: &str = "This factory plans no releases.";
+/// How long what GitHub said of a person's write access is used again, in
+/// seconds.
+const WRITERS_KEEP: i64 = 5 * 60;
 
 /// What a release route needs, as the workshop last read it.
 struct Plans {
@@ -90,6 +93,9 @@ fn hints(c: &Change, f: &str, login: &str) -> Vec<(&'static str, Value)> {
         Change::Chat(g, n, who) if g == f && who == login => {
             vec![("chat", json!({ "issue": n }))]
         }
+        Change::Refill(g, release, tickets) if g == f => {
+            vec![("refill", json!({ "release": release, "tickets": tickets }))]
+        }
         _ => Vec::new(),
     }
 }
@@ -133,7 +139,7 @@ impl App {
             return error(StatusCode::NOT_FOUND, o.not_on());
         }
         let r = match (method, tail) {
-            (&Method::GET, ["tickets"]) => self.obeya_tickets(f),
+            (&Method::GET, ["tickets"]) => Arc::clone(&self).obeya_tickets(f),
             (&Method::GET, ["queue"]) => match self.queue_json(f) {
                 Ok(v) => json_answer(StatusCode::OK, &v),
                 Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
@@ -149,6 +155,14 @@ impl App {
             (&Method::POST, ["ticket", n, "comment"]) => {
                 self.obeya_comment(f, n, &person, req).await
             }
+            (&Method::POST, ["ticket", n, "withdraw"]) => {
+                self.obeya_walk(f, n, "/wizard/withdraw", &person, req)
+                    .await
+            }
+            (&Method::POST, ["ticket", n, "change"]) => {
+                self.obeya_walk(f, n, "/wizard/change", &person, req).await
+            }
+            (&Method::GET, ["activity"]) => self.obeya_activity(f, req.uri().query()),
             (&Method::POST, ["file"]) => self.obeya_file(f, &person, req).await,
             (&Method::GET, ["events"]) => {
                 Arc::clone(&self).obeya_events(f, person.login.clone(), session)
@@ -156,6 +170,54 @@ impl App {
             _ => not_found(),
         };
         as_json(r)
+    }
+
+    /// Of `logins`, those GitHub said recently may write to `repo`, and
+    /// those it has not been asked about lately.
+    fn kept_writers(
+        &self,
+        repo: &str,
+        logins: &BTreeSet<String>,
+    ) -> (BTreeSet<String>, BTreeSet<String>) {
+        let at = now();
+        let kept = lock(&self.writers);
+        let mut writers = BTreeSet::new();
+        let mut unknown = BTreeSet::new();
+        for l in logins {
+            match kept.get(&(repo.to_owned(), l.clone())) {
+                Some((t, w)) if at - t < WRITERS_KEEP => {
+                    if *w {
+                        writers.insert(l.clone());
+                    }
+                }
+                _ => {
+                    unknown.insert(l.clone());
+                }
+            }
+        }
+        (writers, unknown)
+    }
+
+    /// Of `logins`, those that may write to `repo`, asked of GitHub where
+    /// not known lately. A login GitHub could not answer for counts as not
+    /// writing, and is asked again next time.
+    async fn writers(&self, repo: &str, logins: &BTreeSet<String>) -> BTreeSet<String> {
+        let (mut writers, unknown) = self.kept_writers(repo, logins);
+        let Some(auth) = self.auth.get() else {
+            return writers;
+        };
+        for l in unknown {
+            match auth.gh().can_write(repo, &l).await {
+                Ok(w) => {
+                    lock(&self.writers).insert((repo.to_owned(), l.clone()), (now(), w));
+                    if w {
+                        writers.insert(l);
+                    }
+                }
+                Err(e) => eprintln!("industry-workshop: {repo}: write access of {l}: {e}"),
+            }
+        }
+        writers
     }
 
     /// Whether `f`'s tickets are managed by industry.
@@ -169,7 +231,11 @@ impl App {
     /// `GET .../tickets`: every open ticket as the last sync read it, with
     /// its state, no GitHub call. Before the first sync the list is empty
     /// and `generatedAt` null: unread, never guessed.
-    fn obeya_tickets(&self, f: &str) -> Response<Out> {
+    ///
+    /// Whether an ask is answered takes the commenters' write access as
+    /// last read; one not read yet counts as not answering, and is read in
+    /// the background, after which the list is read again.
+    fn obeya_tickets(self: Arc<Self>, f: &str) -> Response<Out> {
         let Some(tab) = self.tabs.get(f) else {
             return not_found();
         };
@@ -178,17 +244,36 @@ impl App {
             Ok(o) => o,
             Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e),
         };
+        let repo = lock(&self.known).repos.get(f).cloned().unwrap_or_default();
         let s = lock(&tab.synced);
+        let logins: BTreeSet<String> = s
+            .open
+            .iter()
+            .flat_map(|(n, issue)| rules::ask_candidates(issue, *n))
+            .collect();
+        let (writers, unknown) = self.kept_writers(&repo, &logins);
         let tickets: Vec<Value> = match &s.view {
             None => Vec::new(),
             Some(view) => {
                 let order = queue::reconcile(&stored, view);
                 s.open
                     .iter()
-                    .map(|(n, issue)| rules::ticket_row(*n, issue, view, &order, &s.next, managed))
+                    .map(|(n, issue)| {
+                        rules::ticket_row(*n, issue, view, &order, &s.next, managed, &writers)
+                    })
                     .collect()
             }
         };
+        if !unknown.is_empty() {
+            let app = Arc::clone(&self);
+            let f = f.to_owned();
+            tokio::spawn(async move {
+                let found = app.writers(&repo, &unknown).await;
+                if !found.is_empty() {
+                    let _ = app.changes.send(Change::Queue(f));
+                }
+            });
+        }
         let (generated, age) = match &s.view {
             Some(_) => read_of(s.read_at),
             None => (Value::Null, Value::Null),
@@ -264,6 +349,54 @@ impl App {
             w.notify_one();
         }
         let _ = self.changes.send(Change::Queue(f.to_owned()));
+    }
+
+    /// What the milestones pass of `f` makes Obeya's board from: the queue
+    /// and the open issues as the last sync read them, and when that sync
+    /// began. None before a sync has read GitHub.
+    pub fn lineup(&self, f: &str) -> Option<crate::milestones::Lineup> {
+        let tab = self.tabs.get(f)?;
+        let managed = self.managed(f);
+        let stored = self.store.order(f).ok()?;
+        let s = lock(&tab.synced);
+        let view = s.view.clone()?;
+        let read_from = s.read_from?;
+        let urgent = s
+            .open
+            .iter()
+            .filter(|(n, issue)| rules::urgent_of(issue, &view, **n, managed))
+            .map(|(n, _)| *n)
+            .collect();
+        Some(crate::milestones::Lineup {
+            order: queue::reconcile(&stored, &view),
+            skip: rules::not_placed(&s.open),
+            urgent,
+            view,
+            read_from,
+        })
+    }
+
+    /// The milestones pass filled `f`'s next release from the backlog: the
+    /// millwright's chat hears it as a note, and every Obeya stream of the
+    /// factory as a `refill`, which Obeya tells in the chats about the
+    /// tickets that moved. The sync reads the releases again.
+    pub fn refilled(&self, f: &str, r: crate::milestones::Refilled) {
+        let named: Vec<String> = r.tickets.iter().map(|n| format!("#{n}")).collect();
+        self.note(
+            f,
+            &format!(
+                "The next release, {}, was filled from the backlog with {}",
+                r.release,
+                named.join(", ")
+            ),
+        );
+        if let Some(tab) = self.tabs.get(f) {
+            tab.sync.notify_one();
+        }
+        let _ = self.changes.send(Change::Queue(f.to_owned()));
+        let _ = self
+            .changes
+            .send(Change::Refill(f.to_owned(), r.release, r.tickets));
     }
 
     /// The releases, the queue and the board of `f` as last read.
@@ -614,8 +747,11 @@ impl App {
         v["walk"] = json!({ "may_withdraw": withdraw && free, "may_change": change && free });
         v["state"]["kind"] = json!(rules::kind(&now_is));
         v["text"] = json!(issue_text(&issue));
+        let writers = self
+            .writers(&setup.repo, &rules::ask_candidates(&issue, n))
+            .await;
         v["millwright"] = json!({
-            "ask": rules::open_ask(&issue, n),
+            "ask": rules::open_ask(&issue, n, &writers),
             "acts": rules::millwright_acts(&issue, n),
         });
         json_answer(StatusCode::OK, &v)
@@ -717,7 +853,17 @@ impl App {
         let action = queue::ticket::Action::Log {
             text: text.to_owned(),
         };
-        let guard = |issue: &Value| match rules::open_ask(issue, number) {
+        // Whose comment answers the ask is read first, from the issue as it
+        // is now; one who commented since counts as not answering.
+        let writers = match self.read_issue(t, setup, number, Age::Now).await {
+            Ok(Some(issue)) => {
+                self.writers(&setup.repo, &rules::ask_candidates(&issue, number))
+                    .await
+            }
+            Ok(None) => return not_found(),
+            Err(e) => return error(StatusCode::BAD_GATEWAY, &e),
+        };
+        let guard = |issue: &Value| match rules::open_ask(issue, number, &writers) {
             Some(ask) if !answers => Err(Box::new(json_answer(
                 StatusCode::CONFLICT,
                 &json!({ "error": ASK_WAITS, "ask": ask }),
@@ -731,6 +877,82 @@ impl App {
             Ok(url) => json_answer(StatusCode::OK, &json!({ "url": url })),
             Err(r) => *r,
         }
+    }
+
+    /// `POST .../ticket/<n>/withdraw {"reason"}` and `.../change {"title",
+    /// "body"}`: the wizard's own withdraw and change, with its checks and
+    /// Obeya's access, written with the person's token. The text of a
+    /// change is the one the person pressed to save in their own chat. The
+    /// answer is the wizard's: `{"number","closed"}` or `{"number","changed"}`.
+    async fn obeya_walk(
+        &self,
+        f: &str,
+        n: &str,
+        what: &str,
+        person: &auth::Person,
+        req: Request<Incoming>,
+    ) -> Response<Out> {
+        let asked = match object(req).await {
+            Ok(v) => v,
+            Err(r) => return *r,
+        };
+        let (t, setup, number) = match self.ticket_of(f, n) {
+            Ok(x) => x,
+            Err(r) => return *r,
+        };
+        let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
+            return error(StatusCode::UNAUTHORIZED, "sign in first");
+        };
+        // Only the fields of the press, so nothing else of the body reaches
+        // the wizard's route.
+        let asked = if what == "/wizard/withdraw" {
+            json!({ "reason": asked["reason"] })
+        } else {
+            json!({ "title": asked["title"], "body": asked["body"] })
+        };
+        let walk = super::Walk {
+            access: o,
+            kept: &self.obeya_kept,
+            auth,
+        };
+        match self
+            .walk(&walk, t, setup, number, what, asked, person)
+            .await
+        {
+            Ok(v) => json_answer(StatusCode::OK, &v),
+            Err(r) => *r,
+        }
+    }
+
+    /// `GET .../activity?issue=<n>`: what the millwright logged it did on
+    /// ticket `n`, newest first, from the last read of its memory. That read
+    /// keeps each factory's latest actions (`activity::LATEST`), so an older
+    /// one is not here. Not read yet: 503, never an empty list.
+    fn obeya_activity(&self, f: &str, query: Option<&str>) -> Response<Out> {
+        let issue = query
+            .and_then(|q| param(q, "issue"))
+            .and_then(|n| n.parse::<u64>().ok())
+            .filter(|n| (1..=ticket_chat::ISSUE_MAX).contains(n));
+        let Some(issue) = issue else {
+            return error(StatusCode::BAD_REQUEST, "The ticket is not a number.");
+        };
+        let kept = lock(&self.activity);
+        let Some(acts) = &kept.acts else {
+            return error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The millwright's actions have not been read yet.",
+            );
+        };
+        let mut mine: Vec<&activity::Act> = acts
+            .iter()
+            .filter(|a| a.factory == f && a.issue == issue && activity::is_action(a))
+            .collect();
+        mine.sort_by_key(|a| std::cmp::Reverse((a.at, a.seq)));
+        let rows: Vec<Value> = mine
+            .into_iter()
+            .map(|a| json!({ "at": a.at, "issue": a.issue, "verb": a.verb, "detail": a.detail }))
+            .collect();
+        json_answer(StatusCode::OK, &json!(rows))
     }
 
     /// Where a new ticket goes: the release of `epic`, else the backlog. Its

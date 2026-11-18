@@ -131,6 +131,11 @@ struct Synced {
     /// Each open issue as the last sync read it: a ticket page's first view
     /// is built from it with no call to GitHub.
     open: BTreeMap<u64, Value>,
+    /// When the sync under way began its read, and when the one that gave
+    /// `view` began: what the milestones pass changed after it is not in
+    /// `view`.
+    started: Option<i64>,
+    read_from: Option<i64>,
 }
 
 struct Tab {
@@ -156,6 +161,17 @@ enum Change {
     /// A new answer of the gate's `usage --json`, which holds every
     /// factory's tokens: every stream hears.
     Usage,
+    /// The milestones pass filled a factory's next release from the
+    /// backlog: the release's title and the tickets moved into it.
+    Refill(String, String, Vec<u64>),
+}
+
+/// Whose checks and keeping a withdraw or change goes through: the
+/// wizard's, for the ticket page, or Obeya's.
+struct Walk<'a> {
+    access: &'a dyn auth::Served,
+    kept: &'a wizard_api::Kept,
+    auth: &'a Auth,
 }
 
 /// A ticket page's JSON, with the state it shows and its place in an epic.
@@ -319,6 +335,10 @@ pub struct App {
     /// Obeya's access, once `serve` sets it. Without it Obeya's origin gets
     /// no frame page and every `/obeya/` route is 401.
     obeya: OnceLock<auth::ObeyaAccess>,
+    /// Who may write to each repository, as GitHub said and when, by
+    /// (repository, login in lower case): whose comment answers the
+    /// millwright's ask.
+    writers: Mutex<BTreeMap<(String, String), (i64, bool)>>,
     /// What Obeya's calls keep between requests.
     obeya_kept: wizard_api::Kept,
     /// Each factory's last good bridge fragment from Obeya, which the poll
@@ -892,6 +912,7 @@ impl App {
             wizard_kept: wizard_api::Kept::default(),
             obeya: OnceLock::new(),
             obeya_kept: wizard_api::Kept::default(),
+            writers: Mutex::new(BTreeMap::new()),
             fragments: Mutex::new(BTreeMap::new()),
             tickets: OnceLock::new(),
             issue_fresh: AtomicI64::new(ISSUE_FRESH),
@@ -1669,11 +1690,19 @@ impl App {
             let mut s = lock(&tab.synced);
             s.view = Some(view);
             s.read_at = Some(now());
+            s.read_from = s.started.take();
             s.next = next;
             s.paused = None;
         }
         let _ = self.changes.send(Change::Queue(factory.to_owned()));
         Ok(())
+    }
+
+    /// A sync of `factory` begins its read of GitHub at `at`.
+    pub fn sync_started(&self, factory: &str, at: i64) {
+        if let Some(tab) = self.tabs.get(factory) {
+            lock(&tab.synced).started = Some(at);
+        }
     }
 
     /// The open issues the last sync of `factory` read, by number, for the
@@ -3097,44 +3126,68 @@ impl App {
             asked = json!({ "title": k.edit.title, "body": k.edit.body });
             edit_row = Some(id);
         }
-        // The factory and the number are the page's, never the body's.
+        let walk = Walk {
+            access: w,
+            kept: &self.wizard_kept,
+            auth,
+        };
+        self.walk(&walk, t, setup, n, what, asked, &a.person)
+            .await?;
+        if let Some(id) = edit_row
+            && let Err(e) = self.store.chat_logged(id, "saved")
+        {
+            eprintln!("industry-workshop: {f}: #{n}: a saved change: {e}");
+        }
+        self.view_for(t, setup, n, a).await
+    }
+
+    /// Withdraw or change ticket `n` as `person`, through the wizard's
+    /// route `what` with the checks of `walk.access`, the wizard's or
+    /// Obeya's: the wizard's answer when GitHub took it. The factory and
+    /// the number are the caller's, never the body's. GitHub refusing the
+    /// token ends the person's sessions, so every page asks for a sign-in.
+    /// The ticket is read afresh after, and every stream of it hears.
+    #[allow(clippy::too_many_arguments)]
+    async fn walk(
+        &self,
+        walk: &Walk<'_>,
+        t: &Tickets,
+        setup: &TicketSetup,
+        n: u64,
+        what: &str,
+        mut asked: Value,
+        person: &auth::Person,
+    ) -> Result<Value, Box<Response<Out>>> {
         asked["factory"] = json!(setup.factory);
         asked["number"] = json!(n);
         let repos = lock(&self.known).repos.clone();
         let env = wizard_api::Env {
-            kept: &self.wizard_kept,
-            gh: auth.gh(),
+            kept: walk.kept,
+            gh: walk.auth.gh(),
             store: &self.store,
             repos: &repos,
-            access: w,
+            access: walk.access,
             now: now(),
         };
         let asked = asked.to_string();
         let Some(r) =
-            wizard_api::serve(&env, &Method::POST, what, "", asked.as_bytes(), &a.person).await
+            wizard_api::serve(&env, &Method::POST, what, "", asked.as_bytes(), person).await
         else {
             return Err(Box::new(not_found()));
         };
         if r.status != 200 {
-            // As on the wizard's routes: GitHub refusing the token ends the
-            // person's sessions, so the frame asks for a sign-in.
             if r.status == 401 {
-                auth.end_login(&a.person.login);
+                walk.auth.end_login(&person.login);
             }
             return Err(Box::new(json_answer(
                 StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
                 &r.body,
             )));
         }
-        if let Some(id) = edit_row
-            && let Err(e) = self.store.chat_logged(id, "saved")
-        {
-            eprintln!("industry-workshop: {f}: #{n}: a saved change: {e}");
-        }
         // GitHub changed: the page and every stream of it read it afresh.
         let _ = self.read_issue(t, setup, n, Age::Now).await;
-        let _ = self.changes.send(Change::Ticket(f.to_owned(), n));
-        self.view_for(t, setup, n, a).await
+        let _ = self.changes.send(Change::Ticket(setup.factory.clone(), n));
+        Ok(r.body)
     }
 
     /// A message in the person's own chat about the ticket. It stays there
@@ -3917,6 +3970,12 @@ impl App {
             Err(Refused::Conflict(why)) => error(StatusCode::CONFLICT, &why),
             Err(Refused::Failed(why)) => {
                 eprintln!("industry-workshop: {name}: milestones: {why}");
+                // A token GitHub no longer takes ends the person's sessions,
+                // Obeya's with them, as the ticket page's presses do.
+                if crate::obeya::sign_in_refused(&why) {
+                    auth.end_login(&person.login);
+                    return error(StatusCode::UNAUTHORIZED, "sign in first");
+                }
                 error(StatusCode::BAD_GATEWAY, &why)
             }
         }
