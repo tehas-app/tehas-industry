@@ -50,6 +50,7 @@ fn u(ticket: Ticket) -> Unit {
     Unit {
         pin: Pin::Issue(ticket.issue),
         tickets: vec![ticket],
+        pinned: false,
     }
 }
 
@@ -57,6 +58,7 @@ fn epic(e: u64, tickets: &[Ticket]) -> Unit {
     Unit {
         pin: Pin::Epic(e),
         tickets: tickets.to_vec(),
+        pinned: false,
     }
 }
 
@@ -122,6 +124,20 @@ fn current_and_next_take_at_most_ten() {
         issues(&p.board, Slot::Backlog),
         (21..=30).collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn a_pinned_unit_takes_no_room_under_the_cap() {
+    let mut pinned = epic(40, &[t(41), t(42), t(43)]);
+    pinned.pinned = true;
+    let mut backlog = vec![pinned];
+    backlog.extend(loose(1..=30));
+    let p = auto(&board(vec![], vec![], backlog), CAP);
+    // The pin ranks first, and ten others still fit beside it.
+    assert_eq!(pins(&p.board, Slot::Current)[0], Pin::Epic(40));
+    assert_eq!(p.board.load(Slot::Current), 10);
+    assert_eq!(issues(&p.board, Slot::Current).len(), 13);
+    assert_eq!(p.board.load(Slot::Next), 10);
 }
 
 #[test]
@@ -488,6 +504,7 @@ impl Sample {
                     urgent: self.urgent.contains(n),
                 })
                 .collect(),
+            pinned: false,
         };
         let [c, n, b] = &self.releases;
         board(
@@ -843,6 +860,41 @@ fn a_ticket_in_no_release_goes_to_the_backlog() {
     };
     let b = release::board(&order, &vw, &four(), &Facts::default());
     assert_eq!(pins(&b, Slot::Backlog), vec![Pin::Issue(8), Pin::Issue(7)]);
+}
+
+#[test]
+fn a_priority_pin_marks_its_unit_or_its_epic() {
+    let mut vw = view(
+        vec![(1, vec![(2, State::CanStart), (3, State::CanStart)])],
+        vec![(7, State::CanStart), (8, State::CanStart)],
+    );
+    for n in [1, 2, 3, 7, 8] {
+        vw.releases.insert(n, v("0.10.0"));
+    }
+    let order = Order {
+        priority: vec![Pin::Issue(8), Pin::Issue(3)],
+        epics: vec![1],
+        loose: vec![7, 8],
+    };
+    let b = release::board(&order, &vw, &four(), &Facts::default());
+    let marked: Vec<(Pin, bool)> = b
+        .current
+        .iter()
+        .map(|u| (u.pin.clone(), u.pinned))
+        .collect();
+    assert_eq!(
+        marked,
+        [
+            (Pin::Issue(8), true),
+            (Pin::Epic(1), true),
+            (Pin::Issue(7), false)
+        ]
+    );
+    assert_eq!(b.load(Slot::Current), 1);
+    // In JSON a unit says it is pinned only when it is.
+    let json = serde_json::to_value(&b.current).unwrap();
+    assert_eq!(json[0]["pinned"], true);
+    assert!(json[2].get("pinned").is_none());
 }
 
 #[test]
