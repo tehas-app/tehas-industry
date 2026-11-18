@@ -1475,10 +1475,12 @@ pub fn upgrade_files(
     let repo_env = f.dir.join("instance.env");
     let text =
         std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
+    let name = cycles_setting(&f.tag)?;
     let sized = instance_env(
         &settings::with_lines(&with_app_id(&text, app_id, millwright, old), models),
         size.concurrency,
-    );
+        &f.tag,
+    )?;
     let work = Scratch::new(&f.name).map_err(|e| format!("a scratch directory: {e}"))?;
     let env_file = work.0.join("instance.env");
     std::fs::write(&env_file, &sized).map_err(|e| format!("{}: {e}", env_file.display()))?;
@@ -1496,26 +1498,26 @@ pub fn upgrade_files(
     // before the machine reads it: the install's own comes after. The size
     // sets the variable, so the factory's file must not, and the file that
     // would be pushed must set it exactly once, to the size's value
-    // (AGENTS.md rule 2).
-    if settings::envfile::value_of(&text, "TEHAS_TICKET_CONCURRENCY").is_some() {
-        return Err(format!(
-            "{}: TEHAS_TICKET_CONCURRENCY is set by the factory's size in industry.toml; take it out",
-            repo_env.display(),
-        ));
+    // (AGENTS.md rule 2). The other name must not be in it at all: tehas
+    // from MAX_CYCLES_FROM refuses the old one.
+    for n in [TICKET_CONCURRENCY, MAX_CYCLES] {
+        if settings::envfile::value_of(&text, n).is_some() {
+            return Err(format!(
+                "{}: {n} is set by the factory's size in industry.toml; take it out",
+                repo_env.display(),
+            ));
+        }
     }
     let on_disk =
         std::fs::read_to_string(&env_file).map_err(|e| format!("{}: {e}", env_file.display()))?;
     let got: Vec<(String, String)> = settings::envfile::parse(&on_disk)
         .into_iter()
-        .filter(|(name, _)| name == "TEHAS_TICKET_CONCURRENCY")
+        .filter(|(n, _)| n == TICKET_CONCURRENCY || n == MAX_CYCLES)
         .collect();
-    let want = [(
-        "TEHAS_TICKET_CONCURRENCY".to_owned(),
-        size.concurrency.to_string(),
-    )];
+    let want = [(name.to_owned(), size.concurrency.to_string())];
     if got != want {
         return Err(format!(
-            "{}: industry appends one line, TEHAS_TICKET_CONCURRENCY={}, and the copy it would push holds {got:?}",
+            "{}: industry appends one line, {name}={}, and the copy it would push holds {got:?}",
             repo_env.display(),
             size.concurrency,
         ));
@@ -2088,18 +2090,47 @@ fn apply<R: Runner>(
     run_steps(runner, &parts.finish, say)
 }
 
-/// The factory's `instance.env` with its size's concurrency. tehas sources
-/// the file as shell, so the last line wins; settings refuse the variable in
-/// the repository's copy, so there is no other to win over.
-pub fn instance_env(text: &str, concurrency: u32) -> String {
+/// The name tehas before [`MAX_CYCLES_FROM`] reads for how many cycles run
+/// side by side.
+pub const TICKET_CONCURRENCY: &str = "TEHAS_TICKET_CONCURRENCY";
+
+/// The name tehas [`MAX_CYCLES_FROM`] and later reads in its place. From
+/// that release on the old name stops every command with exit 78, and an
+/// older release ignores the new one, so the factory's tag picks the name.
+pub const MAX_CYCLES: &str = "TEHAS_MAX_CYCLES";
+
+/// The first tehas release that reads [`MAX_CYCLES`]
+/// (tehas `api/renames-1.0.tsv`). Its prereleases read it too.
+pub const MAX_CYCLES_FROM: (u64, u64, u64) = (0, 31, 0);
+
+/// The name of the size's setting for tehas at `tag`: [`MAX_CYCLES`] from
+/// [`MAX_CYCLES_FROM`], prereleases included, and [`TICKET_CONCURRENCY`]
+/// before it. A tag that is no release cannot be placed, so it stops here
+/// (AGENTS.md rule 2): either name would stop one side.
+pub fn cycles_setting(tag: &str) -> Result<&'static str, String> {
+    match crate::lifecycle::release_numbers(tag) {
+        Some(n) if n >= MAX_CYCLES_FROM => Ok(MAX_CYCLES),
+        Some(_) => Ok(TICKET_CONCURRENCY),
+        None => Err(format!(
+            "tag {tag:?} is no release tag vX.Y.Z, so industry cannot tell whether that tehas reads {MAX_CYCLES} or {TICKET_CONCURRENCY}"
+        )),
+    }
+}
+
+/// The factory's `instance.env` with its size's concurrency, under the name
+/// tehas at `tag` reads ([`cycles_setting`]). tehas sources the file as
+/// shell, so the last line wins; settings refuse both names in the
+/// repository's copy, so there is no other to win over.
+pub fn instance_env(text: &str, concurrency: u32, tag: &str) -> Result<String, String> {
+    let name = cycles_setting(tag)?;
     let mut out = text.to_owned();
     if !out.is_empty() && !out.ends_with('\n') {
         out.push('\n');
     }
     out.push_str(&format!(
-        "# Set by industry from the factory's size.\nTEHAS_TICKET_CONCURRENCY={concurrency}\n"
+        "# Set by industry from the factory's size.\n{name}={concurrency}\n"
     ));
-    out
+    Ok(out)
 }
 
 /// Run `steps` in order. Stops at the first that fails and says which.
@@ -2351,21 +2382,28 @@ pub fn with_mcp(
 }
 
 /// The name in the factory's `~/.config/tehas/env` that tells it which
-/// industry runs it. Every supported tehas ([`factory_api::LOWEST`]) reads
-/// it: the factory's health and footer name the industry that runs it.
+/// industry runs it, for tehas before v0.31.0: its health and footer name
+/// the industry that runs it.
 pub const INDUSTRY_VERSION: &str = "TEHAS_INDUSTRY_VERSION";
 
+/// The name tehas v0.31.0 and later reads in place of [`INDUSTRY_VERSION`]
+/// (`checks.manager` in health). Those releases ignore the old name and older
+/// ones ignore this, so industry writes both, whatever the tag.
+pub const MANAGER_VERSION: &str = "TEHAS_MANAGER_VERSION";
+
 /// `tokens` with industry's `version`: a line of the secrets that sets
-/// [`INDUSTRY_VERSION`] is left out, and industry's own is added.
+/// [`INDUSTRY_VERSION`] or [`MANAGER_VERSION`] is left out, and industry's
+/// own are added.
 pub fn with_industry_version(tokens: &str, version: &str) -> String {
     let mut out: String = tokens
         .lines()
-        .filter(|l| sets(l) != Some(INDUSTRY_VERSION))
+        .filter(|l| !matches!(sets(l), Some(INDUSTRY_VERSION | MANAGER_VERSION)))
         .map(|l| format!("{l}\n"))
         .collect();
     out.push_str(&format!(
         "# Set by industry: the industry that runs this factory.\n\
-         {INDUSTRY_VERSION}=v{version}\n"
+         {INDUSTRY_VERSION}=v{version}\n\
+         {MANAGER_VERSION}=v{version}\n"
     ));
     out
 }
@@ -2685,7 +2723,8 @@ pub fn install<R: Runner>(
             instance_env(
                 &with_app_id(&env_text, app.id, apps.millwright.as_deref(), old.as_ref()),
                 size.concurrency,
-            ),
+                &f.tag,
+            )?,
         )
         .map_err(|e| format!("{}: {e}", instance_env_file.display()))
     };

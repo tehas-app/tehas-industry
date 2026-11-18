@@ -11,22 +11,27 @@ use factory_api::{
 const USAGE: &str = include_str!("../fixtures/refresh-usage.txt");
 
 /// Industry schedules every factory's refreshes (#1041): a factory without
-/// both features is not managed.
+/// `refresh-pr` is not managed. tehas 1.0 folds `refresh-pr-starts` into it
+/// and names only `refresh-pr`, so that word is not needed.
 #[test]
-fn both_features_are_needed() {
-    for f in [REFRESH_PR, REFRESH_PR_STARTS] {
-        assert!(NEEDED.contains(&f), "{f}");
-        assert!(!OPTIONAL.contains(&f), "{f}");
-        let rest: Vec<&str> = NEEDED.iter().copied().filter(|g| *g != f).collect();
-        let api = Api::parse(
-            &serde_json::json!({"api": 1, "repo": "acme/web", "features": rest}).to_string(),
-        )
-        .unwrap();
-        assert!(
-            matches!(api.check_manageable(), Err(factory_api::Error::Missing(m)) if m == f),
-            "{f}"
-        );
-    }
+fn refresh_pr_is_needed_and_its_starts_word_is_not() {
+    assert!(NEEDED.contains(&REFRESH_PR));
+    assert!(!OPTIONAL.contains(&REFRESH_PR));
+    assert!(!NEEDED.contains(&REFRESH_PR_STARTS));
+    assert!(!OPTIONAL.contains(&REFRESH_PR_STARTS));
+    let rest: Vec<&str> = NEEDED
+        .iter()
+        .copied()
+        .filter(|g| *g != REFRESH_PR)
+        .collect();
+    let api = Api::parse(
+        &serde_json::json!({"api": 1, "repo": "acme/web", "features": rest}).to_string(),
+    )
+    .unwrap();
+    assert!(matches!(
+        api.check_manageable(),
+        Err(factory_api::Error::Missing(m)) if m == REFRESH_PR
+    ));
 }
 
 #[test]
