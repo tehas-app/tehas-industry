@@ -126,7 +126,7 @@ impl View {
 
     /// Where an epic stands in release order: its own milestone, else the
     /// earliest of its parts'. None: in no milestone.
-    fn epic_release(&self, epic: u64) -> Option<Version> {
+    pub(crate) fn epic_release(&self, epic: u64) -> Option<Version> {
         self.releases.get(&epic).copied().or_else(|| {
             self.epics
                 .get(&epic)?
