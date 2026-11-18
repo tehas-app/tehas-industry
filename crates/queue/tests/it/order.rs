@@ -238,6 +238,41 @@ fn an_epic_with_a_running_part_is_neither_moved_nor_pinned() {
 }
 
 #[test]
+fn an_epic_whose_part_is_refreshed_is_neither_moved_nor_pinned() {
+    let mut v = view(
+        vec![
+            (1, vec![(2, Reserved), (3, CanStart)]),
+            (4, vec![(5, Reserved)]),
+        ],
+        vec![],
+    );
+    v.refreshing.insert(2, 20);
+    v.working.insert(5);
+    let o = order(vec![], vec![1, 4], vec![]);
+    for (epic, part) in [(1, 2), (4, 5)] {
+        let moves = [
+            Move::Epic { epic, at: 1 },
+            Move::Pin {
+                pin: Pin::Epic(epic),
+                at: 0,
+            },
+        ];
+        for m in &moves {
+            let err = apply(&o, &v, m).unwrap_err();
+            assert_eq!(
+                err,
+                format!(
+                    "#{part}, a part of epic #{epic}, is being worked on: the epic stays where it is until it finishes."
+                ),
+                "{m:?}"
+            );
+        }
+    }
+    // Taking it out of Priority is never refused.
+    assert!(apply(&o, &v, &Move::Unpin { pin: Pin::Epic(1) }).is_ok());
+}
+
+#[test]
 fn an_epic_with_a_part_being_planned_is_neither_moved_nor_pinned() {
     let v = view(
         vec![

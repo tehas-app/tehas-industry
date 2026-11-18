@@ -60,9 +60,11 @@ impl View {
 }
 
 impl View {
-    /// Why epic `epic` is not moved or pinned, when a part of it is running
-    /// or being planned. Work in progress stays where it is, and so does the
-    /// epic it belongs to: an epic ships as one.
+    /// Why epic `epic` is not moved or pinned, when a part of it is running,
+    /// being planned, or has its pull request refreshed. Work in progress
+    /// stays where it is, and so does the epic it belongs to: an epic ships
+    /// as one. A refresh counts, as Obeya's frozen rule has it
+    /// (`release::underway`), so no caller moves what Obeya shows as frozen.
     fn busy_part(&self, epic: u64) -> Option<String> {
         let parts = self.epics.get(&epic)?.parts.iter();
         parts.map(|p| p.issue).find_map(|n| match self.state(n) {
@@ -71,6 +73,9 @@ impl View {
             )),
             Some(State::Planning) => Some(format!(
                 "#{n}, a part of epic #{epic}, is being planned: the epic stays where it is until the turn ends."
+            )),
+            _ if self.working.contains(&n) || self.refreshing.contains_key(&n) => Some(format!(
+                "#{n}, a part of epic #{epic}, is being worked on: the epic stays where it is until it finishes."
             )),
             _ => None,
         })
