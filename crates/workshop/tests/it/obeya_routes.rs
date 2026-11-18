@@ -734,6 +734,49 @@ async fn a_person_moves_a_ticket_to_another_release() {
 }
 
 #[tokio::test]
+async fn a_move_on_a_board_that_changed_is_not_made() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (_, board) = r.obeya(&session, "GET", "releases", None).await;
+    let seen = board["basis"].clone();
+    assert!(seen.is_string(), "{board}");
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/move",
+            Some(json!({"pin": {"issue": 431}, "to": "next", "at": 0, "basis": "0000"})),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        body["error"],
+        "The releases changed since you last looked. Look at them again, and move it once more."
+    );
+    assert!(r.milestone_writes().is_empty());
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/move",
+            Some(json!({"pin": {"issue": 431}, "to": "next", "at": 0, "basis": seen})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(r.milestone_writes(), [(431, 3)]);
+    // The same move once more was made on the board before it.
+    let (status, _) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/move",
+            Some(json!({"pin": {"issue": 431}, "to": "current", "at": 0, "basis": seen})),
+        )
+        .await;
+    assert_eq!(status, 409);
+}
+
+#[tokio::test]
 async fn work_under_way_and_its_epic_stay_in_their_release() {
     let r = rig().await;
     let session = r.session().await;

@@ -26,6 +26,9 @@ pub const ASK_WAITS: &str = "The millwright waits for an answer here. \
      This comment will be taken as your answer.";
 /// An Auto release apply whose board moved since its plan was made.
 pub const PLAN_STALE: &str = "The releases changed since the plan was made. Look at the new plan.";
+/// A move made on a board that has changed since the person saw it.
+pub const BOARD_STALE: &str =
+    "The releases changed since you last looked. Look at them again, and move it once more.";
 /// A filing pressed again while GitHub may still be making the first one.
 const FILING_UNDER_WAY: &str =
     "The last press may still be filing this ticket. Look for it before pressing File again.";
@@ -619,9 +622,10 @@ impl App {
         )
     }
 
-    /// `POST .../releases/move {"pin", "to", "at"}`: a person puts a ticket,
-    /// or its epic whole, in a release at a place. Refused while any of its
-    /// tickets is being planned or built.
+    /// `POST .../releases/move {"pin", "to", "at", "basis"}`: a person puts
+    /// a ticket, or its epic whole, in a release at a place. Refused while
+    /// any of its tickets is being planned or built, and, with `basis`, when
+    /// the board is no longer the one the person moved on.
     async fn obeya_place(
         &self,
         f: &str,
@@ -648,6 +652,18 @@ impl App {
                 None => return error(StatusCode::BAD_REQUEST, "The place is not a number."),
             },
         };
+        // The board the person moved on. A place counts on it, so a move
+        // that lands after someone else's is refused, not made elsewhere.
+        let seen = match &asked["basis"] {
+            Value::Null => None,
+            Value::String(b) => Some(b.clone()),
+            _ => {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "The board the move was made on is not named.",
+                );
+            }
+        };
         let Some(tab) = self.tabs.get(f) else {
             return not_found();
         };
@@ -657,6 +673,9 @@ impl App {
                 Ok(p) => p,
                 Err((status, why)) => return error(status, &why),
             };
+            if seen.is_some_and(|b| b != release::basis(&p.board)) {
+                return error(StatusCode::CONFLICT, BOARD_STALE);
+            }
             let unit = rules::unit_of(&p.view, &pin);
             let from = p.board.slot_of(&unit);
             let after = match release::place(&p.board, &pin, to, at) {
