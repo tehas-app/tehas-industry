@@ -178,6 +178,7 @@ does not write it; a full `init` does, and puts it back if it is missing.
 | `/usr/local/share/industry/skills/REPOS` | Which `[[skills]]` repository put which skills there, at which commit; written by `industry upgrade` |
 | `/var/lib/industry` | The `industry` user's home, with the settings deploy key in `.ssh/` |
 | `/var/lib/industry/settings` | The settings checkout |
+| `/var/lib/industry/obeya/<tag>` | Obeya's release of that tag, as downloaded and checked by `industry obeya create`, and its program unpacked in `bin/`; root's, mode 700 |
 | `/var/lib/industry-gate` | The home of `industry-gate`, the workshop's gate user, with only the gate's key in `.ssh/`; root's |
 | `/etc/sudoers.d/industry-gate` | Lets `industry-gate` run the gate as `industry`, and nothing else |
 | `/var/lib/industry/state/{loop,millwright,gateway}` | The loop's lock and snapshot, millwright's lock, the gateway's records, `live.json` (requests in flight and the tokens of the last 300 seconds, rewritten every second) and `usage.db`, the long-term token totals built from the records |
@@ -1524,6 +1525,95 @@ its own pull request.
 With `[concierge]`, the concierge's "Open the ticket wizard" card links to the
 wizard of the same factory, for each factory the wizard is on for. Run
 `concierge create` after turning the wizard on or off, so its links follow.
+
+## Obeya
+
+With `[obeya]` and `[workshop] obeya = true` (or a factory's own
+`[workshop] obeya` in its `factory.toml`), each factory's dashboard gets an
+Obeya item in its menu (tehas-obeya's spec `docs/specs/2026-11-18-obeya.md`).
+It needs `[workshop]` with `url`, the landing site Obeya signs people in
+through, and `[gateway]`: Obeya shares millwright's pool and gateway key, as
+the wizard does.
+
+Obeya is released from its own repository, `tehas-app/tehas-obeya`, signed
+with its own minisign key, not industry's. Industry runs the release the
+settings pin and checks it against the public key the settings hold. Both are
+the owner's steps, done once and again for each new Obeya release:
+
+1. Put Obeya's public key in the settings repository, for example as
+   `obeya-minisign.pub`. It is the file `minisign -G` wrote beside the secret
+   key Obeya's releases are signed with: an untrusted comment line and the
+   key. Commit it. Industry never holds Obeya's secret key.
+2. Pin the release in `industry.toml`, and commit it:
+
+   ```toml
+   [obeya.release]
+   tag = "v0.1.0"               # the release of tehas-obeya to run
+   key = "obeya-minisign.pub"   # the file of step 1, in this repository
+   ```
+
+   `key` is a path inside the settings repository, with no `..`. The
+   settings check refuses a tag that is not `vX.Y.Z` and a file that is not
+   there; `obeya create` refuses a file that holds no public key.
+3. Run it:
+
+   ```
+   sudo industry init          # generates INDUSTRY_OBEYA_KEY into industry.env
+   sudo industry workshop create
+   sudo industry obeya create
+   ```
+
+The release is the tarball `tehas-obeya-<tag>-linux-<arch>.tar.gz` with its
+`.sha256` and `.minisig`, and the tarball holds the program `tehas-obeya`.
+Its signature's trusted comment is `tehas-obeya <tag> <file>`, so industry's
+own files, and Obeya's of another tag or architecture, are refused.
+`obeya create` downloads the three files once into
+`/var/lib/industry/obeya/<tag>/` (mode 700), with a read-only token of
+industry's app when the repository is private, as for industry's own
+releases. It checks the signature on every run, downloads again when the kept
+tarball no longer holds it, and unpacks the program from the checked tarball
+each time. A release that is not signed as Obeya's stops the run before any
+container is touched.
+
+On a host with names, `[workshop] url` must be on `industry.<suffix>` and
+`[obeya] url` on `obeya.<suffix>`, the names Caddy gives them: `obeya
+create` refuses anything else before it touches a machine.
+
+`init` generates `INDUSTRY_OBEYA_KEY`, and writes Obeya's name,
+`obeya.<suffix>`, and its door into the workshop (see "The door").
+`workshop create` gives the workshop the key. `obeya create`, run as root
+with millwright's layer, makes the container `obeya`:
+
+- one CPU and 1 GiB, port isolated, no nesting, no setuid file left in it, at
+  its fixed address on the bridge (the one below the wizard's), pinned and
+  filtered;
+- its trusted roots and nothing else: Obeya keeps no checkout;
+- `tehas-obeya` from the pinned release, its `config.json` and its one secret
+  file, `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`, root's and of mode 640 under
+  `/etc/tehas-obeya`, read through its group;
+- `INDUSTRY_OBEYA_KEY` in `/etc/tehas-obeya/key.env`, which only root reads,
+  for the unit's environment;
+- `tehas-obeya.service`, running `tehas-obeya serve` under the wizard's
+  sandbox, which `obeya create` checks on the running process. Its state is
+  `/var/lib/tehas-obeya`.
+
+`config.json` holds `[obeya]` without `[obeya.release]`, the gateway's URL,
+the workshop as Obeya reaches it, industry's version, and each factory Obeya
+is on for with the one dashboard origin that may frame its pages. No secret
+is in it. A second run that would write the same files and program into a
+running unit writes nothing.
+
+As with the wizard, `obeya create` asks the running workshop which
+factories it serves Obeya for (`GET /obeya/serves`, with Obeya's key), names
+a factory turned on since the workshop started, and exits 1. Restart the
+workshop when a sign-out suits people, then run `obeya create` again. With
+Obeya off for every factory, a running container's unit is turned off and its
+record of what was applied is removed. A container that is stopped or gone is
+left as it is.
+
+Obeya never holds the App's key or a tracker token. It acts as each person
+through the workshop's `/obeya/*` routes. `memory = "vipune"` is not built in
+Obeya yet, and no `vipune` is installed in its container.
 
 ## Concierge
 
