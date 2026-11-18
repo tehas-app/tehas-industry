@@ -97,6 +97,15 @@ incus exec wizard -- curl -s -o /dev/null -w '%{http_code}\n' http://industry.<s
 incus exec <project> -- curl -s -o /dev/null -w '%{http_code}\n' http://industry.<suffix>/wizard/who
 ```
 
+With `[obeya]` the door has one more exception of the same kind. Obeya's
+container, at its fixed address on the bridge (the one below the wizard's),
+may reach paths that start with `/obeya/`, matched with case, on this site
+and nothing else, and the workshop answers them only with
+`INDUSTRY_OBEYA_KEY`. Every other site, the wizard's among them, answers
+Obeya's address with 403, and Obeya's site answers the wizard's with 403.
+The same check holds with `obeya` and `/obeya/who` in place of `wizard` and
+`/wizard/who`.
+
 Each factory of `[workshop]` has the same door on `/host/*` of its own name,
 `<project>.<suffix>`: that path goes to the workshop, which serves the host
 bridge there and sends ticket links on to the host site, with no session

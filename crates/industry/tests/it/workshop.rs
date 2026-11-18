@@ -1238,6 +1238,85 @@ fn with_wizard(w: &World) {
     .unwrap();
 }
 
+fn with_obeya(w: &World) {
+    let toml = w.repo.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap().replace(
+        "url = \"http://industry.lan\"\n",
+        "url = \"http://industry.lan\"\nobeya = true\n",
+    );
+    std::fs::write(
+        &toml,
+        format!(
+            "{text}\n[obeya]\nlisten = \"0.0.0.0:8493\"\nurl = \"http://obeya.lan\"\n\
+             model = \"qwen3.8-flash-next\"\npool = \"main\"\n"
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn with_obeya_the_workshop_needs_its_key_before_any_step() {
+    let w = full_world();
+    with_obeya(&w);
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    match run(&f, &w) {
+        Err(Stop::Settings(e)) => assert!(e.contains("INDUSTRY_OBEYA_KEY"), "{e}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(f.ran().is_empty(), "{:?}", f.ran());
+}
+
+#[test]
+fn a_short_obeya_key_is_refused_without_showing_it() {
+    let mut s = all_secrets();
+    s.push(("INDUSTRY_OBEYA_KEY", "short".to_owned()));
+    let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let w = world(true, &pairs);
+    with_obeya(&w);
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    match run(&f, &w) {
+        Err(Stop::Settings(e)) => {
+            assert!(e.contains("INDUSTRY_OBEYA_KEY"), "{e}");
+            assert!(!e.contains("short"), "{e}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(f.ran().is_empty(), "{:?}", f.ran());
+}
+
+#[test]
+fn obeyas_key_travels_on_stdin_to_the_workshops_secrets() {
+    let key = "obeya-key-0123456789abcdefghijklmnopqrst";
+    let mut s = all_secrets();
+    s.push(("INDUSTRY_OBEYA_KEY", key.to_owned()));
+    let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let w = world(true, &pairs);
+    with_obeya(&w);
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let file = "/var/lib/industry-workshop/secrets/INDUSTRY_OBEYA_KEY";
+    assert_eq!(f.input_of(file).unwrap().trim(), key);
+    for l in f.every_line() {
+        assert!(!l.contains(key), "Obeya's key on a command line: {l}");
+    }
+}
+
+#[test]
+fn without_obeya_the_workshop_gets_no_obeya_key() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    assert!(f.input_of("INDUSTRY_OBEYA_KEY").is_none());
+}
+
 #[test]
 fn with_the_wizard_the_workshop_needs_its_key_before_any_step() {
     let w = full_world();

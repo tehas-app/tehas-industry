@@ -207,15 +207,27 @@ pub fn wizard_address(bridge: Ipv4Addr) -> Ipv4Addr {
     fixed_addresses(bridge)[1]
 }
 
+/// Obeya's address on the bridge: the one below the wizard's, never the
+/// bridge's. Fixed as the wizard's is: Caddy lets this one address reach the
+/// workshop's `/obeya/*`, and shuts every other site to it.
+pub fn obeya_address(bridge: Ipv4Addr) -> Ipv4Addr {
+    fixed_addresses(bridge)[2]
+}
+
 /// The top addresses of the bridge's prefix, below its broadcast, leaving out
-/// the bridge's own: the concierge's, then the wizard's.
-fn fixed_addresses(bridge: Ipv4Addr) -> [Ipv4Addr; 2] {
+/// the bridge's own: the concierge's, the wizard's, then Obeya's.
+fn fixed_addresses(bridge: Ipv4Addr) -> [Ipv4Addr; 3] {
     let host = u32::MAX >> PREFIX;
     let top = (u32::from(bridge) | host) - 1;
-    let mut free = (top - 2..=top).rev().filter(|a| *a != u32::from(bridge));
+    let mut free = (top - 3..=top).rev().filter(|a| *a != u32::from(bridge));
     let first = free.next().unwrap_or(top);
     let second = free.next().unwrap_or(top - 1);
-    [Ipv4Addr::from(first), Ipv4Addr::from(second)]
+    let third = free.next().unwrap_or(top - 2);
+    [
+        Ipv4Addr::from(first),
+        Ipv4Addr::from(second),
+        Ipv4Addr::from(third),
+    ]
 }
 
 fn network<R: Runner>(
@@ -458,6 +470,10 @@ fn secrets<R: Runner, P: Prompt>(
     // `workshop create` and `wizard create`.
     if s.wizard.is_some() {
         generated.push(settings::WIZARD_KEY.to_owned());
+    }
+    // The same for Obeya's key: the workshop and Obeya both get it.
+    if s.obeya.is_some() {
+        generated.push(settings::OBEYA_KEY.to_owned());
     }
     // The workshop calls the gateway with millwright's key.
     if s.millwright.is_some() || s.workshop.is_some() {
