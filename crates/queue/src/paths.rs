@@ -31,36 +31,104 @@ const NEW: &str = "(new)";
 /// and home paths (`/usr/...`, `~/...`) and URLs are not the repository's,
 /// so they are not paths. A directory (`libexec/`, `crates/millwright`)
 /// stands for the files under it: see [`meets`].
+///
+/// A span that says what the work leaves alone is not read: one after "Out
+/// of scope" on its line, and one in the lines such a line or heading opens
+/// (see [`out_of_scope`]). One body that fenced off "any file under `src/`"
+/// held every other issue of its factory behind it (#1413).
 pub fn paths(body: &str) -> Vec<String> {
     let mut out: Vec<String> = if body.contains(LIST) {
         listed(body).filter_map(item).collect()
     } else {
-        spans(body).filter_map(path).collect()
+        let fenced = out_of_scope(body);
+        spans(body)
+            .filter(|(at, _)| !fenced.iter().any(|r| r.contains(at)))
+            .filter_map(|(_, span)| path(span))
+            .collect()
     };
     out.sort();
     out.dedup();
     out
 }
 
-fn spans(body: &str) -> impl Iterator<Item = &str> {
-    let mut rest = body;
+/// Each single-line code span of `body`, trimmed, with where its opening
+/// backticks start.
+fn spans(body: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut from = 0;
     std::iter::from_fn(move || {
         loop {
-            let start = rest.find('`')?;
-            let run = rest[start..].bytes().take_while(|&b| b == b'`').count();
-            let after = &rest[start + run..];
-            let Some(close) = closing(after, run) else {
+            let start = from + body[from..].find('`')?;
+            let run = body[start..].bytes().take_while(|&b| b == b'`').count();
+            let open = start + run;
+            let Some(close) = closing(&body[open..], run) else {
                 // A run with no match is text, as Markdown has it.
-                rest = after;
+                from = open;
                 continue;
             };
-            let span = &after[..close];
-            rest = &after[close + run..];
+            let span = &body[open..open + close];
+            from = open + close + run;
             if !span.contains('\n') {
-                return Some(span.trim());
+                return Some((start, span.trim()));
             }
         }
     })
+}
+
+/// What a body marks as left alone, in either spelling, matched without case.
+const OUT_OF_SCOPE: [&str; 2] = ["out of scope", "out-of-scope"];
+
+/// The stretches of `body` that name what the work does not change, as byte
+/// ranges:
+///
+/// - on a line that says "Out of scope", the rest of the line after it;
+/// - after a heading that says it, every line up to the next heading;
+/// - after such a line with nothing after the words but a colon, or whose
+///   rest ends in a colon (a list follows), every line up to the next blank
+///   line or heading.
+fn out_of_scope(body: &str) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut open: Option<(usize, bool)> = None;
+    let mut at = 0;
+    for line in body.split_inclusive('\n') {
+        let start = at;
+        at += line.len();
+        let text = line.trim_end_matches(['\n', '\r']);
+        let heading = text.trim_start().starts_with('#');
+        if let Some((from, to_heading)) = open {
+            let ends = heading || (!to_heading && text.trim().is_empty());
+            if ends {
+                out.push(from..start);
+                open = None;
+            }
+        }
+        if open.is_some() {
+            continue;
+        }
+        // ASCII lowering keeps every byte where it was, so an index into the
+        // lowered line is one into the line.
+        let lower = text.to_ascii_lowercase();
+        let Some(i) = OUT_OF_SCOPE.iter().filter_map(|m| lower.find(m)).min() else {
+            continue;
+        };
+        if heading {
+            open = Some((at, true));
+            continue;
+        }
+        out.push(start + i..at);
+        let rest = text[i..]
+            .split_once(':')
+            .map_or("", |(_, r)| r)
+            .trim()
+            .trim_matches('*')
+            .trim();
+        if text[i..].contains(':') && (rest.is_empty() || rest.ends_with(':')) {
+            open = Some((at, false));
+        }
+    }
+    if let Some((from, _)) = open {
+        out.push(from..body.len());
+    }
+    out
 }
 
 /// Where the next run of exactly `run` backticks starts in `text`.
@@ -124,10 +192,19 @@ fn item(raw: &str) -> Option<String> {
     repo_path(s).map(str::to_owned)
 }
 
+/// The prefixes of a git ref written as a span: `origin/main` names a
+/// branch, not a folder of the repository.
+const REFS: [&str; 3] = ["origin/", "upstream/", "refs/"];
+
 /// A code span as a path, or `None` when it does not read as one. The
-/// millwright reads a log line's words by the same rule.
+/// millwright reads a log line's words by the same rule. A git ref is not a
+/// path: bodies quote `origin/main` to say what they were checked against,
+/// and read as a path it met every other body that did (#1413).
 pub fn path(span: &str) -> Option<String> {
     let p = repo_path(span)?;
+    if REFS.iter().any(|r| p.starts_with(r)) {
+        return None;
+    }
     let last = p.rsplit('/').next().unwrap_or(p);
     let extension = last
         .rsplit_once('.')
