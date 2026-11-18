@@ -226,7 +226,16 @@
 //! [obeya.limits]                 # optional, each one; these are the defaults
 //! messages_per_10_minutes = 30   # per person
 //! tokens_per_person_per_day = 2000000
+//!
+//! [obeya.release]                # needed by industry obeya create
+//! tag = "v0.1.0"                 # the release of tehas-obeya industry runs
+//! key = "obeya-minisign.pub"     # its minisign public key, a file in this repository
 //! ```
+//!
+//! Obeya is released from its own repository, signed with its own key.
+//! `[obeya.release]` pins the tag and names the public key's file, a path
+//! inside the settings repository with no `..`. Both are the owner's to
+//! set: `deploy/README.md`, "Obeya", has the steps.
 //!
 //! The industrial engineer's part is optional too, and read by
 //! `industry-engineer` (spec `2026-11-09-cycle-scoring.md`, "Settings").
@@ -1461,6 +1470,21 @@ pub struct Obeya {
     pub attachments: bool,
     #[serde(default)]
     pub memory: ObeyaMemory,
+    /// The release industry installs. Industry's alone: Obeya's
+    /// `config.json` never carries it, so it is never serialized.
+    #[serde(default, skip_serializing)]
+    pub release: Option<ObeyaRelease>,
+}
+
+/// `[obeya.release]`: the tag of tehas-obeya industry runs, and the file in
+/// the settings repository that holds the minisign public key its files are
+/// signed with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObeyaRelease {
+    pub tag: String,
+    /// Relative to the settings repository.
+    pub key: String,
 }
 
 /// What Obeya lets one person use.
@@ -2584,6 +2608,14 @@ struct ObeyaFile {
     limits: Option<ObeyaLimitsFile>,
     attachments: Option<bool>,
     memory: Option<ObeyaMemory>,
+    release: Option<ObeyaReleaseFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ObeyaReleaseFile {
+    tag: String,
+    key: String,
 }
 
 #[derive(Deserialize)]
@@ -4004,7 +4036,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         ));
     }
     let obeya = match file.obeya {
-        Some(o) => obeya(o, gateway.as_ref(), workshop_given, &mut problems),
+        Some(o) => obeya(o, root, gateway.as_ref(), workshop_given, &mut problems),
         None => {
             for name in factories.keys() {
                 if obeya_on(factories.get(name), workshop.as_ref()) {
@@ -5896,6 +5928,7 @@ fn wizard(
 /// `[obeya]`, checked as [`wizard`] checks `[wizard]`.
 fn obeya(
     o: ObeyaFile,
+    root: &Path,
     gateway: Option<&Gateway>,
     workshop: bool,
     problems: &mut Vec<String>,
@@ -5949,6 +5982,7 @@ fn obeya(
         }
     }
     let limits = obeya_limits(o.limits, problems);
+    let release = o.release.map(|r| obeya_release(r, root, problems));
     if problems.len() != start {
         return None;
     }
@@ -5960,7 +5994,39 @@ fn obeya(
         limits,
         attachments: o.attachments.unwrap_or(false),
         memory: o.memory.unwrap_or_default(),
+        release,
     })
+}
+
+/// `[obeya.release]`: a release tag, and a key file that is in the settings
+/// repository and there. Whether it holds a key is for `obeya create`, which
+/// reads it.
+fn obeya_release(r: ObeyaReleaseFile, root: &Path, problems: &mut Vec<String>) -> ObeyaRelease {
+    if !is_tag(&r.tag) {
+        problems.push(format!(
+            "industry.toml: obeya release tag {:?} is not a release tag, vX.Y.Z",
+            r.tag
+        ));
+    }
+    let inside = !r.key.is_empty()
+        && Path::new(&r.key)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+    if !inside {
+        problems.push(format!(
+            "industry.toml: obeya release key {:?} is not a path inside the settings repository",
+            r.key
+        ));
+    } else if !root.join(&r.key).is_file() {
+        problems.push(format!(
+            "industry.toml: obeya release key {:?} is not a file in the settings repository",
+            r.key
+        ));
+    }
+    ObeyaRelease {
+        tag: r.tag,
+        key: r.key,
+    }
 }
 
 fn obeya_limits(l: Option<ObeyaLimitsFile>, problems: &mut Vec<String>) -> ObeyaLimits {

@@ -967,6 +967,7 @@ fn the_settings_name_obeyas_site() {
         limits: settings::ObeyaLimits::default(),
         attachments: false,
         memory: settings::ObeyaMemory::Local,
+        release: None,
     };
     assert_eq!(ObeyaNames::new(&o, bridge()), obeya_names());
 }

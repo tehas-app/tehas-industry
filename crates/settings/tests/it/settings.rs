@@ -4461,6 +4461,7 @@ fn obeya_loads_with_the_defaults() {
             },
             attachments: false,
             memory: settings::ObeyaMemory::Local,
+            release: None,
         })
     );
 }
@@ -4493,6 +4494,78 @@ fn an_obeya_section_sets_its_limits_attachments_and_memory() {
     assert_eq!(o.limits.tokens_per_person_per_day, 2_000_000);
     assert!(o.attachments);
     assert_eq!(o.memory, settings::ObeyaMemory::Vipune);
+}
+
+/// `obeya_repo` with `[obeya.release]` and its key file.
+fn obeya_release_repo(tag: &str, key: &str) -> Repo {
+    let repo = obeya_repo();
+    repo.write(
+        "obeya-minisign.pub",
+        "a placeholder; settings only see the file is there\n",
+    );
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!("{text}\n[obeya.release]\ntag = \"{tag}\"\nkey = \"{key}\"\n"),
+    );
+    repo
+}
+
+#[test]
+fn obeya_release_is_optional_and_read_when_there() {
+    assert_eq!(obeya_repo().load().unwrap().obeya.unwrap().release, None);
+    let o = obeya_release_repo("v0.1.0", "obeya-minisign.pub")
+        .load()
+        .unwrap()
+        .obeya
+        .unwrap();
+    assert_eq!(
+        o.release,
+        Some(settings::ObeyaRelease {
+            tag: "v0.1.0".to_owned(),
+            key: "obeya-minisign.pub".to_owned(),
+        })
+    );
+    // Industry's alone: never in what Obeya's config.json is made of.
+    let v = serde_json::to_value(&o).unwrap();
+    assert!(v.get("release").is_none(), "{v}");
+}
+
+#[test]
+fn a_bad_obeya_release_stops_loading() {
+    refused(
+        &obeya_release_repo("0.1.0", "obeya-minisign.pub"),
+        "obeya release tag \"0.1.0\" is not a release tag",
+    );
+    refused(
+        &obeya_release_repo("latest", "obeya-minisign.pub"),
+        "obeya release tag \"latest\" is not a release tag",
+    );
+    for outside in [
+        "../obeya-minisign.pub",
+        "/etc/obeya-minisign.pub",
+        "./obeya-minisign.pub",
+        "",
+    ] {
+        refused(
+            &obeya_release_repo("v0.1.0", outside),
+            "is not a path inside the settings repository",
+        );
+    }
+    refused(
+        &obeya_release_repo("v0.1.0", "keys/obeya.pub"),
+        "obeya release key \"keys/obeya.pub\" is not a file in the settings repository",
+    );
+    let repo = obeya_release_repo("v0.1.0", "obeya-minisign.pub");
+    rewrite_industry(
+        &repo,
+        "key = \"obeya-minisign.pub\"\n",
+        "key = \"obeya-minisign.pub\"\nurl = \"x\"\n",
+    );
+    refused(&repo, "unknown field `url`");
+    let repo = obeya_release_repo("v0.1.0", "obeya-minisign.pub");
+    rewrite_industry(&repo, "tag = \"v0.1.0\"\n", "");
+    refused(&repo, "missing field `tag`");
 }
 
 #[test]
