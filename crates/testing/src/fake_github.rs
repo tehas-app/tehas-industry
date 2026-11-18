@@ -806,8 +806,9 @@ pub fn issue_id(n: u64) -> u64 {
 }
 
 /// What a person sets on issues other than the tracker's one: an issue's
-/// milestone, a sub-issue link, and a read of an issue they filed, for its
-/// id. The record keeps each call. None: not one of these.
+/// milestone, a sub-issue link, the `bug` label on an issue they filed, and
+/// a read of an issue they filed, for its id. The record keeps each call.
+/// None: not one of these.
 fn placing(
     t: &Tracker,
     method: &Method,
@@ -828,6 +829,7 @@ fn placing(
     let known = match (method, more) {
         (&Method::PATCH, "") => milestone_only,
         (&Method::POST, "sub_issues") => true,
+        (&Method::POST, "labels") => filed.is_some() && *body == json!({"labels": ["bug"]}),
         (&Method::GET, "") => filed.is_some(),
         _ => false,
     };
@@ -842,6 +844,7 @@ fn placing(
             200,
             json!({"number": n, "milestone": {"number": body["milestone"]}}),
         ),
+        (&Method::POST, "labels") => reply(200, json!([{"name": "bug"}])),
         (&Method::POST, _) => reply(201, json!({"number": n})),
         _ => {
             let mut issue = filed.cloned().unwrap_or(Value::Null);

@@ -129,12 +129,26 @@ pub fn open_ask(issue: &Value, n: u64) -> Option<Ask> {
     })
 }
 
+/// Whether `body` holds a section the millwright writes into a ticket's
+/// text: its decisions, or its resume notes.
+fn rewritten(body: &str) -> bool {
+    body.lines().any(|l| {
+        let head = l.trim_start_matches('#');
+        head.len() < l.len()
+            && (head.trim_start().starts_with("Decisions by millwright")
+                || head.trim_start().starts_with("Resume notes"))
+    })
+}
+
 /// What the millwright did on ticket `n`, oldest first, in Obeya's words:
 /// `{"what", "at"}`, told by its marker and never by the login, which it
-/// shares with the factory.
+/// shares with the factory. A section it wrote into the text comes first,
+/// with no time, since the text does not say when it was written.
 pub fn millwright_acts(issue: &Value, n: u64) -> Vec<Value> {
-    comments(issue)
-        .filter_map(|c| {
+    let text = rewritten(issue["body"].as_str().unwrap_or(""))
+        .then(|| json!({ "what": "The millwright changed the ticket's text.", "at": null }));
+    text.into_iter()
+        .chain(comments(issue).filter_map(|c| {
             let b = body(c);
             let what = match decision(b, n)? {
                 "retry" => "The millwright asked the factory to try again.".to_owned(),
@@ -149,7 +163,7 @@ pub fn millwright_acts(issue: &Value, n: u64) -> Vec<Value> {
                 _ => return None,
             };
             Some(json!({ "what": what, "at": github::created(c) }))
-        })
+        }))
         .collect()
 }
 
@@ -187,8 +201,23 @@ pub fn pinned(order: &Order, view: &View, n: u64) -> bool {
     })
 }
 
-/// One open ticket as the list shows it.
-pub fn ticket_row(n: u64, issue: &Value, view: &View, order: &Order, managed: bool) -> Value {
+/// Where ticket `n` stands in line: its place, from 1, in the start order
+/// the last sync worked out. None when it is not in it, as work running,
+/// waiting or held is not.
+pub fn place(next: &[u64], n: u64) -> Option<usize> {
+    next.iter().position(|i| *i == n).map(|i| i + 1)
+}
+
+/// One open ticket as the list shows it. `next` is the start order of the
+/// last sync.
+pub fn ticket_row(
+    n: u64,
+    issue: &Value,
+    view: &View,
+    order: &Order,
+    next: &[u64],
+    managed: bool,
+) -> Value {
     let now = state_of(issue, view, n, managed);
     let hold = match &now {
         Ticket::Held(h) => json!({ "by": h.by, "reason": h.reason }),
@@ -218,6 +247,7 @@ pub fn ticket_row(n: u64, issue: &Value, view: &View, order: &Order, managed: bo
         "parts": parts,
         "release": view.releases.get(&n).map(ToString::to_string),
         "queue": view.state(n),
+        "place": place(next, n),
         "labels": shown_labels(&github::labels_of(issue)),
         "urgent": urgent_of(issue, view, n, managed),
         "pinned": pinned(order, view, n),
@@ -485,10 +515,13 @@ pub fn filing(v: &Value) -> Result<Filing, String> {
 }
 
 /// The wizard's draft id of a filing's parent, and of its sub-ticket `i`:
-/// kept apart from the wizard's own drafts by a prefix.
+/// kept apart from the wizard's own drafts by a prefix. The parent and the
+/// sub-tickets have prefixes of their own, and a sub-ticket's place comes
+/// before the draft, so no draft's parent or part can take another's id:
+/// draft `a-1` and the first part of draft `a` file apart.
 pub fn draft_id(draft: &str, sub: Option<usize>) -> String {
     match sub {
-        None => format!("obeya-{draft}"),
-        Some(i) => format!("obeya-{draft}-{i}"),
+        None => format!("obeya-p-{draft}"),
+        Some(i) => format!("obeya-s{i}-{draft}"),
     }
 }

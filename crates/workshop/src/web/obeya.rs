@@ -185,7 +185,7 @@ impl App {
                 let order = queue::reconcile(&stored, view);
                 s.open
                     .iter()
-                    .map(|(n, issue)| rules::ticket_row(*n, issue, view, &order, managed))
+                    .map(|(n, issue)| rules::ticket_row(*n, issue, view, &order, &s.next, managed))
                     .collect()
             }
         };
@@ -767,17 +767,35 @@ impl App {
         Ok((m.number, m.title.clone(), r.slots.slot_of(version)))
     }
 
+    /// A write to the tracker as the person that it answered `status`: a
+    /// sign-in it no longer takes ends that login's sessions and asks them
+    /// to sign in again; anything else is `lost`.
+    fn refused_write(
+        &self,
+        auth: &auth::Auth,
+        person: &auth::Person,
+        status: u16,
+        lost: &str,
+    ) -> Box<Response<Out>> {
+        if status == 401 {
+            auth.end_login(&person.login);
+            return refuse(StatusCode::UNAUTHORIZED, "sign in first");
+        }
+        refuse(StatusCode::BAD_GATEWAY, lost)
+    }
+
     /// Links issue `child` under `parent` as a sub-issue, as the person.
     /// One linked by an earlier press of the same filing is linked already.
     async fn link_sub(
         &self,
-        gh: &Gh,
+        auth: &auth::Auth,
         repo: &str,
         person: &auth::Person,
         parent: u64,
         child: u64,
-    ) -> Result<(), String> {
-        let lost = || format!("#{child} was filed, but could not be made a part of #{parent}.");
+    ) -> Result<(), Box<Response<Out>>> {
+        let lost = format!("#{child} was filed, but could not be made a part of #{parent}.");
+        let gh = auth.gh();
         let (status, issue) = gh
             .as_person(
                 Method::GET,
@@ -786,9 +804,9 @@ impl App {
                 None,
             )
             .await
-            .map_err(|_| lost())?;
+            .map_err(|_| refuse(StatusCode::BAD_GATEWAY, &lost))?;
         let Some(id) = issue["id"].as_u64().filter(|_| status == 200) else {
-            return Err(lost());
+            return Err(self.refused_write(auth, person, status, &lost));
         };
         let (status, _) = gh
             .as_person(
@@ -798,12 +816,40 @@ impl App {
                 Some(json!({ "sub_issue_id": id })),
             )
             .await
-            .map_err(|_| lost())?;
+            .map_err(|_| refuse(StatusCode::BAD_GATEWAY, &lost))?;
         // 422 is GitHub's answer to a link that is there already.
         if status == 201 || status == 200 || status == 422 {
             Ok(())
         } else {
-            Err(lost())
+            Err(self.refused_write(auth, person, status, &lost))
+        }
+    }
+
+    /// Marks a ticket filed as a problem with the `bug` label, as the
+    /// person, so it counts as urgent as every problem does. A label that is
+    /// on it already is fine.
+    async fn mark_problem(
+        &self,
+        auth: &auth::Auth,
+        repo: &str,
+        person: &auth::Person,
+        n: u64,
+    ) -> Result<(), Box<Response<Out>>> {
+        let lost = format!("#{n} was filed, but could not be marked as a problem.");
+        let (status, _) = auth
+            .gh()
+            .as_person(
+                Method::POST,
+                &format!("/repos/{repo}/issues/{n}/labels"),
+                person.token(),
+                Some(json!({ "labels": ["bug"] })),
+            )
+            .await
+            .map_err(|_| refuse(StatusCode::BAD_GATEWAY, &lost))?;
+        if status == 200 {
+            Ok(())
+        } else {
+            Err(self.refused_write(auth, person, status, &lost))
         }
     }
 
@@ -863,7 +909,8 @@ impl App {
                 if r.status == 401 {
                     auth.end_login(&person.login);
                 }
-                if r.status == 409 {
+                // Only the wizard's wait is reworded: it gives a time.
+                if r.status == 409 && r.body["error"] == wizard_api::PRESS_WAITS {
                     r.body = json!({ "error": FILING_UNDER_WAY });
                 }
                 return json_answer(
@@ -880,9 +927,14 @@ impl App {
         let mut links: Vec<(u64, u64)> = filing.epic.map(|e| (e, parent)).into_iter().collect();
         links.extend(subs.iter().map(|s| (parent, *s)));
         for (up, down) in links {
-            if let Err(why) = self.link_sub(auth.gh(), &repo, person, up, down).await {
-                return error(StatusCode::BAD_GATEWAY, &why);
+            if let Err(r) = self.link_sub(auth, &repo, person, up, down).await {
+                return *r;
             }
+        }
+        if filing.problem
+            && let Err(r) = self.mark_problem(auth, &repo, person, parent).await
+        {
+            return *r;
         }
         for n in &numbers {
             if let Err(e) = auth

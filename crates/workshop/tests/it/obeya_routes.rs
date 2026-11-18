@@ -271,7 +271,7 @@ async fn rig_with(read: bool) -> Rig {
     );
     if read {
         app.milestones_read(FACTORY, Ok(milestones()));
-        app.synced(FACTORY, view(), Vec::new()).await.unwrap();
+        app.synced(FACTORY, view(), vec![431]).await.unwrap();
         app.open_read(FACTORY, issues());
     }
     let id = auth
@@ -503,6 +503,8 @@ async fn the_tickets_come_with_their_states_from_the_last_sync() {
     assert_eq!(by[&405]["isEpic"], true);
     assert_eq!(by[&405]["parts"], json!([406, 407]));
     assert_eq!(by[&407]["epic"], json!({"epic": 405, "part": 2}));
+    assert_eq!(by[&431]["place"], 1, "first in the start order");
+    assert_eq!(by[&406]["place"], Value::Null, "running is not in line");
     // Nothing was asked of GitHub for the list.
     assert!(
         r.gh.calls()
@@ -1006,6 +1008,12 @@ async fn a_filing_links_its_sub_tickets_and_joins_its_epics_release() {
             .collect();
     assert_eq!(filed.len(), 3);
     assert!(
+        r.gh.calls()
+            .iter()
+            .all(|(_, p, _, _)| !p.ends_with("/labels")),
+        "an idea gets no label"
+    );
+    assert!(
         filed[0]["body"]
             .as_str()
             .unwrap()
@@ -1043,6 +1051,21 @@ async fn a_filing_with_no_epic_goes_to_the_backlog() {
         r.gh.calls()
             .iter()
             .all(|(_, p, _, _)| !p.ends_with("/sub_issues"))
+    );
+    // A problem carries the bug label, put on as the person, so it is urgent.
+    let labelled: Vec<(String, String, Value)> =
+        r.gh.calls()
+            .into_iter()
+            .filter(|(m, p, _, _)| m == "POST" && p.ends_with("/labels"))
+            .map(|(_, p, auth, b)| (p, auth, b))
+            .collect();
+    assert_eq!(
+        labelled,
+        [(
+            "/repos/acme/acme-web/issues/42/labels".to_owned(),
+            format!("Bearer {TOKEN}"),
+            json!({"labels": ["bug"]})
+        )]
     );
 }
 

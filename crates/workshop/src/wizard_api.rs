@@ -23,6 +23,8 @@ use crate::store::Store;
 
 /// The line a filed issue's body starts with.
 pub const SHAPED: &str = "Shaped with the ticket wizard.";
+/// A filing pressed again while GitHub may still be making the first one.
+pub const PRESS_WAITS: &str = "Wait a few minutes, then press File again.";
 /// How long what GitHub said of a person and a repository is kept, in seconds.
 const KEEP: i64 = 5 * 60;
 const TITLE_MAX: usize = 256;
@@ -560,7 +562,7 @@ pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
                 }
                 // GitHub may not list a new issue yet: a young press waits.
                 Ok(None) if at.is_some_and(|at| env.now - at <= PRESS_LOST) => {
-                    return fail(409, "Wait a few minutes, then press File again.");
+                    return fail(409, PRESS_WAITS);
                 }
                 // Long enough that GitHub would list it: the press was lost,
                 // so it files as new.

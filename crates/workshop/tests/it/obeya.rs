@@ -213,6 +213,16 @@ fn the_millwrights_acts_are_told_in_obeyas_words() {
             "The millwright asks: Per account,\nor per address?",
         ]
     );
+    let mut i = issue(431, &[], vec![comment(&ask(431))]);
+    i["body"] = json!("What it asks.\n\n## Decisions by millwright (2026-11-18)\n\nNone.");
+    let acts = obeya::millwright_acts(&i, 431);
+    assert_eq!(
+        acts[0],
+        json!({"what": "The millwright changed the ticket's text.", "at": null})
+    );
+    assert_eq!(acts.len(), 2);
+    i["body"] = json!("It says Decisions by millwright in a sentence.");
+    assert_eq!(obeya::millwright_acts(&i, 431).len(), 1);
 }
 
 #[test]
@@ -224,19 +234,28 @@ fn tehas_and_industry_labels_are_not_shown() {
 #[test]
 fn a_tickets_row_says_its_state_its_epic_and_what_is_urgent() {
     let view = view();
-    let row = obeya::ticket_row(432, &issue(432, &["bug"], vec![]), &view, &order(), true);
+    let row = obeya::ticket_row(
+        432,
+        &issue(432, &["bug"], vec![]),
+        &view,
+        &order(),
+        &[431, 432],
+        true,
+    );
     assert_eq!(row["state"]["kind"], "not_ready");
     assert_eq!(row["urgent"], true, "{row}");
     assert_eq!(row["pinned"], false);
     assert_eq!(row["labels"], json!(["bug"]));
     assert_eq!(row["queue"], "NeedsApproval");
     assert_eq!(row["release"], Value::Null);
+    assert_eq!(row["place"], 2, "second in the start order");
 
     let row = obeya::ticket_row(
         407,
         &issue(407, &["tehas:ready"], vec![comment(&ask(407))]),
         &view,
         &order(),
+        &[431, 432],
         true,
     );
     assert_eq!(
@@ -249,8 +268,16 @@ fn a_tickets_row_says_its_state_its_epic_and_what_is_urgent() {
     assert_eq!(row["asked"], true);
     assert_eq!(row["urgent"], false);
     assert_eq!(row["labels"], json!([]));
+    assert_eq!(row["place"], Value::Null, "not in the start order");
 
-    let row = obeya::ticket_row(405, &issue(405, &["epic"], vec![]), &view, &order(), true);
+    let row = obeya::ticket_row(
+        405,
+        &issue(405, &["epic"], vec![]),
+        &view,
+        &order(),
+        &[431, 432],
+        true,
+    );
     assert_eq!(row["isEpic"], true);
     assert_eq!(row["parts"], json!([406, 407]));
     assert_eq!(row["release"], "0.11.0");
@@ -390,7 +417,14 @@ fn a_filing_is_checked_before_anything_is_filed() {
 
 #[test]
 fn obeyas_drafts_are_kept_apart_from_the_wizards() {
-    assert_eq!(obeya::draft_id("d1", None), "obeya-d1");
-    assert_eq!(obeya::draft_id("d1", Some(3)), "obeya-d1-3");
+    assert_eq!(obeya::draft_id("d1", None), "obeya-p-d1");
+    assert_eq!(obeya::draft_id("d1", Some(3)), "obeya-s3-d1");
     assert!(obeya::draft_id(&"x".repeat(48), Some(10)).len() <= 64);
+    // A draft whose id looks like another's part files apart from it.
+    assert_ne!(obeya::draft_id("a-1", None), obeya::draft_id("a", Some(1)));
+    assert_ne!(
+        obeya::draft_id("1-a", Some(1)),
+        obeya::draft_id("a", Some(11))
+    );
+    assert_ne!(obeya::draft_id("s1-a", None), obeya::draft_id("a", Some(1)));
 }
