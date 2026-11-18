@@ -510,7 +510,9 @@ async fn may_walk_back(
     Ok((t.may_withdraw(person, s), t.may_change(person, s)))
 }
 
-async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
+/// `POST /wizard/file`, and each issue of an Obeya filing: one issue as the
+/// person, once per draft.
+pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
     let (Some(factory), Some(draft), Some(title), Some(body)) = (
         text(v, "factory"),
         text(v, "draft"),

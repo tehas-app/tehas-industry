@@ -205,6 +205,11 @@ pub struct Releases {
     pub read_from: Option<i64>,
     pub pending: Option<Pending>,
     pub done: Vec<Done>,
+    /// Each issue a person put in a milestone through Obeya, with that
+    /// milestone's number: the refill leaves a next release alone while it
+    /// holds a ticket a person chose for it.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub chosen: std::collections::BTreeMap<u64, u64>,
 }
 
 /// How far before the last read the next one starts, in seconds: room for

@@ -58,6 +58,8 @@ use web_kit::now;
 use wire::status::Snapshot;
 use wire::usage::LiveLine;
 
+mod obeya;
+
 /// The largest request body taken: a message or a move is far smaller.
 pub const BODY_MAX: usize = 64 << 10;
 /// The longest text a sender may post (spec `2026-11-01-chat-messages.md`,
@@ -1329,7 +1331,7 @@ impl App {
     /// "What Obeya asks industry"). As on the wizard's, the key comes first:
     /// without it nothing else of the request is read.
     async fn obeya_route(
-        &self,
+        self: Arc<Self>,
         method: &Method,
         path: &str,
         req: Request<Incoming>,
@@ -1363,6 +1365,12 @@ impl App {
         let Some(person) = auth.frame_person(Seat::Obeya, &session, now()) else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
+        if let Some(rest) = path.strip_prefix("/obeya/f/") {
+            let rest = rest.to_owned();
+            return Arc::clone(&self)
+                .obeya_factory(method, &rest, req, person, session)
+                .await;
+        }
         match (method, path) {
             (&Method::POST, "/obeya/signout") => {
                 auth.frame_end(Seat::Obeya, &session);
@@ -3484,6 +3492,30 @@ impl App {
                 Ok(a) => a,
             }
         };
+        self.press_on(t, setup, n, person, &action, logs, |_| Ok(()))
+            .await?;
+        self.view_for(t, setup, n, a).await
+    }
+
+    /// `action` on ticket `n` as `person`, with every check the ticket page
+    /// makes, written to GitHub with their token: the one path of a press,
+    /// so the millwright and every page see an ordinary person's press,
+    /// whoever sent it. `logs` is the chat row a logbook press posts.
+    /// `check` sees the issue as just read, before anything is decided from
+    /// it. The answer is the address of the comment posted.
+    #[allow(clippy::too_many_arguments)]
+    async fn press_on(
+        &self,
+        t: &Tickets,
+        setup: &TicketSetup,
+        n: u64,
+        person: &auth::Person,
+        action: &queue::ticket::Action,
+        logs: Option<i64>,
+        check: impl FnOnce(&Value) -> Result<(), Box<Response<Out>>>,
+    ) -> Result<String, Box<Response<Out>>> {
+        let f = setup.factory.as_str();
+        let login = person.login.as_str();
         if !setup.managed() && !matches!(action, queue::ticket::Action::Log { .. }) {
             return Err(refuse(StatusCode::CONFLICT, ticket_chat::LABELS_ONLY));
         }
@@ -3492,21 +3524,22 @@ impl App {
             Ok(None) => return Err(Box::new(not_found())),
             Err(e) => return Err(refuse(StatusCode::BAD_GATEWAY, &e)),
         };
+        check(&issue)?;
         let (waits, unnamed, _) = self.waits_of(f, n);
         let now_is = ticket_chat::state(&issue, setup.managed(), &waits, unnamed);
         if let Some(why) =
-            ticket_chat::refused(&now_is, &action, login, setup.markers.contains(login))
+            ticket_chat::refused(&now_is, action, login, setup.markers.contains(login))
         {
             return Err(refuse(StatusCode::CONFLICT, &why));
         }
-        if let queue::ticket::Action::Answer { choice } = &action
+        if let queue::ticket::Action::Answer { choice } = action
             && !ticket_chat::choices(&issue)
                 .iter()
                 .any(|c| c == choice.trim())
         {
             return Err(refuse(StatusCode::CONFLICT, ticket_chat::NOT_A_CHOICE));
         }
-        let step = match queue::ticket::act(&now_is, &action, login) {
+        let step = match queue::ticket::act(&now_is, action, login) {
             Ok(s) => s,
             Err(why) => return Err(refuse(StatusCode::CONFLICT, &why)),
         };
@@ -3523,7 +3556,7 @@ impl App {
             }
         };
         let at = now();
-        let words = ticket_chat::pressed(&action, login);
+        let words = ticket_chat::pressed(action, login);
         let kept = self
             .store
             .chat_add(f, n, login, at, ChatKind::Press, &words)
@@ -3538,7 +3571,7 @@ impl App {
             tab.sync.notify_one();
         }
         let _ = self.changes.send(Change::Ticket(f.to_owned(), n));
-        self.view_for(t, setup, n, a).await
+        Ok(url)
     }
 
     /// "To the top": `n` first in Priority, as a drag there would put it.

@@ -21,6 +21,7 @@ pub mod liveness;
 pub mod markdown;
 pub mod milestones;
 pub mod news;
+pub mod obeya;
 pub mod pacer;
 pub mod pages;
 pub mod presence;

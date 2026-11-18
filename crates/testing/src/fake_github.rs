@@ -737,6 +737,9 @@ fn filing(
     body: &Value,
 ) -> Option<Option<Response<Full<Bytes>>>> {
     let rest = path.strip_prefix("/repos/acme/acme-web")?;
+    if let Some(r) = placing(t, method, rest, auth, body) {
+        return Some(Some(r));
+    }
     let one = t.issue["number"]
         .as_u64()
         .map(|n| format!("/issues/{n}"))
@@ -795,6 +798,57 @@ fn filing(
         _ => reply(201, json!({"id": 1})),
     };
     Some(Some(r))
+}
+
+/// The id GitHub gives issue `n`, which its sub-issue links name.
+pub fn issue_id(n: u64) -> u64 {
+    9000 + n
+}
+
+/// What a person sets on issues other than the tracker's one: an issue's
+/// milestone, a sub-issue link, and a read of an issue they filed, for its
+/// id. The record keeps each call. None: not one of these.
+fn placing(
+    t: &Tracker,
+    method: &Method,
+    rest: &str,
+    auth: &str,
+    body: &Value,
+) -> Option<Response<Full<Bytes>>> {
+    let tail = rest.strip_prefix("/issues/")?;
+    let (n, more) = tail.split_once('/').unwrap_or((tail, ""));
+    let n = n.parse::<u64>().ok()?;
+    if t.issue["number"].as_u64() == Some(n) {
+        return None;
+    }
+    let filed = t.created.iter().find(|i| i["number"].as_u64() == Some(n));
+    let milestone_only = body
+        .as_object()
+        .is_some_and(|o| o.len() == 1 && o.contains_key("milestone"));
+    let known = match (method, more) {
+        (&Method::PATCH, "") => milestone_only,
+        (&Method::POST, "sub_issues") => true,
+        (&Method::GET, "") => filed.is_some(),
+        _ => false,
+    };
+    if !known {
+        return None;
+    }
+    if auth != format!("Bearer {USER_TOKEN}") {
+        return Some(reply(401, json!({"message": "Bad credentials"})));
+    }
+    Some(match (method, more) {
+        (&Method::PATCH, _) => reply(
+            200,
+            json!({"number": n, "milestone": {"number": body["milestone"]}}),
+        ),
+        (&Method::POST, _) => reply(201, json!({"number": n})),
+        _ => {
+            let mut issue = filed.cloned().unwrap_or(Value::Null);
+            issue["id"] = json!(issue_id(n));
+            reply(200, issue)
+        }
+    })
 }
 
 /// Now, as GitHub writes a time: `2026-11-11T09:00:00Z`.
