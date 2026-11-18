@@ -107,12 +107,21 @@ pub struct Unit {
     /// A loose ticket: itself. An epic: its parts, finished ones included;
     /// the epic's own issue is not a ticket here.
     pub tickets: Vec<Ticket>,
+    /// A Priority pin names it, or one of its tickets: the administrator or
+    /// the millwright put it first. It ranks first and takes no room under
+    /// the cap (Obeya's A14), so a pin never pushes other work out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
 }
 
 impl Unit {
     /// Tickets that count toward the cap: every one not finished. A unit
-    /// with no tickets counts as one, so an empty epic still takes room.
+    /// with no tickets counts as one, so an empty epic still takes room. A
+    /// pinned unit counts as none.
     pub fn weight(&self) -> usize {
+        if self.pinned {
+            return 0;
+        }
         if self.tickets.is_empty() {
             return 1;
         }
@@ -519,11 +528,13 @@ pub fn board(order: &Order, view: &View, slots: &Slots, facts: &Facts) -> Board 
                 Some(Unit {
                     pin: pin.clone(),
                     tickets,
+                    pinned: false,
                 })
             }
             Pin::Issue(n) => view.loose.contains_key(&n).then(|| Unit {
                 pin: pin.clone(),
                 tickets: vec![ticket(n, false)],
+                pinned: false,
             }),
         }
     };
@@ -532,19 +543,23 @@ pub fn board(order: &Order, view: &View, slots: &Slots, facts: &Facts) -> Board 
         Pin::Issue(n) => view.releases.get(&n).copied(),
     };
     let mut seq: Vec<Pin> = Vec::new();
-    let pinned = order.priority.iter().map(|p| match *p {
-        Pin::Issue(n) => match view.epic_of(n) {
-            Some(e) => Pin::Epic(e),
-            None => p.clone(),
-        },
-        Pin::Epic(_) => p.clone(),
-    });
+    let pinned: Vec<Pin> = order
+        .priority
+        .iter()
+        .map(|p| match *p {
+            Pin::Issue(n) => match view.epic_of(n) {
+                Some(e) => Pin::Epic(e),
+                None => p.clone(),
+            },
+            Pin::Epic(_) => p.clone(),
+        })
+        .collect();
     let rest = order
         .epics
         .iter()
         .map(|e| Pin::Epic(*e))
         .chain(order.loose.iter().map(|n| Pin::Issue(*n)));
-    for p in pinned.chain(rest) {
+    for p in pinned.iter().cloned().chain(rest) {
         if !seq.contains(&p) {
             seq.push(p);
         }
@@ -552,7 +567,8 @@ pub fn board(order: &Order, view: &View, slots: &Slots, facts: &Facts) -> Board 
     let mut out = Board::default();
     let mut strays = Vec::new();
     for p in &seq {
-        let Some(u) = unit(p) else { continue };
+        let Some(mut u) = unit(p) else { continue };
+        u.pinned = pinned.contains(p);
         match release(p) {
             None => strays.push(u),
             Some(v) => {
