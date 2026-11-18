@@ -2323,6 +2323,19 @@ fn newer_orders_release_tags() {
     assert!(!newer("v1.2", "v0.1.0"));
 }
 
+/// A prerelease has its release's numbers: tehas v1.0.0-beta.1 reads what
+/// v1.0.0 reads.
+#[test]
+fn release_numbers_take_prereleases_as_their_release() {
+    use industry::lifecycle::{is_release_tag, release_numbers};
+    assert_eq!(release_numbers("v0.32.0"), Some((0, 32, 0)));
+    assert_eq!(release_numbers("v1.0.0-beta.1"), Some((1, 0, 0)));
+    assert_eq!(release_numbers("v1.0.0-rc.2"), Some((1, 0, 0)));
+    assert!(is_release_tag("v1.0.0-beta.1") && is_release_tag("v1.0.0-rc.2"));
+    assert_eq!(release_numbers("v1.0"), None);
+    assert_eq!(release_numbers("main"), None);
+}
+
 // --- A factory's keys are read before it is touched (AGENTS.md rule 2) --------
 
 fn with_concierge(d: &mut Dirs) {

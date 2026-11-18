@@ -540,6 +540,13 @@ pub fn is_release_tag(t: &str) -> bool {
     tag_key(t).is_some()
 }
 
+/// The three numbers of a release tag `vX.Y.Z[-pre]`, none for any other
+/// text. A prerelease has its release's numbers: `v1.0.0-beta.1` is
+/// `(1, 0, 0)`, so it reads what that release reads.
+pub fn release_numbers(t: &str) -> Option<(u64, u64, u64)> {
+    tag_key(t).map(|(a, b, c, _)| (a, b, c))
+}
+
 /// Whether `tag` is older than [`factory_api::LOWEST`]. This is industry's
 /// own supported range, not a choice between releases: a tag that does not
 /// parse is taken as in range, as `settings::load` has already checked its

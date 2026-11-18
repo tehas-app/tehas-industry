@@ -126,8 +126,9 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   was. A failed export or copy exits 1 and leaves the cursor
                   too. Without [archive] it exits 78 before it touches the
                   machine. Then, when the factory's tehas api names
-                  analytics, tehas analytics export into the same directory,
-                  copied to <dir>/analytics/pending/<project>-<time>.db (exit
+                  analytics, tehas analytics copy (export before v0.31.0)
+                  into the same directory, copied to
+                  <dir>/analytics/pending/<project>-<time>.db (exit
                   69 from tehas is analytics off, not a failure), and every
                   waiting copy posted oldest first to [warehouse] url's
                   /v1/analytics/<project>, each deleted once the warehouse

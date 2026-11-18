@@ -58,7 +58,7 @@
 //! [size.small]
 //! cpus = 4
 //! memory_gib = 8
-//! concurrency = 1        # the factory's TEHAS_TICKET_CONCURRENCY, set by industry
+//! concurrency = 1        # the factory's TEHAS_MAX_CYCLES, set by industry
 //!
 //! [models]               # optional; needs [gateway]. The model of each pi-rukas
 //! default = "qwen3.8-flash-next" # role, for every factory on industry's models:
@@ -3325,16 +3325,16 @@ pub fn secrets_in_env(text: &str) -> Vec<String> {
 }
 
 /// Why an `instance.env` cannot run at a size with `concurrency` cycles, if
-/// it cannot. The size sets `TEHAS_TICKET_CONCURRENCY`, and tehas refuses it
-/// above 1 together with `TEHAS_CONCURRENCY` above 1.
+/// it cannot. The size sets `TEHAS_TICKET_CONCURRENCY`, or `TEHAS_MAX_CYCLES`
+/// from tehas v0.31.0, and tehas refuses it above 1 together with
+/// `TEHAS_CONCURRENCY` above 1.
 pub fn concurrency_in_env(text: &str, concurrency: u32) -> Vec<String> {
     assignments(text)
         .into_iter()
         .filter_map(|(name, value)| match name.as_str() {
-            "TEHAS_TICKET_CONCURRENCY" => Some(
-                "TEHAS_TICKET_CONCURRENCY is set by the factory's size in industry.toml; take it out"
-                    .to_owned(),
-            ),
+            n @ ("TEHAS_TICKET_CONCURRENCY" | "TEHAS_MAX_CYCLES") => Some(format!(
+                "{n} is set by the factory's size in industry.toml; take it out"
+            )),
             "TEHAS_CONCURRENCY" if concurrency > 1 && value.trim_matches(['"', '\'']) != "1" => {
                 Some(format!(
                     "TEHAS_CONCURRENCY is {value} and the size runs {concurrency} cycles; tehas takes only one of them above 1"
