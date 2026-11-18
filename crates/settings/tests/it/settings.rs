@@ -4614,6 +4614,97 @@ fn obeya_and_the_wizard_need_their_own_origins() {
     repo.write("industry.toml", &format!("{text}{WIZARD}"));
     let s = repo.load().unwrap();
     assert!(s.obeya.is_some() && s.wizard.is_some());
+    // The wizard's host on another port is still the wizard's host.
+    repo.write(
+        "industry.toml",
+        &format!(
+            "{text}{}",
+            WIZARD.replace("http://wizard.tehas", "http://obeya.tehas:8080")
+        ),
+    );
+    refused(
+        &repo,
+        "industry.toml: obeya url \"http://obeya.tehas\" is on the host of \"http://obeya.tehas:8080\"",
+    );
+}
+
+/// `obeya_repo` with `[obeya]` written as `obeya`.
+fn obeya_repo_with(obeya: &str) -> Repo {
+    let repo = obeya_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    let at = text.rfind(OBEYA).unwrap();
+    repo.write("industry.toml", &format!("{}{obeya}", &text[..at]));
+    repo
+}
+
+#[test]
+fn obeya_needs_a_host_of_its_own() {
+    let with_landing = |obeya: &str| {
+        let repo = obeya_repo_with(obeya);
+        rewrite_industry(
+            &repo,
+            "pass_minutes = 10\n",
+            "pass_minutes = 10\nurl = \"http://industry.tehas\"\nhost_label = \"-host\"\n",
+        );
+        repo
+    };
+    for (url, taken) in [
+        ("http://industry.tehas", "http://industry.tehas"),
+        ("http://industry.tehas:8080", "http://industry.tehas"),
+        ("http://acme-web.tehas", "http://acme-web.tehas"),
+        ("https://acme-web.tehas", "http://acme-web.tehas"),
+    ] {
+        let repo = with_landing(&OBEYA.replace("http://obeya.tehas", url));
+        refused(
+            &repo,
+            &format!(
+                "industry.toml: obeya url {url:?} is on the host of {taken:?}; Obeya needs a host of its own"
+            ),
+        );
+    }
+    assert!(with_landing(OBEYA).load().unwrap().obeya.is_some());
+}
+
+#[test]
+fn obeya_needs_a_gateway_and_a_pool_with_servers() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}{WORKSHOP}{OBEYA}"));
+    refused(&repo, "industry.toml: [obeya] needs a [gateway]");
+
+    let repo = obeya_repo_with(&OBEYA.replace("pool = \"main\"", "pool = \"nowhere\""));
+    refused(
+        &repo,
+        "industry.toml: obeya pool \"nowhere\" is not a pool with model servers",
+    );
+}
+
+#[test]
+fn a_malformed_obeya_value_stops_loading() {
+    for (add, says) in [
+        ("attachments = \"yes\"\n", "expected a boolean"),
+        ("memory = \"Local\"\n", "unknown variant `Local`"),
+        ("memory = 1\n", "memory"),
+        (
+            "\n[obeya.limits]\nmessages_per_10_minutes = -1\n",
+            "messages_per_10_minutes",
+        ),
+        (
+            "\n[obeya.limits]\nmessages_per_hour = 5\n",
+            "unknown field `messages_per_hour`",
+        ),
+    ] {
+        refused(&obeya_repo_with(&format!("{OBEYA}{add}")), says);
+    }
+    for gone in ["listen", "url", "model", "pool"] {
+        let obeya: String = OBEYA
+            .lines()
+            .filter(|l| !l.starts_with(&format!("{gone} =")))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        refused(&obeya_repo_with(&obeya), &format!("missing field `{gone}`"));
+    }
 }
 
 #[test]

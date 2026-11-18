@@ -73,10 +73,10 @@ struct Rig {
     cookie: String,
 }
 
-/// The workshop with the sign-in, the wizard's access and Obeya's, Obeya on
+/// The workshop with the sign-in, the wizard's access and Obeya's as asked, on
 /// for `FACTORY` alone, `markers` the accounts tehas takes work from there,
 /// and janit's landing cookie.
-async fn rig_with(obeya: bool, markers: &[&str]) -> Rig {
+async fn rig_with(wizard: bool, obeya: bool, markers: &[&str]) -> Rig {
     let dir = TestDir::new("obeya-api");
     let gh = fake_github::start(fake_github::Script::default());
     gh.tracker(|g| {
@@ -104,9 +104,12 @@ async fn rig_with(obeya: bool, markers: &[&str]) -> Rig {
         ghc,
     ));
     app.sign_in_with(Arc::clone(&auth));
-    app.wizard_with(
-        WizardAccess::new(WIZARD.into(), WIZARD_KEY.into()).with_factories([FACTORY.to_string()]),
-    );
+    if wizard {
+        app.wizard_with(
+            WizardAccess::new(WIZARD.into(), WIZARD_KEY.into())
+                .with_factories([FACTORY.to_string()]),
+        );
+    }
     if obeya {
         app.obeya_with(
             ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_string()]),
@@ -145,7 +148,7 @@ async fn rig_with(obeya: bool, markers: &[&str]) -> Rig {
 }
 
 async fn rig() -> Rig {
-    rig_with(true, &["janit"]).await
+    rig_with(true, true, &["janit"]).await
 }
 
 impl Rig {
@@ -484,7 +487,7 @@ async fn who_says_what_the_person_may_do_on_a_factory() {
 
 #[tokio::test]
 async fn who_says_when_tehas_takes_no_work_from_the_person() {
-    let r = rig_with(true, &["teammate"]).await;
+    let r = rig_with(true, true, &["teammate"]).await;
     let session = r.session().await;
     let (status, v) = r
         .obeya("GET", &format!("/obeya/who?factory={FACTORY}"), &session)
@@ -550,7 +553,7 @@ async fn obeyas_routes_are_only_on_the_landing_site() {
 
 #[tokio::test]
 async fn without_obeya_there_is_no_obeya_sign_in_and_no_obeya_route() {
-    let r = rig_with(false, &["janit"]).await;
+    let r = rig_with(true, false, &["janit"]).await;
     let (status, body) = r
         .send(
             "GET",
@@ -572,4 +575,35 @@ async fn without_obeya_there_is_no_obeya_sign_in_and_no_obeya_route() {
             .await;
         assert_eq!(status, 401, "{method} {path}");
     }
+}
+
+#[tokio::test]
+async fn obeya_signs_in_without_the_wizard() {
+    let r = rig_with(false, true, &["janit"]).await;
+    let (status, body) = r
+        .send(
+            "GET",
+            &frame_path(WIZARD, &challenge(VERIFIER)),
+            &[("cookie", &r.cookie)],
+            None,
+        )
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert!(!body.contains("postMessage"));
+    let session = r.session().await;
+    let (status, v) = r.obeya("GET", "/obeya/who", &session).await;
+    assert_eq!((status, v), (200, json!({"login": "janit"})));
+    // The wizard's routes stay shut, to Obeya's key and session too.
+    let (status, _) = r
+        .send(
+            "GET",
+            "/wizard/who",
+            &[
+                ("x-industry-wizard", OBEYA_KEY),
+                ("x-industry-session", &session),
+            ],
+            None,
+        )
+        .await;
+    assert_eq!(status, 401);
 }

@@ -4034,6 +4034,29 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             o.url
         ));
     }
+    // Cookies go by host, whatever the port: on the landing site's host, a
+    // dashboard's or the wizard's, Obeya's would mix with theirs, and Obeya
+    // refuses a dashboard on its own host.
+    if let Some(o) = &obeya {
+        let landing = workshop.as_ref().and_then(|w| w.url.as_deref());
+        let host = origin_host(&o.url);
+        let taken = landing
+            .map(str::to_owned)
+            .into_iter()
+            .chain(
+                factories
+                    .keys()
+                    .filter_map(|f| landing.and_then(|l| dashboard_origin(l, f))),
+            )
+            .chain(wizard.as_ref().map(|w| w.url.clone()))
+            .find(|other| origin_host(other) == host);
+        if let Some(other) = taken {
+            problems.push(format!(
+                "industry.toml: obeya url {:?} is on the host of {other:?}; Obeya needs a host of its own",
+                o.url
+            ));
+        }
+    }
     let mcp = file.mcp.and_then(|m| mcp(m, &factories, &mut problems));
     let archive = file.archive.and_then(|a| archive(a, &mut problems));
     let disk_file = file.disk.unwrap_or_default();
