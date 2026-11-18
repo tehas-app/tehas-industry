@@ -1,0 +1,10 @@
+{
+  "status": 200,
+  "body": {
+    "factory": "acme-web",
+    "managed": true,
+    "generatedAt": null,
+    "age": null,
+    "tickets": []
+  }
+}

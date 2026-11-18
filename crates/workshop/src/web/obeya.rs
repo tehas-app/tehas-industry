@@ -362,6 +362,7 @@ impl App {
             .ok_or_else(|| refuse(StatusCode::UNAUTHORIZED, "sign in first"))?;
         let mut done: Vec<(u64, Version, u64)> = Vec::new();
         let mut failed = None;
+        let mut signed_out = false;
         for w in writes {
             let Some(m) = p.r.milestone(w.to) else {
                 failed = Some(format!("The release of #{} is not open.", w.issue));
@@ -373,6 +374,10 @@ impl App {
                 .await
             {
                 eprintln!("industry-workshop: {f}: #{}: {e}", w.issue);
+                if rules::sign_in_refused(&e) {
+                    auth.end_login(&person.login);
+                    signed_out = true;
+                }
                 failed = Some(format!("#{} could not be moved: {e}", w.issue));
                 break;
             }
@@ -399,6 +404,9 @@ impl App {
                 // What was written stays written: every page reads it again.
                 if !done.is_empty() {
                     let _ = self.changes.send(Change::Queue(f.to_owned()));
+                }
+                if signed_out {
+                    return Err(refuse(StatusCode::UNAUTHORIZED, "sign in first"));
                 }
                 Err(refuse(StatusCode::BAD_GATEWAY, &why))
             }
@@ -943,6 +951,10 @@ impl App {
                 .await
             {
                 eprintln!("industry-workshop: {f}: #{n}: {e}");
+                if rules::sign_in_refused(&e) {
+                    auth.end_login(&person.login);
+                    return error(StatusCode::UNAUTHORIZED, "sign in first");
+                }
                 return error(
                     StatusCode::BAD_GATEWAY,
                     &format!("#{n} was filed, but could not be put in {title}."),

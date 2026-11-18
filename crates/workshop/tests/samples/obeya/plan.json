@@ -1,0 +1,69 @@
+{
+  "status": 200,
+  "body": {
+    "plan": {
+      "board": {
+        "current": [
+          {
+            "pin": {
+              "issue": 432
+            },
+            "tickets": [
+              {
+                "issue": 432,
+                "stage": "open",
+                "urgent": true
+              }
+            ]
+          },
+          {
+            "pin": {
+              "issue": 431
+            },
+            "tickets": [
+              {
+                "issue": 431,
+                "stage": "open",
+                "urgent": false
+              }
+            ]
+          }
+        ],
+        "next": [
+          {
+            "pin": {
+              "epic": 405
+            },
+            "tickets": [
+              {
+                "issue": 406,
+                "stage": "underway",
+                "urgent": false
+              },
+              {
+                "issue": 407,
+                "stage": "open",
+                "urgent": false
+              }
+            ]
+          }
+        ],
+        "backlog": []
+      },
+      "moves": [
+        {
+          "pin": {
+            "issue": 432
+          },
+          "from": "backlog",
+          "to": "current",
+          "tickets": 1,
+          "urgent": true
+        }
+      ],
+      "basis": "dbf49ab37fbe8017"
+    },
+    "moved": 1,
+    "urgent": 1
+  }
+}

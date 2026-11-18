@@ -1,0 +1,143 @@
+{
+  "status": 200,
+  "body": {
+    "factory": "acme-web",
+    "issue": 406,
+    "title": "Issue 406",
+    "url": "https://github.com/acme/acme-web/issues/406",
+    "you": "janit",
+    "managed": true,
+    "state": {
+      "says": "Being worked on",
+      "tone": "run",
+      "kind": "running"
+    },
+    "lock": "A cycle runs on it. Nothing can be added to the logbook until it stops.",
+    "waits": null,
+    "question": null,
+    "actions": [
+      {
+        "kind": "start",
+        "text": "Start",
+        "enabled": false,
+        "why": "A cycle runs on it. Nothing can be added to the logbook until it stops."
+      },
+      {
+        "kind": "hold",
+        "text": "Hold",
+        "enabled": false,
+        "why": "A cycle runs on it. Nothing can be added to the logbook until it stops."
+      },
+      {
+        "kind": "top",
+        "text": "To the top",
+        "enabled": false,
+        "why": "A cycle runs on it. Nothing can be added to the logbook until it stops."
+      },
+      {
+        "kind": "retry",
+        "text": "Retry",
+        "enabled": false,
+        "why": "A cycle runs on it. Nothing can be added to the logbook until it stops."
+      },
+      {
+        "kind": "plan",
+        "text": "Plan",
+        "enabled": false,
+        "why": "A cycle runs on it. Nothing can be added to the logbook until it stops."
+      }
+    ],
+    "chat": [],
+    "assistant": {
+      "on": false,
+      "thinking": false
+    },
+    "logbook": [
+      {
+        "id": "opened",
+        "at": 1793781600,
+        "who": "janit",
+        "kind": "opened",
+        "text": "Shaped with the ticket wizard.\n\nWhat issue 406 asks for.",
+        "url": "https://github.com/acme/acme-web/issues/406",
+        "more": 0,
+        "html": "<p>Shaped with the ticket wizard.</p><p>What issue 406 asks for.</p>"
+      }
+    ],
+    "progress": {
+      "stages": [
+        {
+          "key": "proto",
+          "name": "Prototype",
+          "mark": "skip",
+          "fact": {
+            "text": "none"
+          }
+        },
+        {
+          "key": "line",
+          "name": "In line",
+          "mark": "done",
+          "fact": {
+            "text": ""
+          }
+        },
+        {
+          "key": "plan",
+          "name": "Planning",
+          "mark": "done",
+          "fact": {
+            "text": ""
+          }
+        },
+        {
+          "key": "prod",
+          "name": "Production",
+          "mark": "now",
+          "fact": {
+            "text": ""
+          }
+        },
+        {
+          "key": "review",
+          "name": "Review",
+          "mark": "todo",
+          "fact": {
+            "text": ""
+          }
+        },
+        {
+          "key": "ship",
+          "name": "Shipped",
+          "mark": "todo",
+          "fact": {
+            "text": ""
+          }
+        }
+      ],
+      "detail": {
+        "at": 3,
+        "tone": "prod",
+        "ask": false,
+        "rows": [
+          [
+            {
+              "kind": "what",
+              "text": "At work"
+            }
+          ]
+        ],
+        "ticks": null
+      }
+    },
+    "walk": {
+      "may_withdraw": false,
+      "may_change": false
+    },
+    "text": "What issue 406 asks for.",
+    "millwright": {
+      "ask": null,
+      "acts": []
+    }
+  }
+}

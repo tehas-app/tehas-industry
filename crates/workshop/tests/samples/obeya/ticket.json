@@ -1,0 +1,164 @@
+{
+  "status": 200,
+  "body": {
+    "factory": "acme-web",
+    "issue": 431,
+    "title": "Issue 431",
+    "url": "https://github.com/acme/acme-web/issues/431",
+    "you": "janit",
+    "managed": true,
+    "state": {
+      "says": "Assigned to be worked on",
+      "tone": "go",
+      "kind": "queued"
+    },
+    "lock": null,
+    "waits": null,
+    "question": null,
+    "actions": [
+      {
+        "kind": "start",
+        "text": "Start",
+        "enabled": false,
+        "why": "It is assigned already."
+      },
+      {
+        "kind": "hold",
+        "text": "Hold",
+        "enabled": true,
+        "why": null
+      },
+      {
+        "kind": "top",
+        "text": "To the top",
+        "enabled": true,
+        "why": null
+      },
+      {
+        "kind": "retry",
+        "text": "Retry",
+        "enabled": false,
+        "why": "Only a stopped ticket can be tried again."
+      },
+      {
+        "kind": "plan",
+        "text": "Plan",
+        "enabled": true,
+        "why": null
+      }
+    ],
+    "chat": [],
+    "assistant": {
+      "on": false,
+      "thinking": false
+    },
+    "logbook": [
+      {
+        "id": "opened",
+        "at": 1793781600,
+        "who": "janit",
+        "kind": "opened",
+        "text": "Shaped with the ticket wizard.\n\nWhat issue 431 asks for.",
+        "url": "https://github.com/acme/acme-web/issues/431",
+        "more": 0,
+        "html": "<p>Shaped with the ticket wizard.</p><p>What issue 431 asks for.</p>"
+      },
+      {
+        "id": "1",
+        "at": 1793782800,
+        "who": "acme-bot",
+        "kind": "",
+        "text": "_Millwright, read by the model `m`._\n\n**Decision:** ask a person before going on.\n\nTwo readings fit.\n\n**The question**\n\n> Per account or per address?\n\n**The answers I see**\n\n- Per account\n- Per address\n\nReply in a comment.",
+        "url": "https://github.com/acme/acme-web/issues/1#issuecomment-1",
+        "more": 0,
+        "html": "<p><em>Millwright, read by the model <code>m</code>.</em></p><p><strong>Decision:</strong> ask a person before going on.</p><p>Two readings fit.</p><p><strong>The question</strong></p><blockquote><p>Per account or per address?</p></blockquote><p><strong>The answers I see</strong></p><ul><li>Per account</li><li>Per address</li></ul><p>Reply in a comment.</p>"
+      }
+    ],
+    "progress": {
+      "stages": [
+        {
+          "key": "proto",
+          "name": "Prototype",
+          "mark": "skip",
+          "fact": {
+            "text": "none"
+          }
+        },
+        {
+          "key": "line",
+          "name": "In line",
+          "mark": "now",
+          "fact": {
+            "text": "1st"
+          }
+        },
+        {
+          "key": "plan",
+          "name": "Planning",
+          "mark": "todo",
+          "fact": {
+            "text": ""
+          }
+        },
+        {
+          "key": "prod",
+          "name": "Production",
+          "mark": "todo",
+          "fact": {
+            "text": ""
+          }
+        },
+        {
+          "key": "review",
+          "name": "Review",
+          "mark": "todo",
+          "fact": {
+            "text": ""
+          }
+        },
+        {
+          "key": "ship",
+          "name": "Shipped",
+          "mark": "todo",
+          "fact": {
+            "text": ""
+          }
+        }
+      ],
+      "detail": {
+        "at": 1,
+        "tone": "line",
+        "ask": false,
+        "rows": [
+          [
+            {
+              "kind": "what",
+              "text": "1st in line"
+            }
+          ]
+        ],
+        "ticks": null
+      }
+    },
+    "walk": {
+      "may_withdraw": true,
+      "may_change": true
+    },
+    "text": "What issue 431 asks for.",
+    "millwright": {
+      "ask": {
+        "question": "Per account or per address?",
+        "options": [
+          "Per account",
+          "Per address"
+        ]
+      },
+      "acts": [
+        {
+          "what": "The millwright asks: Per account or per address?",
+          "at": 1793782800
+        }
+      ]
+    }
+  }
+}

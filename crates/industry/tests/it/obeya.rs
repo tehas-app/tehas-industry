@@ -1063,3 +1063,85 @@ fn the_units_sandbox_is_the_wizards_line_for_line() {
         assert_eq!(o, w, "{name}");
     }
 }
+
+/// Where the samples of what industry hands Obeya are kept, beside the
+/// workshop's samples of its routes (`crates/workshop/tests/it/samples.rs`).
+const SAMPLES: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../workshop/tests/samples/obeya"
+);
+
+/// `text` is sample `name`, or is written as it with
+/// `UPDATE_OBEYA_SAMPLES=1`.
+fn sample(name: &str, text: &str) {
+    let path = Path::new(SAMPLES).join(name);
+    if std::env::var("UPDATE_OBEYA_SAMPLES").is_ok_and(|v| v == "1") {
+        std::fs::create_dir_all(SAMPLES).unwrap();
+        std::fs::write(&path, text).unwrap();
+        return;
+    }
+    let kept = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+        panic!(
+            "{}: {e}. Run the test with UPDATE_OBEYA_SAMPLES=1 to write it.",
+            path.display()
+        )
+    });
+    assert!(
+        kept == text,
+        "{} drifted. If the change is meant, run the test with UPDATE_OBEYA_SAMPLES=1 and \
+         copy the samples into tehas-obeya.\n--- kept\n{kept}\n--- now\n{text}",
+        path.display()
+    );
+}
+
+/// What Obeya reads from industry's install, as samples tehas-obeya checks
+/// its own reading against: `config.json` (its version made steady, since
+/// it is this build's), and where the secrets, the key and the program
+/// are, with the release's files.
+#[test]
+fn the_samples_are_what_obeya_create_writes() {
+    let w = world();
+    let text = obeya::config_json(&w.settings()).unwrap_or_else(|e| panic!("{e:?}"));
+    let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    v["industry_version"] = json!("0.0.0");
+    sample(
+        "config.json",
+        &format!("{}\n", serde_json::to_string_pretty(&v).unwrap()),
+    );
+    let units = industry::host::units::obeya_units();
+    let unit = &units
+        .iter()
+        .find(|(name, _)| name == "tehas-obeya.service")
+        .expect("the unit")
+        .1;
+    let line = |head: &str| {
+        unit.lines()
+            .find_map(|l| l.strip_prefix(head))
+            .unwrap_or_else(|| panic!("no {head} in the unit"))
+            .to_owned()
+    };
+    let files = ["x86_64", "aarch64"].map(|a| release::obeya_files("v1.2.3", a));
+    let install = json!({
+        "exec_start": line("ExecStart="),
+        "environment_file": line("EnvironmentFile="),
+        "config": CONFIG,
+        "secrets": SECRETS,
+        "key_file": KEY_FILE,
+        "key_variable": settings::OBEYA_KEY,
+        "gateway_key_file": format!(
+            "{SECRETS}/{}",
+            settings::gateway_key_env(settings::MILLWRIGHT)
+        ),
+        "program": release::OBEYA_PROGRAM,
+        "release": {
+            "files": files,
+            // As `release::verify_obeya` wants it: product, tag, file.
+            "trusted_comment": format!("{} v1.2.3 {}", release::OBEYA_PROGRAM, files[0][0]),
+            "program_in_tarball": release::OBEYA_PROGRAM,
+        },
+    });
+    sample(
+        "install.json",
+        &format!("{}\n", serde_json::to_string_pretty(&install).unwrap()),
+    );
+}

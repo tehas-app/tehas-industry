@@ -1,0 +1,25 @@
+{
+  "obeya": {
+    "listen": "0.0.0.0:8493",
+    "url": "http://obeya.tehas",
+    "model": "qwen3.8-flash-next",
+    "pool": "main",
+    "limits": {
+      "messages_per_10_minutes": 30,
+      "tokens_per_person_per_day": 2000000
+    },
+    "attachments": false,
+    "memory": "local"
+  },
+  "gateway_url": "http://192.0.2.1:8480",
+  "workshop": {
+    "url": "http://192.0.2.1",
+    "landing": "http://industry.tehas"
+  },
+  "industry_version": "0.0.0",
+  "factories": {
+    "acme-web": {
+      "dashboard": "http://acme-web.tehas"
+    }
+  }
+}

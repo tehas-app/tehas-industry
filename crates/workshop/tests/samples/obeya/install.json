@@ -1,0 +1,26 @@
+{
+  "exec_start": "/usr/local/bin/tehas-obeya serve --config /etc/tehas-obeya/config.json --secrets /etc/tehas-obeya/secrets --state /var/lib/tehas-obeya",
+  "environment_file": "/etc/tehas-obeya/key.env",
+  "config": "/etc/tehas-obeya/config.json",
+  "secrets": "/etc/tehas-obeya/secrets",
+  "key_file": "/etc/tehas-obeya/key.env",
+  "key_variable": "INDUSTRY_OBEYA_KEY",
+  "gateway_key_file": "/etc/tehas-obeya/secrets/INDUSTRY_GATEWAY_KEY_MILLWRIGHT",
+  "program": "tehas-obeya",
+  "release": {
+    "files": [
+      [
+        "tehas-obeya-v1.2.3-linux-x86_64.tar.gz",
+        "tehas-obeya-v1.2.3-linux-x86_64.tar.gz.sha256",
+        "tehas-obeya-v1.2.3-linux-x86_64.tar.gz.minisig"
+      ],
+      [
+        "tehas-obeya-v1.2.3-linux-aarch64.tar.gz",
+        "tehas-obeya-v1.2.3-linux-aarch64.tar.gz.sha256",
+        "tehas-obeya-v1.2.3-linux-aarch64.tar.gz.minisig"
+      ]
+    ],
+    "trusted_comment": "tehas-obeya v1.2.3 tehas-obeya-v1.2.3-linux-x86_64.tar.gz",
+    "program_in_tarball": "tehas-obeya"
+  }
+}

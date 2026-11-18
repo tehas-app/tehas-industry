@@ -30,6 +30,8 @@ use workshop::store::Store;
 use workshop::ticket_chat::{Fut, Issues, Setup};
 use workshop::web::{App, Sink};
 
+use crate::samples;
+
 const FACTORY: &str = "acme-web";
 const REPO: &str = "acme/acme-web";
 /// A factory the workshop knows, which Obeya is not on for.
@@ -58,6 +60,8 @@ impl Sink for Heard {
 struct Tracker {
     issues: Mutex<BTreeMap<u64, Value>>,
     writes: Mutex<Vec<(u64, Step, String)>>,
+    /// Set: every write fails with it, as GitHub's refusal is worded.
+    refuse: Mutex<Option<String>>,
 }
 
 impl Tracker {
@@ -79,6 +83,9 @@ impl Issues for Tracker {
         token: &'a str,
     ) -> Fut<'a, String> {
         Box::pin(async move {
+            if let Some(e) = self.refuse.lock().unwrap().clone() {
+                return Err(e);
+            }
             let mut w = self.writes.lock().unwrap();
             w.push((n, step.clone(), token.to_owned()));
             Ok(format!(
@@ -1236,4 +1243,283 @@ async fn a_filing_pressed_again_while_the_first_may_be_on_its_way_says_so_plainl
         body["error"],
         "The last press may still be filing this ticket. Look for it before pressing File again."
     );
+}
+
+#[tokio::test]
+async fn a_token_the_tracker_refuses_ends_the_session() {
+    let r = rig().await;
+    let session = r.session().await;
+    *r.tracker.refuse.lock().unwrap() =
+        Some("GitHub answered 401 to the comment on #432".to_owned());
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/comment",
+            Some(json!({"text": "It fails on save."})),
+        )
+        .await;
+    assert_eq!(status, 401, "{body}");
+    assert_eq!(body["error"], "sign in first");
+    let (status, _) = r.obeya(&session, "GET", "tickets", None).await;
+    assert_eq!(status, 401, "the frame session ended with the token");
+    // Signed in again: any other failure of the tracker is not a sign-in.
+    let id = r
+        .auth
+        .session_for(Person::new("janit".into(), TOKEN.into()), now())
+        .unwrap();
+    let session = r.session_of(&format!("industry_session={id}")).await;
+    *r.tracker.refuse.lock().unwrap() =
+        Some("GitHub answered 502 to the comment on #432".to_owned());
+    let (status, _) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/comment",
+            Some(json!({"text": "It fails on save."})),
+        )
+        .await;
+    assert_eq!(status, 502);
+    let (status, _) = r.obeya(&session, "GET", "tickets", None).await;
+    assert_eq!(status, 200);
+}
+
+/// An answer as a sample keeps it: its status and its JSON.
+fn answer(status: u16, body: Value) -> Value {
+    json!({ "status": status, "body": body })
+}
+
+/// One server-sent event as the stream wrote it, its data steadied.
+fn sse_block(event: &str, data: &Value) -> String {
+    format!(
+        "event: {event}\ndata: {}\n\n",
+        serde_json::to_string(&samples::steady(data.clone())).unwrap()
+    )
+}
+
+/// Every answer of Obeya's routes, as `tests/samples/obeya/` keeps it
+/// (see `samples`). tehas-obeya parses each one through its own client.
+#[tokio::test]
+async fn the_samples_are_what_the_routes_answer() {
+    let r = rig().await;
+    let key = ("x-industry-obeya", OBEYA_KEY);
+
+    // The gate.
+    let (status, body) = r
+        .send("GET", &format!("/obeya/f/{FACTORY}/tickets"), &[], None)
+        .await;
+    samples::check("error.key.json", answer(status, body));
+    let (status, body) = r
+        .send("GET", &format!("/obeya/f/{FACTORY}/tickets"), &[key], None)
+        .await;
+    samples::check("error.session.json", answer(status, body));
+
+    // Sign-in: the frame's code traded for a session.
+    let path = format!(
+        "/auth/frame?origin={}&challenge={}",
+        form(OBEYA),
+        challenge(VERIFIER)
+    );
+    let (_, page) = r.send("GET", &path, &[("cookie", &r.cookie)], None).await;
+    let page = page.as_str().unwrap().to_owned();
+    let at = page.find("{code:\"").unwrap() + "{code:\"".len();
+    let code = page[at..at + 64].to_owned();
+    let (status, body) = r
+        .send(
+            "POST",
+            "/obeya/take",
+            &[key],
+            Some(json!({"code": code, "verifier": VERIFIER})),
+        )
+        .await;
+    let session = body["session"].as_str().unwrap().to_owned();
+    samples::check("take.json", answer(status, body));
+    let (status, body) = r
+        .send(
+            "POST",
+            "/obeya/take",
+            &[key],
+            Some(json!({"code": code, "verifier": VERIFIER})),
+        )
+        .await;
+    samples::check("take.refused.json", answer(status, body));
+    let person = [key, ("x-industry-session", session.as_str())];
+    let (status, body) = r.send("GET", "/obeya/who", &person, None).await;
+    samples::check("who.json", answer(status, body));
+    let (status, body) = r
+        .send(
+            "GET",
+            &format!("/obeya/who?factory={FACTORY}"),
+            &person,
+            None,
+        )
+        .await;
+    samples::check("who.factory.json", answer(status, body));
+    let (status, body) = r
+        .send("GET", &format!("/obeya/who?factory={OFF}"), &person, None)
+        .await;
+    samples::check("who.not-on.json", answer(status, body));
+    let (status, body) = r.send("GET", "/obeya/serves", &[key], None).await;
+    samples::check("serves.json", answer(status, body));
+    let (status, body) = r
+        .send("GET", &format!("/obeya/f/{OFF}/tickets"), &person, None)
+        .await;
+    samples::check("error.not-on.json", answer(status, body));
+
+    // The live stream, open while the presses below are made.
+    let resp = r
+        .request("GET", &format!("/obeya/f/{FACTORY}/events"), &person, None)
+        .await;
+    let mut stream = resp.into_body();
+    let mut buf = String::new();
+    let mut sse = sse_block("queue", &next_event(&mut stream, &mut buf, "queue").await);
+
+    // Reads.
+    for (name, rest) in [
+        ("tickets.json", "tickets"),
+        ("queue.json", "queue"),
+        ("releases.json", "releases"),
+        ("ticket.json", "ticket/431"),
+        ("ticket.running.json", "ticket/406"),
+        ("ticket.missing.json", "ticket/999"),
+    ] {
+        let (status, body) = r.obeya(&session, "GET", rest, None).await;
+        samples::check(name, answer(status, body));
+    }
+    let (status, plan) = r
+        .obeya(&session, "POST", "releases/plan", Some(json!({})))
+        .await;
+    samples::check("plan.json", answer(status, plan.clone()));
+
+    // Presses.
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/apply",
+            Some(json!({"basis": "0000"})),
+        )
+        .await;
+    samples::check("apply.stale.json", answer(status, body));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/apply",
+            Some(json!({"basis": plan["plan"]["basis"]})),
+        )
+        .await;
+    samples::check("apply.json", answer(status, body));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/move",
+            Some(json!({"pin": {"issue": 431}, "to": "next", "at": 0})),
+        )
+        .await;
+    samples::check("move.json", answer(status, body));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/move",
+            Some(json!({"pin": {"epic": 405}, "to": "current", "at": null})),
+        )
+        .await;
+    samples::check("move.frozen.json", answer(status, body));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/act",
+            Some(json!({"kind": "start"})),
+        )
+        .await;
+    samples::check("act.json", answer(status, body));
+    let ticket = next_event(&mut stream, &mut buf, "ticket").await;
+    sse.push_str(&sse_block("ticket", &ticket));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/406/act",
+            Some(json!({"kind": "hold", "reason": "Wait for the copy."})),
+        )
+        .await;
+    samples::check("act.refused.json", answer(status, body));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(json!({"text": "Per account."})),
+        )
+        .await;
+    samples::check("comment.ask.json", answer(status, body));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/comment",
+            Some(json!({"text": "It fails on save.", "answers_ask": false})),
+        )
+        .await;
+    samples::check("comment.json", answer(status, body));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "file",
+            Some(json!({
+                "draft": "d1", "kind": "idea", "title": "Export", "body": "Export the list.",
+                "epic": 405,
+                "subs": [{"title": "CSV", "body": "As CSV."}, {"title": "PDF", "body": "As PDF."}],
+            })),
+        )
+        .await;
+    samples::check("file.json", answer(status, body));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "file",
+            Some(
+                json!({"draft": "p1", "kind": "problem", "title": "Save fails",
+                        "body": "It fails.", "epic": null, "subs": []}),
+            ),
+        )
+        .await;
+    samples::check("file.problem.json", answer(status, body));
+
+    // A queue move wakes every hint of the factory.
+    let (status, _) = r
+        .obeya(
+            &session,
+            "POST",
+            "queue",
+            Some(json!({"kind": "loose", "issue": 432, "at": 0})),
+        )
+        .await;
+    assert_eq!(status, 200);
+    for name in ["queue", "tickets", "releases"] {
+        let data = next_event(&mut stream, &mut buf, name).await;
+        sse.push_str(&sse_block(name, &data));
+    }
+    let (status, body) = r
+        .send("POST", "/obeya/signout", &person, Some(json!({})))
+        .await;
+    samples::check("signout.json", answer(status, body));
+    r.app.paused(FACTORY, "a test".into());
+    let ended = next_event(&mut stream, &mut buf, "signed_out").await;
+    sse.push_str(&sse_block("signed_out", &ended));
+    samples::check_text("events.sse", &sse);
+
+    // Before the first sync, nothing is guessed.
+    let r = rig_with(false).await;
+    let session = r.session().await;
+    let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
+    samples::check("tickets.unread.json", answer(status, body));
+    let (status, body) = r.obeya(&session, "GET", "releases", None).await;
+    samples::check("releases.unread.json", answer(status, body));
 }

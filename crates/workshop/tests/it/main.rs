@@ -35,6 +35,7 @@ mod progress;
 mod record;
 mod relay;
 mod rpc;
+mod samples;
 mod scratch;
 mod scrub;
 mod serve;

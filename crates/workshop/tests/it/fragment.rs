@@ -331,3 +331,36 @@ fn three_notes_a_ticket_and_two_hundred_in_all() {
     f["ticketNotes"] = json!([]);
     assert!(merged(f).get("ticketNotes").is_none());
 }
+
+/// The fragment industry takes whole, as a sample tehas-obeya builds its
+/// own against (see `samples`): Obeya at `http://obeya.tehas`, a note of
+/// each text, and every element of it reaches the bridge.
+#[test]
+fn the_sample_fragment_is_taken_whole() {
+    let obeya = "http://obeya.tehas";
+    let fragment = json!({
+        "fragment": fragment::VERSION,
+        "factory": FACTORY,
+        "time": TIME,
+        "menu": [{"id": fragment::ITEM, "label": fragment::LABEL,
+                  "url": format!("{obeya}/f/{FACTORY}/"), "open": "page"}],
+        "ticketNotes": [
+            {"issue": 418, "text": NOTE_TEXTS[0]},
+            {"issue": 431, "text": NOTE_TEXTS[1]},
+        ],
+    });
+    let body = serde_json::to_vec(&fragment).unwrap();
+    let k = fragment::read(&body, FACTORY, NOW).expect("read");
+    let empty = bridge_answer(false, false, None, None, NOW);
+    let merged = fragment::merge(empty, Some(&k), obeya, FACTORY, NOW);
+    assert_eq!(merged["menu"].as_array().map(Vec::len), Some(1));
+    assert_eq!(merged["menu"][0]["url"], fragment["menu"][0]["url"]);
+    let notes: Vec<(u64, &str)> = merged["ticketNotes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| (n["issue"].as_u64().unwrap(), n["text"].as_str().unwrap()))
+        .collect();
+    assert_eq!(notes, [(418, NOTE_TEXTS[0]), (431, NOTE_TEXTS[1])]);
+    crate::samples::check("fragment.json", fragment);
+}

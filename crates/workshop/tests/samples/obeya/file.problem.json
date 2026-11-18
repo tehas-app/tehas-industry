@@ -1,0 +1,12 @@
+{
+  "status": 200,
+  "body": {
+    "number": 45,
+    "url": "https://github.example/acme/acme-web/issues/45",
+    "subs": [],
+    "release": {
+      "slot": "backlog",
+      "title": "0.12 Ylväs Sinisorsa"
+    }
+  }
+}

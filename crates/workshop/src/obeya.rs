@@ -442,6 +442,13 @@ pub fn unit_of(view: &View, pin: &Pin) -> Pin {
     }
 }
 
+/// Whether a tracker write's failure, as the workshop's GitHub client words
+/// it, says the person's sign-in is no longer taken: their token was
+/// refused. Such a person signs in again, on every page at once.
+pub fn sign_in_refused(failure: &str) -> bool {
+    failure.contains("GitHub answered 401 ")
+}
+
 /// The most sub-tickets one filing makes.
 pub const SUBS_MAX: usize = 10;
 /// The longest draft id Obeya may send: the workshop adds its own prefix

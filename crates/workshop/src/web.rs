@@ -3572,6 +3572,14 @@ impl App {
             Ok(u) => u,
             Err(e) => {
                 eprintln!("industry-workshop: {f}: #{n}: {e}");
+                // A token GitHub no longer takes ends the person's sessions
+                // everywhere, as the wizard's writes do.
+                if crate::obeya::sign_in_refused(&e)
+                    && let Some(auth) = self.auth.get()
+                {
+                    auth.end_login(&person.login);
+                    return Err(refuse(StatusCode::UNAUTHORIZED, "sign in first"));
+                }
                 return Err(refuse(StatusCode::BAD_GATEWAY, &e));
             }
         };
