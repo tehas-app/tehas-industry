@@ -24,6 +24,7 @@ mod liveness;
 mod markdown;
 mod milestones;
 mod news;
+mod obeya_api;
 mod pacer;
 mod pages;
 mod presence;

@@ -17,7 +17,7 @@ use testing::fake_github::{self, Call, Fake};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use web_kit::now;
-use workshop::auth::{Auth, Oauth, Person, WizardAccess, challenge};
+use workshop::auth::{Auth, Oauth, Person, Seat, WizardAccess, challenge};
 use workshop::pacer::Input;
 use workshop::pages::Known;
 use workshop::store::Store;
@@ -135,12 +135,15 @@ async fn rig() -> Rig {
     });
     let code = auth
         .frame_code(
+            Seat::Wizard,
             &Person::new("janit".into(), PERSON_TOKEN.into()),
             &challenge(VERIFIER),
             now(),
         )
         .unwrap();
-    let session = auth.frame_take(&code, VERIFIER, now()).unwrap();
+    let session = auth
+        .frame_take(Seat::Wizard, &code, VERIFIER, now())
+        .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(app.serve(listener));
@@ -164,12 +167,15 @@ impl Rig {
         let code = self
             .auth
             .frame_code(
+                Seat::Wizard,
                 &Person::new(login.into(), PERSON_TOKEN.into()),
                 &challenge(VERIFIER),
                 now(),
             )
             .unwrap();
-        self.auth.frame_take(&code, VERIFIER, now()).unwrap()
+        self.auth
+            .frame_take(Seat::Wizard, &code, VERIFIER, now())
+            .unwrap()
     }
 
     async fn call_as(&self, session: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
@@ -873,9 +879,12 @@ async fn a_401_from_github_ends_the_persons_sessions() {
     let stale = Person::new("stale".into(), "gho_expired".into());
     let code = r
         .auth
-        .frame_code(&stale, &challenge(VERIFIER), now())
+        .frame_code(Seat::Wizard, &stale, &challenge(VERIFIER), now())
         .unwrap();
-    let frame = r.auth.frame_take(&code, VERIFIER, now()).unwrap();
+    let frame = r
+        .auth
+        .frame_take(Seat::Wizard, &code, VERIFIER, now())
+        .unwrap();
     let landing = r.auth.session_for(stale, now()).unwrap();
     let cookie = format!("{}={landing}", workshop::auth::COOKIE);
     assert!(r.auth.person(Some(&cookie), now()).is_some());

@@ -52,8 +52,9 @@ const USAGE: &str =
                      key, INDUSTRY_WORKSHOP_GATE_KEY, and the App's
                      INDUSTRY_GITHUB_CLIENT_ID and INDUSTRY_GITHUB_CLIENT_SECRET
                      for the GitHub sign-in, each sender's
-                     INDUSTRY_WORKSHOP_SENDER_<NAME>, and INDUSTRY_WIZARD_KEY
-                     when [wizard] is set. The gateway key must not be
+                     INDUSTRY_WORKSHOP_SENDER_<NAME>, INDUSTRY_WIZARD_KEY
+                     when [wizard] is set, and INDUSTRY_OBEYA_KEY when
+                     [obeya] is set. The gateway key must not be
                      here: pi could read it
           --pi       pi's program (pi)
           --gate     the SSH host of industry's gate (gate)
@@ -389,6 +390,7 @@ struct Ready {
     scrub: Scrub,
     oauth: auth::Oauth,
     wizard: Option<auth::WizardAccess>,
+    obeya: Option<auth::ObeyaAccess>,
     /// The factories whose tickets industry manages, for their milestones.
     milestones: Vec<workshop::milestones::Setup>,
     /// The programs that may message the sessions, with their keys.
@@ -543,6 +545,18 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             )
         })
     });
+    // Obeya's the same way, with its own key.
+    let obeya = settings.obeya.as_ref().and_then(|o| {
+        secret(settings::OBEYA_KEY, &mut problems).map(|key| {
+            auth::ObeyaAccess::new(o.url.clone(), key).with_factories(
+                settings
+                    .factories
+                    .keys()
+                    .filter(|f| settings.obeya(f))
+                    .cloned(),
+            )
+        })
+    });
     let listen = config::loopback(workshop.listen).to_string();
 
     let mut known = Known {
@@ -689,6 +703,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         milestones,
         oauth,
         wizard,
+        obeya,
         gh,
         shift,
         workshop,
@@ -886,6 +901,9 @@ async fn serve(s: Serve) -> ExitCode {
     app.senders_with(r.senders);
     if let Some(w) = r.wizard {
         app.wizard_with(w);
+    }
+    if let Some(o) = r.obeya {
+        app.obeya_with(o);
     }
     app.keep_tickets(
         watched

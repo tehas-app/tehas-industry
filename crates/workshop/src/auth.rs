@@ -34,6 +34,11 @@
 //! the frame sends as a header, never as a cookie. A frame session lives in
 //! memory beside the others and ends when its person signs out.
 //!
+//! Obeya signs in the same way, through its own origin and key (tehas-obeya's
+//! spec `2026-11-18-obeya.md`, "Sign-in"). Each code and frame session
+//! belongs to the program it was made for, its [`Seat`], and only that
+//! program's routes take it.
+//!
 //! The rules about cookies, states and where a person may be sent back to
 //! are pure, here, so they are tested without a browser.
 
@@ -166,15 +171,24 @@ struct Handoff {
     family: String,
 }
 
-/// A code handed to the wizard's frame, until the wizard takes it.
+/// The program a frame's code and session are for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seat {
+    Wizard,
+    Obeya,
+}
+
+/// A code handed to a program's frame, until the program takes it.
 struct FrameCode {
     at: i64,
+    seat: Seat,
     challenge: String,
     person: Person,
 }
 
-/// A session the wizard's frame holds, sent as a header.
+/// A session a program's frame holds, sent as a header.
 struct Frame {
+    seat: Seat,
     person: Person,
     last: i64,
 }
@@ -625,9 +639,15 @@ impl Auth {
         lock(&self.frames).retain(|_, f| !f.person.login.eq_ignore_ascii_case(login));
     }
 
-    /// A one-use code for the wizard's frame, for `person`, bound to the
+    /// A one-use code for `seat`'s frame, for `person`, bound to the
     /// `challenge` the frame sent: good for [`HANDOFF_TTL`] seconds.
-    pub fn frame_code(&self, person: &Person, challenge: &str, now: i64) -> Result<String, String> {
+    pub fn frame_code(
+        &self,
+        seat: Seat,
+        person: &Person,
+        challenge: &str,
+        now: i64,
+    ) -> Result<String, String> {
         let code = random_id()?;
         let mut codes = lock(&self.frame_codes);
         codes.retain(|_, c| now - c.at <= HANDOFF_TTL);
@@ -645,6 +665,7 @@ impl Auth {
             code.clone(),
             FrameCode {
                 at: now,
+                seat,
                 challenge: challenge.to_owned(),
                 person: person.clone(),
             },
@@ -652,13 +673,14 @@ impl Auth {
         Ok(code)
     }
 
-    /// The wizard takes a frame's code with the verifier the frame kept:
-    /// once, right or wrong, within [`HANDOFF_TTL`] seconds, and only when
-    /// the verifier's [`challenge`] is the one the code was made for. The
-    /// answer is a new frame session of the same person.
-    pub fn frame_take(&self, code: &str, verifier: &str, now: i64) -> Option<String> {
+    /// `seat` takes a frame's code with the verifier the frame kept: once,
+    /// right or wrong, within [`HANDOFF_TTL`] seconds, and only when the code
+    /// was made for `seat` and the verifier's [`challenge`] is the one it was
+    /// made for. The answer is a new frame session of the same person.
+    pub fn frame_take(&self, seat: Seat, code: &str, verifier: &str, now: i64) -> Option<String> {
         let c = lock(&self.frame_codes).remove(code)?;
-        if now - c.at > HANDOFF_TTL
+        if c.seat != seat
+            || now - c.at > HANDOFF_TTL
             || !is_verifier(verifier)
             || !same(challenge(verifier).as_bytes(), c.challenge.as_bytes())
         {
@@ -670,6 +692,7 @@ impl Auth {
         frames.insert(
             id.clone(),
             Frame {
+                seat,
                 person: c.person,
                 last: now,
             },
@@ -677,11 +700,11 @@ impl Auth {
         Some(id)
     }
 
-    /// The person a frame session belongs to, if it is live; a live
-    /// session's clock starts again.
-    pub fn frame_person(&self, id: &str, now: i64) -> Option<Person> {
+    /// The person a frame session of `seat` belongs to, if it is live; a
+    /// live session's clock starts again.
+    pub fn frame_person(&self, seat: Seat, id: &str, now: i64) -> Option<Person> {
         let mut frames = lock(&self.frames);
-        let f = frames.get_mut(id)?;
+        let f = frames.get_mut(id).filter(|f| f.seat == seat)?;
         if now - f.last > IDLE {
             frames.remove(id);
             return None;
@@ -692,10 +715,21 @@ impl Auth {
 
     /// Whether a frame session is live, without starting its clock again:
     /// an open stream is not a request.
-    pub fn frame_alive(&self, id: &str, now: i64) -> bool {
+    pub fn frame_alive(&self, seat: Seat, id: &str, now: i64) -> bool {
         lock(&self.frames)
             .get(id)
-            .is_some_and(|f| now - f.last <= IDLE)
+            .is_some_and(|f| f.seat == seat && now - f.last <= IDLE)
+    }
+
+    /// Ends one frame session of `seat`, as its program signs the person
+    /// out. Whether it was there.
+    pub fn frame_end(&self, seat: Seat, id: &str) -> bool {
+        let mut frames = lock(&self.frames);
+        if frames.get(id).is_some_and(|f| f.seat == seat) {
+            frames.remove(id);
+            return true;
+        }
+        false
     }
 
     /// Starts a terminal's sign-in: a secret id the terminal asks after,
@@ -1043,6 +1077,14 @@ pub fn is_challenge(v: &str) -> bool {
             .is_ok_and(|b| b.len() == 32)
 }
 
+/// What a program's access tells the routes both programs share.
+pub trait Served: Send + Sync {
+    /// Whether the program is on for `factory`.
+    fn serves(&self, factory: &str) -> bool;
+    /// The sentence that says it is not.
+    fn not_on(&self) -> &'static str;
+}
+
 /// What lets the wizard's service call the workshop's `/wizard/` routes, and the
 /// one origin the frame's code may be posted to.
 pub struct WizardAccess {
@@ -1086,10 +1128,79 @@ impl WizardAccess {
     }
 }
 
+impl Served for WizardAccess {
+    fn serves(&self, factory: &str) -> bool {
+        WizardAccess::serves(self, factory)
+    }
+    fn not_on(&self) -> &'static str {
+        "the wizard is not on for that factory"
+    }
+}
+
 // The key is left out (rule 5).
 impl fmt::Debug for WizardAccess {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WizardAccess")
+            .field("origin", &self.origin)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What lets Obeya call the workshop's `/obeya/` routes, and the one origin
+/// besides the wizard's that a frame's code may be posted to.
+pub struct ObeyaAccess {
+    /// `[obeya] url`.
+    pub origin: String,
+    key: String,
+    /// The factories Obeya is on for. None given, none served.
+    on: BTreeSet<String>,
+}
+
+impl ObeyaAccess {
+    pub fn new(origin: String, key: String) -> ObeyaAccess {
+        ObeyaAccess {
+            origin,
+            key,
+            on: BTreeSet::new(),
+        }
+    }
+
+    /// The same access for these factories.
+    pub fn with_factories(mut self, on: impl IntoIterator<Item = String>) -> ObeyaAccess {
+        self.on = on.into_iter().collect();
+        self
+    }
+
+    /// The factories Obeya is on for, as this run of the workshop read them
+    /// when it started.
+    pub fn served(&self) -> impl Iterator<Item = &str> {
+        self.on.iter().map(String::as_str)
+    }
+
+    /// Whether Obeya is on for `factory`.
+    pub fn serves(&self, factory: &str) -> bool {
+        self.on.contains(factory)
+    }
+
+    /// Whether an `X-Industry-Obeya` header holds Obeya's key.
+    pub fn admits(&self, header: Option<&str>) -> bool {
+        !self.key.is_empty() && header.is_some_and(|h| same(h.as_bytes(), self.key.as_bytes()))
+    }
+}
+
+impl Served for ObeyaAccess {
+    fn serves(&self, factory: &str) -> bool {
+        ObeyaAccess::serves(self, factory)
+    }
+    fn not_on(&self) -> &'static str {
+        "Obeya is not on for that factory"
+    }
+}
+
+// The key is left out (rule 5).
+impl fmt::Debug for ObeyaAccess {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ObeyaAccess")
             .field("origin", &self.origin)
             .finish_non_exhaustive()
     }

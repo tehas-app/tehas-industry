@@ -17,7 +17,7 @@ use hyper::Method;
 use queue::ticket::{self, Ticket, label};
 use serde_json::{Value, json};
 
-use crate::auth::{Person, WizardAccess};
+use crate::auth::{Person, Served};
 use crate::github::{Gh, split_repo};
 use crate::store::Store;
 
@@ -77,7 +77,7 @@ pub struct Env<'a> {
     pub store: &'a Store,
     /// Each factory's repository, `owner/name`.
     pub repos: &'a BTreeMap<String, String>,
-    pub access: &'a WizardAccess,
+    pub access: &'a dyn Served,
     pub now: i64,
 }
 
@@ -193,13 +193,13 @@ fn parse(body: &[u8]) -> Result<Value, Reply> {
 /// The repository of a factory the wizard is on for.
 fn repo_of<'a>(env: &'a Env<'_>, factory: &str) -> Result<&'a str, Reply> {
     if !env.access.serves(factory) {
-        return Err(fail(404, "the wizard is not on for that factory"));
+        return Err(fail(404, env.access.not_on()));
     }
     env.repos
         .get(factory)
         .map(String::as_str)
         .filter(|r| split_repo(r).is_ok())
-        .ok_or_else(|| fail(404, "the wizard is not on for that factory"))
+        .ok_or_else(|| fail(404, env.access.not_on()))
 }
 
 /// What GitHub's answer `status` means to the person, in a plain sentence.
@@ -451,7 +451,9 @@ fn text<'a>(v: &'a Value, name: &str) -> Option<&'a str> {
     v[name].as_str()
 }
 
-async fn who(env: &Env<'_>, query: &str, person: &Person) -> Reply {
+/// `GET .../who`: the person's login, and with `factory` what they may do
+/// there; Obeya's `/obeya/who` answers with it too.
+pub async fn who(env: &Env<'_>, query: &str, person: &Person) -> Reply {
     let Some(factory) = param(query, "factory").filter(|f| !f.is_empty()) else {
         return ok(json!({ "login": person.login }));
     };

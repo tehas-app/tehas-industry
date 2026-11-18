@@ -37,7 +37,7 @@ use tokio::sync::{Notify, broadcast, mpsc};
 use crate::achievements::{self, Kept as Achievements};
 use crate::activity;
 use crate::assistant::{self, Ask, Reads, Runs};
-use crate::auth::{self, Auth};
+use crate::auth::{self, Auth, Seat};
 use crate::github::Gh;
 use crate::issues_kept::IssuesKept;
 use crate::line::{Kind, Line};
@@ -312,6 +312,11 @@ pub struct App {
     wizard: OnceLock<auth::WizardAccess>,
     /// What the wizard's calls keep between requests.
     wizard_kept: wizard_api::Kept,
+    /// Obeya's access, once `serve` sets it. Without it Obeya's origin gets
+    /// no frame page and every `/obeya/` route is 401.
+    obeya: OnceLock<auth::ObeyaAccess>,
+    /// What Obeya's calls keep between requests.
+    obeya_kept: wizard_api::Kept,
     /// The ticket pages, once `serve` sets them.
     tickets: OnceLock<Tickets>,
     /// [`ISSUE_FRESH`], unless a test shortened it.
@@ -673,7 +678,32 @@ fn js_string(s: &str) -> String {
         .replace('&', "\\u0026")
 }
 
-/// The pop-up's page that hands the wizard's frame its code: one inline
+/// `POST /wizard/take` and `POST /obeya/take`: `seat`'s program trades a
+/// frame's code and its verifier for a frame session.
+async fn take(auth: &Auth, seat: Seat, req: Request<Incoming>) -> Response<Out> {
+    let body = match read_body(req).await {
+        Ok(b) => b,
+        Err(r) => return *r,
+    };
+    let Ok(v) = serde_json::from_slice::<Value>(&body) else {
+        return error(StatusCode::BAD_REQUEST, "the body is not JSON");
+    };
+    let (Some(code), Some(verifier)) = (v["code"].as_str(), v["verifier"].as_str()) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "the body needs a code and a verifier",
+        );
+    };
+    match auth.frame_take(seat, code, verifier, now()) {
+        Some(id) => json_answer(StatusCode::OK, &json!({ "session": id })),
+        None => error(
+            StatusCode::UNAUTHORIZED,
+            "the code is not one the workshop gave for this verifier, or it took too long",
+        ),
+    }
+}
+
+/// The pop-up's page that hands a program's frame its code: one inline
 /// script, allowed by its hash alone, that posts the code to `origin` and
 /// nowhere else. Never framed and never kept, since the code is in it.
 fn frame_page(origin: &str, code: &str) -> Response<Out> {
@@ -853,6 +883,8 @@ impl App {
             auth: OnceLock::new(),
             wizard: OnceLock::new(),
             wizard_kept: wizard_api::Kept::default(),
+            obeya: OnceLock::new(),
+            obeya_kept: wizard_api::Kept::default(),
             tickets: OnceLock::new(),
             issue_fresh: AtomicI64::new(ISSUE_FRESH),
             assistant: OnceLock::new(),
@@ -1146,17 +1178,38 @@ impl App {
         let _ = self.wizard.set(wizard);
     }
 
-    /// The landing site's `/auth/frame`: a one-use code for the wizard's
-    /// frame, posted to the wizard's origin alone. Anything but that origin
-    /// and a challenge is refused before a session is looked at.
-    fn frame(&self, auth: &Auth, query: &str, cookie: Option<&str>) -> Response<Out> {
-        let Some(w) = self.wizard.get() else {
-            return not_found();
-        };
-        let origin = param(query, "origin").and_then(auth::unform);
-        if origin.as_deref() != Some(w.origin.as_str()) {
-            return error(StatusCode::BAD_REQUEST, "the origin is not the wizard's");
+    /// From now on Obeya may sign people in through the landing site, and
+    /// call the `/obeya/` routes.
+    pub fn obeya_with(&self, obeya: auth::ObeyaAccess) {
+        let _ = self.obeya.set(obeya);
+    }
+
+    /// The program whose origin `origin` is, of those this run serves.
+    fn seat_of(&self, origin: &str) -> Option<(Seat, &str)> {
+        if let Some(w) = self.wizard.get().filter(|w| w.origin == origin) {
+            return Some((Seat::Wizard, &w.origin));
         }
+        self.obeya
+            .get()
+            .filter(|o| o.origin == origin)
+            .map(|o| (Seat::Obeya, o.origin.as_str()))
+    }
+
+    /// The landing site's `/auth/frame`: a one-use code for the wizard's
+    /// frame or Obeya's page, posted to that program's origin alone.
+    /// Anything but one of those origins and a challenge is refused before a
+    /// session is looked at.
+    fn frame(&self, auth: &Auth, query: &str, cookie: Option<&str>) -> Response<Out> {
+        if self.wizard.get().is_none() && self.obeya.get().is_none() {
+            return not_found();
+        }
+        let origin = param(query, "origin").and_then(auth::unform);
+        let Some((seat, origin)) = origin.as_deref().and_then(|o| self.seat_of(o)) else {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "the origin is not the wizard's or Obeya's",
+            );
+        };
         let challenge = param(query, "challenge").unwrap_or("");
         if !auth::is_challenge(challenge) {
             return error(StatusCode::BAD_REQUEST, "the challenge is not one");
@@ -1165,15 +1218,15 @@ impl App {
         let Some(person) = auth.person(cookie, at) else {
             let back = format!(
                 "/auth/frame?origin={}&challenge={challenge}",
-                auth::form(&w.origin)
+                auth::form(origin)
             );
             return page(pages::signin(&format!(
                 "/auth/signin?back={}",
                 auth::form(&back)
             )));
         };
-        match auth.frame_code(&person, challenge, at) {
-            Ok(code) => frame_page(&w.origin, &code),
+        match auth.frame_code(seat, &person, challenge, at) {
+            Ok(code) => frame_page(origin, &code),
             Err(e) => error(StatusCode::SERVICE_UNAVAILABLE, &e),
         }
     }
@@ -1203,26 +1256,7 @@ impl App {
             return unknown();
         }
         if method == Method::POST && path == "/wizard/take" {
-            let body = match read_body(req).await {
-                Ok(b) => b,
-                Err(r) => return *r,
-            };
-            let Ok(v) = serde_json::from_slice::<Value>(&body) else {
-                return error(StatusCode::BAD_REQUEST, "the body is not JSON");
-            };
-            let (Some(code), Some(verifier)) = (v["code"].as_str(), v["verifier"].as_str()) else {
-                return error(
-                    StatusCode::BAD_REQUEST,
-                    "the body needs a code and a verifier",
-                );
-            };
-            return match auth.frame_take(code, verifier, now()) {
-                Some(id) => json_answer(StatusCode::OK, &json!({ "session": id })),
-                None => error(
-                    StatusCode::UNAUTHORIZED,
-                    "the code is not one the workshop gave for this verifier, or it took too long",
-                ),
-            };
+            return take(auth, Seat::Wizard, req).await;
         }
         // What this run serves the wizard for: `wizard create` sets a
         // factory's panel only once the workshop serves it.
@@ -1253,7 +1287,7 @@ impl App {
             .headers()
             .get("x-industry-session")
             .and_then(|v| v.to_str().ok());
-        let Some(person) = session.and_then(|s| auth.frame_person(s, now())) else {
+        let Some(person) = session.and_then(|s| auth.frame_person(Seat::Wizard, s, now())) else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
         let query = req.uri().query().unwrap_or("").to_owned();
@@ -1289,6 +1323,87 @@ impl App {
             }
             None => not_found(),
         }
+    }
+
+    /// The routes Obeya calls (tehas-obeya's spec `2026-11-18-obeya.md`,
+    /// "What Obeya asks industry"). As on the wizard's, the key comes first:
+    /// without it nothing else of the request is read.
+    async fn obeya_route(
+        &self,
+        method: &Method,
+        path: &str,
+        req: Request<Incoming>,
+    ) -> Response<Out> {
+        let unknown = || error(StatusCode::UNAUTHORIZED, "Obeya's key is missing or wrong");
+        let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
+            return unknown();
+        };
+        let key = req
+            .headers()
+            .get("x-industry-obeya")
+            .and_then(|v| v.to_str().ok());
+        if !o.admits(key) {
+            return unknown();
+        }
+        if method == Method::POST && path == "/obeya/take" {
+            return take(auth, Seat::Obeya, req).await;
+        }
+        if method == Method::GET && path == "/obeya/serves" {
+            let factories: Vec<&str> = o.served().collect();
+            return json_answer(StatusCode::OK, &json!({ "factories": factories }));
+        }
+        let Some(session) = req
+            .headers()
+            .get("x-industry-session")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+        else {
+            return error(StatusCode::UNAUTHORIZED, "sign in first");
+        };
+        let Some(person) = auth.frame_person(Seat::Obeya, &session, now()) else {
+            return error(StatusCode::UNAUTHORIZED, "sign in first");
+        };
+        match (method, path) {
+            (&Method::POST, "/obeya/signout") => {
+                auth.frame_end(Seat::Obeya, &session);
+                json_answer(StatusCode::OK, &json!({ "signed_out": true }))
+            }
+            (&Method::GET, "/obeya/who") => {
+                let query = req.uri().query().unwrap_or("").to_owned();
+                let repos = lock(&self.known).repos.clone();
+                let env = wizard_api::Env {
+                    kept: &self.obeya_kept,
+                    gh: auth.gh(),
+                    store: &self.store,
+                    repos: &repos,
+                    access: o,
+                    now: now(),
+                };
+                let mut r = wizard_api::who(&env, &query, &person).await;
+                if r.status == 401 {
+                    auth.end_login(&person.login);
+                }
+                if r.status == 200
+                    && let Some(f) = param(&query, "factory").filter(|f| !f.is_empty())
+                {
+                    r.body["allowed"] = json!(self.allowed(f, &person.login));
+                }
+                json_answer(
+                    StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                    &r.body,
+                )
+            }
+            _ => not_found(),
+        }
+    }
+
+    /// Whether tehas takes work from `login` on factory `f`: one of its
+    /// allowed labellers, or the chat's own login.
+    fn allowed(&self, f: &str, login: &str) -> bool {
+        self.tickets
+            .get()
+            .and_then(|t| t.setups.get(f))
+            .is_some_and(|s| s.markers.iter().any(|m| m.eq_ignore_ascii_case(login)))
     }
 
     /// The programs that may post to `POST /api/<factory>/messages`.
@@ -2008,6 +2123,10 @@ impl App {
         // The wizard's service has no cookie: its routes hold their own gate.
         if site == Site::Industry && path.starts_with("/wizard/") {
             return Ok(self.wizard_route(&method, &path, req).await);
+        }
+        // Obeya's routes hold their own gate too.
+        if site == Site::Industry && path.starts_with("/obeya/") {
+            return Ok(self.obeya_route(&method, &path, req).await);
         }
         if let Some(answer) = self.gate(&site, &method, &path, &query, &req, peer).await {
             return Ok(answer);
@@ -2801,7 +2920,9 @@ impl App {
             .get("x-industry-session")
             .and_then(|v| v.to_str().ok())
             .ok_or_else(unknown)?;
-        let person = auth.frame_person(session, now()).ok_or_else(unknown)?;
+        let person = auth
+            .frame_person(Seat::Wizard, session, now())
+            .ok_or_else(unknown)?;
         Ok(Asker {
             person,
             session: Some(session.to_owned()),
@@ -3595,7 +3716,7 @@ impl App {
         let (Some(s), Some(auth)) = (&a.session, self.auth.get()) else {
             return true;
         };
-        if auth.frame_alive(s, now()) {
+        if auth.frame_alive(Seat::Wizard, s, now()) {
             return true;
         }
         let why = json!({ "error": "sign in first" });
