@@ -172,6 +172,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             budget: settings::Budget::default(),
             tickets: None,
             wizard: None,
+            obeya: None,
             release: None,
             alerts: settings::Alerts::default(),
             repo: "acme/web".to_owned(),
@@ -226,6 +227,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
         github: Some(settings::Github { app_id: 1 }),
         concierge: None,
         wizard: None,
+        obeya: None,
         mcp: None,
         archive: None,
         warehouse: None,
@@ -356,6 +358,7 @@ fn chat_alone_is_a_gateway_caller() {
         host_label: None,
         tickets: settings::Tickets::Labels,
         wizard: false,
+        obeya: false,
         terminal_chat: false,
         senders: Default::default(),
     });
