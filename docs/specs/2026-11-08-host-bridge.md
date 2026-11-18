@@ -329,14 +329,16 @@ its menu item and ticket notes join the answer.
   fragment; any other failure keeps the last good one until it is old.
 - **A pure merge, fail closed** (`workshop::fragment::merge`, after
   `bridge_answer`). No fragment, or one kept more than 120 seconds ago:
-  the answer as it was. Otherwise one menu item of id `obeya`, with a
-  label of one line of at most 24 characters and an address on
-  `[obeya] url`'s origin under `/f/<factory>`, goes after industry's items
-  while there are fewer than four, and never takes another item's place.
-  Its `open` is not passed on until the vendored tehas has the field.
-  Ticket notes go after industry's own: issue 1 to 999999999, text of one
-  line of at most 60 characters, at most three a ticket and 200 in all.
-  An element that breaks a rule is dropped alone.
+  the answer as it was. Otherwise one menu item of id `obeya`, labelled
+  `Obeya`, with the address `<[obeya] url>/f/<factory>/` exactly, goes
+  after industry's items while there are fewer than four, and never takes
+  another item's place. Its `open` is not passed on until the vendored
+  tehas has the field. Ticket notes go after industry's own: issue 1 to
+  999999999, at most three a ticket and 200 in all, and only the texts the
+  Obeya spec names for a ticket's state ("A question waits for an
+  answer", "Stopped, waiting for a person"). The bridge is public, so no
+  free text, other label or deeper address is passed on: a new note needs
+  a change here too. An element that breaks a rule is dropped alone.
 - **Note links.** A link Obeya gives is not read. Each note links
   `/host/obeya/ticket/<n>`, which the factory site answers with a 303 to
   `<[obeya] url>/f/<factory>/t/<n>`, the person's chat about the ticket,

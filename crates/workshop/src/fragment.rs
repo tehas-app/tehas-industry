@@ -32,13 +32,20 @@ pub const BODY_MAX: usize = 64 * 1024;
 /// be from the workshop's clock when it was read.
 pub const MAX_AGE: i64 = 120;
 
+/// The menu item's one label.
+pub const LABEL: &str = "Obeya";
+/// The only note texts taken, the ones tehas-obeya's spec names for a
+/// ticket's state. The bridge is public, so industry does not pass on free
+/// text it cannot check: a note Obeya adds later needs a change here too.
+pub const NOTE_TEXTS: [&str; 2] = [
+    "A question waits for an answer",
+    "Stopped, waiting for a person",
+];
+
 // tehas's limits on the bridge (host/docs/api.md, "The host bridge").
 const MENU_MAX: usize = 4;
-const LABEL_MAX: usize = 24;
-const URL_MAX: usize = 512;
 const NOTES_MAX: usize = 200;
 const NOTES_PER_TICKET: usize = 3;
-const TEXT_MAX: usize = 60;
 const ISSUE_MAX: u64 = 999_999_999;
 
 /// A fragment as the poll read it, and when, in seconds since the epoch.
@@ -67,7 +74,8 @@ pub fn read(body: &[u8], factory: &str, at: i64) -> Option<Kept> {
 /// `answer`, industry's bridge answer for `factory`, with what of `kept` may
 /// go to the dashboard at `now`: Obeya's menu item after industry's while
 /// there are fewer than four, and its ticket notes after industry's own,
-/// each linked to [`NOTE_LINK`]. `obeya` is `[obeya] url`. No fragment, or
+/// each linked to [`NOTE_LINK`], one of [`NOTE_TEXTS`] and at most three a
+/// ticket. `obeya` is `[obeya] url`. No fragment, or
 /// one older than [`MAX_AGE`] or not for `factory`: `answer` as it is.
 pub fn merge(
     mut answer: Value,
@@ -136,46 +144,28 @@ pub fn merge(
     answer
 }
 
-/// Obeya's menu item, when `m` is one: id [`ITEM`], a label of one line of
-/// at most 24 characters, and an address on Obeya's own origin under the
-/// factory's `/f/<factory>`. Its `open` is not passed on until the vendored
-/// tehas has the field: industry sends a field only once tehas's contract
-/// and samples have it (tehas-obeya's `docs/architecture.md`, section 3).
+/// Obeya's menu item, when `m` is one: id [`ITEM`], the label [`LABEL`],
+/// and the address `<obeya>/f/<factory>/` exactly. Nothing else is taken,
+/// so a chat's address or a person's words cannot reach the public bridge
+/// this way. Its `open` is not passed on until the vendored tehas has the
+/// field: industry sends a field only once tehas's contract and samples
+/// have it (tehas-obeya's `docs/architecture.md`, section 3).
 fn item(m: &Value, obeya: &str, factory: &str) -> Option<Value> {
-    if m["id"].as_str() != Some(ITEM) {
-        return None;
-    }
-    let label = m["label"].as_str()?;
-    let label_ok = !label.is_empty()
-        && label.chars().count() <= LABEL_MAX
-        && label.trim() == label
-        && !label.chars().any(char::is_control);
-    let url = m["url"].as_str()?;
-    let under = url
-        .strip_prefix(obeya)
-        .and_then(|rest| rest.strip_prefix("/f/"))
-        .and_then(|rest| rest.strip_prefix(factory))
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']));
-    let url_ok = under
-        && !obeya.is_empty()
-        && url.chars().count() <= URL_MAX
-        && !url.chars().any(|c| c.is_whitespace() || c.is_control());
-    (label_ok && url_ok).then(|| json!({"id": ITEM, "label": label, "url": url}))
+    let url = format!("{obeya}/f/{factory}/");
+    let ok = !obeya.is_empty()
+        && m["id"].as_str() == Some(ITEM)
+        && m["label"].as_str() == Some(LABEL)
+        && m["url"].as_str() == Some(url.as_str());
+    ok.then(|| json!({"id": ITEM, "label": LABEL, "url": url}))
 }
 
 /// A ticket note's issue and text, when `n` is one: an issue of 1 to
-/// 999999999, and a text of one line of 1 to 60 characters once control
-/// characters are spaces and the ends trimmed, as tehas reads it. Any link
-/// Obeya gives is not read.
-fn note(n: &Value) -> Option<(u64, String)> {
+/// 999999999 and one of [`NOTE_TEXTS`]. Any link Obeya gives is not read.
+fn note(n: &Value) -> Option<(u64, &'static str)> {
     let issue = n["issue"]
         .as_u64()
         .filter(|i| (1..=ISSUE_MAX).contains(i))?;
-    let text: String = n["text"]
-        .as_str()?
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let text = text.trim();
-    (!text.is_empty() && text.chars().count() <= TEXT_MAX).then(|| (issue, text.to_owned()))
+    let text = n["text"].as_str()?;
+    let text = NOTE_TEXTS.into_iter().find(|t| *t == text)?;
+    Some((issue, text))
 }

@@ -2,7 +2,7 @@
 //! (`workshop::fragment`): fail closed, within tehas's limits.
 
 use serde_json::{Value, json};
-use workshop::fragment::{self, Kept, MAX_AGE, NOTE_LINK};
+use workshop::fragment::{self, Kept, MAX_AGE, NOTE_LINK, NOTE_TEXTS};
 use workshop::web::bridge_answer;
 
 const OBEYA: &str = "http://obeya.example.org";
@@ -10,6 +10,7 @@ const FACTORY: &str = "acme-web";
 /// 2026-11-18T12:00:00Z.
 const NOW: i64 = 1_795_003_200;
 const TIME: &str = "2026-11-18T12:00:00Z";
+const Q: &str = NOTE_TEXTS[0];
 
 fn good() -> Value {
     json!({
@@ -157,6 +158,7 @@ fn each_broken_item_is_left_out_alone() {
         ("a long label", item("label", json!("x".repeat(25)))),
         ("two lines", item("label", json!("Obe\nya"))),
         ("padded", item("label", json!(" Obeya"))),
+        ("another label", item("label", json!("Obeya for alice"))),
         ("no url", item("url", Value::Null)),
         (
             "another origin",
@@ -201,13 +203,20 @@ fn each_broken_item_is_left_out_alone() {
         assert_eq!(ids(&v), ["ticket", "releases"], "{why}: {v}");
         assert_eq!(v["ticketNotes"].as_array().unwrap().len(), 2, "{why}: {v}");
     }
-    // Under the factory's address the rest is Obeya's.
+    // Only the factory's own address: never a chat's, a view's or a
+    // ticket's, since the bridge is public.
     for url in [
         "http://obeya.example.org/f/acme-web",
         "http://obeya.example.org/f/acme-web/c/a1",
-        "http://obeya.example.org/f/acme-web?view=milestones",
+        "http://obeya.example.org/f/acme-web/t/42",
+        "http://obeya.example.org/f/acme-web/?view=milestones",
+        "http://obeya.example.org/f/acme-web/#m-3",
     ] {
-        assert_eq!(ids(&merged(item("url", json!(url))))[2], "obeya", "{url}");
+        assert_eq!(
+            ids(&merged(item("url", json!(url)))),
+            ["ticket", "releases"],
+            "{url}"
+        );
     }
     // A second item, or one after a broken one, is not taken.
     let mut f = good();
@@ -244,37 +253,43 @@ fn four_items_are_the_most_and_obeya_takes_no_ones_place() {
 fn each_broken_note_is_left_out_alone() {
     let note = |n: Value| {
         let mut f = good();
-        f["ticketNotes"] = json!([n, {"issue": 7, "text": "Kept"}]);
+        f["ticketNotes"] = json!([n, {"issue": 7, "text": Q}]);
         merged(f)["ticketNotes"].clone()
     };
-    let kept_one = json!([{"issue": 7, "text": "Kept", "link": "/host/obeya/ticket/7"}]);
+    let kept_one = json!([{"issue": 7, "text": Q, "link": "/host/obeya/ticket/7"}]);
     for (why, n) in [
-        ("no issue", json!({"text": "x"})),
-        ("issue 0", json!({"issue": 0, "text": "x"})),
+        ("no issue", json!({"text": Q})),
+        ("issue 0", json!({"issue": 0, "text": Q})),
         (
             "issue too big",
-            json!({"issue": 1_000_000_000_u64, "text": "x"}),
+            json!({"issue": 1_000_000_000_u64, "text": Q}),
         ),
-        ("issue negative", json!({"issue": -1, "text": "x"})),
-        ("issue a fraction", json!({"issue": 4.5, "text": "x"})),
-        ("issue as text", json!({"issue": "42", "text": "x"})),
+        ("issue negative", json!({"issue": -1, "text": Q})),
+        ("issue a fraction", json!({"issue": 4.5, "text": Q})),
+        ("issue as text", json!({"issue": "42", "text": Q})),
         ("no text", json!({"issue": 42})),
         ("empty text", json!({"issue": 42, "text": ""})),
         ("blank text", json!({"issue": 42, "text": " \n "})),
-        ("long text", json!({"issue": 42, "text": "x".repeat(61)})),
-        ("not an object", json!("A note")),
+        // Free text, however short and plain, could carry what a person
+        // said: the bridge is public, so only the spec's notes go.
+        (
+            "free text",
+            json!({"issue": 42, "text": "alice asked about this"}),
+        ),
+        ("a login", json!({"issue": 42, "text": "alice"})),
+        ("padded", json!({"issue": 42, "text": format!(" {Q}")})),
+        (
+            "another case",
+            json!({"issue": 42, "text": Q.to_uppercase()}),
+        ),
+        ("not an object", json!(Q)),
     ] {
         assert_eq!(note(n), kept_one, "{why}");
     }
-    // Control characters are spaces and the ends trimmed, as tehas reads it.
-    assert_eq!(
-        note(json!({"issue": 42, "text": " Two\nlines\t"}))[0]["text"],
-        "Two lines"
-    );
-    assert_eq!(
-        note(json!({"issue": 42, "text": "x".repeat(60)}))[0]["text"],
-        "x".repeat(60)
-    );
+    for text in NOTE_TEXTS {
+        assert_eq!(note(json!({"issue": 42, "text": text}))[0]["text"], text);
+        assert!((1..=60).contains(&text.chars().count()), "{text}");
+    }
 }
 
 #[test]
@@ -284,7 +299,7 @@ fn three_notes_a_ticket_and_two_hundred_in_all() {
     let mut f = good();
     f["ticketNotes"] = json!(
         (0..5)
-            .map(|i| json!({"issue": 42, "text": format!("n{i}")}))
+            .map(|i| json!({"issue": 42, "text": NOTE_TEXTS[i % 2]}))
             .collect::<Vec<_>>()
     );
     let v = fragment::merge(a, Some(&kept(f)), OBEYA, FACTORY, NOW);
@@ -294,13 +309,17 @@ fn three_notes_a_ticket_and_two_hundred_in_all() {
         .iter()
         .map(|n| n["text"].as_str().unwrap())
         .collect();
-    assert_eq!(texts, ["Industry's own", "n0", "n1"], "{v}");
+    assert_eq!(
+        texts,
+        ["Industry's own", NOTE_TEXTS[0], NOTE_TEXTS[1]],
+        "{v}"
+    );
     // Industry's own note keeps its own link, here none.
     assert!(v["ticketNotes"][0].get("link").is_none());
     let mut f = good();
     f["ticketNotes"] = json!(
         (1..=300)
-            .map(|i| json!({"issue": i, "text": "A note"}))
+            .map(|i| json!({"issue": i, "text": Q}))
             .collect::<Vec<_>>()
     );
     let v = merged(f);

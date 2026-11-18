@@ -789,6 +789,28 @@ async fn a_slow_dead_or_unkeyed_obeya_leaves_industrys_answer_as_it_is() {
 }
 
 #[tokio::test]
+async fn the_bridge_answers_while_a_poll_of_obeya_waits() {
+    let (origin, says, asks) = fake_obeya().await;
+    says.lock().unwrap().delay = std::time::Duration::from_millis(1500);
+    let (_d, addr, app) = server_obeya(&origin, OBEYA_KEY, &[FACTORY]).await;
+    let poll = tokio::spawn({
+        let app = Arc::clone(&app);
+        async move { app.read_fragments().await }
+    });
+    while asks.lock().unwrap().0 == 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let started = std::time::Instant::now();
+    assert!(menu_ids(&bridge_of(addr).await).is_empty());
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(500),
+        "the bridge waited on Obeya"
+    );
+    poll.await.unwrap();
+    assert_eq!(menu_ids(&bridge_of(addr).await), ["obeya"]);
+}
+
+#[tokio::test]
 async fn an_obeya_note_link_goes_on_to_the_tickets_chat() {
     let origin = "http://obeya.example.org";
     let host = format!("{FACTORY}.example.org");
