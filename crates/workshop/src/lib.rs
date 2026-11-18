@@ -13,6 +13,7 @@ pub mod auth;
 pub mod config;
 pub mod feed;
 pub mod fields;
+pub mod fragment;
 pub mod github;
 pub mod issues_kept;
 pub mod leftovers;

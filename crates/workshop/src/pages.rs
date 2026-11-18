@@ -348,7 +348,13 @@ fn stuck(f: &Factory) -> String {
     )
 }
 
-fn factory_row(f: &Factory, known: &Known, chat: &[String], domain: Option<&str>) -> String {
+fn factory_row(
+    f: &Factory,
+    known: &Known,
+    chat: &[String],
+    domain: Option<&str>,
+    obeya: Option<&ObeyaLinks>,
+) -> String {
     let name = f.name.as_str();
     let e = escape(name);
     // The tag is what the loop enforces. A machine that reports another one
@@ -379,6 +385,13 @@ fn factory_row(f: &Factory, known: &Known, chat: &[String], domain: Option<&str>
             let _ = write!(links, "<a href=\"//chat.{d}/#{e}\">chat</a>");
         }
     }
+    if let Some(o) = obeya.filter(|o| o.factories.contains(name)) {
+        let _ = write!(
+            links,
+            "<a href=\"{}/f/{e}/\" target=\"_blank\" rel=\"noopener\">Obeya ↗</a>",
+            escape(&o.origin)
+        );
+    }
     if known.factories.contains(name) {
         // Token spend is shown here only, not on the dashboard (#829).
         let _ = write!(links, "<a href=\"/factory/{e}\">tokens</a>");
@@ -393,13 +406,19 @@ fn factory_row(f: &Factory, known: &Known, chat: &[String], domain: Option<&str>
     )
 }
 
-fn pool_panel(p: &Pool, known: &Known, chat: &[String], domain: Option<&str>) -> String {
+fn pool_panel(
+    p: &Pool,
+    known: &Known,
+    chat: &[String],
+    domain: Option<&str>,
+    obeya: Option<&ObeyaLinks>,
+) -> String {
     let factories = &p.factories;
     let running: u64 = factories.iter().map(|f| u64::from(f.running)).sum();
     let ceiling = p.ceiling;
     let rows: String = factories
         .iter()
-        .map(|f| factory_row(f, known, chat, domain))
+        .map(|f| factory_row(f, known, chat, domain, obeya))
         .collect();
     let rows = if rows.is_empty() {
         "<tr><td colspan=\"6\" class=\"quiet\">No factory in this pool.</td></tr>\n".to_owned()
@@ -666,6 +685,14 @@ pub struct Landing {
     pub achievements: String,
     /// The GitHub login of who is signed in, shown beside Sign out.
     pub login: Option<String>,
+    /// Obeya, when it runs: each factory it is on for links to it.
+    pub obeya: Option<ObeyaLinks>,
+}
+
+/// Where Obeya is, `[obeya] url`, and the factories it is on for.
+pub struct ObeyaLinks {
+    pub origin: String,
+    pub factories: BTreeSet<String>,
 }
 
 pub fn landing(
@@ -695,7 +722,13 @@ pub fn landing(
                 body.push_str("<p class=\"lede\">No pools.</p>\n");
             }
             for p in pools {
-                body.push_str(&pool_panel(p, known, chat, opts.domain.as_deref()));
+                body.push_str(&pool_panel(
+                    p,
+                    known,
+                    chat,
+                    opts.domain.as_deref(),
+                    opts.obeya.as_ref(),
+                ));
             }
         }
     }

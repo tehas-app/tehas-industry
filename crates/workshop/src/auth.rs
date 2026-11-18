@@ -1186,6 +1186,11 @@ impl ObeyaAccess {
     pub fn admits(&self, header: Option<&str>) -> bool {
         !self.key.is_empty() && header.is_some_and(|h| same(h.as_bytes(), self.key.as_bytes()))
     }
+
+    /// The key, for the workshop's own asks of Obeya: its bridge fragment.
+    pub(crate) fn key(&self) -> &str {
+        &self.key
+    }
 }
 
 impl Served for ObeyaAccess {

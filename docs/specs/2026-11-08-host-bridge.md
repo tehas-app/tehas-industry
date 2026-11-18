@@ -314,6 +314,39 @@ contract's limits.
   - Later, more of the millwright's chat: an "ask" waiting on a person,
     linking to its ticket page.
 
+### 7. Obeya's part (tehas-obeya's spec `2026-11-18-obeya.md`)
+
+Where Obeya runs and is on for a factory (`[obeya]`, `[workshop] obeya`),
+its menu item and ticket notes join the answer.
+
+- **A poll, never on the request path.** The workshop asks
+  `GET <[obeya] url>/bridge/<factory>.json` with `X-Industry-Obeya` at
+  start and every 30 seconds, with a 2 second limit and at most 64 KiB
+  read, and keeps each factory's last good fragment
+  (`workshop::fragment::read`). A fragment counts when it is JSON, of
+  `"fragment": 1`, names the factory asked about, and has a `time` within
+  120 seconds of the workshop's clock. A 404 forgets the factory's
+  fragment; any other failure keeps the last good one until it is old.
+- **A pure merge, fail closed** (`workshop::fragment::merge`, after
+  `bridge_answer`). No fragment, or one kept more than 120 seconds ago:
+  the answer as it was. Otherwise one menu item of id `obeya`, with a
+  label of one line of at most 24 characters and an address on
+  `[obeya] url`'s origin under `/f/<factory>`, goes after industry's items
+  while there are fewer than four, and never takes another item's place.
+  Its `open` is not passed on until the vendored tehas has the field.
+  Ticket notes go after industry's own: issue 1 to 999999999, text of one
+  line of at most 60 characters, at most three a ticket and 200 in all.
+  An element that breaks a rule is dropped alone.
+- **Note links.** A link Obeya gives is not read. Each note links
+  `/host/obeya/ticket/<n>`, which the factory site answers with a 303 to
+  `<[obeya] url>/f/<factory>/t/<n>`, the person's chat about the ticket,
+  and 404 where Obeya is not on. tehas takes a note link only as a path
+  under `/host/` or an `https://` address, and Obeya may be on `http://`.
+- **The landing page** links each factory Obeya is on for, beside its
+  dashboard, at `<[obeya] url>/f/<factory>/`.
+- The notes come from ticket state alone, never from a person's chat:
+  the bridge is public.
+
 ### Public names
 
 The bridge is on the tailnet names only. A dashboard published under a

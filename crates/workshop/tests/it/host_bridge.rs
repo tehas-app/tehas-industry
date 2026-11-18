@@ -515,3 +515,311 @@ async fn the_bridge_carries_no_tokens() {
         assert!(!body.contains("tokens"), "{signin}: {body}");
     }
 }
+
+// --- Obeya's fragment ---------------------------------------------------------
+
+const OBEYA_KEY: &str = "obeya-test-key";
+
+/// Obeya's fragment for `factory` as tehas-obeya's `bridge::fragment` makes
+/// it, at `time`.
+fn obeya_fragment(origin: &str, factory: &str, time: &str) -> Value {
+    serde_json::json!({
+        "fragment": 1,
+        "factory": factory,
+        "time": time,
+        "menu": [{"id": "obeya", "label": "Obeya", "url": format!("{origin}/f/{factory}/"), "open": "page"}],
+        "ticketNotes": [
+            {"issue": 418, "text": "A question waits for an answer"},
+            {"issue": 431, "text": "Stopped, waiting for a person"}
+        ]
+    })
+}
+
+fn rfc3339(at: i64) -> String {
+    chrono::DateTime::from_timestamp(at, 0)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+#[test]
+fn the_merged_answer_has_the_samples_fields_and_passes_every_rule() {
+    let now = seconds();
+    let full: Value = serde_json::from_str(FULL).unwrap();
+    let origin = "http://obeya.example.org";
+    let kept = workshop::fragment::Kept {
+        at: now,
+        fragment: obeya_fragment(origin, FACTORY, &rfc3339(now)),
+    };
+    for (tickets, wizard, rel) in [
+        (
+            true,
+            Some("http://wizard.example/f/acme-web"),
+            Some("http://industry.example/x"),
+        ),
+        (false, None, None),
+    ] {
+        let v = workshop::fragment::merge(
+            bridge_answer(tickets, false, wizard, rel, now),
+            Some(&kept),
+            origin,
+            FACTORY,
+            now,
+        );
+        for k in v.as_object().unwrap().keys() {
+            assert!(full.get(k).is_some(), "{k} is not the contract's");
+        }
+        for m in v["menu"].as_array().unwrap() {
+            for k in m.as_object().unwrap().keys() {
+                assert!(
+                    full["menu"][0].get(k).is_some(),
+                    "menu.{k} is not the contract's"
+                );
+            }
+        }
+        let b: Bridge = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(breaches(&b, now), Vec::<&str>::new(), "{v}");
+        assert_eq!(b.menu.unwrap().last().unwrap().id, "obeya");
+        let links: Vec<String> = b
+            .ticket_notes
+            .unwrap()
+            .into_iter()
+            .map(|n| n.link.unwrap())
+            .collect();
+        assert_eq!(links, ["/host/obeya/ticket/418", "/host/obeya/ticket/431"]);
+    }
+}
+
+/// What the fake Obeya answers, changed as a test goes on.
+#[derive(Clone)]
+struct Says {
+    status: u16,
+    body: Option<String>,
+    delay: std::time::Duration,
+}
+
+/// A fake Obeya at the returned origin, answering `/bridge/<f>.json` with
+/// what `says` holds, its fragment made fresh when `body` is None. Counts
+/// the asks that came with the key, and those that did not.
+async fn fake_obeya() -> (
+    String,
+    Arc<std::sync::Mutex<Says>>,
+    Arc<std::sync::Mutex<(u32, u32)>>,
+) {
+    let says = Arc::new(std::sync::Mutex::new(Says {
+        status: 200,
+        body: None,
+        delay: std::time::Duration::ZERO,
+    }));
+    let asks = Arc::new(std::sync::Mutex::new((0, 0)));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let (s, a, o) = (Arc::clone(&says), Arc::clone(&asks), origin.clone());
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let (s, a, o) = (Arc::clone(&s), Arc::clone(&a), o.clone());
+            tokio::spawn(async move {
+                let service =
+                    hyper::service::service_fn(move |req: Request<hyper::body::Incoming>| {
+                        let (s, a, o) = (Arc::clone(&s), Arc::clone(&a), o.clone());
+                        async move {
+                            let keyed = req
+                                .headers()
+                                .get("x-industry-obeya")
+                                .is_some_and(|k| k == OBEYA_KEY);
+                            {
+                                let mut a = a.lock().unwrap();
+                                if keyed { a.0 += 1 } else { a.1 += 1 }
+                            }
+                            let says = s.lock().unwrap().clone();
+                            tokio::time::sleep(says.delay).await;
+                            let factory = req
+                                .uri()
+                                .path()
+                                .strip_prefix("/bridge/")
+                                .and_then(|p| p.strip_suffix(".json"))
+                                .unwrap_or_default()
+                                .to_owned();
+                            let body = says.body.unwrap_or_else(|| {
+                                obeya_fragment(&o, &factory, &rfc3339(seconds())).to_string()
+                            });
+                            let status = if keyed { says.status } else { 401 };
+                            Ok::<_, std::convert::Infallible>(
+                                hyper::Response::builder()
+                                    .status(status)
+                                    .body(Full::new(Bytes::from(body)))
+                                    .unwrap(),
+                            )
+                        }
+                    });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+    (origin, says, asks)
+}
+
+/// The workshop of [`server`], with Obeya at `origin` on for `on`.
+async fn server_obeya(origin: &str, key: &str, on: &[&str]) -> (TestDir, SocketAddr, Arc<App>) {
+    let d = TestDir::new("workshop-bridge-obeya");
+    let store = Arc::new(Store::open(&d.join("chat.db")).unwrap());
+    let (notify, _) = broadcast::channel(64);
+    let sink: Arc<dyn Sink> = Arc::new(Quiet);
+    let app = App::new(store, notify, vec![(FACTORY.to_owned(), sink)]);
+    app.obeya_with(
+        workshop::auth::ObeyaAccess::new(origin.to_owned(), key.to_owned())
+            .with_factories(on.iter().map(|f| (*f).to_owned())),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(Arc::clone(&app).serve(listener));
+    (d, addr, app)
+}
+
+async fn bridge_of(addr: SocketAddr) -> Value {
+    let (status, _, body) = get(addr, &format!("{FACTORY}.example.org"), "/host/bridge.json").await;
+    assert_eq!(status, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    let b: Bridge = serde_json::from_value(v.clone()).unwrap();
+    assert_eq!(breaches(&b, seconds()), Vec::<&str>::new(), "{body}");
+    v
+}
+
+fn menu_ids(v: &Value) -> Vec<String> {
+    v["menu"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| m["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn obeyas_fragment_reaches_the_bridge_and_its_last_good_one_is_kept() {
+    let (origin, says, asks) = fake_obeya().await;
+    let (_d, addr, app) = server_obeya(&origin, OBEYA_KEY, &[FACTORY]).await;
+    // Not read yet: industry's answer alone.
+    let v = bridge_of(addr).await;
+    assert!(
+        v.get("menu").is_none() && v.get("ticketNotes").is_none(),
+        "{v}"
+    );
+    app.read_fragments().await;
+    assert_eq!(*asks.lock().unwrap(), (1, 0), "asked with the key");
+    let v = bridge_of(addr).await;
+    assert_eq!(
+        v["menu"],
+        serde_json::json!([{"id": "obeya", "label": "Obeya", "url": format!("{origin}/f/{FACTORY}/")}])
+    );
+    assert_eq!(v["ticketNotes"][0]["link"], "/host/obeya/ticket/418");
+    let good = v;
+    // Malformed, another factory's, an error or a refusal of the key: the
+    // last good one stays until it is old.
+    for (status, body) in [
+        (200, Some("not json".to_owned())),
+        (
+            200,
+            Some(obeya_fragment(&origin, "acme-api", &rfc3339(seconds())).to_string()),
+        ),
+        (
+            200,
+            Some(obeya_fragment(&origin, FACTORY, "2020-01-01T00:00:00Z").to_string()),
+        ),
+        (500, None),
+    ] {
+        *says.lock().unwrap() = Says {
+            status,
+            body,
+            delay: std::time::Duration::ZERO,
+        };
+        app.read_fragments().await;
+        let v = bridge_of(addr).await;
+        assert_eq!(
+            (&v["menu"], &v["ticketNotes"]),
+            (&good["menu"], &good["ticketNotes"])
+        );
+    }
+    // Obeya no longer serves the factory: nothing of it.
+    *says.lock().unwrap() = Says {
+        status: 404,
+        body: Some("{}".into()),
+        delay: std::time::Duration::ZERO,
+    };
+    app.read_fragments().await;
+    let v = bridge_of(addr).await;
+    assert!(
+        v.get("menu").is_none() && v.get("ticketNotes").is_none(),
+        "{v}"
+    );
+}
+
+#[tokio::test]
+async fn a_slow_dead_or_unkeyed_obeya_leaves_industrys_answer_as_it_is() {
+    // Slow.
+    let (origin, says, _) = fake_obeya().await;
+    says.lock().unwrap().delay = std::time::Duration::from_secs(5);
+    let (_d, addr, app) = server_obeya(&origin, OBEYA_KEY, &[FACTORY]).await;
+    let started = std::time::Instant::now();
+    app.read_fragments().await;
+    assert!(started.elapsed() < std::time::Duration::from_secs(4));
+    assert!(menu_ids(&bridge_of(addr).await).is_empty());
+    // Dead: nothing listens there.
+    let gone = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead = format!("http://{}", gone.local_addr().unwrap());
+    drop(gone);
+    let (_d, addr, app) = server_obeya(&dead, OBEYA_KEY, &[FACTORY]).await;
+    app.read_fragments().await;
+    assert!(menu_ids(&bridge_of(addr).await).is_empty());
+    // The wrong key: refused, so nothing.
+    let (origin, _, asks) = fake_obeya().await;
+    let (_d, addr, app) = server_obeya(&origin, "another-key", &[FACTORY]).await;
+    app.read_fragments().await;
+    assert_eq!(*asks.lock().unwrap(), (0, 1));
+    assert!(menu_ids(&bridge_of(addr).await).is_empty());
+    // Obeya on for another factory: this one is not asked about.
+    let (origin, _, asks) = fake_obeya().await;
+    let (_d, addr, app) = server_obeya(&origin, OBEYA_KEY, &["other"]).await;
+    app.read_fragments().await;
+    assert_eq!(*asks.lock().unwrap(), (1, 0));
+    assert!(menu_ids(&bridge_of(addr).await).is_empty());
+}
+
+#[tokio::test]
+async fn an_obeya_note_link_goes_on_to_the_tickets_chat() {
+    let origin = "http://obeya.example.org";
+    let host = format!("{FACTORY}.example.org");
+    let (_d, addr, _app) = server_obeya(origin, OBEYA_KEY, &[FACTORY]).await;
+    let (status, headers, _) = get(addr, &host, "/host/obeya/ticket/42").await;
+    assert_eq!(status, 303);
+    assert_eq!(
+        headers["location"],
+        "http://obeya.example.org/f/acme-web/t/42"
+    );
+    for path in [
+        "/host/obeya/ticket/",
+        "/host/obeya/ticket/4x",
+        "/host/obeya/ticket/-1",
+        "/host/obeya/ticket/42/more",
+        "/host/obeya/",
+    ] {
+        let (status, _, body) = get(addr, &host, path).await;
+        assert_eq!(status, 404, "{path}: {body}");
+    }
+    // Obeya on for other factories only, or not run at all.
+    let (_d, addr, _app) = server_obeya(origin, OBEYA_KEY, &["other"]).await;
+    assert_eq!(get(addr, &host, "/host/obeya/ticket/42").await.0, 404);
+    let (_d, addr) = server().await;
+    assert_eq!(get(addr, &host, "/host/obeya/ticket/42").await.0, 404);
+    // Never on the industry site.
+    let (_d, addr, _app) = server_obeya(origin, OBEYA_KEY, &[FACTORY]).await;
+    assert_ne!(
+        get(addr, "industry.example.org", "/host/obeya/ticket/42")
+            .await
+            .0,
+        303
+    );
+}

@@ -440,6 +440,7 @@ fn the_tag_on_the_page_is_what_the_loop_reports_not_the_startup_settings() {
         &known(),
         &[FACTORY.to_owned()],
         &pages::Landing {
+            obeya: None,
             login: None,
             now: 1793280030,
             domain: Some("example.org".to_owned()),
@@ -455,6 +456,45 @@ fn the_tag_on_the_page_is_what_the_loop_reports_not_the_startup_settings() {
     );
 }
 
+/// Each factory Obeya is on for links to it, in a tab of its own, and no
+/// other factory does.
+#[test]
+fn the_landing_page_links_obeya_where_it_is_on() {
+    let opts = |obeya: Option<pages::ObeyaLinks>| pages::Landing {
+        obeya,
+        login: None,
+        now: 1793280030,
+        domain: Some("example.org".to_owned()),
+        usage: String::new(),
+        activity: String::new(),
+        achievements: String::new(),
+    };
+    let html = landing_value(
+        Some(&status()),
+        &known(),
+        &[FACTORY.to_owned()],
+        &opts(Some(pages::ObeyaLinks {
+            origin: "http://obeya.example.org".to_owned(),
+            factories: BTreeSet::from([FACTORY.to_owned()]),
+        })),
+    );
+    let link = "<a href=\"http://obeya.example.org/f/acme-web/\" target=\"_blank\" \
+                rel=\"noopener\">Obeya ↗</a>";
+    assert!(html.contains(link), "{html}");
+    assert_eq!(
+        html.matches("http://obeya.example.org/").count(),
+        1,
+        "{html}"
+    );
+    let html = landing_value(
+        Some(&status()),
+        &known(),
+        &[FACTORY.to_owned()],
+        &opts(None),
+    );
+    assert!(!html.contains("Obeya"), "{html}");
+}
+
 /// A reported tag is text from a factory, and it goes through `escape` like
 /// everything else on the page.
 #[test]
@@ -468,6 +508,7 @@ fn a_reported_tag_is_escaped() {
         &known(),
         &[FACTORY.to_owned()],
         &pages::Landing {
+            obeya: None,
             login: None,
             now: 1793280030,
             domain: Some("example.org".to_owned()),
@@ -502,6 +543,7 @@ fn landing_without_a_domain_has_no_links() {
         &known(),
         &[FACTORY.to_owned()],
         &pages::Landing {
+            obeya: None,
             login: None,
             now: 1793280030,
             domain: None,
@@ -994,6 +1036,7 @@ fn the_landing_page_shows_pools_tokens_line_and_liveness_activity_endpoints_feat
         &k,
         &[],
         &pages::Landing {
+            obeya: None,
             login: None,
             now: seconds_now(),
             domain: None,
@@ -1027,6 +1070,7 @@ fn the_line_and_the_liveness_share_a_row() {
         &known(),
         &[],
         &pages::Landing {
+            obeya: None,
             login: None,
             now: seconds_now(),
             domain: None,
@@ -1076,6 +1120,7 @@ fn one_of_line_and_liveness_is_no_row() {
         &known(),
         &[],
         &pages::Landing {
+            obeya: None,
             login: None,
             now: seconds_now(),
             domain: None,
@@ -1102,6 +1147,7 @@ fn each_section_with_an_id_is_a_menu_item_in_page_order() {
         &k,
         &[],
         &pages::Landing {
+            obeya: None,
             login: None,
             now: seconds_now(),
             domain: None,
@@ -1167,6 +1213,7 @@ fn no_endpoints_draw_nothing() {
         &known(),
         &[],
         &pages::Landing {
+            obeya: None,
             login: None,
             now: seconds_now(),
             domain: None,
@@ -1184,6 +1231,7 @@ fn landing_drawn(status: &Value) -> String {
         &known(),
         &[],
         &pages::Landing {
+            obeya: None,
             login: None,
             now: seconds_now(),
             domain: None,
@@ -1544,6 +1592,7 @@ fn landing_has_a_sign_out_button_that_posts() {
         &known(),
         &[FACTORY.to_owned()],
         &pages::Landing {
+            obeya: None,
             login: None,
             now: 1793280030,
             domain: None,
@@ -1569,6 +1618,7 @@ fn the_sign_in_page_has_no_inline_style_the_policy_would_block() {
 #[test]
 fn landing_says_who_is_signed_in_before_sign_out() {
     let opts = |login: Option<&str>| pages::Landing {
+        obeya: None,
         login: login.map(str::to_owned),
         now: 1793280030,
         domain: None,
@@ -1617,6 +1667,7 @@ fn landing_of(s: &Value) -> String {
         &known(),
         &[FACTORY.to_owned()],
         &pages::Landing {
+            obeya: None,
             login: None,
             now: 1793280030,
             domain: Some("example.org".to_owned()),
@@ -1687,6 +1738,7 @@ fn landing_with_disk(disk: serde_json::Value) -> String {
         &known(),
         &[FACTORY.to_owned()],
         &pages::Landing {
+            obeya: None,
             login: None,
             now: 1793280030,
             domain: None,
@@ -1921,6 +1973,7 @@ fn every_page_writes_what_it_is_given_as_text() {
     let bad = "\"><b>'&";
     let text = "&quot;&gt;&lt;b&gt;&#39;&amp;";
     let opts = pages::Landing {
+        obeya: None,
         login: Some(bad.to_owned()),
         now: 1793280030,
         domain: Some(bad.to_owned()),

@@ -904,6 +904,7 @@ async fn serve(s: Serve) -> ExitCode {
     }
     if let Some(o) = r.obeya {
         app.obeya_with(o);
+        tokio::spawn(Arc::clone(&app).keep_fragments());
     }
     app.keep_tickets(
         watched

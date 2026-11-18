@@ -16,6 +16,7 @@ mod browser;
 mod config;
 mod feed;
 mod fields;
+mod fragment;
 mod github;
 mod host_bridge;
 mod issues_kept;

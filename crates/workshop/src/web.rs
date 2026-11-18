@@ -38,6 +38,7 @@ use crate::achievements::{self, Kept as Achievements};
 use crate::activity;
 use crate::assistant::{self, Ask, Reads, Runs};
 use crate::auth::{self, Auth, Seat};
+use crate::fragment;
 use crate::github::Gh;
 use crate::issues_kept::IssuesKept;
 use crate::line::{Kind, Line};
@@ -58,6 +59,7 @@ use web_kit::now;
 use wire::status::Snapshot;
 use wire::usage::LiveLine;
 
+mod fragments;
 mod obeya;
 
 /// The largest request body taken: a message or a move is far smaller.
@@ -319,6 +321,9 @@ pub struct App {
     obeya: OnceLock<auth::ObeyaAccess>,
     /// What Obeya's calls keep between requests.
     obeya_kept: wizard_api::Kept,
+    /// Each factory's last good bridge fragment from Obeya, which the poll
+    /// keeps and the bridge answer merges while it is fresh.
+    fragments: Mutex<BTreeMap<String, fragment::Kept>>,
     /// The ticket pages, once `serve` sets them.
     tickets: OnceLock<Tickets>,
     /// [`ISSUE_FRESH`], unless a test shortened it.
@@ -887,6 +892,7 @@ impl App {
             wizard_kept: wizard_api::Kept::default(),
             obeya: OnceLock::new(),
             obeya_kept: wizard_api::Kept::default(),
+            fragments: Mutex::new(BTreeMap::new()),
             tickets: OnceLock::new(),
             issue_fresh: AtomicI64::new(ISSUE_FRESH),
             assistant: OnceLock::new(),
@@ -2246,16 +2252,22 @@ impl App {
                 .filter(|w| w.serves(f))
                 .map(|w| format!("{}/f/{f}", w.origin));
             let terminal = self.auth.get().is_some_and(|a| a.terminals());
-            let mut r = json_answer(
-                StatusCode::OK,
-                &bridge_answer(
-                    tickets,
-                    terminal,
-                    wizard.as_deref(),
-                    self.releases_url(f).as_deref(),
-                    now(),
-                ),
+            let at = now();
+            let answer = bridge_answer(
+                tickets,
+                terminal,
+                wizard.as_deref(),
+                self.releases_url(f).as_deref(),
+                at,
             );
+            let answer = match self.obeya.get().filter(|o| o.serves(f)) {
+                Some(o) => {
+                    let kept = lock(&self.fragments).get(f).cloned();
+                    fragment::merge(answer, kept.as_ref(), &o.origin, f, at)
+                }
+                None => answer,
+            };
+            let mut r = json_answer(StatusCode::OK, &answer);
             r.headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             return r;
@@ -2268,13 +2280,21 @@ impl App {
         {
             return self.terminal_route(f, method, cli, req).await;
         }
+        let digits = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+        // An Obeya note's link: tehas takes a note link only as a path under
+        // /host/ or an https:// address, and Obeya may be on http://.
+        if let (&Method::GET, ["obeya", "ticket", n]) = (method, web_kit::segments(rest).as_slice())
+        {
+            return match self.obeya.get().filter(|o| o.serves(f)) {
+                Some(o) if digits(n) => redirect(&format!("{}/f/{f}/t/{n}", o.origin), &[]),
+                _ => not_found(),
+            };
+        }
         // The dashboard's ticket link (tehas's contract takes a path under
         // /host/ alone) goes on to the host site.
         let to = self.auth.get().and_then(|a| a.host_site(f));
         match (method, web_kit::segments(rest).as_slice(), to) {
-            (&Method::GET, ["ticket", n], Some(to))
-                if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) =>
-            {
+            (&Method::GET, ["ticket", n], Some(to)) if digits(n) => {
                 redirect(&format!("{to}/ticket/{n}"), &[])
             }
             _ => not_found(),
@@ -3781,6 +3801,10 @@ impl App {
                 achievements::section,
             ),
             login,
+            obeya: self.obeya.get().map(|o| pages::ObeyaLinks {
+                origin: o.origin.clone(),
+                factories: o.served().map(str::to_owned).collect(),
+            }),
         };
         page(pages::landing(status.as_ref(), &known, &chat, &opts))
     }

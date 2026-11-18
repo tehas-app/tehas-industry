@@ -1,0 +1,314 @@
+//! Obeya's bridge fragment, read and merged into the bridge answer
+//! (`workshop::fragment`): fail closed, within tehas's limits.
+
+use serde_json::{Value, json};
+use workshop::fragment::{self, Kept, MAX_AGE, NOTE_LINK};
+use workshop::web::bridge_answer;
+
+const OBEYA: &str = "http://obeya.example.org";
+const FACTORY: &str = "acme-web";
+/// 2026-11-18T12:00:00Z.
+const NOW: i64 = 1_795_003_200;
+const TIME: &str = "2026-11-18T12:00:00Z";
+
+fn good() -> Value {
+    json!({
+        "fragment": 1,
+        "factory": FACTORY,
+        "time": TIME,
+        "menu": [{"id": "obeya", "label": "Obeya", "url": format!("{OBEYA}/f/{FACTORY}/"), "open": "page"}],
+        "ticketNotes": [
+            {"issue": 42, "text": "A question waits for an answer"},
+            {"issue": 57, "text": "Stopped, waiting for a person", "link": "https://elsewhere.example/57"}
+        ]
+    })
+}
+
+fn kept(fragment: Value) -> Kept {
+    Kept { at: NOW, fragment }
+}
+
+/// Industry's answer with the wizard and the Releases view in the menu.
+fn answer() -> Value {
+    bridge_answer(
+        true,
+        false,
+        Some("http://wizard.example.org/f/acme-web"),
+        Some("http://industry.example.org/factory/acme-web/releases"),
+        NOW,
+    )
+}
+
+fn merged(fragment: Value) -> Value {
+    fragment::merge(answer(), Some(&kept(fragment)), OBEYA, FACTORY, NOW)
+}
+
+fn ids(v: &Value) -> Vec<&str> {
+    v["menu"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn a_good_fragment_is_read_and_anything_else_is_not() {
+    let body = serde_json::to_vec(&good()).unwrap();
+    assert_eq!(fragment::read(&body, FACTORY, NOW), Some(kept(good())));
+    // Its clock may be a little off either way.
+    assert!(fragment::read(&body, FACTORY, NOW + MAX_AGE).is_some());
+    assert!(fragment::read(&body, FACTORY, NOW - MAX_AGE).is_some());
+    let broken = |k: &str, v: Value| {
+        let mut f = good();
+        f[k] = v;
+        serde_json::to_vec(&f).unwrap()
+    };
+    for (why, body) in [
+        ("not JSON", b"<html>".to_vec()),
+        ("not an object", b"[1]".to_vec()),
+        ("another version", broken("fragment", json!(2))),
+        ("no version", broken("fragment", Value::Null)),
+        ("another factory", broken("factory", json!("acme-api"))),
+        ("no time", broken("time", Value::Null)),
+        ("a time that is not one", broken("time", json!("noon"))),
+        ("too old", broken("time", json!("2026-11-18T11:57:59Z"))),
+        ("ahead", broken("time", json!("2026-11-18T12:02:01Z"))),
+        (
+            "too big",
+            broken("pad", json!("x".repeat(fragment::BODY_MAX))),
+        ),
+    ] {
+        assert_eq!(fragment::read(&body, FACTORY, NOW), None, "{why}");
+    }
+    assert_eq!(
+        fragment::read(&serde_json::to_vec(&good()).unwrap(), "acme-api", NOW),
+        None
+    );
+}
+
+#[test]
+fn the_item_goes_after_industrys_and_the_notes_link_through_the_workshop() {
+    let v = merged(good());
+    assert_eq!(ids(&v), ["ticket", "releases", "obeya"], "{v}");
+    // No `open` until the vendored tehas has it.
+    assert_eq!(
+        v["menu"][2],
+        json!({"id": "obeya", "label": "Obeya", "url": "http://obeya.example.org/f/acme-web/"})
+    );
+    assert_eq!(
+        v["ticketNotes"],
+        json!([
+            {"issue": 42, "text": "A question waits for an answer", "link": "/host/obeya/ticket/42"},
+            {"issue": 57, "text": "Stopped, waiting for a person", "link": "/host/obeya/ticket/57"}
+        ])
+    );
+    assert_eq!(NOTE_LINK, "/host/obeya/ticket/");
+    // Industry's own fields are as they were.
+    for k in ["bridge", "host", "time", "ticketLink"] {
+        assert_eq!(v[k], answer()[k], "{k}");
+    }
+    // Industry gave no menu: Obeya's item is the menu.
+    let bare = bridge_answer(false, false, None, None, NOW);
+    let v = fragment::merge(bare, Some(&kept(good())), OBEYA, FACTORY, NOW);
+    assert_eq!(ids(&v), ["obeya"], "{v}");
+}
+
+#[test]
+fn no_fragment_an_old_one_or_another_factorys_leaves_the_answer_as_it_is() {
+    let a = answer();
+    let same = |kept: Option<&Kept>, now: i64| {
+        let v = fragment::merge(a.clone(), kept, OBEYA, FACTORY, now);
+        assert_eq!(v, a, "{kept:?} at {now}");
+    };
+    same(None, NOW);
+    let k = kept(good());
+    same(Some(&k), NOW + MAX_AGE + 1);
+    // Kept at a time ahead of the clock: not trusted.
+    same(Some(&k), NOW - 1);
+    let mut other = good();
+    other["factory"] = json!("acme-api");
+    same(Some(&kept(other)), NOW);
+    let mut version = good();
+    version["fragment"] = json!(2);
+    same(Some(&kept(version)), NOW);
+    for junk in [json!(null), json!([]), json!("x"), json!({})] {
+        same(Some(&kept(junk)), NOW);
+    }
+    // Still fresh at the edge.
+    assert_ne!(
+        fragment::merge(a.clone(), Some(&k), OBEYA, FACTORY, NOW + MAX_AGE),
+        a
+    );
+}
+
+#[test]
+fn each_broken_item_is_left_out_alone() {
+    let item = |k: &str, v: Value| {
+        let mut f = good();
+        f["menu"][0][k] = v;
+        f
+    };
+    for (why, f) in [
+        ("another id", item("id", json!("ticket"))),
+        ("the releases id", item("id", json!("releases"))),
+        ("no label", item("label", Value::Null)),
+        ("an empty label", item("label", json!(""))),
+        ("a long label", item("label", json!("x".repeat(25)))),
+        ("two lines", item("label", json!("Obe\nya"))),
+        ("padded", item("label", json!(" Obeya"))),
+        ("no url", item("url", Value::Null)),
+        (
+            "another origin",
+            item("url", json!("http://elsewhere.example/f/acme-web/")),
+        ),
+        (
+            "a longer host",
+            item("url", json!("http://obeya.example.org.evil/f/acme-web/")),
+        ),
+        (
+            "a user in it",
+            item("url", json!("http://obeya.example.org@evil/f/acme-web/")),
+        ),
+        (
+            "another factory",
+            item("url", json!("http://obeya.example.org/f/acme-api/")),
+        ),
+        (
+            "a factory whose name starts the same",
+            item("url", json!("http://obeya.example.org/f/acme-web-2/")),
+        ),
+        (
+            "not under /f/",
+            item("url", json!("http://obeya.example.org/acme-web/")),
+        ),
+        (
+            "a space",
+            item("url", json!("http://obeya.example.org/f/acme-web/ x")),
+        ),
+        (
+            "too long",
+            item(
+                "url",
+                json!(format!(
+                    "http://obeya.example.org/f/acme-web/{}",
+                    "x".repeat(500)
+                )),
+            ),
+        ),
+    ] {
+        let v = merged(f);
+        assert_eq!(ids(&v), ["ticket", "releases"], "{why}: {v}");
+        assert_eq!(v["ticketNotes"].as_array().unwrap().len(), 2, "{why}: {v}");
+    }
+    // Under the factory's address the rest is Obeya's.
+    for url in [
+        "http://obeya.example.org/f/acme-web",
+        "http://obeya.example.org/f/acme-web/c/a1",
+        "http://obeya.example.org/f/acme-web?view=milestones",
+    ] {
+        assert_eq!(ids(&merged(item("url", json!(url))))[2], "obeya", "{url}");
+    }
+    // A second item, or one after a broken one, is not taken.
+    let mut f = good();
+    f["menu"] = json!([
+        {"id": "obeya", "label": "", "url": format!("{OBEYA}/f/{FACTORY}/")},
+        {"id": "obeya", "label": "Obeya", "url": format!("{OBEYA}/f/{FACTORY}/")},
+        {"id": "more", "label": "More", "url": format!("{OBEYA}/f/{FACTORY}/")}
+    ]);
+    assert_eq!(ids(&merged(f)), ["ticket", "releases", "obeya"]);
+}
+
+#[test]
+fn four_items_are_the_most_and_obeya_takes_no_ones_place() {
+    let mut a = answer();
+    a["menu"].as_array_mut().unwrap().extend([
+        json!({"id": "a", "label": "A", "url": "http://a.example/"}),
+        json!({"id": "b", "label": "B", "url": "http://b.example/"}),
+    ]);
+    let v = fragment::merge(a.clone(), Some(&kept(good())), OBEYA, FACTORY, NOW);
+    assert_eq!(ids(&v), ["ticket", "releases", "a", "b"], "{v}");
+    // The notes still go.
+    assert_eq!(v["ticketNotes"].as_array().unwrap().len(), 2);
+    a["menu"].as_array_mut().unwrap().truncate(2);
+    a["menu"][1]["id"] = json!("obeya");
+    let v = fragment::merge(a, Some(&kept(good())), OBEYA, FACTORY, NOW);
+    assert_eq!(ids(&v), ["ticket", "obeya"], "{v}");
+    assert_eq!(
+        v["menu"][1]["url"],
+        "http://industry.example.org/factory/acme-web/releases"
+    );
+}
+
+#[test]
+fn each_broken_note_is_left_out_alone() {
+    let note = |n: Value| {
+        let mut f = good();
+        f["ticketNotes"] = json!([n, {"issue": 7, "text": "Kept"}]);
+        merged(f)["ticketNotes"].clone()
+    };
+    let kept_one = json!([{"issue": 7, "text": "Kept", "link": "/host/obeya/ticket/7"}]);
+    for (why, n) in [
+        ("no issue", json!({"text": "x"})),
+        ("issue 0", json!({"issue": 0, "text": "x"})),
+        (
+            "issue too big",
+            json!({"issue": 1_000_000_000_u64, "text": "x"}),
+        ),
+        ("issue negative", json!({"issue": -1, "text": "x"})),
+        ("issue a fraction", json!({"issue": 4.5, "text": "x"})),
+        ("issue as text", json!({"issue": "42", "text": "x"})),
+        ("no text", json!({"issue": 42})),
+        ("empty text", json!({"issue": 42, "text": ""})),
+        ("blank text", json!({"issue": 42, "text": " \n "})),
+        ("long text", json!({"issue": 42, "text": "x".repeat(61)})),
+        ("not an object", json!("A note")),
+    ] {
+        assert_eq!(note(n), kept_one, "{why}");
+    }
+    // Control characters are spaces and the ends trimmed, as tehas reads it.
+    assert_eq!(
+        note(json!({"issue": 42, "text": " Two\nlines\t"}))[0]["text"],
+        "Two lines"
+    );
+    assert_eq!(
+        note(json!({"issue": 42, "text": "x".repeat(60)}))[0]["text"],
+        "x".repeat(60)
+    );
+}
+
+#[test]
+fn three_notes_a_ticket_and_two_hundred_in_all() {
+    let mut a = answer();
+    a["ticketNotes"] = json!([{"issue": 42, "text": "Industry's own"}]);
+    let mut f = good();
+    f["ticketNotes"] = json!(
+        (0..5)
+            .map(|i| json!({"issue": 42, "text": format!("n{i}")}))
+            .collect::<Vec<_>>()
+    );
+    let v = fragment::merge(a, Some(&kept(f)), OBEYA, FACTORY, NOW);
+    let texts: Vec<&str> = v["ticketNotes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, ["Industry's own", "n0", "n1"], "{v}");
+    // Industry's own note keeps its own link, here none.
+    assert!(v["ticketNotes"][0].get("link").is_none());
+    let mut f = good();
+    f["ticketNotes"] = json!(
+        (1..=300)
+            .map(|i| json!({"issue": i, "text": "A note"}))
+            .collect::<Vec<_>>()
+    );
+    let v = merged(f);
+    let notes = v["ticketNotes"].as_array().unwrap();
+    assert_eq!(notes.len(), 200);
+    assert_eq!(notes[199]["issue"], 200);
+    // No notes from Obeya: none are added, not even an empty list.
+    let mut f = good();
+    f["ticketNotes"] = json!([]);
+    assert!(merged(f).get("ticketNotes").is_none());
+}
