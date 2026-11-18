@@ -1003,7 +1003,13 @@ pub struct Setup {
     /// The industry's app (`[github] app_id`), which `tehas setup` is told
     /// to act as; tehas looks its installation up itself.
     pub app_id: Option<u64>,
+    /// The factory's tag, which picks the spelling of the labelers flag.
+    pub tag: String,
 }
+
+/// The first tehas release whose `tehas setup` takes `--labelers`; it
+/// refuses `--labellers` with 64, and the releases before it know only that.
+pub const MIN_TEHAS_LABELERS: &str = "v0.31.0";
 
 /// The first tehas release that finds its app's installation itself, which
 /// is all industry gives it: the app's ID and key.
@@ -1201,7 +1207,11 @@ impl Setup {
             "setup",
             "--repo",
             &i.repo,
-            "--labellers",
+            if crate::lifecycle::newer(MIN_TEHAS_LABELERS, &self.tag) {
+                "--labellers"
+            } else {
+                "--labelers"
+            },
             &i.labellers.join(" "),
             "--control-issue",
             &i.control.to_string(),
@@ -2787,6 +2797,7 @@ pub fn install<R: Runner>(
                 app_key: Some(app_key_for_setup(user)),
                 app_id: Some(app.id),
                 instance,
+                tag: f.tag.clone(),
             };
             // A machine already at the tag needs no download and no
             // installer: tehas update moved it there, or an earlier create

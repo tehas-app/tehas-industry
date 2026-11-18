@@ -801,7 +801,23 @@ fn setup() -> Setup {
         endpoint: "https://models.example/v1".to_owned(),
         app_key: None,
         app_id: None,
+        tag: "v0.30.6".to_owned(),
     }
+}
+
+#[test]
+fn setup_spells_the_labelers_flag_as_the_tag_takes_it() {
+    let flag = |tag: &str| {
+        let mut s = setup();
+        s.tag = tag.to_owned();
+        let args = s.args();
+        args[args.iter().position(|a| a == "--repo").unwrap() + 2].clone()
+    };
+    assert_eq!(flag("v0.30.6"), "--labellers");
+    assert_eq!(flag("v0.31.0-rc.1"), "--labellers");
+    assert_eq!(flag("v0.31.0"), "--labelers");
+    assert_eq!(flag("v0.32.0"), "--labelers");
+    assert_eq!(flag("v1.0.0-beta.4"), "--labelers");
 }
 
 #[test]
