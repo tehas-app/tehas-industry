@@ -73,6 +73,15 @@ fn decision(body: &str, n: u64) -> Option<&str> {
         .strip_suffix(" -->")
 }
 
+/// The action a millwright marker for `n` names on any line of `body`. The
+/// millwright puts its marker first, but a comment it wrote is its own
+/// wherever the line sits, and Obeya never leaves one of its acts untold.
+fn marked(body: &str, n: u64) -> Option<&str> {
+    let head = format!("{MARKER}issue={n} action=");
+    body.lines()
+        .find_map(|l| l.trim().strip_prefix(head.as_str())?.strip_suffix(" -->"))
+}
+
 /// Whether any line of `body` is the millwright's or the factory's marker:
 /// such a comment is no person's.
 fn machine(body: &str) -> bool {
@@ -182,17 +191,21 @@ pub fn millwright_acts(issue: &Value, n: u64) -> Vec<Value> {
     text.into_iter()
         .chain(comments(issue).filter_map(|c| {
             let b = body(c);
-            let what = match decision(b, n)? {
+            let what = match marked(b, n)? {
                 "retry" => "The millwright asked the factory to try again.".to_owned(),
                 "change" => {
                     "The millwright asked the factory to try again, working differently.".to_owned()
                 }
                 "person" => "The millwright left this to a person.".to_owned(),
-                "ask" => match quoted(b, QUESTION_HEAD) {
+                // Only a marker on the first line is an ask the millwright
+                // waits on, as its own reading of the ticket has it.
+                "ask" if decision(b, n) == Some("ask") => match quoted(b, QUESTION_HEAD) {
                     Some(q) => format!("The millwright asks: {q}"),
                     None => "The millwright asks a question.".to_owned(),
                 },
-                _ => return None,
+                "finish" => "The millwright asked the factory to finish this as it is, since what failed is outside the change.".to_owned(),
+                "answer" => "The millwright answered the factory's question.".to_owned(),
+                _ => "The millwright commented on this.".to_owned(),
             };
             Some(json!({ "what": what, "at": github::created(c) }))
         }))

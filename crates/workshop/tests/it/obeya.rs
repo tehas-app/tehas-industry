@@ -261,6 +261,35 @@ fn the_millwrights_acts_are_told_in_obeyas_words() {
 }
 
 #[test]
+fn no_act_of_the_millwright_goes_untold() {
+    let i = issue(
+        431,
+        &[],
+        vec![
+            comment("<!-- tehas:millwright issue=431 action=finish -->\nOutside."),
+            comment("<!-- tehas:millwright issue=431 action=answer -->\nYes."),
+            comment("<!-- tehas:millwright issue=431 action=split -->\nx"),
+            comment("A note first.\n<!-- tehas:millwright issue=431 action=retry -->"),
+            comment("Quoted.\n<!-- tehas:millwright issue=431 action=ask -->"),
+        ],
+    );
+    let what: Vec<String> = obeya::millwright_acts(&i, 431)
+        .iter()
+        .map(|a| a["what"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        what,
+        [
+            "The millwright asked the factory to finish this as it is, since what failed is outside the change.",
+            "The millwright answered the factory's question.",
+            "The millwright commented on this.",
+            "The millwright asked the factory to try again.",
+            "The millwright commented on this.",
+        ]
+    );
+}
+
+#[test]
 fn tehas_and_industry_labels_are_not_shown() {
     let labels = BTreeSet::from(["bug", "tehas:ready", "industry:held", "ui"]);
     assert_eq!(obeya::shown_labels(&labels), ["bug", "ui"]);
