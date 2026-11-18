@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use queue::milestone::Version;
 use queue::release::{
     self, Board, CAP, Facts, Moved, Plan, Slot, Slots, Stage, Ticket, Unit, Write, auto, basis,
-    chosen_in, order_after, place, refill, refill_size, roll, slots, strays, to_make, underway,
-    wants_refill, writes,
+    chosen_in, in_review, order_after, place, refill, refill_size, roll, slots, strays, to_make,
+    underway, wants_refill, writes,
 };
 use queue::ticket::{Hold, Ticket as Now};
 use queue::{Epic, Item, Order, Pin, State, View};
@@ -27,6 +27,13 @@ fn busy(issue: u64) -> Ticket {
 fn done(issue: u64) -> Ticket {
     Ticket {
         stage: Stage::Finished,
+        ..t(issue)
+    }
+}
+
+fn review(issue: u64) -> Ticket {
+    Ticket {
+        stage: Stage::Review,
         ..t(issue)
     }
 }
@@ -372,7 +379,8 @@ fn proto_auto_plan(
 fn stage_of(state: &str) -> Stage {
     match state {
         "ship" => Stage::Finished,
-        "plan" | "build" | "review" => Stage::Underway,
+        "plan" | "build" => Stage::Underway,
+        "review" => Stage::Review,
         _ => Stage::Open,
     }
 }
@@ -937,17 +945,24 @@ fn the_board_reads_stages_order_and_finished_parts() {
     );
     let e1 = &b.current[2];
     assert_eq!(e1.tickets, vec![done(6), busy(2), hot(3)]);
-    assert_eq!(b.current[3].tickets, vec![busy(7)]);
-    assert_eq!(
-        b.current[4].tickets,
-        vec![Ticket {
-            issue: 9,
-            stage: Stage::Underway,
-            urgent: true,
-        }]
-    );
-    assert!(underway(&vw, 7));
+    assert_eq!(b.current[3].tickets, vec![review(7)]);
+    // A stopped pull request waits on a person: it is not frozen, and it
+    // is urgent, as the prototype's stopped stage.
+    assert_eq!(b.current[4].tickets, vec![hot(9)]);
+    assert!(!underway(&vw, 7));
+    assert!(in_review(&vw, 7));
     assert!(!underway(&vw, 8));
+    assert!(!in_review(&vw, 8));
+    assert!(!underway(&vw, 9));
+    assert!(!in_review(&vw, 9));
+}
+
+#[test]
+fn a_refresh_of_a_ticket_in_review_is_work_under_way() {
+    let mut vw = view(vec![], vec![(7, State::Reserved)]);
+    vw.working.insert(7);
+    assert!(underway(&vw, 7));
+    assert!(!in_review(&vw, 7));
 }
 
 #[test]
@@ -1049,6 +1064,37 @@ fn a_unit_under_way_is_refused() {
         "#5 is being worked on, so it stays where it is."
     );
     assert!(place(&b, &Pin::Issue(42), Slot::Current, 0).is_err());
+}
+
+#[test]
+fn a_unit_in_review_or_finished_may_be_moved_by_a_person() {
+    let b = board(
+        vec![epic(1, &[done(2), review(3), t(4)])],
+        vec![],
+        vec![u(review(5))],
+    );
+    let after = place(&b, &Pin::Issue(4), Slot::Next, 0).unwrap();
+    assert_eq!(pins(&after, Slot::Next), vec![Pin::Epic(1)]);
+    let after = place(&b, &Pin::Issue(5), Slot::Current, 0).unwrap();
+    assert_eq!(
+        pins(&after, Slot::Current),
+        vec![Pin::Issue(5), Pin::Epic(1)]
+    );
+}
+
+#[test]
+fn an_epic_named_by_its_issue_moves_whole() {
+    let b = board(vec![], vec![], vec![epic(1, &[t(2), t(3)])]);
+    let after = place(&b, &Pin::Issue(1), Slot::Current, 0).unwrap();
+    assert_eq!(pins(&after, Slot::Current), vec![Pin::Epic(1)]);
+}
+
+#[test]
+fn an_epic_with_a_part_in_review_stays_in_auto_release() {
+    let b = board(vec![], vec![], vec![epic(1, &[review(2), t(3)]), u(t(4))]);
+    let p = auto(&b, CAP);
+    assert_eq!(pins(&p.board, Slot::Backlog), vec![Pin::Epic(1)]);
+    assert_eq!(pins(&p.board, Slot::Current), vec![Pin::Issue(4)]);
 }
 
 #[test]

@@ -81,9 +81,13 @@ impl Slots {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Stage {
-    /// Not started: it may move.
+    /// Not started, or stopped and waiting on a person: it may move.
     Open,
-    /// Being planned, built, refreshed or in review: work under way.
+    /// In review, or reserved: Auto release leaves it where it is, and a
+    /// person may still move it.
+    Review,
+    /// Being planned or built, a refresh of its pull request included:
+    /// frozen, so nothing moves it or its epic.
     Underway,
     /// Closed as completed.
     Finished,
@@ -118,7 +122,8 @@ impl Unit {
             .count()
     }
 
-    /// Any ticket under way or finished: it stays where it is, whole.
+    /// Any ticket under way, in review or finished: Auto release leaves it
+    /// where it is, whole.
     pub fn fixed(&self) -> bool {
         self.tickets.iter().any(|t| t.stage != Stage::Open)
     }
@@ -143,12 +148,16 @@ impl Unit {
         out
     }
 
-    /// Whether `pin` names this unit: the unit itself, or one of its
-    /// tickets.
+    /// Whether `pin` names this unit: the unit itself, one of its tickets,
+    /// or an epic named by its issue.
     fn holds(&self, pin: &Pin) -> bool {
         match *pin {
             Pin::Epic(_) => self.pin == *pin,
-            Pin::Issue(n) => self.pin == *pin || self.tickets.iter().any(|t| t.issue == n),
+            Pin::Issue(n) => {
+                self.pin == *pin
+                    || self.pin == Pin::Epic(n)
+                    || self.tickets.iter().any(|t| t.issue == n)
+            }
         }
     }
 }
@@ -277,8 +286,8 @@ fn plan(before: &Board, after: Board) -> Plan {
     }
 }
 
-/// Auto release: units with any ticket under way or finished stay where
-/// they are, whole, at the front of their release; the rest move as units.
+/// Auto release: units with any ticket under way, in review or finished
+/// stay where they are, whole, at the front of their release; the rest move as units.
 /// Urgent units go first, in board order, each to the earliest of current
 /// and next with room, else to the front of the backlog's movable part. The
 /// rest follow in board order, dealt in waves: each tries the release after
@@ -449,14 +458,19 @@ pub struct Facts {
     pub urgent: BTreeSet<u64>,
 }
 
-/// Whether a ticket's work is under way: it runs, is being planned, is
-/// reserved or in review, or a cycle works on its pull request.
+/// Whether a ticket is being planned or built: it runs, a planning turn
+/// runs on it, or a cycle works on its pull request. Such work is frozen.
 pub fn underway(view: &View, issue: u64) -> bool {
-    matches!(
-        view.state(issue),
-        Some(State::Running | State::Planning | State::Reserved | State::Stuck(_))
-    ) || view.working.contains(&issue)
+    matches!(view.state(issue), Some(State::Running | State::Planning))
+        || view.working.contains(&issue)
         || view.refreshing.contains_key(&issue)
+}
+
+/// Whether a ticket is in review or reserved, and not being built. A
+/// stopped pull request (`State::Stuck`) is not: it waits on a person, as
+/// the prototype's stopped stage does, and may move.
+pub fn in_review(view: &View, issue: u64) -> bool {
+    !underway(view, issue) && view.state(issue) == Some(&State::Reserved)
 }
 
 /// Whether a ticket is urgent: a problem (a bug), a paused or stopped run,
@@ -488,6 +502,8 @@ pub fn board(order: &Order, view: &View, slots: &Slots, facts: &Facts) -> Board 
             Stage::Finished
         } else if underway(view, issue) {
             Stage::Underway
+        } else if in_review(view, issue) {
+            Stage::Review
         } else {
             Stage::Open
         },
@@ -660,7 +676,9 @@ pub fn writes(plan: &Plan, slots: &Slots) -> Vec<Write> {
 
 /// A person's move of a unit to `to`, at `at` among its units (past the
 /// end: last). A ticket of an epic moves the whole epic. Refused, in a
-/// sentence for the person, while any of its tickets is under way.
+/// sentence for the person, while any of its tickets is being planned or
+/// built. One in review or finished may still be moved by a person, as in
+/// the prototype.
 pub fn place(board: &Board, pin: &Pin, to: Slot, at: usize) -> Result<Board, String> {
     let Some((from, i)) = board.find(pin) else {
         let (Pin::Issue(n) | Pin::Epic(n)) = *pin;
