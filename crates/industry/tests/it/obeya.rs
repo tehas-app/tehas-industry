@@ -1035,3 +1035,31 @@ fn the_page_of_a_factory_is_under_f() {
     );
     assert_eq!(obeya::on(&s), ["acme-web"]);
 }
+
+/// The `[Service]` lines of a unit that are not about which program runs.
+fn sandbox_lines(unit: &str) -> Vec<&str> {
+    unit.lines()
+        .skip_while(|l| *l != "[Service]")
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+        .filter(|l| !l.starts_with("User=") && !l.starts_with("ExecStart="))
+        .collect()
+}
+
+#[test]
+fn the_units_sandbox_is_the_wizards_line_for_line() {
+    use industry::host::units::{obeya_units, wizard_units};
+    let wizard = wizard_units();
+    let obeya = obeya_units();
+    assert_eq!(wizard.len(), obeya.len());
+    for ((_, w), (name, o)) in wizard.iter().zip(&obeya) {
+        let w: Vec<String> = sandbox_lines(w)
+            .iter()
+            .map(|l| {
+                l.replace("/var/lib/industry-wizard", "/var/lib/tehas-obeya")
+                    .replace("/etc/industry-wizard", "/etc/tehas-obeya")
+            })
+            .collect();
+        let o: Vec<String> = sandbox_lines(o).iter().map(|l| (*l).to_owned()).collect();
+        assert_eq!(o, w, "{name}");
+    }
+}
