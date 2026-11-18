@@ -25,6 +25,10 @@
 //! `fields` puts GitHub's own fields in step on a managed factory's tickets
 //! (spec `docs/specs/2026-11-05-ticket-state.md`).
 //!
+//! `release` plans Obeya's three releases: current, next and the backlog,
+//! Auto release, the refill of an empty next, and the roll after a release
+//! (tehas-obeya `docs/decisions.md`, "Releases and the work order").
+//!
 //! `paths` reads the paths an issue says it changes. `rank` holds an
 //! issue whose paths meet running work or an issue ranked ahead of it: the
 //! overlap hold lives here, in industry, and not in the factory.
@@ -39,6 +43,7 @@ mod order;
 pub mod paths;
 mod pick;
 pub mod pull;
+pub mod release;
 pub mod ticket;
 
 pub use awaiting::awaiting;
