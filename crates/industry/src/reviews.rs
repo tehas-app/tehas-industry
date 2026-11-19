@@ -48,7 +48,12 @@ pub const STALE_AFTER: Seconds = 3 * EVERY;
 pub const WITHIN: Duration = Duration::from_secs(10);
 /// The most open pull requests one read takes. Past it nothing is counted:
 /// a half-read answer would hide a pull request awaiting review.
-pub const PAGE_MAX: u64 = 100;
+pub const PULLS_MAX: u64 = 100;
+/// The open pull requests one page of the read asks for. Each one asks for
+/// the labels of the five issues it closes, which GitHub prices by the
+/// page's size whatever the page holds: a page of 25 costs a quarter of one
+/// of 100, and a factory seldom has more open.
+pub const PAGE_MAX: u64 = 25;
 
 /// One read of a factory's pull requests awaiting review.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,16 +123,24 @@ pub fn unread_why(read: Option<&Read>, now: Seconds) -> String {
 /// pull request may change anything ([`Pull::all_files`]).
 pub const FILES_MAX: u64 = 100;
 
-/// The query [`count`] reads: the repository's open pull requests, one page,
-/// with their labels and those of the issues they close, their changed files
-/// and those issues' bodies.
+/// The query [`count`] reads: the repository's open pull requests, the first
+/// page, with their labels and those of the issues they close, their
+/// changed files and those issues' bodies.
 pub fn query(repo: &str) -> Result<Value, String> {
+    query_after(repo, None)
+}
+
+/// The page of [`query`] after the cursor `after`, the first page with none.
+/// Oldest first, so a pull request opened while the pages are read comes
+/// last.
+pub fn query_after(repo: &str, after: Option<&str>) -> Result<Value, String> {
     let (owner, name) = github_client::split_repo(repo)?;
     let text = format!(
-        "query($owner: String!, $name: String!) {{
+        "query($owner: String!, $name: String!, $after: String) {{
   repository(owner: $owner, name: $name) {{
-    pullRequests(states: OPEN, first: {PAGE_MAX}) {{
+    pullRequests(states: OPEN, first: {PAGE_MAX}, after: $after, orderBy: {{field: CREATED_AT, direction: ASC}}) {{
       totalCount
+      pageInfo {{ hasNextPage endCursor }}
       nodes {{
         number headRefName headRefOid mergeable isCrossRepository isDraft
         author {{ login }}
@@ -139,7 +152,45 @@ pub fn query(repo: &str) -> Result<Value, String> {
   }}
 }}"
     );
-    Ok(json!({"query": text, "variables": {"owner": owner, "name": name}}))
+    Ok(json!({"query": text, "variables": {"owner": owner, "name": name, "after": after}}))
+}
+
+/// The cursor of the page after `page`, GitHub's `data` for [`query_after`],
+/// when there is one to read: GitHub says there is, the pages read so far
+/// (`read`, this one with them) are fewer than its `totalCount`, and that is
+/// within [`PULLS_MAX`]. Past it, [`count`] says why there is no count.
+pub fn next_page(page: &Value, read: usize) -> Option<String> {
+    let list = &page["repository"]["pullRequests"];
+    let total = list["totalCount"].as_u64()?;
+    let more = list["pageInfo"]["hasNextPage"].as_bool() == Some(true);
+    let read = u64::try_from(read).ok()?;
+    if !more || read >= total || total > PULLS_MAX {
+        return None;
+    }
+    list["pageInfo"]["endCursor"].as_str().map(str::to_owned)
+}
+
+/// The pages of one read as one answer: the first page's `totalCount` with
+/// every page's pull requests, so [`count`] and [`pulls`] read it as they
+/// read one page. Each later page's count is kept beside it, so a list that
+/// changed between pages reads as no count.
+pub fn joined(pages: Vec<Value>) -> Value {
+    let mut pages = pages.into_iter();
+    let Some(mut first) = pages.next() else {
+        return json!({"repository": null});
+    };
+    let total = first["repository"]["pullRequests"]["totalCount"].clone();
+    for p in pages {
+        let list = &p["repository"]["pullRequests"];
+        if list["totalCount"] != total {
+            first["repository"]["pullRequests"]["changed"] = json!(true);
+        }
+        let more = list["nodes"].as_array().cloned().unwrap_or_default();
+        if let Some(nodes) = first["repository"]["pullRequests"]["nodes"].as_array_mut() {
+            nodes.extend(more);
+        }
+    }
+    first
 }
 
 /// The query of the bodies of `issues`, one field each, or None when there
@@ -210,8 +261,9 @@ pub fn awaits_review(labels: &BTreeSet<&str>) -> bool {
 }
 
 /// How many of `login`'s pull requests from a cycle's branch await review,
-/// from GitHub's `data` for [`query`]. A list longer than one page is an
-/// error, not a count of what the page happened to hold.
+/// from GitHub's `data` for [`query`], its pages [`joined`]. A list longer
+/// than [`PULLS_MAX`], or pages that do not add up to GitHub's count, is an
+/// error, not a count of what the pages happened to hold.
 pub fn count(data: &Value, login: &str) -> Result<u32, String> {
     let list = &data["repository"]["pullRequests"];
     if list.is_null() {
@@ -220,9 +272,24 @@ pub fn count(data: &Value, login: &str) -> Result<u32, String> {
     let total = list["totalCount"]
         .as_u64()
         .ok_or("GitHub gave no count of open pull requests")?;
-    if total > PAGE_MAX {
+    if total > PULLS_MAX {
         return Err(format!(
-            "{total} open pull requests, more than one page of {PAGE_MAX}"
+            "{total} open pull requests, more than the {PULLS_MAX} one read takes"
+        ));
+    }
+    // Pages that do not add up to the count were read while the list
+    // changed: one may be missing, and a missing one may await review.
+    let numbers: BTreeSet<u64> = nodes(list)
+        .iter()
+        .filter_map(|p| p["number"].as_u64())
+        .collect();
+    if list["changed"] == json!(true)
+        || u64::try_from(numbers.len()).ok() != Some(total)
+        || nodes(list).len() != numbers.len()
+    {
+        return Err(format!(
+            "the open pull requests changed while they were read ({} read of {total})",
+            numbers.len()
         ));
     }
     let mut n = 0u32;
@@ -447,10 +514,32 @@ impl Reader {
             let repo = settings.factories[*n].repo.clone();
             let login = settings.bot_of(n, &login);
             async move {
-                let q = query(&repo)?;
-                let data = client
-                    .graphql(&repo, q, "read of pull requests awaiting review")
-                    .await?;
+                let mut pages = Vec::new();
+                let mut after: Option<String> = None;
+                loop {
+                    let q = query_after(&repo, after.as_deref())?;
+                    let page = client
+                        .graphql(&repo, q, "read of pull requests awaiting review")
+                        .await?;
+                    let read = pages.len() + 1;
+                    let next = nodes(&page["repository"]["pullRequests"]).len();
+                    let so_far = pages
+                        .iter()
+                        .map(|p: &Value| nodes(&p["repository"]["pullRequests"]).len())
+                        .sum::<usize>()
+                        + next;
+                    after = next_page(&page, so_far);
+                    pages.push(page);
+                    // The bound is this side's own: an answer that repeats
+                    // its cursor never keeps the read going.
+                    if after.is_none()
+                        || read * usize::try_from(PAGE_MAX).unwrap_or(1)
+                            >= usize::try_from(PULLS_MAX).unwrap_or(0)
+                    {
+                        break;
+                    }
+                }
+                let data = joined(pages);
                 let counted = count(&data, &login)?;
                 let read = match bodies_query(&repo, wanted)? {
                     Some(q) => client

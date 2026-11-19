@@ -186,15 +186,18 @@ pub async fn watch(app: Arc<App>, store: Arc<Store>, f: Arc<Watched>, sink: Arc<
             eprintln!("industry-workshop: {}: {e}", f.name);
         }
         if !events.is_empty()
-            && let Some(wanted) = app.sync_wanted(&f.name)
+            && let Some(seen) = app.events_seen(&f.name)
         {
-            wanted.notify_one();
+            seen.notify_one();
         }
     }
 }
 
-/// Hands the queue rule's ranking for `f` to the factory: now, after every
-/// move and event that asks, and every `SYNC_EVERY`. A sync that fails
+/// Hands the queue rule's ranking for `f` to the factory: now, at once after
+/// every person's move, and after events and every `SYNC_EVERY` no sooner
+/// than `queue::budget::sync_wait` lets: the events and the timer share a
+/// floor of `queue::budget::SYNC_FLOOR_SECS` between syncs, since each sync
+/// reads every open issue from GitHub's shared budget. A sync that fails
 /// changes nothing, and the tab says the queue is paused and why. The start
 /// order (`tehas order set`) is the one signal of order the factory gets
 /// (#822, #1001, #1029). For a managed factory, a sync that worked is followed by a pass over GitHub's own
@@ -203,7 +206,7 @@ pub async fn watch(app: Arc<App>, store: Arc<Store>, f: Arc<Watched>, sink: Arc<
 /// requests, the log says so when the hold starts and when it ends, not on
 /// every sync.
 pub async fn keep_queue(app: Arc<App>, store: Arc<Store>, gh: Arc<Gh>, f: Arc<Watched>) {
-    let Some(wanted) = app.sync_wanted(&f.name) else {
+    let (Some(wanted), Some(events)) = (app.sync_wanted(&f.name), app.events_seen(&f.name)) else {
         return;
     };
     let mut queue = Notice::default();
@@ -212,6 +215,7 @@ pub async fn keep_queue(app: Arc<App>, store: Arc<Store>, gh: Arc<Gh>, f: Arc<Wa
     let mut fields_at: Option<i64> = None;
     let mut refused = queue::fields::Refused::default();
     loop {
+        let began = web_kit::now();
         match queue_pass(&app, &store, &gh, &f).await {
             Ok((view, held)) => {
                 if let Some(said) = queue.worked() {
@@ -255,9 +259,29 @@ pub async fn keep_queue(app: Arc<App>, store: Arc<Store>, gh: Arc<Gh>, f: Arc<Wa
                 app.paused(&f.name, why);
             }
         }
+        next_sync(&wanted, &events, began).await;
+    }
+}
+
+/// Waits until the next sync is due: at once on a press, and on events no
+/// sooner than the floor after `began`, when the last sync began. The timer
+/// runs `SYNC_EVERY` from now.
+async fn next_sync(wanted: &tokio::sync::Notify, events: &tokio::sync::Notify, began: i64) {
+    let timer = tokio::time::sleep(SYNC_EVERY);
+    tokio::pin!(timer);
+    let mut evented = false;
+    loop {
+        let floor = u64::try_from(queue::budget::sync_wait(
+            Some(began),
+            web_kit::now(),
+            queue::budget::Asked::Event,
+        ))
+        .unwrap_or(0);
         tokio::select! {
-            () = wanted.notified() => {}
-            () = tokio::time::sleep(SYNC_EVERY) => {}
+            () = wanted.notified() => return,
+            () = &mut timer => return,
+            () = events.notified(), if !evented => evented = true,
+            () = tokio::time::sleep(Duration::from_secs(floor)), if evented => return,
         }
     }
 }

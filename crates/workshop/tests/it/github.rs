@@ -2785,3 +2785,147 @@ async fn a_linked_block_keeps_an_issue_out_of_the_start_order() {
     assert_eq!(orders.asked(), vec!["set 5 --only".to_owned()]);
     assert!(writes.is_empty(), "{writes:?}");
 }
+
+#[test]
+fn closing_pull_requests_take_their_labels_by_id() {
+    let mut issues = vec![
+        json!({"number": 5, "closedByPullRequestsReferences": {"nodes": [
+            {"id": "PR_a", "number": 105, "headRefName": "feature/issue-5-a"},
+            {"id": "PR_b", "number": 106, "headRefName": "feature/issue-5-b"}]}}),
+        json!({"number": 6, "closedByPullRequestsReferences": {"nodes": []}}),
+        json!({"number": 7}),
+    ];
+    assert_eq!(
+        github::closing_pulls(&issues),
+        BTreeSet::from(["PR_a".to_owned(), "PR_b".to_owned()])
+    );
+    let read = vec![
+        json!({"id": "PR_a", "labels": {"nodes": [{"name": "needs-human-attention"}]}}),
+        Value::Null,
+        json!({"labels": {"nodes": [{"name": "lost"}]}}),
+    ];
+    let labels = github::labels_by_id(&read);
+    assert_eq!(labels.len(), 1);
+    github::put_pull_labels(&mut issues, &labels);
+    let pulls = &issues[0]["closedByPullRequestsReferences"]["nodes"];
+    assert_eq!(
+        pulls[0]["labels"],
+        json!({"nodes": [{"name": "needs-human-attention"}]})
+    );
+    // One not read has none: in review, and not stuck.
+    assert_eq!(pulls[1]["labels"], json!({"nodes": []}));
+    assert_eq!(issues[2], json!({"number": 7}));
+}
+
+#[tokio::test]
+async fn the_issues_read_asks_the_pull_requests_labels_apart_and_reads_the_same() {
+    let needs = "needs-human-attention";
+    let issue = in_review(5, &[needs], "feature/issue-5-a-word", &[needs]);
+    let page = json!({"data": {"repository": {"issues": {
+        "pageInfo": {"hasNextPage": false, "endCursor": null},
+        "nodes": [issue]}}}});
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages: vec![page],
+        ..Default::default()
+    });
+    let issues = gh(&gh_fake).issues(REPO).await.unwrap();
+    let query = gh_fake.graphql()[0]["query"].as_str().unwrap().to_owned();
+    assert!(
+        query.contains("closedByPullRequestsReferences(first: 5, includeClosedPrs: false) { nodes { id number headRefName } }"),
+        "{query}"
+    );
+    assert_eq!(gh_fake.pull_labels().len(), 1);
+    assert_eq!(
+        state(&issues[0], &none(), &none(), &markers()),
+        State::Stuck(105)
+    );
+    // No closing pull request: nothing more is read.
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages: ticket_pages(),
+        ..Default::default()
+    });
+    gh(&gh_fake).issues(REPO).await.unwrap();
+    assert!(gh_fake.pull_labels().is_empty());
+}
+
+/// One page of `n` issues, each stopped with a pull request that needs a
+/// person: each reads as stuck only when its pull request's labels are read.
+fn stuck_page(n: u64) -> Value {
+    let needs = "needs-human-attention";
+    let nodes: Vec<Value> = (1..=n)
+        .map(|i| in_review(i, &[needs], &format!("feature/issue-{i}-a-word"), &[needs]))
+        .collect();
+    json!({"data": {"repository": {"issues": {
+        "pageInfo": {"hasNextPage": false, "endCursor": null},
+        "nodes": nodes}}}})
+}
+
+fn all_stuck(issues: &[Value]) -> bool {
+    issues.iter().all(|i| {
+        let n = i["number"].as_u64().unwrap();
+        state(i, &none(), &none(), &markers()) == State::Stuck(n + 100)
+    })
+}
+
+#[test]
+fn the_nested_read_asks_for_the_labels_the_cheap_one_leaves_out() {
+    let q = github::nested_issues_query();
+    assert!(
+        q.contains("{ id number headRefName labels(first: 50) { nodes { name } } }"),
+        "{q}"
+    );
+    let body = br#"{"data":{"nodes":[{"id":"PR_1","labels":{"nodes":[]}},null]},"errors":[{"type":"NOT_FOUND"}]}"#;
+    assert_eq!(github::answered_nodes(body).unwrap().len(), 2);
+    assert_eq!(
+        github::answered_nodes(br#"{"errors":[{"message":"x"}]}"#),
+        None
+    );
+}
+
+#[tokio::test]
+async fn too_many_open_pull_requests_read_the_labels_nested_for_that_sync() {
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages: vec![stuck_page(3)],
+        open_pulls_endless: true,
+        ..Default::default()
+    });
+    let issues = gh(&gh_fake).issues(REPO).await.unwrap();
+    assert_eq!(gh_fake.pull_labels().len(), 10);
+    let asked = gh_fake.graphql();
+    assert_eq!(asked.len(), 2);
+    assert!(
+        asked[1]["query"]
+            .as_str()
+            .unwrap()
+            .contains("headRefName labels(first: 50)")
+    );
+    assert!(all_stuck(&issues));
+}
+
+#[tokio::test]
+async fn closing_pull_requests_not_open_are_read_by_id_a_hundred_at_a_time() {
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages: vec![stuck_page(150)],
+        open_pulls_none: true,
+        ..Default::default()
+    });
+    let issues = gh(&gh_fake).issues(REPO).await.unwrap();
+    assert_eq!(gh_fake.node_ids(), vec![100, 50]);
+    assert_eq!(gh_fake.graphql().len(), 1, "no nested read");
+    assert_eq!(issues.len(), 150);
+    assert!(all_stuck(&issues));
+}
+
+#[tokio::test]
+async fn an_id_github_does_not_resolve_reads_the_labels_nested() {
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages: vec![stuck_page(3)],
+        open_pulls_none: true,
+        unresolvable: vec!["PR_102".to_owned()],
+        ..Default::default()
+    });
+    let issues = gh(&gh_fake).issues(REPO).await.unwrap();
+    assert_eq!(gh_fake.node_ids(), vec![3]);
+    assert_eq!(gh_fake.graphql().len(), 2, "the nested read");
+    assert!(all_stuck(&issues));
+}

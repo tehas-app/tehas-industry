@@ -31,6 +31,14 @@ pub type Call = (String, String, String, Value);
 pub struct Script {
     /// The `expires_at` of each token it mints.
     pub expires_at: String,
+    /// The open pull requests' labels read says there is always another page.
+    pub open_pulls_endless: bool,
+    /// The open pull requests' labels read gives none, so every closing pull
+    /// request is read by id.
+    pub open_pulls_none: bool,
+    /// The closing pull requests `nodes(ids:)` does not resolve: a null node
+    /// and an error each, as GitHub answers.
+    pub unresolvable: Vec<String>,
     /// The GraphQL answers to the queue's issues query, one per page, in
     /// order.
     pub pages: Vec<Value>,
@@ -102,6 +110,9 @@ impl Default for Script {
     fn default() -> Script {
         Script {
             expires_at: "2099-01-01T00:00:00Z".into(),
+            open_pulls_endless: false,
+            open_pulls_none: false,
+            unresolvable: Vec::new(),
             pages: Vec::new(),
             closed: Vec::new(),
             closed_status: None,
@@ -195,6 +206,10 @@ pub struct Record {
     pub calls: Vec<Call>,
     /// Every GraphQL request body of the queue's issues query.
     pub graphql: Vec<Value>,
+    /// The reads of the closing pull requests' labels.
+    pub pull_labels: Vec<Value>,
+    /// How many ids each `nodes(ids:)` read asked for.
+    pub node_ids: Vec<usize>,
     /// Every GraphQL request body of the closed issues query.
     pub closed: Vec<Value>,
     /// The releases' requests: method and path, the token it came with
@@ -262,6 +277,16 @@ impl Fake {
 
     pub fn graphql(&self) -> Vec<Value> {
         self.record.lock().unwrap().graphql.clone()
+    }
+
+    /// How many ids each `nodes(ids:)` read asked for.
+    pub fn node_ids(&self) -> Vec<usize> {
+        self.record.lock().unwrap().node_ids.clone()
+    }
+
+    /// The reads of the closing pull requests' labels.
+    pub fn pull_labels(&self) -> Vec<Value> {
+        self.record.lock().unwrap().pull_labels.clone()
     }
 
     pub fn mutations(&self) -> Vec<(String, Value)> {
@@ -556,14 +581,73 @@ fn respond(
             }
             return closed_page(script, body);
         }
+        // The labels of the pull requests that close the issues, read apart
+        // from them: from the closing pull requests of every page.
+        if query.contains("nodes { id labels(first: 50)") {
+            let read = {
+                let mut r = record.lock().unwrap();
+                r.pull_labels.push(body.clone());
+                r.pull_labels.len()
+            };
+            let nodes: Vec<Value> = if script.open_pulls_none || script.open_pulls_endless {
+                Vec::new()
+            } else {
+                closing_pulls(&script.pages).into_values().collect()
+            };
+            let (more, cursor) = if script.open_pulls_endless {
+                (true, json!(format!("p{read}")))
+            } else {
+                (false, Value::Null)
+            };
+            return reply(
+                200,
+                json!({"data": {"repository": {"pullRequests": {
+                    "pageInfo": {"hasNextPage": more, "endCursor": cursor},
+                    "nodes": nodes}}}}),
+            );
+        }
+        if query.contains("nodes(ids:") {
+            let all = closing_pulls(&script.pages);
+            let ids: Vec<&str> = body["variables"]["ids"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            record.lock().unwrap().node_ids.push(ids.len());
+            let unresolved = |id: &str| script.unresolvable.iter().any(|u| u == id);
+            let nodes: Vec<Value> = ids
+                .iter()
+                .map(|id| match all.get(*id) {
+                    Some(n) if !unresolved(id) => n.clone(),
+                    _ => Value::Null,
+                })
+                .collect();
+            let errors: Vec<Value> = ids
+                .iter()
+                .filter(|id| unresolved(id) || !all.contains_key(**id))
+                .map(|id| json!({"type": "NOT_FOUND", "message": format!("Could not resolve to a node with the global id of '{id}'")}))
+                .collect();
+            return reply(200, json!({"data": {"nodes": nodes}, "errors": errors}));
+        }
         record.lock().unwrap().graphql.push(body.clone());
         let page = match body["variables"]["after"].as_str() {
             None => 0,
             Some(c) => c.trim_start_matches('c').parse::<usize>().unwrap_or(99),
         };
+        // The queue's read asks for no labels of a closing pull request:
+        // the page gives it none, and an id each, as GitHub does.
+        let apart = query.contains("{ id number headRefName }");
+        let shaped = |p: &Value| {
+            if apart {
+                without_pull_labels(p.clone())
+            } else {
+                p.clone()
+            }
+        };
         return match script.pages.get(page) {
-            Some(p) if query.contains("blockedBy(") => reply(200, with_links(p.clone())),
-            Some(p) => reply(200, p.clone()),
+            Some(p) if query.contains("blockedBy(") => reply(200, with_links(shaped(p))),
+            Some(p) => reply(200, shaped(p)),
             None => reply(200, json!({"errors": [{"message": "no such page"}]})),
         };
     }
@@ -1026,6 +1110,62 @@ fn limited(limit: Limited, graphql: bool) -> Response<Full<Bytes>> {
 /// GitHub answers a field the query asks for. A test names the links it
 /// means, so a fixture written before the queue read them is not held as
 /// unreadable.
+/// The id the fake gives a closing pull request that has none.
+fn pull_id(p: &Value) -> Option<String> {
+    p["id"]
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| p["number"].as_u64().map(|n| format!("PR_{n}")))
+}
+
+/// Every closing pull request of `pages`' issues, by id, with its labels.
+fn closing_pulls(pages: &[Value]) -> std::collections::BTreeMap<String, Value> {
+    let mut out = std::collections::BTreeMap::new();
+    for page in pages {
+        let issues = page
+            .pointer("/data/repository/issues/nodes")
+            .and_then(Value::as_array);
+        for i in issues.into_iter().flatten() {
+            let pulls = i["closedByPullRequestsReferences"]["nodes"].as_array();
+            for p in pulls.into_iter().flatten() {
+                if let Some(id) = pull_id(p) {
+                    let labels = if p["labels"].is_object() {
+                        p["labels"].clone()
+                    } else {
+                        json!({"nodes": []})
+                    };
+                    out.insert(id.clone(), json!({"id": id, "labels": labels}));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `page` with no labels on its closing pull requests, and an id on each.
+fn without_pull_labels(mut page: Value) -> Value {
+    if let Some(nodes) = page
+        .pointer_mut("/data/repository/issues/nodes")
+        .and_then(Value::as_array_mut)
+    {
+        for i in nodes {
+            let pulls = i
+                .pointer_mut("/closedByPullRequestsReferences/nodes")
+                .and_then(Value::as_array_mut);
+            for p in pulls.into_iter().flatten() {
+                let id = pull_id(p);
+                if let Some(o) = p.as_object_mut() {
+                    o.remove("labels");
+                    if let Some(id) = id {
+                        o.insert("id".to_owned(), Value::String(id));
+                    }
+                }
+            }
+        }
+    }
+    page
+}
+
 fn with_links(mut page: Value) -> Value {
     fn fill(issue: &mut Value) {
         if let Some(i) = issue.as_object_mut() {

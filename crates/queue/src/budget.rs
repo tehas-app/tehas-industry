@@ -25,6 +25,40 @@ pub fn may_write(last: Option<i64>, now: i64) -> bool {
     last.is_none_or(|t| now >= t.saturating_add(FIELDS_EVERY_SECS))
 }
 
+/// The shortest time between two syncs of one factory's queue that no
+/// person asked for, in seconds. The timer and the factory's events share
+/// it: a batch of events read every 30 seconds would otherwise read every
+/// open issue again each time, and that read is most of what the App's
+/// shared GraphQL budget goes to.
+pub const SYNC_FLOOR_SECS: i64 = 120;
+
+/// What asks for a sync of a factory's queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// A person's press, or a write of industry's own the page shows: the
+    /// sync runs at once.
+    Press,
+    /// A batch of the factory's events.
+    Event,
+    /// The sync's own period.
+    Timer,
+}
+
+/// How many seconds from `now` a sync that `asked` asks for waits, given
+/// when the last sync began (`last`), both in seconds since the epoch. A
+/// press waits for nothing; an event or the timer waits until
+/// [`SYNC_FLOOR_SECS`] have gone by since the last sync began. A clock that
+/// went back counts as a window not yet over, and waits no longer than one.
+pub fn sync_wait(last: Option<i64>, now: i64, asked: Asked) -> i64 {
+    match (asked, last) {
+        (Asked::Press, _) | (_, None) => 0,
+        (_, Some(t)) => t
+            .saturating_add(SYNC_FLOOR_SECS)
+            .saturating_sub(now)
+            .clamp(0, SYNC_FLOOR_SECS),
+    }
+}
+
 /// The first of `writes`, in their order, whose costs add up to at most
 /// `budget`. A write that alone costs more than the budget is taken when it
 /// comes first, so it is never put off for good. The rest wait for the next
