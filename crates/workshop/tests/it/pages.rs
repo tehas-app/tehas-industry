@@ -261,6 +261,11 @@ async fn chat_page_is_served() {
         assert_eq!(logo.status, 200, "{host}");
         assert_eq!(logo.kind, "image/svg+xml", "{host}");
         assert!(logo.text().starts_with("<svg"), "{host}");
+        // The wordmark is the pinned release's file, as it ships it.
+        let word = s.get("/tehas-logotype.svg", host).await;
+        assert_eq!(word.status, 200, "{host}");
+        assert_eq!(word.kind, "image/svg+xml", "{host}");
+        assert_eq!(word.body, web_kit::theme::LOGOTYPE, "{host}");
     }
 
     // The landing page uses the same theme and fonts.
@@ -311,7 +316,12 @@ async fn scripts_and_styles_go_out_gzip_to_a_browser_that_takes_it() {
     );
 
     // A page, a font and the favicon are not packed here.
-    for path in ["/", "/fonts/IBMPlexSans-400.woff2", "/favicon.svg"] {
+    for path in [
+        "/",
+        "/fonts/IBMPlexSans-400.woff2",
+        "/favicon.svg",
+        "/tehas-logotype.svg",
+    ] {
         let a = s.get_with(path, "chat.example.org", &gzip).await;
         assert_eq!(a.encoding, "", "{path}");
     }
@@ -373,8 +383,10 @@ async fn landing_lists_factories_from_status() {
     assert!(page.kind.starts_with("text/html"), "{}", page.kind);
     let html = page.text();
     for want in [
-        // The logo, in the header and the browser tab.
+        // The logo, in the header and the browser tab, then the wordmark and
+        // the product tag.
         "<img src=\"/favicon.svg\" alt=\"\"",
+        "<img class=\"wordmark\" src=\"/tehas-logotype.svg\" alt=\"tehas\" width=\"92\" height=\"26\"><small>industry</small></div>",
         "<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">",
         // The pools and their ceilings.
         "main",

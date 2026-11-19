@@ -35,7 +35,6 @@ struct Bridge {
     host: String,
     time: String,
     ticket_link: Option<String>,
-    notices: Option<Vec<Notice>>,
     ticket_notes: Option<Vec<TicketNote>>,
     menu: Option<Vec<MenuItem>>,
 }
@@ -45,14 +44,6 @@ struct MenuItem {
     id: String,
     label: String,
     url: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct Notice {
-    id: String,
-    level: String,
-    text: String,
-    link: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -94,30 +85,6 @@ fn breaches(b: &Bridge, now: i64) -> Vec<&'static str> {
         && !(l.starts_with("/host/") && chars(l) <= 200 && l.matches("{n}").count() == 1)
     {
         out.push("ticketLink");
-    }
-    if let Some(ns) = &b.notices {
-        if ns.len() > 5 {
-            out.push("notices");
-        }
-        let mut ids = std::collections::BTreeSet::new();
-        for n in ns {
-            let id_ok = (1..=32).contains(&n.id.len())
-                && n.id
-                    .bytes()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-');
-            if !id_ok || !ids.insert(n.id.as_str()) {
-                out.push("notices.id");
-            }
-            if !["info", "warn", "alert"].contains(&n.level.as_str()) {
-                out.push("notices.level");
-            }
-            if !(1..=200).contains(&chars(&n.text)) || !one_line(&n.text) {
-                out.push("notices.text");
-            }
-            if n.link.as_deref().is_some_and(|l| !link_ok(l)) {
-                out.push("notices.link");
-            }
-        }
     }
     if let Some(ns) = &b.ticket_notes {
         if ns.len() > 200 {
@@ -186,19 +153,9 @@ fn the_samples_pass_every_rule() {
         assert_eq!(breaches(&b, sample_now(&b)), Vec::<&str>::new(), "{text}");
     }
     let full: Bridge = serde_json::from_str(FULL).unwrap();
-    assert!(
-        full.ticket_link.is_some()
-            && full.notices.is_some()
-            && full.ticket_notes.is_some()
-            && full.menu.is_some()
-    );
+    assert!(full.ticket_link.is_some() && full.ticket_notes.is_some() && full.menu.is_some());
     let bare: Bridge = serde_json::from_str(BARE).unwrap();
-    assert!(
-        bare.ticket_link.is_none()
-            && bare.notices.is_none()
-            && bare.ticket_notes.is_none()
-            && bare.menu.is_none()
-    );
+    assert!(bare.ticket_link.is_none() && bare.ticket_notes.is_none() && bare.menu.is_none());
 }
 
 #[test]
@@ -229,14 +186,6 @@ fn the_check_finds_each_rule_broken() {
             "ticketLink",
             serde_json::json!("/host/ticket/42"),
             "ticketLink",
-        ),
-        ("notices.id", serde_json::json!("N_1"), "notices.id"),
-        ("notices.level", serde_json::json!("loud"), "notices.level"),
-        ("notices.text", serde_json::json!("a\nb"), "notices.text"),
-        (
-            "notices.link",
-            serde_json::json!("http://x"),
-            "notices.link",
         ),
         (
             "ticketNotes.issue",
@@ -292,7 +241,8 @@ fn the_answer_has_the_samples_fields_and_passes_every_rule() {
         assert_eq!(breaches(&b, now), Vec::<&str>::new(), "{v}");
         assert_eq!(b.host, "industry");
         assert_eq!(b.ticket_link.is_some(), tickets, "{v}");
-        assert!(b.notices.is_none() && b.ticket_notes.is_none(), "{v}");
+        assert!(b.ticket_notes.is_none(), "{v}");
+        assert!(v.get("notices").is_none(), "{v}");
         let want: Vec<(&str, &str, &str)> = [
             (WIZARD_ITEM, WIZARD_LABEL, wizard),
             (RELEASES_ITEM, RELEASES_LABEL, rel),

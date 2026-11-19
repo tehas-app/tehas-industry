@@ -180,7 +180,7 @@ fn the_vendored_orders_parse() {
     assert_eq!(busy.state, OrderState::Ok);
     assert_eq!(busy.issues, vec![42, 40]);
     assert_eq!(busy.only, Some(true));
-    assert_eq!(busy.reason.as_deref(), Some("industry queue"));
+    assert_eq!(busy.reason.as_deref(), Some("release queue"));
 }
 
 #[test]

@@ -36,14 +36,16 @@ pub const KEY: &str = "host/release/minisign.pub";
 /// The files taken from the release tarball by exact path. The fonts are
 /// taken by pattern, see [`from_release`]. `business.css` is the factory
 /// dashboard's base, top bar, panel and foot, which the workshop's pages
-/// wear under their own rules.
-pub const RELEASE_FILES: [&str; 7] = [
+/// wear under their own rules. `tehas-logotype.svg` is the wordmark their
+/// top bars draw beside the logo.
+pub const RELEASE_FILES: [&str; 8] = [
     "host/labels.tsv",
     "host/versions.env",
     KEY,
     "host/fun/theme-beesknees26.css",
     "host/fun/business.css",
     "host/fun/favicon.svg",
+    "host/fun/tehas-logotype.svg",
     "host/fun/IBMPlex-OFL.txt",
 ];
 
@@ -52,18 +54,31 @@ pub fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// A release tag as tehas names them, `v<major>.<minor>.<patch>`. Anything
-/// else is refused before it goes into a URL.
+/// A release tag as tehas names them, `v<major>.<minor>.<patch>`, or a
+/// prerelease of one, `v<major>.<minor>.<patch>-<alpha|beta|rc>.<n>`. A
+/// prerelease is signed and checked the same way. Anything else is refused
+/// before it goes into a URL.
 pub fn check_tag(tag: &str) -> Result<(), String> {
-    let parts: Vec<&str> = tag.strip_prefix('v').unwrap_or("").split('.').collect();
-    let ok = parts.len() == 3
-        && parts
-            .iter()
-            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    fn number(p: &str) -> bool {
+        !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())
+    }
+    let rest = tag.strip_prefix('v').unwrap_or("");
+    let (version, pre) = match rest.split_once('-') {
+        Some((version, pre)) => (version, Some(pre)),
+        None => (rest, None),
+    };
+    let parts: Vec<&str> = version.split('.').collect();
+    let pre_ok = pre.is_none_or(|pre| {
+        pre.split_once('.')
+            .is_some_and(|(stage, n)| matches!(stage, "alpha" | "beta" | "rc") && number(n))
+    });
+    let ok = parts.len() == 3 && parts.iter().all(|p| number(p)) && pre_ok;
     if ok {
         Ok(())
     } else {
-        Err(format!("{tag:?} is not a release tag like v0.25.6"))
+        Err(format!(
+            "{tag:?} is not a release tag like v0.25.6 or v1.0.0-beta.7"
+        ))
     }
 }
 

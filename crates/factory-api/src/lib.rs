@@ -363,12 +363,13 @@ pub enum LimitState {
 }
 
 /// One running cycle. Where its step is (`step_number` to `step_since`)
-/// comes from tehas v0.25.0, each field left out until the driver says it.
-/// Those five are shown to a person and never steer the loop, so one that
-/// does not read is none rather than a refused status: a damaged step count
-/// must not cost the loop the factory.
+/// comes from tehas v0.25.0, each field left out until the driver says it;
+/// tehas 1.0 gives them under `progress` ([`hoist_progress`]). Those five
+/// are shown to a person and never steer the loop, so one that does not read
+/// is none rather than a refused status: a damaged step count must not cost
+/// the loop the factory.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(remote = "Self", rename_all = "camelCase")]
 pub struct Running {
     pub issue: u64,
     pub since: DateTime<Utc>,
@@ -389,6 +390,27 @@ pub struct Running {
     /// When the step started.
     #[serde(default, deserialize_with = "readable")]
     pub step_since: Option<DateTime<Utc>>,
+}
+
+impl<'de> Deserialize<'de> for Running {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = hoist_progress(Value::deserialize(d)?);
+        Running::deserialize(v).map_err(serde::de::Error::custom)
+    }
+}
+
+/// A running cycle or a line of history with the fields of its `progress`
+/// object at its top, where a tehas before 1.0 gives them. A field already
+/// at the top stays as it is; anything else is left alone.
+fn hoist_progress(mut v: Value) -> Value {
+    if let Some(item) = v.as_object_mut()
+        && let Some(Value::Object(progress)) = item.remove("progress")
+    {
+        for (k, field) in progress {
+            item.entry(k).or_insert(field);
+        }
+    }
+    v
 }
 
 /// One planning turn running now. tehas gives a turn no limit.
@@ -1014,13 +1036,14 @@ impl RefreshAsk {
     }
 }
 
-/// `tehas history --json`: what has ended, oldest first.
+/// `tehas history --json`: what has ended, oldest first. tehas 1.0 names
+/// the list `runs`, since it holds planning turns too.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct History {
     pub api: V1,
     /// A line that does not read is left out, as tehas leaves out a line of
     /// its store it cannot read.
-    #[serde(deserialize_with = "readable_items")]
+    #[serde(alias = "runs", deserialize_with = "readable_items")]
     pub cycles: Vec<Cycle>,
     #[serde(default)]
     pub next: Option<String>,
@@ -1046,10 +1069,11 @@ pub const CAP_DISK: &str = "disk";
 /// `tehas history --json` with each line kept as tehas printed it, for a
 /// reader that stores or passes on the lines rather than reading them. A
 /// list left out or null is no lines; one that is not a list does not read.
+/// The list is `runs` from tehas 1.0, as in [`History`].
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct HistoryLines {
     pub api: V1,
-    #[serde(default, deserialize_with = "list_or_none")]
+    #[serde(default, alias = "runs", deserialize_with = "list_or_none")]
     pub cycles: Vec<Value>,
     #[serde(default)]
     pub next: Option<String>,
@@ -1098,8 +1122,10 @@ pub enum CycleKind {
 
 /// One line of `tehas history --json`, with the fields the ticket page
 /// reads. Each is none when the line leaves it out or it does not read.
+/// Where the step was comes under `progress` from tehas 1.0
+/// ([`hoist_progress`]).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(remote = "Self", rename_all = "camelCase")]
 pub struct Cycle {
     pub kind: CycleKind,
     pub issue: u64,
@@ -1141,6 +1167,13 @@ pub struct Cycle {
     /// Whether the cycle's provider was asked.
     #[serde(default, deserialize_with = "readable")]
     pub provider: Option<bool>,
+}
+
+impl<'de> Deserialize<'de> for Cycle {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = hoist_progress(Value::deserialize(d)?);
+        Cycle::deserialize(v).map_err(serde::de::Error::custom)
+    }
 }
 
 /// `tehas freeze <issue> --json` and `tehas thaw <issue> --json`, which

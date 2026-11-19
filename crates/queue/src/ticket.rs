@@ -38,6 +38,8 @@ pub mod label {
     /// The millwright left the issue to a person.
     pub const ESCALATED: &str = "tehas:millwright-escalated";
     pub const LEAN: &str = "tehas:lean";
+    /// The classic driver for one issue, where the lean one is the default.
+    pub const CLASSIC: &str = "tehas:classic";
     pub const BLOCKED: &str = "tehas:blocked";
     pub const REFRESHING: &str = "tehas:refreshing";
     pub const ALL_HANDS: &str = "tehas:all-hands";
@@ -45,9 +47,12 @@ pub mod label {
     pub const FINISH: &str = "tehas:finish";
     /// At the prototype stage, published in the Protolab. A person applies it.
     pub const PROTOTYPE: &str = "tehas:prototype";
+    /// A finding of industry's cycle findings, filed in the backlog. tehas
+    /// lists it since v1.0.0-beta.7.
+    pub const IMPROVEMENT: &str = "tehas:improvement";
 
     /// Every label above, in the order of `labels.tsv`.
-    pub const ALL: [&str; 20] = [
+    pub const ALL: [&str; 22] = [
         READY,
         RUNNING,
         AWAITING_MERGE,
@@ -62,12 +67,14 @@ pub mod label {
         REFINED,
         ESCALATED,
         LEAN,
+        CLASSIC,
         BLOCKED,
         REFRESHING,
         ALL_HANDS,
         EPIC,
         FINISH,
         PROTOTYPE,
+        IMPROVEMENT,
     ];
 
     /// The flows the dispatcher keeps a `tehas:blocked` issue out of its
@@ -99,13 +106,14 @@ pub mod label {
 /// vendored `labels.tsv`, and these are not in it (plan
 /// `docs/plans/2026-11-09-refactoring.md`, part 7). Each is named once here.
 pub mod industry {
-    /// A finding of industry's cycle findings, filed in the backlog.
-    pub const IMPROVEMENT: &str = "tehas:improvement";
+    /// A finding of industry's cycle findings, filed in the backlog. tehas
+    /// lists the label itself now, so it is named once, in [`label`].
+    pub use super::label::IMPROVEMENT;
     /// A finding whose text names another repository of the stack.
     pub const CROSS_PROJECT: &str = "cross-project";
 
-    /// Every label above.
-    pub const ALL: [&str; 2] = [IMPROVEMENT, CROSS_PROJECT];
+    /// Every label industry owns and tehas does not list.
+    pub const ALL: [&str; 1] = [CROSS_PROJECT];
 
     /// The cross-project hold: a finding about another repository of the
     /// stack never starts on its own, whoever readied it. A person moves it

@@ -79,7 +79,7 @@ fn the_vendored_rules_parse() {
         assert_eq!(s.rule == "one-of", s.words.is_some(), "{}", s.name);
         assert!(!s.reason.is_empty(), "{}", s.name);
     }
-    let indexing = r.settings.iter().find(|s| s.name == "TEHAS_INDEXING");
+    let indexing = r.settings.iter().find(|s| s.name == "TEHAS_SITE_INDEXING");
     assert_eq!(indexing.and_then(|s| s.default.as_deref()), Some("0"));
     let given: Vec<(&str, &str)> = r.required.iter().map(|n| (n.as_str(), "x")).collect();
     assert!(r.unset_required(&values(&given)).is_empty());
