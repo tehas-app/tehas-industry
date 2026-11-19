@@ -59,8 +59,25 @@ pub const BUSINESS: Source = Source {
     pick: &web_kit::theme::SHARED,
 };
 
-/// The workshop serves its files, the theme and the dashboard's stylesheet
-/// at the root of each of its sites.
+/// tehas's front-end kit as the vendored folder holds it: the island base,
+/// the feeds, the page stores, the shared parts and its stylesheet, and
+/// beside them Solid as one module. A page that loads no island loads none
+/// of it.
+pub const KIT: Source = Source {
+    dir: "vendor/tehas/host/fun/kit",
+    only: &["island.js", "feed.js", "state.js", "parts.js", "kit.css"],
+    pick: &[],
+};
+
+/// Solid, the kit's one library.
+pub const SOLID: Source = Source {
+    dir: "vendor/tehas/host/fun/kit/vendor",
+    only: &["solid.js"],
+    pick: &[],
+};
+
+/// The workshop serves its files, the theme, the dashboard's stylesheet and
+/// the kit at the root of each of its sites.
 pub const WORKSHOP: Target = Target {
     generated: "crates/workshop/src/assets.rs",
     prefix: "/",
@@ -72,6 +89,8 @@ pub const WORKSHOP: Target = Target {
         },
         THEME,
         BUSINESS,
+        KIT,
+        SOLID,
     ],
 };
 
@@ -350,13 +369,20 @@ pub fn module_graph(prefix: &str, modules: &[&File]) -> Result<Graph, String> {
     Ok(graph)
 }
 
-/// The paths `text`'s import statements name. A statement starts a line
-/// with `import` and runs to the line that ends with `;`.
+/// The paths `text`'s import statements name, and those its dynamic
+/// imports name: an island's element loads its render module with
+/// `import("./<name>.render.js")`, which the import map must hold too. A
+/// statement starts a line with `import` and runs to the line that ends
+/// with `;`. A dynamic import names its path as one quoted string; a line
+/// that is a comment is not read.
 pub fn imports(text: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let mut lines = text.lines();
     while let Some(line) = lines.next() {
         let start = line.trim_start();
+        if !start.starts_with("//") && !start.starts_with('*') {
+            dynamic(start, &mut out)?;
+        }
         let is_import = start.starts_with("import ")
             || start.starts_with("import{")
             || start.starts_with("import\"");
@@ -386,6 +412,33 @@ pub fn imports(text: &str) -> Result<Vec<String>, String> {
         }
     }
     Ok(out)
+}
+
+/// The paths of the dynamic imports in `line`, added to `out`.
+fn dynamic(line: &str, out: &mut Vec<String>) -> Result<(), String> {
+    const OPEN: &str = "import(";
+    let mut rest = line;
+    while let Some(at) = rest.find(OPEN) {
+        let after = &rest[at + OPEN.len()..];
+        let quote = after.chars().next().filter(|c| *c == '"' || *c == '\'');
+        let path = quote.and_then(|q| {
+            let inner = &after[1..];
+            let end = inner.find(q)?;
+            inner[end + 1..].starts_with(')').then(|| &inner[..end])
+        });
+        match path {
+            Some(p) if !p.is_empty() && !p.contains(['"', '\'', '\\', '`']) => {
+                out.push(p.to_owned())
+            }
+            _ => {
+                return Err(format!(
+                    "{line}: a dynamic import names its path as one quoted string"
+                ));
+            }
+        }
+        rest = after;
+    }
+    Ok(())
 }
 
 /// `path` from the folder `dir`, as a browser resolves a relative URL: `.`
@@ -491,7 +544,41 @@ pub fn target_files(root: &Path, target: &Target) -> Result<Vec<File>, String> {
 }
 
 /// The text `target`'s `assets.rs` should hold now, under the repository at
-/// `root`.
+/// `root`: what [`generate`] writes, as rustfmt leaves it, since a long name
+/// breaks a line where rustfmt would.
 pub fn text(root: &Path, target: &Target) -> Result<String, String> {
-    generate(target.prefix, &target_files(root, target)?)
+    rustfmt(
+        root,
+        &generate(target.prefix, &target_files(root, target)?)?,
+    )
+}
+
+/// `text` as rustfmt formats it, with the toolchain the repository at `root`
+/// names.
+pub fn rustfmt(root: &Path, text: &str) -> Result<String, String> {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("rustfmt")
+        .args(["--edition", "2024", "--emit", "stdout"])
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("rustfmt: {e}"))?;
+    if let Some(mut input) = child.stdin.take() {
+        input
+            .write_all(text.as_bytes())
+            .map_err(|e| format!("rustfmt: {e}"))?;
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("rustfmt: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "rustfmt: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    String::from_utf8(out.stdout).map_err(|e| format!("rustfmt: {e}"))
 }

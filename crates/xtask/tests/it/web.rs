@@ -5,7 +5,7 @@
 use xtask::root;
 use xtask::web::{
     File, HASH_LEN, Source, TARGETS, Target, constant, generate, hashed_name, imports, kind,
-    module_graph, relative, resolve, target_files, text,
+    module_graph, relative, resolve, rustfmt, target_files, text,
 };
 
 #[test]
@@ -142,6 +142,35 @@ fn names_that_cannot_be_constants_are_refused() {
 }
 
 #[test]
+fn long_names_are_written_as_rustfmt_writes_them() {
+    // Names long enough that a constant, a pair or a list no longer fits a
+    // line: the generated file is rustfmt's, so the format check holds.
+    let mut files = Vec::new();
+    for name in ["an-island-with-a-long-name", "x-y"] {
+        files.push(module(
+            "crates/workshop/assets",
+            &format!("{name}.render.js"),
+            "export const A = 1;\n",
+        ));
+        files.push(module(
+            "crates/workshop/assets",
+            &format!("{name}.js"),
+            &format!(
+                "import {{ A }} from \"./{name}.render.js\";\nimport {{ B }} from \"./x-y.js\";\n"
+            ),
+        ));
+    }
+    let raw = generate("/", &files).unwrap();
+    let text = rustfmt(&root(), &raw).unwrap();
+    assert_ne!(raw, text);
+    assert!(
+        text.contains("    (\n        \"/an-island-with-a-long-name.render.js\",\n"),
+        "{text}"
+    );
+    assert_eq!(rustfmt(&root(), &text).unwrap(), text);
+}
+
+#[test]
 fn the_order_does_not_depend_on_the_folder() {
     let a = vec![File::local("kit.js", b"1"), File::local("chat.css", b"2")];
     let b: Vec<_> = a.iter().rev().cloned().collect();
@@ -164,13 +193,22 @@ fn the_paths_a_script_imports_are_read_from_its_statements() {
         import { Kit } from \"./kit.js\";\n\
         import {\n  a,\n  b,\n} from '../x/y.js';\n\
         import \"./side.js\";\n\
-        const s = \"import x from 'no.js'\";\n";
+        const s = \"import x from 'no.js'\";\n\
+        //   load: () => import(\"./in-a-comment.render.js\"),\n\
+        island(\"x-y\", { load: () => import(\"./x-y.render.js\") });\n";
     assert_eq!(
         imports(text).unwrap(),
-        ["./kit.js", "../x/y.js", "./side.js"]
+        ["./kit.js", "../x/y.js", "./side.js", "./x-y.render.js"]
     );
     assert!(imports("import { a } from \"./a.js\"\n").is_err());
     assert!(imports("import { a } from b;\n").is_err());
+    for named_by_a_value in [
+        "load(import(name));",
+        "import(`./a.js`);",
+        "import(\"./a.js\" + b);",
+    ] {
+        assert!(imports(named_by_a_value).is_err(), "{named_by_a_value}");
+    }
 }
 
 #[test]
@@ -229,6 +267,70 @@ fn the_import_map_holds_each_path_a_browser_asks_for() {
         text.contains("pub const WIZARD_JS_IMPORTS: [&str; 2] = [KIT_JS, STREAM_JS];"),
         "{text}"
     );
+}
+
+#[test]
+fn an_island_and_the_kit_it_loads_are_in_the_import_map() {
+    let solid = module(
+        "vendor/tehas/host/fun/kit/vendor",
+        "solid.js",
+        "export const html = 1;\n",
+    );
+    let island = module(
+        "vendor/tehas/host/fun/kit",
+        "island.js",
+        "export const island = 1;\n",
+    );
+    let element = module(
+        "crates/workshop/assets",
+        "x-y.js",
+        "import { island } from \"../../../vendor/tehas/host/fun/kit/island.js\";\n\
+         island(\"x-y\", { load: () => import(\"./x-y.render.js\") });\n",
+    );
+    let render = module(
+        "crates/workshop/assets",
+        "x-y.render.js",
+        "import { html } from \"../../../vendor/tehas/host/fun/kit/vendor/solid.js\";\n",
+    );
+    let graph = module_graph("/", &[&solid, &island, &element, &render]).unwrap();
+    let map: Vec<(&str, &str)> = graph
+        .map
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    assert_eq!(
+        map,
+        [
+            ("/vendor/tehas/host/fun/kit/island.js", "ISLAND_JS"),
+            ("/vendor/tehas/host/fun/kit/vendor/solid.js", "SOLID_JS"),
+            ("/x-y.render.js", "X_Y_RENDER_JS"),
+        ]
+    );
+    // The page preloads the render module and the library too: the island
+    // loads them as soon as it is on the page.
+    let preload: Vec<&String> = graph.closure["x-y.js"].iter().collect();
+    assert_eq!(preload, ["ISLAND_JS", "SOLID_JS", "X_Y_RENDER_JS"]);
+}
+
+#[test]
+fn the_workshop_serves_the_kit_and_solid() {
+    let text = text(&root(), &TARGETS[0]).unwrap();
+    for name in [
+        "ISLAND_JS",
+        "FEED_JS",
+        "STATE_JS",
+        "PARTS_JS",
+        "KIT_CSS",
+        "SOLID_JS",
+    ] {
+        assert!(
+            text.contains(&format!("pub const {name}: &str")),
+            "{name}: {text}"
+        );
+    }
+    // The kit's own modules ask for each other beside them.
+    assert!(text.contains("(\"/vendor/solid.js\", SOLID_JS)"), "{text}");
+    assert!(text.contains("(\"/state.js\", STATE_JS)"), "{text}");
 }
 
 #[test]

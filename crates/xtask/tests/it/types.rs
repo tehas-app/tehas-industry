@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use testing::{TestDir, write_exe};
 use xtask::root;
 use xtask::types::{
-    OPTIONS, TSC_VAR, TSC_VERSION, args, check, check_targets, choose, find_tsc, parse_version,
-    scripts,
+    OPTIONS, TSC_VAR, TSC_VERSION, args, check, check_targets, choose, find_tsc, held_errors,
+    parse_version, scripts,
 };
 use xtask::web::{CONCIERGE, TARGETS, WIZARD, WORKSHOP};
 
@@ -47,6 +47,23 @@ fn the_scripts_pass_the_type_check() {
     if let Err(e) = check_targets(&tsc, &root(), &TARGETS) {
         panic!("{e}");
     }
+}
+
+#[test]
+fn errors_in_the_vendored_kit_are_not_held_against_the_scripts() {
+    let report = "vendor/tehas/host/fun/kit/parts.js(55,46): error TS2365: one\n\
+                  vendor/tehas/host/fun/kit/parts.js(56,45): error TS2345: two\n  \
+                  Type 'string' is not assignable.\n\
+                  crates/workshop/assets/chat.js(3,3): error TS2339: three\n  \
+                  More about three.";
+    assert_eq!(
+        held_errors(report),
+        "crates/workshop/assets/chat.js(3,3): error TS2339: three\n  More about three."
+    );
+    assert_eq!(
+        held_errors("vendor/tehas/host/fun/kit/vendor/solid.js(7,1): error TS1: x"),
+        ""
+    );
 }
 
 #[test]

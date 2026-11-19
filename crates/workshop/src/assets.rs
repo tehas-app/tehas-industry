@@ -19,12 +19,24 @@ pub const BUSINESS_CSS: &str = "/business.f1aa6cca.css";
 pub const CHAT_CSS: &str = "/chat.814076ba.css";
 /// `chat.js` as the pages name it.
 pub const CHAT_JS: &str = "/chat.ad073eba.js";
+/// `feed.js` as the pages name it.
+pub const FEED_JS: &str = "/feed.a0bb1c72.js";
+/// `island.js` as the pages name it.
+pub const ISLAND_JS: &str = "/island.2f9c8d0e.js";
+/// `kit.css` as the pages name it.
+pub const KIT_CSS: &str = "/kit.2c23133c.css";
 /// `kit.js` as the pages name it.
 pub const KIT_JS: &str = "/kit.f86f0e8b.js";
 /// `landing.js` as the pages name it.
 pub const LANDING_JS: &str = "/landing.b9ac809d.js";
 /// `milestones.js` as the pages name it.
 pub const MILESTONES_JS: &str = "/milestones.ddf0ff2b.js";
+/// `parts.js` as the pages name it.
+pub const PARTS_JS: &str = "/parts.d57f4b36.js";
+/// `solid.js` as the pages name it.
+pub const SOLID_JS: &str = "/solid.445e62f1.js";
+/// `state.js` as the pages name it.
+pub const STATE_JS: &str = "/state.4778e78a.js";
 /// `stream.js` as the pages name it.
 pub const STREAM_JS: &str = "/stream.9a99cb3b.js";
 /// `swap.js` as the pages name it.
@@ -39,7 +51,7 @@ pub const TICKET_CSS: &str = "/ticket.75050590.css";
 pub const TICKET_JS: &str = "/ticket.0cac0787.js";
 
 /// Every file above, for the server.
-pub const FILES: [Asset; 12] = [
+pub const FILES: [Asset; 18] = [
     Asset {
         path: BUSINESS_CSS,
         kind: CSS,
@@ -56,6 +68,21 @@ pub const FILES: [Asset; 12] = [
         bytes: include_bytes!("../assets/chat.js"),
     },
     Asset {
+        path: FEED_JS,
+        kind: JS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/feed.js"),
+    },
+    Asset {
+        path: ISLAND_JS,
+        kind: JS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/island.js"),
+    },
+    Asset {
+        path: KIT_CSS,
+        kind: CSS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/kit.css"),
+    },
+    Asset {
         path: KIT_JS,
         kind: JS,
         bytes: include_bytes!("../assets/kit.js"),
@@ -69,6 +96,21 @@ pub const FILES: [Asset; 12] = [
         path: MILESTONES_JS,
         kind: JS,
         bytes: include_bytes!("../assets/milestones.js"),
+    },
+    Asset {
+        path: PARTS_JS,
+        kind: JS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/parts.js"),
+    },
+    Asset {
+        path: SOLID_JS,
+        kind: JS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/vendor/solid.js"),
+    },
+    Asset {
+        path: STATE_JS,
+        kind: JS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/state.js"),
     },
     Asset {
         path: STREAM_JS,
@@ -104,19 +146,33 @@ pub const FILES: [Asset; 12] = [
 
 /// The import map: each path a script imports another by, as a browser
 /// asks for it, and the name that holds the hash of that file.
-pub const IMPORTS: [(&str, &str); 3] = [
+pub const IMPORTS: [(&str, &str); 5] = [
     ("/kit.js", KIT_JS),
+    ("/state.js", STATE_JS),
     ("/stream.js", STREAM_JS),
     ("/swap.js", SWAP_JS),
+    ("/vendor/solid.js", SOLID_JS),
 ];
 
 /// What `chat.js` imports, by itself or through another script: its
 /// page preloads them.
 pub const CHAT_JS_IMPORTS: [&str; 2] = [KIT_JS, SWAP_JS];
 
+/// What `feed.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const FEED_JS_IMPORTS: [&str; 2] = [SOLID_JS, STATE_JS];
+
 /// What `milestones.js` imports, by itself or through another script: its
 /// page preloads them.
 pub const MILESTONES_JS_IMPORTS: [&str; 1] = [KIT_JS];
+
+/// What `parts.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const PARTS_JS_IMPORTS: [&str; 2] = [SOLID_JS, STATE_JS];
+
+/// What `state.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const STATE_JS_IMPORTS: [&str; 1] = [SOLID_JS];
 
 /// What `ticket.js` imports, by itself or through another script: its
 /// page preloads them.

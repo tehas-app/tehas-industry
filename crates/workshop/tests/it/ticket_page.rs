@@ -2359,7 +2359,7 @@ async fn the_page_names_its_home_on_each_site() {
     ] {
         assert!(page.contains(want), "{want}: {page}");
     }
-    assert!(!page.contains("/host/"), "{page}");
+    assert!(!links(&page).contains("/host/"), "{page}");
 
     // The host site's page has its files and sign-out at the root, and its
     // API without the factory in the path.
@@ -2372,7 +2372,7 @@ async fn the_page_names_its_home_on_each_site() {
     ] {
         assert!(page.contains(want), "{want}: {page}");
     }
-    assert!(!page.contains("/host"), "{page}");
+    assert!(!links(&page).contains("/host"), "{page}");
 
     // One script for both: it takes its API from the page. Links to other
     // tickets are relative, so they need no base.
@@ -2526,7 +2526,7 @@ async fn a_host_site_holds_its_session_in_a_host_prefixed_cookie_at_its_root() {
     ] {
         assert!(page.contains(want), "{want}: {page}");
     }
-    assert!(!page.contains("/host/"), "{page}");
+    assert!(!links(&page).contains("/host/"), "{page}");
     let (status, _, body) = s
         .on(HOST, "GET", "/api/ticket/398", &[("cookie", &mine)], None)
         .await;
@@ -3305,4 +3305,18 @@ async fn files_alone_are_a_message() {
     let rows = answered(&s, 398, "janit", 1).await;
     let kinds: Vec<ChatKind> = rows.iter().map(|r| r.kind).collect();
     assert_eq!(kinds, [ChatKind::File, ChatKind::Assistant]);
+}
+
+/// `page` without its import map: the map names the kit's modules by their
+/// paths in the repository (`/vendor/tehas/host/fun/kit/…`), which are no
+/// links of the page.
+fn links(page: &str) -> String {
+    let open = web_kit::modules::OPEN;
+    match page.find(open) {
+        Some(at) => match page[at..].find("</script>") {
+            Some(len) => format!("{}{}", &page[..at], &page[at + len..]),
+            None => page.to_owned(),
+        },
+        None => page.to_owned(),
+    }
 }
