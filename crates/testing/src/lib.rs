@@ -1,7 +1,8 @@
 //! What the crates' tests share: the helper that writes a script and then
 //! runs it, a scratch directory that removes itself, a free port, a fake
 //! host that answers command lines and records them, and the runner of the
-//! `*.test.html` pages in a headless browser. With
+//! `*.test.html` pages in a headless browser and of the page scripts' Node
+//! tests. With
 //! the `fakes` feature, the fake servers too: GitHub, a factory's MCP server
 //! and a plain server that answers each path what the test gives it. One of
 //! each, so a test of any crate stands GitHub in the same way.
@@ -24,6 +25,7 @@ pub mod fake_host;
 pub mod fake_http;
 #[cfg(feature = "fakes")]
 pub mod fake_mcp;
+pub mod node;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

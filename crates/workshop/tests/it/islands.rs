@@ -569,8 +569,8 @@ fn no_script_names_solid_1x() {
     }
 }
 
-/// The islands' models in Node, with no document. Node is how the page
-/// scripts are checked; where it is absent the check is skipped, not passed.
+/// The islands' models in Node, with no document ([`testing::node`]: under
+/// CI a missing Node fails, elsewhere it is a skip that says so).
 #[test]
 fn the_island_models_pass_their_node_tests() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
@@ -581,17 +581,10 @@ fn the_island_models_pass_their_node_tests() {
         .collect();
     files.sort();
     assert!(!files.is_empty());
-    let out = match std::process::Command::new("node")
-        .arg("--test")
-        .args(&files)
-        .current_dir(&dir)
-        .output()
-    {
-        Ok(o) => o,
-        Err(_) => {
-            eprintln!("skipped: node is not installed, so the island models are unchecked");
-            return;
-        }
+    let mut args = vec![std::ffi::OsStr::new("--test")];
+    args.extend(files.iter().map(|f| f.as_os_str()));
+    let Some(out) = testing::node::run(&dir, &args, "the island models' tests") else {
+        return;
     };
     assert!(
         out.status.success(),
