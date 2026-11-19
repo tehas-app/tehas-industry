@@ -6,5 +6,6 @@ mod anonymous;
 mod client;
 mod http;
 mod limit;
+mod meter;
 mod releases;
 mod repo;

@@ -279,3 +279,29 @@ fn a_validation_refusal_is_for_good_and_the_rest_is_not() {
         assert!(!refusal(status, &body), "{status} {body}");
     }
 }
+
+#[tokio::test]
+async fn a_query_goes_out_with_its_cost_asked_and_is_counted_by_name() {
+    let fake = fake_github::start(fake_github::Script::default());
+    let c = client(&fake);
+    let q = json!({"query": "query { viewer { login } }"});
+    let _ = c.graphql("acme/web", q, "count test query").await;
+    let m = json!({"query": "mutation { x { y } }"});
+    let _ = c.graphql("acme/web", m, "count test mutation").await;
+    let sent = fake.graphql();
+    assert_eq!(
+        sent[0]["query"],
+        "query { rateLimit { cost remaining resetAt } viewer { login } }"
+    );
+    let usage = github_client::usage("acme", github_client::limit::Budget::Graphql);
+    // The fake gives no cost, so the query counts as 1.
+    assert_eq!(
+        usage["count test query"],
+        github_client::meter::Use {
+            calls: 1,
+            points: 1,
+            hits: 0
+        }
+    );
+    assert_eq!(usage["count test mutation"].calls, 1);
+}
