@@ -151,7 +151,8 @@
         "options": [
           "Per account",
           "Per address"
-        ]
+        ],
+        "answers": true
       },
       "acts": [
         {

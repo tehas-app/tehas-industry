@@ -32,6 +32,8 @@ pub const BOARD_STALE: &str =
 /// A filing pressed again while GitHub may still be making the first one.
 const FILING_UNDER_WAY: &str =
     "The last press may still be filing this ticket. Look for it before pressing File again.";
+/// A person who may not read the factory's repository.
+const NOT_A_READER: &str = "Your account cannot read this factory's repository.";
 const UNREAD_QUEUE: &str = "The work order has not been read yet.";
 const UNREAD_RELEASES: &str = "The releases have not been read yet.";
 const NOT_MADE: &str = "The current release, the next one and the backlog are not all made yet.";
@@ -141,6 +143,9 @@ impl App {
         if !o.serves(f) || !self.tabs.contains_key(f) {
             return error(StatusCode::NOT_FOUND, o.not_on());
         }
+        if let Err(r) = self.obeya_reader(&person, f).await {
+            return *r;
+        }
         let r = match (method, tail) {
             (&Method::GET, ["tickets"]) => Arc::clone(&self).obeya_tickets(f),
             (&Method::GET, ["queue"]) => match self.queue_json(f) {
@@ -173,6 +178,69 @@ impl App {
             _ => not_found(),
         };
         as_json(r)
+    }
+
+    /// Refused unless the person may read `f`'s repository, as `/obeya/who`
+    /// answers `can_read`, from what GitHub said of them lately. Obeya
+    /// checks this too; here it is checked again, so a route never answers
+    /// for a repository the person cannot see. What GitHub cannot tell
+    /// refuses as well, and a sign-in it no longer takes ends the login's
+    /// sessions, as `/obeya/who` does.
+    async fn obeya_reader(&self, person: &auth::Person, f: &str) -> Result<(), Box<Response<Out>>> {
+        let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
+            return Err(Box::new(error(
+                StatusCode::UNAUTHORIZED,
+                "Obeya's key is missing or wrong",
+            )));
+        };
+        let repos = lock(&self.known).repos.clone();
+        let env = wizard_api::Env {
+            kept: &self.obeya_kept,
+            gh: auth.gh(),
+            store: &self.store,
+            repos: &repos,
+            access: o,
+            now: now(),
+        };
+        match wizard_api::triage(&env, person, f).await {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => Err(Box::new(error(StatusCode::FORBIDDEN, NOT_A_READER))),
+            Err(r) => {
+                if r.status == 401 {
+                    auth.end_login(&person.login);
+                }
+                Err(Box::new(json_answer(
+                    StatusCode::from_u16(r.status).unwrap_or(StatusCode::BAD_GATEWAY),
+                    &r.body,
+                )))
+            }
+        }
+    }
+
+    /// Whether a comment of `login` on `repo` would be taken as the answer to
+    /// an open millwright ask: they may write to it, by the same lookup
+    /// [`App::writers`] makes. Where GitHub cannot tell, it counts, so the
+    /// person is asked first rather than answer without knowing.
+    async fn would_answer(&self, repo: &str, login: &str) -> bool {
+        let one = BTreeSet::from([login.to_ascii_lowercase()]);
+        let (writers, unknown) = self.kept_writers(repo, &one);
+        if unknown.is_empty() {
+            return !writers.is_empty();
+        }
+        let Some(auth) = self.auth.get() else {
+            return true;
+        };
+        let l = login.to_ascii_lowercase();
+        match auth.gh().can_write(repo, &l).await {
+            Ok(w) => {
+                lock(&self.writers).insert((repo.to_owned(), l), (now(), w));
+                w
+            }
+            Err(e) => {
+                eprintln!("industry-workshop: {repo}: write access of {l}: {e}");
+                true
+            }
+        }
     }
 
     /// Of `logins`, those GitHub said recently may write to `repo`, and
@@ -769,8 +837,17 @@ impl App {
         let writers = self
             .writers(&setup.repo, &rules::ask_candidates(&issue, n))
             .await;
+        let open = rules::open_ask(&issue, n, &writers);
+        let answers = match open {
+            Some(_) => self.would_answer(&setup.repo, &person.login).await,
+            None => false,
+        };
+        let mut ask = json!(open);
+        if ask.is_object() {
+            ask["answers"] = json!(answers);
+        }
         v["millwright"] = json!({
-            "ask": rules::open_ask(&issue, n, &writers),
+            "ask": ask,
             "acts": rules::millwright_acts(&issue, n),
         });
         json_answer(StatusCode::OK, &v)
@@ -873,17 +950,25 @@ impl App {
             text: text.to_owned(),
         };
         // Whose comment answers the ask is read first, from the issue as it
-        // is now; one who commented since counts as not answering.
-        let writers = match self.read_issue(t, setup, number, Age::Now).await {
+        // is now; one who commented since counts as not answering. The
+        // person's own comment would count only if they may write; one who
+        // may not posts an ordinary comment, which the millwright passes over.
+        let (writers, counts) = match self.read_issue(t, setup, number, Age::Now).await {
             Ok(Some(issue)) => {
-                self.writers(&setup.repo, &rules::ask_candidates(&issue, number))
-                    .await
+                let writers = self
+                    .writers(&setup.repo, &rules::ask_candidates(&issue, number))
+                    .await;
+                let counts = match rules::open_ask(&issue, number, &writers) {
+                    Some(_) => self.would_answer(&setup.repo, &person.login).await,
+                    None => false,
+                };
+                (writers, counts)
             }
             Ok(None) => return not_found(),
             Err(e) => return error(StatusCode::BAD_GATEWAY, &e),
         };
         let guard = |issue: &Value| match rules::open_ask(issue, number, &writers) {
-            Some(ask) if !answers => Err(Box::new(json_answer(
+            Some(ask) if counts && !answers => Err(Box::new(json_answer(
                 StatusCode::CONFLICT,
                 &json!({ "error": ASK_WAITS, "ask": ask }),
             ))),

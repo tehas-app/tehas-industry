@@ -224,6 +224,8 @@ async fn rig_with(read: bool) -> Rig {
     gh.tracker(|g| {
         g.repo = json!({"private": true, "has_issues": true, "archived": false,
                         "permissions": {"pull": true, "triage": true, "push": false}});
+        // janit may write, so their comment answers the millwright's ask.
+        g.writers = vec!["janit".into()];
     });
     let store = Arc::new(Store::open(&dir.to_path_buf().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(8);
@@ -825,7 +827,8 @@ async fn the_ticket_view_carries_its_kind_its_text_and_the_millwrights_ask() {
     assert_eq!(v["you"], "janit");
     assert_eq!(
         v["millwright"]["ask"],
-        json!({"question": "Per account or per address?", "options": ["Per account", "Per address"]})
+        json!({"question": "Per account or per address?", "options": ["Per account", "Per address"],
+               "answers": true})
     );
     assert_eq!(
         v["millwright"]["acts"][0]["what"],
@@ -986,7 +989,7 @@ fn after_the_ask(r: &Rig, login: &str) {
 #[tokio::test]
 async fn only_a_comment_of_someone_who_may_write_answers_the_ask() {
     let r = rig().await;
-    r.gh.tracker(|t| t.writers = vec!["teammate".into()]);
+    r.gh.tracker(|t| t.writers = vec!["janit".into(), "teammate".into()]);
     let session = r.session().await;
     // A reader's comment: the millwright passes over it, so the ask is open.
     after_the_ask(&r, "passer-by");
@@ -1022,9 +1025,130 @@ async fn only_a_comment_of_someone_who_may_write_answers_the_ask() {
             .map(|(_, path, ..)| path)
             .collect();
     assert!(
-        asked.iter().all(|p| !p.contains("token")) && asked.len() == 2,
+        asked.iter().all(|p| !p.contains("token")) && asked.len() == 3,
         "each login asked once, then kept: {asked:?}"
     );
+}
+
+#[tokio::test]
+async fn a_comment_of_someone_who_may_not_write_is_an_ordinary_one() {
+    let r = rig().await;
+    // A second person who may read the repository but not write to it.
+    let id = r
+        .auth
+        .session_for(Person::new("passer-by".into(), TOKEN.into()), now())
+        .unwrap();
+    let session = r.session_of(&format!("industry_session={id}")).await;
+    let (status, view) = r.obeya(&session, "GET", "ticket/431", None).await;
+    assert_eq!(status, 200, "{view}");
+    assert_eq!(view["millwright"]["ask"]["answers"], false, "{view}");
+    // The millwright would pass over it, so it is posted with no question.
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(json!({"text": "Per address, I think."})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(r.tracker.writes()[0].1.comment, "Per address, I think.");
+    // For janit, who may write, the same ask waits on an answer.
+    let janit = r.session().await;
+    let (_, view) = r.obeya(&janit, "GET", "ticket/431", None).await;
+    assert_eq!(view["millwright"]["ask"]["answers"], true, "{view}");
+}
+
+#[tokio::test]
+async fn where_write_access_cannot_be_told_a_comment_is_held_as_an_answer() {
+    let r = rig().await;
+    let session = r.session().await;
+    r.gh.tracker(|t| t.permission_status = Some(502));
+    let (status, view) = r.obeya(&session, "GET", "ticket/431", None).await;
+    assert_eq!(status, 200, "{view}");
+    assert_eq!(view["millwright"]["ask"]["answers"], true, "{view}");
+    let (status, _) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(json!({"text": "Per account."})),
+        )
+        .await;
+    assert_eq!(status, 409);
+    assert!(r.tracker.writes().is_empty());
+}
+
+#[tokio::test]
+async fn every_route_wants_a_person_who_may_read_the_repository() {
+    let r = rig().await;
+    let session = r.session().await;
+    r.gh.tracker(|g| g.repo_status = 404);
+    for (method, rest) in [
+        ("GET", "tickets"),
+        ("GET", "queue"),
+        ("POST", "queue"),
+        ("GET", "releases"),
+        ("POST", "releases/plan"),
+        ("POST", "releases/apply"),
+        ("POST", "releases/move"),
+        ("GET", "ticket/431"),
+        ("GET", "ticket/431/entry/opened"),
+        ("POST", "ticket/431/act"),
+        ("POST", "ticket/431/comment"),
+        ("POST", "ticket/431/withdraw"),
+        ("POST", "ticket/431/change"),
+        ("GET", "activity?issue=431"),
+        ("POST", "file"),
+        ("GET", "events"),
+    ] {
+        let (status, body) = r.obeya(&session, method, rest, Some(json!({}))).await;
+        assert_eq!(status, 403, "{method} {rest}: {body}");
+        assert_eq!(
+            body["error"], "Your account cannot read this factory's repository.",
+            "{method} {rest}"
+        );
+    }
+    assert!(r.tracker.writes().is_empty());
+}
+
+#[tokio::test]
+async fn a_sign_in_github_no_longer_takes_is_refused_and_ended() {
+    let r = rig().await;
+    let id = r
+        .auth
+        .session_for(Person::new("janit".into(), "gho_revoked".into()), now())
+        .unwrap();
+    let session = r.session_of(&format!("industry_session={id}")).await;
+    let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
+    assert_eq!(status, 401, "{body}");
+    assert!(body["error"].is_string());
+    let (status, _) = r.obeya(&session, "GET", "queue", None).await;
+    assert_eq!(status, 401, "every Obeya session of the login ended");
+}
+
+#[tokio::test]
+async fn what_github_said_of_a_reader_is_kept_a_while() {
+    let r = rig().await;
+    let session = r.session().await;
+    let reads = |r: &Rig| {
+        r.gh.calls()
+            .into_iter()
+            .filter(|(m, p, ..)| m == "GET" && p == "/repos/acme/acme-web")
+            .count()
+    };
+    for _ in 0..3 {
+        let (status, _) = r.obeya(&session, "GET", "tickets", None).await;
+        assert_eq!(status, 200);
+    }
+    assert_eq!(reads(&r), 1, "asked once, then kept");
+    // A repository GitHub cannot be asked about now: refused, not guessed.
+    let r = rig().await;
+    let session = r.session().await;
+    r.gh.tracker(|g| g.repo_status = 500);
+    let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
+    assert_eq!(status, 502, "{body}");
+    assert!(body["error"].is_string());
 }
 
 #[tokio::test]
@@ -1439,6 +1563,10 @@ async fn a_token_the_tracker_refuses_ends_the_session() {
 #[tokio::test]
 async fn a_milestone_write_the_tracker_refuses_ends_the_session() {
     let r = rig().await;
+    // What GitHub said of janit as a reader is kept from an earlier sign-in,
+    // so the move itself is what the tracker refuses.
+    let earlier = r.session().await;
+    assert_eq!(r.obeya(&earlier, "GET", "tickets", None).await.0, 200);
     // A sign-in whose token the tracker no longer takes.
     let id = r
         .auth
@@ -1911,4 +2039,11 @@ async fn the_samples_are_what_the_routes_answer() {
     samples::check("tickets.unread.json", answer(status, body));
     let (status, body) = r.obeya(&session, "GET", "releases", None).await;
     samples::check("releases.unread.json", answer(status, body));
+
+    // A person who may not read the factory's repository.
+    let r = rig().await;
+    let session = r.session().await;
+    r.gh.tracker(|g| g.repo_status = 404);
+    let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
+    samples::check("error.reader.json", answer(status, body));
 }

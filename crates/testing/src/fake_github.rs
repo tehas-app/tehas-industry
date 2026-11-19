@@ -146,6 +146,9 @@ pub struct Tracker {
     /// The logins with write access to the repository, as its collaborator
     /// permission answers: any other login may only read.
     pub writers: Vec<String>,
+    /// Set: every collaborator permission is answered with this status
+    /// and no body, as when GitHub cannot be asked.
+    pub permission_status: Option<u16>,
 }
 
 impl Default for Tracker {
@@ -165,6 +168,7 @@ impl Default for Tracker {
             create_on_drop: false,
             fail_after_create: false,
             writers: Vec::new(),
+            permission_status: None,
         }
     }
 }
@@ -749,6 +753,9 @@ fn filing(
             .strip_prefix("/collaborators/")
             .and_then(|r| r.strip_suffix("/permission"))
     {
+        if let Some(status) = t.permission_status {
+            return Some(Some(reply(status, json!({"message": "unavailable"}))));
+        }
         let write = t.writers.iter().any(|w| w.eq_ignore_ascii_case(login));
         let permission = if write { "write" } else { "read" };
         return Some(Some(reply(
