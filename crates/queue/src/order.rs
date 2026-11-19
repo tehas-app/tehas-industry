@@ -18,7 +18,7 @@ pub enum Move {
 
 impl View {
     /// The epic this issue is a part of, if any.
-    fn epic_of(&self, issue: u64) -> Option<u64> {
+    pub(crate) fn epic_of(&self, issue: u64) -> Option<u64> {
         self.epics
             .values()
             .find(|e| e.parts.iter().any(|p| p.issue == issue))
@@ -59,6 +59,29 @@ impl View {
     }
 }
 
+impl View {
+    /// Why epic `epic` is not moved or pinned, when a part of it is running,
+    /// being planned, or has its pull request refreshed. Work in progress
+    /// stays where it is, and so does the epic it belongs to: an epic ships
+    /// as one. A refresh counts, as Obeya's frozen rule has it
+    /// (`release::underway`), so no caller moves what Obeya shows as frozen.
+    fn busy_part(&self, epic: u64) -> Option<String> {
+        let parts = self.epics.get(&epic)?.parts.iter();
+        parts.map(|p| p.issue).find_map(|n| match self.state(n) {
+            Some(State::Running) => Some(format!(
+                "#{n}, a part of epic #{epic}, is running: the epic stays where it is until it finishes."
+            )),
+            Some(State::Planning) => Some(format!(
+                "#{n}, a part of epic #{epic}, is being planned: the epic stays where it is until the turn ends."
+            )),
+            _ if self.working.contains(&n) || self.refreshing.contains_key(&n) => Some(format!(
+                "#{n}, a part of epic #{epic}, is being worked on: the epic stays where it is until it finishes."
+            )),
+            _ => None,
+        })
+    }
+}
+
 fn not_open(issue: u64) -> String {
     format!("#{issue} is not open, or the factory does not have it.")
 }
@@ -96,6 +119,11 @@ pub fn apply(order: &Order, view: &View, m: &Move) -> Result<Order, String> {
             {
                 return Err(why);
             }
+            if let Pin::Epic(e) = *pin
+                && let Some(why) = view.busy_part(e)
+            {
+                return Err(why);
+            }
             out.priority = place(&order.priority, pin.clone(), *at);
         }
         // Not pinned is not an error: a drag and a chat change may race, and
@@ -103,6 +131,9 @@ pub fn apply(order: &Order, view: &View, m: &Move) -> Result<Order, String> {
         Move::Unpin { pin } => out.priority.retain(|p| p != pin),
         Move::Epic { epic, at } => {
             if let Some(why) = view.not_an_epic(*epic) {
+                return Err(why);
+            }
+            if let Some(why) = view.busy_part(*epic) {
                 return Err(why);
             }
             out.epics = place(&order.epics, *epic, *at);

@@ -205,7 +205,7 @@ pub fn majors(open: &[Version], latest: Version) -> Vec<(Version, Version)> {
 }
 
 /// FNV-1a, 64 bits: a stable hash, the same on every machine and release.
-fn fnv(s: &str) -> u64 {
+pub(crate) fn fnv(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
     })
