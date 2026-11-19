@@ -639,6 +639,31 @@ without Obeya keeps everything above.
   millwright see an ordinary press by that person. A comment goes through
   `POST /obeya/f/<f>/ticket/<n>/comment`, which warns before a comment that
   the millwright would take as the answer to its ask.
+- **Add to the ticket.** tehas's Refine reads a ticket's title and text,
+  never its comments, so a point settled only in a person's chat with
+  Obeya's helper would never reach it. Obeya's press "Add to the ticket"
+  adds it to the text through the workshop's
+  `POST /obeya/f/<f>/ticket/<n>/text {"append": "<point>"}`, as the
+  person, with their own token. The answer is `{"ok": true, "url"}`, or
+  `{"error"}` with a sentence: 400 for a point that is empty or longer than
+  500 characters, 409 while the ticket is frozen as every move has it
+  (A13: being planned or built, or an epic, or a part of one, with a part
+  being planned or built), before the first sync, or when the ticket is
+  closed, and 403 and 401 as the other routes. The point is made one line
+  and added as a bullet under the heading `## Agreed in the chat`: after
+  the last line of that section where the heading is there, else with the
+  heading at the end of the text, once. A heading inside a code block is
+  not one, a code block left open at the end is closed before the point,
+  and nothing of the existing text changes but white space at its very
+  end. Points pressed at once are written one after the other, each on
+  the text the one before left. The title stays. The workshop reads the issue afresh with the
+  person's token and writes it through the wizard's change code
+  (`wizard_api::append`), with a change's checks: the person filed it or
+  may triage it, and no cycle, planning turn or refresh runs on it. It
+  posts no comment and notes the change, as a change does. The text
+  changed, so an earlier go-ahead ends, as tehas treats any change of the
+  text; Obeya says so when it offers the press. Obeya shows the exact
+  point before the press, and nothing is written without it.
 
 ## The history
 

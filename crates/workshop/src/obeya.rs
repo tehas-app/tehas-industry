@@ -756,3 +756,164 @@ pub fn draft_id(draft: &str, sub: Option<usize>) -> String {
         Some(i) => format!("obeya-s{i}-{draft}"),
     }
 }
+
+/// The heading "Add to the ticket" puts the points agreed in a chat under,
+/// in the ticket's own text: a later Refine reads the title and the text,
+/// never the comments.
+pub const AGREED: &str = "## Agreed in the chat";
+/// The longest point "Add to the ticket" adds, in characters.
+pub const POINT_MAX: usize = 500;
+const POINT_EMPTY: &str = "There is nothing to add.";
+const POINT_LONG: &str = "That is too long to add. Keep it to 500 characters.";
+
+/// The point as it is added, one bullet on one line: its runs of white
+/// space made one space. Refused, with the sentence, when nothing is left
+/// or it is longer than [`POINT_MAX`].
+pub fn point_of(raw: &str) -> Result<String, &'static str> {
+    let point = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if point.is_empty() {
+        Err(POINT_EMPTY)
+    } else if point.chars().count() > POINT_MAX {
+        Err(POINT_LONG)
+    } else {
+        Ok(point)
+    }
+}
+
+/// A line's text after up to three spaces, or None when it is indented
+/// further, as code is.
+fn unindented(line: &str) -> Option<&str> {
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    let rest = line.trim_start_matches(' ');
+    (line.len() - rest.len() <= 3).then_some(rest)
+}
+
+/// The fence a line opens or closes a code block with: its character and
+/// how many of it.
+fn fence_of(line: &str) -> Option<(char, usize)> {
+    let rest = unindented(line)?;
+    let c = rest.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let n = rest.chars().take_while(|x| *x == c).count();
+    (n >= 3).then_some((c, n))
+}
+
+/// Whether a line is a heading: one to six `#` and then a space or the end.
+fn is_heading(line: &str) -> bool {
+    let Some(rest) = unindented(line) else {
+        return false;
+    };
+    let hashes = rest.chars().take_while(|c| *c == '#').count();
+    (1..=6).contains(&hashes)
+        && rest[hashes..]
+            .chars()
+            .next()
+            .is_none_or(char::is_whitespace)
+}
+
+fn is_agreed(line: &str) -> bool {
+    unindented(line).is_some_and(|l| l.trim_end().eq_ignore_ascii_case(AGREED))
+}
+
+/// `body` with `point` added as a bullet under [`AGREED`]. Where the
+/// heading is there, the bullet goes after the last line of its section,
+/// which ends at the next heading; where it is not, the heading is added at
+/// the end, once. A heading inside a code block is not one, and a code
+/// block left open at the end is closed before the bullet. Nothing of the
+/// existing text changes but the white space at its very end, where the
+/// bullet goes after it. Lines end as the body's do.
+pub fn append_agreed(body: &str, point: &str) -> String {
+    let nl = if body.contains("\r\n") { "\r\n" } else { "\n" };
+    let bullet = format!("- {point}");
+    let mut fence: Option<(char, usize)> = None;
+    // Where the bullet goes: the end of the last line with text in the
+    // last section under the heading.
+    let mut at: Option<usize> = None;
+    let mut ours = false;
+    // Where the code block still open, if any, began.
+    let mut opened = 0;
+    let mut start = 0;
+    for raw in body.split_inclusive('\n') {
+        let line = raw.strip_suffix('\n').unwrap_or(raw);
+        let end = start + line.strip_suffix('\r').unwrap_or(line).len();
+        start += raw.len();
+        let f = fence_of(line);
+        match (fence, f) {
+            (None, Some(open)) => {
+                fence = Some(open);
+                opened = end;
+            }
+            (Some((c, n)), Some((c2, n2)))
+                if c == c2
+                    && n2 >= n
+                    && unindented(line).is_some_and(|l| l.trim_matches(c).trim().is_empty()) =>
+            {
+                fence = None;
+            }
+            (None, None) if is_agreed(line) => {
+                ours = true;
+                at = Some(end);
+                continue;
+            }
+            (None, None) if is_heading(line) => ours = false,
+            _ => {}
+        }
+        if ours && !line.trim().is_empty() {
+            at = Some(end);
+        }
+    }
+    // A code block left open runs to the end of the text, and would take
+    // in what goes after it: it is closed first, after its last line.
+    if let Some((c, n)) = fence
+        && at.is_none_or(|at| at >= opened)
+    {
+        let kept = body.trim_end();
+        let close = c.to_string().repeat(n);
+        return match at {
+            Some(_) => format!("{kept}{nl}{close}{nl}{bullet}{nl}"),
+            None => format!("{kept}{nl}{close}{nl}{nl}{AGREED}{nl}{nl}{bullet}{nl}"),
+        };
+    }
+    match at {
+        Some(at) if !body[at..].trim().is_empty() => {
+            format!("{}{nl}{bullet}{}", &body[..at], &body[at..])
+        }
+        Some(at) => format!("{}{nl}{bullet}{nl}", &body[..at]),
+        None => {
+            let kept = body.trim_end();
+            if kept.is_empty() {
+                format!("{AGREED}{nl}{nl}{bullet}{nl}")
+            } else {
+                format!("{kept}{nl}{nl}{AGREED}{nl}{nl}{bullet}{nl}")
+            }
+        }
+    }
+}
+
+/// Why ticket `n`'s own text is not changed while it is planned or built.
+pub fn being_built(n: u64) -> String {
+    format!("#{n} is being planned or built. Its text can change once that ends.")
+}
+
+/// Why ticket `n`'s text is not changed now, in a sentence, when it is
+/// frozen as every move has it (tehas-obeya A13): it is being planned or
+/// built, or it is an epic, or a part of one, with a part being planned or
+/// built.
+pub fn text_frozen(view: &View, n: u64) -> Option<String> {
+    if release::underway(view, n) {
+        return Some(being_built(n));
+    }
+    let epic = view
+        .epics
+        .values()
+        .find(|e| e.epic == n || e.parts.iter().any(|p| p.issue == n))?;
+    let busy = epic
+        .parts
+        .iter()
+        .map(|p| p.issue)
+        .find(|p| release::underway(view, *p))?;
+    Some(format!(
+        "#{busy}, a part of epic #{}, is being planned or built. \
+         The epic's tickets keep their text until that ends.",
+        epic.epic
+    ))
+}
