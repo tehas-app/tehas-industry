@@ -145,7 +145,11 @@ struct Tab {
     /// Held from reading the stored order to writing it, so two moves, or
     /// a move and a sync, do not write over each other.
     moves: tokio::sync::Mutex<()>,
+    /// A press asks for a sync through it, which runs at once.
     sync: Arc<Notify>,
+    /// The factory's events ask for a sync through it, which waits for
+    /// `queue::budget::sync_wait`.
+    events: Arc<Notify>,
 }
 
 /// A change every open stream of the factory hears of.
@@ -893,6 +897,7 @@ impl App {
                         synced: Mutex::new(Synced::default()),
                         moves: tokio::sync::Mutex::new(()),
                         sync: Arc::new(Notify::new()),
+                        events: Arc::new(Notify::new()),
                     },
                 )
             })
@@ -1705,6 +1710,12 @@ impl App {
     /// What the queue's keeper waits on: a move asks for a sync through it.
     pub fn sync_wanted(&self, factory: &str) -> Option<Arc<Notify>> {
         self.tabs.get(factory).map(|t| Arc::clone(&t.sync))
+    }
+
+    /// What the queue's keeper waits on for the factory's events, which ask
+    /// for a sync no sooner than `queue::budget::sync_wait` lets.
+    pub fn events_seen(&self, factory: &str) -> Option<Arc<Notify>> {
+        self.tabs.get(factory).map(|t| Arc::clone(&t.events))
     }
 
     /// A sync of `factory` went through: the order is put in step with

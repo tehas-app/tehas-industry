@@ -35,7 +35,9 @@ const AGENT: &str = "tehas-industry-workshop";
 /// nodes, well under GitHub's limit of 500,000.
 /// The issue's address and author and each comment's address are what a
 /// ticket page's first paint takes from this read for its logbook, as
-/// [`ISSUE_QUERY`] names them.
+/// [`ISSUE_QUERY`] names them. The labels of the pull requests that close
+/// each issue are read apart ([`PULL_LABELS_QUERY`]) and put on them, so the
+/// issues read the same as when they came in this read.
 const ISSUES_QUERY: &str = "query($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
     issues(first: 50, after: $after, states: OPEN, orderBy: {field: CREATED_AT, direction: ASC}) {
@@ -49,9 +51,47 @@ const ISSUES_QUERY: &str = "query($owner: String!, $name: String!, $after: Strin
         timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) { nodes { __typename
           ... on LabeledEvent { createdAt actor { login } label { name } }
           ... on UnlabeledEvent { createdAt actor { login } label { name } } } }
-        closedByPullRequestsReferences(first: 5, includeClosedPrs: false) { nodes { number headRefName
-          labels(first: 50) { nodes { name } } } }
+        closedByPullRequestsReferences(first: 5, includeClosedPrs: false) { nodes { id number headRefName } }
       } } } }";
+
+/// The labels of the repository's open pull requests, by id, for the pull
+/// requests that close an issue of [`ISSUES_QUERY`]. Asked apart: under
+/// each of 50 issues, five pull requests' 50 labels were half of what a page
+/// of the issues cost, and one page of these costs a point.
+const PULL_LABELS_QUERY: &str = "query($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(first: 100, after: $after, states: OPEN, orderBy: {field: CREATED_AT, direction: ASC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes { id labels(first: 50) { nodes { name } } }
+    } } }";
+
+/// The labels of pull requests by id, for one that closes an issue and was
+/// not among the open ones read: one from another repository, or one that
+/// closed between the two reads.
+const NODE_LABELS_QUERY: &str = "query($ids: [ID!]!) {
+  nodes(ids: $ids) { ... on PullRequest { id labels(first: 50) { nodes { name } } } } }";
+/// How many pages of open pull requests the labels read takes. Past it the
+/// issues are read with the labels nested.
+const PULLS_PAGES_MAX: usize = 10;
+/// The most ids GitHub takes in one `nodes(ids:)`.
+pub const NODE_IDS_MAX: usize = 100;
+
+/// [`ISSUES_QUERY`] with each closing pull request's labels nested in it, as
+/// it once was: read when the labels cannot be read apart.
+pub fn nested_issues_query() -> String {
+    ISSUES_QUERY.replace(
+        "{ id number headRefName }",
+        "{ id number headRefName labels(first: 50) { nodes { name } } }",
+    )
+}
+
+/// The `nodes` of an answer to [`NODE_LABELS_QUERY`], errors or not: GitHub
+/// answers an id it cannot resolve with a null node and an error beside the
+/// rest. None when the answer has no list of nodes.
+pub fn answered_nodes(body: &[u8]) -> Option<Vec<Value>> {
+    let v: Value = serde_json::from_slice(body).ok()?;
+    v["data"]["nodes"].as_array().cloned()
+}
 
 /// One issue for its ticket page: what the queue's read asks of each issue,
 /// in the same shape so the same readers take it, with the issue's own text,
@@ -184,6 +224,53 @@ pub fn parts(epic: &Value) -> Vec<u64> {
         return unique(mark);
     }
     unique(list_items(epic["body"].as_str().unwrap_or("")))
+}
+
+/// The ids of the pull requests that close one of `issues`, as the queue's
+/// read names them.
+pub fn closing_pulls(issues: &[Value]) -> BTreeSet<String> {
+    issues
+        .iter()
+        .flat_map(|i| nodes(&i["closedByPullRequestsReferences"]))
+        .filter_map(|p| p["id"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The `labels` of each pull request node among `pulls`, by its id. A node
+/// GitHub gave as null, or without an id, is left out.
+pub fn labels_by_id(pulls: &[Value]) -> BTreeMap<String, Value> {
+    pulls
+        .iter()
+        .filter_map(|p| {
+            let id = p["id"].as_str()?;
+            Some((id.to_owned(), p["labels"].clone()))
+        })
+        .collect()
+}
+
+/// Puts on each pull request that closes one of `issues` its labels from
+/// `labels`, by id. One whose labels were not read has none, as a pull
+/// request without labels: it is in review all the same, and not stuck.
+pub fn put_pull_labels(issues: &mut [Value], labels: &BTreeMap<String, Value>) {
+    for i in issues {
+        let Some(pulls) = i
+            .pointer_mut("/closedByPullRequestsReferences/nodes")
+            .and_then(Value::as_array_mut)
+        else {
+            continue;
+        };
+        for p in pulls {
+            let found = p["id"]
+                .as_str()
+                .and_then(|id| labels.get(id))
+                .filter(|l| l.is_object())
+                .cloned()
+                .unwrap_or_else(|| json!({"nodes": []}));
+            if let Some(o) = p.as_object_mut() {
+                o.insert("labels".to_owned(), found);
+            }
+        }
+    }
 }
 
 /// The pull request of the issue's own cycle, when it is stuck by the title
@@ -733,7 +820,13 @@ impl Gh {
     /// pages is a property of the reader rather than of the one call site that
     /// remembered to ask. `name` names the query in a reason; a reason never
     /// holds the request, so none of them can carry a token.
-    async fn graphql_page(&self, token: &str, query: Value, name: &str) -> Result<Page, String> {
+    async fn graphql_page(
+        &self,
+        token: &str,
+        query: Value,
+        name: &str,
+        field: &str,
+    ) -> Result<Page, String> {
         let url = format!("{}/graphql", self.client.api());
         let (status, body) = self
             .client
@@ -749,7 +842,7 @@ impl Gh {
             let why = e["message"].as_str().unwrap_or("no message");
             return Err(format!("the {name} failed: {why}"));
         }
-        let issues = &v["data"]["repository"]["issues"];
+        let issues = &v["data"]["repository"][field];
         Ok(Page {
             // Moved out of the answer, not cloned out of a page kept alive
             // beside it: a page's bodies are the biggest thing the achievements
@@ -757,7 +850,7 @@ impl Gh {
             nodes: issues["nodes"]
                 .as_array()
                 .cloned()
-                .ok_or_else(|| format!("the {name} gave no issues"))?,
+                .ok_or_else(|| format!("the {name} gave no {field}"))?,
             more: issues["pageInfo"]["hasNextPage"].as_bool() == Some(true),
             // `endCursor` must be a string to be asked with again: a page that
             // says there is another and hands back `null`, or a number, names
@@ -786,6 +879,20 @@ impl Gh {
         pages_max: usize,
         unique: bool,
     ) -> Result<Vec<Value>, String> {
+        self.connection_of("issues", token, query, name, pages_max, unique)
+            .await
+    }
+
+    /// [`Gh::connection`] of the repository's connection `field`.
+    async fn connection_of(
+        &self,
+        field: &str,
+        token: &str,
+        query: impl Fn(Value) -> Value,
+        name: &str,
+        pages_max: usize,
+        unique: bool,
+    ) -> Result<Vec<Value>, String> {
         let mut out = Vec::new();
         // The cursors already asked for, and the numbers already kept: an edge
         // can serve the same node twice, which a cursor guard does not catch.
@@ -796,7 +903,7 @@ impl Gh {
         let mut kept: BTreeSet<u64> = BTreeSet::new();
         let mut after = Value::Null;
         for pages in 1..=pages_max {
-            let page = self.graphql_page(token, query(after), name).await?;
+            let page = self.graphql_page(token, query(after), name, field).await?;
             out.extend(page.nodes.into_iter().filter(|n| {
                 if !unique {
                     return true;
@@ -872,11 +979,119 @@ impl Gh {
                 false,
             )
             .await?;
+        let issues = self.with_pull_labels(repo, &token, issues).await?;
         let epics = issues.iter().filter(|i| is_epic(i)).cloned().collect();
         if let Ok(mut kept) = self.kept.lock() {
             kept.insert(repo.to_owned(), Kept { at, writes, epics });
         }
         Ok(issues)
+    }
+
+    /// `issues` with the labels of each pull request that closes one put on
+    /// it, as [`ISSUES_QUERY`] once asked for them: the open pull requests'
+    /// labels in one read, and any it did not give by their ids. Nothing is
+    /// read when no pull request closes an issue. When that read cannot give
+    /// every label (too many open pull requests, a request that fails, an id
+    /// GitHub does not resolve), the issues are read again with the labels
+    /// nested ([`nested_issues_query`]), as before: the sync is no worse off
+    /// for the cheaper read.
+    async fn with_pull_labels(
+        &self,
+        repo: &str,
+        token: &str,
+        mut issues: Vec<Value>,
+    ) -> Result<Vec<Value>, String> {
+        let wanted = closing_pulls(&issues);
+        if wanted.is_empty() {
+            return Ok(issues);
+        }
+        match self.pull_labels(repo, token, &wanted).await {
+            Ok(labels) => {
+                put_pull_labels(&mut issues, &labels);
+                Ok(issues)
+            }
+            Err(why) => {
+                eprintln!(
+                    "industry-workshop: {repo}: the closing pull requests' labels are read nested this time: {why}"
+                );
+                let (owner, name) = split_repo(repo)?;
+                let query = nested_issues_query();
+                self.connection(
+                    token,
+                    |after| {
+                        json!({
+                            "query": query,
+                            "variables": {"owner": owner, "name": name, "after": after},
+                        })
+                    },
+                    "nested issues query",
+                    ISSUES_PAGES_MAX,
+                    false,
+                )
+                .await
+            }
+        }
+    }
+
+    /// The labels of every pull request in `wanted`, by id, or why not all
+    /// could be read.
+    async fn pull_labels(
+        &self,
+        repo: &str,
+        token: &str,
+        wanted: &BTreeSet<String>,
+    ) -> Result<BTreeMap<String, Value>, String> {
+        let (owner, name) = split_repo(repo)?;
+        let open = self
+            .connection_of(
+                "pullRequests",
+                token,
+                |after| {
+                    json!({
+                        "query": PULL_LABELS_QUERY,
+                        "variables": {"owner": owner, "name": name, "after": after},
+                    })
+                },
+                "pull request labels query",
+                PULLS_PAGES_MAX,
+                false,
+            )
+            .await?;
+        let mut labels = labels_by_id(&open);
+        let missing: Vec<String> = wanted
+            .iter()
+            .filter(|id| !labels.contains_key(*id))
+            .cloned()
+            .collect();
+        let url = format!("{}/graphql", self.client.api());
+        for ids in missing.chunks(NODE_IDS_MAX) {
+            let query = json!({"query": NODE_LABELS_QUERY, "variables": {"ids": ids}});
+            let (status, body) = self
+                .client
+                .ask_named(
+                    "closing pull request labels query",
+                    Method::POST,
+                    &url,
+                    token,
+                    Some(query),
+                )
+                .await?;
+            if status != 200 {
+                return Err(format!(
+                    "GitHub answered {status} to the closing pull request labels query"
+                ));
+            }
+            let found = answered_nodes(&body)
+                .ok_or("GitHub's answer to the closing pull request labels query has no nodes")?;
+            labels.extend(labels_by_id(&found));
+        }
+        let unread = wanted.iter().filter(|id| !labels.contains_key(*id)).count();
+        if unread > 0 {
+            return Err(format!(
+                "{unread} closing pull requests' labels could not be read"
+            ));
+        }
+        Ok(labels)
     }
 
     /// The files each of `prs` changes, by pull request, for the start
