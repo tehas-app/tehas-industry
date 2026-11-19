@@ -483,6 +483,47 @@ fn a_filing_is_checked_before_anything_is_filed() {
 }
 
 #[test]
+fn sub_tickets_into_an_epic_join_its_parts_and_a_new_idea_gets_a_parent() {
+    let filing = |epic: Value, subs: usize| {
+        let subs: Vec<Value> = (0..subs)
+            .map(|_| json!({"title": "S", "body": "B"}))
+            .collect();
+        obeya::filing(
+            &json!({"draft": "d", "kind": "idea", "title": "T", "body": "B",
+            "epic": epic, "subs": subs}),
+        )
+        .unwrap()
+    };
+    let into = filing(json!(405), 2);
+    assert!(obeya::joins_epic(&into));
+    assert_eq!(
+        obeya::sub_links(into.epic, true, &[43, 44]),
+        [(405, 43), (405, 44)]
+    );
+    // One ticket into an epic is one sub-issue of it.
+    let one = filing(json!(405), 0);
+    assert!(!obeya::joins_epic(&one));
+    assert_eq!(obeya::sub_links(one.epic, false, &[42]), [(405, 42)]);
+    // A new idea with sub-tickets is a parent with its sub-issues.
+    let new = filing(Value::Null, 2);
+    assert!(!obeya::joins_epic(&new));
+    assert_eq!(
+        obeya::sub_links(new.epic, false, &[42, 43, 44]),
+        [(42, 43), (42, 44)]
+    );
+    assert!(obeya::sub_links(None, false, &[42]).is_empty());
+    assert!(obeya::sub_links(None, false, &[]).is_empty());
+}
+
+#[test]
+fn an_epics_address_is_its_new_parts_neighbour() {
+    assert_eq!(
+        obeya::sibling_url("https://tracker.example/a/b/issues/43", 405),
+        "https://tracker.example/a/b/issues/405"
+    );
+}
+
+#[test]
 fn obeyas_drafts_are_kept_apart_from_the_wizards() {
     assert_eq!(obeya::draft_id("d1", None), "obeya-p-d1");
     assert_eq!(obeya::draft_id("d1", Some(3)), "obeya-s3-d1");

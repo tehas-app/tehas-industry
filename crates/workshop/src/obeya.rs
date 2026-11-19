@@ -616,6 +616,38 @@ pub fn filing(v: &Value) -> Result<Filing, String> {
     })
 }
 
+/// Whether a filing's sub-tickets join its epic's own parts, with no
+/// parent of their own: it names an epic and has sub-tickets.
+pub fn joins_epic(f: &Filing) -> bool {
+    f.epic.is_some() && !f.subs.is_empty()
+}
+
+/// The sub-issue links a filing makes, (parent, child), from the numbers
+/// filed in order. Sub-tickets joining an epic each go under the epic.
+/// Otherwise the first number filed is the ticket: it goes under the epic
+/// when there is one, and its sub-tickets go under it.
+pub fn sub_links(epic: Option<u64>, joins: bool, filed: &[u64]) -> Vec<(u64, u64)> {
+    match (epic, filed.split_first()) {
+        (Some(e), _) if joins => filed.iter().map(|n| (e, *n)).collect(),
+        (_, None) => Vec::new(),
+        (epic, Some((&head, subs))) => epic
+            .map(|e| (e, head))
+            .into_iter()
+            .chain(subs.iter().map(|s| (head, *s)))
+            .collect(),
+    }
+}
+
+/// The address of issue `n` beside the issue at `url`: its last path
+/// segment replaced. The tracker gives each new ticket's address, not the
+/// epic's, and both live under the same repository.
+pub fn sibling_url(url: &str, n: u64) -> String {
+    match url.rsplit_once('/') {
+        Some((base, _)) => format!("{base}/{n}"),
+        None => n.to_string(),
+    }
+}
+
 /// The wizard's draft id of a filing's parent, and of its sub-ticket `i`:
 /// kept apart from the wizard's own drafts by a prefix. The parent and the
 /// sub-tickets have prefixes of their own, and a sub-ticket's place comes

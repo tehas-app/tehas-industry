@@ -1062,8 +1062,37 @@ async fn a_comment_with_no_ask_open_is_posted_and_an_empty_one_is_not() {
     assert_eq!(r.tracker.writes().len(), 1);
 }
 
+/// The sub-issue links the tracker was asked for, as (path, body).
+fn sub_links(r: &Rig) -> Vec<(String, Value)> {
+    r.gh.calls()
+        .into_iter()
+        .filter(|(m, p, _, _)| m == "POST" && p.ends_with("/sub_issues"))
+        .map(|(_, p, _, b)| (p, b))
+        .collect()
+}
+
+/// A link of `child` under `parent`, as the tracker is asked for it.
+fn link(parent: u64, child: u64) -> (String, Value) {
+    (
+        format!("/repos/acme/acme-web/issues/{parent}/sub_issues"),
+        json!({"sub_issue_id": fake_github::issue_id(child)}),
+    )
+}
+
+/// The issues filed, as the bodies posted.
+fn posted(r: &Rig) -> Vec<Value> {
+    r.gh.calls()
+        .into_iter()
+        .filter(|(m, p, _, _)| m == "POST" && p == "/repos/acme/acme-web/issues")
+        .map(|(_, _, auth, b)| {
+            assert_eq!(auth, format!("Bearer {TOKEN}"));
+            b
+        })
+        .collect()
+}
+
 #[tokio::test]
-async fn a_filing_links_its_sub_tickets_and_joins_its_epics_release() {
+async fn sub_tickets_filed_into_an_epic_join_its_parts_in_its_release() {
     let r = rig().await;
     let session = r.session().await;
     let filing = json!({
@@ -1075,49 +1104,26 @@ async fn a_filing_links_its_sub_tickets_and_joins_its_epics_release() {
         .obeya(&session, "POST", "file", Some(filing.clone()))
         .await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["number"], 42);
+    // No parent of their own: the answer names the epic they joined.
+    assert_eq!(body["number"], 405);
+    assert_eq!(
+        body["url"],
+        "https://github.example/acme/acme-web/issues/405"
+    );
+    assert_eq!(body["epic"], 405);
     assert_eq!(
         body["subs"],
         json!([
+            {"number": 42, "url": "https://github.example/acme/acme-web/issues/42"},
             {"number": 43, "url": "https://github.example/acme/acme-web/issues/43"},
-            {"number": 44, "url": "https://github.example/acme/acme-web/issues/44"},
         ])
     );
     assert_eq!(body["release"]["slot"], "next");
-    let links: Vec<(String, Value)> =
-        r.gh.calls()
-            .into_iter()
-            .filter(|(m, p, _, _)| m == "POST" && p.ends_with("/sub_issues"))
-            .map(|(_, p, _, b)| (p, b))
-            .collect();
-    assert_eq!(
-        links,
-        [
-            (
-                "/repos/acme/acme-web/issues/405/sub_issues".to_owned(),
-                json!({"sub_issue_id": fake_github::issue_id(42)})
-            ),
-            (
-                "/repos/acme/acme-web/issues/42/sub_issues".to_owned(),
-                json!({"sub_issue_id": fake_github::issue_id(43)})
-            ),
-            (
-                "/repos/acme/acme-web/issues/42/sub_issues".to_owned(),
-                json!({"sub_issue_id": fake_github::issue_id(44)})
-            ),
-        ]
-    );
-    assert_eq!(r.milestone_writes(), [(42, 3), (43, 3), (44, 3)]);
-    let filed: Vec<Value> =
-        r.gh.calls()
-            .into_iter()
-            .filter(|(m, p, _, _)| m == "POST" && p == "/repos/acme/acme-web/issues")
-            .map(|(_, _, auth, b)| {
-                assert_eq!(auth, format!("Bearer {TOKEN}"));
-                b
-            })
-            .collect();
-    assert_eq!(filed.len(), 3);
+    assert_eq!(sub_links(&r), [link(405, 42), link(405, 43)]);
+    assert_eq!(r.milestone_writes(), [(42, 3), (43, 3)]);
+    let filed = posted(&r);
+    assert_eq!(filed.len(), 2);
+    assert_eq!(filed[0]["title"], "CSV");
     assert!(
         r.gh.calls()
             .iter()
@@ -1133,13 +1139,55 @@ async fn a_filing_links_its_sub_tickets_and_joins_its_epics_release() {
     // Pressed again, nothing is filed twice.
     let (status, again) = r.obeya(&session, "POST", "file", Some(filing)).await;
     assert_eq!(status, 200, "{again}");
-    assert_eq!(again["number"], 42);
-    let posts =
-        r.gh.calls()
-            .into_iter()
-            .filter(|(m, p, _, _)| m == "POST" && p == "/repos/acme/acme-web/issues")
-            .count();
-    assert_eq!(posts, 3);
+    assert_eq!(again["subs"], body["subs"]);
+    assert_eq!(posted(&r).len(), 2);
+}
+
+#[tokio::test]
+async fn one_ticket_filed_into_an_epic_is_one_sub_issue_of_it() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "file",
+            Some(
+                json!({"draft": "d2", "kind": "idea", "title": "Export", "body": "B",
+                "epic": 405, "subs": []}),
+            ),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["number"], 42);
+    assert_eq!(body["epic"], 405);
+    assert_eq!(body["subs"], json!([]));
+    assert_eq!(sub_links(&r), [link(405, 42)]);
+    assert_eq!(r.milestone_writes(), [(42, 3)]);
+    assert_eq!(posted(&r).len(), 1);
+}
+
+#[tokio::test]
+async fn a_new_idea_with_sub_tickets_is_a_parent_with_its_sub_issues() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "file",
+            Some(json!({"draft": "d3", "kind": "idea", "title": "Export", "body": "B",
+                "subs": [{"title": "CSV", "body": "As CSV."}, {"title": "PDF", "body": "As PDF."}]})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["number"], 42);
+    assert_eq!(body["epic"], Value::Null);
+    assert_eq!(body["subs"].as_array().unwrap().len(), 2);
+    assert_eq!(body["release"]["slot"], "backlog");
+    assert_eq!(sub_links(&r), [link(42, 43), link(42, 44)]);
+    assert_eq!(r.milestone_writes(), [(42, 4), (43, 4), (44, 4)]);
+    assert_eq!(posted(&r)[0]["title"], "Export");
 }
 
 #[tokio::test]

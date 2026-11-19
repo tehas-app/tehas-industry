@@ -1,18 +1,19 @@
 {
   "status": 200,
   "body": {
-    "number": 42,
-    "url": "https://github.example/acme/acme-web/issues/42",
+    "number": 405,
+    "url": "https://github.example/acme/acme-web/issues/405",
     "subs": [
+      {
+        "number": 42,
+        "url": "https://github.example/acme/acme-web/issues/42"
+      },
       {
         "number": 43,
         "url": "https://github.example/acme/acme-web/issues/43"
-      },
-      {
-        "number": 44,
-        "url": "https://github.example/acme/acme-web/issues/44"
       }
     ],
+    "epic": 405,
     "release": {
       "slot": "next",
       "title": "0.11 Yöllinen Varpuspöllö"

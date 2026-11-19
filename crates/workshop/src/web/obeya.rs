@@ -1105,6 +1105,13 @@ impl App {
     /// `POST .../file`: a ticket as the person, with its sub-tickets linked
     /// as sub-issues, in the release of the epic it joins or in the backlog.
     /// Once per draft, as the wizard's filing is.
+    ///
+    /// Into an epic, as the prototype's `fileDraft` has it, the tickets
+    /// join the epic's own parts: one ticket is one sub-issue of the epic,
+    /// and sub-tickets are each a sub-issue of the epic, with no parent of
+    /// their own. The answer's `number` and `url` then name the epic they
+    /// joined. Outside an epic, sub-tickets are filed under a parent of
+    /// their own, which is an epic from then on.
     async fn obeya_file(
         &self,
         f: &str,
@@ -1138,8 +1145,10 @@ impl App {
             access: o,
             now: now(),
         };
+        let joins = rules::joins_epic(&filing);
         let mut filed: Vec<Value> = Vec::new();
-        let issues = std::iter::once((None, &filing.title, &filing.body)).chain(
+        let head = (!joins).then_some((None, &filing.title, &filing.body));
+        let issues = head.into_iter().chain(
             filing
                 .subs
                 .iter()
@@ -1170,18 +1179,17 @@ impl App {
             filed.push(r.body);
         }
         let numbers: Vec<u64> = filed.iter().filter_map(|v| v["number"].as_u64()).collect();
-        let Some((&parent, subs)) = numbers.split_first() else {
+        if numbers.len() != filed.len() || numbers.is_empty() {
             return error(StatusCode::BAD_GATEWAY, "The new ticket could not be read.");
-        };
-        let mut links: Vec<(u64, u64)> = filing.epic.map(|e| (e, parent)).into_iter().collect();
-        links.extend(subs.iter().map(|s| (parent, *s)));
-        for (up, down) in links {
+        }
+        for (up, down) in rules::sub_links(filing.epic, joins, &numbers) {
             if let Err(r) = self.link_sub(auth, &repo, person, up, down).await {
                 return *r;
             }
         }
+        // A problem is one ticket, never split, so it is the first filed.
         if filing.problem
-            && let Err(r) = self.mark_problem(auth, &repo, person, parent).await
+            && let Err(r) = self.mark_problem(auth, &repo, person, numbers[0]).await
         {
             return *r;
         }
@@ -1205,13 +1213,23 @@ impl App {
         if let Some(tab) = self.tabs.get(f) {
             tab.sync.notify_one();
         }
-        let first = &filed[0];
+        let (head, subs) = match filing.epic.filter(|_| joins) {
+            Some(e) => (
+                json!({
+                    "number": e,
+                    "url": filed[0]["url"].as_str().map(|u| rules::sibling_url(u, e)),
+                }),
+                &filed[..],
+            ),
+            None => (filed[0].clone(), &filed[1..]),
+        };
         json_answer(
             StatusCode::OK,
             &json!({
-                "number": first["number"],
-                "url": first["url"],
-                "subs": filed[1..],
+                "number": head["number"],
+                "url": head["url"],
+                "subs": subs,
+                "epic": filing.epic,
                 "release": { "slot": slot, "title": title },
             }),
         )
