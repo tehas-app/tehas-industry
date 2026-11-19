@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 
-use queue::fields::{self, Changes, Fields, Options, Place};
+use queue::fields::{self, Changes, Fields, Options, Place, Refused};
 use queue::{State, View};
 use serde_json::{Value, json};
 
@@ -33,7 +33,7 @@ const FIELDS_QUERY: &str = "query($owner: String!, $name: String!, $after: Strin
   repository(owner: $owner, name: $name) {
     issues(first: 50, after: $after, states: OPEN, orderBy: {field: CREATED_AT, direction: ASC}) {
       pageInfo { hasNextPage endCursor }
-      nodes { __typename id number title
+      nodes { __typename id number title updatedAt
         issueType { name }
         blockedBy(first: 50) { totalCount nodes { number state repository { nameWithOwner } } }
         timelineItems(last: 20, itemTypes: [ISSUE_TYPE_ADDED_EVENT, ISSUE_TYPE_CHANGED_EVENT, ISSUE_TYPE_REMOVED_EVENT]) {
@@ -184,18 +184,87 @@ pub fn plan(issues: &[Value], repo: &str, view: &View, org: &Org) -> Vec<Write> 
         .collect()
 }
 
+/// What [`Refused`] holds of the link of `issue` to `blocker` (nodes of the
+/// fields query of `repo`): their titles, when each last changed and the
+/// links each has. A refused link is tried again once any of it changes.
+pub fn seen(issue: &Value, blocker: &Value, repo: &str) -> String {
+    let one = |i: &Value| {
+        format!(
+            "{} {} {:?} {:?}",
+            i["number"],
+            i["updatedAt"],
+            i["title"].as_str().unwrap_or(""),
+            queue::blocked::link_numbers(i, repo),
+        )
+    };
+    format!("{}\n{}", one(issue), one(blocker))
+}
+
+/// `plan` without the links `refused` holds at `now`, and without a write
+/// left with nothing to do, so a refused link costs no write of the budget
+/// again. `issues` are the nodes the plan was made from. Pure.
+pub fn held_back(
+    plan: Vec<Write>,
+    issues: &[Value],
+    repo: &str,
+    refused: &Refused,
+    now: i64,
+) -> Vec<Write> {
+    let by_number = numbered(issues);
+    plan.into_iter()
+        .filter_map(|mut w| {
+            let keep: Vec<bool> = w
+                .changes
+                .add_blocked_by
+                .iter()
+                .map(|b| {
+                    let (Some(i), Some(bl)) = (by_number.get(&w.issue), by_number.get(b)) else {
+                        return true;
+                    };
+                    !refused.holds(w.issue, *b, &seen(i, bl, repo), now)
+                })
+                .collect();
+            let mut k = keep.iter();
+            w.changes
+                .add_blocked_by
+                .retain(|_| *k.next().unwrap_or(&true));
+            let mut k = keep.iter();
+            w.blocking.retain(|_| *k.next().unwrap_or(&true));
+            (!w.changes.is_empty()).then_some(w)
+        })
+        .collect()
+}
+
+fn numbered(issues: &[Value]) -> BTreeMap<u64, &Value> {
+    issues
+        .iter()
+        .filter_map(|i| Some((i["number"].as_u64()?, i)))
+        .collect()
+}
+
 /// What one pass of the fields did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
     /// The issues something was written to.
     pub written: Vec<u64>,
+    /// A line for each link GitHub refused that was not held as refused
+    /// already, to be logged once.
+    pub refused: Vec<String>,
 }
 
 /// Reads the organisation's issue types and the open issues' fields of `repo`,
 /// and writes what `plan` says as the App. `view` is what the queue's sync
 /// just saw. A failed write stops the pass; what was written stays, and the
-/// next pass sees it.
-pub async fn keep(gh: &Gh, repo: &str, view: &View) -> Result<Report, String> {
+/// next pass sees it. A link GitHub refuses for good is kept in `refused`,
+/// one factory's, and not tried again while neither issue changes; the pass
+/// goes on past it. `now` is seconds since the epoch.
+pub async fn keep(
+    gh: &Gh,
+    repo: &str,
+    view: &View,
+    refused: &mut Refused,
+    now: i64,
+) -> Result<Report, String> {
     let (owner, name) = github::split_repo(repo)?;
     let data = gh
         .graphql(
@@ -224,14 +293,40 @@ pub async fn keep(gh: &Gh, repo: &str, view: &View) -> Result<Report, String> {
     // A few at a time: the App's rate limit is shared by every factory, and
     // a project newly managed would type and link all its tickets at once.
     // The next pass reads the fields again and writes more.
+    let planned = plan(&issues, repo, view, &org);
+    refused.forget(
+        |issue, blocker| {
+            planned
+                .iter()
+                .any(|w| w.issue == issue && w.changes.add_blocked_by.contains(&blocker))
+        },
+        now,
+    );
     let writes = queue::budget::first(
-        plan(&issues, repo, view, &org),
+        held_back(planned, &issues, repo, refused, now),
         |w| cost(w, &org),
         queue::budget::WRITES_PER_PASS,
     );
+    let by_number = numbered(&issues);
     for w in writes {
-        write(gh, repo, &org, &w).await?;
-        report.written.push(w.issue);
+        let seen_of = |b: u64| match (by_number.get(&w.issue), by_number.get(&b)) {
+            (Some(i), Some(bl)) => seen(i, bl, repo),
+            _ => String::new(),
+        };
+        if write(
+            gh,
+            repo,
+            &org,
+            &w,
+            refused,
+            now,
+            &seen_of,
+            &mut report.refused,
+        )
+        .await?
+        {
+            report.written.push(w.issue);
+        }
     }
     Ok(report)
 }
@@ -246,8 +341,21 @@ pub fn cost(w: &Write, org: &Org) -> usize {
     usize::from(typed) + w.blocking.len()
 }
 
-async fn write(gh: &Gh, repo: &str, org: &Org, w: &Write) -> Result<(), String> {
+/// Writes `w`; true when anything of it was written. A link GitHub refuses
+/// for good goes into `refused`, with a line in `said` when that is news.
+#[allow(clippy::too_many_arguments)]
+async fn write(
+    gh: &Gh,
+    repo: &str,
+    org: &Org,
+    w: &Write,
+    refused: &mut Refused,
+    now: i64,
+    seen_of: &impl Fn(u64) -> String,
+    said: &mut Vec<String>,
+) -> Result<bool, String> {
     let n = w.issue;
+    let mut wrote = false;
     if let Some(t) = &w.changes.issue_type
         && let Some(type_id) = org.types.get(t)
     {
@@ -257,15 +365,26 @@ async fn write(gh: &Gh, repo: &str, org: &Org, w: &Write) -> Result<(), String> 
             &format!("type of #{n}"),
         )
         .await?;
+        wrote = true;
     }
-    for blocking in &w.blocking {
-        gh.graphql(
-            repo,
-            json!({"query": BLOCKED_BY_MUTATION,
-                   "variables": {"issue": w.id, "blocking": blocking}}),
-            &format!("blocked by link of #{n}"),
-        )
-        .await?;
+    for (blocking, b) in w.blocking.iter().zip(&w.changes.add_blocked_by) {
+        let done = gh
+            .mutation(
+                repo,
+                json!({"query": BLOCKED_BY_MUTATION,
+                       "variables": {"issue": w.id, "blocking": blocking}}),
+                &format!("blocked by link of #{n}"),
+            )
+            .await;
+        match done {
+            Ok(_) => wrote = true,
+            Err(github_client::WriteFailure::Refused(why)) => {
+                if refused.refused(n, *b, seen_of(*b), now) {
+                    said.push(format!("{why}; not tried again until #{n} or #{b} changes"));
+                }
+            }
+            Err(github_client::WriteFailure::Failed(why)) => return Err(why),
+        }
     }
-    Ok(())
+    Ok(wrote)
 }

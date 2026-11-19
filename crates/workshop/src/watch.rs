@@ -210,6 +210,7 @@ pub async fn keep_queue(app: Arc<App>, store: Arc<Store>, gh: Arc<Gh>, f: Arc<Wa
     let mut issue_fields = Notice::default();
     let mut held_said = BTreeMap::new();
     let mut fields_at: Option<i64> = None;
+    let mut refused = queue::fields::Refused::default();
     loop {
         match queue_pass(&app, &store, &gh, &f).await {
             Ok((view, held)) => {
@@ -228,8 +229,13 @@ pub async fn keep_queue(app: Arc<App>, store: Arc<Store>, gh: Arc<Gh>, f: Arc<Wa
                     && queue::budget::may_write(fields_at, now)
                 {
                     fields_at = Some(now);
-                    match fields::keep(&gh, &f.repo, &view).await {
-                        Ok(_) => {
+                    match fields::keep(&gh, &f.repo, &view, &mut refused, now).await {
+                        Ok(report) => {
+                            // A link GitHub refused for good is said once,
+                            // not on every pass.
+                            for said in &report.refused {
+                                eprintln!("industry-workshop: {}: issue fields: {said}", f.name);
+                            }
                             if let Some(said) = issue_fields.worked() {
                                 eprintln!("industry-workshop: {}: issue fields: {said}", f.name);
                             }

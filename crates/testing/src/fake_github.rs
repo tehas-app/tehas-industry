@@ -70,6 +70,10 @@ pub struct Script {
     pub pull_files_data: Value,
     /// Answer a mutation whose query holds this word with a GraphQL error.
     pub refuse_mutation: Option<String>,
+    /// Answer a mutation whose query holds this word with GitHub's refusal
+    /// for good, a validation error, as it answers a link that would make a
+    /// cycle. Recorded as asked all the same.
+    pub invalid_mutation: Option<String>,
     /// The closed pull requests the REST list gives, in the order given, 100
     /// to a page.
     pub pulls: Vec<Value>,
@@ -111,6 +115,7 @@ impl Default for Script {
             fields: Vec::new(),
             pull_files_data: Value::Null,
             refuse_mutation: None,
+            invalid_mutation: None,
             pulls: Vec::new(),
             pull: Value::Null,
             pull_files: Vec::new(),
@@ -500,6 +505,17 @@ fn respond(
                 .unwrap()
                 .mutations
                 .push((field.to_owned(), body["variables"].clone()));
+            if script
+                .invalid_mutation
+                .as_deref()
+                .is_some_and(|w| query.contains(w))
+            {
+                return reply(
+                    200,
+                    json!({"data": {field: null}, "errors": [{"type": "UNPROCESSABLE",
+                        "message": "Validation failed: this dependency would create a cycle"}]}),
+                );
+            }
             return reply(200, json!({"data": {field: {"issue": {"number": 1}}}}));
         }
         if query.contains("pullRequest(number:") {
