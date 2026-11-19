@@ -35,6 +35,7 @@
 
 mod awaiting;
 pub mod blocked;
+pub mod budget;
 pub mod epic;
 pub mod fields;
 pub mod line;

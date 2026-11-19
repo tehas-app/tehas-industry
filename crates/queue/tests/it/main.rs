@@ -3,6 +3,7 @@
 //! dependency in it again.
 
 mod awaiting;
+mod budget;
 mod epic;
 mod fields;
 mod labels;

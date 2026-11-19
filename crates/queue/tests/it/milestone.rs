@@ -1,12 +1,22 @@
 use std::collections::BTreeSet;
 
 use queue::milestone::{
-    Closed, Name, Version, WINDOW, adjectives, animals, bump, history as history_of, joins, later,
-    latest, majors, next_name, parse_title, title, to_close, to_make,
+    Closed, Name, PreStage, Standing, Tag, Version, WINDOW, adjectives, animals, bump,
+    history as history_of, joins, later, latest, majors, next_name, parse_title, standing, title,
+    to_close, to_make,
 };
 
 fn v(s: &str) -> Version {
     Version::parse(s).unwrap()
+}
+
+/// Released at `s`.
+fn at(s: &str) -> Standing {
+    Standing::Released(v(s))
+}
+
+fn tags(list: &[&str]) -> Vec<String> {
+    list.iter().map(|t| t.to_string()).collect()
 }
 
 fn history(n: usize) -> Vec<Name> {
@@ -98,19 +108,19 @@ fn a_patch_keeps_the_minor_s_name() {
 fn a_major_only_on_a_persons_press() {
     // Industry's own next is always a minor, however high the minor goes.
     assert_eq!(v("0.99.3").next_minor(), v("0.100.0"));
-    assert_eq!(to_make(&[], v("0.99.3")), vec![v("0.99.0"), v("0.100.0")]);
+    assert_eq!(to_make(&[], at("0.99.3")), vec![v("0.99.0"), v("0.100.0")]);
     // A person made the next one a major: it counts as the next.
     assert_eq!(v("0.9.2").next_major(), v("1.0.0"));
-    assert_eq!(to_make(&[v("0.9.0"), v("1.0.0")], v("0.9.2")), vec![]);
+    assert_eq!(to_make(&[v("0.9.0"), v("1.0.0")], at("0.9.2")), vec![]);
 }
 
 #[test]
 fn there_is_always_a_current_and_a_next() {
-    assert_eq!(to_make(&[], v("0.9.0")), vec![v("0.9.0"), v("0.10.0")]);
-    assert_eq!(to_make(&[v("0.9.0")], v("0.9.1")), vec![v("0.10.0")]);
-    assert_eq!(to_make(&[v("0.9.0"), v("0.10.0")], v("0.9.4")), vec![]);
+    assert_eq!(to_make(&[], at("0.9.0")), vec![v("0.9.0"), v("0.10.0")]);
+    assert_eq!(to_make(&[v("0.9.0")], at("0.9.1")), vec![v("0.10.0")]);
+    assert_eq!(to_make(&[v("0.9.0"), v("0.10.0")], at("0.9.4")), vec![]);
     // 0.10 was released: it is the current one now, and 0.11 comes next.
-    assert_eq!(to_make(&[v("0.10.0")], v("0.10.0")), vec![v("0.11.0")]);
+    assert_eq!(to_make(&[v("0.10.0")], at("0.10.0")), vec![v("0.11.0")]);
 }
 
 #[test]
@@ -295,4 +305,125 @@ fn a_major_moves_the_later_milestones_with_it_in_order() {
         majors(&[v("0.9.0"), v("1.0.0"), v("1.1.0")], latest).is_empty(),
         "a major already"
     );
+}
+
+#[test]
+fn a_prerelease_tag_is_its_version_and_a_stage() {
+    assert_eq!(
+        Tag::parse("v1.0.0-beta.9"),
+        Some(Tag {
+            version: v("1.0.0"),
+            pre: Some((PreStage::Beta, 9)),
+        })
+    );
+    assert_eq!(Tag::parse("v1.2.3-rc.1").unwrap().to_string(), "1.2.3-rc.1");
+    assert_eq!(
+        Tag::parse("0.3.0-alpha.0").unwrap().pre,
+        Some((PreStage::Alpha, 0))
+    );
+    assert_eq!(Tag::parse("v0.9.2").unwrap().pre, None);
+    for bad in [
+        "v1.0.0-beta",
+        "v1.0.0-beta.",
+        "v1.0.0-beta.01",
+        "v1.0.0-beta.1.2",
+        "v1.0.0-dev.1",
+        "v1.0.0-Beta.1",
+        "v1.0.0+build.1",
+        "v1.0.0-rc1",
+        "v1.0-beta.1",
+        "-beta.1",
+        "nightly",
+    ] {
+        assert_eq!(Tag::parse(bad), None, "{bad}");
+    }
+    // A Version itself stays three numbers.
+    assert_eq!(Version::parse("1.0.0-beta.9"), None);
+}
+
+#[test]
+fn a_final_release_comes_after_its_own_prereleases() {
+    let t = |s| Tag::parse(s).unwrap();
+    assert!(t("v1.0.0-alpha.3") < t("v1.0.0-beta.1"));
+    assert!(t("v1.0.0-beta.2") < t("v1.0.0-beta.10"));
+    assert!(t("v1.0.0-beta.10") < t("v1.0.0-rc.1"));
+    assert!(t("v1.0.0-rc.1") < t("v1.0.0"));
+    assert!(t("v1.0.0") < t("v1.0.1-beta.1"));
+    assert!(t("v0.32.0") < t("v1.0.0-alpha.1"));
+}
+
+#[test]
+fn a_prerelease_above_the_last_final_is_the_minor_under_way() {
+    let s = standing(&tags(&[
+        "v0.31.0",
+        "v0.32.0",
+        "v1.0.0-beta.8",
+        "v1.0.0-beta.9",
+    ]));
+    assert_eq!(s, Standing::Pre(v("1.0.0")));
+    assert_eq!(s.live(), Some(v("1.0.0")));
+    assert_eq!(s.base(), v("1.0.0"));
+    // The patch press releases the final, never 1.0.1 past it.
+    assert_eq!(s.patch(), Some(v("1.0.0")));
+    // 1.0 takes the fixes and 1.1 comes next, not 0.32 and 0.33.
+    assert_eq!(to_make(&[], s), vec![v("1.0.0"), v("1.1.0")]);
+    assert_eq!(
+        latest(&tags(&["v0.32.0", "v1.0.0-beta.9"])),
+        Some(v("1.0.0"))
+    );
+    // Milestones left behind at 0.32 and 0.33 close.
+    assert_eq!(
+        to_close(&[v("0.32.0"), v("0.33.0"), v("1.0.0")], s.base()),
+        vec![v("0.32.0"), v("0.33.0")]
+    );
+}
+
+#[test]
+fn a_final_release_beats_its_prereleases_and_a_lower_prerelease_is_passed() {
+    let s = standing(&tags(&["v1.0.0-beta.9", "v1.0.0", "v1.0.0-rc.2"]));
+    assert_eq!(s, Standing::Released(v("1.0.0")));
+    assert_eq!(s.patch(), Some(v("1.0.1")));
+    // A prerelease below the highest final changes nothing.
+    let s = standing(&tags(&["v0.9.1", "v0.9.0-rc.1", "v0.8.0-beta.3"]));
+    assert_eq!(s, at("0.9.1"));
+    // A patch's prerelease keeps its minor live.
+    let s = standing(&tags(&["v1.0.0", "v1.0.1-rc.1"]));
+    assert_eq!(s, Standing::Pre(v("1.0.1")));
+    assert_eq!(s.live(), Some(v("1.0.0")));
+    assert_eq!(s.patch(), Some(v("1.0.1")));
+}
+
+#[test]
+fn a_project_without_a_release_tag_starts_at_0_1() {
+    for t in [tags(&[]), tags(&["nightly", "v1.0.0-dev.1", "release-3"])] {
+        let s = standing(&t);
+        assert_eq!(s, Standing::Untagged);
+        assert_eq!(s.live(), None);
+        assert_eq!(s.base(), v("0.0.0"));
+        // No patch before the first release: 0.1.0 is the next one's.
+        assert_eq!(s.patch(), None);
+        assert_eq!(latest(&t), None);
+    }
+    let s = Standing::Untagged;
+    // No current one, 0.1 under way and 0.2 after it.
+    assert_eq!(to_make(&[], s), vec![v("0.1.0"), v("0.2.0")]);
+    assert_eq!(to_make(&[v("0.1.0")], s), vec![v("0.2.0")]);
+    assert!(to_make(&[v("0.1.0"), v("0.2.0")], s).is_empty());
+    // Nothing is behind 0.0, so nothing closes.
+    assert!(to_close(&[v("0.1.0"), v("0.2.0")], s.base()).is_empty());
+    // The first release, 0.1.0, makes 0.1 current and keeps 0.2 next.
+    assert!(to_make(&[v("0.1.0"), v("0.2.0")], at("0.1.0")).is_empty());
+    assert_eq!(later(&[v("0.1.0"), v("0.2.0")], s.base()), v("0.3.0"));
+}
+
+#[test]
+fn a_bump_replaces_a_prerelease_with_the_final() {
+    let files = vec![(
+        "Cargo.toml".to_owned(),
+        "[package]\nversion = \"1.0.0-beta.9\"\n".to_owned(),
+    )];
+    let out = bump(&files, "version = \"{version}\"", "1.0.0").unwrap();
+    assert_eq!(out[0].1, "[package]\nversion = \"1.0.0\"\n");
+    // Industry never bumps to a prerelease.
+    assert!(bump(&files, "version = \"{version}\"", "1.0.0-beta.10").is_err());
 }

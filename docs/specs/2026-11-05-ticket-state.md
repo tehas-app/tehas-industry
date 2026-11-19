@@ -549,6 +549,57 @@ A managed factory's releases are GitHub milestones, kept by industry.
     (AGENTS.md rule 2). What the project's CI does with the tag stays the
     project's.
 
+### A few writes a pass
+
+Settled on 2026-11-19. Every factory of an industry writes as one GitHub
+App, under one rate limit. A project made managed has every open ticket in
+no release and without its type, so one pass would write hundreds.
+Instead, each milestones pass (one in five minutes) places at most
+`queue::budget::WRITES_PER_PASS` (20) strays, and the issue types and
+"blocked by" links take at most 20 requests in each window of two minutes
+(`queue::budget::first` and `may_write`, pure functions with their own
+tests). A sync runs on every event and every move, as often as every 30
+seconds, so the fields write only on a sync after their window is over;
+the sync itself still reads and records the tickets each time. The next
+pass reads the tracker again and writes more. A pass that placed strays
+waits for a sync that began after the pass began. A sync that began while
+the pass was still writing may not have read every write, so up to 20 of
+the same placements can be written again; they change nothing. A write the
+rate limit refuses ends
+the pass; the client holds every request to that budget until GitHub's
+reset, the log says so once, and the next pass after the reset goes on.
+The epic label stops at the first refusal for the same reason.
+
+### Prereleases and a project with no release yet
+
+Settled on 2026-11-19. The version a milestone takes follows from the
+project's highest release tag (`queue::milestone::standing`, a pure
+function with its own tests).
+
+- **A prerelease counts.** A tag `vX.Y.Z-alpha.N`, `-beta.N` or `-rc.N`
+  says X.Y is under way. A project at `v1.0.0-beta.9`, above `v0.32.0`, has
+  1.0 as its current milestone, which takes the fixes, and 1.1 as the next.
+  Milestones left behind at a lower minor close. A final `vX.Y.Z` comes
+  after its own prereleases; any other shape (`-dev.1`, `-beta`, `+build`)
+  is not a release.
+- **A project that tags prereleases makes its own releases.** While its
+  highest tag is a prerelease, the Milestones view offers no release press
+  (no patch, no minor, no major) and says the project makes its own
+  releases; a press sent anyway is refused. Industry tags as the App, and
+  such a project releases through its own workflow, which may refuse a tag
+  a bot pushes (tehas's `release.yml` does): an App tag would take the
+  version and nothing would build. The milestones still follow its tags.
+  Once its highest tag is a final release, such as its own 1.0.0, which
+  moves no milestone, the presses are offered again. Industry never tags or
+  bumps to a prerelease.
+- **A project with no release tag starts at 0.1.** There is no current
+  milestone yet, as nothing is out to patch: 0.1 is the next one and 0.2
+  comes after it. No patch can be pressed, nothing closes, and no closed
+  bug joins a milestone until there is a release. The first "Release the
+  minor" makes v0.1.0; once it is tagged, 0.1 is current and 0.2 next. With
+  Obeya on there is no live release, current is 0.1, next 0.2 and the
+  backlog 0.3, and nothing rolls until 0.1.0 is out.
+
 ## With Obeya on
 
 This applies to a factory with Obeya on (`[workshop] obeya`), as

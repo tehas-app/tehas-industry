@@ -119,7 +119,11 @@ import { Kit } from "./kit.js";
     body.replaceChildren();
     if (!m) {
       head.textContent = "";
-      body.append(el("p", { class: "quiet", text: "Not made yet. Industry makes it on its next pass." }));
+      // Before the first release no milestone is current: 0.1 is the next.
+      const text = which === "current" && !view.latest
+        ? "No release yet. The first release is the next milestone."
+        : "Not made yet. Industry makes it on its next pass.";
+      body.append(el("p", { class: "quiet", text: text }));
       return;
     }
     head.textContent = m.title;
@@ -129,6 +133,9 @@ import { Kit } from "./kit.js";
     }
     const btns = el("div", { class: "btns" });
     const b = view.buttons;
+    if (which === "current" && view.own_releases) {
+      body.append(el("p", { class: "quiet", text: "The project makes its own releases. The milestones follow its tags." }));
+    }
     if (which === "current" && b.patch) {
       body.append(el("h3", { text: "A patch would release" }));
       if (view.patch_holds.length) {
@@ -148,7 +155,8 @@ import { Kit } from "./kit.js";
       btns.append(btn);
     }
     if (which === "next" && b.minor) {
-      const major = b.minor.split(".")[0] !== (view.latest || "").split(".")[0];
+      // Before the first release the base is 0.0.0, so 0.1.0 is a minor.
+      const major = b.minor.split(".")[0] !== (view.latest || "0.0.0").split(".")[0];
       const btn = el("button", { class: "btn", text: (major ? "Release the major (" : "Release the minor (") + b.minor + ")" });
       btn.type = "button";
       if (m.open_issues > 0) {
@@ -181,7 +189,7 @@ import { Kit } from "./kit.js";
   // fills free lanes with the rest, so this never says the rest waits.
   function target(view) {
     const p = document.getElementById("ms-target");
-    p.hidden = !view.latest;
+    p.hidden = false;
     p.textContent = view.target
       ? "The factory works toward " + view.target +
         " first, then each later release in order. Other work fills any lane left free."
@@ -256,7 +264,6 @@ import { Kit } from "./kit.js";
     }
     const view = v.view;
     repo = view.repo;
-    if (view.note) say(view.note, false);
     if (view.pending) {
       say("Release " + view.pending.version + " waits on pull request #" + view.pending.pull +
         ", pressed by " + view.pending.pressed_by + ". Industry tags it once it is merged.", false);

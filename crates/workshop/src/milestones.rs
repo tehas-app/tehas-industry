@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
-use queue::milestone::{self as ms, Closed, Version};
+use queue::milestone::{self as ms, Closed, Standing, Version};
 use queue::release::{self, Due, Facts};
 use serde::{Deserialize, Serialize};
 
@@ -295,7 +295,13 @@ pub struct Buttons {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct View {
     pub repo: String,
+    /// The highest release tag without its `v`, a prerelease such as
+    /// "1.0.0-beta.9" included; None before the project's first one.
     pub latest: Option<String>,
+    /// The project releases prereleases itself, so it makes its own
+    /// releases: the milestones follow its tags, and no release press is
+    /// offered.
+    pub own_releases: bool,
     pub current: Option<Shown>,
     pub next: Option<Shown>,
     /// The open milestones after the next one, in version order.
@@ -312,8 +318,6 @@ pub struct View {
     pub patch_holds: Vec<Row>,
     pub pending: Option<Pending>,
     pub buttons: Buttons,
-    /// Why there is nothing to show, when there is not.
-    pub note: Option<String>,
 }
 
 /// The open milestones of industry's own naming, by version.
@@ -327,18 +331,20 @@ fn open_named(all: &[Milestone]) -> Vec<(Version, &Milestone)> {
     out
 }
 
-/// The current and the next milestone among `all`, given the latest
-/// release.
+/// The current and the next milestone among `all`, given where the
+/// releases stand. Before any release tag there is no current one, and the
+/// next is the first after 0.0.
 fn current_and_next(
     all: &[Milestone],
-    latest: Version,
+    latest: Standing,
 ) -> (Option<&Milestone>, Option<(Version, &Milestone)>) {
     let open = open_named(all);
-    let current = open
-        .iter()
-        .find(|(v, _)| *v == latest.milestone())
+    let current = latest
+        .live()
+        .and_then(|live| open.iter().find(|(v, _)| *v == live))
         .map(|(_, m)| *m);
-    let next = open.into_iter().find(|(v, _)| *v > latest.milestone());
+    let base = latest.base().milestone();
+    let next = open.into_iter().find(|(v, _)| *v > base);
     (current, next)
 }
 
@@ -362,15 +368,14 @@ pub fn view(
         patch_holds,
         ..View::default()
     };
-    let Some(latest) = ms::latest(tags) else {
-        out.note = Some(
-            "No release tag vX.Y.Z yet: milestones start with the project's first release."
-                .to_owned(),
-        );
-        return out;
-    };
-    out.latest = Some(latest.to_string());
-    let (current, next) = current_and_next(all, latest);
+    let standing = ms::standing(tags);
+    out.latest = tags
+        .iter()
+        .filter_map(|t| ms::Tag::parse(t))
+        .max()
+        .map(|t| t.to_string());
+    let latest = standing.base();
+    let (current, next) = current_and_next(all, standing);
     let shown = |m: &Milestone, v: Version| Shown {
         number: m.number,
         title: m.title.clone(),
@@ -422,9 +427,13 @@ pub fn view(
             title: e.title.clone(),
         })
         .collect();
-    if setup.release.is_some() && pending.is_none() {
+    // A project that tags its own prereleases releases through its own
+    // workflow, which may refuse a tag the App pushes: industry tags
+    // nothing for it.
+    out.own_releases = matches!(standing, Standing::Pre(_));
+    if setup.release.is_some() && pending.is_none() && !out.own_releases {
         if current.is_some() {
-            out.buttons.patch = Some(latest.next_patch().to_string());
+            out.buttons.patch = standing.patch().map(|v| v.to_string());
         }
         if let Some((v, _)) = next {
             out.buttons.minor = Some(v.to_string());
@@ -579,7 +588,11 @@ pub async fn keep_with<F: Forge>(
     }
     let mut all = forge.milestones(repo).await?;
     let mut refilled = None;
-    if let Some(latest) = ms::latest(&tags) {
+    // Before any release tag the milestones still start, from 0.1
+    // (`ms::Standing::Untagged`).
+    let standing = ms::standing(&tags);
+    {
+        let latest = standing.base();
         let open: Vec<Version> = open_named(&all).into_iter().map(|(v, _)| v).collect();
         for v in ms::to_close(&open, latest) {
             if let Some((_, m)) = open_named(&all).into_iter().find(|(o, _)| *o == v) {
@@ -613,9 +626,9 @@ pub async fn keep_with<F: Forge>(
                 .collect();
         }
         let make = if setup.obeya {
-            release::to_make(&still, latest)
+            release::to_make(&still, standing)
         } else {
-            ms::to_make(&still, latest)
+            ms::to_make(&still, standing)
         };
         moved |= setup.obeya && !make.is_empty();
         for v in make {
@@ -628,7 +641,7 @@ pub async fn keep_with<F: Forge>(
             })?;
         }
         all = forge.milestones(repo).await?;
-        if let (Some(current), _) = current_and_next(&all, latest) {
+        if let (Some(current), _) = current_and_next(&all, standing) {
             let from = kept
                 .read_from
                 .map_or(since, |r| r.saturating_sub(READ_MARGIN).max(since));
@@ -650,6 +663,7 @@ pub async fn keep_with<F: Forge>(
                 store,
                 all: &all,
                 latest,
+                now,
             };
             refilled = pass.obeya(due, moved, lineup).await?;
             if refilled.is_some() {
@@ -660,7 +674,7 @@ pub async fn keep_with<F: Forge>(
     let epics = forge.recent_epics(repo).await?;
     // As they are now, a press during this pass included.
     let kept = store.releases(factory)?;
-    let holds = match ms::latest(&tags).and_then(|l| current_and_next(&all, l).0) {
+    let holds = match current_and_next(&all, standing).0 {
         Some(current) => unreleased(forge, setup, &kept, current.number).await?,
         None => Vec::new(),
     };
@@ -710,6 +724,8 @@ struct Pass<'a, F> {
     /// Every milestone, as they are after this pass made its own.
     all: &'a [Milestone],
     latest: Version,
+    /// When the pass began, seconds since the epoch.
+    now: i64,
 }
 
 impl<F: Forge> Pass<'_, F> {
@@ -747,7 +763,24 @@ impl<F: Forge> Pass<'_, F> {
         if let Some(control) = self.setup.control {
             let mut skip = l.skip.clone();
             skip.insert(control);
-            for w in release::strays_except(&view, &slots, &skip) {
+            // A few at a time, so a project made managed with hundreds of
+            // tickets in no release does not spend the App's rate limit in
+            // one pass. The rest wait for a sync that read these.
+            let strays = queue::budget::first(
+                release::strays_except(&view, &slots, &skip),
+                |_| 1,
+                queue::budget::WRITES_PER_PASS,
+            );
+            if !strays.is_empty() {
+                // Marked before the writes: one refused by the rate limit
+                // ends the pass, and the next waits for a fresh read.
+                let now = self.now;
+                self.store.update_releases(factory, |r| {
+                    r.slots_at = Some(r.slots_at.map_or(now, |t| t.max(now)));
+                    Ok(())
+                })?;
+            }
+            for w in strays {
                 let Some(m) = self.milestone(w.to) else {
                     continue;
                 };
@@ -889,9 +922,17 @@ pub async fn press<F: Forge>(
         ));
     }
     let tags = forge.tags(repo).await.map_err(failed)?;
-    let latest = ms::latest(&tags).ok_or_else(|| conflict("the project has no release tag yet"))?;
+    let standing = ms::standing(&tags);
+    if matches!(what, Press::Patch | Press::Release | Press::Major { .. })
+        && matches!(standing, Standing::Pre(_))
+    {
+        return Err(conflict(
+            "the project makes its own releases: its milestones follow its tags",
+        ));
+    }
+    let latest = standing.base();
     let all = forge.milestones(repo).await.map_err(failed)?;
-    let (current, next) = current_and_next(&all, latest);
+    let (current, next) = current_and_next(&all, standing);
     match what {
         Press::Pull { epic, into } => {
             let target = match into {
@@ -1001,17 +1042,15 @@ pub async fn press<F: Forge>(
                 )));
             }
             let (version, kind, holds, title) = if *what == Press::Patch {
+                let patch = standing.patch().ok_or_else(|| {
+                    conflict("there is no release yet: the first one is the next milestone's")
+                })?;
                 let current =
                     current.ok_or_else(|| conflict("the current milestone is not made yet"))?;
                 let holds = unreleased(forge, setup, &kept, current.number)
                     .await
                     .map_err(failed)?;
-                (
-                    latest.next_patch(),
-                    Kind::Patch,
-                    holds,
-                    current.title.clone(),
-                )
+                (patch, Kind::Patch, holds, current.title.clone())
             } else {
                 let (v, m) = next.ok_or_else(|| conflict("there is no next milestone yet"))?;
                 if m.open_issues > 0 {

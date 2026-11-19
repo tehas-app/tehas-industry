@@ -197,8 +197,8 @@ pub async fn watch(app: Arc<App>, store: Arc<Store>, f: Arc<Watched>, sink: Arc<
 /// move and event that asks, and every `SYNC_EVERY`. A sync that fails
 /// changes nothing, and the tab says the queue is paused and why. The start
 /// order (`tehas order set`) is the one signal of order the factory gets
-/// (#822, #1001, #1029). For a managed factory, each sync that worked is followed by a pass over GitHub's own
-/// fields; one that fails is logged and leaves the queue as it is, since the
+/// (#822, #1001, #1029). For a managed factory, a sync that worked is followed by a pass over GitHub's own
+/// fields, at most once in `queue::budget::FIELDS_EVERY_SECS`; one that fails is logged and leaves the queue as it is, since the
 /// order is what tehas reads. While GitHub's rate limit holds the App's
 /// requests, the log says so when the hold starts and when it ends, not on
 /// every sync.
@@ -209,6 +209,7 @@ pub async fn keep_queue(app: Arc<App>, store: Arc<Store>, gh: Arc<Gh>, f: Arc<Wa
     let mut queue = Notice::default();
     let mut issue_fields = Notice::default();
     let mut held_said = BTreeMap::new();
+    let mut fields_at: Option<i64> = None;
     loop {
         match queue_pass(&app, &store, &gh, &f).await {
             Ok((view, held)) => {
@@ -218,7 +219,15 @@ pub async fn keep_queue(app: Arc<App>, store: Arc<Store>, gh: Arc<Gh>, f: Arc<Wa
                 for line in held_lines(&f.name, &mut held_said, &held) {
                     eprintln!("industry-workshop: {line}");
                 }
-                if f.tickets == settings::Tickets::Managed {
+                // The sync runs on every event and move; the fields are
+                // written at most once a window, so the App's shared rate
+                // limit is spent at the pace `queue::budget` sets. A try that
+                // failed counts too, so a refusal is not retried at once.
+                let now = web_kit::now();
+                if f.tickets == settings::Tickets::Managed
+                    && queue::budget::may_write(fields_at, now)
+                {
+                    fields_at = Some(now);
                     match fields::keep(&gh, &f.repo, &view).await {
                         Ok(_) => {
                             if let Some(said) = issue_fields.worked() {

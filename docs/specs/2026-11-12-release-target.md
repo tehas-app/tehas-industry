@@ -186,6 +186,16 @@ factory without Obeya keeps everything else in this spec.
   `board`, `basis`, `strays`, `writes`, `roll` and `refill`. The workshop
   reads the tracker and the store and writes what they return.
 
+## Before the first release, and during prereleases
+
+Settled on 2026-11-19, as "Prereleases and a project with no release yet"
+in `2026-11-05-ticket-state.md` describes. A project with no release tag
+gets its milestones from 0.1, with no live release, so its target is 0.1.
+A project whose highest tag is a prerelease, such as `v1.0.0-beta.9`, plans
+from that minor: 1.0 is live and takes the fixes, and planning starts at
+1.1. Such a project makes its own releases: the view shows the
+prerelease as the latest tag, says so, and offers no release press.
+
 ## Not in this
 
 - No due dates on milestones, and no estimate of when one is done.
