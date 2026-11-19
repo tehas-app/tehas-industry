@@ -4,8 +4,8 @@
 
 use xtask::root;
 use xtask::web::{
-    File, HASH_LEN, Source, TARGETS, Target, constant, generate, hashed_name, imports, kind,
-    module_graph, relative, resolve, rustfmt, target_files, text,
+    File, HASH_LEN, Loading, Source, TARGETS, Target, constant, generate, generate_as, hashed_name,
+    imports, kind, module_graph, plain_graph, relative, resolve, rustfmt, target_files, text,
 };
 
 #[test]
@@ -61,7 +61,9 @@ fn a_named_file_that_is_missing_stops_the_step() {
             dir: "crates/workshop/assets",
             only: &["gone.js"],
             pick: &[],
+            keep_path: false,
         }],
+        loading: Loading::Map,
     };
     assert!(
         target_files(&root(), &target)
@@ -184,6 +186,7 @@ fn module(dir: &str, name: &str, text: &str) -> File {
         dir: dir.to_owned(),
         include: format!("../../{dir}/{name}"),
         bytes: text.as_bytes().to_vec(),
+        keep_path: dir.starts_with("vendor/"),
     }
 }
 
@@ -328,9 +331,107 @@ fn the_workshop_serves_the_kit_and_solid() {
             "{name}: {text}"
         );
     }
-    // The kit's own modules ask for each other beside them.
-    assert!(text.contains("(\"/vendor/solid.js\", SOLID_JS)"), "{text}");
-    assert!(text.contains("(\"/state.js\", STATE_JS)"), "{text}");
+    // No import map: the kit's own modules ask for each other beside them,
+    // at the kit's path in the repository, and the server answers there.
+    assert!(!text.contains("pub const IMPORTS:"), "{text}");
+    for want in [
+        "(\"/vendor/tehas/host/fun/kit/state.js\", STATE_JS)",
+        "(\"/vendor/tehas/host/fun/kit/vendor/solid.js\", SOLID_JS)",
+        "(\"/kit.js\", KIT_JS)",
+    ] {
+        assert!(text.contains(want), "{want}: {text}");
+    }
+    assert!(!text.contains("(\"/state.js\""), "{text}");
+}
+
+#[test]
+fn with_no_import_map_each_import_is_answered_where_a_browser_asks() {
+    let solid = module(
+        "vendor/tehas/host/fun/kit/vendor",
+        "solid.js",
+        "export const html = 1;\n",
+    );
+    let island = module(
+        "vendor/tehas/host/fun/kit",
+        "island.js",
+        "import { html } from \"./vendor/solid.js\";\n",
+    );
+    let element = module(
+        "crates/workshop/assets",
+        "x-y.js",
+        "import { island } from \"../../../vendor/tehas/host/fun/kit/island.js\";\n\
+         island(\"x-y\", { load: () => import(\"./x-y.render.js\") });\n",
+    );
+    let render = module(
+        "crates/workshop/assets",
+        "x-y.render.js",
+        "import { html } from \"../../../vendor/tehas/host/fun/kit/vendor/solid.js\";\n",
+    );
+    let page = module(
+        "crates/workshop/assets",
+        "page.js",
+        "import \"./x-y.js\";\n",
+    );
+    let all = [&solid, &island, &element, &render, &page];
+    let graph = plain_graph("/", &all).unwrap();
+    let map: Vec<(&str, &str)> = graph
+        .map
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    // The page's entry script is at the root by its hashed name; what it
+    // imports is asked for from there, and the kit asks for Solid beside
+    // itself, so both of Solid's importers land on one path.
+    assert_eq!(
+        map,
+        [
+            ("/vendor/tehas/host/fun/kit/island.js", "ISLAND_JS"),
+            ("/vendor/tehas/host/fun/kit/vendor/solid.js", "SOLID_JS"),
+            ("/x-y.js", "X_Y_JS"),
+            ("/x-y.render.js", "X_Y_RENDER_JS"),
+        ]
+    );
+    let text = generate_as(Loading::Plain, "/", &[solid, island, element, render, page]).unwrap();
+    assert!(!text.contains("pub const IMPORTS:"), "{text}");
+    assert!(
+        text.contains("pub const PLAIN: [(&str, &str); 4]"),
+        "{text}"
+    );
+    // The page preloads the paths its imports ask for, not the hashed
+    // names, which no import would use.
+    assert!(
+        text.contains(
+            "pub const PAGE_JS_IMPORTS: [&str; 4] = [\n    \"/vendor/tehas/host/fun/kit/island.js\",\n    \
+             \"/vendor/tehas/host/fun/kit/vendor/solid.js\",\n    \"/x-y.js\",\n    \"/x-y.render.js\",\n];"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn with_no_import_map_an_import_that_misses_its_file_stops_the_step() {
+    // The kit asks for Solid as if it lay at the site's root: with no map,
+    // a browser asks where the kit is, which is not where Solid is served.
+    let solid = module(
+        "vendor/tehas/host/fun/kit/vendor",
+        "solid.js",
+        "export const html = 1;\n",
+    );
+    let island = module(
+        "vendor/tehas/host/fun/kit",
+        "island.js",
+        "import { html } from \"./vendor/solid.js\";\n",
+    );
+    let moved = File {
+        keep_path: false,
+        ..solid.clone()
+    };
+    let err = plain_graph("/", &[&moved, &island]).unwrap_err();
+    assert!(
+        err.contains("/vendor/tehas/host/fun/kit/vendor/solid.js") && err.contains("/solid.js"),
+        "{err}"
+    );
+    assert!(plain_graph("/", &[&solid, &island]).is_ok());
 }
 
 #[test]
@@ -376,7 +477,11 @@ fn two_files_asked_for_at_one_path_stop_the_step() {
 fn every_site_serves_what_its_scripts_import() {
     for target in &TARGETS {
         let text = text(&root(), target).unwrap();
-        assert!(text.contains("pub const IMPORTS:"), "{}", target.generated);
+        let list = match target.loading {
+            Loading::Map => "pub const IMPORTS:",
+            Loading::Plain => "pub const PLAIN:",
+        };
+        assert!(text.contains(list), "{}", target.generated);
     }
     let wizard = text(&root(), &TARGETS[1]).unwrap();
     assert!(

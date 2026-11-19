@@ -1596,7 +1596,7 @@ async fn the_milestones_view_is_served_for_a_managed_factory() {
     assert_eq!(status, 200);
     assert!(page.contains(MILESTONES_JS), "{page}");
     let kit = page
-        .find(&format!("<link rel=\"modulepreload\" href=\"{KIT_JS}\">"))
+        .find("<link rel=\"modulepreload\" href=\"/kit.js\">")
         .expect("the shared helpers");
     assert!(
         kit < page
@@ -1606,7 +1606,7 @@ async fn the_milestones_view_is_served_for_a_managed_factory() {
     );
     // Without a sign-in it knows no factory site, so issues link to GitHub.
     assert!(page.contains("data-origin=\"\""), "{page}");
-    for script in [MILESTONES_JS, KIT_JS] {
+    for script in [MILESTONES_JS, KIT_JS, "/kit.js"] {
         let (status, _) = s.industry("GET", script, None).await;
         assert_eq!(status, 200, "{script}");
     }

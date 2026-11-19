@@ -20,8 +20,8 @@ use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::assets::{
-    INDUSTRY_TICKET_RENDER_JS, KIT_JS, LANDING_JS, SOLID_JS, STREAM_JS, SWAP_JS,
-    THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS, TICKET_CSS, TICKET_JS,
+    KIT_JS, LANDING_JS, STREAM_JS, SWAP_JS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS, TICKET_CSS,
+    TICKET_JS,
 };
 use workshop::assistant::{self, Answer, Ask, Call, Runs};
 use workshop::auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, Oauth, Person};
@@ -2352,14 +2352,13 @@ async fn the_page_names_its_home_on_each_site() {
     for want in [
         "data-api=\"/api/acme-web/ticket/398\"",
         &format!("src=\"{TICKET_JS}\""),
-        &format!("href=\"{STREAM_JS}\""),
-        &format!("\"/stream.js\":\"{STREAM_JS}\""),
+        "href=\"/stream.js\"",
         &format!("href=\"{THEME_BEESKNEES26_CSS}\""),
         "action=\"/auth/signout\"",
     ] {
         assert!(page.contains(want), "{want}: {page}");
     }
-    assert!(!links(&page).contains("/host/"), "{page}");
+    assert!(!routes(&page).contains("/host/"), "{page}");
 
     // The host site's page has its files and sign-out at the root, and its
     // API without the factory in the path.
@@ -2367,12 +2366,12 @@ async fn the_page_names_its_home_on_each_site() {
     for want in [
         "data-api=\"/api/ticket/398\"",
         &format!("src=\"{TICKET_JS}\""),
-        &format!("\"/stream.js\":\"{STREAM_JS}\""),
+        "href=\"/stream.js\"",
         "action=\"/auth/signout\"",
     ] {
         assert!(page.contains(want), "{want}: {page}");
     }
-    assert!(!links(&page).contains("/host"), "{page}");
+    assert!(!routes(&page).contains("/host"), "{page}");
 
     // One script for both: it takes its API from the page. Links to other
     // tickets are relative, so they need no base.
@@ -2402,7 +2401,7 @@ async fn the_page_reads_its_ticket_from_one_stream_alone() {
     assert!(js.contains("import { Stream } from \"./stream.js\";"));
     assert!(js.contains("import { Kit } from \"./kit.js\";"));
     let page = pages::ticket(MANAGED, 398, None);
-    for preload in [KIT_JS, STREAM_JS] {
+    for preload in ["/kit.js", "/stream.js"] {
         let at = page
             .find(&format!("<link rel=\"modulepreload\" href=\"{preload}\">"))
             .unwrap_or_else(|| panic!("{preload}: {page}"));
@@ -2413,7 +2412,10 @@ async fn the_page_reads_its_ticket_from_one_stream_alone() {
     }
     assert!(js.contains("Kit.ago(") && !js.contains("function el("));
     // Its page preloads its render module and Solid with it.
-    for preload in [INDUSTRY_TICKET_RENDER_JS, SOLID_JS] {
+    for preload in [
+        "/industry-ticket.render.js",
+        "/vendor/tehas/host/fun/kit/vendor/solid.js",
+    ] {
         assert!(
             page.contains(&format!("<link rel=\"modulepreload\" href=\"{preload}\">")),
             "{preload}: {page}"
@@ -2539,7 +2541,7 @@ async fn a_host_site_holds_its_session_in_a_host_prefixed_cookie_at_its_root() {
     ] {
         assert!(page.contains(want), "{want}: {page}");
     }
-    assert!(!links(&page).contains("/host/"), "{page}");
+    assert!(!routes(&page).contains("/host/"), "{page}");
     let (status, _, body) = s
         .on(HOST, "GET", "/api/ticket/398", &[("cookie", &mine)], None)
         .await;
@@ -2550,9 +2552,11 @@ async fn a_host_site_holds_its_session_in_a_host_prefixed_cookie_at_its_root() {
     // root, and nothing else of the workshop's is here.
     for path in [
         TICKET_JS,
-        KIT_JS,
-        SWAP_JS,
-        STREAM_JS,
+        "/kit.js",
+        "/swap.js",
+        "/stream.js",
+        "/industry-ticket.render.js",
+        "/vendor/tehas/host/fun/kit/vendor/solid.js",
         THEME_BEESKNEES26_CSS,
         THEME_INDUSTRY_CSS,
         "/fonts/IBMPlexSans-400.woff2",
@@ -2563,6 +2567,7 @@ async fn a_host_site_holds_its_session_in_a_host_prefixed_cookie_at_its_root() {
     for path in [
         "/",
         LANDING_JS,
+        KIT_JS,
         "/api/factories",
         "/host/bridge.json",
         "/host/ticket/398",
@@ -3320,16 +3325,15 @@ async fn files_alone_are_a_message() {
     assert_eq!(kinds, [ChatKind::File, ChatKind::Assistant]);
 }
 
-/// `page` without its import map: the map names the kit's modules by their
-/// paths in the repository (`/vendor/tehas/host/fun/kit/…`), which are no
-/// links of the page.
-fn links(page: &str) -> String {
-    let open = web_kit::modules::OPEN;
-    match page.find(open) {
-        Some(at) => match page[at..].find("</script>") {
-            Some(len) => format!("{}{}", &page[..at], &page[at + len..]),
-            None => page.to_owned(),
-        },
-        None => page.to_owned(),
-    }
+/// Where the workshop serves tehas's kit: at its path in the repository,
+/// where the scripts' relative imports point. The path holds `/host/` and
+/// names no route of a host site.
+const KIT_PATH: &str = "/vendor/tehas/host/fun/kit/";
+
+/// `page` with the kit's path, and only that, taken out of every link, so
+/// a check for a `/host` route sees every other one. The page has no import
+/// map to hide one in.
+fn routes(page: &str) -> String {
+    assert!(!page.contains("importmap"), "{page}");
+    page.replace(KIT_PATH, "/kit/")
 }

@@ -131,7 +131,10 @@ pub fn signin(href: &str) -> String {
 }
 
 /// A file the pages load, by its path: its type and its bytes. Scripts and
-/// styles are named by a hash of their bytes ([`crate::assets`]); the fonts,
+/// styles are named by a hash of their bytes ([`crate::assets`]). The pages
+/// have no import map, so a script another imports is also served at the
+/// path the import asks for, under its plain name
+/// ([`crate::assets::PLAIN`]); the fonts,
 /// the favicon and the wordmark keep their names. The theme, its fonts, the
 /// favicon and the wordmark are the pinned tehas release's ([`web_kit::theme`]), and the theme names its
 /// fonts under `/fonts/`, where this server keeps them. The dashboard's
@@ -152,6 +155,9 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     if let Some(a) = crate::assets::FILES.iter().find(|a| a.path == path) {
         return Some((a.kind, a.bytes));
     }
+    if let Some((_, to)) = crate::assets::PLAIN.iter().find(|(p, _)| *p == path) {
+        return asset(to);
+    }
     if path == "/favicon.svg" {
         return Some(("image/svg+xml", web_kit::theme::FAVICON));
     }
@@ -159,12 +165,6 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
         return Some(("image/svg+xml", web_kit::theme::LOGOTYPE));
     }
     web_kit::theme::font_file(path.strip_prefix("/fonts/")?)
-}
-
-/// The pages' import map ([`web_kit::modules`]), its paths at the site's
-/// root.
-pub fn import_map() -> String {
-    web_kit::modules::import_map("", &crate::assets::IMPORTS)
 }
 
 /// `path` names a file by the hash of its bytes, on any site: its bytes

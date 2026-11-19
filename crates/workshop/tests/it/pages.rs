@@ -16,7 +16,7 @@ use tokio::sync::broadcast;
 use workshop::achievements;
 use workshop::assets::{
     BUSINESS_CSS, CHAT_CSS, CHAT_JS, CHAT_JS_IMPORTS, INDUSTRY_CHAT_TALK_RENDER_JS, KIT_CSS,
-    KIT_JS, LANDING_JS, SOLID_JS, SWAP_JS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS,
+    LANDING_JS, SOLID_JS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS,
 };
 use workshop::pacer::Input;
 use workshop::pages::{self, Known};
@@ -128,6 +128,7 @@ struct Answer {
     kind: String,
     cache: String,
     csp: String,
+    etag: String,
     encoding: String,
     vary: String,
     body: Bytes,
@@ -167,6 +168,7 @@ impl Server {
         let kind = header("content-type");
         let cache = header("cache-control");
         let csp = header("content-security-policy");
+        let etag = header("etag");
         let encoding = header("content-encoding");
         let vary = header("vary");
         let body = resp.into_body().collect().await.unwrap().to_bytes();
@@ -175,6 +177,7 @@ impl Server {
             kind,
             cache,
             csp,
+            etag,
             encoding,
             vary,
             body,
@@ -191,11 +194,10 @@ async fn chat_page_is_served() {
     assert_eq!(page.cache, "no-cache");
     let html = page.text();
     for want in [
-        // The import map and the modules the page's script imports, in the
-        // head, and the page's module.
+        // The modules the page's script imports, in the head, at the paths
+        // its imports ask for, and the page's module. No import map.
         format!(
-            "<script type=\"importmap\">{}</script>\n{}</head>",
-            workshop::pages::import_map(),
+            "<link rel=\"stylesheet\" href=\"{CHAT_CSS}\">\n{}</head>",
             CHAT_JS_IMPORTS
                 .iter()
                 .map(|p| format!("<link rel=\"modulepreload\" href=\"{p}\">\n"))
@@ -203,10 +205,11 @@ async fn chat_page_is_served() {
         ),
         format!("<script type=\"module\" src=\"{CHAT_JS}\"></script>"),
         // The islands' render modules and Solid load with the page.
-        format!("<link rel=\"modulepreload\" href=\"{INDUSTRY_CHAT_TALK_RENDER_JS}\">"),
-        format!("<link rel=\"modulepreload\" href=\"{SOLID_JS}\">"),
-        format!("<link rel=\"modulepreload\" href=\"{KIT_JS}\">"),
-        format!("<link rel=\"modulepreload\" href=\"{SWAP_JS}\">"),
+        "<link rel=\"modulepreload\" href=\"/industry-chat-talk.render.js\">".to_owned(),
+        "<link rel=\"modulepreload\" href=\"/vendor/tehas/host/fun/kit/vendor/solid.js\">"
+            .to_owned(),
+        "<link rel=\"modulepreload\" href=\"/kit.js\">".to_owned(),
+        "<link rel=\"modulepreload\" href=\"/swap.js\">".to_owned(),
         // The kit's rules lay the islands out before they draw.
         format!(
             "href=\"{THEME_BEESKNEES26_CSS}\">\n<link rel=\"stylesheet\" href=\"{BUSINESS_CSS}\">\n\
@@ -218,6 +221,12 @@ async fn chat_page_is_served() {
     ] {
         assert!(html.contains(&want), "{want} not in {html}");
     }
+    // Under a policy of the site's own scripts alone, with no script inside
+    // the page to allow by hash.
+    assert!(!html.contains("importmap"), "{html}");
+    assert_eq!(html.matches("<script").count(), 1, "{html}");
+    assert!(page.csp.contains("script-src 'self';"), "{}", page.csp);
+    assert!(!page.csp.contains("sha256"), "{}", page.csp);
 
     let js = s.get(CHAT_JS, "chat.example.org").await;
     assert_eq!(js.status, 200);
@@ -227,11 +236,45 @@ async fn chat_page_is_served() {
     // The page sets no text from GitHub or pi as HTML: its islands bind
     // text as expressions in Solid's templates, and the only markup they put
     // in place is the server's rendered Markdown, through swap.js.
+    // What it imports is asked for under its plain name, so it is checked
+    // before each use, and costs no body while it reads the same.
     let talk = s
-        .get(INDUSTRY_CHAT_TALK_RENDER_JS, "chat.example.org")
+        .get("/industry-chat-talk.render.js", "chat.example.org")
         .await;
     assert_eq!(talk.status, 200);
-    assert_eq!(talk.cache, "public, max-age=31536000, immutable");
+    assert!(talk.kind.starts_with("text/javascript"), "{}", talk.kind);
+    assert_eq!(talk.cache, "no-cache");
+    let hashed = s
+        .get(INDUSTRY_CHAT_TALK_RENDER_JS, "chat.example.org")
+        .await;
+    assert_eq!(talk.body, hashed.body);
+    assert!(!talk.etag.is_empty());
+    let held = s
+        .get_with(
+            "/industry-chat-talk.render.js",
+            "chat.example.org",
+            &[("if-none-match", &talk.etag)],
+        )
+        .await;
+    assert_eq!(held.status, 304);
+    assert!(held.body.is_empty());
+    // The kit and Solid are served where the islands' imports point.
+    for path in [
+        "/vendor/tehas/host/fun/kit/island.js",
+        "/vendor/tehas/host/fun/kit/state.js",
+        "/vendor/tehas/host/fun/kit/vendor/solid.js",
+    ] {
+        let a = s.get(path, "chat.example.org").await;
+        assert_eq!(a.status, 200, "{path}");
+        assert_eq!(a.cache, "no-cache", "{path}");
+    }
+    let solid = s
+        .get(
+            "/vendor/tehas/host/fun/kit/vendor/solid.js",
+            "chat.example.org",
+        )
+        .await;
+    assert_eq!(solid.body, s.get(SOLID_JS, "chat.example.org").await.body);
     for script in [js.text(), talk.text()] {
         assert!(!script.contains("innerHTML"));
         assert!(!script.contains("Markdown."));
