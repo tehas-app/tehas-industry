@@ -1922,6 +1922,7 @@ fn workshop_loads() {
             host_label: None,
             tickets: settings::Tickets::Labels,
             wizard: false,
+            obeya: false,
             terminal_chat: false,
             senders: Default::default(),
         })
@@ -3926,6 +3927,13 @@ fn a_developer_whose_key_would_be_a_factorys_is_refused() {
 }
 
 #[test]
+fn no_factory_may_be_called_obeya() {
+    let repo = Repo::new();
+    repo.factory("obeya");
+    refused(&repo, "obeya.<domain> is industry's own name");
+}
+
+#[test]
 fn no_factory_may_be_called_wizard() {
     let repo = Repo::new();
     repo.factory("wizard");
@@ -4406,6 +4414,458 @@ fn wizard_loads_with_the_default_limits() {
     );
 }
 
+// --- Obeya: `obeya` (tehas-obeya's spec 2026-11-18-obeya.md) ----------------
+
+const OBEYA: &str = "\n[obeya]\nlisten = \"0.0.0.0:8493\"\nurl = \"http://obeya.tehas\"\n\
+model = \"qwen3.8-flash-next\"\npool = \"main\"\n";
+
+/// `workshop_repo` with `[obeya]` and Obeya on for every factory.
+fn obeya_repo() -> Repo {
+    let repo = workshop_repo();
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\nobeya = true\n",
+    );
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}{OBEYA}"));
+    repo
+}
+
+#[test]
+fn obeya_is_off_when_unset() {
+    let s = workshop_repo().load().unwrap();
+    assert!(!s.workshop.as_ref().unwrap().obeya);
+    assert!(!s.obeya("acme-web"));
+    assert_eq!(s.obeya, None);
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    assert!(!repo.load().unwrap().obeya("acme-web"));
+}
+
+#[test]
+fn obeya_loads_with_the_defaults() {
+    let s = obeya_repo().load().unwrap();
+    assert!(s.obeya("acme-web"));
+    assert!(!s.wizard("acme-web"));
+    assert_eq!(
+        s.obeya,
+        Some(settings::Obeya {
+            listen: "0.0.0.0:8493".parse().unwrap(),
+            url: "http://obeya.tehas".to_owned(),
+            model: "qwen3.8-flash-next".to_owned(),
+            pool: "main".to_owned(),
+            limits: settings::ObeyaLimits {
+                messages_per_10_minutes: 30,
+                tokens_per_person_per_day: 2_000_000,
+            },
+            attachments: false,
+            memory: settings::ObeyaMemory::Local,
+            release: None,
+        })
+    );
+}
+
+#[test]
+fn obeyas_door_is_its_fixed_address_on_the_bridge_at_its_port() {
+    // The bridge at 192.0.2.1: the concierge's .254, the wizard's .253,
+    // Obeya's .252, at `[obeya] listen`'s port.
+    let s = obeya_repo().load().unwrap();
+    assert_eq!(
+        settings::bridge::obeya_door(&s),
+        Ok("192.0.2.252:8493".parse().unwrap())
+    );
+    let mut s = s;
+    s.obeya = None;
+    assert!(settings::bridge::obeya_door(&s).is_err());
+}
+
+#[test]
+fn obeya_serializes_as_its_config_names_it() {
+    let o = obeya_repo().load().unwrap().obeya.unwrap();
+    let v = serde_json::to_value(&o).unwrap();
+    assert_eq!(v["listen"], "0.0.0.0:8493");
+    assert_eq!(v["memory"], "local");
+    assert_eq!(v["attachments"], false);
+    assert_eq!(v["limits"]["messages_per_10_minutes"], 30);
+    let back: settings::Obeya = serde_json::from_value(v).unwrap();
+    assert_eq!(back, o);
+}
+
+#[test]
+fn an_obeya_section_sets_its_limits_attachments_and_memory() {
+    let repo = obeya_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!(
+            "{}attachments = true\nmemory = \"vipune\"\n\n[obeya.limits]\nmessages_per_10_minutes = 12\n",
+            text
+        ),
+    );
+    let o = repo.load().unwrap().obeya.unwrap();
+    assert_eq!(o.limits.messages_per_10_minutes, 12);
+    assert_eq!(o.limits.tokens_per_person_per_day, 2_000_000);
+    assert!(o.attachments);
+    assert_eq!(o.memory, settings::ObeyaMemory::Vipune);
+}
+
+/// `obeya_repo` with `[obeya.release]` and its key file.
+fn obeya_release_repo(tag: &str, key: &str) -> Repo {
+    let repo = obeya_repo();
+    repo.write(
+        "obeya-minisign.pub",
+        "a placeholder; settings only see the file is there\n",
+    );
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!("{text}\n[obeya.release]\ntag = \"{tag}\"\nkey = \"{key}\"\n"),
+    );
+    repo
+}
+
+#[test]
+fn obeya_release_is_optional_and_read_when_there() {
+    assert_eq!(obeya_repo().load().unwrap().obeya.unwrap().release, None);
+    let o = obeya_release_repo("v0.1.0", "obeya-minisign.pub")
+        .load()
+        .unwrap()
+        .obeya
+        .unwrap();
+    assert_eq!(
+        o.release,
+        Some(settings::ObeyaRelease {
+            tag: "v0.1.0".to_owned(),
+            key: "obeya-minisign.pub".to_owned(),
+        })
+    );
+    // Industry's alone: never in what Obeya's config.json is made of.
+    let v = serde_json::to_value(&o).unwrap();
+    assert!(v.get("release").is_none(), "{v}");
+}
+
+#[test]
+fn a_bad_obeya_release_stops_loading() {
+    refused(
+        &obeya_release_repo("0.1.0", "obeya-minisign.pub"),
+        "obeya release tag \"0.1.0\" is not a release tag",
+    );
+    refused(
+        &obeya_release_repo("latest", "obeya-minisign.pub"),
+        "obeya release tag \"latest\" is not a release tag",
+    );
+    for outside in [
+        "../obeya-minisign.pub",
+        "/etc/obeya-minisign.pub",
+        "./obeya-minisign.pub",
+        "",
+    ] {
+        refused(
+            &obeya_release_repo("v0.1.0", outside),
+            "is not a path inside the settings repository",
+        );
+    }
+    refused(
+        &obeya_release_repo("v0.1.0", "keys/obeya.pub"),
+        "obeya release key \"keys/obeya.pub\" is not a file in the settings repository",
+    );
+    let repo = obeya_release_repo("v0.1.0", "obeya-minisign.pub");
+    rewrite_industry(
+        &repo,
+        "key = \"obeya-minisign.pub\"\n",
+        "key = \"obeya-minisign.pub\"\nurl = \"x\"\n",
+    );
+    refused(&repo, "unknown field `url`");
+    let repo = obeya_release_repo("v0.1.0", "obeya-minisign.pub");
+    rewrite_industry(&repo, "tag = \"v0.1.0\"\n", "");
+    refused(&repo, "missing field `tag`");
+}
+
+#[test]
+fn an_obeya_value_of_yes_stops_loading() {
+    let repo = workshop_repo();
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\nobeya = \"yes\"\n",
+    );
+    refused(&repo, "expected a boolean");
+    let repo = workshop_repo();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[workshop]\nobeya = \"yes\"\n"),
+    );
+    refused(&repo, "expected a boolean");
+}
+
+#[test]
+fn a_factory_turns_its_obeya_off() {
+    let repo = obeya_repo();
+    repo.factory("acme-api");
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[workshop]\nobeya = false\n"),
+    );
+    let s = repo.load().unwrap();
+    assert!(!s.obeya("acme-web"));
+    assert!(s.obeya("acme-api"));
+}
+
+#[test]
+fn a_factory_turns_its_obeya_on_alone() {
+    let repo = workshop_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}{OBEYA}"));
+    repo.factory("acme-api");
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[workshop]\nobeya = true\n"),
+    );
+    let s = repo.load().unwrap();
+    assert!(s.obeya("acme-web"));
+    assert!(!s.obeya("acme-api"));
+}
+
+#[test]
+fn obeya_on_without_an_obeya_section_stops_loading() {
+    let repo = workshop_repo();
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\nobeya = true\n",
+    );
+    refused(
+        &repo,
+        "obeya is on for acme-web, and industry.toml has no [obeya]",
+    );
+    let repo = workshop_repo();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[workshop]\nobeya = true\n"),
+    );
+    refused(
+        &repo,
+        "obeya is on for acme-web, and industry.toml has no [obeya]",
+    );
+}
+
+#[test]
+fn obeya_without_workshop_stops_loading() {
+    let repo = Repo::new();
+    with_gateway(&repo);
+    repo.write("models.json", WORKSHOP_MODELS);
+    repo.factory("acme-web");
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}{OBEYA}"));
+    refused(&repo, "industry.toml: [obeya] needs a [workshop]");
+}
+
+#[test]
+fn obeya_shares_millwrights_pool() {
+    let repo = workshop_and_millwright_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!(
+            "{text}{}",
+            OBEYA.replace("pool = \"main\"", "pool = \"slow\"")
+        ),
+    );
+    let problems = repo.load().unwrap_err();
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("obeya pool \"slow\" is not millwright's pool \"main\"")),
+        "{problems:#?}"
+    );
+    repo.write("industry.toml", &format!("{text}{OBEYA}"));
+    assert!(repo.load().unwrap().obeya.is_some());
+}
+
+#[test]
+fn obeya_and_the_wizard_need_their_own_origins() {
+    let repo = obeya_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!(
+            "{text}{}",
+            WIZARD.replace("http://wizard.tehas", "http://obeya.tehas")
+        ),
+    );
+    refused(
+        &repo,
+        "industry.toml: obeya url \"http://obeya.tehas\" is the wizard's",
+    );
+    repo.write("industry.toml", &format!("{text}{WIZARD}"));
+    let s = repo.load().unwrap();
+    assert!(s.obeya.is_some() && s.wizard.is_some());
+    // The wizard's host on another port is still the wizard's host.
+    repo.write(
+        "industry.toml",
+        &format!(
+            "{text}{}",
+            WIZARD.replace("http://wizard.tehas", "http://obeya.tehas:8080")
+        ),
+    );
+    refused(
+        &repo,
+        "industry.toml: obeya url \"http://obeya.tehas\" is on the host of \"http://obeya.tehas:8080\"",
+    );
+}
+
+/// `obeya_repo` with `[obeya]` written as `obeya`.
+fn obeya_repo_with(obeya: &str) -> Repo {
+    let repo = obeya_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    let at = text.rfind(OBEYA).unwrap();
+    repo.write("industry.toml", &format!("{}{obeya}", &text[..at]));
+    repo
+}
+
+#[test]
+fn obeya_needs_a_host_of_its_own() {
+    let with_landing = |obeya: &str| {
+        let repo = obeya_repo_with(obeya);
+        rewrite_industry(
+            &repo,
+            "pass_minutes = 10\n",
+            "pass_minutes = 10\nurl = \"http://industry.tehas\"\nhost_label = \"-host\"\n",
+        );
+        repo
+    };
+    for (url, taken) in [
+        ("http://industry.tehas", "http://industry.tehas"),
+        ("http://industry.tehas:8080", "http://industry.tehas"),
+        ("http://acme-web.tehas", "http://acme-web.tehas"),
+        ("https://acme-web.tehas", "http://acme-web.tehas"),
+    ] {
+        let repo = with_landing(&OBEYA.replace("http://obeya.tehas", url));
+        refused(
+            &repo,
+            &format!(
+                "industry.toml: obeya url {url:?} is on the host of {taken:?}; Obeya needs a host of its own"
+            ),
+        );
+    }
+    assert!(with_landing(OBEYA).load().unwrap().obeya.is_some());
+}
+
+#[test]
+fn obeya_needs_a_gateway_and_a_pool_with_servers() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}{WORKSHOP}{OBEYA}"));
+    refused(&repo, "industry.toml: [obeya] needs a [gateway]");
+
+    let repo = obeya_repo_with(&OBEYA.replace("pool = \"main\"", "pool = \"nowhere\""));
+    refused(
+        &repo,
+        "industry.toml: obeya pool \"nowhere\" is not a pool with model servers",
+    );
+}
+
+#[test]
+fn a_malformed_obeya_value_stops_loading() {
+    for (add, says) in [
+        ("attachments = \"yes\"\n", "expected a boolean"),
+        ("memory = \"Local\"\n", "unknown variant `Local`"),
+        ("memory = 1\n", "memory"),
+        (
+            "\n[obeya.limits]\nmessages_per_10_minutes = -1\n",
+            "messages_per_10_minutes",
+        ),
+        (
+            "\n[obeya.limits]\nmessages_per_hour = 5\n",
+            "unknown field `messages_per_hour`",
+        ),
+    ] {
+        refused(&obeya_repo_with(&format!("{OBEYA}{add}")), says);
+    }
+    for gone in ["listen", "url", "model", "pool"] {
+        let obeya: String = OBEYA
+            .lines()
+            .filter(|l| !l.starts_with(&format!("{gone} =")))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        refused(&obeya_repo_with(&obeya), &format!("missing field `{gone}`"));
+    }
+}
+
+#[test]
+fn a_bad_obeya_section_stops_loading() {
+    for (from, to, says) in [
+        (
+            "url = \"http://obeya.tehas\"",
+            "url = \"http://obeya.tehas/\"",
+            "industry.toml: obeya url \"http://obeya.tehas/\" is not an origin",
+        ),
+        (
+            "url = \"http://obeya.tehas\"",
+            "url = \"http://obeya.tehas:80\"",
+            "industry.toml: obeya url \"http://obeya.tehas:80\" names its scheme's default port",
+        ),
+        (
+            "url = \"http://obeya.tehas\"",
+            "url = \"https://obeya.tehas:443\"",
+            "industry.toml: obeya url \"https://obeya.tehas:443\" names its scheme's default port",
+        ),
+        (
+            "listen = \"0.0.0.0:8493\"",
+            "listen = \"obeya\"",
+            "industry.toml: obeya listen \"obeya\" is not an address and port",
+        ),
+        (
+            "listen = \"0.0.0.0:8493\"",
+            "listen = \"0.0.0.0:0\"",
+            "industry.toml: obeya listen \"0.0.0.0:0\" is not an address and port",
+        ),
+        (
+            "pool = \"main\"\n",
+            "pool = \"main\"\nmemory = \"cloud\"\n",
+            "unknown variant `cloud`",
+        ),
+        (
+            "pool = \"main\"\n",
+            "pool = \"main\"\nkeys = 1\n",
+            "unknown field `keys`",
+        ),
+    ] {
+        let repo = obeya_repo();
+        let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+        let at = text.rfind("[obeya]").unwrap();
+        let mut text = text;
+        let tail = text[at..].replacen(from, to, 1);
+        text.replace_range(at.., &tail);
+        repo.write("industry.toml", &text);
+        refused(&repo, says);
+    }
+    let repo = obeya_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    let at = text.rfind("model = \"qwen3.8-flash-next\"").unwrap();
+    let mut text = text;
+    text.replace_range(at.., "model = \"nope\"\npool = \"main\"\n");
+    repo.write("industry.toml", &text);
+    refused(
+        &repo,
+        "industry.toml: obeya model \"nope\" is not a model in models.json",
+    );
+    for limit in ["messages_per_10_minutes", "tokens_per_person_per_day"] {
+        let repo = obeya_repo();
+        let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+        repo.write(
+            "industry.toml",
+            &format!("{text}\n[obeya.limits]\n{limit} = 0\n"),
+        );
+        refused(
+            &repo,
+            &format!("industry.toml: obeya limit {limit} 0 lets no one in"),
+        );
+    }
+}
+
 // --- Milestones: `[release]` (spec 2026-11-05-ticket-state.md) ---------------
 
 #[test]
@@ -4760,6 +5220,12 @@ fn wizard_is_on_while_the_wizard_field_is_some() {
     let s = wizard_repo().load().unwrap();
     assert!(s.features().contains(&"workshop"), "{:?}", s.features());
     feature_follows_its_field(s, "wizard", |s| s.wizard = None);
+}
+
+#[test]
+fn obeya_is_on_while_the_obeya_field_is_some() {
+    let s = obeya_repo().load().unwrap();
+    feature_follows_its_field(s, "obeya", |s| s.obeya = None);
 }
 
 #[test]

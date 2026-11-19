@@ -1,0 +1,1481 @@
+//! Obeya's routes on one factory, `/obeya/f/<factory>/...` on the landing
+//! site (tehas-obeya's spec `2026-11-18-obeya.md`, "What Obeya asks
+//! industry"). [`App::obeya_route`] has checked Obeya's key and the
+//! person's frame session before any of these is reached; here the factory
+//! must be one Obeya is on for.
+//!
+//! Every write is the person's, with their token, through the same code the
+//! ticket page and the queue's drag use, so the millwright and every page
+//! see an ordinary press. What one person's chat holds never reaches another
+//! person's stream.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use queue::milestone::Version;
+use queue::release::{self, CAP, Moved, Plan, Slot, Write};
+use queue::{Order, Pin};
+
+use super::*;
+use crate::auth::Served as _;
+use crate::milestones::{As, Forge as _};
+use crate::obeya as rules;
+
+/// What a comment on a ticket with an open millwright ask is told first:
+/// posted, it would be taken as the answer.
+pub const ASK_WAITS: &str = "The millwright waits for an answer here. \
+     This comment will be taken as your answer.";
+/// An Auto release apply whose board moved since its plan was made.
+pub const PLAN_STALE: &str = "The releases changed since the plan was made. Look at the new plan.";
+/// A move made on a board that has changed since the person saw it.
+pub const BOARD_STALE: &str =
+    "The releases changed since you last looked. Look at them again, and move it once more.";
+/// A filing pressed again while GitHub may still be making the first one.
+const FILING_UNDER_WAY: &str =
+    "The last press may still be filing this ticket. Look for it before pressing File again.";
+/// A person who may not read the factory's repository.
+const NOT_A_READER: &str = "Your account cannot read this factory's repository.";
+const UNREAD_QUEUE: &str = "The work order has not been read yet.";
+const UNREAD_RELEASES: &str = "The releases have not been read yet.";
+const NOT_MADE: &str = "The current release, the next one and the backlog are not all made yet.";
+const NO_RELEASES: &str = "This factory plans no releases.";
+/// How long what GitHub said of a person's write access is used again, in
+/// seconds.
+const WRITERS_KEEP: i64 = 5 * 60;
+
+/// What a release route needs, as the workshop last read it.
+struct Plans {
+    r: rules::Releases,
+    view: View,
+    board: release::Board,
+    chosen: BTreeMap<u64, u64>,
+    read_at: Option<i64>,
+    repo: String,
+}
+
+/// A refusal of the release routes: its status and its sentence.
+type Refusal = (StatusCode, String);
+
+fn refusal(status: StatusCode, why: &str) -> Refusal {
+    (status, why.to_owned())
+}
+
+/// The workshop's plain 404 page, as Obeya's routes answer it: a sentence.
+fn as_json(r: Response<Out>) -> Response<Out> {
+    let plain = r
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|t| t.starts_with("text/plain"));
+    if r.status() == StatusCode::NOT_FOUND && plain {
+        return error(StatusCode::NOT_FOUND, "There is nothing here by that name.");
+    }
+    r
+}
+
+/// When the sync read what it shows, and how long ago, as the queue says.
+fn read_of(read_at: Option<i64>) -> (Value, Value) {
+    let generated = read_at.and_then(|t| {
+        chrono::DateTime::from_timestamp(t, 0)
+            .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+    });
+    (
+        json!(generated),
+        json!(read_at.map(|t| now().saturating_sub(t).max(0))),
+    )
+}
+
+/// The events a change of the workshop makes on one person's Obeya stream
+/// of factory `f`: hints to read again, and nothing of another person's
+/// chat. `queue` is filled in with the queue itself by the caller.
+fn hints(c: &Change, f: &str, login: &str) -> Vec<(&'static str, Value)> {
+    match c {
+        Change::Queue(g) if g == f => vec![
+            ("queue", Value::Null),
+            ("tickets", json!({})),
+            ("releases", json!({})),
+        ],
+        Change::Ticket(g, n) if g == f => vec![("ticket", json!({ "issue": n }))],
+        Change::Chat(g, n, who) if g == f && who == login => {
+            vec![("chat", json!({ "issue": n }))]
+        }
+        Change::Refill(g, release, tickets) if g == f => {
+            vec![("refill", json!({ "release": release, "tickets": tickets }))]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The body as a JSON object, or the answer that says it is not one.
+async fn object(req: Request<Incoming>) -> Result<Value, Box<Response<Out>>> {
+    let body = read_body(req).await?;
+    serde_json::from_slice::<Value>(&body)
+        .ok()
+        .filter(Value::is_object)
+        .ok_or_else(|| refuse(StatusCode::BAD_REQUEST, "the body is not a JSON object"))
+}
+
+fn tickets_said(n: usize) -> String {
+    if n == 1 {
+        "1 ticket".to_owned()
+    } else {
+        format!("{n} tickets")
+    }
+}
+
+impl App {
+    /// `/obeya/f/<factory>/<rest>`, once the key and the session are known.
+    pub(super) async fn obeya_factory(
+        self: Arc<Self>,
+        method: &Method,
+        rest: &str,
+        req: Request<Incoming>,
+        person: auth::Person,
+        session: String,
+    ) -> Response<Out> {
+        let parts: Vec<&str> = rest.split('/').collect();
+        let Some((f, tail)) = parts.split_first() else {
+            return not_found();
+        };
+        let f = *f;
+        let Some(o) = self.obeya.get() else {
+            return error(StatusCode::UNAUTHORIZED, "Obeya's key is missing or wrong");
+        };
+        if !o.serves(f) || !self.tabs.contains_key(f) {
+            return error(StatusCode::NOT_FOUND, o.not_on());
+        }
+        if let Err(r) = self.obeya_reader(&person, f).await {
+            return *r;
+        }
+        let r = match (method, tail) {
+            (&Method::GET, ["tickets"]) => Arc::clone(&self).obeya_tickets(f),
+            (&Method::GET, ["queue"]) => match self.queue_json(f) {
+                Ok(v) => json_answer(StatusCode::OK, &v),
+                Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            },
+            (&Method::POST, ["queue"]) => self.obeya_move(f, &person, req).await,
+            (&Method::GET, ["releases"]) => self.obeya_releases(f),
+            (&Method::POST, ["releases", "plan"]) => self.obeya_plan(f),
+            (&Method::POST, ["releases", "apply"]) => self.obeya_apply(f, &person, req).await,
+            (&Method::POST, ["releases", "move"]) => self.obeya_place(f, &person, req).await,
+            (&Method::GET, ["ticket", n]) => self.obeya_ticket(f, n, &person).await,
+            (&Method::GET, ["ticket", n, "entry", id]) => self.obeya_entry(f, n, id).await,
+            (&Method::POST, ["ticket", n, "act"]) => self.obeya_act(f, n, &person, req).await,
+            (&Method::POST, ["ticket", n, "comment"]) => {
+                self.obeya_comment(f, n, &person, req).await
+            }
+            (&Method::POST, ["ticket", n, "withdraw"]) => {
+                self.obeya_walk(f, n, "/wizard/withdraw", &person, req)
+                    .await
+            }
+            (&Method::POST, ["ticket", n, "change"]) => {
+                self.obeya_walk(f, n, "/wizard/change", &person, req).await
+            }
+            (&Method::GET, ["activity"]) => self.obeya_activity(f, req.uri().query()),
+            (&Method::POST, ["file"]) => self.obeya_file(f, &person, req).await,
+            (&Method::GET, ["events"]) => {
+                Arc::clone(&self).obeya_events(f, person.login.clone(), session)
+            }
+            _ => not_found(),
+        };
+        as_json(r)
+    }
+
+    /// Refused unless the person may read `f`'s repository, as `/obeya/who`
+    /// answers `can_read`, from what GitHub said of them lately. Obeya
+    /// checks this too; here it is checked again, so a route never answers
+    /// for a repository the person cannot see. What GitHub cannot tell
+    /// refuses as well, and a sign-in it no longer takes ends the login's
+    /// sessions, as `/obeya/who` does.
+    async fn obeya_reader(&self, person: &auth::Person, f: &str) -> Result<(), Box<Response<Out>>> {
+        let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
+            return Err(Box::new(error(
+                StatusCode::UNAUTHORIZED,
+                "Obeya's key is missing or wrong",
+            )));
+        };
+        let repos = lock(&self.known).repos.clone();
+        let env = wizard_api::Env {
+            kept: &self.obeya_kept,
+            gh: auth.gh(),
+            store: &self.store,
+            repos: &repos,
+            access: o,
+            now: now(),
+        };
+        match wizard_api::triage(&env, person, f).await {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => Err(Box::new(error(StatusCode::FORBIDDEN, NOT_A_READER))),
+            Err(r) => {
+                if r.status == 401 {
+                    auth.end_login(&person.login);
+                }
+                Err(Box::new(json_answer(
+                    StatusCode::from_u16(r.status).unwrap_or(StatusCode::BAD_GATEWAY),
+                    &r.body,
+                )))
+            }
+        }
+    }
+
+    /// Whether a comment of `login` on `repo` would be taken as the answer to
+    /// an open millwright ask: they may write to it, by the same lookup
+    /// [`App::writers`] makes. Where GitHub cannot tell, it counts, so the
+    /// person is asked first rather than answer without knowing.
+    async fn would_answer(&self, repo: &str, login: &str) -> bool {
+        let one = BTreeSet::from([login.to_ascii_lowercase()]);
+        let (writers, unknown) = self.kept_writers(repo, &one);
+        if unknown.is_empty() {
+            return !writers.is_empty();
+        }
+        let Some(auth) = self.auth.get() else {
+            return true;
+        };
+        let l = login.to_ascii_lowercase();
+        match auth.gh().can_write(repo, &l).await {
+            Ok(w) => {
+                lock(&self.writers).insert((repo.to_owned(), l), (now(), w));
+                w
+            }
+            Err(e) => {
+                eprintln!("industry-workshop: {repo}: write access of {l}: {e}");
+                true
+            }
+        }
+    }
+
+    /// Of `logins`, those GitHub said recently may write to `repo`, and
+    /// those it has not been asked about lately.
+    fn kept_writers(
+        &self,
+        repo: &str,
+        logins: &BTreeSet<String>,
+    ) -> (BTreeSet<String>, BTreeSet<String>) {
+        let at = now();
+        let kept = lock(&self.writers);
+        let mut writers = BTreeSet::new();
+        let mut unknown = BTreeSet::new();
+        for l in logins {
+            match kept.get(&(repo.to_owned(), l.clone())) {
+                Some((t, w)) if at - t < WRITERS_KEEP => {
+                    if *w {
+                        writers.insert(l.clone());
+                    }
+                }
+                _ => {
+                    unknown.insert(l.clone());
+                }
+            }
+        }
+        (writers, unknown)
+    }
+
+    /// Of `logins`, those that may write to `repo`, asked of GitHub where
+    /// not known lately. A login GitHub could not answer for counts as not
+    /// writing, and is asked again next time.
+    async fn writers(&self, repo: &str, logins: &BTreeSet<String>) -> BTreeSet<String> {
+        let (mut writers, unknown) = self.kept_writers(repo, logins);
+        let Some(auth) = self.auth.get() else {
+            return writers;
+        };
+        for l in unknown {
+            match auth.gh().can_write(repo, &l).await {
+                Ok(w) => {
+                    lock(&self.writers).insert((repo.to_owned(), l.clone()), (now(), w));
+                    if w {
+                        writers.insert(l);
+                    }
+                }
+                Err(e) => eprintln!("industry-workshop: {repo}: write access of {l}: {e}"),
+            }
+        }
+        writers
+    }
+
+    /// The millwright's and the factory's logins of `f`, from its ticket
+    /// setup. Without one, no comment is the machine's and no ask is open.
+    fn machine(&self, f: &str) -> rules::Machine {
+        self.tickets
+            .get()
+            .and_then(|t| t.setups.get(f))
+            .map(|s| s.machine.clone())
+            .unwrap_or_default()
+    }
+
+    /// Whether `f`'s tickets are managed by industry.
+    fn managed(&self, f: &str) -> bool {
+        self.tickets
+            .get()
+            .and_then(|t| t.setups.get(f))
+            .is_some_and(TicketSetup::managed)
+    }
+
+    /// `GET .../tickets`: every open ticket as the last sync read it, with
+    /// its state, no GitHub call. Before the first sync the list is empty
+    /// and `generatedAt` null: unread, never guessed.
+    ///
+    /// Whether an ask is answered takes the commenters' write access as
+    /// last read; one not read yet counts as not answering, and is read in
+    /// the background, after which the list is read again. A ticket's
+    /// preview is from the factory's status as last read, read again
+    /// behind when it is old.
+    fn obeya_tickets(self: Arc<Self>, f: &str) -> Response<Out> {
+        let Some(tab) = self.tabs.get(f) else {
+            return not_found();
+        };
+        let managed = self.managed(f);
+        let machine = self.machine(f);
+        let previews = self.kept_previews(f);
+        let stored = match self.store.order(f) {
+            Ok(o) => o,
+            Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+        };
+        let repo = lock(&self.known).repos.get(f).cloned().unwrap_or_default();
+        let s = lock(&tab.synced);
+        let logins: BTreeSet<String> = s
+            .open
+            .iter()
+            .flat_map(|(n, issue)| rules::ask_candidates(issue, *n, &machine))
+            .collect();
+        let (writers, unknown) = self.kept_writers(&repo, &logins);
+        let tickets: Vec<Value> = match &s.view {
+            None => Vec::new(),
+            Some(view) => {
+                let order = queue::reconcile(&stored, view);
+                let rows = rules::Rows {
+                    view,
+                    order: &order,
+                    next: &s.next,
+                    managed,
+                    machine: &machine,
+                    writers: &writers,
+                    previews: previews.as_deref(),
+                };
+                s.open
+                    .iter()
+                    .map(|(n, issue)| rules::ticket_row(*n, issue, &rows))
+                    .collect()
+            }
+        };
+        if !unknown.is_empty() {
+            let app = Arc::clone(&self);
+            let f = f.to_owned();
+            tokio::spawn(async move {
+                let found = app.writers(&repo, &unknown).await;
+                if !found.is_empty() {
+                    let _ = app.changes.send(Change::Queue(f));
+                }
+            });
+        }
+        let (generated, age) = match &s.view {
+            Some(_) => read_of(s.read_at),
+            None => (Value::Null, Value::Null),
+        };
+        json_answer(
+            StatusCode::OK,
+            &json!({
+                "factory": f,
+                "managed": managed,
+                "generatedAt": generated,
+                "age": age,
+                "tickets": tickets,
+            }),
+        )
+    }
+
+    /// `POST .../queue`: a move in the work order as the person, as a drag on
+    /// the queue makes it, named by their login.
+    async fn obeya_move(
+        &self,
+        f: &str,
+        person: &auth::Person,
+        req: Request<Incoming>,
+    ) -> Response<Out> {
+        let Some(tab) = self.tabs.get(f) else {
+            return not_found();
+        };
+        let body = match read_body(req).await {
+            Ok(b) => b,
+            Err(r) => return *r,
+        };
+        let Ok(m) = serde_json::from_slice::<Move>(&body) else {
+            return error(StatusCode::BAD_REQUEST, "the body is not a queue move");
+        };
+        let note = {
+            let _moves = tab.moves.lock().await;
+            let Some(view) = lock(&tab.synced).view.clone() else {
+                return error(StatusCode::CONFLICT, UNREAD_QUEUE);
+            };
+            let order = match self.store.order(f) {
+                Ok(o) => queue::reconcile(&o, &view),
+                Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            };
+            let after = match queue::apply(&order, &view, &m) {
+                Ok(a) => a,
+                Err(why) => return error(StatusCode::CONFLICT, &why),
+            };
+            if let Err(e) = self.store.set_order(f, &after) {
+                return error(StatusCode::INTERNAL_SERVER_ERROR, &e);
+            }
+            format!(
+                "{} {}",
+                person.login,
+                lower_first(&queue::describe(&m, &after, &view))
+            )
+        };
+        self.moved(f, &note, false);
+        match self.queue_json(f) {
+            Ok(v) => json_answer(StatusCode::OK, &v),
+            Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+        }
+    }
+
+    /// Tells the millwright's chat and its session of a person's move, and
+    /// every stream of the factory. `releases` wakes the milestones pass.
+    fn moved(&self, f: &str, note: &str, releases: bool) {
+        self.note(f, note);
+        if let Some(tab) = self.tabs.get(f) {
+            tab.sink.input(Input::Moved(note.to_owned()));
+            tab.sync.notify_one();
+        }
+        if releases && let Some(w) = self.milestones_wanted(f) {
+            w.notify_one();
+        }
+        let _ = self.changes.send(Change::Queue(f.to_owned()));
+    }
+
+    /// What the milestones pass of `f` makes Obeya's board from: the queue
+    /// and the open issues as the last sync read them, and when that sync
+    /// began. None before a sync has read GitHub.
+    pub fn lineup(&self, f: &str) -> Option<crate::milestones::Lineup> {
+        let tab = self.tabs.get(f)?;
+        let managed = self.managed(f);
+        let stored = self.store.order(f).ok()?;
+        let s = lock(&tab.synced);
+        let view = s.view.clone()?;
+        let read_from = s.read_from?;
+        let urgent = s
+            .open
+            .iter()
+            .filter(|(n, issue)| rules::urgent_of(issue, &view, **n, managed))
+            .map(|(n, _)| *n)
+            .collect();
+        Some(crate::milestones::Lineup {
+            order: queue::reconcile(&stored, &view),
+            skip: rules::not_placed(&s.open),
+            urgent,
+            view,
+            read_from,
+        })
+    }
+
+    /// The milestones pass filled `f`'s next release from the backlog: the
+    /// millwright's chat hears it as a note, and every Obeya stream of the
+    /// factory as a `refill`, which Obeya tells in the chats about the
+    /// tickets that moved. The sync reads the releases again.
+    pub fn refilled(&self, f: &str, r: crate::milestones::Refilled) {
+        let named: Vec<String> = r.tickets.iter().map(|n| format!("#{n}")).collect();
+        self.note(
+            f,
+            &format!(
+                "The next release, {}, was filled from the backlog with {}",
+                r.release,
+                named.join(", ")
+            ),
+        );
+        if let Some(tab) = self.tabs.get(f) {
+            tab.sync.notify_one();
+        }
+        let _ = self.changes.send(Change::Queue(f.to_owned()));
+        let _ = self
+            .changes
+            .send(Change::Refill(f.to_owned(), r.release, r.tickets));
+    }
+
+    /// The releases, the queue and the board of `f` as last read.
+    fn plans(&self, f: &str) -> Result<Plans, Refusal> {
+        let setup = self
+            .milestone_setup(f)
+            .ok_or_else(|| refusal(StatusCode::NOT_FOUND, NO_RELEASES))?;
+        let read = self
+            .milestones
+            .get()
+            .and_then(|m| lock(&m.read).get(f).cloned());
+        let r = match read {
+            Some(Ok(v)) => {
+                rules::releases_of(&v).ok_or_else(|| refusal(StatusCode::CONFLICT, NOT_MADE))?
+            }
+            _ => return Err(refusal(StatusCode::CONFLICT, UNREAD_RELEASES)),
+        };
+        let tab = self
+            .tabs
+            .get(f)
+            .ok_or_else(|| refusal(StatusCode::NOT_FOUND, NO_RELEASES))?;
+        let stored = self
+            .store
+            .order(f)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let chosen = self
+            .store
+            .releases(f)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+            .chosen;
+        let managed = self.managed(f);
+        let s = lock(&tab.synced);
+        let view = s
+            .view
+            .clone()
+            .ok_or_else(|| refusal(StatusCode::CONFLICT, UNREAD_QUEUE))?;
+        let order = queue::reconcile(&stored, &view);
+        let board = rules::board_of(&order, &view, &s.open, managed, &r.slots);
+        Ok(Plans {
+            r,
+            view,
+            board,
+            chosen,
+            read_at: s.read_at,
+            repo: setup.repo.clone(),
+        })
+    }
+
+    /// `GET .../releases`: current, next and the backlog, in Obeya's words.
+    /// What is not read yet is an `error`, never a guess.
+    fn obeya_releases(&self, f: &str) -> Response<Out> {
+        let p = match self.plans(f) {
+            Ok(p) => p,
+            Err((StatusCode::CONFLICT, why)) => {
+                return json_answer(StatusCode::OK, &json!({ "error": why }));
+            }
+            Err((status, why)) => return error(status, &why),
+        };
+        let order = match self.store.order(f) {
+            Ok(o) => queue::reconcile(&o, &p.view),
+            Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+        };
+        let mut v = rules::board_json(&p.board, &p.r, &p.view, &order, &p.chosen);
+        v["generatedAt"] = read_of(p.read_at).0;
+        json_answer(StatusCode::OK, &v)
+    }
+
+    /// `POST .../releases/plan`: what Auto release would move. Nothing is
+    /// written.
+    fn obeya_plan(&self, f: &str) -> Response<Out> {
+        let p = match self.plans(f) {
+            Ok(p) => p,
+            Err((status, why)) => return error(status, &why),
+        };
+        let plan = release::auto(&p.board, CAP);
+        let (moved, urgent) = plan.counts();
+        json_answer(
+            StatusCode::OK,
+            &json!({ "plan": plan, "moved": moved, "urgent": urgent }),
+        )
+    }
+
+    /// Writes each milestone of `writes` as the person, and keeps them in
+    /// the sync's copy and as their choice, so the board shows them before
+    /// the next sync reads them back.
+    async fn write_releases(
+        &self,
+        f: &str,
+        p: &Plans,
+        writes: &[Write],
+        person: &auth::Person,
+    ) -> Result<(), Box<Response<Out>>> {
+        let auth = self
+            .auth
+            .get()
+            .ok_or_else(|| refuse(StatusCode::UNAUTHORIZED, "sign in first"))?;
+        let mut done: Vec<(u64, Version, u64)> = Vec::new();
+        let mut failed = None;
+        let mut signed_out = false;
+        for w in writes {
+            let Some(m) = p.r.milestone(w.to) else {
+                failed = Some(format!("The release of #{} is not open.", w.issue));
+                break;
+            };
+            if let Err(e) = auth
+                .gh()
+                .set_milestone(As::Person(person.token()), &p.repo, w.issue, m.number)
+                .await
+            {
+                eprintln!("industry-workshop: {f}: #{}: {e}", w.issue);
+                if rules::sign_in_refused(&e) {
+                    auth.end_login(&person.login);
+                    signed_out = true;
+                }
+                failed = Some(format!("#{} could not be moved: {e}", w.issue));
+                break;
+            }
+            done.push((w.issue, w.to, m.number));
+        }
+        if let Some(tab) = self.tabs.get(f)
+            && let Some(view) = lock(&tab.synced).view.as_mut()
+        {
+            for (issue, to, _) in &done {
+                view.releases.insert(*issue, *to);
+            }
+        }
+        let kept = self.store.update_releases(f, |r| {
+            for (issue, _, number) in &done {
+                r.chosen.insert(*issue, *number);
+            }
+            Ok(())
+        });
+        if let Err(e) = kept {
+            eprintln!("industry-workshop: {f}: releases chosen: {e}");
+        }
+        match failed {
+            Some(why) => {
+                // What was written stays written: every page reads it again.
+                if !done.is_empty() {
+                    let _ = self.changes.send(Change::Queue(f.to_owned()));
+                }
+                if signed_out {
+                    return Err(refuse(StatusCode::UNAUTHORIZED, "sign in first"));
+                }
+                Err(refuse(StatusCode::BAD_GATEWAY, &why))
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Keeps the work order in the order a plan's board shows.
+    async fn order_as(&self, f: &str, plan: &Plan) -> Result<(), Box<Response<Out>>> {
+        let tab = self.tabs.get(f).ok_or_else(|| Box::new(not_found()))?;
+        let _moves = tab.moves.lock().await;
+        let Some(view) = lock(&tab.synced).view.clone() else {
+            return Err(refuse(StatusCode::CONFLICT, UNREAD_QUEUE));
+        };
+        let order: Order = self
+            .store
+            .order(f)
+            .map(|o| queue::reconcile(&o, &view))
+            .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+        self.store
+            .set_order(f, &release::order_after(&order, plan))
+            .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))
+    }
+
+    /// `POST .../releases/apply {"basis"}`: Auto release, written as the
+    /// person, only on the board its plan was made from.
+    async fn obeya_apply(
+        &self,
+        f: &str,
+        person: &auth::Person,
+        req: Request<Incoming>,
+    ) -> Response<Out> {
+        let asked = match object(req).await {
+            Ok(v) => v,
+            Err(r) => return *r,
+        };
+        let Some(basis) = asked["basis"].as_str() else {
+            return error(StatusCode::BAD_REQUEST, "The press names no plan.");
+        };
+        let Some(tab) = self.tabs.get(f) else {
+            return not_found();
+        };
+        let (p, plan) = {
+            let _moves = tab.moves.lock().await;
+            let p = match self.plans(f) {
+                Ok(p) => p,
+                Err((status, why)) => return error(status, &why),
+            };
+            if release::basis(&p.board) != basis {
+                return error(StatusCode::CONFLICT, PLAN_STALE);
+            }
+            let plan = release::auto(&p.board, CAP);
+            (p, plan)
+        };
+        let writes = release::writes(&plan, &p.r.slots);
+        if let Err(r) = self.write_releases(f, &p, &writes, person).await {
+            return *r;
+        }
+        if let Err(r) = self.order_as(f, &plan).await {
+            return *r;
+        }
+        let (moved, _) = plan.counts();
+        let said = if moved == 0 {
+            "Every ticket is in its release already.".to_owned()
+        } else {
+            format!("{} moved to their releases.", tickets_said(moved))
+        };
+        let note = format!(
+            "{} applied Auto release: {} moved",
+            person.login,
+            tickets_said(moved)
+        );
+        self.moved(f, &note, true);
+        json_answer(
+            StatusCode::OK,
+            &json!({ "ok": true, "said": said, "moved": moved }),
+        )
+    }
+
+    /// `POST .../releases/move {"pin", "to", "at", "basis"}`: a person puts
+    /// a ticket, or its epic whole, in a release at a place. Refused while
+    /// any of its tickets is being planned or built, and, with `basis`, when
+    /// the board is no longer the one the person moved on.
+    async fn obeya_place(
+        &self,
+        f: &str,
+        person: &auth::Person,
+        req: Request<Incoming>,
+    ) -> Response<Out> {
+        let asked = match object(req).await {
+            Ok(v) => v,
+            Err(r) => return *r,
+        };
+        let (Ok(pin), Ok(to)) = (
+            serde_json::from_value::<Pin>(asked["pin"].clone()),
+            serde_json::from_value::<Slot>(asked["to"].clone()),
+        ) else {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "The press needs a ticket and a release to move it to.",
+            );
+        };
+        let at = match &asked["at"] {
+            Value::Null => usize::MAX,
+            a => match a.as_u64().and_then(|a| usize::try_from(a).ok()) {
+                Some(a) => a,
+                None => return error(StatusCode::BAD_REQUEST, "The place is not a number."),
+            },
+        };
+        // The board the person moved on. A place counts on it, so a move
+        // that lands after someone else's is refused, not made elsewhere.
+        let seen = match &asked["basis"] {
+            Value::Null => None,
+            Value::String(b) => Some(b.clone()),
+            _ => {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "The board the move was made on is not named.",
+                );
+            }
+        };
+        let Some(tab) = self.tabs.get(f) else {
+            return not_found();
+        };
+        let (p, plan, unit) = {
+            let _moves = tab.moves.lock().await;
+            let p = match self.plans(f) {
+                Ok(p) => p,
+                Err((status, why)) => return error(status, &why),
+            };
+            if seen.is_some_and(|b| b != release::basis(&p.board)) {
+                return error(StatusCode::CONFLICT, BOARD_STALE);
+            }
+            let unit = rules::unit_of(&p.view, &pin);
+            let from = p.board.slot_of(&unit);
+            let after = match release::place(&p.board, &pin, to, at) {
+                Ok(b) => b,
+                Err(why) => return error(StatusCode::CONFLICT, &why),
+            };
+            let moved = after.get(to).iter().find(|u| u.pin == unit).cloned();
+            let moves = match (from, moved) {
+                (Some(from), Some(u)) if from != to => vec![Moved {
+                    pin: unit.clone(),
+                    from,
+                    to,
+                    tickets: u.tickets.len(),
+                    urgent: u.urgent(),
+                }],
+                _ => Vec::new(),
+            };
+            let plan = Plan {
+                basis: release::basis(&p.board),
+                board: after,
+                moves,
+            };
+            (p, plan, unit)
+        };
+        let writes = release::writes(&plan, &p.r.slots);
+        if let Err(r) = self.write_releases(f, &p, &writes, person).await {
+            return *r;
+        }
+        if let Err(r) = self.order_as(f, &plan).await {
+            return *r;
+        }
+        let n = match pin {
+            Pin::Issue(n) | Pin::Epic(n) => n,
+        };
+        let title = p.r.shown.get(&to).map(|m| m.title.clone());
+        let said = match (&unit, &title) {
+            (Pin::Epic(e), Some(t)) if *e != n => {
+                format!(
+                    "#{n} and its epic #{e} are in {}, {t}.",
+                    rules::slot_words(to)
+                )
+            }
+            (_, Some(t)) => format!("#{n} is in {}, {t}.", rules::slot_words(to)),
+            (_, None) => format!("#{n} is in {}.", rules::slot_words(to)),
+        };
+        let note = format!("{} moved #{n} to {}", person.login, rules::slot_words(to));
+        self.moved(f, &note, true);
+        json_answer(StatusCode::OK, &json!({ "ok": true, "said": said }))
+    }
+
+    /// The wizard's checks of the person, with Obeya's access.
+    async fn obeya_triage(&self, person: &auth::Person, f: &str) -> Option<bool> {
+        let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
+            return None;
+        };
+        let repos = lock(&self.known).repos.clone();
+        let env = wizard_api::Env {
+            kept: &self.obeya_kept,
+            gh: auth.gh(),
+            store: &self.store,
+            repos: &repos,
+            access: o,
+            now: now(),
+        };
+        wizard_api::triage(&env, person, f).await.ok().flatten()
+    }
+
+    /// `GET .../ticket/<n>`: the ticket page's view for the person, with the
+    /// state's kind, the whole text, Withdraw and "Change it" always, what
+    /// the millwright asks and did on it, and its pull request's preview.
+    async fn obeya_ticket(&self, f: &str, n: &str, person: &auth::Person) -> Response<Out> {
+        let (t, setup, n) = match self.ticket_of(f, n) {
+            Ok(x) => x,
+            Err(r) => return *r,
+        };
+        let (view, triage) = tokio::join!(
+            self.ticket_view(t, setup, n, &person.login, Age::Any),
+            self.obeya_triage(person, f),
+        );
+        let (mut v, issue, now_is) = match view {
+            Ok(x) => x,
+            Err(r) => return *r,
+        };
+        let free = v["lock"].is_null();
+        let (withdraw, change) = triage.map_or((false, false), |triage| {
+            wizard_api::walk_back(&issue, &now_is, &person.login, triage)
+        });
+        v["walk"] = json!({ "may_withdraw": withdraw && free, "may_change": change && free });
+        v["state"]["kind"] = json!(rules::kind(&now_is));
+        v["text"] = json!(issue_text(&issue));
+        let writers = self
+            .writers(
+                &setup.repo,
+                &rules::ask_candidates(&issue, n, &setup.machine),
+            )
+            .await;
+        let open = rules::open_ask(&issue, n, &setup.machine, &writers);
+        let answers = match open {
+            Some(_) => self.would_answer(&setup.repo, &person.login).await,
+            None => false,
+        };
+        let mut ask = json!(open);
+        if ask.is_object() {
+            ask["answers"] = json!(answers);
+        }
+        v["millwright"] = json!({
+            "ask": ask,
+            "acts": rules::millwright_acts(&issue, n),
+        });
+        v["preview"] = self.preview_for(f, n, &issue).await;
+        json_answer(StatusCode::OK, &v)
+    }
+
+    /// The preview of ticket `n`'s pull request: the open ones GitHub links,
+    /// else the one its history names, as the progress line finds it. Both
+    /// reads were just made for the view, so they come from what is kept.
+    async fn preview_for(&self, f: &str, n: u64, issue: &Value) -> Value {
+        let (status, history) = tokio::join!(self.floor_status(f), self.floor_history(f, n));
+        let mut pulls = rules::open_pulls(issue);
+        if pulls.is_empty() {
+            pulls.extend(history.iter().flatten().rev().find_map(|c| {
+                c.pr.as_deref()
+                    .and_then(crate::progress::pr_of_url)
+                    .map(|p| p.number)
+            }));
+        }
+        rules::preview_of(super::previews_of(status.as_ref()).as_deref(), &pulls)
+    }
+
+    /// `GET .../ticket/<n>/entry/<id>`: one logbook entry, its text whole.
+    async fn obeya_entry(&self, f: &str, n: &str, id: &str) -> Response<Out> {
+        let (t, setup, n) = match self.ticket_of(f, n) {
+            Ok(x) => x,
+            Err(r) => return *r,
+        };
+        match self.read_issue(t, setup, n, Age::Recent).await {
+            Ok(Some(issue)) => match ticket_chat::entry(&issue, id) {
+                Some(e) => json_answer(StatusCode::OK, &e),
+                None => error(StatusCode::NOT_FOUND, "There is no such entry."),
+            },
+            Ok(None) => not_found(),
+            Err(e) => error(StatusCode::BAD_GATEWAY, &e),
+        }
+    }
+
+    /// `POST .../ticket/<n>/act`: a press, checked and written exactly as the
+    /// ticket page's. A comment has its own route, with the ask's guard.
+    async fn obeya_act(
+        &self,
+        f: &str,
+        n: &str,
+        person: &auth::Person,
+        req: Request<Incoming>,
+    ) -> Response<Out> {
+        let asked = match object(req).await {
+            Ok(v) => v,
+            Err(r) => return *r,
+        };
+        if asked["kind"] == "log" {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "A comment is posted with its own press.",
+            );
+        }
+        let action = match serde_json::from_value::<queue::ticket::Action>(asked) {
+            Ok(queue::ticket::Action::Log { .. }) | Err(_) => {
+                return error(StatusCode::BAD_REQUEST, "the body is not a press");
+            }
+            Ok(a) => a,
+        };
+        let (t, setup, number) = match self.ticket_of(f, n) {
+            Ok(x) => x,
+            Err(r) => return *r,
+        };
+        // "To the top" moves the work order too, which needs a sync first;
+        // said here in Obeya's words, before anything is read.
+        let unread = self
+            .tabs
+            .get(f)
+            .is_none_or(|tab| lock(&tab.synced).view.is_none());
+        if action == queue::ticket::Action::Top && unread {
+            return error(StatusCode::CONFLICT, UNREAD_QUEUE);
+        }
+        if let Err(r) = self
+            .press_on(t, setup, number, person, &action, None, |_| Ok(()))
+            .await
+        {
+            return *r;
+        }
+        self.obeya_ticket(f, n, person).await
+    }
+
+    /// `POST .../ticket/<n>/comment {"text", "answers_ask"}`: the person's
+    /// words, posted as theirs on the ticket. Where the millwright waits on
+    /// an answer, a comment would be taken as it, so it is posted only when
+    /// the request says it answers; otherwise the answer is 409 with the
+    /// ask, so Obeya can offer its choices.
+    async fn obeya_comment(
+        &self,
+        f: &str,
+        n: &str,
+        person: &auth::Person,
+        req: Request<Incoming>,
+    ) -> Response<Out> {
+        let asked = match object(req).await {
+            Ok(v) => v,
+            Err(r) => return *r,
+        };
+        let Some(text) = asked["text"].as_str().map(str::trim) else {
+            return error(StatusCode::BAD_REQUEST, "The press holds no comment.");
+        };
+        if text.is_empty() {
+            return error(StatusCode::BAD_REQUEST, "There is nothing to post.");
+        }
+        if text.chars().count() > LOG_MAX {
+            return error(StatusCode::BAD_REQUEST, "That is too long for one comment.");
+        }
+        let answers = asked["answers_ask"] == json!(true);
+        let (t, setup, number) = match self.ticket_of(f, n) {
+            Ok(x) => x,
+            Err(r) => return *r,
+        };
+        let action = queue::ticket::Action::Log {
+            text: text.to_owned(),
+        };
+        // Whose comment answers the ask is read first, from the issue as it
+        // is now; one who commented since counts as not answering. The
+        // person's own comment would count only if they may write; one who
+        // may not posts an ordinary comment, which the millwright passes over.
+        let (writers, counts) = match self.read_issue(t, setup, number, Age::Now).await {
+            Ok(Some(issue)) => {
+                let writers = self
+                    .writers(
+                        &setup.repo,
+                        &rules::ask_candidates(&issue, number, &setup.machine),
+                    )
+                    .await;
+                let counts = match rules::open_ask(&issue, number, &setup.machine, &writers) {
+                    Some(_) => self.would_answer(&setup.repo, &person.login).await,
+                    None => false,
+                };
+                (writers, counts)
+            }
+            Ok(None) => return not_found(),
+            Err(e) => return error(StatusCode::BAD_GATEWAY, &e),
+        };
+        let guard = |issue: &Value| match rules::open_ask(issue, number, &setup.machine, &writers) {
+            Some(ask) if counts && !answers => Err(Box::new(json_answer(
+                StatusCode::CONFLICT,
+                &json!({ "error": ASK_WAITS, "ask": ask }),
+            ))),
+            _ => Ok(()),
+        };
+        match self
+            .press_on(t, setup, number, person, &action, None, guard)
+            .await
+        {
+            Ok(url) => json_answer(StatusCode::OK, &json!({ "url": url })),
+            Err(r) => *r,
+        }
+    }
+
+    /// `POST .../ticket/<n>/withdraw {"reason"}` and `.../change {"title",
+    /// "body"}`: the wizard's own withdraw and change, with its checks and
+    /// Obeya's access, written with the person's token. The text of a
+    /// change is the one the person pressed to save in their own chat. The
+    /// answer is the wizard's: `{"number","closed"}` or `{"number","changed"}`.
+    async fn obeya_walk(
+        &self,
+        f: &str,
+        n: &str,
+        what: &str,
+        person: &auth::Person,
+        req: Request<Incoming>,
+    ) -> Response<Out> {
+        let asked = match object(req).await {
+            Ok(v) => v,
+            Err(r) => return *r,
+        };
+        let (t, setup, number) = match self.ticket_of(f, n) {
+            Ok(x) => x,
+            Err(r) => return *r,
+        };
+        let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
+            return error(StatusCode::UNAUTHORIZED, "sign in first");
+        };
+        // Only the fields of the press, so nothing else of the body reaches
+        // the wizard's route.
+        let asked = if what == "/wizard/withdraw" {
+            json!({ "reason": asked["reason"] })
+        } else {
+            json!({ "title": asked["title"], "body": asked["body"] })
+        };
+        let walk = super::Walk {
+            access: o,
+            kept: &self.obeya_kept,
+            auth,
+        };
+        match self
+            .walk(&walk, t, setup, number, what, asked, person)
+            .await
+        {
+            Ok(v) => json_answer(StatusCode::OK, &v),
+            Err(r) => *r,
+        }
+    }
+
+    /// `GET .../activity?issue=<n>`: what the millwright logged it did on
+    /// ticket `n`, newest first, from the last read of its memory. That read
+    /// keeps each factory's latest actions (`activity::LATEST`), so an older
+    /// one is not here. Not read yet: 503, never an empty list.
+    fn obeya_activity(&self, f: &str, query: Option<&str>) -> Response<Out> {
+        let issue = query
+            .and_then(|q| param(q, "issue"))
+            .and_then(|n| n.parse::<u64>().ok())
+            .filter(|n| (1..=ticket_chat::ISSUE_MAX).contains(n));
+        let Some(issue) = issue else {
+            return error(StatusCode::BAD_REQUEST, "The ticket is not a number.");
+        };
+        let kept = lock(&self.activity);
+        let Some(acts) = &kept.acts else {
+            return error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The millwright's actions have not been read yet.",
+            );
+        };
+        let mut mine: Vec<&activity::Act> = acts
+            .iter()
+            .filter(|a| a.factory == f && a.issue == issue && activity::is_action(a))
+            .collect();
+        mine.sort_by_key(|a| std::cmp::Reverse((a.at, a.seq)));
+        let rows: Vec<Value> = mine
+            .into_iter()
+            .map(|a| json!({ "at": a.at, "issue": a.issue, "verb": a.verb, "detail": a.detail }))
+            .collect();
+        json_answer(StatusCode::OK, &json!(rows))
+    }
+
+    /// Where a new ticket goes: the release of `epic`, else the backlog. Its
+    /// version, milestone number and title, and its slot when it is one.
+    fn file_target(
+        &self,
+        f: &str,
+        epic: Option<u64>,
+    ) -> Result<(u64, String, Option<Slot>), Refusal> {
+        let read = self
+            .milestones
+            .get()
+            .filter(|m| m.setups.contains_key(f))
+            .ok_or_else(|| refusal(StatusCode::CONFLICT, NO_RELEASES))?;
+        let r = match lock(&read.read).get(f) {
+            Some(Ok(v)) => {
+                rules::releases_of(v).ok_or_else(|| refusal(StatusCode::CONFLICT, NOT_MADE))
+            }
+            _ => Err(refusal(StatusCode::CONFLICT, UNREAD_RELEASES)),
+        }?;
+        let version = match epic {
+            None => r.slots.backlog,
+            Some(e) => {
+                let tab = self
+                    .tabs
+                    .get(f)
+                    .ok_or_else(|| refusal(StatusCode::NOT_FOUND, NO_RELEASES))?;
+                let s = lock(&tab.synced);
+                let view = s
+                    .view
+                    .as_ref()
+                    .ok_or_else(|| refusal(StatusCode::CONFLICT, UNREAD_QUEUE))?;
+                if !view.epics.contains_key(&e) {
+                    return Err((StatusCode::CONFLICT, format!("#{e} is not an open epic.")));
+                }
+                view.epic_release(e).unwrap_or(r.slots.backlog)
+            }
+        };
+        let m = r
+            .milestone(version)
+            .ok_or_else(|| refusal(StatusCode::CONFLICT, "The epic's release is not open."))?;
+        Ok((m.number, m.title.clone(), r.slots.slot_of(version)))
+    }
+
+    /// A write to the tracker as the person that it answered `status`: a
+    /// sign-in it no longer takes ends that login's sessions and asks them
+    /// to sign in again; anything else is `lost`.
+    fn refused_write(
+        &self,
+        auth: &auth::Auth,
+        person: &auth::Person,
+        status: u16,
+        lost: &str,
+    ) -> Box<Response<Out>> {
+        if status == 401 {
+            auth.end_login(&person.login);
+            return refuse(StatusCode::UNAUTHORIZED, "sign in first");
+        }
+        refuse(StatusCode::BAD_GATEWAY, lost)
+    }
+
+    /// Links issue `child` under `parent` as a sub-issue, as the person.
+    /// One linked by an earlier press of the same filing is linked already.
+    async fn link_sub(
+        &self,
+        auth: &auth::Auth,
+        repo: &str,
+        person: &auth::Person,
+        parent: u64,
+        child: u64,
+    ) -> Result<(), Box<Response<Out>>> {
+        let lost = format!("#{child} was filed, but could not be made a part of #{parent}.");
+        let gh = auth.gh();
+        let (status, issue) = gh
+            .as_person(
+                Method::GET,
+                &format!("/repos/{repo}/issues/{child}"),
+                person.token(),
+                None,
+            )
+            .await
+            .map_err(|_| refuse(StatusCode::BAD_GATEWAY, &lost))?;
+        let Some(id) = issue["id"].as_u64().filter(|_| status == 200) else {
+            return Err(self.refused_write(auth, person, status, &lost));
+        };
+        let (status, _) = gh
+            .as_person(
+                Method::POST,
+                &format!("/repos/{repo}/issues/{parent}/sub_issues"),
+                person.token(),
+                Some(json!({ "sub_issue_id": id })),
+            )
+            .await
+            .map_err(|_| refuse(StatusCode::BAD_GATEWAY, &lost))?;
+        // 422 is GitHub's answer to a link that is there already.
+        if status == 201 || status == 200 || status == 422 {
+            Ok(())
+        } else {
+            Err(self.refused_write(auth, person, status, &lost))
+        }
+    }
+
+    /// Marks a ticket filed as a problem with the `bug` label, as the
+    /// person, so it counts as urgent as every problem does. A label that is
+    /// on it already is fine.
+    async fn mark_problem(
+        &self,
+        auth: &auth::Auth,
+        repo: &str,
+        person: &auth::Person,
+        n: u64,
+    ) -> Result<(), Box<Response<Out>>> {
+        let lost = format!("#{n} was filed, but could not be marked as a problem.");
+        let (status, _) = auth
+            .gh()
+            .as_person(
+                Method::POST,
+                &format!("/repos/{repo}/issues/{n}/labels"),
+                person.token(),
+                Some(json!({ "labels": ["bug"] })),
+            )
+            .await
+            .map_err(|_| refuse(StatusCode::BAD_GATEWAY, &lost))?;
+        if status == 200 {
+            Ok(())
+        } else {
+            Err(self.refused_write(auth, person, status, &lost))
+        }
+    }
+
+    /// `POST .../file`: a ticket as the person, with its sub-tickets linked
+    /// as sub-issues, in the release of the epic it joins or in the backlog.
+    /// Once per draft, as the wizard's filing is.
+    ///
+    /// Into an epic, as the prototype's `fileDraft` has it, the tickets
+    /// join the epic's own parts: one ticket is one sub-issue of the epic,
+    /// and sub-tickets are each a sub-issue of the epic, with no parent of
+    /// their own. The answer's `number` and `url` then name the epic they
+    /// joined. Outside an epic, sub-tickets are filed under a parent of
+    /// their own, which is an epic from then on.
+    async fn obeya_file(
+        &self,
+        f: &str,
+        person: &auth::Person,
+        req: Request<Incoming>,
+    ) -> Response<Out> {
+        let asked = match object(req).await {
+            Ok(v) => v,
+            Err(r) => return *r,
+        };
+        let filing = match rules::filing(&asked) {
+            Ok(x) => x,
+            Err(why) => return error(StatusCode::BAD_REQUEST, &why),
+        };
+        let (number, title, slot) = match self.file_target(f, filing.epic) {
+            Ok(x) => x,
+            Err((status, why)) => return error(status, &why),
+        };
+        let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
+            return error(StatusCode::UNAUTHORIZED, "sign in first");
+        };
+        let repos = lock(&self.known).repos.clone();
+        let Some(repo) = repos.get(f).cloned() else {
+            return error(StatusCode::NOT_FOUND, o.not_on());
+        };
+        let env = wizard_api::Env {
+            kept: &self.obeya_kept,
+            gh: auth.gh(),
+            store: &self.store,
+            repos: &repos,
+            access: o,
+            now: now(),
+        };
+        let joins = rules::joins_epic(&filing);
+        let mut filed: Vec<Value> = Vec::new();
+        let head = (!joins).then_some((None, &filing.title, &filing.body));
+        let issues = head.into_iter().chain(
+            filing
+                .subs
+                .iter()
+                .enumerate()
+                .map(|(i, (t, b))| (Some(i + 1), t, b)),
+        );
+        for (sub, t, b) in issues {
+            let one = json!({
+                "factory": f,
+                "draft": rules::draft_id(&filing.draft, sub),
+                "title": t,
+                "body": b,
+            });
+            let mut r = wizard_api::file(&env, &one, person).await;
+            if r.status != 200 {
+                if r.status == 401 {
+                    auth.end_login(&person.login);
+                }
+                // Only the wizard's wait is reworded: it gives a time.
+                if r.status == 409 && r.body["error"] == wizard_api::PRESS_WAITS {
+                    r.body = json!({ "error": FILING_UNDER_WAY });
+                }
+                return json_answer(
+                    StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                    &r.body,
+                );
+            }
+            filed.push(r.body);
+        }
+        let numbers: Vec<u64> = filed.iter().filter_map(|v| v["number"].as_u64()).collect();
+        if numbers.len() != filed.len() || numbers.is_empty() {
+            return error(StatusCode::BAD_GATEWAY, "The new ticket could not be read.");
+        }
+        for (up, down) in rules::sub_links(filing.epic, joins, &numbers) {
+            if let Err(r) = self.link_sub(auth, &repo, person, up, down).await {
+                return *r;
+            }
+        }
+        // A problem is one ticket, never split, so it is the first filed.
+        if filing.problem
+            && let Err(r) = self.mark_problem(auth, &repo, person, numbers[0]).await
+        {
+            return *r;
+        }
+        for n in &numbers {
+            if let Err(e) = auth
+                .gh()
+                .set_milestone(As::Person(person.token()), &repo, *n, number)
+                .await
+            {
+                eprintln!("industry-workshop: {f}: #{n}: {e}");
+                if rules::sign_in_refused(&e) {
+                    auth.end_login(&person.login);
+                    return error(StatusCode::UNAUTHORIZED, "sign in first");
+                }
+                return error(
+                    StatusCode::BAD_GATEWAY,
+                    &format!("#{n} was filed, but could not be put in {title}."),
+                );
+            }
+        }
+        if let Some(tab) = self.tabs.get(f) {
+            tab.sync.notify_one();
+        }
+        let (head, subs) = match filing.epic.filter(|_| joins) {
+            Some(e) => (
+                json!({
+                    "number": e,
+                    "url": filed[0]["url"].as_str().map(|u| rules::sibling_url(u, e)),
+                }),
+                &filed[..],
+            ),
+            None => (filed[0].clone(), &filed[1..]),
+        };
+        json_answer(
+            StatusCode::OK,
+            &json!({
+                "number": head["number"],
+                "url": head["url"],
+                "subs": subs,
+                "epic": filing.epic,
+                "release": { "slot": slot, "title": title },
+            }),
+        )
+    }
+
+    /// `GET .../events`: one person's stream of factory `f`. The queue at
+    /// once and on each change, hints to read the tickets, the releases or
+    /// a ticket again, and a hint of the person's own chat alone. It joins
+    /// no presence. A session that ended ends it with `signed_out`.
+    fn obeya_events(self: Arc<Self>, f: &str, login: String, session: String) -> Response<Out> {
+        let mut changes = self.changes.subscribe();
+        let (tx, rx) = mpsc::channel(16);
+        let app = Arc::clone(&self);
+        let f = f.to_owned();
+        tokio::spawn(async move {
+            let live = |app: &App| {
+                app.auth
+                    .get()
+                    .is_some_and(|a| a.frame_alive(Seat::Obeya, &session, now()))
+            };
+            let send =
+                |app: Arc<App>, tx: mpsc::Sender<Bytes>, events: Vec<(&'static str, Value)>| {
+                    let f = f.clone();
+                    async move {
+                        for (name, data) in events {
+                            let data = if name == "queue" {
+                                match app.queue_json(&f) {
+                                    Ok(q) => q,
+                                    Err(_) => continue,
+                                }
+                            } else {
+                                data
+                            };
+                            tx.send(event(name, None, &data)).await.map_err(|_| ())?;
+                        }
+                        Ok::<(), ()>(())
+                    }
+                };
+            let ended = json!({ "error": "sign in first" });
+            if send(Arc::clone(&app), tx.clone(), vec![("queue", Value::Null)])
+                .await
+                .is_err()
+            {
+                return;
+            }
+            let mut tick =
+                tokio::time::interval_at(tokio::time::Instant::now() + STREAM_TICK, STREAM_TICK);
+            loop {
+                let events = tokio::select! {
+                    () = tx.closed() => return,
+                    r = changes.recv() => match r {
+                        Ok(c) => hints(&c, &f, &login),
+                        Err(broadcast::error::RecvError::Lagged(_)) => vec![
+                            ("queue", Value::Null),
+                            ("tickets", json!({})),
+                            ("releases", json!({})),
+                        ],
+                        Err(broadcast::error::RecvError::Closed) => return,
+                    },
+                    _ = tick.tick() => {
+                        if live(&app) && tx.send(Bytes::from_static(b": keep\n\n")).await.is_err() {
+                            return;
+                        }
+                        Vec::new()
+                    }
+                };
+                if !live(&app) {
+                    let _ = tx.send(event("signed_out", None, &ended)).await;
+                    return;
+                }
+                if !events.is_empty() && send(Arc::clone(&app), tx.clone(), events).await.is_err() {
+                    return;
+                }
+            }
+        });
+        let mut r = Response::new(Sse(rx).boxed());
+        let h = r.headers_mut();
+        h.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/event-stream"),
+        );
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        r
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stream_hears_its_factory_and_its_own_chat_alone() {
+        let f = "acme-web";
+        let names = |c: Change| -> Vec<&'static str> {
+            hints(&c, f, "janit").into_iter().map(|(n, _)| n).collect()
+        };
+        assert_eq!(
+            names(Change::Queue(f.into())),
+            ["queue", "tickets", "releases"]
+        );
+        assert!(names(Change::Queue("acme-api".into())).is_empty());
+        assert_eq!(names(Change::Ticket(f.into(), 7)), ["ticket"]);
+        assert!(names(Change::Ticket("acme-api".into(), 7)).is_empty());
+        assert_eq!(names(Change::Chat(f.into(), 7, "janit".into())), ["chat"]);
+        assert!(
+            names(Change::Chat(f.into(), 7, "teammate".into())).is_empty(),
+            "another person's chat is never heard"
+        );
+        assert!(names(Change::Chat(f.into(), 7, "Janit".into())).is_empty());
+        assert!(names(Change::Presence(f.into())).is_empty());
+        assert!(names(Change::Waits(f.into())).is_empty());
+        assert!(names(Change::Usage).is_empty());
+    }
+
+    #[test]
+    fn a_ticket_hint_names_the_ticket_and_nothing_else() {
+        let got = hints(&Change::Ticket("acme-web".into(), 431), "acme-web", "janit");
+        assert_eq!(got, vec![("ticket", json!({ "issue": 431 }))]);
+    }
+}

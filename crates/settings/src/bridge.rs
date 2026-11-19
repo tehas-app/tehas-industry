@@ -1,0 +1,75 @@
+//! The factories' bridge on the host and the fixed addresses on it. `init`
+//! makes the bridge at `[gateway] listen`; the concierge, the wizard and
+//! Obeya each run at an address fixed by the settings, so Caddy can be told
+//! of them before their containers exist, and the workshop on the host can
+//! reach Obeya there without going through a public site.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+use crate::Settings;
+
+/// The bridge's prefix. Its address is `[gateway] listen`'s.
+pub const PREFIX: u8 = 24;
+
+/// The bridge's address: `[gateway] listen`, which must be IPv4.
+pub fn bridge(s: &Settings) -> Result<(Ipv4Addr, u8), String> {
+    let g = s.gateway.as_ref().ok_or(
+        "industry.toml has no [gateway]; init puts the factories' bridge at its listen address",
+    )?;
+    match g.listen.ip() {
+        IpAddr::V4(ip) => Ok((ip, PREFIX)),
+        IpAddr::V6(_) => Err("[gateway] listen must be an IPv4 address: the bridge's".to_owned()),
+    }
+}
+
+/// The concierge's address on the bridge: the last one of the prefix, or the
+/// one before it if the bridge has that. Fixed by the settings, so `init`
+/// names it to Caddy before its container exists, and `concierge create` pins
+/// it on the container's network device.
+pub fn concierge_address(bridge: Ipv4Addr) -> Ipv4Addr {
+    fixed_addresses(bridge)[0]
+}
+
+/// The wizard's address on the bridge: the one below the concierge's, never
+/// the bridge's. Fixed as the concierge's is, and for the same reason: Caddy
+/// lets this one address reach the workshop's `/wizard/*`, and shuts every other
+/// site to it.
+pub fn wizard_address(bridge: Ipv4Addr) -> Ipv4Addr {
+    fixed_addresses(bridge)[1]
+}
+
+/// Obeya's address on the bridge: the one below the wizard's, never the
+/// bridge's. Fixed as the wizard's is: Caddy lets this one address reach the
+/// workshop's `/obeya/*`, and shuts every other site to it.
+pub fn obeya_address(bridge: Ipv4Addr) -> Ipv4Addr {
+    fixed_addresses(bridge)[2]
+}
+
+/// Where the workshop on the host asks Obeya for its bridge fragments: its
+/// address on the bridge and `[obeya] listen`'s port. Asked there, Obeya's
+/// key stays on the host. An error where there is no `[obeya]` or no IPv4
+/// bridge.
+pub fn obeya_door(s: &Settings) -> Result<SocketAddr, String> {
+    let o = s.obeya.as_ref().ok_or("industry.toml has no [obeya]")?;
+    let (b, _) = bridge(s)?;
+    Ok(SocketAddr::new(
+        IpAddr::V4(obeya_address(b)),
+        o.listen.port(),
+    ))
+}
+
+/// The top addresses of the bridge's prefix, below its broadcast, leaving out
+/// the bridge's own: the concierge's, the wizard's, then Obeya's.
+fn fixed_addresses(bridge: Ipv4Addr) -> [Ipv4Addr; 3] {
+    let host = u32::MAX >> PREFIX;
+    let top = (u32::from(bridge) | host) - 1;
+    let mut free = (top - 3..=top).rev().filter(|a| *a != u32::from(bridge));
+    let first = free.next().unwrap_or(top);
+    let second = free.next().unwrap_or(top - 1);
+    let third = free.next().unwrap_or(top - 2);
+    [
+        Ipv4Addr::from(first),
+        Ipv4Addr::from(second),
+        Ipv4Addr::from(third),
+    ]
+}

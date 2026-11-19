@@ -77,6 +77,7 @@ fn no_parts_is_no_panel() {
 #[test]
 fn the_landing_page_carries_the_panel() {
     let opts = workshop::pages::Landing {
+        obeya: None,
         now: T,
         domain: None,
         usage: String::new(),

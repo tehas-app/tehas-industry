@@ -1,0 +1,6 @@
+{
+  "status": 403,
+  "body": {
+    "error": "Your account cannot read this factory's repository."
+  }
+}

@@ -676,6 +676,34 @@ impl Gh {
             .ok_or_else(|| "GitHub's answer of who signed in has no login".to_owned())
     }
 
+    /// Whether `login` may write to `repo`, as its collaborator permission
+    /// says, read as the App: the millwright takes only such a person's
+    /// comment as the answer to its ask (millwright's `facts.rs`).
+    pub async fn can_write(&self, repo: &str, login: &str) -> Result<bool, String> {
+        split_repo(repo)?;
+        if !settings::is_login(login) {
+            return Ok(false);
+        }
+        let token = self.act_token(repo).await?;
+        let url = format!(
+            "{}/repos/{repo}/collaborators/{login}/permission",
+            self.client.api()
+        );
+        let (status, body) = self.client.ask(Method::GET, &url, &token, None).await?;
+        match status {
+            200 => {
+                let v: Value = serde_json::from_slice(&body)
+                    .map_err(|_| "GitHub's answer of a permission could not be read")?;
+                Ok(matches!(v["permission"].as_str(), Some("admin" | "write")))
+            }
+            // Not a collaborator, or an account GitHub does not know.
+            404 => Ok(false),
+            s => Err(format!(
+                "GitHub answered {s} to a collaborator's permission"
+            )),
+        }
+    }
+
     /// One REST call as the person whose user token `token` is: the status
     /// and the JSON of the answer, `null` when it has none. `path` starts at
     /// `/repos/`, so the token is never in it. For the wizard's reads and

@@ -1,0 +1,6 @@
+{
+  "status": 401,
+  "body": {
+    "error": "the code is not one the workshop gave for this verifier, or it took too long"
+  }
+}

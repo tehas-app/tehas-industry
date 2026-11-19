@@ -100,6 +100,9 @@ pub struct Setup {
     /// The accounts tehas takes work from: its allowed labellers and the
     /// chat's login.
     pub markers: BTreeSet<String>,
+    /// The millwright's login and the factory's, whose marked comments are
+    /// the machine's: whose ask is open, and whose park ends it.
+    pub machine: crate::obeya::Machine,
 }
 
 impl Setup {
@@ -531,7 +534,7 @@ pub fn waits_line(on: &[u64], epic: Option<(u64, usize)>) -> String {
 }
 
 /// The state's colour on the page.
-fn tone(now: &Ticket) -> &'static str {
+pub fn tone(now: &Ticket) -> &'static str {
     match now {
         Ticket::Running | Ticket::Planning | Ticket::Refreshing => "run",
         Ticket::Question | Ticket::NeedsPerson => "ask",

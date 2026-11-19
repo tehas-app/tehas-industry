@@ -1,5 +1,7 @@
 //! Industry's releases: the files of a tag, and the signature each one
 //! carries, made with industry's own key (`deploy/minisign.pub`), not tehas's.
+//! Obeya's releases too, which come from their own repository signed with
+//! Obeya's own key, whose public half the settings name (`[obeya.release]`).
 
 use minisign_verify::{PublicKey, Signature};
 
@@ -50,11 +52,24 @@ pub fn verify_with(
     tag: &str,
     file: &str,
 ) -> Result<(), String> {
+    verify_signed(key, data, signature, "industry", tag, file)
+}
+
+/// `data` is `product`'s release `file` of `tag`, signed with `key`, its
+/// trusted comment `<product> <tag> <file>`.
+fn verify_signed(
+    key: &str,
+    data: &[u8],
+    signature: &str,
+    product: &str,
+    tag: &str,
+    file: &str,
+) -> Result<(), String> {
     let key = PublicKey::decode(key).map_err(|e| format!("the release key: {e}"))?;
     let sig = Signature::decode(signature).map_err(|e| format!("{file}'s signature: {e}"))?;
     key.verify(data, &sig, false)
         .map_err(|e| format!("{file}: the signature does not hold: {e}"))?;
-    let want = format!("industry {tag} {file}");
+    let want = format!("{product} {tag} {file}");
     if sig.trusted_comment() != want {
         return Err(format!(
             "{file}: signed as {:?}, not as {want:?}",
@@ -67,4 +82,39 @@ pub fn verify_with(
 /// `verify_with` the release key.
 pub fn verify(data: &[u8], signature: &str, tag: &str, file: &str) -> Result<(), String> {
     verify_with(PUBLIC_KEY, data, signature, tag, file)
+}
+
+/// Where Obeya's releases are.
+pub const OBEYA_REPO: &str = "tehas-app/tehas-obeya";
+
+/// Obeya's program, the one file its tarball must hold.
+pub const OBEYA_PROGRAM: &str = "tehas-obeya";
+
+/// Obeya's tarball of a tag for an architecture.
+pub fn obeya_tarball(tag: &str, arch: &str) -> String {
+    format!("{OBEYA_PROGRAM}-{tag}-linux-{arch}.tar.gz")
+}
+
+/// Obeya's tarball, its hash and its signature.
+pub fn obeya_files(tag: &str, arch: &str) -> [String; 3] {
+    let t = obeya_tarball(tag, arch);
+    [t.clone(), format!("{t}.sha256"), format!("{t}.minisig")]
+}
+
+/// Whether `key` reads as a minisign public key.
+pub fn is_key(key: &str) -> bool {
+    PublicKey::decode(key).is_ok()
+}
+
+/// `data` is Obeya's release `file` of `tag`, signed with Obeya's `key`: its
+/// trusted comment is `tehas-obeya <tag> <file>`, so industry's own files,
+/// and Obeya's of another tag, are refused.
+pub fn verify_obeya(
+    key: &str,
+    data: &[u8],
+    signature: &str,
+    tag: &str,
+    file: &str,
+) -> Result<(), String> {
+    verify_signed(key, data, signature, OBEYA_PROGRAM, tag, file)
 }

@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use queue::milestone::Version;
 use queue::release::{
-    self, Board, CAP, Facts, Moved, Plan, Slot, Slots, Stage, Ticket, Unit, Write, auto, basis,
-    chosen_in, in_review, order_after, place, refill, refill_size, roll, slots, strays, to_make,
-    underway, wants_refill, writes,
+    self, Board, CAP, Due, Facts, Moved, Plan, Slot, Slots, Stage, Ticket, Unit, Write, auto,
+    basis, chosen_in, due, in_review, moved_tickets, order_after, place, refill, refill_size, roll,
+    slots, strays, strays_except, to_make, underway, wants_refill, writes,
 };
 use queue::ticket::{Hold, Ticket as Now};
 use queue::{Epic, Item, Order, Pin, State, View};
@@ -1291,4 +1291,61 @@ fn a_plan_reads_and_writes_as_json() {
     assert_eq!(json["board"]["current"][0]["tickets"][0]["stage"], "open");
     let back: Plan = serde_json::from_value(json).unwrap();
     assert_eq!(back, p);
+}
+
+// What a pass with Obeya does about the latest release.
+
+#[test]
+fn the_first_pass_takes_the_latest_release_as_handled() {
+    assert_eq!(due(None, v("0.9.2")), Due::Start);
+}
+
+#[test]
+fn a_patch_of_the_handled_release_is_nothing_to_do() {
+    assert_eq!(due(Some(v("0.9.0")), v("0.9.0")), Due::Nothing);
+    assert_eq!(due(Some(v("0.9.0")), v("0.9.3")), Due::Nothing);
+    // A tag older than the one handled, as after a tag is deleted.
+    assert_eq!(due(Some(v("0.10.0")), v("0.9.3")), Due::Nothing);
+}
+
+#[test]
+fn a_new_minor_or_major_is_released() {
+    assert_eq!(due(Some(v("0.9.0")), v("0.10.0")), Due::Released);
+    assert_eq!(due(Some(v("0.9.2")), v("1.0.0")), Due::Released);
+}
+
+#[test]
+fn strays_leave_out_what_is_skipped() {
+    let vw = view(
+        vec![(20, vec![(21, State::CanStart), (22, State::CanStart)])],
+        vec![(1, State::CanStart), (7, State::CanStart)],
+    );
+    let all: Vec<u64> = strays(&vw, &four()).iter().map(|w| w.issue).collect();
+    assert_eq!(all, vec![20, 21, 22, 1, 7]);
+    let skip: BTreeSet<u64> = [1, 20].into_iter().collect();
+    assert_eq!(
+        strays_except(&vw, &four(), &skip),
+        vec![Write {
+            issue: 7,
+            to: v("0.12.0"),
+        }],
+        "the skipped issue, and a skipped epic with its parts, stay as they are"
+    );
+    assert_eq!(
+        strays_except(&vw, &four(), &BTreeSet::new()),
+        strays(&vw, &four())
+    );
+}
+
+#[test]
+fn a_refill_tells_the_open_tickets_it_moved() {
+    let b = board(
+        vec![],
+        vec![],
+        vec![epic(100, &[t(1), t(2)]), u(t(3)), u(busy(4))],
+    );
+    let p = refill(&b, 0, 5).unwrap();
+    assert_eq!(moved_tickets(&p), vec![1, 2, 3]);
+    let still = auto(&board(loose([1]), vec![], vec![]), CAP);
+    assert!(moved_tickets(&still).is_empty());
 }

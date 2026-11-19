@@ -34,6 +34,7 @@ mod liveness;
 mod r#loop;
 mod mcp_records;
 mod millwright;
+mod obeya;
 mod ops;
 mod refresh;
 mod remanufacture;

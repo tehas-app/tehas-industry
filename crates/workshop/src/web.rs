@@ -37,7 +37,8 @@ use tokio::sync::{Notify, broadcast, mpsc};
 use crate::achievements::{self, Kept as Achievements};
 use crate::activity;
 use crate::assistant::{self, Ask, Reads, Runs};
-use crate::auth::{self, Auth};
+use crate::auth::{self, Auth, Seat};
+use crate::fragment;
 use crate::github::Gh;
 use crate::issues_kept::IssuesKept;
 use crate::line::{Kind, Line};
@@ -57,6 +58,9 @@ use crate::wizard_api;
 use web_kit::now;
 use wire::status::Snapshot;
 use wire::usage::LiveLine;
+
+mod fragments;
+mod obeya;
 
 /// The largest request body taken: a message or a move is far smaller.
 pub const BODY_MAX: usize = 64 << 10;
@@ -127,6 +131,11 @@ struct Synced {
     /// Each open issue as the last sync read it: a ticket page's first view
     /// is built from it with no call to GitHub.
     open: BTreeMap<u64, Value>,
+    /// When the sync under way began its read, and when the one that gave
+    /// `view` began: what the milestones pass changed after it is not in
+    /// `view`.
+    started: Option<i64>,
+    read_from: Option<i64>,
 }
 
 struct Tab {
@@ -152,6 +161,17 @@ enum Change {
     /// A new answer of the gate's `usage --json`, which holds every
     /// factory's tokens: every stream hears.
     Usage,
+    /// The milestones pass filled a factory's next release from the
+    /// backlog: the release's title and the tickets moved into it.
+    Refill(String, String, Vec<u64>),
+}
+
+/// Whose checks and keeping a withdraw or change goes through: the
+/// wizard's, for the ticket page, or Obeya's.
+struct Walk<'a> {
+    access: &'a dyn auth::Served,
+    kept: &'a wizard_api::Kept,
+    auth: &'a Auth,
 }
 
 /// A ticket page's JSON, with the state it shows and its place in an epic.
@@ -187,6 +207,12 @@ struct FloorRead {
 
 /// One ticket's lines of `tehas history`, oldest first.
 type Lines = Vec<factory_api::Cycle>;
+
+/// The previews a status lists, while it is not stale: a list from a
+/// factory that stopped polling may name a preview long gone.
+fn previews_of(s: Option<&factory_api::Status>) -> Option<Vec<factory_api::Preview>> {
+    s.filter(|s| !s.stale).and_then(|s| s.previews.clone())
+}
 
 /// The ticket pages of the factories of `[workshop]`: what each needs, GitHub
 /// to read and write a ticket, the issues read lately, and the reads on
@@ -312,6 +338,18 @@ pub struct App {
     wizard: OnceLock<auth::WizardAccess>,
     /// What the wizard's calls keep between requests.
     wizard_kept: wizard_api::Kept,
+    /// Obeya's access, once `serve` sets it. Without it Obeya's origin gets
+    /// no frame page and every `/obeya/` route is 401.
+    obeya: OnceLock<auth::ObeyaAccess>,
+    /// Who may write to each repository, as GitHub said and when, by
+    /// (repository, login in lower case): whose comment answers the
+    /// millwright's ask.
+    writers: Mutex<BTreeMap<(String, String), (i64, bool)>>,
+    /// What Obeya's calls keep between requests.
+    obeya_kept: wizard_api::Kept,
+    /// Each factory's last good bridge fragment from Obeya, which the poll
+    /// keeps and the bridge answer merges while it is fresh.
+    fragments: Mutex<BTreeMap<String, fragment::Kept>>,
     /// The ticket pages, once `serve` sets them.
     tickets: OnceLock<Tickets>,
     /// [`ISSUE_FRESH`], unless a test shortened it.
@@ -673,7 +711,32 @@ fn js_string(s: &str) -> String {
         .replace('&', "\\u0026")
 }
 
-/// The pop-up's page that hands the wizard's frame its code: one inline
+/// `POST /wizard/take` and `POST /obeya/take`: `seat`'s program trades a
+/// frame's code and its verifier for a frame session.
+async fn take(auth: &Auth, seat: Seat, req: Request<Incoming>) -> Response<Out> {
+    let body = match read_body(req).await {
+        Ok(b) => b,
+        Err(r) => return *r,
+    };
+    let Ok(v) = serde_json::from_slice::<Value>(&body) else {
+        return error(StatusCode::BAD_REQUEST, "the body is not JSON");
+    };
+    let (Some(code), Some(verifier)) = (v["code"].as_str(), v["verifier"].as_str()) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "the body needs a code and a verifier",
+        );
+    };
+    match auth.frame_take(seat, code, verifier, now()) {
+        Some(id) => json_answer(StatusCode::OK, &json!({ "session": id })),
+        None => error(
+            StatusCode::UNAUTHORIZED,
+            "the code is not one the workshop gave for this verifier, or it took too long",
+        ),
+    }
+}
+
+/// The pop-up's page that hands a program's frame its code: one inline
 /// script, allowed by its hash alone, that posts the code to `origin` and
 /// nowhere else. Never framed and never kept, since the code is in it.
 fn frame_page(origin: &str, code: &str) -> Response<Out> {
@@ -853,6 +916,10 @@ impl App {
             auth: OnceLock::new(),
             wizard: OnceLock::new(),
             wizard_kept: wizard_api::Kept::default(),
+            obeya: OnceLock::new(),
+            obeya_kept: wizard_api::Kept::default(),
+            writers: Mutex::new(BTreeMap::new()),
+            fragments: Mutex::new(BTreeMap::new()),
             tickets: OnceLock::new(),
             issue_fresh: AtomicI64::new(ISSUE_FRESH),
             assistant: OnceLock::new(),
@@ -926,6 +993,29 @@ impl App {
             .status
             .insert(f.to_owned(), (at, got.clone()));
         got
+    }
+
+    /// What `f`'s status last said of its previews, with no call: none when
+    /// it was not read, did not say, or is stale by the factory's own clock.
+    /// A read older than `FLOOR_STATUS_FRESH` is made again behind, and the
+    /// factory's streams hear when the previews changed.
+    fn kept_previews(self: &Arc<Self>, f: &str) -> Option<Vec<factory_api::Preview>> {
+        let (fresh, kept) = match lock(&self.floor_read).status.get(f) {
+            Some((when, got)) => (now() - when < FLOOR_STATUS_FRESH, previews_of(got.as_ref())),
+            None => (false, None),
+        };
+        if !fresh && self.floor.get().is_some() {
+            let app = Arc::clone(self);
+            let f = f.to_owned();
+            let before = kept.clone();
+            tokio::spawn(async move {
+                let read = app.floor_status(&f).await;
+                if previews_of(read.as_ref()) != before {
+                    let _ = app.changes.send(Change::Queue(f));
+                }
+            });
+        }
+        kept
     }
 
     /// Ticket `n`'s lines of `f`'s `tehas history --json --issue n`, read at
@@ -1146,17 +1236,38 @@ impl App {
         let _ = self.wizard.set(wizard);
     }
 
-    /// The landing site's `/auth/frame`: a one-use code for the wizard's
-    /// frame, posted to the wizard's origin alone. Anything but that origin
-    /// and a challenge is refused before a session is looked at.
-    fn frame(&self, auth: &Auth, query: &str, cookie: Option<&str>) -> Response<Out> {
-        let Some(w) = self.wizard.get() else {
-            return not_found();
-        };
-        let origin = param(query, "origin").and_then(auth::unform);
-        if origin.as_deref() != Some(w.origin.as_str()) {
-            return error(StatusCode::BAD_REQUEST, "the origin is not the wizard's");
+    /// From now on Obeya may sign people in through the landing site, and
+    /// call the `/obeya/` routes.
+    pub fn obeya_with(&self, obeya: auth::ObeyaAccess) {
+        let _ = self.obeya.set(obeya);
+    }
+
+    /// The program whose origin `origin` is, of those this run serves.
+    fn seat_of(&self, origin: &str) -> Option<(Seat, &str)> {
+        if let Some(w) = self.wizard.get().filter(|w| w.origin == origin) {
+            return Some((Seat::Wizard, &w.origin));
         }
+        self.obeya
+            .get()
+            .filter(|o| o.origin == origin)
+            .map(|o| (Seat::Obeya, o.origin.as_str()))
+    }
+
+    /// The landing site's `/auth/frame`: a one-use code for the wizard's
+    /// frame or Obeya's page, posted to that program's origin alone.
+    /// Anything but one of those origins and a challenge is refused before a
+    /// session is looked at.
+    fn frame(&self, auth: &Auth, query: &str, cookie: Option<&str>) -> Response<Out> {
+        if self.wizard.get().is_none() && self.obeya.get().is_none() {
+            return not_found();
+        }
+        let origin = param(query, "origin").and_then(auth::unform);
+        let Some((seat, origin)) = origin.as_deref().and_then(|o| self.seat_of(o)) else {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "the origin is not the wizard's or Obeya's",
+            );
+        };
         let challenge = param(query, "challenge").unwrap_or("");
         if !auth::is_challenge(challenge) {
             return error(StatusCode::BAD_REQUEST, "the challenge is not one");
@@ -1165,15 +1276,15 @@ impl App {
         let Some(person) = auth.person(cookie, at) else {
             let back = format!(
                 "/auth/frame?origin={}&challenge={challenge}",
-                auth::form(&w.origin)
+                auth::form(origin)
             );
             return page(pages::signin(&format!(
                 "/auth/signin?back={}",
                 auth::form(&back)
             )));
         };
-        match auth.frame_code(&person, challenge, at) {
-            Ok(code) => frame_page(&w.origin, &code),
+        match auth.frame_code(seat, &person, challenge, at) {
+            Ok(code) => frame_page(origin, &code),
             Err(e) => error(StatusCode::SERVICE_UNAVAILABLE, &e),
         }
     }
@@ -1203,26 +1314,7 @@ impl App {
             return unknown();
         }
         if method == Method::POST && path == "/wizard/take" {
-            let body = match read_body(req).await {
-                Ok(b) => b,
-                Err(r) => return *r,
-            };
-            let Ok(v) = serde_json::from_slice::<Value>(&body) else {
-                return error(StatusCode::BAD_REQUEST, "the body is not JSON");
-            };
-            let (Some(code), Some(verifier)) = (v["code"].as_str(), v["verifier"].as_str()) else {
-                return error(
-                    StatusCode::BAD_REQUEST,
-                    "the body needs a code and a verifier",
-                );
-            };
-            return match auth.frame_take(code, verifier, now()) {
-                Some(id) => json_answer(StatusCode::OK, &json!({ "session": id })),
-                None => error(
-                    StatusCode::UNAUTHORIZED,
-                    "the code is not one the workshop gave for this verifier, or it took too long",
-                ),
-            };
+            return take(auth, Seat::Wizard, req).await;
         }
         // What this run serves the wizard for: `wizard create` sets a
         // factory's panel only once the workshop serves it.
@@ -1253,7 +1345,7 @@ impl App {
             .headers()
             .get("x-industry-session")
             .and_then(|v| v.to_str().ok());
-        let Some(person) = session.and_then(|s| auth.frame_person(s, now())) else {
+        let Some(person) = session.and_then(|s| auth.frame_person(Seat::Wizard, s, now())) else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
         let query = req.uri().query().unwrap_or("").to_owned();
@@ -1289,6 +1381,93 @@ impl App {
             }
             None => not_found(),
         }
+    }
+
+    /// The routes Obeya calls (tehas-obeya's spec `2026-11-18-obeya.md`,
+    /// "What Obeya asks industry"). As on the wizard's, the key comes first:
+    /// without it nothing else of the request is read.
+    async fn obeya_route(
+        self: Arc<Self>,
+        method: &Method,
+        path: &str,
+        req: Request<Incoming>,
+    ) -> Response<Out> {
+        let unknown = || error(StatusCode::UNAUTHORIZED, "Obeya's key is missing or wrong");
+        let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
+            return unknown();
+        };
+        let key = req
+            .headers()
+            .get("x-industry-obeya")
+            .and_then(|v| v.to_str().ok());
+        if !o.admits(key) {
+            return unknown();
+        }
+        if method == Method::POST && path == "/obeya/take" {
+            return take(auth, Seat::Obeya, req).await;
+        }
+        if method == Method::GET && path == "/obeya/serves" {
+            let factories: Vec<&str> = o.served().collect();
+            return json_answer(StatusCode::OK, &json!({ "factories": factories }));
+        }
+        let Some(session) = req
+            .headers()
+            .get("x-industry-session")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+        else {
+            return error(StatusCode::UNAUTHORIZED, "sign in first");
+        };
+        let Some(person) = auth.frame_person(Seat::Obeya, &session, now()) else {
+            return error(StatusCode::UNAUTHORIZED, "sign in first");
+        };
+        if let Some(rest) = path.strip_prefix("/obeya/f/") {
+            let rest = rest.to_owned();
+            return Arc::clone(&self)
+                .obeya_factory(method, &rest, req, person, session)
+                .await;
+        }
+        match (method, path) {
+            (&Method::POST, "/obeya/signout") => {
+                auth.frame_end(Seat::Obeya, &session);
+                json_answer(StatusCode::OK, &json!({ "signed_out": true }))
+            }
+            (&Method::GET, "/obeya/who") => {
+                let query = req.uri().query().unwrap_or("").to_owned();
+                let repos = lock(&self.known).repos.clone();
+                let env = wizard_api::Env {
+                    kept: &self.obeya_kept,
+                    gh: auth.gh(),
+                    store: &self.store,
+                    repos: &repos,
+                    access: o,
+                    now: now(),
+                };
+                let mut r = wizard_api::who(&env, &query, &person).await;
+                if r.status == 401 {
+                    auth.end_login(&person.login);
+                }
+                if r.status == 200
+                    && let Some(f) = param(&query, "factory").filter(|f| !f.is_empty())
+                {
+                    r.body["allowed"] = json!(self.allowed(f, &person.login));
+                }
+                json_answer(
+                    StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                    &r.body,
+                )
+            }
+            _ => not_found(),
+        }
+    }
+
+    /// Whether tehas takes work from `login` on factory `f`: one of its
+    /// allowed labellers, or the chat's own login.
+    fn allowed(&self, f: &str, login: &str) -> bool {
+        self.tickets
+            .get()
+            .and_then(|t| t.setups.get(f))
+            .is_some_and(|s| s.markers.iter().any(|m| m.eq_ignore_ascii_case(login)))
     }
 
     /// The programs that may post to `POST /api/<factory>/messages`.
@@ -1540,11 +1719,19 @@ impl App {
             let mut s = lock(&tab.synced);
             s.view = Some(view);
             s.read_at = Some(now());
+            s.read_from = s.started.take();
             s.next = next;
             s.paused = None;
         }
         let _ = self.changes.send(Change::Queue(factory.to_owned()));
         Ok(())
+    }
+
+    /// A sync of `factory` begins its read of GitHub at `at`.
+    pub fn sync_started(&self, factory: &str, at: i64) {
+        if let Some(tab) = self.tabs.get(factory) {
+            lock(&tab.synced).started = Some(at);
+        }
     }
 
     /// The open issues the last sync of `factory` read, by number, for the
@@ -2009,6 +2196,10 @@ impl App {
         if site == Site::Industry && path.starts_with("/wizard/") {
             return Ok(self.wizard_route(&method, &path, req).await);
         }
+        // Obeya's routes hold their own gate too.
+        if site == Site::Industry && path.starts_with("/obeya/") {
+            return Ok(self.obeya_route(&method, &path, req).await);
+        }
         if let Some(answer) = self.gate(&site, &method, &path, &query, &req, peer).await {
             return Ok(answer);
         }
@@ -2119,16 +2310,22 @@ impl App {
                 .filter(|w| w.serves(f))
                 .map(|w| format!("{}/f/{f}", w.origin));
             let terminal = self.auth.get().is_some_and(|a| a.terminals());
-            let mut r = json_answer(
-                StatusCode::OK,
-                &bridge_answer(
-                    tickets,
-                    terminal,
-                    wizard.as_deref(),
-                    self.releases_url(f).as_deref(),
-                    now(),
-                ),
+            let at = now();
+            let answer = bridge_answer(
+                tickets,
+                terminal,
+                wizard.as_deref(),
+                self.releases_url(f).as_deref(),
+                at,
             );
+            let answer = match self.obeya.get().filter(|o| o.serves(f)) {
+                Some(o) => {
+                    let kept = lock(&self.fragments).get(f).cloned();
+                    fragment::merge(answer, kept.as_ref(), &o.origin, f, at)
+                }
+                None => answer,
+            };
+            let mut r = json_answer(StatusCode::OK, &answer);
             r.headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             return r;
@@ -2141,13 +2338,21 @@ impl App {
         {
             return self.terminal_route(f, method, cli, req).await;
         }
+        let digits = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+        // An Obeya note's link: tehas takes a note link only as a path under
+        // /host/ or an https:// address, and Obeya may be on http://.
+        if let (&Method::GET, ["obeya", "ticket", n]) = (method, web_kit::segments(rest).as_slice())
+        {
+            return match self.obeya.get().filter(|o| o.serves(f)) {
+                Some(o) if digits(n) => redirect(&format!("{}/f/{f}/t/{n}", o.origin), &[]),
+                _ => not_found(),
+            };
+        }
         // The dashboard's ticket link (tehas's contract takes a path under
         // /host/ alone) goes on to the host site.
         let to = self.auth.get().and_then(|a| a.host_site(f));
         match (method, web_kit::segments(rest).as_slice(), to) {
-            (&Method::GET, ["ticket", n], Some(to))
-                if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) =>
-            {
+            (&Method::GET, ["ticket", n], Some(to)) if digits(n) => {
                 redirect(&format!("{to}/ticket/{n}"), &[])
             }
             _ => not_found(),
@@ -2801,7 +3006,9 @@ impl App {
             .get("x-industry-session")
             .and_then(|v| v.to_str().ok())
             .ok_or_else(unknown)?;
-        let person = auth.frame_person(session, now()).ok_or_else(unknown)?;
+        let person = auth
+            .frame_person(Seat::Wizard, session, now())
+            .ok_or_else(unknown)?;
         Ok(Asker {
             person,
             session: Some(session.to_owned()),
@@ -2948,44 +3155,68 @@ impl App {
             asked = json!({ "title": k.edit.title, "body": k.edit.body });
             edit_row = Some(id);
         }
-        // The factory and the number are the page's, never the body's.
+        let walk = Walk {
+            access: w,
+            kept: &self.wizard_kept,
+            auth,
+        };
+        self.walk(&walk, t, setup, n, what, asked, &a.person)
+            .await?;
+        if let Some(id) = edit_row
+            && let Err(e) = self.store.chat_logged(id, "saved")
+        {
+            eprintln!("industry-workshop: {f}: #{n}: a saved change: {e}");
+        }
+        self.view_for(t, setup, n, a).await
+    }
+
+    /// Withdraw or change ticket `n` as `person`, through the wizard's
+    /// route `what` with the checks of `walk.access`, the wizard's or
+    /// Obeya's: the wizard's answer when GitHub took it. The factory and
+    /// the number are the caller's, never the body's. GitHub refusing the
+    /// token ends the person's sessions, so every page asks for a sign-in.
+    /// The ticket is read afresh after, and every stream of it hears.
+    #[allow(clippy::too_many_arguments)]
+    async fn walk(
+        &self,
+        walk: &Walk<'_>,
+        t: &Tickets,
+        setup: &TicketSetup,
+        n: u64,
+        what: &str,
+        mut asked: Value,
+        person: &auth::Person,
+    ) -> Result<Value, Box<Response<Out>>> {
         asked["factory"] = json!(setup.factory);
         asked["number"] = json!(n);
         let repos = lock(&self.known).repos.clone();
         let env = wizard_api::Env {
-            kept: &self.wizard_kept,
-            gh: auth.gh(),
+            kept: walk.kept,
+            gh: walk.auth.gh(),
             store: &self.store,
             repos: &repos,
-            access: w,
+            access: walk.access,
             now: now(),
         };
         let asked = asked.to_string();
         let Some(r) =
-            wizard_api::serve(&env, &Method::POST, what, "", asked.as_bytes(), &a.person).await
+            wizard_api::serve(&env, &Method::POST, what, "", asked.as_bytes(), person).await
         else {
             return Err(Box::new(not_found()));
         };
         if r.status != 200 {
-            // As on the wizard's routes: GitHub refusing the token ends the
-            // person's sessions, so the frame asks for a sign-in.
             if r.status == 401 {
-                auth.end_login(&a.person.login);
+                walk.auth.end_login(&person.login);
             }
             return Err(Box::new(json_answer(
                 StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
                 &r.body,
             )));
         }
-        if let Some(id) = edit_row
-            && let Err(e) = self.store.chat_logged(id, "saved")
-        {
-            eprintln!("industry-workshop: {f}: #{n}: a saved change: {e}");
-        }
         // GitHub changed: the page and every stream of it read it afresh.
         let _ = self.read_issue(t, setup, n, Age::Now).await;
-        let _ = self.changes.send(Change::Ticket(f.to_owned(), n));
-        self.view_for(t, setup, n, a).await
+        let _ = self.changes.send(Change::Ticket(setup.factory.clone(), n));
+        Ok(r.body)
     }
 
     /// A message in the person's own chat about the ticket. It stays there
@@ -3363,6 +3594,30 @@ impl App {
                 Ok(a) => a,
             }
         };
+        self.press_on(t, setup, n, person, &action, logs, |_| Ok(()))
+            .await?;
+        self.view_for(t, setup, n, a).await
+    }
+
+    /// `action` on ticket `n` as `person`, with every check the ticket page
+    /// makes, written to GitHub with their token: the one path of a press,
+    /// so the millwright and every page see an ordinary person's press,
+    /// whoever sent it. `logs` is the chat row a logbook press posts.
+    /// `check` sees the issue as just read, before anything is decided from
+    /// it. The answer is the address of the comment posted.
+    #[allow(clippy::too_many_arguments)]
+    async fn press_on(
+        &self,
+        t: &Tickets,
+        setup: &TicketSetup,
+        n: u64,
+        person: &auth::Person,
+        action: &queue::ticket::Action,
+        logs: Option<i64>,
+        check: impl FnOnce(&Value) -> Result<(), Box<Response<Out>>>,
+    ) -> Result<String, Box<Response<Out>>> {
+        let f = setup.factory.as_str();
+        let login = person.login.as_str();
         if !setup.managed() && !matches!(action, queue::ticket::Action::Log { .. }) {
             return Err(refuse(StatusCode::CONFLICT, ticket_chat::LABELS_ONLY));
         }
@@ -3371,21 +3626,22 @@ impl App {
             Ok(None) => return Err(Box::new(not_found())),
             Err(e) => return Err(refuse(StatusCode::BAD_GATEWAY, &e)),
         };
+        check(&issue)?;
         let (waits, unnamed, _) = self.waits_of(f, n);
         let now_is = ticket_chat::state(&issue, setup.managed(), &waits, unnamed);
         if let Some(why) =
-            ticket_chat::refused(&now_is, &action, login, setup.markers.contains(login))
+            ticket_chat::refused(&now_is, action, login, setup.markers.contains(login))
         {
             return Err(refuse(StatusCode::CONFLICT, &why));
         }
-        if let queue::ticket::Action::Answer { choice } = &action
+        if let queue::ticket::Action::Answer { choice } = action
             && !ticket_chat::choices(&issue)
                 .iter()
                 .any(|c| c == choice.trim())
         {
             return Err(refuse(StatusCode::CONFLICT, ticket_chat::NOT_A_CHOICE));
         }
-        let step = match queue::ticket::act(&now_is, &action, login) {
+        let step = match queue::ticket::act(&now_is, action, login) {
             Ok(s) => s,
             Err(why) => return Err(refuse(StatusCode::CONFLICT, &why)),
         };
@@ -3398,11 +3654,19 @@ impl App {
             Ok(u) => u,
             Err(e) => {
                 eprintln!("industry-workshop: {f}: #{n}: {e}");
+                // A token GitHub no longer takes ends the person's sessions
+                // everywhere, as the wizard's writes do.
+                if crate::obeya::sign_in_refused(&e)
+                    && let Some(auth) = self.auth.get()
+                {
+                    auth.end_login(&person.login);
+                    return Err(refuse(StatusCode::UNAUTHORIZED, "sign in first"));
+                }
                 return Err(refuse(StatusCode::BAD_GATEWAY, &e));
             }
         };
         let at = now();
-        let words = ticket_chat::pressed(&action, login);
+        let words = ticket_chat::pressed(action, login);
         let kept = self
             .store
             .chat_add(f, n, login, at, ChatKind::Press, &words)
@@ -3417,7 +3681,7 @@ impl App {
             tab.sync.notify_one();
         }
         let _ = self.changes.send(Change::Ticket(f.to_owned(), n));
-        self.view_for(t, setup, n, a).await
+        Ok(url)
     }
 
     /// "To the top": `n` first in Priority, as a drag there would put it.
@@ -3595,7 +3859,7 @@ impl App {
         let (Some(s), Some(auth)) = (&a.session, self.auth.get()) else {
             return true;
         };
-        if auth.frame_alive(s, now()) {
+        if auth.frame_alive(Seat::Wizard, s, now()) {
             return true;
         }
         let why = json!({ "error": "sign in first" });
@@ -3627,6 +3891,10 @@ impl App {
                 achievements::section,
             ),
             login,
+            obeya: self.obeya.get().map(|o| pages::ObeyaLinks {
+                origin: o.origin.clone(),
+                factories: o.served().map(str::to_owned).collect(),
+            }),
         };
         page(pages::landing(status.as_ref(), &known, &chat, &opts))
     }
@@ -3731,6 +3999,12 @@ impl App {
             Err(Refused::Conflict(why)) => error(StatusCode::CONFLICT, &why),
             Err(Refused::Failed(why)) => {
                 eprintln!("industry-workshop: {name}: milestones: {why}");
+                // A token GitHub no longer takes ends the person's sessions,
+                // Obeya's with them, as the ticket page's presses do.
+                if crate::obeya::sign_in_refused(&why) {
+                    auth.end_login(&person.login);
+                    return error(StatusCode::UNAUTHORIZED, "sign in first");
+                }
                 error(StatusCode::BAD_GATEWAY, &why)
             }
         }

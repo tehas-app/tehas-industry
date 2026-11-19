@@ -1,0 +1,21 @@
+event: queue
+data: {"order":{"priority":[],"epics":[405],"loose":[431,432]},"view":{"epics":{"405":{"epic":405,"title":"The epic","parts":[{"issue":406,"title":"Issue 406","state":"Running"},{"issue":407,"title":"Issue 407","state":"CanStart"}]}},"loose":{"431":{"issue":431,"title":"Issue 431","state":"CanStart"},"432":{"issue":432,"title":"Issue 432","state":"NeedsApproval"}},"releases":{"405":{"major":0,"minor":11,"patch":0},"406":{"major":0,"minor":11,"patch":0},"407":{"major":0,"minor":11,"patch":0},"431":{"major":0,"minor":10,"patch":0}}},"next":[431],"held":{},"paused":null,"generatedAt":"2026-11-18T12:00:00Z","age":0}
+
+event: ticket
+data: {"issue":432}
+
+event: queue
+data: {"order":{"priority":[],"epics":[405],"loose":[432,431]},"view":{"epics":{"405":{"epic":405,"title":"The epic","parts":[{"issue":406,"title":"Issue 406","state":"Running"},{"issue":407,"title":"Issue 407","state":"CanStart"}]}},"loose":{"431":{"issue":431,"title":"Issue 431","state":"CanStart"},"432":{"issue":432,"title":"Issue 432","state":"NeedsApproval"}},"releases":{"405":{"major":0,"minor":11,"patch":0},"406":{"major":0,"minor":11,"patch":0},"407":{"major":0,"minor":11,"patch":0},"431":{"major":0,"minor":11,"patch":0},"432":{"major":0,"minor":10,"patch":0}}},"next":[431],"held":{},"paused":null,"generatedAt":"2026-11-18T12:00:00Z","age":0}
+
+event: tickets
+data: {}
+
+event: releases
+data: {}
+
+event: refill
+data: {"release":"0.11 Yöllinen Varpuspöllö","tickets":[432]}
+
+event: signed_out
+data: {"error":"sign in first"}
+

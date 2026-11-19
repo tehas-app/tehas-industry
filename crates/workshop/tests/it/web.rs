@@ -1153,7 +1153,7 @@ async fn queue_cli_fails_closed() {
 // --- Sign-in inside a frame (spec 2026-11-06-ticket-wizard.md) ---------------
 
 use testing::TestDir;
-use workshop::auth::{Auth, Oauth, Person, WizardAccess, challenge};
+use workshop::auth::{Auth, Oauth, Person, Seat, WizardAccess, challenge};
 
 const LANDING: &str = "industry.example.org";
 const WIZARD: &str = "http://wizard.tehas";
@@ -1254,7 +1254,10 @@ async fn the_frame_page_posts_only_to_the_wizard_origin() {
     );
     assert!(page.contains("window.close()"), "{page}");
     assert!(!page.contains("gho_secret"));
-    assert!(auth.frame_take(&code, VERIFIER, web_kit::now()).is_some());
+    assert!(
+        auth.frame_take(Seat::Wizard, &code, VERIFIER, web_kit::now())
+            .is_some()
+    );
 
     // Any other origin is refused before anything else.
     for other in [
@@ -1537,6 +1540,8 @@ fn managed(release: bool) -> workshop::milestones::Setup {
             files: vec!["Cargo.toml".to_owned()],
             pattern: "version = \"{version}\"".to_owned(),
         }),
+        obeya: false,
+        control: None,
     }
 }
 
@@ -2328,6 +2333,7 @@ async fn framed_slow(wizard_on: bool, issue: Duration, rest: Duration) -> Framed
             repo: REPO.into(),
             tickets: settings::Tickets::Managed,
             markers: ["janit".to_owned()].into(),
+            machine: Default::default(),
         }],
         Arc::new(FramedIssues(Arc::clone(&labels), issue)),
     );
@@ -2348,9 +2354,11 @@ async fn framed_slow(wizard_on: bool, issue: Duration, rest: Duration) -> Framed
         .unwrap();
     let id = auth.session_for(janit(), web_kit::now()).unwrap();
     let code = auth
-        .frame_code(&janit(), &challenge(VERIFIER), web_kit::now())
+        .frame_code(Seat::Wizard, &janit(), &challenge(VERIFIER), web_kit::now())
         .unwrap();
-    let session = auth.frame_take(&code, VERIFIER, web_kit::now()).unwrap();
+    let session = auth
+        .frame_take(Seat::Wizard, &code, VERIFIER, web_kit::now())
+        .unwrap();
     Framed {
         s,
         cookie: format!("industry_session={id}"),

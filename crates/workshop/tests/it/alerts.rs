@@ -50,6 +50,7 @@ fn landing(s: &Snapshot) -> String {
         &Known::default(),
         &[],
         &pages::Landing {
+            obeya: None,
             login: None,
             now: NOW,
             domain: Some("example.org".to_owned()),

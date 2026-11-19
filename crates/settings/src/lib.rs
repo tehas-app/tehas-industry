@@ -155,6 +155,8 @@
 //! wizard = true                  # optional, false by default: the ticket
 //!                                # wizard on each factory's dashboard; a
 //!                                # factory's own wins
+//! obeya = true                   # optional, false by default: Obeya, the
+//!                                # factory's big room; a factory's own wins
 //! terminal_chat = true           # optional, false by default, experimental:
 //!                                # `tehas chat <n>` on a factory signs in
 //!                                # and chats about its tickets
@@ -180,8 +182,8 @@
 //! client_id`, a factory's `TEHAS_GITHUB_APP_INSTALLATION`, `TEHAS_BOT_LOGIN`
 //! and `TEHAS_MILLWRIGHT_LOGIN`, and the secrets of the per-role apps.
 //!
-//! A factory's `factory.toml` may hold `[workshop]` with `tickets` and
-//! `wizard` only, to set them for that factory (specs
+//! A factory's `factory.toml` may hold `[workshop]` with `tickets`, `wizard`
+//! and `obeya` only, to set them for that factory (specs
 //! `2026-11-05-ticket-state.md` and `2026-11-06-ticket-wizard.md`), and
 //! `[release]`, the files that carry its version and the line in each that
 //! holds it (see [`Release`]). Without `[release]` the workshop shows no release
@@ -207,6 +209,34 @@
 //! tokens_per_draft = 200000
 //! ```
 //!
+//! Obeya's part is optional too, and needed once Obeya is on for any factory
+//! (tehas-obeya's spec `2026-11-18-obeya.md`). It is checked as the wizard's
+//! is: it needs `[workshop]` and `[gateway]`, shares millwright's pool, and
+//! the workshop then needs `INDUSTRY_OBEYA_KEY` in industry's secrets.
+//!
+//! ```toml
+//! [obeya]
+//! listen = "0.0.0.0:8493"
+//! url = "http://obeya.tehas"     # an origin, not the wizard's
+//! model = "qwen3.8-flash-next"   # a model of industry's models.json
+//! pool = "main"                  # the gateway pool of its model calls
+//! attachments = false            # optional, this is the default
+//! memory = "local"               # optional, "local" (the default) or "vipune"
+//!
+//! [obeya.limits]                 # optional, each one; these are the defaults
+//! messages_per_10_minutes = 30   # per person
+//! tokens_per_person_per_day = 2000000
+//!
+//! [obeya.release]                # needed by industry obeya create
+//! tag = "v0.1.0"                 # the release of tehas-obeya industry runs
+//! key = "obeya-minisign.pub"     # its minisign public key, a file in this repository
+//! ```
+//!
+//! Obeya is released from its own repository, signed with its own key.
+//! `[obeya.release]` pins the tag and names the public key's file, a path
+//! inside the settings repository with no `..`. Both are the owner's to
+//! set: `deploy/README.md`, "Obeya", has the steps.
+//!
 //! The industrial engineer's part is optional too, and read by
 //! `industry-engineer` (spec `2026-11-09-cycle-scoring.md`, "Settings").
 //! Without it nothing is scored. It needs `[gateway]`, which its model calls
@@ -228,9 +258,9 @@
 //! tokens_per_day = 2000000           # what scoring may spend in a UTC day
 //! ```
 //!
-//! No factory may be named `chat`, `industry`, `concierge`, `gateway` or `wizard`:
-//! those are the chat's, the landing page's, the concierge's, the gateway's and
-//! the ticket wizard's names under the domain.
+//! No factory may be named `chat`, `industry`, `concierge`, `gateway`, `wizard`
+//! or `obeya`: those are the chat's, the landing page's, the concierge's, the
+//! gateway's, the ticket wizard's and Obeya's names under the domain.
 //!
 //! The concierge's part is optional too: a customer service bot for anonymous
 //! visitors, read by `concierge create`. Everything in it fails closed. A
@@ -369,6 +399,7 @@
 //! builds its own GitHub API paths from it.
 
 pub mod atomic;
+pub mod bridge;
 pub mod deploy_gate;
 pub mod envfile;
 pub mod release_parse;
@@ -560,6 +591,8 @@ pub struct Settings {
     pub concierge: Option<Concierge>,
     /// The ticket wizard, when industry runs it.
     pub wizard: Option<Wizard>,
+    /// Obeya, when industry runs it.
+    pub obeya: Option<Obeya>,
     /// The industry MCP server, when industry runs it (docs/mcp.md).
     pub mcp: Option<McpOptions>,
     /// The people who call the gateway from their own machines, by name.
@@ -621,6 +654,12 @@ impl Settings {
         wizard_on(self.factories.get(factory), self.workshop.as_ref())
     }
 
+    /// Whether `factory` has Obeya: its own `[workshop] obeya`, else
+    /// industry's, else not.
+    pub fn obeya(&self, factory: &str) -> bool {
+        obeya_on(self.factories.get(factory), self.workshop.as_ref())
+    }
+
     /// The optional parts industry runs, by section name, in the order the
     /// settings hold them: what the landing page and `industry status` list.
     /// A section is on when it is present, whatever it holds: a `[gateway]`
@@ -634,6 +673,7 @@ impl Settings {
             ("workshop", self.workshop.is_some()),
             ("concierge", self.concierge.is_some()),
             ("wizard", self.wizard.is_some()),
+            ("obeya", self.obeya.is_some()),
             ("mcp", self.mcp.is_some()),
             ("developers", !self.developers.is_empty()),
             ("archive", self.archive.is_some()),
@@ -649,6 +689,13 @@ fn wizard_on(factory: Option<&Factory>, workshop: Option<&Workshop>) -> bool {
     factory
         .and_then(|f| f.wizard)
         .or_else(|| workshop.map(|f| f.wizard))
+        .unwrap_or(false)
+}
+
+fn obeya_on(factory: Option<&Factory>, workshop: Option<&Workshop>) -> bool {
+    factory
+        .and_then(|f| f.obeya)
+        .or_else(|| workshop.map(|f| f.obeya))
         .unwrap_or(false)
 }
 
@@ -963,6 +1010,8 @@ pub struct Workshop {
     pub tickets: Tickets,
     /// Whether every factory shows the ticket wizard unless it sets its own.
     pub wizard: bool,
+    /// Whether every factory has Obeya unless it sets its own.
+    pub obeya: bool,
     /// Whether a terminal on a factory may sign in and chat about its
     /// tickets (spec `2026-11-11-terminal-chat.md`). Experimental.
     pub terminal_chat: bool,
@@ -1405,6 +1454,70 @@ pub const ENGINEER_GATEWAY_KEY: &str = "INDUSTRY_ENGINEER_GATEWAY_KEY";
 /// The variable in industry's secrets that holds the key the wizard sends
 /// the workshop with each request.
 pub const WIZARD_KEY: &str = "INDUSTRY_WIZARD_KEY";
+
+/// Obeya's settings (tehas-obeya's spec `2026-11-18-obeya.md`): `[obeya]`
+/// in industry.toml. Industry writes it into Obeya's `config.json` as it is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Obeya {
+    pub listen: std::net::SocketAddr,
+    /// How people's browsers reach it: an origin, see [`is_origin`].
+    pub url: String,
+    pub model: String,
+    pub pool: String,
+    pub limits: ObeyaLimits,
+    /// Whether a person may attach files to a message.
+    #[serde(default)]
+    pub attachments: bool,
+    #[serde(default)]
+    pub memory: ObeyaMemory,
+    /// The release industry installs. Industry's alone: Obeya's
+    /// `config.json` never carries it, so it is never serialized.
+    #[serde(default, skip_serializing)]
+    pub release: Option<ObeyaRelease>,
+}
+
+/// `[obeya.release]`: the tag of tehas-obeya industry runs, and the file in
+/// the settings repository that holds the minisign public key its files are
+/// signed with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObeyaRelease {
+    pub tag: String,
+    /// Relative to the settings repository.
+    pub key: String,
+}
+
+/// What Obeya lets one person use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObeyaLimits {
+    pub messages_per_10_minutes: u32,
+    pub tokens_per_person_per_day: u64,
+}
+
+impl Default for ObeyaLimits {
+    fn default() -> ObeyaLimits {
+        ObeyaLimits {
+            messages_per_10_minutes: 30,
+            tokens_per_person_per_day: 2_000_000,
+        }
+    }
+}
+
+/// Where Obeya keeps each person's memory: its own store, or vipune with a
+/// store root per person.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ObeyaMemory {
+    #[default]
+    Local,
+    Vipune,
+}
+
+/// The variable in industry's secrets that holds the key Obeya sends the
+/// workshop with each request.
+pub const OBEYA_KEY: &str = "INDUSTRY_OBEYA_KEY";
 
 /// The concierge's name as the gateway's caller and under the domain. No
 /// project may take it.
@@ -2125,6 +2238,8 @@ pub struct Factory {
     pub tickets: Option<Tickets>,
     /// Its own `[workshop] wizard`, which wins over industry's.
     pub wizard: Option<bool>,
+    /// Its own `[workshop] obeya`, which wins over industry's.
+    pub obeya: Option<bool>,
     /// How its releases are made, when it says (spec
     /// `2026-11-05-ticket-state.md`, "Milestones"). None: no release buttons.
     pub release: Option<Release>,
@@ -2303,6 +2418,7 @@ struct IndustryFile {
     github: Option<GithubFile>,
     concierge: Option<ConciergeFile>,
     wizard: Option<WizardFile>,
+    obeya: Option<ObeyaFile>,
     mcp: Option<McpFile>,
     #[serde(rename = "developer", default)]
     developers: Vec<DeveloperFile>,
@@ -2467,6 +2583,7 @@ struct WorkshopFile {
     host_label: Option<String>,
     tickets: Option<String>,
     wizard: Option<bool>,
+    obeya: Option<bool>,
     terminal_chat: Option<bool>,
     #[serde(default)]
     senders: BTreeMap<String, SenderFile>,
@@ -2480,6 +2597,33 @@ struct WizardFile {
     model: String,
     pool: String,
     limits: Option<WizardLimitsFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ObeyaFile {
+    listen: String,
+    url: String,
+    model: String,
+    pool: String,
+    limits: Option<ObeyaLimitsFile>,
+    attachments: Option<bool>,
+    memory: Option<ObeyaMemory>,
+    release: Option<ObeyaReleaseFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ObeyaReleaseFile {
+    tag: String,
+    key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ObeyaLimitsFile {
+    messages_per_10_minutes: Option<u32>,
+    tokens_per_person_per_day: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -2652,6 +2796,7 @@ struct ReleaseFile {
 struct FactoryWorkshopFile {
     tickets: Option<String>,
     wizard: Option<bool>,
+    obeya: Option<bool>,
 }
 
 /// A `[budget]` table, in a pool or in a factory. Both keys are optional so
@@ -3771,6 +3916,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             CONCIERGE,
             GATEWAY_NAME,
             WIZARD_NAME,
+            OBEYA_NAME,
         ]
         .contains(&name.as_str())
         {
@@ -3890,6 +4036,60 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             w.pool, m.pool
         ));
     }
+    let obeya = match file.obeya {
+        Some(o) => obeya(o, root, gateway.as_ref(), workshop_given, &mut problems),
+        None => {
+            for name in factories.keys() {
+                if obeya_on(factories.get(name), workshop.as_ref()) {
+                    problems.push(format!(
+                        "factories/{name}: workshop obeya is on for {name}, and industry.toml has no [obeya]"
+                    ));
+                }
+            }
+            None
+        }
+    };
+    // Obeya uses millwright's gateway key, as the wizard does.
+    if let (Some(o), Some(m)) = (&obeya, &millwright)
+        && o.pool != m.pool
+    {
+        problems.push(format!(
+            "industry.toml: obeya pool {:?} is not millwright's pool {:?}; they share millwright's gateway key",
+            o.pool, m.pool
+        ));
+    }
+    // The sign-in hands a code to one origin, and each origin is one program's.
+    if let (Some(o), Some(w)) = (&obeya, &wizard)
+        && o.url == w.url
+    {
+        problems.push(format!(
+            "industry.toml: obeya url {:?} is the wizard's; each needs its own",
+            o.url
+        ));
+    }
+    // Cookies go by host, whatever the port: on the landing site's host, a
+    // dashboard's or the wizard's, Obeya's would mix with theirs, and Obeya
+    // refuses a dashboard on its own host.
+    if let Some(o) = &obeya {
+        let landing = workshop.as_ref().and_then(|w| w.url.as_deref());
+        let host = origin_host(&o.url);
+        let taken = landing
+            .map(str::to_owned)
+            .into_iter()
+            .chain(
+                factories
+                    .keys()
+                    .filter_map(|f| landing.and_then(|l| dashboard_origin(l, f))),
+            )
+            .chain(wizard.as_ref().map(|w| w.url.clone()))
+            .find(|other| origin_host(other) == host);
+        if let Some(other) = taken {
+            problems.push(format!(
+                "industry.toml: obeya url {:?} is on the host of {other:?}; Obeya needs a host of its own",
+                o.url
+            ));
+        }
+    }
     let mcp = file.mcp.and_then(|m| mcp(m, &factories, &mut problems));
     let archive = file.archive.and_then(|a| archive(a, &mut problems));
     let disk_file = file.disk.unwrap_or_default();
@@ -3924,6 +4124,9 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         if let Some(w) = &wizard {
             uses.push(("wizard model", &w.pool, &w.model));
         }
+        if let Some(o) = &obeya {
+            uses.push(("obeya model", &o.pool, &o.model));
+        }
         if let Some(c) = &concierge {
             uses.push(("concierge model", &c.pool, &c.model));
         }
@@ -3957,6 +4160,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             workshop,
             concierge,
             wizard,
+            obeya,
             mcp,
             archive,
             warehouse,
@@ -4512,6 +4716,7 @@ fn factory(
         budget,
         tickets,
         wizard: own.as_ref().and_then(|f| f.wizard),
+        obeya: own.as_ref().and_then(|f| f.obeya),
         release,
         alerts,
         repo,
@@ -5021,6 +5226,7 @@ fn workshop(
         host_label: c.host_label,
         tickets,
         wizard: c.wizard.unwrap_or(false),
+        obeya: c.obeya.unwrap_or(false),
         terminal_chat: c.terminal_chat.unwrap_or(false),
         senders,
     })
@@ -5720,6 +5926,140 @@ fn wizard(
     })
 }
 
+/// `[obeya]`, checked as [`wizard`] checks `[wizard]`.
+fn obeya(
+    o: ObeyaFile,
+    root: &Path,
+    gateway: Option<&Gateway>,
+    workshop: bool,
+    problems: &mut Vec<String>,
+) -> Option<Obeya> {
+    let start = problems.len();
+    if !workshop {
+        problems.push(
+            "industry.toml: [obeya] needs a [workshop]: the workshop holds the sign-ins it uses"
+                .to_owned(),
+        );
+    }
+    let listen = o
+        .listen
+        .parse::<std::net::SocketAddr>()
+        .ok()
+        .filter(|a| a.port() != 0);
+    if listen.is_none() {
+        problems.push(format!(
+            "industry.toml: obeya listen {:?} is not an address and port",
+            o.listen
+        ));
+    }
+    if !is_origin(&o.url) {
+        problems.push(format!(
+            "industry.toml: obeya url {:?} is not an origin: http(s), a host, a port if any, nothing after",
+            o.url
+        ));
+    } else if has_default_port(&o.url) {
+        problems.push(format!(
+            "industry.toml: obeya url {:?} names its scheme's default port: leave the port out",
+            o.url
+        ));
+    }
+    match gateway {
+        None => problems.push(
+            "industry.toml: [obeya] needs a [gateway]: its model calls go through it".to_owned(),
+        ),
+        Some(g) => {
+            if !g.has_servers(&o.pool) {
+                problems.push(format!(
+                    "industry.toml: obeya pool {:?} is not a pool with model servers",
+                    o.pool
+                ));
+            }
+            if g.catalog.as_ref().is_some_and(|m| !m.has(&o.model)) {
+                problems.push(format!(
+                    "industry.toml: obeya model {:?} is not a model in {MODELS}",
+                    o.model
+                ));
+            }
+        }
+    }
+    let limits = obeya_limits(o.limits, problems);
+    let release = o.release.map(|r| obeya_release(r, root, problems));
+    if problems.len() != start {
+        return None;
+    }
+    Some(Obeya {
+        listen: listen?,
+        url: o.url,
+        model: o.model,
+        pool: o.pool,
+        limits,
+        attachments: o.attachments.unwrap_or(false),
+        memory: o.memory.unwrap_or_default(),
+        release,
+    })
+}
+
+/// `[obeya.release]`: a release tag, and a key file that is in the settings
+/// repository and there. Whether it holds a key is for `obeya create`, which
+/// reads it.
+fn obeya_release(r: ObeyaReleaseFile, root: &Path, problems: &mut Vec<String>) -> ObeyaRelease {
+    if !is_tag(&r.tag) {
+        problems.push(format!(
+            "industry.toml: obeya release tag {:?} is not a release tag, vX.Y.Z",
+            r.tag
+        ));
+    }
+    let inside = !r.key.is_empty()
+        && Path::new(&r.key)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+    if !inside {
+        problems.push(format!(
+            "industry.toml: obeya release key {:?} is not a path inside the settings repository",
+            r.key
+        ));
+    } else if !root.join(&r.key).is_file() {
+        problems.push(format!(
+            "industry.toml: obeya release key {:?} is not a file in the settings repository",
+            r.key
+        ));
+    }
+    ObeyaRelease {
+        tag: r.tag,
+        key: r.key,
+    }
+}
+
+fn obeya_limits(l: Option<ObeyaLimitsFile>, problems: &mut Vec<String>) -> ObeyaLimits {
+    let d = ObeyaLimits::default();
+    let Some(l) = l else { return d };
+    let limits = ObeyaLimits {
+        messages_per_10_minutes: l
+            .messages_per_10_minutes
+            .unwrap_or(d.messages_per_10_minutes),
+        tokens_per_person_per_day: l
+            .tokens_per_person_per_day
+            .unwrap_or(d.tokens_per_person_per_day),
+    };
+    for (name, zero) in [
+        (
+            "messages_per_10_minutes",
+            limits.messages_per_10_minutes == 0,
+        ),
+        (
+            "tokens_per_person_per_day",
+            limits.tokens_per_person_per_day == 0,
+        ),
+    ] {
+        if zero {
+            problems.push(format!(
+                "industry.toml: obeya limit {name} 0 lets no one in; turn Obeya off instead"
+            ));
+        }
+    }
+    limits
+}
+
 fn engineer(
     e: EngineerFile,
     gateway: Option<&Gateway>,
@@ -6087,6 +6427,9 @@ pub const INDUSTRY_NAME: &str = "industry";
 /// The ticket wizard's name, `wizard.<domain>`, and its container's. No
 /// project may take it.
 pub const WIZARD_NAME: &str = "wizard";
+/// Obeya's name, `obeya.<domain>`, and its container's. No project may take
+/// it.
+pub const OBEYA_NAME: &str = "obeya";
 
 /// What the front proxy needs: industry.toml's `[front]` and, per factory,
 /// its repository and whether its dashboard is public.

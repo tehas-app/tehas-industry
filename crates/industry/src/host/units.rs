@@ -187,3 +187,29 @@ pub fn wizard_units() -> Vec<(String, String)> {
         .map(|(name, text)| ((*name).to_owned(), fill(text)))
         .collect()
 }
+
+const OBEYA: [(&str, &str); 2] = [
+    (
+        "tehas-obeya.service",
+        include_str!("../../../../deploy/obeya/tehas-obeya.service"),
+    ),
+    (
+        "tehas-obeya.service.d/zzzz-sandbox.conf",
+        include_str!("../../../../deploy/obeya/zzzz-sandbox.conf"),
+    ),
+];
+
+/// The units inside Obeya's container, from `deploy/obeya/`, as (file name
+/// under `/etc/systemd/system`, contents).
+pub fn obeya_units() -> Vec<(String, String)> {
+    let fill = |text: &str| {
+        text.replace("@STATE@", crate::obeya::STATE)
+            .replace("@CONFIG@", crate::obeya::CONFIG)
+            .replace("@SECRETS@", crate::obeya::SECRETS)
+            .replace("@KEY_FILE@", crate::obeya::KEY_FILE)
+    };
+    OBEYA
+        .iter()
+        .map(|(name, text)| ((*name).to_owned(), fill(text)))
+        .collect()
+}

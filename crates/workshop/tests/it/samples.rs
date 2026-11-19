@@ -1,0 +1,86 @@
+//! The JSON samples of Obeya's answers in `tests/samples/obeya/`: what the
+//! routes answer now, written by the tests that call them. tehas-obeya
+//! copies them and parses each through its own client, so the two sides
+//! cannot drift apart unseen. `UPDATE_OBEYA_SAMPLES=1 cargo test` writes
+//! them again; without it a sample that differs fails its test.
+
+use std::path::PathBuf;
+
+use serde_json::Value;
+
+pub const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/samples/obeya");
+
+/// The time every sample says it was read: the answers carry the clock.
+pub const READ_AT: &str = "2026-11-18T12:00:00Z";
+
+fn updating() -> bool {
+    std::env::var("UPDATE_OBEYA_SAMPLES").is_ok_and(|v| v == "1")
+}
+
+/// `v` with what changes from run to run made fixed: the read times and
+/// ages, the frame session, and the times of the person's own chat rows.
+/// The board's basis stays: it is a digest of the board alone.
+pub fn steady(mut v: Value) -> Value {
+    fn walk(v: &mut Value) {
+        match v {
+            Value::Object(m) => {
+                for (k, x) in m.iter_mut() {
+                    match (k.as_str(), &*x) {
+                        ("generatedAt", Value::String(_)) => *x = Value::from(READ_AT),
+                        ("age", Value::Number(_)) => *x = Value::from(0),
+                        ("session", Value::String(_)) => *x = Value::from("a-frame-session"),
+                        // The person's own chat on the ticket page, timed
+                        // by the clock when the press was made.
+                        ("chat", Value::Array(rows)) => {
+                            let mut rows = rows.clone();
+                            for r in &mut rows {
+                                if r["at"].is_number() {
+                                    r["at"] = Value::from(0);
+                                }
+                            }
+                            *x = Value::Array(rows);
+                        }
+                        _ => walk(x),
+                    }
+                }
+            }
+            Value::Array(a) => a.iter_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    walk(&mut v);
+    v
+}
+
+fn path(name: &str) -> PathBuf {
+    PathBuf::from(DIR).join(name)
+}
+
+/// Text sample `name` is `text`, or is written as it when updating.
+pub fn check_text(name: &str, text: &str) {
+    let p = path(name);
+    if updating() {
+        std::fs::create_dir_all(DIR).unwrap();
+        std::fs::write(&p, text).unwrap();
+        return;
+    }
+    let kept = std::fs::read_to_string(&p).unwrap_or_else(|e| {
+        panic!(
+            "{}: {e}. Run the test with UPDATE_OBEYA_SAMPLES=1 to write it.",
+            p.display()
+        )
+    });
+    assert!(
+        kept == text,
+        "{} drifted from what the route answers. If the change is meant, run the test \
+         with UPDATE_OBEYA_SAMPLES=1 and copy the samples into tehas-obeya.\n--- kept\n{kept}\n--- now\n{text}",
+        p.display()
+    );
+}
+
+/// JSON sample `name` is `v` with [`steady`] applied.
+pub fn check(name: &str, v: Value) {
+    let mut text = serde_json::to_string_pretty(&steady(v)).unwrap();
+    text.push('\n');
+    check_text(name, &text);
+}

@@ -14,9 +14,10 @@ use std::net::Ipv4Addr;
 use common::Host;
 use industry::host::layout::Layout;
 use industry::host::names::{
-    ConciergeNames, REFUSED, Sites, WizardNames, WorkshopNames, apply, caddyfile, caddyfile_of,
+    ConciergeNames, ObeyaNames, REFUSED, Sites, WizardNames, WorkshopNames, apply, caddyfile,
+    caddyfile_of,
 };
-use industry::host::settings_phase::{PREFIX, concierge_address, wizard_address};
+use industry::host::settings_phase::{PREFIX, concierge_address, obeya_address, wizard_address};
 use industry::workshop::CONTAINER;
 
 fn root() -> testing::TestDir {
@@ -699,6 +700,7 @@ fn with_wizard() -> String {
             concierge: Some(concierge()),
             gateway: Some("192.0.2.1:8480".parse().unwrap()),
             wizard: Some(wizard_names()),
+            obeya: None,
         },
     )
 }
@@ -834,6 +836,142 @@ fn with_no_wizard_nothing_changes() {
     assert!(!c.contains("wizard"), "{c}");
 }
 
+// --- Obeya (tehas-obeya's spec 2026-11-18-obeya.md) ----------------------------
+
+fn obeya_names() -> ObeyaNames {
+    ObeyaNames {
+        address: obeya_address(bridge()),
+        port: 8493,
+    }
+}
+
+fn with_obeya() -> String {
+    caddyfile_of(
+        "tehas",
+        bridge(),
+        PREFIX,
+        &Sites {
+            chat: Some(chat()),
+            concierge: Some(concierge()),
+            gateway: Some("192.0.2.1:8480".parse().unwrap()),
+            wizard: Some(wizard_names()),
+            obeya: Some(obeya_names()),
+        },
+    )
+}
+
+const OBEYA_GUARD: &str = "import not_the_obeya";
+
+#[test]
+fn obeya_has_the_address_below_the_wizard_s() {
+    let at = |a: &str| obeya_address(a.parse().unwrap()).to_string();
+    assert_eq!(at("192.0.2.1"), "192.0.2.252");
+    assert_eq!(
+        at("192.0.2.254"),
+        "192.0.2.251",
+        "the bridge has the concierge's"
+    );
+    assert_eq!(
+        at("192.0.2.253"),
+        "192.0.2.251",
+        "the bridge has the wizard's"
+    );
+    assert_eq!(at("192.0.2.252"), "192.0.2.251", "the bridge has Obeya's");
+    for b in ["192.0.2.1", "192.0.2.252", "192.0.2.253", "192.0.2.254"] {
+        let b: Ipv4Addr = b.parse().unwrap();
+        let (o, w, c) = (obeya_address(b), wizard_address(b), concierge_address(b));
+        assert!(o != w && o != c && o != b, "{b}: {o} {w} {c}");
+    }
+    // The wizard's and the concierge's stay where they were.
+    assert_eq!(wizard_address(bridge()).to_string(), "192.0.2.253");
+    assert_eq!(concierge_address(bridge()).to_string(), "192.0.2.254");
+}
+
+#[test]
+fn obeya_has_its_name() {
+    let c = with_obeya();
+    let s = site(&c, "http://obeya.tehas {");
+    assert!(
+        s.contains("name obeya.incus") && s.contains("port 8493"),
+        "{s}"
+    );
+    assert!(!s.contains(OBEYA_GUARD), "its own site: {s}");
+    assert!(s.contains("import not_the_concierge"), "{s}");
+    assert!(s.contains(WIZARD_GUARD), "{s}");
+    let w = site(&c, "http://wizard.tehas {");
+    assert!(w.contains(OBEYA_GUARD), "{w}");
+    assert!(!w.contains(WIZARD_GUARD), "{w}");
+}
+
+#[test]
+fn obeya_reaches_the_workshop_on_obeya_paths_and_nothing_else() {
+    let c = with_obeya();
+    let s = site(&c, CHAT_SITE);
+    let door = format!(
+        "    @denied {{\n        remote_ip {}/{PREFIX}\n        not remote_ip {}\n        \
+         not {{\n            remote_ip 192.0.2.253\n            path_regexp ^/wizard/\n        }}\n        \
+         not {{\n            remote_ip 192.0.2.252\n            path_regexp ^/obeya/\n        }}\n    }}\n    \
+         respond @denied \"{REFUSED}\" 403\n",
+        bridge_net(),
+        bridge()
+    );
+    assert!(s.contains(&door), "{s}");
+    assert_eq!(s.matches("not {").count(), 2, "two exceptions: {s}");
+    assert!(!s.contains(OBEYA_GUARD) && !s.contains(WIZARD_GUARD), "{s}");
+    assert!(s.find("@denied") < s.find("reverse_proxy"), "{s}");
+}
+
+#[test]
+fn every_other_site_refuses_obeya() {
+    let c = with_obeya();
+    assert!(
+        c.contains(
+            "(not_the_obeya) {\n    @obeya remote_ip 192.0.2.252\n    respond @obeya 403\n}\n"
+        ),
+        "{c}"
+    );
+    for head in [
+        "http://*.tehas {",
+        "http://*.*.tehas {",
+        "http://concierge.tehas {",
+        "http://gateway.tehas {",
+        "http://wizard.tehas {",
+    ] {
+        let s = site(&c, head);
+        assert!(s.contains(OBEYA_GUARD), "{head}: {s}");
+        assert!(s.find(OBEYA_GUARD) < s.find("reverse_proxy"), "{head}: {s}");
+    }
+    for head in ["http://acme-web.tehas {", "http://acme-api.tehas {"] {
+        let s = site(&c, head);
+        let (mcp, host, rest) = handles(s);
+        assert!(mcp.contains(OBEYA_GUARD), "{head}: {s}");
+        assert!(rest.contains(OBEYA_GUARD), "{head}: {s}");
+        let host = host.unwrap();
+        assert!(refuses(host) && !host.contains("not {"), "{head}: {s}");
+    }
+}
+
+#[test]
+fn with_no_obeya_nothing_changes() {
+    let c = with_wizard();
+    assert!(!c.contains("obeya"), "{c}");
+}
+
+#[test]
+fn the_settings_name_obeyas_site() {
+    let o = settings::Obeya {
+        listen: "0.0.0.0:8493".parse().unwrap(),
+        url: "http://obeya.tehas".to_owned(),
+        model: "m".to_owned(),
+        pool: "main".to_owned(),
+        limits: settings::ObeyaLimits::default(),
+        attachments: false,
+        memory: settings::ObeyaMemory::Local,
+        release: None,
+    };
+    assert_eq!(ObeyaNames::new(&o, bridge()), obeya_names());
+}
+
 /// The `compress` snippet, which every site but the gateway's imports.
 fn compress(c: &str) -> &str {
     let start = c.find("(compress) {").expect("a compress snippet");
@@ -851,6 +989,7 @@ fn every_site_but_the_gateways_compresses_what_a_browser_loads() {
             address: wizard_address(bridge()),
             port: 8491,
         }),
+        obeya: Some(obeya_names()),
     };
     let c = caddyfile_of("tehas", bridge(), PREFIX, &s);
     let snippet = compress(&c);
@@ -876,6 +1015,7 @@ fn every_site_but_the_gateways_compresses_what_a_browser_loads() {
         CHAT_SITE,
         "http://concierge.tehas {",
         "http://wizard.tehas {",
+        "http://obeya.tehas {",
         "http://acme-web.tehas {",
         "http://acme-api.tehas {",
     ] {
