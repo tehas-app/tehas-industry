@@ -620,7 +620,9 @@ does a REST request. The count lives in memory and starts again when the
 program does. No token or request text is logged.
 
 Once a window ends (GitHub's reset passes), or an hour has gone by, the next
-request logs one summary line for the window just ended:
+request logs one summary line for the window just ended. A window is one
+budget as GitHub names it by its reset, so two apps installed on one owner, each
+with a budget of its own, keep a window each:
 
 ```
 tehas-industry-workshop: github budget: acme graphql as the app, window to 14:05 UTC: this process spent 1210 points in 240 calls, 31 hits; GitHub counted 4830 of 5000 with 170 left, 3620 by others; top: issues query 720 points (240 calls, 0 hits), ...
