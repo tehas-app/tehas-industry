@@ -174,24 +174,24 @@ pub fn hashed(path: &str) -> bool {
 }
 
 /// The files the ticket page loads, the only ones a host site serves: the
-/// chat site's, at the same paths.
-const TICKET_ASSETS: [&str; 10] = [
+/// chat site's, at the same paths. Its scripts are the ones `ticket.js`
+/// imports ([`crate::assets::TICKET_JS_IMPORTS`]).
+const TICKET_ASSETS: [&str; 7] = [
     crate::assets::BUSINESS_CSS,
     crate::assets::THEME_INDUSTRY_CSS,
     crate::assets::CHAT_CSS,
     crate::assets::TICKET_CSS,
     crate::assets::TICKET_JS,
-    crate::assets::KIT_JS,
-    crate::assets::SWAP_JS,
-    crate::assets::STREAM_JS,
     "/favicon.svg",
     "/tehas-logotype.svg",
 ];
 
 /// The ticket page's files as a host site serves them: [`TICKET_ASSETS`],
-/// the theme and its fonts, at the root, as on the chat site.
+/// the scripts it imports, the theme and its fonts, at the root, as on the
+/// chat site.
 pub fn ticket_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     let shown = TICKET_ASSETS.contains(&path)
+        || crate::assets::TICKET_JS_IMPORTS.contains(&path)
         || path == crate::assets::THEME_BEESKNEES26_CSS
         || path.starts_with("/fonts/");
     if !shown {

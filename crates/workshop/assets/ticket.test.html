@@ -338,6 +338,22 @@ function choose(root, files) {
   input.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
+// The chosen files are the page's own list, drawn in Solid: a fresh chat
+// from the stream takes the same list in place, with the files still on it.
+check("chosen_files_stay_when_a_fresh_chat_comes", async () => {
+  const { root, streams } = await page("attached");
+  choose(root, [new File(["hello"], "notes.md")]);
+  const list = root.querySelector(".tk-files");
+  assert(list.querySelectorAll("li").length === 1 && !list.hidden, "the chosen file is not listed");
+  const pane = root.querySelector('[data-part="chat"]');
+  // The same part again changes nothing; a part that differs is drawn.
+  streams.all[0].send("chat", PARTS.attached.chat + "\n");
+  assert(await eventually(() => root.querySelector('[data-part="chat"]') !== pane), "no fresh chat was drawn");
+  const after = root.querySelector(".tk-files");
+  assert(after === list, "the fresh chat drew another list");
+  assert(after.querySelectorAll("li").length === 1 && after.textContent.includes("notes.md"), "the chosen file is gone");
+});
+
 check("files_are_chosen_listed_taken_off_and_sent", async () => {
   let release = null;
   const gate = new Promise((r) => (release = r));

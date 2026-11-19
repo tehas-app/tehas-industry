@@ -524,7 +524,12 @@ async fn a_landing_origin_is_written_into_the_page_escaped() {
 }
 
 /// the workshop's ticket page script, which the wizard's frame holds after filing.
-const TICKET_JS: &str = include_str!("../../../workshop/assets/ticket.js");
+/// The ticket page's script, its Solid side and how it asks the server.
+const TICKET_JS: &str = concat!(
+    include_str!("../../../workshop/assets/ticket.js"),
+    include_str!("../../../workshop/assets/industry-ticket.render.js"),
+    include_str!("../../../workshop/assets/industry-ticket.wire.js"),
+);
 const TICKET_PARTS: &str = include_str!("../../../workshop/src/ticket_parts.rs");
 /// the workshop's chat site beside `LANDING`, where the ticket pages are.
 const TICKETS: &str = "http://chat.example.org";
@@ -587,7 +592,7 @@ async fn after_filing_the_frame_shows_the_ticket() {
     // The opening is the server's, in the chat it renders, hidden until
     // the wizard says it filed the ticket.
     assert!(TICKET_JS.contains("if (data.filed === true) {"));
-    assert!(TICKET_JS.contains("opening.hidden = !state.filed"));
+    assert!(TICKET_JS.contains("opening.hidden = !s.filed"));
     assert!(TICKET_PARTS.contains("Filed as #{n}. Nothing is being worked on yet."));
     for b in [
         "ASK_PLAN: &str = \"Ask for a plan\"",

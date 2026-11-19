@@ -20,8 +20,8 @@ use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::assets::{
-    KIT_JS, LANDING_JS, STREAM_JS, SWAP_JS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS, TICKET_CSS,
-    TICKET_JS,
+    INDUSTRY_TICKET_RENDER_JS, KIT_JS, LANDING_JS, SOLID_JS, STREAM_JS, SWAP_JS,
+    THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS, TICKET_CSS, TICKET_JS,
 };
 use workshop::assistant::{self, Answer, Ask, Call, Runs};
 use workshop::auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, Oauth, Person};
@@ -2376,7 +2376,7 @@ async fn the_page_names_its_home_on_each_site() {
 
     // One script for both: it takes its API from the page. Links to other
     // tickets are relative, so they need no base.
-    let js = include_str!("../../assets/ticket.js");
+    let js = include_str!("../../assets/industry-ticket.render.js");
     assert!(js.contains("root.dataset.api") && !js.contains("dataset.tickets"));
 }
 
@@ -2385,7 +2385,13 @@ async fn the_page_reads_its_ticket_from_one_stream_alone() {
     // No `GET` of the view and no EventSource: the first parts of
     // one `fetch` stream draw the page, read by the reader the wizard
     // shares.
-    let js = include_str!("../../assets/ticket.js");
+    // The page's behaviour is in its render module; how it asks is in its
+    // wire module.
+    let js = concat!(
+        include_str!("../../assets/industry-ticket.render.js"),
+        include_str!("../../assets/industry-ticket.wire.js"),
+        include_str!("../../assets/ticket.js"),
+    );
     assert!(!js.contains(".EventSource"), "a second way to follow");
     assert!(!js.contains("\"GET\""), "a GET of the view");
     assert!(!js.contains("getReader("), "a stream reader of its own");
@@ -2405,7 +2411,14 @@ async fn the_page_reads_its_ticket_from_one_stream_alone() {
             "{page}"
         );
     }
-    assert!(js.contains("= Kit;") && !js.contains("function el("));
+    assert!(js.contains("Kit.ago(") && !js.contains("function el("));
+    // Its page preloads its render module and Solid with it.
+    for preload in [INDUSTRY_TICKET_RENDER_JS, SOLID_JS] {
+        assert!(
+            page.contains(&format!("<link rel=\"modulepreload\" href=\"{preload}\">")),
+            "{preload}: {page}"
+        );
+    }
 }
 
 #[tokio::test]
