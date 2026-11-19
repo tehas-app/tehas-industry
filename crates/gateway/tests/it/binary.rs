@@ -60,14 +60,22 @@ impl Drop for Running {
 
 /// Start a gateway and connect to it. Another process can take the free port
 /// first, which ends the gateway, so that tries again on another.
+///
+/// A connection alone does not show the gateway listens: the process that
+/// took the port answers it too. The gateway starts writing `live.json` only
+/// once it holds its port, so the file is waited for before connecting.
 fn start(dir: &Path, records: &Path, server: SocketAddr) -> (Running, TcpStream) {
+    let live = records.with_file_name("live.json");
     for _ in 0..5 {
+        let _ = std::fs::remove_file(&live);
         let listen = SocketAddr::from(([127, 0, 0, 1], free_port()));
         let path = config(dir, records, listen, server);
         let mut gw = Running(gateway(&path).stderr(Stdio::null()).spawn().unwrap());
         let deadline = Instant::now() + PATIENCE;
         while Instant::now() < deadline && gw.0.try_wait().unwrap().is_none() {
-            if let Ok(socket) = TcpStream::connect(listen) {
+            if live.exists() {
+                let socket = TcpStream::connect(listen).unwrap();
+                assert!(gw.0.try_wait().unwrap().is_none(), "the gateway stopped");
                 return (gw, socket);
             }
             sleep(Duration::from_millis(10));
