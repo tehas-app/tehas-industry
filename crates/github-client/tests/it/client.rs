@@ -251,6 +251,13 @@ fn a_validation_refusal_is_for_good_and_the_rest_is_not() {
         200,
         &json!({"errors": [{"message": "Validation failed: Issue is already blocked"}]})
     ));
+    // GitHub's own answer to a link that would make a cycle, word for word,
+    // as a live factory got it: the phrase comes after GitHub's own words and
+    // the error names no type.
+    assert!(refusal(
+        200,
+        &json!({"data": {"addBlockedBy": null}, "errors": [{"message": "An error occurred while adding the blocking issue to the issue. Validation failed: this dependency would create a cycle where the target is already blocked by the source"}]})
+    ));
     assert!(refusal(422, &serde_json::Value::Null));
     for (status, body) in [
         (
