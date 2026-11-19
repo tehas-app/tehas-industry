@@ -975,6 +975,57 @@ const tests = {
     check(p.root.querySelector("#l1") === first, "more lines drew the first again");
     check(p.root.querySelector(".stream").children.length === 250, "lines: " + p.root.querySelector(".stream").children.length);
   },
+
+  // A choice in "What waits on you" is pressed once: every button waits
+  // while it goes and only the pressed one says so. The row is let go, then
+  // the choice goes as a message; when that fails the page asks the server
+  // what waits again, so the row comes back, and says why.
+  async a_choice_goes_once_and_its_row_comes_back_when_the_send_fails() {
+    const row = { issue: 4, link: "acme/acme-web/issues/4", question: "Ship it?", options: ["Yes", "No"] };
+    let p = null;
+    p = await page({
+      routes: {
+        "POST /api/acme-web/waits": [200, { ok: true }],
+        // By then the server has stopped holding the row, and its stream
+        // has taken it away.
+        "POST /api/acme-web/say": () => {
+          p.stream().send("waits", []);
+          return [500, { error: "The model is down." }];
+        },
+        "GET /api/acme-web/waits": [200, [row]],
+      },
+    });
+    at(p, null);
+    p.stream().send("waits", [row]);
+    await settle();
+    const panel = p.root.querySelector(".waits-panel");
+    check(!panel.hidden, "the deck is hidden");
+    const buttons = [...panel.querySelectorAll(".waits button")];
+    check(buttons.map((b) => b.textContent).join() === "Yes,No", "buttons: " + buttons.map((b) => b.textContent));
+
+    buttons[0].click();
+    check(buttons.every((b) => b.disabled), "a button stayed pressable while the choice went");
+    check(buttons[0].getAttribute("aria-busy") === "true", "the pressed choice does not say it is busy");
+    check(!buttons[1].hasAttribute("aria-busy"), "the other choice says it is busy");
+    buttons[1].click();
+    await settle();
+    await settle();
+
+    const calls = p.server.calls
+      .filter((c) => c.url.includes("/waits") || c.url.includes("/say"))
+      .map((c) => c.method + " " + c.url + " " + (c.body || ""));
+    const want = [
+      'POST /api/acme-web/waits {"issue":4}',
+      'POST /api/acme-web/say {"text":"For #4: Yes"}',
+      "GET /api/acme-web/waits ",
+    ];
+    check(JSON.stringify(calls) === JSON.stringify(want), "calls: " + JSON.stringify(calls));
+    check(!panel.hidden, "the deck did not come back");
+    const again = [...panel.querySelectorAll(".waits button")];
+    check(again.length === 2 && again.every((b) => !b.disabled), "the row's choices are not pressable again");
+    check(!again.some((b) => b.hasAttribute("aria-busy")), "a choice still says it is busy");
+    check(p.root.querySelector(".stream").textContent.includes("The model is down."), "the failure is not said");
+  },
 };
 
 (async () => {
