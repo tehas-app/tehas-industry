@@ -131,9 +131,9 @@ pub fn signin(href: &str) -> String {
 }
 
 /// A file the pages load, by its path: its type and its bytes. Scripts and
-/// styles are named by a hash of their bytes ([`crate::assets`]); the fonts
-/// and the favicon keep their names. The theme, its fonts and the favicon are
-/// the pinned tehas release's ([`web_kit::theme`]), and the theme names its
+/// styles are named by a hash of their bytes ([`crate::assets`]); the fonts,
+/// the favicon and the wordmark keep their names. The theme, its fonts, the
+/// favicon and the wordmark are the pinned tehas release's ([`web_kit::theme`]), and the theme names its
 /// fonts under `/fonts/`, where this server keeps them. The dashboard's
 /// stylesheet is served as only the rules the pages share with it, the bytes
 /// its name holds the hash of.
@@ -155,6 +155,9 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     if path == "/favicon.svg" {
         return Some(("image/svg+xml", web_kit::theme::FAVICON));
     }
+    if path == "/tehas-logotype.svg" {
+        return Some(("image/svg+xml", web_kit::theme::LOGOTYPE));
+    }
     web_kit::theme::font_file(path.strip_prefix("/fonts/")?)
 }
 
@@ -172,7 +175,7 @@ pub fn hashed(path: &str) -> bool {
 
 /// The files the ticket page loads, the only ones a host site serves: the
 /// chat site's, at the same paths.
-const TICKET_ASSETS: [&str; 9] = [
+const TICKET_ASSETS: [&str; 10] = [
     crate::assets::BUSINESS_CSS,
     crate::assets::THEME_INDUSTRY_CSS,
     crate::assets::CHAT_CSS,
@@ -182,6 +185,7 @@ const TICKET_ASSETS: [&str; 9] = [
     crate::assets::SWAP_JS,
     crate::assets::STREAM_JS,
     "/favicon.svg",
+    "/tehas-logotype.svg",
 ];
 
 /// The ticket page's files as a host site serves them: [`TICKET_ASSETS`],

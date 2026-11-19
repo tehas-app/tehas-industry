@@ -278,7 +278,13 @@ export const Chat = (() => {
     const top = el(
       "header",
       { class: "topbar" },
-      el("div", { class: "mark" }, el("img", { src: "/favicon.svg", alt: "", width: 26, height: 26 }), el("span", { text: (domain || host).replace(/:[0-9]+$/, "") }), el("small", { text: "industry" })),
+      el(
+        "div",
+        { class: "mark", title: (domain || host).replace(/:[0-9]+$/, "") },
+        el("img", { src: "/favicon.svg", alt: "", width: 26, height: 26 }),
+        el("img", { class: "wordmark", src: "/tehas-logotype.svg", alt: "tehas", width: 92, height: 26 }),
+        el("small", { text: "industry" }),
+      ),
       tabs,
       el(
         "div",

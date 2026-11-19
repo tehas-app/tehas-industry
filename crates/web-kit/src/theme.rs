@@ -1,5 +1,5 @@
 //! The factory's look, as the pinned tehas release ships it: the theme, its
-//! fonts and their licence, and the favicon, read from `vendor/tehas/host/fun`,
+//! fonts and their licence, the favicon and the wordmark, read from `vendor/tehas/host/fun`,
 //! which only `cargo xtask tehas pull` writes. Every page of industry wears
 //! them and no crate keeps a copy. What industry adds to the theme is its own
 //! file, `crates/workshop/assets/theme-industry.css`.
@@ -28,6 +28,10 @@ pub fn theme_at(dir: &str) -> String {
 
 /// The favicon, which is also the logo the pages draw.
 pub const FAVICON: &[u8] = include_bytes!("../../../vendor/tehas/host/fun/favicon.svg");
+
+/// The wordmark, "tehas" drawn in black and cropped to its glyphs, which the
+/// pages' top bars draw beside the logo, sized by height.
+pub const LOGOTYPE: &[u8] = include_bytes!("../../../vendor/tehas/host/fun/tehas-logotype.svg");
 
 /// The type a font is served with.
 pub const FONT_KIND: &str = "font/woff2";
@@ -250,6 +254,7 @@ mod tests {
             Some("text/plain; charset=utf-8")
         );
         assert!(FAVICON.starts_with(b"<svg"));
+        assert!(LOGOTYPE.starts_with(b"<svg"));
         assert_eq!(font_file("../MANIFEST"), None);
         assert_eq!(font_file("theme-beesknees26.css"), None);
     }

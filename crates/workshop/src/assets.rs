@@ -16,9 +16,9 @@ const CSS: &str = "text/css; charset=utf-8";
 /// `business.css` as the pages name it.
 pub const BUSINESS_CSS: &str = "/business.f1aa6cca.css";
 /// `chat.css` as the pages name it.
-pub const CHAT_CSS: &str = "/chat.7d9c1529.css";
+pub const CHAT_CSS: &str = "/chat.814076ba.css";
 /// `chat.js` as the pages name it.
-pub const CHAT_JS: &str = "/chat.49e51e4e.js";
+pub const CHAT_JS: &str = "/chat.ad073eba.js";
 /// `kit.js` as the pages name it.
 pub const KIT_JS: &str = "/kit.f86f0e8b.js";
 /// `landing.js` as the pages name it.
@@ -30,7 +30,7 @@ pub const STREAM_JS: &str = "/stream.9a99cb3b.js";
 /// `swap.js` as the pages name it.
 pub const SWAP_JS: &str = "/swap.b1820c81.js";
 /// `theme-beesknees26.css` as the pages name it.
-pub const THEME_BEESKNEES26_CSS: &str = "/theme-beesknees26.05b6513f.css";
+pub const THEME_BEESKNEES26_CSS: &str = "/theme-beesknees26.89b39a07.css";
 /// `theme-industry.css` as the pages name it.
 pub const THEME_INDUSTRY_CSS: &str = "/theme-industry.e350442f.css";
 /// `ticket.css` as the pages name it.

@@ -17,6 +17,8 @@ code { font: 0.92em var(--font-code); background: var(--surface-quiet); border: 
 .topbar { display: flex; align-items: center; gap: clamp(16px, 2.6vw, 40px); min-height: 56px; padding: 0 clamp(16px, 2.4vw, 32px); }
 .mark { font-weight: 600; font-size: max(var(--type-small), 16px); letter-spacing: -0.03em; white-space: nowrap; }
 .mark img { flex: none; }
+/* The wordmark is sized by its height; its width comes from the file. */
+.mark .wordmark { width: auto; height: 26px; }
 .mark small { padding-left: 11px; margin-left: 0; }
 .tabs { display: flex; gap: clamp(14px, 2vw, 28px); flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; align-self: stretch; }
 .tab { display: flex; align-items: center; gap: 7px; font: inherit; font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--bar-quiet); background: none; border: 0; border-bottom: 2px solid transparent; padding: 0 2px; white-space: nowrap; cursor: pointer; }
@@ -432,8 +434,10 @@ a.ach-issue:hover { text-decoration: underline; text-underline-offset: 2px; }
 .signin-page { min-height: 100dvh; display: flex; flex-direction: column; }
 .signin { flex: 1; display: grid; place-items: center; padding: 32px 16px; }
 .signin-card { width: min(100%, 420px); background: var(--surface); border: var(--frame); border-radius: calc(var(--radius) * 2.33); box-shadow: var(--shadow-card); padding: 40px 32px 32px; text-align: center; }
-.signin-card img { width: 120px; height: 120px; display: block; margin: 0 auto 20px; }
-.signin-card h1 { font-size: var(--type-big); font-weight: 600; letter-spacing: -0.03em; margin-bottom: 6px; }
+.signin-card > img { width: 120px; height: 120px; display: block; margin: 0 auto 20px; }
+.signin-card h1 { display: flex; align-items: center; justify-content: center; gap: 13px; margin-bottom: 14px; }
+.signin-card .wordmark { display: block; width: auto; height: 40px; }
+.signin-card h1 small { font-weight: 500; font-size: var(--type-small); letter-spacing: 0.13em; text-transform: uppercase; color: var(--text-quiet); border-left: var(--edge) solid var(--line); padding-left: 13px; }
 .signin-card p { color: var(--text-quiet); margin-bottom: 28px; }
 .signin-button { display: inline-flex; align-items: center; justify-content: center; gap: 10px; width: 100%; font: inherit; font-weight: 600; font-size: 15px; text-decoration: none; color: var(--text-cool); background: var(--accent); border: var(--edge) solid var(--good); border-radius: calc(var(--radius) * 2); padding: 12px 16px; }
 .signin-button:hover { background: var(--accent-soft); }
