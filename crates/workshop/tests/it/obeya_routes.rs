@@ -1858,6 +1858,43 @@ async fn a_point_agreed_in_the_chat_is_added_to_the_text_as_the_person() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_points_pressed_at_once_both_reach_the_text() {
+    // Each press reads the text and writes it back: two at once must not
+    // both start from the same text, or the second write drops the first
+    // point.
+    let r = rig().await;
+    r.gh.tracker(|t| {
+        t.issue = tracked("janit");
+        t.keep_patch = true;
+    });
+    let session = r.session().await;
+    let (a, b) = tokio::join!(
+        r.obeya(
+            &session,
+            "POST",
+            "ticket/432/text",
+            Some(json!({"append": "First."}))
+        ),
+        r.obeya(
+            &session,
+            "POST",
+            "ticket/432/text",
+            Some(json!({"append": "Second."}))
+        ),
+    );
+    assert_eq!(a.0, 200, "{}", a.1);
+    assert_eq!(b.0, 200, "{}", b.1);
+    let mut body = String::new();
+    r.gh.tracker(|t| body = t.issue["body"].as_str().unwrap_or("").to_owned());
+    assert!(body.starts_with("Shaped with the ticket wizard.\n\nWhat issue 432 asks for.\n\n## Agreed in the chat\n\n- "), "{body}");
+    assert!(
+        body.contains("- First.\n") && body.contains("- Second.\n"),
+        "{body}"
+    );
+    assert_eq!(body.matches("## Agreed in the chat").count(), 1, "{body}");
+}
+
 #[tokio::test]
 async fn a_point_is_not_added_while_the_ticket_or_its_epic_is_built() {
     let r = rig().await;

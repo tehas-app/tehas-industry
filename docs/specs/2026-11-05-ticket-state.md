@@ -653,8 +653,10 @@ without Obeya keeps everything above.
   and added as a bullet under the heading `## Agreed in the chat`: after
   the last line of that section where the heading is there, else with the
   heading at the end of the text, once. A heading inside a code block is
-  not one, and nothing of the existing text changes but white space at its
-  very end. The title stays. The workshop reads the issue afresh with the
+  not one, a code block left open at the end is closed before the point,
+  and nothing of the existing text changes but white space at its very
+  end. Points pressed at once are written one after the other, each on
+  the text the one before left. The title stays. The workshop reads the issue afresh with the
   person's token and writes it through the wizard's change code
   (`wizard_api::append`), with a change's checks: the person filed it or
   may triage it, and no cycle, planning turn or refresh runs on it. It

@@ -933,6 +933,28 @@ fn a_heading_inside_a_code_block_is_not_mistaken() {
     );
 }
 
+#[test]
+fn a_code_block_left_open_does_not_take_in_the_point() {
+    // Open to the end, the block would hold the heading and the bullet.
+    let open = "Steps:\n\n```sh\nmake\n";
+    assert_eq!(
+        obeya::append_agreed(open, POINT),
+        "Steps:\n\n```sh\nmake\n```\n\n## Agreed in the chat\n\n- Totals round to whole cents.\n"
+    );
+    // Opened in the section itself, it is closed before the bullet.
+    let inside = "## Agreed in the chat\n\n- First.\n\n~~~~\nlog\n";
+    assert_eq!(
+        obeya::append_agreed(inside, POINT),
+        "## Agreed in the chat\n\n- First.\n\n~~~~\nlog\n~~~~\n- Totals round to whole cents.\n"
+    );
+    // Open in a later section, it is left alone.
+    let later = "## Agreed in the chat\n\n- First.\n\n## Log\n\n```\nx\n";
+    assert_eq!(
+        obeya::append_agreed(later, POINT),
+        "## Agreed in the chat\n\n- First.\n- Totals round to whole cents.\n\n## Log\n\n```\nx\n"
+    );
+}
+
 /// 431 loose and open, 432 loose and being planned; epic 405 with 406
 /// being built and 407 after it; epic 500 at rest.
 fn frozen_view() -> View {

@@ -817,7 +817,8 @@ fn is_agreed(line: &str) -> bool {
 /// `body` with `point` added as a bullet under [`AGREED`]. Where the
 /// heading is there, the bullet goes after the last line of its section,
 /// which ends at the next heading; where it is not, the heading is added at
-/// the end, once. A heading inside a code block is not one. Nothing of the
+/// the end, once. A heading inside a code block is not one, and a code
+/// block left open at the end is closed before the bullet. Nothing of the
 /// existing text changes but the white space at its very end, where the
 /// bullet goes after it. Lines end as the body's do.
 pub fn append_agreed(body: &str, point: &str) -> String {
@@ -828,6 +829,8 @@ pub fn append_agreed(body: &str, point: &str) -> String {
     // last section under the heading.
     let mut at: Option<usize> = None;
     let mut ours = false;
+    // Where the code block still open, if any, began.
+    let mut opened = 0;
     let mut start = 0;
     for raw in body.split_inclusive('\n') {
         let line = raw.strip_suffix('\n').unwrap_or(raw);
@@ -835,7 +838,10 @@ pub fn append_agreed(body: &str, point: &str) -> String {
         start += raw.len();
         let f = fence_of(line);
         match (fence, f) {
-            (None, Some(open)) => fence = Some(open),
+            (None, Some(open)) => {
+                fence = Some(open);
+                opened = end;
+            }
             (Some((c, n)), Some((c2, n2)))
                 if c == c2
                     && n2 >= n
@@ -854,6 +860,18 @@ pub fn append_agreed(body: &str, point: &str) -> String {
         if ours && !line.trim().is_empty() {
             at = Some(end);
         }
+    }
+    // A code block left open runs to the end of the text, and would take
+    // in what goes after it: it is closed first, after its last line.
+    if let Some((c, n)) = fence
+        && at.is_none_or(|at| at >= opened)
+    {
+        let kept = body.trim_end();
+        let close = c.to_string().repeat(n);
+        return match at {
+            Some(_) => format!("{kept}{nl}{close}{nl}{bullet}{nl}"),
+            None => format!("{kept}{nl}{close}{nl}{nl}{AGREED}{nl}{nl}{bullet}{nl}"),
+        };
     }
     match at {
         Some(at) if !body[at..].trim().is_empty() => {

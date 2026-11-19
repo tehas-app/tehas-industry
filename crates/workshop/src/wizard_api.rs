@@ -70,6 +70,10 @@ pub struct Kept {
     /// Held from reading the filed draft to writing it, so two calls with
     /// one draft file one issue.
     filing: tokio::sync::Mutex<()>,
+    /// Held from reading a ticket's text to writing it back with a point
+    /// added, so two points pressed at once do not both start from the
+    /// same text and the second write drop the first.
+    adding: tokio::sync::Mutex<()>,
 }
 
 /// What a request is served with.
@@ -844,9 +848,14 @@ async fn save(
 /// agreed in the chat, as the person, with the checks of a change. The
 /// title stays. The caller checked the ticket is not frozen; the issue's
 /// labels are read again here, so a cycle that began since refuses too.
+/// The text is read afresh at the press and written back with no other
+/// point of this workshop's in between. The tracker takes no condition on
+/// a write, so only an edit made on the tracker itself between that read
+/// and the write could be lost.
 /// The answer is `{"ok": true, "url"}`.
 pub async fn append(env: &Env<'_>, factory: &str, n: u64, point: &str, person: &Person) -> Reply {
     let v = json!({ "factory": factory, "number": n });
+    let _adding = env.kept.adding.lock().await;
     let (repo, n, t, s) = match target(env, &v, person).await {
         Ok(x) => x,
         Err(r) => return r,
