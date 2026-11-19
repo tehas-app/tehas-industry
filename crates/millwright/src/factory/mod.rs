@@ -816,8 +816,9 @@ impl<'a> Tehas<'a> {
     }
 
     fn sweep(&self) -> Next {
-        // tehas status --json exits 1 on fail or stale and still prints the
-        // object, so the output decides, not the exit status.
+        // tehas status --json exits 3 (1 before tehas 1.0) on fail or stale
+        // and still prints the object, so the output decides, not the exit
+        // status.
         let status = capture(
             &mut self.on_host("tehas/bin/tehas status --json"),
             None,
