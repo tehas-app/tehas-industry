@@ -1597,6 +1597,19 @@ with millwright's layer, makes the container `obeya`:
   sandbox, which `obeya create` checks on the running process. Its state is
   `/var/lib/tehas-obeya`.
 
+The workshop asks Obeya for each factory's part of the host bridge (its
+menu item and ticket notes) every 30 seconds, at the container's fixed
+address and `[obeya] listen`'s port, with `Host` set to `[obeya] url`'s
+name and `INDUSTRY_OBEYA_KEY`. That request stays on the host: the key never
+goes through Caddy or over the network. So Obeya listens on its bridge
+address, which `[obeya] listen`'s `0.0.0.0` covers. To check it from the
+host:
+
+```
+curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: obeya.<suffix>' http://<obeya address>:<port>/bridge/<project>.json
+# expect 401 without the key
+```
+
 `config.json` holds `[obeya]` without `[obeya.release]`, the gateway's URL,
 the workshop as Obeya reaches it, industry's version, and each factory Obeya
 is on for with the one dashboard origin that may frame its pages. No secret

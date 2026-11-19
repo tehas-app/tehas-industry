@@ -340,6 +340,18 @@ fn obeyas_key_is_compared_whole_and_never_shown() {
 }
 
 #[test]
+fn obeya_is_asked_at_its_door_under_its_own_name() {
+    let o = workshop::auth::ObeyaAccess::new("https://obeya.example.org".into(), "k".into());
+    assert_eq!(o.door(), None, "none given, nothing is asked");
+    assert_eq!(o.authority(), "obeya.example.org");
+    let door: std::net::SocketAddr = "192.0.2.252:8493".parse().unwrap();
+    let o = workshop::auth::ObeyaAccess::new("http://obeya.tehas:8080".into(), "k".into())
+        .with_door(door);
+    assert_eq!(o.door(), Some(door));
+    assert_eq!(o.authority(), "obeya.tehas:8080");
+}
+
+#[test]
 fn a_frame_code_and_session_belong_to_one_seat() {
     let a = auth();
     let code = a

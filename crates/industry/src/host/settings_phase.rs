@@ -3,9 +3,10 @@
 //! name. What only a person can give (the deploy key added on GitHub, a
 //! token) it asks for, or, on a preseeded run, lists as what it waits for.
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
+pub use settings::bridge::{PREFIX, bridge, concierge_address, obeya_address, wizard_address};
 use settings::{Settings, envfile};
 
 use super::answers::Answers;
@@ -33,9 +34,6 @@ impl Needs {
         self.deploy_key.is_none() && self.secrets.is_empty() && !self.github
     }
 }
-
-/// The bridge's prefix. Its address is `[gateway] listen`'s.
-pub const PREFIX: u8 = 24;
 
 fn s(a: &[&str]) -> Vec<String> {
     a.iter().map(|x| (*x).to_owned()).collect()
@@ -178,56 +176,6 @@ pub fn settings_dir(l: &Layout, a: &Answers) -> PathBuf {
         Some(d) => l.settings().join(d),
         None => l.settings(),
     }
-}
-
-/// The bridge's address: `[gateway] listen`, which must be IPv4.
-pub fn bridge(s: &Settings) -> Result<(Ipv4Addr, u8), String> {
-    let g = s.gateway.as_ref().ok_or(
-        "industry.toml has no [gateway]; init puts the factories' bridge at its listen address",
-    )?;
-    match g.listen.ip() {
-        IpAddr::V4(ip) => Ok((ip, PREFIX)),
-        IpAddr::V6(_) => Err("[gateway] listen must be an IPv4 address: the bridge's".to_owned()),
-    }
-}
-
-/// The concierge's address on the bridge: the last one of the prefix, or the
-/// one before it if the bridge has that. Fixed by the settings, so `init`
-/// names it to Caddy before its container exists, and `concierge create` pins
-/// it on the container's network device.
-pub fn concierge_address(bridge: Ipv4Addr) -> Ipv4Addr {
-    fixed_addresses(bridge)[0]
-}
-
-/// The wizard's address on the bridge: the one below the concierge's, never
-/// the bridge's. Fixed as the concierge's is, and for the same reason: Caddy
-/// lets this one address reach the workshop's `/wizard/*`, and shuts every other
-/// site to it.
-pub fn wizard_address(bridge: Ipv4Addr) -> Ipv4Addr {
-    fixed_addresses(bridge)[1]
-}
-
-/// Obeya's address on the bridge: the one below the wizard's, never the
-/// bridge's. Fixed as the wizard's is: Caddy lets this one address reach the
-/// workshop's `/obeya/*`, and shuts every other site to it.
-pub fn obeya_address(bridge: Ipv4Addr) -> Ipv4Addr {
-    fixed_addresses(bridge)[2]
-}
-
-/// The top addresses of the bridge's prefix, below its broadcast, leaving out
-/// the bridge's own: the concierge's, the wizard's, then Obeya's.
-fn fixed_addresses(bridge: Ipv4Addr) -> [Ipv4Addr; 3] {
-    let host = u32::MAX >> PREFIX;
-    let top = (u32::from(bridge) | host) - 1;
-    let mut free = (top - 3..=top).rev().filter(|a| *a != u32::from(bridge));
-    let first = free.next().unwrap_or(top);
-    let second = free.next().unwrap_or(top - 1);
-    let third = free.next().unwrap_or(top - 2);
-    [
-        Ipv4Addr::from(first),
-        Ipv4Addr::from(second),
-        Ipv4Addr::from(third),
-    ]
 }
 
 fn network<R: Runner>(

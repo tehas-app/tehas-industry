@@ -1154,6 +1154,9 @@ pub struct ObeyaAccess {
     key: String,
     /// The factories Obeya is on for. None given, none served.
     on: BTreeSet<String>,
+    /// Where the workshop asks Obeya itself: its fixed address on the
+    /// bridge and `[obeya] listen`'s port. None given, nothing is asked.
+    door: Option<std::net::SocketAddr>,
 }
 
 impl ObeyaAccess {
@@ -1162,7 +1165,29 @@ impl ObeyaAccess {
             origin,
             key,
             on: BTreeSet::new(),
+            door: None,
         }
+    }
+
+    /// The same access, asking Obeya at `door` on the host's bridge.
+    pub fn with_door(mut self, door: std::net::SocketAddr) -> ObeyaAccess {
+        self.door = Some(door);
+        self
+    }
+
+    /// Where the workshop asks Obeya itself, if it was told.
+    pub fn door(&self) -> Option<std::net::SocketAddr> {
+        self.door
+    }
+
+    /// The `Host` an ask of Obeya at its door names: `[obeya] url`'s
+    /// authority, the name Obeya is served under.
+    pub fn authority(&self) -> &str {
+        let rest = self
+            .origin
+            .split_once("://")
+            .map_or(self.origin.as_str(), |(_, r)| r);
+        rest.split('/').next().unwrap_or(rest)
     }
 
     /// The same access for these factories.

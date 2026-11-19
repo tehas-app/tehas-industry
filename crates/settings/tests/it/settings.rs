@@ -4467,6 +4467,20 @@ fn obeya_loads_with_the_defaults() {
 }
 
 #[test]
+fn obeyas_door_is_its_fixed_address_on_the_bridge_at_its_port() {
+    // The bridge at 192.0.2.1: the concierge's .254, the wizard's .253,
+    // Obeya's .252, at `[obeya] listen`'s port.
+    let s = obeya_repo().load().unwrap();
+    assert_eq!(
+        settings::bridge::obeya_door(&s),
+        Ok("192.0.2.252:8493".parse().unwrap())
+    );
+    let mut s = s;
+    s.obeya = None;
+    assert!(settings::bridge::obeya_door(&s).is_err());
+}
+
+#[test]
 fn obeya_serializes_as_its_config_names_it() {
     let o = obeya_repo().load().unwrap().obeya.unwrap();
     let v = serde_json::to_value(&o).unwrap();

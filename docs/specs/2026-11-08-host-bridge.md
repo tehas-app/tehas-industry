@@ -320,13 +320,21 @@ Where Obeya runs and is on for a factory (`[obeya]`, `[workshop] obeya`),
 its menu item and ticket notes join the answer.
 
 - **A poll, never on the request path.** The workshop asks
-  `GET <[obeya] url>/bridge/<factory>.json` with `X-Industry-Obeya` at
+  `GET /bridge/<factory>.json` with `X-Industry-Obeya` at
   start and every 30 seconds, with a 2 second limit and at most 64 KiB
   read, and keeps each factory's last good fragment
   (`workshop::fragment::read`). A fragment counts when it is JSON, of
   `"fragment": 1`, names the factory asked about, and has a `time` within
   120 seconds of the workshop's clock. A 404 forgets the factory's
   fragment; any other failure keeps the last good one until it is old.
+- **Asked on the host, never over the public site.** The workshop asks
+  Obeya at its fixed address on the bridge (the third of the fixed
+  addresses, below the wizard's) and `[obeya] listen`'s port, over plain
+  HTTP, with `Host` set to `[obeya] url`'s authority, the name Obeya's
+  site is served under. The request stays on the host, so Obeya's key is
+  never sent over a network, whatever `[obeya] url`'s scheme. A workshop
+  with `[obeya]` that cannot tell that address (no `[gateway]`, or one not
+  on IPv4) does not start; one told no address asks nothing.
 - **A pure merge, fail closed** (`workshop::fragment::merge`, after
   `bridge_answer`). No fragment, or one kept more than 120 seconds ago:
   the answer as it was. Otherwise one menu item of id `obeya`, labelled

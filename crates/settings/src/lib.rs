@@ -399,6 +399,7 @@
 //! builds its own GitHub API paths from it.
 
 pub mod atomic;
+pub mod bridge;
 pub mod deploy_gate;
 pub mod envfile;
 pub mod release_parse;

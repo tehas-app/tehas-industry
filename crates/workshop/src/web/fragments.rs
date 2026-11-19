@@ -3,6 +3,10 @@
 //! Obeya is doing: this asks Obeya in the background and keeps each
 //! factory's last good fragment, which [`fragment::merge`] uses while it is
 //! fresh.
+//!
+//! Obeya is asked at its fixed address on the host's bridge, with the
+//! `Host` its site is served under, never through the public site: its key
+//! never leaves the host, whatever `[obeya] url`'s scheme.
 
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
@@ -60,7 +64,12 @@ enum Ask {
 }
 
 async fn ask_fragment(client: &Asker, o: &auth::ObeyaAccess, f: &str) -> Ask {
-    let Ok(req) = Request::get(format!("{}/bridge/{f}.json", o.origin))
+    // Told no door, nothing is asked: no key goes where it was not meant to.
+    let Some(door) = o.door() else {
+        return Ask::Failed;
+    };
+    let Ok(req) = Request::get(format!("http://{door}/bridge/{f}.json"))
+        .header(header::HOST, o.authority())
         .header("x-industry-obeya", o.key())
         .body(Full::new(Bytes::new()))
     else {

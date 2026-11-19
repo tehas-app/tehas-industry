@@ -1,8 +1,9 @@
 //! Obeya's part of a factory's host bridge (tehas-obeya's spec
 //! `2026-11-18-obeya.md`, "The bridge fragment"; this repository's
 //! `docs/specs/2026-11-08-host-bridge.md`): the fragment Obeya answers at
-//! `GET <[obeya] url>/bridge/<factory>.json`, and how the workshop merges the
-//! last good one into its own answer.
+//! `GET /bridge/<factory>.json`, asked at its fixed address on the host's
+//! bridge, and how the workshop merges the last good one into its own
+//! answer.
 //!
 //! Pure: the workshop's poll reads the fragment, and this decides what of it
 //! goes to the dashboard. Fail closed: a fragment that is old, for another
