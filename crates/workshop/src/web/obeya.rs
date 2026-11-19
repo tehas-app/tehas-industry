@@ -170,6 +170,7 @@ impl App {
             (&Method::POST, ["ticket", n, "change"]) => {
                 self.obeya_walk(f, n, "/wizard/change", &person, req).await
             }
+            (&Method::POST, ["ticket", n, "text"]) => self.obeya_text(f, n, &person, req).await,
             (&Method::GET, ["activity"]) => self.obeya_activity(f, req.uri().query()),
             (&Method::POST, ["file"]) => self.obeya_file(f, &person, req).await,
             (&Method::GET, ["events"]) => {
@@ -1070,6 +1071,75 @@ impl App {
             Ok(v) => json_answer(StatusCode::OK, &v),
             Err(r) => *r,
         }
+    }
+
+    /// `POST .../ticket/<n>/text {"append"}`: "Add to the ticket", a point
+    /// agreed in the person's chat added to the ticket's text under its
+    /// heading, as the person, so a later Refine reads it. Refused while
+    /// the ticket or its epic is being planned or built, as every move is
+    /// (A13), and before the first sync, since that cannot be told. The
+    /// answer is `{"ok": true, "url"}`.
+    async fn obeya_text(
+        &self,
+        f: &str,
+        n: &str,
+        person: &auth::Person,
+        req: Request<Incoming>,
+    ) -> Response<Out> {
+        let asked = match object(req).await {
+            Ok(v) => v,
+            Err(r) => return *r,
+        };
+        let Some(raw) = asked["append"].as_str() else {
+            return error(StatusCode::BAD_REQUEST, "The press holds nothing to add.");
+        };
+        let point = match rules::point_of(raw) {
+            Ok(p) => p,
+            Err(why) => return error(StatusCode::BAD_REQUEST, why),
+        };
+        let (t, setup, number) = match self.ticket_of(f, n) {
+            Ok(x) => x,
+            Err(r) => return *r,
+        };
+        let Some(view) = self
+            .tabs
+            .get(f)
+            .and_then(|tab| lock(&tab.synced).view.clone())
+        else {
+            return error(StatusCode::CONFLICT, UNREAD_QUEUE);
+        };
+        if let Some(why) = rules::text_frozen(&view, number) {
+            return error(StatusCode::CONFLICT, &why);
+        }
+        let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
+            return error(StatusCode::UNAUTHORIZED, "sign in first");
+        };
+        let repos = lock(&self.known).repos.clone();
+        let env = wizard_api::Env {
+            kept: &self.obeya_kept,
+            gh: auth.gh(),
+            store: &self.store,
+            repos: &repos,
+            access: o,
+            now: now(),
+        };
+        let r = wizard_api::append(&env, &setup.factory, number, &point, person).await;
+        if r.status != 200 {
+            if r.status == 401 {
+                auth.end_login(&person.login);
+            }
+            return json_answer(
+                StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                &r.body,
+            );
+        }
+        // The tracker changed: the ticket and every stream of it read it
+        // afresh.
+        let _ = self.read_issue(t, setup, number, Age::Now).await;
+        let _ = self
+            .changes
+            .send(Change::Ticket(setup.factory.clone(), number));
+        json_answer(StatusCode::OK, &r.body)
     }
 
     /// `GET .../activity?issue=<n>`: what the millwright logged it did on

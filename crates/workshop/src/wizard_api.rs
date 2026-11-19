@@ -278,6 +278,8 @@ struct Seen {
     author: String,
     title: String,
     body: String,
+    /// The issue's address, as the tracker gives it.
+    url: String,
     ticket: Ticket,
     has_pr: bool,
     cycle_started: bool,
@@ -385,6 +387,7 @@ async fn seen(env: &Env<'_>, person: &Person, repo: &str, n: u64) -> Result<Seen
         author: issue["user"]["login"].as_str().unwrap_or("").to_owned(),
         title: issue["title"].as_str().unwrap_or("").to_owned(),
         body: issue["body"].as_str().unwrap_or("").to_owned(),
+        url: issue["html_url"].as_str().unwrap_or("").to_owned(),
         ticket: now,
         has_pr,
         cycle_started,
@@ -780,6 +783,27 @@ async fn change(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
             "a cycle, a planning turn or a refresh runs on it. Change it when that stops.",
         );
     }
+    let factory = text(v, "factory").unwrap_or("");
+    match save(env, &repo, n, &t, title, body, person, factory).await {
+        Ok(saved) => ok(json!({ "number": n, "changed": saved.is_some() })),
+        Err(r) => r,
+    }
+}
+
+/// Writes `title` and `body` to issue `n` as the person, once the caller
+/// checked they may: Some with the issue's address when it changed, None
+/// when the text was the same and nothing was written.
+#[allow(clippy::too_many_arguments)]
+async fn save(
+    env: &Env<'_>,
+    repo: &str,
+    n: u64,
+    t: &Seen,
+    title: &str,
+    body: &str,
+    person: &Person,
+    factory: &str,
+) -> Result<Option<String>, Reply> {
     // An issue the wizard shaped keeps saying so.
     let body = if t.body.starts_with(SHAPED) && !body.starts_with(SHAPED) {
         format!("{SHAPED}\n\n{}", body.trim_start())
@@ -788,9 +812,9 @@ async fn change(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
     };
     // The same text writes nothing, here or on GitHub.
     if t.title == title && t.body == body {
-        return ok(json!({ "number": n, "changed": false }));
+        return Ok(None);
     }
-    match env
+    let url = match env
         .gh
         .as_person(
             Method::PATCH,
@@ -800,20 +824,51 @@ async fn change(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
         )
         .await
     {
-        Ok((200, _)) => {}
-        Ok((status, _)) => return refused(status, "change the issue"),
-        Err(e) => return fail(502, &e),
-    }
+        Ok((200, v)) => v["html_url"].as_str().unwrap_or(&t.url).to_owned(),
+        Ok((status, _)) => return Err(refused(status, "change the issue")),
+        Err(e) => return Err(fail(502, &e)),
+    };
     // No comment: on a ticket that waits on a planning question a comment
     // reads as the answer. The change is noted in the workshop's store.
-    match env
-        .store
-        .note_change(text(v, "factory").unwrap_or(""), n, &person.login, env.now)
-    {
-        Ok(()) => ok(json!({ "number": n, "changed": true })),
-        Err(e) => fail(
+    match env.store.note_change(factory, n, &person.login, env.now) {
+        Ok(()) => Ok(Some(url)),
+        Err(e) => Err(fail(
             500,
             &format!("the change is saved, but the workshop could not note it: {e}"),
-        ),
+        )),
+    }
+}
+
+/// Obeya's "Add to the ticket": `point`, which [`crate::obeya::point_of`]
+/// made one line, added to issue `n`'s text under the heading of points
+/// agreed in the chat, as the person, with the checks of a change. The
+/// title stays. The caller checked the ticket is not frozen; the issue's
+/// labels are read again here, so a cycle that began since refuses too.
+/// The answer is `{"ok": true, "url"}`.
+pub async fn append(env: &Env<'_>, factory: &str, n: u64, point: &str, person: &Person) -> Reply {
+    let v = json!({ "factory": factory, "number": n });
+    let (repo, n, t, s) = match target(env, &v, person).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    if !t.closable_by(person, &s) {
+        return fail(
+            403,
+            "Only the person who filed this ticket, or someone who may triage it, can add to its text.",
+        );
+    }
+    if !t.open {
+        return fail(409, "This ticket is closed.");
+    }
+    if !ticket::may_change(&t.ticket) {
+        return fail(409, &crate::obeya::being_built(n));
+    }
+    let body = crate::obeya::append_agreed(&t.body, point);
+    if body.len() > BODY_MAX {
+        return fail(400, "The ticket's text would be too long with this point.");
+    }
+    match save(env, &repo, n, &t, &t.title, &body, person, factory).await {
+        Ok(url) => ok(json!({ "ok": true, "url": url.unwrap_or(t.url) })),
+        Err(r) => r,
     }
 }

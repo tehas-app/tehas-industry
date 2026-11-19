@@ -811,3 +811,186 @@ fn an_issue_in_the_projects_own_milestone_is_not_placed() {
     let open = BTreeMap::from([(7, own), (8, ours), (9, closed), (10, none)]);
     assert_eq!(obeya::not_placed(&open), BTreeSet::from([7]));
 }
+
+const POINT: &str = "Totals round to whole cents.";
+
+#[test]
+fn a_point_is_one_line_and_not_empty_or_too_long() {
+    assert_eq!(
+        obeya::point_of("  Totals round\n to   whole cents. ").unwrap(),
+        POINT
+    );
+    assert_eq!(
+        obeya::point_of(" \n\t").unwrap_err(),
+        "There is nothing to add."
+    );
+    let long = "a".repeat(obeya::POINT_MAX + 1);
+    assert_eq!(
+        obeya::point_of(&long).unwrap_err(),
+        "That is too long to add. Keep it to 500 characters."
+    );
+    let most = "é".repeat(obeya::POINT_MAX);
+    assert_eq!(
+        obeya::point_of(&most).unwrap(),
+        most,
+        "characters, not bytes"
+    );
+}
+
+#[test]
+fn the_heading_is_added_once_after_the_text() {
+    let body = "Shaped with the ticket wizard.\n\nExport the list.\n\n";
+    let once = obeya::append_agreed(body, POINT);
+    assert_eq!(
+        once,
+        "Shaped with the ticket wizard.\n\nExport the list.\n\n## Agreed in the chat\n\n\
+         - Totals round to whole cents.\n"
+    );
+    let twice = obeya::append_agreed(&once, "CSV first, PDF later.");
+    assert_eq!(
+        twice,
+        format!("{once}- CSV first, PDF later.\n"),
+        "the second point is a bullet under the same heading"
+    );
+    assert_eq!(twice.matches(obeya::AGREED).count(), 1);
+}
+
+#[test]
+fn an_empty_text_gets_the_heading_and_the_bullet_alone() {
+    assert_eq!(
+        obeya::append_agreed("", POINT),
+        "## Agreed in the chat\n\n- Totals round to whole cents.\n"
+    );
+    assert_eq!(
+        obeya::append_agreed(" \n\n", POINT),
+        "## Agreed in the chat\n\n- Totals round to whole cents.\n"
+    );
+}
+
+#[test]
+fn a_bullet_goes_under_the_heading_where_it_is_and_the_rest_stays() {
+    let body = "Intro.\n\n## Agreed in the chat\n\n- First.\n\n## Notes\n\nKeep  this   as is.  \n";
+    assert_eq!(
+        obeya::append_agreed(body, POINT),
+        "Intro.\n\n## Agreed in the chat\n\n- First.\n- Totals round to whole cents.\n\n\
+         ## Notes\n\nKeep  this   as is.  \n"
+    );
+    // A heading with nothing under it yet, before another section.
+    let bare = "## Agreed in the chat\n## Notes\nN.";
+    assert_eq!(
+        obeya::append_agreed(bare, POINT),
+        "## Agreed in the chat\n- Totals round to whole cents.\n## Notes\nN."
+    );
+}
+
+#[test]
+fn trailing_white_space_at_the_end_is_handled() {
+    assert_eq!(
+        obeya::append_agreed("Text.   \n\n\n", POINT),
+        "Text.\n\n## Agreed in the chat\n\n- Totals round to whole cents.\n"
+    );
+    assert_eq!(
+        obeya::append_agreed("## Agreed in the chat\n\n- First.\n\n \n", POINT),
+        "## Agreed in the chat\n\n- First.\n- Totals round to whole cents.\n"
+    );
+    // Lines end as the body's do.
+    assert_eq!(
+        obeya::append_agreed(
+            "Text.\r\n\r\n## Agreed in the chat\r\n\r\n- First.\r\n",
+            POINT
+        ),
+        "Text.\r\n\r\n## Agreed in the chat\r\n\r\n- First.\r\n- Totals round to whole cents.\r\n"
+    );
+}
+
+#[test]
+fn a_heading_inside_a_code_block_is_not_mistaken() {
+    let body = "Steps:\n\n```md\n## Agreed in the chat\n- Not this.\n```\n\nThe end.";
+    assert_eq!(
+        obeya::append_agreed(body, POINT),
+        format!("{body}\n\n## Agreed in the chat\n\n- Totals round to whole cents.\n")
+    );
+    // A longer fence is not closed by a shorter one.
+    let tilde = "~~~~\n~~~\n## Agreed in the chat\n~~~~\n";
+    assert!(
+        obeya::append_agreed(tilde, POINT)
+            .starts_with(&format!("{}\n\n## Agreed", tilde.trim_end()))
+    );
+    // Indented four spaces, it is code too.
+    let indented = "Text.\n\n    ## Agreed in the chat\n";
+    assert_eq!(
+        obeya::append_agreed(indented, POINT)
+            .matches("## Agreed in the chat")
+            .count(),
+        2
+    );
+    // A code block inside the section belongs to it.
+    let inside = "## Agreed in the chat\n\n- First.\n\n```\n# not a heading\n```\n\n## Next\n";
+    assert_eq!(
+        obeya::append_agreed(inside, POINT),
+        "## Agreed in the chat\n\n- First.\n\n```\n# not a heading\n```\n\
+         - Totals round to whole cents.\n\n## Next\n"
+    );
+}
+
+/// 431 loose and open, 432 loose and being planned; epic 405 with 406
+/// being built and 407 after it; epic 500 at rest.
+fn frozen_view() -> View {
+    let part = |issue, state| Item {
+        issue,
+        title: String::new(),
+        state,
+    };
+    View {
+        epics: BTreeMap::from([
+            (
+                405,
+                Epic {
+                    epic: 405,
+                    title: String::new(),
+                    parts: vec![part(406, State::Running), part(407, State::CanStart)],
+                },
+            ),
+            (
+                500,
+                Epic {
+                    epic: 500,
+                    title: String::new(),
+                    parts: vec![part(501, State::CanStart)],
+                },
+            ),
+        ]),
+        loose: BTreeMap::from([
+            (431, part(431, State::CanStart)),
+            (432, part(432, State::Planning)),
+        ]),
+        ..View::default()
+    }
+}
+
+#[test]
+fn a_ticket_or_an_epic_being_planned_or_built_keeps_its_text() {
+    let view = frozen_view();
+    assert_eq!(obeya::text_frozen(&view, 431), None);
+    assert_eq!(obeya::text_frozen(&view, 500), None);
+    assert_eq!(obeya::text_frozen(&view, 501), None);
+    assert_eq!(
+        obeya::text_frozen(&view, 432).unwrap(),
+        "#432 is being planned or built. Its text can change once that ends."
+    );
+    assert_eq!(
+        obeya::text_frozen(&view, 406).unwrap(),
+        "#406 is being planned or built. Its text can change once that ends."
+    );
+    for n in [405, 407] {
+        assert_eq!(
+            obeya::text_frozen(&view, n).unwrap(),
+            "#406, a part of epic #405, is being planned or built. \
+             The epic's tickets keep their text until that ends.",
+            "{n}"
+        );
+    }
+    let mut refreshing = frozen_view();
+    refreshing.refreshing.insert(431, 600);
+    assert!(obeya::text_frozen(&refreshing, 431).is_some());
+}

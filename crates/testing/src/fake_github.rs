@@ -797,7 +797,14 @@ fn filing(
     }
     let r = match *method {
         Method::GET if rest == one => reply(200, t.issue.clone()),
-        Method::PATCH if rest == one => reply(200, json!({"number": t.issue["number"]})),
+        // GitHub answers with the issue, its address among the rest.
+        Method::PATCH if rest == one => reply(
+            200,
+            json!({"number": t.issue["number"], "html_url": format!(
+                "https://github.example/acme/acme-web/issues/{}",
+                t.issue["number"]
+            )}),
+        ),
         Method::PATCH => reply(404, json!({"message": "Not Found"})),
         Method::GET if rest.starts_with("/issues?") => reply(200, Value::Array(t.created.clone())),
         Method::GET => {
