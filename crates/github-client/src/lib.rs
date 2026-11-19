@@ -74,8 +74,10 @@ impl WriteFailure {
 
 /// Whether GitHub's answer `body`, with HTTP `status`, refuses a request for
 /// good: a 422, or a GraphQL answer whose every error is a validation
-/// refusal (of type `UNPROCESSABLE`, or a message that starts "Validation
-/// failed"), as GitHub answers a "blocked by" link that would make a cycle.
+/// refusal (of type `UNPROCESSABLE`, or a message that holds "Validation
+/// failed:"), as GitHub answers a "blocked by" link that would make a cycle.
+/// GitHub puts the phrase after its own words, as in "An error occurred while
+/// adding the blocking issue to the issue. Validation failed: ...".
 /// A rate limit, a 5xx, a timeout or an error of any other kind is not:
 /// those are tried again. Pure.
 pub fn refusal(status: u16, body: &Value) -> bool {
@@ -92,7 +94,7 @@ pub fn refusal(status: u16, body: &Value) -> bool {
         e["type"].as_str() == Some("UNPROCESSABLE")
             || e["message"]
                 .as_str()
-                .is_some_and(|m| m.trim_start().starts_with("Validation failed"))
+                .is_some_and(|m| m.contains("Validation failed:"))
     })
 }
 
