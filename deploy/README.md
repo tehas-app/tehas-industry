@@ -950,8 +950,9 @@ container, `workshop`, beside the factories. Off until `industry.toml` has
    industry-workshop`, after the `factory create` that puts it on the factory.
    The workshop reads every factory's settings this way, only when it
    starts, so `MW_MCP_URL` in `millwright.env` takes the same restart once the
-   clone has pulled it. `industry workshop create` does not restart the workshop
-   for a settings merge. The tag on the landing page needs no restart: it comes
+   clone has pulled it. Or run `sudo industry workshop create` after the host's
+   checkout has pulled the merge: it pulls the container's clone and restarts
+   the workshop when the settings it starts with changed. The tag on the landing page needs no restart: it comes
    from `industry status --json`.
 3. After the merge, `sudo industry init` runs the wizard if the app's key is
    not stored, and generates each factory's MCP key (`INDUSTRY_MCP_KEY_ACME_WEB`)
@@ -1056,7 +1057,10 @@ container gets a new industry release or a changed secret:
   A gate key an earlier build put in `/var/lib/industry/.ssh/authorized_keys`
   is taken out;
 - `industry-workshop-relay.service` and `industry-workshop.service` in the
-  container, restarted when any of the above changed. A run that changed
+  container, restarted when any of the above changed, or any setting the
+  workshop reads when it starts: `industry.toml`, and each factory's
+  `factory.toml`, `instance.env` and `millwright.env`. The container's clone
+  is pulled first, so the workshop starts with them. A run that changed
   nothing restarts nothing.
 
 On an install that ran an older release, an agent may have printed the

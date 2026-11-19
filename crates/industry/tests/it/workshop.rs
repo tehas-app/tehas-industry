@@ -1956,6 +1956,70 @@ fn a_repository_skill_changes_what_the_container_has_applied() {
     assert_ne!(with, digest(&w));
 }
 
+/// The workshop reads its settings from the clone once, when it starts: a
+/// change to any of them is a change to what it has applied, and restarts it.
+#[test]
+fn a_change_to_the_settings_the_workshop_starts_with_restarts_it() {
+    let w = full_world();
+    let applied = |w: &World| {
+        let f = Fake::default();
+        fresh(&f);
+        fix_repo_answers(&f, w);
+        run(&f, w).unwrap();
+        f.input_of("/var/lib/industry-workshop/applied")
+            .expect("the digest is written")
+    };
+    let factory = w.repo.join("factories/acme-web");
+    let append = |path: &std::path::Path, line: &str| {
+        let mut text = std::fs::read_to_string(path).unwrap();
+        text.push_str(line);
+        std::fs::write(path, text).unwrap();
+    };
+    let mut seen = vec![applied(&w)];
+    let mut changed = |what: &str, w: &World| {
+        let now = applied(w);
+        assert!(!seen.contains(&now), "{what} left the digest as it was");
+        seen.push(now);
+    };
+    append(
+        &factory.join("factory.toml"),
+        "\n[workshop]\ntickets = \"managed\"\n",
+    );
+    changed("factory.toml's [workshop] tickets", &w);
+    append(&factory.join("instance.env"), "# a comment\n");
+    changed("instance.env", &w);
+    append(&factory.join("millwright.env"), "# another comment\n");
+    changed("millwright.env", &w);
+    append(&w.repo.join("industry.toml"), "# a comment\n");
+    changed("industry.toml", &w);
+    // And the same settings again are applied already: no restart.
+    let again = applied(&w);
+    assert_eq!(&again, seen.last().unwrap());
+}
+
+#[test]
+fn a_factory_file_that_cannot_be_read_stops_the_verb() {
+    let w = full_world();
+    let dir = w.repo.join("factories/acme-web");
+    let got = workshop::start_settings(&w.repo, [("acme-web", dir.as_path())]).unwrap();
+    let names: Vec<&str> = got.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "industry.toml",
+            "factories/acme-web/factory.toml",
+            "factories/acme-web/instance.env",
+            "factories/acme-web/millwright.env",
+        ]
+    );
+    std::fs::remove_file(dir.join("millwright.env")).unwrap();
+    let got = workshop::start_settings(&w.repo, [("acme-web", dir.as_path())]).unwrap();
+    assert_eq!(got[3].0, "factories/acme-web/millwright.env (none)");
+    std::fs::remove_file(dir.join("instance.env")).unwrap();
+    let err = workshop::start_settings(&w.repo, [("acme-web", dir.as_path())]).unwrap_err();
+    assert!(err.contains("instance.env"), "{err}");
+}
+
 /// What the first run wrote on the host, as the host would have it: the
 /// fake runs nothing, so a second run would find nothing.
 fn written_on_the_host(first: &Fake, w: &World) {
