@@ -342,8 +342,9 @@ when its body is a cycle's issue (`writing-issues.md`: Deliverables with
 paths, Acceptance criteria). One that is not is planned as `planning.md`
 says: its body made the brief, then `tehas:plan`, and **Update this issue**
 ticked when the draft is right, so the plan becomes the part's text and no
-second issue is filed. Then the blocked marker naming the earlier open
-parts, and `tehas:ready`.
+second issue is filed. Then `tehas:ready`, with a blocked marker only when
+the part needs an earlier part's merged code: it names those parts and says
+why (`references/epics.md`, step 2).
 
 Under `MW_GRANT=millwright` the epic's ready reaches no part yet (tehas#1461
 proposes it). Until then the feed may ready a part an allowed account wrote
@@ -406,8 +407,10 @@ apply (`tehas:plan` or `tehas:ready`).
   each with `issueOrPullRequest`, and a merged one counts as closed. Block
   parked issues on the fix's pull request itself, and they start the poll
   after it merges (#727, #740).
-- The workshop's ranking puts an epic's chain in order, and the next part
-  joins the start order once its blockers close.
+- The workshop's ranking puts an epic's chain in order, and a part joins
+  the start order once what its marker names closes. The order alone holds
+  no part back. The workshop retracts a "blocked by" link it wrote that no
+  marker names any more, so dropping a part from a marker frees it.
 - A cycle's pull request opens as a draft and is marked ready only when its
   review ends cleanly. When the review's fix step fails (`lens-fix-*`,
   `step-failed:lens-fix`), it stays a draft, though CI and the adversarial

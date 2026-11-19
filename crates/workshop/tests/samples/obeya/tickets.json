@@ -71,14 +71,12 @@
         "author": "janit",
         "createdAt": 1793781600,
         "state": {
-          "kind": "waits",
-          "says": "Waits on #406",
-          "tone": "wait"
+          "kind": "queued",
+          "says": "Assigned to be worked on",
+          "tone": "go"
         },
         "hold": null,
-        "waits": [
-          406
-        ],
+        "waits": [],
         "epic": {
           "epic": 405,
           "part": 2

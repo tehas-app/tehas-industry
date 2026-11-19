@@ -51,8 +51,10 @@ A run that stops because the issue is two runs' work is split, and every
 note, split or new issue is written as `../millwright-shape/SKILL.md` says.
 
 For an epic, `factory chain <epic>` shows its head: the parts that run or
-can start. A serial chain loses a step each time an older issue takes the
-slot, so give the head the adapter's priority mark once its blockers close.
+can start. Parts with no real dependency between them run side by side; a
+chain of parts that do depend on each other loses a step each time an older
+issue takes the slot, so give its head the adapter's priority mark once its
+blockers close.
 When the owner asks how an epic is doing, answer from `chain`: what is done,
 what runs, what the next part waits for.
 

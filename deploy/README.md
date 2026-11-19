@@ -1498,6 +1498,27 @@ place of `{version}`, or the press is refused and nothing is opened. The industr
 app needs the write permissions in its table on the repository: the bump's branch
 is made as the person, through the app, and the tag as the app.
 
+### "Blocked by" links
+
+On a managed factory the workshop writes a "blocked by" link, as the app, for
+each open issue a ticket's blocked marker names (spec
+`docs/specs/2026-11-05-ticket-state.md`, "Relationships"). An epic's order
+is no link: its parts run side by side unless their paths overlap, and a part
+that needs an earlier part's code carries a marker naming it.
+
+A link the app wrote that no marker names any more is retracted. A person's
+link, and one whose author the workshop cannot see, is never touched. A link
+that would close a cycle is not written; the workshop log names the cycle
+once, and a person cuts one of its links.
+
+To hold the retraction off for one factory, such as until a person has
+looked at its links, set in its `factory.toml`:
+
+```toml
+[workshop]
+retract_links = false
+```
+
 ### Local work through the gateway
 
 A person on the tailnet can call industry's models from their own machine, and

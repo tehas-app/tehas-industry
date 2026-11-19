@@ -16,9 +16,14 @@ not read, and the epic waits for a pass where it reads):
    done, running, in review or already queued needs nothing.
 2. A part that is a run's issue as it is (`millwright-shape`: what to build,
    where, how to tell it is done) is queued as "Feed the line" says, with
-   every check of a ready. Queue it behind the parts before it in the chain
-   that are not done, with a block naming them, so the chain runs in order.
-   Parts the chain does not order are queued with the overlap check alone.
+   every check of a ready. The chain's order only ranks: parts run side by
+   side unless their paths overlap, and the overlap check keeps those apart.
+   Block a part only on a real code dependency: an earlier part, or another
+   issue, whose merged code it needs to build or test. Name only those in
+   the block, and say in the marker's comment what it needs from each ("needs
+   the parser #412 adds"). Never block a part only because it comes later in
+   the chain: a block holds it until that part closes, and a chain of blocks
+   stops every part behind one that waits on a person.
 3. A part that is not planned is planned first, through the adapter's
    planner, so that the plan becomes that part's own text. One planning
    session runs at a time: plan the earliest unplanned part, and the next

@@ -1066,7 +1066,8 @@ impl Gh {
             .await?;
         let issues = self.with_pull_labels(repo, &token, issues).await?;
         // What the other readers take from this read: the milestones' epics,
-        // and what the fields pass checks its own last read against.
+        // what the fields pass checks its own last read against, and what
+        // each issue's markers name, which the fields read does not ask for.
         let epics = issues.iter().filter(|i| is_epic(i)).cloned().collect();
         self.client.keep(
             repo,
@@ -1083,6 +1084,14 @@ impl Gh {
             generation,
             at,
             crate::fields::digest(&issues),
+        );
+        self.client.keep(
+            repo,
+            ISSUES_NAME,
+            crate::fields::NAMED_PART,
+            generation,
+            at,
+            crate::fields::named(&issues),
         );
         Ok(issues)
     }

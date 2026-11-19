@@ -223,6 +223,7 @@ fn setup_with(script: fake_mcp::Script, closed: Option<Vec<Value>>) -> Setup {
         login: APP_LOGIN.into(),
         mcp: Arc::new(mcp::Client::new(&fake.url, fake_mcp::KEY.into()).unwrap()),
         ordering: ordering(START_ORDER.to_vec()).0,
+        retract_links: true,
         // One factory of one: the achievements spread is not what these tests
         // read, and the pass itself is called directly.
         index: 0,
@@ -924,6 +925,7 @@ fn setup_queue_of(
         login: APP_LOGIN.into(),
         mcp: Arc::new(mcp::Client::new(&fake.url, fake_mcp::KEY.into()).unwrap()),
         ordering,
+        retract_links: true,
         index: 0,
         of: 1,
     });
