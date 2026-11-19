@@ -370,13 +370,14 @@ through tehas-e2e as AGENTS.md says.
   a folder.
 - Test names and fixtures.
 
-## With Obeya on, left open
+## With Obeya on
 
 This applies where Obeya runs and is on for a factory, as tehas-obeya's
 spec `docs/specs/2026-11-18-obeya.md` describes it. Its part of the bridge
 is in section 7, "Obeya's part".
 
-- The workshop's poll of Obeya's fragment sends industry's key for Obeya
-  (`X-Industry-Obeya`) to `[obeya] url`. When that address is `http://`,
-  the key goes in clear between the two services. The menu item and the
-  note links work the same either way.
+- The workshop's poll of Obeya's fragment, which carries industry's key
+  for Obeya (`X-Industry-Obeya`), goes to Obeya's fixed address on the
+  host's bridge with `Host` set to `[obeya] url`'s authority, never through
+  the public site. The key stays on the host whatever `[obeya] url`'s
+  scheme. The menu item and the note links still name `[obeya] url`.
