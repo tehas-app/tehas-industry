@@ -327,13 +327,18 @@ const tests = {
     check(log.scrollHeight - log.scrollTop - log.clientHeight < 40, "the log is not at its end");
   },
 
-  async the_mark_shows_the_logo() {
+  async the_mark_shows_the_logo_the_wordmark_and_the_tag() {
     const p = await page();
     const logo = p.root.querySelector(".mark img");
     check(logo, "no logo in the mark");
     check(logo.getAttribute("src") === "/favicon.svg", "the logo's address: " + logo.getAttribute("src"));
     check(logo.getAttribute("alt") === "", "the logo is decoration");
-    check(logo.nextElementSibling.tagName === "SPAN", "the logo comes before the text");
+    const word = logo.nextElementSibling;
+    check(word && word.classList.contains("wordmark"), "the wordmark does not follow the logo");
+    check(word.getAttribute("src") === "/tehas-logotype.svg", "the wordmark's address: " + word.getAttribute("src"));
+    check(word.getAttribute("alt") === "tehas", "the wordmark reads " + word.getAttribute("alt"));
+    const tag = word.nextElementSibling;
+    check(tag && tag.tagName === "SMALL" && tag.textContent === "industry", "the tag after the wordmark: " + (tag && tag.outerHTML));
   },
 
   // The server renders the Markdown (src/markdown.rs, tested in

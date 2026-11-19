@@ -663,10 +663,10 @@ async fn without_a_sign_in_pages_are_the_signin_page_and_data_is_401() {
         assert_eq!(status, 401, "{host}{path}");
     }
     // The assets the sign-in page needs are served to anyone.
-    let (status, _, _) = s
-        .request("GET", "industry.tehas", "/favicon.svg", None, None)
-        .await;
-    assert_eq!(status, 200);
+    for path in ["/favicon.svg", "/tehas-logotype.svg"] {
+        let (status, _, _) = s.request("GET", "industry.tehas", path, None, None).await;
+        assert_eq!(status, 200, "{path}");
+    }
     // Signed in, the same page is the page.
     let (status, body) = s.ask("GET", "/api/factories", None).await;
     assert_eq!(status, 200, "{body}");

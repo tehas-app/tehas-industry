@@ -110,7 +110,7 @@ fn the_reader_knows_every_field_the_schema_names() {
         let s: Value = serde_json::from_str(&text).unwrap();
         let p = &s["properties"];
         let top = names(&s);
-        for k in ["api", "generatedAt", "dockerRoot", "filesystems", "full"] {
+        for k in ["api", "time", "dockerRoot", "filesystems", "full"] {
             assert!(top.contains(k), "{file}: {k}");
         }
         assert_eq!(
@@ -130,8 +130,14 @@ fn the_reader_knows_every_field_the_schema_names() {
             set(&["path", "bytes", "cut"]),
             "{file}"
         );
+        // From tehas 1.0, `tehas disk` leaves `cut` out of a place whose walk
+        // finished instead of naming it `whole`, which the reader stands in.
+        let mut cuts = full["places"]["items"]["properties"]["cut"]["enum"].clone();
+        if cuts[0] != "whole" {
+            cuts.as_array_mut().unwrap().insert(0, "whole".into());
+        }
         assert_eq!(
-            full["places"]["items"]["properties"]["cut"]["enum"],
+            cuts,
             serde_json::json!(["whole", "entries", "depth", "time", "unreadable"]),
             "{file}"
         );

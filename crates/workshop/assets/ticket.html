@@ -15,7 +15,7 @@
 {% endfor %}</head>
 <body>
 {% if frame.is_none() %}<header class="topbar">
-  <a class="mark" href="/"><img src="/favicon.svg" alt="" width="26" height="26"> tehas industry <small>{{factory}}</small></a>
+  <a class="mark" href="/"><img src="/favicon.svg" alt="" width="26" height="26"><img class="wordmark" src="/tehas-logotype.svg" alt="tehas" width="92" height="26"><small>{{factory}}</small></a>
   <nav class="links tk-links">{% if let Some(login) = login %}<span class="who">{{ login }}</span>{% endif %}<form class="signout" method="post" action="/auth/signout"><button type="submit">Sign out</button></form></nav>
 </header>
 {% endif %}<main id="ticket" class="tk" data-factory="{{factory}}" data-issue="{{issue}}" data-login="{{ login.unwrap_or_default() }}" data-api="{{api}}" aria-busy="true"{% if let Some(parent) = frame %} data-frame="1" data-parent="{{ parent }}"{% endif %}>
