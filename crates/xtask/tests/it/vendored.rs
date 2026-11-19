@@ -222,6 +222,26 @@ fn a_kit_holds_to_its_own_manifest() {
 }
 
 #[test]
+fn the_vendored_kit_holds_to_its_own_manifest() {
+    let all = read_folder(&root().join(VENDOR)).unwrap();
+    let inside: BTreeMap<String, Vec<u8>> = all
+        .iter()
+        .filter_map(|(p, d)| Some((p.strip_prefix(KIT)?.to_owned(), d.clone())))
+        .collect();
+    assert_eq!(check_kit(&inside).unwrap(), 1);
+    for want in [
+        "island.js",
+        "feed.js",
+        "state.js",
+        "parts.js",
+        "kit.css",
+        "vendor/solid.js",
+    ] {
+        assert!(inside.contains_key(want), "{want}");
+    }
+}
+
+#[test]
 fn a_kit_from_a_commit_replaces_only_the_kit_and_says_where_it_is_from() {
     let (m, files) = sample();
     let mut old = files.clone();
