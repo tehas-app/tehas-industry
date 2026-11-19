@@ -618,6 +618,7 @@ dependencies = [
  "factory-api",
  "github-client",
  "industry",
+ "queue",
  "regex",
  "ring",
  "serde_json",
