@@ -12,6 +12,11 @@
 //! - In a file that imports Solid, every template is an `html` template,
 //!   none is joined with `+` or called as `html(…)`, and none sets `style=`.
 //! - No script names Solid 1.x's API.
+//! - An island's render module reads nothing from the server itself: no
+//!   `fetch`, no `EventSource`, and none of a wire module's reads
+//!   (`read…`, `open…`). The kit's `feed.js` sends no header, and industry's
+//!   reads name the viewer, so the page's controller reads and writes the
+//!   store, and the island asks it with an event. Its posts are actions.
 //!
 //! The islands' models are pure, and their tests run in Node here.
 
@@ -478,6 +483,41 @@ fn an_element_or_a_model_never_reaches_solid() {
         }
     }
     assert!(elements >= 3, "{elements} island elements");
+}
+
+#[test]
+fn an_islands_render_module_reads_nothing_from_the_server() {
+    let all = scripts();
+    let mut islands = 0;
+    for path in all.keys() {
+        let Some(render) = path.strip_suffix(".js").map(|s| format!("{s}.render.js")) else {
+            continue;
+        };
+        if path.ends_with(".render.js") || path.ends_with(".model.js") {
+            continue;
+        }
+        let Some(text) = all.get(&render) else {
+            continue;
+        };
+        islands += 1;
+        let code = code_only(text);
+        for read in ["fetch(", "EventSource"] {
+            assert!(!code.contains(read), "{render} reads with {read}");
+        }
+        for i in imports(text)
+            .iter()
+            .filter(|i| i.from.ends_with(".wire.js"))
+        {
+            for (name, _) in names(&i.names) {
+                assert!(
+                    !name.starts_with("read") && !name.starts_with("open"),
+                    "{render} imports the read {name} from {}",
+                    i.from
+                );
+            }
+        }
+    }
+    assert!(islands >= 3, "{islands} islands");
 }
 
 #[test]

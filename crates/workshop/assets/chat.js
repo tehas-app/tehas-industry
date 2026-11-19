@@ -17,7 +17,7 @@ import "./industry-chat-talk.js";
 import { resetPage } from "../../../vendor/tehas/host/fun/kit/state.js";
 import { provide, shows, useChat } from "./industry-chat.state.js";
 import * as Talk from "./industry-chat-talk.model.js";
-import { openEvents, readFactories, viewerId } from "./industry-chat.wire.js";
+import { openEvents, readFactories, readWaits, viewerId } from "./industry-chat.wire.js";
 
 export const Chat = (() => {
   const { el } = Kit;
@@ -133,6 +133,14 @@ export const Chat = (() => {
 
     // A tab pressed in the bar.
     root.addEventListener("industry-chat-bar:open", (e) => open(/** @type {CustomEvent} */ (e).detail.name));
+
+    // A choice whose message failed: the talk island asks what waits again,
+    // and the page reads it, so the island reads nothing from the server.
+    root.addEventListener("industry-chat-talk:stale", async () => {
+      const keep = state.current;
+      const rows = await readWaits(env, me, keep);
+      if (rows && keep === state.current) actions.waits(rows);
+    });
 
     async function refreshDots() {
       try {

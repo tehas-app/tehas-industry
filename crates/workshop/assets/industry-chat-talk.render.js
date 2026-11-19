@@ -19,9 +19,9 @@ import { Swap } from "./swap.js";
 import { useChat, useEnv } from "./industry-chat.state.js";
 import { WARNING, answerText, presenceView, reasonOf } from "./industry-chat-talk.model.js";
 import { waitUrl } from "./industry-chat-queue.model.js";
-import { post, readWaits } from "./industry-chat.wire.js";
+import { post } from "./industry-chat.wire.js";
 
-export const mount = view(() => {
+export const mount = view((_props, ctx) => {
   const { state, actions } = useChat();
   const { env, me } = useEnv();
   const who = createMemo(() => presenceView(state.presence, state.current));
@@ -134,9 +134,10 @@ export const mount = view(() => {
   // rule: refused while someone else has control, and the row stays. The
   // server stops holding the row and its stream takes it from every window,
   // this one included; nothing is removed here. Then the choice goes as the
-  // person's message, which is what settles the ask. A send that fails asks
-  // the server what it holds again, so the row a press took comes back
-  // rather than vanishing on a message that was never sent.
+  // person's message, which is what settles the ask. A send that fails has
+  // the page ask the server what it holds again (chat.js reads it), so the
+  // row a press took comes back rather than vanishing on a message that was
+  // never sent.
   const choose = action(async function* (row, choice) {
     setPressing({ issue: row.issue, choice });
     const { status, answer } = yield send("waits", { issue: row.issue });
@@ -148,10 +149,7 @@ export const mount = view(() => {
       actions.note(reasonOf(answer, "The choice was not sent."));
       return;
     }
-    if (!(yield* saying(answerText(row.issue, choice)))) {
-      const rows = yield readWaits(env, me, state.current);
-      if (rows) actions.waits(rows);
-    }
+    if (!(yield* saying(answerText(row.issue, choice)))) ctx.emit("stale");
   });
 
   // An action's busy sign shows before the next event is handled, so a

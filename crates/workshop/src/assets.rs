@@ -18,7 +18,7 @@ pub const BUSINESS_CSS: &str = "/business.f1aa6cca.css";
 /// `chat.css` as the pages name it.
 pub const CHAT_CSS: &str = "/chat.4bdb0987.css";
 /// `chat.js` as the pages name it.
-pub const CHAT_JS: &str = "/chat.f93e24d3.js";
+pub const CHAT_JS: &str = "/chat.f08570ae.js";
 /// `feed.js` as the pages name it.
 pub const FEED_JS: &str = "/feed.a0bb1c72.js";
 /// `industry-chat-bar.js` as the pages name it.
@@ -38,7 +38,7 @@ pub const INDUSTRY_CHAT_TALK_JS: &str = "/industry-chat-talk.d8b254de.js";
 /// `industry-chat-talk.model.js` as the pages name it.
 pub const INDUSTRY_CHAT_TALK_MODEL_JS: &str = "/industry-chat-talk.model.08980b72.js";
 /// `industry-chat-talk.render.js` as the pages name it.
-pub const INDUSTRY_CHAT_TALK_RENDER_JS: &str = "/industry-chat-talk.render.84263f22.js";
+pub const INDUSTRY_CHAT_TALK_RENDER_JS: &str = "/industry-chat-talk.render.63112e5e.js";
 /// `industry-chat.state.js` as the pages name it.
 pub const INDUSTRY_CHAT_STATE_JS: &str = "/industry-chat.state.dc99546a.js";
 /// `industry-chat.wire.js` as the pages name it.
