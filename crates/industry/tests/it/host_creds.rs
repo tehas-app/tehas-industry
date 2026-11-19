@@ -23,6 +23,13 @@ struct Fake {
     restarts: RefCell<std::collections::VecDeque<(i32, &'static str)>>,
     /// The exit code of `systemctl reset-failed`.
     reset_fails: bool,
+    /// How `test -e` answers: None runs no probe at all (the runner fails),
+    /// otherwise its exit code. 0 when not set.
+    probe: Option<Option<i32>>,
+    /// The exit code of `cp`.
+    cp: i32,
+    /// The exit code of `systemd-creds encrypt`.
+    encrypt: i32,
 }
 
 impl Runner for Fake {
@@ -36,6 +43,13 @@ impl Runner for Fake {
             Vec::new()
         };
         let (status, stderr) = match (program, args.first().map(String::as_str)) {
+            ("test", _) => match self.probe {
+                Some(None) => return Err(io::Error::other("incus exec: timed out")),
+                Some(Some(code)) => (code, ""),
+                None => (0, ""),
+            },
+            ("cp", _) => (self.cp, if self.cp == 0 { "" } else { "No space left" }),
+            ("systemd-creds", Some("encrypt")) if self.encrypt != 0 => (self.encrypt, "no TPM"),
             ("systemctl", Some("try-restart")) => {
                 self.restarts.borrow_mut().pop_front().unwrap_or((0, ""))
             }
@@ -56,7 +70,7 @@ impl Runner for Fake {
     fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
         let text = String::from_utf8_lossy(stdin).into_owned();
         self.stdin.borrow_mut().push(text.clone());
-        if args.first().map(String::as_str) == Some("encrypt") {
+        if args.first().map(String::as_str) == Some("encrypt") && self.encrypt == 0 {
             *self.stored.borrow_mut() = text;
         }
         self.ask(program, args)
@@ -188,7 +202,12 @@ fn unset_removes_one_name_and_keeps_the_others() {
     })
     .unwrap();
     assert_eq!(*r.stored.borrow(), "INDUSTRY_MODEL_TOKEN_MAIN=m\nB=2\n");
-    assert_eq!(said[0], "GH_CYCLE_TOKEN removed from industry.env");
+    assert_eq!(
+        said[0],
+        "the previous industry.env is kept at \
+         /nonexistent-host/etc/credstore.encrypted/industry.env.previous"
+    );
+    assert_eq!(said[1], "GH_CYCLE_TOKEN removed from industry.env");
     // The units that read the shared layer start again to see it, as for set.
     for unit in ["industry-gateway.service", "industry-loop.service"] {
         assert!(
@@ -290,7 +309,7 @@ fn unset_takes_several_names_writes_once_and_restarts_each_reader_once() {
         );
     }
     assert_eq!(
-        said[..3],
+        said[1..4],
         [
             "GH_CYCLE_TOKEN removed from industry.env",
             "INDUSTRY_GITHUB_APP_ID removed from industry.env",
@@ -643,4 +662,159 @@ fn the_deploy_token_travels_only_in_a_sensitive_header() {
         "{}",
         r.argv()
     );
+}
+
+const KEPT: &str = "/nonexistent-host/etc/credstore.encrypted/industry.env.previous";
+
+/// Whether anything was written or restarted.
+fn touched(r: &Fake) -> bool {
+    r.argv
+        .borrow()
+        .iter()
+        .any(|a| a.contains("encrypt ") || a.contains("try-restart") || a.starts_with("cp "))
+}
+
+/// A probe that cannot run, or `test` failing other than "absent", stops
+/// the command: the layer is not rewritten from an empty base.
+#[test]
+fn a_probe_that_fails_stops_set_and_unset_before_anything_is_touched() {
+    for probe in [None, Some(2), Some(127)] {
+        let r = Fake {
+            probe: Some(probe),
+            ..Fake::default()
+        };
+        *r.stored.borrow_mut() = "INDUSTRY_MODEL_TOKEN_MAIN=m\nA=1\n".to_owned();
+        let e = set(&r, &host(), None, "GH_TOKEN", SECRET, &mut |_| {}).unwrap_err();
+        assert!(
+            e.contains("cannot read industry.env") && e.contains("cannot tell whether"),
+            "{probe:?}: {e}"
+        );
+        let e = unset(&r, &host(), None, &["A"], &mut |_| {}).unwrap_err();
+        assert!(e.contains("cannot read industry.env"), "{probe:?}: {e}");
+        assert!(!touched(&r), "{probe:?}: {:?}", r.argv.borrow());
+        assert_eq!(*r.stored.borrow(), "INDUSTRY_MODEL_TOKEN_MAIN=m\nA=1\n");
+        let e = industry::host::creds::read(&r, &host(), "industry.env").unwrap_err();
+        assert!(e.contains("industry.env"), "{e}");
+    }
+    let r = Fake {
+        probe: Some(None),
+        ..Fake::default()
+    };
+    let e = set(&r, &host(), None, "GH_TOKEN", SECRET, &mut |_| {}).unwrap_err();
+    assert!(e.contains("timed out"), "the cause is named: {e}");
+    let r = Fake {
+        probe: Some(Some(2)),
+        ..Fake::default()
+    };
+    let e = set(&r, &host(), None, "GH_TOKEN", SECRET, &mut |_| {}).unwrap_err();
+    assert!(e.contains("exit 2"), "the cause is named: {e}");
+}
+
+/// `test` exiting 1 is a layer that is not there yet: it reads empty, and
+/// set makes it, with nothing to keep.
+#[test]
+fn a_layer_that_is_not_there_reads_empty_and_set_makes_it() {
+    let r = Fake {
+        probe: Some(Some(1)),
+        ..Fake::default()
+    };
+    assert_eq!(
+        industry::host::creds::read(&r, &host(), "acme-web.env").unwrap(),
+        ""
+    );
+    assert!(
+        !r.argv.borrow().iter().any(|a| a.contains("decrypt")),
+        "{:?}",
+        r.argv.borrow()
+    );
+    let mut said = Vec::new();
+    set(&r, &host(), None, "GH_TOKEN", SECRET, &mut |l| {
+        said.push(l.to_owned())
+    })
+    .unwrap();
+    assert_eq!(*r.stored.borrow(), format!("GH_TOKEN={SECRET}\n"));
+    assert!(
+        !r.argv.borrow().iter().any(|a| a.starts_with("cp ")),
+        "{:?}",
+        r.argv.borrow()
+    );
+    assert!(!said.iter().any(|l| l.contains("previous")), "{said:?}");
+}
+
+#[test]
+fn an_existing_layer_is_kept_before_it_is_replaced() {
+    let r = Fake::default();
+    *r.stored.borrow_mut() = "A=1\n".to_owned();
+    let mut said = Vec::new();
+    set(&r, &host(), None, "GH_TOKEN", SECRET, &mut |l| {
+        said.push(l.to_owned())
+    })
+    .unwrap();
+    let argv = r.argv.borrow();
+    let cp = argv
+        .iter()
+        .position(|a| {
+            *a == format!("cp -p -- /nonexistent-host/etc/credstore.encrypted/industry.env {KEPT}")
+        })
+        .unwrap_or_else(|| panic!("{argv:?}"));
+    let encrypt = argv
+        .iter()
+        .position(|a| a.starts_with("systemd-creds encrypt"))
+        .unwrap();
+    assert!(cp < encrypt, "{argv:?}");
+    assert!(
+        said.contains(&format!("the previous industry.env is kept at {KEPT}")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn a_copy_that_fails_stops_before_the_write() {
+    let r = Fake {
+        cp: 1,
+        ..Fake::default()
+    };
+    *r.stored.borrow_mut() = "A=1\nB=2\n".to_owned();
+    let e = set(&r, &host(), None, "GH_TOKEN", SECRET, &mut |_| {}).unwrap_err();
+    assert!(
+        e.contains("cannot keep the previous industry.env") && e.contains("No space left"),
+        "{e}"
+    );
+    let e = unset(&r, &host(), None, &["A"], &mut |_| {}).unwrap_err();
+    assert!(e.contains("cannot keep the previous"), "{e}");
+    let argv = r.argv.borrow();
+    assert!(
+        !argv
+            .iter()
+            .any(|a| a.contains("encrypt ") || a.contains("try-restart")),
+        "{argv:?}"
+    );
+    assert_eq!(*r.stored.borrow(), "A=1\nB=2\n");
+}
+
+#[test]
+fn a_write_or_restart_that_fails_after_the_copy_names_it() {
+    let r = Fake {
+        encrypt: 1,
+        ..Fake::default()
+    };
+    *r.stored.borrow_mut() = "A=1\n".to_owned();
+    let e = set(&r, &host(), None, "GH_TOKEN", SECRET, &mut |_| {}).unwrap_err();
+    assert!(
+        e.starts_with("cannot encrypt industry.env") && e.ends_with(KEPT),
+        "{e}"
+    );
+    assert!(
+        !r.argv.borrow().iter().any(|a| a.contains("try-restart")),
+        "{:?}",
+        r.argv.borrow()
+    );
+
+    let r = Fake::default();
+    *r.stored.borrow_mut() = "A=1\n".to_owned();
+    r.restarts
+        .borrow_mut()
+        .push_back((1, "Job for industry-gateway.service failed: exit-code"));
+    let e = unset(&r, &host(), None, &["A"], &mut |_| {}).unwrap_err();
+    assert!(e.contains("did not restart") && e.ends_with(KEPT), "{e}");
 }

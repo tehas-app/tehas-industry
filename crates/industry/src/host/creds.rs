@@ -84,14 +84,29 @@ fn path(l: &Layout, layer: &str) -> String {
     l.credstore().join(layer).display().to_string()
 }
 
-/// A layer as plain text, or empty when there is none yet.
-pub fn read<R: Runner>(r: &R, l: &Layout, layer: &str) -> Result<String, String> {
+/// Whether the file at `at` exists, from `test -e`. Only exit 1 means
+/// absent: a probe that could not run, or `test` failing any other way, is
+/// an error, so a layer that is there is never taken for an empty one and
+/// rewritten from nothing.
+fn exists<R: Runner>(r: &R, at: &str) -> Result<bool, String> {
+    let out = r
+        .ask("test", &["-e".to_owned(), at.to_owned()])
+        .map_err(|e| format!("cannot tell whether {at} exists: {e}"))?;
+    match out.status {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(format!(
+            "cannot tell whether {at} exists: test {}",
+            out.failure()
+        )),
+    }
+}
+
+/// A layer as plain text, or None when there is none yet.
+fn load<R: Runner>(r: &R, l: &Layout, layer: &str) -> Result<Option<String>, String> {
     let at = path(l, layer);
-    let there = r
-        .ask("test", &["-e".to_owned(), at.clone()])
-        .is_ok_and(|o| o.ok());
-    if !there {
-        return Ok(String::new());
+    if !exists(r, &at).map_err(|e| format!("cannot read {layer}: {e}"))? {
+        return Ok(None);
     }
     let out = r
         .ask("systemd-creds", &["decrypt".to_owned(), at, "-".to_owned()])
@@ -99,7 +114,68 @@ pub fn read<R: Runner>(r: &R, l: &Layout, layer: &str) -> Result<String, String>
     if !out.ok() {
         return Err(format!("cannot decrypt {layer}: {}", out.failure()));
     }
-    String::from_utf8(out.stdout).map_err(|_| format!("{layer} is not text"))
+    String::from_utf8(out.stdout)
+        .map(Some)
+        .map_err(|_| format!("{layer} is not text"))
+}
+
+/// A layer as plain text, or empty when there is none yet.
+pub fn read<R: Runner>(r: &R, l: &Layout, layer: &str) -> Result<String, String> {
+    load(r, l, layer).map(Option::unwrap_or_default)
+}
+
+/// Copy the encrypted layer to `<layer>.previous` beside it, before it is
+/// replaced, so a person can put it back. Nothing restores it on its own:
+/// a write that failed may have left the layer as it was, and restarting
+/// the units again against a guess would be worse than stopping and saying
+/// where the copy is.
+fn keep_previous<R: Runner>(
+    r: &R,
+    l: &Layout,
+    layer: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<String, String> {
+    let at = path(l, layer);
+    let kept = format!("{at}.previous");
+    let out = r
+        .ask("cp", &["-p".to_owned(), "--".to_owned(), at, kept.clone()])
+        .map_err(|e| format!("cannot keep the previous {layer}, so it is not changed: {e}"))?;
+    if !out.ok() {
+        return Err(format!(
+            "cannot keep the previous {layer}, so it is not changed: cp {}",
+            out.failure()
+        ));
+    }
+    say(&format!("the previous {layer} is kept at {kept}"));
+    Ok(kept)
+}
+
+/// Write `text` as the layer, keeping the previous layer first when there
+/// was one. A write that fails after the copy names it, and the caller
+/// names it with [`kept_at`] for whatever fails later.
+fn replace<R: Runner>(
+    r: &R,
+    l: &Layout,
+    layer: &str,
+    existed: bool,
+    text: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<Option<String>, String> {
+    let kept = if existed {
+        Some(keep_previous(r, l, layer, say)?)
+    } else {
+        None
+    };
+    write(r, l, layer, text).map_err(|e| kept_at(e, layer, kept.as_deref()))?;
+    Ok(kept)
+}
+
+/// `e`, naming the kept copy of `layer` when there is one.
+fn kept_at(e: String, layer: &str, kept: Option<&str>) -> String {
+    match kept {
+        Some(k) => format!("{e}; the previous {layer} is kept at {k}"),
+        None => e,
+    }
 }
 
 /// Encrypt `text` as the layer, named so that a unit's
@@ -147,10 +223,11 @@ pub fn set<R: Runner>(
         return Err(format!("{f:?} is not a project name"));
     }
     let layer = layer(factory);
-    let text = set_value(&read(r, l, &layer)?, name, value)?;
-    write(r, l, &layer, &text)?;
+    let before = load(r, l, &layer)?;
+    let text = set_value(before.as_deref().unwrap_or_default(), name, value)?;
+    let kept = replace(r, l, &layer, before.is_some(), &text, say)?;
     say(&format!("{name} set in {layer}"));
-    restart_readers(r, &layer, say)
+    restart_readers(r, &layer, say).map_err(|e| kept_at(e, &layer, kept.as_deref()))
 }
 
 /// Remove `names` from one layer, then restart the units that read it, as
@@ -177,9 +254,10 @@ pub fn unset<R: Runner>(
         return Err("no name to remove".to_owned());
     }
     let layer = layer(factory);
-    let before = read(r, l, &layer)?;
-    let there = names(&before);
-    let mut text = before;
+    let before = load(r, l, &layer)?;
+    let existed = before.is_some();
+    let mut text = before.unwrap_or_default();
+    let there = names(&text);
     let mut problems = Vec::new();
     for (i, name) in names_out.iter().enumerate() {
         if names_out[..i].contains(name) {
@@ -196,13 +274,13 @@ pub fn unset<R: Runner>(
     if !problems.is_empty() {
         return Err(problems.join("\n"));
     }
-    write(r, l, &layer, &text)?;
+    let kept = replace(r, l, &layer, existed, &text, say)?;
     for (i, name) in names_out.iter().enumerate() {
         if !names_out[..i].contains(name) {
             say(&format!("{name} removed from {layer}"));
         }
     }
-    restart_readers(r, &layer, say)
+    restart_readers(r, &layer, say).map_err(|e| kept_at(e, &layer, kept.as_deref()))
 }
 
 /// Restart the running units that read `layer`, so they see it changed.
