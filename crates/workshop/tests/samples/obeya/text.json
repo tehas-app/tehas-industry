@@ -1,0 +1,7 @@
+{
+  "status": 200,
+  "body": {
+    "ok": true,
+    "url": "https://github.example/acme/acme-web/issues/432"
+  }
+}

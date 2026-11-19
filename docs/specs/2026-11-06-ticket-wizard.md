@@ -404,6 +404,11 @@ its press still says "File it on GitHub", and it files one ticket.
   it with no parent of their own: each is a sub-issue of the epic, and no
   ticket is filed for the parent (tehas-obeya B13, as the prototype's
   `fileDraft` has it). The answer then names the epic.
+- **Add to the ticket.** Obeya's press that adds a point agreed in the
+  chat to a ticket's text, `POST /obeya/f/<f>/ticket/<n>/text`, writes
+  through the same code as a change (`wizard_api::append`), with its
+  checks, the person's own token and no comment. It is not a route of the
+  wizard's own (`2026-11-05-ticket-state.md`, "With Obeya on").
 - **Into the backlog.** A ticket filed into no epic goes to the backlog,
   the last open milestone (`2026-11-12-release-target.md`, "With Obeya
   on").

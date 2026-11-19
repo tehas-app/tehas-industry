@@ -527,6 +527,7 @@ async fn a_factory_obeya_is_not_on_for_is_refused() {
         ("POST", "ticket/431/act"),
         ("POST", "ticket/431/withdraw"),
         ("POST", "ticket/431/change"),
+        ("POST", "ticket/431/text"),
         ("GET", "activity?issue=431"),
         ("POST", "file"),
         ("GET", "events"),
@@ -1213,6 +1214,7 @@ async fn every_route_wants_a_person_who_may_read_the_repository() {
         ("POST", "ticket/431/comment"),
         ("POST", "ticket/431/withdraw"),
         ("POST", "ticket/431/change"),
+        ("POST", "ticket/431/text"),
         ("GET", "activity?issue=431"),
         ("POST", "file"),
         ("GET", "events"),
@@ -1808,6 +1810,176 @@ async fn only_the_filer_or_a_triager_walks_a_ticket_back() {
     assert!(person_writes(&r).is_empty());
 }
 
+#[tokio::test]
+async fn a_point_agreed_in_the_chat_is_added_to_the_text_as_the_person() {
+    let r = rig().await;
+    r.gh.tracker(|t| t.issue = tracked("janit"));
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/text",
+            Some(json!({"append": "Totals round\n to whole cents.", "title": "Not this"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body,
+        json!({"ok": true, "url": "https://github.example/acme/acme-web/issues/432"})
+    );
+    let w = person_writes(&r);
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert_eq!(w[0].0, "PATCH");
+    assert_eq!(w[0].1, "/repos/acme/acme-web/issues/432");
+    assert_eq!(
+        w[0].2,
+        json!({"title": "Issue 432",
+               "body": "Shaped with the ticket wizard.\n\nWhat issue 432 asks for.\n\n\
+                        ## Agreed in the chat\n\n- Totals round to whole cents.\n"}),
+        "the title stays and the text before is untouched"
+    );
+    // The heading is there already: one more bullet under it.
+    r.gh.tracker(|t| {
+        t.issue["body"] = json!("What issue 432 asks for.\n\n## Agreed in the chat\n\n- First.\n");
+    });
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/text",
+            Some(json!({"append": "Second."})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        person_writes(&r)[1].2["body"],
+        "What issue 432 asks for.\n\n## Agreed in the chat\n\n- First.\n- Second.\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_points_pressed_at_once_both_reach_the_text() {
+    // Each press reads the text and writes it back: two at once must not
+    // both start from the same text, or the second write drops the first
+    // point.
+    let r = rig().await;
+    r.gh.tracker(|t| {
+        t.issue = tracked("janit");
+        t.keep_patch = true;
+    });
+    let session = r.session().await;
+    let (a, b) = tokio::join!(
+        r.obeya(
+            &session,
+            "POST",
+            "ticket/432/text",
+            Some(json!({"append": "First."}))
+        ),
+        r.obeya(
+            &session,
+            "POST",
+            "ticket/432/text",
+            Some(json!({"append": "Second."}))
+        ),
+    );
+    assert_eq!(a.0, 200, "{}", a.1);
+    assert_eq!(b.0, 200, "{}", b.1);
+    let mut body = String::new();
+    r.gh.tracker(|t| body = t.issue["body"].as_str().unwrap_or("").to_owned());
+    assert!(body.starts_with("Shaped with the ticket wizard.\n\nWhat issue 432 asks for.\n\n## Agreed in the chat\n\n- "), "{body}");
+    assert!(
+        body.contains("- First.\n") && body.contains("- Second.\n"),
+        "{body}"
+    );
+    assert_eq!(body.matches("## Agreed in the chat").count(), 1, "{body}");
+}
+
+#[tokio::test]
+async fn a_point_is_not_added_while_the_ticket_or_its_epic_is_built() {
+    let r = rig().await;
+    let session = r.session().await;
+    for (n, says) in [
+        (406, "#406 is being planned or built."),
+        (407, "#406, a part of epic #405, is being planned or built."),
+        (405, "#406, a part of epic #405, is being planned or built."),
+    ] {
+        let (status, body) = r
+            .obeya(
+                &session,
+                "POST",
+                &format!("ticket/{n}/text"),
+                Some(json!({"append": "A point."})),
+            )
+            .await;
+        assert_eq!(status, 409, "{n}: {body}");
+        assert!(body["error"].as_str().unwrap().starts_with(says), "{body}");
+    }
+    // The tracker's labels are read again: a cycle that began since the
+    // sync refuses too.
+    r.gh.tracker(|t| {
+        t.issue = tracked("janit");
+        t.issue["labels"] = json!([{"name": label::READY}, {"name": label::RUNNING}]);
+    });
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/text",
+            Some(json!({"append": "A point."})),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert!(person_writes(&r).is_empty());
+}
+
+#[tokio::test]
+async fn an_empty_or_long_point_or_another_persons_ticket_adds_nothing() {
+    let r = rig().await;
+    r.gh.tracker(|t| {
+        t.issue = tracked("someone-else");
+        t.repo["permissions"]["triage"] = json!(false);
+    });
+    let session = r.session().await;
+    for (asked, says) in [
+        (json!({}), "The press holds nothing to add."),
+        (json!({"append": " \n "}), "There is nothing to add."),
+        (
+            json!({"append": "a".repeat(501)}),
+            "That is too long to add. Keep it to 500 characters.",
+        ),
+    ] {
+        let (status, body) = r
+            .obeya(&session, "POST", "ticket/432/text", Some(asked))
+            .await;
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(body["error"], says);
+    }
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/text",
+            Some(json!({"append": "A point."})),
+        )
+        .await;
+    assert_eq!(status, 403, "{body}");
+    assert!(person_writes(&r).is_empty());
+    // Before the first sync, whether it is frozen cannot be told.
+    let r = rig_with(false).await;
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/text",
+            Some(json!({"append": "A point."})),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"], "The work order has not been read yet.");
+}
+
 fn act(seq: i64, at: i64, factory: &str, issue: u64, verb: &str) -> workshop::activity::Act {
     workshop::activity::Act {
         seq,
@@ -2128,6 +2300,24 @@ async fn the_samples_are_what_the_routes_answer() {
         )
         .await;
     samples::check("change.json", answer(status, body));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/text",
+            Some(json!({"append": "Totals round to whole cents."})),
+        )
+        .await;
+    samples::check("text.json", answer(status, body));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/407/text",
+            Some(json!({"append": "Totals round to whole cents."})),
+        )
+        .await;
+    samples::check("text.frozen.json", answer(status, body));
     let (status, body) = r
         .obeya(
             &session,

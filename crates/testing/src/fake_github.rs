@@ -154,6 +154,8 @@ pub struct Tracker {
     /// Set: every collaborator permission is answered with this status
     /// and no body, as when GitHub cannot be asked.
     pub permission_status: Option<u16>,
+    /// Keep what a `PATCH` of the issue writes, so a later read sees it.
+    pub keep_patch: bool,
 }
 
 impl Default for Tracker {
@@ -170,6 +172,7 @@ impl Default for Tracker {
             next: 41,
             created: Vec::new(),
             drop_post: false,
+            keep_patch: false,
             create_on_drop: false,
             fail_after_create: false,
             writers: Vec::new(),
@@ -797,7 +800,23 @@ fn filing(
     }
     let r = match *method {
         Method::GET if rest == one => reply(200, t.issue.clone()),
-        Method::PATCH if rest == one => reply(200, json!({"number": t.issue["number"]})),
+        // GitHub answers with the issue, its address among the rest.
+        Method::PATCH if rest == one => {
+            if t.keep_patch {
+                for k in ["title", "body"] {
+                    if let Some(v) = body.get(k) {
+                        t.issue[k] = v.clone();
+                    }
+                }
+            }
+            reply(
+                200,
+                json!({"number": t.issue["number"], "html_url": format!(
+                    "https://github.example/acme/acme-web/issues/{}",
+                    t.issue["number"]
+                )}),
+            )
+        }
         Method::PATCH => reply(404, json!({"message": "Not Found"})),
         Method::GET if rest.starts_with("/issues?") => reply(200, Value::Array(t.created.clone())),
         Method::GET => {
