@@ -25,18 +25,32 @@ impl Output {
         self.status == Some(0)
     }
 
-    /// `tehas status --json` prints its object and exits 1 when the status is
-    /// stale or the state is `fail`: the command ran, the answer is "not
-    /// yet". Any other exit prints no object.
+    /// The command worked and its answer, printed, is no or not yet: exit 3
+    /// from tehas 1.0 (its contract's "Exit statuses"), exit 1 before it.
+    /// `tehas status --json` says so when it is stale or `fail`, and `tehas
+    /// drain` while cycles still run. In 1.0, 1 means the command failed, so a
+    /// 1 that printed no object is a failure either way.
+    pub fn not_yet(&self) -> bool {
+        matches!(self.status, Some(1 | 3))
+    }
+
+    /// Exit 0, or [`Output::not_yet`]: the answer is printed.
+    pub fn answered(&self) -> bool {
+        self.ok() || self.not_yet()
+    }
+
+    /// `tehas status --json` prints its object and exits [`Output::not_yet`]
+    /// when the status is stale or the state is `fail`: the command ran, the
+    /// answer is "not yet". Any other exit prints no object.
     pub fn status(&self) -> Result<Status, String> {
-        if !matches!(self.status, Some(0 | 1)) {
+        if !self.answered() {
             return Err(self.failure());
         }
         let text = std::str::from_utf8(&self.stdout).map_err(|_| "not UTF-8".to_owned())?;
         match Status::parse(text) {
             Ok(status) => Ok(status),
-            // Exit 1 with no object is a plain refusal; its message helps more.
-            Err(_) if self.status == Some(1) => Err(self.failure()),
+            // A "not yet" with no object is a plain refusal; its message helps more.
+            Err(_) if self.not_yet() => Err(self.failure()),
             Err(e) => Err(e.to_string()),
         }
     }

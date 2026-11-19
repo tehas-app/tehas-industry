@@ -237,6 +237,14 @@ fn drain_answer(running: &[u64]) -> Output {
     out(i32::from(!running.is_empty()), &v.to_string(), "")
 }
 
+/// The same from tehas 1.0, which exits 3 while cycles still run.
+fn drain_answer_3(running: &[u64]) -> Output {
+    Output {
+        status: Some(if running.is_empty() { 0 } else { 3 }),
+        ..drain_answer(running)
+    }
+}
+
 fn status(limit: Value) -> Output {
     let mut v: Value = serde_json::from_str(STATUS).unwrap();
     v["limit"] = limit;
@@ -338,6 +346,27 @@ async fn drain_asks_again_until_no_cycle_runs() {
             "drained: no cycle runs, and none starts until undrain",
         ],
         "said once per change"
+    );
+}
+
+#[tokio::test]
+async fn drain_waits_on_a_tehas_1_factory_that_exits_3_while_cycles_run() {
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[no_limit()]);
+    f.answer(
+        "tehas@a drain",
+        &[drain_answer_3(&[12]), drain_answer_3(&[])],
+    );
+    let mut said = Vec::new();
+    drain(&f, "a", DRAIN_FOR, &mut |l: &str| said.push(l.to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(
+        said,
+        [
+            "draining; waiting for #12 to finish",
+            "drained: no cycle runs, and none starts until undrain",
+        ]
     );
 }
 
