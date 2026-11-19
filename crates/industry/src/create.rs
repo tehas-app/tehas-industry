@@ -1003,6 +1003,9 @@ pub struct Setup {
     /// The industry's app (`[github] app_id`), which `tehas setup` is told
     /// to act as; tehas looks its installation up itself.
     pub app_id: Option<u64>,
+    /// The option that names the labelers, as tehas at the factory's tag
+    /// spells it ([`labelers_option`]).
+    pub labelers_option: &'static str,
 }
 
 /// The first tehas release that finds its app's installation itself, which
@@ -1201,7 +1204,7 @@ impl Setup {
             "setup",
             "--repo",
             &i.repo,
-            "--labellers",
+            self.labelers_option,
             &i.labellers.join(" "),
             "--control-issue",
             &i.control.to_string(),
@@ -2117,6 +2120,20 @@ pub fn cycles_setting(tag: &str) -> Result<&'static str, String> {
     }
 }
 
+/// The `tehas setup` option that names the labelers, for tehas at `tag`:
+/// `--labelers` from [`MAX_CYCLES_FROM`], which renamed it with the setting
+/// and answers the old spelling with exit 64, and `--labellers` before it,
+/// which does not know the new one. A tag that is no release stops here.
+pub fn labelers_option(tag: &str) -> Result<&'static str, String> {
+    match crate::lifecycle::release_numbers(tag) {
+        Some(n) if n >= MAX_CYCLES_FROM => Ok("--labelers"),
+        Some(_) => Ok("--labellers"),
+        None => Err(format!(
+            "tag {tag:?} is no release tag vX.Y.Z, so industry cannot tell whether that tehas setup takes --labelers or --labellers"
+        )),
+    }
+}
+
 /// The factory's `instance.env` with its size's concurrency, under the name
 /// tehas at `tag` reads ([`cycles_setting`]). tehas sources the file as
 /// shell, so the last line wins; settings refuse both names in the
@@ -2786,6 +2803,7 @@ pub fn install<R: Runner>(
                 endpoint: endpoint(&models_text, &instance.provider)?,
                 app_key: Some(app_key_for_setup(user)),
                 app_id: Some(app.id),
+                labelers_option: labelers_option(&f.tag)?,
                 instance,
             };
             // A machine already at the tag needs no download and no

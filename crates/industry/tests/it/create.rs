@@ -801,6 +801,7 @@ fn setup() -> Setup {
         endpoint: "https://models.example/v1".to_owned(),
         app_key: None,
         app_id: None,
+        labelers_option: "--labellers",
     }
 }
 
@@ -1360,6 +1361,35 @@ fn the_size_setting_is_named_for_the_factorys_tehas() {
         assert!(e.contains("no release tag"), "{tag}: {e}");
         assert!(instance_env("", 1, tag).is_err(), "{tag}");
     }
+}
+
+/// tehas v0.31.0 renamed `tehas setup --labellers` to `--labelers` with the
+/// setting, and answers the old spelling with exit 64; v0.30.x does not know
+/// the new one. So the tag picks it, as it picks the size's setting.
+#[test]
+fn the_labelers_option_is_spelled_for_the_factorys_tehas() {
+    use industry::create::labelers_option;
+    for tag in ["v0.29.0", "v0.30.6", "v0.30.99-rc.1"] {
+        assert_eq!(labelers_option(tag), Ok("--labellers"), "{tag}");
+    }
+    for tag in [
+        "v0.31.0",
+        "v0.31.0-rc.1",
+        "v0.32.0",
+        "v1.0.0-beta.4",
+        "v1.0.0",
+    ] {
+        assert_eq!(labelers_option(tag), Ok("--labelers"), "{tag}");
+    }
+    for tag in ["main", "v1.0", ""] {
+        assert!(
+            labelers_option(tag).unwrap_err().contains("no release tag"),
+            "{tag}"
+        );
+    }
+    let mut s = setup();
+    s.labelers_option = "--labelers";
+    assert_eq!(&s.args()[3..5], ["--labelers", "alice bob"]);
 }
 
 #[test]
