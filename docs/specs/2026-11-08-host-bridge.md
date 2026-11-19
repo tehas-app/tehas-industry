@@ -369,3 +369,14 @@ through tehas-e2e as AGENTS.md says.
 - Whether the ticket page's assets are served at `/host/ticket.js` or under
   a folder.
 - Test names and fixtures.
+
+## With Obeya on, left open
+
+This applies where Obeya runs and is on for a factory, as tehas-obeya's
+spec `docs/specs/2026-11-18-obeya.md` describes it. Its part of the bridge
+is in section 7, "Obeya's part".
+
+- The workshop's poll of Obeya's fragment sends industry's key for Obeya
+  (`X-Industry-Obeya`) to `[obeya] url`. When that address is `http://`,
+  the key goes in clear between the two services. The menu item and the
+  note links work the same either way.
