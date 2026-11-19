@@ -119,14 +119,27 @@ fn listed(body: &str, head: &str) -> Vec<String> {
     got
 }
 
-/// Where the newest ask of the millwright on ticket `n` is among the
-/// issue's comments, and the comments.
+/// Whether `body` holds the factory's park marker for ticket `n` on a line
+/// of its own, as millwright's `marker::park` reads it.
+fn parks(body: &str, n: u64) -> bool {
+    let head = format!("{PARK}issue={n} ");
+    !body.lines().any(|l| l.trim_end().starts_with(MARKER))
+        && body
+            .lines()
+            .any(|l| l.trim_end().starts_with(head.as_str()))
+}
+
+/// Where the millwright's ask on ticket `n` that it still waits on is among
+/// the issue's comments, and the comments: its newest decision, when that
+/// is an ask with no park of the factory after it. The millwright reads an
+/// answer only to its last decision since the last park (millwright's
+/// `facts.rs`), so an ask it has since decided past, or one a new park
+/// came after, waits on nobody.
 fn last_ask(issue: &Value, n: u64) -> Option<(usize, Vec<&Value>)> {
     let all: Vec<&Value> = comments(issue).collect();
-    let at = all
-        .iter()
-        .rposition(|c| decision(body(c), n) == Some("ask"))?;
-    Some((at, all))
+    let at = all.iter().rposition(|c| decision(body(c), n).is_some())?;
+    let later_park = all[at + 1..].iter().any(|c| parks(body(c), n));
+    (decision(body(all[at]), n) == Some("ask") && !later_park).then_some((at, all))
 }
 
 fn author(c: &Value) -> &str {
@@ -148,9 +161,9 @@ pub fn ask_candidates(issue: &Value, n: u64) -> BTreeSet<String> {
         .collect()
 }
 
-/// The millwright's ask on ticket `n` that no person has answered yet: its
-/// newest ask comment with no comment after it from a person who may write
-/// to the repository. The millwright takes the first such comment after its
+/// The millwright's ask on ticket `n` that no person has answered yet: the
+/// ask it still waits on, with no comment after it from a person who may
+/// write to the repository. The millwright takes the first such comment after its
 /// ask as the answer and passes over anyone else's (millwright's
 /// `facts.rs`), so a comment posted there by a writer answers it. `writers`
 /// holds the logins known to have write access, in lower case; a login not

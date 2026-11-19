@@ -204,8 +204,10 @@ fn a_comment_of_someone_who_cannot_write_answers_nothing() {
 
 #[test]
 fn the_factorys_and_the_millwrights_own_comments_answer_nothing() {
-    let park = "<!-- tehas:park issue=431 step=build kind=stop provider=0 sig=x -->\nStopped.";
-    let retry = "<!-- tehas:millwright issue=431 action=retry -->\nAgain.";
+    // Machine comments about another ticket: no answer, and nothing that
+    // moves this ticket's ask on.
+    let park = "<!-- tehas:park issue=9 step=build kind=stop provider=0 sig=x -->\nStopped.";
+    let retry = "<!-- tehas:millwright issue=9 action=retry -->\nAgain.";
     let i = issue(
         431,
         &[],
@@ -213,6 +215,35 @@ fn the_factorys_and_the_millwrights_own_comments_answer_nothing() {
     );
     assert!(obeya::open_ask(&i, 431, &writers(&["acme-bot"])).is_some());
     assert!(obeya::ask_candidates(&i, 431).is_empty());
+}
+
+#[test]
+fn an_ask_the_millwright_has_moved_past_waits_on_nobody() {
+    // The millwright reads an answer only to its last decision since the
+    // last park (facts.rs): a later decision, or a park of the factory
+    // after the ask, leaves the ask with no one to answer it.
+    let park = "<!-- tehas:park issue=431 step=build kind=stop provider=0 sig=x -->\nStopped.";
+    let retry = "<!-- tehas:millwright issue=431 action=retry -->\nAgain.";
+    for later in [park, retry] {
+        let i = issue(
+            431,
+            &[],
+            vec![
+                comment(&ask(431)),
+                comment(later),
+                said_by("janit", "Per account."),
+            ],
+        );
+        assert_eq!(obeya::open_ask(&i, 431, &BTreeSet::new()), None, "{later}");
+        assert!(obeya::ask_candidates(&i, 431).is_empty(), "{later}");
+    }
+    // A new ask after a park waits again.
+    let i = issue(
+        431,
+        &[],
+        vec![comment(&ask(431)), comment(park), comment(&ask(431))],
+    );
+    assert!(obeya::open_ask(&i, 431, &BTreeSet::new()).is_some());
 }
 
 #[test]
