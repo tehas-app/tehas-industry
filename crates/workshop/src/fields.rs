@@ -12,6 +12,7 @@
 //! one.
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use queue::fields::{self, Changes, Fields, Options, Place, Refused};
 use queue::{State, View};
@@ -43,6 +44,18 @@ const FIELDS_QUERY: &str = "query($owner: String!, $name: String!, $after: Strin
             ... on IssueTypeRemovedEvent { actor { __typename login } } } }
       } } } }";
 const FIELDS_PAGES_MAX: usize = 40;
+/// The name the fields read is kept and counted under.
+const FIELDS_NAME: &str = "issue fields query";
+/// How long the organisation's issue types are kept: nothing industry writes
+/// changes them, and a type a person adds is used within this.
+const OPTIONS_MAX_AGE: Duration = Duration::from_secs(600);
+/// How long the fields read is kept at most. Within it, it is taken only
+/// while the queue's read, made after it, shows every open issue as it was
+/// ([`still`]), and nothing was written to the repository since.
+const FIELDS_MAX_AGE: Duration = Duration::from_secs(600);
+/// How old the queue's read may be to vouch for the fields read: the floor
+/// between syncs and a minute more. The pass runs just after a sync.
+const SYNC_MAX_AGE: Duration = Duration::from_secs(180);
 
 const TYPE_MUTATION: &str = "mutation($issue: ID!, $type: ID!) {
   updateIssueIssueType(input: {issueId: $issue, issueTypeId: $type}) { issue { number } } }";
@@ -242,6 +255,47 @@ fn numbered(issues: &[Value]) -> BTreeMap<u64, &Value> {
         .collect()
 }
 
+/// What of each open issue says whether a fields read still holds: its
+/// title, update time, type and "blocked by" links, by number, as both the
+/// queue's read and the fields read ask for them. A person's change to a
+/// type or a link moves the issue's update time, and the type and links are
+/// compared too. Pure.
+pub fn digest(issues: &[Value]) -> Value {
+    let by: serde_json::Map<String, Value> = issues
+        .iter()
+        .filter_map(|i| {
+            let n = i["number"].as_u64()?;
+            Some((
+                n.to_string(),
+                json!({
+                    "title": i["title"],
+                    "updatedAt": i["updatedAt"],
+                    "issueType": i["issueType"]["name"],
+                    "blockedBy": i["blockedBy"],
+                }),
+            ))
+        })
+        .collect();
+    Value::Object(by)
+}
+
+/// Whether the fields read `kept` (its nodes) still holds, given the
+/// [`digest`] of the queue's read `synced` and whether the fields read began
+/// no later than the queue's (`older`): the same open issues, each with the
+/// same title, update time, type and links. An issue without an update time
+/// vouches for nothing. Pure.
+pub fn still(kept: &Value, synced: &Value, older: bool) -> bool {
+    let Some(nodes) = kept.as_array() else {
+        return false;
+    };
+    older
+        && nodes.iter().all(|i| i["updatedAt"].is_string())
+        && synced
+            .as_object()
+            .is_some_and(|s| s.values().all(|i| i["updatedAt"].is_string()))
+        && digest(nodes) == *synced
+}
+
 /// What one pass of the fields did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
@@ -267,33 +321,50 @@ pub async fn keep(
 ) -> Result<Report, String> {
     let (owner, name) = github::split_repo(repo)?;
     let data = gh
-        .graphql(
+        .graphql_kept(
             repo,
             json!({"query": OPTIONS_QUERY, "variables": {"owner": owner, "name": name}}),
             "issue options query",
+            OPTIONS_MAX_AGE,
         )
         .await?;
     let org = org(&data);
-    let token = gh.token_for(repo, None).await?;
-    let issues = gh
-        .connection(
-            &token,
-            |after| {
-                json!({
-                    "query": FIELDS_QUERY,
-                    "variables": {"owner": owner, "name": name, "after": after},
-                })
-            },
-            "issue fields query",
-            FIELDS_PAGES_MAX,
-            false,
-        )
-        .await?;
+    let kept = gh.kept(repo, FIELDS_NAME, "", FIELDS_MAX_AGE);
+    let synced = gh.kept(repo, github::ISSUES_NAME, "fields", SYNC_MAX_AGE);
+    let read = match (kept, synced) {
+        (Some(k), Some(s)) if still(&k.value, &s.value, k.at <= s.at) => {
+            gh.served(repo, FIELDS_NAME);
+            k.value
+        }
+        _ => {
+            let generation = gh.generation(repo);
+            let at = Instant::now();
+            let token = gh.token_for(repo, None).await?;
+            let nodes = gh
+                .connection(
+                    &token,
+                    |after| {
+                        json!({
+                            "query": FIELDS_QUERY,
+                            "variables": {"owner": owner, "name": name, "after": after},
+                        })
+                    },
+                    FIELDS_NAME,
+                    FIELDS_PAGES_MAX,
+                    false,
+                )
+                .await?;
+            let v = Value::Array(nodes);
+            gh.keep(repo, FIELDS_NAME, "", generation, at, v.clone());
+            std::sync::Arc::new(v)
+        }
+    };
+    let issues: &[Value] = read.as_array().map_or(&[], Vec::as_slice);
     let mut report = Report::default();
     // A few at a time: the App's rate limit is shared by every factory, and
     // a project newly managed would type and link all its tickets at once.
     // The next pass reads the fields again and writes more.
-    let planned = plan(&issues, repo, view, &org);
+    let planned = plan(issues, repo, view, &org);
     refused.forget(
         |issue, blocker| {
             planned
@@ -303,11 +374,11 @@ pub async fn keep(
         now,
     );
     let writes = queue::budget::first(
-        held_back(planned, &issues, repo, refused, now),
+        held_back(planned, issues, repo, refused, now),
         |w| cost(w, &org),
         queue::budget::WRITES_PER_PASS,
     );
-    let by_number = numbered(&issues);
+    let by_number = numbered(issues);
     for w in writes {
         let seen_of = |b: u64| match (by_number.get(&w.issue), by_number.get(&b)) {
             (Some(i), Some(bl)) => seen(i, bl, repo),
