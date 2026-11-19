@@ -217,8 +217,8 @@ async fn drain_then<B: Backend>(
     let mut first = true;
     loop {
         let out = tehas(backend, name, &["drain", "--wait", &wait, "--json"]).await?;
-        // 1 is "cycles still run", with the same answer.
-        if !matches!(out.status, Some(0 | 1)) {
+        // Not yet is "cycles still run", with the same answer.
+        if !out.answered() {
             return Err(format!("tehas drain: {}", out.failure()));
         }
         if first {
@@ -985,7 +985,7 @@ async fn drained<B: Backend>(backend: &B, name: &str) -> Result<(), String> {
     // The status is the last poll's. tehas drain reads the cycles now, and
     // with the drain already held it changes nothing.
     let out = tehas(backend, name, &["drain", "--json"]).await?;
-    if !matches!(out.status, Some(0 | 1)) {
+    if !out.answered() {
         return Err(format!("tehas drain: {}", out.failure()));
     }
     let d = Drain::parse(&String::from_utf8_lossy(&out.stdout))

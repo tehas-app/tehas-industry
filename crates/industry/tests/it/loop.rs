@@ -61,6 +61,14 @@ fn status_exit_1(change: impl FnOnce(&mut Value)) -> Output {
     }
 }
 
+/// The same from tehas 1.0, which exits 3 for it.
+fn status_exit_3(change: impl FnOnce(&mut Value)) -> Output {
+    Output {
+        status: Some(3),
+        ..status(change)
+    }
+}
+
 fn machine() -> Machine {
     Machine {
         api: ok(&serde_json::from_str(API).unwrap()),
@@ -1014,6 +1022,47 @@ async fn a_failed_factory_answers_and_can_start_the_cycle_that_clears_it() {
         fake.take()
             .iter()
             .any(|c| c.starts_with("a: limit set --cycles 1"))
+    );
+}
+
+#[tokio::test]
+async fn a_stale_status_with_exit_3_is_stale_not_missing() {
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| {
+        m.status = status_exit_3(|v| v["stale"] = json!(true))
+    });
+    let s = settings(2, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &mut m, T).await;
+    assert_eq!(log, ["a: stale", "a: 0 cycles, plan on, down"]);
+}
+
+#[tokio::test]
+async fn a_failed_factory_of_tehas_1_answers_with_exit_3_and_gets_its_cycle() {
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| {
+        m.status = status_exit_3(|v| v["state"] = json!("fail"))
+    });
+    let s = settings(2, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &mut m, T).await;
+    assert!(!log.iter().any(|l| l.contains("no status")), "{log:?}");
+    assert!(
+        log.contains(&"a: 1 cycles, plan on, given".to_owned()),
+        "{log:?}"
+    );
+}
+
+#[tokio::test]
+async fn exit_3_without_a_status_is_no_status() {
+    let fake = Fake::default().with("a", machine());
+    fake.set("a", |m| m.status = failed(3, "tehas: no health file yet"));
+    let s = settings(2, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &mut m, T).await;
+    assert!(
+        log.contains(&"a: no status: exit 3: tehas: no health file yet".to_owned()),
+        "{log:?}"
     );
 }
 
