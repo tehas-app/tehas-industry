@@ -48,6 +48,9 @@ enum Wrote {
 
 #[derive(Default)]
 struct Hub {
+    /// How many placements GitHub takes before its rate limit refuses the
+    /// rest; None: no limit.
+    places_left: Option<usize>,
     milestones: Vec<Milestone>,
     tags: Vec<String>,
     epics: Vec<Epic>,
@@ -195,6 +198,15 @@ impl Forge for Fake {
         milestone: u64,
     ) -> Result<(), String> {
         let mut h = self.hub();
+        if let Some(left) = h.places_left.as_mut() {
+            if *left == 0 {
+                return Err(format!(
+                    "{}: try again at 12:00",
+                    github_client::limit::SPENT
+                ));
+            }
+            *left -= 1;
+        }
         for c in h.closed.iter_mut().filter(|c| c.number == issue) {
             c.in_milestone = true;
         }
@@ -361,14 +373,182 @@ async fn there_is_always_a_current_and_a_next() {
     assert_eq!(f.wrote().len(), 2);
 }
 
+/// Merges the pending release's pull request, as a person does.
+fn merge(f: &Fake) {
+    f.hub().pulls[0].1 = Pull {
+        open: false,
+        merged: true,
+        merge_sha: Some("merge-sha".into()),
+        merged_by: Some("bob".into()),
+    };
+}
+
+/// The versions of the milestones open in `f`, in their order.
+fn open_versions(f: &Fake) -> Vec<String> {
+    f.hub()
+        .milestones
+        .iter()
+        .filter(|m| m.open)
+        .map(|m| {
+            queue::milestone::parse_title(&m.title)
+                .unwrap()
+                .0
+                .to_string()
+        })
+        .collect()
+}
+
 #[tokio::test]
-async fn a_project_without_a_release_tag_gets_no_milestones() {
+async fn a_project_without_a_release_tag_starts_at_0_1() {
     let d = dir("untagged");
+    let s = store(&d);
     let f = Fake::default();
-    let got = keep(&f, &setup(true), &store(&d), 1000).await.unwrap();
-    assert!(f.wrote().is_empty());
-    assert!(got.note.unwrap().contains("No release tag"));
-    assert_eq!(got.buttons, Default::default());
+    f.hub().tags = vec!["nightly".into()];
+    f.hub().files = vec![(
+        "Cargo.toml".to_owned(),
+        "[package]\nversion = \"0.0.0\"\n".to_owned(),
+    )];
+    let got = keep(&f, &setup(true), &s, 1000).await.unwrap();
+    let first = named(&[], "0.1.0");
+    let second = named(std::slice::from_ref(&first), "0.2.0");
+    assert_eq!(f.wrote(), vec![made(first.clone()), made(second.clone())]);
+    assert_eq!(got.latest, None);
+    assert_eq!(got.current, None);
+    assert_eq!(got.next.as_ref().unwrap().title, first);
+    assert_eq!(got.later[0].title, second);
+    // No patch before the first release, and 0.1.0 is a minor.
+    assert_eq!(got.buttons.patch, None);
+    assert_eq!(got.buttons.minor.as_deref(), Some("0.1.0"));
+    assert_eq!(got.buttons.major.as_deref(), Some("1.0.0"));
+    // A second pass makes, closes and tags nothing.
+    f.hub().wrote.clear();
+    keep(&f, &setup(true), &s, 1100).await.unwrap();
+    assert!(f.wrote().is_empty(), "{:?}", f.wrote());
+    let patch = press(&f, &setup(true), &s, "alice", PERSON, &Press::Patch, 1150).await;
+    assert!(
+        matches!(patch, Err(Refused::Conflict(ref w)) if w.contains("no release yet")),
+        "{patch:?}"
+    );
+    // The first release press makes 0.1.0.
+    press(&f, &setup(true), &s, "alice", PERSON, &Press::Release, 1200)
+        .await
+        .unwrap();
+    let wrote = f.wrote();
+    let [Wrote::Bumped { bump, .. }] = wrote.as_slice() else {
+        panic!("{wrote:?}");
+    };
+    assert_eq!(bump.title, "release v0.1.0");
+    assert_eq!(bump.files[0].1, "[package]\nversion = \"0.1.0\"\n");
+    let kept = s.releases("acme-web").unwrap().pending.unwrap();
+    assert_eq!((kept.version.as_str(), kept.kind), ("0.1.0", Kind::Minor));
+    // Once merged it is tagged, 0.1 is current and 0.2 stays next.
+    merge(&f);
+    f.hub().wrote.clear();
+    let got = keep(&f, &setup(true), &s, 1300).await.unwrap();
+    assert_eq!(
+        f.wrote(),
+        vec![Wrote::Tagged {
+            tag: "v0.1.0".into(),
+            sha: "merge-sha".into()
+        }]
+    );
+    assert_eq!(got.current.unwrap().title, first);
+    assert_eq!(got.next.unwrap().title, second);
+    assert_eq!(got.buttons.patch.as_deref(), Some("0.1.1"));
+}
+
+#[tokio::test]
+async fn with_obeya_a_project_without_a_release_tag_has_no_live_release() {
+    let d = dir("untagged-obeya");
+    let s = store(&d);
+    let f = Fake::default();
+    let got = keep(&f, &with_obeya(), &s, 1000).await.unwrap();
+    assert_eq!(open_versions(&f), ["0.1.0", "0.2.0", "0.3.0"]);
+    assert_eq!(got.current, None);
+    let r = workshop::obeya::releases_of(&got).unwrap();
+    assert_eq!(r.slots.live, None);
+    assert_eq!(
+        (r.slots.current, r.slots.next, r.slots.backlog),
+        (v("0.1.0"), v("0.2.0"), v("0.3.0"))
+    );
+    // Nothing rolls until 0.1.0 is out.
+    f.hub().wrote.clear();
+    keep(&f, &with_obeya(), &s, 1100).await.unwrap();
+    assert!(f.wrote().is_empty(), "{:?}", f.wrote());
+    // The first release: 0.1 is live, the backlog moves up to 0.4 under its
+    // name and 0.3 is the new next.
+    f.hub().tags.push("v0.1.0".into());
+    let backlog = f.hub().milestones[2].title.clone();
+    keep(&f, &with_obeya(), &s, 1200).await.unwrap();
+    let mut open = open_versions(&f);
+    open.sort_by_key(|o| v(o));
+    assert_eq!(open, ["0.1.0", "0.2.0", "0.3.0", "0.4.0"]);
+    let moved = &f.hub().milestones[2].title;
+    assert_eq!(
+        moved.split_once(' ').unwrap().1,
+        backlog.split_once(' ').unwrap().1
+    );
+    assert!(moved.starts_with("0.4 "), "{moved}");
+}
+
+#[tokio::test]
+async fn a_prerelease_makes_its_minor_current_and_offers_no_release_press() {
+    let d = dir("beta");
+    let s = store(&d);
+    let f = Fake::default();
+    f.hub().tags = vec!["v0.31.0".into(), "v0.32.0".into(), "v1.0.0-beta.9".into()];
+    f.hub().files = vec![(
+        "Cargo.toml".to_owned(),
+        "[package]\nversion = \"1.0.0-beta.9\"\n".to_owned(),
+    )];
+    let got = keep(&f, &setup(true), &s, 1000).await.unwrap();
+    let current = named(&[], "1.0.0");
+    let next = named(std::slice::from_ref(&current), "1.1.0");
+    assert_eq!(f.wrote(), vec![made(current.clone()), made(next.clone())]);
+    assert_eq!(got.latest.as_deref(), Some("1.0.0-beta.9"));
+    assert_eq!(got.current.unwrap().version, "1.0");
+    assert_eq!(got.next.unwrap().version, "1.1");
+    // It makes its own releases: no patch, minor or major, only planning.
+    assert!(got.own_releases);
+    assert_eq!(got.buttons, only_plan("1.2"));
+    f.hub().wrote.clear();
+    for p in [
+        Press::Patch,
+        Press::Release,
+        Press::Major {
+            confirm: "2.0.0".into(),
+        },
+    ] {
+        let r = press(&f, &setup(true), &s, "alice", PERSON, &p, 1100).await;
+        assert!(
+            matches!(r, Err(Refused::Conflict(ref w)) if w.contains("its own releases")),
+            "{p:?}: {r:?}"
+        );
+    }
+    assert!(f.wrote().is_empty(), "{:?}", f.wrote());
+    assert_eq!(s.releases("acme-web").unwrap().pending, None);
+    // Its own final 1.0.0 moves no milestone, and its releases are then
+    // industry's to press again.
+    f.hub().tags.push("v1.0.0".into());
+    let got = keep(&f, &setup(true), &s, 1200).await.unwrap();
+    assert!(f.wrote().is_empty(), "{:?}", f.wrote());
+    assert!(!got.own_releases);
+    assert_eq!(got.current.unwrap().title, current);
+    assert_eq!(got.buttons.patch.as_deref(), Some("1.0.1"));
+    assert_eq!(got.buttons.minor.as_deref(), Some("1.1.0"));
+}
+
+#[tokio::test]
+async fn milestones_left_at_the_old_minor_close_when_a_prerelease_passes_them() {
+    let d = dir("beta-close");
+    let s = store(&d);
+    let f = Fake::default();
+    let old = named(&[], "0.32.0");
+    let older = named(std::slice::from_ref(&old), "0.33.0");
+    f.hub().tags = vec!["v0.32.0".into(), "v1.0.0-beta.1".into()];
+    f.hub().milestones = vec![open(1, &old, 0), open(2, &older, 0)];
+    keep(&f, &setup(true), &s, 1000).await.unwrap();
+    assert_eq!(open_versions(&f), ["1.0.0", "1.1.0"]);
 }
 
 #[tokio::test]
@@ -1535,4 +1715,75 @@ async fn strays_go_to_the_backlog_but_not_the_control_issue_or_what_is_skipped()
         .await
         .unwrap();
     assert!(f.wrote().is_empty(), "{:?}", f.wrote());
+}
+
+fn placed(f: &Fake) -> Vec<u64> {
+    f.wrote()
+        .iter()
+        .filter_map(|w| match w {
+            Wrote::Placed { issue, .. } => Some(*issue),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_pass_places_a_few_strays_and_the_next_read_the_rest() {
+    let d = dir("obeya-strays-budget");
+    let s = store(&d);
+    let f = four(&s).await;
+    let loose: Vec<(u64, Option<&str>)> = (100..150).map(|n| (n, None)).collect();
+    let l = lineup(&loose, 1500);
+    keep_with(&f, &with_obeya(), &s, 2000, Some(&l))
+        .await
+        .unwrap();
+    let first: Vec<u64> = (100..100 + queue::budget::WRITES_PER_PASS as u64).collect();
+    assert_eq!(placed(&f), first);
+    // The same read again places nothing: it did not see those writes.
+    f.hub().wrote.clear();
+    keep_with(&f, &with_obeya(), &s, 2300, Some(&l))
+        .await
+        .unwrap();
+    assert!(placed(&f).is_empty(), "{:?}", f.wrote());
+    // A sync after them reads them in the backlog, and the next few go.
+    let mut fresh = lineup(&loose, 2100);
+    for n in &first {
+        fresh.view.releases.insert(*n, v("0.12.0"));
+    }
+    keep_with(&f, &with_obeya(), &s, 2600, Some(&fresh))
+        .await
+        .unwrap();
+    assert_eq!(placed(&f), (120..140).collect::<Vec<u64>>());
+}
+
+#[tokio::test]
+async fn a_spent_rate_limit_ends_the_pass_and_the_next_waits_for_a_fresh_read() {
+    let d = dir("obeya-strays-limit");
+    let s = store(&d);
+    let f = four(&s).await;
+    f.hub().places_left = Some(3);
+    let loose: Vec<(u64, Option<&str>)> = (100..110).map(|n| (n, None)).collect();
+    let l = lineup(&loose, 1500);
+    let got = keep_with(&f, &with_obeya(), &s, 2000, Some(&l)).await;
+    assert!(
+        matches!(&got, Err(w) if github_client::limit::is_spent(w)),
+        "{got:?}"
+    );
+    assert_eq!(placed(&f), [100, 101, 102]);
+    // The next pass on the same read writes nothing, so it does not knock
+    // on the limit again; a fresh read places the rest.
+    f.hub().places_left = None;
+    f.hub().wrote.clear();
+    keep_with(&f, &with_obeya(), &s, 2300, Some(&l))
+        .await
+        .unwrap();
+    assert!(placed(&f).is_empty(), "{:?}", f.wrote());
+    let mut fresh = lineup(&loose, 2100);
+    for n in 100..103 {
+        fresh.view.releases.insert(n, v("0.12.0"));
+    }
+    keep_with(&f, &with_obeya(), &s, 2600, Some(&fresh))
+        .await
+        .unwrap();
+    assert_eq!(placed(&f), (103..110).collect::<Vec<u64>>());
 }

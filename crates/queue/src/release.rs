@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::milestone::{Version, fnv};
+use crate::milestone::{Standing, Version, fnv};
 use crate::ticket::Ticket as Now;
 use crate::{Order, Pin, State, View, reconcile};
 
@@ -417,16 +417,19 @@ pub fn slots(open: &[Version], latest: Version) -> Option<Slots> {
 
 /// The milestones to make so there are live, current, next and a backlog:
 /// live if missing, then minors after the last open one until three are
-/// open after live. Right after a release, [`roll`] runs first, so the
-/// backlog keeps its place and its name.
-pub fn to_make(open: &[Version], latest: Version) -> Vec<Version> {
-    let live = latest.milestone();
+/// open after live. Before any release tag there is no live one, and the
+/// three after 0.0 are 0.1, 0.2 and 0.3. Right after a release, [`roll`]
+/// runs first, so the backlog keeps its place and its name.
+pub fn to_make(open: &[Version], latest: Standing) -> Vec<Version> {
     let mut made = Vec::new();
-    if !open.iter().any(|v| v.milestone() == live) {
+    if let Some(live) = latest.live()
+        && !open.iter().any(|v| v.milestone() == live)
+    {
         made.push(live);
     }
-    let after = after_live(open, latest);
-    let mut last = after.last().copied().unwrap_or(live);
+    let base = latest.base();
+    let after = after_live(open, base);
+    let mut last = after.last().copied().unwrap_or(base.milestone());
     for _ in after.len()..3 {
         last = last.next_minor();
         made.push(last);

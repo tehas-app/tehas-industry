@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use queue::milestone::Version;
+use queue::milestone::{Standing, Version};
 use queue::release::{
     self, Board, CAP, Due, Facts, Moved, Plan, Slot, Slots, Stage, Ticket, Unit, Write, auto,
     basis, chosen_in, due, in_review, moved_tickets, order_after, place, refill, refill_size, roll,
@@ -791,15 +791,52 @@ fn no_roll_when_three_are_open() {
 #[test]
 fn to_make_gives_live_current_next_backlog_from_nothing() {
     assert_eq!(
-        to_make(&[], v("0.9.0")),
+        to_make(&[], Standing::Released(v("0.9.0"))),
         vec![v("0.9.0"), v("0.10.0"), v("0.11.0"), v("0.12.0")]
     );
     assert_eq!(
-        to_make(&[v("0.9.0"), v("0.10.0")], v("0.9.2")),
+        to_make(&[v("0.9.0"), v("0.10.0")], Standing::Released(v("0.9.2"))),
         vec![v("0.11.0"), v("0.12.0")]
     );
     let all = [v("0.9.0"), v("0.10.0"), v("0.11.0"), v("0.12.0")];
-    assert!(to_make(&all, v("0.9.0")).is_empty());
+    assert!(to_make(&all, Standing::Released(v("0.9.0"))).is_empty());
+}
+
+#[test]
+fn a_prerelease_is_live_with_three_after_it() {
+    let s = Standing::Pre(v("1.0.0"));
+    assert_eq!(
+        to_make(&[], s),
+        vec![v("1.0.0"), v("1.1.0"), v("1.2.0"), v("1.3.0")]
+    );
+    let open = [v("1.0.0"), v("1.1.0"), v("1.2.0"), v("1.3.0")];
+    let slots = slots(&open, s.base()).unwrap();
+    assert_eq!(slots.live, Some(v("1.0.0")));
+    assert_eq!(slots.current, v("1.1.0"));
+    // The final 1.0.0 after 1.0.0-beta.9 moves no milestone.
+    assert_eq!(due(Some(v("1.0.0")), v("1.0.0")), Due::Nothing);
+}
+
+#[test]
+fn without_a_release_tag_there_is_no_live_and_current_is_0_1() {
+    let s = Standing::Untagged;
+    assert_eq!(to_make(&[], s), vec![v("0.1.0"), v("0.2.0"), v("0.3.0")]);
+    let open = [v("0.1.0"), v("0.2.0"), v("0.3.0")];
+    assert!(to_make(&open, s).is_empty());
+    let got = slots(&open, s.base()).unwrap();
+    assert_eq!(got.live, None);
+    assert_eq!(
+        (got.current, got.next, got.backlog),
+        (v("0.1.0"), v("0.2.0"), v("0.3.0"))
+    );
+    // The first pass takes 0.0 as handled; until 0.1.0 is out nothing rolls.
+    assert_eq!(due(None, s.base()), Due::Start);
+    assert_eq!(due(Some(s.base()), s.base()), Due::Nothing);
+    // Once 0.1.0 is out: the backlog moves to 0.4, and 0.3 is the new next.
+    assert_eq!(due(Some(s.base()), v("0.1.0")), Due::Released);
+    let r = roll(&open, v("0.1.0")).unwrap();
+    assert_eq!(r.backlog, (v("0.3.0"), v("0.4.0")));
+    assert_eq!(r.next, v("0.3.0"));
 }
 
 // The board from the queue's view, and the strays.

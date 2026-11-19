@@ -586,13 +586,38 @@ fn the_slots_are_the_milestones_after_live() {
 }
 
 #[test]
-fn too_few_milestones_or_no_release_are_no_slots() {
+fn too_few_milestones_are_no_slots() {
     let mut m = milestones();
     m.later.pop();
     assert!(obeya::releases_of(&m).is_none());
-    let mut m = milestones();
-    m.latest = None;
-    assert!(obeya::releases_of(&m).is_none());
+    assert!(obeya::releases_of(&Milestones::default()).is_none());
+}
+
+#[test]
+fn before_any_release_tag_the_slots_start_at_0_1_with_no_live() {
+    let m = Milestones {
+        repo: "acme/acme-web".into(),
+        latest: None,
+        next: Some(shown(1, 1)),
+        later: vec![shown(2, 2), shown(3, 3)],
+        ..Milestones::default()
+    };
+    let r = obeya::releases_of(&m).unwrap();
+    assert_eq!(r.slots.live, None);
+    assert_eq!(r.live, None);
+    assert_eq!(r.slots.current, v(0, 1));
+    assert_eq!(r.slots.backlog, v(0, 3));
+}
+
+#[test]
+fn a_prerelease_is_live_as_its_own_minor() {
+    let m = Milestones {
+        latest: Some("0.9.0-beta.4".into()),
+        ..milestones()
+    };
+    let r = obeya::releases_of(&m).unwrap();
+    assert_eq!(r.slots.live, Some(v(0, 9)));
+    assert_eq!(r.slots.current, v(0, 10));
 }
 
 #[test]

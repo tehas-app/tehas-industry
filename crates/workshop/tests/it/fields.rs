@@ -349,3 +349,24 @@ async fn a_repo_that_is_not_owner_name_asks_nothing() {
     assert!(fields::keep(&gh(&fake), "acme", &view()).await.is_err());
     assert!(fake.requests().is_empty(), "{:?}", fake.requests());
 }
+
+#[test]
+fn a_write_costs_a_request_for_its_type_and_one_for_each_link() {
+    let org = Org {
+        types: BTreeMap::from([("Bug".to_owned(), "T_1".to_owned())]),
+        ..Org::default()
+    };
+    let w = |t: Option<&str>, links: usize| fields::Write {
+        issue: 1,
+        id: "I_1".to_owned(),
+        changes: queue::fields::Changes {
+            issue_type: t.map(str::to_owned),
+            add_blocked_by: (0..links as u64).collect(),
+        },
+        blocking: (0..links).map(|i| format!("I_{i}")).collect(),
+    };
+    assert_eq!(fields::cost(&w(Some("Bug"), 2), &org), 3);
+    // A type the organisation lacks is not written, so it costs nothing.
+    assert_eq!(fields::cost(&w(Some("Task"), 0), &org), 0);
+    assert_eq!(fields::cost(&w(None, 1), &org), 1);
+}
