@@ -11,6 +11,7 @@
      tests/it/browser.rs runs it in the gate. -->
 <link rel="stylesheet" href="../../../vendor/tehas/host/fun/theme-beesknees26.css">
 <link rel="stylesheet" href="../../../vendor/tehas/host/fun/business.css">
+<link rel="stylesheet" href="../../../vendor/tehas/host/fun/kit/kit.css">
 <link rel="stylesheet" href="theme-industry.css">
 <link rel="stylesheet" href="chat.css">
 <style>
@@ -924,6 +925,55 @@ const tests = {
     await settle();
     check(yes.server.posts("/api/acme-web/control").length === 1, "confirming did not take control");
     check(!yes.root.querySelector(".compose textarea").disabled, "still a reader after taking control");
+  },
+
+  // The page is three islands on tehas's kit, each drawn in Solid from the
+  // one page store.
+  async the_page_is_three_islands_that_draw() {
+    const p = await page();
+    for (const name of ["industry-chat-bar", "industry-chat-talk", "industry-chat-queue"]) {
+      const island = p.root.querySelector(name);
+      check(island, "no " + name);
+      check(island.hasAttribute("data-tehas-mounted"), name + " did not draw");
+      check(getComputedStyle(island).display === "contents", name + " is not laid out as its children");
+    }
+    check(p.root.querySelector("industry-chat-talk > .panel.chat"), "the conversation is not in its island");
+    check(p.root.querySelector("industry-chat-queue > .panel.queue-panel"), "the queue is not in its island");
+  },
+
+  // A tab pressed is an event the page's controller hears, and it opens the
+  // tab; the bar never opens a stream itself.
+  async a_tab_press_is_the_bars_event() {
+    const p = await page();
+    const heard = [];
+    p.root.addEventListener("industry-chat-bar:open", (e) => heard.push(e.detail));
+    p.root.querySelector('.tab[data-factory="acme-api"]').click();
+    await settle();
+    check(JSON.stringify(heard) === JSON.stringify([{ name: "acme-api" }]), "heard: " + JSON.stringify(heard));
+    check(p.stream().url.startsWith("/api/acme-api/events?"), p.stream().url);
+  },
+
+  // Rows are keyed by what they are, so a queue sent again, or more lines,
+  // keep the nodes already drawn: a drag or a focus is not lost.
+  async a_new_queue_or_more_lines_keep_the_nodes_drawn() {
+    const p = await page();
+    at(p, null);
+    p.stream().send("queue", queue());
+    p.stream().send("line", { seq: 1, line: { kind: "millwright", text: "first", links: [], at: 1 } });
+    await settle();
+    const nine = p.root.querySelector('[data-list="loose"] .item[data-n="9"]');
+    const epic = p.root.querySelector('[data-list="epics"] > .item[data-n="1"]');
+    const first = p.root.querySelector("#l1");
+    const q = queue();
+    q.view.loose[9].title = "Fix the header, again";
+    p.stream().send("queue", q);
+    for (let i = 2; i <= 250; i++) p.stream().send("line", { seq: i, line: { kind: "note", text: "line " + i, links: [], at: i } });
+    await settle();
+    check(p.root.querySelector('[data-list="loose"] .item[data-n="9"]') === nine, "a new queue drew #9 again");
+    check(nine.querySelector(".title-text").textContent === "Fix the header, again", "the new title is not shown");
+    check(p.root.querySelector('[data-list="epics"] > .item[data-n="1"]') === epic, "a new queue drew the epic again");
+    check(p.root.querySelector("#l1") === first, "more lines drew the first again");
+    check(p.root.querySelector(".stream").children.length === 250, "lines: " + p.root.querySelector(".stream").children.length);
   },
 };
 

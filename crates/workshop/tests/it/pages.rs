@@ -15,8 +15,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::achievements;
 use workshop::assets::{
-    BUSINESS_CSS, CHAT_CSS, CHAT_JS, KIT_JS, LANDING_JS, SWAP_JS, THEME_BEESKNEES26_CSS,
-    THEME_INDUSTRY_CSS,
+    BUSINESS_CSS, CHAT_CSS, CHAT_JS, CHAT_JS_IMPORTS, INDUSTRY_CHAT_TALK_RENDER_JS, KIT_CSS,
+    KIT_JS, LANDING_JS, SOLID_JS, SWAP_JS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS,
 };
 use workshop::pacer::Input;
 use workshop::pages::{self, Known};
@@ -194,14 +194,23 @@ async fn chat_page_is_served() {
         // The import map and the modules the page's script imports, in the
         // head, and the page's module.
         format!(
-            "<script type=\"importmap\">{}</script>\n\
-             <link rel=\"modulepreload\" href=\"{KIT_JS}\">\n\
-             <link rel=\"modulepreload\" href=\"{SWAP_JS}\">\n</head>",
-            workshop::pages::import_map()
+            "<script type=\"importmap\">{}</script>\n{}</head>",
+            workshop::pages::import_map(),
+            CHAT_JS_IMPORTS
+                .iter()
+                .map(|p| format!("<link rel=\"modulepreload\" href=\"{p}\">\n"))
+                .collect::<String>()
         ),
         format!("<script type=\"module\" src=\"{CHAT_JS}\"></script>"),
+        // The islands' render modules and Solid load with the page.
+        format!("<link rel=\"modulepreload\" href=\"{INDUSTRY_CHAT_TALK_RENDER_JS}\">"),
+        format!("<link rel=\"modulepreload\" href=\"{SOLID_JS}\">"),
+        format!("<link rel=\"modulepreload\" href=\"{KIT_JS}\">"),
+        format!("<link rel=\"modulepreload\" href=\"{SWAP_JS}\">"),
+        // The kit's rules lay the islands out before they draw.
         format!(
             "href=\"{THEME_BEESKNEES26_CSS}\">\n<link rel=\"stylesheet\" href=\"{BUSINESS_CSS}\">\n\
+             <link rel=\"stylesheet\" href=\"{KIT_CSS}\">\n\
              <link rel=\"stylesheet\" href=\"{THEME_INDUSTRY_CSS}\">\n<link rel=\"stylesheet\" href=\"{CHAT_CSS}\">"
         ),
         format!("href=\"{CHAT_CSS}\""),
@@ -215,16 +224,25 @@ async fn chat_page_is_served() {
     assert!(js.kind.starts_with("text/javascript"), "{}", js.kind);
     // Named by the hash of its bytes, it is kept for good.
     assert_eq!(js.cache, "public, max-age=31536000, immutable");
-    assert!(js.text().contains("textContent"));
-    // The page sets no text from GitHub or pi as HTML: the only markup it
-    // puts in place is the server's rendered Markdown, through swap.js.
-    assert!(!js.text().contains("innerHTML"));
-    assert!(js.text().contains("Swap.nodes(html)"));
-    assert!(!js.text().contains("Markdown."));
+    // The page sets no text from GitHub or pi as HTML: its islands bind
+    // text as expressions in Solid's templates, and the only markup they put
+    // in place is the server's rendered Markdown, through swap.js.
+    let talk = s
+        .get(INDUSTRY_CHAT_TALK_RENDER_JS, "chat.example.org")
+        .await;
+    assert_eq!(talk.status, 200);
+    assert_eq!(talk.cache, "public, max-age=31536000, immutable");
+    for script in [js.text(), talk.text()] {
+        assert!(!script.contains("innerHTML"));
+        assert!(!script.contains("Markdown."));
+    }
+    assert!(talk.text().contains("Swap.nodes(r.html)"));
+    assert!(talk.text().contains(">${r.text}</div>"));
     // A sender's line is drawn apart from the administrator's, with its
     // name (chat.test.html checks how).
-    assert!(js.text().contains("case \"sender\":"));
-    assert!(js.text().contains("class: \"msg sender\""));
+    let model = include_str!("../../assets/industry-chat-talk.model.js");
+    assert!(model.contains("case \"sender\":"));
+    assert!(model.contains("row(\"msg sender\""));
 
     for css in [CHAT_CSS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS] {
         let a = s.get(css, "chat.example.org").await;

@@ -52,7 +52,7 @@ a.pill:hover { text-decoration: underline; text-underline-offset: 2px; }
 
 /* The two panels */
 .layout { display: grid; grid-template-columns: minmax(340px, 5fr) minmax(0, 7fr); gap: 20px; padding: 20px clamp(16px, 2.4vw, 32px); height: calc(100vh - 56px - var(--foot-slim)); height: calc(100dvh - 56px - var(--foot-slim)); }
-.layout > .panel { display: flex; flex-direction: column; min-height: 0; }
+.layout > .panel, .layout > [data-tehas-island] > .panel { display: flex; flex-direction: column; min-height: 0; }
 .who-here { display: flex; align-items: center; gap: 12px; }
 .take { font: inherit; font-size: max(var(--type-small), 12px); font-weight: 500; color: var(--text-cool); background: var(--surface); border: var(--edge) solid var(--line); border-radius: calc(var(--radius) * 1.33); padding: 4px 10px; cursor: pointer; }
 .take:hover { border-color: var(--good); }
@@ -129,9 +129,11 @@ button.btn:disabled:hover { border-color: var(--line); color: var(--text); }
 .thinking { display: flex; align-items: center; gap: 8px; padding: 0 20px 10px; font-size: max(var(--type-small), 12px); color: var(--text-quiet); }
 /* Its dots are .dots in theme-industry.css. */
 .compose { display: flex; gap: 8px; padding: 12px; border-top: var(--edge) solid var(--rule); }
-.compose textarea { flex: 1; min-width: 0; max-height: 40vh; resize: none; font: inherit; padding: 9px 12px; color: var(--text); border: var(--edge) solid var(--line); border-radius: var(--radius); background: var(--field); }
+.compose textarea { height: var(--industry-box-height, auto); flex: 1; min-width: 0; max-height: 40vh; resize: none; font: inherit; padding: 9px 12px; color: var(--text); border: var(--edge) solid var(--line); border-radius: var(--radius); background: var(--field); }
 .compose textarea:focus-visible { outline: 0; border-color: var(--good); box-shadow: var(--ring); }
 .compose button { font: inherit; font-weight: 500; padding: 0 16px; border: 0; border-radius: var(--radius); background: var(--good); color: var(--text-on-good); cursor: pointer; }
+/* The field the clipboard's fallback copies from, out of sight. */
+.copy-field { position: fixed; opacity: 0; }
 .compose :disabled { opacity: 0.55; cursor: not-allowed; }
 
 /* The queue */

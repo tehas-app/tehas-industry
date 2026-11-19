@@ -1800,7 +1800,7 @@ fn held_back_says_why_a_held_issue_does_not_start() {
 /// chat's note cannot say different things.
 #[test]
 fn the_page_holds_the_queues_words_for_each_reason() {
-    let js = include_str!("../../assets/chat.js");
+    let js = include_str!("../../assets/industry-chat-queue.model.js");
     for why in [
         Unnamed::NoMarker,
         Unnamed::Edited,
@@ -1809,7 +1809,7 @@ fn the_page_holds_the_queues_words_for_each_reason() {
     ] {
         let said = queue::held_back(&Pin::Issue(7), &alone(7, State::Unnamed(why))).unwrap();
         let line = format!("{why:?}: {},", serde_json::to_string(&said).unwrap());
-        assert!(js.contains(&line), "chat.js lacks {line}");
+        assert!(js.contains(&line), "the queue's model lacks {line}");
         assert_eq!(
             serde_json::to_value(State::Unnamed(why)).unwrap(),
             json!({ "Unnamed": format!("{why:?}") })
@@ -1818,7 +1818,7 @@ fn the_page_holds_the_queues_words_for_each_reason() {
     // A marker that does not read is a state of its own, a bare string.
     let said = queue::held_back(&Pin::Issue(7), &alone(7, State::Unreadable)).unwrap();
     let line = format!("Unreadable: {},", serde_json::to_string(&said).unwrap());
-    assert!(js.contains(&line), "chat.js lacks {line}");
+    assert!(js.contains(&line), "the queue's model lacks {line}");
     assert_eq!(
         serde_json::to_value(State::Unreadable).unwrap(),
         json!("Unreadable")
@@ -3074,7 +3074,7 @@ async fn signed_in_the_chat_and_milestones_link_tickets_to_the_factory_site() {
     );
     let js = include_str!("../../assets/milestones.js");
     assert!(js.contains("origin + \"/host/ticket/\" + n"), "{js}");
-    let js = include_str!("../../assets/chat.js");
+    let js = include_str!("../../assets/industry-chat-queue.model.js");
     assert!(js.contains("f.origin + \"/host/ticket/\" + n"));
     // Pull requests stay on GitHub.
     assert!(js.contains("\"https://github.com/\" + f.repo + \"/pull/\" + n"));
