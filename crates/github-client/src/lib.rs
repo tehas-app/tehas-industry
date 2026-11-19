@@ -14,7 +14,7 @@
 //! repository's releases with it, and [`repo`] reads and writes one
 //! repository and downloads its tarball. [`limit`] is how the App's client
 //! holds its requests on an installation whose rate limit GitHub says is
-//! spent.
+//! spent, and [`meter`] what its requests cost, by caller.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -37,8 +37,22 @@ pub use github_app::{App, Scope};
 pub mod anonymous;
 pub mod download;
 pub mod limit;
+pub mod meter;
 pub mod releases;
 pub mod repo;
+
+/// What this process's requests on installations cost: one count for every
+/// client of the process, so a summary says what the process spent.
+static METER: Mutex<meter::Meter> = Mutex::new(meter::Meter::new());
+
+/// What each caller of this process spent on `owner`'s `budget` in the
+/// current window, by name.
+pub fn usage(owner: &str, budget: limit::Budget) -> BTreeMap<String, meter::Use> {
+    METER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .usage(owner, budget)
+}
 
 /// GitHub's API root.
 pub const API: &str = "https://api.github.com";
@@ -565,7 +579,8 @@ impl Client {
 
     /// One API request at `url` with `token`: its status and its body. The
     /// URL holds no token, so a reason may name it; the token is a sensitive
-    /// header.
+    /// header. Counted under a name made of its method and path
+    /// ([`meter::rest_name`]); [`Client::ask_named`] names it.
     pub async fn ask(
         &self,
         method: Method,
@@ -573,10 +588,39 @@ impl Client {
         token: &str,
         body: Option<Value>,
     ) -> Result<(u16, Bytes), String> {
+        self.ask_named("", method, url, token, body).await
+    }
+
+    /// [`Client::ask`], counted under `name`, the caller's name for the
+    /// request (a query's name, say). Its digits are counted as one
+    /// ([`meter::counted_name`]), so a name may hold an issue's number.
+    pub async fn ask_named(
+        &self,
+        name: &str,
+        method: Method,
+        url: &str,
+        token: &str,
+        body: Option<Value>,
+    ) -> Result<(u16, Bytes), String> {
         let path = url.strip_prefix(&self.api).unwrap_or(url);
         let what = format!("{method} {path}");
+        let counted = if name.is_empty() {
+            meter::rest_name(method.as_str(), path)
+        } else {
+            meter::counted_name(name)
+        };
         let budget = limit::Budget::of(path);
         let writes = method != Method::GET && budget != limit::Budget::Graphql;
+        // A query is asked its cost too; a mutation costs 1.
+        let mut body = body;
+        let mut costed = false;
+        if budget == limit::Budget::Graphql
+            && let Some(b) = body.as_mut()
+            && let Some(q) = b["query"].as_str().and_then(meter::with_cost)
+        {
+            b["query"] = Value::String(q);
+            costed = true;
+        }
         let mut auth = HeaderValue::from_str(&format!("Bearer {token}"))
             .map_err(|_| format!("{what}: the token is not a header value"))?;
         auth.set_sensitive(true);
@@ -607,8 +651,26 @@ impl Client {
             .exchange(req)
             .await
             .map_err(|f| failed(&what, f))?;
-        if !owners.is_empty() {
-            match limit::said(&answer, budget, web_kit::now()) {
+        if let Some(owner) = owners.first() {
+            let said = limit::said(&answer, budget, web_kit::now());
+            let points = match said {
+                limit::Said::Refused(_) => 0,
+                _ if costed => meter::cost_of(&answer.body).unwrap_or(1),
+                _ if answer.status == 304 => 0,
+                _ => 1,
+            };
+            self.count(
+                owner,
+                budget,
+                &counted,
+                meter::Use {
+                    calls: 1,
+                    points,
+                    hits: u64::from(answer.status == 304),
+                },
+                meter::Headers::of(&answer.headers),
+            );
+            match said {
                 limit::Said::Refused(until) => {
                     self.hold(&owners, budget, until);
                     return Err(format!("{what}: {}", limit::spent(until)));
@@ -618,6 +680,29 @@ impl Client {
             }
         }
         Ok((answer.status, answer.body))
+    }
+
+    /// Counts what one request, or one read served without one, spent, and
+    /// logs what the count says to.
+    fn count(
+        &self,
+        owner: &str,
+        budget: limit::Budget,
+        name: &str,
+        spent: meter::Use,
+        headers: Option<meter::Headers>,
+    ) {
+        let lines = METER.lock().unwrap_or_else(|e| e.into_inner()).record(
+            owner,
+            budget,
+            name,
+            spent,
+            headers,
+            web_kit::now(),
+        );
+        for line in lines {
+            eprintln!("{}: {line}", self.http.agent);
+        }
     }
 
     /// One request at `path` under the API root that must answer one of
@@ -696,8 +781,11 @@ impl Client {
             self.writes.fetch_add(1, Ordering::Relaxed);
         }
         let url = format!("{}/graphql", self.api);
+        let asked_cost = query["query"]
+            .as_str()
+            .is_some_and(|q| q.contains("rateLimit"));
         let (status, body) = self
-            .ask(Method::POST, &url, &token, Some(query))
+            .ask_named(name, Method::POST, &url, &token, Some(query))
             .await
             .map_err(|e| WriteFailure::Failed(format!("the {name}: {e}")))?;
         if status != 200 {
@@ -721,7 +809,13 @@ impl Client {
             });
         }
         match v.get_mut("data").map(Value::take) {
-            Some(d) if d.is_object() => Ok(d),
+            Some(mut d) if d.is_object() => {
+                // The cost this client asked for is its own, not the caller's.
+                if !asked_cost && let Some(m) = d.as_object_mut() {
+                    m.remove("rateLimit");
+                }
+                Ok(d)
+            }
             _ => Err(WriteFailure::Failed(format!("the {name} gave no data"))),
         }
     }
