@@ -12,7 +12,10 @@
 //! that first ships it. Until then `cargo xtask tehas kit <checkout>` takes
 //! it from the committed files of a local tehas checkout, checked against
 //! the kit's own manifest, and the manifest here names that commit on a
-//! `kit` line, so the folder says it is not all from the tag.
+//! `kit` line, so the folder says it is not all from the tag. `cargo xtask
+//! tehas check` refuses a folder with that line ([`kit_pin_refused`]): a
+//! commit no tag ships cannot be checked against anything outside this
+//! repository, so it does not merge.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -344,6 +347,18 @@ pub fn with_kit(
     let mut m = Manifest::of(&manifest.tag, &manifest.commit, &manifest.release, &out);
     m.kit = Some(commit.to_owned());
     (m, out)
+}
+
+/// Why the check refuses `manifest`: its kit is from a tehas commit, not
+/// from its tag, and the check can compare that kit with nothing but the
+/// folder's own manifests. None when the whole folder is the tag's.
+pub fn kit_pin_refused(manifest: &Manifest) -> Option<String> {
+    let kit = manifest.kit.as_deref()?;
+    Some(format!(
+        "the kit is from tehas commit {kit}, which tag {} does not ship: \
+         pull a tag that ships it (cargo xtask tehas pull <tag>) before this merges",
+        manifest.tag
+    ))
 }
 
 /// `files` without the kit's, which a manifest with a `kit` line has from

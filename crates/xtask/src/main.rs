@@ -2,7 +2,8 @@
 //! that tehas release into `vendor/tehas/`. `cargo xtask tehas check` pulls
 //! the tag the folder names again and fails when any file differs.
 //! `cargo xtask tehas kit <checkout>` takes the front-end kit from the
-//! committed files of a local tehas checkout, until a tag ships it.
+//! committed files of a local tehas checkout, until a tag ships it; the
+//! check fails while it does.
 //! `cargo xtask web` writes the `assets.rs` of the workshop, the wizard and
 //! the concierge, naming each script and style by a hash of its bytes;
 //! `cargo xtask web check` fails when one is not the one it would write.
@@ -15,8 +16,8 @@
 use std::process::ExitCode;
 
 use xtask::{
-    KEY, MANIFEST, VENDOR, check_folder, differences, pull, pull_kit, read_folder, root, with_kit,
-    without_kit, write,
+    KEY, MANIFEST, VENDOR, check_folder, differences, kit_pin_refused, pull, pull_kit, read_folder,
+    root, with_kit, without_kit, write,
 };
 
 const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
@@ -96,15 +97,13 @@ fn check() -> Result<(), String> {
     let mut have =
         check_folder(&dir).map_err(|e| format!("{VENDOR} does not match {MANIFEST}:\n{e}"))?;
     let (want, mut files) = pull(&have.tag, &trusted_key(None)?)?;
-    if let Some(kit) = &have.kit {
-        println!(
-            "the kit is from tehas commit {kit}, not from {}: pull a tag that ships it",
-            have.tag
-        );
+    let refused = kit_pin_refused(&have);
+    if refused.is_some() {
         have.files = without_kit(&have.files);
         files = without_kit(&files);
     }
     let mut diff = differences(&have, &files);
+    diff.extend(refused);
     if want.commit != have.commit {
         diff.push(format!("{} is now commit {}", have.tag, want.commit));
     }

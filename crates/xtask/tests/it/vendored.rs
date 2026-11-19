@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use testing::TestDir;
 use xtask::{
     KEY, KIT, MANIFEST, Manifest, VENDOR, check_folder, check_kit, check_tag, differences,
-    from_release, from_source, pull_kit, read_folder, root, sha256_hex, tag_commit, untar,
-    verify_release, with_kit, without_kit,
+    from_release, from_source, kit_pin_refused, pull_kit, read_folder, root, sha256_hex,
+    tag_commit, untar, verify_release, with_kit, without_kit,
 };
 
 #[test]
@@ -263,6 +263,17 @@ fn a_kit_from_a_commit_replaces_only_the_kit_and_says_where_it_is_from() {
     assert!(text.contains(&format!("\nkit {commit}\n")), "{text}");
     assert_eq!(Manifest::parse(&text).unwrap(), m2);
     assert!(Manifest::parse(&text.replace(&commit, "main")).is_err());
+}
+
+#[test]
+fn the_check_refuses_a_kit_from_a_commit() {
+    let (m, files) = sample();
+    assert_eq!(kit_pin_refused(&m), None);
+    let commit = "c".repeat(40);
+    let kit: BTreeMap<String, Vec<u8>> = [(format!("{KIT}feed.js"), b"feed".to_vec())].into();
+    let (pinned, _) = with_kit(&m, &files, &kit, &commit);
+    let why = kit_pin_refused(&pinned).expect("a dev pin does not pass");
+    assert!(why.contains(&commit) && why.contains(&m.tag), "{why}");
 }
 
 fn git(dir: &std::path::Path, args: &[&str]) {
