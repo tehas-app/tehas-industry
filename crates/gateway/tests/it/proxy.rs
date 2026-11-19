@@ -251,22 +251,33 @@ async fn closed() -> SocketAddr {
     addr
 }
 
-/// A server that takes one request, says `reply` and closes the connection.
+/// A server that takes a request, says `reply` and closes the connection.
+///
+/// It keeps listening and answers each connection on its own. Another test
+/// process that lost its own port in a race can connect here first, and
+/// then sends nothing or not this request. Serving only the first
+/// connection would drop the listener with the gateway's connection still
+/// waiting in its queue, which resets it: a 502 the test did not ask for.
 async fn goes_away(reply: &'static str) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        let (mut s, _) = listener.accept().await.unwrap();
-        // All of it, or closing would reset the connection and lose `reply`.
-        let mut seen = Vec::new();
-        let mut buf = [0; 4096];
-        while !seen.ends_with(b"}") {
-            match s.read(&mut buf).await.unwrap() {
-                0 => return,
-                n => seen.extend_from_slice(&buf[..n]),
-            }
+        loop {
+            let (mut s, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                // All of it, or closing would reset the connection and lose
+                // `reply`.
+                let mut seen = Vec::new();
+                let mut buf = [0; 4096];
+                while !seen.ends_with(b"}") {
+                    match s.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => seen.extend_from_slice(&buf[..n]),
+                    }
+                }
+                s.write_all(reply.as_bytes()).await.unwrap();
+            });
         }
-        s.write_all(reply.as_bytes()).await.unwrap();
     });
     addr
 }
@@ -1659,19 +1670,32 @@ async fn a_records_file_that_cannot_be_written_is_said_once_and_kept_trying() {
     std::fs::create_dir(&path).unwrap();
     let (tx, rx) = mpsc::unbounded_channel();
     let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let (handled, mut caught_up) = mpsc::unbounded_channel();
     let writer = tokio::spawn({
         let path = path.clone();
         let said = said.clone();
         async move {
-            gateway::records::write_saying(&path, gateway::records::ROTATE_BYTES, rx, |w| {
-                said.lock().unwrap().push(w.to_owned())
-            })
+            gateway::records::write_saying(
+                &path,
+                gateway::records::ROTATE_BYTES,
+                rx,
+                |w| said.lock().unwrap().push(w.to_owned()),
+                move || {
+                    let _ = handled.send(());
+                },
+            )
             .await
         }
     });
     tx.send(a_record()).unwrap();
     tx.send(a_record()).unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    // Both failed records handled, so the way is cleared only after them.
+    for _ in 0..2 {
+        timeout(Duration::from_secs(5), caught_up.recv())
+            .await
+            .expect("the writer handles each record")
+            .expect("the writer is still running");
+    }
     // The way is clear again: the next record is written.
     std::fs::remove_dir(&path).unwrap();
     tx.send(a_record()).unwrap();
