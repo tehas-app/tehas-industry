@@ -95,6 +95,43 @@ fn a_release_candidate_comes_before_its_version() {
 }
 
 #[test]
+fn a_beta_comes_before_a_release_candidate() {
+    assert!(newer("0.37.6", "v1.0.0-beta.1").unwrap());
+    assert!(!newer("1.0.0-beta.1", "v0.37.6").unwrap());
+    assert!(newer("1.0.0-beta.1", "v1.0.0-beta.2").unwrap());
+    assert!(newer("1.0.0-beta.9", "v1.0.0-beta.10").unwrap());
+    assert!(newer("1.0.0-beta.10", "v1.0.0-rc.1").unwrap());
+    assert!(!newer("1.0.0-rc.1", "v1.0.0-beta.10").unwrap());
+    assert!(newer("1.0.0-beta.3", "v1.0.0").unwrap());
+    assert!(!newer("1.0.0-beta.1", "v1.0.0-beta.1").unwrap());
+    assert!(!newer("1.0.0", "v1.0.0-beta.1").unwrap());
+}
+
+#[test]
+fn a_prerelease_of_another_shape_is_refused() {
+    for tag in [
+        "v1.0.0-beta",
+        "v1.0.0-beta.",
+        "v1.0.0-beta.x",
+        "v1.0.0-beta1",
+        "v1.0.0-dev.1",
+        "v1.0.0-rc.1.1",
+        "v1.0.0+build",
+        "v1.0",
+    ] {
+        let e = newer("0.37.6", tag).unwrap_err();
+        assert!(e.contains("vX.Y.Z-beta.N"), "{tag}: {e}");
+    }
+}
+
+#[test]
+fn an_upgrade_reads_a_beta_tag() {
+    let (_r, l, h) = host();
+    let e = run(&h, &l, Some("v0.0.1-beta.1"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("not newer"), "{e}");
+}
+
+#[test]
 fn downgrade_needs_force() {
     let (_r, l, h) = host();
     let e = run(&h, &l, Some("v0.0.1"), false, signed, &mut quiet()).unwrap_err();
