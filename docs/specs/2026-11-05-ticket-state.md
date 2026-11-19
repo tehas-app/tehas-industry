@@ -495,16 +495,20 @@ the factory: a factory run on its own keeps both holds (owner, 2026-11-12,
 
 ## Milestones
 
-A managed factory's releases are GitHub milestones, kept by industry.
+A managed factory's releases are GitHub milestones, kept by industry by
+default. Amended on 2026-11-19 for industry 1.0: a factory may also keep
+them by hand or have none (`2026-11-12-release-target.md`, "Who keeps the
+milestones"), and industry keeps three, current, next and the backlog
+(same spec, "Three milestones").
 
-- **A milestone is a named major or minor release:** a version made by
-  industry and a name of an adjective and an animal, as "0.9 Ripeä Ilves".
-  The version follows from the project's latest release tag (semver), and
-  industry only ever makes minors.
-- **A major is a manual action,** since majors are rare and high impact. A
-  person turns the next milestone into a major in the Milestones view, after
-  a confirmation that names the version it will become; industry never
-  proposes or makes one on its own. Names
+- **A milestone is a named minor release:** a version made by industry and
+  a name of an adjective and an animal, as "0.9 Ripeä Ilves". The version
+  follows from the project's latest release tag (semver), and industry only
+  ever makes minors.
+- **No majors** (owner, 2026-11-19). Industry never makes, proposes or
+  renames to a major. A person decides and designs one, since outside users
+  may depend on a single release; a milestone titled as a major past the
+  latest release is not industry's, and it is left alone. Names
   come from two fixed lists, not from a model: 200 adjectives
   (`docs/specs/2026-11-05-ticket-state/adjectives.txt`) and 200 animals
   (`animals.txt` beside it), which the builder moves into the code. Neither
@@ -518,13 +522,14 @@ A managed factory's releases are GitHub milestones, kept by industry.
   korppi, hauki, saukko, jänis and the like. Both words are in the basic form
   (nominative singular). The name keeps its letters (ä, ö) in the milestone's title; the
   tag is the version only.
-- **There is always a current milestone and a next one.** The current one
-  is the latest released minor (say 0.9 Ripeä Ilves, out as 0.9.0), which
-  takes the patches. The next one (0.10) gathers the epics pulled into it.
-  When the next one is released, the current one closes, the next becomes
-  current, and a new next is made with a fresh name.
-  A factory with Obeya on keeps four open milestones instead (see "With
-  Obeya on").
+- **There are always a current milestone, a next one and a backlog.** The
+  current one is the latest released minor (say 0.9 Ripeä Ilves, out as
+  0.9.0), which takes the patches. The next one (0.10) gathers the epics
+  pulled into it. The backlog (0.11) is the last open one, where work no
+  person placed waits. When the next one is released, the current one
+  closes, the next becomes current, the backlog moves one minor up under
+  its own name, and a new next is made at its old version with a fresh
+  name. The same with Obeya on or off (`2026-11-12-release-target.md`).
 - **Epics are pulled into a milestone by a person,** in a new Milestones view
   of the factory: the current and the next milestone side by side, the open
   epics not in either, and each milestone's progress. Pulling an epic in sets
@@ -537,13 +542,13 @@ A managed factory's releases are GitHub milestones, kept by industry.
 - **A release is formed by a press, never on its own** (AGENTS.md rule 6).
   "Release a patch" in the Milestones view shows what the patch holds, then
   opens a version-bump pull request for the next patch version, as the person
-  who pressed it. "Release the minor", or the major a person made, does the
-  same for the next milestone's own version once its epics are closed.
+  who pressed it. "Release the minor" does the same for the next
+  milestone's own version once its epics are closed.
   - A person merges the pull request; nothing merges on its own.
   - Once it is merged, industry tags the merge commit with the version, as
-    the App, and records who pressed and who merged. For a minor or major it
-    then closes the current milestone, makes the released one current, and
-    makes a new next one.
+    the App, and records who pressed and who merged. For a minor it then
+    closes the current milestone, makes the released one current, and rolls
+    the backlog as above.
   - Which files carry the version, and how they change, is a per-factory
     release setting. A factory without one shows no release buttons
     (AGENTS.md rule 2). What the project's CI does with the tag stays the
@@ -630,7 +635,7 @@ function with its own tests).
   is not a release.
 - **A project that tags prereleases makes its own releases.** While its
   highest tag is a prerelease, the Milestones view offers no release press
-  (no patch, no minor, no major) and says the project makes its own
+  (no patch and no minor) and says the project makes its own
   releases; a press sent anyway is refused. Industry tags as the App, and
   such a project releases through its own workflow, which may refuse a tag
   a bot pushes (tehas's `release.yml` does): an App tag would take the
@@ -640,11 +645,10 @@ function with its own tests).
   bumps to a prerelease.
 - **A project with no release tag starts at 0.1.** There is no current
   milestone yet, as nothing is out to patch: 0.1 is the next one and 0.2
-  comes after it. No patch can be pressed, nothing closes, and no closed
-  bug joins a milestone until there is a release. The first "Release the
-  minor" makes v0.1.0; once it is tagged, 0.1 is current and 0.2 next. With
-  Obeya on there is no live release, current is 0.1, next 0.2 and the
-  backlog 0.3, and nothing rolls until 0.1.0 is out.
+  the backlog. No patch can be pressed, nothing closes, and no closed bug
+  joins a milestone until there is a release. The first "Release the
+  minor" makes v0.1.0; once it is tagged, 0.1 is current, the backlog
+  moves up to 0.3 under its name, and a fresh 0.2 is next.
 
 ## With Obeya on
 
@@ -652,23 +656,14 @@ This applies to a factory with Obeya on (`[workshop] obeya`), as
 tehas-obeya's spec `docs/specs/2026-11-18-obeya.md` describes it. A factory
 without Obeya keeps everything above.
 
-- **The words for the milestones** (tehas-obeya A8). Obeya speaks of live,
-  current, next and the backlog. Industry's code and pages keep their own
-  words, so the two are read side by side:
-
-  | Obeya | This spec |
-  | --- | --- |
-  | live | the current milestone: the latest released minor, which takes the patches |
-  | current | the next milestone: the first open one after it |
-  | next | the second open milestone after the current one |
-  | backlog | the last open milestone, when there are three or more after the current one |
-
-  A person who reads "current" in Obeya means what this spec calls next.
-  Industry's pages, the millwright and its chat keep this spec's words.
-- **Four milestones.** Such a factory has four open milestones: live,
-  current, next and the backlog. The milestones pass keeps them, rolls them
-  when a release completes, and puts every open ticket in one
-  (`2026-11-12-release-target.md`, "With Obeya on").
+- **The words for the milestones.** Since industry 1.0 (owner,
+  2026-11-19, option A, which replaces tehas-obeya's A8), Obeya and
+  industry use the same three words: current (the latest released minor,
+  which takes the patches), next (the minor worked toward) and the
+  backlog. "Live" is no release's name. The milestones pass keeps them,
+  rolls them when a minor is released, and puts every open ticket in one,
+  as for any factory whose milestones industry keeps
+  (`2026-11-12-release-target.md`, "Three milestones").
 - **Approve is start** (A12). Obeya's "Approve" on a ticket that waits for
   the person's go-ahead is the ticket page's start, the same press.
 - **Work in progress stays whole** (A13). An epic with a part being planned

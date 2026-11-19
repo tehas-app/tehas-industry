@@ -15,18 +15,6 @@
                 "urgent": true
               }
             ]
-          },
-          {
-            "pin": {
-              "issue": 432
-            },
-            "tickets": [
-              {
-                "issue": 432,
-                "stage": "open",
-                "urgent": true
-              }
-            ]
           }
         ],
         "next": [
@@ -46,6 +34,18 @@
                 "urgent": false
               }
             ]
+          },
+          {
+            "pin": {
+              "issue": 432
+            },
+            "tickets": [
+              {
+                "issue": 432,
+                "stage": "open",
+                "urgent": true
+              }
+            ]
           }
         ],
         "backlog": []
@@ -56,7 +56,7 @@
             "issue": 432
           },
           "from": "backlog",
-          "to": "current",
+          "to": "next",
           "tickets": 1,
           "urgent": true
         }

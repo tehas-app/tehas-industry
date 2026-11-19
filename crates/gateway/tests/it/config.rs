@@ -173,6 +173,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             tickets: None,
             wizard: None,
             obeya: None,
+            milestones: None,
             release: None,
             alerts: settings::Alerts::default(),
             repo: "acme/web".to_owned(),

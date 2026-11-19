@@ -1622,6 +1622,7 @@ async fn unreadable_status_sends_no_order() {
             managed: None,
             orders: &orders,
             refreshes: &BTreeSet::new(),
+            milestones: settings::Milestones::Industry,
         },
     )
     .await;
@@ -1653,6 +1654,7 @@ async fn status_of_another_repo_sends_no_order() {
             managed: None,
             orders: &orders,
             refreshes: &BTreeSet::new(),
+            milestones: settings::Milestones::Industry,
         },
     )
     .await
@@ -1697,6 +1699,7 @@ async fn sync_reads_the_links_and_starts_no_linked_issue() {
             managed: None,
             orders: &orders,
             refreshes: &BTreeSet::new(),
+            milestones: settings::Milestones::Industry,
         },
     )
     .await
@@ -2001,6 +2004,7 @@ async fn sync_with(status: Value) -> (Result<github::SyncReport, String>, Vec<(S
             managed: None,
             orders: &orders,
             refreshes: &BTreeSet::new(),
+            milestones: settings::Milestones::Industry,
         },
     )
     .await;
@@ -2084,6 +2088,7 @@ async fn sync_holds_an_issue_whose_paths_meet_running_work() {
             managed: None,
             orders: &orders,
             refreshes: &BTreeSet::new(),
+            milestones: settings::Milestones::Industry,
         },
     )
     .await
@@ -2221,6 +2226,7 @@ async fn sync_holds_an_issue_that_meets_an_asked_refreshs_files() {
                 managed: None,
                 orders: &orders,
                 refreshes: &set(&[140]),
+                milestones: settings::Milestones::Industry,
             },
         )
         .await
@@ -2369,6 +2375,7 @@ async fn sync_labels_a_marked_epic_and_starts_its_parts() {
             managed: None,
             orders: &orders,
             refreshes: &BTreeSet::new(),
+            milestones: settings::Milestones::Industry,
         },
     )
     .await
@@ -2552,6 +2559,7 @@ async fn order_reserved(
             managed,
             orders,
             refreshes: &BTreeSet::new(),
+            milestones: settings::Milestones::Industry,
         },
     )
     .await;
@@ -2627,6 +2635,7 @@ async fn with_issues_held_the_order_is_empty_and_never_cleared() {
         managed: None,
         orders: &orders,
         refreshes: &BTreeSet::new(),
+        milestones: settings::Milestones::Industry,
     };
     let report = github::sync(&gh(&gh_fake), &mcp, REPO, &order, &rules)
         .await

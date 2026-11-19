@@ -56,6 +56,11 @@ pub const HOME: &str = "/home/millwright";
 pub const STATE: &str = "/var/lib/industry-workshop";
 /// The read-only clone of the settings repository.
 pub const CLONE: &str = "/var/lib/industry-workshop/settings";
+/// Where the milestones pass keeps each factory's extra milestones, one
+/// title a line in `<factory>.extra`: open industry milestones between next
+/// and the backlog, which are no slot (the workshop's
+/// `milestones::extra_path`). `industry doctor` names them.
+pub const MILESTONES_EXTRA: &str = "/var/lib/industry-workshop/milestones";
 /// The secrets, as files of mode 600 named by their variables.
 pub const SECRETS: &str = "/var/lib/industry-workshop/secrets";
 /// pi's gh configuration, which serve keeps the app's agent-scoped token in.

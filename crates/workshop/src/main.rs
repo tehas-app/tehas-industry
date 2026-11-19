@@ -367,6 +367,7 @@ struct ReadyFactory {
     /// `ready` where it is read.
     project: String,
     tickets: settings::Tickets,
+    milestones: settings::Milestones,
     /// The login of the factory's own app, when it has one: its pull
     /// requests and comments are that app's, not industry's.
     own_login: Option<String>,
@@ -624,12 +625,15 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             }
         };
         known.repos.insert(name.clone(), c.repo.clone());
-        if settings.tickets(name) == settings::Tickets::Managed {
+        let mode = settings.milestones(name);
+        if settings.tickets(name) == settings::Tickets::Managed
+            && mode != settings::Milestones::None
+        {
             milestones.push(workshop::milestones::Setup {
                 factory: name.clone(),
                 repo: c.repo.clone(),
                 release: f.release.clone(),
-                obeya: settings.obeya.is_some() && settings.obeya(name),
+                mode,
                 control: settings::instance_in_env(&instance)
                     .control
                     .parse::<u64>()
@@ -683,6 +687,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             mcp_key,
             project,
             tickets: settings.tickets(name),
+            milestones: settings.milestones(name),
             own_login: f.app.as_ref().map(settings::FactoryGithub::login),
         });
     }
@@ -842,6 +847,7 @@ async fn serve(s: Serve) -> ExitCode {
             mcp_key,
             project,
             tickets,
+            milestones,
             own_login,
         } = ready;
         // The App's own touches do not keep a ticket from going stale, and
@@ -894,6 +900,7 @@ async fn serve(s: Serve) -> ExitCode {
                 reserved: c.reserved,
                 markers: c.markers,
                 tickets,
+                milestones,
                 login: login.clone(),
                 mcp,
                 ordering,
@@ -975,6 +982,7 @@ async fn serve(s: Serve) -> ExitCode {
             Arc::clone(&store),
             Arc::clone(&gh),
             setup,
+            s.state.clone(),
         ));
     }
     for (w, session) in watched {

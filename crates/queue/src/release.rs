@@ -1,12 +1,9 @@
-//! Releases as Obeya plans them (tehas-obeya `docs/decisions.md`, "Releases
-//! and the work order"): current, next and the backlog; every ticket is in
-//! one of them; an epic ships as one; current and next hold at most [`CAP`]
-//! open tickets.
-//!
-//! The words are Obeya's. Its live release is the milestone industry calls
-//! current (the latest released minor, which takes the patches). Its
-//! current is the first open milestone after that, its next the second and
-//! its backlog the last ([`slots`]).
+//! The three releases of a factory whose milestones industry keeps (spec
+//! `docs/specs/2026-11-12-release-target.md`): current, the latest
+//! release's minor, which takes the patches; next, the minor worked toward,
+//! which holds at most [`CAP`] open tickets; and the backlog, the last open
+//! milestone ([`slots`]). Every ticket is in one of them, and an epic ships
+//! as one. Obeya plans with the same three words.
 //!
 //! Pure (AGENTS.md rule 4): the caller reads GitHub and the store, and
 //! writes the milestones and the order a [`Plan`] names.
@@ -15,11 +12,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::milestone::{Standing, Version, fnv};
+use crate::milestone::{self, Version, fnv};
 use crate::ticket::Ticket as Now;
 use crate::{Order, Pin, State, View, reconcile};
 
-/// The most open tickets current and next each take.
+/// The most open tickets the next release takes.
 pub const CAP: usize = 10;
 
 /// One of the three releases a person plans with.
@@ -34,17 +31,10 @@ pub enum Slot {
 impl Slot {
     pub const ALL: [Slot; 3] = [Slot::Current, Slot::Next, Slot::Backlog];
 
-    /// Current and next are capped; the backlog takes any number.
+    /// Only the next release is capped: current takes the patches a person
+    /// pulls in, and the backlog takes the rest.
     pub fn capped(self) -> bool {
-        self != Slot::Backlog
-    }
-
-    /// The other of current and next, for the waves.
-    fn other(self) -> Slot {
-        match self {
-            Slot::Current => Slot::Next,
-            _ => Slot::Current,
-        }
+        self == Slot::Next
     }
 }
 
@@ -52,28 +42,29 @@ impl Slot {
 /// uses). From [`slots`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Slots {
-    /// The last release made, when its milestone is open.
-    pub live: Option<Version>,
-    pub current: Version,
+    /// The latest release's minor, when its milestone is open. None before
+    /// any release tag.
+    pub current: Option<Version>,
     pub next: Version,
     pub backlog: Version,
 }
 
 impl Slots {
-    pub fn version(&self, s: Slot) -> Version {
+    /// The milestone of slot `s`; None for current when it is not open.
+    pub fn version(&self, s: Slot) -> Option<Version> {
         match s {
             Slot::Current => self.current,
-            Slot::Next => self.next,
-            Slot::Backlog => self.backlog,
+            Slot::Next => Some(self.next),
+            Slot::Backlog => Some(self.backlog),
         }
     }
 
-    /// The slot a milestone is. None: live, or one between next and the
-    /// backlog.
+    /// The slot a milestone is. None: an old one, a major a person made, or
+    /// one between next and the backlog.
     pub fn slot_of(&self, v: Version) -> Option<Slot> {
         Slot::ALL
             .into_iter()
-            .find(|s| self.version(*s) == v.milestone())
+            .find(|s| self.version(*s) == Some(v.milestone()))
     }
 }
 
@@ -295,70 +286,57 @@ fn plan(before: &Board, after: Board) -> Plan {
     }
 }
 
-/// Auto release: units with any ticket under way, in review or finished
-/// stay where they are, whole, at the front of their release; the rest move as units.
-/// Urgent units go first, in board order, each to the earliest of current
-/// and next with room, else to the front of the backlog's movable part. The
-/// rest follow in board order, dealt in waves: each tries the release after
-/// the one that took the last unit (current first), then the other. A
-/// capped release has room for a unit when its load plus the unit's weight
-/// is at most `cap`, or when its load is 0, so an epic bigger than the room
-/// goes only where nothing else is. What fits nowhere goes to the backlog in
-/// board order.
-///
-/// This is the prototype's `autoPlan` (tehas-obeya `prototype/index.html`)
-/// step for step, in units.
+/// Auto release: it deals into the next release only. Current is a
+/// person's: what is in it stays, and Auto release puts nothing there. In
+/// next and the backlog, units with any ticket under way, in review or
+/// finished stay where they are, whole, at the front of their release; the
+/// rest move as units. Urgent units go first, in board order, to next when
+/// it has room, else to the front of the backlog's movable part. The rest
+/// follow in board order, to next when it has room, else to the backlog.
+/// Next has room for a unit when its load plus the unit's weight is at most
+/// `cap`, or when its load is 0, so an epic bigger than the room goes only
+/// where nothing else is.
 pub fn auto(board: &Board, cap: usize) -> Plan {
     let mut fixed: BTreeMap<Slot, Vec<Unit>> = BTreeMap::new();
     let mut units: Vec<&Unit> = Vec::new();
-    for s in Slot::ALL {
+    fixed.insert(Slot::Current, board.current.clone());
+    for s in [Slot::Next, Slot::Backlog] {
         let (stay, go): (Vec<&Unit>, Vec<&Unit>) = board.get(s).iter().partition(|u| u.fixed());
         fixed.insert(s, stay.into_iter().cloned().collect());
         units.extend(go);
     }
-    let mut placed: BTreeMap<Slot, Vec<Unit>> =
-        Slot::ALL.into_iter().map(|s| (s, Vec::new())).collect();
-    let used = |placed: &BTreeMap<Slot, Vec<Unit>>, s: Slot| -> usize {
-        fixed[&s].iter().chain(&placed[&s]).map(Unit::weight).sum()
-    };
-    let fits = |placed: &BTreeMap<Slot, Vec<Unit>>, s: Slot, u: &Unit| {
-        let used = used(placed, s);
-        s.capped() && (used + u.weight() <= cap || used == 0)
+    let mut next: Vec<Unit> = Vec::new();
+    let fits = |next: &[Unit], u: &Unit| {
+        let used: usize = fixed[&Slot::Next]
+            .iter()
+            .chain(next)
+            .map(Unit::weight)
+            .sum();
+        used + u.weight() <= cap || used == 0
     };
     let mut front = Vec::new();
     for u in units.iter().filter(|u| u.urgent()) {
-        match [Slot::Current, Slot::Next]
-            .into_iter()
-            .find(|s| fits(&placed, *s, u))
-        {
-            Some(s) => placed.entry(s).or_default().push((*u).clone()),
-            None => front.push((*u).clone()),
+        if fits(&next, u) {
+            next.push((*u).clone());
+        } else {
+            front.push((*u).clone());
         }
     }
     let mut back = Vec::new();
-    let mut wave = Slot::Current;
     for u in units.iter().filter(|u| !u.urgent()) {
-        match [wave, wave.other()]
-            .into_iter()
-            .find(|s| fits(&placed, *s, u))
-        {
-            Some(s) => {
-                placed.entry(s).or_default().push((*u).clone());
-                wave = s.other();
-            }
-            None => back.push((*u).clone()),
+        if fits(&next, u) {
+            next.push((*u).clone());
+        } else {
+            back.push((*u).clone());
         }
     }
-    let mut take = |s: Slot| {
-        let mut list = fixed.remove(&s).unwrap_or_default();
-        list.extend(placed.remove(&s).unwrap_or_default());
-        list
-    };
+    let mut take = |s: Slot| fixed.remove(&s).unwrap_or_default();
     let mut after = Board {
         current: take(Slot::Current),
         next: take(Slot::Next),
         backlog: take(Slot::Backlog),
     };
+    after.next.extend(next);
     after.backlog.extend(front);
     after.backlog.extend(back);
     plan(board, after)
@@ -385,59 +363,53 @@ pub fn basis(board: &Board) -> String {
     format!("{:016x}", fnv(&text))
 }
 
-/// Open milestones after the latest release, sorted, each once.
-fn after_live(open: &[Version], latest: Version) -> Vec<Version> {
+/// Open milestones of industry's after the latest release, sorted, each
+/// once. A major a person made is not industry's (`milestone::owned`).
+fn after_current(open: &[Version], latest: Version) -> Vec<Version> {
     let mut after: Vec<Version> = open
         .iter()
         .map(|v| v.milestone())
-        .filter(|v| *v > latest.milestone())
+        .filter(|v| *v > latest.milestone() && milestone::owned(*v, latest))
         .collect();
     after.sort();
     after.dedup();
     after
 }
 
-/// The slots among the open industry milestones after the latest release:
-/// the first is current, the second next, the last the backlog. None when
-/// fewer than three are open after live: they are not made yet. A milestone
-/// between next and the backlog is no slot.
+/// The slots among the open industry milestones: current is the latest
+/// release's minor, when it is open; next is the first open one after it,
+/// and the backlog the last. None while fewer than two are open after
+/// current: they are not made yet (`milestone::to_make`).
 pub fn slots(open: &[Version], latest: Version) -> Option<Slots> {
-    let after = after_live(open, latest);
-    if after.len() < 3 {
+    let after = after_current(open, latest);
+    if after.len() < 2 {
         return None;
     }
-    let live = latest.milestone();
+    let current = latest.milestone();
     Some(Slots {
-        live: open.iter().any(|v| v.milestone() == live).then_some(live),
-        current: after[0],
-        next: after[1],
+        current: open
+            .iter()
+            .any(|v| v.milestone() == current)
+            .then_some(current),
+        next: after[0],
         backlog: after[after.len() - 1],
     })
 }
 
-/// The milestones to make so there are live, current, next and a backlog:
-/// live if missing, then minors after the last open one until three are
-/// open after live. Before any release tag there is no live one, and the
-/// three after 0.0 are 0.1, 0.2 and 0.3. Right after a release, [`roll`]
-/// runs first, so the backlog keeps its place and its name.
-pub fn to_make(open: &[Version], latest: Standing) -> Vec<Version> {
-    let mut made = Vec::new();
-    if let Some(live) = latest.live()
-        && !open.iter().any(|v| v.milestone() == live)
-    {
-        made.push(live);
+/// The open industry milestones between next and the backlog: no slot.
+/// They come from before industry kept three (a later milestone a person
+/// planned), and are left alone: nothing is closed, retitled or emptied,
+/// and `industry doctor` names them.
+pub fn extra(open: &[Version], latest: Version) -> Vec<Version> {
+    let after = after_current(open, latest);
+    match after.len() {
+        0..=2 => Vec::new(),
+        n => after[1..n - 1].to_vec(),
     }
-    let base = latest.base();
-    let after = after_live(open, base);
-    let mut last = after.last().copied().unwrap_or(base.milestone());
-    for _ in after.len()..3 {
-        last = last.next_minor();
-        made.push(last);
-    }
-    made
 }
 
-/// What a release changes so the backlog keeps its name and its place.
+/// What a minor release changes so the backlog keeps its name and its
+/// place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Roll {
     /// The backlog's retitle, (from, to). Its name is kept.
@@ -446,14 +418,15 @@ pub struct Roll {
     pub next: Version,
 }
 
-/// After current is released, the old next is current; the backlog moves
-/// one minor later with the same name, and a new next is made at the
-/// backlog's old version. Retitle the backlog first, then make the next.
-/// None unless exactly two milestones are open after live: before the
-/// release there were three.
+/// After next is released as a minor, the old next is current, and only
+/// the backlog is open after it. The backlog moves one minor later with the
+/// same name, and a new next is made at the backlog's old version. Retitle
+/// the backlog first, then make the next. None unless exactly one
+/// milestone is open after current: a patch rolls nothing, and with an
+/// extra milestone open, that one is the new next.
 pub fn roll(open: &[Version], latest: Version) -> Option<Roll> {
-    match after_live(open, latest).as_slice() {
-        [_, backlog] => Some(Roll {
+    match after_current(open, latest).as_slice() {
+        [backlog] => Some(Roll {
             backlog: (*backlog, backlog.next_minor()),
             next: *backlog,
         }),
@@ -504,8 +477,9 @@ pub fn urgent(now: &Now, state: &State, labels: &BTreeSet<&str>, issue_type: Opt
 /// milestone in `view.releases`; an epic's is its own, else the earliest of
 /// its parts'. An issue in none is in the backlog, after the backlog's own
 /// units. Within a release, units take the order's Priority pins first,
-/// then its epics, then its loose issues. Units in live or in a milestone
-/// that is no slot are left out: no plan moves them.
+/// then its epics, then its loose issues. Units in a milestone that is no
+/// slot (an old one, a person's major, or an extra between next and the
+/// backlog) are left out: no plan moves them.
 pub fn board(order: &Order, view: &View, slots: &Slots, facts: &Facts) -> Board {
     let order = reconcile(order, view);
     let ticket = |issue: u64, finished: bool| Ticket {
@@ -652,8 +626,8 @@ pub struct Write {
 /// industry milestone goes to the backlog, and an epic's parts all go to
 /// the epic's release (its own, else the earliest of its parts'), so a part
 /// filed into an epic, or one moved elsewhere, joins it. An epic and parts
-/// in none go to the backlog together. An epic in live or in a milestone
-/// that is no slot is left alone.
+/// in none go to the backlog together. An epic in a milestone that is no
+/// slot is left alone.
 pub fn strays(view: &View, slots: &Slots) -> Vec<Write> {
     let mut out = Vec::new();
     for (e, epic) in &view.epics {
@@ -687,7 +661,10 @@ pub fn writes(plan: &Plan, slots: &Slots) -> Vec<Write> {
         let Some(u) = plan.board.get(m.to).iter().find(|u| u.pin == m.pin) else {
             continue;
         };
-        let to = slots.version(m.to);
+        // Current is not open before the first release: nothing goes there.
+        let Some(to) = slots.version(m.to) else {
+            continue;
+        };
         out.extend(u.issues().into_iter().map(|issue| Write { issue, to }));
     }
     out
@@ -779,13 +756,15 @@ fn keep_busy(before: &[u64], planned: Vec<u64>, busy: &BTreeSet<u64>) -> Vec<u64
         .collect()
 }
 
-/// What a milestones pass of a factory with Obeya does about the latest
+/// What a milestones pass of a factory whose milestones industry keeps does
+/// about the latest
 /// release, from [`due`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Due {
-    /// The first pass with Obeya: the latest release is taken as handled,
-    /// with no roll and no refill, since nothing completed under Obeya.
+    /// The first pass that keeps the three releases: the latest release is
+    /// taken as handled, with no roll and no refill, since nothing
+    /// completed under them.
     Start,
     /// The latest release is handled already, or is a patch of it.
     Nothing,

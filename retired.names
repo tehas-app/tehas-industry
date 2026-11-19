@@ -100,3 +100,22 @@ Move::Freeze	#828
 steps.pause	#828
 disk.pause	#828
 \bfreeze_call\b	#828
+
+# Majors, later milestones and Obeya's fourth: industry 1.0 keeps three
+# milestones, current, next and the backlog, and never makes a major
+# (docs/plans/2026-11-19-v1.0.0.md, "One milestone model").
+\bnext_major\b	#1453
+\bmajors\b	#1453
+Press::Major	#1453
+Make it a major	#1453
+action: "major"	#1453
+Press::Plan	#1453
+\bms::later\b	#1453
+milestone::later	#1453
+fn later(	#1453
+Plan a later release	#1453
+action: "plan"	#1453
+buttons.plan	#1453
+release::to_make	#1453
+slots.live	#1453
+\bafter_live\b	#1453

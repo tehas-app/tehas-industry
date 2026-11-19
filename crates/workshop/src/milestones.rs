@@ -1,9 +1,10 @@
 //! A managed factory's milestones (spec `docs/specs/2026-11-05-ticket-state.md`,
-//! "Milestones"): there is always a current one and a next one, closed bugs
-//! and chores join the current one, a person plans later ones, pulls epics
-//! in, makes the next one a major, and presses for a release, which opens a
-//! version-bump pull request as them. Once a person merges it, industry tags
-//! the merge commit. The queue takes work in release order (spec
+//! "Milestones"). When industry keeps them there are three open: current,
+//! next and the backlog. Closed bugs and chores join the current one, a
+//! person pulls epics in and presses for a release, which opens a
+//! version-bump pull request as them, and once a person merges it, industry
+//! tags the merge commit. When a person keeps them by hand, the pass only
+//! reads them. The queue takes work in release order (spec
 //! `docs/specs/2026-11-12-release-target.md`).
 //!
 //! The names, versions and the bump are `queue::milestone`'s pure functions.
@@ -27,10 +28,11 @@ pub struct Setup {
     pub repo: String,
     /// None: the factory shows no release buttons (AGENTS.md rule 2).
     pub release: Option<settings::Release>,
-    /// Obeya is on for the factory: the pass keeps the four milestones
-    /// Obeya plans with, rolls them on a release, places strays and refills
-    /// the next release ([`keep_with`]). Off, the pass is as it always was.
-    pub obeya: bool,
+    /// Who keeps the milestones: industry, which keeps the three releases,
+    /// rolls them on a minor release, places strays and refills the next
+    /// release ([`keep_with`]); or a person by hand, when the pass only
+    /// reads them. A factory with none has no pass.
+    pub mode: settings::Milestones,
     /// The factory's control issue, `TEHAS_CONTROL_ISSUE`, which no release
     /// takes. None when it does not read as a number: then no stray is
     /// placed at all (AGENTS.md rule 2).
@@ -69,6 +71,10 @@ pub struct Milestone {
     pub open: bool,
     pub open_issues: u64,
     pub closed_issues: u64,
+    /// Its due date, seconds since the epoch: how a milestone kept by hand
+    /// with no version in its title ranks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<i64>,
 }
 
 /// An open epic: its milestone and its parts.
@@ -190,7 +196,9 @@ pub trait Forge: Sync {
     ) -> impl Future<Output = Result<(), String>> + Send;
 }
 
-/// What kind of release a press makes.
+/// What kind of release a press made. A press makes a patch or a minor;
+/// `Major` is read from the records of releases made before industry 1.0,
+/// which no longer makes one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -244,11 +252,11 @@ pub struct Releases {
     /// holds a ticket a person chose for it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub chosen: BTreeMap<u64, u64>,
-    /// The release, `X.Y.0`, whose roll and refill a pass with Obeya
-    /// handled last: each completed release is refilled once.
+    /// The release, `X.Y.0`, whose roll and refill a pass handled last:
+    /// each completed release is refilled once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refilled: Option<String>,
-    /// When a pass with Obeya last made, opened or retitled a milestone. A
+    /// When a pass last made, opened or retitled a milestone. A
     /// sync that began before it read the old ones, so strays and the
     /// refill wait for a later one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -267,7 +275,7 @@ const DONE_MAX: usize = 50;
 pub struct Shown {
     pub number: u64,
     pub title: String,
-    /// "0.9", or "1.0" for a major.
+    /// "0.9". A milestone kept by hand with no version in its title: "".
     pub version: String,
     pub open_issues: u64,
     pub closed_issues: u64,
@@ -286,9 +294,6 @@ pub struct Row {
 pub struct Buttons {
     pub patch: Option<String>,
     pub minor: Option<String>,
-    pub major: Option<String>,
-    /// The version "Plan a later release" makes. It needs no `[release]`.
-    pub plan: Option<String>,
 }
 
 /// The Milestones view.
@@ -302,16 +307,22 @@ pub struct View {
     /// releases: the milestones follow its tags, and no release press is
     /// offered.
     pub own_releases: bool,
+    /// A person keeps the milestones by hand: industry only reads them, and
+    /// no press is offered.
+    pub hand: bool,
     pub current: Option<Shown>,
     pub next: Option<Shown>,
-    /// The open milestones after the next one, in version order.
+    /// The other open milestones that count, in the order the queue takes
+    /// them, the backlog not among them. Kept by industry: those between
+    /// next and the backlog, which are no slot and which industry leaves
+    /// alone. Kept by hand: every one after next.
     pub later: Vec<Shown>,
+    /// The last open milestone, where work no person placed waits. Only
+    /// when industry keeps the milestones.
+    pub backlog: Option<Shown>,
     /// The title of the milestone the factory works toward: the earliest
     /// open one with open issues.
     pub target: Option<String>,
-    /// What making the next one a major renames, as (from, to) titles'
-    /// versions: "0.10" to "1.0", then each later one.
-    pub renames: Vec<(String, String)>,
     /// Open epics in no shown milestone.
     pub epics: Vec<Row>,
     /// What a patch would release now.
@@ -320,15 +331,42 @@ pub struct View {
     pub buttons: Buttons,
 }
 
-/// The open milestones of industry's own naming, by version.
-fn open_named(all: &[Milestone]) -> Vec<(Version, &Milestone)> {
+/// The open milestones of industry's own naming that are industry's, by
+/// version: a major a person made is not (`queue::milestone::owned`).
+fn open_named(all: &[Milestone], latest: Version) -> Vec<(Version, &Milestone)> {
     let mut out: Vec<(Version, &Milestone)> = all
         .iter()
         .filter(|m| m.open)
         .filter_map(|m| ms::parse_title(&m.title).map(|(v, _)| (v, m)))
+        .filter(|(v, _)| ms::owned(*v, latest))
         .collect();
     out.sort_by_key(|(v, _)| *v);
     out
+}
+
+/// The open milestones a person keeps by hand, in the order the queue
+/// takes them (`queue::milestone::hand_rank`).
+fn open_hand(all: &[Milestone]) -> Vec<(Version, &Milestone)> {
+    let mut out: Vec<(Version, &Milestone)> = all
+        .iter()
+        .filter(|m| m.open)
+        .map(|m| (ms::hand_rank(&m.title, m.due, m.number), m))
+        .collect();
+    out.sort_by_key(|(v, m)| (*v, m.number));
+    out
+}
+
+/// The open milestones that count for `mode`, in the queue's order.
+fn open_of(
+    all: &[Milestone],
+    mode: settings::Milestones,
+    latest: Version,
+) -> Vec<(Version, &Milestone)> {
+    match mode {
+        settings::Milestones::Hand => open_hand(all),
+        settings::Milestones::Industry => open_named(all, latest),
+        settings::Milestones::None => Vec::new(),
+    }
 }
 
 /// The current and the next milestone among `all`, given where the
@@ -336,19 +374,25 @@ fn open_named(all: &[Milestone]) -> Vec<(Version, &Milestone)> {
 /// next is the first after 0.0.
 fn current_and_next(
     all: &[Milestone],
+    mode: settings::Milestones,
     latest: Standing,
 ) -> (Option<&Milestone>, Option<(Version, &Milestone)>) {
-    let open = open_named(all);
+    let open = open_of(all, mode, latest.base());
     let current = latest
         .live()
         .and_then(|live| open.iter().find(|(v, _)| *v == live))
         .map(|(_, m)| *m);
     let base = latest.base().milestone();
-    let next = open.into_iter().find(|(v, _)| *v > base);
+    let next = open
+        .into_iter()
+        .find(|(v, m)| *v > base && current.is_none_or(|c| c.number != m.number));
     (current, next)
 }
 
 fn short(v: Version) -> String {
+    if v.major == ms::NO_VERSION {
+        return String::new();
+    }
     format!("{}.{}", v.major, v.minor)
 }
 
@@ -362,10 +406,12 @@ pub fn view(
     patch_holds: Vec<Row>,
     pending: Option<Pending>,
 ) -> View {
+    let hand = setup.mode == settings::Milestones::Hand;
     let mut out = View {
         repo: setup.repo.clone(),
         pending: pending.clone(),
         patch_holds,
+        hand,
         ..View::default()
     };
     let standing = ms::standing(tags);
@@ -375,7 +421,7 @@ pub fn view(
         .max()
         .map(|t| t.to_string());
     let latest = standing.base();
-    let (current, next) = current_and_next(all, standing);
+    let (current, next) = current_and_next(all, setup.mode, standing);
     let shown = |m: &Milestone, v: Version| Shown {
         number: m.number,
         title: m.title.clone(),
@@ -393,30 +439,38 @@ pub fn view(
     };
     out.current = current.map(|m| shown(m, latest.milestone()));
     out.next = next.map(|(v, m)| shown(m, v));
-    let open = open_named(all);
-    out.later = open
-        .iter()
-        .filter(|(v, _)| next.is_some_and(|(n, _)| *v > n))
-        .map(|(v, m)| shown(m, *v))
-        .collect();
+    let open = open_of(all, setup.mode, latest);
+    let versions: Vec<Version> = open.iter().map(|(v, _)| *v).collect();
+    let backlog = (!hand)
+        .then(|| release::slots(&versions, latest))
+        .flatten()
+        .map(|s| s.backlog);
+    for (v, m) in &open {
+        let slot = current.is_some_and(|c| c.number == m.number)
+            || next.is_some_and(|(_, n)| n.number == m.number);
+        if slot || (!hand && next.is_none_or(|(n, _)| *v <= n)) {
+            continue;
+        }
+        if Some(*v) == backlog {
+            out.backlog = Some(shown(m, *v));
+        } else {
+            out.later.push(shown(m, *v));
+        }
+    }
     out.target = out
         .current
         .iter()
         .chain(out.next.iter())
         .chain(out.later.iter())
+        .chain(out.backlog.iter())
         .find(|m| m.open_issues > 0)
         .map(|m| m.title.clone());
-    let versions: Vec<Version> = open.iter().map(|(v, _)| *v).collect();
-    out.renames = ms::majors(&versions, latest)
-        .into_iter()
-        .map(|(from, to)| (short(from), short(to)))
-        .collect();
-    out.buttons.plan = Some(short(ms::later(&versions, latest)));
     let held: Vec<u64> = out
         .current
         .iter()
         .chain(out.next.iter())
         .chain(out.later.iter())
+        .chain(out.backlog.iter())
         .map(|m| m.number)
         .collect();
     out.epics = epics
@@ -431,18 +485,47 @@ pub fn view(
     // workflow, which may refuse a tag the App pushes: industry tags
     // nothing for it.
     out.own_releases = matches!(standing, Standing::Pre(_));
-    if setup.release.is_some() && pending.is_none() && !out.own_releases {
+    if setup.release.is_some() && pending.is_none() && !out.own_releases && !hand {
         if current.is_some() {
             out.buttons.patch = standing.patch().map(|v| v.to_string());
         }
         if let Some((v, _)) = next {
             out.buttons.minor = Some(v.to_string());
-            if v.major == latest.major {
-                out.buttons.major = Some(latest.next_major().to_string());
-            }
         }
     }
     out
+}
+
+/// Where a pass keeps the titles of a factory's extra milestones, one a
+/// line, under the workshop's state: `<state>/milestones/<factory>.extra`.
+/// `industry doctor` reads it in the workshop's container
+/// (`industry::workshop::MILESTONES_EXTRA`).
+pub fn extra_path(state: &std::path::Path, factory: &str) -> std::path::PathBuf {
+    state.join("milestones").join(format!("{factory}.extra"))
+}
+
+/// Keeps the titles of the extra milestones `view` shows, when industry
+/// keeps them: open industry milestones between next and the backlog,
+/// which are no slot. Empty when there are none. Written only when it
+/// changes.
+pub fn write_extra(state: &std::path::Path, setup: &Setup, view: &View) -> Result<(), String> {
+    let text: String = if setup.mode == settings::Milestones::Industry {
+        view.later
+            .iter()
+            .map(|m| format!("{}\n", m.title))
+            .collect()
+    } else {
+        String::new()
+    };
+    let path = extra_path(state, &setup.factory);
+    if std::fs::read_to_string(&path).is_ok_and(|t| t == text) {
+        return Ok(());
+    }
+    let dir = path.parent().unwrap_or(state);
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let tmp = dir.join(format!(".{}.extra.new", setup.factory));
+    std::fs::write(&tmp, &text).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The view as the factory's dashboard shows it in its dock, to anyone who
@@ -453,7 +536,6 @@ pub fn public(v: &View) -> View {
     View {
         buttons: Buttons::default(),
         pending: None,
-        renames: Vec::new(),
         ..v.clone()
     }
 }
@@ -465,20 +547,17 @@ pub enum Press {
     /// Pull an epic and its parts into an open milestone, or move them from
     /// one to another.
     Pull { epic: u64, into: Target },
-    /// Make the milestone after the last open one.
-    Plan,
-    /// Close a later milestone that holds no issues.
+    /// Close an extra milestone between next and the backlog that holds no
+    /// issues: one from before industry kept three, which it leaves alone.
     Drop { milestone: u64 },
-    /// Make the next milestone a major; `confirm` names the version.
-    Major { confirm: String },
     /// Release a patch of the current milestone.
     Patch,
-    /// Release the next milestone, a minor or the major a person made.
+    /// Release the next milestone, a minor.
     Release,
 }
 
-/// Where a pull goes: `"current"`, `"next"`, or `{"milestone": 7}`, a later
-/// one by its number.
+/// Where a pull goes: `"current"`, `"next"`, or `{"milestone": 7}`, any
+/// open one of industry's by its number, the backlog included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Target {
@@ -505,10 +584,8 @@ fn conflict(s: impl Into<String>) -> Refused {
     Refused::Conflict(s.into())
 }
 
-/// One pass over a managed factory: tags a merged release, keeps a current
-/// and a next milestone, puts closed bugs and chores in the current one, and
-/// gives the view. `now` is seconds since the epoch. With Obeya on for the
-/// factory, the pass is [`keep_with`]'s with no lineup.
+/// One pass over a managed factory: [`keep_with`]'s with no lineup, so
+/// strays and the refill wait. `now` is seconds since the epoch.
 pub async fn keep<F: Forge>(
     forge: &F,
     setup: &Setup,
@@ -520,16 +597,19 @@ pub async fn keep<F: Forge>(
         .map(|(v, _)| v)
 }
 
-/// [`keep`], and with Obeya on for the factory (tehas-obeya's decisions A8
-/// to A10) also: the live, current, next and backlog milestones made
-/// (`queue::release::to_make`); after a release completes, the backlog
-/// rolled one minor up under its name and a fresh next made
-/// (`queue::release::roll`); every open ticket in no release placed
-/// (`queue::release::strays`); and the empty next refilled from the
+/// One pass over a managed factory: tags a merged release, and gives the
+/// view. When industry keeps the milestones (the same for every such
+/// factory, Obeya on or not), also: the milestones the latest release left
+/// behind closed; after a minor release, the backlog rolled one minor up
+/// under its name and a fresh next made (`queue::release::roll`); current,
+/// next and the backlog made when missing (`queue::milestone::to_make`);
+/// closed bugs and chores put in current; every open ticket in no release
+/// placed (`queue::release::strays`); and the empty next refilled from the
 /// backlog once per release (`queue::release::refill`). All written as the
-/// App. Strays and the refill need `lineup`, read by a sync that began
-/// after the milestones last changed; without one they wait. Gives the
-/// view and the refill made, if one was.
+/// App. A milestone industry does not own, and an extra one between next
+/// and the backlog, is left alone. Strays and the refill need `lineup`,
+/// read by a sync that began after the milestones last changed; without
+/// one they wait. Gives the view and the refill made, if one was.
 pub async fn keep_with<F: Forge>(
     forge: &F,
     setup: &Setup,
@@ -591,11 +671,16 @@ pub async fn keep_with<F: Forge>(
     // Before any release tag the milestones still start, from 0.1
     // (`ms::Standing::Untagged`).
     let standing = ms::standing(&tags);
-    {
+    // Kept by hand, the pass only reads: industry never makes, retitles or
+    // closes a milestone of a person's, nor puts an issue in one.
+    if setup.mode == settings::Milestones::Industry {
         let latest = standing.base();
-        let open: Vec<Version> = open_named(&all).into_iter().map(|(v, _)| v).collect();
+        let open: Vec<Version> = open_named(&all, latest)
+            .into_iter()
+            .map(|(v, _)| v)
+            .collect();
         for v in ms::to_close(&open, latest) {
-            if let Some((_, m)) = open_named(&all).into_iter().find(|(o, _)| *o == v) {
+            if let Some((_, m)) = open_named(&all, latest).into_iter().find(|(o, _)| *o == v) {
                 forge
                     .edit_milestone(As::App, repo, m.number, None, Some(false))
                     .await?;
@@ -608,29 +693,23 @@ pub async fn keep_with<F: Forge>(
         // Every title so far, the ones this pass makes included, so the
         // next and the current one never share a word.
         let mut titles: Vec<String> = all.iter().map(|m| m.title.clone()).collect();
-        let due = setup.obeya.then(|| {
-            let handled = kept.refilled.as_deref().and_then(Version::parse);
-            release::due(handled, latest)
-        });
+        let handled = kept.refilled.as_deref().and_then(Version::parse);
+        let due = release::due(handled, latest);
         let mut moved = false;
-        if due == Some(Due::Released)
+        if due == Due::Released
             && let Some(r) = release::roll(&still, latest)
         {
-            roll(forge, repo, &all, &mut titles, r).await?;
+            roll(forge, repo, &all, latest, &mut titles, r).await?;
             moved = true;
             all = forge.milestones(repo).await?;
-            still = open_named(&all)
+            still = open_named(&all, latest)
                 .into_iter()
                 .map(|(v, _)| v)
                 .filter(|v| *v >= latest.milestone())
                 .collect();
         }
-        let make = if setup.obeya {
-            release::to_make(&still, standing)
-        } else {
-            ms::to_make(&still, standing)
-        };
-        moved |= setup.obeya && !make.is_empty();
+        let make = ms::to_make(&still, standing);
+        moved |= !make.is_empty();
         for v in make {
             open_or_make(forge, As::App, repo, &all, &mut titles, v).await?;
         }
@@ -641,7 +720,7 @@ pub async fn keep_with<F: Forge>(
             })?;
         }
         all = forge.milestones(repo).await?;
-        if let (Some(current), _) = current_and_next(&all, standing) {
+        if let (Some(current), _) = current_and_next(&all, setup.mode, standing) {
             let from = kept
                 .read_from
                 .map_or(since, |r| r.saturating_sub(READ_MARGIN).max(since));
@@ -656,25 +735,23 @@ pub async fn keep_with<F: Forge>(
                 Ok(())
             })?;
         }
-        if let Some(due) = due {
-            let pass = Pass {
-                forge,
-                setup,
-                store,
-                all: &all,
-                latest,
-                now,
-            };
-            refilled = pass.obeya(due, moved, lineup).await?;
-            if refilled.is_some() {
-                all = forge.milestones(repo).await?;
-            }
+        let pass = Pass {
+            forge,
+            setup,
+            store,
+            all: &all,
+            latest,
+            now,
+        };
+        refilled = pass.place(due, moved, lineup).await?;
+        if refilled.is_some() {
+            all = forge.milestones(repo).await?;
         }
     }
     let epics = forge.recent_epics(repo).await?;
     // As they are now, a press during this pass included.
     let kept = store.releases(factory)?;
-    let holds = match current_and_next(&all, standing).0 {
+    let holds = match current_and_next(&all, setup.mode, standing).0 {
         Some(current) => unreleased(forge, setup, &kept, current.number).await?,
         None => Vec::new(),
     };
@@ -691,11 +768,12 @@ async fn roll<F: Forge>(
     forge: &F,
     repo: &str,
     all: &[Milestone],
+    latest: Version,
     titles: &mut Vec<String>,
     r: release::Roll,
 ) -> Result<(), String> {
     let (from, to) = r.backlog;
-    let (_, backlog) = open_named(all)
+    let (_, backlog) = open_named(all, latest)
         .into_iter()
         .find(|(v, _)| *v == from)
         .ok_or_else(|| format!("the backlog {from} is not open"))?;
@@ -716,7 +794,7 @@ async fn roll<F: Forge>(
     Ok(())
 }
 
-/// What the Obeya part of a pass reads from.
+/// What the placing part of a pass reads from.
 struct Pass<'a, F> {
     forge: &'a F,
     setup: &'a Setup,
@@ -731,7 +809,7 @@ struct Pass<'a, F> {
 impl<F: Forge> Pass<'_, F> {
     /// The open milestone of version `v`.
     fn milestone(&self, v: Version) -> Option<&Milestone> {
-        open_named(self.all)
+        open_named(self.all, self.latest)
             .into_iter()
             .find(|(o, _)| *o == v.milestone())
             .map(|(_, m)| m)
@@ -739,7 +817,7 @@ impl<F: Forge> Pass<'_, F> {
 
     /// Strays placed, then the refill when a release is due. `moved`: this
     /// pass changed the milestones, so no sync has read them yet.
-    async fn obeya(
+    async fn place(
         &self,
         due: Due,
         moved: bool,
@@ -751,7 +829,10 @@ impl<F: Forge> Pass<'_, F> {
         if due == Due::Start {
             store_handled(self.store, factory, &handled)?;
         }
-        let versions: Vec<Version> = open_named(self.all).into_iter().map(|(v, _)| v).collect();
+        let versions: Vec<Version> = open_named(self.all, self.latest)
+            .into_iter()
+            .map(|(v, _)| v)
+            .collect();
         let Some(slots) = release::slots(&versions, self.latest) else {
             return Ok(None);
         };
@@ -914,33 +995,35 @@ pub async fn press<F: Forge>(
     now: i64,
 ) -> Result<String, Refused> {
     let repo = setup.repo.as_str();
-    if matches!(what, Press::Patch | Press::Release | Press::Major { .. })
-        && setup.release.is_none()
-    {
+    if setup.mode != settings::Milestones::Industry {
+        return Err(conflict(
+            "a person keeps this factory's milestones by hand, on GitHub",
+        ));
+    }
+    if matches!(what, Press::Patch | Press::Release) && setup.release.is_none() {
         return Err(conflict(
             "this factory has no [release] settings, so it makes no releases",
         ));
     }
     let tags = forge.tags(repo).await.map_err(failed)?;
     let standing = ms::standing(&tags);
-    if matches!(what, Press::Patch | Press::Release | Press::Major { .. })
-        && matches!(standing, Standing::Pre(_))
-    {
+    if matches!(what, Press::Patch | Press::Release) && matches!(standing, Standing::Pre(_)) {
         return Err(conflict(
             "the project makes its own releases: its milestones follow its tags",
         ));
     }
     let latest = standing.base();
     let all = forge.milestones(repo).await.map_err(failed)?;
-    let (current, next) = current_and_next(&all, standing);
+    let (current, next) = current_and_next(&all, setup.mode, standing);
     match what {
         Press::Pull { epic, into } => {
             let target = match into {
                 Target::Current => current,
                 Target::Next => next.map(|(_, m)| m),
                 // Only an open milestone of industry's, at or after the
-                // current one: an old one or a project's own takes no pulls.
-                Target::Milestone(n) => open_named(&all)
+                // current one: an old one, a person's major or a project's
+                // own takes no pulls.
+                Target::Milestone(n) => open_named(&all, latest)
                     .into_iter()
                     .find(|(v, m)| m.number == *n && *v >= latest.milestone())
                     .map(|(_, m)| m),
@@ -959,22 +1042,17 @@ pub async fn press<F: Forge>(
             }
             Ok(format!("#{epic} and its parts are in {}", target.title))
         }
-        Press::Plan => {
-            let open = open_named(&all);
-            let versions: Vec<Version> = open.iter().map(|(v, _)| *v).collect();
-            let v = ms::later(&versions, latest);
-            let mut titles: Vec<String> = all.iter().map(|m| m.title.clone()).collect();
-            let made = open_or_make(forge, As::Person(token), repo, &all, &mut titles, v)
-                .await
-                .map_err(failed)?;
-            Ok(format!("{made} is planned"))
-        }
         Press::Drop { milestone } => {
-            let m = open_named(&all)
+            let open = open_named(&all, latest);
+            let versions: Vec<Version> = open.iter().map(|(v, _)| *v).collect();
+            let extra = release::extra(&versions, latest);
+            let m = open
                 .into_iter()
-                .find(|(v, m)| m.number == *milestone && next.is_some_and(|(n, _)| *v > n))
+                .find(|(v, m)| m.number == *milestone && extra.contains(v))
                 .map(|(_, m)| m)
-                .ok_or_else(|| conflict("only a later milestone can be dropped"))?;
+                .ok_or_else(|| {
+                    conflict("only a milestone between next and the backlog can be dropped")
+                })?;
             if m.open_issues + m.closed_issues > 0 {
                 return Err(conflict(format!(
                     "{} holds issues: move its epics out first",
@@ -986,46 +1064,6 @@ pub async fn press<F: Forge>(
                 .await
                 .map_err(failed)?;
             Ok(format!("{} is dropped", m.title))
-        }
-        Press::Major { confirm } => {
-            let (v, m) = next.ok_or_else(|| conflict("there is no next milestone yet"))?;
-            if v.major != latest.major {
-                return Err(conflict(format!("{} is a major already", m.title)));
-            }
-            let want = latest.next_major();
-            if *confirm != want.to_string() {
-                return Err(conflict(format!(
-                    "the confirmation must name {want}, the version it becomes"
-                )));
-            }
-            let open = open_named(&all);
-            let versions: Vec<Version> = open.iter().map(|(v, _)| *v).collect();
-            let mut said = Vec::new();
-            // The later ones keep their names and their order behind the
-            // major. Renamed from the last back, so a pass between the writes
-            // never reads a later one as the next.
-            for (from, to) in ms::majors(&versions, latest).into_iter().rev() {
-                let Some((_, m)) = open.iter().find(|(v, _)| *v == from) else {
-                    continue;
-                };
-                let (_, name) = ms::parse_title(&m.title)
-                    .ok_or_else(|| conflict("a milestone's title is not industry's"))?;
-                let title = ms::title(to, &name);
-                forge
-                    .edit_milestone(As::Person(token), repo, m.number, Some(&title), None)
-                    .await
-                    .map_err(failed)?;
-                said.push(title);
-            }
-            said.reverse();
-            Ok(match said.split_first() {
-                Some((first, [])) => format!("The next milestone is {first}"),
-                Some((first, rest)) => format!(
-                    "The next milestone is {first}, and the later ones are {}",
-                    rest.join(", ")
-                ),
-                None => format!("The next milestone is {}", m.title),
-            })
         }
         Press::Patch | Press::Release => {
             let Some(release) = &setup.release else {
@@ -1059,11 +1097,7 @@ pub async fn press<F: Forge>(
                         m.title, m.open_issues
                     )));
                 }
-                let kind = if v.major > latest.major {
-                    Kind::Major
-                } else {
-                    Kind::Minor
-                };
+                let kind = Kind::Minor;
                 let holds = forge
                     .closed_in(repo, m.number)
                     .await
