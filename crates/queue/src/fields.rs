@@ -109,3 +109,65 @@ fn option(options: &[String], want: &str) -> Option<String> {
         .find(|o| o.eq_ignore_ascii_case(want))
         .cloned()
 }
+
+/// How long a refused "blocked by" link is left alone when nothing about it
+/// changes: a day, so a refusal GitHub has since lifted is tried again.
+pub const REFUSED_HOLD_SECS: i64 = 24 * 3600;
+
+/// One refused link: what the two issues were when it was refused, and when.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Refusal {
+    seen: String,
+    at: i64,
+}
+
+/// The "blocked by" links GitHub refused for good, one factory's, by issue
+/// and blocker (GitHub answers a link that would make a cycle with a
+/// validation refusal). A refused link is not tried again while both issues
+/// are as they were when it was refused, for [`REFUSED_HOLD_SECS`] at most,
+/// so it is logged once and spends one write, not one each pass. `seen` is
+/// what the caller read of the two issues: their text and their links.
+///
+/// Pure: the caller gives the time.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Refused {
+    by: std::collections::BTreeMap<(u64, u64), Refusal>,
+}
+
+impl Refused {
+    /// Whether the link of `issue` to `blocker` is left alone at `now`:
+    /// refused before, with the issues seen as `seen` then, within the hold.
+    /// A clock that went back counts as within it.
+    pub fn holds(&self, issue: u64, blocker: u64, seen: &str, now: i64) -> bool {
+        self.by
+            .get(&(issue, blocker))
+            .is_some_and(|r| r.seen == seen && now < r.at.saturating_add(REFUSED_HOLD_SECS))
+    }
+
+    /// Remembers that GitHub refused the link of `issue` to `blocker` at
+    /// `now`, the issues seen as `seen`. True when this is news: no refusal
+    /// of that link was held, so the caller logs it.
+    pub fn refused(&mut self, issue: u64, blocker: u64, seen: String, now: i64) -> bool {
+        let news = !self.holds(issue, blocker, &seen, now);
+        self.by.insert((issue, blocker), Refusal { seen, at: now });
+        news
+    }
+
+    /// Forgets every refusal no longer held at `now` and every link the
+    /// caller no longer wants, so what is kept stays as small as what is
+    /// refused.
+    pub fn forget(&mut self, wanted: impl Fn(u64, u64) -> bool, now: i64) {
+        self.by.retain(|(issue, blocker), r| {
+            wanted(*issue, *blocker) && now < r.at.saturating_add(REFUSED_HOLD_SECS)
+        });
+    }
+
+    /// How many refusals are held.
+    pub fn len(&self) -> usize {
+        self.by.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by.is_empty()
+    }
+}

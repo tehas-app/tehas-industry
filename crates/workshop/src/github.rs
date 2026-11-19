@@ -839,6 +839,17 @@ impl Gh {
         self.client.graphql(repo, query, name).await
     }
 
+    /// One GraphQL mutation, as [`Gh::graphql`], with a refusal for good
+    /// told apart from a failure worth trying again.
+    pub(crate) async fn mutation(
+        &self,
+        repo: &str,
+        query: Value,
+        name: &str,
+    ) -> Result<Value, github_client::WriteFailure> {
+        self.client.mutation(repo, query, name).await
+    }
+
     /// The repository's open issues, every page: number, title, state,
     /// body, labels, sub-issues, the last 100 comments with their authors,
     /// and the open pull requests that close each.
