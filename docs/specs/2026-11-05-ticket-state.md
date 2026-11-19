@@ -595,8 +595,24 @@ keep it in bounds:
 - **Smaller pages of pull requests awaiting review.** Industry's loop reads
   them 25 a page, oldest first, up to 100. Pages that do not add up to
   GitHub's count give no count, as a list past 100 does.
+- **Reads kept a short time.** The workshop keeps what it read, so its
+  readers do not ask the same question twice within a short time. Each
+  reader names how old a kept read it takes, and a read is never served
+  past that age, nor after the workshop wrote anything to that repository
+  since the read began: a person never sees their own change missing. The
+  sync always reads fresh. The milestones pass takes the open epics from
+  the sync's read when it is under three minutes old. The fields pass keeps
+  the organisation's issue types for ten minutes, and takes its own last
+  read of the issues' fields (at most ten minutes old) only while the sync's
+  read, made after it, shows every open issue with the same title, update
+  time, type and "blocked by" links. A REST list (tags, milestones, a
+  milestone's issues) is asked again with the ETag of its last answer, and a
+  304 costs nothing; a list whose `since` moves on each pass is not. A write
+  moves the repository on both when it goes out and when its answer is
+  back, so a read made while it was out is not served after it either.
 
-Each program logs what it spent once an hour, by request, and once more
+Each program logs what it spent once an hour, by request, with the reads
+it served from what it kept as hits, and once more
 when less than a tenth of a window is left (`deploy/README.md`, "What the
 app spends").
 

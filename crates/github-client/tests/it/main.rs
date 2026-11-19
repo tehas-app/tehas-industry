@@ -3,6 +3,7 @@
 //! dependency in it again.
 
 mod anonymous;
+mod cache;
 mod client;
 mod http;
 mod limit;

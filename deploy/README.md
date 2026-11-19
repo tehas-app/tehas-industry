@@ -628,7 +628,11 @@ tehas-industry-workshop: github budget: acme graphql window to 14:05 UTC: this p
 
 The program's user agent comes first: `tehas-industry-workshop` for the workshop,
 `industry` for industry's loop. "this process" is
-what the program spent; "hits" are reads it served without a cost. "GitHub
+what the program spent; "hits" are reads it served without a cost: from
+what it kept a short time (the workshop keeps the open epics from the
+sync's last read, the organisation's issue types and the fields pass's
+last read), or a REST list GitHub answered 304 to because it had not
+changed. "GitHub
 counted" is GitHub's own count at the window's last answer, and "by others" is
 that count less this program's: the other programs on the same installation
 (the factories, industry's loop or the workshop) and whatever ran before this
