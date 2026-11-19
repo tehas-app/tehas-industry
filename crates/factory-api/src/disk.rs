@@ -114,7 +114,9 @@ pub struct DiskFull {
 pub struct Disk {
     #[allow(dead_code)]
     api: V1,
-    #[serde(default)]
+    /// When the answer was made: `time` from tehas 1.0, `generatedAt`
+    /// before it.
+    #[serde(default, rename = "time", alias = "generatedAt")]
     pub generated_at: Option<String>,
     #[serde(default)]
     pub docker_root: Option<String>,

@@ -77,11 +77,19 @@ fn a_manifest_it_cannot_read_is_refused() {
 
 #[test]
 fn only_release_tags_go_into_a_url() {
-    check_tag("v0.25.6").unwrap();
+    for good in ["v0.25.6", "v1.0.0-beta.7", "v1.0.0-alpha.1", "v1.2.3-rc.12"] {
+        check_tag(good).unwrap();
+    }
     for bad in [
         "0.25.6",
         "v0.25",
         "v0.25.6-rc1",
+        "v0.25.6-rc.",
+        "v0.25.6-rc.1a",
+        "v0.25.6-pre.1",
+        "v0.25.6-beta.1.2",
+        "v0.25.6-beta.1/../x",
+        "v0.25.6-",
         "v0.25.6/../x",
         "main",
         "v..1",
@@ -99,6 +107,7 @@ fn the_step_takes_only_the_files_it_names() {
         "host/fun/theme-beesknees26.css",
         "host/fun/business.css",
         "host/fun/favicon.svg",
+        "host/fun/tehas-logotype.svg",
         "host/fun/IBMPlex-OFL.txt",
         "host/fun/IBMPlexSans-400.woff2",
     ] {
