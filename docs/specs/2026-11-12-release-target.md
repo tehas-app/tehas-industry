@@ -32,6 +32,11 @@ coming after it.
   does, so neither word repeats within the last 50. Any signed-in person may
   press it; GitHub decides whether their account may write to the
   repository, as it does for a pull.
+- **"Plan a later release" is for factories without Obeya.** With Obeya on,
+  people plan with current, next and the backlog (see "With Obeya on:
+  planning the releases"). The Milestones view still offers the press
+  there today; a milestone made with it sits between next and the backlog,
+  which Obeya shows as unreadable.
 - **A later milestone becomes the next one in turn.** When the next one is
   released, the first later one is the new next, and industry makes no new
   name. `queue::milestone::to_make` already reads it that way: the next one
@@ -94,6 +99,56 @@ coming after it.
 - No sign-in set up: no menu item and no Releases view, as nothing names
   the dashboard's site to allow as the frame ancestor.
 - No change to tehas: the bridge's `menu` field is enough.
+
+## With Obeya on: planning the releases
+
+This applies to a factory with Obeya on (`[workshop] obeya`), as
+tehas-obeya's spec `docs/specs/2026-11-18-obeya.md` and its decisions A8 to
+A14 describe it. It adds to "With Obeya on", which says how the milestones
+pass keeps the four milestones, the roll, the strays and the refill. A
+factory without Obeya keeps everything else in this spec.
+
+- **The backlog is fixed.** It is always the last open milestone and keeps
+  its name when a release completes, retitled one minor up (A9).
+- **Every open ticket is in a release.** One in no industry milestone goes
+  to the backlog, at the end of its line. A ticket filed in Obeya into no
+  epic goes there too (`2026-11-06-ticket-wizard.md`, "With Obeya on").
+- **An epic ships as one.** All of an epic's parts take the epic's
+  release. Moving any of them, on Obeya's board or from a chat, moves the
+  whole epic, and a ticket filed into an epic joins the epic's release.
+- **The cap of ten.** Current and next each take at most ten open tickets
+  (`queue::release::CAP`); the backlog takes the rest. A unit pinned to the
+  front of the order weighs nothing under the cap (A14).
+- **Auto release proposes, a person applies.** `POST /obeya/f/<f>/releases/plan`
+  returns a plan from `queue::release::auto` and changes nothing.
+  `POST .../releases/apply` writes it as the person who pressed, and only
+  when the board is still the one the plan was made from. In the plan, a
+  unit (a ticket, or an epic) with any ticket under way, in review or
+  finished stays where it is, whole. Urgent units go first, each to the
+  earliest of current and next with room (`queue::release::urgent`, A11).
+  The rest keep their order and are dealt in waves between current and
+  next. An epic bigger than the room goes only to a release with nothing
+  else in it. What fits nowhere goes to the backlog.
+- **The work order follows.** Applying a plan rewrites the work order in
+  the releases' order (`queue::release::order_after`): the Priority pins
+  first, then the epics and loose tickets release by release. An epic with
+  a part being planned or built keeps its place in the order, as
+  `queue::apply` already refuses to move it (A13).
+- **A move on the board** (`POST .../releases/move`) moves one unit to a
+  release and a place in it, as the person (`queue::release::place`).
+  Obeya's moves name the board they were made on, and such a move is
+  refused when the board has changed since (tehas-obeya B9); a move with no
+  place goes to the end of the release. A unit with a
+  ticket being planned or built is refused, and stays where it is.
+- **The record of tickets a person chose.** A ticket a person put in a
+  release, by a move or an applied plan, is recorded in `Releases.chosen`
+  with that release. The refill reads it, so a release a person filled is
+  never refilled. A ticket that landed in a release by the default rule is
+  not chosen.
+- **Pure.** Each rule is a pure function in `queue::release`, with its own
+  tests (AGENTS.md rule 4): `auto`, `place`, `order_after`, `urgent`,
+  `board`, `basis`, `strays`, `writes`, `roll` and `refill`. The workshop
+  reads the tracker and the store and writes what they return.
 
 ## Not in this
 

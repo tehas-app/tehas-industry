@@ -523,6 +523,8 @@ A managed factory's releases are GitHub milestones, kept by industry.
   takes the patches. The next one (0.10) gathers the epics pulled into it.
   When the next one is released, the current one closes, the next becomes
   current, and a new next is made with a fresh name.
+  A factory with Obeya on keeps four open milestones instead (see "With
+  Obeya on").
 - **Epics are pulled into a milestone by a person,** in a new Milestones view
   of the factory: the current and the next milestone side by side, the open
   epics not in either, and each milestone's progress. Pulling an epic in sets
@@ -546,6 +548,46 @@ A managed factory's releases are GitHub milestones, kept by industry.
     release setting. A factory without one shows no release buttons
     (AGENTS.md rule 2). What the project's CI does with the tag stays the
     project's.
+
+## With Obeya on
+
+This applies to a factory with Obeya on (`[workshop] obeya`), as
+tehas-obeya's spec `docs/specs/2026-11-18-obeya.md` describes it. A factory
+without Obeya keeps everything above.
+
+- **The words for the milestones** (tehas-obeya A8). Obeya speaks of live,
+  current, next and the backlog. Industry's code and pages keep their own
+  words, so the two are read side by side:
+
+  | Obeya | This spec |
+  | --- | --- |
+  | live | the current milestone: the latest released minor, which takes the patches |
+  | current | the next milestone: the first open one after it |
+  | next | the second open milestone after the current one |
+  | backlog | the last open milestone, when there are three or more after the current one |
+
+  A person who reads "current" in Obeya means what this spec calls next.
+  Industry's pages, the millwright and its chat keep this spec's words.
+- **Four milestones.** Such a factory has four open milestones: live,
+  current, next and the backlog. The milestones pass keeps them, rolls them
+  when a release completes, and puts every open ticket in one
+  (`2026-11-12-release-target.md`, "With Obeya on").
+- **Approve is start** (A12). Obeya's "Approve" on a ticket that waits for
+  the person's go-ahead is the ticket page's start, the same press.
+- **Work in progress stays whole** (A13). An epic with a part being planned
+  or built cannot be moved or pinned, from any page or by the millwright:
+  `queue::apply` refuses to move or pin an epic while a part runs, is
+  planned or has its pull request refreshed, and a loose ticket while it
+  runs or is planned, as before. `queue::release::place` refuses a release
+  move of the same. Holds, presses that start work and answers follow the
+  ticket page's own rules.
+- **The ticket page's presses, as the person.** Obeya makes the ticket
+  page's presses through the workshop's
+  `POST /obeya/f/<f>/ticket/<n>/act`, which runs the same press code as the
+  ticket page, as the signed-in person, so the ticket page and the
+  millwright see an ordinary press by that person. A comment goes through
+  `POST /obeya/f/<f>/ticket/<n>/comment`, which warns before a comment that
+  the millwright would take as the answer to its ask.
 
 ## The history
 
@@ -572,3 +614,5 @@ opens and gains them. The builder names the tables and columns.
 
 - #398, the ticket page and its chat, built on this.
 - `docs/specs/2026-10-29-millwright-chat.md`, the queue rule.
+- tehas-obeya `docs/specs/2026-11-18-obeya.md`: Obeya, its words for the
+  milestones and its presses on a ticket.

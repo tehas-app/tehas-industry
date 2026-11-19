@@ -82,6 +82,9 @@ Any of these makes it a failure even if it works:
   the person presses "File it on GitHub".
 - A person files a ticket by accident.
 
+With Obeya on, the same anti-goals hold for Obeya's press, "File the
+ticket" (see "With Obeya on").
+
 ## Where it lives
 
 - **On the factory's dashboard, as a panel.** Industry runs
@@ -373,6 +376,44 @@ the header session, Withdraw and "Change it" *(my call)*.
   tehas allows at most 4 panels.
 - The store's tables for drafts and their conversations.
 
+## With Obeya on
+
+This applies to a factory with Obeya on (`[workshop] obeya`), as
+tehas-obeya's spec `docs/specs/2026-11-18-obeya.md` describes it. A factory
+without Obeya keeps everything above. The wizard's own page is unchanged:
+its press still says "File it on GitHub", and it files one ticket.
+
+- **The press.** In Obeya, a person files from a chat with the helper.
+  "File it on GitHub" becomes "File the ticket", or "File N tickets" for a
+  ticket split into sub-tickets. The words name no tracker. The anti-goal
+  keeps its meaning: nothing is written to the tracker before that press,
+  and a typed "yes" never files.
+- **One filing code.** Obeya files through the workshop's
+  `POST /obeya/f/<f>/file`, which hands each ticket to the wizard's own
+  filing (`wizard_api::file`): written with the person's own token, once
+  per draft as the wizard's filing is, with the wizard's checks of each
+  title and text, and with the body's first line "Shaped with the ticket
+  wizard.".
+- **Sub-tickets.** A filing may hold up to 10 sub-tickets. The ticket is
+  filed first and each sub-ticket after it, then each sub-ticket is linked
+  to the ticket as a sub-issue, as the person. The ticket is an epic from
+  then on. A problem is filed as one ticket, with no sub-tickets.
+- **Into an epic.** A filing may name an open epic. Then the ticket joins
+  the epic: it is linked as a sub-issue of the epic and put in the epic's
+  release, since an epic ships as one. Sub-tickets filed into an epic join
+  it with no parent of their own: each is a sub-issue of the epic, and no
+  ticket is filed for the parent (tehas-obeya B13, as the prototype's
+  `fileDraft` has it). The answer then names the epic.
+- **Into the backlog.** A ticket filed into no epic goes to the backlog,
+  the last open milestone (`2026-11-12-release-target.md`, "With Obeya
+  on").
+- **The answer** names the ticket, its sub-tickets, the epic it joined,
+  and the release they went to, so Obeya can say where the work went.
+- **Chosen.** A ticket a person files into an epic counts as chosen for
+  that epic's release, so the refill leaves that release alone (tehas-obeya
+  `docs/decisions.md`, "Refilling the next release"). The filing route does
+  not record it in `Releases.chosen` yet.
+
 ## Related
 
 - `docs/specs/2026-10-30-concierge.md`: the core this builds on. The
@@ -383,3 +424,5 @@ the header session, Withdraw and "Change it" *(my call)*.
 - `docs/specs/2026-11-02-millwright-brainstorm.md`: `vipune` and how it is
   searched.
 - tehas `host/docs/api.md`, "tehas panel".
+- tehas-obeya `docs/specs/2026-11-18-obeya.md`: Obeya, which files through
+  this wizard's code.
