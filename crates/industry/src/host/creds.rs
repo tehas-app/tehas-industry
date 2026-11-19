@@ -87,7 +87,9 @@ fn path(l: &Layout, layer: &str) -> String {
 /// Whether the file at `at` exists, from `test -e`. Only exit 1 means
 /// absent: a probe that could not run, or `test` failing any other way, is
 /// an error, so a layer that is there is never taken for an empty one and
-/// rewritten from nothing.
+/// rewritten from nothing. `test` also exits 1 when stat fails for another
+/// reason than a missing file (an I/O error); for root on a local credstore
+/// that is a failing disk, which the encrypt after it would meet too.
 fn exists<R: Runner>(r: &R, at: &str) -> Result<bool, String> {
     let out = r
         .ask("test", &["-e".to_owned(), at.to_owned()])
@@ -147,6 +149,13 @@ fn keep_previous<R: Runner>(
         ));
     }
     say(&format!("the previous {layer} is kept at {kept}"));
+    // systemd-creds checks the name inside against the file's name, so the
+    // copy is read with --name, and put back by moving it.
+    say(&format!(
+        "to read it: systemd-creds decrypt --name={layer} {kept} -; to put it back: mv {kept} {}, then restart {}",
+        path(l, layer),
+        restart_list(layer)
+    ));
     Ok(kept)
 }
 
@@ -168,6 +177,14 @@ fn replace<R: Runner>(
     };
     write(r, l, layer, text).map_err(|e| kept_at(e, layer, kept.as_deref()))?;
     Ok(kept)
+}
+
+/// The units to restart after a layer is put back by hand, as words.
+fn restart_list(layer: &str) -> String {
+    match readers(layer) {
+        [] => "the units that read it".to_owned(),
+        units => units.join(" and "),
+    }
 }
 
 /// `e`, naming the kept copy of `layer` when there is one.
@@ -280,7 +297,14 @@ pub fn unset<R: Runner>(
             say(&format!("{name} removed from {layer}"));
         }
     }
-    restart_readers(r, &layer, say).map_err(|e| kept_at(e, &layer, kept.as_deref()))
+    restart_readers(r, &layer, say).map_err(|e| kept_at(e, &layer, kept.as_deref()))?;
+    // A name is often removed because it leaked; the copy still holds it.
+    if let Some(k) = kept {
+        say(&format!(
+            "{k} still holds the removed names; delete it with rm {k} once the units run"
+        ));
+    }
+    Ok(())
 }
 
 /// Restart the running units that read `layer`, so they see it changed.

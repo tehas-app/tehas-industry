@@ -207,7 +207,7 @@ fn unset_removes_one_name_and_keeps_the_others() {
         "the previous industry.env is kept at \
          /nonexistent-host/etc/credstore.encrypted/industry.env.previous"
     );
-    assert_eq!(said[1], "GH_CYCLE_TOKEN removed from industry.env");
+    assert_eq!(said[2], "GH_CYCLE_TOKEN removed from industry.env");
     // The units that read the shared layer start again to see it, as for set.
     for unit in ["industry-gateway.service", "industry-loop.service"] {
         assert!(
@@ -309,7 +309,7 @@ fn unset_takes_several_names_writes_once_and_restarts_each_reader_once() {
         );
     }
     assert_eq!(
-        said[1..4],
+        said[2..5],
         [
             "GH_CYCLE_TOKEN removed from industry.env",
             "INDUSTRY_GITHUB_APP_ID removed from industry.env",
@@ -817,4 +817,56 @@ fn a_write_or_restart_that_fails_after_the_copy_names_it() {
         .push_back((1, "Job for industry-gateway.service failed: exit-code"));
     let e = unset(&r, &host(), None, &["A"], &mut |_| {}).unwrap_err();
     assert!(e.contains("did not restart") && e.ends_with(KEPT), "{e}");
+}
+
+#[test]
+fn an_unset_whose_write_fails_after_the_copy_names_it_and_restarts_nothing() {
+    let r = Fake {
+        encrypt: 1,
+        ..Fake::default()
+    };
+    *r.stored.borrow_mut() = "A=1\nB=2\n".to_owned();
+    let e = unset(&r, &host(), None, &["A"], &mut |_| {}).unwrap_err();
+    assert!(
+        e.starts_with("cannot encrypt industry.env") && e.ends_with(KEPT),
+        "{e}"
+    );
+    assert!(
+        !r.argv.borrow().iter().any(|a| a.contains("try-restart")),
+        "{:?}",
+        r.argv.borrow()
+    );
+}
+
+#[test]
+fn the_kept_copy_says_how_to_read_it_and_put_it_back() {
+    let r = Fake::default();
+    *r.stored.borrow_mut() = "A=1\n".to_owned();
+    let mut said = Vec::new();
+    set(&r, &host(), None, "GH_TOKEN", SECRET, &mut |l| {
+        said.push(l.to_owned())
+    })
+    .unwrap();
+    assert!(
+        said.iter().any(|l| l.contains(&format!(
+            "systemd-creds decrypt --name=industry.env {KEPT} -"
+        )) && l.contains(&format!(
+            "mv {KEPT} /nonexistent-host/etc/credstore.encrypted/industry.env"
+        )) && l.contains("industry-gateway.service and industry-loop.service")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn an_unset_says_the_kept_copy_still_holds_the_removed_names() {
+    let r = Fake::default();
+    *r.stored.borrow_mut() = "A=1\nB=2\n".to_owned();
+    let mut said = Vec::new();
+    unset(&r, &host(), None, &["A"], &mut |l| said.push(l.to_owned())).unwrap();
+    assert_eq!(
+        said.last().unwrap(),
+        &format!(
+            "{KEPT} still holds the removed names; delete it with rm {KEPT} once the units run"
+        )
+    );
 }
