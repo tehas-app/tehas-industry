@@ -19,6 +19,7 @@ mod fields;
 mod fragment;
 mod github;
 mod host_bridge;
+mod islands;
 mod issues_kept;
 mod kit;
 mod liveness;
