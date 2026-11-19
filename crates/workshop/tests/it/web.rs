@@ -2333,6 +2333,7 @@ async fn framed_slow(wizard_on: bool, issue: Duration, rest: Duration) -> Framed
             repo: REPO.into(),
             tickets: settings::Tickets::Managed,
             markers: ["janit".to_owned()].into(),
+            machine: Default::default(),
         }],
         Arc::new(FramedIssues(Arc::clone(&labels), issue)),
     );

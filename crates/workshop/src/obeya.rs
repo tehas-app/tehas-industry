@@ -2,17 +2,19 @@
 //! (tehas-obeya's spec `2026-11-18-obeya.md`, "What Obeya asks industry"),
 //! worked out with no network, clock or store (AGENTS.md rule 4): a
 //! ticket's row in the list, its state's kind, the millwright's open ask and
-//! its actions on the ticket, the releases board and its words, and the
-//! checks of a filing.
+//! its actions on the ticket, the preview of its pull request, the releases
+//! board and its words, and the checks of a filing.
 //!
 //! The release rules themselves are `queue::release`'s; this only reads the
 //! workshop's copies into them and their answers back out.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use factory_api::Preview;
 use queue::milestone::{self as ms, Version};
 use queue::release::{self, Board, CAP, Facts, Slot, Slots, Stage};
 use queue::ticket::Ticket;
+use queue::ticket::label::{NEEDS_PERSON, PLAN, PLANNING, READY, REFINE, RUNNING};
 use queue::{Order, Pin, State, View};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -49,6 +51,39 @@ const PARK: &str = "<!-- tehas:park ";
 const QUESTION_HEAD: &str = "**The question**";
 const OPTIONS_HEAD: &str = "**The answers I see**";
 
+/// The labels of a ticket a cycle or a planning session owns, or whose
+/// start is asked for: the millwright reads no answer on it then
+/// (millwright's `facts::BUSY`).
+const BUSY: [&str; 5] = [RUNNING, READY, PLAN, PLANNING, REFINE];
+
+/// The accounts whose marked comments are the machine's, as the millwright
+/// tells them (millwright's `facts::Factory`): its own login, which writes
+/// its decisions, and the factory's, which writes the parks. They are one
+/// App unless the factory has one of its own. Either may be `<slug>[bot]`
+/// or `<slug>`, as `settings::same_login` compares them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Machine {
+    pub millwright: String,
+    pub factory: String,
+}
+
+impl Machine {
+    // An account not known is nobody's: a comment with no author is not
+    // taken for the machine's.
+    fn millwrights(&self, c: &Value) -> bool {
+        !self.millwright.is_empty() && settings::same_login(author(c), &self.millwright)
+    }
+
+    fn factorys(&self, c: &Value) -> bool {
+        !self.factory.is_empty() && settings::same_login(author(c), &self.factory)
+    }
+
+    /// Whether `c` is by one of the two, whose comment answers nothing.
+    fn wrote(&self, c: &Value) -> bool {
+        self.factorys(c) || self.millwrights(c)
+    }
+}
+
 /// An open ask of the millwright on a ticket: its question and choices.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Ask {
@@ -80,15 +115,6 @@ fn marked(body: &str, n: u64) -> Option<&str> {
     let head = format!("{MARKER}issue={n} action=");
     body.lines()
         .find_map(|l| l.trim().strip_prefix(head.as_str())?.strip_suffix(" -->"))
-}
-
-/// Whether any line of `body` is the millwright's or the factory's marker:
-/// such a comment is no person's.
-fn machine(body: &str) -> bool {
-    body.lines().any(|l| {
-        let l = l.trim_end();
-        l.starts_with(MARKER) || l.starts_with(PARK)
-    })
 }
 
 /// The quoted block under `head`.
@@ -129,16 +155,38 @@ fn parks(body: &str, n: u64) -> bool {
             .any(|l| l.trim_end().starts_with(head.as_str()))
 }
 
+/// Whether the millwright reads an answer on the ticket now, by its labels
+/// and state as millwright's `facts::read` takes them: an open ticket that
+/// waits for a person, with no cycle, planning session or start on it. A
+/// hold does not count against it: the millwright passes over a held
+/// ticket, but reads the ask's answer once the hold lifts, so a comment
+/// posted meanwhile still answers it.
+fn reads_answers(issue: &Value) -> bool {
+    let labels = github::labels_of(issue);
+    issue["state"] == "OPEN"
+        && labels.contains(NEEDS_PERSON)
+        && !BUSY.iter().any(|l| labels.contains(l))
+}
+
 /// Where the millwright's ask on ticket `n` that it still waits on is among
 /// the issue's comments, and the comments: its newest decision, when that
-/// is an ask with no park of the factory after it. The millwright reads an
-/// answer only to its last decision since the last park (millwright's
-/// `facts.rs`), so an ask it has since decided past, or one a new park
-/// came after, waits on nobody.
-fn last_ask(issue: &Value, n: u64) -> Option<(usize, Vec<&Value>)> {
+/// is an ask with no park of the factory after it, on a ticket it reads
+/// answers on ([`reads_answers`]). The millwright reads an answer only to
+/// its last decision since the last park (millwright's `facts.rs`), so an
+/// ask it has since decided past, or one a new park came after, waits on
+/// nobody. A decision counts only from the millwright's login and a park
+/// only from the factory's, as there: a marker a person pasted is neither.
+fn last_ask<'a>(issue: &'a Value, n: u64, who: &Machine) -> Option<(usize, Vec<&'a Value>)> {
+    if !reads_answers(issue) {
+        return None;
+    }
     let all: Vec<&Value> = comments(issue).collect();
-    let at = all.iter().rposition(|c| decision(body(c), n).is_some())?;
-    let later_park = all[at + 1..].iter().any(|c| parks(body(c), n));
+    let at = all
+        .iter()
+        .rposition(|c| who.millwrights(c) && decision(body(c), n).is_some())?;
+    let later_park = all[at + 1..]
+        .iter()
+        .any(|c| who.factorys(c) && parks(body(c), n));
     (decision(body(all[at]), n) == Some("ask") && !later_park).then_some((at, all))
 }
 
@@ -148,14 +196,15 @@ fn author(c: &Value) -> &str {
 
 /// The logins of the people who commented on ticket `n` after the
 /// millwright's newest ask, each once, in lower case: whose write access
-/// decides whether the ask is answered ([`open_ask`]).
-pub fn ask_candidates(issue: &Value, n: u64) -> BTreeSet<String> {
-    let Some((at, all)) = last_ask(issue, n) else {
+/// decides whether the ask is answered ([`open_ask`]). Neither the
+/// millwright's login nor the factory's is a person's.
+pub fn ask_candidates(issue: &Value, n: u64, who: &Machine) -> BTreeSet<String> {
+    let Some((at, all)) = last_ask(issue, n, who) else {
         return BTreeSet::new();
     };
     all[at + 1..]
         .iter()
-        .filter(|c| !machine(body(c)))
+        .filter(|c| !who.wrote(c))
         .map(|c| author(c).to_ascii_lowercase())
         .filter(|l| !l.is_empty())
         .collect()
@@ -168,11 +217,11 @@ pub fn ask_candidates(issue: &Value, n: u64) -> BTreeSet<String> {
 /// `facts.rs`), so a comment posted there by a writer answers it. `writers`
 /// holds the logins known to have write access, in lower case; a login not
 /// in it counts as not answering, so the ask stays open and the guard warns.
-pub fn open_ask(issue: &Value, n: u64, writers: &BTreeSet<String>) -> Option<Ask> {
-    let (at, all) = last_ask(issue, n)?;
+pub fn open_ask(issue: &Value, n: u64, who: &Machine, writers: &BTreeSet<String>) -> Option<Ask> {
+    let (at, all) = last_ask(issue, n, who)?;
     let answered = all[at + 1..]
         .iter()
-        .any(|c| !machine(body(c)) && writers.contains(&author(c).to_ascii_lowercase()));
+        .any(|c| !who.wrote(c) && writers.contains(&author(c).to_ascii_lowercase()));
     if answered {
         return None;
     }
@@ -266,17 +315,50 @@ pub fn place(next: &[u64], n: u64) -> Option<usize> {
     next.iter().position(|i| *i == n).map(|i| i + 1)
 }
 
-/// One open ticket as the list shows it. `next` is the start order of the
-/// last sync; `writers` the logins known to write to the repository.
-pub fn ticket_row(
-    n: u64,
-    issue: &Value,
-    view: &View,
-    order: &Order,
-    next: &[u64],
-    managed: bool,
-    writers: &BTreeSet<String>,
-) -> Value {
+/// The open pull requests GitHub links to the issue, as it lists them. The
+/// queue's read asks for open ones alone and says no state; a ticket
+/// page's read says each one's.
+pub fn open_pulls(issue: &Value) -> Vec<u64> {
+    issue["closedByPullRequestsReferences"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p.get("state").is_none_or(|s| s == "OPEN") && !p["mergedAt"].is_string())
+        .filter_map(|p| p["number"].as_u64())
+        .collect()
+}
+
+/// The preview of a ticket's pull request, `{"url", "state"}`, or null: the
+/// first of `pulls` the factory lists a preview for. `previews` is none
+/// when the factory did not say, or said in a way that did not read, and
+/// then no ticket has one: a link to try a change is never guessed. `url`
+/// is null unless the preview serves.
+pub fn preview_of(previews: Option<&[Preview]>, pulls: &[u64]) -> Value {
+    let Some(list) = previews else {
+        return Value::Null;
+    };
+    pulls
+        .iter()
+        .find_map(|n| list.iter().find(|p| p.number == *n))
+        .map_or(Value::Null, |p| json!({ "url": p.url, "state": p.state }))
+}
+
+/// What every row of the ticket list is read with: the queue as the last
+/// sync read it (`next` its start order), the machine's logins, the logins
+/// known to write to the repository, and the factory's previews.
+pub struct Rows<'a> {
+    pub view: &'a View,
+    pub order: &'a Order,
+    pub next: &'a [u64],
+    pub managed: bool,
+    pub machine: &'a Machine,
+    pub writers: &'a BTreeSet<String>,
+    pub previews: Option<&'a [Preview]>,
+}
+
+/// One open ticket as the list shows it.
+pub fn ticket_row(n: u64, issue: &Value, r: &Rows) -> Value {
+    let (view, managed) = (r.view, r.managed);
     let now = state_of(issue, view, n, managed);
     let hold = match &now {
         Ticket::Held(h) => json!({ "by": h.by, "reason": h.reason }),
@@ -306,11 +388,12 @@ pub fn ticket_row(
         "parts": parts,
         "release": view.releases.get(&n).map(ToString::to_string),
         "queue": view.state(n),
-        "place": place(next, n),
+        "place": place(r.next, n),
         "labels": shown_labels(&github::labels_of(issue)),
         "urgent": urgent_of(issue, view, n, managed),
-        "pinned": pinned(order, view, n),
-        "asked": open_ask(issue, n, writers).is_some(),
+        "pinned": pinned(r.order, view, n),
+        "asked": open_ask(issue, n, r.machine, r.writers).is_some(),
+        "preview": preview_of(r.previews, &open_pulls(issue)),
     })
 }
 

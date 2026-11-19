@@ -33,7 +33,8 @@
         ],
         "urgent": false,
         "pinned": false,
-        "asked": false
+        "asked": false,
+        "preview": null
       },
       {
         "issue": 406,
@@ -60,7 +61,8 @@
         "labels": [],
         "urgent": false,
         "pinned": false,
-        "asked": false
+        "asked": false,
+        "preview": null
       },
       {
         "issue": 407,
@@ -89,7 +91,8 @@
         "labels": [],
         "urgent": false,
         "pinned": false,
-        "asked": false
+        "asked": false,
+        "preview": null
       },
       {
         "issue": 431,
@@ -98,9 +101,9 @@
         "author": "janit",
         "createdAt": 1793781600,
         "state": {
-          "kind": "queued",
-          "says": "Assigned to be worked on",
-          "tone": "go"
+          "kind": "needs_person",
+          "says": "Stopped, needs a person",
+          "tone": "ask"
         },
         "hold": null,
         "waits": [],
@@ -110,10 +113,13 @@
         "release": "0.10.0",
         "queue": "CanStart",
         "place": 1,
-        "labels": [],
-        "urgent": false,
+        "labels": [
+          "needs-human-attention"
+        ],
+        "urgent": true,
         "pinned": false,
-        "asked": true
+        "asked": true,
+        "preview": null
       },
       {
         "issue": 432,
@@ -139,7 +145,36 @@
         ],
         "urgent": true,
         "pinned": false,
-        "asked": false
+        "asked": false,
+        "preview": null
+      },
+      {
+        "issue": 433,
+        "title": "Issue 433",
+        "url": "https://github.com/acme/acme-web/issues/433",
+        "author": "janit",
+        "createdAt": 1793781600,
+        "state": {
+          "kind": "in_review",
+          "says": "Waiting for a merge",
+          "tone": "wait"
+        },
+        "hold": null,
+        "waits": [],
+        "epic": null,
+        "isEpic": false,
+        "parts": [],
+        "release": null,
+        "queue": null,
+        "place": null,
+        "labels": [],
+        "urgent": false,
+        "pinned": false,
+        "asked": false,
+        "preview": {
+          "url": "https://uat-512.acme.example/",
+          "state": "serving"
+        }
       }
     ]
   }

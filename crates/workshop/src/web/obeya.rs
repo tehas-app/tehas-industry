@@ -291,6 +291,16 @@ impl App {
         writers
     }
 
+    /// The millwright's and the factory's logins of `f`, from its ticket
+    /// setup. Without one, no comment is the machine's and no ask is open.
+    fn machine(&self, f: &str) -> rules::Machine {
+        self.tickets
+            .get()
+            .and_then(|t| t.setups.get(f))
+            .map(|s| s.machine.clone())
+            .unwrap_or_default()
+    }
+
     /// Whether `f`'s tickets are managed by industry.
     fn managed(&self, f: &str) -> bool {
         self.tickets
@@ -305,12 +315,16 @@ impl App {
     ///
     /// Whether an ask is answered takes the commenters' write access as
     /// last read; one not read yet counts as not answering, and is read in
-    /// the background, after which the list is read again.
+    /// the background, after which the list is read again. A ticket's
+    /// preview is from the factory's status as last read, read again
+    /// behind when it is old.
     fn obeya_tickets(self: Arc<Self>, f: &str) -> Response<Out> {
         let Some(tab) = self.tabs.get(f) else {
             return not_found();
         };
         let managed = self.managed(f);
+        let machine = self.machine(f);
+        let previews = self.kept_previews(f);
         let stored = match self.store.order(f) {
             Ok(o) => o,
             Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e),
@@ -320,18 +334,25 @@ impl App {
         let logins: BTreeSet<String> = s
             .open
             .iter()
-            .flat_map(|(n, issue)| rules::ask_candidates(issue, *n))
+            .flat_map(|(n, issue)| rules::ask_candidates(issue, *n, &machine))
             .collect();
         let (writers, unknown) = self.kept_writers(&repo, &logins);
         let tickets: Vec<Value> = match &s.view {
             None => Vec::new(),
             Some(view) => {
                 let order = queue::reconcile(&stored, view);
+                let rows = rules::Rows {
+                    view,
+                    order: &order,
+                    next: &s.next,
+                    managed,
+                    machine: &machine,
+                    writers: &writers,
+                    previews: previews.as_deref(),
+                };
                 s.open
                     .iter()
-                    .map(|(n, issue)| {
-                        rules::ticket_row(*n, issue, view, &order, &s.next, managed, &writers)
-                    })
+                    .map(|(n, issue)| rules::ticket_row(*n, issue, &rows))
                     .collect()
             }
         };
@@ -812,8 +833,8 @@ impl App {
     }
 
     /// `GET .../ticket/<n>`: the ticket page's view for the person, with the
-    /// state's kind, the whole text, Withdraw and "Change it" always, and
-    /// what the millwright asks and did on it.
+    /// state's kind, the whole text, Withdraw and "Change it" always, what
+    /// the millwright asks and did on it, and its pull request's preview.
     async fn obeya_ticket(&self, f: &str, n: &str, person: &auth::Person) -> Response<Out> {
         let (t, setup, n) = match self.ticket_of(f, n) {
             Ok(x) => x,
@@ -835,9 +856,12 @@ impl App {
         v["state"]["kind"] = json!(rules::kind(&now_is));
         v["text"] = json!(issue_text(&issue));
         let writers = self
-            .writers(&setup.repo, &rules::ask_candidates(&issue, n))
+            .writers(
+                &setup.repo,
+                &rules::ask_candidates(&issue, n, &setup.machine),
+            )
             .await;
-        let open = rules::open_ask(&issue, n, &writers);
+        let open = rules::open_ask(&issue, n, &setup.machine, &writers);
         let answers = match open {
             Some(_) => self.would_answer(&setup.repo, &person.login).await,
             None => false,
@@ -850,7 +874,24 @@ impl App {
             "ask": ask,
             "acts": rules::millwright_acts(&issue, n),
         });
+        v["preview"] = self.preview_for(f, n, &issue).await;
         json_answer(StatusCode::OK, &v)
+    }
+
+    /// The preview of ticket `n`'s pull request: the open ones GitHub links,
+    /// else the one its history names, as the progress line finds it. Both
+    /// reads were just made for the view, so they come from what is kept.
+    async fn preview_for(&self, f: &str, n: u64, issue: &Value) -> Value {
+        let (status, history) = tokio::join!(self.floor_status(f), self.floor_history(f, n));
+        let mut pulls = rules::open_pulls(issue);
+        if pulls.is_empty() {
+            pulls.extend(history.iter().flatten().rev().find_map(|c| {
+                c.pr.as_deref()
+                    .and_then(crate::progress::pr_of_url)
+                    .map(|p| p.number)
+            }));
+        }
+        rules::preview_of(super::previews_of(status.as_ref()).as_deref(), &pulls)
     }
 
     /// `GET .../ticket/<n>/entry/<id>`: one logbook entry, its text whole.
@@ -956,9 +997,12 @@ impl App {
         let (writers, counts) = match self.read_issue(t, setup, number, Age::Now).await {
             Ok(Some(issue)) => {
                 let writers = self
-                    .writers(&setup.repo, &rules::ask_candidates(&issue, number))
+                    .writers(
+                        &setup.repo,
+                        &rules::ask_candidates(&issue, number, &setup.machine),
+                    )
                     .await;
-                let counts = match rules::open_ask(&issue, number, &writers) {
+                let counts = match rules::open_ask(&issue, number, &setup.machine, &writers) {
                     Some(_) => self.would_answer(&setup.repo, &person.login).await,
                     None => false,
                 };
@@ -967,7 +1011,7 @@ impl App {
             Ok(None) => return not_found(),
             Err(e) => return error(StatusCode::BAD_GATEWAY, &e),
         };
-        let guard = |issue: &Value| match rules::open_ask(issue, number, &writers) {
+        let guard = |issue: &Value| match rules::open_ask(issue, number, &setup.machine, &writers) {
             Some(ask) if counts && !answers => Err(Box::new(json_answer(
                 StatusCode::CONFLICT,
                 &json!({ "error": ASK_WAITS, "ask": ask }),

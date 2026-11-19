@@ -6,11 +6,11 @@
         "current": [
           {
             "pin": {
-              "issue": 432
+              "issue": 431
             },
             "tickets": [
               {
-                "issue": 432,
+                "issue": 431,
                 "stage": "open",
                 "urgent": true
               }
@@ -18,13 +18,13 @@
           },
           {
             "pin": {
-              "issue": 431
+              "issue": 432
             },
             "tickets": [
               {
-                "issue": 431,
+                "issue": 432,
                 "stage": "open",
-                "urgent": false
+                "urgent": true
               }
             ]
           }
@@ -61,7 +61,7 @@
           "urgent": true
         }
       ],
-      "basis": "dbf49ab37fbe8017"
+      "basis": "7a30dfff0848d8a2"
     },
     "moved": 1,
     "urgent": 1

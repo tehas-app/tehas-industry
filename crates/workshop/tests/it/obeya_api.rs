@@ -129,6 +129,7 @@ async fn rig_with(wizard: bool, obeya: bool, markers: &[&str]) -> Rig {
             repo: REPO.into(),
             tickets: settings::Tickets::Labels,
             markers: markers.iter().map(|m| (*m).to_owned()).collect(),
+            machine: Default::default(),
         }],
         Arc::new(NoIssues),
     );

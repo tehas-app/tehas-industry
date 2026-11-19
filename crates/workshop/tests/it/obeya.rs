@@ -3,13 +3,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use factory_api::Preview;
 use queue::milestone::{self as ms, Version};
 use queue::release::{Slot, Stage};
-use queue::ticket::{Hold, Ticket};
+use queue::ticket::{Hold, Ticket, label};
 use queue::{Epic, Item, Order, Pin, State, View};
 use serde_json::{Value, json};
 use workshop::milestones::{Shown, View as Milestones};
-use workshop::obeya::{self, Ask};
+use workshop::obeya::{self, Ask, Machine, Rows};
 
 fn v(major: u64, minor: u64) -> Version {
     Version {
@@ -162,11 +163,26 @@ fn each_state_has_its_kind() {
     }
 }
 
+/// The millwright's login as the workshop knows it, from REST, and the
+/// factory's: one App, which GraphQL names `acme-bot` on its comments.
+fn who() -> Machine {
+    Machine {
+        millwright: "acme-bot[bot]".into(),
+        factory: "acme-bot".into(),
+    }
+}
+
+/// An open ticket that waits for a person, as the millwright reads answers
+/// on it.
+fn parked(n: u64, comments: Vec<Value>) -> Value {
+    issue(n, &[label::NEEDS_PERSON], comments)
+}
+
 #[test]
 fn an_ask_with_no_answer_after_it_is_open() {
-    let i = issue(431, &[], vec![comment("hello"), comment(&ask(431))]);
+    let i = parked(431, vec![comment("hello"), comment(&ask(431))]);
     assert_eq!(
-        obeya::open_ask(&i, 431, &writers(&["acme-bot"])),
+        obeya::open_ask(&i, 431, &who(), &writers(&["acme-bot"])),
         Some(Ask {
             question: "Per account,\nor per address?".into(),
             options: vec!["Per account".into(), "Per address".into()],
@@ -176,30 +192,31 @@ fn an_ask_with_no_answer_after_it_is_open() {
 
 #[test]
 fn a_writers_comment_after_the_ask_answers_it() {
-    let i = issue(
+    let i = parked(
         431,
-        &[],
         vec![comment(&ask(431)), said_by("Janit", "Per account.")],
     );
-    assert_eq!(obeya::open_ask(&i, 431, &writers(&["janit"])), None);
-    assert_eq!(obeya::ask_candidates(&i, 431), writers(&["janit"]));
+    assert_eq!(obeya::open_ask(&i, 431, &who(), &writers(&["janit"])), None);
+    assert_eq!(obeya::ask_candidates(&i, 431, &who()), writers(&["janit"]));
 }
 
 #[test]
 fn a_comment_of_someone_who_cannot_write_answers_nothing() {
     // The millwright passes over a reader's comment (facts.rs), so the ask
     // stays open, and a writer's comment would still be taken as the answer.
-    let i = issue(
+    let i = parked(
         431,
-        &[],
         vec![comment(&ask(431)), said_by("passer-by", "Per address!")],
     );
-    assert!(obeya::open_ask(&i, 431, &writers(&["janit"])).is_some());
+    assert!(obeya::open_ask(&i, 431, &who(), &writers(&["janit"])).is_some());
     assert!(
-        obeya::open_ask(&i, 431, &BTreeSet::new()).is_some(),
+        obeya::open_ask(&i, 431, &who(), &BTreeSet::new()).is_some(),
         "a login not known to write counts as not answering"
     );
-    assert_eq!(obeya::ask_candidates(&i, 431), writers(&["passer-by"]));
+    assert_eq!(
+        obeya::ask_candidates(&i, 431, &who()),
+        writers(&["passer-by"])
+    );
 }
 
 #[test]
@@ -208,13 +225,17 @@ fn the_factorys_and_the_millwrights_own_comments_answer_nothing() {
     // moves this ticket's ask on.
     let park = "<!-- tehas:park issue=9 step=build kind=stop provider=0 sig=x -->\nStopped.";
     let retry = "<!-- tehas:millwright issue=9 action=retry -->\nAgain.";
-    let i = issue(
+    let i = parked(
         431,
-        &[],
-        vec![comment(&ask(431)), comment(park), comment(retry)],
+        vec![
+            comment(&ask(431)),
+            comment(park),
+            comment(retry),
+            comment("A plain word of the App's."),
+        ],
     );
-    assert!(obeya::open_ask(&i, 431, &writers(&["acme-bot"])).is_some());
-    assert!(obeya::ask_candidates(&i, 431).is_empty());
+    assert!(obeya::open_ask(&i, 431, &who(), &writers(&["acme-bot"])).is_some());
+    assert!(obeya::ask_candidates(&i, 431, &who()).is_empty());
 }
 
 #[test]
@@ -225,31 +246,174 @@ fn an_ask_the_millwright_has_moved_past_waits_on_nobody() {
     let park = "<!-- tehas:park issue=431 step=build kind=stop provider=0 sig=x -->\nStopped.";
     let retry = "<!-- tehas:millwright issue=431 action=retry -->\nAgain.";
     for later in [park, retry] {
-        let i = issue(
+        let i = parked(
             431,
-            &[],
             vec![
                 comment(&ask(431)),
                 comment(later),
                 said_by("janit", "Per account."),
             ],
         );
-        assert_eq!(obeya::open_ask(&i, 431, &BTreeSet::new()), None, "{later}");
-        assert!(obeya::ask_candidates(&i, 431).is_empty(), "{later}");
+        assert_eq!(
+            obeya::open_ask(&i, 431, &who(), &BTreeSet::new()),
+            None,
+            "{later}"
+        );
+        assert!(obeya::ask_candidates(&i, 431, &who()).is_empty(), "{later}");
     }
     // A new ask after a park waits again.
-    let i = issue(
+    let i = parked(
         431,
-        &[],
         vec![comment(&ask(431)), comment(park), comment(&ask(431))],
     );
-    assert!(obeya::open_ask(&i, 431, &BTreeSet::new()).is_some());
+    assert!(obeya::open_ask(&i, 431, &who(), &BTreeSet::new()).is_some());
+}
+
+#[test]
+fn a_marker_counts_only_from_the_account_that_writes_it() {
+    // The millwright takes a decision only from its own login and a park
+    // only from the factory's (facts.rs). Here the factory has an App of
+    // its own.
+    let who = Machine {
+        millwright: "acme-industry[bot]".into(),
+        factory: "acme-factory".into(),
+    };
+    let park = "<!-- tehas:park issue=431 step=build kind=stop provider=0 sig=x -->\nStopped.";
+    let mine = said_by("acme-industry", &ask(431));
+    // A person who pastes the ask's marker asks nothing.
+    let pasted = parked(431, vec![said_by("janit", &ask(431))]);
+    assert_eq!(obeya::open_ask(&pasted, 431, &who, &BTreeSet::new()), None);
+    // The millwright's ask, under the other App's login or a person's
+    // pasted park after it, still waits.
+    for after in [said_by("acme-bot", park), said_by("janit", park)] {
+        let i = parked(431, vec![mine.clone(), after]);
+        assert!(obeya::open_ask(&i, 431, &who, &BTreeSet::new()).is_some());
+    }
+    // The factory's own park ends it.
+    let i = parked(431, vec![mine.clone(), said_by("acme-factory", park)]);
+    assert_eq!(obeya::open_ask(&i, 431, &who, &BTreeSet::new()), None);
+    // A comment of either App answers nothing.
+    let i = parked(
+        431,
+        vec![
+            mine.clone(),
+            said_by("acme-factory", "Starting."),
+            said_by("acme-industry[bot]", "Noted."),
+        ],
+    );
+    let all = writers(&["acme-factory", "acme-industry", "acme-industry[bot]"]);
+    assert!(obeya::open_ask(&i, 431, &who, &all).is_some());
+    assert!(obeya::ask_candidates(&i, 431, &who).is_empty());
+    // Logins not known make no comment the machine's.
+    assert_eq!(
+        obeya::open_ask(
+            &parked(431, vec![mine]),
+            431,
+            &Machine::default(),
+            &BTreeSet::new()
+        ),
+        None
+    );
+}
+
+#[test]
+fn an_ask_is_open_only_while_the_millwright_reads_answers_on_the_ticket() {
+    // facts.rs reads an open ticket that waits for a person and that no
+    // cycle, planning session or start owns. A hold leaves the ask open:
+    // the answer is read once the hold lifts.
+    let open = |labels: &[&str]| {
+        let i = issue(431, labels, vec![comment(&ask(431))]);
+        obeya::open_ask(&i, 431, &who(), &BTreeSet::new()).is_some()
+    };
+    assert!(open(&[label::NEEDS_PERSON]));
+    assert!(open(&[label::NEEDS_PERSON, "bug"]));
+    assert!(!open(&[]), "not waiting for a person");
+    for busy in [
+        label::RUNNING,
+        label::READY,
+        label::PLAN,
+        label::PLANNING,
+        label::REFINE,
+    ] {
+        assert!(!open(&[label::NEEDS_PERSON, busy]), "{busy}");
+    }
+    let mut closed = parked(431, vec![comment(&ask(431))]);
+    closed["state"] = json!("CLOSED");
+    assert_eq!(
+        obeya::open_ask(&closed, 431, &who(), &BTreeSet::new()),
+        None
+    );
+    assert!(obeya::ask_candidates(&closed, 431, &who()).is_empty());
 }
 
 #[test]
 fn an_ask_about_another_ticket_is_not_this_ones() {
-    let i = issue(431, &[], vec![comment(&ask(9))]);
-    assert_eq!(obeya::open_ask(&i, 431, &writers(&["acme-bot"])), None);
+    let i = parked(431, vec![comment(&ask(9))]);
+    assert_eq!(
+        obeya::open_ask(&i, 431, &who(), &writers(&["acme-bot"])),
+        None
+    );
+}
+
+/// A preview as the factory lists it.
+fn preview(number: u64, state: &str, url: Option<&str>) -> Preview {
+    Preview {
+        number,
+        state: state.into(),
+        url: url.map(str::to_owned),
+    }
+}
+
+/// An issue GitHub links pull requests to, as `nodes` lists them.
+fn linked(n: u64, prs: Vec<Value>) -> Value {
+    let mut i = issue(n, &[label::AWAITING_MERGE], vec![]);
+    i["closedByPullRequestsReferences"] = json!({ "nodes": prs });
+    i
+}
+
+#[test]
+fn the_open_pull_requests_are_read_from_either_read_of_the_issue() {
+    // The queue's read lists open ones alone, with no state.
+    let synced = linked(431, vec![json!({"number": 512}), json!({"number": 513})]);
+    assert_eq!(obeya::open_pulls(&synced), [512, 513]);
+    // A ticket page's read says each one's.
+    let read = linked(
+        431,
+        vec![
+            json!({"number": 500, "state": "MERGED", "mergedAt": "2026-11-01T00:00:00Z"}),
+            json!({"number": 501, "state": "CLOSED"}),
+            json!({"number": 512, "state": "OPEN"}),
+        ],
+    );
+    assert_eq!(obeya::open_pulls(&read), [512]);
+    assert!(obeya::open_pulls(&issue(431, &[], vec![])).is_empty());
+}
+
+#[test]
+fn a_tickets_preview_is_its_pull_requests_as_the_factory_lists_it() {
+    let list = [
+        preview(512, "serving", Some("https://uat-512.acme.example/")),
+        preview(511, "building", None),
+    ];
+    assert_eq!(
+        obeya::preview_of(Some(&list), &[512]),
+        json!({"url": "https://uat-512.acme.example/", "state": "serving"})
+    );
+    assert_eq!(
+        obeya::preview_of(Some(&list), &[511]),
+        json!({"url": null, "state": "building"}),
+        "a preview not up has no address"
+    );
+    assert_eq!(
+        obeya::preview_of(Some(&list), &[499, 511]),
+        json!({"url": null, "state": "building"}),
+        "the first pull request the factory lists one for"
+    );
+    assert_eq!(obeya::preview_of(Some(&list), &[499]), Value::Null);
+    assert_eq!(obeya::preview_of(Some(&list), &[]), Value::Null);
+    // The factory did not say, or said what did not read: no ticket has one.
+    assert_eq!(obeya::preview_of(None, &[512]), Value::Null);
+    assert_eq!(obeya::preview_of(Some(&[]), &[512]), Value::Null);
 }
 
 #[test]
@@ -329,15 +493,24 @@ fn tehas_and_industry_labels_are_not_shown() {
 #[test]
 fn a_tickets_row_says_its_state_its_epic_and_what_is_urgent() {
     let view = view();
-    let row = obeya::ticket_row(
-        432,
-        &issue(432, &["bug"], vec![]),
-        &view,
-        &order(),
-        &[431, 432],
-        true,
-        &BTreeSet::new(),
-    );
+    let order = order();
+    let who = who();
+    let none = BTreeSet::new();
+    let list = [preview(
+        512,
+        "serving",
+        Some("https://uat-512.acme.example/"),
+    )];
+    let rows = Rows {
+        view: &view,
+        order: &order,
+        next: &[431, 432],
+        managed: true,
+        machine: &who,
+        writers: &none,
+        previews: Some(&list),
+    };
+    let row = obeya::ticket_row(432, &issue(432, &["bug"], vec![]), &rows);
     assert_eq!(row["state"]["kind"], "not_ready");
     assert_eq!(row["urgent"], true, "{row}");
     assert_eq!(row["pinned"], false);
@@ -345,40 +518,41 @@ fn a_tickets_row_says_its_state_its_epic_and_what_is_urgent() {
     assert_eq!(row["queue"], "NeedsApproval");
     assert_eq!(row["release"], Value::Null);
     assert_eq!(row["place"], 2, "second in the start order");
+    assert_eq!(row["preview"], Value::Null, "no pull request");
 
     let row = obeya::ticket_row(
         407,
-        &issue(407, &["tehas:ready"], vec![comment(&ask(407))]),
-        &view,
-        &order(),
-        &[431, 432],
-        true,
-        &BTreeSet::new(),
+        &issue(407, &[label::NEEDS_PERSON], vec![comment(&ask(407))]),
+        &rows,
     );
     assert_eq!(
-        row["state"]["kind"], "waits",
-        "its epic's part before it is open"
+        row["state"]["kind"], "needs_person",
+        "the ticket waits for a person"
     );
     assert_eq!(row["waits"], json!([406]));
     assert_eq!(row["epic"], json!({"epic": 405, "part": 2}));
     assert_eq!(row["pinned"], true, "its epic is pinned");
     assert_eq!(row["asked"], true);
-    assert_eq!(row["urgent"], false);
-    assert_eq!(row["labels"], json!([]));
+    assert_eq!(row["labels"], json!(["needs-human-attention"]));
     assert_eq!(row["place"], Value::Null, "not in the start order");
 
-    let row = obeya::ticket_row(
-        405,
-        &issue(405, &["epic"], vec![]),
-        &view,
-        &order(),
-        &[431, 432],
-        true,
-        &BTreeSet::new(),
-    );
+    let row = obeya::ticket_row(405, &issue(405, &["epic"], vec![]), &rows);
     assert_eq!(row["isEpic"], true);
     assert_eq!(row["parts"], json!([406, 407]));
     assert_eq!(row["release"], "0.11.0");
+
+    let row = obeya::ticket_row(431, &linked(431, vec![json!({"number": 512})]), &rows);
+    assert_eq!(row["state"]["kind"], "in_review");
+    assert_eq!(
+        row["preview"],
+        json!({"url": "https://uat-512.acme.example/", "state": "serving"})
+    );
+    let unsaid = Rows {
+        previews: None,
+        ..rows
+    };
+    let row = obeya::ticket_row(431, &linked(431, vec![json!({"number": 512})]), &unsaid);
+    assert_eq!(row["preview"], Value::Null, "the factory did not say");
 }
 
 #[test]

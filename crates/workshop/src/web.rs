@@ -208,6 +208,12 @@ struct FloorRead {
 /// One ticket's lines of `tehas history`, oldest first.
 type Lines = Vec<factory_api::Cycle>;
 
+/// The previews a status lists, while it is not stale: a list from a
+/// factory that stopped polling may name a preview long gone.
+fn previews_of(s: Option<&factory_api::Status>) -> Option<Vec<factory_api::Preview>> {
+    s.filter(|s| !s.stale).and_then(|s| s.previews.clone())
+}
+
 /// The ticket pages of the factories of `[workshop]`: what each needs, GitHub
 /// to read and write a ticket, the issues read lately, and the reads on
 /// their way, one lock per issue so two callers never read it at once.
@@ -987,6 +993,29 @@ impl App {
             .status
             .insert(f.to_owned(), (at, got.clone()));
         got
+    }
+
+    /// What `f`'s status last said of its previews, with no call: none when
+    /// it was not read, did not say, or is stale by the factory's own clock.
+    /// A read older than `FLOOR_STATUS_FRESH` is made again behind, and the
+    /// factory's streams hear when the previews changed.
+    fn kept_previews(self: &Arc<Self>, f: &str) -> Option<Vec<factory_api::Preview>> {
+        let (fresh, kept) = match lock(&self.floor_read).status.get(f) {
+            Some((when, got)) => (now() - when < FLOOR_STATUS_FRESH, previews_of(got.as_ref())),
+            None => (false, None),
+        };
+        if !fresh && self.floor.get().is_some() {
+            let app = Arc::clone(self);
+            let f = f.to_owned();
+            let before = kept.clone();
+            tokio::spawn(async move {
+                let read = app.floor_status(&f).await;
+                if previews_of(read.as_ref()) != before {
+                    let _ = app.changes.send(Change::Queue(f));
+                }
+            });
+        }
+        kept
     }
 
     /// Ticket `n`'s lines of `f`'s `tehas history --json --issue n`, read at

@@ -100,6 +100,9 @@ pub struct Setup {
     /// The accounts tehas takes work from: its allowed labellers and the
     /// chat's login.
     pub markers: BTreeSet<String>,
+    /// The millwright's login and the factory's, whose marked comments are
+    /// the machine's: whose ask is open, and whose park ends it.
+    pub machine: crate::obeya::Machine,
 }
 
 impl Setup {

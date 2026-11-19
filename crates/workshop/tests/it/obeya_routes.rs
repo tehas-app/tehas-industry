@@ -28,6 +28,7 @@ use workshop::pacer::Input;
 use workshop::pages::Known;
 use workshop::store::Store;
 use workshop::ticket_chat::{Fut, Issues, Setup};
+use workshop::watch::Floor;
 use workshop::web::{App, Sink};
 
 use crate::samples;
@@ -197,12 +198,62 @@ fn view() -> View {
 
 fn issues() -> BTreeMap<u64, Value> {
     BTreeMap::from([
-        (431, issue(431, &[label::READY], vec![comment(ASK)])),
+        (431, issue(431, &[label::NEEDS_PERSON], vec![comment(ASK)])),
         (432, issue(432, &["bug"], vec![])),
         (405, issue(405, &[label::EPIC], vec![])),
         (406, issue(406, &[label::READY, label::RUNNING], vec![])),
         (407, issue(407, &[label::READY], vec![])),
+        (433, ready_to_merge()),
     ])
+}
+
+/// 433, built: its pull request #512 waits for review and merge, and its
+/// preview is up.
+fn ready_to_merge() -> Value {
+    let mut i = issue(433, &[label::AWAITING_MERGE], vec![]);
+    i["closedByPullRequestsReferences"] = json!({"nodes": [{"number": 512}]});
+    i
+}
+
+/// The address of #512's preview.
+const PREVIEW: &str = "https://uat-512.acme.example/";
+
+/// The factory's own reads through the gate: a status that lists #512's
+/// preview up and #511's building, and a history that names #511 as the
+/// pull request of 407's last cycle.
+struct Floors;
+
+impl Floor for Floors {
+    fn status<'a>(&'a self, _: &'a str) -> Fut<'a, factory_api::Status> {
+        Box::pin(async move {
+            factory_api::Status::parse(
+                &json!({
+                    "api": 1, "time": "2026-11-18T12:00:00Z", "age": 1, "stale": false,
+                    "state": "pass", "reasons": [], "paused": {"local": false, "label": false},
+                    "limit": {"state": "none"}, "running": [],
+                    "previews": [
+                        {"number": 512, "state": "serving", "url": PREVIEW},
+                        {"number": 511, "state": "building"},
+                    ],
+                })
+                .to_string(),
+            )
+            .map_err(|e| e.to_string())
+        })
+    }
+
+    fn history<'a>(&'a self, _: &'a str, n: u64) -> Fut<'a, factory_api::History> {
+        Box::pin(async move {
+            let cycles = if n == 407 {
+                json!([{"kind": "work", "issue": 407,
+                        "pr": "https://github.com/acme/acme-web/pull/511"}])
+            } else {
+                json!([])
+            };
+            factory_api::History::parse(&json!({"api": 1, "cycles": cycles}).to_string())
+                .map_err(|e| e.to_string())
+        })
+    }
 }
 
 struct Rig {
@@ -268,9 +319,14 @@ async fn rig_with(read: bool) -> Rig {
             repo: REPO.into(),
             tickets: settings::Tickets::Managed,
             markers: ["janit".to_owned()].into(),
+            machine: workshop::obeya::Machine {
+                millwright: "acme-bot[bot]".into(),
+                factory: "acme-bot".into(),
+            },
         }],
         Arc::clone(&tracker) as Arc<dyn Issues>,
     );
+    app.keep_floor(Arc::new(Floors));
     app.keep_milestones(
         vec![MilestoneSetup {
             factory: FACTORY.into(),
@@ -508,9 +564,10 @@ async fn the_tickets_come_with_their_states_from_the_last_sync() {
         .iter()
         .map(|t| (t["issue"].as_u64().unwrap(), t.clone()))
         .collect();
-    assert_eq!(by.len(), 5);
-    assert_eq!(by[&431]["state"]["kind"], "queued");
+    assert_eq!(by.len(), 6);
+    assert_eq!(by[&431]["state"]["kind"], "needs_person");
     assert_eq!(by[&431]["asked"], true);
+    assert_eq!(by[&433]["state"]["kind"], "in_review");
     assert_eq!(by[&431]["release"], "0.10.0");
     assert_eq!(by[&432]["urgent"], true);
     assert_eq!(by[&432]["state"]["kind"], "not_ready");
@@ -526,6 +583,63 @@ async fn the_tickets_come_with_their_states_from_the_last_sync() {
             .iter()
             .all(|(_, p, _, _)| !p.contains("/issues"))
     );
+}
+
+#[tokio::test]
+async fn a_ticket_ready_to_merge_carries_its_pull_requests_preview() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, v) = r.obeya(&session, "GET", "ticket/433", None).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["state"]["kind"], "in_review");
+    assert_eq!(v["preview"], json!({"url": PREVIEW, "state": "serving"}));
+    // No pull request linked: the one its last cycle made, by its history.
+    let (_, v) = r.obeya(&session, "GET", "ticket/407", None).await;
+    assert_eq!(v["preview"], json!({"url": null, "state": "building"}));
+}
+
+#[tokio::test]
+async fn the_list_reads_the_previews_behind_and_says_when_they_change() {
+    let r = rig().await;
+    let session = r.session().await;
+    let resp = r
+        .request(
+            "GET",
+            &format!("/obeya/f/{FACTORY}/events"),
+            &[
+                ("x-industry-obeya", OBEYA_KEY),
+                ("x-industry-session", &session),
+            ],
+            None,
+        )
+        .await;
+    let mut body = resp.into_body();
+    let mut buf = String::new();
+    next_event(&mut body, &mut buf, "queue").await;
+    let preview = |tickets: &Value| {
+        tickets["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["issue"] == 433)
+            .unwrap()["preview"]
+            .clone()
+    };
+    // Not read yet: none is guessed, and the list asks no one first.
+    let (status, list) = r.obeya(&session, "GET", "tickets", None).await;
+    assert_eq!(status, 200, "{list}");
+    assert_eq!(preview(&list), Value::Null);
+    // Read behind, the stream says to read the list again, and it has it.
+    assert_eq!(next_event(&mut body, &mut buf, "tickets").await, json!({}));
+    let (_, list) = r.obeya(&session, "GET", "tickets", None).await;
+    assert_eq!(preview(&list), json!({"url": PREVIEW, "state": "serving"}));
+    let open: Vec<&Value> = list["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["issue"] != 433)
+        .collect();
+    assert!(open.iter().all(|t| t["preview"].is_null()), "{list}");
 }
 
 #[tokio::test]
@@ -671,13 +785,14 @@ async fn auto_release_is_planned_then_applied_on_the_same_board_only() {
     assert_eq!(body["moved"], 1);
     assert_eq!(r.milestone_writes(), [(432, 2)]);
     let (_, board) = r.obeya(&session, "GET", "releases", None).await;
-    // Urgent work first, as Auto release deals it.
+    // Urgent work first, as Auto release deals it: 431 waits for a person,
+    // which is urgent too, and keeps its place before the bug.
     assert_eq!(
         units(&board, 0),
-        [json!({"issue": 432}), json!({"issue": 431})]
+        [json!({"issue": 431}), json!({"issue": 432})]
     );
-    assert_eq!(board["slots"][0]["units"][0]["tickets"][0]["chosen"], true);
-    assert_eq!(board["slots"][0]["units"][1]["tickets"][0]["chosen"], false);
+    assert_eq!(board["slots"][0]["units"][0]["tickets"][0]["chosen"], false);
+    assert_eq!(board["slots"][0]["units"][1]["tickets"][0]["chosen"], true);
     assert!(
         r.heard()
             .iter()
@@ -822,8 +937,9 @@ async fn the_ticket_view_carries_its_kind_its_text_and_the_millwrights_ask() {
     let session = r.session().await;
     let (status, v) = r.obeya(&session, "GET", "ticket/431", None).await;
     assert_eq!(status, 200, "{v}");
-    assert_eq!(v["state"]["kind"], "queued");
+    assert_eq!(v["state"]["kind"], "needs_person");
     assert_eq!(v["text"], "What issue 431 asks for.");
+    assert_eq!(v["preview"], Value::Null, "no pull request");
     assert_eq!(v["you"], "janit");
     assert_eq!(
         v["millwright"]["ask"],
@@ -979,11 +1095,10 @@ async fn a_comment_where_the_millwright_asks_is_held_until_it_answers() {
 fn after_the_ask(r: &Rig, login: &str) {
     let mut by = comment("Per address.");
     by["author"]["login"] = json!(login);
-    r.tracker
-        .issues
-        .lock()
-        .unwrap()
-        .insert(431, issue(431, &[label::READY], vec![comment(ASK), by]));
+    r.tracker.issues.lock().unwrap().insert(
+        431,
+        issue(431, &[label::NEEDS_PERSON], vec![comment(ASK), by]),
+    );
 }
 
 #[tokio::test]
@@ -1845,6 +1960,11 @@ async fn the_samples_are_what_the_routes_answer() {
         .await;
     samples::check("error.not-on.json", answer(status, body));
 
+    // The factory's status read once, as a ticket view reads it, so the
+    // list carries the previews of a read already made.
+    let (status, _) = r.obeya(&session, "GET", "ticket/433", None).await;
+    assert_eq!(status, 200);
+
     // The live stream, open while the presses below are made.
     let resp = r
         .request("GET", &format!("/obeya/f/{FACTORY}/events"), &person, None)
@@ -1860,6 +1980,7 @@ async fn the_samples_are_what_the_routes_answer() {
         ("releases.json", "releases"),
         ("ticket.json", "ticket/431"),
         ("ticket.running.json", "ticket/406"),
+        ("ticket.ready.json", "ticket/433"),
         ("ticket.missing.json", "ticket/999"),
     ] {
         let (status, body) = r.obeya(&session, "GET", rest, None).await;

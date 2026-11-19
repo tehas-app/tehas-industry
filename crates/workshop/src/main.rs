@@ -832,6 +832,7 @@ async fn serve(s: Serve) -> ExitCode {
     let mut tabs: Vec<(String, Arc<dyn Sink>)> = Vec::new();
     let mut watched = Vec::new();
     let mut sessions = Vec::new();
+    let mut machines = BTreeMap::new();
     let of = r.factories.len();
     for (index, ready) in r.factories.into_iter().enumerate() {
         let ReadyFactory {
@@ -850,6 +851,13 @@ async fn serve(s: Serve) -> ExitCode {
             &login,
             own_login.as_deref().unwrap_or(&login),
         ));
+        machines.insert(
+            c.name.clone(),
+            workshop::obeya::Machine {
+                millwright: login.clone(),
+                factory: own_login.clone().unwrap_or_else(|| login.clone()),
+            },
+        );
         c.markers.insert(login.clone());
         if let Some(own) = own_login {
             c.markers.insert(own);
@@ -923,6 +931,7 @@ async fn serve(s: Serve) -> ExitCode {
                 repo: w.repo.clone(),
                 tickets: w.tickets,
                 markers: w.markers.clone(),
+                machine: machines.get(&w.name).cloned().unwrap_or_default(),
             })
             .collect(),
         Arc::clone(&gh) as Arc<dyn workshop::ticket_chat::Issues>,

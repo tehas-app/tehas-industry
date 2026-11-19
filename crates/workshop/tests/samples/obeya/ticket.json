@@ -8,9 +8,9 @@
     "you": "janit",
     "managed": true,
     "state": {
-      "says": "Assigned to be worked on",
-      "tone": "go",
-      "kind": "queued"
+      "says": "Stopped, needs a person",
+      "tone": "ask",
+      "kind": "needs_person"
     },
     "lock": null,
     "waits": null,
@@ -20,7 +20,7 @@
         "kind": "start",
         "text": "Start",
         "enabled": false,
-        "why": "It is assigned already."
+        "why": "It stopped. Try it again first."
       },
       {
         "kind": "hold",
@@ -37,14 +37,14 @@
       {
         "kind": "retry",
         "text": "Retry",
-        "enabled": false,
-        "why": "Only a stopped ticket can be tried again."
+        "enabled": true,
+        "why": null
       },
       {
         "kind": "plan",
         "text": "Plan",
-        "enabled": true,
-        "why": null
+        "enabled": false,
+        "why": "It stopped. Try it again first."
       }
     ],
     "chat": [],
@@ -87,23 +87,23 @@
         {
           "key": "line",
           "name": "In line",
-          "mark": "now",
-          "fact": {
-            "text": "1st"
-          }
-        },
-        {
-          "key": "plan",
-          "name": "Planning",
-          "mark": "todo",
+          "mark": "done",
           "fact": {
             "text": ""
           }
         },
         {
+          "key": "plan",
+          "name": "Planning",
+          "mark": "done",
+          "fact": {
+            "text": "skipped"
+          }
+        },
+        {
           "key": "prod",
-          "name": "Production",
-          "mark": "todo",
+          "name": "Production · stopped",
+          "mark": "stop",
           "fact": {
             "text": ""
           }
@@ -126,14 +126,22 @@
         }
       ],
       "detail": {
-        "at": 1,
-        "tone": "line",
+        "at": 3,
+        "tone": "stop",
         "ask": false,
         "rows": [
           [
             {
               "kind": "what",
-              "text": "1st in line"
+              "text": "Stopped"
+            }
+          ],
+          [
+            {
+              "kind": "value",
+              "pre": "",
+              "value": "Waits on a person:",
+              "post": " retry or change it from the chat"
             }
           ]
         ],
@@ -141,7 +149,7 @@
       }
     },
     "walk": {
-      "may_withdraw": true,
+      "may_withdraw": false,
       "may_change": true
     },
     "text": "What issue 431 asks for.",
@@ -160,6 +168,7 @@
           "at": 1793782800
         }
       ]
-    }
+    },
+    "preview": null
   }
 }

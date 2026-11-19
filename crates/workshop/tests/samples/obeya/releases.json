@@ -22,14 +22,14 @@
             "title": "Issue 431",
             "fixed": false,
             "frozen": false,
-            "urgent": false,
+            "urgent": true,
             "pinned": false,
             "tickets": [
               {
                 "issue": 431,
                 "title": "Issue 431",
                 "stage": "open",
-                "urgent": false,
+                "urgent": true,
                 "chosen": false
               }
             ]
@@ -102,7 +102,7 @@
         ]
       }
     ],
-    "basis": "dbf49ab37fbe8017",
+    "basis": "7a30dfff0848d8a2",
     "generatedAt": "2026-11-18T12:00:00Z"
   }
 }
