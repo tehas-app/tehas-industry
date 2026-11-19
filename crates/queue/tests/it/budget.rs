@@ -1,4 +1,4 @@
-use queue::budget::{WRITES_PER_PASS, first};
+use queue::budget::{FIELDS_EVERY_SECS, WRITES_PER_PASS, first, may_write};
 
 #[test]
 fn a_pass_writes_the_first_up_to_the_budget_and_leaves_the_rest() {
@@ -19,4 +19,17 @@ fn costs_add_up_and_a_large_first_write_is_never_put_off() {
     assert_eq!(first(vec![(9, 30), (1, 1)], |x| x.1, 5), vec![(9, 30)]);
     // A write that costs nothing still waits once the budget is spent.
     assert_eq!(first(vec![(1, 5), (2, 0)], |x| x.1, 5), vec![(1, 5)]);
+}
+
+#[test]
+fn the_fields_write_once_a_window_however_often_a_sync_runs() {
+    assert!(may_write(None, 1000));
+    // Syncs every 30 seconds after a write: none writes until the window ends.
+    for now in [1000, 1030, 1060, 1090, 1119] {
+        assert!(!may_write(Some(1000), now), "{now}");
+    }
+    assert!(may_write(Some(1000), 1000 + FIELDS_EVERY_SECS));
+    const { assert!(FIELDS_EVERY_SECS >= 120) };
+    // A clock that went back writes nothing until the window has passed.
+    assert!(!may_write(Some(1000), 900));
 }

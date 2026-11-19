@@ -8,9 +8,22 @@
 //! Pure (AGENTS.md rule 4).
 
 /// The most writes one pass of one factory makes, of each kind: the
-/// milestones pass's strays, and the issue fields after a sync. At one pass
-/// in five minutes, a few hundred strays are placed within the hour.
+/// milestones pass's strays (one pass in five minutes), and the issue
+/// fields (one write in [`FIELDS_EVERY_SECS`], see [`may_write`]).
 pub const WRITES_PER_PASS: usize = 20;
+
+/// The shortest time between two passes that write the issue fields, in
+/// seconds. A sync runs on every event and every person's move, as often as
+/// every 30 seconds; the fields write at most [`WRITES_PER_PASS`] in each
+/// window of this length.
+pub const FIELDS_EVERY_SECS: i64 = 120;
+
+/// Whether the issue fields may be written at `now`, given when they were
+/// last written (or tried), both in seconds since the epoch. A clock that
+/// went back counts as a window not yet over.
+pub fn may_write(last: Option<i64>, now: i64) -> bool {
+    last.is_none_or(|t| now >= t.saturating_add(FIELDS_EVERY_SECS))
+}
 
 /// The first of `writes`, in their order, whose costs add up to at most
 /// `budget`. A write that alone costs more than the budget is taken when it

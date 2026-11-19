@@ -298,6 +298,10 @@ pub struct View {
     /// The highest release tag without its `v`, a prerelease such as
     /// "1.0.0-beta.9" included; None before the project's first one.
     pub latest: Option<String>,
+    /// The project releases prereleases itself, so it makes its own
+    /// releases: the milestones follow its tags, and no release press is
+    /// offered.
+    pub own_releases: bool,
     pub current: Option<Shown>,
     pub next: Option<Shown>,
     /// The open milestones after the next one, in version order.
@@ -423,7 +427,11 @@ pub fn view(
             title: e.title.clone(),
         })
         .collect();
-    if setup.release.is_some() && pending.is_none() {
+    // A project that tags its own prereleases releases through its own
+    // workflow, which may refuse a tag the App pushes: industry tags
+    // nothing for it.
+    out.own_releases = matches!(standing, Standing::Pre(_));
+    if setup.release.is_some() && pending.is_none() && !out.own_releases {
         if current.is_some() {
             out.buttons.patch = standing.patch().map(|v| v.to_string());
         }
@@ -915,6 +923,13 @@ pub async fn press<F: Forge>(
     }
     let tags = forge.tags(repo).await.map_err(failed)?;
     let standing = ms::standing(&tags);
+    if matches!(what, Press::Patch | Press::Release | Press::Major { .. })
+        && matches!(standing, Standing::Pre(_))
+    {
+        return Err(conflict(
+            "the project makes its own releases: its milestones follow its tags",
+        ));
+    }
     let latest = standing.base();
     let all = forge.milestones(repo).await.map_err(failed)?;
     let (current, next) = current_and_next(&all, standing);

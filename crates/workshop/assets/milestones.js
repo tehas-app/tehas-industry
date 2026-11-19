@@ -133,10 +133,11 @@ import { Kit } from "./kit.js";
     }
     const btns = el("div", { class: "btns" });
     const b = view.buttons;
+    if (which === "current" && view.own_releases) {
+      body.append(el("p", { class: "quiet", text: "The project makes its own releases. The milestones follow its tags." }));
+    }
     if (which === "current" && b.patch) {
-      // After a prerelease, the press releases its final X.Y.0, not a patch.
-      const isFinal = b.patch.endsWith(".0");
-      body.append(el("h3", { text: isFinal ? "The release would hold" : "A patch would release" }));
+      body.append(el("h3", { text: "A patch would release" }));
       if (view.patch_holds.length) {
         const ul = el("ul", { class: "ms-list" });
         view.patch_holds.forEach((r) => ul.append(issueLink(r.number, r.title)));
@@ -144,7 +145,7 @@ import { Kit } from "./kit.js";
       } else {
         body.append(el("p", { class: "quiet", text: "Nothing closed since the last release." }));
       }
-      const btn = el("button", { class: "btn", text: isFinal ? "Release " + b.patch : "Release a patch (" + b.patch + ")" });
+      const btn = el("button", { class: "btn", text: "Release a patch (" + b.patch + ")" });
       btn.type = "button";
       btn.addEventListener("click", () => {
         if (confirm("Open a pull request that bumps the version to " + b.patch + "?")) {

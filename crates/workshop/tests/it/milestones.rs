@@ -492,7 +492,7 @@ async fn with_obeya_a_project_without_a_release_tag_has_no_live_release() {
 }
 
 #[tokio::test]
-async fn a_prerelease_makes_its_minor_current() {
+async fn a_prerelease_makes_its_minor_current_and_offers_no_release_press() {
     let d = dir("beta");
     let s = store(&d);
     let f = Fake::default();
@@ -508,34 +508,34 @@ async fn a_prerelease_makes_its_minor_current() {
     assert_eq!(got.latest.as_deref(), Some("1.0.0-beta.9"));
     assert_eq!(got.current.unwrap().version, "1.0");
     assert_eq!(got.next.unwrap().version, "1.1");
-    // The press on current releases the final, the one on next 1.1.0.
-    assert_eq!(got.buttons.patch.as_deref(), Some("1.0.0"));
-    assert_eq!(got.buttons.minor.as_deref(), Some("1.1.0"));
-    assert_eq!(got.buttons.major.as_deref(), Some("2.0.0"));
+    // It makes its own releases: no patch, minor or major, only planning.
+    assert!(got.own_releases);
+    assert_eq!(got.buttons, only_plan("1.2"));
     f.hub().wrote.clear();
-    press(&f, &setup(true), &s, "alice", PERSON, &Press::Patch, 1100)
-        .await
-        .unwrap();
-    let wrote = f.wrote();
-    let [Wrote::Bumped { bump, .. }] = wrote.as_slice() else {
-        panic!("{wrote:?}");
-    };
-    assert_eq!(bump.title, "release v1.0.0");
-    assert_eq!(bump.files[0].1, "[package]\nversion = \"1.0.0\"\n");
-    // Merged: v1.0.0 is tagged, and the milestones stay as they are.
-    merge(&f);
-    f.hub().wrote.clear();
+    for p in [
+        Press::Patch,
+        Press::Release,
+        Press::Major {
+            confirm: "2.0.0".into(),
+        },
+    ] {
+        let r = press(&f, &setup(true), &s, "alice", PERSON, &p, 1100).await;
+        assert!(
+            matches!(r, Err(Refused::Conflict(ref w)) if w.contains("its own releases")),
+            "{p:?}: {r:?}"
+        );
+    }
+    assert!(f.wrote().is_empty(), "{:?}", f.wrote());
+    assert_eq!(s.releases("acme-web").unwrap().pending, None);
+    // Its own final 1.0.0 moves no milestone, and its releases are then
+    // industry's to press again.
+    f.hub().tags.push("v1.0.0".into());
     let got = keep(&f, &setup(true), &s, 1200).await.unwrap();
-    assert_eq!(
-        f.wrote(),
-        vec![Wrote::Tagged {
-            tag: "v1.0.0".into(),
-            sha: "merge-sha".into()
-        }]
-    );
-    assert_eq!(got.latest.as_deref(), Some("1.0.0"));
+    assert!(f.wrote().is_empty(), "{:?}", f.wrote());
+    assert!(!got.own_releases);
     assert_eq!(got.current.unwrap().title, current);
     assert_eq!(got.buttons.patch.as_deref(), Some("1.0.1"));
+    assert_eq!(got.buttons.minor.as_deref(), Some("1.1.0"));
 }
 
 #[tokio::test]
