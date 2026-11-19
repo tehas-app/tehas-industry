@@ -27,9 +27,6 @@ pub const LOW_PERCENT: i64 = 10;
 pub const SUMMARY_EVERY_SECS: i64 = 3600;
 /// How many callers a line names.
 const TOP: usize = 5;
-/// A reset this much past the kept one starts a new window. GitHub's reset
-/// is fixed within a window, and the next window starts after it ends.
-const NEW_WINDOW_SECS: i64 = 60;
 
 /// What one caller spent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -131,9 +128,23 @@ impl Window {
 /// installation token and a person's token each have a budget of their own
 /// with its own reset, so they are never counted in one window: mixed, every
 /// answer from the other would look like a new window.
+///
+/// Several tokens of one kind can spend budgets of their own on one owner too
+/// (installations of two apps on one organisation, each with its reset), so
+/// a window is also told apart by GitHub's reset: one window for each reset
+/// an answer names, summed up once that reset has passed.
 #[derive(Debug, Default)]
 pub struct Meter {
-    windows: BTreeMap<(String, Budget, String), Window>,
+    windows: BTreeMap<(String, Budget, String, Option<i64>), Window>,
+    /// The reset the last answer named, by owner, budget and token: where a
+    /// count with no answer of its own (a kept read) goes.
+    last: BTreeMap<(String, Budget, String), Option<i64>>,
+}
+
+/// GitHub's reset, to the minute: one window for answers that name the same
+/// reset within a few seconds of each other.
+fn reset_key(reset: i64) -> i64 {
+    reset.div_euclid(60)
 }
 
 /// Whose budget `token` spends, as a key that tells tokens apart and the
@@ -154,6 +165,7 @@ impl Meter {
     pub const fn new() -> Meter {
         Meter {
             windows: BTreeMap::new(),
+            last: BTreeMap::new(),
         }
     }
 
@@ -187,30 +199,41 @@ impl Meter {
         now: i64,
     ) -> Vec<String> {
         let mut lines = Vec::new();
+        let group = (owner.to_owned(), budget, who.0.to_owned());
+        // Windows of this owner, budget and token whose reset has passed, or
+        // that have gone on for SUMMARY_EVERY_SECS, are summed up and ended.
+        let ended: Vec<_> = self
+            .windows
+            .iter()
+            .filter(|((o, b, t, _), w)| {
+                (o, b, t) == (&group.0, &group.1, &group.2)
+                    && (w.reset.is_some_and(|r| now >= r)
+                        || now.saturating_sub(w.since) >= SUMMARY_EVERY_SECS)
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in ended {
+            if let Some(w) = self.windows.remove(&k)
+                && !w.by.is_empty()
+            {
+                lines.push(summary(owner, budget, &w));
+            }
+        }
+        let key = match headers {
+            Some(h) => Some(reset_key(h.reset)),
+            None => self.last.get(&group).copied().flatten(),
+        };
+        if headers.is_some() {
+            self.last.insert(group.clone(), key);
+        }
         let w = self
             .windows
-            .entry((owner.to_owned(), budget, who.0.to_owned()))
+            .entry((group.0, group.1, group.2, key))
             .or_insert_with(|| Window {
                 who: who.1,
                 since: now,
                 ..Window::default()
             });
-        let new_window = match (headers, w.reset) {
-            (Some(h), Some(r)) => h.reset > r.saturating_add(NEW_WINDOW_SECS),
-            _ => false,
-        };
-        if new_window || now.saturating_sub(w.since) >= SUMMARY_EVERY_SECS {
-            if !w.by.is_empty() {
-                lines.push(summary(owner, budget, w));
-            }
-            let reset = if new_window { None } else { w.reset };
-            *w = Window {
-                who: w.who,
-                reset,
-                since: now,
-                ..Window::default()
-            };
-        }
         if let Some(h) = headers {
             w.reset = Some(h.reset);
             w.last = Some(h);
@@ -231,7 +254,7 @@ impl Meter {
     /// Every token's counts together.
     pub fn usage(&self, owner: &str, budget: Budget) -> BTreeMap<String, Use> {
         let mut all: BTreeMap<String, Use> = BTreeMap::new();
-        for ((o, b, _), w) in &self.windows {
+        for ((o, b, _, _), w) in &self.windows {
             if o == owner && *b == budget {
                 for (name, u) in &w.by {
                     all.entry(name.clone()).or_default().add(*u);
