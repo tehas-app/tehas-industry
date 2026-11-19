@@ -379,3 +379,63 @@ fn the_app_and_a_person_are_counted_in_windows_of_their_own() {
     );
     assert!(!lines[0].contains("alicestoken"), "{}", lines[0]);
 }
+
+#[test]
+fn two_installations_on_one_owner_keep_a_window_each() {
+    // Two apps installed on one organisation answer in turn, each with the
+    // reset of its own budget: neither ends the other's window, a low line
+    // is said once for each, and each is summed up once its reset passes.
+    let mut m = Meter::new();
+    let first = NOW + 600;
+    let second = NOW + 1800;
+    let mut low = 0;
+    for i in 0..40 {
+        let (used, reset) = if i % 2 == 0 {
+            (4520 + i, first)
+        } else {
+            (100 + i, second)
+        };
+        let lines = m.record(
+            "acme",
+            Budget::Graphql,
+            "issues query",
+            call(3),
+            headers(used, reset),
+            NOW + i,
+        );
+        assert!(
+            lines.iter().all(|l| l.starts_with("github budget low: ")),
+            "{lines:?}"
+        );
+        low += lines.len();
+    }
+    assert_eq!(low, 1, "one low line, for the window that is low");
+    let lines = m.record(
+        "acme",
+        Budget::Graphql,
+        "issues query",
+        call(3),
+        headers(5, first + 3600),
+        first + 1,
+    );
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains("this process spent 60 points in 20 calls"),
+        "{}",
+        lines[0]
+    );
+    let lines = m.record(
+        "acme",
+        Budget::Graphql,
+        "issues query",
+        call(3),
+        headers(6, first + 3600),
+        second + 1,
+    );
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains("this process spent 60 points in 20 calls"),
+        "{}",
+        lines[0]
+    );
+}
