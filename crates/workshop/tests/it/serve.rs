@@ -4,6 +4,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -12,7 +13,9 @@ use hyper::Request;
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use testing::{TestDir, free_port, write_exe};
+use tokio::io::{AsyncBufReadExt, BufReader, Lines};
 use tokio::net::TcpStream;
+use tokio::process::{Child, ChildStderr};
 
 use testing::fake_github;
 use testing::fake_mcp;
@@ -58,7 +61,9 @@ fn fixtures() -> PathBuf {
 struct Setup {
     d: TestDir,
     repo: PathBuf,
-    port: u16,
+    /// The port in `[workshop] listen`. `serve` moves it to another when
+    /// something else took this one first.
+    port: AtomicU16,
     /// The session cookie once `up` signed in.
     cookie: std::sync::Mutex<Option<String>>,
 }
@@ -107,7 +112,7 @@ fn setup(mcp_url: &str) -> Setup {
     Setup {
         d,
         repo,
-        port,
+        port: AtomicU16::new(port),
         cookie: std::sync::Mutex::new(None),
     }
 }
@@ -231,7 +236,9 @@ impl Setup {
         cookie: Option<&str>,
         body: Option<Value>,
     ) -> (u16, hyper::HeaderMap, String) {
-        let stream = TcpStream::connect(("127.0.0.1", self.port)).await.unwrap();
+        let stream = TcpStream::connect(("127.0.0.1", self.port()))
+            .await
+            .unwrap();
         let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
             .unwrap();
@@ -319,7 +326,9 @@ impl Setup {
 
     /// A sign-out POST as a browser sends it, with its `Origin`.
     async fn signout(&self, host: &str, cookie: &str, origin: Option<&str>) -> (u16, String) {
-        let stream = TcpStream::connect(("127.0.0.1", self.port)).await.unwrap();
+        let stream = TcpStream::connect(("127.0.0.1", self.port()))
+            .await
+            .unwrap();
         let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
             .unwrap();
@@ -345,17 +354,78 @@ impl Setup {
         (status, set)
     }
 
-    async fn up(&self) {
-        for _ in 0..200 {
-            if TcpStream::connect(("127.0.0.1", self.port)).await.is_ok() {
-                let (status, cookie) = self.sign_in("good").await;
-                assert_eq!(status, 303, "the sign-in did not go through");
-                *self.cookie.lock().unwrap() = cookie;
-                return;
+    fn port(&self) -> u16 {
+        self.port.load(Ordering::SeqCst)
+    }
+
+    /// Starts serve and returns once it says it is listening, which it says
+    /// only after it bound the port: before then, whatever answers there is
+    /// another test's server. `free_port` gives a port that was free a moment
+    /// ago, and another test can bind it first, so when serve cannot listen
+    /// there it starts again on another one, as `free_port` asks.
+    async fn serve(&self, secrets: &Path, github: &str) -> Served {
+        let toml = self.repo.join("industry.toml");
+        for _ in 0..10 {
+            let mut child = self.command(secrets, github).spawn().unwrap();
+            let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+            let mut said = String::new();
+            let listening = tokio::time::timeout(Duration::from_secs(30), async {
+                while let Some(line) = lines.next_line().await.unwrap() {
+                    said.push_str(&line);
+                    said.push('\n');
+                    if line.starts_with("industry-workshop: listening on ") {
+                        return true;
+                    }
+                }
+                false
+            })
+            .await
+            .unwrap_or_else(|_| panic!("industry-workshop did not listen: {said}"));
+            if listening {
+                return Served { child, said, lines };
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(
+                said.contains("Address already in use"),
+                "industry-workshop ended before it listened: {said}"
+            );
+            let _ = child.wait().await;
+            let (old, new) = (self.port(), free_port());
+            let text = std::fs::read_to_string(&toml).unwrap().replace(
+                &format!("listen = \"127.0.0.1:{old}\"\n"),
+                &format!("listen = \"127.0.0.1:{new}\"\n"),
+            );
+            std::fs::write(&toml, text).unwrap();
+            self.port.store(new, Ordering::SeqCst);
         }
-        panic!("industry-workshop did not listen");
+        panic!("industry-workshop found no free port in ten tries");
+    }
+
+    /// Signs in once serve listens, and keeps the session cookie for `ask`.
+    async fn up(&self) {
+        let (status, cookie) = self.sign_in("good").await;
+        assert_eq!(status, 303, "the sign-in did not go through");
+        *self.cookie.lock().unwrap() = cookie;
+    }
+}
+
+/// A running serve: killed when dropped. `said` is what it printed to stderr
+/// up to "listening on", and `lines` the rest.
+struct Served {
+    child: Child,
+    said: String,
+    lines: Lines<BufReader<ChildStderr>>,
+}
+
+impl Served {
+    /// Stops serve and returns all it printed to stderr.
+    async fn stop(mut self) -> String {
+        self.child.kill().await.unwrap();
+        let mut said = self.said;
+        while let Ok(Some(line)) = self.lines.next_line().await {
+            said.push_str(&line);
+            said.push('\n');
+        }
+        said
     }
 }
 
@@ -474,7 +544,7 @@ async fn serves_a_factory_end_to_end() {
     let s = setup(&mcp.url);
     s.fakes();
     let secrets = s.secrets();
-    let _child = s.command(&secrets, &gh.url).spawn().unwrap();
+    let _served = s.serve(&secrets, &gh.url).await;
     s.up().await;
 
     let (status, body) = s.ask("GET", "/api/factories", None).await;
@@ -548,7 +618,7 @@ async fn serves_a_factory_end_to_end() {
 
     // pi was told where the server is, and its gh has the App's token.
     let listen = std::fs::read_to_string(s.d.path().join("log/listen")).unwrap();
-    assert_eq!(listen.trim(), format!("127.0.0.1:{}", s.port));
+    assert_eq!(listen.trim(), format!("127.0.0.1:{}", s.port()));
     // Its own login is the App's, as GitHub says who the App is.
     let login = std::fs::read_to_string(s.d.path().join("log/login")).unwrap();
     assert_eq!(login.trim(), "acme-industry[bot]");
@@ -568,7 +638,7 @@ async fn serve_keeps_each_secret_it_holds_out_of_what_the_chat_writes() {
     s.fakes_with_own_turn();
     let secrets = s.secrets();
     write_mode(&secrets.join("INDUSTRY_MCP_KEY_ACME_WEB"), MCP_KEY, 0o600);
-    let _child = s.command(&secrets, &gh.url).spawn().unwrap();
+    let _served = s.serve(&secrets, &gh.url).await;
     s.up().await;
 
     // pi cannot read a token before it is written, so neither does this.
@@ -633,7 +703,7 @@ async fn without_a_sign_in_pages_are_the_signin_page_and_data_is_401() {
     let s = setup(&mcp.url);
     s.fakes();
     let secrets = s.secrets();
-    let _child = s.command(&secrets, &gh.url).spawn().unwrap();
+    let _served = s.serve(&secrets, &gh.url).await;
     s.up().await;
     for (host, path) in [
         ("industry.tehas", "/"),
@@ -679,7 +749,7 @@ async fn a_sign_in_with_a_bad_state_or_code_opens_no_session() {
     let s = setup(&mcp.url);
     s.fakes();
     let secrets = s.secrets();
-    let _child = s.command(&secrets, &gh.url).spawn().unwrap();
+    let _served = s.serve(&secrets, &gh.url).await;
     s.up().await;
     let (status, headers, _) = s
         .request(
@@ -704,7 +774,7 @@ async fn a_state_is_used_once_and_only_by_the_browser_that_started_it() {
     let s = setup(&mcp.url);
     s.fakes();
     let secrets = s.secrets();
-    let _child = s.command(&secrets, &gh.url).spawn().unwrap();
+    let _served = s.serve(&secrets, &gh.url).await;
     s.up().await;
     let host = "chat.tehas";
     // Someone else's callback, handed to a person: no nonce, no session.
@@ -732,7 +802,7 @@ async fn signout_forgets_the_session_from_the_site_only() {
     let s = setup(&mcp.url);
     s.fakes();
     let secrets = s.secrets();
-    let _child = s.command(&secrets, &gh.url).spawn().unwrap();
+    let _served = s.serve(&secrets, &gh.url).await;
     s.up().await;
     let cookie = s.cookie.lock().unwrap().clone().unwrap();
     let host = "chat.tehas";
@@ -758,10 +828,10 @@ async fn a_token_is_never_in_the_state_or_the_output() {
     let s = setup(&mcp.url);
     s.fakes();
     let secrets = s.secrets();
-    let child = s.command(&secrets, &gh.url).spawn().unwrap();
+    let served = s.serve(&secrets, &gh.url).await;
     s.up().await;
     let _ = s.ask("GET", "/api/factories", None).await;
-    drop(child);
+    drop(served);
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();
@@ -822,20 +892,14 @@ async fn signin_location(names: [&str; 2]) -> (String, String) {
     ] {
         std::fs::rename(secrets.join(new), secrets.join(old)).unwrap();
     }
-    let mut child = s.command(&secrets, &gh.url).spawn().unwrap();
+    let served = s.serve(&secrets, &gh.url).await;
     s.up().await;
     let (status, headers, _) = s
         .request("GET", "industry.tehas", "/auth/signin?back=%2F", None, None)
         .await;
     assert_eq!(status, 303);
     let to = headers["location"].to_str().unwrap().to_owned();
-    child.kill().await.unwrap();
-    let mut err = String::new();
-    if let Some(mut e) = child.stderr.take() {
-        use tokio::io::AsyncReadExt as _;
-        let _ = e.read_to_string(&mut err).await;
-    }
-    (to, err)
+    (to, served.stop().await)
 }
 
 #[tokio::test]
@@ -940,7 +1004,7 @@ async fn one_sign_in_on_the_landing_site_signs_in_the_chat() {
     let s = setup(&mcp.url);
     s.fakes();
     let secrets = s.secrets();
-    let _child = s.command(&secrets, &gh.url).spawn().unwrap();
+    let _served = s.serve(&secrets, &gh.url).await;
     s.up().await;
     let (_, landing) = s.sign_in_on("industry.tehas", "good").await;
     let landing = landing.unwrap();
@@ -1018,7 +1082,7 @@ async fn a_hand_off_waits_for_the_sign_in_and_takes_only_the_chat_s_states() {
     let s = setup(&mcp.url);
     s.fakes();
     let secrets = s.secrets();
-    let _child = s.command(&secrets, &gh.url).spawn().unwrap();
+    let _served = s.serve(&secrets, &gh.url).await;
     s.up().await;
     let (_, headers, _) = s.request("GET", "chat.tehas", "/", None, None).await;
     let (to, _) = sent(&headers);
@@ -1075,7 +1139,7 @@ async fn sigterm_stops_each_pi_in_order_and_exits_0() {
     let s = setup(&mcp.url);
     s.fakes();
     let secrets = s.secrets();
-    let mut child = s.command(&secrets, &gh.url).spawn().unwrap();
+    let mut served = s.serve(&secrets, &gh.url).await;
     s.up().await;
     let log = s.d.path().join("log");
     let beat_file = s.d.path().join("state/liveness/acme-web.json");
@@ -1091,13 +1155,13 @@ async fn sigterm_stops_each_pi_in_order_and_exits_0() {
     assert!(beat["started"].as_i64().is_some(), "{beat}");
     assert_eq!(beat["pass"], Value::Null, "{beat}");
 
-    let pid = child.id().unwrap().to_string();
+    let pid = served.child.id().unwrap().to_string();
     let killed = std::process::Command::new("kill")
         .args(["-TERM", &pid])
         .status()
         .unwrap();
     assert!(killed.success());
-    let status = tokio::time::timeout(Duration::from_secs(20), child.wait())
+    let status = tokio::time::timeout(Duration::from_secs(20), served.child.wait())
         .await
         .expect("industry-workshop did not end")
         .unwrap();
@@ -1129,7 +1193,7 @@ async fn without_github_the_old_app_id_beside_the_key_starts_the_workshop() {
     s.fakes();
     let secrets = s.secrets();
     write_mode(&secrets.join("INDUSTRY_GITHUB_APP_ID"), "123456\n", 0o600);
-    let _child = s.command(&secrets, &gh.url).spawn().unwrap();
+    let _served = s.serve(&secrets, &gh.url).await;
     s.up().await;
 }
 
@@ -1154,12 +1218,16 @@ async fn without_github_or_the_old_app_id_is_78_before_pi_starts() {
 /// its closed-issue read once both reads of the pass are done, and then its
 /// history read when that failed.
 async fn first_achievements_pass(s: &Setup, until: &str) -> String {
-    use tokio::io::AsyncBufReadExt;
     let gh = fake_github::start(fake_github::Script::default());
     s.fakes();
-    let mut child = s.command(&s.secrets(), &gh.url).spawn().unwrap();
-    let mut lines = tokio::io::BufReader::new(child.stderr.take().unwrap()).lines();
-    let mut said = String::new();
+    let Served {
+        child: _child,
+        mut said,
+        mut lines,
+    } = s.serve(&s.secrets(), &gh.url).await;
+    if said.contains(until) {
+        return said;
+    }
     tokio::time::timeout(Duration::from_secs(30), async {
         while let Some(line) = lines.next_line().await.unwrap() {
             said.push_str(&line);
