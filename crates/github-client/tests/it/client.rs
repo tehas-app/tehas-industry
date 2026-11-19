@@ -240,3 +240,35 @@ async fn forget_drops_only_the_owner_s_installation_and_tokens() {
     assert_eq!(lookups, 2, "and its installation looked up again");
     c.forget("not-a-repo");
 }
+
+#[test]
+fn a_validation_refusal_is_for_good_and_the_rest_is_not() {
+    use github_client::refusal;
+    let cycle = json!({"data": {"addBlockedBy": null}, "errors": [{"type": "UNPROCESSABLE",
+        "message": "Validation failed: this dependency would create a cycle"}]});
+    assert!(refusal(200, &cycle));
+    assert!(refusal(
+        200,
+        &json!({"errors": [{"message": "Validation failed: Issue is already blocked"}]})
+    ));
+    assert!(refusal(422, &serde_json::Value::Null));
+    for (status, body) in [
+        (
+            200,
+            json!({"errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded"}]}),
+        ),
+        (200, json!({"errors": [{"message": "not allowed"}]})),
+        (
+            200,
+            json!({"errors": [{"type": "UNPROCESSABLE", "message": "x"},
+                                 {"type": "RATE_LIMITED", "message": "y"}]}),
+        ),
+        (200, json!({"errors": []})),
+        (200, json!({"data": {}})),
+        (502, cycle.clone()),
+        (500, json!({})),
+        (403, json!({"message": "API rate limit exceeded"})),
+    ] {
+        assert!(!refusal(status, &body), "{status} {body}");
+    }
+}

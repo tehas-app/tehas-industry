@@ -22,7 +22,9 @@
 //!    command forced, then the files, the patrol's sudoers rule, programs,
 //!    skills and units. Those are written as one: when the container says it
 //!    has applied exactly them (a digest), they are left alone and the workshop
-//!    is not restarted.
+//!    is not restarted. The digest covers the settings the workshop reads from
+//!    the clone when it starts too ([`start_settings`]), so a change to them
+//!    restarts it, after the clone is pulled.
 //!
 //! Every secret reaches the container on a command's standard input, never
 //! on its command line (AGENTS.md rule 5). Everything that can be checked is
@@ -265,6 +267,9 @@ pub struct WorkshopMachine<'a> {
     pub url: Option<&'a str>,
     /// `[workshop] host_label`, read from the clone too.
     pub host_label: Option<&'a str>,
+    /// The settings the workshop reads from the clone when it starts, from
+    /// [`start_settings`], so a change to any of them restarts it.
+    pub start_settings: Vec<(String, Vec<u8>)>,
 }
 
 /// What the container answered once its first part was made.
@@ -1395,6 +1400,9 @@ pub fn digest(c: &WorkshopMachine<'_>) -> Result<String, String> {
     if let Some(label) = c.host_label {
         part("[workshop] host_label", label.as_bytes());
     }
+    for (name, bytes) in &c.start_settings {
+        part(name, bytes);
+    }
     for s in skill_names()
         .map(str::to_owned)
         .chain(repo_skill_names(c.skills))
@@ -1415,6 +1423,47 @@ pub fn digest(c: &WorkshopMachine<'_>) -> Result<String, String> {
     }
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
+
+/// The files of the settings `repo` the workshop reads when it starts, by
+/// their path in it: industry.toml and, for each of `factories` (every
+/// factory the settings have, since the workshop lists them all), the
+/// factory's own settings. The workshop reads them once, so these go into
+/// the [`digest`], and a change to any of them restarts it. Whole files, not
+/// the parts read: a part left out would be missed again, and a restart a
+/// change did not need costs a moment, the sessions resuming from the state.
+/// A file a factory may leave out is named as missing; one that cannot be
+/// read stops the verb.
+pub fn start_settings<'a>(
+    repo: &Path,
+    factories: impl IntoIterator<Item = (&'a str, &'a Path)>,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let read = |path: &Path, optional: bool| match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if optional && e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    };
+    let mut out = Vec::new();
+    let industry = read(&repo.join("industry.toml"), false)?.unwrap_or_default();
+    out.push(("industry.toml".to_owned(), industry));
+    for (name, dir) in factories {
+        for (file, optional) in START_FILES {
+            let at = format!("factories/{name}/{file}");
+            match read(&dir.join(file), *optional)? {
+                Some(bytes) => out.push((at, bytes)),
+                None => out.push((format!("{at} (none)"), Vec::new())),
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A factory's files the workshop reads when it starts, and whether the
+/// factory may leave each out.
+const START_FILES: &[(&str, bool)] = &[
+    ("factory.toml", false),
+    ("instance.env", false),
+    ("millwright.env", true),
+];
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -1977,6 +2026,13 @@ pub fn create<R: Runner>(
         ),
         url: chat.url.as_deref(),
         host_label: chat.host_label.as_deref(),
+        start_settings: start_settings(
+            repo,
+            s.factories
+                .iter()
+                .map(|(name, f)| (name.as_str(), f.dir.as_path())),
+        )
+        .map_err(Stop::Settings)?,
     };
     let digest = digest(&c).map_err(Stop::Failed)?;
 

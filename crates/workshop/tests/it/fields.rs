@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use queue::fields::Refused;
 use queue::{Epic, Item, State, Unnamed, View};
 use serde_json::{Value, json};
 use workshop::fields::{self, Org};
@@ -265,6 +266,12 @@ fn gh(fake: &fake_github::Fake) -> Gh {
     .with_api(&fake.url)
 }
 
+const NOW: i64 = 1_800_000_000;
+
+async fn keep(fake: &fake_github::Fake) -> Result<fields::Report, String> {
+    fields::keep(&gh(fake), REPO, &view(), &mut Refused::default(), NOW).await
+}
+
 #[tokio::test]
 async fn keep_writes_the_changes_as_the_app() {
     let fake = fake_github::start(fake_github::Script {
@@ -272,7 +279,7 @@ async fn keep_writes_the_changes_as_the_app() {
         fields: vec![page(vec![node(2, "feat: cart"), node(3, "chore: y")])],
         ..Default::default()
     });
-    let r = fields::keep(&gh(&fake), REPO, &view()).await.unwrap();
+    let r = keep(&fake).await.unwrap();
     assert_eq!(r.written, [2, 3]);
     assert_eq!(
         fake.mutations(),
@@ -304,7 +311,7 @@ async fn keep_writes_no_priority_even_where_the_field_exists() {
         fields: vec![page(vec![i, node(6, "fix: y")])],
         ..Default::default()
     });
-    let r = fields::keep(&gh(&fake), REPO, &view()).await.unwrap();
+    let r = keep(&fake).await.unwrap();
     assert_eq!(r.written, [6]);
     assert_eq!(
         fake.mutations(),
@@ -324,7 +331,7 @@ async fn a_ticket_in_step_writes_nothing() {
         fields: vec![page(vec![i])],
         ..Default::default()
     });
-    let r = fields::keep(&gh(&fake), REPO, &view()).await.unwrap();
+    let r = keep(&fake).await.unwrap();
     assert!(r.written.is_empty(), "{r:?}");
     assert!(fake.mutations().is_empty());
 }
@@ -337,7 +344,7 @@ async fn a_refused_write_is_an_error() {
         refuse_mutation: Some("updateIssueIssueType".into()),
         ..Default::default()
     });
-    let err = fields::keep(&gh(&fake), REPO, &view()).await.unwrap_err();
+    let err = keep(&fake).await.unwrap_err();
     assert!(err.contains("type of #5"), "{err}");
     assert!(err.contains("not allowed"), "{err}");
     assert!(!err.contains(fake_github::TOKEN), "{err}");
@@ -346,7 +353,12 @@ async fn a_refused_write_is_an_error() {
 #[tokio::test]
 async fn a_repo_that_is_not_owner_name_asks_nothing() {
     let fake = fake_github::start(fake_github::Script::default());
-    assert!(fields::keep(&gh(&fake), "acme", &view()).await.is_err());
+    let mut refused = Refused::default();
+    assert!(
+        fields::keep(&gh(&fake), "acme", &view(), &mut refused, NOW)
+            .await
+            .is_err()
+    );
     assert!(fake.requests().is_empty(), "{:?}", fake.requests());
 }
 
@@ -369,4 +381,145 @@ fn a_write_costs_a_request_for_its_type_and_one_for_each_link() {
     // A type the organisation lacks is not written, so it costs nothing.
     assert_eq!(fields::cost(&w(Some("Task"), 0), &org), 0);
     assert_eq!(fields::cost(&w(None, 1), &org), 1);
+}
+
+// --- a link GitHub refuses for good ---
+
+/// #3 waits on #2, and GitHub refuses the link: it would make a cycle.
+fn cycle() -> fake_github::Fake {
+    fake_github::start(fake_github::Script {
+        options: options_data(false),
+        fields: vec![page(vec![typed(2), typed(3)])],
+        invalid_mutation: Some("addBlockedBy".into()),
+        ..Default::default()
+    })
+}
+
+/// A node already of the type its title gives, so only links are written.
+fn typed(n: u64) -> Value {
+    let mut i = node(n, "chore: x");
+    i["issueType"] = json!({"name": "Task"});
+    i["updatedAt"] = json!("2026-11-19T08:00:00Z");
+    i
+}
+
+fn links(fake: &fake_github::Fake) -> usize {
+    fake.mutations()
+        .iter()
+        .filter(|(f, _)| f == "addBlockedBy")
+        .count()
+}
+
+#[tokio::test]
+async fn a_refused_link_is_said_once_and_not_tried_again() {
+    let fake = cycle();
+    let mut refused = Refused::default();
+    let r = fields::keep(&gh(&fake), REPO, &view(), &mut refused, NOW)
+        .await
+        .expect("a refusal for good does not fail the pass");
+    assert_eq!(links(&fake), 1);
+    assert!(r.written.is_empty(), "{r:?}");
+    assert_eq!(r.refused.len(), 1, "{r:?}");
+    assert!(r.refused[0].contains("#3"), "{r:?}");
+    assert!(r.refused[0].contains("would create a cycle"), "{r:?}");
+    assert!(!r.refused[0].contains(fake_github::TOKEN));
+    for later in [120, 3600, 12 * 3600] {
+        let r = fields::keep(&gh(&fake), REPO, &view(), &mut refused, NOW + later)
+            .await
+            .unwrap();
+        assert!(r.refused.is_empty(), "said again: {r:?}");
+    }
+    assert_eq!(links(&fake), 1, "tried again: {:?}", fake.mutations());
+    // After the hold it is tried once more.
+    let after = NOW + queue::fields::REFUSED_HOLD_SECS;
+    let r = fields::keep(&gh(&fake), REPO, &view(), &mut refused, after)
+        .await
+        .unwrap();
+    assert_eq!(links(&fake), 2);
+    assert_eq!(r.refused.len(), 1, "a refusal after the hold is news");
+}
+
+#[tokio::test]
+async fn a_refused_link_is_tried_again_once_either_issue_changes() {
+    let fake = cycle();
+    let mut refused = Refused::default();
+    fields::keep(&gh(&fake), REPO, &view(), &mut refused, NOW)
+        .await
+        .unwrap();
+    // The blocker's links change: the cycle may be gone.
+    let mut blocker = typed(2);
+    blocker["blockedBy"] = json!({"totalCount": 1, "nodes": [link(9, "OPEN", REPO)]});
+    fake.with(|s| fake_github::Script {
+        fields: vec![page(vec![blocker, typed(3)])],
+        ..s
+    });
+    fields::keep(&gh(&fake), REPO, &view(), &mut refused, NOW + 120)
+        .await
+        .unwrap();
+    assert_eq!(links(&fake), 2);
+    // The issue's text changes.
+    let mut issue = typed(3);
+    issue["updatedAt"] = json!("2026-11-19T09:00:00Z");
+    fake.with(|s| fake_github::Script {
+        fields: vec![page(vec![typed(2), issue])],
+        ..s
+    });
+    fields::keep(&gh(&fake), REPO, &view(), &mut refused, NOW + 240)
+        .await
+        .unwrap();
+    assert_eq!(links(&fake), 3);
+}
+
+#[tokio::test]
+async fn a_failure_that_is_not_a_refusal_is_tried_again() {
+    let fake = fake_github::start(fake_github::Script {
+        options: options_data(false),
+        fields: vec![page(vec![typed(2), typed(3)])],
+        refuse_mutation: Some("addBlockedBy".into()),
+        ..Default::default()
+    });
+    let mut refused = Refused::default();
+    for at in [NOW, NOW + 120] {
+        let err = fields::keep(&gh(&fake), REPO, &view(), &mut refused, at)
+            .await
+            .unwrap_err();
+        assert!(err.contains("blocked by link of #3"), "{err}");
+    }
+    assert!(refused.is_empty(), "{refused:?}");
+}
+
+#[test]
+fn a_held_link_costs_no_write_and_a_write_left_empty_goes() {
+    let issues = vec![typed(2), typed(3)];
+    let plan = fields::plan(&issues, REPO, &view(), &Org::default());
+    assert_eq!(plan.len(), 1, "{plan:?}");
+    let mut refused = Refused::default();
+    let seen = fields::seen(&issues[1], &issues[0], REPO);
+    refused.refused(3, 2, seen, NOW);
+    let held = fields::held_back(plan.clone(), &issues, REPO, &refused, NOW + 60);
+    assert!(held.is_empty(), "{held:?}");
+    // Another factory's memory, or none, holds nothing back.
+    let none = fields::held_back(plan.clone(), &issues, REPO, &Refused::default(), NOW);
+    assert_eq!(none, plan);
+}
+
+#[test]
+fn a_held_link_leaves_the_type_and_the_other_links() {
+    let mut v = view();
+    v.loose.insert(8, item(8, State::Waits(vec![2, 5])));
+    let mut eight = node(8, "fix: y");
+    eight["updatedAt"] = json!("2026-11-19T08:00:00Z");
+    let issues = vec![typed(2), typed(5), eight];
+    let org = fields::org(&options_data(false));
+    let plan = fields::plan(&issues, REPO, &v, &org);
+    let mut refused = Refused::default();
+    refused.refused(8, 2, fields::seen(&issues[2], &issues[0], REPO), NOW);
+    let held = fields::held_back(plan, &issues, REPO, &refused, NOW);
+    let w = held
+        .iter()
+        .find(|w| w.issue == 8)
+        .expect("#8 still written");
+    assert_eq!(w.changes.issue_type.as_deref(), Some("Bug"));
+    assert_eq!(w.changes.add_blocked_by, [5]);
+    assert_eq!(w.blocking, ["I_5"]);
 }

@@ -52,6 +52,50 @@ pub const REST_PAGES_MAX: usize = 10;
 /// How many pages of closed pull requests [`Client::merged_pulls`] reads.
 pub const MERGED_PAGES_MAX: u32 = 20;
 
+/// Why a mutation did not go through.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WriteFailure {
+    /// GitHub refused it for good: the same request is refused again until
+    /// what it names changes ([`refusal`]).
+    Refused(String),
+    /// Anything else: the network, a 5xx, a rate limit, an answer that does
+    /// not read. Worth trying again.
+    Failed(String),
+}
+
+impl WriteFailure {
+    /// The reason, either way.
+    pub fn into_reason(self) -> String {
+        match self {
+            WriteFailure::Refused(r) | WriteFailure::Failed(r) => r,
+        }
+    }
+}
+
+/// Whether GitHub's answer `body`, with HTTP `status`, refuses a request for
+/// good: a 422, or a GraphQL answer whose every error is a validation
+/// refusal (of type `UNPROCESSABLE`, or a message that starts "Validation
+/// failed"), as GitHub answers a "blocked by" link that would make a cycle.
+/// A rate limit, a 5xx, a timeout or an error of any other kind is not:
+/// those are tried again. Pure.
+pub fn refusal(status: u16, body: &Value) -> bool {
+    if status == 422 {
+        return true;
+    }
+    if status != 200 {
+        return false;
+    }
+    let Some(errors) = body["errors"].as_array().filter(|e| !e.is_empty()) else {
+        return false;
+    };
+    errors.iter().all(|e| {
+        e["type"].as_str() == Some("UNPROCESSABLE")
+            || e["message"]
+                .as_str()
+                .is_some_and(|m| m.trim_start().starts_with("Validation failed"))
+    })
+}
+
 /// `text` as one part of a URL's query.
 pub fn encoded(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -619,7 +663,29 @@ impl Client {
     /// answered it. `name` names it in a reason, which never holds the
     /// request.
     pub async fn graphql(&self, repo: &str, query: Value, name: &str) -> Result<Value, String> {
-        let token = self.act_token(repo).await?;
+        self.graphql_answer(repo, query, name)
+            .await
+            .map_err(WriteFailure::into_reason)
+    }
+
+    /// One GraphQL mutation on `repo` as the App, as [`Client::graphql`],
+    /// with a refusal told apart from a failure: see [`refusal`].
+    pub async fn mutation(
+        &self,
+        repo: &str,
+        query: Value,
+        name: &str,
+    ) -> Result<Value, WriteFailure> {
+        self.graphql_answer(repo, query, name).await
+    }
+
+    async fn graphql_answer(
+        &self,
+        repo: &str,
+        query: Value,
+        name: &str,
+    ) -> Result<Value, WriteFailure> {
+        let token = self.act_token(repo).await.map_err(WriteFailure::Failed)?;
         // A read and a mutation both come through here.
         if query["query"]
             .as_str()
@@ -631,19 +697,30 @@ impl Client {
         let (status, body) = self
             .ask(Method::POST, &url, &token, Some(query))
             .await
-            .map_err(|e| format!("the {name}: {e}"))?;
+            .map_err(|e| WriteFailure::Failed(format!("the {name}: {e}")))?;
         if status != 200 {
-            return Err(format!("GitHub answered {status} to the {name}"));
+            let why = format!("GitHub answered {status} to the {name}");
+            return Err(if refusal(status, &Value::Null) {
+                WriteFailure::Refused(why)
+            } else {
+                WriteFailure::Failed(why)
+            });
         }
-        let mut v: Value = serde_json::from_slice(&body)
-            .map_err(|_| format!("GitHub's answer to the {name} could not be read"))?;
+        let mut v: Value = serde_json::from_slice(&body).map_err(|_| {
+            WriteFailure::Failed(format!("GitHub's answer to the {name} could not be read"))
+        })?;
         if let Some(e) = v["errors"].as_array().and_then(|e| e.first()) {
             let why = e["message"].as_str().unwrap_or("no message");
-            return Err(format!("the {name} failed: {why}"));
+            let why = format!("the {name} failed: {why}");
+            return Err(if refusal(status, &v) {
+                WriteFailure::Refused(why)
+            } else {
+                WriteFailure::Failed(why)
+            });
         }
         match v.get_mut("data").map(Value::take) {
             Some(d) if d.is_object() => Ok(d),
-            _ => Err(format!("the {name} gave no data")),
+            _ => Err(WriteFailure::Failed(format!("the {name} gave no data"))),
         }
     }
 
