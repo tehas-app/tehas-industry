@@ -623,7 +623,7 @@ Once a window ends (GitHub's reset passes), or an hour has gone by, the next
 request logs one summary line for the window just ended:
 
 ```
-tehas-industry-workshop: github budget: acme graphql window to 14:05 UTC: this process spent 1210 points in 240 calls, 31 hits; GitHub counted 4830 of 5000 with 170 left, 3620 by others; top: issues query 720 points (240 calls, 0 hits), ...
+tehas-industry-workshop: github budget: acme graphql as the app, window to 14:05 UTC: this process spent 1210 points in 240 calls, 31 hits; GitHub counted 4830 of 5000 with 170 left, 3620 by others; top: issues query 720 points (240 calls, 0 hits), ...
 ```
 
 The program's user agent comes first: `tehas-industry-workshop` for the workshop,
@@ -641,11 +641,18 @@ most, with their points, calls and hits. A request without a name of its own
 is named by its method and the kinds of its path, such as `GET
 /repos/:repo/milestones`.
 
+Each kind of token is counted in a window of its own, as GitHub counts it:
+"as the app" is the app's installation, and "as a person" is a signed-in
+person's own budget, which writes made for them (a press, a move, a filing)
+spend. A person's budget is theirs across every program that uses their
+account, so its "by others" holds their own use elsewhere too. No line holds a
+token or names the person.
+
 The first time in a window that less than 10% of the budget is left, one more
 line says so, with the same top requests:
 
 ```
-tehas-industry-workshop: github budget low: acme graphql: 480 of 5000 left until 14:05 UTC; this process spent 1100 points of the 4520 counted, 3420 by others; top: ...
+tehas-industry-workshop: github budget low: acme graphql as the app: 480 of 5000 left until 14:05 UTC; this process spent 1100 points of the 4520 counted, 3420 by others; top: ...
 ```
 
 Read the line of each program on the host (the workshop and `industry-loop`)

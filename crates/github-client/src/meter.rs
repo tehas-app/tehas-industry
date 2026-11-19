@@ -78,9 +78,11 @@ impl Headers {
     }
 }
 
-/// One owner's one budget, in its current window.
+/// One owner's one budget, for one kind of token, in its current window.
 #[derive(Debug, Default)]
 struct Window {
+    /// Whose budget it is, as the lines say it: "the app" or "a person".
+    who: &'static str,
     /// The window's reset, as GitHub last said it.
     reset: Option<i64>,
     /// When this process began to count it.
@@ -125,10 +127,27 @@ impl Window {
     }
 }
 
-/// The counts of this process, by owner and budget.
+/// The counts of this process, by owner, budget and token. An app's
+/// installation token and a person's token each have a budget of their own
+/// with its own reset, so they are never counted in one window: mixed, every
+/// answer from the other would look like a new window.
 #[derive(Debug, Default)]
 pub struct Meter {
-    windows: BTreeMap<(String, Budget), Window>,
+    windows: BTreeMap<(String, Budget, String), Window>,
+}
+
+/// Whose budget `token` spends, as a key that tells tokens apart and the
+/// words a line says. An installation token (`ghs_`) spends the app's
+/// budget; any other token spends a person's. The key holds a hash of the
+/// token, never the token, and no line holds the key.
+pub fn who(token: &str) -> (String, &'static str) {
+    use std::hash::{Hash, Hasher};
+    if token.starts_with("ghs_") {
+        return ("app".to_owned(), "the app");
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    token.hash(&mut h);
+    (format!("person {:016x}", h.finish()), "a person")
 }
 
 impl Meter {
@@ -152,11 +171,27 @@ impl Meter {
         headers: Option<Headers>,
         now: i64,
     ) -> Vec<String> {
+        self.record_as(owner, budget, ("app", "the app"), name, spent, headers, now)
+    }
+
+    /// [`Meter::record`] for the token `who` names ([`who`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_as(
+        &mut self,
+        owner: &str,
+        budget: Budget,
+        who: (&str, &'static str),
+        name: &str,
+        spent: Use,
+        headers: Option<Headers>,
+        now: i64,
+    ) -> Vec<String> {
         let mut lines = Vec::new();
         let w = self
             .windows
-            .entry((owner.to_owned(), budget))
+            .entry((owner.to_owned(), budget, who.0.to_owned()))
             .or_insert_with(|| Window {
+                who: who.1,
                 since: now,
                 ..Window::default()
             });
@@ -170,6 +205,7 @@ impl Meter {
             }
             let reset = if new_window { None } else { w.reset };
             *w = Window {
+                who: w.who,
                 reset,
                 since: now,
                 ..Window::default()
@@ -192,11 +228,17 @@ impl Meter {
     }
 
     /// What each caller spent on `owner`'s `budget` in the current window.
+    /// Every token's counts together.
     pub fn usage(&self, owner: &str, budget: Budget) -> BTreeMap<String, Use> {
-        self.windows
-            .get(&(owner.to_owned(), budget))
-            .map(|w| w.by.clone())
-            .unwrap_or_default()
+        let mut all: BTreeMap<String, Use> = BTreeMap::new();
+        for ((o, b, _), w) in &self.windows {
+            if o == owner && *b == budget {
+                for (name, u) in &w.by {
+                    all.entry(name.clone()).or_default().add(*u);
+                }
+            }
+        }
+        all
     }
 }
 
@@ -222,6 +264,10 @@ pub fn others(used: i64, own: u64) -> u64 {
     u64::try_from(used).unwrap_or(0).saturating_sub(own)
 }
 
+fn who_of(w: &Window) -> &'static str {
+    if w.who.is_empty() { "the app" } else { w.who }
+}
+
 fn summary(owner: &str, budget: Budget, w: &Window) -> String {
     let t = w.total();
     let github = match w.last {
@@ -239,8 +285,9 @@ fn summary(owner: &str, budget: Budget, w: &Window) -> String {
         .map(|r| format!(" to {}", clock(r)))
         .unwrap_or_default();
     format!(
-        "github budget: {owner} {} window{to}: this process spent {} points in {} calls, {} hits; {github}; top: {}",
+        "github budget: {owner} {} as {}, window{to}: this process spent {} points in {} calls, {} hits; {github}; top: {}",
         budget_name(budget),
+        who_of(w),
         t.points,
         t.calls,
         t.hits,
@@ -251,8 +298,9 @@ fn summary(owner: &str, budget: Budget, w: &Window) -> String {
 fn low(owner: &str, budget: Budget, w: &Window, h: Headers) -> String {
     let t = w.total();
     format!(
-        "github budget low: {owner} {}: {} of {} left until {}; this process spent {} points of the {} counted, {} by others; top: {}",
+        "github budget low: {owner} {} as {}: {} of {} left until {}; this process spent {} points of the {} counted, {} by others; top: {}",
         budget_name(budget),
+        who_of(w),
         h.remaining,
         h.limit,
         clock(h.reset),

@@ -212,7 +212,7 @@ fn a_window_is_summed_up_when_the_reset_moves_on() {
     assert_eq!(lines.len(), 1, "{lines:?}");
     let line = &lines[0];
     assert!(
-        line.starts_with("github budget: acme graphql window to "),
+        line.starts_with("github budget: acme graphql as the app, window to "),
         "{line}"
     );
     assert!(
@@ -289,7 +289,7 @@ fn the_low_line_is_said_once_a_window() {
     );
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(
-        lines[0].starts_with("github budget low: acme graphql: 499 of 5000 left until "),
+        lines[0].starts_with("github budget low: acme graphql as the app: 499 of 5000 left until "),
         "{}",
         lines[0]
     );
@@ -327,4 +327,55 @@ fn others_never_go_below_none() {
     assert_eq!(others(100, 40), 60);
     assert_eq!(others(10, 40), 0);
     assert_eq!(others(-1, 0), 0);
+}
+
+#[test]
+fn the_app_and_a_person_are_counted_in_windows_of_their_own() {
+    use github_client::meter::who;
+    let app = who("ghs_installationtoken");
+    let alice = who("ghu_alicestoken");
+    let bob = who("ghu_bobstoken");
+    assert_eq!(app.1, "the app");
+    assert_eq!(alice.1, "a person");
+    assert_ne!(alice.0, bob.0, "two people's budgets are apart");
+    assert!(!alice.0.contains("alicestoken"), "no token in the key");
+    let mut m = Meter::new();
+    let app_reset = NOW + 1800;
+    let person_reset = NOW + 3000;
+    // Answers for the app and for a person come in turn, each with its own
+    // reset: neither ends the other's window, so no line is said.
+    for i in 0..6 {
+        let (w, reset) = if i % 2 == 0 {
+            (&app, app_reset)
+        } else {
+            (&alice, person_reset)
+        };
+        let lines = m.record_as(
+            "acme",
+            Budget::Graphql,
+            (&w.0, w.1),
+            "issues query",
+            call(3),
+            headers(100 + i, reset),
+            NOW + i,
+        );
+        assert!(lines.is_empty(), "{lines:?}");
+    }
+    // A person's own window ends with a line that says whose it was.
+    let lines = m.record_as(
+        "acme",
+        Budget::Graphql,
+        (&alice.0, alice.1),
+        "issues query",
+        call(3),
+        headers(3, person_reset + 3600),
+        person_reset + 5,
+    );
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains("graphql as a person, window"),
+        "{}",
+        lines[0]
+    );
+    assert!(!lines[0].contains("alicestoken"), "{}", lines[0]);
 }
