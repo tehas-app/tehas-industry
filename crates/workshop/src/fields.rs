@@ -221,11 +221,29 @@ pub async fn keep(gh: &Gh, repo: &str, view: &View) -> Result<Report, String> {
         )
         .await?;
     let mut report = Report::default();
-    for w in plan(&issues, repo, view, &org) {
+    // A few at a time: the App's rate limit is shared by every factory, and
+    // a project newly managed would type and link all its tickets at once.
+    // The next pass reads the fields again and writes more.
+    let writes = queue::budget::first(
+        plan(&issues, repo, view, &org),
+        |w| cost(w, &org),
+        queue::budget::WRITES_PER_PASS,
+    );
+    for w in writes {
         write(gh, repo, &org, &w).await?;
         report.written.push(w.issue);
     }
     Ok(report)
+}
+
+/// The requests [`write`] makes for `w`.
+pub fn cost(w: &Write, org: &Org) -> usize {
+    let typed = w
+        .changes
+        .issue_type
+        .as_ref()
+        .is_some_and(|t| org.types.contains_key(t));
+    usize::from(typed) + w.blocking.len()
 }
 
 async fn write(gh: &Gh, repo: &str, org: &Org, w: &Write) -> Result<(), String> {

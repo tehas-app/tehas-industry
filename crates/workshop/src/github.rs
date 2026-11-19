@@ -1908,7 +1908,15 @@ pub async fn sync(
     {
         match gh.add_label(repo, n, EPIC).await {
             Ok(()) => labelled.push(n),
-            Err(why) => unlabelled.push(format!("#{n} could not be labelled {EPIC}: {why}")),
+            Err(why) => {
+                // A spent rate limit refuses the rest too: say it once, and
+                // the next sync labels them.
+                let spent = github_client::limit::is_spent(&why);
+                unlabelled.push(format!("#{n} could not be labelled {EPIC}: {why}"));
+                if spent {
+                    break;
+                }
+            }
         }
     }
     // An issue the stored order has not met yet still gets a place in it.

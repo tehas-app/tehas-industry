@@ -415,10 +415,11 @@ impl Releases {
     }
 }
 
-/// [`Releases`] from the milestones view; None while it names no release
-/// yet or fewer than three open milestones after the live one.
+/// [`Releases`] from the milestones view; None while fewer than three
+/// open milestones are after the live one. Before any release tag there is
+/// no live one, and the slots start at 0.1.
 pub fn releases_of(v: &milestones::View) -> Option<Releases> {
-    let latest = Version::parse(v.latest.as_deref()?)?;
+    let latest = ms::standing(&v.latest.iter().cloned().collect::<Vec<_>>()).base();
     let open: BTreeMap<Version, milestones::Shown> = v
         .current
         .iter()

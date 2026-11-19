@@ -104,6 +104,148 @@ impl fmt::Display for Version {
     }
 }
 
+/// A prerelease's stage, in the order they come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PreStage {
+    Alpha,
+    Beta,
+    Rc,
+}
+
+impl PreStage {
+    fn word(self) -> &'static str {
+        match self {
+            PreStage::Alpha => "alpha",
+            PreStage::Beta => "beta",
+            PreStage::Rc => "rc",
+        }
+    }
+}
+
+/// A release tag: `vX.Y.Z`, or a prerelease of it,
+/// `vX.Y.Z-(alpha|beta|rc).N`. Only a final one is ever a [`Version`]
+/// industry tags or bumps to; a prerelease only says which minor is under
+/// way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Tag {
+    pub version: Version,
+    /// The stage and its number; None for a final release.
+    pub pre: Option<(PreStage, u64)>,
+}
+
+impl Tag {
+    /// `X.Y.Z`, `X.Y.Z-beta.N` and the like, with or without the `v`.
+    /// Nothing else: `1.0.0-beta`, `1.0.0-dev.1` and `1.0.0+build` are not
+    /// releases.
+    pub fn parse(s: &str) -> Option<Tag> {
+        let Some((head, pre)) = s.split_once('-') else {
+            return Version::parse(s).map(|version| Tag { version, pre: None });
+        };
+        let version = Version::parse(head)?;
+        let (stage, n) = pre.split_once('.')?;
+        let stage = [PreStage::Alpha, PreStage::Beta, PreStage::Rc]
+            .into_iter()
+            .find(|st| st.word() == stage)?;
+        if n.is_empty()
+            || !n.bytes().all(|b| b.is_ascii_digit())
+            || (n.len() > 1 && n.starts_with('0'))
+        {
+            return None;
+        }
+        Some(Tag {
+            version,
+            pre: Some((stage, n.parse().ok()?)),
+        })
+    }
+}
+
+impl Ord for Tag {
+    /// By version; a final release after every prerelease of itself.
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let key = |t: &Tag| (t.version, t.pre.is_none(), t.pre);
+        key(self).cmp(&key(other))
+    }
+}
+
+impl PartialOrd for Tag {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl fmt::Display for Tag {
+    /// `1.0.0-beta.9`, without the `v`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.version)?;
+        if let Some((stage, n)) = self.pre {
+            write!(f, "-{}.{n}", stage.word())?;
+        }
+        Ok(())
+    }
+}
+
+/// Where a project's releases stand, from its highest release tag
+/// ([`standing`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Standing {
+    /// No release tag yet: the work goes toward 0.1, and no milestone is
+    /// live.
+    #[default]
+    Untagged,
+    /// The highest tag is a prerelease of this version: its minor is the
+    /// milestone under way, and the version itself is not out yet.
+    Pre(Version),
+    /// The highest tag is this final release.
+    Released(Version),
+}
+
+impl Standing {
+    /// What the milestone rules read as the latest release: a prerelease's
+    /// own `X.Y.Z`, and 0.0.0 before any tag, so that 0.1 is the first
+    /// milestone after it.
+    pub fn base(self) -> Version {
+        match self {
+            Standing::Untagged => Version {
+                major: 0,
+                minor: 0,
+                patch: 0,
+            },
+            Standing::Pre(v) | Standing::Released(v) => v,
+        }
+    }
+
+    /// The milestone that takes the fixes, industry's current one: the
+    /// latest tag's minor. None before any tag.
+    pub fn live(self) -> Option<Version> {
+        match self {
+            Standing::Untagged => None,
+            Standing::Pre(v) | Standing::Released(v) => Some(v.milestone()),
+        }
+    }
+
+    /// What a patch press releases from the live milestone: the next patch
+    /// of a final release, and the final release of a prerelease, so
+    /// 1.0.0-beta.9 is followed by 1.0.0. None before any tag: the first
+    /// release is the next milestone's, 0.1.0.
+    pub fn patch(self) -> Option<Version> {
+        match self {
+            Standing::Untagged => None,
+            Standing::Pre(v) => Some(v),
+            Standing::Released(v) => Some(v.next_patch()),
+        }
+    }
+}
+
+/// Where the project's releases stand: its highest release tag, a final
+/// one after its own prereleases. Tags of any other shape are not releases.
+pub fn standing(tags: &[String]) -> Standing {
+    match tags.iter().filter_map(|t| Tag::parse(t)).max() {
+        None => Standing::Untagged,
+        Some(Tag { version, pre: None }) => Standing::Released(version),
+        Some(Tag { version, .. }) => Standing::Pre(version),
+    }
+}
+
 /// A milestone's name: an adjective and an animal, as the lists hold them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Name {
@@ -151,18 +293,32 @@ fn capital(word: &str) -> String {
 }
 
 /// The milestones to make so that there is a current one and a next one,
-/// given the open milestones' versions and the latest release. The current
-/// one is the latest release's minor, which takes the patches; the next one
-/// is any open milestone after it (a major a person made counts), else the
-/// next minor. A major is never made here.
-pub fn to_make(open: &[Version], latest: Version) -> Vec<Version> {
-    let current = latest.milestone();
+/// given the open milestones' versions and where the releases stand. The
+/// current one is the latest tag's minor, which takes the patches; the next
+/// one is any open milestone after it (a major a person made counts), else
+/// the next minor. Before any tag there is no current one, and two are kept
+/// after 0.0: 0.1, which the first release makes, and 0.2. A major is never
+/// made here.
+pub fn to_make(open: &[Version], latest: Standing) -> Vec<Version> {
     let mut made = Vec::new();
-    if !open.iter().any(|v| v.milestone() == current) {
-        made.push(current);
+    if let Some(live) = latest.live()
+        && !open.iter().any(|v| v.milestone() == live)
+    {
+        made.push(live);
     }
-    if !open.iter().any(|v| v.milestone() > current) {
-        made.push(current.next_minor());
+    let want = if latest.live().is_some() { 1 } else { 2 };
+    let base = latest.base().milestone();
+    let mut after: Vec<Version> = open
+        .iter()
+        .map(|v| v.milestone())
+        .filter(|v| *v > base)
+        .collect();
+    after.sort();
+    after.dedup();
+    let mut last = after.last().copied().unwrap_or(base);
+    for _ in after.len()..want {
+        last = last.next_minor();
+        made.push(last);
     }
     made
 }
@@ -242,10 +398,12 @@ pub fn history(titles: &[String], version: Version) -> Vec<Name> {
     named.into_iter().map(|(_, n)| n).collect()
 }
 
-/// The project's latest release: the highest version among its tags. Tags
-/// of any other shape are not releases.
+/// The version the milestone rules read as the project's latest release
+/// ([`Standing::base`]), None before any release tag. A prerelease counts
+/// as its own `X.Y.Z`; it is never a version to tag or bump to.
 pub fn latest(tags: &[String]) -> Option<Version> {
-    tags.iter().filter_map(|t| Version::parse(t)).max()
+    let s = standing(tags);
+    s.live().map(|_| s.base())
 }
 
 /// The open milestones to close once `latest` is out: every one before the
@@ -295,8 +453,10 @@ pub const MARK: &str = "{version}";
 
 /// `files`, (path, text), with the version in each set to `version`. In each
 /// file exactly one line must be `pattern` with a version `X.Y.Z` in place
-/// of [`MARK`]; a file with none or with more is refused, by its path, and
-/// nothing is changed (AGENTS.md rule 2). Lines keep their endings.
+/// of [`MARK`] (or a prerelease `X.Y.Z-beta.N`, which the final replaces); a
+/// file with none or with more is refused, by its path, and nothing is
+/// changed (AGENTS.md rule 2). `version` itself is a final `X.Y.Z`. Lines
+/// keep their endings.
 pub fn bump(
     files: &[(String, String)],
     pattern: &str,
@@ -318,7 +478,7 @@ pub fn bump(
         let line = line.strip_suffix('\r').unwrap_or(line);
         line.strip_prefix(before)
             .and_then(|rest| rest.strip_suffix(after))
-            .is_some_and(|v| Version::parse(v).is_some() && !v.starts_with('v'))
+            .is_some_and(|v| Tag::parse(v).is_some() && !v.starts_with('v'))
     };
     let mut out = Vec::with_capacity(files.len());
     for (path, text) in files {
