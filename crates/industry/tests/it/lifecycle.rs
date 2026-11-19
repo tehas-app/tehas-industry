@@ -1476,7 +1476,7 @@ async fn upgrade_from_a_release_is_tehas_update_to_then_the_install_again() {
             "tehas@a drain --wait",
             "runuser -u tehas -- bash -c . /home/tehas/tehas/env.sh; \
              exec /home/tehas/tehas/current/bin/tehas update --to v0.31.0",
-            "/home/tehas/tehas/current/bin/tehas setup --repo acme/a --labellers alice --control-issue 7",
+            "/home/tehas/tehas/current/bin/tehas setup --repo acme/a --labelers alice --control-issue 7",
             "--cwd /home/tehas/tehas/current ",
             "tehas@a api --json",
             "tehas@a limit clear",
