@@ -585,7 +585,7 @@ fn a_minor_release_rolls_the_backlog_and_makes_next_at_its_version() {
     let open = [v("0.9.0"), v("0.10.0"), v("0.11.0")];
     assert_eq!(due(Some(v("0.9.0")), v("0.10.0")), Due::Released);
     let r = roll(&open, v("0.10.0")).unwrap();
-    assert_eq!(r.backlog, (v("0.11.0"), v("0.12.0")));
+    assert_eq!(r.backlog, Some((v("0.11.0"), v("0.12.0"))));
     assert_eq!(r.next, v("0.11.0"));
     // After the roll the three are whole again, and nothing more is made.
     let after = [v("0.10.0"), v("0.11.0"), v("0.12.0")];
@@ -595,6 +595,16 @@ fn a_minor_release_rolls_the_backlog_and_makes_next_at_its_version() {
         (Some(v("0.10.0")), v("0.11.0"), v("0.12.0"))
     );
     assert!(to_make(&after, Standing::Released(v("0.10.0"))).is_empty());
+}
+
+#[test]
+fn a_roll_that_stopped_after_the_retitle_only_makes_the_next() {
+    // The pass retitled the backlog 0.11 to 0.12, then failed to make 0.11.
+    // The next pass must not move the backlog again.
+    let open = [v("0.10.0"), v("0.12.0")];
+    let r = roll(&open, v("0.10.0")).unwrap();
+    assert_eq!(r.backlog, None);
+    assert_eq!(r.next, v("0.11.0"));
 }
 
 #[test]
@@ -641,7 +651,7 @@ fn without_a_release_tag_there_is_no_current_and_next_is_0_1() {
     // is the new next.
     assert_eq!(due(Some(s.base()), v("0.1.0")), Due::Released);
     let r = roll(&open, v("0.1.0")).unwrap();
-    assert_eq!(r.backlog, (v("0.2.0"), v("0.3.0")));
+    assert_eq!(r.backlog, Some((v("0.2.0"), v("0.3.0"))));
     assert_eq!(r.next, v("0.2.0"));
 }
 

@@ -1611,6 +1611,32 @@ async fn a_minor_release_rolls_the_backlog_up_under_its_name_and_makes_a_fresh_n
 }
 
 #[tokio::test]
+async fn a_roll_that_stopped_after_the_retitle_is_not_rolled_twice() {
+    // A pass retitled the backlog 0.11 to 0.12 after 0.10.0, then GitHub
+    // refused the new next. The pass after it makes 0.11 and moves nothing.
+    let d = dir("roll-resumed");
+    let s = store(&d);
+    let f = three(&s).await;
+    let before = titles(&f);
+    let (_, name) = queue::milestone::parse_title(&before[2].1).unwrap();
+    let retitled = queue::milestone::title(v("0.12.0"), &name);
+    {
+        let mut h = f.hub();
+        h.tags.push("v0.10.0".into());
+        h.milestones[0].open = false;
+        h.milestones[2].title = retitled.clone();
+    }
+    let (got, _) = keep_with(&f, &kept(), &s, 2000, None).await.unwrap();
+    let wrote = f.wrote();
+    let [Wrote::Made { title: fresh, .. }] = wrote.as_slice() else {
+        panic!("{wrote:?}")
+    };
+    assert_eq!(queue::milestone::parse_title(fresh).unwrap().0, v("0.11.0"));
+    assert_eq!(got.next.unwrap().title, *fresh);
+    assert_eq!(got.backlog.unwrap().title, retitled);
+}
+
+#[tokio::test]
 async fn a_patch_release_rolls_nothing() {
     let d = dir("patch-rolls-nothing");
     let s = store(&d);

@@ -412,22 +412,32 @@ pub fn extra(open: &[Version], latest: Version) -> Vec<Version> {
 /// place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Roll {
-    /// The backlog's retitle, (from, to). Its name is kept.
-    pub backlog: (Version, Version),
-    /// The new next's version, the backlog's old one. It takes a fresh name.
+    /// The backlog's retitle, (from, to). Its name is kept. None when it is
+    /// past the new next already: a pass that retitled it and then failed
+    /// to make the next.
+    pub backlog: Option<(Version, Version)>,
+    /// The new next's version, the minor after the latest release. It takes
+    /// a fresh name.
     pub next: Version,
 }
 
 /// After next is released as a minor, the old next is current, and only
 /// the backlog is open after it. The backlog moves one minor later with the
 /// same name, and a new next is made at the backlog's old version. Retitle
-/// the backlog first, then make the next. None unless exactly one
-/// milestone is open after current: a patch rolls nothing, and with an
-/// extra milestone open, that one is the new next.
+/// the backlog first, then make the next. A backlog already past the minor
+/// after current is not moved again, so a pass that stopped between the
+/// two only makes the next. None unless exactly one milestone is open
+/// after current: a patch rolls nothing, and with an extra milestone open,
+/// that one is the new next.
 pub fn roll(open: &[Version], latest: Version) -> Option<Roll> {
+    let next = latest.milestone().next_minor();
     match after_current(open, latest).as_slice() {
+        [backlog] if *backlog > next => Some(Roll {
+            backlog: None,
+            next,
+        }),
         [backlog] => Some(Roll {
-            backlog: (*backlog, backlog.next_minor()),
+            backlog: Some((*backlog, backlog.next_minor())),
             next: *backlog,
         }),
         _ => None,

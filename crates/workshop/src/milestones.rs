@@ -763,7 +763,8 @@ pub async fn keep_with<F: Forge>(
 
 /// The roll after a release: the backlog retitled one minor up under its
 /// own name, then a fresh next made at the backlog's old version. In that
-/// order, so a pass between the two never reads a backlog that is gone.
+/// order, so a pass between the two never reads a backlog that is gone, and
+/// the pass after it only makes the next.
 async fn roll<F: Forge>(
     forge: &F,
     repo: &str,
@@ -772,18 +773,23 @@ async fn roll<F: Forge>(
     titles: &mut Vec<String>,
     r: release::Roll,
 ) -> Result<(), String> {
-    let (from, to) = r.backlog;
     let (_, backlog) = open_named(all, latest)
         .into_iter()
-        .find(|(v, _)| *v == from)
-        .ok_or_else(|| format!("the backlog {from} is not open"))?;
+        .find(|(v, _)| match r.backlog {
+            Some((from, _)) => *v == from,
+            None => *v > r.next,
+        })
+        .ok_or_else(|| format!("the backlog after {} is not open", r.next))?;
     let (_, name) = ms::parse_title(&backlog.title)
         .ok_or_else(|| format!("{:?} is not industry's title", backlog.title))?;
-    let title = ms::title(to, &name);
-    forge
-        .edit_milestone(As::App, repo, backlog.number, Some(&title), None)
-        .await?;
-    titles.push(title);
+    // None: a pass before this one retitled it, then stopped.
+    if let Some((_, to)) = r.backlog {
+        let title = ms::title(to, &name);
+        forge
+            .edit_milestone(As::App, repo, backlog.number, Some(&title), None)
+            .await?;
+        titles.push(title);
+    }
     // The backlog's name was given to its old version, which the next
     // takes now: the same history would give the same name again.
     let mut history = ms::history(titles, r.next);

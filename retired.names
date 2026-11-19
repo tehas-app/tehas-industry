@@ -119,3 +119,6 @@ buttons.plan	#1453
 release::to_make	#1453
 slots.live	#1453
 \bafter_live\b	#1453
+buttons.major	#1453
+view.renames	#1453
+out.renames	#1453
