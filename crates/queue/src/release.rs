@@ -722,14 +722,22 @@ pub fn place(board: &Board, pin: &Pin, to: Slot, at: usize) -> Result<Board, Str
 /// The order after a plan: the Priority pins kept, and the epics and loose
 /// issues in the plan's order, slot by slot, so the queue starts work in the
 /// order the releases show. Those the board leaves out keep their order,
-/// after it.
+/// after it. An epic with a part being planned or built, a refresh
+/// included, keeps its index among the epics: the queue's own move refuses
+/// to shift it (`apply`'s busy rule), and a release plan does not either.
 pub fn order_after(order: &Order, plan: &Plan) -> Order {
     let mut epics = Vec::new();
     let mut loose = Vec::new();
+    let mut busy = BTreeSet::new();
     for s in Slot::ALL {
         for u in plan.board.get(s) {
             match u.pin {
-                Pin::Epic(e) => epics.push(e),
+                Pin::Epic(e) => {
+                    epics.push(e);
+                    if u.tickets.iter().any(|t| t.stage == Stage::Underway) {
+                        busy.insert(e);
+                    }
+                }
                 Pin::Issue(n) => loose.push(n),
             }
         }
@@ -743,7 +751,27 @@ pub fn order_after(order: &Order, plan: &Plan) -> Order {
     loose.extend(more_loose);
     Order {
         priority: order.priority.clone(),
-        epics,
+        epics: keep_busy(&order.epics, epics, &busy),
         loose,
     }
+}
+
+/// `planned` with each epic of `busy` put back at its index in `before`.
+/// A busy epic `before` does not hold has no index to keep and follows the
+/// plan. `planned` holds every id of `before`, so each index fits.
+fn keep_busy(before: &[u64], planned: Vec<u64>, busy: &BTreeSet<u64>) -> Vec<u64> {
+    let mut seen = BTreeSet::new();
+    let held: BTreeMap<usize, u64> = before
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| busy.contains(e) && seen.insert(**e))
+        .map(|(i, e)| (i, *e))
+        .collect();
+    let mut free = planned
+        .iter()
+        .copied()
+        .filter(|e| !held.values().any(|h| h == e));
+    (0..planned.len())
+        .filter_map(|i| held.get(&i).copied().or_else(|| free.next()))
+        .collect()
 }

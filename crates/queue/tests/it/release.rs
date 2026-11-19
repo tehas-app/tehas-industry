@@ -1212,6 +1212,76 @@ fn order_after_keeps_priority_and_follows_the_plan() {
 }
 
 #[test]
+fn order_after_keeps_a_busy_epic_at_its_index() {
+    // Epic 4 has a part being built: Auto release leaves it in the backlog,
+    // and the order keeps it second, where it was. Epic 1 moves to current
+    // and so to the front; epic 6 follows the plan around the busy one.
+    let b = board(
+        vec![],
+        vec![],
+        vec![
+            epic(6, &[t(7)]),
+            epic(4, &[t(5), busy(3)]),
+            epic(1, &[t(2)]),
+        ],
+    );
+    let order = Order {
+        priority: vec![],
+        epics: vec![6, 4, 1, 30],
+        loose: vec![],
+    };
+    let p = auto(&b, 1);
+    assert_eq!(pins(&p.board, Slot::Current), vec![Pin::Epic(6)]);
+    assert_eq!(pins(&p.board, Slot::Next), vec![Pin::Epic(1)]);
+    // Without the rule the plan's order would put 4 after 1: [6, 1, 4, 30].
+    assert_eq!(order_after(&order, &p).epics, vec![6, 4, 1, 30]);
+
+    // The same with the busy epic first: it stays first.
+    let order = Order {
+        priority: vec![],
+        epics: vec![4, 6, 1],
+        loose: vec![],
+    };
+    assert_eq!(order_after(&order, &p).epics, vec![4, 6, 1]);
+}
+
+#[test]
+fn order_after_keeps_a_busy_epic_when_a_person_moves_it_round_it() {
+    // A refresh counts as busy, as in apply: epic 4 has a part whose pull
+    // request is being refreshed, stays third, and the person's plan puts
+    // epic 9 first.
+    let before = board(
+        vec![epic(1, &[t(2)]), epic(6, &[t(7)]), epic(4, &[busy(5)])],
+        vec![],
+        vec![epic(9, &[t(10)])],
+    );
+    let after = place(&before, &Pin::Epic(9), Slot::Current, 0).unwrap();
+    let p = Plan {
+        basis: basis(&before),
+        board: after,
+        moves: vec![],
+    };
+    let order = Order {
+        priority: vec![],
+        epics: vec![1, 6, 4, 9],
+        loose: vec![],
+    };
+    assert_eq!(order_after(&order, &p).epics, vec![9, 1, 4, 6]);
+}
+
+#[test]
+fn order_after_lets_a_busy_epic_the_order_lacks_follow_the_plan() {
+    let b = board(vec![epic(8, &[busy(9)]), epic(1, &[t(2)])], vec![], vec![]);
+    let p = auto(&b, CAP);
+    let order = Order {
+        priority: vec![],
+        epics: vec![1],
+        loose: vec![],
+    };
+    assert_eq!(order_after(&order, &p).epics, vec![8, 1]);
+}
+
+#[test]
 fn a_plan_reads_and_writes_as_json() {
     let b = board(vec![], vec![], vec![epic(1, &[t(2)])]);
     let p = auto(&b, CAP);
