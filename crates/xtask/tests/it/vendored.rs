@@ -7,8 +7,9 @@ use std::collections::BTreeMap;
 
 use testing::TestDir;
 use xtask::{
-    KEY, MANIFEST, Manifest, VENDOR, check_folder, check_tag, differences, from_release,
-    from_source, read_folder, root, sha256_hex, tag_commit, untar, verify_release,
+    KEY, KIT, MANIFEST, Manifest, VENDOR, check_folder, check_kit, check_tag, differences,
+    from_release, from_source, pull_kit, read_folder, root, sha256_hex, tag_commit, untar,
+    verify_release, with_kit, without_kit,
 };
 
 #[test]
@@ -110,6 +111,8 @@ fn the_step_takes_only_the_files_it_names() {
         "host/fun/tehas-logotype.svg",
         "host/fun/IBMPlex-OFL.txt",
         "host/fun/IBMPlexSans-400.woff2",
+        "host/fun/kit/MANIFEST",
+        "host/fun/kit/vendor/solid.js",
     ] {
         assert!(from_release(take), "{take}");
     }
@@ -119,6 +122,8 @@ fn the_step_takes_only_the_files_it_names() {
         "host/fun/IBMPlex/x.woff2",
         "host/env.sh",
         "bin/tehas",
+        "host/fun/kit/",
+        "host/fun/kitchen.js",
     ] {
         assert!(!from_release(leave), "{leave}");
     }
@@ -168,4 +173,126 @@ fn a_tarball_whose_hash_is_not_the_named_one_is_refused() {
     let line = format!("{}  x", sha256_hex(b"data"));
     let err = verify_release(&key, b"data", "not a signature", &line, "v0.25.6").unwrap_err();
     assert!(err.contains("signature"), "{err}");
+}
+
+/// A kit as tehas writes it: files by their path inside the kit, with its
+/// MANIFEST.
+fn kit(files: &[(&str, &str)]) -> BTreeMap<String, Vec<u8>> {
+    let mut out: BTreeMap<String, Vec<u8>> = files
+        .iter()
+        .map(|(p, d)| ((*p).to_owned(), d.as_bytes().to_vec()))
+        .collect();
+    let mut manifest = String::from("kit 1\n");
+    for (p, d) in &out {
+        manifest.push_str(&format!("file {} {} {p}\n", sha256_hex(d), d.len()));
+    }
+    out.insert(MANIFEST.to_owned(), manifest.into_bytes());
+    out
+}
+
+#[test]
+fn a_kit_holds_to_its_own_manifest() {
+    let good = kit(&[("feed.js", "feed"), ("vendor/solid.js", "solid")]);
+    assert_eq!(check_kit(&good).unwrap(), 1);
+
+    let mut changed = good.clone();
+    changed.insert("feed.js".into(), b"feed!".to_vec());
+    assert_eq!(
+        check_kit(&changed).unwrap_err(),
+        "kit feed.js: not the file its MANIFEST names"
+    );
+    let mut extra = good.clone();
+    extra.insert("more.js".into(), b"".to_vec());
+    assert_eq!(
+        check_kit(&extra).unwrap_err(),
+        "kit more.js: not in its MANIFEST"
+    );
+    let mut missing = good.clone();
+    missing.remove("vendor/solid.js");
+    assert_eq!(
+        check_kit(&missing).unwrap_err(),
+        "kit vendor/solid.js: in its MANIFEST, not in the kit"
+    );
+    let mut unnumbered = good.clone();
+    unnumbered.insert(MANIFEST.into(), b"kit one\n".to_vec());
+    assert!(check_kit(&unnumbered).is_err());
+    let mut none = good;
+    none.remove(MANIFEST);
+    assert!(check_kit(&none).is_err());
+}
+
+#[test]
+fn a_kit_from_a_commit_replaces_only_the_kit_and_says_where_it_is_from() {
+    let (m, files) = sample();
+    let mut old = files.clone();
+    old.insert(format!("{KIT}gone.js"), b"old".to_vec());
+    let new: BTreeMap<String, Vec<u8>> = [(format!("{KIT}feed.js"), b"feed".to_vec())].into();
+    let commit = "c".repeat(40);
+    let (m2, files2) = with_kit(&m, &old, &new, &commit);
+    assert_eq!(m2.kit.as_deref(), Some(commit.as_str()));
+    assert_eq!(
+        (m2.tag.as_str(), &m2.commit, &m2.release),
+        (m.tag.as_str(), &m.commit, &m.release)
+    );
+    assert!(!files2.contains_key(&format!("{KIT}gone.js")));
+    assert_eq!(files2[&format!("{KIT}feed.js")], b"feed");
+    assert_eq!(without_kit(&files2), files);
+    assert!(differences(&m2, &files2).is_empty());
+
+    let text = m2.render();
+    assert!(text.contains(&format!("\nkit {commit}\n")), "{text}");
+    assert_eq!(Manifest::parse(&text).unwrap(), m2);
+    assert!(Manifest::parse(&text.replace(&commit, "main")).is_err());
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.org",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn the_kit_is_taken_from_a_checkouts_committed_files() {
+    let dir = TestDir::new("xtask-kit");
+    let files = kit(&[("feed.js", "feed"), ("vendor/solid.js", "solid")]);
+    for (p, d) in &files {
+        let to = dir.join(KIT).join(p);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, d).unwrap();
+    }
+    std::fs::write(dir.join("README.md"), "not the kit").unwrap();
+    git(&dir, &["init", "-q"]);
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-q", "-m", "kit"]);
+    // Not committed, so not taken.
+    std::fs::write(dir.join(KIT).join("feed.js"), "edited").unwrap();
+    std::fs::write(dir.join(KIT).join("new.js"), "new").unwrap();
+
+    let (commit, got) = pull_kit(&dir).unwrap();
+    assert_eq!(commit.len(), 40);
+    let want: BTreeMap<String, Vec<u8>> = files
+        .iter()
+        .map(|(p, d)| (format!("{KIT}{p}"), d.clone()))
+        .collect();
+    assert_eq!(got, want);
+
+    std::fs::write(dir.join(KIT).join("feed.js"), "feed?").unwrap();
+    git(&dir, &["commit", "-q", "-am", "edit the kit by hand"]);
+    let err = pull_kit(&dir).unwrap_err();
+    assert_eq!(err, "kit feed.js: not the file its MANIFEST names");
 }
