@@ -104,15 +104,25 @@ pub const ROTATE_BYTES: u64 = 64 * 1024 * 1024;
 /// and tries again. A failure is said once, not once per request, and the
 /// first write that works again says so.
 pub async fn write(path: &Path, max: u64, records: mpsc::UnboundedReceiver<Record>) {
-    write_saying(path, max, records, |what| eprintln!("records: {what}")).await;
+    write_saying(
+        path,
+        max,
+        records,
+        |what| eprintln!("records: {what}"),
+        || {},
+    )
+    .await;
 }
 
-/// `write`, saying what goes wrong and right through `say`.
+/// `write`, saying what goes wrong and right through `say`, and calling
+/// `handled` once each record is written or given up on. A test waits on
+/// `handled` to know the writer has caught up, rather than on a clock.
 pub async fn write_saying(
     path: &Path,
     max: u64,
     mut records: mpsc::UnboundedReceiver<Record>,
     say: impl FnMut(&str),
+    mut handled: impl FnMut(),
 ) {
     let mut out = Out {
         path,
@@ -142,6 +152,7 @@ pub async fn write_saying(
             }
             Err(e) => out.fail(&format!("cannot write {}: {e}", path.display())),
         }
+        handled();
     }
 }
 
