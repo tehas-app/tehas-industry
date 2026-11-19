@@ -695,6 +695,7 @@ impl Client {
             self.count(
                 owner,
                 budget,
+                meter::who(token),
                 &counted,
                 meter::Use {
                     calls: 1,
@@ -763,6 +764,7 @@ impl Client {
             self.count(
                 owner,
                 limit::Budget::Graphql,
+                ("app".to_owned(), "the app"),
                 &meter::counted_name(name),
                 meter::Use {
                     calls: 0,
@@ -802,13 +804,15 @@ impl Client {
         &self,
         owner: &str,
         budget: limit::Budget,
+        who: (String, &'static str),
         name: &str,
         spent: meter::Use,
         headers: Option<meter::Headers>,
     ) {
-        let lines = METER.lock().unwrap_or_else(|e| e.into_inner()).record(
+        let lines = METER.lock().unwrap_or_else(|e| e.into_inner()).record_as(
             owner,
             budget,
+            (&who.0, who.1),
             name,
             spent,
             headers,
