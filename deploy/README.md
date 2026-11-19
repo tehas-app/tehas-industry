@@ -609,6 +609,46 @@ millwright's to trust. `install` and `deploy/install` download as the app with
 `--app-id` and `--app-key-file`; `--token-file` serves only the first download
 of a host with no app yet.
 
+#### What the app spends
+
+The factories, the workshop and industry's loop share the app's installation
+on an owner, and GitHub gives that installation one budget an hour for each of
+REST, GraphQL and search (5,000 points each for most installations). Each
+program counts what its own requests cost, by owner, budget and the name of the
+request. A GraphQL query asks GitHub what it cost; a mutation counts 1, and so
+does a REST request. The count lives in memory and starts again when the
+program does. No token or request text is logged.
+
+Once a window ends (GitHub's reset passes), or an hour has gone by, the next
+request logs one summary line for the window just ended:
+
+```
+tehas-industry-workshop: github budget: acme graphql window to 14:05 UTC: this process spent 1210 points in 240 calls, 31 hits; GitHub counted 4830 of 5000 with 170 left, 3620 by others; top: issues query 720 points (240 calls, 0 hits), ...
+```
+
+The program's user agent comes first: `tehas-industry-workshop` for the workshop,
+`industry` for industry's loop. "this process" is
+what the program spent; "hits" are reads it served without a cost. "GitHub
+counted" is GitHub's own count at the window's last answer, and "by others" is
+that count less this program's: the other programs on the same installation
+(the factories, industry's loop or the workshop) and whatever ran before this
+program started in the window. "top" names the five requests that spent the
+most, with their points, calls and hits. A request without a name of its own
+is named by its method and the kinds of its path, such as `GET
+/repos/:repo/milestones`.
+
+The first time in a window that less than 10% of the budget is left, one more
+line says so, with the same top requests:
+
+```
+tehas-industry-workshop: github budget low: acme graphql: 480 of 5000 left until 14:05 UTC; this process spent 1100 points of the 4520 counted, 3420 by others; top: ...
+```
+
+Read the line of each program on the host (the workshop and `industry-loop`)
+to see who spends the budget. A budget that runs out holds the requests on it
+until the reset, as the lines "GitHub's rate limit for this app is spent" and
+"... is renewed" say.
+
 #### A factory's own app
 
 All factories on one app share one installation, and so one rate budget of

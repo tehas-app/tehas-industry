@@ -737,7 +737,7 @@ impl Gh {
         let url = format!("{}/graphql", self.client.api());
         let (status, body) = self
             .client
-            .ask(Method::POST, &url, token, Some(query))
+            .ask_named(name, Method::POST, &url, token, Some(query))
             .await
             .map_err(|e| format!("the {name}: {e}"))?;
         if status != 200 {
@@ -969,7 +969,7 @@ impl Gh {
         });
         let (status, body) = self
             .client
-            .ask(Method::POST, &url, &token, Some(query))
+            .ask_named("issue query", Method::POST, &url, &token, Some(query))
             .await
             .map_err(|e| format!("the issue query: {e}"))?;
         if status != 200 {
