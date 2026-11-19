@@ -523,3 +523,65 @@ fn a_held_link_leaves_the_type_and_the_other_links() {
     assert_eq!(w.changes.add_blocked_by, [5]);
     assert_eq!(w.blocking, ["I_5"]);
 }
+
+fn field_node(n: u64, updated: &str, kind: Option<&str>, blockers: &[u64]) -> Value {
+    json!({
+        "number": n,
+        "id": format!("I_{n}"),
+        "title": format!("Issue {n}"),
+        "updatedAt": updated,
+        "issueType": kind.map(|k| json!({"name": k})),
+        "blockedBy": {"totalCount": blockers.len(), "nodes": blockers.iter()
+            .map(|b| json!({"number": b, "state": "OPEN", "repository": {"nameWithOwner": "acme/acme-web"}}))
+            .collect::<Vec<_>>()},
+        "timelineItems": {"nodes": []},
+    })
+}
+
+#[test]
+fn a_fields_read_holds_while_the_queue_s_later_read_shows_the_same_issues() {
+    let t = "2027-01-15T08:00:00Z";
+    let kept = json!([
+        field_node(1, t, Some("Task"), &[]),
+        field_node(2, t, None, &[1])
+    ]);
+    let synced = fields::digest(&[
+        field_node(1, t, Some("Task"), &[]),
+        field_node(2, t, None, &[1]),
+    ]);
+    assert!(fields::still(&kept, &synced, true));
+    // The queue's read must be the later one.
+    assert!(!fields::still(&kept, &synced, false));
+    // A person changed an issue: its update time moved.
+    let moved = fields::digest(&[
+        field_node(1, "2027-01-15T08:01:00Z", Some("Task"), &[]),
+        field_node(2, t, None, &[1]),
+    ]);
+    assert!(!fields::still(&kept, &moved, true));
+    // A type or a link that differs, whatever the time says.
+    let typed = fields::digest(&[
+        field_node(1, t, Some("Bug"), &[]),
+        field_node(2, t, None, &[1]),
+    ]);
+    assert!(!fields::still(&kept, &typed, true));
+    let linked = fields::digest(&[
+        field_node(1, t, Some("Task"), &[]),
+        field_node(2, t, None, &[]),
+    ]);
+    assert!(!fields::still(&kept, &linked, true));
+    // An issue opened or closed since.
+    let more = fields::digest(&[
+        field_node(1, t, Some("Task"), &[]),
+        field_node(2, t, None, &[1]),
+        field_node(3, t, None, &[]),
+    ]);
+    assert!(!fields::still(&kept, &more, true));
+    let fewer = fields::digest(&[field_node(1, t, Some("Task"), &[])]);
+    assert!(!fields::still(&kept, &fewer, true));
+    // Without update times nothing vouches for the read.
+    let mut bare = field_node(1, t, None, &[]);
+    bare["updatedAt"] = Value::Null;
+    let kept = json!([bare.clone()]);
+    assert!(!fields::still(&kept, &fields::digest(&[bare]), true));
+    assert!(!fields::still(&json!({}), &json!({}), true));
+}

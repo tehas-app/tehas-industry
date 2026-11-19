@@ -37,12 +37,15 @@ const AGENT: &str = "tehas-industry-workshop";
 /// ticket page's first paint takes from this read for its logbook, as
 /// [`ISSUE_QUERY`] names them. The labels of the pull requests that close
 /// each issue are read apart ([`PULL_LABELS_QUERY`]) and put on them, so the
-/// issues read the same as when they came in this read.
+/// issues read the same as when they came in this read. Each issue's update
+/// time and type cost nothing more, and tell the fields pass whether its own
+/// last read still holds (`fields::still`).
 const ISSUES_QUERY: &str = "query($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
     issues(first: 50, after: $after, states: OPEN, orderBy: {field: CREATED_AT, direction: ASC}) {
       pageInfo { hasNextPage endCursor }
-      nodes { __typename number title state url body createdAt author { login }
+      nodes { __typename number title state url body createdAt updatedAt author { login }
+        issueType { name }
         milestone { number title state }
         labels(first: 50) { nodes { name } }
         subIssues(first: 50) { nodes { number } }
@@ -149,18 +152,14 @@ const CLOSED_PAGES_MAX: usize = 40;
 const ISSUES_PAGES_MAX: usize = 40;
 /// How old the queue's last read of a repository's open issues may be for
 /// the milestones' background pass to take the epics from it rather than ask
-/// GitHub again (a person's press always reads them fresh): the sync's own period, so a repository's open issues are
-/// read once in it, not once for each. Any write this App makes drops what
-/// was kept, so a pass never reads a state older than its own writes.
-const EPICS_REUSE: std::time::Duration = std::time::Duration::from_secs(120);
-
-/// The epics of the queue's last read of one repository's open issues.
-struct Kept {
-    at: std::time::Instant,
-    /// [`Client::writes`] when that read began.
-    writes: u64,
-    epics: Vec<Value>,
-}
+/// GitHub again (a person's press always reads them fresh): the floor
+/// between syncs and a minute more, so a repository's open issues are read
+/// once in it, not once for each. Any write this App makes to the
+/// repository drops what was kept, so a pass never reads a state older than
+/// its own writes.
+const EPICS_REUSE: std::time::Duration = std::time::Duration::from_secs(180);
+/// The name the queue's read of the open issues is kept and counted under.
+pub const ISSUES_NAME: &str = "issues query";
 
 /// One page of a connection, as the answer gave it: its nodes, whether it
 /// says there is another, and the cursor of that page.
@@ -640,8 +639,6 @@ pub fn wizard_permissions() -> BTreeMap<String, String> {
 /// GitHub as the one App of the industry.
 pub struct Gh {
     client: Client,
-    /// The epics of the last open-issues read of each repository.
-    kept: std::sync::Mutex<BTreeMap<String, Kept>>,
 }
 
 // The client leaves out the key and the token, so a log line of a Gh holds
@@ -658,10 +655,55 @@ impl Gh {
     }
 
     fn of(client: Client) -> Gh {
-        Gh {
-            client,
-            kept: std::sync::Mutex::default(),
-        }
+        Gh { client }
+    }
+
+    /// What the client keeps of `name` and `part` on `repo`, younger than
+    /// `max_age` and read since this App last wrote to the repository.
+    pub(crate) fn kept(
+        &self,
+        repo: &str,
+        name: &str,
+        part: &str,
+        max_age: std::time::Duration,
+    ) -> Option<github_client::cache::Kept> {
+        self.client.kept(repo, name, part, max_age)
+    }
+
+    /// Keeps `value`, read of `name` and `part` on `repo` from `at` under
+    /// `generation`.
+    pub(crate) fn keep(
+        &self,
+        repo: &str,
+        name: &str,
+        part: &str,
+        generation: u64,
+        at: std::time::Instant,
+        value: Value,
+    ) {
+        self.client.keep(repo, name, part, generation, at, value);
+    }
+
+    /// Counts a kept read of `name` this App used.
+    pub(crate) fn served(&self, repo: &str, name: &str) {
+        self.client.served(repo, name);
+    }
+
+    /// `repo`'s generation, which each write this App makes to it moves on.
+    pub(crate) fn generation(&self, repo: &str) -> u64 {
+        self.client.generation(repo)
+    }
+
+    /// One GraphQL query, served from what is kept while younger than
+    /// `max_age` and nothing was written to `repo` since.
+    pub(crate) async fn graphql_kept(
+        &self,
+        repo: &str,
+        query: Value,
+        name: &str,
+        max_age: std::time::Duration,
+    ) -> Result<std::sync::Arc<Value>, String> {
+        self.client.graphql_kept(repo, query, name, max_age).await
     }
 
     /// The same App for a host LLM agent over `repos` (`owner/name`): its own
@@ -964,7 +1006,7 @@ impl Gh {
         let (owner, name) = split_repo(repo)?;
         let token = self.act_token(repo).await?;
         let at = std::time::Instant::now();
-        let writes = self.client.writes();
+        let generation = self.client.generation(repo);
         let issues = self
             .connection(
                 &token,
@@ -974,16 +1016,31 @@ impl Gh {
                         "variables": {"owner": owner, "name": name, "after": after},
                     })
                 },
-                "issues query",
+                ISSUES_NAME,
                 ISSUES_PAGES_MAX,
                 false,
             )
             .await?;
         let issues = self.with_pull_labels(repo, &token, issues).await?;
+        // What the other readers take from this read: the milestones' epics,
+        // and what the fields pass checks its own last read against.
         let epics = issues.iter().filter(|i| is_epic(i)).cloned().collect();
-        if let Ok(mut kept) = self.kept.lock() {
-            kept.insert(repo.to_owned(), Kept { at, writes, epics });
-        }
+        self.client.keep(
+            repo,
+            ISSUES_NAME,
+            "epics",
+            generation,
+            at,
+            Value::Array(epics),
+        );
+        self.client.keep(
+            repo,
+            ISSUES_NAME,
+            "fields",
+            generation,
+            at,
+            crate::fields::digest(&issues),
+        );
         Ok(issues)
     }
 
@@ -1113,14 +1170,12 @@ impl Gh {
 
     /// The epics among `repo`'s open issues: those of the last
     /// [`Gh::issues`] when it is younger than [`EPICS_REUSE`] and this App
-    /// has written nothing since it began, else a read of their own.
+    /// has written nothing to the repository since it began, else a read of
+    /// their own.
     pub async fn open_epics(&self, repo: &str) -> Result<Vec<Value>, String> {
-        if let Ok(kept) = self.kept.lock()
-            && let Some(k) = kept.get(repo)
-            && k.writes == self.client.writes()
-            && k.at.elapsed() < EPICS_REUSE
-        {
-            return Ok(k.epics.clone());
+        if let Some(k) = self.client.kept(repo, ISSUES_NAME, "epics", EPICS_REUSE) {
+            self.client.served(repo, ISSUES_NAME);
+            return Ok(k.value.as_array().cloned().unwrap_or_default());
         }
         let issues = self.issues(repo).await?;
         Ok(issues.into_iter().filter(is_epic).collect())

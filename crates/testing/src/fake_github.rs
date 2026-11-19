@@ -31,6 +31,9 @@ pub type Call = (String, String, String, Value);
 pub struct Script {
     /// The `expires_at` of each token it mints.
     pub expires_at: String,
+    /// How long a REST write to a repository takes to answer, in
+    /// milliseconds.
+    pub write_delay_ms: u64,
     /// The open pull requests' labels read says there is always another page.
     pub open_pulls_endless: bool,
     /// The open pull requests' labels read gives none, so every closing pull
@@ -110,6 +113,7 @@ impl Default for Script {
     fn default() -> Script {
         Script {
             expires_at: "2099-01-01T00:00:00Z".into(),
+            write_delay_ms: 0,
             open_pulls_endless: false,
             open_pulls_none: false,
             unresolvable: Vec::new(),
@@ -210,6 +214,8 @@ pub struct Record {
     pub pull_labels: Vec<Value>,
     /// How many ids each `nodes(ids:)` read asked for.
     pub node_ids: Vec<usize>,
+    /// How many `GET`s were answered 304, their ETag named.
+    pub not_modified: usize,
     /// Every GraphQL request body of the closed issues query.
     pub closed: Vec<Value>,
     /// The releases' requests: method and path, the token it came with
@@ -282,6 +288,11 @@ impl Fake {
     /// How many ids each `nodes(ids:)` read asked for.
     pub fn node_ids(&self) -> Vec<usize> {
         self.record.lock().unwrap().node_ids.clone()
+    }
+
+    /// How many `GET`s were answered 304, their ETag named.
+    pub fn not_modified(&self) -> usize {
+        self.record.lock().unwrap().not_modified
     }
 
     /// The reads of the closing pull requests' labels.
@@ -390,6 +401,11 @@ async fn answer(
         .unwrap_or("")
         .to_owned();
     let has_agent = req.headers().contains_key(header::USER_AGENT);
+    let asked_tag = req
+        .headers()
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
     let bytes = req.into_body().collect().await.unwrap().to_bytes();
     let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     {
@@ -405,9 +421,55 @@ async fn answer(
     if let Some(r) = filing(&mut tracker.lock().unwrap(), &method, &path, &auth, &body) {
         return r;
     }
-    let repo = tracker.lock().unwrap();
-    let repo = (repo.repo_status, repo.repo.clone());
-    Some(respond(script, &repo, record, method, &path, &auth, &body))
+    let repo = {
+        let t = tracker.lock().unwrap();
+        (t.repo_status, t.repo.clone())
+    };
+    let get = method == Method::GET;
+    if !get && path.starts_with("/repos/") && script.write_delay_ms > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(script.write_delay_ms)).await;
+    }
+    let answered = respond(script, &repo, record, method, &path, &auth, &body);
+    Some(if get {
+        tagged(answered, asked_tag, record).await
+    } else {
+        answered
+    })
+}
+
+/// A `GET`'s 200 with an ETag of its body, as GitHub sends one, or a 304
+/// with no body when the request named that ETag already.
+async fn tagged(
+    answered: Response<Full<Bytes>>,
+    asked: Option<String>,
+    record: &Mutex<Record>,
+) -> Response<Full<Bytes>> {
+    if answered.status() != StatusCode::OK {
+        return answered;
+    }
+    let (mut parts, body) = answered.into_parts();
+    let bytes = body
+        .collect()
+        .await
+        .map(|b| b.to_bytes())
+        .unwrap_or_default();
+    // FNV-1a: any stable digest of the body does.
+    let digest = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let tag = format!("\"{digest:016x}\"");
+    if asked.as_deref() == Some(tag.as_str()) {
+        record.lock().unwrap().not_modified += 1;
+        return Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header(header::ETAG, tag)
+            .body(Full::new(Bytes::new()))
+            .unwrap();
+    }
+    parts
+        .headers
+        .insert(header::ETAG, header::HeaderValue::from_str(&tag).unwrap());
+    Response::from_parts(parts, Full::new(bytes))
 }
 
 /// Every route but a person's issues, which [`filing`] answers.
@@ -558,9 +620,9 @@ fn respond(
         if query.contains("issueTypes(") {
             return reply(200, json!({"data": script.options}));
         }
-        // The queue's reads ask for the links too, so the fields read is told
-        // apart by its issue type.
-        if query.contains("issueType {") {
+        // The queue's reads ask for the links and the type too, so the
+        // fields read is told apart by its type events.
+        if query.contains("ISSUE_TYPE_ADDED_EVENT") {
             let page = match body["variables"]["after"].as_str() {
                 None => 0,
                 Some(c) => c.trim_start_matches('f').parse::<usize>().unwrap_or(99),

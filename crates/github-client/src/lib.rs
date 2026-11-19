@@ -14,7 +14,8 @@
 //! repository's releases with it, and [`repo`] reads and writes one
 //! repository and downloads its tarball. [`limit`] is how the App's client
 //! holds its requests on an installation whose rate limit GitHub says is
-//! spent, and [`meter`] what its requests cost, by caller.
+//! spent, [`meter`] what its requests cost, by caller, and [`cache`] the
+//! reads it keeps for a short time.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -35,6 +36,7 @@ use serde_json::Value;
 pub use github_app::{App, Scope};
 
 pub mod anonymous;
+pub mod cache;
 pub mod download;
 pub mod limit;
 pub mod meter;
@@ -311,6 +313,8 @@ pub struct Client {
     /// caller that keeps a read can tell whether it is still what GitHub
     /// holds.
     writes: AtomicU64,
+    /// The reads kept for a short time, and each repository's writes.
+    cache: cache::Cache,
 }
 
 // The key and the tokens are left out, so a log line of a client holds
@@ -337,6 +341,7 @@ impl Client {
             agent_repos: None,
             holds: Mutex::default(),
             writes: AtomicU64::new(0),
+            cache: cache::Cache::default(),
         }
     }
 
@@ -602,6 +607,22 @@ impl Client {
         token: &str,
         body: Option<Value>,
     ) -> Result<(u16, Bytes), String> {
+        self.exchange_api(name, method, url, token, body, None)
+            .await
+            .map(|a| (a.status, a.body))
+    }
+
+    /// [`Client::ask_named`], with `If-None-Match: tag` when given, and the
+    /// whole answer.
+    async fn exchange_api(
+        &self,
+        name: &str,
+        method: Method,
+        url: &str,
+        token: &str,
+        body: Option<Value>,
+        tag: Option<&str>,
+    ) -> Result<Answer, String> {
         let path = url.strip_prefix(&self.api).unwrap_or(url);
         let what = format!("{method} {path}");
         let counted = if name.is_empty() {
@@ -632,6 +653,9 @@ impl Client {
         if body.is_some() {
             req = req.header(header::CONTENT_TYPE, "application/json");
         }
+        if let Some(t) = tag {
+            req = req.header(header::IF_NONE_MATCH, t);
+        }
         let req = req
             .body(Full::new(Bytes::from(
                 body.map(|b| b.to_string()).unwrap_or_default(),
@@ -643,14 +667,23 @@ impl Client {
         {
             return Err(format!("{what}: {}", limit::spent(until)));
         }
+        // A write to a repository: nothing kept of it is served again. The
+        // generation moves on before the request goes, so no read from
+        // before it is served, and again once the answer is back, whatever
+        // it says, so a read that began while the write was out, and may
+        // have seen the repository before it, is not served either.
+        let wrote = if writes { cache::repo_of(path) } else { None };
         if writes {
             self.writes.fetch_add(1, Ordering::Relaxed);
         }
-        let answer = self
-            .http
-            .exchange(req)
-            .await
-            .map_err(|f| failed(&what, f))?;
+        if let Some(repo) = &wrote {
+            self.cache.wrote(repo);
+        }
+        let answer = self.http.exchange(req).await;
+        if let Some(repo) = &wrote {
+            self.cache.wrote(repo);
+        }
+        let answer = answer.map_err(|f| failed(&what, f))?;
         if let Some(owner) = owners.first() {
             let said = limit::said(&answer, budget, web_kit::now());
             let points = match said {
@@ -679,7 +712,88 @@ impl Client {
                 limit::Said::Nothing => {}
             }
         }
-        Ok((answer.status, answer.body))
+        Ok(answer)
+    }
+
+    /// `repo`'s generation: it moves on with each write this client makes
+    /// to the repository. A read kept with the generation it began under is
+    /// served only while the generation is the same ([`cache`]).
+    pub fn generation(&self, repo: &str) -> u64 {
+        self.cache.generation(repo)
+    }
+
+    /// A write to `repo` made some other way than through this client: what
+    /// is kept of it is not served again.
+    pub fn wrote(&self, repo: &str) {
+        self.cache.wrote(repo);
+    }
+
+    /// The read of `name` and `part` on `repo`, kept when it began under
+    /// the repository's generation still current and younger than
+    /// `max_age`. It is not counted: [`Client::served`] counts a kept read
+    /// the caller used.
+    pub fn kept(
+        &self,
+        repo: &str,
+        name: &str,
+        part: &str,
+        max_age: std::time::Duration,
+    ) -> Option<cache::Kept> {
+        self.cache.get(repo, name, part, max_age)
+    }
+
+    /// Keeps `value`, the read of `name` and `part` on `repo` that began at
+    /// `at` under `generation`, from [`Client::generation`] before it.
+    pub fn keep(
+        &self,
+        repo: &str,
+        name: &str,
+        part: &str,
+        generation: u64,
+        at: std::time::Instant,
+        value: Value,
+    ) {
+        self.cache.put(repo, name, part, generation, at, value);
+    }
+
+    /// Counts a kept read of `name` on `repo` the caller used: a hit, with
+    /// no call and no cost.
+    pub fn served(&self, repo: &str, name: &str) {
+        if let Ok((owner, _)) = split_repo(repo) {
+            self.count(
+                owner,
+                limit::Budget::Graphql,
+                &meter::counted_name(name),
+                meter::Use {
+                    calls: 0,
+                    points: 0,
+                    hits: 1,
+                },
+                None,
+            );
+        }
+    }
+
+    /// One GraphQL query on `repo` as [`Client::graphql`], served from what
+    /// is kept while that is younger than `max_age` and nothing was written
+    /// to the repository since it was read. Kept by its name and variables.
+    pub async fn graphql_kept(
+        &self,
+        repo: &str,
+        query: Value,
+        name: &str,
+        max_age: std::time::Duration,
+    ) -> Result<std::sync::Arc<Value>, String> {
+        let part = query["variables"].to_string();
+        if let Some(k) = self.kept(repo, name, &part, max_age) {
+            self.served(repo, name);
+            return Ok(k.value);
+        }
+        let generation = self.generation(repo);
+        let at = std::time::Instant::now();
+        let data = self.graphql(repo, query, name).await?;
+        self.keep(repo, name, &part, generation, at, data.clone());
+        Ok(std::sync::Arc::new(data))
     }
 
     /// Counts what one request, or one read served without one, spent, and
@@ -730,12 +844,39 @@ impl Client {
     pub async fn list(&self, repo: &str, first: &str, what: &str) -> Result<Vec<Value>, String> {
         let token = self.act_token(repo).await?;
         let mut out = Vec::new();
+        let owner = split_repo(repo)?.0;
         for page in 1..=REST_PAGES_MAX {
             let url = format!("{}{first}&per_page=100&page={page}", self.api);
-            let (status, body) = self.ask(Method::GET, &url, &token, None).await?;
-            if status != 200 {
-                return Err(format!("GitHub answered {status} to the {what}"));
-            }
+            // Asked with the ETag of the last answer: a 304 costs nothing,
+            // and GitHub says by it that the list is as it was.
+            let key = format!("{owner} {url}");
+            let taggable = cache::taggable(&url);
+            let last = taggable.then(|| self.cache.tag(&key)).flatten();
+            let answer = self
+                .exchange_api(
+                    "",
+                    Method::GET,
+                    &url,
+                    &token,
+                    None,
+                    last.as_ref().map(|(t, _)| t.as_str()),
+                )
+                .await?;
+            let body = match (answer.status, last) {
+                (304, Some((_, kept))) => kept,
+                (200, _) => {
+                    if taggable
+                        && let Some(tag) = answer
+                            .headers
+                            .get(header::ETAG)
+                            .and_then(|v| v.to_str().ok())
+                    {
+                        self.cache.put_tag(&key, tag, answer.body.clone());
+                    }
+                    answer.body
+                }
+                (status, _) => return Err(format!("GitHub answered {status} to the {what}")),
+            };
             let items = parse(&body, what, |v| v.as_array().cloned())?;
             let last = items.len() < 100;
             out.extend(items);
@@ -780,14 +921,25 @@ impl Client {
         {
             self.writes.fetch_add(1, Ordering::Relaxed);
         }
+        let mutation = query["query"]
+            .as_str()
+            .is_none_or(|q| q.trim_start().starts_with("mutation"));
         let url = format!("{}/graphql", self.api);
         let asked_cost = query["query"]
             .as_str()
             .is_some_and(|q| q.contains("rateLimit"));
-        let (status, body) = self
+        // As a REST write: before it goes, and again once its answer is back.
+        if mutation {
+            self.cache.wrote(repo);
+        }
+        let answered = self
             .ask_named(name, Method::POST, &url, &token, Some(query))
-            .await
-            .map_err(|e| WriteFailure::Failed(format!("the {name}: {e}")))?;
+            .await;
+        if mutation {
+            self.cache.wrote(repo);
+        }
+        let (status, body) =
+            answered.map_err(|e| WriteFailure::Failed(format!("the {name}: {e}")))?;
         if status != 200 {
             let why = format!("GitHub answered {status} to the {name}");
             return Err(if refusal(status, &Value::Null) {
