@@ -30,8 +30,8 @@ their tick: a ready they give on an overlapping issue parks as surely as
 one you give. It compares against running cycles, issues already
 ready and open pull requests. An issue's paths are the items of its
 body's `[paths: ...]` lists, or the backticked paths in its body when it
-has no list, so a body that names the files it changes is checked. For an
-issue a planning turn wrote, the paths are in the plan's Deliverables, not
+has no list, leaving out those it marks out of scope and git refs, so a
+body that names the files it changes is checked. For an issue a planning turn wrote, the paths are in the plan's Deliverables, not
 only the body's prose: read them there and compare those too. On
 exit 3 it names none and nothing was compared: compare by hand, or add
 the paths to the body and run it again. That line is a no-op, not a pass: it
