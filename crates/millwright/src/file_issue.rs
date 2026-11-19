@@ -172,8 +172,8 @@ pub enum Verb {
         title: String,
         body: PathBuf,
         security: bool,
-        /// Industry's labels the issue also gets, each of
-        /// [`industry::ALL`], in the order given. Never `tehas:ready`.
+        /// The labels the issue also gets, `tehas:improvement` or
+        /// `cross-project`, in the order given. Never `tehas:ready`.
         marks: Vec<&'static str>,
     },
     Comment {
