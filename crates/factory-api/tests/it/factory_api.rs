@@ -899,3 +899,69 @@ fn a_disk_cycles_answer_that_is_not_whole_is_refused() {
         assert!(DiskCycles::parse(&text).is_err(), "{what}: {text}");
     }
 }
+
+// --- status-previews: each open pull request's preview ----------------------
+
+#[test]
+fn a_tehas_without_previews_says_none() {
+    let s = status_with(|_| {}).unwrap();
+    assert_eq!(s.previews, None, "the field left out is not an empty list");
+    assert!(factory_api::OPTIONAL.contains(&factory_api::STATUS_PREVIEWS));
+    assert!(!factory_api::NEEDED.contains(&factory_api::STATUS_PREVIEWS));
+}
+
+#[test]
+fn previews_read_with_an_address_only_while_serving() {
+    let s = status_with(|v| {
+        v["previews"] = json!([
+            {"number": 512, "state": "serving", "url": "https://uat-512.example.org/"},
+            {"number": 511, "state": "building"},
+            {"number": 509, "state": "build-failed", "url": null, "extra": 1},
+        ]);
+    })
+    .unwrap();
+    let got: Vec<(u64, &str, Option<&str>)> = s
+        .previews
+        .as_deref()
+        .unwrap()
+        .iter()
+        .map(|p| (p.number, p.state.as_str(), p.url.as_deref()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (512, "serving", Some("https://uat-512.example.org/")),
+            (511, "building", None),
+            (509, "build-failed", None),
+        ]
+    );
+    let none = status_with(|v| v["previews"] = json!([])).unwrap();
+    assert_eq!(none.previews, Some(Vec::new()));
+}
+
+#[test]
+fn a_damaged_preview_list_is_none_and_the_status_still_reads() {
+    let good = json!({"number": 512, "state": "serving", "url": "https://uat-512.example.org/"});
+    let damaged = [
+        json!({"number": 512}),
+        json!([{"number": 0, "state": "building"}]),
+        json!([{"number": "512", "state": "building"}]),
+        json!([{"number": 512, "state": ""}]),
+        json!([{"number": 512, "state": "Serving"}]),
+        json!([{"number": 512, "state": "up and running"}]),
+        json!([{"number": 512, "state": "serving"}]),
+        json!([{"number": 512, "state": "serving", "url": "http://uat-512.example.org/"}]),
+        json!([{"number": 512, "state": "serving", "url": "https:///x"}]),
+        json!([{"number": 512, "state": "serving", "url": "https://a b/"}]),
+        json!([{"number": 512, "state": "serving", "url": "https://x/\"><script>"}]),
+        json!([{"number": 512, "state": "serving", "url": "https://user@evil.example/"}]),
+        json!([{"number": 512, "state": "serving", "url": 7}]),
+        json!([{"number": 512, "state": "building", "url": "https://uat-512.example.org/"}]),
+        json!([good.clone(), "junk"]),
+        json!([good.clone(), good.clone()]),
+    ];
+    for d in damaged {
+        let s = status_with(|v| v["previews"] = d.clone()).unwrap();
+        assert_eq!(s.previews, None, "{d}");
+    }
+}

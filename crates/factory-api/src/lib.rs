@@ -100,11 +100,17 @@ pub const REFRESH_PR_STARTS: &str = "refresh-pr-starts";
 /// under the factory's grant.
 pub const HOST_START: &str = "host-start";
 
+/// `tehas status --json` lists each open pull request's preview (field
+/// `previews`), when the host builds previews. A factory without the
+/// feature, or with previews off, leaves the field out, and its tickets
+/// show no link to try a change.
+pub const STATUS_PREVIEWS: &str = "status-previews";
+
 /// What industry needs a factory to have before it manages it.
 pub const NEEDED: [&str; 5] = [STATUS, LIMIT, START_ORDER, HOST_MESSAGE, REFRESH_PR];
 
 /// What industry uses when a factory has it.
-pub const OPTIONAL: [&str; 10] = [
+pub const OPTIONAL: [&str; 11] = [
     FREEZE,
     HISTORY,
     MCP_DASHBOARD_KEYS,
@@ -115,6 +121,7 @@ pub const OPTIONAL: [&str; 10] = [
     CYCLE_WRITES,
     SETTINGS_RULES,
     HOST_START,
+    STATUS_PREVIEWS,
 ];
 
 #[derive(Debug)]
@@ -256,6 +263,14 @@ pub struct Status {
     /// reads the order back from `tehas order set` itself.
     #[serde(default, deserialize_with = "readable")]
     pub order: Option<Order>,
+    /// Each open pull request's preview, newest pull request first, from a
+    /// tehas that names the feature [`STATUS_PREVIEWS`]. None when the
+    /// factory does not say: an older tehas, or a host with previews off.
+    /// None as well when the list does not read whole, since a link to try
+    /// a change is shown to a person, and one from a damaged list could be
+    /// another change's.
+    #[serde(default, deserialize_with = "previews")]
+    pub previews: Option<Vec<Preview>>,
 }
 
 impl Status {
@@ -395,6 +410,95 @@ pub struct Prototype {
     /// When its page was last built; none when tehas cannot read it.
     #[serde(default, deserialize_with = "readable")]
     pub built_at: Option<DateTime<Utc>>,
+}
+
+/// The word of a preview that is up, the only state whose `url` is given.
+pub const PREVIEW_SERVING: &str = "serving";
+
+/// The longest preview state word or address read. tehas's are far
+/// shorter; anything longer is not one of its.
+const PREVIEW_WORD_MAX: usize = 64;
+const PREVIEW_URL_MAX: usize = 2048;
+
+/// One pull request's preview, as `status --json` lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Preview {
+    /// The pull request's number.
+    pub number: u64,
+    /// The preview's own word, such as `building` or [`PREVIEW_SERVING`].
+    /// The list of words is open.
+    pub state: String,
+    /// Its `https://` address, given only while it is [`PREVIEW_SERVING`].
+    pub url: Option<String>,
+}
+
+impl Preview {
+    /// One item of the list, or none when it is not one as tehas writes it:
+    /// a number from 1, a state word, and an address exactly while the
+    /// preview serves.
+    fn read(v: &Value) -> Option<Preview> {
+        let number = v.get("number")?.as_u64().filter(|n| *n >= 1)?;
+        let state = v.get("state")?.as_str()?;
+        let word = !state.is_empty()
+            && state.len() <= PREVIEW_WORD_MAX
+            && state
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if !word {
+            return None;
+        }
+        let url = match v.get("url") {
+            None | Some(Value::Null) => None,
+            Some(u) => Some(u.as_str()?),
+        };
+        let url = match (state == PREVIEW_SERVING, url) {
+            (true, Some(u)) => Some(preview_url(u)?.to_owned()),
+            (false, None) => None,
+            _ => return None,
+        };
+        Some(Preview {
+            number,
+            state: state.to_owned(),
+            url,
+        })
+    }
+}
+
+/// `u` when it is an `https://` address with a host and nothing in it that
+/// a page could take for more than an address.
+fn preview_url(u: &str) -> Option<&str> {
+    let rest = u.strip_prefix("https://")?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let clean = u.len() <= PREVIEW_URL_MAX
+        && u.bytes().all(|b| b.is_ascii_graphic())
+        && !u
+            .bytes()
+            .any(|b| matches!(b, b'"' | b'\'' | b'<' | b'>' | b'\\' | b'`'))
+        && !host.is_empty()
+        && !host.contains('@');
+    clean.then_some(u)
+}
+
+/// `previews` of `status --json`: every item read, or none. A list with one
+/// item that does not read, or with one pull request twice, is not used at
+/// all. It costs the status nothing, as a damaged field shown to a person
+/// must not cost the loop the factory.
+fn previews<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<Preview>>, D::Error> {
+    let Some(Value::Array(items)) = Option::<Value>::deserialize(d)? else {
+        return Ok(None);
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let mut got = Vec::with_capacity(items.len());
+    for v in &items {
+        let Some(p) = Preview::read(v) else {
+            return Ok(None);
+        };
+        if !seen.insert(p.number) {
+            return Ok(None);
+        }
+        got.push(p);
+    }
+    Ok(Some(got))
 }
 
 /// A value that reads as `T`, or none: for a field shown to a person, where
