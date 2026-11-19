@@ -1,8 +1,7 @@
 //! The factories' bridge on the host and the fixed addresses on it. `init`
 //! makes the bridge at `[gateway] listen`; the concierge, the wizard and
 //! Obeya each run at an address fixed by the settings, so Caddy can be told
-//! of them before their containers exist, and the workshop on the host can
-//! reach Obeya there without going through a public site.
+//! of them before their containers exist.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
@@ -45,18 +44,20 @@ pub fn obeya_address(bridge: Ipv4Addr) -> Ipv4Addr {
     fixed_addresses(bridge)[2]
 }
 
-/// Where the workshop on the host asks Obeya for its bridge fragments: its
-/// address on the bridge and `[obeya] listen`'s port. Asked there, Obeya's
-/// key stays on the host. An error where there is no `[obeya]` or no IPv4
-/// bridge.
+/// Where the workshop asks Obeya for its bridge fragments: Caddy on the
+/// bridge's own address, port 80, which sends `[obeya] url`'s name on to
+/// Obeya. The workshop runs in a port-isolated container, as Obeya does, and
+/// isolated ports on the bridge cannot reach each other, so Obeya's own
+/// address is out of its reach. Asked here, Obeya's key stays on the host's
+/// bridge. An error where there is no `[obeya]` or no IPv4 bridge.
 pub fn obeya_door(s: &Settings) -> Result<SocketAddr, String> {
-    let o = s.obeya.as_ref().ok_or("industry.toml has no [obeya]")?;
+    s.obeya.as_ref().ok_or("industry.toml has no [obeya]")?;
     let (b, _) = bridge(s)?;
-    Ok(SocketAddr::new(
-        IpAddr::V4(obeya_address(b)),
-        o.listen.port(),
-    ))
+    Ok(SocketAddr::new(IpAddr::V4(b), CADDY_PORT))
 }
+
+/// The port Caddy serves the sites on, on the bridge's address.
+pub const CADDY_PORT: u16 = 80;
 
 /// The top addresses of the bridge's prefix, below its broadcast, leaving out
 /// the bridge's own: the concierge's, the wizard's, then Obeya's.

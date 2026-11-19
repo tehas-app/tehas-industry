@@ -4466,15 +4466,16 @@ fn obeya_loads_with_the_defaults() {
     );
 }
 
+/// The workshop and Obeya each run in a port-isolated container, and
+/// isolated ports on the bridge cannot reach each other: the workshop asks
+/// through Caddy on the bridge's own address, never at Obeya's (.252).
 #[test]
-fn obeyas_door_is_its_fixed_address_on_the_bridge_at_its_port() {
-    // The bridge at 192.0.2.1: the concierge's .254, the wizard's .253,
-    // Obeya's .252, at `[obeya] listen`'s port.
+fn obeyas_door_is_caddy_on_the_bridge_never_obeyas_container() {
     let s = obeya_repo().load().unwrap();
-    assert_eq!(
-        settings::bridge::obeya_door(&s),
-        Ok("192.0.2.252:8493".parse().unwrap())
-    );
+    let door = settings::bridge::obeya_door(&s).unwrap();
+    assert_eq!(door, "192.0.2.1:80".parse().unwrap());
+    let (bridge, _) = settings::bridge::bridge(&s).unwrap();
+    assert_ne!(door.ip(), settings::bridge::obeya_address(bridge));
     let mut s = s;
     s.obeya = None;
     assert!(settings::bridge::obeya_door(&s).is_err());

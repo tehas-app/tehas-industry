@@ -350,6 +350,9 @@ pub struct App {
     /// Each factory's last good bridge fragment from Obeya, which the poll
     /// keeps and the bridge answer merges while it is fresh.
     fragments: Mutex<BTreeMap<String, fragment::Kept>>,
+    /// Each factory's last failed ask of Obeya, by its kind, so a poll that
+    /// keeps failing the same way is logged once.
+    fragment_faults: Mutex<BTreeMap<String, String>>,
     /// The ticket pages, once `serve` sets them.
     tickets: OnceLock<Tickets>,
     /// [`ISSUE_FRESH`], unless a test shortened it.
@@ -920,6 +923,7 @@ impl App {
             obeya_kept: wizard_api::Kept::default(),
             writers: Mutex::new(BTreeMap::new()),
             fragments: Mutex::new(BTreeMap::new()),
+            fragment_faults: Mutex::new(BTreeMap::new()),
             tickets: OnceLock::new(),
             issue_fresh: AtomicI64::new(ISSUE_FRESH),
             assistant: OnceLock::new(),

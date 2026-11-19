@@ -1598,15 +1598,18 @@ with millwright's layer, makes the container `obeya`:
   `/var/lib/tehas-obeya`.
 
 The workshop asks Obeya for each factory's part of the host bridge (its
-menu item and ticket notes) every 30 seconds, at the container's fixed
-address and `[obeya] listen`'s port, with `Host` set to `[obeya] url`'s
-name and `INDUSTRY_OBEYA_KEY`. That request stays on the host: the key never
-goes through Caddy or over the network. So Obeya listens on its bridge
-address, which `[obeya] listen`'s `0.0.0.0` covers. To check it from the
-host:
+menu item and ticket notes) every 30 seconds, through Caddy on the bridge's
+own address, port 80, with `Host` set to `[obeya] url`'s name and
+`INDUSTRY_OBEYA_KEY`. The workshop's container and Obeya's are port
+isolated, and isolated ports on the bridge cannot reach each other, so the
+workshop never asks at Obeya's own address. The request stays on the host's
+bridge: the key never goes over the network. A failed ask is logged in the
+workshop's journal by its kind (`timeout`, `refused`, `status <n>`,
+`malformed`), once each time the kind changes. To check it from the
+workshop's container:
 
 ```
-curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: obeya.<suffix>' http://<obeya address>:<port>/bridge/<project>.json
+incus exec workshop -- curl -s -o /dev/null -w '%{http_code}\n' http://obeya.<suffix>/bridge/<project>.json
 # expect 401 without the key
 ```
 
