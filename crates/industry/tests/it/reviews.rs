@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use control::refresh::{Closing, Mergeable, Pull};
 use industry::reviews::{
-    EVERY, PAGE_MAX, Read, STALE_AFTER, bodies, bodies_query, count, fresh, pulls, query, refused,
-    unreadable, waiting,
+    EVERY, PAGE_MAX, PULLS_MAX, Read, STALE_AFTER, bodies, bodies_query, count, fresh, joined,
+    next_page, pulls, query, query_after, refused, unreadable, waiting,
 };
 use serde_json::{Value, json};
 
@@ -22,8 +22,11 @@ fn pull(branch: &str, author: &str, own: &[&str], issue: Option<(u64, &[&str])>)
         .map(|(n, l)| json!({"number": n, "labels": names(l)}))
         .into_iter()
         .collect();
+    // Each its own number, as GitHub's are: a read that holds one twice is
+    // no count.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1000);
     json!({
-        "number": 1,
+        "number": NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         "headRefName": branch,
         "author": {"login": author},
         "labels": names(own),
@@ -148,10 +151,10 @@ fn a_refused_token_or_installation_is_told_from_other_failures() {
 }
 
 #[test]
-fn more_than_one_page_is_no_count() {
+fn more_than_one_read_takes_is_no_count() {
     let mut d = data(Vec::new());
-    d["repository"]["pullRequests"]["totalCount"] = json!(PAGE_MAX + 1);
-    assert!(count(&d, APP).unwrap_err().contains("more than one page"));
+    d["repository"]["pullRequests"]["totalCount"] = json!(PULLS_MAX + 1);
+    assert!(count(&d, APP).unwrap_err().contains("more than the 100"));
     assert!(count(&json!({"repository": null}), APP).is_err());
     assert!(count(&json!({"repository": {"pullRequests": {}}}), APP).is_err());
 }
@@ -159,7 +162,18 @@ fn more_than_one_page_is_no_count() {
 #[test]
 fn the_query_names_the_repository_in_its_variables() {
     let q = query("acme/web").unwrap();
-    assert_eq!(q["variables"], json!({"owner": "acme", "name": "web"}));
+    assert_eq!(
+        q["variables"],
+        json!({"owner": "acme", "name": "web", "after": null})
+    );
+    let next = query_after("acme/web", Some("c1")).unwrap();
+    assert_eq!(next["variables"]["after"], "c1");
+    assert!(
+        next["query"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("first: {PAGE_MAX}, after: $after"))
+    );
     assert!(
         q["query"]
             .as_str()
@@ -257,7 +271,7 @@ async fn the_reader_asks_github_as_the_app_and_counts() {
     assert_eq!(asked.len(), 1);
     assert_eq!(
         asked[0]["variables"],
-        json!({"owner": "acme", "name": "acme-web"})
+        json!({"owner": "acme", "name": "acme-web", "after": null})
     );
 
     // Not due again yet: nothing is asked.
@@ -512,4 +526,71 @@ fn the_bodies_of_busy_issues_are_read_for_their_paths() {
         got,
         BTreeMap::from([(4, vec!["src/q.rs".to_owned()]), (9, Vec::new())])
     );
+}
+
+fn numbered(n: u64) -> Value {
+    let mut p = pull("feature/issue-1", "someone", &[], None);
+    p["number"] = json!(n);
+    p
+}
+
+fn page(total: u64, numbers: std::ops::Range<u64>, more: bool, cursor: &str) -> Value {
+    json!({"repository": {"pullRequests": {
+        "totalCount": total,
+        "pageInfo": {"hasNextPage": more, "endCursor": cursor},
+        "nodes": numbers.map(numbered).collect::<Vec<_>>()}}})
+}
+
+#[test]
+fn the_pages_are_read_up_to_github_s_count() {
+    let first = page(30, 1..26, true, "c1");
+    assert_eq!(next_page(&first, 25), Some("c1".to_owned()));
+    let last = page(30, 26..31, false, "c2");
+    assert_eq!(next_page(&last, 30), None);
+    // GitHub says there is more, but the count is read: no page more.
+    assert_eq!(next_page(&page(30, 26..31, true, "c2"), 30), None);
+    // Past what one read takes, no page more: the count says why.
+    assert_eq!(next_page(&page(PULLS_MAX + 1, 1..26, true, "c1"), 25), None);
+    let d = joined(vec![first, last]);
+    assert_eq!(nodes_of(&d), 30);
+    assert_eq!(count(&d, APP), Ok(0));
+    assert_eq!(pulls(&d, APP).len(), 30);
+}
+
+#[test]
+fn pages_that_do_not_add_up_are_no_count() {
+    // A pull request opened between the pages.
+    let d = joined(vec![
+        page(30, 1..26, true, "c1"),
+        page(31, 26..32, false, "c2"),
+    ]);
+    assert!(
+        count(&d, APP)
+            .unwrap_err()
+            .contains("changed while they were read")
+    );
+    // One closed between them, so a page started one later and one is missing.
+    let d = joined(vec![
+        page(30, 1..26, true, "c1"),
+        page(30, 27..31, false, "c2"),
+    ]);
+    assert!(
+        count(&d, APP)
+            .unwrap_err()
+            .contains("changed while they were read")
+    );
+    // The same pull request twice.
+    let d = joined(vec![
+        page(26, 1..26, true, "c1"),
+        page(26, 25..26, false, "c2"),
+    ]);
+    assert!(count(&d, APP).is_err());
+    assert!(count(&joined(Vec::new()), APP).is_err());
+}
+
+fn nodes_of(d: &Value) -> usize {
+    d["repository"]["pullRequests"]["nodes"]
+        .as_array()
+        .unwrap()
+        .len()
 }

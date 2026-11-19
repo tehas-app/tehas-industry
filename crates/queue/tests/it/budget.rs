@@ -1,4 +1,6 @@
-use queue::budget::{FIELDS_EVERY_SECS, WRITES_PER_PASS, first, may_write};
+use queue::budget::{
+    Asked, FIELDS_EVERY_SECS, SYNC_FLOOR_SECS, WRITES_PER_PASS, first, may_write, sync_wait,
+};
 
 #[test]
 fn a_pass_writes_the_first_up_to_the_budget_and_leaves_the_rest() {
@@ -32,4 +34,21 @@ fn the_fields_write_once_a_window_however_often_a_sync_runs() {
     const { assert!(FIELDS_EVERY_SECS >= 120) };
     // A clock that went back writes nothing until the window has passed.
     assert!(!may_write(Some(1000), 900));
+}
+
+#[test]
+fn a_press_syncs_at_once_and_the_rest_wait_for_the_floor() {
+    let last = Some(1000);
+    for now in [1000, 1050, 1200, 5000] {
+        assert_eq!(sync_wait(last, now, Asked::Press), 0, "{now}");
+    }
+    for asked in [Asked::Event, Asked::Timer] {
+        assert_eq!(sync_wait(None, 1000, asked), 0);
+        assert_eq!(sync_wait(last, 1000, asked), SYNC_FLOOR_SECS);
+        assert_eq!(sync_wait(last, 1030, asked), SYNC_FLOOR_SECS - 30);
+        assert_eq!(sync_wait(last, 1000 + SYNC_FLOOR_SECS, asked), 0);
+        assert_eq!(sync_wait(last, 9000, asked), 0);
+        // A clock that went back waits one floor, no more.
+        assert_eq!(sync_wait(last, 10, asked), SYNC_FLOOR_SECS);
+    }
 }

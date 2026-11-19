@@ -558,9 +558,11 @@ Instead, each milestones pass (one in five minutes) places at most
 `queue::budget::WRITES_PER_PASS` (20) strays, and the issue types and
 "blocked by" links take at most 20 requests in each window of two minutes
 (`queue::budget::first` and `may_write`, pure functions with their own
-tests). A sync runs on every event and every move, as often as every 30
-seconds, so the fields write only on a sync after their window is over;
-the sync itself still reads and records the tickets each time. The next
+tests). A sync runs at once on a person's move, and on the factory's
+events and its own two-minute timer no sooner than two minutes after the
+last sync began (`queue::budget::sync_wait`), so the fields write only on a
+sync after their window is over; the sync itself still reads and records
+the tickets each time. The next
 pass reads the tracker again and writes more. A pass that placed strays
 waits for a sync that began after the pass began. A sync that began while
 the pass was still writing may not have read every write, so up to 20 of
@@ -569,6 +571,34 @@ rate limit refuses ends
 the pass; the client holds every request to that budget until GitHub's
 reset, the log says so once, and the next pass after the reset goes on.
 The epic label stops at the first refusal for the same reason.
+
+### GitHub's budget
+
+Settled on 2026-11-19. The factories, the workshop and industry's loop
+spend one GraphQL budget an hour on the App's installation. Each sync reads
+every open issue, so it is most of what the workshop spends. Three rules
+keep it in bounds:
+
+- **A floor between syncs.** The factory's events, read every 30 seconds,
+  and the sync's timer share a floor of two minutes between syncs of one
+  factory (`queue::budget::SYNC_FLOOR_SECS`). A person's press still syncs
+  at once.
+- **The closing pull requests' labels apart.** The issues read no longer
+  asks for the labels of the five pull requests that may close each issue,
+  which were half of what a page of it cost. One read of the open pull
+  requests' labels (100 a page, a point each) puts them back, and one by id
+  covers a pull request that read missed (100 ids a request), so a stuck
+  pull request reads as it did. When those reads cannot give every label
+  (more than ten pages of open pull requests, a failed request, an id
+  GitHub does not resolve), that sync reads the issues again with the
+  labels nested, as before, and the log says so.
+- **Smaller pages of pull requests awaiting review.** Industry's loop reads
+  them 25 a page, oldest first, up to 100. Pages that do not add up to
+  GitHub's count give no count, as a list past 100 does.
+
+Each program logs what it spent once an hour, by request, and once more
+when less than a tenth of a window is left (`deploy/README.md`, "What the
+app spends").
 
 ### Prereleases and a project with no release yet
 
