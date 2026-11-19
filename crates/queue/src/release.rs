@@ -775,3 +775,61 @@ fn keep_busy(before: &[u64], planned: Vec<u64>, busy: &BTreeSet<u64>) -> Vec<u64
         .filter_map(|i| held.get(&i).copied().or_else(|| free.next()))
         .collect()
 }
+
+/// What a milestones pass of a factory with Obeya does about the latest
+/// release, from [`due`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Due {
+    /// The first pass with Obeya: the latest release is taken as handled,
+    /// with no roll and no refill, since nothing completed under Obeya.
+    Start,
+    /// The latest release is handled already, or is a patch of it.
+    Nothing,
+    /// A release completed since the last one handled: roll, then refill.
+    Released,
+}
+
+/// Whether the latest release still needs its roll and refill. `handled`
+/// is the release the last pass handled; a patch of it is the same
+/// release, since a patch moves no milestone.
+pub fn due(handled: Option<Version>, latest: Version) -> Due {
+    match handled {
+        None => Due::Start,
+        Some(h) if h.milestone() >= latest.milestone() => Due::Nothing,
+        Some(_) => Due::Released,
+    }
+}
+
+/// [`strays`], leaving out every issue in `skip`: the factory's control
+/// issue, a release's tracking issue, or one in a milestone of the
+/// project's own. An epic's own issue in `skip` leaves its parts alone too.
+pub fn strays_except(view: &View, slots: &Slots, skip: &BTreeSet<u64>) -> Vec<Write> {
+    strays(view, slots)
+        .into_iter()
+        .filter(|w| !skip.contains(&w.issue))
+        .filter(|w| {
+            view.epics
+                .iter()
+                .find(|(_, e)| e.parts.iter().any(|p| p.issue == w.issue))
+                .is_none_or(|(e, _)| !skip.contains(e))
+        })
+        .collect()
+}
+
+/// The tickets a plan moved, open ones only, in the plan's order: what a
+/// refill tells the people who own them.
+pub fn moved_tickets(plan: &Plan) -> Vec<u64> {
+    let mut out = Vec::new();
+    for m in &plan.moves {
+        let Some(u) = plan.board.get(m.to).iter().find(|u| u.pin == m.pin) else {
+            continue;
+        };
+        for t in &u.tickets {
+            if t.stage != Stage::Finished && !out.contains(&t.issue) {
+                out.push(t.issue);
+            }
+        }
+    }
+    out
+}

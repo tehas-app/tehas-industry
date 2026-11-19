@@ -1,0 +1,10 @@
+{
+  "status": 200,
+  "body": {
+    "login": "janit",
+    "can_read": true,
+    "can_file": true,
+    "visibility": "private",
+    "allowed": true
+  }
+}

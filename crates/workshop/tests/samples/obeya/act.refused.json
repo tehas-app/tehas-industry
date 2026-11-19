@@ -1,0 +1,6 @@
+{
+  "status": 409,
+  "body": {
+    "error": "A cycle runs on it. Nothing can be added to the logbook until it stops."
+  }
+}

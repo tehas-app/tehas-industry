@@ -1,0 +1,147 @@
+{
+  "status": 200,
+  "body": {
+    "factory": "acme-web",
+    "issue": 433,
+    "title": "Issue 433",
+    "url": "https://github.com/acme/acme-web/issues/433",
+    "you": "janit",
+    "managed": true,
+    "state": {
+      "says": "Waiting for a merge",
+      "tone": "wait",
+      "kind": "in_review"
+    },
+    "lock": null,
+    "waits": null,
+    "question": null,
+    "actions": [
+      {
+        "kind": "start",
+        "text": "Start",
+        "enabled": false,
+        "why": "Its pull request waits for a merge."
+      },
+      {
+        "kind": "hold",
+        "text": "Hold",
+        "enabled": false,
+        "why": "Its pull request waits for a merge; it cannot be held."
+      },
+      {
+        "kind": "top",
+        "text": "To the top",
+        "enabled": true,
+        "why": null
+      },
+      {
+        "kind": "retry",
+        "text": "Retry",
+        "enabled": false,
+        "why": "Only a stopped ticket can be tried again."
+      },
+      {
+        "kind": "plan",
+        "text": "Plan",
+        "enabled": false,
+        "why": "Its pull request waits for a merge."
+      }
+    ],
+    "chat": [],
+    "assistant": {
+      "on": false,
+      "thinking": false
+    },
+    "logbook": [
+      {
+        "id": "opened",
+        "at": 1793781600,
+        "who": "janit",
+        "kind": "opened",
+        "text": "Shaped with the ticket wizard.\n\nWhat issue 433 asks for.",
+        "url": "https://github.com/acme/acme-web/issues/433",
+        "more": 0,
+        "html": "<p>Shaped with the ticket wizard.</p><p>What issue 433 asks for.</p>"
+      }
+    ],
+    "progress": {
+      "stages": [
+        {
+          "key": "proto",
+          "name": "Prototype",
+          "mark": "skip",
+          "fact": {
+            "text": "none"
+          }
+        },
+        {
+          "key": "line",
+          "name": "In line",
+          "mark": "done",
+          "fact": {
+            "text": ""
+          }
+        },
+        {
+          "key": "plan",
+          "name": "Planning",
+          "mark": "done",
+          "fact": {
+            "text": "skipped"
+          }
+        },
+        {
+          "key": "prod",
+          "name": "Production",
+          "mark": "done",
+          "fact": {
+            "text": ""
+          }
+        },
+        {
+          "key": "review",
+          "name": "Review",
+          "mark": "wait",
+          "fact": {
+            "text": "waits on a person"
+          }
+        },
+        {
+          "key": "ship",
+          "name": "Shipped",
+          "mark": "todo",
+          "fact": {
+            "text": ""
+          }
+        }
+      ],
+      "detail": {
+        "at": 4,
+        "tone": "review",
+        "ask": true,
+        "rows": [
+          [
+            {
+              "kind": "what",
+              "text": "Waiting for a person to merge"
+            }
+          ]
+        ],
+        "ticks": null
+      }
+    },
+    "walk": {
+      "may_withdraw": false,
+      "may_change": true
+    },
+    "text": "What issue 433 asks for.",
+    "millwright": {
+      "ask": null,
+      "acts": []
+    },
+    "preview": {
+      "url": "https://uat-512.acme.example/",
+      "state": "serving"
+    }
+  }
+}

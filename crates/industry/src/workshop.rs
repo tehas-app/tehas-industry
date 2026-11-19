@@ -1479,6 +1479,7 @@ fn workshop_secrets(
     app_id: u64,
     chat: &settings::Workshop,
     wizard: bool,
+    obeya: bool,
     say: &mut impl FnMut(&str),
 ) -> Result<Vec<(String, String)>, Stop> {
     let mut problems: Vec<String> = settings::envfile::parse(tokens)
@@ -1563,6 +1564,18 @@ fn workshop_secrets(
             None => problems.push(missing(name)),
             Some(k) if k.len() < crate::wizard::KEY_MIN || !word(&k) => problems.push(format!(
                 "{name}: the wizard's key is at least {} characters with no spaces",
+                crate::wizard::KEY_MIN
+            )),
+            Some(k) => out.push((name.to_owned(), k)),
+        }
+    }
+    // With [obeya], the same for Obeya's key.
+    if obeya {
+        let name = settings::OBEYA_KEY;
+        match value_of(tokens, name) {
+            None => problems.push(missing(name)),
+            Some(k) if k.len() < crate::wizard::KEY_MIN || !word(&k) => problems.push(format!(
+                "{name}: Obeya's key is at least {} characters with no spaces",
                 crate::wizard::KEY_MIN
             )),
             Some(k) => out.push((name.to_owned(), k)),
@@ -1813,7 +1826,14 @@ pub fn create<R: Runner>(
     let settings::Backend::Incus { image, .. } = &s.backend;
     let tokens = create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
     let app_id = settings::app_id(s, &tokens).map_err(Stop::Settings)?;
-    let mut secret_files = workshop_secrets(&tokens, app_id, chat, s.wizard.is_some(), say)?;
+    let mut secret_files = workshop_secrets(
+        &tokens,
+        app_id,
+        chat,
+        s.wizard.is_some(),
+        s.obeya.is_some(),
+        say,
+    )?;
     // Without [github] the workshop finds the ID as every command does: from
     // the old secret, handed to it beside the key.
     if s.github.is_none() {

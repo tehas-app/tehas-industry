@@ -17,12 +17,14 @@ use hyper::Method;
 use queue::ticket::{self, Ticket, label};
 use serde_json::{Value, json};
 
-use crate::auth::{Person, WizardAccess};
+use crate::auth::{Person, Served};
 use crate::github::{Gh, split_repo};
 use crate::store::Store;
 
 /// The line a filed issue's body starts with.
 pub const SHAPED: &str = "Shaped with the ticket wizard.";
+/// A filing pressed again while GitHub may still be making the first one.
+pub const PRESS_WAITS: &str = "Wait a few minutes, then press File again.";
 /// How long what GitHub said of a person and a repository is kept, in seconds.
 const KEEP: i64 = 5 * 60;
 const TITLE_MAX: usize = 256;
@@ -77,7 +79,7 @@ pub struct Env<'a> {
     pub store: &'a Store,
     /// Each factory's repository, `owner/name`.
     pub repos: &'a BTreeMap<String, String>,
-    pub access: &'a WizardAccess,
+    pub access: &'a dyn Served,
     pub now: i64,
 }
 
@@ -193,13 +195,13 @@ fn parse(body: &[u8]) -> Result<Value, Reply> {
 /// The repository of a factory the wizard is on for.
 fn repo_of<'a>(env: &'a Env<'_>, factory: &str) -> Result<&'a str, Reply> {
     if !env.access.serves(factory) {
-        return Err(fail(404, "the wizard is not on for that factory"));
+        return Err(fail(404, env.access.not_on()));
     }
     env.repos
         .get(factory)
         .map(String::as_str)
         .filter(|r| split_repo(r).is_ok())
-        .ok_or_else(|| fail(404, "the wizard is not on for that factory"))
+        .ok_or_else(|| fail(404, env.access.not_on()))
 }
 
 /// What GitHub's answer `status` means to the person, in a plain sentence.
@@ -451,7 +453,9 @@ fn text<'a>(v: &'a Value, name: &str) -> Option<&'a str> {
     v[name].as_str()
 }
 
-async fn who(env: &Env<'_>, query: &str, person: &Person) -> Reply {
+/// `GET .../who`: the person's login, and with `factory` what they may do
+/// there; Obeya's `/obeya/who` answers with it too.
+pub async fn who(env: &Env<'_>, query: &str, person: &Person) -> Reply {
     let Some(factory) = param(query, "factory").filter(|f| !f.is_empty()) else {
         return ok(json!({ "login": person.login }));
     };
@@ -508,7 +512,9 @@ async fn may_walk_back(
     Ok((t.may_withdraw(person, s), t.may_change(person, s)))
 }
 
-async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
+/// `POST /wizard/file`, and each issue of an Obeya filing: one issue as the
+/// person, once per draft.
+pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
     let (Some(factory), Some(draft), Some(title), Some(body)) = (
         text(v, "factory"),
         text(v, "draft"),
@@ -556,7 +562,7 @@ async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
                 }
                 // GitHub may not list a new issue yet: a young press waits.
                 Ok(None) if at.is_some_and(|at| env.now - at <= PRESS_LOST) => {
-                    return fail(409, "Wait a few minutes, then press File again.");
+                    return fail(409, PRESS_WAITS);
                 }
                 // Long enough that GitHub would list it: the press was lost,
                 // so it files as new.

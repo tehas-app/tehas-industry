@@ -52,8 +52,9 @@ const USAGE: &str =
                      key, INDUSTRY_WORKSHOP_GATE_KEY, and the App's
                      INDUSTRY_GITHUB_CLIENT_ID and INDUSTRY_GITHUB_CLIENT_SECRET
                      for the GitHub sign-in, each sender's
-                     INDUSTRY_WORKSHOP_SENDER_<NAME>, and INDUSTRY_WIZARD_KEY
-                     when [wizard] is set. The gateway key must not be
+                     INDUSTRY_WORKSHOP_SENDER_<NAME>, INDUSTRY_WIZARD_KEY
+                     when [wizard] is set, and INDUSTRY_OBEYA_KEY when
+                     [obeya] is set. The gateway key must not be
                      here: pi could read it
           --pi       pi's program (pi)
           --gate     the SSH host of industry's gate (gate)
@@ -389,6 +390,7 @@ struct Ready {
     scrub: Scrub,
     oauth: auth::Oauth,
     wizard: Option<auth::WizardAccess>,
+    obeya: Option<auth::ObeyaAccess>,
     /// The factories whose tickets industry manages, for their milestones.
     milestones: Vec<workshop::milestones::Setup>,
     /// The programs that may message the sessions, with their keys.
@@ -543,6 +545,21 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             )
         })
     });
+    // Obeya's the same way, with its own key. Its bridge fragments are
+    // asked of it on the bridge, so a workshop that cannot tell where
+    // Obeya's container is does not start either.
+    let obeya = settings.obeya.as_ref().and_then(|o| {
+        let door = settings::bridge::obeya_door(&settings)
+            .map_err(|e| problems.push(format!("[obeya]: Obeya's address on the bridge: {e}")))
+            .ok();
+        let key = secret(settings::OBEYA_KEY, &mut problems);
+        let on = settings.factories.keys().filter(|f| settings.obeya(f));
+        Some(
+            auth::ObeyaAccess::new(o.url.clone(), key?)
+                .with_door(door?)
+                .with_factories(on.cloned()),
+        )
+    });
     let listen = config::loopback(workshop.listen).to_string();
 
     let mut known = Known {
@@ -612,6 +629,12 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
                 factory: name.clone(),
                 repo: c.repo.clone(),
                 release: f.release.clone(),
+                obeya: settings.obeya.is_some() && settings.obeya(name),
+                control: settings::instance_in_env(&instance)
+                    .control
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|n| *n > 0),
             });
         }
         let mcp_key_name = settings::mcp_key_env(name);
@@ -689,6 +712,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         milestones,
         oauth,
         wizard,
+        obeya,
         gh,
         shift,
         workshop,
@@ -808,6 +832,7 @@ async fn serve(s: Serve) -> ExitCode {
     let mut tabs: Vec<(String, Arc<dyn Sink>)> = Vec::new();
     let mut watched = Vec::new();
     let mut sessions = Vec::new();
+    let mut machines = BTreeMap::new();
     let of = r.factories.len();
     for (index, ready) in r.factories.into_iter().enumerate() {
         let ReadyFactory {
@@ -826,6 +851,13 @@ async fn serve(s: Serve) -> ExitCode {
             &login,
             own_login.as_deref().unwrap_or(&login),
         ));
+        machines.insert(
+            c.name.clone(),
+            workshop::obeya::Machine {
+                millwright: login.clone(),
+                factory: own_login.clone().unwrap_or_else(|| login.clone()),
+            },
+        );
         c.markers.insert(login.clone());
         if let Some(own) = own_login {
             c.markers.insert(own);
@@ -887,6 +919,10 @@ async fn serve(s: Serve) -> ExitCode {
     if let Some(w) = r.wizard {
         app.wizard_with(w);
     }
+    if let Some(o) = r.obeya {
+        app.obeya_with(o);
+        tokio::spawn(Arc::clone(&app).keep_fragments());
+    }
     app.keep_tickets(
         watched
             .iter()
@@ -895,6 +931,7 @@ async fn serve(s: Serve) -> ExitCode {
                 repo: w.repo.clone(),
                 tickets: w.tickets,
                 markers: w.markers.clone(),
+                machine: machines.get(&w.name).cloned().unwrap_or_default(),
             })
             .collect(),
         Arc::clone(&gh) as Arc<dyn workshop::ticket_chat::Issues>,

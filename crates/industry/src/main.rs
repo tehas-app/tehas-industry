@@ -39,6 +39,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
        industry concierge status
        industry engineer scores [--factory <project>] [--rubric NAME] [--engineer DIR]
        industry wizard create --repo DIR --secrets DIR
+       industry obeya create --repo DIR --secrets DIR
        industry remanufacture count <project> --repo DIR --clone DIR [--state DIR] [--json]
        industry remanufacture sent <project> <module> <backlog#> --repo DIR --clone DIR
                 --state DIR
@@ -246,6 +247,21 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   secrets it needs missing or malformed exit 78 before any
                   machine is touched, a missing program exits 1. Safe to run
                   again
+  obeya create    make Obeya's container, or bring it up to date, as wizard
+                  create does: tehas-obeya from the release [obeya.release]
+                  pins, downloaded once into industry's home and checked
+                  against the public key it names on every run, its
+                  config.json, INDUSTRY_GATEWAY_KEY_MILLWRIGHT as a file of
+                  mode 640, INDUSTRY_OBEYA_KEY in a file only root reads for
+                  its unit's environment, and its unit; then Caddy's names.
+                  The Obeya item reaches each dashboard where [workshop]
+                  obeya is on through the host bridge, so no factory is
+                  touched; a factory the running workshop does not serve
+                  Obeya for yet is named and makes the exit 1. With it off
+                  everywhere the container is turned off. Settings, secrets
+                  or a release key missing or malformed exit 78 before any
+                  machine is touched or anything downloaded; a release that
+                  is not signed with that key exits 1. Safe to run again
   engineer scores per factory and rubric, from the engineer's store
                   (--engineer), the pass rate and mean score of each week's
                   checked scores, with the disputed and unscored counted
@@ -386,6 +402,10 @@ enum Args {
     },
     ConciergeStatus,
     WizardCreate {
+        repo: PathBuf,
+        secrets: PathBuf,
+    },
+    ObeyaCreate {
         repo: PathBuf,
         secrets: PathBuf,
     },
@@ -559,6 +579,20 @@ fn args() -> Option<Args> {
                 }
             }
             return Some(Args::WizardCreate {
+                repo: repo?,
+                secrets: credentials(secrets)?,
+            });
+        }
+        "obeya" if it.next().as_deref() == Some("create") => {
+            let (mut repo, mut secrets) = (None, None);
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "--repo" => repo = Some(PathBuf::from(it.next()?)),
+                    "--secrets" => secrets = Some(PathBuf::from(it.next()?)),
+                    _ => return None,
+                }
+            }
+            return Some(Args::ObeyaCreate {
                 repo: repo?,
                 secrets: credentials(secrets)?,
             });
@@ -826,6 +860,7 @@ async fn main() -> ExitCode {
         Args::ConciergeCreate { repo, secrets } => concierge_create(&repo, &secrets),
         Args::ConciergeStatus => concierge_status(),
         Args::WizardCreate { repo, secrets } => wizard_create(&repo, &secrets),
+        Args::ObeyaCreate { repo, secrets } => obeya_create(&repo, &secrets),
         Args::Remanufacture {
             name,
             repo,
@@ -1392,6 +1427,32 @@ fn wizard_create(repo: &Path, secrets: &Path) -> ExitCode {
     match industry::wizard::create(&runner, &l, &s, repo, secrets, &mut say) {
         Ok(()) => {
             say("the wizard and its panels are up to date");
+            ExitCode::SUCCESS
+        }
+        Err(industry::workshop::Stop::Settings(e)) => {
+            e.lines().for_each(&mut say);
+            ExitCode::from(78)
+        }
+        Err(industry::workshop::Stop::Failed(e)) => {
+            say(&format!("stopped: {e}"));
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// `obeya create`: 78 for a setting, a secret or the release key, before any
+/// machine.
+fn obeya_create(repo: &Path, secrets: &Path) -> ExitCode {
+    let s = match first_settings(repo) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    let l = industry::host::layout::Layout::system();
+    let runner = industry::create::System;
+    let mut say = |line: &str| log(&format!("obeya: {line}"));
+    match industry::obeya::create(&runner, &l, &s, repo, secrets, &mut say) {
+        Ok(()) => {
+            say("Obeya is up to date");
             ExitCode::SUCCESS
         }
         Err(industry::workshop::Stop::Settings(e)) => {

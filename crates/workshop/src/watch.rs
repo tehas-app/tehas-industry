@@ -261,7 +261,15 @@ pub async fn keep_milestones(
     let mut notice = Notice::default();
     loop {
         let at = web_kit::now();
-        let read = crate::milestones::keep(&*gh, &setup, &store, at).await;
+        let lineup = setup.obeya.then(|| app.lineup(&setup.factory)).flatten();
+        let read = crate::milestones::keep_with(&*gh, &setup, &store, at, lineup.as_ref())
+            .await
+            .map(|(view, refilled)| {
+                if let Some(r) = refilled {
+                    app.refilled(&setup.factory, r);
+                }
+                view
+            });
         let said = match &read {
             Ok(_) => notice.worked().map(str::to_owned),
             Err(why) => notice.failed(why),
@@ -302,6 +310,7 @@ pub async fn queue_pass(
             factory_api::LOWEST
         ));
     }
+    app.sync_started(&f.name, web_kit::now());
     let refreshes = refreshes_asked(app.status().as_ref(), &f.name, web_kit::now());
     let rules = github::Rules {
         lanes: f.lanes,

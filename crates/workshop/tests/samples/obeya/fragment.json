@@ -1,0 +1,23 @@
+{
+  "fragment": 1,
+  "factory": "acme-web",
+  "time": "2026-11-18T12:00:00Z",
+  "menu": [
+    {
+      "id": "obeya",
+      "label": "Obeya",
+      "url": "http://obeya.tehas/f/acme-web/",
+      "open": "page"
+    }
+  ],
+  "ticketNotes": [
+    {
+      "issue": 418,
+      "text": "A question waits for an answer"
+    },
+    {
+      "issue": 431,
+      "text": "Stopped, waiting for a person"
+    }
+  ]
+}

@@ -85,9 +85,9 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   run that died left. status says what holds the industry.
                   It touches the fleet state directory and nothing else
   On a host init set up, run as root without --repo, the factory commands
-  run as industry with that factory's secrets, workshop create and wizard
-  create as root with millwright's, and concierge create as industry with
-  the shared secrets";
+  run as industry with that factory's secrets, workshop create, wizard
+  create and obeya create as root with millwright's, and concierge create as
+  industry with the shared secrets";
 
 fn say(line: &str) {
     // The GitHub wizard's link is pasted into a browser whole: no prefix.
@@ -169,6 +169,13 @@ pub fn elevate_wizard(l: &Layout, settings: &Path, millwright_layer: bool) -> Ve
     elevate_root(l, settings, millwright_layer, "wizard")
 }
 
+/// `systemd-run`'s arguments for `obeya create`, as `wizard create`'s: Obeya
+/// shares millwright's gateway key, and it writes Caddy's names, which are
+/// root's.
+pub fn elevate_obeya(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<String> {
+    elevate_root(l, settings, millwright_layer, "obeya")
+}
+
 fn elevate_root(l: &Layout, settings: &Path, millwright_layer: bool, command: &str) -> Vec<String> {
     let mut a: Vec<String> = [
         "--pipe",
@@ -233,6 +240,11 @@ fn workshop(rest: &[String]) -> Option<ExitCode> {
 /// `wizard create` on a host init set up: run as root, without `--repo`.
 fn wizard(rest: &[String]) -> Option<ExitCode> {
     as_root(rest, elevate_wizard)
+}
+
+/// `obeya create` on a host init set up: run as root, without `--repo`.
+fn obeya(rest: &[String]) -> Option<ExitCode> {
+    as_root(rest, elevate_obeya)
 }
 
 fn as_root(rest: &[String], elevate: fn(&Layout, &Path, bool) -> Vec<String>) -> Option<ExitCode> {
@@ -898,6 +910,7 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         }
         "concierge" => return concierge(rest),
         "wizard" => return wizard(rest),
+        "obeya" => return obeya(rest),
         "version" if rest.is_empty() => {
             println!("{}", release::tag());
             Some(ExitCode::SUCCESS)

@@ -1,0 +1,2170 @@
+//! Obeya's routes on a factory, `/obeya/f/<factory>/...` (tehas-obeya's
+//! spec `2026-11-18-obeya.md`, "What Obeya asks industry"): the tickets,
+//! the work order, the releases, one ticket, its presses and comments, a
+//! filing and the live stream, with GitHub stood in for.
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::Request;
+use hyper::body::Incoming;
+use hyper_util::rt::TokioIo;
+use queue::milestone::{self as ms, Version};
+use queue::ticket::{Step, label};
+use queue::{Epic, Item, State, View};
+use serde_json::{Value, json};
+use testing::TestDir;
+use testing::fake_github::{self, Fake};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::broadcast;
+use web_kit::now;
+use workshop::auth::{Auth, Oauth, ObeyaAccess, Person, challenge, form};
+use workshop::milestones::{Setup as MilestoneSetup, Shown, View as Milestones};
+use workshop::pacer::Input;
+use workshop::pages::Known;
+use workshop::store::Store;
+use workshop::ticket_chat::{Fut, Issues, Setup};
+use workshop::watch::Floor;
+use workshop::web::{App, Sink};
+
+use crate::samples;
+
+const FACTORY: &str = "acme-web";
+const REPO: &str = "acme/acme-web";
+/// A factory the workshop knows, which Obeya is not on for.
+const OFF: &str = "acme-api";
+const LANDING: &str = "industry.example.org";
+const OBEYA: &str = "http://obeya.tehas";
+const OBEYA_KEY: &str = "obeya-key-not-real";
+const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+const TOKEN: &str = fake_github::USER_TOKEN;
+const PEM: &str = include_str!("../../../github-app/tests/fixtures/test-app-key.pem");
+
+/// What the millwright's session heard.
+#[derive(Default)]
+struct Heard(Mutex<Vec<String>>);
+
+impl Sink for Heard {
+    fn input(&self, i: Input) {
+        if let Input::Moved(note) = i {
+            self.0.lock().unwrap().push(note);
+        }
+    }
+}
+
+/// GitHub as the ticket pages reach it: the issues it has, and each write
+/// with the token it came with.
+#[derive(Default)]
+struct Tracker {
+    issues: Mutex<BTreeMap<u64, Value>>,
+    writes: Mutex<Vec<(u64, Step, String)>>,
+    /// Set: every write fails with it, as GitHub's refusal is worded.
+    refuse: Mutex<Option<String>>,
+}
+
+impl Tracker {
+    fn writes(&self) -> Vec<(u64, Step, String)> {
+        self.writes.lock().unwrap().clone()
+    }
+}
+
+impl Issues for Tracker {
+    fn issue<'a>(&'a self, _repo: &'a str, n: u64) -> Fut<'a, Option<Value>> {
+        Box::pin(async move { Ok(self.issues.lock().unwrap().get(&n).cloned()) })
+    }
+
+    fn write<'a>(
+        &'a self,
+        _repo: &'a str,
+        n: u64,
+        step: &'a Step,
+        token: &'a str,
+    ) -> Fut<'a, String> {
+        Box::pin(async move {
+            if let Some(e) = self.refuse.lock().unwrap().clone() {
+                return Err(e);
+            }
+            let mut w = self.writes.lock().unwrap();
+            w.push((n, step.clone(), token.to_owned()));
+            Ok(format!(
+                "https://github.com/acme/acme-web/issues/{n}#issuecomment-{}",
+                w.len()
+            ))
+        })
+    }
+}
+
+fn comment(body: &str) -> Value {
+    json!({
+        "createdAt": "2026-11-04T09:00:00Z",
+        "url": "https://github.com/acme/acme-web/issues/1#issuecomment-1",
+        "author": {"login": "acme-bot"},
+        "editor": null,
+        "body": body,
+    })
+}
+
+fn issue(n: u64, labels: &[&str], comments: Vec<Value>) -> Value {
+    json!({
+        "__typename": "Issue",
+        "number": n,
+        "title": format!("Issue {n}"),
+        "state": "OPEN",
+        "url": format!("https://github.com/acme/acme-web/issues/{n}"),
+        "createdAt": "2026-11-04T08:40:00Z",
+        "body": format!("Shaped with the ticket wizard.\n\nWhat issue {n} asks for."),
+        "author": {"login": "janit"},
+        "labels": {"nodes": labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()},
+        "comments": {"nodes": comments},
+        "timelineItems": {"nodes": []},
+    })
+}
+
+/// The millwright's ask on 431.
+const ASK: &str = "<!-- tehas:millwright issue=431 action=ask -->\n\
+     _Millwright, read by the model `m`._\n\n\
+     **Decision:** ask a person before going on.\n\n\
+     Two readings fit.\n\n\
+     **The question**\n\n\
+     > Per account or per address?\n\n\
+     **The answers I see**\n\n\
+     - Per account\n\
+     - Per address\n\n\
+     Reply in a comment.";
+
+fn v(minor: u64) -> Version {
+    Version {
+        major: 0,
+        minor,
+        patch: 0,
+    }
+}
+
+fn shown(number: u64, minor: u64) -> Shown {
+    Shown {
+        number,
+        title: ms::title(v(minor), &ms::next_name(&[], v(minor))),
+        version: format!("0.{minor}"),
+        open_issues: 0,
+        closed_issues: 0,
+        epics: Vec::new(),
+    }
+}
+
+/// Live 0.9 (#1); current 0.10 (#2), next 0.11 (#3), backlog 0.12 (#4).
+fn milestones() -> Milestones {
+    Milestones {
+        repo: REPO.into(),
+        latest: Some("0.9.0".into()),
+        current: Some(shown(1, 9)),
+        next: Some(shown(2, 10)),
+        later: vec![shown(3, 11), shown(4, 12)],
+        ..Milestones::default()
+    }
+}
+
+fn item(issue: u64, state: State) -> Item {
+    Item {
+        issue,
+        title: format!("Issue {issue}"),
+        state,
+    }
+}
+
+/// 431 in current, waiting on the millwright's ask; 432 a bug in no
+/// release; epic 405 in next, its part 406 being built and 407 after it.
+fn view() -> View {
+    View {
+        epics: BTreeMap::from([(
+            405,
+            Epic {
+                epic: 405,
+                title: "The epic".into(),
+                parts: vec![item(406, State::Running), item(407, State::CanStart)],
+            },
+        )]),
+        loose: BTreeMap::from([
+            (431, item(431, State::CanStart)),
+            (432, item(432, State::NeedsApproval)),
+        ]),
+        releases: BTreeMap::from([(431, v(10)), (405, v(11)), (406, v(11)), (407, v(11))]),
+        ..View::default()
+    }
+}
+
+fn issues() -> BTreeMap<u64, Value> {
+    BTreeMap::from([
+        (431, issue(431, &[label::NEEDS_PERSON], vec![comment(ASK)])),
+        (432, issue(432, &["bug"], vec![])),
+        (405, issue(405, &[label::EPIC], vec![])),
+        (406, issue(406, &[label::READY, label::RUNNING], vec![])),
+        (407, issue(407, &[label::READY], vec![])),
+        (433, ready_to_merge()),
+    ])
+}
+
+/// 433, built: its pull request #512 waits for review and merge, and its
+/// preview is up.
+fn ready_to_merge() -> Value {
+    let mut i = issue(433, &[label::AWAITING_MERGE], vec![]);
+    i["closedByPullRequestsReferences"] = json!({"nodes": [{"number": 512}]});
+    i
+}
+
+/// The address of #512's preview.
+const PREVIEW: &str = "https://uat-512.acme.example/";
+
+/// The factory's own reads through the gate: a status that lists #512's
+/// preview up and #511's building, and a history that names #511 as the
+/// pull request of 407's last cycle.
+struct Floors;
+
+impl Floor for Floors {
+    fn status<'a>(&'a self, _: &'a str) -> Fut<'a, factory_api::Status> {
+        Box::pin(async move {
+            factory_api::Status::parse(
+                &json!({
+                    "api": 1, "time": "2026-11-18T12:00:00Z", "age": 1, "stale": false,
+                    "state": "pass", "reasons": [], "paused": {"local": false, "label": false},
+                    "limit": {"state": "none"}, "running": [],
+                    "previews": [
+                        {"number": 512, "state": "serving", "url": PREVIEW},
+                        {"number": 511, "state": "building"},
+                    ],
+                })
+                .to_string(),
+            )
+            .map_err(|e| e.to_string())
+        })
+    }
+
+    fn history<'a>(&'a self, _: &'a str, n: u64) -> Fut<'a, factory_api::History> {
+        Box::pin(async move {
+            let cycles = if n == 407 {
+                json!([{"kind": "work", "issue": 407,
+                        "pr": "https://github.com/acme/acme-web/pull/511"}])
+            } else {
+                json!([])
+            };
+            factory_api::History::parse(&json!({"api": 1, "cycles": cycles}).to_string())
+                .map_err(|e| e.to_string())
+        })
+    }
+}
+
+struct Rig {
+    _dir: TestDir,
+    gh: Fake,
+    addr: SocketAddr,
+    app: Arc<App>,
+    auth: Arc<Auth>,
+    tracker: Arc<Tracker>,
+    heard: Arc<Heard>,
+    cookie: String,
+}
+
+/// The workshop with Obeya on for `FACTORY` alone, janit signed in on the
+/// landing site; synced and with its milestones read when `read` is set.
+async fn rig_with(read: bool) -> Rig {
+    let dir = TestDir::new("obeya-routes");
+    let gh = fake_github::start(fake_github::Script::default());
+    gh.tracker(|g| {
+        g.repo = json!({"private": true, "has_issues": true, "archived": false,
+                        "permissions": {"pull": true, "triage": true, "push": false}});
+        // janit may write, so their comment answers the millwright's ask.
+        g.writers = vec!["janit".into()];
+    });
+    let store = Arc::new(Store::open(&dir.to_path_buf().join("chat.db")).unwrap());
+    let (notify, _) = broadcast::channel(8);
+    let heard = Arc::new(Heard::default());
+    let sink: Arc<dyn Sink> = Arc::clone(&heard) as Arc<dyn Sink>;
+    let app = App::new(store, notify, vec![(FACTORY.to_string(), sink)]);
+    let ghc = Arc::new(
+        workshop::github::Gh::new(github_app::App {
+            id: 1,
+            pem: PEM.to_owned(),
+        })
+        .with_api(&gh.url),
+    );
+    let auth = Arc::new(Auth::new(
+        Oauth {
+            client_id: "Iv1.abc".into(),
+            client_secret: "never-shown".into(),
+            web: "https://github.com".into(),
+            origin: format!("http://{LANDING}"),
+        },
+        ghc,
+    ));
+    app.sign_in_with(Arc::clone(&auth));
+    app.obeya_with(
+        ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_string()]),
+    );
+    app.set_known(Known {
+        factories: [FACTORY.to_string(), OFF.to_string()].into(),
+        repos: BTreeMap::from([
+            (FACTORY.to_string(), REPO.to_string()),
+            (OFF.to_string(), "acme/acme-api".to_string()),
+        ]),
+        endpoints: Vec::new(),
+    });
+    let tracker = Arc::new(Tracker::default());
+    *tracker.issues.lock().unwrap() = issues();
+    app.keep_tickets(
+        vec![Setup {
+            factory: FACTORY.into(),
+            repo: REPO.into(),
+            tickets: settings::Tickets::Managed,
+            markers: ["janit".to_owned()].into(),
+            machine: workshop::obeya::Machine {
+                millwright: "acme-bot[bot]".into(),
+                factory: "acme-bot".into(),
+            },
+        }],
+        Arc::clone(&tracker) as Arc<dyn Issues>,
+    );
+    app.keep_floor(Arc::new(Floors));
+    app.keep_milestones(
+        vec![MilestoneSetup {
+            factory: FACTORY.into(),
+            repo: REPO.into(),
+            release: None,
+            obeya: true,
+            control: Some(1),
+        }],
+        None,
+    );
+    if read {
+        app.milestones_read(FACTORY, Ok(milestones()));
+        app.synced(FACTORY, view(), vec![431]).await.unwrap();
+        app.open_read(FACTORY, issues());
+    }
+    let id = auth
+        .session_for(Person::new("janit".into(), TOKEN.into()), now())
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(Arc::clone(&app).serve(listener));
+    Rig {
+        _dir: dir,
+        gh,
+        addr,
+        app,
+        auth,
+        tracker,
+        heard,
+        cookie: format!("industry_session={id}"),
+    }
+}
+
+async fn rig() -> Rig {
+    rig_with(true).await
+}
+
+impl Rig {
+    async fn request(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<Value>,
+    ) -> hyper::Response<Incoming> {
+        let stream = TcpStream::connect(self.addr).await.unwrap();
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let mut req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", LANDING);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let body = body.map(|b| b.to_string()).unwrap_or_default();
+        tx.send_request(req.body(Full::new(Bytes::from(body))).unwrap())
+            .await
+            .unwrap()
+    }
+
+    async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        let resp = self.request(method, path, headers, body).await;
+        let status = resp.status().as_u16();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        (
+            status,
+            serde_json::from_str(&text).unwrap_or(Value::String(text)),
+        )
+    }
+
+    /// `rest` under `/obeya/f/<FACTORY>/` with Obeya's key and `session`.
+    async fn obeya(
+        &self,
+        session: &str,
+        method: &str,
+        rest: &str,
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        self.send(
+            method,
+            &format!("/obeya/f/{FACTORY}/{rest}"),
+            &[
+                ("x-industry-obeya", OBEYA_KEY),
+                ("x-industry-session", session),
+            ],
+            body,
+        )
+        .await
+    }
+
+    /// A frame session for janit, the way Obeya gets one.
+    async fn session(&self) -> String {
+        self.session_of(&self.cookie).await
+    }
+
+    /// A frame session for whoever signed in with `cookie` on the landing
+    /// site.
+    async fn session_of(&self, cookie: &str) -> String {
+        let path = format!(
+            "/auth/frame?origin={}&challenge={}",
+            form(OBEYA),
+            challenge(VERIFIER)
+        );
+        let (status, page) = self.send("GET", &path, &[("cookie", cookie)], None).await;
+        assert_eq!(status, 200, "{page}");
+        let page = page.as_str().unwrap().to_owned();
+        let at = page.find("{code:\"").expect("a code in the page") + "{code:\"".len();
+        let code = page[at..at + 64].to_owned();
+        let (status, body) = self
+            .send(
+                "POST",
+                "/obeya/take",
+                &[("x-industry-obeya", OBEYA_KEY)],
+                Some(json!({"code": code, "verifier": VERIFIER})),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+        body["session"].as_str().unwrap().to_owned()
+    }
+
+    /// The milestone writes made as the person, as (issue, milestone).
+    fn milestone_writes(&self) -> Vec<(u64, u64)> {
+        self.gh
+            .calls()
+            .into_iter()
+            .filter(|(m, _, auth, body)| {
+                m == "PATCH" && auth == &format!("Bearer {TOKEN}") && body["milestone"].is_u64()
+            })
+            .map(|(_, path, _, body)| {
+                let n = path.rsplit('/').next().unwrap().parse().unwrap();
+                (n, body["milestone"].as_u64().unwrap())
+            })
+            .collect()
+    }
+
+    fn heard(&self) -> Vec<String> {
+        self.heard.0.lock().unwrap().clone()
+    }
+}
+
+fn units(board: &Value, slot: usize) -> Vec<Value> {
+    board["slots"][slot]["units"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u["pin"].clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn every_route_wants_the_key_then_the_session() {
+    let r = rig().await;
+    let session = r.session().await;
+    let path = format!("/obeya/f/{FACTORY}/tickets");
+    let (status, body) = r
+        .send("GET", &path, &[("x-industry-session", &session)], None)
+        .await;
+    assert_eq!(status, 401);
+    assert_eq!(body["error"], "Obeya's key is missing or wrong");
+    let (status, body) = r
+        .send("GET", &path, &[("x-industry-obeya", OBEYA_KEY)], None)
+        .await;
+    assert_eq!(status, 401);
+    assert_eq!(body["error"], "sign in first");
+    let (status, _) = r.obeya("not-a-session", "GET", "tickets", None).await;
+    assert_eq!(status, 401);
+    // A landing cookie is no session here.
+    let (status, _) = r
+        .send(
+            "GET",
+            &path,
+            &[("x-industry-obeya", OBEYA_KEY), ("cookie", &r.cookie)],
+            None,
+        )
+        .await;
+    assert_eq!(status, 401);
+}
+
+#[tokio::test]
+async fn a_factory_obeya_is_not_on_for_is_refused() {
+    let r = rig().await;
+    let session = r.session().await;
+    for (method, rest) in [
+        ("GET", "tickets"),
+        ("GET", "queue"),
+        ("GET", "releases"),
+        ("GET", "ticket/431"),
+        ("POST", "ticket/431/act"),
+        ("POST", "ticket/431/withdraw"),
+        ("POST", "ticket/431/change"),
+        ("GET", "activity?issue=431"),
+        ("POST", "file"),
+        ("GET", "events"),
+    ] {
+        let (status, body) = r
+            .send(
+                method,
+                &format!("/obeya/f/{OFF}/{rest}"),
+                &[
+                    ("x-industry-obeya", OBEYA_KEY),
+                    ("x-industry-session", &session),
+                ],
+                Some(json!({})),
+            )
+            .await;
+        assert_eq!(status, 404, "{rest}");
+        assert_eq!(body["error"], "Obeya is not on for that factory", "{rest}");
+    }
+    let (status, body) = r.obeya(&session, "GET", "nothing", None).await;
+    assert_eq!(status, 404);
+    assert!(body["error"].is_string(), "a sentence, not a page: {body}");
+}
+
+#[tokio::test]
+async fn the_tickets_come_with_their_states_from_the_last_sync() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["managed"], true);
+    assert!(body["generatedAt"].is_string());
+    let by: BTreeMap<u64, Value> = body["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["issue"].as_u64().unwrap(), t.clone()))
+        .collect();
+    assert_eq!(by.len(), 6);
+    assert_eq!(by[&431]["state"]["kind"], "needs_person");
+    assert_eq!(by[&431]["asked"], true);
+    assert_eq!(by[&433]["state"]["kind"], "in_review");
+    assert_eq!(by[&431]["release"], "0.10.0");
+    assert_eq!(by[&432]["urgent"], true);
+    assert_eq!(by[&432]["state"]["kind"], "not_ready");
+    assert_eq!(by[&406]["state"]["kind"], "running");
+    assert_eq!(by[&405]["isEpic"], true);
+    assert_eq!(by[&405]["parts"], json!([406, 407]));
+    assert_eq!(by[&407]["epic"], json!({"epic": 405, "part": 2}));
+    assert_eq!(by[&431]["place"], 1, "first in the start order");
+    assert_eq!(by[&406]["place"], Value::Null, "running is not in line");
+    // Nothing was asked of GitHub for the list.
+    assert!(
+        r.gh.calls()
+            .iter()
+            .all(|(_, p, _, _)| !p.contains("/issues"))
+    );
+}
+
+#[tokio::test]
+async fn a_ticket_ready_to_merge_carries_its_pull_requests_preview() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, v) = r.obeya(&session, "GET", "ticket/433", None).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["state"]["kind"], "in_review");
+    assert_eq!(v["preview"], json!({"url": PREVIEW, "state": "serving"}));
+    // No pull request linked: the one its last cycle made, by its history.
+    let (_, v) = r.obeya(&session, "GET", "ticket/407", None).await;
+    assert_eq!(v["preview"], json!({"url": null, "state": "building"}));
+}
+
+#[tokio::test]
+async fn the_list_reads_the_previews_behind_and_says_when_they_change() {
+    let r = rig().await;
+    let session = r.session().await;
+    let resp = r
+        .request(
+            "GET",
+            &format!("/obeya/f/{FACTORY}/events"),
+            &[
+                ("x-industry-obeya", OBEYA_KEY),
+                ("x-industry-session", &session),
+            ],
+            None,
+        )
+        .await;
+    let mut body = resp.into_body();
+    let mut buf = String::new();
+    next_event(&mut body, &mut buf, "queue").await;
+    let preview = |tickets: &Value| {
+        tickets["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["issue"] == 433)
+            .unwrap()["preview"]
+            .clone()
+    };
+    // Not read yet: none is guessed, and the list asks no one first.
+    let (status, list) = r.obeya(&session, "GET", "tickets", None).await;
+    assert_eq!(status, 200, "{list}");
+    assert_eq!(preview(&list), Value::Null);
+    // Read behind, the stream says to read the list again, and it has it.
+    assert_eq!(next_event(&mut body, &mut buf, "tickets").await, json!({}));
+    let (_, list) = r.obeya(&session, "GET", "tickets", None).await;
+    assert_eq!(preview(&list), json!({"url": PREVIEW, "state": "serving"}));
+    let open: Vec<&Value> = list["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["issue"] != 433)
+        .collect();
+    assert!(open.iter().all(|t| t["preview"].is_null()), "{list}");
+}
+
+#[tokio::test]
+async fn before_the_first_sync_the_tickets_are_unread_not_guessed() {
+    let r = rig_with(false).await;
+    let session = r.session().await;
+    let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["tickets"], json!([]));
+    assert_eq!(body["generatedAt"], Value::Null);
+    let (status, body) = r.obeya(&session, "GET", "releases", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["error"], "The releases have not been read yet.");
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "queue",
+            Some(json!({"kind": "loose", "issue": 431, "at": 0})),
+        )
+        .await;
+    assert_eq!(status, 409);
+    assert_eq!(body["error"], "The work order has not been read yet.");
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/act",
+            Some(json!({"kind": "top"})),
+        )
+        .await;
+    assert_eq!(status, 409);
+    assert_eq!(body["error"], "The work order has not been read yet.");
+    assert!(r.tracker.writes().is_empty());
+}
+
+#[tokio::test]
+async fn the_person_moves_the_work_order_under_their_own_name() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r.obeya(&session, "GET", "queue", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["order"]["loose"], json!([431, 432]));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "queue",
+            Some(json!({"kind": "loose", "issue": 432, "at": 0})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["order"]["loose"], json!([432, 431]));
+    let heard = r.heard();
+    assert_eq!(heard.len(), 1, "{heard:?}");
+    assert!(heard[0].starts_with("janit "), "{heard:?}");
+    // Work under way stays where it is, its epic with it.
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "queue",
+            Some(json!({"kind": "pin", "pin": {"issue": 406}, "at": 0})),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "queue",
+            Some(json!({"kind": "epic", "epic": 405, "at": 0})),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    let (status, _) = r
+        .obeya(&session, "POST", "queue", Some(json!({"kind": "sideways"})))
+        .await;
+    assert_eq!(status, 400);
+}
+
+#[tokio::test]
+async fn the_releases_board_shows_current_next_and_the_backlog() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r.obeya(&session, "GET", "releases", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["live"]["number"], 1);
+    assert_eq!(body["slots"][0]["slot"], "current");
+    assert_eq!(body["slots"][0]["number"], 2);
+    assert_eq!(body["slots"][0]["cap"], 10);
+    assert_eq!(body["slots"][2]["cap"], Value::Null);
+    assert_eq!(units(&body, 0), [json!({"issue": 431})]);
+    assert_eq!(units(&body, 1), [json!({"epic": 405})]);
+    assert_eq!(units(&body, 2), [json!({"issue": 432})]);
+    assert_eq!(body["slots"][1]["units"][0]["frozen"], true);
+    assert!(body["basis"].is_string());
+    assert!(body["generatedAt"].is_string());
+}
+
+#[tokio::test]
+async fn auto_release_is_planned_then_applied_on_the_same_board_only() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, plan) = r
+        .obeya(&session, "POST", "releases/plan", Some(json!({})))
+        .await;
+    assert_eq!(status, 200, "{plan}");
+    // The urgent bug goes to current; the epic under way stays in next.
+    assert_eq!(plan["moved"], 1);
+    assert_eq!(plan["urgent"], 1);
+    let moves = plan["plan"]["moves"].as_array().unwrap();
+    assert_eq!(moves.len(), 1, "{plan}");
+    assert_eq!(moves[0]["pin"], json!({"issue": 432}));
+    assert_eq!(moves[0]["to"], "current");
+    assert!(r.milestone_writes().is_empty(), "a plan writes nothing");
+
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/apply",
+            Some(json!({"basis": "0000"})),
+        )
+        .await;
+    assert_eq!(status, 409);
+    assert_eq!(
+        body["error"],
+        "The releases changed since the plan was made. Look at the new plan."
+    );
+    assert!(r.milestone_writes().is_empty());
+
+    let basis = plan["plan"]["basis"].clone();
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/apply",
+            Some(json!({"basis": basis})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["moved"], 1);
+    assert_eq!(r.milestone_writes(), [(432, 2)]);
+    let (_, board) = r.obeya(&session, "GET", "releases", None).await;
+    // Urgent work first, as Auto release deals it: 431 waits for a person,
+    // which is urgent too, and keeps its place before the bug.
+    assert_eq!(
+        units(&board, 0),
+        [json!({"issue": 431}), json!({"issue": 432})]
+    );
+    assert_eq!(board["slots"][0]["units"][0]["tickets"][0]["chosen"], false);
+    assert_eq!(board["slots"][0]["units"][1]["tickets"][0]["chosen"], true);
+    assert!(
+        r.heard()
+            .iter()
+            .any(|h| h.starts_with("janit applied Auto release"))
+    );
+    // The same plan once more is on another board now.
+    let (status, _) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/apply",
+            Some(json!({"basis": basis})),
+        )
+        .await;
+    assert_eq!(status, 409);
+}
+
+#[tokio::test]
+async fn a_person_moves_a_ticket_to_another_release() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/move",
+            Some(json!({"pin": {"issue": 431}, "to": "next", "at": 0})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        body["said"]
+            .as_str()
+            .unwrap()
+            .starts_with("#431 is in the next release"),
+        "{body}"
+    );
+    assert_eq!(r.milestone_writes(), [(431, 3)]);
+    let (_, board) = r.obeya(&session, "GET", "releases", None).await;
+    // Within a release the work order keeps epics before loose tickets.
+    assert_eq!(
+        units(&board, 1),
+        [json!({"epic": 405}), json!({"issue": 431})]
+    );
+    assert!(units(&board, 0).is_empty());
+    assert!(
+        r.heard()
+            .iter()
+            .any(|h| h == "janit moved #431 to the next release")
+    );
+    let (_, q) = r.obeya(&session, "GET", "queue", None).await;
+    assert_eq!(
+        q["order"]["loose"][0], 431,
+        "the order follows the board: {q}"
+    );
+}
+
+#[tokio::test]
+async fn a_move_on_a_board_that_changed_is_not_made() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (_, board) = r.obeya(&session, "GET", "releases", None).await;
+    let seen = board["basis"].clone();
+    assert!(seen.is_string(), "{board}");
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/move",
+            Some(json!({"pin": {"issue": 431}, "to": "next", "at": 0, "basis": "0000"})),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        body["error"],
+        "The releases changed since you last looked. Look at them again, and move it once more."
+    );
+    assert!(r.milestone_writes().is_empty());
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/move",
+            Some(json!({"pin": {"issue": 431}, "to": "next", "at": 0, "basis": seen})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(r.milestone_writes(), [(431, 3)]);
+    // The same move once more was made on the board before it.
+    let (status, _) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/move",
+            Some(json!({"pin": {"issue": 431}, "to": "current", "at": 0, "basis": seen})),
+        )
+        .await;
+    assert_eq!(status, 409);
+}
+
+#[tokio::test]
+async fn work_under_way_and_its_epic_stay_in_their_release() {
+    let r = rig().await;
+    let session = r.session().await;
+    for pin in [
+        json!({"issue": 406}),
+        json!({"issue": 407}),
+        json!({"epic": 405}),
+    ] {
+        let (status, body) = r
+            .obeya(
+                &session,
+                "POST",
+                "releases/move",
+                Some(json!({"pin": pin, "to": "current"})),
+            )
+            .await;
+        assert_eq!(status, 409, "{pin}: {body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("#406 is being worked on"),
+            "{body}"
+        );
+    }
+    assert!(r.milestone_writes().is_empty());
+    let (status, _) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/move",
+            Some(json!({"pin": 431, "to": "later"})),
+        )
+        .await;
+    assert_eq!(status, 400);
+}
+
+#[tokio::test]
+async fn the_ticket_view_carries_its_kind_its_text_and_the_millwrights_ask() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, v) = r.obeya(&session, "GET", "ticket/431", None).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["state"]["kind"], "needs_person");
+    assert_eq!(v["text"], "What issue 431 asks for.");
+    assert_eq!(v["preview"], Value::Null, "no pull request");
+    assert_eq!(v["you"], "janit");
+    assert_eq!(
+        v["millwright"]["ask"],
+        json!({"question": "Per account or per address?", "options": ["Per account", "Per address"],
+               "answers": true})
+    );
+    assert_eq!(
+        v["millwright"]["acts"][0]["what"],
+        "The millwright asks: Per account or per address?"
+    );
+    assert!(v["walk"]["may_withdraw"].is_boolean(), "{v}");
+    let (status, v) = r.obeya(&session, "GET", "ticket/406", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(v["state"]["kind"], "running");
+    assert_eq!(
+        v["walk"],
+        json!({"may_withdraw": false, "may_change": false})
+    );
+    assert_eq!(v["millwright"]["ask"], Value::Null);
+    let (status, body) = r.obeya(&session, "GET", "ticket/999", None).await;
+    assert_eq!(status, 404);
+    assert!(body["error"].is_string());
+    let (status, _) = r.obeya(&session, "GET", "ticket/0431", None).await;
+    assert_eq!(status, 400);
+    let (status, e) = r
+        .obeya(&session, "GET", "ticket/431/entry/opened", None)
+        .await;
+    assert_eq!(status, 200, "{e}");
+    assert_eq!(e["kind"], "opened");
+}
+
+#[tokio::test]
+async fn a_press_is_the_ticket_pages_own_and_written_as_the_person() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, v) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/act",
+            Some(json!({"kind": "start"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{v}");
+    assert!(v["state"]["kind"].as_str().is_some());
+    let writes = r.tracker.writes();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].0, 432);
+    assert_eq!(writes[0].1.add, vec![label::READY]);
+    assert_eq!(writes[0].2, TOKEN);
+    // The same refusals as the ticket page's.
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/406/act",
+            Some(json!({"kind": "hold", "reason": "wait"})),
+        )
+        .await;
+    assert_eq!(status, 409);
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("A cycle runs on it"),
+        "{body}"
+    );
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/act",
+            Some(json!({"kind": "log", "row": 1})),
+        )
+        .await;
+    assert_eq!(status, 400);
+    assert_eq!(body["error"], "A comment is posted with its own press.");
+    let (status, _) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/act",
+            Some(json!({"kind": "dance"})),
+        )
+        .await;
+    assert_eq!(status, 400);
+    assert_eq!(r.tracker.writes().len(), 1);
+}
+
+#[tokio::test]
+async fn a_press_needs_an_account_the_factory_takes_work_from() {
+    let r = rig().await;
+    // A second person, not among the factory's markers.
+    let id = r
+        .auth
+        .session_for(Person::new("teammate".into(), TOKEN.into()), now())
+        .unwrap();
+    let session = r.session_of(&format!("industry_session={id}")).await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/act",
+            Some(json!({"kind": "start"})),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"], workshop::ticket_chat::NOT_ALLOWED);
+    assert!(r.tracker.writes().is_empty());
+}
+
+#[tokio::test]
+async fn a_comment_where_the_millwright_asks_is_held_until_it_answers() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(json!({"text": "Per account."})),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        body["error"],
+        "The millwright waits for an answer here. This comment will be taken as your answer."
+    );
+    assert_eq!(
+        body["ask"]["options"],
+        json!(["Per account", "Per address"])
+    );
+    assert!(r.tracker.writes().is_empty(), "nothing posted");
+
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(json!({"text": "Per account.", "answers_ask": true})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body["url"].as_str().unwrap().contains("issuecomment"));
+    let writes = r.tracker.writes();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].1.comment, "Per account.");
+    assert!(writes[0].1.add.is_empty() && writes[0].1.remove.is_empty());
+    assert_eq!(writes[0].2, TOKEN);
+}
+
+/// A comment on 431 by `login`, after the millwright's ask.
+fn after_the_ask(r: &Rig, login: &str) {
+    let mut by = comment("Per address.");
+    by["author"]["login"] = json!(login);
+    r.tracker.issues.lock().unwrap().insert(
+        431,
+        issue(431, &[label::NEEDS_PERSON], vec![comment(ASK), by]),
+    );
+}
+
+#[tokio::test]
+async fn only_a_comment_of_someone_who_may_write_answers_the_ask() {
+    let r = rig().await;
+    r.gh.tracker(|t| t.writers = vec!["janit".into(), "teammate".into()]);
+    let session = r.session().await;
+    // A reader's comment: the millwright passes over it, so the ask is open.
+    after_the_ask(&r, "passer-by");
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(json!({"text": "Per account."})),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert!(body["ask"].is_object());
+    let (_, view) = r.obeya(&session, "GET", "ticket/431", None).await;
+    assert!(view["millwright"]["ask"].is_object(), "{view}");
+    // A writer's comment answered it: a new comment is a plain one.
+    after_the_ask(&r, "Teammate");
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(json!({"text": "Per account."})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let (_, view) = r.obeya(&session, "GET", "ticket/431", None).await;
+    assert_eq!(view["millwright"]["ask"], Value::Null, "{view}");
+    let asked: Vec<String> =
+        r.gh.calls()
+            .into_iter()
+            .filter(|(m, path, ..)| m == "GET" && path.contains("/collaborators/"))
+            .map(|(_, path, ..)| path)
+            .collect();
+    assert!(
+        asked.iter().all(|p| !p.contains("token")) && asked.len() == 3,
+        "each login asked once, then kept: {asked:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_comment_of_someone_who_may_not_write_is_an_ordinary_one() {
+    let r = rig().await;
+    // A second person who may read the repository but not write to it.
+    let id = r
+        .auth
+        .session_for(Person::new("passer-by".into(), TOKEN.into()), now())
+        .unwrap();
+    let session = r.session_of(&format!("industry_session={id}")).await;
+    let (status, view) = r.obeya(&session, "GET", "ticket/431", None).await;
+    assert_eq!(status, 200, "{view}");
+    assert_eq!(view["millwright"]["ask"]["answers"], false, "{view}");
+    // The millwright would pass over it, so it is posted with no question.
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(json!({"text": "Per address, I think."})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(r.tracker.writes()[0].1.comment, "Per address, I think.");
+    // For janit, who may write, the same ask waits on an answer.
+    let janit = r.session().await;
+    let (_, view) = r.obeya(&janit, "GET", "ticket/431", None).await;
+    assert_eq!(view["millwright"]["ask"]["answers"], true, "{view}");
+}
+
+#[tokio::test]
+async fn where_write_access_cannot_be_told_a_comment_is_held_as_an_answer() {
+    let r = rig().await;
+    let session = r.session().await;
+    r.gh.tracker(|t| t.permission_status = Some(502));
+    let (status, view) = r.obeya(&session, "GET", "ticket/431", None).await;
+    assert_eq!(status, 200, "{view}");
+    assert_eq!(view["millwright"]["ask"]["answers"], true, "{view}");
+    let (status, _) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(json!({"text": "Per account."})),
+        )
+        .await;
+    assert_eq!(status, 409);
+    assert!(r.tracker.writes().is_empty());
+}
+
+#[tokio::test]
+async fn every_route_wants_a_person_who_may_read_the_repository() {
+    let r = rig().await;
+    let session = r.session().await;
+    r.gh.tracker(|g| g.repo_status = 404);
+    for (method, rest) in [
+        ("GET", "tickets"),
+        ("GET", "queue"),
+        ("POST", "queue"),
+        ("GET", "releases"),
+        ("POST", "releases/plan"),
+        ("POST", "releases/apply"),
+        ("POST", "releases/move"),
+        ("GET", "ticket/431"),
+        ("GET", "ticket/431/entry/opened"),
+        ("POST", "ticket/431/act"),
+        ("POST", "ticket/431/comment"),
+        ("POST", "ticket/431/withdraw"),
+        ("POST", "ticket/431/change"),
+        ("GET", "activity?issue=431"),
+        ("POST", "file"),
+        ("GET", "events"),
+    ] {
+        let (status, body) = r.obeya(&session, method, rest, Some(json!({}))).await;
+        assert_eq!(status, 403, "{method} {rest}: {body}");
+        assert_eq!(
+            body["error"], "Your account cannot read this factory's repository.",
+            "{method} {rest}"
+        );
+    }
+    assert!(r.tracker.writes().is_empty());
+}
+
+#[tokio::test]
+async fn a_sign_in_github_no_longer_takes_is_refused_and_ended() {
+    let r = rig().await;
+    let id = r
+        .auth
+        .session_for(Person::new("janit".into(), "gho_revoked".into()), now())
+        .unwrap();
+    let session = r.session_of(&format!("industry_session={id}")).await;
+    let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
+    assert_eq!(status, 401, "{body}");
+    assert!(body["error"].is_string());
+    let (status, _) = r.obeya(&session, "GET", "queue", None).await;
+    assert_eq!(status, 401, "every Obeya session of the login ended");
+}
+
+#[tokio::test]
+async fn what_github_said_of_a_reader_is_kept_a_while() {
+    let r = rig().await;
+    let session = r.session().await;
+    let reads = |r: &Rig| {
+        r.gh.calls()
+            .into_iter()
+            .filter(|(m, p, ..)| m == "GET" && p == "/repos/acme/acme-web")
+            .count()
+    };
+    for _ in 0..3 {
+        let (status, _) = r.obeya(&session, "GET", "tickets", None).await;
+        assert_eq!(status, 200);
+    }
+    assert_eq!(reads(&r), 1, "asked once, then kept");
+    // A repository GitHub cannot be asked about now: refused, not guessed.
+    let r = rig().await;
+    let session = r.session().await;
+    r.gh.tracker(|g| g.repo_status = 500);
+    let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
+    assert_eq!(status, 502, "{body}");
+    assert!(body["error"].is_string());
+}
+
+#[tokio::test]
+async fn a_comment_with_no_ask_open_is_posted_and_an_empty_one_is_not() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/comment",
+            Some(json!({"text": "  It fails on save.  "})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(r.tracker.writes()[0].1.comment, "It fails on save.");
+    let (status, _) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/comment",
+            Some(json!({"text": "   "})),
+        )
+        .await;
+    assert_eq!(status, 400);
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/406/comment",
+            Some(json!({"text": "Hello"})),
+        )
+        .await;
+    assert_eq!(status, 409, "work under way takes no comment: {body}");
+    assert_eq!(r.tracker.writes().len(), 1);
+}
+
+/// The sub-issue links the tracker was asked for, as (path, body).
+fn sub_links(r: &Rig) -> Vec<(String, Value)> {
+    r.gh.calls()
+        .into_iter()
+        .filter(|(m, p, _, _)| m == "POST" && p.ends_with("/sub_issues"))
+        .map(|(_, p, _, b)| (p, b))
+        .collect()
+}
+
+/// A link of `child` under `parent`, as the tracker is asked for it.
+fn link(parent: u64, child: u64) -> (String, Value) {
+    (
+        format!("/repos/acme/acme-web/issues/{parent}/sub_issues"),
+        json!({"sub_issue_id": fake_github::issue_id(child)}),
+    )
+}
+
+/// The issues filed, as the bodies posted.
+fn posted(r: &Rig) -> Vec<Value> {
+    r.gh.calls()
+        .into_iter()
+        .filter(|(m, p, _, _)| m == "POST" && p == "/repos/acme/acme-web/issues")
+        .map(|(_, _, auth, b)| {
+            assert_eq!(auth, format!("Bearer {TOKEN}"));
+            b
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn sub_tickets_filed_into_an_epic_join_its_parts_in_its_release() {
+    let r = rig().await;
+    let session = r.session().await;
+    let filing = json!({
+        "draft": "d1", "kind": "idea", "title": "Export", "body": "Export the list.",
+        "epic": 405,
+        "subs": [{"title": "CSV", "body": "As CSV."}, {"title": "PDF", "body": "As PDF."}],
+    });
+    let (status, body) = r
+        .obeya(&session, "POST", "file", Some(filing.clone()))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    // No parent of their own: the answer names the epic they joined.
+    assert_eq!(body["number"], 405);
+    assert_eq!(
+        body["url"],
+        "https://github.example/acme/acme-web/issues/405"
+    );
+    assert_eq!(body["epic"], 405);
+    assert_eq!(
+        body["subs"],
+        json!([
+            {"number": 42, "url": "https://github.example/acme/acme-web/issues/42"},
+            {"number": 43, "url": "https://github.example/acme/acme-web/issues/43"},
+        ])
+    );
+    assert_eq!(body["release"]["slot"], "next");
+    assert_eq!(sub_links(&r), [link(405, 42), link(405, 43)]);
+    assert_eq!(r.milestone_writes(), [(42, 3), (43, 3)]);
+    let filed = posted(&r);
+    assert_eq!(filed.len(), 2);
+    assert_eq!(filed[0]["title"], "CSV");
+    assert!(
+        r.gh.calls()
+            .iter()
+            .all(|(_, p, _, _)| !p.ends_with("/labels")),
+        "an idea gets no label"
+    );
+    assert!(
+        filed[0]["body"]
+            .as_str()
+            .unwrap()
+            .starts_with("Shaped with the ticket wizard.")
+    );
+    // Pressed again, nothing is filed twice.
+    let (status, again) = r.obeya(&session, "POST", "file", Some(filing)).await;
+    assert_eq!(status, 200, "{again}");
+    assert_eq!(again["subs"], body["subs"]);
+    assert_eq!(posted(&r).len(), 2);
+}
+
+#[tokio::test]
+async fn one_ticket_filed_into_an_epic_is_one_sub_issue_of_it() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "file",
+            Some(
+                json!({"draft": "d2", "kind": "idea", "title": "Export", "body": "B",
+                "epic": 405, "subs": []}),
+            ),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["number"], 42);
+    assert_eq!(body["epic"], 405);
+    assert_eq!(body["subs"], json!([]));
+    assert_eq!(sub_links(&r), [link(405, 42)]);
+    assert_eq!(r.milestone_writes(), [(42, 3)]);
+    assert_eq!(posted(&r).len(), 1);
+}
+
+#[tokio::test]
+async fn a_new_idea_with_sub_tickets_is_a_parent_with_its_sub_issues() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "file",
+            Some(json!({"draft": "d3", "kind": "idea", "title": "Export", "body": "B",
+                "subs": [{"title": "CSV", "body": "As CSV."}, {"title": "PDF", "body": "As PDF."}]})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["number"], 42);
+    assert_eq!(body["epic"], Value::Null);
+    assert_eq!(body["subs"].as_array().unwrap().len(), 2);
+    assert_eq!(body["release"]["slot"], "backlog");
+    assert_eq!(sub_links(&r), [link(42, 43), link(42, 44)]);
+    assert_eq!(r.milestone_writes(), [(42, 4), (43, 4), (44, 4)]);
+    assert_eq!(posted(&r)[0]["title"], "Export");
+}
+
+#[tokio::test]
+async fn a_filing_with_no_epic_goes_to_the_backlog() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "file",
+            Some(json!({"draft": "p1", "kind": "problem", "title": "Save fails", "body": "It fails."})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["release"]["slot"], "backlog");
+    assert_eq!(body["subs"], json!([]));
+    assert_eq!(r.milestone_writes(), [(42, 4)]);
+    assert!(
+        r.gh.calls()
+            .iter()
+            .all(|(_, p, _, _)| !p.ends_with("/sub_issues"))
+    );
+    // A problem carries the bug label, put on as the person, so it is urgent.
+    let labelled: Vec<(String, String, Value)> =
+        r.gh.calls()
+            .into_iter()
+            .filter(|(m, p, _, _)| m == "POST" && p.ends_with("/labels"))
+            .map(|(_, p, auth, b)| (p, auth, b))
+            .collect();
+    assert_eq!(
+        labelled,
+        [(
+            "/repos/acme/acme-web/issues/42/labels".to_owned(),
+            format!("Bearer {TOKEN}"),
+            json!({"labels": ["bug"]})
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_filing_that_cannot_be_placed_files_nothing() {
+    let r = rig().await;
+    let session = r.session().await;
+    for (filing, status) in [
+        (
+            json!({"draft": "p2", "kind": "problem", "title": "T", "body": "B",
+                "subs": [{"title": "S", "body": "B"}]}),
+            400,
+        ),
+        (
+            json!({"draft": "p3", "kind": "idea", "title": "T", "body": "B", "epic": 431}),
+            409,
+        ),
+    ] {
+        let (got, body) = r.obeya(&session, "POST", "file", Some(filing)).await;
+        assert_eq!(got, status, "{body}");
+        assert!(body["error"].is_string());
+    }
+    assert!(
+        r.gh.calls()
+            .iter()
+            .all(|(m, p, _, _)| !(m == "POST" && p.ends_with("/issues")))
+    );
+    let r = rig_with(false).await;
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "file",
+            Some(json!({"draft": "p4", "kind": "idea", "title": "T", "body": "B"})),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+}
+
+/// The next event named `name` on an open stream, as (name, data).
+async fn next_event(body: &mut Incoming, buf: &mut String, name: &str) -> Value {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            while let Some(at) = buf.find("\n\n") {
+                let block: String = buf.drain(..at + 2).collect();
+                let mut event = None;
+                let mut data = None;
+                for line in block.lines() {
+                    if let Some(e) = line.strip_prefix("event: ") {
+                        event = Some(e.to_owned());
+                    } else if let Some(d) = line.strip_prefix("data: ") {
+                        data = Some(d.to_owned());
+                    }
+                }
+                if event.as_deref() == Some(name) {
+                    return serde_json::from_str(&data.unwrap_or_default()).unwrap();
+                }
+            }
+            let frame = body.frame().await.expect("the stream ended").unwrap();
+            if let Ok(d) = frame.into_data() {
+                buf.push_str(&String::from_utf8_lossy(&d));
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no {name} event"))
+}
+
+#[tokio::test]
+async fn the_stream_sends_the_queue_then_hints_of_what_changed() {
+    let r = rig().await;
+    let session = r.session().await;
+    let resp = r
+        .request(
+            "GET",
+            &format!("/obeya/f/{FACTORY}/events"),
+            &[
+                ("x-industry-obeya", OBEYA_KEY),
+                ("x-industry-session", &session),
+            ],
+            None,
+        )
+        .await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.headers()["content-type"], "text/event-stream");
+    let mut body = resp.into_body();
+    let mut buf = String::new();
+    let q = next_event(&mut body, &mut buf, "queue").await;
+    assert_eq!(q["order"]["loose"], json!([431, 432]));
+    let (status, _) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/act",
+            Some(json!({"kind": "start"})),
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        next_event(&mut body, &mut buf, "ticket").await,
+        json!({"issue": 432})
+    );
+    let (status, _) = r
+        .obeya(
+            &session,
+            "POST",
+            "queue",
+            Some(json!({"kind": "loose", "issue": 432, "at": 0})),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let q = next_event(&mut body, &mut buf, "queue").await;
+    assert_eq!(q["order"]["loose"], json!([432, 431]));
+    assert_eq!(next_event(&mut body, &mut buf, "tickets").await, json!({}));
+    assert_eq!(next_event(&mut body, &mut buf, "releases").await, json!({}));
+}
+
+#[tokio::test]
+async fn the_stream_ends_when_the_session_does() {
+    let r = rig().await;
+    let session = r.session().await;
+    let resp = r
+        .request(
+            "GET",
+            &format!("/obeya/f/{FACTORY}/events"),
+            &[
+                ("x-industry-obeya", OBEYA_KEY),
+                ("x-industry-session", &session),
+            ],
+            None,
+        )
+        .await;
+    let mut body = resp.into_body();
+    let mut buf = String::new();
+    next_event(&mut body, &mut buf, "queue").await;
+    let (status, _) = r
+        .send(
+            "POST",
+            "/obeya/signout",
+            &[
+                ("x-industry-obeya", OBEYA_KEY),
+                ("x-industry-session", &session),
+            ],
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(status, 200);
+    // The next change the stream hears finds the session gone.
+    r.app.paused(FACTORY, "a test".into());
+    let ended = next_event(&mut body, &mut buf, "signed_out").await;
+    assert_eq!(ended, json!({"error": "sign in first"}));
+}
+
+#[tokio::test]
+async fn a_filing_pressed_again_while_the_first_may_be_on_its_way_says_so_plainly() {
+    let r = rig().await;
+    let session = r.session().await;
+    r.gh.tracker(|t| t.drop_post = true);
+    let filing = json!({"draft": "d9", "kind": "idea", "title": "T", "body": "B"});
+    let (status, _) = r
+        .obeya(&session, "POST", "file", Some(filing.clone()))
+        .await;
+    assert_eq!(status, 502);
+    let (status, body) = r.obeya(&session, "POST", "file", Some(filing)).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        body["error"],
+        "The last press may still be filing this ticket. Look for it before pressing File again."
+    );
+}
+
+#[tokio::test]
+async fn a_token_the_tracker_refuses_ends_the_session() {
+    let r = rig().await;
+    let session = r.session().await;
+    *r.tracker.refuse.lock().unwrap() =
+        Some("GitHub answered 401 to the comment on #432".to_owned());
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/comment",
+            Some(json!({"text": "It fails on save."})),
+        )
+        .await;
+    assert_eq!(status, 401, "{body}");
+    assert_eq!(body["error"], "sign in first");
+    let (status, _) = r.obeya(&session, "GET", "tickets", None).await;
+    assert_eq!(status, 401, "the frame session ended with the token");
+    // Signed in again: any other failure of the tracker is not a sign-in.
+    let id = r
+        .auth
+        .session_for(Person::new("janit".into(), TOKEN.into()), now())
+        .unwrap();
+    let session = r.session_of(&format!("industry_session={id}")).await;
+    *r.tracker.refuse.lock().unwrap() =
+        Some("GitHub answered 502 to the comment on #432".to_owned());
+    let (status, _) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/comment",
+            Some(json!({"text": "It fails on save."})),
+        )
+        .await;
+    assert_eq!(status, 502);
+    let (status, _) = r.obeya(&session, "GET", "tickets", None).await;
+    assert_eq!(status, 200);
+}
+
+#[tokio::test]
+async fn a_milestone_write_the_tracker_refuses_ends_the_session() {
+    let r = rig().await;
+    // What GitHub said of janit as a reader is kept from an earlier sign-in,
+    // so the move itself is what the tracker refuses.
+    let earlier = r.session().await;
+    assert_eq!(r.obeya(&earlier, "GET", "tickets", None).await.0, 200);
+    // A sign-in whose token the tracker no longer takes.
+    let id = r
+        .auth
+        .session_for(Person::new("janit".into(), "gho_revoked".into()), now())
+        .unwrap();
+    let session = r.session_of(&format!("industry_session={id}")).await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/move",
+            Some(json!({"pin": {"issue": 432}, "to": "next", "at": 0})),
+        )
+        .await;
+    assert_eq!(status, 401, "{body}");
+    assert_eq!(body["error"], "sign in first");
+    let (status, _) = r.obeya(&session, "GET", "tickets", None).await;
+    assert_eq!(status, 401, "every Obeya session of the login ended");
+}
+
+/// Issue 432 as the tracker answers a person's read of it, filed by
+/// `author`.
+fn tracked(author: &str) -> Value {
+    json!({"number": 432, "state": "open", "title": "Issue 432",
+           "body": "Shaped with the ticket wizard.\n\nWhat issue 432 asks for.",
+           "user": {"login": author}, "labels": [{"name": "bug"}]})
+}
+
+/// The writes made to the tracker as the person, (method, path, body).
+fn person_writes(r: &Rig) -> Vec<(String, String, Value)> {
+    r.gh.calls()
+        .into_iter()
+        .filter(|(m, _, auth, _)| m != "GET" && auth == &format!("Bearer {TOKEN}"))
+        .map(|(m, path, _, body)| (m, path, body))
+        .collect()
+}
+
+#[tokio::test]
+async fn withdraw_is_the_wizards_own_with_obeyas_access() {
+    // The wizard is not on here: Obeya's access alone lets it through.
+    let r = rig().await;
+    r.gh.tracker(|t| t.issue = tracked("janit"));
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/withdraw",
+            Some(json!({"reason": "filed twice", "factory": "acme-api", "number": 7})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, json!({"number": 432, "closed": true}));
+    let w = person_writes(&r);
+    assert_eq!(w.len(), 2, "{w:?}");
+    assert_eq!(w[0].1, "/repos/acme/acme-web/issues/432/comments");
+    assert_eq!(w[0].2, json!({"body": "Withdrawn by janit: filed twice"}));
+    assert_eq!(
+        w[1].2,
+        json!({"state": "closed", "state_reason": "not_planned"})
+    );
+}
+
+#[tokio::test]
+async fn change_saves_the_pressed_text_as_the_person() {
+    let r = rig().await;
+    r.gh.tracker(|t| t.issue = tracked("janit"));
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/change",
+            Some(json!({"title": "Save keeps the draft", "body": "Saving keeps it."})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, json!({"number": 432, "changed": true}));
+    let w = person_writes(&r);
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert_eq!(w[0].1, "/repos/acme/acme-web/issues/432");
+    assert_eq!(
+        w[0].2,
+        json!({"title": "Save keeps the draft",
+               "body": "Shaped with the ticket wizard.\n\nSaving keeps it."})
+    );
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/change",
+            Some(json!({"title": "No text"})),
+        )
+        .await;
+    assert_eq!(status, 400, "{body}");
+}
+
+#[tokio::test]
+async fn only_the_filer_or_a_triager_walks_a_ticket_back() {
+    let r = rig().await;
+    r.gh.tracker(|t| {
+        t.issue = tracked("someone-else");
+        t.repo["permissions"]["triage"] = json!(false);
+    });
+    let session = r.session().await;
+    let (status, _) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/withdraw",
+            Some(json!({"reason": "x"})),
+        )
+        .await;
+    assert_eq!(status, 403);
+    let (status, _) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/change",
+            Some(json!({"title": "T", "body": "B"})),
+        )
+        .await;
+    assert_eq!(status, 403);
+    assert!(person_writes(&r).is_empty());
+}
+
+fn act(seq: i64, at: i64, factory: &str, issue: u64, verb: &str) -> workshop::activity::Act {
+    workshop::activity::Act {
+        seq,
+        at,
+        factory: factory.into(),
+        issue,
+        verb: verb.into(),
+        detail: format!("{verb} on #{issue}"),
+    }
+}
+
+#[tokio::test]
+async fn the_millwrights_activity_on_one_ticket_newest_first() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r.obeya(&session, "GET", "activity?issue=431", None).await;
+    assert_eq!(status, 503, "unread, never an empty list: {body}");
+    r.app.set_activity(vec![
+        act(1, 100, FACTORY, 431, "label"),
+        act(2, 200, FACTORY, 431, "note"),
+        act(3, 300, FACTORY, 432, "comment"),
+        act(4, 400, OFF, 431, "label"),
+        act(5, 500, FACTORY, 431, "retry"),
+    ]);
+    let (status, body) = r.obeya(&session, "GET", "activity?issue=431", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body,
+        json!([
+            {"at": 500, "issue": 431, "verb": "retry", "detail": "retry on #431"},
+            {"at": 100, "issue": 431, "verb": "label", "detail": "label on #431"},
+        ])
+    );
+    let (status, _) = r.obeya(&session, "GET", "activity?issue=x", None).await;
+    assert_eq!(status, 400);
+    let (status, _) = r.obeya(&session, "GET", "activity", None).await;
+    assert_eq!(status, 400);
+}
+
+#[tokio::test]
+async fn a_refill_reaches_the_stream_as_its_release_and_tickets() {
+    let r = rig().await;
+    let session = r.session().await;
+    let resp = r
+        .request(
+            "GET",
+            &format!("/obeya/f/{FACTORY}/events"),
+            &[
+                ("x-industry-obeya", OBEYA_KEY),
+                ("x-industry-session", &session),
+            ],
+            None,
+        )
+        .await;
+    let mut body = resp.into_body();
+    let mut buf = String::new();
+    next_event(&mut body, &mut buf, "queue").await;
+    r.app.refilled(
+        FACTORY,
+        workshop::milestones::Refilled {
+            release: "0.11 Kirkas Kettu".into(),
+            tickets: vec![450, 452],
+        },
+    );
+    assert_eq!(
+        next_event(&mut body, &mut buf, "refill").await,
+        json!({"release": "0.11 Kirkas Kettu", "tickets": [450, 452]})
+    );
+}
+
+/// An answer as a sample keeps it: its status and its JSON.
+fn answer(status: u16, body: Value) -> Value {
+    json!({ "status": status, "body": body })
+}
+
+/// One server-sent event as the stream wrote it, its data steadied.
+fn sse_block(event: &str, data: &Value) -> String {
+    format!(
+        "event: {event}\ndata: {}\n\n",
+        serde_json::to_string(&samples::steady(data.clone())).unwrap()
+    )
+}
+
+/// Every answer of Obeya's routes, as `tests/samples/obeya/` keeps it
+/// (see `samples`). tehas-obeya parses each one through its own client.
+#[tokio::test]
+async fn the_samples_are_what_the_routes_answer() {
+    let r = rig().await;
+    let key = ("x-industry-obeya", OBEYA_KEY);
+
+    // The gate.
+    let (status, body) = r
+        .send("GET", &format!("/obeya/f/{FACTORY}/tickets"), &[], None)
+        .await;
+    samples::check("error.key.json", answer(status, body));
+    let (status, body) = r
+        .send("GET", &format!("/obeya/f/{FACTORY}/tickets"), &[key], None)
+        .await;
+    samples::check("error.session.json", answer(status, body));
+
+    // Sign-in: the frame's code traded for a session.
+    let path = format!(
+        "/auth/frame?origin={}&challenge={}",
+        form(OBEYA),
+        challenge(VERIFIER)
+    );
+    let (_, page) = r.send("GET", &path, &[("cookie", &r.cookie)], None).await;
+    let page = page.as_str().unwrap().to_owned();
+    let at = page.find("{code:\"").unwrap() + "{code:\"".len();
+    let code = page[at..at + 64].to_owned();
+    let (status, body) = r
+        .send(
+            "POST",
+            "/obeya/take",
+            &[key],
+            Some(json!({"code": code, "verifier": VERIFIER})),
+        )
+        .await;
+    let session = body["session"].as_str().unwrap().to_owned();
+    samples::check("take.json", answer(status, body));
+    let (status, body) = r
+        .send(
+            "POST",
+            "/obeya/take",
+            &[key],
+            Some(json!({"code": code, "verifier": VERIFIER})),
+        )
+        .await;
+    samples::check("take.refused.json", answer(status, body));
+    let person = [key, ("x-industry-session", session.as_str())];
+    let (status, body) = r.send("GET", "/obeya/who", &person, None).await;
+    samples::check("who.json", answer(status, body));
+    let (status, body) = r
+        .send(
+            "GET",
+            &format!("/obeya/who?factory={FACTORY}"),
+            &person,
+            None,
+        )
+        .await;
+    samples::check("who.factory.json", answer(status, body));
+    let (status, body) = r
+        .send("GET", &format!("/obeya/who?factory={OFF}"), &person, None)
+        .await;
+    samples::check("who.not-on.json", answer(status, body));
+    let (status, body) = r.send("GET", "/obeya/serves", &[key], None).await;
+    samples::check("serves.json", answer(status, body));
+    let (status, body) = r
+        .send("GET", &format!("/obeya/f/{OFF}/tickets"), &person, None)
+        .await;
+    samples::check("error.not-on.json", answer(status, body));
+
+    // The factory's status read once, as a ticket view reads it, so the
+    // list carries the previews of a read already made.
+    let (status, _) = r.obeya(&session, "GET", "ticket/433", None).await;
+    assert_eq!(status, 200);
+
+    // The live stream, open while the presses below are made.
+    let resp = r
+        .request("GET", &format!("/obeya/f/{FACTORY}/events"), &person, None)
+        .await;
+    let mut stream = resp.into_body();
+    let mut buf = String::new();
+    let mut sse = sse_block("queue", &next_event(&mut stream, &mut buf, "queue").await);
+
+    // Reads.
+    for (name, rest) in [
+        ("tickets.json", "tickets"),
+        ("queue.json", "queue"),
+        ("releases.json", "releases"),
+        ("ticket.json", "ticket/431"),
+        ("ticket.running.json", "ticket/406"),
+        ("ticket.ready.json", "ticket/433"),
+        ("ticket.missing.json", "ticket/999"),
+    ] {
+        let (status, body) = r.obeya(&session, "GET", rest, None).await;
+        samples::check(name, answer(status, body));
+    }
+    let (status, plan) = r
+        .obeya(&session, "POST", "releases/plan", Some(json!({})))
+        .await;
+    samples::check("plan.json", answer(status, plan.clone()));
+
+    // Presses.
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/apply",
+            Some(json!({"basis": "0000"})),
+        )
+        .await;
+    samples::check("apply.stale.json", answer(status, body));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/apply",
+            Some(json!({"basis": plan["plan"]["basis"]})),
+        )
+        .await;
+    samples::check("apply.json", answer(status, body));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/move",
+            Some(json!({"pin": {"issue": 431}, "to": "next", "at": 0})),
+        )
+        .await;
+    samples::check("move.json", answer(status, body));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/move",
+            Some(json!({"pin": {"epic": 405}, "to": "current", "at": null})),
+        )
+        .await;
+    samples::check("move.frozen.json", answer(status, body));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/act",
+            Some(json!({"kind": "start"})),
+        )
+        .await;
+    samples::check("act.json", answer(status, body));
+    let ticket = next_event(&mut stream, &mut buf, "ticket").await;
+    sse.push_str(&sse_block("ticket", &ticket));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/406/act",
+            Some(json!({"kind": "hold", "reason": "Wait for the copy."})),
+        )
+        .await;
+    samples::check("act.refused.json", answer(status, body));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(json!({"text": "Per account."})),
+        )
+        .await;
+    samples::check("comment.ask.json", answer(status, body));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/comment",
+            Some(json!({"text": "It fails on save.", "answers_ask": false})),
+        )
+        .await;
+    samples::check("comment.json", answer(status, body));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "file",
+            Some(json!({
+                "draft": "d1", "kind": "idea", "title": "Export", "body": "Export the list.",
+                "epic": 405,
+                "subs": [{"title": "CSV", "body": "As CSV."}, {"title": "PDF", "body": "As PDF."}],
+            })),
+        )
+        .await;
+    samples::check("file.json", answer(status, body));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "file",
+            Some(
+                json!({"draft": "p1", "kind": "problem", "title": "Save fails",
+                        "body": "It fails.", "epic": null, "subs": []}),
+            ),
+        )
+        .await;
+    samples::check("file.problem.json", answer(status, body));
+
+    // A queue move wakes every hint of the factory.
+    let (status, _) = r
+        .obeya(
+            &session,
+            "POST",
+            "queue",
+            Some(json!({"kind": "loose", "issue": 432, "at": 0})),
+        )
+        .await;
+    assert_eq!(status, 200);
+    for name in ["queue", "tickets", "releases"] {
+        let data = next_event(&mut stream, &mut buf, name).await;
+        sse.push_str(&sse_block(name, &data));
+    }
+    // The milestones pass filled the next release from the backlog.
+    r.app.refilled(
+        FACTORY,
+        workshop::milestones::Refilled {
+            release: shown(3, 11).title,
+            tickets: vec![432],
+        },
+    );
+    let data = next_event(&mut stream, &mut buf, "refill").await;
+    sse.push_str(&sse_block("refill", &data));
+
+    // Walking a ticket back, and the millwright's actions on one.
+    r.gh.tracker(|t| t.issue = tracked("janit"));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/change",
+            Some(json!({"title": "Save keeps the draft", "body": "Saving keeps it."})),
+        )
+        .await;
+    samples::check("change.json", answer(status, body));
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/withdraw",
+            Some(json!({"reason": "filed twice"})),
+        )
+        .await;
+    samples::check("withdraw.json", answer(status, body));
+    let (status, body) = r.obeya(&session, "GET", "activity?issue=431", None).await;
+    samples::check("activity.unread.json", answer(status, body));
+    r.app
+        .set_activity(vec![act(1, 1_763_460_000, FACTORY, 431, "label")]);
+    let (status, body) = r.obeya(&session, "GET", "activity?issue=431", None).await;
+    samples::check("activity.json", answer(status, body));
+
+    let (status, body) = r
+        .send("POST", "/obeya/signout", &person, Some(json!({})))
+        .await;
+    samples::check("signout.json", answer(status, body));
+    r.app.paused(FACTORY, "a test".into());
+    let ended = next_event(&mut stream, &mut buf, "signed_out").await;
+    sse.push_str(&sse_block("signed_out", &ended));
+    samples::check_text("events.sse", &sse);
+
+    // Before the first sync, nothing is guessed.
+    let r = rig_with(false).await;
+    let session = r.session().await;
+    let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
+    samples::check("tickets.unread.json", answer(status, body));
+    let (status, body) = r.obeya(&session, "GET", "releases", None).await;
+    samples::check("releases.unread.json", answer(status, body));
+
+    // A person who may not read the factory's repository.
+    let r = rig().await;
+    let session = r.session().await;
+    r.gh.tracker(|g| g.repo_status = 404);
+    let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
+    samples::check("error.reader.json", answer(status, body));
+}

@@ -29,6 +29,7 @@ fn chat() -> settings::Workshop {
         host_label: None,
         tickets: settings::Tickets::Labels,
         wizard: false,
+        obeya: false,
         terminal_chat: false,
         senders: Default::default(),
     }
