@@ -573,7 +573,11 @@ async fn status_shows_the_asks() {
         ])
     );
     assert_eq!(json["refreshes"]["hold"], Value::Null);
-    let text = industry::status::render(&snap, T + 240, None);
+    let text = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T + 240,
+        None,
+    );
     assert!(
         text.contains(
             "refreshes: declined #50 at abc1234: it does not conflict; asked #51 at abc1234 4m ago; ask of #52 at abc1234 failed: exit 1: GitHub did not answer"
@@ -597,7 +601,11 @@ async fn a_lasting_refresh_hold_warns_in_status() {
     assert_eq!(hold.text, "refreshes are off on this host");
     assert_eq!(hold.since, T);
     assert!(!hold.lasts);
-    let text = industry::status::render(&snap, T, None);
+    let text = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T,
+        None,
+    );
     assert!(
         text.contains("refreshes: held: refreshes are off on this host"),
         "{text}"
@@ -615,7 +623,11 @@ async fn a_lasting_refresh_hold_warns_in_status() {
             .unwrap()
             .lasts
     );
-    let text = industry::status::render(&snap, later, None);
+    let text = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        later,
+        None,
+    );
     assert!(
         text.contains(
             "warning: the factory has held a refresh for 1h: refreshes are off on this host"
@@ -677,7 +689,11 @@ async fn a_refresh_meeting_running_or_ordered_work_is_held_and_said() {
     let why = "refresh of #1 held: it changes src/q.rs too, and #7: the start order lets it start";
     assert!(log.iter().any(|l| l == &format!("web: {why}")), "{log:?}");
     let snap = industry::status::snapshot(&s, &m, T + 120);
-    let text = industry::status::render(&snap, T + 120, None);
+    let text = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T + 120,
+        None,
+    );
     assert!(text.contains(&format!("refreshes: {why}")), "{text}");
 
     // #7 leaves the order and #8, which runs, meets it now.

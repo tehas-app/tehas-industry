@@ -654,7 +654,7 @@ fn gate_refuses_only_the_requests_that_name_a_refused_factory() {
 }
 
 #[test]
-fn gate_status_prints_the_snapshot() {
+fn gate_status_prints_the_view() {
     let d = dir();
     let repo = settings_repo(&d, true);
     let state = d.path().join("state");
@@ -666,6 +666,11 @@ fn gate_status_prints_the_snapshot() {
     );
     assert_eq!(code, 0, "{err}");
     let v: serde_json::Value = serde_json::from_str(&out).expect(&out);
+    assert_eq!(
+        v["api"],
+        industry::status::API,
+        "the view, not the loop's file"
+    );
     assert_eq!(v["at"], 1763000000);
     assert_eq!(err.lines().count(), 1, "one line per request: {err}");
     assert!(err.contains("status --json"), "{err}");

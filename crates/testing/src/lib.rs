@@ -4,7 +4,8 @@
 //! `*.test.html` pages in a headless browser. With
 //! the `fakes` feature, the fake servers too: GitHub, a factory's MCP server
 //! and a plain server that answers each path what the test gives it. One of
-//! each, so a test of any crate stands GitHub in the same way.
+//! each, so a test of any crate stands GitHub in the same way. With the
+//! `schema` feature, a check of JSON against the schemas in `api/`.
 //!
 //! A test that writes an executable and runs it at once can fail with
 //! `ETXTBSY` (`Text file busy`). Cargo runs a crate's tests as threads of one
@@ -24,6 +25,8 @@ pub mod fake_host;
 pub mod fake_http;
 #[cfg(feature = "fakes")]
 pub mod fake_mcp;
+#[cfg(feature = "schema")]
+pub mod schema;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

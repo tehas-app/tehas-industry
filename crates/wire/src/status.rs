@@ -1,6 +1,11 @@
-//! `industry status --json`: the snapshot the loop writes each turn.
+//! `industry status --json`: the public [`View`] it prints, and the
+//! [`Snapshot`] the loop writes each turn, which stays internal. The view is
+//! version [`API`], with a schema and a sample in `api/` that a test holds
+//! it to. Its parts are the snapshot's own types today: a change to the
+//! snapshot that would change what the view prints fails that test, and is
+//! then either added to the view and its schema or kept out of it here.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::Seconds;
 use crate::hold::Hold;
@@ -36,12 +41,88 @@ pub struct Snapshot {
     /// snapshot written before this existed still reads.
     #[serde(default)]
     pub disk: Option<Disk>,
+}
+
+/// The version of [`View`] that `industry status --json` prints in `api`. A
+/// field is only added within it; a change of meaning is a new version.
+pub const API: u32 = 1;
+
+/// What `industry status --json` prints and the gate passes to the
+/// workshop: the snapshot of the loop's last turn, with the skills the host
+/// has in place, under `api` [`API`] (`api/status.schema.json`). A reader
+/// refuses another version rather than guess at it. Every field is written;
+/// the lists read as empty when left out, so a reader keeps to what it
+/// needs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct View {
+    #[serde(deserialize_with = "api")]
+    pub api: u32,
+    /// The turn's clock.
+    pub at: Seconds,
+    pub pools: Vec<Pool>,
+    /// The workshop's parts as the liveness check found them; empty without
+    /// `[workshop]`.
+    #[serde(default)]
+    pub liveness: Vec<liveness::Part>,
+    /// The check's latest changes, oldest first.
+    #[serde(default)]
+    pub alerts: Vec<liveness::Alert>,
+    /// The optional parts the settings switch on. Empty from a loop that
+    /// did not name them, which says nothing, not that everything is off.
+    #[serde(default)]
+    pub features: Vec<String>,
+    /// Each factory of `[workshop]` with the line's record its last pass
+    /// left.
+    #[serde(default)]
+    pub lines: Vec<line::Line>,
+    /// Whether the disk guard holds every factory; null from a loop without
+    /// `--state`.
+    #[serde(default)]
+    pub disk: Option<Disk>,
     /// The skills from other repositories the host has in place, as
-    /// `industry upgrade` recorded them. The loop does not write them: the
-    /// command reads the host's record when it shows the snapshot. Left out
-    /// when there are none, so a snapshot without them reads as it did.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// `industry upgrade` recorded them. The loop does not keep them: the
+    /// command reads the host's record when it prints the view.
+    #[serde(default)]
     pub skill_repos: Vec<SkillRepo>,
+}
+
+/// `api` as a reader takes it: [`API`], or an error that names the version.
+fn api<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let v = u32::deserialize(d)?;
+    if v == API {
+        Ok(v)
+    } else {
+        Err(serde::de::Error::custom(format!(
+            "status api {v}, where this reader knows {API}"
+        )))
+    }
+}
+
+impl View {
+    /// The view of `snapshot`, with the skills repositories the host's
+    /// record names.
+    pub fn new(snapshot: Snapshot, skill_repos: Vec<SkillRepo>) -> View {
+        let Snapshot {
+            at,
+            pools,
+            liveness,
+            alerts,
+            features,
+            lines,
+            disk,
+        } = snapshot;
+        View {
+            api: API,
+            at,
+            pools,
+            liveness,
+            alerts,
+            features,
+            lines,
+            disk,
+            skill_repos,
+        }
+    }
 }
 
 /// A repository whose skills are in place, with the commit installed.

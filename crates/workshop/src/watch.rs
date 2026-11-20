@@ -443,7 +443,7 @@ pub fn held_says(
 /// (`wire::refreshes::Ask::pending`). None without a snapshot: then only a
 /// pull request's `tehas:refreshing` holds an issue.
 pub fn refreshes_asked(
-    status: Option<&wire::status::Snapshot>,
+    status: Option<&wire::status::View>,
     factory: &str,
     now: i64,
 ) -> BTreeSet<u64> {
@@ -733,7 +733,7 @@ impl github::Orders for GateOrders {
 }
 
 /// Industry's status once, as the gate prints it.
-pub async fn status_once(gate: &Gate) -> Result<wire::status::Snapshot, String> {
+pub async fn status_once(gate: &Gate) -> Result<wire::status::View, String> {
     let v = ask(gate, &["status", "--json"]).await?;
     serde_json::from_value(v)
         .map_err(|_| "the gate's status is not a status the workshop reads".to_owned())

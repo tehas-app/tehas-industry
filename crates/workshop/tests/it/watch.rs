@@ -389,7 +389,7 @@ async fn no_events_tool_is_one_note_and_no_event() {
 #[tokio::test]
 async fn gate_status_is_asked_for_as_json() {
     let gate = gate_running(
-        r#"[ "$*" = "status --json" ] || exit 77; echo '{"at":1793280000,"pools":[]}'"#,
+        r#"[ "$*" = "status --json" ] || exit 77; echo '{"api":1,"at":1793280000,"pools":[]}'"#,
     );
     let v = watch::status_once(&gate).await.unwrap();
     assert_eq!(v.at, 1_793_280_000);
@@ -1381,7 +1381,8 @@ async fn a_press_reads_the_epics_fresh_after_a_recent_sync() {
 fn refreshes_asked_are_the_pending_asks_of_the_factory() {
     let now = 1_800_000_000;
     let ask = |pr: u64, at: i64, outcome: &str| json!({"pr": pr, "head_sha": "abc1234", "since": at, "at": at, "outcome": outcome});
-    let status: wire::status::Snapshot = serde_json::from_value(json!({
+    let status: wire::status::View = serde_json::from_value(json!({
+        "api": 1,
         "at": now,
         "pools": [{"name": "main", "ceiling": 4, "max_wait": 86400, "factories": [
             {"name": "web", "priority": "high", "tag": "v0.30.0", "running": 0, "held": 0,

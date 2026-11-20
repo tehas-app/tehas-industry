@@ -6,7 +6,7 @@
 use decision::{Priority, Seconds};
 use serde::Serialize;
 use settings::Settings;
-pub use wire::status::{Disk, Factory, Pool, SkillRepo, Snapshot};
+pub use wire::status::{API, Disk, Factory, Pool, SkillRepo, Snapshot, View};
 
 use crate::line;
 use crate::liveness;
@@ -92,7 +92,6 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
         features: settings.features().into_iter().map(str::to_owned).collect(),
         lines: Vec::new(),
         disk: memory.disk.clone().map(|hold| Disk { host: None, hold }),
-        skill_repos: Vec::new(),
     }
 }
 
@@ -237,10 +236,11 @@ pub fn schedule(s: &Snapshot, factory: &str, now: Seconds) -> Option<Schedule> {
     })
 }
 
-/// Give `snapshot` the skills repositories the host's record, beside the
-/// skills in `skills`, says are in place.
-pub fn set_skill_repos(snapshot: &mut Snapshot, skills: &std::path::Path) {
-    snapshot.skill_repos = crate::host::skill_repos::installed(skills)
+/// What `industry status` shows of `snapshot`: its view, with the skills
+/// repositories the host's record, beside the skills in `skills`, says are
+/// in place. On a machine that is no host there is no record, and none.
+pub fn view(snapshot: Snapshot, skills: &std::path::Path) -> View {
+    let repos = crate::host::skill_repos::installed(skills)
         .into_iter()
         .map(|r| SkillRepo {
             repo: r.repo,
@@ -249,6 +249,7 @@ pub fn set_skill_repos(snapshot: &mut Snapshot, skills: &std::path::Path) {
             skills: r.skills,
         })
         .collect();
+    View::new(snapshot, repos)
 }
 
 /// A factory's versions in one line: what it runs, then the newest and
@@ -277,10 +278,10 @@ pub fn versions_line(v: &factory_api::Versions) -> String {
     )
 }
 
-/// The snapshot for a person, read at `now`. With `usage`, the token totals
-/// are added below the pools in a block of their own, laid out by
-/// `usage::render`; the snapshot's own view does not depend on them.
-pub fn render(s: &Snapshot, now: Seconds, usage: Option<&usage::Totals>) -> String {
+/// The view for a person, read at `now`: the same view `--json` prints.
+/// With `usage`, the token totals are added below the pools in a block of
+/// their own, laid out by `usage::render`; the view does not depend on them.
+pub fn render(s: &View, now: Seconds, usage: Option<&usage::Totals>) -> String {
     let mut out = Vec::new();
     let age = now - s.at;
     out.push(format!("last turn {age} s ago"));

@@ -1,0 +1,263 @@
+{
+  "api": 1,
+  "at": 1793280000,
+  "pools": [
+    {
+      "name": "main",
+      "ceiling": 4,
+      "max_wait": 86400,
+      "factories": [
+        {
+          "name": "acme-web",
+          "priority": "high",
+          "tag": "v1.0.0",
+          "installed": "v1.0.0",
+          "running": 1,
+          "cycles": 2,
+          "plan": true,
+          "why": "given",
+          "held": 0,
+          "passed_over": false,
+          "waiting": 3,
+          "all_hands": false,
+          "stuck": false,
+          "stuck_for": 0,
+          "blockers": [],
+          "problem": null,
+          "limit_at": 1793279990,
+          "hold": null,
+          "analytics": null,
+          "versions": {
+            "platform": {
+              "release": "v1.0.0",
+              "latest": "v1.0.1",
+              "behind": true
+            },
+            "rukas": {
+              "version": "0.80.0",
+              "latest": "0.80.0",
+              "behind": false
+            }
+          },
+          "alerts": [
+            {
+              "kind": "held-by-one",
+              "since": 1793279400,
+              "text": "#9's cycle alone fills the slice",
+              "link": "https://github.com/acme/web/issues/9"
+            }
+          ],
+          "refreshes": {
+            "asks": [
+              {
+                "pr": 41,
+                "head_sha": "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b",
+                "since": 1793279000,
+                "at": 1793279700,
+                "outcome": "declined",
+                "why": "a person pushed to the branch"
+              }
+            ],
+            "hold": {
+              "text": "a release is being cut",
+              "since": 1793278000,
+              "lasts": false
+            },
+            "held": [
+              {
+                "pr": 42,
+                "why": "#42 may meet #9, which runs"
+              }
+            ]
+          }
+        },
+        {
+          "name": "acme-api",
+          "priority": "low",
+          "tag": "v1.0.0",
+          "installed": null,
+          "running": 0,
+          "cycles": 0,
+          "plan": false,
+          "why": "held for priority",
+          "held": 600,
+          "passed_over": true,
+          "waiting": 2,
+          "all_hands": false,
+          "stuck": true,
+          "stuck_for": 1830,
+          "blockers": [
+            "#7 waits on #6"
+          ],
+          "problem": "status: the factory did not answer",
+          "limit_at": 1793279990,
+          "hold": {
+            "since": "2026-11-19T08:00:00Z",
+            "by": "operator",
+            "reason": "disk work",
+            "stopped": false
+          },
+          "analytics": "the analytics copy is 8 days old",
+          "versions": null,
+          "alerts": [],
+          "refreshes": {
+            "asks": [],
+            "hold": null
+          }
+        }
+      ]
+    }
+  ],
+  "liveness": [
+    {
+      "name": "workshop",
+      "factory": null,
+      "failing_since": null,
+      "why": null
+    },
+    {
+      "name": "acme-web millwright",
+      "factory": "acme-web",
+      "failing_since": 1793279400,
+      "why": "no pass finished for 40 min, more than 30 min"
+    }
+  ],
+  "alerts": [
+    {
+      "at": 1793279400,
+      "part": "acme-web millwright",
+      "factory": "acme-web",
+      "failing": true,
+      "text": "acme-web millwright: failing: no pass finished for 40 min"
+    }
+  ],
+  "features": [
+    "gateway",
+    "millwright",
+    "workshop"
+  ],
+  "lines": [
+    {
+      "factory": "acme-web",
+      "record": {
+        "factory": "acme-web",
+        "at": 1793279900,
+        "fresh_for": 1800,
+        "queue": {
+          "read_at": 1793279880,
+          "slots": {
+            "lanes": 2,
+            "allowed": 2,
+            "busy": 1
+          },
+          "counts": {
+            "can_start": 1,
+            "needs_approval": 1,
+            "waits": 0,
+            "stuck": 0,
+            "running": 1,
+            "held": 0,
+            "in_review": 0
+          },
+          "oldest_approval": 7200
+        },
+        "shift": {
+          "started": 1793268000,
+          "minutes": 200,
+          "start_context": 12000,
+          "peak": 64000,
+          "last_end": "hours"
+        },
+        "feed": {
+          "on": true,
+          "from": "settings"
+        },
+        "holds": {
+          "day": "2026-11-19",
+          "count": 2
+        }
+      },
+      "problem": null
+    },
+    {
+      "factory": "acme-api",
+      "record": null,
+      "problem": "no line record read yet"
+    }
+  ],
+  "disk": {
+    "host": "host-a",
+    "holding": false,
+    "why": "48% of /srv in use, under the 75% line",
+    "at": 1793279950,
+    "stale": false,
+    "fs": {
+      "source": "/srv/tehas",
+      "mount": "/srv",
+      "total": 1000000000000,
+      "free": 520000000000
+    },
+    "frozen": [
+      {
+        "factory": "acme-api",
+        "issue": 12,
+        "container": "tehas-cycle-12",
+        "at": 1793270000
+      }
+    ],
+    "freezes": [
+      "thawed acme-api #11: its cycle ended"
+    ]
+  },
+  "skill_repos": [
+    {
+      "repo": "acme/skills",
+      "commit": "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b",
+      "ref": "v1.0.0",
+      "skills": [
+        "deploy",
+        "review"
+      ]
+    }
+  ],
+  "usage": {
+    "day": "2026-11-19",
+    "hour": "2026-11-19T08",
+    "day_totals": [
+      {
+        "at": "2026-11-19",
+        "factory": "acme-web",
+        "person": "-",
+        "issue": 9,
+        "pool": "main",
+        "model": "gpt-5",
+        "requests": 12,
+        "unknown": 0,
+        "input": 48000,
+        "output": 3200,
+        "cached": 20000,
+        "timed": 10,
+        "rate_sum": 512000
+      }
+    ],
+    "hour_totals": [
+      {
+        "at": "2026-11-19T08",
+        "factory": "acme-web",
+        "person": "-",
+        "issue": 9,
+        "pool": "main",
+        "model": "gpt-5",
+        "requests": 12,
+        "unknown": 0,
+        "input": 48000,
+        "output": 3200,
+        "cached": 20000,
+        "timed": 10,
+        "rate_sum": 512000
+      }
+    ],
+    "unreadable": 0,
+    "first_error": null
+  }
+}
