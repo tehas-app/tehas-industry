@@ -1107,6 +1107,17 @@ async fn factory(
         ));
         return ExitCode::from(78);
     }
+    // A tokens line the grammar does not take, or a token industry refuses,
+    // is a setting: 78, before anything touches a machine.
+    if matches!(op, Op::Create | Op::Upgrade)
+        && let Some(secrets) = secrets
+    {
+        let refused = industry::create::refused_tokens(secrets, repo, name);
+        if !refused.is_empty() {
+            refused.iter().for_each(|e| log(&format!("{name}: {e}")));
+            return ExitCode::from(78);
+        }
+    }
     if let Some((from, _)) = adopt
         && !industry::adopt::valid_source(from)
     {

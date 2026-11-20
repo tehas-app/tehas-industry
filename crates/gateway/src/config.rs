@@ -166,12 +166,12 @@ fn is_token(s: &str) -> bool {
 
 /// The variables of `<dir>/industry.env`, the gateway's own secrets when it
 /// is given `--secrets`. A file that is not there is refused: no secrets is
-/// not the same as secrets that are all unset.
+/// not the same as secrets that are all unset. So is one with a line the
+/// secrets file's grammar does not take (`settings::envfile`).
 pub fn secrets_file(dir: &Path) -> Result<BTreeMap<String, String>, String> {
     let path = dir.join("industry.env");
-    std::fs::read_to_string(&path)
-        .map(|text| settings::envfile::parse(&text))
-        .map_err(|e| format!("{}: {e}", path.display()))
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    settings::envfile::checked(&path.display().to_string(), &text).map(settings::envfile::parse)
 }
 
 impl Config {

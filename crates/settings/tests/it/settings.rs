@@ -3926,6 +3926,124 @@ fn a_developer_whose_key_would_be_a_factorys_is_refused() {
     refused(&repo, "its key would be factory dev-alice's");
 }
 
+/// Millwright's key is INDUSTRY_GATEWAY_KEY_MILLWRIGHT with or without a
+/// [millwright] section: a factory of that name would hold it the day the
+/// section is added (#1169).
+#[test]
+fn no_factory_may_be_called_millwright_even_without_millwright() {
+    let repo = Repo::new();
+    repo.factory("acme-web").factory("millwright");
+    refused(&repo, "millwright is millwright's name at the gateway");
+}
+
+/// A factory `mcp-caller` would be handed INDUSTRY_GATEWAY_KEY_MCP_CALLER,
+/// the key that opens industry's MCP server (#1169, #1171).
+#[test]
+fn no_factory_may_take_a_name_whose_key_is_industrys_own() {
+    let repo = Repo::new();
+    repo.factory("acme-web").factory("mcp-caller");
+    refused(
+        &repo,
+        "factories/mcp-caller: its gateway key would be INDUSTRY_GATEWAY_KEY_MCP_CALLER",
+    );
+}
+
+#[test]
+fn the_reserved_factory_names_are_refused_whatever_the_settings_hold() {
+    for name in [
+        "chat",
+        "industry",
+        "concierge",
+        "gateway",
+        "wizard",
+        "obeya",
+        "millwright",
+        "engineer",
+        "mcp-caller",
+    ] {
+        assert!(
+            settings::reserved_factory_name(name).is_some(),
+            "{name} is reserved"
+        );
+    }
+    for name in ["acme-web", "dev-alice", "mcp", "caller", "millwright-2"] {
+        assert_eq!(settings::reserved_factory_name(name), None, "{name}");
+    }
+}
+
+/// Two owners of one variable are refused, whatever the names: the folding
+/// of case and `-` into `_` is where two names become one secret (#1171).
+#[test]
+fn two_names_that_make_one_secret_are_refused() {
+    let owners = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(v, w)| ((*v).to_owned(), (*w).to_owned()))
+            .collect()
+    };
+    let clash = settings::secret_clashes(&owners(&[
+        (&settings::gateway_key_env("dev-alice"), "factory dev-alice"),
+        (&settings::developer_key_env("alice"), "developer alice"),
+    ]));
+    assert_eq!(clash.len(), 1, "{clash:?}");
+    assert!(
+        clash[0].contains("INDUSTRY_GATEWAY_KEY_DEV_ALICE")
+            && clash[0].contains("factory dev-alice")
+            && clash[0].contains("developer alice"),
+        "{clash:?}"
+    );
+    let folded = settings::secret_clashes(&owners(&[
+        (
+            &settings::concierge_mcp_key_env("mcp-key-tehas"),
+            "factory mcp-key-tehas",
+        ),
+        (
+            &settings::concierge_mcp_key_env("mcp_key_tehas"),
+            "factory mcp_key_tehas",
+        ),
+    ]));
+    assert_eq!(folded.len(), 1, "{folded:?}");
+    let caller = settings::secret_clashes(&owners(&[
+        (
+            &settings::mcp_caller_key_env(),
+            "the industry MCP server's caller",
+        ),
+        (
+            &settings::gateway_key_env("mcp-caller"),
+            "factory mcp-caller",
+        ),
+    ]));
+    assert_eq!(caller.len(), 1, "{caller:?}");
+    assert!(
+        settings::secret_clashes(&owners(&[
+            ("INDUSTRY_MCP_KEY_ACME_WEB", "factory acme-web"),
+            ("INDUSTRY_GATEWAY_KEY_ACME_WEB", "factory acme-web"),
+            ("INDUSTRY_GATEWAY_KEY_ACME_WEB", "factory acme-web"),
+            ("INDUSTRY_GATEWAY_KEY_DEV_BOB", "developer bob"),
+        ]))
+        .is_empty(),
+        "one owner may hold a variable more than once"
+    );
+}
+
+/// The settings with a developer beside a factory whose key it would share
+/// are refused once for the developer, not again by the clash check.
+#[test]
+fn a_clash_the_developer_check_refuses_is_said_once() {
+    let repo = Repo::new();
+    repo.factory("acme-web").factory("dev-alice");
+    with_developer(
+        &repo,
+        "name = \"alice\"\nproject = \"acme-web\"\npool = \"main\"\n",
+    );
+    let problems = repo.load().unwrap_err();
+    let said: Vec<_> = problems
+        .iter()
+        .filter(|p| p.contains("DEV_ALICE") || p.contains("dev-alice's"))
+        .collect();
+    assert_eq!(said.len(), 1, "{problems:#?}");
+}
+
 #[test]
 fn no_factory_may_be_called_obeya() {
     let repo = Repo::new();
@@ -6046,17 +6164,21 @@ fn engineer_needs_the_workshop_and_the_gateway() {
 }
 
 #[test]
-fn no_factory_may_be_called_engineer_beside_it() {
+fn no_factory_may_be_called_engineer() {
     let repo = engineer_repo("");
     repo.factory("engineer");
     refused(
         &repo,
         "engineer is the industrial engineer's name at the gateway",
     );
-    // Without [engineer] the name is free.
+    // Without [engineer] too: turning it on later must not meet a factory
+    // that already holds the name.
     let repo = Repo::new();
     repo.factory("engineer");
-    assert!(repo.load().is_ok());
+    refused(
+        &repo,
+        "engineer is the industrial engineer's name at the gateway",
+    );
 }
 
 // --- One GitHub App: `[github]` ----------------------------------------------

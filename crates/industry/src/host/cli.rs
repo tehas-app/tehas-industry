@@ -31,7 +31,7 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
        industry developer key NAME
        industry github setup [--existing --app-id N --app-key-file P] [--owner O] [--name N] [--factory F]
        industry github check [--factory F]
-       industry settings check --repo DIR
+       industry settings check --repo DIR [--secrets DIR]
        industry version
        industry fleet unlock [--force] INDUSTRY | status INDUSTRY
 
@@ -77,7 +77,12 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   release industry supports is refused, and so is an
                   instance.env that leaves out a setting the rules of the
                   pulled tehas release require. Each value is checked by
-                  the factory's own release at factory create
+                  the factory's own release at factory create. The
+                  secrets are checked too: each line of industry.env and of
+                  each factory's <project>.env must be one the secrets
+                  file's grammar takes, in --secrets DIR, or as root on a
+                  host init set up, in the host's encrypted secrets. Every
+                  problem is listed, and any exits 78
   version         the release this program is, as vX.Y.Z
   fleet           industry-fleet's host side, run as industry: unlock voids
                   the rollout's ticket so a running rollout stops before its
@@ -689,15 +694,25 @@ fn developer(args: &[String]) -> Option<ExitCode> {
 }
 
 fn check_settings(args: &[String]) -> Option<ExitCode> {
-    let [flag, dir] = args else { return None };
-    if flag != "--repo" {
-        return None;
+    let (mut dir, mut secrets) = (None, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--repo" if dir.is_none() => dir = Some(PathBuf::from(it.next()?)),
+            "--secrets" if secrets.is_none() => secrets = Some(PathBuf::from(it.next()?)),
+            _ => return None,
+        }
     }
-    match settings::load(Path::new(dir)) {
+    let dir = dir?;
+    match settings::load(&dir) {
         Ok(s) => {
             s.notes.iter().for_each(|n| say(n));
             let mut refused = crate::lifecycle::unsupported(&s);
             refused.extend(crate::lifecycle::unset_required(&s));
+            refused.extend(match &secrets {
+                Some(secrets) => secrets_refused_in(&s, &dir, secrets),
+                None => host_secrets_refused(&s),
+            });
             if !refused.is_empty() {
                 refused.iter().for_each(|p| say(p));
                 return code(78);
@@ -710,6 +725,52 @@ fn check_settings(args: &[String]) -> Option<ExitCode> {
             code(78)
         }
     }
+}
+
+/// The layers the settings check reads: the shared one, millwright's and
+/// the concierge's, and each factory's own.
+fn checked_layers(s: &settings::Settings) -> Vec<String> {
+    std::iter::once(creds::layer(None))
+        .chain(creds::OWN_LAYERS.iter().map(|o| creds::layer(Some(*o))))
+        .chain(s.factories.keys().map(|f| creds::layer(Some(f))))
+        .collect()
+}
+
+/// What the settings check refuses of the tokens in a directory of them:
+/// every problem of each of [`checked_layers`]. A directory that is not
+/// there is one: the check cannot vouch for files it did not find.
+fn secrets_refused_in(s: &settings::Settings, repo: &Path, secrets: &Path) -> Vec<String> {
+    if !secrets.is_dir() {
+        return vec![format!("{}: not a directory of secrets", secrets.display())];
+    }
+    checked_layers(s)
+        .iter()
+        .flat_map(|file| crate::create::refused_in(secrets, repo, file))
+        .collect()
+}
+
+/// The same of the host's encrypted secrets, when this runs as root on a
+/// host init set up; nothing anywhere else, where there are none to read.
+/// A layer that cannot be read is said: the check cannot vouch for it.
+fn host_secrets_refused(s: &settings::Settings) -> Vec<String> {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let l = Layout::system();
+    if !is_root(&status) || !matches!(answers::load(&l), Ok(Some(_))) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for layer in checked_layers(s) {
+        match creds::read(&System, &l, &layer) {
+            Ok(text) => out.extend(
+                settings::envfile::problems(&text)
+                    .into_iter()
+                    .chain(settings::refused_names(&text))
+                    .map(|e| format!("{layer}: {e}")),
+            ),
+            Err(e) => out.push(e),
+        }
+    }
+    out
 }
 
 /// A factory command on a host init set up: run as root, without `--repo`.

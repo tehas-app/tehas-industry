@@ -142,3 +142,80 @@ fn settings_check_leaves_each_value_to_the_factorys_own_release() {
     let (code, said) = check(&repo);
     assert_eq!(code, Some(0), "factory create's console refuses it: {said}");
 }
+
+/// `settings check --secrets DIR` reads each tokens file through the secrets
+/// file's grammar and lists every refused line of every file, not the first,
+/// before any command meets them (78).
+#[test]
+fn settings_check_lists_every_refused_secrets_line() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = TestDir::new("industry-secrets-check");
+    let repo = d.path().join("settings");
+    copy_tree(&example_dir(), &repo);
+    let secrets = d.path().join("secrets");
+    std::fs::create_dir_all(&secrets).unwrap();
+    let write = |file: &str, text: &str| {
+        let p = secrets.join(file);
+        std::fs::write(&p, text).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    write("industry.env", "GH2=x\nexport\tA=1\n");
+    let run = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_industry"))
+            .args(["settings", "check", "--repo"])
+            .arg(&repo)
+            .arg("--secrets")
+            .arg(&secrets)
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (out.status.code(), said)
+    };
+    let (code, said) = run();
+    assert_eq!(code, Some(0), "{said}");
+
+    write("industry.env", "GH2=x\nA =s3cr3t\nB=two s3cr3t\n");
+    write("acme-web.env", "C=\"$s3cr3t\"\n");
+    let (code, said) = run();
+    assert_eq!(code, Some(78), "{said}");
+    for want in [
+        "industry.env: line 2: ",
+        "industry.env: line 3: B: ",
+        "acme-web.env: line 1: C: ",
+    ] {
+        assert!(said.contains(want), "{want:?} in {said}");
+    }
+    assert!(!said.contains("s3cr3t"), "no value is said: {said}");
+
+    // Millwright's layer is read over the shared one, so it is checked too;
+    // a file the commands would refuse is said, never passed over.
+    write("industry.env", "GH2=x\n");
+    write("acme-web.env", "C=1\n");
+    write("millwright.env", "D=a s3cr3t\n");
+    std::fs::set_permissions(
+        secrets.join("acme-web.env"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    let (code, said) = run();
+    assert_eq!(code, Some(78), "{said}");
+    for want in [
+        "millwright.env: line 1: D: ",
+        "acme-web.env: readable by others",
+    ] {
+        assert!(said.contains(want), "{want:?} in {said}");
+    }
+    assert!(!said.contains("s3cr3t"), "no value is said: {said}");
+
+    std::fs::remove_dir_all(&secrets).unwrap();
+    let (code, said) = run();
+    assert_eq!(
+        code,
+        Some(78),
+        "a missing directory is not vouched for: {said}"
+    );
+}
