@@ -32,7 +32,8 @@ pub struct Toolchain {
 /// Which pi-rukas commit to take, as the factory's `PI_RUKAS_FOLLOW` says.
 /// A tehas checkout follows a line; a tehas release from v1.1.0 ends its
 /// versions.env with the commit that line resolved to when it was packed,
-/// and the last line wins. Factories on tehas 1.0.x still send the line.
+/// and the last line wins. industry reads only the vendored file, so a line
+/// comes back only when a vendored release, or a checkout, carries one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Follow {
     /// `release` or `release:<line>`: the newest vX.Y.Z tag, of that line
@@ -40,11 +41,6 @@ pub enum Follow {
     Release(Option<String>),
     /// `commit:<40 lower-case hex>`: that commit, with no tag lookup.
     Commit(String),
-}
-
-/// The toolchain of the vendored versions.env.
-pub fn vendored() -> Result<Toolchain, String> {
-    parse(VENDORED).map_err(|e| format!("vendor/tehas/host/versions.env: {e}"))
 }
 
 /// The toolchain named in the text of a versions.env. A missing or
