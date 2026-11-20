@@ -118,3 +118,45 @@ pub fn verify_obeya(
 ) -> Result<(), String> {
     verify_signed(key, data, signature, OBEYA_PROGRAM, tag, file)
 }
+
+/// Where a program of a release goes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Goes {
+    /// On a host: installed, and put in place by an upgrade.
+    Host,
+    /// The workshop's program under its name before the rename.
+    Old,
+    /// On the laptop, never a host.
+    Laptop,
+}
+
+/// The programs a release carries, in the order the pack has them, from
+/// the list the packer reads too (`crates/industry/src/release-programs`).
+/// A line that names no place is refused, so the list cannot drift into a
+/// shape nothing reads.
+pub fn programs() -> Result<Vec<(&'static str, Goes)>, String> {
+    include_str!("../release-programs")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(
+            |l| match l.split_whitespace().collect::<Vec<_>>().as_slice() {
+                [name, "host"] => Ok((*name, Goes::Host)),
+                [name, "old"] => Ok((*name, Goes::Old)),
+                [name, "laptop"] => Ok((*name, Goes::Laptop)),
+                _ => Err(format!(
+                    "release-programs: {l:?} is not a program and host, old or laptop"
+                )),
+            },
+        )
+        .collect()
+}
+
+/// The programs of a release a host runs.
+pub fn host_programs() -> Result<Vec<&'static str>, String> {
+    Ok(programs()?
+        .into_iter()
+        .filter(|(_, g)| *g == Goes::Host)
+        .map(|(p, _)| p)
+        .collect())
+}

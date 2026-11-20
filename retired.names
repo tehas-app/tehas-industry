@@ -126,3 +126,8 @@ out.renames	#1453
 # The connector over a caller's own HttpConnector, which could send a key
 # over plain http to any host; web_kit::https_tuned and Https::new replace it.
 \bhttps_over\b	#1179
+
+# The upgrade's and bootstrap's hand lists of a release's programs, which
+# crates/industry/src/release-programs replaced.
+\bADDED_PROGRAMS\b	#1239
+\bLAPTOP_PROGRAM\b	#1239

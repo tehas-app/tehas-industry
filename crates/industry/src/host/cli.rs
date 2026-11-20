@@ -851,7 +851,7 @@ fn bootstrap_run(target: &str, tag: &str, preseed: Option<&Path>) -> Result<Exit
         say(&format!("{tarball}: the signature holds"));
         run_steps(
             &r,
-            &bootstrap::install_steps(target, tag, arch, &dir, preseed),
+            &bootstrap::install_steps(target, tag, arch, &dir, preseed)?,
             &mut say,
         )
     })();
