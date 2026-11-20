@@ -579,7 +579,7 @@ fn respond(
         // each asks for a field no other query of workshop's names.
         let query = body["query"].as_str().unwrap_or("");
         if query.trim_start().starts_with("mutation") {
-            let field = ["updateIssueIssueType", "addBlockedBy"]
+            let field = ["updateIssueIssueType", "addBlockedBy", "removeBlockedBy"]
                 .into_iter()
                 .find(|f| query.contains(f))
                 .unwrap_or("unknown");

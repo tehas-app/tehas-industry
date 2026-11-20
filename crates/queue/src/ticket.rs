@@ -138,8 +138,8 @@ pub enum Ticket {
     Planning,
     Refreshing,
     Held(Hold),
-    /// Waits for these open tickets: the blocked marker tehas counts, or an
-    /// earlier part of its epic.
+    /// Waits for these open tickets: the blocked marker tehas counts names
+    /// them, or a "blocked by" link does. An epic's order is no wait.
     Waits(Vec<u64>),
     /// The factory holds it on a blocker nobody here can name: a link to
     /// another repository, or a marker or a link list that does not read.

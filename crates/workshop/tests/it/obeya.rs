@@ -529,7 +529,8 @@ fn a_tickets_row_says_its_state_its_epic_and_what_is_urgent() {
         row["state"]["kind"], "needs_person",
         "the ticket waits for a person"
     );
-    assert_eq!(row["waits"], json!([406]));
+    // An epic's order only ranks: the part before it is no wait.
+    assert_eq!(row["waits"], json!([]));
     assert_eq!(row["epic"], json!({"epic": 405, "part": 2}));
     assert_eq!(row["pinned"], true, "its epic is pinned");
     assert_eq!(row["asked"], true);

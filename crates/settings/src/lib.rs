@@ -183,11 +183,15 @@
 //! and `TEHAS_MILLWRIGHT_LOGIN`, and the secrets of the per-role apps.
 //!
 //! A factory's `factory.toml` may hold `[workshop]` with `tickets`, `wizard`,
-//! `obeya` and `milestones` only, to set them for that factory (specs
-//! `2026-11-05-ticket-state.md`, `2026-11-06-ticket-wizard.md` and
-//! `2026-11-12-release-target.md`, "Who keeps the milestones": `"industry"`,
-//! `"hand"` or `"none"`, by default industry's when the tickets are managed
-//! and none when they are kept by labels; see [`Milestones`]), and
+//! `obeya`, `milestones` and `retract_links` only, to set them for that
+//! factory (specs `2026-11-05-ticket-state.md`, `2026-11-06-ticket-wizard.md`
+//! and `2026-11-12-release-target.md`). `milestones` says who keeps the
+//! milestones ("Who keeps the milestones": `"industry"`, `"hand"` or
+//! `"none"`, by default industry's when the tickets are managed and none when
+//! they are kept by labels; see [`Milestones`]). `retract_links`, true by
+//! default, says whether the workshop retracts a "blocked by" link the App
+//! wrote that no blocked marker names any more (spec
+//! `2026-11-05-ticket-state.md`, "Relationships"). It may also hold
 //! `[release]`, the files that carry its version and the line in each that
 //! holds it (see [`Release`]). Without `[release]` the workshop shows no release
 //! buttons.
@@ -662,6 +666,18 @@ impl Settings {
     /// `[workshop] wizard`, else industry's, else not.
     pub fn wizard(&self, factory: &str) -> bool {
         wizard_on(self.factories.get(factory), self.workshop.as_ref())
+    }
+
+    /// Whether the workshop retracts a "blocked by" link the App wrote on
+    /// `factory`'s tickets that no blocked marker names any more: its own
+    /// `[workshop] retract_links`, else yes. Only the App's own links are
+    /// ever retracted, so it is on unless a factory holds it off, such as
+    /// until a person has looked at what `industry queue check` says of it.
+    pub fn retract_links(&self, factory: &str) -> bool {
+        self.factories
+            .get(factory)
+            .and_then(|f| f.retract_links)
+            .unwrap_or(true)
     }
 
     /// Whether `factory` has Obeya: its own `[workshop] obeya`, else
@@ -2309,6 +2325,8 @@ pub struct Factory {
     /// Its own `[patrol] product`: whether the night guard may scan its
     /// repository. False unless it says so.
     pub patrol_product: bool,
+    /// Its `[workshop] retract_links`: see [`Settings::retract_links`].
+    pub retract_links: Option<bool>,
     /// Its own `[models]`, which wins over industry's key by key.
     pub models: RoleModels,
     /// Its own `[github]`: the GitHub App it acts as in place of
@@ -2851,6 +2869,7 @@ struct FactoryWorkshopFile {
     wizard: Option<bool>,
     obeya: Option<bool>,
     milestones: Option<String>,
+    retract_links: Option<bool>,
 }
 
 /// A `[budget]` table, in a pool or in a factory. Both keys are optional so
@@ -4796,6 +4815,7 @@ fn factory(
         domain,
         remanufacture,
         patrol_product: file.patrol.and_then(|p| p.product).unwrap_or(false),
+        retract_links: own.as_ref().and_then(|f| f.retract_links),
         models: fmodels,
         app,
     })

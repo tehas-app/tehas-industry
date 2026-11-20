@@ -362,6 +362,8 @@ struct ReadyFactory {
     c: FactoryConfig,
     spec: Spec,
     schedule: settings::Schedule,
+    /// `[workshop] retract_links` of its `factory.toml`.
+    retract_links: bool,
     mcp_key: String,
     /// The name the gate's `factory history <p>` is asked for, checked in
     /// `ready` where it is read.
@@ -684,6 +686,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             c,
             spec,
             schedule,
+            retract_links: settings.retract_links(name),
             mcp_key,
             project,
             tickets: settings.tickets(name),
@@ -844,6 +847,7 @@ async fn serve(s: Serve) -> ExitCode {
             mut c,
             mut spec,
             schedule,
+            retract_links,
             mcp_key,
             project,
             tickets,
@@ -904,6 +908,7 @@ async fn serve(s: Serve) -> ExitCode {
                 login: login.clone(),
                 mcp,
                 ordering,
+                retract_links,
                 index,
                 of,
             }),

@@ -260,14 +260,17 @@ wide screen: side by side on a wide one, a Chat and Logbook switch on a phone.
   usual for this factory, the tokens it has used, when it last did something,
   and whether anything looks stuck. It says plainly when it cannot tell. It
   never stops, retries or changes the run from the chat (AGENTS.md rule 3).
-- **A part of an epic waits for the parts before it.** An epic's parts go
-  to the factory in the epic's order. While an earlier part, or another
-  ticket it is marked blocked on, is still open (`State::Waits`, as the queue
-  reads it), nothing on the page sends this ticket to the factory: "Start",
-  "Retry", "Plan" and "Refine" are greyed out. A line at the top of the chat
-  says so, as the working lock does: "Part 3 of epic #405. It waits on #423
-  and #424, and can be assigned to be worked on once they close." The tickets
-  named are links. The logbook stays open: talking, holding, moving it in the
+- **A part of an epic waits only on what it needs** (amended 2026-11-19,
+  #1407). An epic's order ranks its parts and never holds one: parts start
+  in parallel unless their paths overlap. A part that needs an earlier
+  part's merged code says so with a blocked marker and a reason, like any
+  other ticket. While a ticket its marker names, or one it is linked as
+  blocked by, is still open (`State::Waits`, as the queue reads it), nothing
+  on the page sends this ticket to the factory: "Start", "Retry", "Plan" and
+  "Refine" are greyed out. A line at the top of the chat says so, as the
+  working lock does: "Part 3 of epic #405. It waits on #423 and #424, and
+  can be assigned to be worked on once they close." The tickets named are
+  links. The logbook stays open: talking, holding, moving it in the
   order and adding to the logbook all work. When the last one closes, the
   line goes and the buttons open. The server checks this again when a press
   arrives.
@@ -386,7 +389,7 @@ last stage, has one too.
 check):
 
 - Held: In line is current, and the box says "Held by janit" and the reason.
-- Waiting on other tickets or earlier parts of an epic (`State::Waits`): In
+- Waiting on other tickets (`State::Waits`): In
   line is current, and the box names what it waits on, as links, as the
   chat's waits line does.
 - A question during a production cycle: Production is current, drawn paused
@@ -457,9 +460,13 @@ GitHub too:
   signal the factory could order by, so industry writes none and reads
   none. A Priority a person sets on GitHub is theirs and is left alone.
 - **Relationships: sub-issues and "blocked by".** An epic's parts are its
-  sub-issues, as the queue already reads them (`github::parts`). The epic's
-  order and the blocked marker become "blocked by" links, so a ticket shows
-  on GitHub what it waits on. The marker stays too, since tehas counts it.
+  sub-issues, as the queue already reads them (`github::parts`). Only a real
+  dependency becomes a "blocked by" link (amended 2026-11-19, #1407): the
+  blocked marker tehas counts does, so a ticket shows on GitHub what it
+  waits on. The marker stays too, since tehas counts it. The epic's order
+  does not: it lives in the ranking, which only orders. A "blocked by" link
+  the App wrote means "this issue needs that issue's merged code", and
+  nothing else.
 - **Development: the cycle's pull request** is linked to its issue, as the
   closing reference already does. Industry only checks that it is there.
 - **Milestone: see Milestones below.** Projects stay the owner's.
@@ -478,7 +485,26 @@ later):
   that marker is missing or does not read;
 - a "blocked by" link points at an open issue, in any repository, whatever
   its labels. A link a person set by hand holds the same as one the App
-  wrote, and so does a link the App wrote that the marker no longer names.
+  wrote.
+
+Who wrote a link decides what industry may do with it (amended 2026-11-19,
+#1407):
+
+- A link the App wrote that no blocked marker on the issue names any more
+  is retracted on the next fields pass: the marker was its only reason. A
+  marker in any comment, by any account, or in the body keeps it, and so
+  does a marker that does not read, since nobody can tell what it names.
+  An issue with more comments than the read sees keeps all its links: an
+  older comment may name the blocker.
+- A person's link stands. So does a link whose author the read cannot see
+  (the newest event that added it is past the events read), since it may be
+  a person's (AGENTS.md rule 2). The App is a bot with the App's login: a
+  person whose login is the App's name is still a person. Industry never
+  removes a link it did not write.
+- Industry writes no link that would close a cycle of links. It says the
+  cycle once, naming each issue on it, and a person cuts one of its links.
+- A factory's `factory.toml` can hold the retraction off with `[workshop]
+  retract_links = false`; it is on by default. Adds go on either way.
 
 Industry reads both forms in one module, `queue::blocked`, only so it never
 ranks, orders or offers Start for an issue the factory would hold. A link to

@@ -239,8 +239,9 @@ container, and a host figure would be about something else.
    *(builder's call)*.
 
 **How the factory follows it** (#1001). The rule gives the whole ranking:
-every issue it would start, in order, without what the overlap hold, the
-epic chain order and blockers hold back. On every sync, and after every
+every issue it would start, in order, without what the overlap hold and
+blockers hold back. An epic's chain order ranks its parts and holds none
+back (amended 2026-11-19, #1407). On every sync, and after every
 change of order or state, the workshop sends it to the factory with `tehas
 order set --issues <list> --only --reason "industry queue"`, through the
 gate's `factory order <p>`. The dispatcher then starts the ranked ready
@@ -298,7 +299,11 @@ tehas v0.29.0 dropped its own ordering by the `tehas:urgent` and
 
 **Epics** (#825). Epics are industry's. An epic is an open issue with
 sub-issues or the label `epic`. It is never in the start order: only its parts
-start, in its chain order, each when its own state says it can. Industry
+start, ranked in its chain order, each when its own state says it can. The
+chain order is never a wait: a part that needs an earlier part's merged
+code carries a blocked marker that names it, with the reason, and only then
+waits (amended 2026-11-19, #1407; `2026-11-05-ticket-state.md`,
+"Relationships"). Industry
 also writes the label. On each sync it puts `epic` on an open issue whose
 title starts with an epic marker (`Epic:`, `[Epic]`, `(epic)`, any case;
 `queue::epic`), and reads that issue as an epic in the same sync, so none

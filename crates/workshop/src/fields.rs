@@ -4,6 +4,12 @@
 //! carry is `queue::fields`, which is pure; this module reads GitHub into its
 //! inputs and writes its changes.
 //!
+//! Only a real dependency becomes a link (spec, "Relationships"): what a
+//! blocked marker names. An epic's order only ranks. A link the App wrote
+//! that no marker names any more is retracted, when `[workshop]
+//! retract_links` is on; a person's link, or one whose author the read did
+//! not see, stands.
+//!
 //! No Priority field: the start order (`tehas order set`) is the one signal
 //! of order the factory gets (#822, #1001). A Priority a person sets is theirs and is not read here.
 //!
@@ -11,7 +17,7 @@
 //! chose to assign nobody (#430). Labels stay tehas's; nothing here writes
 //! one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use queue::fields::{self, Changes, Fields, Options, Place, Refused};
@@ -29,7 +35,8 @@ const OPTIONS_QUERY: &str = "query($owner: String!, $name: String!) {
 /// The open issues with their fields, and the last 20 type events with who
 /// made them, which says whether a person set or cleared the type, and the
 /// "blocked by" links in the shape the queue's read asks for them, so
-/// `queue::blocked` reads both. 50 issues a page, as the queue's read.
+/// `queue::blocked` reads both, with the last 25 events that added a link
+/// and who added each. 50 issues a page, as the queue's read.
 const FIELDS_QUERY: &str = "query($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
     issues(first: 50, after: $after, states: OPEN, orderBy: {field: CREATED_AT, direction: ASC}) {
@@ -42,6 +49,10 @@ const FIELDS_QUERY: &str = "query($owner: String!, $name: String!, $after: Strin
             ... on IssueTypeAddedEvent { actor { __typename login } }
             ... on IssueTypeChangedEvent { actor { __typename login } }
             ... on IssueTypeRemovedEvent { actor { __typename login } } } }
+        linkEvents: timelineItems(last: 25, itemTypes: [BLOCKED_BY_ADDED_EVENT]) {
+          nodes { __typename
+            ... on BlockedByAddedEvent { actor { __typename login }
+              blockingIssue { number repository { nameWithOwner } } } } }
       } } } }";
 const FIELDS_PAGES_MAX: usize = 40;
 /// The name the fields read is kept and counted under.
@@ -61,6 +72,21 @@ const TYPE_MUTATION: &str = "mutation($issue: ID!, $type: ID!) {
   updateIssueIssueType(input: {issueId: $issue, issueTypeId: $type}) { issue { number } } }";
 const BLOCKED_BY_MUTATION: &str = "mutation($issue: ID!, $blocking: ID!) {
   addBlockedBy(input: {issueId: $issue, blockingIssueId: $blocking}) { issue { number } } }";
+const UNBLOCKED_BY_MUTATION: &str = "mutation($issue: ID!, $blocking: ID!) {
+  removeBlockedBy(input: {issueId: $issue, blockingIssueId: $blocking}) { issue { number } } }";
+/// The part of the queue's read that says what each issue's markers name
+/// ([`named`]).
+pub const NAMED_PART: &str = "named";
+
+/// What the App's links are kept by: who the App is, and whether its links
+/// no marker names any more are retracted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rules<'a> {
+    /// The App's login, `<slug>[bot]` or `<slug>`.
+    pub login: &'a str,
+    /// `[workshop] retract_links` for the factory.
+    pub retract: bool,
+}
 
 /// What the organisation has, with the ids a write names.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -82,6 +108,7 @@ pub fn org(data: &Value) -> Org {
     Org {
         options: Options {
             types: types.keys().cloned().collect(),
+            ..Options::default()
         },
         types,
     }
@@ -97,9 +124,32 @@ fn by_person<'a>(events: impl Iterator<Item = &'a Value>, set: bool) -> bool {
     }
 }
 
+/// Whether the newest event of `issue` (a node of the fields query) that
+/// added a link to `blocker` of `repo` was made by `login`, the App. None
+/// seen is not the App's: the link is a person's (AGENTS.md rule 2).
+fn added_by_app(issue: &Value, repo: &str, blocker: u64, login: &str) -> bool {
+    nodes(&issue["linkEvents"])
+        .filter(|e| e["__typename"].as_str() == Some("BlockedByAddedEvent"))
+        .filter(|e| {
+            let b = &e["blockingIssue"];
+            b["number"].as_u64() == Some(blocker)
+                && b["repository"]["nameWithOwner"]
+                    .as_str()
+                    .is_some_and(|r| r.eq_ignore_ascii_case(repo))
+        })
+        .last()
+        .is_some_and(|e| {
+            // A person's login can be the App's slug: only a bot is the App.
+            e["actor"]["__typename"].as_str() == Some("Bot")
+                && e["actor"]["login"]
+                    .as_str()
+                    .is_some_and(|by| !login.is_empty() && settings::same_login(by, login))
+        })
+}
+
 /// An issue's fields as GitHub has them, from a node of the fields query of
-/// `repo`.
-pub fn now(issue: &Value, repo: &str) -> Fields {
+/// `repo`. `login` is the App's: a link it added is its own.
+pub fn now(issue: &Value, repo: &str, login: &str) -> Fields {
     let events = || nodes(&issue["timelineItems"]);
     let issue_type = issue["issueType"]["name"].as_str().map(str::to_owned);
     let type_events = events().filter(|e| {
@@ -111,36 +161,77 @@ pub fn now(issue: &Value, repo: &str) -> Fields {
     Fields {
         type_by_person: by_person(type_events, issue_type.is_some()),
         issue_type,
-        blocked_by: queue::blocked::link_numbers(issue, repo),
+        blocked_by: links(issue, repo, login),
     }
 }
 
-/// Where `n` stands for its fields: what the queue's `view` says of it. It
-/// waits on the issues its blocked marker names and on the nearest earlier
-/// open part of its epic.
-pub fn place(n: u64, view: &View) -> Place {
+/// The links of `issue` to issues of `repo`, as `queue::blocked::link_numbers`
+/// reads them, each with whether its blocker is open and whether the App
+/// added it.
+fn links(issue: &Value, repo: &str, login: &str) -> Vec<fields::Link> {
+    let open: BTreeSet<u64> = nodes(&issue["blockedBy"])
+        .filter(|b| b["state"].as_str() == Some("OPEN"))
+        .filter_map(|b| b["number"].as_u64())
+        .collect();
+    queue::blocked::link_numbers(issue, repo)
+        .into_iter()
+        .map(|number| fields::Link {
+            number,
+            open: open.contains(&number),
+            by_app: added_by_app(issue, repo, number, login),
+        })
+        .collect()
+}
+
+/// What the blocked markers of each of `issues` (nodes of the queue's read,
+/// with their comments and body) name, by number: a list, or null when one
+/// of its markers does not read (`queue::blocked::named`), or when the read
+/// gave a full window of its comments, since an older one it did not see may
+/// name a blocker. The sync keeps it beside its read for the fields pass.
+pub fn named(issues: &[Value]) -> Value {
+    let by: serde_json::Map<String, Value> = issues
+        .iter()
+        .filter_map(|i| {
+            let n = i["number"].as_u64()?;
+            let partial = nodes(&i["comments"]).count() >= github::COMMENTS_READ;
+            let named = (!partial).then(|| queue::blocked::named(i)).flatten();
+            Some((n.to_string(), json!(named)))
+        })
+        .collect();
+    Value::Object(by)
+}
+
+/// What [`named`] says of `n`. None when it says nothing of it or its
+/// markers do not read: then none of its links is retracted.
+pub fn named_of(named: &Value, n: u64) -> Option<Vec<u64>> {
+    named[n.to_string()]
+        .as_array()?
+        .iter()
+        .map(Value::as_u64)
+        .collect()
+}
+
+/// Where `n` stands for its fields: what the queue's `view` says of it, and
+/// what its markers name (`named`, see [`named_of`]). It waits only on what
+/// the queue reads as holding it: the issues its blocked marker names and
+/// those it is linked to. The parts of an epic before it are not among
+/// them: an epic's order only ranks.
+pub fn place(n: u64, view: &View, named: Option<Vec<u64>>) -> Place {
     if view.epics.contains_key(&n) {
         return Place {
             is_epic: true,
             waits_on: Vec::new(),
+            named,
         };
     }
-    let mut waits_on = match view.state(n) {
+    let waits_on = match view.state(n) {
         Some(State::Waits(on)) => on.clone(),
         _ => Vec::new(),
     };
-    let before = view.epics.values().find_map(|e| {
-        let at = e.parts.iter().position(|p| p.issue == n)?;
-        at.checked_sub(1).map(|b| e.parts[b].issue)
-    });
-    if let Some(b) = before
-        && !waits_on.contains(&b)
-    {
-        waits_on.insert(0, b);
-    }
     Place {
         is_epic: false,
         waits_on,
+        named,
     }
 }
 
@@ -153,45 +244,91 @@ pub struct Write {
     /// The node ids of the issues it is to be blocked by, in the order of
     /// `changes.add_blocked_by`; an issue this read did not see is left out.
     pub blocking: Vec<String>,
+    /// The node ids of the issues whose link is retracted, in the order of
+    /// `changes.remove_blocked_by`.
+    pub unblocking: Vec<String>,
 }
 
 /// What to write to the open `issues` (nodes of the fields query of `repo`)
-/// so each carries the fields the queue gives it. Pure: the reads are the
-/// caller's.
-pub fn plan(issues: &[Value], repo: &str, view: &View, org: &Org) -> Vec<Write> {
+/// so each carries the fields the queue gives it. `named` is what the
+/// queue's read says each issue's markers name ([`named`]); null says
+/// nothing, and nothing is retracted. A write whose only change is a link
+/// refused for a cycle is kept, so the caller can say it. Pure: the reads
+/// are the caller's.
+pub fn plan(
+    issues: &[Value],
+    repo: &str,
+    view: &View,
+    org: &Org,
+    rules: Rules<'_>,
+    named: &Value,
+) -> Vec<Write> {
     let ids: BTreeMap<u64, &str> = issues
         .iter()
         .filter_map(|i| Some((i["number"].as_u64()?, i["id"].as_str()?)))
         .collect();
-    issues
+    let options = Options {
+        retract: rules.retract,
+        ..org.options.clone()
+    };
+    let only = |i: &Value| i["__typename"].as_str().is_none_or(|t| t == "Issue");
+    // Each ticket the queue knows, with where it stands and what it has. An
+    // issue the queue has no place for is not the factory's to type or link.
+    let known: Vec<(u64, &str, &Value, Place, Fields)> = issues
         .iter()
-        .filter(|i| i["__typename"].as_str().is_none_or(|t| t == "Issue"))
+        .filter(|i| only(i))
         .filter_map(|i| {
             let n = i["number"].as_u64()?;
             let id = i["id"].as_str()?;
-            // Only what the queue knows: an issue it has no place for is not
-            // the factory's to type or link.
             if view.state(n).is_none() && !view.epics.contains_key(&n) {
                 return None;
             }
-            let place = place(n, view);
+            Some((
+                n,
+                id,
+                i,
+                place(n, view, named_of(named, n)),
+                now(i, repo, rules.login),
+            ))
+        })
+        .collect();
+    // The links as they will stand once the App's own are retracted, so an
+    // add is checked against the graph it joins.
+    let mut g = queue::graph::Graph::default();
+    for i in issues.iter().filter(|i| only(i)) {
+        if let Some(n) = i["number"].as_u64() {
+            for b in queue::blocked::link_numbers(i, repo) {
+                g.add(n, b);
+            }
+        }
+    }
+    for (n, _, _, place, now) in &known {
+        for b in fields::retract(place, now, &options) {
+            g.remove(*n, b);
+        }
+    }
+    known
+        .into_iter()
+        .filter_map(|(n, id, i, place, now)| {
             let mut changes = fields::fields(
+                n,
                 i["title"].as_str().unwrap_or(""),
                 &place,
-                &now(i, repo),
-                &org.options,
+                &now,
+                &options,
+                &mut g,
             );
             changes.add_blocked_by.retain(|b| ids.contains_key(b));
-            let blocking = changes
-                .add_blocked_by
-                .iter()
-                .map(|b| ids[b].to_owned())
-                .collect();
-            (!changes.is_empty()).then(|| Write {
+            changes.remove_blocked_by.retain(|b| ids.contains_key(b));
+            let id_of = |bs: &[u64]| bs.iter().map(|b| ids[b].to_owned()).collect();
+            let blocking = id_of(&changes.add_blocked_by);
+            let unblocking = id_of(&changes.remove_blocked_by);
+            (!changes.is_empty() || !changes.cycles.is_empty()).then(|| Write {
                 issue: n,
                 id: id.to_owned(),
                 changes,
                 blocking,
+                unblocking,
             })
         })
         .collect()
@@ -302,8 +439,22 @@ pub struct Report {
     /// The issues something was written to.
     pub written: Vec<u64>,
     /// A line for each link GitHub refused that was not held as refused
-    /// already, to be logged once.
+    /// already, and for each link not written because it would close a
+    /// cycle that was not said already, to be logged once.
     pub refused: Vec<String>,
+}
+
+/// The line that says a link of `cycle[0]` to `cycle[1]` was not written:
+/// the cycle it would close, so a person sees which edge to cut.
+pub fn cycle_line(cycle: &[u64]) -> String {
+    let path: Vec<String> = cycle.iter().map(|n| format!("#{n}")).collect();
+    match cycle {
+        [issue, blocker, ..] => format!(
+            "#{issue} is not linked as blocked by #{blocker}: that would close the cycle {}; a person cuts one of its links",
+            path.join(" waits on ")
+        ),
+        _ => format!("a link would close the cycle {}", path.join(" waits on ")),
+    }
 }
 
 /// Reads the organisation's issue types and the open issues' fields of `repo`,
@@ -311,11 +462,15 @@ pub struct Report {
 /// just saw. A failed write stops the pass; what was written stays, and the
 /// next pass sees it. A link GitHub refuses for good is kept in `refused`,
 /// one factory's, and not tried again while neither issue changes; the pass
-/// goes on past it. `now` is seconds since the epoch.
+/// goes on past it. A link that would close a cycle is not written, and is
+/// said once while the cycle stands. What each issue's markers name comes
+/// from the queue's read that `view` was made from; without it, no link is
+/// retracted. `now` is seconds since the epoch.
 pub async fn keep(
     gh: &Gh,
     repo: &str,
     view: &View,
+    rules: Rules<'_>,
     refused: &mut Refused,
     now: i64,
 ) -> Result<Report, String> {
@@ -364,7 +519,24 @@ pub async fn keep(
     // A few at a time: the App's rate limit is shared by every factory, and
     // a project newly managed would type and link all its tickets at once.
     // The next pass reads the fields again and writes more.
-    let planned = plan(issues, repo, view, &org);
+    let named = gh
+        .kept(repo, github::ISSUES_NAME, NAMED_PART, SYNC_MAX_AGE)
+        .map(|k| k.value);
+    let planned = plan(
+        issues,
+        repo,
+        view,
+        &org,
+        rules,
+        named.as_deref().unwrap_or(&Value::Null),
+    );
+    let cycles: Vec<Vec<u64>> = planned
+        .iter()
+        .flat_map(|w| w.changes.cycles.iter().cloned())
+        .collect();
+    report
+        .refused
+        .extend(refused.cycles(&cycles).iter().map(|c| cycle_line(c)));
     refused.forget(
         |issue, blocker| {
             planned
@@ -409,7 +581,7 @@ pub fn cost(w: &Write, org: &Org) -> usize {
         .issue_type
         .as_ref()
         .is_some_and(|t| org.types.contains_key(t));
-    usize::from(typed) + w.blocking.len()
+    usize::from(typed) + w.blocking.len() + w.unblocking.len()
 }
 
 /// Writes `w`; true when anything of it was written. A link GitHub refuses
@@ -453,6 +625,25 @@ async fn write(
                 if refused.refused(n, *b, seen_of(*b), now) {
                     said.push(format!("{why}; not tried again until #{n} or #{b} changes"));
                 }
+            }
+            Err(github_client::WriteFailure::Failed(why)) => return Err(why),
+        }
+    }
+    for (blocking, b) in w.unblocking.iter().zip(&w.changes.remove_blocked_by) {
+        let done = gh
+            .mutation(
+                repo,
+                json!({"query": UNBLOCKED_BY_MUTATION,
+                       "variables": {"issue": w.id, "blocking": blocking}}),
+                &format!("retracting the blocked by link of #{n} to #{b}"),
+            )
+            .await;
+        match done {
+            Ok(_) => wrote = true,
+            // Refused for good, such as a link already gone: said, and the
+            // next read shows what is there.
+            Err(github_client::WriteFailure::Refused(why)) => {
+                said.push(format!("{why}; the link of #{n} to #{b} stays"));
             }
             Err(github_client::WriteFailure::Failed(why)) => return Err(why),
         }

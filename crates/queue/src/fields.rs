@@ -15,13 +15,33 @@
 //! the organisation's issue types, and writes the changes as the App. Labels stay tehas's; nothing here changes
 //! one.
 
+use crate::graph::{self, Graph};
+
 /// Where the ticket stands: what the queue and the epic say of it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Place {
     pub is_epic: bool,
-    /// The open tickets it waits on: earlier parts of its epic and those it
-    /// is marked blocked on.
+    /// The open tickets it waits on, as the queue reads them: those the
+    /// blocked marker tehas counts names, and those it is linked as blocked
+    /// by. An epic's order is not among them: it only ranks.
     pub waits_on: Vec<u64>,
+    /// Every issue a blocked marker on the ticket names, in a comment by any
+    /// account or in its body, open or closed. None when one of its markers
+    /// does not read, or nothing said: then none of its links is retracted
+    /// (AGENTS.md rule 2).
+    pub named: Option<Vec<u64>>,
+}
+
+/// One "blocked by" link of the ticket, to an issue of its own repository.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Link {
+    pub number: u64,
+    /// The blocker is open: only then does the link hold.
+    pub open: bool,
+    /// The newest "blocked by" event of this link that the read saw was the
+    /// App's. A link with no event seen is counted as a person's, so it is
+    /// never retracted.
+    pub by_app: bool,
 }
 
 /// The ticket's fields as GitHub has them now.
@@ -31,8 +51,14 @@ pub struct Fields {
     /// The type was last set by a person, not by the App.
     pub type_by_person: bool,
     /// Every issue it is linked as blocked by, open or closed, as
-    /// `queue::blocked::link_numbers` reads them.
-    pub blocked_by: Vec<u64>,
+    /// `queue::blocked::link_numbers` reads them, with who added each.
+    pub blocked_by: Vec<Link>,
+}
+
+impl Fields {
+    fn links_to(&self, n: u64) -> bool {
+        self.blocked_by.iter().any(|l| l.number == n)
+    }
 }
 
 /// What the organisation and the App have.
@@ -40,6 +66,9 @@ pub struct Fields {
 pub struct Options {
     /// The issue types the organisation defines.
     pub types: Vec<String>,
+    /// Whether a link the App wrote that no marker names any more is
+    /// retracted (`[workshop] retract_links`).
+    pub retract: bool,
 }
 
 /// What to write. Empty when the ticket is as it should be.
@@ -47,18 +76,54 @@ pub struct Options {
 pub struct Changes {
     pub issue_type: Option<String>,
     pub add_blocked_by: Vec<u64>,
+    /// Open blockers of links the App wrote that no marker names any more.
+    pub remove_blocked_by: Vec<u64>,
+    /// The links not added because each would close a cycle: each the cycle
+    /// it would close, from this ticket back to it (`graph::would_cycle`).
+    /// Nothing is written for them; they are said.
+    pub cycles: Vec<Vec<u64>>,
 }
 
 impl Changes {
+    /// Nothing to write. A link refused for a cycle writes nothing.
     pub fn is_empty(&self) -> bool {
-        *self == Changes::default()
+        self.issue_type.is_none()
+            && self.add_blocked_by.is_empty()
+            && self.remove_blocked_by.is_empty()
     }
 }
 
-/// The changes that put `now` in step with the ticket. A person's own
+/// The App's links of `now` that `place` says no marker names any more,
+/// when `o` retracts them: the open ones only, since a closed blocker holds
+/// nothing. A person's link, a link of no seen author, and every link of a
+/// ticket whose markers do not all read stand.
+pub fn retract(place: &Place, now: &Fields, o: &Options) -> Vec<u64> {
+    let Some(named) = place.named.as_ref().filter(|_| o.retract) else {
+        return Vec::new();
+    };
+    now.blocked_by
+        .iter()
+        .filter(|l| l.by_app && l.open && !named.contains(&l.number))
+        .map(|l| l.number)
+        .collect()
+}
+
+/// The changes that put `now` in step with ticket `n`. A person's own
 /// choices stand: a type they set, the "blocked by" links they made. A type
 /// the organisation lacks is left alone, not guessed (AGENTS.md rule 2).
-pub fn fields(title: &str, place: &Place, now: &Fields, o: &Options) -> Changes {
+///
+/// `g` is the repository's hard edges as they will stand: the links read,
+/// without those being retracted. A link that would close a cycle in it is
+/// not added and goes in `cycles`; each link added goes into `g`, so the
+/// caller's next ticket is checked against it too.
+pub fn fields(
+    n: u64,
+    title: &str,
+    place: &Place,
+    now: &Fields,
+    o: &Options,
+    g: &mut Graph,
+) -> Changes {
     let mut c = Changes::default();
     if !now.type_by_person
         && let Some(want) = option(&o.types, type_of(title, place.is_epic, &o.types))
@@ -66,12 +131,19 @@ pub fn fields(title: &str, place: &Place, now: &Fields, o: &Options) -> Changes 
     {
         c.issue_type = Some(want);
     }
-    c.add_blocked_by = place
-        .waits_on
-        .iter()
-        .copied()
-        .filter(|n| !now.blocked_by.contains(n))
-        .collect();
+    c.remove_blocked_by = retract(place, now, o);
+    for &b in &place.waits_on {
+        if now.links_to(b) {
+            continue;
+        }
+        match graph::would_cycle(g, n, b) {
+            Some(cycle) => c.cycles.push(cycle),
+            None => {
+                g.add(n, b);
+                c.add_blocked_by.push(b);
+            }
+        }
+    }
     c
 }
 
@@ -132,6 +204,10 @@ struct Refusal {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Refused {
     by: std::collections::BTreeMap<(u64, u64), Refusal>,
+    /// The links not added because each would close a cycle, by issue and
+    /// blocker, with the cycle last said. Nothing is written for them, so
+    /// nothing is held back: the link is added once the cycle is gone.
+    cycles: std::collections::BTreeMap<(u64, u64), Vec<u64>>,
 }
 
 impl Refused {
@@ -162,12 +238,32 @@ impl Refused {
         });
     }
 
-    /// How many refusals are held.
+    /// Remembers the cycles this pass found, each the cycle a link of
+    /// `cycle[0]` to `cycle[1]` would close, and forgets the rest. Gives the
+    /// ones that are news: not found by the last pass, or a different cycle
+    /// now, so the caller says each once while it stands.
+    pub fn cycles(&mut self, found: &[Vec<u64>]) -> Vec<Vec<u64>> {
+        let mut now = std::collections::BTreeMap::new();
+        let mut news = Vec::new();
+        for c in found {
+            let (Some(&issue), Some(&blocker)) = (c.first(), c.get(1)) else {
+                continue;
+            };
+            if self.cycles.get(&(issue, blocker)) != Some(c) {
+                news.push(c.clone());
+            }
+            now.insert((issue, blocker), c.clone());
+        }
+        self.cycles = now;
+        news
+    }
+
+    /// How many refusals and cycles are held.
     pub fn len(&self) -> usize {
-        self.by.len()
+        self.by.len() + self.cycles.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.by.is_empty()
+        self.by.is_empty() && self.cycles.is_empty()
     }
 }
