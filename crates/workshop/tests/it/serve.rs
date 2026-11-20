@@ -97,6 +97,15 @@ fn setup(mcp_url: &str) -> Setup {
         ),
     );
     let factory = repo.join("factories/acme-web");
+    // The person the fake signs in may act in the chat (#1154).
+    let env = factory.join("instance.env");
+    let text = std::fs::read_to_string(&env).unwrap();
+    let text = text.replace(
+        "TEHAS_ALLOWED_LABELERS=\"alice\"",
+        &format!("TEHAS_ALLOWED_LABELERS=\"alice {}\"", fake_github::LOGIN),
+    );
+    assert!(text.contains(fake_github::LOGIN), "{text}");
+    std::fs::write(&env, text).unwrap();
     append(
         &factory.join("instance.env"),
         "TEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\nTEHAS_REPO=acme/acme-web\n",

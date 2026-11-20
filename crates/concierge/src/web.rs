@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -311,29 +311,35 @@ fn policy(dashboard: &str, page: &str) -> Result<HeaderValue, header::InvalidHea
 
 /// What an address counts as. One person holds a whole IPv6 /64, so that is
 /// the unit, and an IPv4-mapped address is the IPv4 address it names, or one
-/// person would count twice. Text that is no address counts as it is.
-fn counted(address: &str) -> String {
-    match address.parse::<IpAddr>() {
-        Ok(IpAddr::V4(a)) => a.to_string(),
-        Ok(IpAddr::V6(a)) => a.to_ipv4_mapped().map_or_else(
+/// person would count twice.
+fn counted(address: IpAddr) -> String {
+    match address {
+        IpAddr::V4(a) => a.to_string(),
+        IpAddr::V6(a) => a.to_ipv4_mapped().map_or_else(
             || Ipv6Addr::from(a.to_bits() & (u128::MAX << 64)).to_string(),
             |v4| v4.to_string(),
         ),
-        Err(_) => address.to_owned(),
     }
 }
 
-/// The address a request counts under: the last value of the one header that
-/// says, as the proxy in front adds its own at the end.
-fn address_of(headers: &HeaderMap, name: &str) -> String {
+/// The address a request counts under (#1306). The header `name` is believed
+/// only from `proxy`, the one peer that writes it over whatever a visitor
+/// sent: its last value, as a proxy that adds its own puts it at the end.
+/// From any other peer the peer itself is the address, so a visitor who
+/// reaches the port some other way cannot pick one. A value that is no
+/// address counts under [`UNKNOWN`], so no text a visitor writes is a bucket.
+fn address_of(headers: &HeaderMap, name: &str, peer: IpAddr, proxy: Option<IpAddr>) -> String {
+    let peer = peer.to_canonical();
+    if proxy.map(|p| p.to_canonical()) != Some(peer) {
+        return counted(peer);
+    }
     headers
         .get_all(name)
         .iter()
         .next_back()
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.rsplit(',').next())
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
+        .and_then(|v| v.trim().parse::<IpAddr>().ok())
         .map_or_else(|| UNKNOWN.to_owned(), counted)
 }
 
@@ -427,8 +433,8 @@ where
             let Ok(place) = Arc::clone(&places).acquire_owned().await else {
                 return;
             };
-            let stream = match listener.accept().await {
-                Ok((stream, _)) => stream,
+            let (stream, peer) = match listener.accept().await {
+                Ok(got) => got,
                 Err(_) => {
                     self.log("accept failed");
                     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -441,7 +447,7 @@ where
                 let by = Instant::now() + app.options.request;
                 let request = app.options.request;
                 let service =
-                    hyper::service::service_fn(move |req| Arc::clone(&app).handle(req, by));
+                    hyper::service::service_fn(move |req| Arc::clone(&app).handle(req, by, peer));
                 let connection = hyper::server::conn::http1::Builder::new()
                     .timer(TokioTimer::new())
                     .header_read_timeout(request)
@@ -465,6 +471,7 @@ where
         self: Arc<Self>,
         req: Request<Incoming>,
         by: Instant,
+        peer: SocketAddr,
     ) -> Result<Response<Out>, Infallible> {
         let path = req.uri().path().to_owned();
         let parts = web_kit::segments(&path);
@@ -474,8 +481,8 @@ where
             ["health"] if get => reply(StatusCode::OK, TEXT, "ok"),
             ["assets", file] if get => self.asset(&path, file, req.headers()),
             ["f", project] if get => self.page(project),
-            ["f", project, "messages"] if post => self.message(project, req, by).await,
-            ["f", project, "lines"] if get => self.lines(project, req).await,
+            ["f", project, "messages"] if post => self.message(project, req, by, peer).await,
+            ["f", project, "lines"] if get => self.lines(project, req, peer).await,
             _ => not_found(),
         };
         finish(&mut r);
@@ -662,6 +669,7 @@ where
         project: &str,
         req: Request<Incoming>,
         by: Instant,
+        peer: SocketAddr,
     ) -> Response<Out> {
         if !self.config.concierge.factories.contains_key(project) {
             return not_found();
@@ -688,7 +696,7 @@ where
         let Some(text) = message_text(&body) else {
             return error(StatusCode::BAD_REQUEST, NOT_A_MESSAGE);
         };
-        let address = address_of(&parts.headers, &self.config.concierge.address_header);
+        let address = self.address(&parts.headers, peer);
         match self.accept(project, conversation.as_ref(), &text, &address, now) {
             Ok(taken) => {
                 let mut v = json!({"seq": taken.seq});
@@ -738,7 +746,22 @@ where
         v
     }
 
-    async fn lines(self: &Arc<Self>, project: &str, req: Request<Incoming>) -> Response<Out> {
+    /// The address a request from `peer` counts under.
+    fn address(&self, headers: &HeaderMap, peer: SocketAddr) -> String {
+        address_of(
+            headers,
+            &self.config.concierge.address_header,
+            peer.ip(),
+            self.config.proxy,
+        )
+    }
+
+    async fn lines(
+        self: &Arc<Self>,
+        project: &str,
+        req: Request<Incoming>,
+        peer: SocketAddr,
+    ) -> Response<Out> {
         let Some(factory) = self.config.concierge.factories.get(project) else {
             return not_found();
         };
@@ -753,7 +776,7 @@ where
         let Some(after) = after_of(req.uri().query()) else {
             return error(StatusCode::BAD_REQUEST, NOT_A_LINE);
         };
-        let address = address_of(req.headers(), &self.config.concierge.address_header);
+        let address = self.address(req.headers(), peer);
         let by = Instant::now() + self.options.wait;
         // Before the first read, so a turn that ends after it is still heard.
         let mut ended = self.running.ended.subscribe();

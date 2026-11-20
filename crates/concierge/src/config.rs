@@ -14,6 +14,13 @@ use settings::{Concierge, ConciergeFactory, Limits};
 pub struct Config {
     pub concierge: Concierge,
     pub gateway_url: String,
+    /// The one peer whose `address_header` is believed: Caddy on the
+    /// bridge's own address, which writes it over what a visitor sent.
+    /// `concierge create` writes it, and a file without it is refused
+    /// (#1306): an older `concierge create` wrote none, and the concierge
+    /// would then count every visitor through Caddy as one address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<std::net::IpAddr>,
     /// The ticket wizard's page of each factory that has one, by factory:
     /// where the card `offer_wizard` shows links to. Written by `concierge
     /// create` from the settings, never by the model.
@@ -42,6 +49,11 @@ fn problems(c: &Config) -> Vec<String> {
         }
     };
     let s = &c.concierge;
+    check(
+        c.proxy.is_some(),
+        "proxy is missing, so no visitor's address could be told apart: \
+         run `industry concierge create` again, which writes it",
+    );
     check(
         settings::is_server_url(&c.gateway_url),
         "gateway_url is not an http(s) URL without a user or a query",
