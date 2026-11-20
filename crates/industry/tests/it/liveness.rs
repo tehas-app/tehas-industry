@@ -433,9 +433,12 @@ fn status_shows_what_fails_and_for_how_long() {
         features: Vec::new(),
         lines: Vec::new(),
         disk: None,
-        skill_repos: Vec::new(),
     };
-    let text = industry::status::render(&snap, T + 90, None);
+    let text = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T + 90,
+        None,
+    );
     assert!(
         text.contains("failing for 90 s: workshop: industry-workshop.service is not active"),
         "{text}"
@@ -446,7 +449,11 @@ fn status_shows_what_fails_and_for_how_long() {
         liveness: parts(&state, &up),
         ..snap
     };
-    let text = industry::status::render(&snap, T + 150, None);
+    let text = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T + 150,
+        None,
+    );
     assert!(text.contains("workshop: all 4 parts working"), "{text}");
     assert!(!text.contains("failing for"), "{text}");
 }
@@ -545,7 +552,11 @@ fn the_status_shows_each_factory_s_line_and_a_stale_one_as_stale() {
         record: Some(record),
         problem: None,
     }];
-    let fresh = industry::status::render(&snap, T + 60, None);
+    let fresh = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T + 60,
+        None,
+    );
     assert!(
         fresh.contains(
             "line: 2 can start, 71 need approval (oldest 16 days), 0 wait, 3 stuck, 1 running; \
@@ -554,7 +565,11 @@ fn the_status_shows_each_factory_s_line_and_a_stale_one_as_stale() {
         "{fresh}"
     );
     assert!(!fresh.contains("stale"), "{fresh}");
-    let stale = industry::status::render(&snap, T + 901, None);
+    let stale = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T + 901,
+        None,
+    );
     assert!(stale.contains("recorded 15 min ago, stale"), "{stale}");
 }
 

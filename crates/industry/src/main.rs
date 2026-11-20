@@ -335,8 +335,9 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
   --engineer      the engineer's state directory, which holds its store
                   (default /var/lib/industry-engineer)
   --once          one turn, then exit
-  --json          the snapshot as the loop wrote it, with the same totals
-                  under \"usage\"";
+  --json          the view of the snapshot, version 1 under \"api\"
+                  (api/status.schema.json), with the same totals under
+                  \"usage\"";
 
 enum Edit {
     Add {
@@ -1804,12 +1805,9 @@ fn pass_through(
 
 /// What `industry status --state DIR --json` prints.
 fn status_json(state: &Path) -> Result<String, String> {
-    industry::load_status(state).map(|mut snapshot| {
-        industry::status::set_skill_repos(
-            &mut snapshot,
-            &industry::host::layout::Layout::system().skills(),
-        );
-        json_value(&snapshot, None)
+    industry::load_status(state).map(|snapshot| {
+        let skills = industry::host::layout::Layout::system().skills();
+        json_value(&industry::status::view(snapshot, &skills), None)
     })
 }
 
@@ -1905,7 +1903,7 @@ fn edit_settings(edit: &Edit, repo: &Path, change: &industry::edit::FactoryChang
 /// snapshot, the day and the hour of the totals are one instant. The two
 /// views are put together here, so `status` stays the snapshot's own view.
 fn status(state: &Path, records: Option<&Path>, engineer: &Path, json: bool) -> ExitCode {
-    let mut snapshot = match industry::load_status(state) {
+    let snapshot = match industry::load_status(state) {
         Ok(s) => s,
         Err(e) => {
             log(&e);
@@ -1914,10 +1912,7 @@ fn status(state: &Path, records: Option<&Path>, engineer: &Path, json: bool) -> 
     };
     // The host's own record of what is installed, which the loop does not
     // keep: on a machine that is no host there is none, and nothing shows.
-    industry::status::set_skill_repos(
-        &mut snapshot,
-        &industry::host::layout::Layout::system().skills(),
-    );
+    let view = industry::status::view(snapshot, &industry::host::layout::Layout::system().skills());
     let t = now();
     let stamp = match utc_of(t) {
         Ok(stamp) => stamp,
@@ -1936,16 +1931,16 @@ fn status(state: &Path, records: Option<&Path>, engineer: &Path, json: bool) -> 
         None => None,
     };
     let text = if json {
-        json_value(&snapshot, totals.as_ref())
+        json_value(&view, totals.as_ref())
     } else {
-        let mut text = industry::status::render(&snapshot, t, totals.as_ref());
-        let factories: Vec<String> = snapshot
+        let mut text = industry::status::render(&view, t, totals.as_ref());
+        let factories: Vec<String> = view
             .pools
             .iter()
             .flat_map(|p| &p.factories)
             .map(|f| f.name.clone())
             .collect();
-        for line in scoring_lines(&snapshot.features, engineer, &factories) {
+        for line in scoring_lines(&view.features, engineer, &factories) {
             text.push('\n');
             text.push_str(&line);
         }
@@ -2037,12 +2032,12 @@ fn status_line(state: &Path) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// The snapshot as the loop wrote it, with the totals under `usage` when the
-/// records were read. `usage::Totals` owns that shape.
-fn json_value(snapshot: &industry::status::Snapshot, totals: Option<&usage::Totals>) -> String {
+/// The view of the snapshot, with the totals under `usage` when the records
+/// were read. `usage::Totals` owns that part's shape.
+fn json_value(view: &industry::status::View, totals: Option<&usage::Totals>) -> String {
     match totals {
-        Some(t) => t.merged_with(snapshot),
-        None => serde_json::to_value(snapshot).expect("a snapshot is JSON"),
+        Some(t) => t.merged_with(view),
+        None => serde_json::to_value(view).expect("a view is JSON"),
     }
     .to_string()
 }

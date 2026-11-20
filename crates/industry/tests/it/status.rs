@@ -87,7 +87,7 @@ fn a_missing_snapshot_and_a_missing_records_file_differ_by_exit_code() {
 }
 
 /// `status --json --records` carries the totals as `usage` beside the
-/// snapshot; without `--records` it is the snapshot as the loop wrote it.
+/// view; without `--records` it is the view alone.
 #[test]
 fn the_json_carries_usage_only_with_the_records() {
     let d = dir();
@@ -247,11 +247,16 @@ fn the_status_lists_each_skills_repository_with_its_commit() {
         format!("# a comment\nacme/skills {commit} v1.0.0 deploy review\nbroken line\n"),
     )
     .unwrap();
-    let mut s: industry::status::Snapshot =
+    let s: industry::status::Snapshot =
         serde_json::from_str(r#"{"at": 100, "pools": []}"#).unwrap();
-    let plain = serde_json::to_value(&s).unwrap();
-    assert!(plain.get("skill_repos").is_none(), "none, none written");
-    industry::status::set_skill_repos(&mut s, &d);
+    let none = industry::status::view(s.clone(), &d.join("elsewhere"));
+    let plain = serde_json::to_value(&none).unwrap();
+    assert_eq!(
+        plain["skill_repos"],
+        serde_json::json!([]),
+        "none, an empty list"
+    );
+    let s = industry::status::view(s, &d);
     let text = industry::status::render(&s, 100, None);
     assert!(
         text.contains(&format!(

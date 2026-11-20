@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::sync::broadcast;
-use wire::status::Snapshot;
+use wire::status::View;
 use workshop::alerts;
 use workshop::pacer::Input;
 use workshop::pages::{self, Known};
@@ -16,8 +16,9 @@ use workshop::web::{App, Sink};
 
 const NOW: i64 = 1_793_280_000;
 
-fn status(web: Value, api: Value) -> Snapshot {
+fn status(web: Value, api: Value) -> View {
     snapshot(json!({
+        "api": 1,
         "at": NOW,
         "pools": [{"name": "main", "ceiling": 4, "max_wait": 86400, "factories": [
             {"name": "acme-web", "priority": "high", "tag": "v0.10.2", "running": 0,
@@ -28,7 +29,7 @@ fn status(web: Value, api: Value) -> Snapshot {
     }))
 }
 
-fn snapshot(v: Value) -> Snapshot {
+fn snapshot(v: Value) -> View {
     serde_json::from_value(v).expect("a status")
 }
 
@@ -44,7 +45,7 @@ fn held() -> Value {
            "link": "https://github.com/acme/web/issues/9"})
 }
 
-fn landing(s: &Snapshot) -> String {
+fn landing(s: &View) -> String {
     pages::landing(
         Some(s),
         &Known::default(),
@@ -82,7 +83,7 @@ fn no_alerts_no_banner() {
         status(json!([]), json!([])),
         // A loop before alerts says nothing of them.
         snapshot(
-            json!({"at": NOW, "pools": [{"name": "main", "ceiling": 4, "max_wait": 3600,
+            json!({"api": 1, "at": NOW, "pools": [{"name": "main", "ceiling": 4, "max_wait": 3600,
             "factories": [{"name": "acme-web", "priority": "high", "tag": "v0.10.2",
                            "running": 0, "held": 0}]}]}),
         ),

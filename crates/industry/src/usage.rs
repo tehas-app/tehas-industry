@@ -43,7 +43,7 @@ pub struct Totals {
 }
 
 impl Totals {
-    /// The snapshot as `status --json` prints it, with these totals under
+    /// The view as `status --json` prints it, with these totals under
     /// `usage`. One owner for the wire shape: the merged object is built
     /// from the two typed parts, so `usage` cannot go missing.
     pub fn merged_with<S: Serialize>(&self, snapshot: &S) -> serde_json::Value {

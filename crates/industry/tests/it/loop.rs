@@ -1584,7 +1584,11 @@ async fn the_status_shows_each_factory_its_allowance_and_why() {
     assert_eq!(lowly.limit_at, None, "no status, no limit");
 
     assert_eq!(
-        industry::status::render(&snap, T + 5, None),
+        industry::status::render(
+            &industry::status::View::new(snap.clone(), Vec::new()),
+            T + 5,
+            None
+        ),
         "last turn 5 s ago\n\
          pool main: 0 of 1 cycles running, max wait 86400 s\n\
          \x20 high   high    0 running  allowed 1, plan on: given\n\
@@ -1702,7 +1706,11 @@ async fn the_status_shows_each_factory_versions() {
     assert_eq!(row("before").versions, None, "its tehas does not say");
     assert_eq!(row("gone").versions, None, "no answer, nothing said");
 
-    let text = industry::status::render(&snap, T, None);
+    let text = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T,
+        None,
+    );
     assert!(
         text.contains("tehas v0.25.1, the latest; pi-rukas v0.14.53, behind v0.14.54"),
         "{text}"
@@ -1778,7 +1786,11 @@ async fn the_status_shows_a_factory_at_its_token_budget() {
         snap.pools[0].factories[0].why.as_deref(),
         Some("token budget spent")
     );
-    let text = industry::status::render(&snap, T, None);
+    let text = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T,
+        None,
+    );
     assert!(
         text.contains("allowed 0, plan on: token budget spent"),
         "{text}"
@@ -1798,7 +1810,11 @@ async fn the_status_shows_what_the_analytics_copy_needs() {
         (name == "high").then(|| "analytics: last copied 8 days ago".to_owned())
     });
     assert_eq!(
-        industry::status::render(&snap, T + 5, None),
+        industry::status::render(
+            &industry::status::View::new(snap.clone(), Vec::new()),
+            T + 5,
+            None
+        ),
         "last turn 5 s ago\n\
          pool main: 0 of 1 cycles running, max wait 86400 s\n\
          \x20 high  high    0 running  allowed 1, plan on: given\n\
@@ -1816,12 +1832,20 @@ fn an_old_snapshot_says_the_loop_may_have_stopped() {
         features: Vec::new(),
         lines: Vec::new(),
         disk: None,
-        skill_repos: Vec::new(),
     };
-    let text = industry::status::render(&snap, T + industry::status::STOPPED_AFTER + 1, None);
+    let text = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T + industry::status::STOPPED_AFTER + 1,
+        None,
+    );
     assert!(text.contains("the loop may have stopped"), "{text}");
     assert!(
-        !industry::status::render(&snap, T + 30, None).contains("stopped"),
+        !industry::status::render(
+            &industry::status::View::new(snap.clone(), Vec::new()),
+            T + 30,
+            None
+        )
+        .contains("stopped"),
         "no warning while the loop is within its periods"
     );
 }
@@ -1857,7 +1881,12 @@ async fn the_snapshot_carries_the_features_the_settings_derive() {
     let none = industry::status::snapshot(&s, &m, T);
     assert!(none.features.is_empty(), "{:?}", none.features);
     assert!(
-        !industry::status::render(&none, T, None).contains("features"),
+        !industry::status::render(
+            &industry::status::View::new(none.clone(), Vec::new()),
+            T,
+            None
+        )
+        .contains("features"),
         "nothing on, no line"
     );
 
@@ -1869,9 +1898,18 @@ async fn the_snapshot_carries_the_features_the_settings_derive() {
     assert_eq!(snap.features, s.features());
     assert_eq!(snap.features, ["gateway", "archive"]);
     assert!(
-        industry::status::render(&snap, T, None).ends_with("\nfeatures: gateway, archive"),
+        industry::status::render(
+            &industry::status::View::new(snap.clone(), Vec::new()),
+            T,
+            None
+        )
+        .ends_with("\nfeatures: gateway, archive"),
         "{}",
-        industry::status::render(&snap, T, None)
+        industry::status::render(
+            &industry::status::View::new(snap.clone(), Vec::new()),
+            T,
+            None
+        )
     );
     industry::save_status(&d, &snap).unwrap();
     assert_eq!(industry::load_status(&d).unwrap().features, snap.features);
@@ -2004,7 +2042,11 @@ async fn a_reported_tag_that_is_not_one_line_is_refused_and_said() {
 
     let snap = industry::status::snapshot(&s, &m, T);
     assert_eq!(snap.pools[0].factories[0].installed, None);
-    let text = industry::status::render(&snap, T, None);
+    let text = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T,
+        None,
+    );
     assert!(!text.contains("factory.toml says"), "{text}");
     assert!(!text.contains("9 cycles, plan on, given"), "{text}");
 }
@@ -2027,7 +2069,11 @@ async fn a_reported_tag_of_200_characters_is_refused() {
 
     let snap = industry::status::snapshot(&s, &m, T);
     assert_eq!(snap.pools[0].factories[0].installed, None);
-    let text = industry::status::render(&snap, T, None);
+    let text = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T,
+        None,
+    );
     assert!(
         !text.contains(&long) && !text.contains("factory.toml says"),
         "{text}"
@@ -2105,7 +2151,11 @@ async fn the_status_says_a_factory_runs_another_tag_than_its_own() {
     assert_eq!(both[0].installed.as_deref(), Some("v0.9.9"));
     assert_eq!(both[1].installed.as_deref(), Some("v0.8.0"));
 
-    let text = industry::status::render(&snap, T, None);
+    let text = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T,
+        None,
+    );
     assert!(
         text.contains(
             "  last reported running v0.9.9, factory.toml says v0.8.0: industry factory upgrade drifty"
@@ -2166,7 +2216,11 @@ async fn drift_is_said_no_more_the_turn_after_the_factory_reports_its_tag() {
         snap.pools[0].factories[0].installed.as_deref(),
         Some("v0.8.0")
     );
-    let text = industry::status::render(&snap, T + 30, None);
+    let text = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T + 30,
+        None,
+    );
     assert!(!text.contains("factory.toml says"), "{text}");
 }
 
@@ -2377,7 +2431,11 @@ async fn a_factory_with_room_that_starts_nothing_is_reported_stuck_once() {
     assert!(f.stuck);
     assert_eq!(f.stuck_for, settings::STUCK_AFTER_DEFAULT + 30);
     assert!(f.blockers.is_empty(), "its tehas does not say them");
-    let shown = industry::status::render(&snap, now - 30, None);
+    let shown = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        now - 30,
+        None,
+    );
     assert!(shown.contains("(stuck 1830 s: nothing started)"), "{shown}");
     assert!(!shown.contains("held"), "{shown}");
 
@@ -2502,7 +2560,11 @@ async fn the_disk_hold_gives_every_factory_0_and_lifts_on_its_own() {
     );
     assert!(m.disk.as_ref().is_some_and(|h| h.holding));
     let snap = industry::status::snapshot(&s, &m, T);
-    let text = industry::status::render(&snap, T, None);
+    let text = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T,
+        None,
+    );
     assert!(
         text.contains("disk: held, every factory gets a limit of 0"),
         "{text}"
@@ -2670,7 +2732,11 @@ async fn a_drained_factory_raises_paused_and_undraining_clears_it() {
     assert_eq!(a.alerts.len(), 1);
     assert_eq!(a.alerts[0].since, T);
     assert!(snap.pools[0].factories[1].alerts.is_empty());
-    let text = industry::status::render(&snap, T + 7230, None);
+    let text = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T + 7230,
+        None,
+    );
     assert!(text.contains("alert paused since"), "{text}");
 
     fake.set("a", |m| m.status = status(|_| {}));
@@ -2714,7 +2780,11 @@ async fn industry_status_says_what_an_earlier_disk_guard_froze() {
     assert!(path.exists());
     tick(&fake, &s, Some(&state), &mut m, T).await;
     let snap = industry::status::snapshot(&s, &m, T);
-    let text = industry::status::render(&snap, T, None);
+    let text = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T,
+        None,
+    );
     assert!(
         text.contains(
             "disk: acme-web: #12 (tehas-work-12) is frozen by an earlier disk guard since"

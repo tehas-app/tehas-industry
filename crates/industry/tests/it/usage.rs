@@ -426,8 +426,16 @@ fn the_totals_are_rendered_below_the_snapshot() {
     let snap = snapshot();
     let t = usage::totals(&records(), now());
 
-    let without = industry::status::render(&snap, T + 5, None);
-    let with = industry::status::render(&snap, T + 5, Some(&t));
+    let without = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T + 5,
+        None,
+    );
+    let with = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T + 5,
+        Some(&t),
+    );
     assert_eq!(
         with,
         format!("{without}\n\n{}", usage::render(&t, 5)),
@@ -450,7 +458,11 @@ fn a_held_factory_shows_its_note_under_its_line() {
             stopped: true,
         })
     });
-    let shown = industry::status::render(&snap, T + 5, None);
+    let shown = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T + 5,
+        None,
+    );
     let lines: Vec<&str> = shown.lines().collect();
     let beta = lines.iter().position(|l| l.contains("beta")).unwrap();
     assert_eq!(
@@ -485,7 +497,6 @@ fn snapshot() -> industry::status::Snapshot {
         features: Vec::new(),
         lines: Vec::new(),
         disk: None,
-        skill_repos: Vec::new(),
     }
 }
 

@@ -1,0 +1,345 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-industry/api/status.schema.json",
+  "title": "industry status --json",
+  "description": "What industry status --json prints, and the gate's status --json passes on, version 1: the loop's last turn as a view of its own. The loop's status.json under --state is internal and is not this. Within version 1 a field or a value is only added. A reader ignores a field it does not know and treats a value it does not know as unknown. Every object is closed, so a field industry adds is added here too. crates/industry/tests/it/status_view.rs checks status.sample.json and status.records.json beside this file against it, and that the command prints the sample. The times are seconds since the epoch, the spans seconds.",
+  "type": "object",
+  "required": ["api", "at", "pools", "liveness", "alerts", "features", "lines", "disk", "skill_repos"],
+  "additionalProperties": false,
+  "properties": {
+    "api": {"const": 1},
+    "at": {"type": "integer", "description": "The loop's turn this view is of."},
+    "pools": {"type": "array", "items": {"$ref": "#/$defs/pool"}},
+    "liveness": {"type": "array", "description": "The workshop's parts as the liveness check found them; empty without [workshop].", "items": {"$ref": "#/$defs/part"}},
+    "alerts": {"type": "array", "description": "The liveness check's latest changes, oldest first.", "items": {"$ref": "#/$defs/liveness_alert"}},
+    "features": {"type": "array", "description": "The optional parts the settings switch on: gateway, millwright, workshop, concierge, wizard, obeya, mcp, developers, archive, engineer. Empty says nothing, not that everything is off.", "items": {"type": "string"}},
+    "lines": {"type": "array", "description": "Each factory of [workshop] with the line's record its last pass left.", "items": {"$ref": "#/$defs/line"}},
+    "disk": {"description": "Whether the disk guard holds every factory; null from a loop without --state.", "type": ["object", "null"], "$ref": "#/$defs/disk"},
+    "skill_repos": {"type": "array", "description": "The skills from other repositories the host has in place, as industry upgrade recorded them.", "items": {"$ref": "#/$defs/skill_repo"}},
+    "usage": {"$ref": "#/$defs/usage", "description": "The gateway's token totals, only with --records."}
+  },
+  "$defs": {
+    "pool": {
+      "type": "object",
+      "required": ["name", "ceiling", "max_wait", "factories"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string"},
+        "ceiling": {"type": "integer", "minimum": 0},
+        "max_wait": {"type": "integer"},
+        "factories": {"type": "array", "items": {"$ref": "#/$defs/factory"}}
+      }
+    },
+    "factory": {
+      "type": "object",
+      "required": ["name", "priority", "tag", "installed", "running", "cycles", "plan", "why", "held", "passed_over", "waiting", "all_hands", "stuck", "stuck_for", "blockers", "problem", "limit_at", "hold", "analytics", "versions", "alerts", "refreshes"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string"},
+        "priority": {"enum": ["high", "normal", "low"]},
+        "tag": {"type": "string", "description": "The tag its factory.toml held when the loop read the settings."},
+        "installed": {"type": ["string", "null"], "description": "What the factory last reported it runs; null when not known."},
+        "running": {"type": "integer", "minimum": 0},
+        "cycles": {"type": ["integer", "null"], "minimum": 0, "description": "The allowance; null before the factory's first decision."},
+        "plan": {"type": ["boolean", "null"]},
+        "why": {"type": ["string", "null"], "description": "Why the allowance is what it is: down, paused, nothing waiting, at its own limits, wip full, another factory is all-hands, given, given after the waiting limit, held for priority, the pool is full, token budget spent, held by the disk guard."},
+        "held": {"type": "integer", "description": "Seconds held for priority."},
+        "passed_over": {"type": "boolean"},
+        "waiting": {"type": ["integer", "null"], "minimum": 0},
+        "all_hands": {"type": ["boolean", "null"]},
+        "stuck": {"type": "boolean"},
+        "stuck_for": {"type": "integer"},
+        "blockers": {"type": "array", "items": {"type": "string"}},
+        "problem": {"type": ["string", "null"]},
+        "limit_at": {"type": ["integer", "null"], "description": "When its limit was last set."},
+        "hold": {"type": ["object", "null"], "$ref": "#/$defs/hold"},
+        "analytics": {"type": ["string", "null"]},
+        "versions": {"type": ["object", "null"], "$ref": "#/$defs/versions"},
+        "alerts": {"type": "array", "description": "The alerts that hold, newest first.", "items": {"$ref": "#/$defs/alert"}},
+        "refreshes": {"$ref": "#/$defs/refreshes"}
+      }
+    },
+    "hold": {
+      "type": ["object", "null"],
+      "required": ["since", "by", "reason", "stopped"],
+      "additionalProperties": false,
+      "properties": {
+        "since": {"type": "string", "description": "When the hold began, an ISO time in UTC."},
+        "by": {"type": "string"},
+        "reason": {"type": ["string", "null"]},
+        "stopped": {"type": "boolean"}
+      }
+    },
+    "versions": {
+      "type": ["object", "null"],
+      "required": ["platform", "rukas"],
+      "additionalProperties": false,
+      "properties": {
+        "platform": {
+          "type": "object",
+          "required": ["release", "latest", "behind"],
+          "additionalProperties": false,
+          "properties": {
+            "release": {"type": ["string", "null"]},
+            "latest": {"type": ["string", "null"]},
+            "behind": {"type": ["boolean", "null"]}
+          }
+        },
+        "rukas": {
+          "type": "object",
+          "required": ["version", "latest", "behind"],
+          "additionalProperties": false,
+          "properties": {
+            "version": {"type": ["string", "null"]},
+            "latest": {"type": ["string", "null"]},
+            "behind": {"type": ["boolean", "null"]}
+          }
+        }
+      }
+    },
+    "alert": {
+      "type": "object",
+      "required": ["kind", "since", "text", "link"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"enum": ["paused", "frozen", "held-by-one", "liveness"]},
+        "since": {"type": "integer"},
+        "text": {"type": "string"},
+        "link": {"type": "string"}
+      }
+    },
+    "refreshes": {
+      "type": "object",
+      "required": ["asks", "hold"],
+      "additionalProperties": false,
+      "properties": {
+        "asks": {"type": "array", "items": {"$ref": "#/$defs/ask"}},
+        "hold": {
+          "type": ["object", "null"],
+          "required": ["text", "since", "lasts"],
+          "additionalProperties": false,
+          "properties": {
+            "text": {"type": "string"},
+            "since": {"type": "integer"},
+            "lasts": {"type": "boolean"}
+          }
+        },
+        "held": {
+          "type": "array",
+          "description": "Left out when empty.",
+          "items": {
+            "type": "object",
+            "required": ["pr", "why"],
+            "additionalProperties": false,
+            "properties": {
+              "pr": {"type": "integer", "minimum": 1},
+              "why": {"type": "string"}
+            }
+          }
+        }
+      }
+    },
+    "ask": {
+      "type": "object",
+      "required": ["pr", "head_sha", "since", "at", "outcome", "why"],
+      "additionalProperties": false,
+      "properties": {
+        "pr": {"type": "integer", "minimum": 1},
+        "head_sha": {"type": "string"},
+        "since": {"type": "integer"},
+        "at": {"type": "integer"},
+        "outcome": {"enum": ["asked", "declined", "retry"]},
+        "why": {"type": ["string", "null"]}
+      }
+    },
+    "part": {
+      "type": "object",
+      "required": ["name", "factory", "failing_since", "why"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string"},
+        "factory": {"type": ["string", "null"]},
+        "failing_since": {"type": ["integer", "null"]},
+        "why": {"type": ["string", "null"]}
+      }
+    },
+    "liveness_alert": {
+      "type": "object",
+      "required": ["at", "part", "factory", "failing", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "at": {"type": "integer"},
+        "part": {"type": "string"},
+        "factory": {"type": ["string", "null"]},
+        "failing": {"type": "boolean"},
+        "text": {"type": "string"}
+      }
+    },
+    "line": {
+      "type": "object",
+      "required": ["factory", "record", "problem"],
+      "additionalProperties": false,
+      "properties": {
+        "factory": {"type": "string"},
+        "record": {"type": ["object", "null"], "$ref": "#/$defs/record"},
+        "problem": {"type": ["string", "null"]}
+      }
+    },
+    "record": {
+      "type": ["object", "null"],
+      "required": ["factory", "at", "fresh_for", "queue", "shift", "feed"],
+      "additionalProperties": false,
+      "properties": {
+        "factory": {"type": "string"},
+        "at": {"type": "integer"},
+        "fresh_for": {"type": "integer"},
+        "queue": {
+          "type": ["object", "null"],
+          "required": ["read_at", "slots", "counts", "oldest_approval"],
+          "additionalProperties": false,
+          "properties": {
+            "read_at": {"type": "integer"},
+            "slots": {
+              "type": "object",
+              "required": ["lanes", "allowed", "busy"],
+              "additionalProperties": false,
+              "properties": {
+                "lanes": {"type": "integer", "minimum": 0},
+                "allowed": {"type": ["integer", "null"], "minimum": 0},
+                "busy": {"type": "integer", "minimum": 0}
+              }
+            },
+            "counts": {
+              "type": "object",
+              "required": ["can_start", "needs_approval", "waits", "stuck", "running", "held", "in_review"],
+              "additionalProperties": false,
+              "properties": {
+                "can_start": {"type": "integer", "minimum": 0},
+                "needs_approval": {"type": "integer", "minimum": 0},
+                "waits": {"type": "integer", "minimum": 0},
+                "stuck": {"type": "integer", "minimum": 0},
+                "running": {"type": "integer", "minimum": 0},
+                "held": {"type": "integer", "minimum": 0},
+                "in_review": {"type": "integer", "minimum": 0}
+              }
+            },
+            "oldest_approval": {"type": ["integer", "null"]}
+          }
+        },
+        "shift": {
+          "type": ["object", "null"],
+          "required": ["started", "minutes", "start_context", "peak", "last_end"],
+          "additionalProperties": false,
+          "properties": {
+            "started": {"type": "integer"},
+            "minutes": {"type": "integer"},
+            "start_context": {"type": ["integer", "null"], "minimum": 0},
+            "peak": {"type": "integer", "minimum": 0},
+            "last_end": {"type": ["string", "null"], "description": "What ended the shift before it: hours or context."}
+          }
+        },
+        "feed": {
+          "type": "object",
+          "required": ["on", "from"],
+          "additionalProperties": false,
+          "properties": {
+            "on": {"type": "boolean"},
+            "from": {"type": "string"}
+          }
+        },
+        "holds": {
+          "type": "object",
+          "description": "Left out when the guard's holds were not counted.",
+          "required": ["day", "count"],
+          "additionalProperties": false,
+          "properties": {
+            "day": {"type": "string"},
+            "count": {"type": "integer", "minimum": 0}
+          }
+        }
+      }
+    },
+    "disk": {
+      "type": ["object", "null"],
+      "required": ["host", "holding", "why", "at", "stale", "fs", "frozen", "freezes"],
+      "additionalProperties": false,
+      "properties": {
+        "host": {"type": ["string", "null"]},
+        "holding": {"type": "boolean", "description": "Every factory gets a limit of 0. Running cycles go on."},
+        "why": {"type": "string"},
+        "at": {"type": ["integer", "null"]},
+        "stale": {"type": "boolean"},
+        "fs": {
+          "type": ["object", "null"],
+          "required": ["source", "mount", "total", "free"],
+          "additionalProperties": false,
+          "properties": {
+            "source": {"type": "string"},
+            "mount": {"type": "string"},
+            "total": {"type": "integer", "minimum": 0},
+            "free": {"type": "integer", "minimum": 0}
+          }
+        },
+        "frozen": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["factory", "issue", "container", "at"],
+            "additionalProperties": false,
+            "properties": {
+              "factory": {"type": "string"},
+              "issue": {"type": "integer", "minimum": 1},
+              "container": {"type": "string"},
+              "at": {"type": "integer"}
+            }
+          }
+        },
+        "freezes": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "skill_repo": {
+      "type": "object",
+      "required": ["repo", "commit", "ref", "skills"],
+      "additionalProperties": false,
+      "properties": {
+        "repo": {"type": "string"},
+        "commit": {"type": "string"},
+        "ref": {"type": "string"},
+        "skills": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "usage": {
+      "type": "object",
+      "required": ["day", "hour", "day_totals", "hour_totals", "unreadable", "first_error"],
+      "additionalProperties": false,
+      "properties": {
+        "day": {"type": "string", "description": "The day of the totals, UTC, as 2026-10-17."},
+        "hour": {"type": "string", "description": "The hour of the totals, UTC, as 2026-10-17T13."},
+        "day_totals": {"type": "array", "items": {"$ref": "#/$defs/group"}},
+        "hour_totals": {"type": "array", "items": {"$ref": "#/$defs/group"}},
+        "unreadable": {"type": "integer", "minimum": 0, "description": "Lines of the records that did not read, counted, not skipped."},
+        "first_error": {"type": ["string", "null"]}
+      }
+    },
+    "group": {
+      "type": "object",
+      "required": ["at", "factory", "person", "issue", "pool", "model", "requests", "unknown", "input", "output", "cached", "timed", "rate_sum"],
+      "additionalProperties": false,
+      "properties": {
+        "at": {"type": "string"},
+        "factory": {"type": "string"},
+        "person": {"type": "string", "description": "The person whose local work it was, or - for the factory's own."},
+        "issue": {"type": ["integer", "null"], "minimum": 1},
+        "pool": {"type": "string"},
+        "model": {"type": "string"},
+        "requests": {"type": "integer", "minimum": 0},
+        "unknown": {"type": "integer", "minimum": 0},
+        "input": {"type": "integer", "minimum": 0},
+        "output": {"type": "integer", "minimum": 0},
+        "cached": {"type": "integer", "minimum": 0},
+        "timed": {"type": "integer", "minimum": 0},
+        "rate_sum": {"type": "integer", "minimum": 0, "description": "Output tokens per second of the timed requests added up, in thousandths."}
+      }
+    }
+  }
+}

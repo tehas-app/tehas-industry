@@ -56,7 +56,7 @@ use crate::usage::{self, Book, Panel, Usage};
 use crate::watch::Floor;
 use crate::wizard_api;
 use web_kit::now;
-use wire::status::Snapshot;
+use wire::status::View as Status;
 use wire::usage::LiveLine;
 
 mod fragments;
@@ -104,7 +104,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// The allowance `industry status --json` gives `factory`, when it has one.
-fn allowed_of(status: &Snapshot, factory: &str) -> Option<u32> {
+fn allowed_of(status: &Status, factory: &str) -> Option<u32> {
     status
         .pools
         .iter()
@@ -331,7 +331,7 @@ pub struct App {
     notify: broadcast::Sender<(String, i64)>,
     changes: broadcast::Sender<Change>,
     tabs: BTreeMap<String, Tab>,
-    status: Mutex<Option<Snapshot>>,
+    status: Mutex<Option<Status>>,
     known: Mutex<Known>,
     usage: Mutex<KeptUsage>,
     /// Each new line of seconds, for the pages' live streams.
@@ -1841,7 +1841,7 @@ impl App {
     /// the alerts that started or ended since the last read
     /// (`alerts::said`). A factory with no chat has its alerts on the page
     /// only.
-    pub fn set_status(&self, status: Snapshot) {
+    pub fn set_status(&self, status: Status) {
         let lines = {
             let mut kept = lock(&self.status);
             let lines = crate::alerts::said(kept.as_ref(), &status);
@@ -1925,7 +1925,7 @@ impl App {
     }
 
     /// What `industry status --json` printed last, if it has been read.
-    pub fn status(&self) -> Option<Snapshot> {
+    pub fn status(&self) -> Option<Status> {
         lock(&self.status).clone()
     }
 
