@@ -508,6 +508,23 @@ impl<M: Model + 'static> App<M> {
             Ok(p) => p,
             Err(r) => return *r,
         };
+        // The workshop mints the factory's read token only for a session it
+        // takes. The first one since the start lets a checkout that could not
+        // be made without a token be made now, not at the next round.
+        if let Some(site) = self.sites.get(c.factory)
+            && site.tools.token.offer(session)
+        {
+            let app = Arc::clone(&self);
+            let factory = c.factory.to_owned();
+            tokio::spawn(async move {
+                if let Some(site) = app.sites.get(&factory)
+                    && let Some(t) = site.tools.token().await
+                    && let Err(e) = site.tools.checkout.refresh(&t).await
+                {
+                    eprintln!("industry-wizard: {factory}: {e}");
+                }
+            });
+        }
         let rest: Vec<&str> = c.rest.iter().map(String::as_str).collect();
         let m = c.method;
         match rest.as_slice() {

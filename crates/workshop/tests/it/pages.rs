@@ -651,17 +651,7 @@ async fn usage_json_is_the_answer_with_its_age_by_the_servers_clock() {
         .unwrap();
     let a = s.get("/usage.json", "industry.example.org").await;
     let v: Value = serde_json::from_slice(&a.body).unwrap();
-    for key in [
-        "at",
-        "live_at",
-        "behind_bytes",
-        "in_flight",
-        "last_5m",
-        "hours",
-        "days",
-        "unreadable",
-        "first_error",
-    ] {
+    for key in ["at", "live_at", "behind_bytes", "unreadable"] {
         assert_eq!(v[key], answer[key], "{key}");
     }
     let age = v["age_seconds"].as_i64().unwrap();
@@ -676,7 +666,7 @@ async fn a_failed_read_keeps_the_last_answer_and_its_age() {
     s.app.usage_failed();
     let v = s.app.usage_json();
     assert!(v["age_seconds"].as_i64().unwrap() >= 300);
-    assert_eq!(v["hours"], usage()["hours"]);
+    assert_eq!(v["at"], usage()["at"]);
     let panel = v["panel"].as_str().unwrap();
     assert!(panel.contains("Token use is not available."), "{panel}");
     assert!(
@@ -707,10 +697,43 @@ async fn a_gate_that_never_answered_is_not_available_on_page_and_json() {
 async fn an_answer_that_does_not_read_is_refused_and_keeps_the_last() {
     let s = server().await;
     s.app.feed_usage(usage(), seconds_now()).unwrap();
+    let before = s.app.usage_json()["panel"].clone();
     let mut bad = usage();
     bad["hours"] = serde_json::json!("many");
+    bad["at"] = serde_json::json!("2026-11-01T12:30:00Z");
     assert!(s.app.feed_usage(bad, seconds_now()).is_err());
-    assert_eq!(s.app.usage_json()["hours"], usage()["hours"]);
+    assert_eq!(s.app.usage_json()["at"], usage()["at"]);
+    assert_eq!(s.app.usage_json()["panel"], before);
+}
+
+/// `/usage.json` carries the panel and when it was read, never the gate's
+/// rows: they name every factory and each person whose local work went
+/// through the gateway, and `first_error` holds text from the records
+/// (#1132). What the panel draws is the landing page's, which shows the
+/// same.
+#[tokio::test]
+async fn usage_json_serves_no_rows_and_no_field_of_the_records() {
+    let s = server().await;
+    let mut answer = usage();
+    answer["first_error"] = serde_json::json!("line 9: not json");
+    s.app.feed_usage(answer, seconds_now()).unwrap();
+    let a = s.get("/usage.json", "industry.example.org").await;
+    let v: Value = serde_json::from_slice(&a.body).unwrap();
+    let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "age_seconds",
+            "at",
+            "behind_bytes",
+            "live_at",
+            "panel",
+            "unreadable"
+        ]
+    );
+    let text = String::from_utf8_lossy(&a.body);
+    assert!(!text.contains("\"person\""), "{text}");
 }
 
 #[tokio::test]

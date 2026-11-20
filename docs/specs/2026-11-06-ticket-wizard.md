@@ -279,6 +279,19 @@ label names, as the ticket page does.
   one repository, taken from the workshop's own settings, and may only read:
   `contents`, `issues` and `metadata`, nothing else. It lasts as long as
   GitHub gives it, an hour.
+- The call needs a person, not the key alone (#1311, before rc.1). It sends
+  the wizard's key in `x-industry-wizard` and a frame session the workshop
+  gave in `x-industry-session`, and the session's person must be able to read
+  the repository on GitHub. Without the key, or without a live session, it
+  is 401; a person who cannot read the repository gets 403. The workshop
+  holds one token per factory and answers with it again until 10 minutes
+  before it expires, and mints at most 6 for a factory in an hour: past that
+  it answers 429 with a message that names the factory, and GitHub is not
+  asked. A refused answer never carries a token.
+- The wizard asks with the session of the last call the workshop took for
+  that factory. Before any person has called since it started, it asks
+  nothing and reads as a stranger; the first call starts the checkout's
+  refresh at once. A session the workshop no longer takes is dropped.
 - The wizard keeps the token in memory only, reuses it until 5 minutes
   before it expires, then asks again. The checkout's git runs with its
   credential helpers turned off (`credential.helper` empty) and gets the

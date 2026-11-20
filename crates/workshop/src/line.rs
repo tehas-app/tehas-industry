@@ -33,7 +33,8 @@ pub struct Line {
     /// GitHub issue and pull request URLs a Question offers as buttons.
     pub links: Vec<String>,
     pub at: i64,
-    /// The sender's name, on a `Sender` line only.
+    /// The sender's name on a `Sender` line, and the GitHub login of who
+    /// sent an `Admin` line, where the chat has a sign-in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
 }

@@ -70,6 +70,9 @@ pub const MESSAGE_MAX: usize = 8 << 10;
 /// The most text one "Add to logbook" posts, in characters: under
 /// GitHub's limit for a comment, and under `BODY_MAX` as JSON.
 pub const LOG_MAX: usize = 60_000;
+/// Why a signed-in person may not act in a factory's chat, and the fix.
+pub const NOT_AN_OPERATOR: &str = "Only the factory's allowed labellers may act in its chat. \
+     Add the GitHub login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.";
 /// How many messages a sender may post to one factory in `MESSAGE_WINDOW`.
 pub const MESSAGES_PER_HOUR: usize = 10;
 const MESSAGE_WINDOW: i64 = 3600;
@@ -1334,25 +1337,6 @@ impl App {
             let factories: Vec<&str> = w.served().collect();
             return json_answer(StatusCode::OK, &json!({ "factories": factories }));
         }
-        // The service's own read token: the key is all it needs.
-        if method == Method::POST && path == "/wizard/token" {
-            let body = match read_body(req).await {
-                Ok(b) => b,
-                Err(r) => return *r,
-            };
-            let repos = lock(&self.known).repos.clone();
-            let env = wizard_api::Env {
-                kept: &self.wizard_kept,
-                gh: auth.gh(),
-                store: &self.store,
-                repos: &repos,
-                access: w,
-                now: now(),
-            };
-            let r = wizard_api::token(&env, &body).await;
-            let status = StatusCode::from_u16(r.status).unwrap_or(StatusCode::BAD_GATEWAY);
-            return json_answer(status, &r.body);
-        }
         let session = req
             .headers()
             .get("x-industry-session")
@@ -1378,7 +1362,14 @@ impl App {
             access: w,
             now: now(),
         };
-        match wizard_api::serve(&env, method, path, &query, &body, &person).await {
+        // The read token needs the key and a person's session, as the
+        // routes below do (#1311): a leaked key alone mints nothing.
+        let reply = if *method == Method::POST && path == "/wizard/token" {
+            Some(wizard_api::token(&env, &body, &person).await)
+        } else {
+            wizard_api::serve(&env, method, path, &query, &body, &person).await
+        };
+        match reply {
             Some(r) => {
                 // Only GitHub refusing the person's token answers 401 here.
                 // Its sessions end, so the wizard asks for a sign-in and the
@@ -2057,21 +2048,25 @@ impl App {
         })
     }
 
-    /// What `/usage.json` answers: the gate's answer, how long ago it was
-    /// read, and the panel drawn from them, which the page swaps in.
+    /// What `/usage.json` answers: when the gate's answer was made and how
+    /// long ago it was read, and the panel drawn from it, which the page
+    /// swaps in. None of the answer's rows: they name every factory and
+    /// every person whose local work went through the gateway, and the
+    /// error text in `first_error` can come from any line of the records
+    /// (#1132). The page draws only the panel, as a factory's page does.
     pub fn usage_json(&self) -> Value {
         self.usage_view(|view, kept| {
-            let (mut out, age) = kept.map_or((json!({}), None), |(u, age)| {
-                (
-                    serde_json::to_value(u.answer()).unwrap_or_else(|_| json!({})),
-                    Some(age),
-                )
-            });
-            if let Some(o) = out.as_object_mut() {
-                o.insert("age_seconds".to_owned(), json!(age));
-                o.insert("panel".to_owned(), json!(usage::body(view)));
+            let mut out = serde_json::Map::new();
+            if let Some((u, _)) = kept {
+                let a = u.answer();
+                out.insert("at".to_owned(), json!(a.at));
+                out.insert("live_at".to_owned(), json!(a.live_at));
+                out.insert("behind_bytes".to_owned(), json!(a.behind_bytes));
+                out.insert("unreadable".to_owned(), json!(a.unreadable));
             }
-            out
+            out.insert("age_seconds".to_owned(), json!(kept.map(|(_, age)| age)));
+            out.insert("panel".to_owned(), json!(usage::body(view)));
+            Value::Object(out)
         })
     }
 
@@ -4262,7 +4257,35 @@ impl App {
         }
     }
 
+    /// Who may act on `f`'s chat: a person signed in whose GitHub login is
+    /// one of the factory's allowed labellers (`TEHAS_ALLOWED_LABELERS`).
+    /// What goes in is the administrator's word to an agent that holds the
+    /// factory's credentials, so any GitHub account is not enough, and the
+    /// window's `X-Viewer` names a window, never a person. Gives the login,
+    /// or none when this server has no sign-in at all: then the gate lets
+    /// everything through, as it does every route, and only a test runs so.
+    fn operator(
+        &self,
+        f: &str,
+        req: &Request<Incoming>,
+    ) -> Result<Option<String>, Box<Response<Out>>> {
+        if self.auth.get().is_none() {
+            return Ok(None);
+        }
+        let Some(person) = self.person(req) else {
+            return Err(refuse(StatusCode::UNAUTHORIZED, "sign in first"));
+        };
+        if !self.allowed(f, &person.login) {
+            return Err(refuse(StatusCode::FORBIDDEN, NOT_AN_OPERATOR));
+        }
+        Ok(Some(person.login))
+    }
+
     async fn say(&self, f: &str, tab: &Tab, req: Request<Incoming>) -> Response<Out> {
+        let login = match self.operator(f, &req) {
+            Ok(l) => l,
+            Err(r) => return *r,
+        };
         let viewer = match Self::viewer(&req) {
             Ok(v) => v,
             Err(r) => return *r,
@@ -4288,7 +4311,7 @@ impl App {
                 text: text.clone(),
                 links: Vec::new(),
                 at: now(),
-                from: None,
+                from: login,
             },
         );
         tab.sink.input(Input::Admin(text));
@@ -4437,6 +4460,9 @@ impl App {
     /// with the next report that names the wait, so a press that was never
     /// acted on is not lost, only shown again.
     async fn press_wait(&self, f: &str, tab: &Tab, req: Request<Incoming>) -> Response<Out> {
+        if let Err(r) = self.operator(f, &req) {
+            return *r;
+        }
         let viewer = match Self::viewer(&req) {
             Ok(v) => v,
             Err(r) => return *r,
@@ -4474,6 +4500,11 @@ impl App {
             Ok(w) => w,
             Err(r) => return *r,
         };
+        if let Who::Viewer(_) = who
+            && let Err(r) = self.operator(f, &req)
+        {
+            return *r;
+        }
         let body = match read_body(req).await {
             Ok(b) => b,
             Err(r) => return *r,
@@ -4528,6 +4559,9 @@ impl App {
     }
 
     fn control(&self, f: &str, tab: &Tab, req: &Request<Incoming>) -> Response<Out> {
+        if let Err(r) = self.operator(f, req) {
+            return *r;
+        }
         let viewer = match Self::viewer(req) {
             Ok(v) => v,
             Err(r) => return *r,

@@ -12,6 +12,27 @@ pub fn layer(factory: Option<&str>) -> String {
     format!("{}.env", factory.unwrap_or("industry"))
 }
 
+/// Refused unless `f` names a layer something reads: a factory's, under a
+/// project name that is not one of industry's own, so no layer is written
+/// that no factory reads or that holds another caller's key. Millwright's
+/// and the concierge's layers are read over the shared one by their own
+/// commands (`create::tokens`), so they stay.
+fn project_layer(f: &str) -> Result<(), String> {
+    if !settings::is_name(f) {
+        return Err(format!("{f:?} is not a project name"));
+    }
+    if OWN_LAYERS.contains(&f) {
+        return Ok(());
+    }
+    match settings::reserved_factory_name(f) {
+        Some(why) => Err(format!("{f}: {why}")),
+        None => Ok(()),
+    }
+}
+
+/// The layers of industry's own that are not the shared one.
+pub const OWN_LAYERS: [&str; 2] = [settings::MILLWRIGHT, settings::CONCIERGE];
+
 /// Characters a value may have and stay unquoted.
 fn plain(v: &str) -> bool {
     v.bytes()
@@ -234,10 +255,8 @@ pub fn set<R: Runner>(
     value: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    if let Some(f) = factory
-        && (!settings::is_name(f) || f == "industry")
-    {
-        return Err(format!("{f:?} is not a project name"));
+    if let Some(f) = factory {
+        project_layer(f)?;
     }
     let layer = layer(factory);
     let before = load(r, l, &layer)?;
@@ -262,10 +281,8 @@ pub fn unset<R: Runner>(
     names_out: &[&str],
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    if let Some(f) = factory
-        && (!settings::is_name(f) || f == "industry")
-    {
-        return Err(format!("{f:?} is not a project name"));
+    if let Some(f) = factory {
+        project_layer(f)?;
     }
     if names_out.is_empty() {
         return Err("no name to remove".to_owned());

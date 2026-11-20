@@ -2266,17 +2266,32 @@ pub fn merge_tokens(shared: &str, own: &str) -> String {
 /// (`gateway` names the providers of industry's `models.json`) gets its own
 /// key under each provider's name, `TEHAS_MODEL_KEY_<PROVIDER>`, as tehas
 /// reads a provider's key, and no other model token.
+///
+/// A factory whose name is refused ([`settings::reserved_factory_name`])
+/// gets nothing: its key would be one of industry's own callers'. Nor do
+/// tokens with a line the secrets file's grammar does not take: a filter
+/// cannot keep a line off a factory that it cannot name. A name that holds
+/// `INDUSTRY_` in any case, such as `exportINDUSTRY_X` or `industry_x`, is
+/// taken for one of industry's own and kept back too.
 pub fn factory_tokens(
     tokens: &str,
     name: &str,
     gateway: Option<&[String]>,
 ) -> Result<String, String> {
+    if !settings::is_name(name) {
+        return Err(format!("{name:?} is not a project name"));
+    }
+    if let Some(why) = settings::reserved_factory_name(name) {
+        return Err(format!("factories/{name}: {why}"));
+    }
+    settings::envfile::checked("industry's tokens", tokens)?;
     let key_env = settings::gateway_key_env(name);
     let key = value_of(tokens, &key_env);
     let mut out: String = tokens
         .lines()
         .filter(|l| match sets(l) {
             Some(n) if settings::is_industry_env(n) => false,
+            Some(n) if n.to_ascii_uppercase().contains("INDUSTRY_") => false,
             // tehas from v0.27.0 refuses it, and no factory is older.
             Some(settings::CYCLE_TOKEN) => false,
             Some(n) if gateway.is_some() && n.starts_with("TEHAS_MODEL_KEY_") => false,
@@ -2500,9 +2515,49 @@ fn models_at(
 /// that is no factory's reads, such as the loop acting as the App.
 pub fn shared_tokens(secrets: &Path, repo: &Path) -> Result<String, String> {
     match tokens_file(secrets, repo, SHARED)? {
-        Some(p) => std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display())),
+        Some(p) => read_tokens(&p),
         None => Err(format!("no {}/{SHARED}", secrets.display())),
     }
+}
+
+/// A tokens file's text, refused when a line of it is not one the secrets
+/// file's grammar takes (`settings::envfile`): a line the reader cannot name
+/// is one no filter can keep off a factory.
+fn read_tokens(p: &Path) -> Result<String, String> {
+    let text = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    settings::envfile::checked(&p.display().to_string(), &text)?;
+    Ok(text)
+}
+
+/// Every refusal of the tokens of factory `name` in `secrets`: each line of
+/// `<secrets>/industry.env` and `<secrets>/<name>.env` the grammar does not
+/// take, and each token industry refuses. A command asks this before it
+/// touches a machine, and exits 78 for any.
+pub fn refused_tokens(secrets: &Path, repo: &Path, name: &str) -> Vec<String> {
+    let mut out = refused_in(secrets, repo, SHARED);
+    out.extend(refused_in(secrets, repo, &format!("{name}.env")));
+    out
+}
+
+/// [`refused_tokens`] of one tokens file. A file that is not there is no
+/// problem here: the command says so when it needs one. A file the command
+/// would refuse or could not read is one, so a check never vouches for it.
+pub fn refused_in(secrets: &Path, repo: &Path, file: &str) -> Vec<String> {
+    let p = match tokens_file(secrets, repo, file) {
+        Ok(Some(p)) => p,
+        Ok(None) => return Vec::new(),
+        Err(e) => return vec![e],
+    };
+    let text = match std::fs::read_to_string(&p) {
+        Ok(t) => t,
+        Err(e) => return vec![format!("{}: {e}", p.display())],
+    };
+    let at = p.display().to_string();
+    settings::envfile::problems(&text)
+        .into_iter()
+        .chain(settings::refused_names(&text))
+        .map(|e| format!("{at}: {e}"))
+        .collect()
 }
 
 /// The factory's tokens: `<secrets>/industry.env`, which every factory
@@ -2531,7 +2586,7 @@ pub fn tokens(secrets: &Path, repo: &Path, name: &str) -> Result<String, String>
         ));
     }
     let read = |p: Option<PathBuf>| match p {
-        Some(p) => std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display())),
+        Some(p) => read_tokens(&p),
         None => Ok(String::new()),
     };
     Ok(merge_tokens(&read(shared)?, &read(own)?))

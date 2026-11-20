@@ -109,16 +109,19 @@ pub const RENEW_BEFORE: u64 = 5 * 60;
 
 /// One factory's read token, which the workshop mints for that factory's
 /// repository alone ([`workshop::Workshop::token`]). Kept in memory only, and
-/// used until [`RENEW_BEFORE`] before it expires. With no the workshop to ask,
-/// or a the workshop that refuses or does not answer, there is none, and every
-/// read is a stranger's: it fails on a private repository, and nothing
-/// widens.
+/// used until [`RENEW_BEFORE`] before it expires. The workshop mints one only
+/// for a person's session, so it is asked with the last session that called
+/// on this factory ([`Token::offer`]); until one has, and once the workshop
+/// no longer takes it, nothing is asked. With no token, every read is a
+/// stranger's: it fails on a private repository, and nothing widens.
 #[derive(Default)]
 pub struct Token {
     source: Option<(Arc<workshop::Workshop>, String)>,
     /// The token and when it expires, in seconds. Held across an ask, so two
     /// callers ask once.
     held: tokio::sync::Mutex<Option<(Arc<Secret>, u64)>>,
+    /// The session the next ask goes with.
+    session: std::sync::Mutex<Option<Secret>>,
 }
 
 impl Token {
@@ -126,8 +129,17 @@ impl Token {
     pub fn from_workshop(workshop: Arc<workshop::Workshop>, factory: &str) -> Token {
         Token {
             source: Some((workshop, factory.to_owned())),
-            held: tokio::sync::Mutex::new(None),
+            ..Token::default()
         }
+    }
+
+    /// A session the workshop just took for this factory: the next ask goes
+    /// with it. True when there was none before, so nothing could be asked.
+    pub fn offer(&self, session: &str) -> bool {
+        let mut s = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        let first = s.is_none();
+        *s = Some(Secret::new(session));
+        first
     }
 
     /// The token to use now.
@@ -147,7 +159,24 @@ impl Token {
             return Some(Arc::clone(t));
         }
         *held = None;
-        let (t, expires) = workshop.token(factory).await.ok()?;
+        let session = self
+            .session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|s| s.text().to_owned())?;
+        let (t, expires) = match workshop.token(factory, &session).await {
+            Ok(got) => got,
+            Err(e) => {
+                if e == workshop::SESSION_GONE {
+                    let mut s = self.session.lock().unwrap_or_else(|e| e.into_inner());
+                    if s.as_ref().is_some_and(|s| s.text() == session) {
+                        *s = None;
+                    }
+                }
+                return None;
+            }
+        };
         if now.saturating_add(RENEW_BEFORE) >= expires {
             return None;
         }

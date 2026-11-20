@@ -55,6 +55,7 @@ fn config(port: u16, gateway: &str, mcp: &str) -> Value {
             },
         },
         "gateway_url": gateway,
+        "proxy": "127.0.0.1",
     })
 }
 

@@ -22,7 +22,7 @@ use workshop::pacer::Input;
 use workshop::pages::Known;
 use workshop::store::Store;
 use workshop::web::{App, Sink};
-use workshop::wizard_api::{SHAPED, may_close, reason_of, walk_back};
+use workshop::wizard_api::{MINTS_PER_HOUR, SHAPED, may_close, reason_of, walk_back};
 
 const FACTORY: &str = "acme-web";
 const REPO: &str = "acme/acme-web";
@@ -93,9 +93,13 @@ struct Rig {
 }
 
 async fn rig() -> Rig {
+    rig_on(fake()).await
+}
+
+/// The rig with GitHub as `gh` is.
+async fn rig_on(gh: Fake) -> Rig {
     let dir = TestDir::new("wizard-api");
     let d = dir.to_path_buf();
-    let gh = fake();
     let store = Arc::new(Store::open(&d.join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(8);
     let sink: Arc<dyn Sink> = Arc::new(Quiet);
@@ -258,8 +262,20 @@ impl Rig {
 // --- the wizard's read token ---------------------------------------------------------
 
 impl Rig {
-    /// `POST /wizard/token`, with the wizard's key when `key` and no session.
+    /// `POST /wizard/token` with the rig's session, and the wizard's key
+    /// when `key`.
     async fn token(&self, key: Option<&str>, body: Value) -> (u16, Value) {
+        self.token_as(key, Some(&self.session), body).await
+    }
+
+    /// `POST /wizard/token`, with the wizard's key when `key` and the frame
+    /// session when `session`.
+    async fn token_as(
+        &self,
+        key: Option<&str>,
+        session: Option<&str>,
+        body: Value,
+    ) -> (u16, Value) {
         let stream = TcpStream::connect(self.addr).await.unwrap();
         let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
@@ -271,6 +287,9 @@ impl Rig {
             .header("host", LANDING);
         if let Some(k) = key {
             req = req.header("x-industry-wizard", k);
+        }
+        if let Some(s) = session {
+            req = req.header("x-industry-session", s);
         }
         let req = req.body(Full::new(Bytes::from(body.to_string()))).unwrap();
         let resp = tx.send_request(req).await.unwrap();
@@ -306,6 +325,75 @@ async fn the_token_route_needs_the_wizard_s_key() {
     );
 }
 
+/// The key alone mints nothing (#1311): a token is minted only for a
+/// session the workshop gave, of a person who may read the repository.
+#[tokio::test]
+async fn the_token_route_needs_a_person_s_session() {
+    let r = rig().await;
+    for session in [None, Some("not-a-session")] {
+        let (status, v) = r
+            .token_as(Some(KEY), session, json!({"factory": FACTORY}))
+            .await;
+        assert_eq!(status, 401, "{v}");
+        assert!(v.get("token").is_none());
+    }
+    assert!(r.gh.calls().is_empty(), "{:?}", r.gh.calls());
+}
+
+#[tokio::test]
+async fn the_token_route_refuses_a_person_who_cannot_read_the_repository() {
+    let gh = fake();
+    gh.tracker(|g| g.repo_status = 404);
+    let r = rig_on(gh).await;
+    let (status, v) = r.token(Some(KEY), json!({"factory": FACTORY})).await;
+    assert_eq!(status, 403, "{v}");
+    assert!(v.get("token").is_none());
+    assert!(r.token_calls().is_empty(), "{:?}", r.token_calls());
+}
+
+/// One token is held per factory and served again: however often the
+/// route is asked, GitHub mints once while the token lasts.
+#[tokio::test]
+async fn the_token_is_minted_once_and_served_again() {
+    let r = rig().await;
+    let other = r.session_for("teammate").await;
+    let mut got = Vec::new();
+    for s in [r.session.as_str(), &other, &r.session] {
+        let (status, v) = r
+            .token_as(Some(KEY), Some(s), json!({"factory": FACTORY}))
+            .await;
+        assert_eq!(status, 200, "{v}");
+        got.push(v["token"].clone());
+    }
+    assert!(got.iter().all(|t| *t == json!(SCOPED)), "{got:?}");
+    assert_eq!(r.token_calls().len(), 1, "{:?}", r.token_calls());
+}
+
+/// A token near its end is minted again, but no more than
+/// `MINTS_PER_HOUR` an hour for a factory: past that the route refuses,
+/// naming the factory, and GitHub is not asked.
+#[tokio::test]
+async fn the_mint_has_a_ceiling_an_hour() {
+    let gh = fake_github::start(fake_github::Script {
+        expires_at: "2020-01-01T00:00:00Z".to_owned(),
+        ..fake_github::Script::default()
+    });
+    gh.tracker(|g| {
+        g.repo = public_repo(false);
+        g.issue = issue("janit", &[]);
+    });
+    let r = rig_on(gh).await;
+    for _ in 0..MINTS_PER_HOUR {
+        let (status, v) = r.token(Some(KEY), json!({"factory": FACTORY})).await;
+        assert_eq!(status, 200, "{v}");
+    }
+    let (status, v) = r.token(Some(KEY), json!({"factory": FACTORY})).await;
+    assert_eq!(status, 429, "{v}");
+    assert!(v.get("token").is_none());
+    assert!(v["error"].as_str().unwrap().contains(FACTORY), "{v}");
+    assert_eq!(r.token_calls().len(), MINTS_PER_HOUR);
+}
+
 #[tokio::test]
 async fn the_token_route_refuses_another_factory_or_one_the_wizard_is_off_for() {
     let r = rig().await;
@@ -334,7 +422,6 @@ async fn the_token_route_refuses_another_factory_or_one_the_wizard_is_off_for() 
 #[tokio::test]
 async fn the_token_is_asked_read_only_for_the_one_repository() {
     let r = rig().await;
-    // No session: the token is the service's, not a person's.
     let (status, v) = r.token(Some(KEY), json!({"factory": FACTORY})).await;
     assert_eq!(status, 200, "{v}");
     assert_eq!(v["token"], SCOPED);
@@ -353,10 +440,13 @@ async fn the_token_is_asked_read_only_for_the_one_repository() {
             "permissions": {"contents": "read", "issues": "read", "metadata": "read"},
         })
     );
-    // Nothing else was asked of GitHub but the installation on the owner.
+    // Nothing else was asked of GitHub but whether the person may read the
+    // repository, with their own token, and the installation on the owner.
     let calls = r.gh.calls();
-    assert_eq!(calls.len(), 2, "{calls:?}");
-    assert_eq!(calls[0].1, "/repos/acme/acme-web/installation");
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert_eq!(calls[0].1, "/repos/acme/acme-web");
+    assert_eq!(calls[0].2, format!("Bearer {PERSON_TOKEN}"));
+    assert_eq!(calls[1].1, "/repos/acme/acme-web/installation");
 }
 
 // --- filing -----------------------------------------------------------------------

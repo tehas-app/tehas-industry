@@ -1,6 +1,7 @@
 //! The wizard's read token: the workshop mints it, for one factory's repository,
 //! and the wizard keeps it in memory until shortly before it expires. The
-//! wizard holds no App key.
+//! wizard holds no App key, and asks with the last session that called on
+//! the factory: the workshop mints none on the key alone.
 
 use testing::fake_http as fake;
 
@@ -12,8 +13,16 @@ use wizard::{RENEW_BEFORE, Secret, Token};
 
 const NOW: u64 = 1_800_000_000;
 const KEY: &str = "wizard-key-for-the-test";
+const SESSION: &str = "a-frame-session";
 
+/// The token of factory `acme`, a session offered.
 fn token(f: &fake::Fake) -> Token {
+    let t = unoffered(f);
+    assert!(t.offer(SESSION), "the first session");
+    t
+}
+
+fn unoffered(f: &fake::Fake) -> Token {
     let workshop = Workshop::new(&f.url, "http://industry.example.org", Secret::new(KEY)).unwrap();
     Token::from_workshop(Arc::new(workshop), "acme")
 }
@@ -55,10 +64,40 @@ async fn the_token_is_asked_with_the_key_for_the_factory_only() {
     let ask = seen.iter().find(|s| s.path == "/wizard/token").unwrap();
     assert_eq!(ask.method, "POST");
     assert_eq!(ask.headers["x-industry-wizard"], KEY);
-    assert!(!ask.headers.contains_key("x-industry-session"));
+    assert_eq!(ask.headers["x-industry-session"], SESSION);
     let body: serde_json::Value = serde_json::from_str(&ask.body).unwrap();
     assert_eq!(body, json!({"factory": "acme"}));
     assert!(ask.query.is_empty() && !ask.path.contains("ghs_"));
+}
+
+#[tokio::test]
+async fn with_no_session_nothing_is_asked() {
+    let f = fake::start();
+    lasting(&f, "ghs_first", NOW + 3600);
+    let t = unoffered(&f);
+    assert!(t.get_at(NOW).await.is_none());
+    assert_eq!(f.asked("/wizard/token"), 0);
+    // A later session is used, and is not the first.
+    assert!(t.offer(SESSION));
+    assert!(!t.offer("another-session"));
+    assert_eq!(t.get_at(NOW).await.unwrap().text(), "ghs_first");
+    let seen = f.seen();
+    let ask = seen.iter().find(|s| s.path == "/wizard/token").unwrap();
+    assert_eq!(ask.headers["x-industry-session"], "another-session");
+}
+
+#[tokio::test]
+async fn a_session_the_workshop_refuses_is_not_asked_with_again() {
+    let f = fake::start();
+    f.set("/wizard/token", 401, &json!({"error": "sign in first"}));
+    let t = token(&f);
+    assert!(t.get_at(NOW).await.is_none());
+    assert!(t.get_at(NOW).await.is_none());
+    assert_eq!(f.asked("/wizard/token"), 1);
+    // A new session is the first again.
+    lasting(&f, "ghs_first", NOW + 3600);
+    assert!(t.offer("new-session"));
+    assert_eq!(t.get_at(NOW).await.unwrap().text(), "ghs_first");
 }
 
 #[tokio::test]
@@ -85,6 +124,7 @@ async fn a_refused_or_unreachable_workshop_gives_no_token() {
     )
     .unwrap();
     let t = Token::from_workshop(Arc::new(gone), "acme");
+    t.offer(SESSION);
     assert!(t.get_at(NOW).await.is_none());
 
     // No the workshop at all: every read is a stranger's.

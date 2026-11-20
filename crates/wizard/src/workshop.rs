@@ -25,6 +25,9 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 const ANSWER_MAX: usize = 1 << 20;
 pub const KEY_HEADER: &str = "x-industry-wizard";
 pub const SESSION_HEADER: &str = "x-industry-session";
+/// The workshop refused a token ask with 401: the session it was asked with
+/// has ended, or the key is wrong.
+pub const SESSION_GONE: &str = "the workshop does not take the session";
 
 /// What the workshop answered: its status and its JSON, or `{}`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,13 +132,18 @@ impl Workshop {
     }
 
     /// A token that reads `factory`'s repository and nothing else, and when
-    /// it expires in seconds. The workshop mints it with the App's key, which the
-    /// wizard never holds. The token is in the answer's body only.
-    pub async fn token(&self, factory: &str) -> Result<(Secret, u64), String> {
+    /// it expires in seconds, asked with a person's `session`: the workshop
+    /// mints none on the key alone. It mints it with the App's key, which the
+    /// wizard never holds. The token is in the answer's body only. The error
+    /// of a session the workshop no longer takes is [`SESSION_GONE`].
+    pub async fn token(&self, factory: &str, session: &str) -> Result<(Secret, u64), String> {
         let body = json!({"factory": factory});
         let a = self
-            .call(Method::POST, "/wizard/token", None, Some(body))
+            .call(Method::POST, "/wizard/token", Some(session), Some(body))
             .await?;
+        if a.status == 401 {
+            return Err(SESSION_GONE.to_owned());
+        }
         if a.status != 200 {
             return Err(format!("the workshop gave no token ({})", a.status));
         }

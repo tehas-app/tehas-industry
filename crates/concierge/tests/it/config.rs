@@ -34,7 +34,8 @@ fn good() -> Value {
                 }
             }
         },
-        "gateway_url": "http://gateway.example.org:8490"
+        "gateway_url": "http://gateway.example.org:8490",
+        "proxy": "192.0.2.10"
     })
 }
 
@@ -67,6 +68,17 @@ fn config_round_trips() {
     let c = load(&good()).unwrap();
     let text = serde_json::to_string(&c).unwrap();
     assert_eq!(serde_json::from_str::<Config>(&text).unwrap(), c);
+}
+
+/// A file from an older `concierge create` has no `proxy`. It is refused
+/// with the fix, not served with every visitor counted as one (#1306).
+#[test]
+fn a_config_without_a_proxy_is_refused_with_the_fix() {
+    let mut v = good();
+    v.as_object_mut().unwrap().remove("proxy");
+    let err = load(&v).unwrap_err();
+    assert!(err.contains("proxy is missing"), "{err}");
+    assert!(err.contains("industry concierge create"), "{err}");
 }
 
 #[test]

@@ -63,6 +63,9 @@ fn config() -> Config {
             },
         },
         "gateway_url": "http://gateway.example.org:8490",
+        // The tests reach the concierge from the loopback, as Caddy would
+        // from the bridge: the header is believed from there.
+        "proxy": "127.0.0.1",
     }))
     .unwrap()
 }
@@ -1191,14 +1194,62 @@ async fn an_ipv4_mapped_address_is_the_ipv4_address() {
     assert_eq!(count.address_conversations, 3);
 }
 
+/// A value that is no address is no bucket of its own: text a visitor could
+/// write fresh each time counts under the one shared `unknown` (#1306).
 #[tokio::test]
-async fn an_address_that_does_not_parse_counts_as_it_is() {
+async fn an_address_that_does_not_parse_counts_as_unknown() {
     let s = site().await;
     for text in ["not an address", "[2001:db8::1]:443"] {
         assert_eq!(s.say_at(F, None, text, "hi").await.status, 202);
         let count = s.store.count(F, None, &s.hash(text), NOW).unwrap();
-        assert_eq!(count.address_conversations, 1, "{text}");
+        assert_eq!(count.address_conversations, 0, "{text}");
     }
+    let unknown = s.store.count(F, None, &s.hash("unknown"), NOW).unwrap();
+    assert_eq!(unknown.address_conversations, 2);
+}
+
+/// Without a proxy the config names, the header is not believed: a visitor
+/// who writes a fresh address each time still counts as where they came
+/// from, and is stopped there (#1306).
+#[tokio::test]
+async fn without_the_proxy_the_header_is_not_believed() {
+    let mut config = config();
+    config.proxy = None;
+    let s = Build {
+        config,
+        ..Build::default()
+    }
+    .start()
+    .await;
+    for i in 0..5 {
+        let got = s.say_at(F, None, &format!("198.51.100.{i}"), "hi").await;
+        assert_eq!(got.status, 202, "{}", got.body);
+    }
+    let got = s.say_at(F, None, "198.51.100.200", "hi").await;
+    refused(&got, 429, Refusal::AddressConversations);
+    let peer = s.store.count(F, None, &s.hash("127.0.0.1"), NOW).unwrap();
+    assert_eq!(peer.address_conversations, 5);
+    let named = s
+        .store
+        .count(F, None, &s.hash("198.51.100.0"), NOW)
+        .unwrap();
+    assert_eq!(named.address_conversations, 0);
+}
+
+/// From a peer that is not the proxy the header is not believed either.
+#[tokio::test]
+async fn from_another_peer_the_header_is_not_believed() {
+    let mut config = config();
+    config.proxy = Some("192.0.2.1".parse().unwrap());
+    let s = Build {
+        config,
+        ..Build::default()
+    }
+    .start()
+    .await;
+    assert_eq!(s.say_at(F, None, "198.51.100.1", "hi").await.status, 202);
+    let peer = s.store.count(F, None, &s.hash("127.0.0.1"), NOW).unwrap();
+    assert_eq!(peer.address_conversations, 1);
 }
 
 #[tokio::test]
