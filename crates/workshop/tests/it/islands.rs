@@ -22,8 +22,13 @@
 //! - No script of the chat's or the ticket's page reads with `EventSource`
 //!   or a stream reader of its own, and a wire module sends through the
 //!   kit's press.
+//! - No script of the wizard or the concierge calls `fetch` or reads a
+//!   stream itself: they read through the kit's feed
+//!   (`industry-ask.render.js`), follow the wizard's draft with the kit's
+//!   stream, and press with the kit's press from their wire modules.
 //!
-//! The islands' models are pure, and their tests run in Node here.
+//! The islands' models are pure, and their tests run in Node here, the
+//! wizard's and the concierge's beside them in their own crates.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -527,6 +532,7 @@ fn an_islands_render_module_reads_nothing_from_the_server() {
 
 #[test]
 fn a_render_modules_templates_are_html_templates_with_no_style() {
+    let mut drawing = 0;
     for (path, text) in scripts() {
         let uses_solid = imports(&text)
             .iter()
@@ -535,7 +541,11 @@ fn a_render_modules_templates_are_html_templates_with_no_style() {
             continue;
         }
         let t = templates(&text);
-        assert!(!t.tags.is_empty(), "{path}: no html template");
+        // A render module with no element may draw nothing, as the reads
+        // through the feed (industry-ask.render.js) do not.
+        if !t.tags.is_empty() {
+            drawing += 1;
+        }
         for (n, tag) in t.tags.iter().enumerate() {
             assert_eq!(
                 tag,
@@ -558,6 +568,7 @@ fn a_render_modules_templates_are_html_templates_with_no_style() {
             "{path}"
         );
     }
+    assert!(drawing >= 6, "{drawing} files draw in html templates");
 }
 
 #[test]
@@ -615,17 +626,23 @@ fn no_script_names_solid_1x() {
 }
 
 /// The islands' models in Node, with no document ([`testing::node`]: under
-/// CI a missing Node fails, elsewhere it is a skip that says so).
+/// CI a missing Node fails, elsewhere it is a skip that says so): the
+/// workshop's, the wizard's and the concierge's.
 #[test]
 fn the_island_models_pass_their_node_tests() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.to_string_lossy().ends_with(".test.mjs"))
-        .collect();
+    let mut files: Vec<PathBuf> = Vec::new();
+    for site in ["workshop", "wizard", "concierge"] {
+        let tests = root().join(format!("crates/{site}/tests"));
+        let found: Vec<PathBuf> = std::fs::read_dir(&tests)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.to_string_lossy().ends_with(".test.mjs"))
+            .collect();
+        assert!(!found.is_empty(), "no model tests in {}", tests.display());
+        files.extend(found);
+    }
     files.sort();
-    assert!(!files.is_empty());
     let mut args = vec![std::ffi::OsStr::new("--test")];
     args.extend(files.iter().map(|f| f.as_os_str()));
     let Some(out) = testing::node::run(&dir, &args, "the island models' tests") else {
@@ -674,4 +691,52 @@ fn the_workshops_streams_and_presses_are_the_kits() {
             "{path} posts with a fetch of its own"
         );
     }
+}
+
+#[test]
+fn the_wizard_and_the_concierge_read_stream_and_press_with_the_kit() {
+    let all = scripts();
+    const ASK: &str = "crates/workshop/assets/industry-ask.render.js";
+    let ask = &all[ASK];
+    assert!(
+        imports(ask)
+            .iter()
+            .any(|i| resolve(dir_of(ASK), &i.from) == format!("{KIT}feed.js")),
+        "{ASK} does not read with the kit's feed"
+    );
+    for site in ["wizard", "concierge"] {
+        let dir = format!("crates/{site}/assets/");
+        let own: Vec<(&String, &String)> =
+            all.iter().filter(|(p, _)| p.starts_with(&dir)).collect();
+        assert!(own.len() >= 5, "{site}: {} scripts", own.len());
+        for (path, text) in &own {
+            let code = code_only(text);
+            for read in ["fetch(", "EventSource", "getReader(", "XMLHttpRequest"] {
+                assert!(!code.contains(read), "{path} reads with {read}");
+            }
+        }
+        let uses = |file: &str, to: &str| {
+            let path = format!("{dir}{file}");
+            imports(&all[&path])
+                .iter()
+                .any(|i| resolve(dir_of(&path), &i.from) == to)
+        };
+        let render = format!("industry-{site}.render.js");
+        let wire = format!("industry-{site}.wire.js");
+        assert!(uses(&render, ASK), "{render} does not read through {ASK}");
+        assert!(
+            uses(&wire, &format!("{KIT}press.js")),
+            "{wire} does not press with the kit"
+        );
+        assert!(
+            uses(&render, &format!("crates/{site}/assets/{wire}")),
+            "{render} does not send through {wire}"
+        );
+    }
+    assert!(
+        imports(&all["crates/wizard/assets/industry-wizard.render.js"])
+            .iter()
+            .any(|i| i.from.ends_with("/kit/stream.js")),
+        "the wizard does not follow its draft with the kit's stream"
+    );
 }
