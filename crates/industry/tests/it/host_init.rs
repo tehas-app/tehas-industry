@@ -2,9 +2,12 @@
 
 use crate::common;
 
+use std::io;
 use std::path::{Path, PathBuf};
 
 use common::{Host, Script};
+use industry::backend::Output;
+use industry::create::Runner;
 use industry::host::answers::{Answers, save};
 use industry::host::check;
 use industry::host::cli::{
@@ -344,6 +347,120 @@ fn check_probes_github_and_the_gateway_from_a_container() {
     assert!(calls.contains("https://github.com"), "{calls}");
     assert!(calls.contains("nc -z -w 3 192.0.2.1 8480"), "{calls}");
     drop(calls);
+}
+
+/// The fake host, with the probe's launch answered by `launch`: a launch
+/// that cannot spawn, or one that exits with a message.
+struct Launch<'a> {
+    host: &'a Host,
+    launch: fn() -> io::Result<Output>,
+}
+
+impl Runner for Launch<'_> {
+    fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        self.host.ask(program, args)
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
+        self.run_last_error(program, args, &[])
+    }
+
+    fn run_last_error(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> io::Result<Output> {
+        if program == "incus" && args.first().is_some_and(|a| a == "launch") {
+            self.host
+                .calls
+                .borrow_mut()
+                .push(format!("{program} {}", args.join(" ")));
+            return (self.launch)();
+        }
+        self.host.run_last_error(program, args, env)
+    }
+
+    fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
+        self.host.input(program, args, stdin)
+    }
+
+    fn github_api(&self) -> String {
+        self.host.github_api()
+    }
+}
+
+/// The check's failures with no probe container and a launch answered by
+/// `launch`.
+fn no_probe(launch: fn() -> io::Result<Output>) -> (Vec<String>, Host) {
+    let (_r, l, h) = ready();
+    h.answer("incus info industry-check", 1, "");
+    h.answer("incus exec industry-check", 1, "");
+    let s = settings::load(&l.settings()).unwrap();
+    let e = check::run(&Launch { host: &h, launch }, &l, &s, &mut quiet()).unwrap_err();
+    (e, h)
+}
+
+fn no_reach_line(failed: &[String]) {
+    assert!(
+        !failed.iter().any(|f| f.contains("cannot reach")),
+        "no probe ran, so nothing is said of the network: {failed:#?}"
+    );
+}
+
+#[test]
+fn check_says_why_the_probe_cannot_launch() {
+    let (failed, h) = no_probe(|| {
+        Ok(Output {
+            status: Some(1),
+            stdout: Vec::new(),
+            stderr: "Error: Failed instance creation: no storage pool".to_owned(),
+        })
+    });
+    let launch: Vec<&String> = failed
+        .iter()
+        .filter(|f| f.contains("cannot start a container"))
+        .collect();
+    assert_eq!(launch.len(), 1, "{failed:#?}");
+    assert!(launch[0].contains("no storage pool"), "{failed:#?}");
+    no_reach_line(&failed);
+    assert!(!h.ran("incus exec industry-check"), "no probe to run in");
+    assert!(
+        h.ran("incus delete --force industry-check"),
+        "the probe is still removed"
+    );
+}
+
+#[test]
+fn check_says_incus_cannot_run_for_the_probe() {
+    let (failed, h) = no_probe(|| {
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "incus: No such file or directory",
+        ))
+    });
+    let launch: Vec<&String> = failed
+        .iter()
+        .filter(|f| f.contains("cannot start a container"))
+        .collect();
+    assert_eq!(launch.len(), 1, "{failed:#?}");
+    assert!(launch[0].contains("No such file"), "{failed:#?}");
+    no_reach_line(&failed);
+    assert!(!h.ran("incus exec industry-check"), "no probe to run in");
+}
+
+#[test]
+fn check_with_a_launched_probe_still_says_github_is_out_of_reach() {
+    let (_r, l, h) = ready();
+    h.answer("incus info industry-check", 1, "");
+    h.answer("incus exec industry-check -- sh -c", 1, "");
+    let s = settings::load(&l.settings()).unwrap();
+    let e = check::run(&h, &l, &s, &mut quiet()).unwrap_err();
+    assert!(h.ran("incus launch images:alpine/3.22 industry-check"));
+    assert_eq!(
+        e,
+        vec!["a container on the bridge cannot reach https://github.com".to_owned()],
+    );
 }
 
 /// The example's settings with `[millwright]` over acme-web, and its unit
