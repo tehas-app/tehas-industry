@@ -38,7 +38,8 @@ is left to do.
      what the adapter's row for it says, never a retry while it is open, and
      name it once in the report with its link and what it needs.
    - What only the owner can do stays stuck and goes in the report. Record the
-     question with `mw-mem ask add` the first time. On a later pass, re-read
+     question with `mw-mem ask add <issue> ... --pr <n>` the first time, so
+     the deck drops it once the pull request merges. On a later pass, re-read
      the pull request before the ask is named again, as "Unstick a stopped
      run" step 4 says: a moved source gets a corrected ask, not a repeat.
      Record the case as in "Unstick a stopped run".

@@ -402,7 +402,8 @@ fn dispatch(args: &[String], stdin: Option<String>) -> ExitCode {
 /// memory is opened (rule 2); then the verb, whose arguments are all checked
 /// before it writes.
 fn mem_verb(args: &[String]) -> ExitCode {
-    let done = mem::Settings::read(|k| std::env::var(k).ok()).and_then(|s| mem::run(args, &s));
+    let done = mem::Settings::read(|k| std::env::var(k).ok())
+        .and_then(|s| mem::run(args, &s, &Gh::ambient()));
     match done {
         Ok(out) => {
             print!("{out}");

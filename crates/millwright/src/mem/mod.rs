@@ -17,6 +17,7 @@ pub mod lesson;
 pub mod log;
 pub mod recall;
 pub mod stats;
+pub mod subject;
 pub mod triage;
 
 use std::fmt::Write as _;
@@ -77,21 +78,46 @@ pub const USAGE: &str = "Usage: MW_FACTORY=<name> mw-mem <command> [args]
                                           body, block, comment, ...), one
                                           short line; not checks or notes;
                                           prints the row it recorded
-  ask add <issue> <question> [options]    a decision only the owner can make,
+  ask add <issue> <question> [options] [--pr <n>]
+                                          a decision only the owner can make,
                                           which holds the issue; prints its id.
                                           options is the choices separated by
                                           ' | ' - as few as a person can answer
                                           and each a thing the pass can then do,
-                                          so the workshop offers them as buttons
-  ask open [--all|--limit <n>]            this factory's unanswered asks, one
-                                          a line: id, time, issue, question
-                                          and options, separated by a tab.
+                                          so the workshop offers them as buttons.
+                                          --pr names the pull request it is
+                                          about. The issue and the pull request
+                                          are read on GitHub first: a CLOSED
+                                          issue, or one not read, is refused
+                                          (1); a MERGED pull request is said
+  ask open [--all|--limit <n>]            this factory's unanswered asks whose
+                                          work is not done, one a line: id,
+                                          time, issue, question and options,
+                                          separated by a tab. Each ask's issue
+                                          and pull request are read on GitHub:
+                                          one whose issue is CLOSED or whose
+                                          pull request is MERGED is not shown
+                                          but named on a line in brackets, and
+                                          so is one not read, which exits 1.
                                           The newest 20, text cut, and a last
                                           line naming the issues of the rest;
                                           --all every one whole, as the
                                           workshop reads them
-  ask stale                               those older than MW_STALE_HOURS
-  ask answer <id> <answer>                record the owner's answer
+  ask stale                               those older than MW_STALE_HOURS, read
+                                          as open reads them; then, in
+                                          brackets, each open issue whose last
+                                          ask was answered that long ago and
+                                          which still carries
+                                          needs-human-attention or
+                                          tehas:question, or has not changed
+                                          since the answer
+  ask answer <id> <answer>                record the owner's answer. An answer
+                                          that ends in '?', lists choices
+                                          (' | ') or says it restates is
+                                          refused (64): restate the ask instead
+  ask restate <id> <question> [options]   the same decision asked again in
+                                          better words: the ask stays open,
+                                          with its id and its time
   hold add <scope> <who> <lifts-when> <text>
                                           a hold on the line: no ready, no
                                           label or body change on what it
@@ -220,6 +246,8 @@ pub struct Settings {
     pub read_from: Vec<String>,
     /// MW_STALE_HOURS, the window `ask stale` reads.
     pub stale_hours: u32,
+    /// MW_REPO, whose issues an ask's numbers are: `ask` reads them there.
+    pub repo: Option<String>,
     pub memory: PathBuf,
     /// Where each factory's settings file is, so a hold names only a
     /// factory this machine has (MW_CONFIG_DIR).
@@ -288,6 +316,10 @@ impl Settings {
             (None, Some(h)) => PathBuf::from(h).join(".local/share/millwright/memory.db"),
             (None, None) => return Err(Stop::setting("neither MW_MEMORY nor HOME is set")),
         };
+        let repo = set("MW_REPO");
+        if let Some(r) = repo.as_deref().filter(|r| !settings::is_repo(r)) {
+            return Err(Stop::setting(format!("MW_REPO is owner/name, not {r}")));
+        }
         let config_dir = set("MW_CONFIG_DIR")
             .map(PathBuf::from)
             .or_else(|| set("HOME").map(|h| PathBuf::from(h).join(".config/millwright")));
@@ -298,6 +330,7 @@ impl Settings {
             now,
             read_from,
             stale_hours: hours.parse().unwrap_or(12),
+            repo,
             memory,
             config_dir,
             chat_db: set("MW_CHAT_DB").map(PathBuf::from),
@@ -549,9 +582,14 @@ fn table(header: &[&str], rows: &[Vec<String>], show: bool) -> String {
     out
 }
 
-/// Runs one verb: `args` are what follows `mem`. Returns what it prints on
+/// Runs one verb: `args` are what follows `mem`, and `github` what `ask`
+/// reads an ask's issue and pull request through. Returns what it prints on
 /// standard output.
-pub fn run(args: &[String], settings: &Settings) -> Result<String, Stop> {
+pub fn run(
+    args: &[String],
+    settings: &Settings,
+    github: &dyn subject::Subjects,
+) -> Result<String, Stop> {
     let Some((verb, rest)) = args.split_first() else {
         return Err(Stop::usage());
     };
@@ -579,7 +617,7 @@ pub fn run(args: &[String], settings: &Settings) -> Result<String, Stop> {
         Verb::Lesson(l) => lesson::run(&db, settings, l),
         Verb::Recall(r) => recall::run(&db, settings, &r),
         Verb::Export(min) => recall::export(&db, settings, min),
-        Verb::Ask(a) => ask::run(&db, settings, a),
+        Verb::Ask(a) => ask::run(&db, settings, github, a),
         Verb::Hold(h) => hold::run(&db, settings, h),
         Verb::Triage(t) => triage::run(&db, settings, t),
         Verb::Audit(a) => audit::run(&db, settings, a),

@@ -200,28 +200,8 @@ check "retiring no lesson fails" 1 $?
 check "and logs nothing" 1 "$(sqlite3 "$tmp/setting.db" "select count(*) from actions")"
 out=$(m act 12 label "tehas:ready") && m observe eras "x"
 check "act prints the row it recorded, verb and detail" 1 "$(grep -cE '^acted [0-9T:-]+Z #12 label tehas:ready$' <<<"$out")"
-a1=$(m ask add 12 "Rust or a reviewed bash raise?")
-check "ask add prints an id" 1 "$a1"
-check "an open ask is listed with its issue" 1 "$(m ask open | awk -F'\t' '$3 == 12 && $4 == "Rust or a reviewed bash raise?"' | wc -l | tr -d ' ')"
-check "another factory does not see it" 0 "$(MW_FACTORY=f2 m ask open | awk -F'\t' '$3 == 12' | wc -l | tr -d ' ')"
-m ask answer "$a1" "Rust"
-check "an answered ask is not open" 0 "$(m ask open | awk -F'\t' '$3 == 12' | wc -l | tr -d ' ')"
-m ask answer 99 x >/dev/null 2>&1
-check "answering no ask fails" 1 $?
-a1=$(m ask add 12 "Merge now, or restart with raised memory?" "Merge now | Restart with raised memory | Leave it")
-check "ask add keeps the options, pipes and all" 1 \
-  "$(m ask open | awk -F'\t' -v q='Merge now, or restart with raised memory?' \
-       -v o='Merge now | Restart with raised memory | Leave it' '$3 == 12 && $4 == q && $5 == o' | wc -l | tr -d ' ')"
-a2=$(m ask add 12 "An ask with no options")
-check "an ask with no options prints an empty last field" 1 \
-  "$(m ask open | awk -F'\t' '$4 == "An ask with no options" && NF == 5 && $5 == ""' | wc -l | tr -d ' ')"
-check "a question holding a pipe is still one row" 1 \
-  "$(m ask add 13 "a | b?" "x | y" >/dev/null; m ask open | awk -F'\t' '$3 == 13 && $4 == "a | b?" && $5 == "x | y" && NF == 5' | wc -l | tr -d ' ')"
-check "a tab is refused, since it is the field separator" 64 \
-  "$(m ask add 14 "a	b?" "x" >/dev/null 2>&1; echo $?)"
-m ask answer "$a2" "whatever"
-check "an ask with no options is answered the same way" 0 "$(m ask open | grep -c 'issue 12 | An ask')"
-m ask answer "$a1" "Merge now"
+# The asks read each ask's issue on GitHub before they print, so their cases
+# run against a fake GitHub in crates/millwright/tests/it/mem.rs.
 # Three: the act, the observation and the lesson retired above.
 check "act and observe write rows" 3 "$(sqlite3 "$MW_MEMORY" 'select (select count(*) from actions) + (select count(*) from observations)')"
 check "the memory holds the options column" 1 \
@@ -583,12 +563,8 @@ check "an older memory gains reviewed_at and keeps its rows" "1 $rows" \
   "$(sqlite3 -separator ' ' "$tmp/prior.db" "select (select count(*) from pragma_table_info('lessons') where name = 'reviewed_at'), (select count(*) from lessons)")"
 
 # The industry sweep is industry-millwright's, with Rust tests
-# (crates/millwright/tests/it/industry.rs). An ask older than MW_STALE_HOURS
-# is what `ask stale` lists, and the sweep reads it from there.
-aid=$(MW_FACTORY=f1 "$here/mw-mem" ask add 14 "split it?")
-sqlite3 "$MW_MEMORY" "update asks set at = '2026-01-01T00:00:00Z' where issue = 14"
-check "mw-mem lists an ask older than the hours" "$aid	2026-01-01T00:00	14	split it?	" "$(MW_FACTORY=f1 "$here/mw-mem" ask stale)"
-check "a younger ask is not stale" "" "$(MW_FACTORY=f1 MW_STALE_HOURS=720 "$here/mw-mem" ask stale | grep -v 2026-01 || true)"
+# (crates/millwright/tests/it/industry.rs), and so is `ask stale`
+# (tests/it/mem.rs). A bad setting stops before anything is read:
 echo 'MW_STALE_HOURS=0' >>"$tmp/.config/millwright/f1.env"
 MW_FACTORY=f1 "$here/mw-mem" ask open >/dev/null 2>&1
 check "MW_STALE_HOURS of 0 exits 78" 78 $?

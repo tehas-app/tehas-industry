@@ -154,6 +154,7 @@ first.
 | `stale pull #n ... closed=yes` | Its issue is closed: the work landed another way, or is not wanted. Nothing to take over. Ask a person to close the pull request, naming the issue and what closed it. |
 | `stale pull #n ... takeover=no` | Find why it does not move: failing checks the fixer does not take, review findings nobody answered, a draft whose review did not finish (the pass's "Stuck pull requests"). Leave one comment on it naming the cause and the smallest fix, or a follow-up issue for the work left over through the planner. A change you may not make is an ask. |
 | `mw-mem ask stale` | An ask nobody answered for the hours. On your side of the line: take your own suggested answer, `mw-mem ask answer <id> "<answer> (millwright, unanswered for <hours>h)"`, write it as a decision, and act. On the owner's side: keep it, and list it as overdue in every hourly report. |
+| `mw-mem ask stale`, a line in brackets | An issue whose last ask is settled but which still waits: it carries `needs-human-attention` or `tehas:question`, or nothing changed on it since the answer. Read its comments. Where a person's decision is still owed, ask again (`mw-mem ask add`); where the answer was to leave it, say in the report that a standing owner decision holds it, with the ask's id. Never report it as handled. |
 
 `by=` says who touched it last. When it is the factory's bot, the run left it
 there; when it is a person, read what they said first.
