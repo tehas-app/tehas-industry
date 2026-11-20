@@ -230,10 +230,6 @@ fn world(chat: bool, secrets: &[(&str, &str)]) -> World {
         std::fs::write(&toml, text).unwrap();
         let factory = repo.join("factories/acme-web");
         std::fs::write(factory.join("millwright.env"), "MW_FACTORY=acme-web\n").unwrap();
-        let env = factory.join("instance.env");
-        let mut text = std::fs::read_to_string(&env).unwrap();
-        text.push_str("TEHAS_MILLWRIGHT_LOGIN=acme-chat[bot]\n");
-        std::fs::write(&env, text).unwrap();
     }
     std::fs::create_dir_all(l.bin()).unwrap();
     for p in industry::workshop::PROGRAMS {
@@ -266,14 +262,11 @@ fn app_key_b64() -> String {
 
 fn all_secrets() -> Vec<(&'static str, String)> {
     vec![
-        ("INDUSTRY_WORKSHOP_APP_KEY", app_key_b64()),
+        ("INDUSTRY_GITHUB_APP_KEY", app_key_b64()),
         ("INDUSTRY_GATEWAY_KEY_MILLWRIGHT", GATEWAY_KEY.to_owned()),
         ("INDUSTRY_MCP_KEY_ACME_WEB", MCP_KEY.to_owned()),
-        ("INDUSTRY_WORKSHOP_CLIENT_ID", "Iv1.client".to_owned()),
-        (
-            "INDUSTRY_WORKSHOP_CLIENT_SECRET",
-            "client-secret".to_owned(),
-        ),
+        ("INDUSTRY_GITHUB_CLIENT_ID", "Iv1.client".to_owned()),
+        ("INDUSTRY_GITHUB_CLIENT_SECRET", "client-secret".to_owned()),
     ]
 }
 
@@ -415,7 +408,7 @@ fn steps_in_order() {
         "visudo -cf",
         "/etc/sudoers.d/industry-gate",
         "/var/lib/industry-gate/.ssh/authorized_keys",
-        "/var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_APP_KEY",
+        "/var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY",
         "/home/millwright/.ssh/config",
         "/home/millwright/.pi/agent/models.json",
         "/home/millwright/.config/millwright/acme-web.env",
@@ -713,7 +706,7 @@ fn secrets_travel_on_stdin() {
         }
     }
     let pem = f
-        .input_of("/var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_APP_KEY")
+        .input_of("/var/lib/industry-workshop/secrets/INDUSTRY_GITHUB_APP_KEY")
         .unwrap();
     assert!(
         pem.contains("PRIVATE KEY"),
@@ -1141,11 +1134,11 @@ fn no_chat_is_78() {
 #[test]
 fn a_missing_secret_is_78_before_any_step() {
     for missing in [
-        "INDUSTRY_WORKSHOP_APP_KEY",
+        "INDUSTRY_GITHUB_APP_KEY",
         "INDUSTRY_GATEWAY_KEY_MILLWRIGHT",
         "INDUSTRY_MCP_KEY_ACME_WEB",
-        "INDUSTRY_WORKSHOP_CLIENT_ID",
-        "INDUSTRY_WORKSHOP_CLIENT_SECRET",
+        "INDUSTRY_GITHUB_CLIENT_ID",
+        "INDUSTRY_GITHUB_CLIENT_SECRET",
     ] {
         let s = all_secrets();
         let pairs: Vec<(&str, &str)> = s
@@ -2550,12 +2543,8 @@ fn a_patrol_rule_visudo_refuses_is_never_put_in_place() {
 }
 
 #[test]
-fn the_container_gets_the_new_client_names_when_the_host_has_them() {
-    let mut s = all_secrets();
-    s[3].0 = "INDUSTRY_GITHUB_CLIENT_ID";
-    s[4].0 = "INDUSTRY_GITHUB_CLIENT_SECRET";
-    let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let w = world(true, &pairs);
+fn the_container_gets_the_sign_in_under_the_apps_names() {
+    let w = full_world();
     let f = Fake::default();
     fresh(&f);
     fix_repo_answers(&f, &w);
@@ -2571,30 +2560,38 @@ fn the_container_gets_the_new_client_names_when_the_host_has_them() {
         f.input_of(&format!("{dir}/INDUSTRY_GITHUB_CLIENT_SECRET"))
             .is_some()
     );
-    for old in [
-        "INDUSTRY_WORKSHOP_CLIENT_ID",
-        "INDUSTRY_WORKSHOP_CLIENT_SECRET",
-    ] {
-        assert!(f.input_of(&format!("{dir}/{old}")).is_none(), "{old}");
-    }
 }
 
 #[test]
-fn the_container_gets_the_old_client_names_only_when_the_host_has_no_new_ones() {
-    let w = full_world();
-    let f = Fake::default();
-    fresh(&f);
-    fix_repo_answers(&f, &w);
-    run(&f, &w).unwrap();
-    let dir = "/var/lib/industry-workshop/secrets";
-    assert!(
-        f.input_of(&format!("{dir}/INDUSTRY_WORKSHOP_CLIENT_ID"))
-            .is_some()
-    );
-    assert!(
-        f.input_of(&format!("{dir}/INDUSTRY_GITHUB_CLIENT_ID"))
-            .is_none()
-    );
+fn a_secret_of_the_workshops_own_app_is_78() {
+    // Industry acts as the one app: the workshop's old app names are refused,
+    // each with the name that took its place.
+    for (old, new) in [
+        ("INDUSTRY_WORKSHOP_APP_KEY", "INDUSTRY_GITHUB_APP_KEY"),
+        ("INDUSTRY_WORKSHOP_CLIENT_ID", "INDUSTRY_GITHUB_CLIENT_ID"),
+        (
+            "INDUSTRY_WORKSHOP_CLIENT_SECRET",
+            "INDUSTRY_GITHUB_CLIENT_SECRET",
+        ),
+    ] {
+        let mut s = all_secrets();
+        s.push((old, "old-value-0123456789".to_owned()));
+        let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let w = world(true, &pairs);
+        let f = Fake::default();
+        fresh(&f);
+        fix_repo_answers(&f, &w);
+        let Err(Stop::Settings(e)) = run(&f, &w) else {
+            panic!("{old} must stop the run");
+        };
+        assert!(
+            e.contains(&format!("{old} is no longer read"))
+                && e.contains(&format!("sudo industry secrets set {new}")),
+            "{e}"
+        );
+        assert!(!e.contains("old-value-"), "names only: {e}");
+        assert!(f.ran().is_empty(), "{:#?}", f.ran());
+    }
 }
 
 #[test]

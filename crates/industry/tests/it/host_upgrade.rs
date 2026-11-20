@@ -477,23 +477,16 @@ fn a_user_token_stops_the_upgrade_before_any_command() {
 #[test]
 fn an_upgrade_says_once_what_is_no_longer_used() {
     let (_r, l, h) = host();
-    let old = format!(
-        "INDUSTRY_WORKSHOP_APP_KEY=x\nINDUSTRY_GITHUB_APP_ID=1\n{}",
-        app_secrets()
-    );
+    let old = format!("INDUSTRY_GITHUB_APP_ID=1\n{}", app_secrets());
     h.answer("systemd-creds decrypt", 0, &old);
     let mut said = Vec::new();
     run(&h, &l, Some("v9.0.0"), false, signed, &mut |s: &str| {
         said.push(s.to_owned());
     })
     .unwrap();
-    for name in ["INDUSTRY_WORKSHOP_APP_KEY", "INDUSTRY_GITHUB_APP_ID"] {
-        let line = format!(
-            "{name} is no longer used: industry acts as the app in [github]; \
-             remove it with industry secrets unset {name}"
-        );
-        assert_eq!(said.iter().filter(|l| **l == line).count(), 1, "{said:#?}");
-    }
+    let line = "INDUSTRY_GITHUB_APP_ID is no longer used: industry acts as the app in [github]; \
+                remove it with industry secrets unset INDUSTRY_GITHUB_APP_ID";
+    assert_eq!(said.iter().filter(|l| **l == line).count(), 1, "{said:#?}");
 }
 
 /// The settings as they are before the settings pull adds `[github]`.
@@ -546,11 +539,17 @@ fn without_github_and_without_the_old_id_the_upgrade_is_refused() {
 }
 
 #[test]
-fn the_old_workshop_key_name_still_upgrades() {
+fn the_old_workshop_key_name_stops_the_upgrade_before_any_change() {
     let (_r, l, h) = host();
     let key = app_secrets().replace("INDUSTRY_GITHUB_APP_KEY", "INDUSTRY_WORKSHOP_APP_KEY");
     h.answer("systemd-creds decrypt", 0, &key);
-    run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(
+        e.contains("INDUSTRY_WORKSHOP_APP_KEY is no longer read")
+            && e.contains("sudo industry secrets set INDUSTRY_GITHUB_APP_KEY"),
+        "{e}"
+    );
+    assert!(!h.ran("install -m 0755"), "{:#?}", h.calls.borrow());
 }
 
 const CHAT: [&str; 4] = [
@@ -766,16 +765,11 @@ fn with_workshop_settings(l: &Layout) {
     );
     text.push_str(
         "\n[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
-         app_id = 1\ninstallation = 2\nlogin = \"acme-chat[bot]\"\n\
          model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
     );
     std::fs::write(&toml, text).unwrap();
     let factory = dir.join("factories/acme-web");
     std::fs::write(factory.join("millwright.env"), "").unwrap();
-    let env = factory.join("instance.env");
-    let mut text = std::fs::read_to_string(&env).unwrap();
-    text.push_str("TEHAS_MILLWRIGHT_LOGIN=acme-chat[bot]\n");
-    std::fs::write(&env, text).unwrap();
 }
 
 /// The containers of `there` are here, and no other of the workshop's names.
@@ -1021,17 +1015,13 @@ fn with_millwright(l: &Layout) {
     std::fs::write(
         &toml,
         format!(
-            "{text}\n[millwright]\nlogin = \"acme-millwright\"\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\ntickets = \"/srv/industry/archive/tickets.db\"\nfactories = [\"acme-web\"]\n"
+            "{text}\n[millwright]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\ntickets = \"/srv/industry/archive/tickets.db\"\nfactories = [\"acme-web\"]\n"
         ),
     )
     .unwrap();
     let env = l.settings().join("factories/acme-web/instance.env");
     let text = std::fs::read_to_string(&env).unwrap();
-    std::fs::write(
-        &env,
-        format!("{text}TEHAS_MILLWRIGHT_LOGIN=acme-millwright\n"),
-    )
-    .unwrap();
+    std::fs::write(&env, text).unwrap();
     let factories = vec!["acme-web".to_owned()];
     industry::host::machine::write_units(l, &l.settings(), Some(&factories)).unwrap();
 }

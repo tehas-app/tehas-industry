@@ -391,14 +391,10 @@ fn settings_repo(d: &TestDir, with_chat: bool) -> PathBuf {
         append(
             &repo.join("industry.toml"),
             "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
-             app_id = 123456\ninstallation = 7890123\nlogin = \"acme-millwright[bot]\"\n\
              model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
         );
         let factory = repo.join("factories/acme-web");
-        append(
-            &factory.join("instance.env"),
-            "TEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\n",
-        );
+        append(&factory.join("instance.env"), "");
         std::fs::write(
             factory.join("millwright.env"),
             "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n",
@@ -616,10 +612,12 @@ fn one_factory_refused(d: &TestDir) -> PathBuf {
         &repo.join("factories/acme-api"),
     );
     let toml = repo.join("industry.toml");
-    let text = std::fs::read_to_string(&toml).unwrap().replace(
-        "factories = [\"acme-web\"]\napp_id",
-        "factories = [\"acme-web\", \"acme-api\"]\napp_id",
+    let was = std::fs::read_to_string(&toml).unwrap();
+    let text = was.replace(
+        "factories = [\"acme-web\"]\nmodel",
+        "factories = [\"acme-web\", \"acme-api\"]\nmodel",
     );
+    assert_ne!(text, was, "[workshop] names acme-web");
     std::fs::write(&toml, text).unwrap();
     std::fs::write(repo.join("factories/acme-api/sandbox.txt"), "\n").unwrap();
     repo

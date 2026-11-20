@@ -174,11 +174,13 @@
 //! a secret under an `INDUSTRY_FOREMAN_*` name ([`foreman_secret`]): each
 //! refusal names the new name (`docs/plans/2026-11-07-workshop-rename.md`).
 //!
-//! Industry acts as the one app of `[github]`, so these are read and ignored,
-//! each with a warning ([`obsolete`]): `[workshop]` and `[concierge]`
-//! `app_id`, `installation` and `login`, `[millwright] login`, `[front]
-//! client_id`, a factory's `TEHAS_GITHUB_APP_INSTALLATION`, `TEHAS_BOT_LOGIN`
-//! and `TEHAS_MILLWRIGHT_LOGIN`, and the secrets of the per-role apps.
+//! Industry acts as the one app of `[github]`, so the settings of the
+//! per-role apps before it are refused, each with what to do: `[workshop]`
+//! and `[concierge]` `app_id`, `installation` and `login`, `[millwright]
+//! login`, `[front] client_id`, and a factory's
+//! `TEHAS_GITHUB_APP_INSTALLATION`, `TEHAS_BOT_LOGIN` and
+//! `TEHAS_MILLWRIGHT_LOGIN`. So are those apps' secrets
+//! ([`refused_secrets`]).
 //!
 //! A factory's `factory.toml` may hold `[workshop]` with `tickets`, `wizard`,
 //! `obeya`, `milestones` and `retract_links` only, to set them for that
@@ -629,9 +631,6 @@ pub struct Settings {
     pub models: RoleModels,
     /// The GitHub App industry acts as, when `[github]` is there.
     pub github: Option<Github>,
-    /// The settings that are no longer used, by name, once each. They loaded
-    /// and were ignored; `notes` says each, and [`obsolete`] adds the secrets.
-    pub obsolete: Vec<String>,
     /// What loaded but should change, one per line: a setting under an old
     /// name, say. Each command that loads the settings says them.
     pub notes: Vec<String>,
@@ -1287,13 +1286,6 @@ pub fn command_timeout(name: &str, millwright_env: &str) -> Result<u32, String> 
     })
 }
 
-/// The variable in industry's secrets that holds the workshop's App private key.
-pub const WORKSHOP_APP_KEY: &str = "INDUSTRY_WORKSHOP_APP_KEY";
-
-/// The variables in industry's secrets that hold the workshop's App's client id
-/// and secret, for the GitHub sign-in (spec `2026-11-05-ticket-state.md`).
-pub const WORKSHOP_CLIENT_ID: &str = "INDUSTRY_WORKSHOP_CLIENT_ID";
-pub const WORKSHOP_CLIENT_SECRET: &str = "INDUSTRY_WORKSHOP_CLIENT_SECRET";
 /// What every workshop secret's name starts with.
 pub const WORKSHOP_SECRET_PREFIX: &str = "INDUSTRY_WORKSHOP_";
 /// What the workshop's secrets' names started with before the rename. A
@@ -1324,10 +1316,16 @@ pub fn foreman_secret(name: &str) -> Option<String> {
     let rest = name
         .strip_prefix(FOREMAN_SECRET_PREFIX)
         .filter(|r| !r.is_empty())?;
+    let workshop = format!("{WORKSHOP_SECRET_PREFIX}{rest}");
+    // The app's key and sign-in moved on again, to the one app's names.
+    let now = RETIRED_SECRETS
+        .iter()
+        .find(|(n, _)| *n == workshop)
+        .and_then(|(_, new)| *new)
+        .map_or(workshop.clone(), str::to_owned);
     Some(format!(
-        "{name} is the workshop's old name for {WORKSHOP_SECRET_PREFIX}{rest} and is no longer \
-         read: sudo industry secrets set {WORKSHOP_SECRET_PREFIX}{rest} with its value, then \
-         sudo industry secrets unset {name}"
+        "{name} is the workshop's old name for {workshop} and is no longer read: \
+         sudo industry secrets set {now} with its value, then sudo industry secrets unset {name}"
     ))
 }
 
@@ -1530,8 +1528,6 @@ pub const OBEYA_KEY: &str = "INDUSTRY_OBEYA_KEY";
 /// The concierge's name as the gateway's caller and under the domain. No
 /// project may take it.
 pub const CONCIERGE: &str = "concierge";
-/// The variable in industry's secrets that holds the concierge App's private key.
-pub const CONCIERGE_APP_KEY: &str = "INDUSTRY_CONCIERGE_APP_KEY";
 /// The label of the concierge's panel, in the line `concierge create`
 /// prints, when `[concierge]` sets none.
 pub const CONCIERGE_LABEL_DEFAULT: &str = "Ask the concierge";
@@ -1640,98 +1636,69 @@ pub const DEPLOY_TOKEN: &str = "INDUSTRY_DEPLOY_TOKEN";
 /// `factory create` leaves it out of the factory's tokens.
 pub const CYCLE_TOKEN: &str = "GH_CYCLE_TOKEN";
 
-/// The names in industry's secrets that are no longer used. Each is read and
-/// ignored, with a warning, except [`WORKSHOP_APP_KEY`], [`WORKSHOP_CLIENT_ID`]
-/// and [`WORKSHOP_CLIENT_SECRET`], which stand in for their new names while
-/// those are not set.
-const OBSOLETE_SECRETS: [&str; 8] = [
-    CYCLE_TOKEN,
-    GITHUB_APP_ID,
-    "INDUSTRY_GITHUB_APP_INSTALLATION",
-    WORKSHOP_APP_KEY,
-    WORKSHOP_CLIENT_ID,
-    WORKSHOP_CLIENT_SECRET,
-    CONCIERGE_APP_KEY,
-    "INDUSTRY_OAUTH_CLIENT_SECRET",
+/// The names in industry's secrets of the per-role apps before the one app,
+/// each refused, with the name that took its place when one did.
+const RETIRED_SECRETS: [(&str, Option<&str>); 6] = [
+    ("INDUSTRY_GITHUB_APP_INSTALLATION", None),
+    ("INDUSTRY_WORKSHOP_APP_KEY", Some(GITHUB_APP_KEY)),
+    ("INDUSTRY_WORKSHOP_CLIENT_ID", Some(GITHUB_CLIENT_ID)),
+    (
+        "INDUSTRY_WORKSHOP_CLIENT_SECRET",
+        Some(GITHUB_CLIENT_SECRET),
+    ),
+    ("INDUSTRY_CONCIERGE_APP_KEY", None),
+    ("INDUSTRY_OAUTH_CLIENT_SECRET", None),
 ];
 
-fn obsolete_line(name: &str) -> String {
-    format!("{name} is no longer used: industry acts as the app in [github]")
+/// The refusal of a secret of the per-role apps, None for any other.
+fn retired_secret(name: &str) -> Option<String> {
+    let (_, new) = RETIRED_SECRETS.iter().find(|(n, _)| *n == name)?;
+    Some(match new {
+        Some(new) => format!(
+            "{name} is no longer read: industry acts as the app in [github], whose name for it \
+             is {new}; sudo industry secrets set {new} with its value if it is not set, then \
+             sudo industry secrets unset {name}"
+        ),
+        None => format!(
+            "{name} is no longer read: industry acts as the app in [github]; \
+             sudo industry secrets unset {name}"
+        ),
+    })
 }
 
-/// The warning for a secret that is no longer used, with how to take it out.
-pub fn obsolete_secret_line(name: &str) -> String {
+/// What a setting of the per-role apps is told: where it is, and that it goes.
+fn retired_setting(at: &str, name: &str) -> String {
     format!(
-        "{}; remove it with industry secrets unset {name}",
-        obsolete_line(name)
+        "{at}: {name} is no longer read: industry acts as the app in [github]; take it out in \
+         a pull request"
     )
 }
 
-/// The warning for an old secret read in place of `new`, which is not set:
-/// taking the old one out first would leave nothing to read.
-pub fn standing_in_line(old: &str, new: &str) -> String {
-    format!(
-        "{}; read as {new} until {new} is set, then remove it with industry secrets unset {old}",
-        obsolete_line(old)
-    )
-}
-
-/// The new name an old secret stands in for while that name is not set, if
-/// it stands in for one: the workshop's app key and client.
-fn stands_in_for(old: &str) -> Option<String> {
-    match old {
-        WORKSHOP_APP_KEY => Some(GITHUB_APP_KEY.to_owned()),
-        WORKSHOP_CLIENT_ID => Some(GITHUB_CLIENT_ID.to_owned()),
-        WORKSHOP_CLIENT_SECRET => Some(GITHUB_CLIENT_SECRET.to_owned()),
-        _ => None,
-    }
-}
-
-/// The warnings about what is no longer used: `s`'s own settings, and the
-/// names `secrets` (industry's shared layer as text) still holds, one line per
-/// name however often it is set. `INDUSTRY_GITHUB_APP_ID` is used while
-/// `[github]` is missing, where `industry github setup` keeps the ID until
-/// the settings have it: its line says what to add.
+/// The warnings about what is no longer used, from `secrets` (industry's
+/// shared layer as text): `INDUSTRY_GITHUB_APP_ID`, used while `[github]` is
+/// missing, where `industry github setup` keeps the ID until the settings
+/// have it, and taken out once they do; and [`CYCLE_TOKEN`], which an older
+/// industry wrote in a factory's own layer and `factory create` leaves out.
 pub fn obsolete(s: &Settings, secrets: &str) -> Vec<String> {
-    let set = assignments(secrets);
-    let is_set = |n: &str| set.iter().any(|(name, _)| name == n);
-    let mut seen = BTreeSet::new();
-    let mut removable: Vec<&str> = Vec::new();
-    let mut out: Vec<String> = s
-        .obsolete
-        .iter()
-        .filter(|n| seen.insert((*n).clone()))
-        .map(|n| obsolete_line(n))
-        .collect();
-    for (name, _) in &set {
-        if !OBSOLETE_SECRETS.contains(&name.as_str()) || !seen.insert(name.clone()) {
-            continue;
-        }
-        out.push(match (name.as_str(), s.github) {
-            (GITHUB_APP_ID, None) => {
-                let id = envfile::value_of(secrets, name).unwrap_or_default();
-                format!(
-                    "INDUSTRY_GITHUB_APP_ID stands in until industry.toml has [github] app_id: \
-                     add [github] app_id = {} in a pull request",
-                    id.trim()
-                )
-            }
-            _ => match stands_in_for(name) {
-                Some(new) if !is_set(&new) => standing_in_line(name, &new),
-                _ => {
-                    removable.push(name.as_str());
-                    obsolete_secret_line(name)
-                }
-            },
+    let unused = |name: &str| {
+        format!(
+            "{name} is no longer used: industry acts as the app in [github]; \
+             remove it with industry secrets unset {name}"
+        )
+    };
+    let mut out = Vec::new();
+    if let Some(id) = envfile::value_of(secrets, GITHUB_APP_ID) {
+        out.push(match s.github {
+            None => format!(
+                "INDUSTRY_GITHUB_APP_ID stands in until industry.toml has [github] app_id: \
+                 add [github] app_id = {} in a pull request",
+                id.trim()
+            ),
+            Some(_) => unused(GITHUB_APP_ID),
         });
     }
-    // One call takes them all out: it restarts the readers once, where a
-    // call per name can hit systemd's start limit.
-    if removable.len() > 1 {
-        out.push(format!(
-            "remove them in one call with industry secrets unset {}",
-            removable.join(" ")
-        ));
+    if envfile::value_of(secrets, CYCLE_TOKEN).is_some() {
+        out.push(unused(CYCLE_TOKEN));
     }
     out
 }
@@ -1761,7 +1728,7 @@ pub fn refused_names(secrets: &str) -> Vec<String> {
                 "GH_TOKEN is refused: industry acts as the app in [github], never as a user; take it out"
                     .to_owned(),
             ),
-            name => foreman_secret(name),
+            name => foreman_secret(name).or_else(|| retired_secret(name)),
         })
         .collect()
 }
@@ -1796,19 +1763,6 @@ pub fn app_id_in(
         .ok_or_else(|| format!("{}: not an app ID", file.display()))
 }
 
-/// The file in `secrets` the app's key is in: [`GITHUB_APP_KEY`],
-/// else the workshop's old name when only that one is there, which is said
-/// once (`warn`). With neither, the new name, so what is missing is named
-/// as it should be set.
-pub fn app_key_file(secrets: &Path, warn: impl FnOnce(&str)) -> &'static str {
-    let here = |n: &str| std::fs::symlink_metadata(secrets.join(n)).is_ok();
-    if !here(GITHUB_APP_KEY) && here(WORKSHOP_APP_KEY) {
-        warn(&standing_in_line(WORKSHOP_APP_KEY, GITHUB_APP_KEY));
-        return WORKSHOP_APP_KEY;
-    }
-    GITHUB_APP_KEY
-}
-
 /// The ID of the app industry acts as: `[github] app_id`, else the
 /// `INDUSTRY_GITHUB_APP_ID` secret (in `secrets`, industry's shared layer as
 /// text) an earlier industry kept, which [`obsolete`] then warns of; else
@@ -1824,12 +1778,10 @@ pub fn app_id(s: &Settings, secrets: &str) -> Result<u64, String> {
 }
 
 /// The app's private key from `secrets` (industry's shared layer as text):
-/// [`GITHUB_APP_KEY`], else the workshop's old name for it, which [`obsolete`]
-/// then warns of.
+/// [`GITHUB_APP_KEY`].
 pub fn app_key(secrets: &str) -> Result<String, String> {
-    [GITHUB_APP_KEY, WORKSHOP_APP_KEY]
-        .iter()
-        .find_map(|n| envfile::value_of(secrets, n).filter(|v| !v.trim().is_empty()))
+    envfile::value_of(secrets, GITHUB_APP_KEY)
+        .filter(|v| !v.trim().is_empty())
         .ok_or_else(|| format!("{GITHUB_APP_KEY} is not in industry's secrets"))
 }
 
@@ -2699,7 +2651,7 @@ struct WorkshopFile {
     pass_minutes: Option<u32>,
     shift_hours: Option<u32>,
     shift_context_tokens: Option<u64>,
-    // Read and ignored, each with a warning (see `obsolete`).
+    // Refused, each with what to do (see `retired_setting`).
     app_id: Option<toml::Value>,
     installation: Option<toml::Value>,
     login: Option<toml::Value>,
@@ -2799,7 +2751,7 @@ struct ConciergeFile {
     label: Option<String>,
     model: String,
     pool: String,
-    // Read and ignored, each with a warning (see `obsolete`).
+    // Refused, each with what to do (see `retired_setting`).
     app_id: Option<toml::Value>,
     installation: Option<toml::Value>,
     login: Option<toml::Value>,
@@ -4106,7 +4058,7 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             catalog: gateway.as_ref().and_then(|g| g.catalog.as_ref()),
             github,
         };
-        match factory(&name, &at, &path, &given, &mut obsolete) {
+        match factory(&name, &at, &path, &given) {
             Ok(f) => {
                 let mut own = Vec::new();
                 if gateway.is_none() && !f.has_own_models() {
@@ -4339,7 +4291,7 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
     let skills = skill_repos(file.skills, &mut problems);
     let mut seen = BTreeSet::new();
     obsolete.retain(|n| seen.insert(n.clone()));
-    notes.extend(obsolete.iter().map(|n| obsolete_line(n)));
+    problems.extend(obsolete.iter().map(|n| retired_setting("industry.toml", n)));
 
     match backend {
         Some(backend) if problems.is_empty() => Ok(Settings {
@@ -4365,7 +4317,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             disk,
             github,
             models,
-            obsolete,
             notes,
             refused,
         }),
@@ -4654,13 +4605,7 @@ struct Given<'a> {
     github: Option<Github>,
 }
 
-fn factory(
-    name: &str,
-    at: &str,
-    path: &Path,
-    given: &Given<'_>,
-    obsolete: &mut Vec<String>,
-) -> Result<Factory, Vec<String>> {
+fn factory(name: &str, at: &str, path: &Path, given: &Given<'_>) -> Result<Factory, Vec<String>> {
     let (pools, sizes, industry_alerts) = (given.pools, given.sizes, given.alerts);
     let mut problems = Vec::new();
     let mut present = Vec::new();
@@ -4701,7 +4646,7 @@ fn factory(
     if let Some(env) = &env {
         for name in OBSOLETE_INSTANCE {
             if assignments(env).iter().any(|(n, _)| n == name) {
-                obsolete.push((*name).to_owned());
+                problems.push(retired_setting(&format!("{at}/instance.env"), name));
             }
         }
         if !env_is_readable(env) {
@@ -5119,7 +5064,7 @@ fn key_url_problems(
 }
 
 /// What a factory's `instance.env` set for the app of its own, before the
-/// industry had one. Each is read and ignored, with a warning.
+/// industry had one. Each is refused.
 pub const OBSOLETE_INSTANCE: [&str; 3] = [
     "TEHAS_GITHUB_APP_INSTALLATION",
     "TEHAS_BOT_LOGIN",
@@ -6054,20 +5999,16 @@ pub fn other_key_of<'a>(
     factories: impl IntoIterator<Item = &'a str>,
     token_envs: impl IntoIterator<Item = &'a str>,
 ) -> Option<String> {
-    const FIXED: [&str; 15] = [
+    const FIXED: [&str; 11] = [
         GITHUB_APP_KEY,
         GITHUB_CLIENT_ID,
         GITHUB_CLIENT_SECRET,
         GITHUB_APP_ID,
         FACTORY_APP_KEY,
-        CONCIERGE_APP_KEY,
         MILLWRIGHT_TOKEN,
         ENGINEER_GATEWAY_KEY,
         WIZARD_KEY,
         OBEYA_KEY,
-        WORKSHOP_APP_KEY,
-        WORKSHOP_CLIENT_ID,
-        WORKSHOP_CLIENT_SECRET,
         WAREHOUSE_ARCHIVE_KEY,
         DEPLOY_TOKEN,
     ];
@@ -6093,7 +6034,7 @@ pub fn other_key_of<'a>(
     {
         return Some("a secret of the workshop".to_owned());
     }
-    if FIXED.contains(&var) || OBSOLETE_SECRETS.contains(&var) {
+    if FIXED.contains(&var) || RETIRED_SECRETS.iter().any(|(n, _)| *n == var) {
         return Some("a key of industry's own".to_owned());
     }
     if token_envs.into_iter().any(|t| t == var) {

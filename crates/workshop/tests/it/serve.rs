@@ -91,7 +91,6 @@ fn setup(mcp_url: &str) -> Setup {
         &repo.join("industry.toml"),
         &format!(
             "\n[workshop]\nlisten = \"127.0.0.1:{port}\"\nfactories = [\"acme-web\"]\n\
-             app_id = 123456\ninstallation = 7890123\nlogin = \"acme-millwright[bot]\"\n\
              model = \"qwen3.8-flash-next\"\npool = \"main\"\n\
              url = \"http://industry.tehas\"\n"
         ),
@@ -106,10 +105,7 @@ fn setup(mcp_url: &str) -> Setup {
     );
     assert!(text.contains(fake_github::LOGIN), "{text}");
     std::fs::write(&env, text).unwrap();
-    append(
-        &factory.join("instance.env"),
-        "TEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\nTEHAS_REPO=acme/acme-web\n",
-    );
+    append(&factory.join("instance.env"), "TEHAS_REPO=acme/acme-web\n");
     std::fs::write(
         factory.join("millwright.env"),
         format!("MW_REPO=acme/acme-web\nMW_ADAPTER=tehas\nMW_MCP_URL={mcp_url}\n"),
@@ -135,7 +131,7 @@ impl Setup {
                 .join("../github-app/tests/fixtures/test-app-key.pem"),
         )
         .unwrap();
-        write_mode(&s.join("INDUSTRY_WORKSHOP_APP_KEY"), &pem, 0o600);
+        write_mode(&s.join("INDUSTRY_GITHUB_APP_KEY"), &pem, 0o600);
         write_mode(&s.join("INDUSTRY_MCP_KEY_ACME_WEB"), fake_mcp::KEY, 0o600);
         write_mode(
             &s.join("INDUSTRY_WORKSHOP_GATE_KEY"),
@@ -658,7 +654,7 @@ async fn serve_keeps_each_secret_it_holds_out_of_what_the_chat_writes() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let pem = std::fs::read_to_string(secrets.join("INDUSTRY_WORKSHOP_APP_KEY")).unwrap();
+    let pem = std::fs::read_to_string(secrets.join("INDUSTRY_GITHUB_APP_KEY")).unwrap();
     let gate = std::fs::read_to_string(secrets.join("INDUSTRY_WORKSHOP_GATE_KEY")).unwrap();
     let printed = format!("printed: {MCP_KEY} {} {gate} {pem}", fake_github::TOKEN);
     let content = json!([{"type": "text", "text": printed}]);
@@ -915,22 +911,6 @@ async fn sign_in_uses_client_secrets() {
         signin_location(["INDUSTRY_GITHUB_CLIENT_ID", "INDUSTRY_GITHUB_CLIENT_SECRET"]).await;
     assert!(to.contains("client_id=client-id"), "{to}");
     assert!(!err.contains("CLIENT"), "{err}");
-}
-
-#[tokio::test]
-async fn sign_in_reads_the_workshop_s_old_client_names_with_a_warning() {
-    let (to, err) = signin_location([
-        "INDUSTRY_WORKSHOP_CLIENT_ID",
-        "INDUSTRY_WORKSHOP_CLIENT_SECRET",
-    ])
-    .await;
-    assert!(to.contains("client_id=client-id"), "{to}");
-    for old in [
-        "INDUSTRY_WORKSHOP_CLIENT_ID",
-        "INDUSTRY_WORKSHOP_CLIENT_SECRET",
-    ] {
-        assert!(err.contains(&format!("{old} is no longer used")), "{err}");
-    }
 }
 
 #[tokio::test]
