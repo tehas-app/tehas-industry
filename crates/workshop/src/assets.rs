@@ -62,7 +62,7 @@ pub const LANDING_JS: &str = "/landing.b9ac809d.js";
 /// `milestones.js` as the pages name it.
 pub const MILESTONES_JS: &str = "/milestones.900b1e75.js";
 /// `parts.js` as the pages name it.
-pub const PARTS_JS: &str = "/parts.d57f4b36.js";
+pub const PARTS_JS: &str = "/parts.42e6cac8.js";
 /// `press.js` as the pages name it.
 pub const PRESS_JS: &str = "/press.783b4c91.js";
 /// `request.js` as the pages name it.
@@ -72,7 +72,7 @@ pub const SOLID_JS: &str = "/solid.445e62f1.js";
 /// `state.js` as the pages name it.
 pub const STATE_JS: &str = "/state.4778e78a.js";
 /// `stream.js` as the pages name it.
-pub const STREAM_JS: &str = "/stream.c17e47cf.js";
+pub const STREAM_JS: &str = "/stream.f01e46b6.js";
 /// `swap.js` as the pages name it.
 pub const SWAP_JS: &str = "/swap.b1820c81.js";
 /// `theme-beesknees26.css` as the pages name it.
