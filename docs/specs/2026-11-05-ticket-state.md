@@ -192,6 +192,9 @@ Releasing is adding `tehas:ready` again, from the page or on GitHub.
   what it waited on, and a release puts it back.
 - The hold comment carries a hidden marker. A hold is live until `tehas:ready`
   is added after it, so it is rebuilt from GitHub when the store is lost.
+- A comment that begins with the marker holds even when the rest does not
+  read as the workshop writes it (#1269). Its author is the holder, and its
+  reason says what did not read. A person's hold is never ignored.
 - The millwright respects a hold by reading that marker on GitHub, not
   industry's database, so it holds without industry too. Its skill and
   scripts change for this.

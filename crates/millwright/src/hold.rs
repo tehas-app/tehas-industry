@@ -1,7 +1,8 @@
 //! A person's hold on an issue, as GitHub shows it (spec
 //! `docs/specs/2026-11-05-ticket-state.md`, "Holds"): a comment that begins
-//! with [`queue::ticket::HOLD_MARKER`], live until `tehas:ready` is added
-//! after it. The millwright reads it here, not in industry's store, so a hold
+//! with [`queue::ticket::HOLD_MARKER`] (`queue::ticket::is_hold_comment`),
+//! live until `tehas:ready` is added after it. One whose rest does not read
+//! holds too. The millwright reads it here, not in industry's store, so a hold
 //! stands without industry too.
 //!
 //! The rule is `queue::ticket::hold_live`, the one the workshop reads holds with;
@@ -23,7 +24,7 @@ pub fn live(issue: &Issue) -> Result<Option<Hold>, String> {
         if c.editor.as_ref().is_some_and(|e| *e != c.author) {
             continue;
         }
-        if !c.body.starts_with(ticket::HOLD_MARKER) {
+        if !ticket::is_hold_comment(&c.body) {
             continue;
         }
         let at = seconds(&c.at).ok_or_else(|| {

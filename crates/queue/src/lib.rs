@@ -37,6 +37,9 @@
 //! `paths` reads the paths an issue says it changes. `rank` holds an
 //! issue whose paths meet running work or an issue ranked ahead of it: the
 //! overlap hold lives here, in industry, and not in the factory.
+//!
+//! `stall` learns which issues the dispatcher keeps refusing, so `rank`
+//! leaves them out until tehas says why it does not start one.
 
 mod awaiting;
 pub mod blocked;
@@ -51,6 +54,7 @@ pub mod paths;
 mod pick;
 pub mod pull;
 pub mod release;
+pub mod stall;
 pub mod ticket;
 
 pub use awaiting::awaiting;

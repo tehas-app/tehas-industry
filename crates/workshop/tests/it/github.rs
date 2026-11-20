@@ -238,7 +238,7 @@ fn an_asked_refresh_holds_an_issue_whose_paths_meet_it() {
     let rank = |asked: &[u64]| {
         let mut v = view(&issues, &none(), &markers());
         github::refreshes_asked(&mut v, &issues, &asked.iter().copied().collect());
-        queue::rank(&order, &v, 2, &paths)
+        queue::rank(&order, &v, 2, &paths, &Default::default())
     };
     // Nothing asked: both start.
     assert_eq!(rank(&[]).ranked, vec![5, 6]);
@@ -1623,6 +1623,7 @@ async fn unreadable_status_sends_no_order() {
             orders: &orders,
             refreshes: &BTreeSet::new(),
             milestones: settings::Milestones::Industry,
+            stalls: &Default::default(),
         },
     )
     .await;
@@ -1655,6 +1656,7 @@ async fn status_of_another_repo_sends_no_order() {
             orders: &orders,
             refreshes: &BTreeSet::new(),
             milestones: settings::Milestones::Industry,
+            stalls: &Default::default(),
         },
     )
     .await
@@ -1700,6 +1702,7 @@ async fn sync_reads_the_links_and_starts_no_linked_issue() {
             orders: &orders,
             refreshes: &BTreeSet::new(),
             milestones: settings::Milestones::Industry,
+            stalls: &Default::default(),
         },
     )
     .await
@@ -2005,6 +2008,7 @@ async fn sync_with(status: Value) -> (Result<github::SyncReport, String>, Vec<(S
             orders: &orders,
             refreshes: &BTreeSet::new(),
             milestones: settings::Milestones::Industry,
+            stalls: &Default::default(),
         },
     )
     .await;
@@ -2089,6 +2093,7 @@ async fn sync_holds_an_issue_whose_paths_meet_running_work() {
             orders: &orders,
             refreshes: &BTreeSet::new(),
             milestones: settings::Milestones::Industry,
+            stalls: &Default::default(),
         },
     )
     .await
@@ -2146,7 +2151,7 @@ fn a_refreshed_pull_requests_files_are_its_issues_paths() {
             .collect();
         let mut paths = github::issue_paths(&issues);
         github::refresh_paths(&mut paths, &v, &files);
-        queue::rank(&order, &v, 3, &paths)
+        queue::rank(&order, &v, 3, &paths, &Default::default())
     };
     // Its body names nothing, and its pull request changes src/q.rs.
     let got = rank(&[(104, &["src/q.rs"])]);
@@ -2227,6 +2232,7 @@ async fn sync_holds_an_issue_that_meets_an_asked_refreshs_files() {
                 orders: &orders,
                 refreshes: &set(&[140]),
                 milestones: settings::Milestones::Industry,
+                stalls: &Default::default(),
             },
         )
         .await
@@ -2376,6 +2382,7 @@ async fn sync_labels_a_marked_epic_and_starts_its_parts() {
             orders: &orders,
             refreshes: &BTreeSet::new(),
             milestones: settings::Milestones::Industry,
+            stalls: &Default::default(),
         },
     )
     .await
@@ -2560,10 +2567,190 @@ async fn order_reserved(
             orders,
             refreshes: &BTreeSet::new(),
             milestones: settings::Milestones::Industry,
+            stalls: &Default::default(),
         },
     )
     .await;
     (report, gh_fake.writes())
+}
+
+/// A sync of `pages` with lanes free and no cycle running, whose
+/// factory answers `factory_decisions` with `decisions` (none: it does not
+/// serve them), after a sync that learnt `stalls`.
+async fn stall_sync(
+    pages: Vec<Value>,
+    decisions: Option<Value>,
+    stalls: &queue::stall::Stalls,
+) -> github::SyncReport {
+    let orders = FakeOrders::default();
+    let gh_fake = fake_github::start(fake_github::Script {
+        pages,
+        ..Default::default()
+    });
+    let status = json!({
+        "status": "pass", "stale": false, "repo": REPO, "paused": false,
+        "queue": {"inLine": 1, "building": 0}, "cycles": [],
+        "time": "2026-11-19T12:00:00Z",
+    });
+    let mut script = fake_mcp::Script::default().tool("factory_status", status);
+    if let Some(d) = decisions {
+        script = script.tool("factory_decisions", d);
+    }
+    let mcp_fake = fake_mcp::start(script);
+    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    github::sync(
+        &gh(&gh_fake),
+        &mcp,
+        REPO,
+        &order_two_first(),
+        &github::Rules {
+            lanes: 2,
+            reserved: &none(),
+            markers: &markers(),
+            managed: None,
+            orders: &orders,
+            refreshes: &BTreeSet::new(),
+            milestones: settings::Milestones::Industry,
+            stalls,
+        },
+    )
+    .await
+    .unwrap()
+}
+
+fn skip_of(n: u64, time: &str) -> Value {
+    json!({"decisions": [
+        {"time": time, "decision": "skip", "issue": n, "reason": "its question on record could not be read"},
+    ], "whole": false})
+}
+
+/// #5 is first and the factory skips it on two syncs running, with lanes
+/// free: it leaves the order, and comes back once the factory starts it
+/// (#1411).
+#[tokio::test]
+async fn an_issue_the_factory_keeps_skipping_leaves_the_order() {
+    let first = stall_sync(
+        pages_one_ready(5),
+        Some(skip_of(5, "2026-11-19T10:00:00Z")),
+        &Default::default(),
+    )
+    .await;
+    assert_eq!(first.ranked, vec![5]);
+    assert!(first.skipped.is_empty());
+    assert!(first.decisions_unread.is_none());
+
+    let second = stall_sync(
+        pages_one_ready(5),
+        Some(skip_of(5, "2026-11-19T10:01:00Z")),
+        &first.stalls,
+    )
+    .await;
+    assert!(second.ranked.is_empty(), "{:?}", second.ranked);
+    assert_eq!(
+        second.skipped,
+        [(5, "its question on record could not be read".to_owned())].into()
+    );
+
+    let mut started = skip_of(5, "2026-11-19T10:02:00Z");
+    started["decisions"][0]["decision"] = json!("start");
+    let third = stall_sync(pages_one_ready(5), Some(started), &second.stalls).await;
+    assert_eq!(third.ranked, vec![5]);
+}
+
+/// A factory whose decisions cannot be read stalls nothing (rule 2).
+#[tokio::test]
+async fn unread_decisions_stall_nothing() {
+    let first = stall_sync(
+        pages_one_ready(5),
+        Some(skip_of(5, "2026-11-19T10:00:00Z")),
+        &Default::default(),
+    )
+    .await;
+    let second = stall_sync(
+        pages_one_ready(5),
+        Some(skip_of(5, "2026-11-19T10:01:00Z")),
+        &first.stalls,
+    )
+    .await;
+    assert!(second.ranked.is_empty());
+    let unread = stall_sync(pages_one_ready(5), None, &second.stalls).await;
+    assert_eq!(unread.ranked, vec![5]);
+    assert!(unread.decisions_unread.is_some());
+    assert_eq!(unread.stalls, Default::default());
+}
+
+/// A `tehas:running` that no cycle of the factory's status holds is a
+/// label a finished cycle left: the issue reads by its other labels, and a
+/// re-applied `tehas:ready` starts it (#1094).
+#[tokio::test]
+async fn a_running_label_no_cycle_holds_does_not_keep_an_issue_out() {
+    let mut pages = pages_one_ready(5);
+    for page in &mut pages {
+        for node in page["data"]["repository"]["issues"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+        {
+            if node["number"] == 5 {
+                node["labels"] =
+                    json!({"nodes": [{"name": "tehas:ready"}, {"name": "tehas:running"}]});
+                node["timelineItems"] = running_added("2026-11-19T00:38:45Z");
+            }
+        }
+    }
+    let r = stall_sync(pages, None, &Default::default()).await;
+    assert_eq!(r.view.state(5), Some(&State::CanStart));
+    assert_eq!(r.ranked, vec![5]);
+}
+
+/// The timeline of an issue that had `tehas:running` put on at `at`.
+fn running_added(at: &str) -> Value {
+    json!({"nodes": [{
+        "__typename": "LabeledEvent", "createdAt": at,
+        "actor": {"login": "acme[bot]"}, "label": {"name": "tehas:running"},
+    }]})
+}
+
+#[test]
+fn the_running_label_is_read_against_the_live_cycles() {
+    let labelled = |timeline: Value| {
+        unlinked(&json!({
+            "number": 5,
+            "labels": {"nodes": [{"name": "tehas:ready"}, {"name": "tehas:running"}]},
+            "timelineItems": timeline,
+        }))
+    };
+    let st = |i: &Value, live: Option<&github::Live>| {
+        github::state_live(i, REPO, &none(), &set(&[5]), &markers(), live)
+    };
+    let live = |issues: &[u64]| {
+        github::Live::of(&json!({
+            "stale": false, "time": "2026-11-19T12:00:00Z",
+            "cycles": issues.iter().map(|n| json!({"issue": n})).collect::<Vec<_>>(),
+        }))
+        .unwrap()
+    };
+    let old = labelled(running_added("2026-11-19T11:00:00Z"));
+    assert_eq!(
+        st(&old, None),
+        State::Running,
+        "an unread status keeps the label"
+    );
+    assert_eq!(st(&old, Some(&live(&[5]))), State::Running);
+    assert_eq!(st(&old, Some(&live(&[6]))), State::CanStart);
+    assert_eq!(state(&old, &none(), &set(&[5]), &markers()), State::Running);
+    // A cycle that started after the status was written is in no list yet.
+    for at in ["2026-11-19T12:00:30Z", "2026-11-19T11:59:00Z"] {
+        let new = labelled(running_added(at));
+        assert_eq!(st(&new, Some(&live(&[6]))), State::Running, "{at}");
+    }
+    // A label whose adding is not among the events read is a cycle's.
+    let unknown = labelled(json!({"nodes": []}));
+    assert_eq!(st(&unknown, Some(&live(&[6]))), State::Running);
+    // A status whose time does not read cannot place a new label.
+    assert_eq!(
+        github::Live::of(&json!({"stale": false, "cycles": []})),
+        None
+    );
 }
 
 #[tokio::test]
@@ -2636,6 +2823,7 @@ async fn with_issues_held_the_order_is_empty_and_never_cleared() {
         orders: &orders,
         refreshes: &BTreeSet::new(),
         milestones: settings::Milestones::Industry,
+        stalls: &Default::default(),
     };
     let report = github::sync(&gh(&gh_fake), &mcp, REPO, &order, &rules)
         .await
@@ -2735,7 +2923,7 @@ fn the_order_is_the_ranking_cut_to_what_tehas_takes() {
     assert!(github::order_issues(&queue::Picked::default()).is_empty());
     let picked = queue::Picked {
         ranked: (1..=250).collect(),
-        held: Default::default(),
+        ..Default::default()
     };
     let issues = github::order_issues(&picked);
     assert_eq!(issues.len(), factory_api::ORDER_MAX);

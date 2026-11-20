@@ -103,3 +103,30 @@ fn meets_and_shared_read_directories() {
         v(&["docs/a.md"])
     );
 }
+
+/// Each change adds a fragment of its own to `changelog.d/`, so the folder
+/// meets nothing and two fragments meet only when they are one file. The
+/// running notes file stays a real meeting (#1289).
+#[test]
+fn a_fragment_folder_meets_only_the_same_fragment() {
+    // A sibling names the folder; the collector removes another fragment.
+    assert!(!meets("changelog.d/", "changelog.d/823.md"));
+    assert!(!meets("changelog.d", "changelog.d/823.md"));
+    assert!(!meets("changelog.d/1703.md", "changelog.d/823.md"));
+    assert!(!meets("changelog.d/", "changelog.d/"));
+    assert!(meets("changelog.d/823.md", "changelog.d/823.md"));
+    assert!(!meets("docs/changelog.d/1.md", "docs/changelog.d/2.md"));
+    // A wider folder still meets what is under it.
+    assert!(meets("docs/", "docs/changelog.d/2.md"));
+    assert!(meets("CHANGELOG.md", "CHANGELOG.md"));
+
+    let sibling = v(&[
+        "changelog.d/",
+        "console/dispatch/src/decide/retry.rs",
+        "console/dispatch/tests/fixtures/",
+    ]);
+    let collector = v(&["CHANGELOG.md", "changelog.d/823.md"]);
+    assert!(shared(&sibling, &collector).is_empty());
+    let manual = v(&["CHANGELOG.md", "changelog.d/1697.md", "man/tehas.1"]);
+    assert_eq!(shared(&manual, &collector), v(&["CHANGELOG.md"]));
+}

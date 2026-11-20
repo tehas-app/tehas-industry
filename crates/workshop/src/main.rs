@@ -868,10 +868,13 @@ async fn serve(s: Serve) -> ExitCode {
                 factory: own_login.clone().unwrap_or_else(|| login.clone()),
             },
         );
+        // tehas counts a blocked marker from its allowed labellers and from
+        // its millwright, TEHAS_MILLWRIGHT_LOGIN, and from nobody else. That
+        // is industry's app either way: a factory with an app of its own is
+        // given it as TEHAS_MILLWRIGHT_APP, which takes the place of the
+        // factory's own login. So a marker the factory's own app wrote holds
+        // nothing in tehas, and the queue does not count it either (#1195).
         c.markers.insert(login.clone());
-        if let Some(own) = own_login {
-            c.markers.insert(own);
-        }
         let started = Arc::new(Session::start(
             spec,
             Arc::clone(&store),

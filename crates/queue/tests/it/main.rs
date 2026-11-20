@@ -15,4 +15,5 @@ mod paths;
 mod pick;
 mod pull;
 mod release;
+mod stall;
 mod ticket;

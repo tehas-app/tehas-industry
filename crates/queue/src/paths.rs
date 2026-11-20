@@ -30,7 +30,8 @@ const NEW: &str = "(new)";
 /// In both, a trailing `:<line>` is dropped and a leading `./` too. Absolute
 /// and home paths (`/usr/...`, `~/...`) and URLs are not the repository's,
 /// so they are not paths. A directory (`libexec/`, `crates/millwright`)
-/// stands for the files under it: see [`meets`].
+/// stands for the files under it, except a folder of fragments: see
+/// [`meets`].
 ///
 /// A span that says what the work leaves alone is not read: one after "Out
 /// of scope" on its line, and one in the lines such a line or heading opens
@@ -237,9 +238,47 @@ fn repo_path(text: &str) -> Option<&str> {
     Some(p)
 }
 
+/// The folders of per-change fragments: each change adds a file of its
+/// own there (`changelog.d/<issue>.md`), and a release collects them.
+const FRAGMENTS: [&str; 1] = ["changelog.d"];
+
+/// Where `p` stands in a folder of [`FRAGMENTS`]: the folder itself, a file
+/// in it, or neither.
+#[derive(PartialEq)]
+enum Fragment {
+    Folder,
+    File,
+    No,
+}
+
+fn fragment(p: &str) -> Fragment {
+    let mut parts = p.trim_end_matches('/').rsplit('/');
+    let last = parts.next().unwrap_or("");
+    if FRAGMENTS.contains(&last) {
+        Fragment::Folder
+    } else if parts.next().is_some_and(|dir| FRAGMENTS.contains(&dir)) {
+        Fragment::File
+    } else {
+        Fragment::No
+    }
+}
+
 /// `a` and `b` are the same path, or one is a directory the other is under:
 /// `libexec/` and `libexec` both meet `libexec/work`.
+///
+/// A folder of fragments (`changelog.d/`) is the exception: each change
+/// writes a file of its own there, so two paths in it meet only when they
+/// are the same file, and the folder meets nothing. Else every change that
+/// adds its fragment would meet every other, and the release's collector
+/// that removes them, and hold a whole epic behind it (#1289).
 pub fn meets(a: &str, b: &str) -> bool {
+    match (fragment(a), fragment(b)) {
+        (Fragment::Folder, _) | (_, Fragment::Folder) => return false,
+        (Fragment::File, Fragment::File) => {
+            return a.trim_end_matches('/') == b.trim_end_matches('/');
+        }
+        _ => {}
+    }
     let under = |dir: &str, file: &str| {
         let dir = dir.trim_end_matches('/');
         file.len() > dir.len() && file.starts_with(dir) && file[dir.len()..].starts_with('/')

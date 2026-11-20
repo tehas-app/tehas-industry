@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use queue::ticket::{
-    Action, HOLD_MARKER, Hold, REASON_MAX, Ticket, act, hold_comment, hold_live, locked, read,
-    resolution, says, words,
+    Action, HOLD_MARKER, Hold, REASON_MAX, Ticket, act, hold_comment, hold_live, is_hold_comment,
+    locked, read, resolution, says, words,
 };
 
 fn labels<'a>(l: &[&'a str]) -> BTreeSet<&'a str> {
@@ -336,22 +336,102 @@ fn the_latest_hold_is_the_one_that_counts() {
 }
 
 #[test]
-fn a_hold_comment_counts_only_from_the_person_it_names() {
+fn a_hold_comment_naming_another_account_holds_as_its_authors() {
     let c = hold_comment("janit", "later", &[]);
-    assert!(hold_live(&[(10, "mallory", &c)], None).is_none());
+    let h = hold_live(&[(10, "mallory", &c)], None).expect("held");
+    assert_eq!(h.by, "mallory");
+    assert!(
+        h.reason.contains("it names janit, but mallory wrote it"),
+        "{}",
+        h.reason
+    );
+    assert!(hold_live(&[(10, "mallory", &c)], Some(11)).is_none());
+}
+
+/// One polarity (#1269): every comment that begins with the marker holds,
+/// whether its rest reads or not, and one that does not read says so.
+#[test]
+fn every_hold_comment_holds_whether_or_not_it_reads() {
+    let canonical = hold_comment("janit", "later", &[]);
+    let h = hold_live(&[(1, "janit", &canonical)], None).unwrap();
+    assert_eq!((h.by.as_str(), h.reason.as_str()), ("janit", "later"));
+    for (body, why) in [
+        (
+            "\n<!-- industry:hold by=janit -->\nHeld by janit: later",
+            "first line",
+        ),
+        (
+            "> <!-- industry:hold by=janit -->\n> Held by janit: later",
+            "first line",
+        ),
+        ("<!-- industry:hold by=janit -->", "second line"),
+        (
+            "<!-- industry:hold by=janit -->\nHeld by janit:",
+            "second line",
+        ),
+        ("<!-- industry:hold -->\nHeld by janit: later", "nobody"),
+        ("<!-- industry:hold by=janit", "`-->`"),
+        (
+            "<!-- industry:hold by=janit waited_on=x -->\nHeld by janit: later",
+            "numbers",
+        ),
+        (
+            "<!-- industry:hold by=janit extra=1 -->\nHeld by janit: later",
+            "other than",
+        ),
+        (
+            "<!-- industry:hold by=janit -->\nHeld by alice: later",
+            "second line",
+        ),
+    ] {
+        let h = hold_live(&[(1, "janit", body)], None).unwrap_or_else(|| panic!("{body:?}"));
+        assert_eq!(h.by, "janit", "{body:?}");
+        assert!(
+            h.reason.starts_with("a hold comment that does not read ("),
+            "{body:?}: {}",
+            h.reason
+        );
+        assert!(h.reason.contains(why), "{body:?}: {}", h.reason);
+        assert!(h.waited_on.is_empty());
+        // Released as any hold is.
+        assert!(
+            hold_live(&[(1, "janit", body)], Some(2)).is_none(),
+            "{body:?}"
+        );
+    }
 }
 
 #[test]
-fn a_comment_that_only_looks_like_a_hold_is_none() {
+fn a_comment_without_the_marker_first_is_no_hold() {
     for body in [
         "Held by janit: later",
-        "<!-- industry:hold -->\nHeld by janit: later",
-        "<!-- industry:hold by=janit waited_on=x -->\nHeld by janit: later",
-        "<!-- industry:hold by=janit extra=1 -->\nHeld by janit: later",
-        "<!-- industry:hold by=janit -->\nHeld by alice: later",
+        "",
+        "We talked about `<!-- industry:hold by=janit -->` here.",
+        "first\n<!-- industry:hold by=janit -->\nHeld by janit: later",
     ] {
-        assert!(hold_live(&[(1, "janit", body)], None).is_none(), "{body}");
+        assert!(!is_hold_comment(body), "{body:?}");
+        assert!(hold_live(&[(1, "janit", body)], None).is_none(), "{body:?}");
     }
+}
+
+/// A hold that does not read is the latest hold like any other: a later
+/// good one replaces it, and it replaces an earlier good one.
+#[test]
+fn a_hold_that_does_not_read_is_ordered_by_its_time() {
+    let good = hold_comment("alice", "later", &[]);
+    let bad = "<!-- industry:hold by=janit -->";
+    assert_eq!(
+        hold_live(&[(1, "janit", bad), (2, "alice", &good)], None)
+            .unwrap()
+            .by,
+        "alice"
+    );
+    assert_eq!(
+        hold_live(&[(2, "janit", bad), (1, "alice", &good)], None)
+            .unwrap()
+            .by,
+        "janit"
+    );
 }
 
 // --- other actions ----------------------------------------------------------

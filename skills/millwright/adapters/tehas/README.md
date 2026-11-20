@@ -66,7 +66,11 @@ tehas release that does not add one: `factory decisions` is where the `wait`,
 
 `factory overlap` reads the body's `[paths: ...]` lists when it has one, and
 every backticked path, Out of scope included, when it has none. A directory
-matches everything under it: read the hits against the deliverables' paths. A
+matches everything under it: read the hits against the deliverables' paths.
+A folder of per-change fragments (`changelog.d/`) is the exception: it
+matches nothing, and two fragments meet only when they are the same file,
+so an issue that adds its own fragment does not meet a release's notes
+collector. `CHANGELOG.md` itself still meets. A
 mention does not block a ready; a real shared file does. It compares against
 issues already ready, so ready them in order and overlap the next one.
 
@@ -86,6 +90,16 @@ clears the order instead and tehas starts ready issues by its own rule: with
 rule, so nothing of it is ever fed and the factory waits idle. `tehas order
 --json` shows what it holds. Industry manages no tehas
 older than v0.29.0, and has no other way to hand a factory its order.
+
+The queue also leaves out an issue the dispatcher keeps refusing. When an
+issue is first in the ranking, a lane is free, and `factory decisions` shows
+a new `skip` or `hold` of it on two syncs running, the workshop marks it
+stalled: it leaves the order with the dispatcher's reason, and holds no path
+and no lane for what is behind it. It comes back when the dispatcher starts
+it, says nothing of it, or the issue changes on GitHub. When the decisions
+cannot be read, nothing is stalled. A `tehas:running` label that no cycle of
+`factory status` holds is read as a leftover: the issue reads by its other
+labels.
 
 Every verb runs `industry-millwright factory`, which holds the adapter;
 `scripts/factory` loads the settings and hands over. An industry release

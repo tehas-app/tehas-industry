@@ -325,3 +325,64 @@ fn overview_keeps_only_the_chosen_keys_as_given() {
     );
     assert!(overview(&json!([1, 2])).is_empty());
 }
+
+#[test]
+fn decisions_read_in_the_servers_shape_newest_last() {
+    use mcp::{DecisionKind, Decisions};
+    let d = Decisions::read(&json!({
+        "decisions": [
+            {"time": "2026-11-09T06:38:00Z", "decision": "start", "issue": 1702, "reason": "by alice"},
+            {"time": "2026-11-09T06:38:54Z", "decision": "hold", "issue": 1702,
+             "reason": "its last cycle parked on unknown and the body has not changed since"},
+            {"time": "2026-11-09T06:39:00Z", "decision": "skip", "issue": 1703, "reason": "x"},
+            {"time": "2026-11-09T06:39:30Z", "decision": "pause", "issue": 1704, "reason": "new word"},
+            {"time": "soon", "decision": "skip", "issue": 1705},
+            {"time": "2026-11-09T06:40:00Z", "decision": 3, "issue": 1706},
+            7,
+        ],
+        "whole": false,
+        "more": "a field read by nobody",
+    }))
+    .unwrap();
+    assert_eq!(d.whole, Some(false));
+    assert_eq!(
+        d.decisions.len(),
+        6,
+        "the item that is no object is left out"
+    );
+    let newest = d.newest();
+    assert_eq!(newest[&1702].decision, DecisionKind::Hold);
+    assert_eq!(newest[&1702].at(), Some(1_794_206_334));
+    assert_eq!(newest[&1703].decision, DecisionKind::Skip);
+    assert_eq!(newest[&1704].decision, DecisionKind::Unknown);
+    assert_eq!(newest[&1706].decision, DecisionKind::Unknown);
+    assert!(!newest.contains_key(&1705), "a time that does not read");
+}
+
+#[test]
+fn decisions_without_their_list_do_not_read() {
+    for bad in [json!({}), json!({"decisions": "x"}), json!([1])] {
+        assert!(mcp::Decisions::read(&bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn cycle_issues_are_none_when_any_cycle_cannot_say() {
+    let fresh = |cycles: serde_json::Value| json!({"stale": false, "cycles": cycles});
+    assert_eq!(
+        mcp::cycle_issues(&fresh(json!([{"issue": 6, "running": true}, {"issue": 9}]))),
+        Some([6, 9].into())
+    );
+    assert_eq!(mcp::cycle_issues(&fresh(json!([]))), Some([].into()));
+    for bad in [
+        fresh(json!([{"issue": 6}, {"running": true}])),
+        fresh(json!([{"issue": "6"}])),
+        fresh(json!([{"issue": 6}, 5])),
+        fresh(json!("x")),
+        json!({"stale": false}),
+        json!({"stale": true, "cycles": [{"issue": 6}]}),
+        json!({"cycles": [{"issue": 6}]}),
+    ] {
+        assert_eq!(mcp::cycle_issues(&bad), None, "{bad}");
+    }
+}

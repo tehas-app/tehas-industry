@@ -501,15 +501,31 @@ pub fn hold_comment(by: &str, reason: &str, waited_on: &[u64]) -> String {
     format!("{marker}\nHeld by {by}: {reason}{waited}\n\nAdd `{READY}` again to release it.")
 }
 
+/// Whether a comment is a hold comment: its first line that is not blank,
+/// with any quote marks (`>`) and spaces before it taken off, begins with
+/// [`HOLD_MARKER`]. Such a comment holds, whether or not the rest of it
+/// reads (see [`hold_live`]).
+pub fn is_hold_comment(body: &str) -> bool {
+    body.lines()
+        .map(|l| l.trim_start_matches(|c: char| c == '>' || c.is_whitespace()))
+        .find(|l| !l.is_empty())
+        .is_some_and(|l| l.starts_with(HOLD_MARKER))
+}
+
 /// The live hold among an issue's comments, as `(at, author, body)` in any
-/// order: the latest hold comment whose author is the person it names, unless
+/// order: the latest hold comment ([`is_hold_comment`]), unless
 /// `tehas:ready` was added after it (`ready_at`, the latest such time).
+///
+/// A hold comment that does not read as [`hold_comment`] writes it, or that
+/// names another account than its author, still holds (#1269): a person who
+/// meant to hold the ticket is obeyed, never ignored. Its hold is its
+/// author's, and its reason says what did not read, so the page and the
+/// millwright's report show it. It is released as any hold is.
 pub fn hold_live(comments: &[(u64, &str, &str)], ready_at: Option<u64>) -> Option<Hold> {
     let (at, hold) = comments
         .iter()
-        .filter_map(|&(at, author, body)| {
-            parse_hold(body).filter(|h| h.by == author).map(|h| (at, h))
-        })
+        .filter(|(_, _, body)| is_hold_comment(body))
+        .map(|&(at, author, body)| (at, hold_of(author, body)))
         .max_by_key(|(at, _)| *at)?;
     match ready_at {
         Some(r) if r > at => None,
@@ -517,12 +533,32 @@ pub fn hold_live(comments: &[(u64, &str, &str)], ready_at: Option<u64>) -> Optio
     }
 }
 
-fn parse_hold(body: &str) -> Option<Hold> {
+/// The hold a hold comment by `author` makes.
+fn hold_of(author: &str, body: &str) -> Hold {
+    let why = match parse_hold(body) {
+        Ok(h) if h.by == author => return h,
+        Ok(h) => format!("it names {}, but {author} wrote it", h.by),
+        Err(why) => why.to_owned(),
+    };
+    Hold {
+        by: author.to_owned(),
+        reason: format!(
+            "a hold comment that does not read ({why}); it holds as written until `{READY}` is added after it"
+        ),
+        waited_on: Vec::new(),
+    }
+}
+
+/// A hold comment as [`hold_comment`] writes it, or what in it does not
+/// read.
+fn parse_hold(body: &str) -> Result<Hold, &'static str> {
     let mut lines = body.lines();
     let marker = lines
-        .next()?
-        .strip_prefix(HOLD_MARKER)?
-        .strip_suffix("-->")?;
+        .next()
+        .and_then(|l| l.strip_prefix(HOLD_MARKER))
+        .ok_or("its first line is not the marker")?
+        .strip_suffix("-->")
+        .ok_or("the marker does not end in `-->`")?;
     let mut by = None;
     let mut waited_on = Vec::new();
     for part in marker.split_whitespace() {
@@ -530,19 +566,27 @@ fn parse_hold(body: &str) -> Option<Hold> {
             by = Some(b.to_owned());
             continue;
         }
-        let w = part.strip_prefix("waited_on=")?;
+        let w = part
+            .strip_prefix("waited_on=")
+            .ok_or("the marker holds a word other than `by=` and `waited_on=`")?;
         waited_on = w
             .split(',')
             .map(|n| n.parse::<u64>().ok())
-            .collect::<Option<Vec<_>>>()?;
+            .collect::<Option<Vec<_>>>()
+            .ok_or("`waited_on=` is not a list of numbers")?;
     }
-    let by = by.filter(|b| !b.is_empty())?;
-    let said = lines.next()?.strip_prefix(&format!("Held by {by}: "))?;
+    let by = by
+        .filter(|b| !b.is_empty())
+        .ok_or("the marker names nobody in `by=`")?;
+    let said = lines
+        .next()
+        .and_then(|l| l.strip_prefix(&format!("Held by {by}: ")))
+        .ok_or("its second line does not begin `Held by <login>: `")?;
     let reason = match said.find(" It waited on ") {
         Some(i) => &said[..i],
         None => said,
     };
-    Some(Hold {
+    Ok(Hold {
         by,
         reason: reason.to_owned(),
         waited_on,

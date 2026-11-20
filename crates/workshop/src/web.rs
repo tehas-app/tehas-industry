@@ -139,6 +139,10 @@ struct Synced {
     /// `view`.
     started: Option<i64>,
     read_from: Option<i64>,
+    /// What the queue rule learnt of the issues the factory keeps refusing
+    /// (`queue::stall`), for the next sync. A restart forgets it, which
+    /// stalls nothing.
+    stalls: queue::stall::Stalls,
 }
 
 struct Tab {
@@ -1754,6 +1758,23 @@ impl App {
     pub fn held_read(&self, factory: &str, held: BTreeMap<u64, String>) {
         if let Some(tab) = self.tabs.get(factory) {
             lock(&tab.synced).held = held;
+        }
+    }
+
+    /// What the last sync of `factory` learnt of the issues the factory
+    /// keeps refusing, for the next.
+    pub fn stalls(&self, factory: &str) -> queue::stall::Stalls {
+        self.tabs
+            .get(factory)
+            .map(|tab| lock(&tab.synced).stalls.clone())
+            .unwrap_or_default()
+    }
+
+    /// Keeps what a sync of `factory` learnt of the issues the factory
+    /// keeps refusing ([`App::stalls`]).
+    pub fn stalls_read(&self, factory: &str, stalls: queue::stall::Stalls) {
+        if let Some(tab) = self.tabs.get(factory) {
+            lock(&tab.synced).stalls = stalls;
         }
     }
 
