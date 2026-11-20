@@ -3,7 +3,9 @@
 #
 #   scripts/verify.sh    the name lint (scripts/check-generic.sh), the format
 #                        (rustfmt), the lints (clippy, every warning an
-#                        error) and every test of the workspace
+#                        error), every test of the workspace and the
+#                        millwright scripts' cases
+#                        (skills/millwright/scripts/test.sh)
 #
 # Needs cargo with rustfmt and clippy. A missing tool is a failure, not a
 # skip. Cargo fetches the crates the first time it builds. Prints one line
@@ -33,5 +35,11 @@ step "format (cargo fmt --check)" cargo fmt --all --check
 step "lints (cargo clippy -D warnings)" \
   cargo clippy --workspace --all-targets --locked -- -D warnings
 step "tests (cargo test)" cargo test --workspace --all-targets --locked
+# After the tests, whose build gives it industry-millwright. It goes when the
+# scripts' cases are all in Rust (#850).
+target=$(realpath -m "${CARGO_TARGET_DIR:-target}")
+step "millwright scripts (skills/millwright/scripts/test.sh)" \
+  env INDUSTRY_MILLWRIGHT="$target/debug/industry-millwright" \
+  skills/millwright/scripts/test.sh
 
 exit "$failed"

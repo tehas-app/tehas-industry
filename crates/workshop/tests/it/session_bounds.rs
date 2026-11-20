@@ -18,20 +18,26 @@ use workshop::store::Store;
 
 const FACTORY: &str = "acme-web";
 
+/// How long a test waits for what a fake pi or the session does. Nothing
+/// here waits out a timeout of the code, so a wait this long is a fault.
+const WITHIN: Duration = Duration::from_secs(10);
+
 fn dir() -> TestDir {
     let d = TestDir::new("workshop-bounds");
     std::fs::create_dir_all(d.join("log")).unwrap();
     d
 }
 
-/// A pi that starts a process in the background and writes its pid and its
-/// own mark, takes each prompt and never settles a run until it is asked
-/// to abort it.
+/// A pi that starts a process in the background and writes its own mark and
+/// the process's pid, takes each prompt and never settles a run until it is
+/// asked to abort it. The pid is written last, and whole: a test that reads
+/// it can read the mark too. Under load a pi seen with its pid and not yet
+/// its mark failed #1060.
 const STUCK_PI: &str = r#"#!/usr/bin/env bash
 log=${FAKE_PI_LOG:?}
 sleep 600 >/dev/null 2>&1 &
-echo "$!" >"$log/.bg" && mv "$log/.bg" "$log/bg"
 printf '%s\n' "${INDUSTRY_WORKSHOP_PI:-none}" >"$log/mark"
+echo "$!" >"$log/.bg" && mv "$log/.bg" "$log/bg"
 while IFS= read -r record; do
   printf '%s\n' "$record" >>"$log/records"
   case $record in
@@ -64,12 +70,18 @@ impl Running {
         .unwrap_or_default()
     }
 
+    /// Waits up to [`WITHIN`] for `done`, and looks once more at the end, so
+    /// a check that came true while this slept is not a timeout.
     async fn until(&self, what: &str, done: impl Fn(&Self) -> bool) {
-        for _ in 0..200 {
+        let by = tokio::time::Instant::now() + WITHIN;
+        while tokio::time::Instant::now() < by {
             if done(self) {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if done(self) {
+            return;
         }
         panic!(
             "timed out waiting for {what}: records {:?}, transcript {:?}",

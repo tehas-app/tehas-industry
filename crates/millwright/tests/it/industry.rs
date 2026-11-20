@@ -373,6 +373,28 @@ fn a_settings_file_that_does_not_load_exits_78_and_the_rest_are_swept() {
     );
 }
 
+/// A sweep that read nothing because no settings file loaded never exits 0:
+/// "nothing needs a pass" and "nothing was swept" must not read the same
+/// (#1308, #1336).
+#[test]
+fn a_sweep_where_no_settings_file_loads_exits_78_and_prints_no_factory() {
+    let dir = industry();
+    three(&dir);
+    for f in ["f1", "f2"] {
+        setting(&dir, f, "MW_TRAITS=\"shape=blob\"");
+    }
+    let o = sweep_with(&dir, &[("MW_FACTORY", "")], &["status", "i1"]);
+    assert_eq!(code(&o), 78, "{}", err(&o));
+    assert_eq!(out(&o), "", "no factory line");
+    for f in ["f1", "f2"] {
+        assert!(
+            err(&o).contains(&format!("{f}.env does not load; not swept")),
+            "{}",
+            err(&o)
+        );
+    }
+}
+
 #[test]
 fn a_stop_that_is_not_a_pass_work_is_not_a_park() {
     let dir = industry();

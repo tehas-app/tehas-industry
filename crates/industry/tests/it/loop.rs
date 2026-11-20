@@ -209,6 +209,7 @@ fn settings_with(
         workshop: None,
         notes: Vec::new(),
         obsolete: Vec::new(),
+        refused: Default::default(),
         github: Some(settings::Github { app_id: 1 }),
         concierge: None,
         wizard: None,
@@ -1074,6 +1075,59 @@ async fn a_factory_that_stops_answering_keeps_its_running_cycles_counted() {
     );
 
     fake.set("busy", |m| m.status = status(|_| {}));
+    let log = tick(&fake, &s, None, &mut m, T + 90).await;
+    assert!(log.contains(&"busy: answers again".to_owned()), "{log:?}");
+}
+
+/// A factory refused for its own files (#1308) is read as one that did not
+/// answer: what it runs still counts, it gets no limit, and the one it holds
+/// expires. The other factories go on.
+#[tokio::test]
+async fn a_refused_factory_is_down_and_the_others_go_on() {
+    let fake = Fake::default()
+        .with("busy", machine())
+        .with("other", machine());
+    fake.set("busy", |m| {
+        m.status = status(|v| {
+            v["running"] = json!([{"issue": 1, "since": "2026-10-17T11:20:00Z", "step": "review"}]);
+        });
+    });
+    let mut s = settings(
+        2,
+        &[("busy", Priority::Normal), ("other", Priority::Normal)],
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &mut m, T).await;
+    assert_eq!(m.saved.running["busy"], 1);
+    fake.take();
+
+    let why = "factories/busy/sandbox.txt: not a file a factory has";
+    s.refused.insert("busy".to_owned(), vec![why.to_owned()]);
+    let log = tick(&fake, &s, None, &mut m, T + 30).await;
+    assert!(
+        log.contains(&format!("busy: refused, no limit sent: {why}")),
+        "{log:?}"
+    );
+    let calls = fake.take();
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with("busy: status") || c.starts_with("busy: limit")),
+        "no status read and no limit sent: {calls:?}"
+    );
+    assert!(
+        calls.iter().any(|c| c.starts_with("other: status")),
+        "the other factory is read: {calls:?}"
+    );
+    assert_eq!(m.saved.running["busy"], 1, "still counted");
+
+    let log = tick(&fake, &s, None, &mut m, T + 60).await;
+    assert!(
+        !log.iter().any(|l| l.contains("refused")),
+        "said once: {log:?}"
+    );
+
+    s.refused.clear();
     let log = tick(&fake, &s, None, &mut m, T + 90).await;
     assert!(log.contains(&"busy: answers again".to_owned()), "{log:?}");
 }

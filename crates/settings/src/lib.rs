@@ -637,7 +637,15 @@ pub struct Settings {
     /// What loaded but should change, one per line: a setting under an old
     /// name, say. Each command that loads the settings says them.
     pub notes: Vec<String>,
+    /// The factories refused for their own files, by name, with every
+    /// problem found in them. Only [`load_each`] gives settings with any: a
+    /// refused factory is in no other field but the lists of industry.toml
+    /// that name it, and nothing acts on it.
+    pub refused: Refused,
 }
+
+/// The factories refused for their own files: each name with its problems.
+pub type Refused = BTreeMap<String, Vec<String>>;
 
 impl Settings {
     /// The login factory `name` posts as: its own app's when its
@@ -3865,9 +3873,28 @@ fn old_workshop_tables(table: &toml::Table) -> Option<String> {
     }
 }
 
-/// Read the settings under `root`, the repository's top.
+/// Read the settings under `root`, the repository's top. Any problem,
+/// industry's or one factory's, refuses them all: for the commands that
+/// check, deploy or change the industry. See [`load_each`].
 pub fn load(root: &Path) -> Result<Settings, Problems> {
+    let s = load_each(root)?;
+    if s.refused.is_empty() {
+        return Ok(s);
+    }
+    Err(Problems(s.refused.into_values().flatten().collect()))
+}
+
+/// Read the settings under `root`, refusing a factory whose own files have a
+/// problem and keeping the rest. A problem in a factory's directory (a file
+/// it may not hold, a malformed `factory.toml` or `instance.env`, models no
+/// server serves) puts that factory in [`Settings::refused`]; a section of
+/// industry.toml that names it skips it, so the refusal is said once, of the
+/// file at fault. A problem of industry.toml, of a section's use of a
+/// factory, or of a factory's directory name is industry's, and refuses
+/// everything, as [`load`] does.
+pub fn load_each(root: &Path) -> Result<Settings, Problems> {
     let mut problems = Vec::new();
+    let mut refused = Refused::new();
 
     let industry = root.join("industry.toml");
     let text = match std::fs::read_to_string(&industry) {
@@ -4132,8 +4159,9 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         };
         match factory(&name, &at, &path, &given, &mut obsolete) {
             Ok(f) => {
+                let mut own = Vec::new();
                 if gateway.is_none() && !f.has_own_models() {
-                    problems.push(format!(
+                    own.push(format!(
                         "{at}/{MODELS}: missing, and industry.toml has no [gateway] to give the factory industry's"
                     ));
                 }
@@ -4143,16 +4171,22 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
                 {
                     for (var, model) in factory_models_in(&f, &models) {
                         if !g.serves(&f.pool, &model) {
-                            problems.push(format!(
+                            own.push(format!(
                                 "{at}: {var} {model:?} is served by no server of pool {}; add it to a server's models in industry.toml",
                                 f.pool
                             ));
                         }
                     }
                 }
-                factories.insert(name, f);
+                if own.is_empty() {
+                    factories.insert(name, f);
+                } else {
+                    refused.insert(name, own);
+                }
             }
-            Err(mut p) => problems.append(&mut p),
+            Err(p) => {
+                refused.insert(name, p);
+            }
         }
     }
 
@@ -4170,10 +4204,10 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
     }
     let millwright = file
         .millwright
-        .and_then(|b| millwright(b, gateway.as_ref(), &factories, &mut problems));
+        .and_then(|b| millwright(b, gateway.as_ref(), &factories, &refused, &mut problems));
     let workshop_given = workshop_file.is_some();
-    let workshop =
-        workshop_file.and_then(|c| workshop(c, gateway.as_ref(), &factories, &mut problems));
+    let workshop = workshop_file
+        .and_then(|c| workshop(c, gateway.as_ref(), &factories, &refused, &mut problems));
     // One gateway key is one caller on one pool, so a workshop pool unlike
     // millwright's would load and then be ignored.
     if let (Some(c), Some(m)) = (&workshop, &millwright)
@@ -4199,7 +4233,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
     }
     let concierge = file
         .concierge
-        .and_then(|c| concierge(c, gateway.as_ref(), &factories, &mut problems));
+        .and_then(|c| concierge(c, gateway.as_ref(), &factories, &refused, &mut problems));
     let wizard = match file.wizard {
         Some(w) => wizard(w, gateway.as_ref(), workshop_given, &mut problems),
         None => {
@@ -4283,7 +4317,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         .collect();
     let mcp = file
         .mcp
-        .and_then(|m| mcp(m, &factories, &token_envs, &mut problems));
+        .and_then(|m| mcp(m, &factories, &token_envs, &refused, &mut problems));
     let archive = file.archive.and_then(|a| archive(a, &mut problems));
     let disk_file = file.disk.unwrap_or_default();
     notes.extend(disk_file.gone());
@@ -4291,7 +4325,9 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
     let warehouse = file
         .warehouse
         .and_then(|w| warehouse(w, archive.is_some(), &mut problems));
-    let fleet = file.fleet.and_then(|f| fleet(f, &factories, &mut problems));
+    let fleet = file
+        .fleet
+        .and_then(|f| fleet(f, &factories, &refused, &mut problems));
     let patrol = file.patrol.and_then(|p| patrol(p, &mut problems));
     let engineer = file.engineer.and_then(|e| {
         engineer(
@@ -4299,6 +4335,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             gateway.as_ref(),
             workshop_given,
             &factories,
+            &refused,
             &mut problems,
         )
     });
@@ -4343,13 +4380,13 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         engineer.as_ref(),
         &factories,
     ));
-    let developers = developers(file.developers, &pools, &factories, &mut problems);
+    let developers = developers(file.developers, &pools, &factories, &refused, &mut problems);
     problems.extend(
         secret_clashes(&secret_owners(&factories, &developers, concierge.as_ref()))
             .into_iter()
             .map(|c| format!("industry's secrets: {c}")),
     );
-    let apps = apps(file.apps, &factories, &mut notes);
+    let apps = apps(file.apps, &factories, &refused, &mut notes);
     let skills = skill_repos(file.skills, &mut problems);
     let mut seen = BTreeSet::new();
     obsolete.retain(|n| seen.insert(n.clone()));
@@ -4381,8 +4418,14 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             models,
             obsolete,
             notes,
+            refused,
         }),
-        _ => Err(Problems(problems)),
+        _ => {
+            // Industry's problems refuse everything, and with them every
+            // factory's own is said.
+            problems.extend(refused.into_values().flatten());
+            Err(Problems(problems))
+        }
     }
 }
 
@@ -4471,8 +4514,11 @@ fn developers(
     files: Vec<DeveloperFile>,
     pools: &BTreeMap<String, Pool>,
     factories: &BTreeMap<String, Factory>,
+    refused: &Refused,
     problems: &mut Vec<String>,
 ) -> BTreeMap<String, Developer> {
+    // A refused factory's name is still taken.
+    let taken = |n: &str| factories.contains_key(n) || refused.contains_key(n);
     let mut out = BTreeMap::new();
     for d in files {
         let at = format!("industry.toml: developer {:?}", d.name);
@@ -4485,10 +4531,10 @@ fn developers(
         } else if out.contains_key(&d.name) {
             problems.push(format!("{at}: twice"));
             ok = false;
-        } else if factories.contains_key(&d.name) {
+        } else if taken(&d.name) {
             problems.push(format!("{at}: a factory's name; pick another"));
             ok = false;
-        } else if factories.contains_key(&format!("dev-{}", d.name)) {
+        } else if taken(&format!("dev-{}", d.name)) {
             problems.push(format!(
                 "{at}: its key would be factory dev-{}'s; pick another",
                 d.name
@@ -4506,7 +4552,10 @@ fn developers(
             problems.push(format!("{at}: one of industry's own names; pick another"));
             ok = false;
         }
-        if !factories.contains_key(&d.project) {
+        if refused.contains_key(&d.project) {
+            // The factory's refusal says why; its developer gets no key.
+            ok = false;
+        } else if !factories.contains_key(&d.project) {
             problems.push(format!(
                 "{at}: project {:?} is not a factory of factories/",
                 d.project
@@ -4542,6 +4591,7 @@ fn developers(
 fn apps(
     values: Vec<toml::Value>,
     factories: &BTreeMap<String, Factory>,
+    refused: &Refused,
     notes: &mut Vec<String>,
 ) -> BTreeMap<String, App> {
     let mut out = BTreeMap::new();
@@ -4573,7 +4623,7 @@ fn apps(
         } else if !seen.insert(a.name.clone()) {
             notes.push(format!("{at}: twice"));
             ok = false;
-        } else if factories.contains_key(&a.name) {
+        } else if factories.contains_key(&a.name) || refused.contains_key(&a.name) {
             notes.push(format!("{at}: factory {:?}'s name; pick another", a.name));
             ok = false;
         } else if [
@@ -4595,7 +4645,9 @@ fn apps(
             notes.push(format!("{at}: repo {:?} is not owner/name", a.repo));
             ok = false;
         }
-        if !factories.contains_key(&a.factory) {
+        if refused.contains_key(&a.factory) {
+            ok = false;
+        } else if !factories.contains_key(&a.factory) {
             notes.push(format!(
                 "{at}: factory {:?} is not a factory of factories/",
                 a.factory
@@ -5355,6 +5407,7 @@ fn workshop(
     c: WorkshopFile,
     gateway: Option<&Gateway>,
     factories: &BTreeMap<String, Factory>,
+    refused: &Refused,
     problems: &mut Vec<String>,
 ) -> Option<Workshop> {
     let start = problems.len();
@@ -5457,9 +5510,11 @@ fn workshop(
             continue;
         }
         let Some(f) = factories.get(name) else {
-            problems.push(format!(
-                "industry.toml: workshop factory {name:?} is not in factories/"
-            ));
+            if !refused.contains_key(name) {
+                problems.push(format!(
+                    "industry.toml: workshop factory {name:?} is not in factories/"
+                ));
+            }
             continue;
         };
         let at = format!("factories/{name}");
@@ -5657,6 +5712,7 @@ fn millwright(
     b: MillwrightFile,
     gateway: Option<&Gateway>,
     factories: &BTreeMap<String, Factory>,
+    refused: &Refused,
     problems: &mut Vec<String>,
 ) -> Option<Millwright> {
     let start = problems.len();
@@ -5692,9 +5748,11 @@ fn millwright(
     let mut decides = BTreeMap::new();
     for name in &b.factories {
         let Some(f) = factories.get(name) else {
-            problems.push(format!(
-                "industry.toml: millwright factory {name:?} is not in factories/"
-            ));
+            if !refused.contains_key(name) {
+                problems.push(format!(
+                    "industry.toml: millwright factory {name:?} is not in factories/"
+                ));
+            }
             continue;
         };
         let at = format!("factories/{name}/instance.env");
@@ -5727,6 +5785,7 @@ fn mcp(
     m: McpFile,
     factories: &BTreeMap<String, Factory>,
     token_envs: &[&str],
+    refused: &Refused,
     problems: &mut Vec<String>,
 ) -> Option<McpOptions> {
     let start = problems.len();
@@ -5761,7 +5820,8 @@ fn mcp(
         }
         Some(var) => match other_key_of(
             var,
-            factories.keys().map(String::as_str),
+            // A refused factory's key is still its own.
+            factories.keys().chain(refused.keys()).map(String::as_str),
             token_envs.iter().copied(),
         ) {
             None => Some(var.clone()),
@@ -5793,7 +5853,7 @@ fn mcp(
             ));
             continue;
         }
-        if !factories.contains_key(name) {
+        if !factories.contains_key(name) && !refused.contains_key(name) {
             problems.push(format!(
                 "industry.toml: mcp factory {name:?} is not in factories/"
             ));
@@ -5955,6 +6015,7 @@ fn warehouse(w: WarehouseFile, archive: bool, problems: &mut Vec<String>) -> Opt
 fn fleet(
     f: FleetFile,
     factories: &BTreeMap<String, Factory>,
+    refused: &Refused,
     problems: &mut Vec<String>,
 ) -> Option<Fleet> {
     let start = problems.len();
@@ -6000,7 +6061,7 @@ fn fleet(
                         continue;
                     }
                     under.insert(name, industry);
-                    if !factories.contains_key(name) {
+                    if !factories.contains_key(name) && !refused.contains_key(name) {
                         problems.push(format!(
                             "industry.toml: fleet factory {name:?} is not in factories/"
                         ));
@@ -6441,6 +6502,7 @@ fn engineer(
     gateway: Option<&Gateway>,
     workshop: bool,
     factories: &BTreeMap<String, Factory>,
+    refused: &Refused,
     problems: &mut Vec<String>,
 ) -> Option<Engineer> {
     let start = problems.len();
@@ -6494,7 +6556,7 @@ fn engineer(
                     problems.push(format!(
                         "industry.toml: engineer factories names {name:?} twice"
                     ));
-                } else if !factories.contains_key(name) {
+                } else if !factories.contains_key(name) && !refused.contains_key(name) {
                     problems.push(format!(
                         "industry.toml: engineer factory {name:?} is not a factory of factories/"
                     ));
@@ -6654,6 +6716,7 @@ fn concierge(
     c: ConciergeFile,
     gateway: Option<&Gateway>,
     factories: &BTreeMap<String, Factory>,
+    refused: &Refused,
     problems: &mut Vec<String>,
 ) -> Option<Concierge> {
     let start = problems.len();
@@ -6758,8 +6821,8 @@ fn concierge(
                 continue;
             }
             (None, Some(url)) => url,
-            // concierge_managed said why.
-            (None, None) if managed.is_some() => continue,
+            // concierge_managed said why, or the factory's refusal does.
+            (None, None) if managed.is_some() || refused.contains_key(&name) => continue,
             (None, None) => {
                 problems.push(format!("{at}: not in factories/, so it needs an mcp_url"));
                 continue;

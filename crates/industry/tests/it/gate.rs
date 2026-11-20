@@ -608,6 +608,54 @@ fn gate_exits_78_on_malformed_settings() {
     assert!(err.contains("millwright.env"), "{err}");
 }
 
+/// `settings_repo` with chat, and acme-api beside acme-web in `[workshop]`,
+/// holding a file no factory has (#1308).
+fn one_factory_refused(d: &TestDir) -> PathBuf {
+    let repo = settings_repo(d, true);
+    copy_tree(
+        &repo.join("factories/acme-web"),
+        &repo.join("factories/acme-api"),
+    );
+    let toml = repo.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap().replace(
+        "factories = [\"acme-web\"]\napp_id",
+        "factories = [\"acme-web\", \"acme-api\"]\napp_id",
+    );
+    std::fs::write(&toml, text).unwrap();
+    std::fs::write(repo.join("factories/acme-api/sandbox.txt"), "\n").unwrap();
+    repo
+}
+
+#[test]
+fn gate_refuses_only_the_requests_that_name_a_refused_factory() {
+    let d = dir();
+    let repo = one_factory_refused(&d);
+    let state = d.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("status.json"), r#"{"at":1763000000,"pools":[]}"#).unwrap();
+    let args = [Path::new("--repo"), &repo, Path::new("--state"), &state];
+
+    let (code, out, err) = gate(Some("status --json"), &args);
+    assert_eq!(code, 0, "the status needs no factory's files: {err}");
+    assert!(out.contains("1763000000"), "{out}");
+
+    let (code, out, err) = gate(Some("factory drain acme-api"), &args);
+    assert_eq!(code, 78, "{err}");
+    assert!(out.is_empty(), "{out}");
+    assert!(
+        err.contains("factories/acme-api is refused")
+            && err.contains("factories/acme-api/sandbox.txt: not a file a factory has"),
+        "names the factory and the file: {err}"
+    );
+    assert!(!err.contains("not in factories/"), "{err}");
+
+    // acme-web's request goes on to the machine, which this test's incus
+    // refuses: a failure of the request, not of the settings.
+    let (code, _, err) = gate(Some("factory api acme-web"), &args);
+    assert_ne!(code, 78, "{err}");
+    assert!(!err.contains("refused"), "{err}");
+}
+
 #[test]
 fn gate_status_prints_the_snapshot() {
     let d = dir();

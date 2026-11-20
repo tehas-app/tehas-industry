@@ -37,6 +37,7 @@ mod millwright;
 mod obeya;
 mod ops;
 mod refresh;
+mod refused;
 mod remanufacture;
 mod reviews;
 mod status;

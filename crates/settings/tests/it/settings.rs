@@ -1896,6 +1896,141 @@ fn rewrite_industry(repo: &Repo, from: &str, to: &str) {
     repo.write("industry.toml", &text.replace(from, to));
 }
 
+// --- One factory's files refuse that factory (#1308) -------------------------
+
+/// `workshop_repo`, with acme-api and acme-ops beside acme-web, all three in
+/// `[workshop]` and `[millwright]`.
+fn three_factories() -> Repo {
+    let repo = workshop_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    let millwright = MILLWRIGHT.replace("small-model", "qwen3.8-flash-next");
+    repo.write("industry.toml", &format!("{text}{millwright}"));
+    for name in ["acme-api", "acme-ops"] {
+        repo.factory(name);
+        repo.write(&format!("factories/{name}/instance.env"), ENV);
+        repo.write(
+            &format!("factories/{name}/millwright.env"),
+            "MW_REPO=acme/web\nMW_ADAPTER=tehas\n",
+        );
+    }
+    rewrite_industry(
+        &repo,
+        "factories = [\"acme-web\"]\npass_minutes",
+        "factories = [\"acme-web\", \"acme-api\", \"acme-ops\"]\npass_minutes",
+    );
+    rewrite_industry(
+        &repo,
+        "factories = [\"acme-web\"]\n",
+        "factories = [\"acme-web\", \"acme-api\", \"acme-ops\"]\n",
+    );
+    repo
+}
+
+#[test]
+fn a_file_a_factory_may_not_hold_refuses_that_factory_only() {
+    let repo = three_factories();
+    assert!(repo.load().is_ok(), "{:#?}", repo.load());
+    repo.write(
+        "factories/acme-api/sandbox.txt",
+        "a layer from a newer release\n",
+    );
+    let s = settings::load_each(repo.path()).unwrap();
+    assert_eq!(
+        s.refused,
+        std::collections::BTreeMap::from([(
+            "acme-api".to_owned(),
+            vec!["factories/acme-api/sandbox.txt: not a file a factory has".to_owned()]
+        )])
+    );
+    assert_eq!(
+        s.factories.keys().collect::<Vec<_>>(),
+        ["acme-ops", "acme-web"],
+        "the others load"
+    );
+    let w = s.workshop.expect("[workshop] still loads");
+    assert_eq!(w.factories, ["acme-web", "acme-api", "acme-ops"]);
+    let m = s.millwright.expect("[millwright] still loads");
+    assert_eq!(
+        m.factories.keys().collect::<Vec<_>>(),
+        ["acme-ops", "acme-web"]
+    );
+    // `load` refuses all, and says the file once: no section adds that the
+    // factory it names is not in factories/.
+    assert_eq!(
+        repo.load().unwrap_err(),
+        ["factories/acme-api/sandbox.txt: not a file a factory has"]
+    );
+}
+
+#[test]
+fn a_malformed_factory_toml_refuses_that_factory_only() {
+    let repo = three_factories();
+    repo.write(
+        "factories/acme-ops/factory.toml",
+        "tag = \"v0.8.0\"\npool = 3\n",
+    );
+    let s = settings::load_each(repo.path()).unwrap();
+    assert_eq!(s.refused.keys().collect::<Vec<_>>(), ["acme-ops"]);
+    assert!(
+        s.refused["acme-ops"]
+            .iter()
+            .all(|p| p.starts_with("factories/acme-ops/factory.toml")),
+        "{:#?}",
+        s.refused
+    );
+    assert_eq!(
+        s.factories.keys().collect::<Vec<_>>(),
+        ["acme-api", "acme-web"]
+    );
+}
+
+#[test]
+fn industrys_own_problem_still_refuses_everything_and_says_the_factorys_too() {
+    let repo = three_factories();
+    repo.write("factories/acme-api/sandbox.txt", "\n");
+    rewrite_industry(&repo, "ceiling = 4", "ceiling = 0");
+    let problems = settings::load_each(repo.path()).unwrap_err().0;
+    assert!(
+        problems.iter().any(|p| p.contains("ceiling 0")),
+        "{problems:#?}"
+    );
+    assert!(
+        problems
+            .iter()
+            .any(|p| p == "factories/acme-api/sandbox.txt: not a file a factory has"),
+        "{problems:#?}"
+    );
+    assert!(
+        !problems.iter().any(|p| p.contains("not in factories/")),
+        "{problems:#?}"
+    );
+}
+
+#[test]
+fn a_refused_factory_s_name_is_still_taken() {
+    let repo = three_factories();
+    repo.write("factories/acme-api/sandbox.txt", "\n");
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!(
+            "{text}\n[[developer]]\nname = \"acme-api\"\nproject = \"acme-web\"\npool = \"main\"\n\
+             \n[[developer]]\nname = \"alice\"\nproject = \"acme-api\"\npool = \"main\"\n"
+        ),
+    );
+    let problems = settings::load_each(repo.path()).unwrap_err().0;
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("developer \"acme-api\": a factory's name")),
+        "{problems:#?}"
+    );
+    assert!(
+        !problems.iter().any(|p| p.contains("alice")),
+        "a developer of a refused factory is the factory's refusal, not another: {problems:#?}"
+    );
+}
+
 #[test]
 fn workshop_is_optional() {
     let repo = Repo::new();
@@ -2513,10 +2648,9 @@ fn workshop_factory_leaves_its_mcp_server_to_industry() {
             "factories/acme-web/instance.env",
             &format!("{ENV}{WORKSHOP_ENV_MORE}{line}"),
         );
-        let mut problems = repo.load().unwrap_err();
-        // A key list is refused for the factory itself, which workshop then
-        // does not find.
-        problems.retain(|p| !p.contains("is not in factories/"));
+        // Refused for the factory itself, and said once: workshop does not
+        // add that it cannot find the factory.
+        let problems = repo.load().unwrap_err();
         assert_eq!(problems.len(), 1, "{line:?}: {problems:#?}");
         let p = &problems[0];
         assert!(
@@ -3492,10 +3626,9 @@ fn dashboard_keys_setting_refused_in_instance_env() {
     ] {
         let repo = concierge_repo();
         concierge_env(&repo, line);
-        let mut problems = repo.load().unwrap_err();
-        // A key list is refused for the factory itself, which the concierge
-        // then does not find.
-        problems.retain(|p| !p.contains("not in factories/"));
+        // Refused for the factory itself, and said once: the concierge does
+        // not add that the factory is not in factories/.
+        let problems = repo.load().unwrap_err();
         assert_eq!(problems.len(), 1, "{line:?}: {problems:#?}");
         let p = &problems[0];
         assert!(
