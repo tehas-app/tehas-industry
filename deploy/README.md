@@ -131,7 +131,7 @@ write them.
 | `industry-gateway.service` | The model gateway, from the settings' `[gateway]` |
 | `industry-loop.service` | The loop: every factory's limit, every 30 seconds |
 | `industry-pull.timer` | `git pull --ff-only` in the settings checkout, every five minutes, then `industry init --units-only` |
-| `industry-disk.timer` | `industry disk guard --once`, every minute: reads the disk that holds the Incus pool and what each running cycle writes (`tehas disk --cycles --json` as the factory's user when its `tehas api` lists `cycle-writes`; industry makes no Docker call inside a factory), and writes the finding to `/var/lib/industry/state/disk/disk.json`. When the prune step is on, at most once an hour, it runs each factory's own cleaner, `tehasbot clean`, as the factory's user when its `tehas api` lists `clean`: the factory prunes its build cache and keeps its two newest sandbox images by its own rules. While its hold step is on, or the disk cannot be read, the loop reads the finding and gives every factory a limit of 0: running cycles go on and no new one starts, until the guard reads the disk back under the hold's undo line. On a low disk the factory's own stop acts: tehas ends the cycle whose scratch is the largest at the cap `disk` (`TEHAS_CYCLE_STOP_FREE`, `TEHAS_SCRATCH_MAX`) and starts none under `TEHAS_CYCLE_MIN_FREE`. Each turn the guard reads what ended since the last one (`tehas history --json --after <cursor>`), and a factory that stopped a cycle at the cap `disk` runs its cleaner on that turn, whatever the prune step says; a run that fails is tried again an hour later. The guard freezes nothing (#828). A cycle an earlier guard froze is thawed with `tehas thaw` on the first turn, and `industry status` and the workshop's Disk panel show it until then |
+| `industry-disk.timer` | `industry disk guard --once`, every minute: reads the disk that holds the Incus pool and what each running cycle writes (`tehas disk --cycles --json` as the factory's user when its `tehas api` lists `cycle-writes`; industry makes no Docker call inside a factory), and writes the finding to `/var/lib/industry/state/disk/disk.json`. When the prune step is on, at most once an hour, it runs each factory's own cleaner, `tehasbot clean`, as the factory's user when its `tehas api` lists `clean`: the factory prunes its build cache and keeps its two newest sandbox images by its own rules. While its hold step is on, the disk cannot be read, or the finding is more than five minutes old (the guard may have stopped), the loop reads the finding and gives every factory a limit of 0: running cycles go on and no new one starts, until the guard reads the disk back under the hold's undo line and reports again. On a low disk the factory's own stop acts: tehas ends the cycle whose scratch is the largest at the cap `disk` (`TEHAS_CYCLE_STOP_FREE`, `TEHAS_SCRATCH_MAX`) and starts none under `TEHAS_CYCLE_MIN_FREE`. Each turn the guard reads what ended since the last one (`tehas history --json --after <cursor>`), and a factory that stopped a cycle at the cap `disk` runs its cleaner on that turn, whatever the prune step says; a run that fails is tried again an hour later. The guard freezes nothing (#828). A cycle an earlier guard froze is thawed with `tehas thaw` on the first turn, and `industry status` and the workshop's Disk panel show it until then |
 | `industry-millwright.timer` | One run of millwright, every hour, when the settings have `[millwright]` |
 | `industry-archive@<project>.timer` | `industry factory archive <project>`, once a day at a random time in the first four hours after midnight. A template: every host has it and `init` enables no instance. See "Archiving a factory's history" |
 
@@ -957,8 +957,21 @@ is, delete `usage.db`, `usage.db-wal` and `usage.db-shm` in
 `/var/lib/industry/state/gateway`. The same goes for a `usage.db` that does not
 open. The gate never deletes it.
 
+**The loop says the gateway cannot write its records, or that `live.json` is
+old, and every factory and pool with a token budget is held.** The gateway
+answered requests that no record holds, so the budgets cannot know what was
+spent. Its journal says why (`records: cannot write ...`) when it begins and
+every 10 minutes while it lasts, with the records it holds and has lost so
+far. Most often the disk of `/var/lib/industry/state/gateway` is full. Free
+space there; the gateway tries the records it holds again every 5 seconds,
+and the hold lifts on the loop's next turn after they are written. A
+gateway that is stopped holds the budgets the same way until it starts.
+
 **The gateway's records files.** Past 64 MiB the gateway renames
 `records.jsonl` to `records-<UTC stamp>.jsonl` beside it and starts a new one.
+A file that cannot be renamed keeps taking records up to 128 MiB, and past
+that the gateway holds them, up to 1024, says so, and loses the rest,
+counted, rather than fill the disk.
 Nothing deletes the rotated files. While Token use does not say it is catching
 up, the gate has read them all, and you can compress or delete old ones.
 Keep what you may want back: deleting `usage.db` rebuilds it, and the budgets,

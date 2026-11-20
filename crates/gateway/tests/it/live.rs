@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use chrono::{TimeZone, Utc};
 use gateway::live::{self, InFlight, Row, SECONDS, Seconds, SecondsRow};
+use gateway::records::Health;
 use serde_json::Value;
 use testing::TestDir;
 use tokio::time::timeout;
@@ -85,6 +86,7 @@ fn a_persons_project_is_kept_apart_and_written() {
         Utc.with_ymd_and_hms(2026, 11, 2, 12, 0, 0).unwrap(),
         &rows,
         &no_seconds(),
+        &Health::default(),
     );
     let v: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(v["in_flight"][0]["caller"], "acme-web");
@@ -235,8 +237,13 @@ async fn until(path: &Path, check: impl Fn(&Value) -> bool) {
 fn the_file_has_the_agreed_shape() {
     let at = Utc.with_ymd_and_hms(2026, 11, 1, 12, 0, 5).unwrap();
     assert_eq!(
-        live::render(at, &[row("acme-web", "main", "m", 3)], &no_seconds()),
-        r#"{"at":"2026-11-01T12:00:05Z","in_flight":[{"caller":"acme-web","pool":"main","model":"m","requests":3}],"seconds":{"end":"2026-11-01T12:00:04Z","rows":[]}}"#
+        live::render(
+            at,
+            &[row("acme-web", "main", "m", 3)],
+            &no_seconds(),
+            &Health::default()
+        ),
+        r#"{"at":"2026-11-01T12:00:05Z","in_flight":[{"caller":"acme-web","pool":"main","model":"m","requests":3}],"seconds":{"end":"2026-11-01T12:00:04Z","rows":[]},"records":{"lost":0}}"#
     );
 }
 
@@ -244,8 +251,8 @@ fn the_file_has_the_agreed_shape() {
 fn nothing_in_flight_is_an_empty_list() {
     let at = Utc.with_ymd_and_hms(2026, 11, 1, 12, 0, 5).unwrap();
     assert_eq!(
-        live::render(at, &[], &no_seconds()),
-        r#"{"at":"2026-11-01T12:00:05Z","in_flight":[],"seconds":{"end":"2026-11-01T12:00:04Z","rows":[]}}"#
+        live::render(at, &[], &no_seconds(), &Health::default()),
+        r#"{"at":"2026-11-01T12:00:05Z","in_flight":[],"seconds":{"end":"2026-11-01T12:00:04Z","rows":[]},"records":{"lost":0}}"#
     );
 }
 

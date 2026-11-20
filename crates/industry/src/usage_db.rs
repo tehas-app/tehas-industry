@@ -407,14 +407,16 @@ impl Store {
     /// What each factory and pool spent on each day from `from` on, as the
     /// day rows say. A person's local work counts against no budget (spec
     /// `2026-11-02-developer-callers.md`, "Budgets"). Tokens are input plus
-    /// output: cached tokens are input the server did not do again, and a
-    /// request whose usage did not read adds nothing.
+    /// output. Cached tokens are part of input as the server counts it
+    /// (`prompt_tokens_details.cached_tokens`), so they count in full and
+    /// are not added again. A request whose usage did not read is kept as
+    /// such, and `Spending::of` gives it a cost (issue #1170).
     pub fn spent_since(&self, from: &str) -> Result<Spending, String> {
         let failed = |e: rusqlite::Error| format!("{}: {e}", self.name);
         let mut query = self
             .db
             .prepare_cached(
-                "SELECT factory, pool, at, input, output FROM totals
+                "SELECT factory, pool, at, input, output, unknown FROM totals
                  WHERE span = 'day' AND person = '-' AND at >= ?1",
             )
             .map_err(failed)?;
@@ -426,18 +428,20 @@ impl Store {
                     r.get::<_, String>(2)?,
                     r.get::<_, i64>(3)?,
                     r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(5)?,
                 ))
             })
             .map_err(failed)?;
         let mut spending = Spending::default();
         for row in rows {
-            let (factory, pool, day, input, output) = row.map_err(failed)?;
+            let (factory, pool, day, input, output, unknown) = row.map_err(failed)?;
             let of = format!("{factory} {pool} {day}");
             let input = count(input, "input", &self.name, &of)?;
             let output = count(output, "output", &self.name, &of)?;
+            let unknown = count(unknown, "unknown", &self.name, &of)?;
             let tokens = input.saturating_add(output);
-            spending.add(false, &factory, day.clone(), tokens);
-            spending.add(true, &pool, day, tokens);
+            spending.add(false, &factory, day.clone(), tokens, unknown);
+            spending.add(true, &pool, day, tokens, unknown);
         }
         Ok(spending)
     }
@@ -795,7 +799,8 @@ const CATCH_UP_CALLS: usize = 64;
 /// beside `records`, brought up to date first. The loop runs as the
 /// gateway's user, so it can. Any doubt is an error, and the loop holds what
 /// has a budget: no records file, a line that did not read, a replaced file,
-/// or totals still catching up. A line that did not read stays a doubt until
+/// totals still catching up, or a `live.json` beside them that says the
+/// gateway's records are not all it answered (`usage::records_trusted`). A line that did not read stays a doubt until
 /// `usage.db` is deleted, as it was while the whole file was read each turn.
 pub fn spending(records: &Path, now: DateTime<Utc>) -> Result<Spending, String> {
     if identity(records)?.is_none() {
@@ -805,6 +810,13 @@ pub fn spending(records: &Path, now: DateTime<Utc>) -> Result<Spending, String> 
         .parent()
         .filter(|d| d.is_dir())
         .ok_or_else(|| format!("{}: no state directory there", records.display()))?;
+    let live = dir.join("live.json");
+    let text = match std::fs::read_to_string(&live) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{}: {e}", live.display())),
+    };
+    usage::records_trusted(text.as_deref(), &live, now)?;
     let mut store = Store::open(&dir.join("usage.db"))?;
     let mut reading = store.catch_up(records, MAX_READ_BYTES, now)?;
     for _ in 1..CATCH_UP_CALLS {
