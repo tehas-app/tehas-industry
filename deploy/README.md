@@ -1114,11 +1114,15 @@ container gets a new industry release or a changed secret:
   and the clone;
 - the tools the skills need (git, gh, jq, sqlite3, ssh) from the image's
   packages; node from nodejs.org and bun from its GitHub releases, each
-  checked by its sha256, and pi and pi-rukas, all at the versions
-  `crates/industry/src/workshop.rs` pins, without pi-rukas's sandbox image.
-  pi-rukas installs with bun, as on the factories. `workshop create` stops
-  before pi-rukas's installer when the pinned pi-rukas asks for a newer
-  bun;
+  checked by its sha256, and pi and pi-rukas, all at the versions the
+  vendored tehas release pins in `vendor/tehas/host/versions.env`, without
+  pi-rukas's sandbox image. pi-rukas is taken at the commit that release
+  pins (`PI_RUKAS_FOLLOW=commit:<sha>`, from tehas v1.1.0), with no tag
+  lookup, or at the newest tag of the line an older release names
+  (`release:<line>`). A value of another shape stops `workshop create` with
+  78. pi-rukas installs with bun, as on the factories. `workshop create`
+  stops before pi-rukas's installer when that pi-rukas asks for a newer
+  bun, or when the pinned commit cannot be checked out;
 - `industry-workshop`, `industry-mcp` and `industry-millwright` from
   `/usr/local/bin`, each pushed beside the one in the container and
   renamed over it, and the skills from `/usr/local/share/industry/skills`

@@ -30,12 +30,15 @@ pub struct Toolchain {
 }
 
 /// Which pi-rukas commit to take, as the factory's `PI_RUKAS_FOLLOW` says.
+/// A tehas checkout follows a line; a tehas release from v1.1.0 ends its
+/// versions.env with the commit that line resolved to when it was packed,
+/// and the last line wins. Factories on tehas 1.0.x still send the line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Follow {
     /// `release` or `release:<line>`: the newest vX.Y.Z tag, of that line
     /// when one is named (`0` or `0.14`).
     Release(Option<String>),
-    /// `commit:<40 hex>`: that commit.
+    /// `commit:<40 lower-case hex>`: that commit, with no tag lookup.
     Commit(String),
 }
 
@@ -72,7 +75,7 @@ pub fn parse(text: &str) -> Result<Toolchain, String> {
     let rukas_follow = follow_of(&follow).ok_or_else(|| {
         format!(
             "PI_RUKAS_FOLLOW={follow}: industry follows release, release:<line> \
-             or commit:<40 hex>"
+             or commit:<40 lower-case hex>"
         )
     })?;
     Ok(Toolchain {
@@ -142,7 +145,15 @@ fn follow_of(follow: &str) -> Option<Follow> {
             .then(|| Follow::Release(Some(line.to_owned())));
     }
     let commit = follow.strip_prefix("commit:")?;
-    hex(commit, 40).then(|| Follow::Commit(commit.to_owned()))
+    commit_id(commit).then(|| Follow::Commit(commit.to_owned()))
+}
+
+/// A full commit id as git prints it, as tehas's `grammar::commit_id`
+/// reads one: an upper-case or short id is refused there too.
+fn commit_id(s: &str) -> bool {
+    s.len() == 40
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn digits(s: &str) -> bool {
@@ -195,7 +206,7 @@ fn release(refs: &str, line: Option<&str>) -> Option<(String, String)> {
     let peeled = of(&format!("{name}^{{}}"));
     let commits = if peeled.is_empty() { of(&name) } else { peeled };
     match commits[..] {
-        [c] if hex(c, 40) => Some((c.to_owned(), format!("release {newest}"))),
+        [c] if commit_id(c) => Some((c.to_owned(), format!("release {newest}"))),
         _ => None,
     }
 }
