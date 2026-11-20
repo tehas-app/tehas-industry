@@ -63,12 +63,15 @@ function fakeStreams() {
       // A line written in Markdown comes with the server's `html`
       // (line.rs); a test that gives none gets its text as one escaped
       // paragraph, as the server would send plain text.
-      send(name, data) {
+      // `id`, when given, is the event's id, as the workshop sends one on
+      // each line.
+      send(name, data, id) {
         if (s.closed) return;
         if (name === "line" && data.html === undefined && MARKDOWN.includes(data.line && data.line.kind)) {
           data = Object.assign({}, data, { html: para(String(data.line.text || "")) });
         }
-        out.enqueue(enc.encode("event: " + name + "\ndata: " + JSON.stringify(data) + "\n\n"));
+        const head = id === undefined ? "" : "id: " + id + "\n";
+        out.enqueue(enc.encode(head + "event: " + name + "\ndata: " + JSON.stringify(data) + "\n\n"));
       },
       // The server ends the stream.
       end() {
@@ -1023,6 +1026,25 @@ const tests = {
       p.stream().end();
       check(await eventually(() => p.streams.all.length === 2), "the ended stream was not asked again");
       check(JSON.stringify(clock.waits) === "[3000,3000,3000]", "waits: " + JSON.stringify(clock.waits));
+    } finally {
+      clock.restore();
+    }
+  },
+
+  // A stream asked again says the last line it got in Last-Event-ID, as
+  // the EventSource did, so the workshop sends only the lines after it.
+  async a_stream_asked_again_names_the_last_line_it_got() {
+    const clock = fastClock();
+    try {
+      const p = await page();
+      check(!("Last-Event-ID" in p.stream().headers), "the first stream names a line: " + JSON.stringify(p.stream().headers));
+      p.stream().send("line", { seq: 7, line: { kind: "note", text: "seven", links: [], at: 7 } }, 7);
+      await settle();
+      p.stream().end();
+      check(await eventually(() => p.streams.all.length === 2), "the ended stream was not asked again");
+      const again = p.streams.all[1];
+      check(again.headers["Last-Event-ID"] === "7", "headers: " + JSON.stringify(again.headers));
+      check(again.url === p.streams.all[0].url, "the address changed: " + again.url);
     } finally {
       clock.restore();
     }
