@@ -273,6 +273,8 @@ function page(routes, opts = {}) {
   parts.append(fresh, scroller, thinking, form);
   stage.append(parts);
   const server = fakeServer(routes);
+  // The kit's feed and press read through the window's fetch.
+  window.fetch = server.fetch;
   const storage = opts.storage || memory(opts.seed);
   const later = [];
   const clipboard = "clipboard" in opts ? opts.clipboard : { writeText: async () => {} };
@@ -281,7 +283,6 @@ function page(routes, opts = {}) {
     project: "acme-web",
     repo: THE_REPO,
     open: opts.open !== false,
-    fetch: server.fetch,
     storage: () => storage,
     clipboard,
     later: (fn) => later.push(fn),
@@ -913,6 +914,32 @@ test("a_filing_turned_off_says_so_and_keeps_the_card", async () => {
   await settle();
   assert(p.log.querySelector(".card a"));
   equal(p.log.lastChild.classList.contains("note"), true);
+});
+
+// The kit's feed and press ask as the page asked before them: a read with
+// the secret alone, a message with its content type and then the secret,
+// a filing with the secret and no body.
+test("each_request_asks_as_before", async () => {
+  const p = withCard(
+    { file: true },
+    { [MESSAGES]: [202, { seq: 4 }], "POST /f/acme-web/drafts/3/file": [201, { url: "https://github.com/acme/web/issues/44" }] },
+  );
+  await settle();
+  press(p, "hello");
+  await settle();
+  await settle();
+  button(p, "File it").click();
+  await settle();
+  const keys = (c) => JSON.stringify(Object.keys(c.headers));
+  const reads = p.server.calls.filter((c) => c.method === "GET");
+  assert(reads.length >= 2, "reads: " + reads.length);
+  for (const r of reads) equal(keys(r), '["Authorization"]', r.url);
+  const [message, file] = p.server.calls.filter((c) => c.method === "POST");
+  equal(keys(message), '["Content-Type","Authorization"]');
+  equal(message.body, '{"text":"hello"}');
+  equal(file.url, "/f/acme-web/drafts/3/file");
+  equal(keys(file), '["Authorization"]');
+  equal(file.body, undefined);
 });
 
 // --- run -------------------------------------------------------------------

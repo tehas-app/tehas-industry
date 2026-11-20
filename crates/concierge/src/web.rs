@@ -65,11 +65,6 @@ const TOO_LARGE: &str = "That request is too large.";
 const TOO_SLOW: &str = "That request took too long.";
 const BROKEN: &str = "Something went wrong here. Please try again.";
 
-/// The page's import map ([`web_kit::modules`]).
-pub fn import_map() -> String {
-    web_kit::modules::import_map("", &crate::assets::IMPORTS)
-}
-
 /// The page of one factory, an askama template under `assets/`. Each value
 /// it writes is escaped by `web_kit::Html` (`askama.toml`).
 #[derive(Template)]
@@ -297,16 +292,27 @@ fn finish(r: &mut Response<Out>) {
         ));
 }
 
-/// The policy of `page`, its import map allowed by its hash. A dashboard's
-/// origin was checked by `config::load`, so it holds nothing that could end
-/// the directive.
-fn policy(dashboard: &str, page: &str) -> Result<HeaderValue, header::InvalidHeaderValue> {
-    let policy = format!(
+/// The policy of the page, which allows no script inside it: it has no
+/// import map. A dashboard's origin was checked by `config::load`, so it
+/// holds nothing that could end the directive.
+fn policy(dashboard: &str) -> Result<HeaderValue, header::InvalidHeaderValue> {
+    HeaderValue::from_str(&format!(
         "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; \
          img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; \
          frame-ancestors {dashboard}"
-    );
-    HeaderValue::from_str(&web_kit::modules::allow_import_map(&policy, page))
+    ))
+}
+
+/// A script under the plain name an import asks for: the page has no
+/// import map ([`crate::assets::PLAIN`]). It is checked before each use.
+fn plain(path: &str, request: &HeaderMap) -> Option<Response<Out>> {
+    let file = |to: &str| {
+        crate::assets::FILES
+            .iter()
+            .find(|a| a.path == to)
+            .map(|a| (a.kind, Bytes::from_static(a.bytes)))
+    };
+    web_kit::modules::plain(path, &crate::assets::PLAIN, file, request)
 }
 
 /// What an address counts as. One person holds a whole IPv6 /64, so that is
@@ -479,6 +485,7 @@ where
         let post = req.method() == Method::POST;
         let mut r = match parts.as_slice() {
             ["health"] if get => reply(StatusCode::OK, TEXT, "ok"),
+            _ if get && let Some(r) = plain(&path, req.headers()) => r,
             ["assets", file] if get => self.asset(&path, file, req.headers()),
             ["f", project] if get => self.page(project),
             ["f", project, "messages"] if post => self.message(project, req, by, peer).await,
@@ -533,7 +540,7 @@ where
         let Ok(body) = page.render() else {
             return broken();
         };
-        let Ok(csp) = policy(&factory.dashboard, &body) else {
+        let Ok(csp) = policy(&factory.dashboard) else {
             return broken();
         };
         let mut r = reply(StatusCode::OK, "text/html; charset=utf-8", body);

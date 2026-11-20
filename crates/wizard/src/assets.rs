@@ -13,10 +13,38 @@ pub struct Asset {
 const JS: &str = "text/javascript; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
 
+/// `feed.js` as the pages name it.
+pub const FEED_JS: &str = "/assets/feed.8420e891.js";
+/// `industry-ask.render.js` as the pages name it.
+pub const INDUSTRY_ASK_RENDER_JS: &str = "/assets/industry-ask.render.396bd361.js";
+/// `industry-wizard.js` as the pages name it.
+pub const INDUSTRY_WIZARD_JS: &str = "/assets/industry-wizard.bf4dd630.js";
+/// `industry-wizard.model.js` as the pages name it.
+pub const INDUSTRY_WIZARD_MODEL_JS: &str = "/assets/industry-wizard.model.9cd3b018.js";
+/// `industry-wizard.render.js` as the pages name it.
+pub const INDUSTRY_WIZARD_RENDER_JS: &str = "/assets/industry-wizard.render.21aac9a1.js";
+/// `industry-wizard.state.js` as the pages name it.
+pub const INDUSTRY_WIZARD_STATE_JS: &str = "/assets/industry-wizard.state.78e3c40a.js";
+/// `industry-wizard.wire.js` as the pages name it.
+pub const INDUSTRY_WIZARD_WIRE_JS: &str = "/assets/industry-wizard.wire.037b3e54.js";
+/// `island.js` as the pages name it.
+pub const ISLAND_JS: &str = "/assets/island.2f9c8d0e.js";
+/// `kit.css` as the pages name it.
+pub const KIT_CSS: &str = "/assets/kit.2c23133c.css";
 /// `kit.js` as the pages name it.
 pub const KIT_JS: &str = "/assets/kit.f86f0e8b.js";
+/// `parts.js` as the pages name it.
+pub const PARTS_JS: &str = "/assets/parts.42e6cac8.js";
+/// `press.js` as the pages name it.
+pub const PRESS_JS: &str = "/assets/press.783b4c91.js";
+/// `request.js` as the pages name it.
+pub const REQUEST_JS: &str = "/assets/request.b2368766.js";
+/// `solid.js` as the pages name it.
+pub const SOLID_JS: &str = "/assets/solid.445e62f1.js";
+/// `state.js` as the pages name it.
+pub const STATE_JS: &str = "/assets/state.4778e78a.js";
 /// `stream.js` as the pages name it.
-pub const STREAM_JS: &str = "/assets/stream.3b64d77a.js";
+pub const STREAM_JS: &str = "/assets/stream.f01e46b6.js";
 /// `theme-beesknees26.css` as the pages name it.
 pub const THEME_BEESKNEES26_CSS: &str = "/assets/theme-beesknees26.89b39a07.css";
 /// `theme-industry.css` as the pages name it.
@@ -24,19 +52,89 @@ pub const THEME_INDUSTRY_CSS: &str = "/assets/theme-industry.e350442f.css";
 /// `wizard.css` as the pages name it.
 pub const WIZARD_CSS: &str = "/assets/wizard.98f0203f.css";
 /// `wizard.js` as the pages name it.
-pub const WIZARD_JS: &str = "/assets/wizard.ccbc80bb.js";
+pub const WIZARD_JS: &str = "/assets/wizard.2df9e1a7.js";
 
 /// Every file above, for the server.
-pub const FILES: [Asset; 6] = [
+pub const FILES: [Asset; 20] = [
+    Asset {
+        path: FEED_JS,
+        kind: JS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/feed.js"),
+    },
+    Asset {
+        path: INDUSTRY_ASK_RENDER_JS,
+        kind: JS,
+        bytes: include_bytes!("../../workshop/assets/industry-ask.render.js"),
+    },
+    Asset {
+        path: INDUSTRY_WIZARD_JS,
+        kind: JS,
+        bytes: include_bytes!("../assets/industry-wizard.js"),
+    },
+    Asset {
+        path: INDUSTRY_WIZARD_MODEL_JS,
+        kind: JS,
+        bytes: include_bytes!("../assets/industry-wizard.model.js"),
+    },
+    Asset {
+        path: INDUSTRY_WIZARD_RENDER_JS,
+        kind: JS,
+        bytes: include_bytes!("../assets/industry-wizard.render.js"),
+    },
+    Asset {
+        path: INDUSTRY_WIZARD_STATE_JS,
+        kind: JS,
+        bytes: include_bytes!("../assets/industry-wizard.state.js"),
+    },
+    Asset {
+        path: INDUSTRY_WIZARD_WIRE_JS,
+        kind: JS,
+        bytes: include_bytes!("../assets/industry-wizard.wire.js"),
+    },
+    Asset {
+        path: ISLAND_JS,
+        kind: JS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/island.js"),
+    },
+    Asset {
+        path: KIT_CSS,
+        kind: CSS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/kit.css"),
+    },
     Asset {
         path: KIT_JS,
         kind: JS,
         bytes: include_bytes!("../../workshop/assets/kit.js"),
     },
     Asset {
+        path: PARTS_JS,
+        kind: JS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/parts.js"),
+    },
+    Asset {
+        path: PRESS_JS,
+        kind: JS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/press.js"),
+    },
+    Asset {
+        path: REQUEST_JS,
+        kind: JS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/request.js"),
+    },
+    Asset {
+        path: SOLID_JS,
+        kind: JS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/vendor/solid.js"),
+    },
+    Asset {
+        path: STATE_JS,
+        kind: JS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/state.js"),
+    },
+    Asset {
         path: STREAM_JS,
         kind: JS,
-        bytes: include_bytes!("../assets/stream.js"),
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/stream.js"),
     },
     Asset {
         path: THEME_BEESKNEES26_CSS,
@@ -60,13 +158,150 @@ pub const FILES: [Asset; 6] = [
     },
 ];
 
-/// The import map: each path a script imports another by, as a browser
-/// asks for it, and the name that holds the hash of that file.
-pub const IMPORTS: [(&str, &str); 2] = [
-    ("/assets/stream.js", STREAM_JS),
-    ("/workshop/assets/kit.js", KIT_JS),
+/// Each path a script imports another by, as a browser asks for it with
+/// no import map, and the file the server answers it with, under that
+/// plain name.
+pub const PLAIN: [(&str, &str); 15] = [
+    ("/assets/industry-wizard.js", INDUSTRY_WIZARD_JS),
+    ("/assets/industry-wizard.model.js", INDUSTRY_WIZARD_MODEL_JS),
+    (
+        "/assets/industry-wizard.render.js",
+        INDUSTRY_WIZARD_RENDER_JS,
+    ),
+    ("/assets/industry-wizard.state.js", INDUSTRY_WIZARD_STATE_JS),
+    ("/assets/industry-wizard.wire.js", INDUSTRY_WIZARD_WIRE_JS),
+    (
+        "/crates/workshop/assets/industry-ask.render.js",
+        INDUSTRY_ASK_RENDER_JS,
+    ),
+    ("/crates/workshop/assets/kit.js", KIT_JS),
+    ("/vendor/tehas/host/fun/kit/feed.js", FEED_JS),
+    ("/vendor/tehas/host/fun/kit/island.js", ISLAND_JS),
+    ("/vendor/tehas/host/fun/kit/parts.js", PARTS_JS),
+    ("/vendor/tehas/host/fun/kit/press.js", PRESS_JS),
+    ("/vendor/tehas/host/fun/kit/request.js", REQUEST_JS),
+    ("/vendor/tehas/host/fun/kit/state.js", STATE_JS),
+    ("/vendor/tehas/host/fun/kit/stream.js", STREAM_JS),
+    ("/vendor/tehas/host/fun/kit/vendor/solid.js", SOLID_JS),
+];
+
+/// What `feed.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const FEED_JS_IMPORTS: [&str; 3] = [
+    "/vendor/tehas/host/fun/kit/request.js",
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
+
+/// What `industry-ask.render.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const INDUSTRY_ASK_RENDER_JS_IMPORTS: [&str; 4] = [
+    "/vendor/tehas/host/fun/kit/feed.js",
+    "/vendor/tehas/host/fun/kit/request.js",
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
+
+/// What `industry-wizard.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const INDUSTRY_WIZARD_JS_IMPORTS: [&str; 14] = [
+    "/assets/industry-wizard.model.js",
+    "/assets/industry-wizard.render.js",
+    "/assets/industry-wizard.state.js",
+    "/assets/industry-wizard.wire.js",
+    "/crates/workshop/assets/industry-ask.render.js",
+    "/crates/workshop/assets/kit.js",
+    "/vendor/tehas/host/fun/kit/feed.js",
+    "/vendor/tehas/host/fun/kit/island.js",
+    "/vendor/tehas/host/fun/kit/parts.js",
+    "/vendor/tehas/host/fun/kit/press.js",
+    "/vendor/tehas/host/fun/kit/request.js",
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/stream.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
+
+/// What `industry-wizard.model.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const INDUSTRY_WIZARD_MODEL_JS_IMPORTS: [&str; 1] = ["/crates/workshop/assets/kit.js"];
+
+/// What `industry-wizard.render.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const INDUSTRY_WIZARD_RENDER_JS_IMPORTS: [&str; 12] = [
+    "/assets/industry-wizard.model.js",
+    "/assets/industry-wizard.state.js",
+    "/assets/industry-wizard.wire.js",
+    "/crates/workshop/assets/industry-ask.render.js",
+    "/crates/workshop/assets/kit.js",
+    "/vendor/tehas/host/fun/kit/feed.js",
+    "/vendor/tehas/host/fun/kit/parts.js",
+    "/vendor/tehas/host/fun/kit/press.js",
+    "/vendor/tehas/host/fun/kit/request.js",
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/stream.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
+
+/// What `industry-wizard.state.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const INDUSTRY_WIZARD_STATE_JS_IMPORTS: [&str; 4] = [
+    "/assets/industry-wizard.model.js",
+    "/crates/workshop/assets/kit.js",
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
+
+/// What `industry-wizard.wire.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const INDUSTRY_WIZARD_WIRE_JS_IMPORTS: [&str; 7] = [
+    "/assets/industry-wizard.model.js",
+    "/assets/industry-wizard.state.js",
+    "/crates/workshop/assets/kit.js",
+    "/vendor/tehas/host/fun/kit/press.js",
+    "/vendor/tehas/host/fun/kit/request.js",
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
+
+/// What `parts.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const PARTS_JS_IMPORTS: [&str; 2] = [
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
+
+/// What `press.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const PRESS_JS_IMPORTS: [&str; 1] = ["/vendor/tehas/host/fun/kit/request.js"];
+
+/// What `state.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const STATE_JS_IMPORTS: [&str; 1] = ["/vendor/tehas/host/fun/kit/vendor/solid.js"];
+
+/// What `stream.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const STREAM_JS_IMPORTS: [&str; 3] = [
+    "/vendor/tehas/host/fun/kit/request.js",
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
 ];
 
 /// What `wizard.js` imports, by itself or through another script: its
 /// page preloads them.
-pub const WIZARD_JS_IMPORTS: [&str; 2] = [KIT_JS, STREAM_JS];
+pub const WIZARD_JS_IMPORTS: [&str; 15] = [
+    "/assets/industry-wizard.js",
+    "/assets/industry-wizard.model.js",
+    "/assets/industry-wizard.render.js",
+    "/assets/industry-wizard.state.js",
+    "/assets/industry-wizard.wire.js",
+    "/crates/workshop/assets/industry-ask.render.js",
+    "/crates/workshop/assets/kit.js",
+    "/vendor/tehas/host/fun/kit/feed.js",
+    "/vendor/tehas/host/fun/kit/island.js",
+    "/vendor/tehas/host/fun/kit/parts.js",
+    "/vendor/tehas/host/fun/kit/press.js",
+    "/vendor/tehas/host/fun/kit/request.js",
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/stream.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];

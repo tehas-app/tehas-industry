@@ -122,15 +122,40 @@ fn each_crate_checks_the_scripts_it_serves() {
         !workshop.iter().any(|n| n.ends_with(".css")),
         "no styles: {workshop:?}"
     );
+    // The wizard and the concierge check their own scripts, the workshop's
+    // helpers they import and the kit's they serve.
     let wizard = names(&scripts(&root(), &WIZARD).unwrap());
-    assert_eq!(wizard.len(), 3, "{wizard:?}");
-    for want in ["wizard.js", "kit.js", "stream.js"] {
+    for want in [
+        "wizard.js",
+        "industry-wizard.js",
+        "industry-wizard.model.js",
+        "industry-wizard.render.js",
+        "industry-wizard.state.js",
+        "industry-wizard.wire.js",
+        "kit.js",
+        "industry-ask.render.js",
+        "feed.js",
+        "stream.js",
+        "press.js",
+    ] {
         assert!(wizard.iter().any(|n| n == want), "{want}: {wizard:?}");
     }
     let concierge = names(&scripts(&root(), &CONCIERGE).unwrap());
-    assert_eq!(concierge.len(), 2, "{concierge:?}");
-    for want in ["concierge.js", "kit.js"] {
+    for want in [
+        "concierge.js",
+        "industry-concierge.model.js",
+        "industry-concierge.render.js",
+        "industry-concierge.state.js",
+        "industry-concierge.wire.js",
+        "kit.js",
+        "industry-ask.render.js",
+        "feed.js",
+        "press.js",
+    ] {
         assert!(concierge.iter().any(|n| n == want), "{want}: {concierge:?}");
+    }
+    for site in [&wizard, &concierge] {
+        assert!(!site.iter().any(|n| n.contains(".test.")), "{site:?}");
     }
 }
 

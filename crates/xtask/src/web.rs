@@ -102,6 +102,15 @@ pub const KIT: Source = Source {
     keep_path: true,
 };
 
+/// The kit's scripts a page needs that draws in Solid with no island and
+/// no stream: its feeds, presses and page stores, and none of its rules.
+pub const KIT_SCRIPTS: Source = Source {
+    dir: KIT.dir,
+    only: &["feed.js", "request.js", "press.js", "state.js"],
+    pick: &[],
+    keep_path: true,
+};
+
 /// Solid, the kit's one library.
 pub const SOLID: Source = Source {
     dir: "vendor/tehas/host/fun/kit/vendor",
@@ -131,8 +140,22 @@ pub const WORKSHOP: Target = Target {
     loading: Loading::Plain,
 };
 
-/// The wizard serves under `/assets/` its own files, the theme, and the
-/// workshop's files its page shares.
+/// The workshop's helpers, its one-off reads through the kit's feed, and
+/// industry's additions to the theme, which the wizard's and the
+/// concierge's pages share. Their scripts import the
+/// helpers from the repository's root
+/// (`../../../crates/workshop/assets/kit.js`), so a browser asks for them
+/// at their path in the repository, from `/assets/` as from anywhere.
+pub const HELPERS: Source = Source {
+    dir: WORKSHOP_ASSETS,
+    only: &["kit.js", "industry-ask.render.js", "theme-industry.css"],
+    pick: &[],
+    keep_path: true,
+};
+
+/// The wizard serves under `/assets/` its own files, the theme, the
+/// workshop's files its page shares and the kit, with no import map: its
+/// page's policy allows no script inside the page.
 pub const WIZARD: Target = Target {
     generated: "crates/wizard/src/assets.rs",
     prefix: "/assets/",
@@ -143,19 +166,18 @@ pub const WIZARD: Target = Target {
             pick: &[],
             keep_path: false,
         },
-        Source {
-            dir: WORKSHOP_ASSETS,
-            only: &["kit.js", "theme-industry.css"],
-            pick: &[],
-            keep_path: false,
-        },
+        HELPERS,
         THEME,
+        KIT,
+        SOLID,
     ],
-    loading: Loading::Map,
+    loading: Loading::Plain,
 };
 
 /// The concierge serves under `/assets/` its own files, the workshop's
-/// helpers and industry's additions to the theme, and the theme.
+/// helpers and industry's additions to the theme, the theme and the kit's
+/// scripts, with no import map, as the wizard does. Its page holds no
+/// island.
 pub const CONCIERGE: Target = Target {
     generated: "crates/concierge/src/assets.rs",
     prefix: "/assets/",
@@ -166,15 +188,12 @@ pub const CONCIERGE: Target = Target {
             pick: &[],
             keep_path: false,
         },
-        Source {
-            dir: WORKSHOP_ASSETS,
-            only: &["kit.js", "theme-industry.css"],
-            pick: &[],
-            keep_path: false,
-        },
+        HELPERS,
         THEME,
+        KIT_SCRIPTS,
+        SOLID,
     ],
-    loading: Loading::Map,
+    loading: Loading::Plain,
 };
 
 /// Every generated file `cargo xtask web` writes.

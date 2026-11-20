@@ -483,11 +483,23 @@ fn every_site_serves_what_its_scripts_import() {
         };
         assert!(text.contains(list), "{}", target.generated);
     }
-    let wizard = text(&root(), &TARGETS[1]).unwrap();
-    assert!(
-        wizard.contains("(\"/workshop/assets/kit.js\", KIT_JS)"),
-        "{wizard}"
-    );
+    // The wizard and the concierge import the workshop's helpers from the
+    // repository's root, so a browser asks for them there from `/assets/`,
+    // and they load the kit and Solid at the kit's path, as the workshop's
+    // pages do: none of the three sites holds an import map.
+    for target in [&TARGETS[1], &TARGETS[2]] {
+        assert_eq!(target.loading, Loading::Plain, "{}", target.generated);
+        let text = text(&root(), target).unwrap();
+        for want in [
+            "(\"/crates/workshop/assets/kit.js\", KIT_JS)",
+            "\"/crates/workshop/assets/industry-ask.render.js\",\n        INDUSTRY_ASK_RENDER_JS,",
+            "(\"/vendor/tehas/host/fun/kit/feed.js\", FEED_JS)",
+            "(\"/vendor/tehas/host/fun/kit/vendor/solid.js\", SOLID_JS)",
+        ] {
+            assert!(text.contains(want), "{want}: {text}");
+        }
+        assert!(!text.contains("pub const IMPORTS:"), "{text}");
+    }
 }
 
 /// The names the vendored theme gives its tokens: `--good`, `--font` and so on.
