@@ -20,6 +20,8 @@
 <div id="stage"></div>
 <script type="module">
 import { Concierge, view } from "./concierge.js";
+import { asks } from "../../workshop/assets/industry-ask.render.js";
+import { createRoot, getOwner } from "../../../vendor/tehas/host/fun/kit/vendor/solid.js";
 
 const THE_REPO = "acme/web";
 const ENDED_WORDS = "This chat has ended. Start a new one to continue.";
@@ -940,6 +942,40 @@ test("each_request_asks_as_before", async () => {
   equal(file.url, "/f/acme-web/drafts/3/file");
   equal(keys(file), '["Authorization"]');
   equal(file.body, undefined);
+});
+
+// Two reads of one address with other options are two reads, each with its
+// own headers; two with the same options are one after the other.
+test("a_read_keeps_its_own_options", async () => {
+  let open = 0;
+  let most = 0;
+  const server = fakeServer({
+    [LINES]: async () => {
+      open += 1;
+      most = Math.max(most, open);
+      await settle();
+      open -= 1;
+      return [200, { lines: [] }];
+    },
+  });
+  window.fetch = server.fetch;
+  const src = "/f/acme-web/lines?after=0";
+  const { ask, dispose } = createRoot((dispose) => ({ ask: asks(getOwner()), dispose }));
+  try {
+    const one = { headers: () => ({ Authorization: "Bearer one" }) };
+    const two = { headers: () => ({ Authorization: "Bearer two" }) };
+    const got = await Promise.all([ask(src, one), ask(src, two)]);
+    equal(got.every((a) => a.ok && a.status === 200), true, "both answered");
+    const sent = server.calls.map((c) => c.headers.Authorization).sort();
+    equal(JSON.stringify(sent), '["Bearer one","Bearer two"]');
+    server.calls.length = 0;
+    most = 0;
+    await Promise.all([ask(src, one), ask(src, one)]);
+    equal(server.calls.length, 2);
+    equal(most, 1, "reads with the same options crossed");
+  } finally {
+    dispose();
+  }
 });
 
 // --- run -------------------------------------------------------------------

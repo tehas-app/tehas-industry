@@ -20,7 +20,7 @@ pub const CONCIERGE_JS: &str = "/assets/concierge.e42d479c.js";
 /// `feed.js` as the pages name it.
 pub const FEED_JS: &str = "/assets/feed.8420e891.js";
 /// `industry-ask.render.js` as the pages name it.
-pub const INDUSTRY_ASK_RENDER_JS: &str = "/assets/industry-ask.render.396bd361.js";
+pub const INDUSTRY_ASK_RENDER_JS: &str = "/assets/industry-ask.render.288d24d6.js";
 /// `industry-concierge.model.js` as the pages name it.
 pub const INDUSTRY_CONCIERGE_MODEL_JS: &str = "/assets/industry-concierge.model.4ab31ed9.js";
 /// `industry-concierge.render.js` as the pages name it.

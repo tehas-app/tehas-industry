@@ -2,11 +2,17 @@
 // that reads when something happens rather than on a period: the wizard's
 // and the concierge's. A feed asks as soon as it is made, so a read makes
 // one and waits for that first answer; a second read of the same address
-// while one is out asks once more after it, as the feed's refresh does,
-// so two reads never cross. The feed goes when no read of it is left.
+// and options while one is out asks once more after it, as the feed's
+// refresh does, so two reads never cross. Reads keyed as the kit keys its
+// feeds, so other options are another read. The feed goes when no read of
+// it is left.
 // No drawing: a render module with no element.
 import { createEffect, createRoot, runWithOwner, untrack } from "../../../vendor/tehas/host/fun/kit/vendor/solid.js";
 import { feed } from "../../../vendor/tehas/host/fun/kit/feed.js";
+import { keyOf } from "../../../vendor/tehas/host/fun/kit/request.js";
+
+// The options kit/feed.js keys a feed by.
+const KEYED = ["headers", "credentials", "parse", "accept", "expose"];
 
 /**
  * The reads of one page under `owner`, whose disposal ends them. `ask(src,
@@ -18,7 +24,8 @@ import { feed } from "../../../vendor/tehas/host/fun/kit/feed.js";
 export function asks(owner) {
   const out = new Map();
   return async (src, options) => {
-    let read = out.get(src);
+    const key = keyOf("feed", src, options, KEYED);
+    let read = out.get(key);
     let answer;
     if (read) {
       read.n += 1;
@@ -36,13 +43,13 @@ export function asks(owner) {
           return { feed: f, first, dispose, n: 1 };
         }),
       );
-      out.set(src, read);
+      out.set(key, read);
       answer = read.first;
     }
     const a = await answer;
     read.n -= 1;
     if (read.n === 0) {
-      out.delete(src);
+      out.delete(key);
       read.dispose();
     }
     return a;

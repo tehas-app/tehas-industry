@@ -578,6 +578,19 @@ fn a_render_modules_templates_are_html_templates_with_no_style() {
     );
 }
 
+/// industry-ask.render.js keys its reads by the options the kit keys a feed by.
+#[test]
+fn the_reads_are_keyed_as_the_kits_feeds() {
+    let line = |path: &str| {
+        let text = std::fs::read_to_string(root().join(path)).unwrap();
+        text.lines()
+            .find(|l| l.starts_with("const KEYED = "))
+            .unwrap_or_else(|| panic!("{path}: no KEYED"))
+            .to_owned()
+    };
+    assert_eq!(line(NO_DRAWING[0]), line(&format!("{KIT}feed.js")));
+}
+
 #[test]
 fn the_template_checks_see_what_they_refuse() {
     let t = templates(

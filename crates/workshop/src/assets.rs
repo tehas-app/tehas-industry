@@ -22,7 +22,7 @@ pub const CHAT_JS: &str = "/chat.832e52da.js";
 /// `feed.js` as the pages name it.
 pub const FEED_JS: &str = "/feed.8420e891.js";
 /// `industry-ask.render.js` as the pages name it.
-pub const INDUSTRY_ASK_RENDER_JS: &str = "/industry-ask.render.396bd361.js";
+pub const INDUSTRY_ASK_RENDER_JS: &str = "/industry-ask.render.288d24d6.js";
 /// `industry-chat-bar.js` as the pages name it.
 pub const INDUSTRY_CHAT_BAR_JS: &str = "/industry-chat-bar.d1f02bff.js";
 /// `industry-chat-bar.model.js` as the pages name it.
