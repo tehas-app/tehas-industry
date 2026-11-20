@@ -112,16 +112,31 @@ jobs:
         run: |
           # Kept between runs, like the browser. On the PATH, so the page
           # scripts' Node tests run: under CI a missing node fails them.
-          dir=$HOME/.cache/tehas-industry-node/$NODE_VERSION
+          # The host's runners share the cache: a node is unpacked in a
+          # folder of its own, run, and only then moved into place, so a
+          # cancelled run leaves no half a node there and two first runs
+          # do not unpack over each other. One that does not run is
+          # replaced.
+          root=$HOME/.cache/tehas-industry-node
+          dir=$root/$NODE_VERSION
           bin=$dir/bin/node
-          if [ ! -x "$bin" ]; then
-            rm -rf "$dir" && mkdir -p "$dir"
+          if [ "$("$bin" --version 2>/dev/null)" != "v$NODE_VERSION" ]; then
+            mkdir -p "$root"
+            find "$root" -maxdepth 1 -name '.new.*' -mmin +120 -exec rm -rf {} +
+            new=$(mktemp -d "$root/.new.XXXXXX")
             curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
-              -o "$dir/node.tar.xz" \
+              -o "$new/node.tar.xz" \
               "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz"
-            echo "$NODE_SHA256  $dir/node.tar.xz" | sha256sum -c -
-            tar -xJf "$dir/node.tar.xz" -C "$dir" --strip-components=1
-            rm -f "$dir/node.tar.xz"
+            echo "$NODE_SHA256  $new/node.tar.xz" | sha256sum -c -
+            tar -xJf "$new/node.tar.xz" -C "$new" --strip-components=1
+            rm -f "$new/node.tar.xz"
+            test "$("$new/bin/node" --version)" = "v$NODE_VERSION"
+            # Another runner may have put a good one there meanwhile.
+            if [ "$("$bin" --version 2>/dev/null)" != "v$NODE_VERSION" ]; then
+              rm -rf "$dir"
+              mv -T "$new" "$dir"
+            fi
+            rm -rf "$new"
           fi
           test "$("$bin" --version)" = "v$NODE_VERSION"
           echo "$dir/bin" >> "$GITHUB_PATH"
