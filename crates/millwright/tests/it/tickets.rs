@@ -246,6 +246,41 @@ fn past_decisions_say_what_came_of_them() {
     );
 }
 
+/// The index finds the bot and millwright by the one rule for logins: an
+/// App's `[bot]` and the case do not count (tehas-industry#1298).
+#[test]
+fn the_bot_and_millwright_are_found_by_either_spelling() {
+    let i = index();
+    let found = i
+        .precedent(
+            "acme-web",
+            7,
+            Some(SIG),
+            "Add the export button",
+            "Acme-Bot[bot]",
+            8,
+        )
+        .unwrap();
+    assert_eq!((found[0].issue, found[0].found_by), (3, "sig"));
+    let mut j = index();
+    j.put_comments(
+        "acme-web",
+        &[comment(
+            7,
+            71,
+            "Acme-Millwright",
+            "2026-10-06T00:00:00Z",
+            "<!-- tehas:millwright issue=7 action=change -->\nx",
+        )],
+    )
+    .unwrap();
+    let past = j
+        .past("acme-web", "acme-millwright[bot]", "ACME-BOT", 10)
+        .unwrap();
+    let got: Vec<(u64, &str)> = past.iter().map(|p| (p.issue, p.then.as_str())).collect();
+    assert_eq!(got, [(7, "parked again")]);
+}
+
 #[test]
 fn an_index_on_disk_keeps_its_rows() {
     let dir = testing::TestDir::new("millwright-tickets");
