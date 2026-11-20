@@ -60,7 +60,7 @@ pub const KIT_JS: &str = "/kit.f86f0e8b.js";
 /// `landing.js` as the pages name it.
 pub const LANDING_JS: &str = "/landing.b9ac809d.js";
 /// `milestones.js` as the pages name it.
-pub const MILESTONES_JS: &str = "/milestones.ddf0ff2b.js";
+pub const MILESTONES_JS: &str = "/milestones.900b1e75.js";
 /// `parts.js` as the pages name it.
 pub const PARTS_JS: &str = "/parts.d57f4b36.js";
 /// `press.js` as the pages name it.

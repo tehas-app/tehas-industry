@@ -1,11 +1,6 @@
 {
   "status": 200,
   "body": {
-    "live": {
-      "number": 1,
-      "title": "0.9 Untuvainen Harjus",
-      "version": "0.9"
-    },
     "slots": [
       {
         "slot": "current",
@@ -13,7 +8,7 @@
         "title": "0.10 Ruskea Tunturisopuli",
         "version": "0.10",
         "open": 1,
-        "cap": 10,
+        "cap": null,
         "units": [
           {
             "pin": {

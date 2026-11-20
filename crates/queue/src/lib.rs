@@ -25,9 +25,14 @@
 //! `fields` puts GitHub's own fields in step on a managed factory's tickets
 //! (spec `docs/specs/2026-11-05-ticket-state.md`).
 //!
-//! `release` plans Obeya's three releases: current, next and the backlog,
-//! Auto release, the refill of an empty next, and the roll after a release
-//! (tehas-obeya `docs/decisions.md`, "Releases and the work order").
+//! `graph` holds the hard edges between issues and says when one more would
+//! close a cycle.
+//!
+//! `release` keeps the three releases of a factory whose milestones
+//! industry keeps: current, next and the backlog, Auto release, the refill
+//! of an empty next, and the roll after a minor release (spec
+//! `docs/specs/2026-11-12-release-target.md`). Obeya plans with the same
+//! three.
 //!
 //! `paths` reads the paths an issue says it changes. `rank` holds an
 //! issue whose paths meet running work or an issue ranked ahead of it: the
@@ -38,6 +43,7 @@ pub mod blocked;
 pub mod budget;
 pub mod epic;
 pub mod fields;
+pub mod graph;
 pub mod line;
 pub mod milestone;
 mod order;

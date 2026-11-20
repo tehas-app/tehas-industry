@@ -182,9 +182,16 @@
 //! client_id`, a factory's `TEHAS_GITHUB_APP_INSTALLATION`, `TEHAS_BOT_LOGIN`
 //! and `TEHAS_MILLWRIGHT_LOGIN`, and the secrets of the per-role apps.
 //!
-//! A factory's `factory.toml` may hold `[workshop]` with `tickets`, `wizard`
-//! and `obeya` only, to set them for that factory (specs
-//! `2026-11-05-ticket-state.md` and `2026-11-06-ticket-wizard.md`), and
+//! A factory's `factory.toml` may hold `[workshop]` with `tickets`, `wizard`,
+//! `obeya`, `milestones` and `retract_links` only, to set them for that
+//! factory (specs `2026-11-05-ticket-state.md`, `2026-11-06-ticket-wizard.md`
+//! and `2026-11-12-release-target.md`). `milestones` says who keeps the
+//! milestones ("Who keeps the milestones": `"industry"`, `"hand"` or
+//! `"none"`, by default industry's when the tickets are managed and none when
+//! they are kept by labels; see [`Milestones`]). `retract_links`, true by
+//! default, says whether the workshop retracts a "blocked by" link the App
+//! wrote that no blocked marker names any more (spec
+//! `2026-11-05-ticket-state.md`, "Relationships"). It may also hold
 //! `[release]`, the files that carry its version and the line in each that
 //! holds it (see [`Release`]). Without `[release]` the workshop shows no release
 //! buttons.
@@ -648,10 +655,29 @@ impl Settings {
             .unwrap_or_default()
     }
 
+    /// Who keeps `factory`'s milestones: its own `[workshop] milestones`,
+    /// else industry when its tickets are managed, as every managed factory
+    /// had before the key, else none.
+    pub fn milestones(&self, factory: &str) -> Milestones {
+        milestones_on(self.factories.get(factory), self.tickets(factory))
+    }
+
     /// Whether `factory`'s dashboard shows the ticket wizard: its own
     /// `[workshop] wizard`, else industry's, else not.
     pub fn wizard(&self, factory: &str) -> bool {
         wizard_on(self.factories.get(factory), self.workshop.as_ref())
+    }
+
+    /// Whether the workshop retracts a "blocked by" link the App wrote on
+    /// `factory`'s tickets that no blocked marker names any more: its own
+    /// `[workshop] retract_links`, else yes. Only the App's own links are
+    /// ever retracted, so it is on unless a factory holds it off, such as
+    /// until a person has looked at what `industry queue check` says of it.
+    pub fn retract_links(&self, factory: &str) -> bool {
+        self.factories
+            .get(factory)
+            .and_then(|f| f.retract_links)
+            .unwrap_or(true)
     }
 
     /// Whether `factory` has Obeya: its own `[workshop] obeya`, else
@@ -683,6 +709,13 @@ impl Settings {
         .filter_map(|(name, on)| on.then_some(name))
         .collect()
     }
+}
+
+fn milestones_on(factory: Option<&Factory>, tickets: Tickets) -> Milestones {
+    factory.and_then(|f| f.milestones).unwrap_or(match tickets {
+        Tickets::Managed => Milestones::Industry,
+        Tickets::Labels => Milestones::None,
+    })
 }
 
 fn wizard_on(factory: Option<&Factory>, workshop: Option<&Workshop>) -> bool {
@@ -1059,6 +1092,39 @@ pub enum Tickets {
     #[default]
     Labels,
     Managed,
+}
+
+/// Who keeps a factory's milestones, its releases: `[workshop] milestones`
+/// in its `factory.toml` (spec `docs/specs/2026-11-12-release-target.md`,
+/// "Who keeps the milestones").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Milestones {
+    /// `"none"`: no releases. The queue reads no milestone; the factory is
+    /// a queue.
+    None,
+    /// `"industry"`: industry keeps three open milestones, current, next
+    /// and the backlog, and the queue works toward them in order. Needs
+    /// tickets managed.
+    Industry,
+    /// `"hand"`: a person makes, titles and closes the milestones on
+    /// GitHub. An open one counts when its title starts with a version, and
+    /// ranks by it; one with none ranks after them. Industry writes no
+    /// milestone.
+    Hand,
+}
+
+fn milestones_of(at: &str, value: Option<&str>, problems: &mut Vec<String>) -> Option<Milestones> {
+    match value? {
+        "none" => Some(Milestones::None),
+        "industry" => Some(Milestones::Industry),
+        "hand" => Some(Milestones::Hand),
+        v => {
+            problems.push(format!(
+                "{at}: workshop milestones {v:?} is not none, industry or hand; take it out to keep the default (industry when tickets are managed, else none)"
+            ));
+            None
+        }
+    }
 }
 
 fn tickets_of(at: &str, value: Option<&str>, problems: &mut Vec<String>) -> Option<Tickets> {
@@ -2240,6 +2306,9 @@ pub struct Factory {
     pub wizard: Option<bool>,
     /// Its own `[workshop] obeya`, which wins over industry's.
     pub obeya: Option<bool>,
+    /// Its own `[workshop] milestones`. None: the default of
+    /// [`Settings::milestones`].
+    pub milestones: Option<Milestones>,
     /// How its releases are made, when it says (spec
     /// `2026-11-05-ticket-state.md`, "Milestones"). None: no release buttons.
     pub release: Option<Release>,
@@ -2256,6 +2325,8 @@ pub struct Factory {
     /// Its own `[patrol] product`: whether the night guard may scan its
     /// repository. False unless it says so.
     pub patrol_product: bool,
+    /// Its `[workshop] retract_links`: see [`Settings::retract_links`].
+    pub retract_links: Option<bool>,
     /// Its own `[models]`, which wins over industry's key by key.
     pub models: RoleModels,
     /// Its own `[github]`: the GitHub App it acts as in place of
@@ -2797,6 +2868,8 @@ struct FactoryWorkshopFile {
     tickets: Option<String>,
     wizard: Option<bool>,
     obeya: Option<bool>,
+    milestones: Option<String>,
+    retract_links: Option<bool>,
 }
 
 /// A `[budget]` table, in a pool or in a factory. Both keys are optional so
@@ -4011,6 +4084,19 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             c.pool, m.pool
         ));
     }
+    // Industry keeps milestones only where it keeps the tickets: the
+    // milestones pass runs for managed factories alone.
+    for (name, f) in &factories {
+        let tickets = f
+            .tickets
+            .or_else(|| workshop.as_ref().map(|w| w.tickets))
+            .unwrap_or_default();
+        if f.milestones == Some(Milestones::Industry) && tickets != Tickets::Managed {
+            problems.push(format!(
+                "factories/{name}/factory.toml: workshop milestones \"industry\" needs workshop tickets \"managed\"; set tickets = \"managed\", or milestones = \"hand\" or \"none\""
+            ));
+        }
+    }
     let concierge = file
         .concierge
         .and_then(|c| concierge(c, gateway.as_ref(), &factories, &mut problems));
@@ -4625,6 +4711,11 @@ fn factory(
         own.as_ref().and_then(|f| f.tickets.as_deref()),
         &mut problems,
     );
+    let milestones = milestones_of(
+        &format!("{at}/factory.toml"),
+        own.as_ref().and_then(|f| f.milestones.as_deref()),
+        &mut problems,
+    );
     let release = release_of(&format!("{at}/factory.toml"), file.release, &mut problems);
     let alerts = alerts_of(
         &format!("{at}/factory.toml"),
@@ -4717,12 +4808,14 @@ fn factory(
         tickets,
         wizard: own.as_ref().and_then(|f| f.wizard),
         obeya: own.as_ref().and_then(|f| f.obeya),
+        milestones,
         release,
         alerts,
         repo,
         domain,
         remanufacture,
         patrol_product: file.patrol.and_then(|p| p.product).unwrap_or(false),
+        retract_links: own.as_ref().and_then(|f| f.retract_links),
         models: fmodels,
         app,
     })

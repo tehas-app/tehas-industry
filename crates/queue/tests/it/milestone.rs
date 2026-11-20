@@ -1,9 +1,9 @@
 use std::collections::BTreeSet;
 
 use queue::milestone::{
-    Closed, Name, PreStage, Standing, Tag, Version, WINDOW, adjectives, animals, bump,
-    history as history_of, joins, later, latest, majors, next_name, parse_title, standing, title,
-    to_close, to_make,
+    Closed, NO_VERSION, Name, PreStage, Standing, Tag, Version, WINDOW, adjectives, animals, bump,
+    hand_rank, hand_version, history as history_of, joins, latest, next_name, owned, parse_title,
+    standing, title, to_close, to_make,
 };
 
 fn v(s: &str) -> Version {
@@ -105,22 +105,53 @@ fn a_patch_keeps_the_minor_s_name() {
 }
 
 #[test]
-fn a_major_only_on_a_persons_press() {
+fn industry_never_makes_a_major() {
     // Industry's own next is always a minor, however high the minor goes.
     assert_eq!(v("0.99.3").next_minor(), v("0.100.0"));
-    assert_eq!(to_make(&[], at("0.99.3")), vec![v("0.99.0"), v("0.100.0")]);
-    // A person made the next one a major: it counts as the next.
-    assert_eq!(v("0.9.2").next_major(), v("1.0.0"));
-    assert_eq!(to_make(&[v("0.9.0"), v("1.0.0")], at("0.9.2")), vec![]);
+    assert_eq!(
+        to_make(&[], at("0.99.3")),
+        vec![v("0.99.0"), v("0.100.0"), v("0.101.0")]
+    );
+    // A major a person made is not industry's: it is neither next nor the
+    // backlog, and the minors are made beside it.
+    assert!(!owned(v("1.0.0"), v("0.9.2")));
+    assert!(owned(v("0.10.0"), v("0.9.2")));
+    assert_eq!(
+        to_make(&[v("0.9.0"), v("1.0.0")], at("0.9.2")),
+        vec![v("0.10.0"), v("0.11.0")]
+    );
+    // Once that major is released, it is the current one.
+    assert!(owned(v("1.0.0"), v("1.0.0")));
+    assert_eq!(
+        to_make(&[v("1.0.0")], at("1.0.0")),
+        vec![v("1.1.0"), v("1.2.0")]
+    );
 }
 
 #[test]
-fn there_is_always_a_current_and_a_next() {
-    assert_eq!(to_make(&[], at("0.9.0")), vec![v("0.9.0"), v("0.10.0")]);
-    assert_eq!(to_make(&[v("0.9.0")], at("0.9.1")), vec![v("0.10.0")]);
-    assert_eq!(to_make(&[v("0.9.0"), v("0.10.0")], at("0.9.4")), vec![]);
-    // 0.10 was released: it is the current one now, and 0.11 comes next.
-    assert_eq!(to_make(&[v("0.10.0")], at("0.10.0")), vec![v("0.11.0")]);
+fn there_are_always_a_current_a_next_and_a_backlog() {
+    assert_eq!(
+        to_make(&[], at("0.9.0")),
+        vec![v("0.9.0"), v("0.10.0"), v("0.11.0")]
+    );
+    assert_eq!(
+        to_make(&[v("0.9.0")], at("0.9.1")),
+        vec![v("0.10.0"), v("0.11.0")]
+    );
+    // Today's two, current and next: the backlog joins them.
+    assert_eq!(
+        to_make(&[v("0.9.0"), v("0.10.0")], at("0.9.4")),
+        vec![v("0.11.0")]
+    );
+    assert!(to_make(&[v("0.9.0"), v("0.10.0"), v("0.11.0")], at("0.9.4")).is_empty());
+    // An extra one between next and the backlog makes nothing more.
+    assert!(
+        to_make(
+            &[v("0.9.0"), v("0.10.0"), v("0.11.0"), v("0.12.0")],
+            at("0.9.4")
+        )
+        .is_empty()
+    );
 }
 
 #[test]
@@ -269,42 +300,59 @@ fn a_bump_without_exactly_one_line_changes_nothing() {
 }
 
 #[test]
-fn a_later_milestone_follows_the_last_open_one() {
-    let latest = v("0.9.2");
-    assert_eq!(later(&[v("0.9.0"), v("0.10.0")], latest), v("0.11.0"));
-    assert_eq!(
-        later(&[v("0.9.0"), v("0.10.0"), v("0.11.0")], latest),
-        v("0.12.0")
-    );
-    // Nothing past the current one yet: the plan is the next one.
-    assert_eq!(later(&[v("0.9.0")], latest), v("0.10.0"));
-    assert_eq!(later(&[], latest), v("0.10.0"));
-    // An old milestone left open counts for nothing.
-    assert_eq!(later(&[v("0.7.0"), v("0.9.0")], latest), v("0.10.0"));
-    // After a major the plan is its next minor.
-    assert_eq!(later(&[v("0.9.0"), v("1.0.0")], latest), v("1.1.0"));
+fn a_milestone_kept_by_hand_counts_by_the_version_its_title_starts_with() {
+    assert_eq!(hand_version("1.2"), Some(v("1.2.0")));
+    assert_eq!(hand_version("v1.2"), Some(v("1.2.0")));
+    assert_eq!(hand_version("v1.2.0"), Some(v("1.2.0")));
+    assert_eq!(hand_version("1.2.3"), Some(v("1.2.3")));
+    assert_eq!(hand_version("1.2 Ripeä Ilves"), Some(v("1.2.0")));
+    assert_eq!(hand_version("v1.1.0 webhooks"), Some(v("1.1.0")));
+    assert_eq!(hand_version("1.3.0-rc.1"), Some(v("1.3.0")));
+    for none in [
+        "Someday",
+        "",
+        "1",
+        "v",
+        "1.2.3.4",
+        "1.x",
+        "release 1.2",
+        "01.2",
+    ] {
+        assert_eq!(hand_version(none), None, "{none:?}");
+    }
 }
 
 #[test]
-fn a_major_moves_the_later_milestones_with_it_in_order() {
-    let latest = v("0.9.2");
+fn milestones_kept_by_hand_rank_by_version_then_due_date_then_number() {
+    let day = 86_400;
+    let mut ranked = [
+        ("Someday", None, 9),
+        ("Soon", Some(20 * day), 8),
+        ("Sooner", Some(10 * day), 12),
+        ("v1.10.0", None, 4),
+        ("1.2 Ripeä Ilves", None, 3),
+        ("1.2.1", None, 7),
+        ("Later", None, 5),
+    ]
+    .map(|(t, due, n)| (hand_rank(t, due, n), t));
+    ranked.sort();
+    let titles: Vec<&str> = ranked.iter().map(|(_, t)| *t).collect();
     assert_eq!(
-        majors(&[v("0.9.0"), v("0.11.0"), v("0.10.0"), v("0.13.0")], latest),
-        vec![
-            (v("0.10.0"), v("1.0.0")),
-            (v("0.11.0"), v("1.1.0")),
-            (v("0.13.0"), v("1.2.0")),
+        titles,
+        [
+            "1.2 Ripeä Ilves",
+            "1.2.1",
+            "v1.10.0",
+            "Sooner",
+            "Soon",
+            "Later",
+            "Someday"
         ]
     );
-    assert_eq!(
-        majors(&[v("0.9.0"), v("0.10.0")], latest),
-        vec![(v("0.10.0"), v("1.0.0"))]
-    );
-    assert!(majors(&[v("0.9.0")], latest).is_empty(), "no next one");
-    assert!(
-        majors(&[v("0.9.0"), v("1.0.0"), v("1.1.0")], latest).is_empty(),
-        "a major already"
-    );
+    // Past any real version, and exact in a JavaScript number.
+    let none = hand_rank("Someday", None, 9);
+    assert_eq!(none.major, NO_VERSION);
+    assert!(NO_VERSION < 1 << 53 && none.minor < 1 << 53);
 }
 
 #[test]
@@ -366,7 +414,7 @@ fn a_prerelease_above_the_last_final_is_the_minor_under_way() {
     // The patch press releases the final, never 1.0.1 past it.
     assert_eq!(s.patch(), Some(v("1.0.0")));
     // 1.0 takes the fixes and 1.1 comes next, not 0.32 and 0.33.
-    assert_eq!(to_make(&[], s), vec![v("1.0.0"), v("1.1.0")]);
+    assert_eq!(to_make(&[], s), vec![v("1.0.0"), v("1.1.0"), v("1.2.0")]);
     assert_eq!(
         latest(&tags(&["v0.32.0", "v1.0.0-beta.9"])),
         Some(v("1.0.0"))
@@ -405,15 +453,18 @@ fn a_project_without_a_release_tag_starts_at_0_1() {
         assert_eq!(latest(&t), None);
     }
     let s = Standing::Untagged;
-    // No current one, 0.1 under way and 0.2 after it.
+    // No current one, 0.1 under way and 0.2 the backlog.
     assert_eq!(to_make(&[], s), vec![v("0.1.0"), v("0.2.0")]);
     assert_eq!(to_make(&[v("0.1.0")], s), vec![v("0.2.0")]);
     assert!(to_make(&[v("0.1.0"), v("0.2.0")], s).is_empty());
     // Nothing is behind 0.0, so nothing closes.
     assert!(to_close(&[v("0.1.0"), v("0.2.0")], s.base()).is_empty());
-    // The first release, 0.1.0, makes 0.1 current and keeps 0.2 next.
-    assert!(to_make(&[v("0.1.0"), v("0.2.0")], at("0.1.0")).is_empty());
-    assert_eq!(later(&[v("0.1.0"), v("0.2.0")], s.base()), v("0.3.0"));
+    // The first release, 0.1.0, makes 0.1 current: 0.2 is next, and a
+    // backlog after it is made (the roll keeps the backlog's name).
+    assert_eq!(
+        to_make(&[v("0.1.0"), v("0.2.0")], at("0.1.0")),
+        vec![v("0.3.0")]
+    );
 }
 
 #[test]

@@ -4362,6 +4362,86 @@ fn a_factory_workshop_table_takes_only_tickets() {
     refused(&repo, "factory.toml");
 }
 
+// --- Who keeps the milestones (spec 2026-11-12-release-target.md) ---------
+
+#[test]
+fn milestones_default_to_what_each_factory_did_before_the_key() {
+    let repo = workshop_repo();
+    repo.factory("acme-api");
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[workshop]\ntickets = \"managed\"\n"),
+    );
+    let s = repo.load().unwrap();
+    // Managed tickets: industry keeps the milestones, as it always did.
+    assert_eq!(s.milestones("acme-web"), settings::Milestones::Industry);
+    // Tickets by labels had no milestones pass: none.
+    assert_eq!(s.milestones("acme-api"), settings::Milestones::None);
+    assert_eq!(s.factories["acme-web"].milestones, None);
+}
+
+#[test]
+fn a_factory_sets_who_keeps_its_milestones() {
+    for (value, want) in [
+        ("industry", settings::Milestones::Industry),
+        ("hand", settings::Milestones::Hand),
+        ("none", settings::Milestones::None),
+    ] {
+        let repo = workshop_repo();
+        repo.write(
+            "factories/acme-web/factory.toml",
+            &format!("{FACTORY}\n[workshop]\ntickets = \"managed\"\nmilestones = \"{value}\"\n"),
+        );
+        assert_eq!(repo.load().unwrap().milestones("acme-web"), want, "{value}");
+    }
+    // By hand needs no managed tickets: the queue ranks by them all the same.
+    let repo = workshop_repo();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[workshop]\nmilestones = \"hand\"\n"),
+    );
+    assert_eq!(
+        repo.load().unwrap().milestones("acme-web"),
+        settings::Milestones::Hand
+    );
+}
+
+#[test]
+fn a_bad_milestones_value_stops_loading_and_names_the_fix() {
+    let repo = workshop_repo();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[workshop]\ntickets = \"managed\"\nmilestones = \"obeya\"\n"),
+    );
+    refused(
+        &repo,
+        "factory.toml: workshop milestones \"obeya\" is not none, industry or hand; take it out to keep the default",
+    );
+}
+
+#[test]
+fn milestones_kept_by_industry_need_managed_tickets() {
+    let repo = workshop_repo();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[workshop]\nmilestones = \"industry\"\n"),
+    );
+    refused(
+        &repo,
+        "factories/acme-web/factory.toml: workshop milestones \"industry\" needs workshop tickets \"managed\"",
+    );
+    // Managed by industry.toml's default is managed enough.
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\ntickets = \"managed\"\n",
+    );
+    assert_eq!(
+        repo.load().unwrap().milestones("acme-web"),
+        settings::Milestones::Industry
+    );
+}
+
 // --- Ticket wizard: `wizard` (spec 2026-11-06-ticket-wizard.md) --------------
 
 const WIZARD: &str = "\n[wizard]\nlisten = \"0.0.0.0:8492\"\nurl = \"http://wizard.tehas\"\n\
@@ -6687,4 +6767,23 @@ fn a_factory_posts_as_its_own_app_or_as_industrys() {
         s.bot_of("acme-api", "acme-industry[bot]"),
         "acme-industry[bot]"
     );
+}
+
+#[test]
+fn the_app_s_links_are_retracted_unless_a_factory_holds_it_off() {
+    let repo = workshop_repo();
+    repo.factory("acme-api");
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[workshop]\nretract_links = false\n"),
+    );
+    let s = repo.load().unwrap();
+    assert!(!s.retract_links("acme-web"));
+    assert!(s.retract_links("acme-api"), "on by default");
+    assert!(s.retract_links("no-such-factory"));
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[workshop]\nretract_links = \"no\"\n"),
+    );
+    refused(&repo, "expected a boolean");
 }

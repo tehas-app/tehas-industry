@@ -62,11 +62,16 @@ pub struct Watched {
     pub markers: BTreeSet<String>,
     /// How its tickets are kept: by labels alone, or managed in the store.
     pub tickets: settings::Tickets,
+    /// Who keeps its milestones, which the queue ranks by.
+    pub milestones: settings::Milestones,
     /// The workshop's App login, `<slug>[bot]`: a label it set is the queue's.
     pub login: String,
     pub mcp: Arc<mcp::Client>,
     /// How the queue hands the factory its start order.
     pub ordering: Ordering,
+    /// Whether the fields pass retracts a "blocked by" link the App wrote
+    /// that no marker names any more (`[workshop] retract_links`).
+    pub retract_links: bool,
     /// Where this factory sits in the workshop's list, and how many are read: the
     /// achievements passes of the factories are spread over their interval by
     /// these, so none of them asks its gate at the instant its neighbour does.
@@ -233,10 +238,15 @@ pub async fn keep_queue(app: Arc<App>, store: Arc<Store>, gh: Arc<Gh>, f: Arc<Wa
                     && queue::budget::may_write(fields_at, now)
                 {
                     fields_at = Some(now);
-                    match fields::keep(&gh, &f.repo, &view, &mut refused, now).await {
+                    let rules = fields::Rules {
+                        login: &f.login,
+                        retract: f.retract_links,
+                    };
+                    match fields::keep(&gh, &f.repo, &view, rules, &mut refused, now).await {
                         Ok(report) => {
-                            // A link GitHub refused for good is said once,
-                            // not on every pass.
+                            // A link GitHub refused for good, or one that
+                            // would close a cycle, is said once, not on
+                            // every pass.
                             for said in &report.refused {
                                 eprintln!("industry-workshop: {}: issue fields: {said}", f.name);
                             }
@@ -293,6 +303,7 @@ pub async fn keep_milestones(
     store: Arc<Store>,
     gh: Arc<Gh>,
     setup: crate::milestones::Setup,
+    state: std::path::PathBuf,
 ) {
     let Some(wanted) = app.milestones_wanted(&setup.factory) else {
         return;
@@ -300,12 +311,17 @@ pub async fn keep_milestones(
     let mut notice = Notice::default();
     loop {
         let at = web_kit::now();
-        let lineup = setup.obeya.then(|| app.lineup(&setup.factory)).flatten();
+        let lineup = (setup.mode == settings::Milestones::Industry)
+            .then(|| app.lineup(&setup.factory))
+            .flatten();
         let read = crate::milestones::keep_with(&*gh, &setup, &store, at, lineup.as_ref())
             .await
             .map(|(view, refilled)| {
                 if let Some(r) = refilled {
                     app.refilled(&setup.factory, r);
+                }
+                if let Err(e) = crate::milestones::write_extra(&state, &setup, &view) {
+                    eprintln!("industry-workshop: {}: milestones: {e}", setup.factory);
                 }
                 view
             });
@@ -358,6 +374,7 @@ pub async fn queue_pass(
         managed,
         orders: f.ordering.orders(),
         refreshes: &refreshes,
+        milestones: f.milestones,
     };
     let r = github::sync(gh, &f.mcp, &f.repo, &order, &rules).await?;
     for why in r.unlabelled.iter().chain(&r.files_unread) {

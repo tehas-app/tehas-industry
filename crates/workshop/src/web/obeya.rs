@@ -36,8 +36,10 @@ const FILING_UNDER_WAY: &str =
 const NOT_A_READER: &str = "Your account cannot read this factory's repository.";
 const UNREAD_QUEUE: &str = "The work order has not been read yet.";
 const UNREAD_RELEASES: &str = "The releases have not been read yet.";
-const NOT_MADE: &str = "The current release, the next one and the backlog are not all made yet.";
+const NOT_MADE: &str = "The next release and the backlog are not both made yet.";
 const NO_RELEASES: &str = "This factory plans no releases.";
+const NO_CURRENT: &str =
+    "There is no current release before the first one. Move it to the next release.";
 /// How long what GitHub said of a person's write access is used again, in
 /// seconds.
 const WRITERS_KEEP: i64 = 5 * 60;
@@ -494,8 +496,10 @@ impl App {
 
     /// The releases, the queue and the board of `f` as last read.
     fn plans(&self, f: &str) -> Result<Plans, Refusal> {
+        // Milestones a person keeps by hand have no slots to plan with.
         let setup = self
             .milestone_setup(f)
+            .filter(|s| s.mode == settings::Milestones::Industry)
             .ok_or_else(|| refusal(StatusCode::NOT_FOUND, NO_RELEASES))?;
         let read = self
             .milestones
@@ -765,6 +769,9 @@ impl App {
             };
             if seen.is_some_and(|b| b != release::basis(&p.board)) {
                 return error(StatusCode::CONFLICT, BOARD_STALE);
+            }
+            if p.r.slots.version(to).is_none() {
+                return error(StatusCode::CONFLICT, NO_CURRENT);
             }
             let unit = rules::unit_of(&p.view, &pin);
             let from = p.board.slot_of(&unit);
@@ -1183,7 +1190,11 @@ impl App {
         let read = self
             .milestones
             .get()
-            .filter(|m| m.setups.contains_key(f))
+            .filter(|m| {
+                m.setups
+                    .get(f)
+                    .is_some_and(|s| s.mode == settings::Milestones::Industry)
+            })
             .ok_or_else(|| refusal(StatusCode::CONFLICT, NO_RELEASES))?;
         let r = match lock(&read.read).get(f) {
             Some(Ok(v)) => {

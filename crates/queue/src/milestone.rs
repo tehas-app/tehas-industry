@@ -1,5 +1,9 @@
-//! Milestones: named major and minor releases (spec
-//! `docs/specs/2026-11-05-ticket-state.md`, "Milestones").
+//! Milestones: named minor releases (spec
+//! `docs/specs/2026-11-05-ticket-state.md`, "Milestones", and
+//! `docs/specs/2026-11-12-release-target.md`). Industry keeps three open
+//! milestones: current, next and the backlog ([`to_make`],
+//! `crate::release::slots`). It never makes, proposes or renames to a
+//! major: a person designs one.
 //!
 //! Pure (AGENTS.md rule 4): the caller reads the project's release tags and
 //! its milestones from GitHub, and makes what these functions name.
@@ -66,15 +70,6 @@ impl Version {
         Version {
             major: self.major,
             minor: self.minor + 1,
-            patch: 0,
-        }
-    }
-
-    /// The next major: only when a person makes the next milestone one.
-    pub fn next_major(self) -> Version {
-        Version {
-            major: self.major + 1,
-            minor: 0,
             patch: 0,
         }
     }
@@ -292,13 +287,23 @@ fn capital(word: &str) -> String {
     }
 }
 
-/// The milestones to make so that there is a current one and a next one,
-/// given the open milestones' versions and where the releases stand. The
-/// current one is the latest tag's minor, which takes the patches; the next
-/// one is any open milestone after it (a major a person made counts), else
-/// the next minor. Before any tag there is no current one, and two are kept
-/// after 0.0: 0.1, which the first release makes, and 0.2. A major is never
-/// made here.
+/// Whether an open milestone of industry's naming is industry's to keep,
+/// given the latest release: not a major past it. A major is a person's to
+/// decide and design, so industry leaves one alone, as it leaves any
+/// milestone of the project's own, until a release of that major makes it
+/// the current one.
+pub fn owned(v: Version, latest: Version) -> bool {
+    v.major <= latest.major
+}
+
+/// The milestones to make so there are three open: current, the latest
+/// release's minor, which takes the patches; next, the minor worked toward;
+/// and the backlog, the last open one. Each missing one after the last open
+/// one is its next minor. Before any tag there is no current one, and the
+/// two after 0.0 are 0.1, which the first release makes, and 0.2. A major
+/// is never made, and one a person made is not counted ([`owned`]). An
+/// extra milestone between next and the backlog is no slot, and nothing is
+/// made or closed for it (`crate::release::extra`).
 pub fn to_make(open: &[Version], latest: Standing) -> Vec<Version> {
     let mut made = Vec::new();
     if let Some(live) = latest.live()
@@ -306,58 +311,20 @@ pub fn to_make(open: &[Version], latest: Standing) -> Vec<Version> {
     {
         made.push(live);
     }
-    let want = if latest.live().is_some() { 1 } else { 2 };
-    let base = latest.base().milestone();
+    let base = latest.base();
     let mut after: Vec<Version> = open
         .iter()
         .map(|v| v.milestone())
-        .filter(|v| *v > base)
+        .filter(|v| *v > base.milestone() && owned(*v, base))
         .collect();
     after.sort();
     after.dedup();
-    let mut last = after.last().copied().unwrap_or(base);
-    for _ in after.len()..want {
+    let mut last = after.last().copied().unwrap_or(base.milestone());
+    for _ in after.len()..2 {
         last = last.next_minor();
         made.push(last);
     }
     made
-}
-
-/// The version a later milestone a person plans takes: the minor after the
-/// last open one, or after the current one when none is open past it (spec
-/// `docs/specs/2026-11-12-release-target.md`, "Later milestones").
-pub fn later(open: &[Version], latest: Version) -> Version {
-    open.iter()
-        .map(|v| v.milestone())
-        .filter(|v| *v >= latest.milestone())
-        .max()
-        .unwrap_or(latest.milestone())
-        .next_minor()
-}
-
-/// What making the next milestone a major renames, as (from, to), in order:
-/// the next one becomes the next major, and each later one follows it as
-/// that major's next minor, so their order holds. Empty when there is no
-/// next one or it is a major already.
-pub fn majors(open: &[Version], latest: Version) -> Vec<(Version, Version)> {
-    let mut after: Vec<Version> = open
-        .iter()
-        .map(|v| v.milestone())
-        .filter(|v| *v > latest.milestone())
-        .collect();
-    after.sort();
-    after.dedup();
-    match after.first() {
-        Some(next) if next.major == latest.major => {}
-        _ => return Vec::new(),
-    }
-    let mut to = latest.next_major();
-    let mut out = Vec::new();
-    for from in after {
-        out.push((from, to));
-        to = to.next_minor();
-    }
-    out
 }
 
 /// FNV-1a, 64 bits: a stable hash, the same on every machine and release.
@@ -384,6 +351,48 @@ pub fn parse_title(title: &str) -> Option<(Version, Name)> {
     }
     let known = adjectives().contains(&adjective.as_str()) && animals().contains(&animal.as_str());
     known.then_some((version, Name { adjective, animal }))
+}
+
+/// The version a milestone a person keeps by hand starts its title with:
+/// `1.2`, `v1.2`, `1.2.3`, `v1.2.0` or a prerelease such as `1.3.0-rc.1`,
+/// alone or before a space and anything, as in "1.2 Ripeä Ilves". `1.2` is
+/// 1.2.0, and a prerelease ranks as its own `X.Y.Z`. None: the title starts
+/// with no version.
+pub fn hand_version(title: &str) -> Option<Version> {
+    let head = title.split(' ').next()?;
+    let bare = head.strip_prefix('v').unwrap_or(head);
+    if bare.split('-').next()?.split('.').count() == 2 {
+        return Version::parse(&format!("{bare}.0"));
+    }
+    Tag::parse(bare).map(|t| t.version)
+}
+
+/// The major that marks a milestone kept by hand with no version in its
+/// title ([`hand_rank`]): past any real one, and small enough for a reader
+/// in JavaScript to hold exactly.
+pub const NO_VERSION: u64 = u32::MAX as u64;
+
+/// A due date's day when there is none: after every real one.
+const NO_DUE: u64 = u32::MAX as u64;
+
+/// Where an open milestone a person keeps by hand ranks, in the shape of a
+/// [`Version`] so the queue ranks both kinds of milestone by one key. A
+/// title that starts with a version ranks by it ([`hand_version`]). One
+/// with none ranks after all of them, by its due date (`due`, seconds since
+/// the epoch; none after every date), then by its number:
+/// `NO_VERSION.<day due>.<number>`.
+pub fn hand_rank(title: &str, due: Option<i64>, number: u64) -> Version {
+    if let Some(v) = hand_version(title) {
+        return v;
+    }
+    let day = due
+        .and_then(|d| u64::try_from(d.div_euclid(86_400)).ok())
+        .map_or(NO_DUE, |d| d.min(NO_DUE - 1));
+    Version {
+        major: NO_VERSION,
+        minor: day,
+        patch: number,
+    }
 }
 
 /// The names of the milestones before `version`, oldest first: what

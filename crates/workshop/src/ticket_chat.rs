@@ -123,24 +123,15 @@ pub fn epic_of(view: &View, n: u64) -> Option<(u64, usize)> {
 }
 
 /// What `n` waits on, as the page holds it: the open tickets its blocked
-/// marker names, as the queue reads them, and the open parts before it in
-/// its epic, which go to the factory first.
+/// marker names and its links hold it on, as the queue reads them. The
+/// parts before it in its epic are not among them: an epic's order only
+/// ranks (spec `2026-11-05-ticket-state.md`, "A part of an epic waits only
+/// on what it needs").
 pub fn waits_of(view: &View, n: u64) -> Vec<u64> {
     let mut on: Vec<u64> = match view.state(n) {
         Some(State::Waits(b)) => b.clone(),
         _ => Vec::new(),
     };
-    if let Some(e) = view
-        .epics
-        .values()
-        .find(|e| e.parts.iter().any(|p| p.issue == n))
-    {
-        for p in e.parts.iter().take_while(|p| p.issue != n) {
-            if !on.contains(&p.issue) {
-                on.push(p.issue);
-            }
-        }
-    }
     on.sort_unstable();
     on
 }

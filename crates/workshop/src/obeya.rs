@@ -386,7 +386,11 @@ pub fn ticket_row(n: u64, issue: &Value, r: &Rows) -> Value {
         "epic": epic,
         "isEpic": view.epics.contains_key(&n),
         "parts": parts,
-        "release": view.releases.get(&n).map(ToString::to_string),
+        "release": view
+            .releases
+            .get(&n)
+            .filter(|v| v.major != ms::NO_VERSION)
+            .map(ToString::to_string),
         "queue": view.state(n),
         "place": place(r.next, n),
         "labels": shown_labels(&github::labels_of(issue)),
@@ -402,7 +406,6 @@ pub fn ticket_row(n: u64, issue: &Value, r: &Rows) -> Value {
 #[derive(Clone, Debug)]
 pub struct Releases {
     pub slots: Slots,
-    pub live: Option<milestones::Shown>,
     pub shown: BTreeMap<Slot, milestones::Shown>,
     /// Every open milestone of industry's naming, by version.
     open: BTreeMap<Version, milestones::Shown>,
@@ -415,30 +418,33 @@ impl Releases {
     }
 }
 
-/// [`Releases`] from the milestones view; None while fewer than three
-/// open milestones are after the live one. Before any release tag there is
-/// no live one, and the slots start at 0.1.
+/// [`Releases`] from the milestones view; None while next and the backlog
+/// are not both open, and when a person keeps the milestones by hand:
+/// those have no slots. Before any release tag there is no current one,
+/// and the slots start at 0.1.
 pub fn releases_of(v: &milestones::View) -> Option<Releases> {
+    if v.hand {
+        return None;
+    }
     let latest = ms::standing(&v.latest.iter().cloned().collect::<Vec<_>>()).base();
     let open: BTreeMap<Version, milestones::Shown> = v
         .current
         .iter()
         .chain(v.next.iter())
         .chain(v.later.iter())
+        .chain(v.backlog.iter())
         .filter_map(|m| ms::parse_title(&m.title).map(|(ver, _)| (ver, m.clone())))
         .collect();
     let versions: Vec<Version> = open.keys().copied().collect();
     let slots = release::slots(&versions, latest)?;
     let shown = Slot::ALL
         .into_iter()
-        .filter_map(|s| open.get(&slots.version(s)).map(|m| (s, m.clone())))
+        .filter_map(|s| {
+            let m = open.get(&slots.version(s)?)?;
+            Some((s, m.clone()))
+        })
         .collect();
-    Some(Releases {
-        live: slots.live.and_then(|l| open.get(&l).cloned()),
-        slots,
-        shown,
-        open,
-    })
+    Some(Releases { slots, shown, open })
 }
 
 /// The board from the order, the queue's view and the open issues as the
@@ -505,9 +511,10 @@ fn ticket_title(view: &View, n: u64) -> String {
         .unwrap_or_default()
 }
 
-/// The board as Obeya draws it: each slot with its milestone, its load and
-/// cap, and its units with their tickets. `chosen` is each issue's last
-/// milestone a person put it in, by number.
+/// The board as Obeya draws it: each slot, current, next and the backlog,
+/// with its milestone (none for current before the first release), its
+/// load and its cap (next's alone), and its units with their tickets.
+/// `chosen` is each issue's last milestone a person put it in, by number.
 pub fn board_json(
     board: &Board,
     r: &Releases,
@@ -515,12 +522,6 @@ pub fn board_json(
     order: &Order,
     chosen: &BTreeMap<u64, u64>,
 ) -> Value {
-    let shown = |m: Option<&milestones::Shown>| {
-        m.map_or(
-            Value::Null,
-            |m| json!({ "number": m.number, "title": m.title, "version": m.version }),
-        )
-    };
     let slots: Vec<Value> = Slot::ALL
         .into_iter()
         .map(|s| {
@@ -569,7 +570,6 @@ pub fn board_json(
         })
         .collect();
     json!({
-        "live": shown(r.live.as_ref()),
         "slots": slots,
         "basis": release::basis(board),
     })

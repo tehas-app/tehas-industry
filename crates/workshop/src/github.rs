@@ -46,7 +46,7 @@ const ISSUES_QUERY: &str = "query($owner: String!, $name: String!, $after: Strin
       pageInfo { hasNextPage endCursor }
       nodes { __typename number title state url body createdAt updatedAt author { login }
         issueType { name }
-        milestone { number title state }
+        milestone { number title state dueOn }
         labels(first: 50) { nodes { name } }
         subIssues(first: 50) { nodes { number } }
         blockedBy(first: 50) { totalCount nodes { number state repository { nameWithOwner } } }
@@ -160,6 +160,9 @@ const ISSUES_PAGES_MAX: usize = 40;
 const EPICS_REUSE: std::time::Duration = std::time::Duration::from_secs(180);
 /// The name the queue's read of the open issues is kept and counted under.
 pub const ISSUES_NAME: &str = "issues query";
+/// How many of an issue's newest comments [`ISSUES_QUERY`] reads. An issue
+/// with this many may have older ones the read did not see.
+pub const COMMENTS_READ: usize = 100;
 
 /// One page of a connection, as the answer gave it: its nodes, whether it
 /// says there is another, and the cursor of that page.
@@ -520,6 +523,49 @@ fn release(issue: &Value) -> Option<queue::milestone::Version> {
         return None;
     }
     queue::milestone::parse_title(m["title"].as_str()?).map(|(v, _)| v)
+}
+
+/// Each open issue's release as the queue ranks it, by who keeps the
+/// factory's milestones: none for a factory without releases; the version
+/// of an open industry milestone when industry keeps them ([`view`] reads
+/// it so); and the rank of an open milestone a person keeps by hand
+/// (`queue::milestone::hand_rank`).
+pub fn releases(
+    issues: &[Value],
+    mode: settings::Milestones,
+) -> BTreeMap<u64, queue::milestone::Version> {
+    issues
+        .iter()
+        .filter(|i| i["__typename"].as_str().is_none_or(|t| t == "Issue"))
+        .filter(|i| i["state"].as_str().is_none_or(|s| s == "OPEN"))
+        .filter_map(|i| {
+            let n = i["number"].as_u64()?;
+            let v = match mode {
+                settings::Milestones::None => None,
+                settings::Milestones::Industry => release(i),
+                settings::Milestones::Hand => hand_release(i),
+            }?;
+            Some((n, v))
+        })
+        .collect()
+}
+
+/// The rank of the open milestone an issue is in, when a person keeps the
+/// milestones by hand. A closed one counts as none.
+fn hand_release(issue: &Value) -> Option<queue::milestone::Version> {
+    let m = &issue["milestone"];
+    if m["state"].as_str() != Some("OPEN") {
+        return None;
+    }
+    let due = m["dueOn"]
+        .as_str()
+        .and_then(epoch_of)
+        .and_then(|t| i64::try_from(t).ok());
+    Some(queue::milestone::hand_rank(
+        m["title"].as_str()?,
+        due,
+        m["number"].as_u64()?,
+    ))
 }
 
 /// A GitHub time of a node's `createdAt`, in seconds since the epoch.
@@ -1023,7 +1069,8 @@ impl Gh {
             .await?;
         let issues = self.with_pull_labels(repo, &token, issues).await?;
         // What the other readers take from this read: the milestones' epics,
-        // and what the fields pass checks its own last read against.
+        // what the fields pass checks its own last read against, and what
+        // each issue's markers name, which the fields read does not ask for.
         let epics = issues.iter().filter(|i| is_epic(i)).cloned().collect();
         self.client.keep(
             repo,
@@ -1040,6 +1087,14 @@ impl Gh {
             generation,
             at,
             crate::fields::digest(&issues),
+        );
+        self.client.keep(
+            repo,
+            ISSUES_NAME,
+            crate::fields::NAMED_PART,
+            generation,
+            at,
+            crate::fields::named(&issues),
         );
         Ok(issues)
     }
@@ -1454,6 +1509,10 @@ impl crate::milestones::Forge for Gh {
                     open: m["state"].as_str()? == "open",
                     open_issues: m["open_issues"].as_u64().unwrap_or(0),
                     closed_issues: m["closed_issues"].as_u64().unwrap_or(0),
+                    due: m["due_on"]
+                        .as_str()
+                        .and_then(epoch_of)
+                        .and_then(|t| i64::try_from(t).ok()),
                 })
             })
             .collect())
@@ -1928,6 +1987,9 @@ pub struct Rules<'a> {
     /// took, from `industry status --json`: an issue whose paths meet one is
     /// held out of the start order until the refresh is done (#824).
     pub refreshes: &'a BTreeSet<u64>,
+    /// Who keeps the factory's milestones, which the queue ranks by
+    /// ([`releases`]).
+    pub milestones: settings::Milestones,
 }
 
 /// The epics among `issues`, as the milestones read them.
@@ -2176,6 +2238,7 @@ pub async fn sync(
     let running = running(&status, repo)?;
     let issues = gh.issues(repo).await?;
     let mut view = view(&issues, repo, rules.reserved, rules.markers);
+    view.releases = releases(&issues, rules.milestones);
     refreshes_asked(&mut view, &issues, rules.refreshes);
     // The label is for people: `view` already reads these issues as epics.
     // A write that fails is retried on the next sync and keeps nothing else
@@ -2275,6 +2338,14 @@ pub fn write_gh_config(dir: &Path, token: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the fields pass takes as a full window of comments is what the
+    /// queue's read asks for.
+    #[test]
+    fn the_comment_window_is_the_one_the_read_asks_for() {
+        let asked = format!("comments(last: {COMMENTS_READ})");
+        assert!(ISSUES_QUERY.contains(&asked), "{asked}");
+    }
 
     /// The window's start as `since` takes it, and the reading back of
     /// GitHub's own times: the two must be the same shape, and each is the

@@ -1438,20 +1438,46 @@ To set it: add it to the settings, then `sudo industry workshop create`.
 A factory whose tickets industry manages (`[workshop] tickets = "managed"`) gets
 a Milestones view at `<url>/factory/<name>/milestones`, linked from its token
 page (spec `docs/specs/2026-11-05-ticket-state.md`, "Milestones"). The workshop keeps
-a current and a next milestone, named from the project's latest `vX.Y.Z` tag,
-and puts closed bugs and chores in the current one. A person plans later
-milestones for work wanted after the next release, pulls epics into any open
-milestone or moves them between milestones, makes the next one a major (the later
-ones move with it), and presses for a release, which opens a version-bump pull
-request as them. Once a person merges it, the workshop tags the merge commit as
-the App.
+three milestones, named from the project's latest `vX.Y.Z` tag: current, the
+latest release's minor, which takes the patches; next, the minor worked toward,
+which holds at most ten open tickets; and the backlog, the last open one, where
+every open ticket in no milestone goes. Closed bugs and chores join current. A
+person pulls epics into any open milestone or moves them between milestones, and
+presses for a release, which opens a version-bump pull request as them. Once a
+person merges it, the workshop tags the merge commit as the App. After a minor
+release the old next is current, the backlog moves one minor up under its name,
+and a fresh next is made. Industry never makes a major: a person designs one.
+
+Who keeps the milestones is one key in the factory's `factory.toml` (spec
+`docs/specs/2026-11-12-release-target.md`, "Who keeps the milestones"):
+
+```toml
+[workshop]
+milestones = "industry"   # the default with managed tickets
+# milestones = "hand"     # a person keeps them on GitHub; industry only reads
+# milestones = "none"     # no releases: the factory is a queue
+```
+
+Left out, it is `"industry"` for a factory with managed tickets and `"none"` for
+one with tickets by labels, as before the key. `"industry"` needs managed
+tickets. Kept by hand, an open milestone counts when its title starts with a
+version (`1.2`, `v1.2.0`, `1.2 Ripeä Ilves`) and ranks by it; one with no version
+ranks after them, by its due date, then its number. Industry never makes,
+retitles or closes one of them.
+
+On the way to 1.0, a factory may hold more open industry milestones than three:
+later ones a person planned, or the fourth Obeya planned with. Each one between
+next and the backlog is left alone: nothing closes, retitles or empties it, it
+becomes next in turn, and `industry doctor` names it. Drop an empty one in the
+Milestones view, or close it on GitHub once its tickets are elsewhere.
 
 The factory works toward the releases in order (spec
 `docs/specs/2026-11-12-release-target.md`): after the Priority pins, the queue
-takes the work in the earliest open milestone first, then each later one, then
-the work in none. Within a milestone the queue's own order holds. Other work fills
-any lane release work leaves free. Only the workshop's own milestone titles count,
-so a project's own milestones change nothing.
+takes the work in the earliest open milestone first, then each one after it in
+order, then the work in none. Within a milestone the queue's own order holds.
+Other work fills any lane release work leaves free. Only the milestones that count
+for the factory's mode count, so a project's own milestones beside industry's
+change nothing.
 
 With a sign-in, the factory's dashboard gets a "Releases" menu item through
 the host bridge. It opens `<url>/factory/<name>/releases` in the dashboard's
@@ -1471,6 +1497,27 @@ Each file must have exactly one line that is the pattern with a version in
 place of `{version}`, or the press is refused and nothing is opened. The industry's
 app needs the write permissions in its table on the repository: the bump's branch
 is made as the person, through the app, and the tag as the app.
+
+### "Blocked by" links
+
+On a managed factory the workshop writes a "blocked by" link, as the app, for
+each open issue a ticket's blocked marker names (spec
+`docs/specs/2026-11-05-ticket-state.md`, "Relationships"). An epic's order
+is no link: its parts run side by side unless their paths overlap, and a part
+that needs an earlier part's code carries a marker naming it.
+
+A link the app wrote that no marker names any more is retracted. A person's
+link, and one whose author the workshop cannot see, is never touched. A link
+that would close a cycle is not written; the workshop log names the cycle
+once, and a person cuts one of its links.
+
+To hold the retraction off for one factory, such as until a person has
+looked at its links, set in its `factory.toml`:
+
+```toml
+[workshop]
+retract_links = false
+```
 
 ### Local work through the gateway
 
