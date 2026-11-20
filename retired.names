@@ -162,3 +162,17 @@ foreman create is workshop create's old name	#1442
 host_label = "	#1401
 host_label = \"	#1401
 host_label is needed	#1401
+
+# The per-role apps' names, read and ignored with a warning before 1.0 and
+# refused from it (plan 2026-11-19-v1.0.0.md, "Old names still read").
+# The names themselves stay in the code that refuses them.
+settings::app_key_file	#1442
+config::app_key_file	#1442
+\bstanding_in_line\b	#1442
+\bobsolete_secret_line\b	#1442
+\bstands_in_for\b	#1442
+\bOBSOLETE_SECRETS\b	#1442
+\bWORKSHOP_APP_KEY\b	#1442
+\bWORKSHOP_CLIENT_ID\b	#1442
+\bWORKSHOP_CLIENT_SECRET\b	#1442
+\bCONCIERGE_APP_KEY\b	#1442

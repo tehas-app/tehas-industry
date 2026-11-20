@@ -806,16 +806,8 @@ fn take<R: Runner, P: Prompt>(
     let mut pairs: Vec<(&str, String)> =
         vec![(APP_ID, id.to_string()), (settings::GITHUB_APP_KEY, b64)];
     if s.workshop.is_some() {
-        for (name, old) in [
-            (settings::GITHUB_CLIENT_ID, settings::WORKSHOP_CLIENT_ID),
-            (
-                settings::GITHUB_CLIENT_SECRET,
-                settings::WORKSHOP_CLIENT_SECRET,
-            ),
-        ] {
-            if envfile::value_of(secrets, name).is_some()
-                || envfile::value_of(secrets, old).is_some()
-            {
+        for name in [settings::GITHUB_CLIENT_ID, settings::GITHUB_CLIENT_SECRET] {
+            if envfile::value_of(secrets, name).is_some() {
                 continue;
             }
             match p.hidden(&format!("{name}, from the app's settings page")) {

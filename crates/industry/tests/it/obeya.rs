@@ -32,7 +32,6 @@ const TAG: &str = "v0.1.0";
 const PROGRAM: &str = "the program";
 
 const WORKSHOP: &str = "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
-    app_id = 123456\ninstallation = 7890123\nlogin = \"acme-millwright[bot]\"\n\
     model = \"qwen3.8-flash-next\"\npool = \"main\"\nurl = \"http://industry.tehas\"\n\
     obeya = true\n";
 const OBEYA: &str = "\n[obeya]\nlisten = \"0.0.0.0:8493\"\nurl = \"http://obeya.tehas\"\n\
@@ -281,10 +280,7 @@ fn world() -> World {
     )
     .unwrap();
     let web = repo.join("factories/acme-web");
-    append(
-        &web.join("instance.env"),
-        "TEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\n",
-    );
+    append(&web.join("instance.env"), "");
     std::fs::write(
         web.join("millwright.env"),
         "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n",

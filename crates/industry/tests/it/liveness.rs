@@ -311,17 +311,12 @@ fn settings(d: &TestDir, workshop: bool, millwright_env: &str) -> settings::Sett
         );
         text.push_str(
             "\n[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
-             app_id = 1\ninstallation = 2\nlogin = \"acme-chat[bot]\"\n\
              model = \"qwen3.8-flash-next\"\npool = \"main\"\n\
              url = \"http://industry.tehas\"\n",
         );
         std::fs::write(&toml, text).unwrap();
         let factory = repo.join("factories/acme-web");
         std::fs::write(factory.join("millwright.env"), millwright_env).unwrap();
-        let env = factory.join("instance.env");
-        let mut text = std::fs::read_to_string(&env).unwrap();
-        text.push_str("TEHAS_MILLWRIGHT_LOGIN=acme-chat[bot]\n");
-        std::fs::write(&env, text).unwrap();
     }
     settings::load(&repo).unwrap()
 }

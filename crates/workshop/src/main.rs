@@ -45,9 +45,8 @@ const USAGE: &str =
           --repo     the settings repository
           --state    where the workshop keeps the chat's lines, transcripts and gh's token
           --secrets  the secrets as files of mode 600, each named by its
-                     variable: INDUSTRY_GITHUB_APP_KEY (the app's key; the
-                     old name INDUSTRY_WORKSHOP_APP_KEY is read if it is
-                     absent), INDUSTRY_GITHUB_APP_ID while industry.toml has
+                     variable: INDUSTRY_GITHUB_APP_KEY (the app's key),
+                     INDUSTRY_GITHUB_APP_ID while industry.toml has
                      no [github], each factory's MCP
                      key, INDUSTRY_WORKSHOP_GATE_KEY, and the App's
                      INDUSTRY_GITHUB_CLIENT_ID and INDUSTRY_GITHUB_CLIENT_SECRET
@@ -427,24 +426,6 @@ fn settings_repo(repo: &Path) -> Result<String, String> {
         .ok_or_else(|| format!("{}: origin is not a GitHub repository", repo.display()))
 }
 
-/// Whether the secret `name` is in `dir`.
-fn exists(dir: &Path, name: &str) -> bool {
-    std::fs::symlink_metadata(dir.join(name)).is_ok()
-}
-
-/// The file the GitHub sign-in's `new` secret is in: its own name, else the
-/// workshop's old one, which is said to be no longer used.
-fn client_name<'a>(dir: &Path, new: &'a str, old: &'a str) -> &'a str {
-    if !exists(dir, new) && exists(dir, old) {
-        eprintln!(
-            "industry-workshop: {}",
-            settings::standing_in_line(old, new)
-        );
-        return old;
-    }
-    new
-}
-
 fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     let settings = settings::load(&s.repo).map_err(|p| p.0)?;
     for note in &settings.notes {
@@ -476,26 +457,11 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         }
         value
     };
-    let key_file = config::app_key_file(&s.secrets, |w| eprintln!("industry-workshop: {w}"));
-    let pem = secret(key_file, &mut problems);
+    let pem = secret(settings::GITHUB_APP_KEY, &mut problems);
     // Nothing is served without a sign-in (spec 2026-11-05-ticket-state.md),
     // so the workshop does not start without one.
-    let client_id = secret(
-        client_name(
-            &s.secrets,
-            settings::GITHUB_CLIENT_ID,
-            settings::WORKSHOP_CLIENT_ID,
-        ),
-        &mut problems,
-    );
-    let client_secret = secret(
-        client_name(
-            &s.secrets,
-            settings::GITHUB_CLIENT_SECRET,
-            settings::WORKSHOP_CLIENT_SECRET,
-        ),
-        &mut problems,
-    );
+    let client_id = secret(settings::GITHUB_CLIENT_ID, &mut problems);
+    let client_secret = secret(settings::GITHUB_CLIENT_SECRET, &mut problems);
     if workshop.url.is_none() {
         problems.push(
             "industry.toml: [workshop] url is needed: GitHub sends people back to <url>/auth/callback"
@@ -505,7 +471,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     if let Some(pem) = &pem
         && let Err(e) = github_app::jwt(app_id, pem, u64::try_from(web_kit::now()).unwrap_or(0))
     {
-        problems.push(format!("{key_file}: {e}"));
+        problems.push(format!("{}: {e}", settings::GITHUB_APP_KEY));
     }
     // Under the workshop's user pi could read it. Only the relay holds this key.
     let gateway_key = settings::gateway_key_env(settings::MILLWRIGHT);

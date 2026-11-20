@@ -145,25 +145,6 @@ fn the_app_id_is_githubs_else_the_old_secret_beside_the_key() {
         workshop::config::app_id(&without, &d).unwrap_err(),
         settings::NO_GITHUB
     );
-    // The key: the new name, else the old one with a warning, else the new
-    // name is what is missing.
-    let mut warned = Vec::new();
-    assert_eq!(
-        workshop::config::app_key_file(&d, |w| warned.push(w.to_owned())),
-        "INDUSTRY_GITHUB_APP_KEY"
-    );
-    std::fs::write(d.join("INDUSTRY_WORKSHOP_APP_KEY"), "k").unwrap();
-    assert_eq!(
-        workshop::config::app_key_file(&d, |w| warned.push(w.to_owned())),
-        "INDUSTRY_WORKSHOP_APP_KEY"
-    );
-    std::fs::write(d.join("INDUSTRY_GITHUB_APP_KEY"), "k").unwrap();
-    assert_eq!(
-        workshop::config::app_key_file(&d, |w| warned.push(w.to_owned())),
-        "INDUSTRY_GITHUB_APP_KEY"
-    );
-    assert_eq!(warned.len(), 1, "{warned:?}");
-    assert!(warned[0].starts_with("INDUSTRY_WORKSHOP_APP_KEY is no longer used"));
 }
 
 #[test]

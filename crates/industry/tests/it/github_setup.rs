@@ -968,7 +968,7 @@ fn init_with_github_asks_only_the_app_key() {
 }
 
 #[test]
-fn init_says_obsolete_names_once_and_refuses_user_tokens() {
+fn init_refuses_an_old_apps_secret_and_user_tokens() {
     let (_root, l) = host();
     let h = init_host();
     h.answer(
@@ -979,14 +979,17 @@ fn init_says_obsolete_names_once_and_refuses_user_tokens() {
             b64(KEY)
         ),
     );
-    let mut said = Vec::new();
-    industry::host::settings_phase::run(&h, &l, &answers(), &facts(), &mut Never, &mut |m| {
-        said.push(m.to_owned())
-    })
-    .unwrap();
-    let line = "INDUSTRY_GITHUB_APP_INSTALLATION is no longer used: industry acts as the app in \
-                [github]; remove it with industry secrets unset INDUSTRY_GITHUB_APP_INSTALLATION";
-    assert_eq!(said.iter().filter(|m| *m == line).count(), 1, "{said:?}");
+    let e =
+        industry::host::settings_phase::run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {})
+            .unwrap_err();
+    assert!(
+        e.contains(
+            "INDUSTRY_GITHUB_APP_INSTALLATION is no longer read: industry acts as the app in \
+             [github]; sudo industry secrets unset INDUSTRY_GITHUB_APP_INSTALLATION"
+        ),
+        "{e}"
+    );
+    assert!(!h.ran("systemd-creds encrypt"), "nothing is written");
 
     let h = init_host();
     h.answer(

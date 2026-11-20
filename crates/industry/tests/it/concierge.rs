@@ -1008,7 +1008,6 @@ fn the_service_reads_what_config_json_writes() {
 fn config_json_links_the_wizard_of_each_factory_it_is_on_for() {
     let section = format!(
         "{CONCIERGE}\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
-         app_id = 123456\ninstallation = 7890123\nlogin = \"acme-millwright[bot]\"\n\
          model = \"qwen3.8-flash-next\"\npool = \"main\"\nurl = \"http://industry.tehas\"\n\
          wizard = true\n\n[wizard]\nlisten = \"0.0.0.0:8492\"\nurl = \"http://wizard.tehas\"\n\
          model = \"qwen3.8-flash-next\"\npool = \"main\"\n"
@@ -1016,11 +1015,7 @@ fn config_json_links_the_wizard_of_each_factory_it_is_on_for() {
     let w = world(&section, &borrowed(&all_secrets()));
     let web = w.repo.join("factories/acme-web");
     let env = std::fs::read_to_string(web.join("instance.env")).unwrap();
-    std::fs::write(
-        web.join("instance.env"),
-        format!("{env}TEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\n"),
-    )
-    .unwrap();
+    std::fs::write(web.join("instance.env"), env).unwrap();
     std::fs::write(
         web.join("millwright.env"),
         // Its TEHAS_DOMAIN is a public name, so the workshop reads it at its

@@ -1079,7 +1079,6 @@ impl Dirs {
             millwright: None,
             workshop: None,
             notes: Vec::new(),
-            obsolete: Vec::new(),
             github: Some(settings::Github { app_id: 1 }),
             concierge: None,
             wizard: None,

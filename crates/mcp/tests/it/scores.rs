@@ -35,14 +35,10 @@ url = "http://192.0.2.1:8480"
 listen = "0.0.0.0:8490"
 factories = ["acme-api"]
 pass_minutes = 10
-app_id = 123456
-installation = 7890123
-login = "acme-millwright[bot]"
 model = "small-model"
 pool = "main"
 
 [millwright]
-login = "acme-millwright"
 model = "small-model"
 pool = "main"
 tickets = "TICKETS"

@@ -27,11 +27,12 @@ pub mod web;
 pub mod workshop;
 
 /// The variables that hold the wizard's secrets, which no child process it
-/// runs (git, vipune) is given.
+/// runs (git, vipune) is given: the app's key under the workshop's old name
+/// too, which a wizard started by an older `workshop create` may still have.
 pub const SECRET_ENV: [&str; 3] = [
     settings::WIZARD_KEY,
     settings::GITHUB_APP_KEY,
-    settings::WORKSHOP_APP_KEY,
+    "INDUSTRY_WORKSHOP_APP_KEY",
 ];
 
 /// `cmd` without the wizard's secrets in its environment.
