@@ -27,10 +27,14 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
        industry factory archive <project> --repo DIR [--secrets DIR]
        industry factory add <project> --repo DIR --instance DIR --tag vX.Y.Z
                 --pool NAME --size NAME [--priority high|normal|low]
+                [--tokens-per-day N | --tokens-per-month N | --no-budget]
+                [--app-id N --app-slug SLUG | --no-app]
        industry factory set <project> --repo DIR [--tag vX.Y.Z] [--pool NAME]
                 [--size NAME] [--priority high|normal|low]
+                [--tokens-per-day N | --tokens-per-month N | --no-budget]
                 [--app-id N --app-slug SLUG | --no-app]
        industry pool set <name> --repo DIR [--ceiling N] [--max-wait SECONDS]
+                [--tokens-per-day N | --tokens-per-month N | --no-budget]
        industry millwright --repo DIR --state DIR --secrets DIR
        industry millwright-gate --repo DIR [--state DIR]
        industry disk guard --once --repo DIR --state DIR
@@ -142,8 +146,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   [warehouse], INDUSTRY_WAREHOUSE_ARCHIVE_KEY in the secrets'
                   industry.env is needed, or it exits 78
   factory add     make factories/<project>/ from a tehas instance directory
-  factory set     change a factory's factory.toml. --app-id N --app-slug S
-                  gives it a GitHub App of its own ([github]; its key is
+  factory set     change a factory's factory.toml. --app-id N --app-slug S,
+                  with add or set, gives it a GitHub App of its own ([github]; its key is
                   INDUSTRY_FACTORY_APP_KEY in its own secrets layer);
                   --no-app takes it out
   millwright        one run of millwright: bring its tickets index up to date,
@@ -155,11 +159,14 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   skipped
   millwright-gate the forced command of workshop's SSH key: runs
                   SSH_ORIGINAL_COMMAND when it is exactly status --json,
-                  usage --json <project>, or factory drain, undrain, hold, api,
-                  disk [--full], clean [--dry-run] or history <project> for a factory of
-                  [workshop], with
-                  --state for status, and for usage unless [gateway] records
-                  is set: the gateway's state directory is beside it.
+                  live --json, usage --json <project>, or factory drain,
+                  undrain, hold, api, status, disk [--full], clean
+                  [--dry-run], history, history --issue <n>, order, order
+                  clear or order --issues <list> --only, each of a
+                  <project> that is a factory of [workshop], with
+                  --state for status --json, and for usage and live unless
+                  [gateway] records is set: the gateway's state directory is
+                  beside it.
                   A drain through the gate keeps a hold note by the chat, and
                   an undrain clears it. factory hold prints held and the
                   note, or not held; a note that does not read exits 1.
@@ -313,7 +320,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   comments. A change that leaves the settings malformed is
                   put back. Review it and open a pull request
   --tokens-per-day N / --tokens-per-month N
-                  the token budget of a factory (factory set) or a pool
+                  the token budget of a factory (factory add or set) or a pool
                   (pool set): what it may spend of industry's models in a
                   UTC day or in a calendar month, one of the two. At it the
                   loop starts no new cycle; what runs keeps running
