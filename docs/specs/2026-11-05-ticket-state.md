@@ -494,10 +494,13 @@ Who wrote a link decides what industry may do with it (amended 2026-11-19,
   is retracted on the next fields pass: the marker was its only reason. A
   marker in any comment, by any account, or in the body keeps it, and so
   does a marker that does not read, since nobody can tell what it names.
+  An issue with more comments than the read sees keeps all its links: an
+  older comment may name the blocker.
 - A person's link stands. So does a link whose author the read cannot see
   (the newest event that added it is past the events read), since it may be
-  a person's (AGENTS.md rule 2). Industry never removes a link it did not
-  write.
+  a person's (AGENTS.md rule 2). The App is a bot with the App's login: a
+  person whose login is the App's name is still a person. Industry never
+  removes a link it did not write.
 - Industry writes no link that would close a cycle of links. It says the
   cycle once, naming each issue on it, and a person cuts one of its links.
 - A factory's `factory.toml` can hold the retraction off with `[workshop]

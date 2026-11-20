@@ -160,6 +160,9 @@ const ISSUES_PAGES_MAX: usize = 40;
 const EPICS_REUSE: std::time::Duration = std::time::Duration::from_secs(180);
 /// The name the queue's read of the open issues is kept and counted under.
 pub const ISSUES_NAME: &str = "issues query";
+/// How many of an issue's newest comments [`ISSUES_QUERY`] reads. An issue
+/// with this many may have older ones the read did not see.
+pub const COMMENTS_READ: usize = 100;
 
 /// One page of a connection, as the answer gave it: its nodes, whether it
 /// says there is another, and the cursor of that page.
@@ -2335,6 +2338,14 @@ pub fn write_gh_config(dir: &Path, token: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the fields pass takes as a full window of comments is what the
+    /// queue's read asks for.
+    #[test]
+    fn the_comment_window_is_the_one_the_read_asks_for() {
+        let asked = format!("comments(last: {COMMENTS_READ})");
+        assert!(ISSUES_QUERY.contains(&asked), "{asked}");
+    }
 
     /// The window's start as `since` takes it, and the reading back of
     /// GitHub's own times: the two must be the same shape, and each is the

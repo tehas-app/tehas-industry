@@ -844,3 +844,19 @@ fn what_the_markers_name_is_kept_by_number() {
     assert_eq!(fields::named_of(&named, 4), None);
     assert_eq!(fields::named_of(&named, 6), None);
 }
+
+#[test]
+fn an_issue_whose_comments_the_read_did_not_all_see_names_nothing_known() {
+    let comments: Vec<Value> = (0..workshop::github::COMMENTS_READ)
+        .map(|_| json!({"body": "A run."}))
+        .collect();
+    let named = fields::named(&[json!({"number": 3, "body": "", "comments": {"nodes": comments}})]);
+    assert_eq!(named, json!({"3": null}));
+}
+
+#[test]
+fn a_person_whose_login_is_the_app_s_slug_keeps_their_link() {
+    let named = json!({"3": []});
+    let namesake = json!({"__typename": "User", "login": "acme-app"});
+    assert!(retracted(linked_by(Some(namesake)), RULES, &named).is_empty());
+}

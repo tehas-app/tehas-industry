@@ -138,8 +138,13 @@ fn added_by_app(issue: &Value, repo: &str, blocker: u64, login: &str) -> bool {
                     .is_some_and(|r| r.eq_ignore_ascii_case(repo))
         })
         .last()
-        .and_then(|e| e["actor"]["login"].as_str())
-        .is_some_and(|by| !login.is_empty() && settings::same_login(by, login))
+        .is_some_and(|e| {
+            // A person's login can be the App's slug: only a bot is the App.
+            e["actor"]["__typename"].as_str() == Some("Bot")
+                && e["actor"]["login"]
+                    .as_str()
+                    .is_some_and(|by| !login.is_empty() && settings::same_login(by, login))
+        })
 }
 
 /// An issue's fields as GitHub has them, from a node of the fields query of
@@ -180,14 +185,17 @@ fn links(issue: &Value, repo: &str, login: &str) -> Vec<fields::Link> {
 
 /// What the blocked markers of each of `issues` (nodes of the queue's read,
 /// with their comments and body) name, by number: a list, or null when one
-/// of its markers does not read (`queue::blocked::named`). The sync keeps
-/// it beside its read for the fields pass.
+/// of its markers does not read (`queue::blocked::named`), or when the read
+/// gave a full window of its comments, since an older one it did not see may
+/// name a blocker. The sync keeps it beside its read for the fields pass.
 pub fn named(issues: &[Value]) -> Value {
     let by: serde_json::Map<String, Value> = issues
         .iter()
         .filter_map(|i| {
             let n = i["number"].as_u64()?;
-            Some((n.to_string(), json!(queue::blocked::named(i))))
+            let partial = nodes(&i["comments"]).count() >= github::COMMENTS_READ;
+            let named = (!partial).then(|| queue::blocked::named(i)).flatten();
+            Some((n.to_string(), json!(named)))
         })
         .collect();
     Value::Object(by)
