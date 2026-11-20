@@ -82,12 +82,21 @@ pub const BUSINESS: Source = Source {
 };
 
 /// tehas's front-end kit as the vendored folder holds it: the island base,
-/// the feeds, the page stores, the shared parts and its stylesheet, and
+/// the feeds, the presses and the request helpers they share, the page
+/// stores, the shared parts and its stylesheet, and
 /// beside them Solid as one module. A page that loads no island loads none
 /// of it.
 pub const KIT: Source = Source {
     dir: "vendor/tehas/host/fun/kit",
-    only: &["island.js", "feed.js", "state.js", "parts.js", "kit.css"],
+    only: &[
+        "island.js",
+        "feed.js",
+        "request.js",
+        "press.js",
+        "state.js",
+        "parts.js",
+        "kit.css",
+    ],
     pick: &[],
     keep_path: true,
 };

@@ -20,7 +20,7 @@ pub const CHAT_CSS: &str = "/chat.4bdb0987.css";
 /// `chat.js` as the pages name it.
 pub const CHAT_JS: &str = "/chat.f08570ae.js";
 /// `feed.js` as the pages name it.
-pub const FEED_JS: &str = "/feed.a0bb1c72.js";
+pub const FEED_JS: &str = "/feed.75dd7bd6.js";
 /// `industry-chat-bar.js` as the pages name it.
 pub const INDUSTRY_CHAT_BAR_JS: &str = "/industry-chat-bar.d1f02bff.js";
 /// `industry-chat-bar.model.js` as the pages name it.
@@ -61,6 +61,10 @@ pub const LANDING_JS: &str = "/landing.b9ac809d.js";
 pub const MILESTONES_JS: &str = "/milestones.ddf0ff2b.js";
 /// `parts.js` as the pages name it.
 pub const PARTS_JS: &str = "/parts.d57f4b36.js";
+/// `press.js` as the pages name it.
+pub const PRESS_JS: &str = "/press.783b4c91.js";
+/// `request.js` as the pages name it.
+pub const REQUEST_JS: &str = "/request.b2368766.js";
 /// `solid.js` as the pages name it.
 pub const SOLID_JS: &str = "/solid.445e62f1.js";
 /// `state.js` as the pages name it.
@@ -79,7 +83,7 @@ pub const TICKET_CSS: &str = "/ticket.75050590.css";
 pub const TICKET_JS: &str = "/ticket.9ec5337a.js";
 
 /// Every file above, for the server.
-pub const FILES: [Asset; 32] = [
+pub const FILES: [Asset; 34] = [
     Asset {
         path: BUSINESS_CSS,
         kind: CSS,
@@ -201,6 +205,16 @@ pub const FILES: [Asset; 32] = [
         bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/parts.js"),
     },
     Asset {
+        path: PRESS_JS,
+        kind: JS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/press.js"),
+    },
+    Asset {
+        path: REQUEST_JS,
+        kind: JS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/request.js"),
+    },
+    Asset {
         path: SOLID_JS,
         kind: JS,
         bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/vendor/solid.js"),
@@ -245,7 +259,7 @@ pub const FILES: [Asset; 32] = [
 /// Each path a script imports another by, as a browser asks for it with
 /// no import map, and the file the server answers it with, under that
 /// plain name.
-pub const PLAIN: [(&str, &str); 21] = [
+pub const PLAIN: [(&str, &str); 22] = [
     ("/industry-chat-bar.js", INDUSTRY_CHAT_BAR_JS),
     ("/industry-chat-bar.model.js", INDUSTRY_CHAT_BAR_MODEL_JS),
     ("/industry-chat-bar.render.js", INDUSTRY_CHAT_BAR_RENDER_JS),
@@ -274,6 +288,7 @@ pub const PLAIN: [(&str, &str); 21] = [
     ("/swap.js", SWAP_JS),
     ("/vendor/tehas/host/fun/kit/island.js", ISLAND_JS),
     ("/vendor/tehas/host/fun/kit/parts.js", PARTS_JS),
+    ("/vendor/tehas/host/fun/kit/request.js", REQUEST_JS),
     ("/vendor/tehas/host/fun/kit/state.js", STATE_JS),
     ("/vendor/tehas/host/fun/kit/vendor/solid.js", SOLID_JS),
 ];
@@ -302,7 +317,8 @@ pub const CHAT_JS_IMPORTS: [&str; 17] = [
 
 /// What `feed.js` imports, by itself or through another script: its
 /// page preloads them.
-pub const FEED_JS_IMPORTS: [&str; 2] = [
+pub const FEED_JS_IMPORTS: [&str; 3] = [
+    "/vendor/tehas/host/fun/kit/request.js",
     "/vendor/tehas/host/fun/kit/state.js",
     "/vendor/tehas/host/fun/kit/vendor/solid.js",
 ];
@@ -414,6 +430,10 @@ pub const PARTS_JS_IMPORTS: [&str; 2] = [
     "/vendor/tehas/host/fun/kit/state.js",
     "/vendor/tehas/host/fun/kit/vendor/solid.js",
 ];
+
+/// What `press.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const PRESS_JS_IMPORTS: [&str; 1] = ["/vendor/tehas/host/fun/kit/request.js"];
 
 /// What `state.js` imports, by itself or through another script: its
 /// page preloads them.
