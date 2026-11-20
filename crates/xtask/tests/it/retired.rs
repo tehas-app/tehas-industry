@@ -12,19 +12,19 @@ use xtask::root;
 
 /// One line of `retired.names`: what to refuse, and the issue that retired it.
 #[derive(Debug, PartialEq)]
-struct Retired {
-    pattern: Pattern,
-    by: String,
+pub(crate) struct Retired {
+    pub(crate) pattern: Pattern,
+    pub(crate) by: String,
 }
 
 #[derive(Debug, PartialEq)]
-enum Pattern {
+pub(crate) enum Pattern {
     Fixed(String),
     /// Written `\bname\b`: matches only where no word character touches it.
     Word(String),
 }
 
-fn parse(text: &str) -> Result<Vec<Retired>, String> {
+pub(crate) fn parse(text: &str) -> Result<Vec<Retired>, String> {
     let mut out = Vec::new();
     for (i, line) in text.lines().enumerate() {
         if line.trim().is_empty() || line.starts_with('#') {
@@ -56,13 +56,13 @@ fn word_char(c: Option<char>) -> bool {
 }
 
 impl Pattern {
-    fn text(&self) -> &str {
+    pub(crate) fn text(&self) -> &str {
         match self {
             Pattern::Fixed(s) | Pattern::Word(s) => s,
         }
     }
 
-    fn matches(&self, line: &str) -> bool {
+    pub(crate) fn matches(&self, line: &str) -> bool {
         match self {
             Pattern::Fixed(s) => line.contains(s.as_str()),
             Pattern::Word(w) => line.match_indices(w.as_str()).any(|(at, _)| {
