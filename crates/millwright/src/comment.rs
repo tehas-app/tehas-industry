@@ -117,7 +117,7 @@ pub fn render_by(d: &Decision, repo: &str, model: &str, by: StartBy) -> String {
             "To hand it back to millwright, take `{ESCALATED}` off. To start a cycle, apply `{READY}`."
         ),
         Action::Ask => format!(
-            "Reply in a comment: an answer from an account with write access to this repository, other than the factory's bot, counts, and millwright carries it into the next cycle. Or edit the body and apply `{READY}` yourself."
+            "Reply in a comment: an answer from an account in the factory's allowed labellers with write access to this repository, other than the factory's bot, hands it back. Millwright carries the answer into its next decision, and takes `{ESCALATED}` off when it starts the issue again. Or edit the body and apply `{READY}` yourself."
         ),
     });
     out.join("\n")

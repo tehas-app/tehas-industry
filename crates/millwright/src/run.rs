@@ -70,11 +70,20 @@ fn cut(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 
-fn writers(gh: &impl GitHub, f: &Factory, issue: &Issue) -> BTreeSet<String> {
-    facts::answer_candidates(issue, f)
-        .into_iter()
-        .filter(|l| gh.can_write(&f.repo, l))
-        .collect()
+/// The candidates GitHub says may write. A permission read that fails fails
+/// the run: read as a no, it would turn a person's answer into no answer, and
+/// millwright would post and label on that (tehas-industry#1219).
+fn writers(gh: &impl GitHub, f: &Factory, issue: &Issue) -> Result<BTreeSet<String>, String> {
+    let mut out = BTreeSet::new();
+    for l in facts::answer_candidates(issue, f) {
+        if gh
+            .can_write(&f.repo, &l)
+            .map_err(|e| format!("{}#{}: {e}", f.repo, issue.number))?
+        {
+            out.insert(l);
+        }
+    }
+    Ok(out)
 }
 
 /// What one issue gives the model.
@@ -184,7 +193,7 @@ pub async fn run(
     let mut read: Vec<(Issue, Facts)> = Vec::new();
     for n in gh.parked(&f.repo)? {
         let issue = gh.issue(&f.repo, n)?;
-        let w = writers(gh, f, &issue);
+        let w = writers(gh, f, &issue)?;
         match facts::read(&issue, f, &w) {
             Read::Skip(s) => *report.skipped.entry(s.word()).or_default() += 1,
             Read::Decide(x) => read.push((issue, *x)),
@@ -234,12 +243,14 @@ pub async fn run(
         .iter()
         .any(|d| matches!(d.action, Action::Person | Action::Ask))
     {
+        // Before any comment: a comment without its label reads as not
+        // waiting, and the next run would ask again (tehas-industry#1129).
         gh.make_label(
             &f.repo,
             ESCALATED,
             "c5def5",
             "Millwright left this issue to a person",
-        );
+        )?;
     }
     for d in decided {
         let Some((_, before)) = read.iter().find(|(i, _)| i.number == d.issue) else {
@@ -247,7 +258,7 @@ pub async fn run(
         };
         // The model may have taken half an hour, and a person may have acted since.
         let now = gh.issue(&f.repo, d.issue)?;
-        let w = writers(gh, f, &now);
+        let w = writers(gh, f, &now)?;
         let same = match facts::read(&now, f, &w) {
             Read::Decide(x) => {
                 x.since == before.since && x.starts == before.starts && x.answer == before.answer
@@ -271,6 +282,19 @@ pub async fn run(
                 gh.add_label(&f.repo, d.issue, READY)?
             }
             (Action::Person | Action::Ask, _) => gh.add_label(&f.repo, d.issue, ESCALATED)?,
+        }
+        // A person's answer ends the hold the question put on, as the
+        // question's comment says (tehas-industry#1267). A decision that
+        // leaves the issue to a person keeps the label it just applied.
+        let answered =
+            before.answer.is_some() && matches!(d.action, Action::Retry | Action::Change);
+        if answered && now.labels.iter().any(|l| l == ESCALATED) {
+            gh.remove_label(&f.repo, d.issue, ESCALATED).map_err(|e| {
+                format!(
+                    "{}#{}: the decision is posted, but {ESCALATED} could not be taken off, so the issue reads as waiting for a person until it is: {e}",
+                    f.repo, d.issue
+                )
+            })?;
         }
         report.done.push((d.issue, d.action));
     }

@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 
 use serde::Serialize;
+use settings::same_login;
 
 use crate::comment;
 use crate::hold;
@@ -208,15 +209,32 @@ struct Mine {
     body: String,
 }
 
-/// The comment authors whose answer may count: not the bot, not millwright,
-/// after millwright's last question on the issue. The caller asks GitHub which
-/// of them can write to the repository.
+impl Factory {
+    /// `login` is an allowed labeller (`TEHAS_ALLOWED_LABELERS`).
+    pub fn allows(&self, login: &str) -> bool {
+        self.allowed.iter().any(|a| same_login(a, login))
+    }
+
+    /// `login` is the factory's bot or millwright, by the one rule for
+    /// logins: an App is `<slug>[bot]` in REST and `<slug>` in GraphQL, and
+    /// case does not count (tehas-industry#1298).
+    pub fn is_own(&self, login: &str) -> bool {
+        same_login(login, &self.bot) || same_login(login, &self.me)
+    }
+}
+
+/// The comment authors whose answer may count: allowed labellers, not the
+/// bot, not millwright, after millwright's last question on the issue. The
+/// caller asks GitHub which of them can write to the repository. An answer
+/// steers work as an approval does, so it takes the approval's list: write
+/// access alone does not let an account start or steer work
+/// (tehas-industry#1299).
 pub fn answer_candidates(issue: &Issue, f: &Factory) -> BTreeSet<String> {
     let last_ask = issue
         .comments
         .iter()
         .filter(|c| {
-            c.author == f.me
+            same_login(&c.author, &f.me)
                 && marker::is_millwrights(&c.body)
                 && marker::decision(&c.body, issue.number) == Some(Action::Ask)
         })
@@ -228,13 +246,14 @@ pub fn answer_candidates(issue: &Issue, f: &Factory) -> BTreeSet<String> {
     issue
         .comments
         .iter()
-        .filter(|c| c.at > at && c.author != f.bot && c.author != f.me)
+        .filter(|c| c.at > at && !f.is_own(&c.author) && f.allows(&c.author))
         .map(|c| c.author.clone())
         .collect()
 }
 
 /// The facts of `issue`, or why it is not millwright's now. `writers` are the
-/// accounts with write access among [`answer_candidates`].
+/// accounts with write access among [`answer_candidates`]; an answer counts
+/// only from one that is also an allowed labeller.
 pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
     if issue.number == f.control {
         return Read::Skip(Skip::Control);
@@ -256,7 +275,7 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
     // The person's approval the grant rests on: the newest tehas:ready or
     // tehas:refine from an allowed labeller.
     let approved = issue.events.iter().rev().find_map(|e| match &e.kind {
-        EventKind::Labeled(l) if (l == READY || l == REFINE) && f.allowed.contains(&e.actor) => {
+        EventKind::Labeled(l) if (l == READY || l == REFINE) && f.allows(&e.actor) => {
             Some((e, l.as_str()))
         }
         _ => None,
@@ -268,9 +287,10 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
     // The grant needs the body the person approved: any edit since breaks it.
     // A rename counts only from outside the allowed list, as in tehas.
     let edited = issue.edited_at.as_ref().is_some_and(|t| *t > approved.at);
-    let renamed = issue.events.iter().any(|e| {
-        e.kind == EventKind::Renamed && e.at > approved.at && !f.allowed.contains(&e.actor)
-    });
+    let renamed = issue
+        .events
+        .iter()
+        .any(|e| e.kind == EventKind::Renamed && e.at > approved.at && !f.allows(&e.actor));
     if edited || renamed {
         return Read::Skip(Skip::Changed);
     }
@@ -285,14 +305,16 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
         .events
         .iter()
         .filter(|e| {
-            e.kind == EventKind::Labeled(READY.into()) && e.actor == f.me && e.at > approved.at
+            e.kind == EventKind::Labeled(READY.into())
+                && same_login(&e.actor, &f.me)
+                && e.at > approved.at
         })
         .count();
 
     let parks: Vec<ParkAt> = issue
         .comments
         .iter()
-        .filter(|c| c.author == f.bot && !marker::is_millwrights(&c.body))
+        .filter(|c| same_login(&c.author, &f.bot) && !marker::is_millwrights(&c.body))
         .filter_map(|c| {
             marker::park(&c.body, issue.number).map(|park| ParkAt {
                 at: c.at.clone(),
@@ -308,7 +330,7 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
     let mine: Vec<Mine> = issue
         .comments
         .iter()
-        .filter(|c| c.author == f.me && marker::is_millwrights(&c.body))
+        .filter(|c| same_login(&c.author, &f.me) && marker::is_millwrights(&c.body))
         .filter_map(|c| {
             marker::decision(&c.body, issue.number).map(|action| Mine {
                 at: c.at.clone(),
@@ -341,8 +363,8 @@ pub fn read(issue: &Issue, f: &Factory, writers: &BTreeSet<String>) -> Read {
                     .find(|c| {
                         c.at > m.at
                             && writers.contains(&c.author)
-                            && c.author != f.bot
-                            && c.author != f.me
+                            && f.allows(&c.author)
+                            && !f.is_own(&c.author)
                     })
                     .map(|c| Answer {
                         question: comment::question_of(&m.body).unwrap_or_default(),

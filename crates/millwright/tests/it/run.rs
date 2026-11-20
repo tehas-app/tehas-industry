@@ -4,8 +4,11 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
+use millwright::check::{Decision, Precedent};
+use millwright::comment;
 use millwright::facts::{self, Comment, Event, EventKind, Factory, Issue, StartBy};
 use millwright::github::GitHub;
+use millwright::marker::Action;
 use millwright::run;
 use millwright::tickets::{Index, Ticket, TicketComment};
 use model_client::{Prompt, Reply};
@@ -22,6 +25,14 @@ struct Hub {
     writes: RefCell<Vec<String>>,
     tickets: Vec<Ticket>,
     comments: Vec<TicketComment>,
+    /// The logins whose write access was asked.
+    asked_write: RefCell<Vec<String>>,
+    /// What a permission read answers instead of a yes or no.
+    write_check_fails: Option<String>,
+    /// What making a label answers instead of making it.
+    make_label_fails: Option<String>,
+    /// What taking a label off answers instead of taking it off.
+    remove_label_fails: Option<String>,
 }
 
 impl GitHub for Hub {
@@ -41,8 +52,12 @@ impl GitHub for Hub {
         }
         Ok(i)
     }
-    fn can_write(&self, _repo: &str, login: &str) -> bool {
-        login == "carol"
+    fn can_write(&self, _repo: &str, login: &str) -> Result<bool, String> {
+        self.asked_write.borrow_mut().push(login.to_owned());
+        match &self.write_check_fails {
+            Some(e) => Err(e.clone()),
+            None => Ok(login == "carol" || login == "dave"),
+        }
     }
     fn tickets(&self, _repo: &str, since: Option<&str>) -> Result<Vec<Ticket>, String> {
         Ok(self
@@ -72,10 +87,29 @@ impl GitHub for Hub {
             .push(format!("label {repo}#{number} {label}"));
         Ok(())
     }
-    fn make_label(&self, repo: &str, label: &str, _color: &str, _description: &str) {
+    fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<(), String> {
+        if let Some(e) = &self.remove_label_fails {
+            return Err(e.clone());
+        }
+        self.writes
+            .borrow_mut()
+            .push(format!("remove {repo}#{number} {label}"));
+        Ok(())
+    }
+    fn make_label(
+        &self,
+        repo: &str,
+        label: &str,
+        _color: &str,
+        _description: &str,
+    ) -> Result<(), String> {
+        if let Some(e) = &self.make_label_fails {
+            return Err(e.clone());
+        }
         self.writes
             .borrow_mut()
             .push(format!("make {repo} {label}"));
+        Ok(())
     }
 }
 
@@ -111,7 +145,8 @@ fn factory() -> Factory {
         repo: "acme/web".into(),
         bot: "acme-bot".into(),
         me: "acme-millwright".into(),
-        allowed: vec!["alice".into()],
+        // dave can write to the repository but is not on the list.
+        allowed: vec!["alice".into(), "carol".into()],
         control: 1,
         max_starts: 2,
         gives_files: true,
@@ -376,4 +411,217 @@ async fn a_retry_at_a_factory_without_host_start_asks_no_host() {
         .unwrap();
     assert!(host.asked.borrow().is_empty());
     assert_eq!(h.writes.borrow()[1], "label acme/web#7 tehas:ready");
+}
+
+/// Issue 7, parked at :10, escalated by millwright's question at :12, and
+/// `who` replied at :15.
+fn asked_and_answered(who: &str) -> Issue {
+    let mut i = parked(7, true);
+    i.labels.push(facts::ESCALATED.into());
+    let ask = Decision {
+        issue: 7,
+        action: Action::Ask,
+        why: "Unclear.".into(),
+        change: None,
+        note: None,
+        question: "Should the export include hidden columns?".into(),
+        options: vec!["Yes, all columns.".into(), "No, visible ones only.".into()],
+        precedent: vec![Precedent {
+            issue: 3,
+            comment: None,
+        }],
+        demoted: None,
+    };
+    let said = |id: u64, author: &str, at: &str, body: String| Comment {
+        id,
+        author: author.into(),
+        at: at.into(),
+        edited_at: None,
+        editor: None,
+        body,
+    };
+    i.comments.push(said(
+        71,
+        "acme-millwright",
+        "2026-10-20T10:12:00Z",
+        comment::render(&ask, "acme/web", "m"),
+    ));
+    i.comments.push(said(
+        72,
+        who,
+        "2026-10-20T10:15:00Z",
+        "No, visible ones only.".into(),
+    ));
+    i
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_permission_read_fails_the_run_and_writes_nothing() {
+    let mut h = hub(vec![asked_and_answered("carol"), parked(8, false)]);
+    h.write_check_fails = Some("GitHub answered 403 to GET /x: API rate limit exceeded".into());
+    let index = synced(&h);
+    let model = canned(RETRY);
+    let e = run::run(&h, &model, &index, &factory(), &run::NoHostStart)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e,
+        "acme/web#7: GitHub answered 403 to GET /x: API rate limit exceeded"
+    );
+    assert!(model.asked.borrow().is_empty());
+    assert!(h.writes.borrow().is_empty(), "{:?}", h.writes.borrow());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_writer_check_that_says_no_is_not_an_error() {
+    // alice is on the list, and GitHub says she cannot write.
+    let h = hub(vec![asked_and_answered("alice")]);
+    let index = synced(&h);
+    let model = canned("not called");
+    let report = run::run(&h, &model, &index, &factory(), &run::NoHostStart)
+        .await
+        .unwrap();
+    assert_eq!(*h.asked_write.borrow(), ["alice"]);
+    assert!(model.asked.borrow().is_empty());
+    assert!(h.writes.borrow().is_empty());
+    assert!(
+        report.line("acme-web").ends_with(" waiting=1"),
+        "{}",
+        report.line("acme-web")
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_writer_not_on_the_allowlist_does_not_answer() {
+    let h = hub(vec![asked_and_answered("dave")]);
+    let index = synced(&h);
+    let model = canned("not called");
+    let report = run::run(&h, &model, &index, &factory(), &run::NoHostStart)
+        .await
+        .unwrap();
+    assert!(
+        h.asked_write.borrow().is_empty(),
+        "nobody on the list replied, so nothing is asked of GitHub"
+    );
+    assert!(h.writes.borrow().is_empty());
+    assert!(report.line("acme-web").ends_with(" waiting=1"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_label_that_cannot_be_made_fails_the_run_before_any_comment() {
+    let mut h = hub(vec![parked(8, false)]);
+    h.make_label_fails = Some(
+        "the label tehas:millwright-escalated of acme/web: GitHub answered 403 to POST /repos/acme/web/labels".into(),
+    );
+    let index = synced(&h);
+    let model = canned("not called");
+    let e = run::run(&h, &model, &index, &factory(), &run::NoHostStart)
+        .await
+        .unwrap_err();
+    assert!(e.contains("tehas:millwright-escalated"), "{e}");
+    assert!(h.writes.borrow().is_empty(), "{:?}", h.writes.borrow());
+}
+
+/// The hand-back the question's comment promises: a writer on the list
+/// answers, millwright starts the issue again and takes its label off, with
+/// the label left on the issue until then.
+#[tokio::test(flavor = "current_thread")]
+async fn an_answer_takes_the_escalation_label_off_after_the_start() {
+    let h = hub(vec![asked_and_answered("carol")]);
+    let index = synced(&h);
+    let model = canned(RETRY);
+    let report = run::run(&h, &model, &index, &factory(), &run::NoHostStart)
+        .await
+        .unwrap();
+    assert!(model.asked.borrow()[0].contains("\"by\": \"carol\""));
+    let writes = h.writes.borrow();
+    assert_eq!(writes.len(), 3, "{writes:?}");
+    assert!(
+        writes[0]
+            .starts_with("comment acme/web#7\n<!-- tehas:millwright issue=7 action=retry -->\n")
+    );
+    assert_eq!(writes[1], "label acme/web#7 tehas:ready");
+    assert_eq!(writes[2], "remove acme/web#7 tehas:millwright-escalated");
+    assert_eq!(report.done, [(7, Action::Retry)]);
+}
+
+/// A removal that fails fails the run, and says the decision is posted, so a
+/// person reading the error knows the comment and the start are on the issue.
+#[tokio::test(flavor = "current_thread")]
+async fn a_label_that_cannot_be_taken_off_fails_the_run_after_the_start() {
+    let mut h = hub(vec![asked_and_answered("carol")]);
+    h.remove_label_fails = Some("GitHub answered 403 to DELETE /x: no".into());
+    let index = synced(&h);
+    let model = canned(RETRY);
+    let e = run::run(&h, &model, &index, &factory(), &run::NoHostStart)
+        .await
+        .unwrap_err();
+    assert!(e.starts_with("acme/web#7: the decision is posted, but tehas:millwright-escalated could not be taken off"), "{e}");
+    assert!(e.ends_with("GitHub answered 403 to DELETE /x: no"), "{e}");
+    let writes = h.writes.borrow();
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    assert_eq!(writes[1], "label acme/web#7 tehas:ready");
+}
+
+/// A decision that leaves the issue to a person keeps the label, so the
+/// issue waits: taking it off would read as a hand-back.
+#[tokio::test(flavor = "current_thread")]
+async fn an_answer_that_leaves_it_to_a_person_keeps_the_label() {
+    let h = hub(vec![asked_and_answered("carol")]);
+    let index = synced(&h);
+    let model =
+        canned(r#"{"decisions": [{"issue": 7, "action": "person", "why": "They want to look."}]}"#);
+    run::run(&h, &model, &index, &factory(), &run::NoHostStart)
+        .await
+        .unwrap();
+    let writes = h.writes.borrow();
+    assert!(
+        !writes.iter().any(|w| w.starts_with("remove ")),
+        "{writes:?}"
+    );
+    assert_eq!(
+        writes.last().unwrap(),
+        "label acme/web#7 tehas:millwright-escalated"
+    );
+}
+
+/// The factory's App posts as `<slug>[bot]` in REST and is configured so,
+/// while the issue read gives `<slug>` and GitHub picks the case: its parks
+/// are still its parks, and its comments are no answer.
+#[tokio::test(flavor = "current_thread")]
+async fn the_bot_is_known_by_either_spelling() {
+    let mut i = asked_and_answered("carol");
+    i.comments[0].author = "Acme-Bot".into();
+    i.comments.insert(
+        2,
+        Comment {
+            id: 73,
+            author: "ACME-BOT".into(),
+            at: "2026-10-20T10:14:00Z".into(),
+            edited_at: None,
+            editor: None,
+            body: "No, visible ones only.".into(),
+        },
+    );
+    let h = hub(vec![i]);
+    let index = synced(&h);
+    let model = canned(RETRY);
+    let f = Factory {
+        bot: "acme-bot[bot]".into(),
+        me: "Acme-Millwright".into(),
+        // A bot on the list, as where the bot is a person's own account.
+        allowed: vec!["alice".into(), "carol".into(), "acme-bot".into()],
+        ..factory()
+    };
+    run::run(&h, &model, &index, &f, &run::NoHostStart)
+        .await
+        .unwrap();
+    // Once as the issue is read and once more before the write.
+    assert_eq!(*h.asked_write.borrow(), ["carol", "carol"]);
+    let asked = model.asked.borrow();
+    assert!(
+        asked[0].contains("\"comment\": 72"),
+        "the answer is carol's"
+    );
+    assert!(asked[0].contains(SIG), "the park is the bot's");
 }
