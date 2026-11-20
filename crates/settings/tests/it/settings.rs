@@ -2865,23 +2865,35 @@ fn mcp_key_env_forms_name() {
         settings::mcp_key_env("acme-web"),
         "INDUSTRY_MCP_KEY_ACME_WEB"
     );
-    assert_eq!(settings::WORKSHOP_APP_KEY, "INDUSTRY_WORKSHOP_APP_KEY");
 }
 
 #[test]
 fn a_secret_under_its_foreman_name_is_refused_with_the_new_name() {
-    for (old, new) in [
-        ("INDUSTRY_FOREMAN_APP_KEY", "INDUSTRY_WORKSHOP_APP_KEY"),
-        ("INDUSTRY_FOREMAN_CLIENT_ID", "INDUSTRY_WORKSHOP_CLIENT_ID"),
-        ("INDUSTRY_FOREMAN_GATE_KEY", "INDUSTRY_WORKSHOP_GATE_KEY"),
+    for (old, workshop, new) in [
+        (
+            "INDUSTRY_FOREMAN_APP_KEY",
+            "INDUSTRY_WORKSHOP_APP_KEY",
+            "INDUSTRY_GITHUB_APP_KEY",
+        ),
+        (
+            "INDUSTRY_FOREMAN_CLIENT_ID",
+            "INDUSTRY_WORKSHOP_CLIENT_ID",
+            "INDUSTRY_GITHUB_CLIENT_ID",
+        ),
+        (
+            "INDUSTRY_FOREMAN_GATE_KEY",
+            "INDUSTRY_WORKSHOP_GATE_KEY",
+            "INDUSTRY_WORKSHOP_GATE_KEY",
+        ),
         (
             "INDUSTRY_FOREMAN_SENDER_WORK_SESSION",
+            "INDUSTRY_WORKSHOP_SENDER_WORK_SESSION",
             "INDUSTRY_WORKSHOP_SENDER_WORK_SESSION",
         ),
     ] {
         let e = settings::foreman_secret(old).unwrap();
         assert!(
-            e.contains(&format!("{old} is the workshop's old name for {new}"))
+            e.contains(&format!("{old} is the workshop's old name for {workshop}"))
                 && e.contains(&format!("sudo industry secrets set {new}"))
                 && e.contains(&format!("sudo industry secrets unset {old}")),
             "{e}"
@@ -2909,7 +2921,7 @@ fn a_chat_era_secret_is_refused_with_the_way_on() {
         "{e}"
     );
     assert_eq!(settings::chat_era_secret("INDUSTRY_FOREMAN_APP_KEY"), None);
-    assert_eq!(settings::chat_era_secret(settings::WORKSHOP_APP_KEY), None);
+    assert_eq!(settings::chat_era_secret("INDUSTRY_WORKSHOP_APP_KEY"), None);
 }
 
 #[test]
@@ -3490,20 +3502,6 @@ fn concierge_is_on_another_host_than_each_dashboard() {
 }
 
 #[test]
-fn concierge_outsider_check_gone() {
-    // The concierge acts as the industry's app, so no login of its own is
-    // compared with a factory's accounts.
-    for line in [
-        "TEHAS_BOT_LOGIN=acme-concierge[bot]\n",
-        "TEHAS_MILLWRIGHT_LOGIN=acme-concierge\n",
-    ] {
-        let repo = concierge_repo();
-        concierge_env(&repo, line);
-        repo.load().unwrap();
-    }
-}
-
-#[test]
 fn no_factory_called_concierge() {
     let repo = Repo::new();
     repo.factory("acme-web").factory("concierge");
@@ -3572,7 +3570,6 @@ fn concierge_key_names() {
         settings::concierge_mcp_key_env("acme-web"),
         "INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB"
     );
-    assert_eq!(settings::CONCIERGE_APP_KEY, "INDUSTRY_CONCIERGE_APP_KEY");
     assert!(settings::is_industry_env(&settings::concierge_mcp_key_env(
         "acme-web"
     )));
@@ -6295,7 +6292,7 @@ fn github_section_reads_app_id() {
         settings::GITHUB_CLIENT_SECRET,
         "INDUSTRY_GITHUB_CLIENT_SECRET"
     );
-    assert!(s.obsolete.is_empty() && s.notes.is_empty(), "{:?}", s.notes);
+    assert!(s.notes.is_empty(), "{:?}", s.notes);
 
     rewrite_industry(&repo, "app_id = 1", "app_id = 0");
     refused(&repo, "github app_id 0 is not an ID");
@@ -6350,7 +6347,7 @@ fn settings_without_github_load_with_a_warning_and_the_app_id_is_asked_at_use() 
 /// A deployed industry: the per-role apps' settings from before the one
 /// app, a factory's triple and the front's client id.
 #[test]
-fn old_fields_warn_and_load() {
+fn old_fields_are_refused_each_where_it_is() {
     let repo = workshop_repo();
     rewrite_industry(
         &repo,
@@ -6389,102 +6386,86 @@ fn old_fields_warn_and_load() {
             &format!("{env}{triple}"),
         );
     }
-    // acme-api is millwright's, not the workshop's; the concierge names acme-web.
-    let s = repo.load().unwrap_or_else(|p| panic!("{p:#?}"));
-    assert!(s.workshop.is_some() && s.millwright.is_some() && s.concierge.is_some());
-    assert_eq!(s.github, Some(settings::Github { app_id: 1 }));
-
-    let secrets = "INDUSTRY_GITHUB_APP_ID=1\nINDUSTRY_GITHUB_APP_INSTALLATION=2\n\
-                   INDUSTRY_WORKSHOP_APP_KEY=k\nINDUSTRY_WORKSHOP_CLIENT_ID=i\n\
-                   INDUSTRY_WORKSHOP_CLIENT_SECRET=s\nINDUSTRY_CONCIERGE_APP_KEY=k\n\
-                   INDUSTRY_OAUTH_CLIENT_SECRET=s\nINDUSTRY_GATEWAY_KEY_X=ok\nINDUSTRY_GITHUB_APP_KEY=k\n\
-                   GH_CYCLE_TOKEN=ghp_x\n";
-    let mut lines = settings::obsolete(&s, secrets);
-    // The last line names every secret that can go now, for one call: one
-    // call restarts the readers once.
-    assert_eq!(
-        lines.pop().unwrap(),
-        "remove them in one call with industry secrets unset INDUSTRY_GITHUB_APP_ID \
-         INDUSTRY_GITHUB_APP_INSTALLATION INDUSTRY_WORKSHOP_APP_KEY INDUSTRY_CONCIERGE_APP_KEY \
-         INDUSTRY_OAUTH_CLIENT_SECRET GH_CYCLE_TOKEN"
-    );
-    let names: Vec<&str> = lines
-        .iter()
-        .map(|l| {
-            l.split_once(" is no longer used: industry acts as the app in [github]")
-                .unwrap()
-                .0
-        })
-        .collect();
+    // Each is refused where it is, with what to do; none loads.
+    let problems = repo.load().unwrap_err();
     let mut expected = vec![
-        "[workshop] app_id",
-        "[workshop] installation",
-        "[workshop] login",
-        "[concierge] app_id",
-        "[concierge] installation",
-        "[concierge] login",
-        "[millwright] login",
-        "[front] client_id",
-        "TEHAS_GITHUB_APP_INSTALLATION",
-        "TEHAS_BOT_LOGIN",
-        "TEHAS_MILLWRIGHT_LOGIN",
-        "INDUSTRY_GITHUB_APP_ID",
-        "INDUSTRY_GITHUB_APP_INSTALLATION",
-        "INDUSTRY_WORKSHOP_APP_KEY",
-        "INDUSTRY_WORKSHOP_CLIENT_ID",
-        "INDUSTRY_WORKSHOP_CLIENT_SECRET",
-        "INDUSTRY_CONCIERGE_APP_KEY",
-        "INDUSTRY_OAUTH_CLIENT_SECRET",
-        "GH_CYCLE_TOKEN",
+        "industry.toml: [workshop] app_id".to_owned(),
+        "industry.toml: [workshop] installation".to_owned(),
+        "industry.toml: [workshop] login".to_owned(),
+        "industry.toml: [concierge] app_id".to_owned(),
+        "industry.toml: [concierge] installation".to_owned(),
+        "industry.toml: [concierge] login".to_owned(),
+        "industry.toml: [millwright] login".to_owned(),
+        "industry.toml: [front] client_id".to_owned(),
     ];
-    let mut got = names.clone();
+    for f in ["acme-web", "acme-api"] {
+        for name in [
+            "TEHAS_GITHUB_APP_INSTALLATION",
+            "TEHAS_BOT_LOGIN",
+            "TEHAS_MILLWRIGHT_LOGIN",
+        ] {
+            expected.push(format!("factories/{f}/instance.env: {name}"));
+        }
+    }
+    let tail =
+        " is no longer read: industry acts as the app in [github]; take it out in a pull request";
+    let mut got: Vec<String> = problems
+        .iter()
+        .filter_map(|p| p.strip_suffix(tail).map(str::to_owned))
+        .collect();
     got.sort();
     expected.sort();
-    assert_eq!(got, expected, "each name once: {lines:#?}");
-    // A secret's line says how to take it out; a setting's is a pull request's
-    // to change, so its line names no command.
-    let line = |name: &str| {
-        lines
-            .iter()
-            .find(|l| l.starts_with(&format!("{name} is no longer used")))
-            .unwrap()
-            .as_str()
-    };
-    for name in [
-        "GH_CYCLE_TOKEN",
-        "INDUSTRY_GITHUB_APP_ID",
-        "INDUSTRY_GITHUB_APP_INSTALLATION",
-        "INDUSTRY_WORKSHOP_APP_KEY",
-        "INDUSTRY_CONCIERGE_APP_KEY",
+    assert_eq!(got, expected, "{problems:#?}");
+}
+
+#[test]
+fn the_old_apps_secrets_are_refused_each_with_what_to_do() {
+    let secrets = "INDUSTRY_GITHUB_APP_INSTALLATION=2\nINDUSTRY_WORKSHOP_APP_KEY=k\n\
+                   INDUSTRY_WORKSHOP_CLIENT_ID=i\nINDUSTRY_WORKSHOP_CLIENT_SECRET=s\n\
+                   INDUSTRY_CONCIERGE_APP_KEY=k\nINDUSTRY_OAUTH_CLIENT_SECRET=s\n\
+                   INDUSTRY_GATEWAY_KEY_X=ok\nINDUSTRY_GITHUB_APP_KEY=k\nGH_CYCLE_TOKEN=ghp_x\n";
+    let refused = settings::refused_secrets(secrets);
+    assert_eq!(refused.len(), 6, "{refused:#?}");
+    for (name, new) in [
+        ("INDUSTRY_WORKSHOP_APP_KEY", "INDUSTRY_GITHUB_APP_KEY"),
+        ("INDUSTRY_WORKSHOP_CLIENT_ID", "INDUSTRY_GITHUB_CLIENT_ID"),
+        (
+            "INDUSTRY_WORKSHOP_CLIENT_SECRET",
+            "INDUSTRY_GITHUB_CLIENT_SECRET",
+        ),
     ] {
-        assert_eq!(
-            line(name),
-            format!(
-                "{name} is no longer used: industry acts as the app in [github]; \
-                 remove it with industry secrets unset {name}"
-            )
+        assert!(
+            refused.contains(&format!(
+                "{name} is no longer read: industry acts as the app in [github], whose name for \
+                 it is {new}; sudo industry secrets set {new} with its value if it is not set, \
+                 then sudo industry secrets unset {name}"
+            )),
+            "{refused:#?}"
         );
     }
-    // An old name still read in place of a new one that is not set says to set
-    // the new one first: taking the old one out would leave nothing to read.
+    for name in [
+        "INDUSTRY_GITHUB_APP_INSTALLATION",
+        "INDUSTRY_CONCIERGE_APP_KEY",
+        "INDUSTRY_OAUTH_CLIENT_SECRET",
+    ] {
+        assert!(
+            refused.contains(&format!(
+                "{name} is no longer read: industry acts as the app in [github]; \
+                 sudo industry secrets unset {name}"
+            )),
+            "{refused:#?}"
+        );
+    }
+    assert!(refused.iter().all(|l| !l.contains("=k")), "names only");
+    // The cycle token an older industry wrote in a factory's layer is said,
+    // not refused: factory create leaves it out.
+    let s = Repo::new().load().unwrap();
     assert_eq!(
-        line("INDUSTRY_WORKSHOP_CLIENT_ID"),
-        "INDUSTRY_WORKSHOP_CLIENT_ID is no longer used: industry acts as the app in [github]; \
-         read as INDUSTRY_GITHUB_CLIENT_ID until INDUSTRY_GITHUB_CLIENT_ID is set, then remove \
-         it with industry secrets unset INDUSTRY_WORKSHOP_CLIENT_ID"
-    );
-    assert_eq!(
-        line("[workshop] app_id"),
-        "[workshop] app_id is no longer used: industry acts as the app in [github]"
-    );
-    // The load says the ones of industry.toml and instance.env itself.
-    assert!(
-        s.notes
-            .iter()
-            .any(|n| n
-                == "[workshop] app_id is no longer used: industry acts as the app in [github]"),
-        "{:?}",
-        s.notes
+        settings::obsolete(&s, secrets),
+        [
+            "GH_CYCLE_TOKEN is no longer used: industry acts as the app in [github]; \
+          remove it with industry secrets unset GH_CYCLE_TOKEN"
+        ]
     );
 }
 
@@ -6526,36 +6507,12 @@ fn millwright_token_refused() {
 }
 
 #[test]
-fn app_key_prefers_new_name() {
-    let both = "INDUSTRY_WORKSHOP_APP_KEY=old\nINDUSTRY_GITHUB_APP_KEY=new\n";
-    assert_eq!(settings::app_key(both).unwrap(), "new");
-    let repo = Repo::new();
-    let s = repo.load().unwrap();
-    // The old name is left over: one warning to take it out.
+fn app_key_reads_the_apps_name_alone() {
     assert_eq!(
-        settings::obsolete(&s, both),
-        [
-            "INDUSTRY_WORKSHOP_APP_KEY is no longer used: industry acts as the app in [github]; \
-             remove it with industry secrets unset INDUSTRY_WORKSHOP_APP_KEY"
-        ]
+        settings::app_key("INDUSTRY_GITHUB_APP_KEY=new\n").unwrap(),
+        "new"
     );
-    let only_new = "INDUSTRY_GITHUB_APP_KEY=new\n";
-    assert_eq!(settings::app_key(only_new).unwrap(), "new");
-    assert!(settings::obsolete(&s, only_new).is_empty());
-
-    let old = "INDUSTRY_WORKSHOP_APP_KEY=old\n";
-    assert_eq!(settings::app_key(old).unwrap(), "old");
-    // It stands in: the new name is set first, then the old one taken out.
-    assert_eq!(
-        settings::obsolete(&s, old),
-        [
-            "INDUSTRY_WORKSHOP_APP_KEY is no longer used: industry acts as the app in [github]; \
-             read as INDUSTRY_GITHUB_APP_KEY until INDUSTRY_GITHUB_APP_KEY is set, then remove \
-             it with industry secrets unset INDUSTRY_WORKSHOP_APP_KEY"
-        ]
-    );
-
-    let e = settings::app_key("INDUSTRY_GATEWAY_KEY_X=a\n").unwrap_err();
+    let e = settings::app_key("INDUSTRY_WORKSHOP_APP_KEY=old\n").unwrap_err();
     assert!(
         e.contains("INDUSTRY_GITHUB_APP_KEY is not in industry's secrets"),
         "{e}"

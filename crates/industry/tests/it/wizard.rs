@@ -24,7 +24,6 @@ const SANDBOXED: &str = "Name:\tindustry-wizard\nNoNewPrivs:\t1\nCapEff:\t000000
 const ADDRESS: &str = "192.0.2.253";
 
 const WORKSHOP: &str = "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
-    app_id = 123456\ninstallation = 7890123\nlogin = \"acme-millwright[bot]\"\n\
     model = \"qwen3.8-flash-next\"\npool = \"main\"\nurl = \"http://industry.tehas\"\n\
     wizard = true\n";
 const WIZARD: &str = "\n[wizard]\nlisten = \"0.0.0.0:8492\"\nurl = \"http://wizard.tehas\"\n\
@@ -222,10 +221,7 @@ fn world() -> World {
     );
     std::fs::write(&toml, format!("{text}{WORKSHOP}{WIZARD}")).unwrap();
     let web = repo.join("factories/acme-web");
-    append(
-        &web.join("instance.env"),
-        "TEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\n",
-    );
+    append(&web.join("instance.env"), "");
     std::fs::write(
         web.join("millwright.env"),
         "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n",

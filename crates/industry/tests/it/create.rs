@@ -1109,7 +1109,6 @@ impl Dirs {
             millwright: None,
             workshop: None,
             notes: Vec::new(),
-            obsolete: Vec::new(),
             github: Some(settings::Github { app_id: APP_ID }),
             concierge: None,
             wizard: None,
@@ -2859,25 +2858,20 @@ fn without_github_the_old_app_id_secret_is_the_app() {
 }
 
 #[test]
-fn the_old_workshop_key_name_still_gives_the_key_and_is_warned_of_once() {
+fn the_old_workshop_key_name_stops_the_create_before_any_command() {
     let d = Dirs::new();
-    d.layer(
-        "acme-web.env",
-        &format!("INDUSTRY_WORKSHOP_APP_KEY={}\n", b64(APP_KEY)),
-    );
     d.layer(
         SHARED,
         &format!("INDUSTRY_WORKSHOP_APP_KEY={}\n", b64(APP_KEY)),
     );
     let fake = fresh_release_machine();
-    let said = run_create(&fake, &d, &d.release()).unwrap();
-    // It stands in for INDUSTRY_GITHUB_APP_KEY, which is not set: the line
-    // says to set that first.
-    let line = "INDUSTRY_WORKSHOP_APP_KEY is no longer used: industry acts as the app in [github]; \
-                read as INDUSTRY_GITHUB_APP_KEY until INDUSTRY_GITHUB_APP_KEY is set, then remove \
-                it with industry secrets unset INDUSTRY_WORKSHOP_APP_KEY";
-    assert_eq!(said.iter().filter(|l| *l == line).count(), 1, "{said:#?}");
-    assert_eq!(said.first().map(String::as_str), Some(line), "at the start");
+    let e = run_create(&fake, &d, &d.release()).unwrap_err();
+    assert!(
+        e.contains("INDUSTRY_WORKSHOP_APP_KEY is no longer read")
+            && e.contains("sudo industry secrets set INDUSTRY_GITHUB_APP_KEY"),
+        "{e}"
+    );
+    assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
 }
 
 #[test]

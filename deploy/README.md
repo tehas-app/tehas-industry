@@ -747,33 +747,37 @@ with an app of its own on that factory's repositories alone;
 
 #### Names that are no longer used
 
-This release warns once for each of these and ignores it, with the text
-`<name> is no longer used: industry acts as the app in [github]`. For a
-secret the line goes on with `; remove it with industry secrets unset
-<name>`:
-`INDUSTRY_GITHUB_APP_ID` and `INDUSTRY_GITHUB_APP_INSTALLATION` (once
-`[github] app_id` is set), `TEHAS_GITHUB_APP_INSTALLATION`, `TEHAS_BOT_LOGIN`
-and `TEHAS_MILLWRIGHT_LOGIN` in a factory's `instance.env`, `[workshop]
-app_id`, `installation` and `login`, `[concierge] app_id`, `installation` and
-`login`, `INDUSTRY_CONCIERGE_APP_KEY`, `[millwright] login`, `[front]
-client_id`, `INDUSTRY_OAUTH_CLIENT_SECRET`, and `GH_CYCLE_TOKEN`, which
-`factory create` no longer puts in a factory's tokens (tehas v0.27.0 refuses
-it there). A factory's `instance.env` must not set `TEHAS_CYCLE_LOGIN`: tehas
-v0.27.0 refuses it.
+Industry acts as the one app of `[github]`. The names of the per-role apps
+before it are refused with 78, each with what to do, so a host stops before
+it touches a machine:
 
-Some are warned of and still read. `INDUSTRY_WORKSHOP_APP_KEY`,
-`INDUSTRY_WORKSHOP_CLIENT_ID` and `INDUSTRY_WORKSHOP_CLIENT_SECRET` stand in
-when the `INDUSTRY_GITHUB_*` name is absent; the new name wins when both are
-set. While the new name is absent the warning says to set it first, then
-remove the old one with `industry secrets unset`. `[foreman]` and every
-`INDUSTRY_FOREMAN_*` secret are refused with 78, each with its new name (see
-"From foreman to the workshop").
-Settings with no `[github]` are warned of, and `INDUSTRY_GITHUB_APP_ID` stands
-in until the setting is merged.
+- in the settings, `[workshop] app_id`, `installation` and `login`,
+  `[concierge] app_id`, `installation` and `login`, `[millwright] login`,
+  `[front] client_id`, and `TEHAS_GITHUB_APP_INSTALLATION`, `TEHAS_BOT_LOGIN`
+  and `TEHAS_MILLWRIGHT_LOGIN` in a factory's `instance.env`: take each out in
+  a pull request. `industry settings check` finds them;
+- in industry's secrets, `INDUSTRY_GITHUB_APP_INSTALLATION`,
+  `INDUSTRY_CONCIERGE_APP_KEY` and `INDUSTRY_OAUTH_CLIENT_SECRET`: take each
+  out with `sudo industry secrets unset`;
+- `INDUSTRY_WORKSHOP_APP_KEY`, `INDUSTRY_WORKSHOP_CLIENT_ID` and
+  `INDUSTRY_WORKSHOP_CLIENT_SECRET`, which up to 0.37.x stood in for
+  `INDUSTRY_GITHUB_APP_KEY`, `INDUSTRY_GITHUB_CLIENT_ID` and
+  `INDUSTRY_GITHUB_CLIENT_SECRET`: set the new name with `sudo industry
+  secrets set` if it is not set, then take the old one out;
+- `[foreman]` and every `INDUSTRY_FOREMAN_*` secret (see "From foreman to the
+  workshop");
+- `INDUSTRY_MILLWRIGHT_TOKEN`, and `GH_TOKEN` in `industry.env` or a factory's
+  layer.
 
-These are refused: `INDUSTRY_MILLWRIGHT_TOKEN`, and `GH_TOKEN` in
-`industry.env` or a factory's layer. A later release turns the warnings into
-refusals.
+Two are still warned of, with `; remove it with industry secrets unset
+<name>`: `INDUSTRY_GITHUB_APP_ID` once `[github] app_id` is set (without
+`[github]` it stands in until the setting is merged), and `GH_CYCLE_TOKEN`,
+which an older industry put in a factory's layer and `factory create` leaves
+out of a factory's tokens (tehas v0.27.0 refuses it there). A factory's
+`instance.env` must not set `TEHAS_CYCLE_LOGIN`: tehas v0.27.0 refuses it.
+
+Before the upgrade to 1.0, take these out while the host still runs 0.37.x,
+which warns of each and reads the new names.
 
 `factory upgrade` from a tehas older than v0.27.0 writes
 `TEHAS_GITHUB_APP_INSTALLATION` and `TEHAS_BOT_LOGIN` (looked up) beside

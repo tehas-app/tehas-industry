@@ -345,19 +345,10 @@ fn secrets<R: Runner, P: Prompt>(
         if settings::app_key(&text).is_err() {
             asked.push(settings::GITHUB_APP_KEY.to_owned());
         }
-        // The workshop's sign-in; the old names stand in while they are set.
+        // The workshop's sign-in.
         if s.workshop.is_some() {
-            for (new, old) in [
-                (settings::GITHUB_CLIENT_ID, settings::WORKSHOP_CLIENT_ID),
-                (
-                    settings::GITHUB_CLIENT_SECRET,
-                    settings::WORKSHOP_CLIENT_SECRET,
-                ),
-            ] {
-                if envfile::value_of(&text, old).is_none() {
-                    asked.push(new.to_owned());
-                }
-            }
+            asked.push(settings::GITHUB_CLIENT_ID.to_owned());
+            asked.push(settings::GITHUB_CLIENT_SECRET.to_owned());
         }
     }
     if let Some(g) = &s.gateway {

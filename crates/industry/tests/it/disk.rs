@@ -75,7 +75,6 @@ fn settings() -> Settings {
         millwright: None,
         workshop: None,
         notes: Vec::new(),
-        obsolete: Vec::new(),
         refused: Default::default(),
         github: Some(settings::Github { app_id: 1 }),
         concierge: None,

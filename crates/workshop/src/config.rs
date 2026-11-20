@@ -115,8 +115,6 @@ pub fn app_id(s: &settings::Settings, secrets: &Path) -> Result<u64, String> {
     settings::app_id_in(s, secrets, secret)
 }
 
-pub use settings::app_key_file;
-
 /// Each sender's key from `secrets`, by the sender's name. A sender with
 /// no file, or with a file anyone but its owner can read, stops the start
 /// as a missing setting does (AGENTS rule 2). Each problem names the file,
