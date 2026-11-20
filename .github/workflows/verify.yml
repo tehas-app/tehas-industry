@@ -3,8 +3,9 @@
 # it again before it builds a release. The one secret it may use is
 # GENERIC_NAMES, the private list of names for scripts/check-generic.sh;
 # a run without it checks addresses only and says so. The tests open the
-# *.test.html pages in a headless Chrome, and check the pages' scripts with
-# TypeScript's native tsc; a step here installs each.
+# *.test.html pages in a headless Chrome, run the pages' scripts' tests in
+# Node, and check those scripts with TypeScript's native tsc; a step here
+# installs each.
 #
 # The org is on GitHub Free, so a private repository cannot require this
 # check: a red run warns, it does not block a merge.
@@ -102,6 +103,28 @@ jobs:
             rm -f "$dir/tsc.tgz"
           fi
           echo "INDUSTRY_TSC=$bin" >> "$GITHUB_ENV"
+      - name: node at the pinned version
+        env:
+          # A new version: the one tehas's host/versions.env names
+          # (NODE_VERSION), and the sha256 of its linux-x64 tar.xz there.
+          NODE_VERSION: 22.23.5
+          NODE_SHA256: cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8
+        run: |
+          # Kept between runs, like the browser. On the PATH, so the page
+          # scripts' Node tests run: under CI a missing node fails them.
+          dir=$HOME/.cache/tehas-industry-node/$NODE_VERSION
+          bin=$dir/bin/node
+          if [ ! -x "$bin" ]; then
+            rm -rf "$dir" && mkdir -p "$dir"
+            curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
+              -o "$dir/node.tar.xz" \
+              "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz"
+            echo "$NODE_SHA256  $dir/node.tar.xz" | sha256sum -c -
+            tar -xJf "$dir/node.tar.xz" -C "$dir" --strip-components=1
+            rm -f "$dir/node.tar.xz"
+          fi
+          test "$("$bin" --version)" = "v$NODE_VERSION"
+          echo "$dir/bin" >> "$GITHUB_PATH"
       - name: scripts/verify.sh
         run: scripts/verify.sh
       - name: remove the names list

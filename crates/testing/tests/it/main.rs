@@ -6,6 +6,7 @@ mod browser;
 mod fake_github;
 mod fake_host;
 mod free_port;
+mod node;
 mod one_of_each;
 mod test_dir;
 mod workspace_members;

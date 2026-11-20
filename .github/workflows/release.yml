@@ -69,6 +69,28 @@ jobs:
           echo "24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
           tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/zig-x86_64-linux-0.14.1" >>"$GITHUB_PATH"
+      - name: node at the pinned version
+        env:
+          # A new version: the one tehas's host/versions.env names
+          # (NODE_VERSION), and the sha256 of its linux-x64 tar.xz there.
+          NODE_VERSION: 22.23.5
+          NODE_SHA256: cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8
+        run: |
+          # Kept between runs, like the browser. On the PATH, so the page
+          # scripts' Node tests run: under CI a missing node fails them.
+          dir=$HOME/.cache/tehas-industry-node/$NODE_VERSION
+          bin=$dir/bin/node
+          if [ ! -x "$bin" ]; then
+            rm -rf "$dir" && mkdir -p "$dir"
+            curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
+              -o "$dir/node.tar.xz" \
+              "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz"
+            echo "$NODE_SHA256  $dir/node.tar.xz" | sha256sum -c -
+            tar -xJf "$dir/node.tar.xz" -C "$dir" --strip-components=1
+            rm -f "$dir/node.tar.xz"
+          fi
+          test "$("$bin" --version)" = "v$NODE_VERSION"
+          echo "$dir/bin" >> "$GITHUB_PATH"
       - name: the gate
         run: scripts/verify.sh
       - name: the release's own checks
