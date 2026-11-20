@@ -310,6 +310,41 @@ fn failed_check_rolls_back() {
     drop(calls);
 }
 
+#[test]
+fn a_rollback_whose_units_do_not_come_back_says_so() {
+    let (_r, l, h) = host();
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    let (first, rest) = e.split_once('\n').expect(&e);
+    assert!(first.contains("industry-loop.service"), "{e}");
+    assert!(
+        rest.contains("is back in place, but its units did not come back"),
+        "{e}"
+    );
+    assert!(
+        rest.contains("industry-loop.service"),
+        "the second check's lines: {e}"
+    );
+    assert!(e.ends_with("run industry doctor"), "{e}");
+}
+
+#[test]
+fn a_clean_rollback_gives_only_the_first_failure() {
+    let (_r, l, h) = host();
+    let bin = l.bin().display().to_string();
+    h.until(
+        &format!("install -m 0755 {bin}/industry.prev"),
+        "systemctl is-active --quiet industry-loop.service",
+        3,
+        "",
+    );
+    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert_eq!(
+        e,
+        "industry-loop.service is not running (journalctl -u industry-loop.service)"
+    );
+}
+
 /// The bearer each request for a file of the release carried, and whether
 /// any request to the storage it redirects to carried one.
 fn download_bearers(h: &Host) -> (Vec<Option<String>>, bool) {

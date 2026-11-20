@@ -18,17 +18,21 @@ use crate::create::{Runner, Step, run_steps};
 
 /// The programs every release has had, there on any host `init` set up.
 const PROGRAMS: [&str; 2] = ["industry", "industry-gateway"];
-/// The programs a host from an earlier release may not have: the workshop's,
-/// and the skills beside them come from the same release, the concierge's
-/// and the wizard's.
-const ADDED_PROGRAMS: [&str; 6] = [
-    crate::workshop::PROGRAMS[0],
-    crate::workshop::PROGRAMS[1],
-    crate::workshop::PROGRAMS[2],
-    crate::workshop::PROGRAMS[3],
-    crate::concierge::PROGRAM,
-    crate::wizard::PROGRAM,
-];
+/// The programs a host from an earlier release may not have: every program
+/// of the release a host runs but [`PROGRAMS`], from the list the release is
+/// packed by (`release-programs`).
+fn added_known() -> Result<Vec<&'static str>, String> {
+    Ok(release::host_programs()?
+        .into_iter()
+        .filter(|p| !PROGRAMS.contains(p))
+        .collect())
+}
+
+/// Every program of this release an upgrade puts in place on a host after
+/// the rename: what the tests hold to the release's list.
+pub fn programs() -> Result<Vec<&'static str>, String> {
+    Ok(PROGRAMS.into_iter().chain(added_known()?).collect())
+}
 
 /// The workshop's program under its name before the rename, which a release
 /// from before it carries in its place.
@@ -52,16 +56,13 @@ fn before_rename(new: &Path) -> bool {
     !new.join(crate::workshop::PROGRAMS[0]).exists() && new.join(OLD_WORKSHOP_PROGRAM).is_file()
 }
 
-/// A program of a release that a host never runs: the laptop's.
-const LAPTOP_PROGRAM: &str = "industry-fleet";
-
 /// The programs a release puts in place beside [`PROGRAMS`]: the workshop's
 /// under the name that release gives it, then every other program the
 /// unpacked release in `new` carries. This program's lists are only as new
 /// as this release: a program a later release adds is put in place from the
 /// release itself, so an upgrade to it needs no second, forced run (#753).
-fn added_programs(new: &Path, before_rename: bool) -> Vec<String> {
-    let mut added: Vec<String> = ADDED_PROGRAMS
+fn added_programs(new: &Path, before_rename: bool) -> Result<Vec<String>, String> {
+    let mut added: Vec<String> = added_known()?
         .into_iter()
         .map(|p| {
             if before_rename && p == crate::workshop::PROGRAMS[0] {
@@ -72,34 +73,44 @@ fn added_programs(new: &Path, before_rename: bool) -> Vec<String> {
         })
         .map(str::to_owned)
         .collect();
+    let aside = not_a_hosts()?;
     let mut more: Vec<String> = std::fs::read_dir(new)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| a_later_program(n))
+        .filter(|n| a_later_program(n, &aside))
         .filter(|n| !PROGRAMS.contains(&n.as_str()) && !added.contains(n))
         .collect();
     more.sort();
     added.extend(more);
-    added
+    Ok(added)
+}
+
+/// The programs of a release a host does not run as they are: the laptop's,
+/// and the workshop's old names, which [`added_programs`] handles by the
+/// rename. `industry-chat`, the name before that, is no longer in the list.
+fn not_a_hosts() -> Result<Vec<&'static str>, String> {
+    Ok(release::programs()?
+        .into_iter()
+        .filter(|(_, g)| *g != release::Goes::Host)
+        .map(|(p, _)| p)
+        .chain(["industry-chat"])
+        .collect())
 }
 
 /// Whether a file of an unpacked release is a program a host runs that this
-/// program does not name: `industry-` and a lowercase word or words. Not the
-/// laptop's, and not the workshop's old names, which [`added_programs`]
-/// handles by the rename.
-fn a_later_program(name: &str) -> bool {
+/// program does not name: `industry-` and a lowercase word or words, and
+/// none of `aside`.
+fn a_later_program(name: &str, aside: &[&str]) -> bool {
     name.strip_prefix("industry-").is_some_and(|w| {
         !w.is_empty()
             && w.bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
             && !w.starts_with('-')
             && !w.ends_with('-')
-    }) && name != LAPTOP_PROGRAM
-        && name != OLD_WORKSHOP_PROGRAM
-        && name != "industry-chat"
+    }) && !aside.contains(&name)
 }
 
 /// The version as it sorts: a prerelease (`-alpha.N`, `-beta.N`, `-rc.N`)
@@ -374,9 +385,11 @@ pub fn run<R: Runner>(
         fetched
     };
 
-    let added = added_programs(&new, before_rename);
+    let added =
+        added_programs(&new, before_rename).map_err(|e| format!("{e}; nothing was changed"))?;
     let kept = Kept {
-        added: ADDED_PROGRAMS
+        added: added_known()
+            .map_err(|e| format!("{e}; nothing was changed"))?
             .into_iter()
             .chain([OLD_WORKSHOP_PROGRAM])
             .map(str::to_owned)
@@ -453,8 +466,15 @@ pub fn run<R: Runner>(
                 })
                 .collect();
             let _ = run_steps(r, &off, say);
-            let _ = settle(r, l, &s, None, say);
-            Err(failed)
+            // Whether the host came back on the old release decides what a
+            // person does next, so a second failure is said with the first.
+            match settle(r, l, &s, None, say) {
+                Ok(()) => Err(failed),
+                Err(again) => Err(format!(
+                    "{failed}\nv{current} is back in place, but its units did not come back:\n\
+                     {again}\nrun industry doctor"
+                )),
+            }
         }
     }
 }
