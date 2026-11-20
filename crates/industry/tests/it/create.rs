@@ -502,6 +502,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         domain: None,
         remanufacture: settings::Remanufacture::default(),
         patrol_product: false,
+        retract_links: None,
         app: None,
     };
     let size = settings::Size {
@@ -644,6 +645,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         domain: None,
         remanufacture: settings::Remanufacture::default(),
         patrol_product: false,
+        retract_links: None,
         app: None,
     };
     let size = settings::Size {
@@ -1098,6 +1100,7 @@ impl Dirs {
                     domain: None,
                     remanufacture: settings::Remanufacture::default(),
                     patrol_product: false,
+                    retract_links: None,
                     app: None,
                 },
             )]),

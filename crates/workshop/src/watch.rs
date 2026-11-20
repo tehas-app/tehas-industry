@@ -69,6 +69,9 @@ pub struct Watched {
     pub mcp: Arc<mcp::Client>,
     /// How the queue hands the factory its start order.
     pub ordering: Ordering,
+    /// Whether the fields pass retracts a "blocked by" link the App wrote
+    /// that no marker names any more (`[workshop] retract_links`).
+    pub retract_links: bool,
     /// Where this factory sits in the workshop's list, and how many are read: the
     /// achievements passes of the factories are spread over their interval by
     /// these, so none of them asks its gate at the instant its neighbour does.
@@ -235,10 +238,15 @@ pub async fn keep_queue(app: Arc<App>, store: Arc<Store>, gh: Arc<Gh>, f: Arc<Wa
                     && queue::budget::may_write(fields_at, now)
                 {
                     fields_at = Some(now);
-                    match fields::keep(&gh, &f.repo, &view, &mut refused, now).await {
+                    let rules = fields::Rules {
+                        login: &f.login,
+                        retract: f.retract_links,
+                    };
+                    match fields::keep(&gh, &f.repo, &view, rules, &mut refused, now).await {
                         Ok(report) => {
-                            // A link GitHub refused for good is said once,
-                            // not on every pass.
+                            // A link GitHub refused for good, or one that
+                            // would close a cycle, is said once, not on
+                            // every pass.
                             for said in &report.refused {
                                 eprintln!("industry-workshop: {}: issue fields: {said}", f.name);
                             }

@@ -25,6 +25,9 @@
 //! `fields` puts GitHub's own fields in step on a managed factory's tickets
 //! (spec `docs/specs/2026-11-05-ticket-state.md`).
 //!
+//! `graph` holds the hard edges between issues and says when one more would
+//! close a cycle.
+//!
 //! `release` keeps the three releases of a factory whose milestones
 //! industry keeps: current, next and the backlog, Auto release, the refill
 //! of an empty next, and the roll after a minor release (spec
@@ -40,6 +43,7 @@ pub mod blocked;
 pub mod budget;
 pub mod epic;
 pub mod fields;
+pub mod graph;
 pub mod line;
 pub mod milestone;
 mod order;

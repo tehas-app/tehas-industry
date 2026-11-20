@@ -243,7 +243,8 @@ fn item(issue: u64, state: State) -> Item {
     }
 }
 
-/// Epic #405 with parts #423, #424 and #425, in that order; loose #398,
+/// Epic #405 with parts #423, #424 and #425, in that order, #425 marked
+/// blocked on #423; loose #398,
 /// #399 and #400.
 fn view() -> View {
     let mut epics = BTreeMap::new();
@@ -255,7 +256,7 @@ fn view() -> View {
             parts: vec![
                 item(423, State::CanStart),
                 item(424, State::NeedsApproval),
-                item(425, State::CanStart),
+                item(425, State::Waits(vec![423])),
             ],
         },
     );
@@ -1021,11 +1022,12 @@ async fn a_waiting_part_cannot_be_started() {
     s.fake.set_labels(425, &[]);
     let v = s.view(&s.janit, MANAGED, 425).await;
     let line = v["waits"]["text"].as_str().unwrap();
+    // It waits on what its marker names, not on #424 before it.
     assert_eq!(
         line,
-        "Part 3 of epic #405. It waits on #423 and #424, and can be assigned to be worked on once they close."
+        "Part 3 of epic #405. It waits on #423, and can be assigned to be worked on once it closes."
     );
-    assert_eq!(v["waits"]["on"], json!([423, 424]));
+    assert_eq!(v["waits"]["on"], json!([423]));
     for kind in ["start", "retry", "plan"] {
         assert_eq!(action(&v, kind)["enabled"], false, "{kind}");
     }
@@ -1034,10 +1036,7 @@ async fn a_waiting_part_cannot_be_started() {
     for kind in ["start", "plan", "refine", "retry"] {
         let (status, why) = s.act(&s.janit, MANAGED, 425, json!({"kind": kind})).await;
         assert_eq!(status, 409, "{kind}");
-        assert!(
-            why["error"].as_str().unwrap().contains("#423 and #424"),
-            "{why}"
-        );
+        assert!(why["error"].as_str().unwrap().contains("#423"), "{why}");
     }
     assert!(s.fake.writes().is_empty());
     // The logbook stays open.
@@ -1046,9 +1045,12 @@ async fn a_waiting_part_cannot_be_started() {
         .act(&s.janit, MANAGED, 425, json!({"kind": "log", "row": row}))
         .await;
     assert_eq!(status, 200);
-    // The first part waits on nothing.
+    // The first part waits on nothing, and nor does the second: an epic's
+    // order only ranks.
     let first = s.view(&s.janit, MANAGED, 423).await;
     assert!(first["waits"].is_null());
+    let second = s.view(&s.janit, MANAGED, 424).await;
+    assert!(second["waits"].is_null(), "{second}");
 }
 
 #[tokio::test]
@@ -1518,10 +1520,11 @@ fn the_choices_are_the_newest_question_s_checkboxes() {
 }
 
 #[test]
-fn a_part_waits_on_the_open_parts_before_it_and_its_blockers() {
+fn a_part_waits_only_on_its_blockers_not_on_the_parts_before_it() {
     let mut v = view();
     v.epics.get_mut(&405).unwrap().parts[2].state = State::Waits(vec![398]);
-    assert_eq!(ticket_chat::waits_of(&v, 425), [398, 423, 424]);
+    assert_eq!(ticket_chat::waits_of(&v, 425), [398]);
+    assert_eq!(ticket_chat::waits_of(&v, 424), Vec::<u64>::new());
     assert_eq!(ticket_chat::waits_of(&v, 423), Vec::<u64>::new());
     assert_eq!(ticket_chat::epic_of(&v, 424), Some((405, 2)));
     assert_eq!(ticket_chat::epic_of(&v, 398), None);

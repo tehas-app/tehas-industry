@@ -185,6 +185,7 @@ fn settings_with(
                     domain: None,
                     remanufacture: settings::Remanufacture::default(),
                     patrol_product: false,
+                    retract_links: None,
                     app: None,
                 },
             )

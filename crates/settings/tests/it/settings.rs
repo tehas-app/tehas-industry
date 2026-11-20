@@ -6768,3 +6768,22 @@ fn a_factory_posts_as_its_own_app_or_as_industrys() {
         "acme-industry[bot]"
     );
 }
+
+#[test]
+fn the_app_s_links_are_retracted_unless_a_factory_holds_it_off() {
+    let repo = workshop_repo();
+    repo.factory("acme-api");
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[workshop]\nretract_links = false\n"),
+    );
+    let s = repo.load().unwrap();
+    assert!(!s.retract_links("acme-web"));
+    assert!(s.retract_links("acme-api"), "on by default");
+    assert!(s.retract_links("no-such-factory"));
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[workshop]\nretract_links = \"no\"\n"),
+    );
+    refused(&repo, "expected a boolean");
+}

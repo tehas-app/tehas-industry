@@ -136,6 +136,52 @@ pub fn last_marker(issue: &Value, counts: impl Fn(&Value) -> bool) -> Marker {
         .unwrap_or(Marker::None)
 }
 
+/// Every issue a blocked marker on `issue` names: each marker of each of its
+/// comments read, by any account, and of its body, wrapped or bare, sorted.
+/// What the field writer keeps a link the App wrote for (spec
+/// `docs/specs/2026-11-05-ticket-state.md`, "Relationships"). It reads far
+/// more than a hold does, an old marker too, so a link is kept rather than
+/// retracted while anything still names its blocker. None when any marker
+/// does not read: someone meant to name blockers, and nobody can see which
+/// (AGENTS.md rule 2).
+pub fn named(issue: &Value) -> Option<Vec<u64>> {
+    let texts = nodes(&issue["comments"])
+        .map(|c| c["body"].as_str().unwrap_or(""))
+        .chain(std::iter::once(issue["body"].as_str().unwrap_or("")));
+    let mut on = BTreeSet::new();
+    for text in texts {
+        for one in each_marker(text) {
+            match marker(one, Reads::Any) {
+                Marker::None => {}
+                Marker::On(numbers) => on.extend(numbers),
+                Marker::Unreadable => return None,
+            }
+        }
+    }
+    Some(on.into_iter().collect())
+}
+
+/// `text` cut into one piece for each `tehas:blocked` in it, each with its
+/// opening `<!-- ` when it has one and up to the next, so [`marker`] reads
+/// each on its own rather than the first that reads.
+fn each_marker(text: &str) -> Vec<&str> {
+    let starts: Vec<usize> = text
+        .match_indices(BLOCKED)
+        .map(|(at, _)| {
+            if text[..at].ends_with(WRAP) {
+                at - WRAP.len()
+            } else {
+                at
+            }
+        })
+        .collect();
+    starts
+        .iter()
+        .enumerate()
+        .map(|(i, &from)| &text[from..starts.get(i + 1).copied().unwrap_or(text.len())])
+        .collect()
+}
+
 /// What a hold reads of a blocked issue.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Held {
