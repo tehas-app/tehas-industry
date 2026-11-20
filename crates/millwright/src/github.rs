@@ -365,18 +365,23 @@ impl Gh {
     /// One GraphQL request with `variables`, GitHub's whole answer. An
     /// answer with errors is an error, as `gh` had it.
     pub(crate) fn graphql(&self, query: &str, variables: Value) -> Result<Value, String> {
-        let got = self.rest(
-            Method::POST,
-            "graphql",
-            Some(&json!({"query": query, "variables": variables})),
-        )?;
-        let v: Value =
-            serde_json::from_slice(&got.body).map_err(|_| "GraphQL: not JSON".to_owned())?;
+        let v = self.graphql_answer(query, variables)?;
         if let Some(e) = v["errors"].as_array().and_then(|e| e.first()) {
             let why = e["message"].as_str().unwrap_or("no message");
             return Err(format!("GraphQL: {why}"));
         }
         Ok(v)
+    }
+
+    /// One GraphQL request with `variables`, GitHub's whole answer with any
+    /// errors in it: for a caller that reads which part of a query failed.
+    pub(crate) fn graphql_answer(&self, query: &str, variables: Value) -> Result<Value, String> {
+        let got = self.rest(
+            Method::POST,
+            "graphql",
+            Some(&json!({"query": query, "variables": variables})),
+        )?;
+        serde_json::from_slice(&got.body).map_err(|_| "GraphQL: not JSON".to_owned())
     }
 
     /// A query on `repo` alone, with `$owner` and `$name`.
