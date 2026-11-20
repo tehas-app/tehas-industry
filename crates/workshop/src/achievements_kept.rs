@@ -141,14 +141,17 @@ impl Closed {
 
 impl Lines {
     /// The lines of a read that worked, as the gate printed them, each read
-    /// as a `factory_api::Cycle`: a line that does not read is counted, not
-    /// kept. `none` says the factory has no history at all, which the panel
-    /// draws in place of hours.
+    /// as a `factory_api::Cycle`: a line that does not read, or of a kind
+    /// that is neither a cycle nor a planning turn, is counted, not kept.
+    /// `none` says the factory has no history at all, which the panel draws
+    /// in place of hours.
     pub fn read(lines: Vec<Value>, none: bool) -> Lines {
+        use factory_api::CycleKind;
         let all = lines.len();
         let lines: Vec<factory_api::Cycle> = lines
             .into_iter()
-            .filter_map(|l| serde_json::from_value(l).ok())
+            .filter_map(|l| serde_json::from_value::<factory_api::Cycle>(l).ok())
+            .filter(|c| matches!(c.kind, CycleKind::Work | CycleKind::Plan))
             .collect();
         Lines {
             unreadable: all - lines.len(),

@@ -391,3 +391,15 @@ fn history_lines_pass_through_as_tehas_printed_them() {
         assert!(read::cycle_lines(bad).is_err(), "{bad}");
     }
 }
+
+/// A line of a kind industry does not know is not a run: its end does not
+/// move where a person's label changes are read from.
+#[test]
+fn a_history_line_of_an_unknown_kind_is_not_a_run() {
+    let c = cycles(json!([
+        {"kind": "work", "issue": 4, "ended": "2026-11-01T10:00:00Z"},
+        {"kind": "audit", "issue": 4, "ended": "2026-11-02T10:00:00Z"}
+    ]));
+    assert_eq!(c.len(), 1);
+    assert_eq!(read::last_end(&c).as_deref(), Some("2026-11-01T10:00:00Z"));
+}

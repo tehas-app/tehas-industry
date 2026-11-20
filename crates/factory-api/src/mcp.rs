@@ -93,9 +93,13 @@ pub struct StatusLimit {
 }
 
 impl StatusLimit {
-    /// Whether the limit stops every start.
+    /// Whether the limit stops every start. A state industry does not know
+    /// does: only `none`, `lasts` and `ok`, the word of `tehas status`, are
+    /// known to let a cycle start.
     pub fn stops(&self) -> bool {
-        matches!(self.state.as_deref(), Some("expired" | "unreadable"))
+        self.state
+            .as_deref()
+            .is_some_and(|s| !matches!(s, "none" | "lasts" | "ok"))
     }
 }
 

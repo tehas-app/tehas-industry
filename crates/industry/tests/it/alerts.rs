@@ -129,6 +129,21 @@ fn paused_starts_after_pause_after_and_ends_on_undrain() {
 }
 
 #[test]
+fn a_limit_in_an_unknown_state_is_paused_and_says_so() {
+    let unknown = status(|v| v["limit"] = json!({"state": "frozen"}));
+    let mut r = Run::new(defaults());
+    r.turn(&unknown, T0);
+    let a = r.turn(&unknown, T0 + 2 * HOUR).to_vec();
+    assert_eq!(a.len(), 1);
+    assert_eq!(a[0].kind, Kind::Paused);
+    assert!(
+        a[0].text.contains("a state industry does not know"),
+        "{}",
+        a[0].text
+    );
+}
+
+#[test]
 fn paused_by_either_switch_says_its_own_way_out() {
     let local = status(|v| {
         v["paused"] = json!({"local": true, "label": false});

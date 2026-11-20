@@ -16,6 +16,13 @@
 //! that speaks another version is never managed by guesswork. Within version
 //! 1 tehas only adds fields, so fields this does not know are ignored. A
 //! field with no value is left out by tehas; null is accepted as the same.
+//!
+//! Within version 1 tehas may also add a value to a word it gives, so every
+//! enum here that holds such a word has an arm for a value it does not know,
+//! and reads it as that rather than refusing the answer. Each is
+//! `#[non_exhaustive]`, so naming a new value later is an addition to this
+//! crate, not a change: a reader outside it matches the values it knows and
+//! sends the rest down its path for an unknown value.
 
 use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
@@ -351,15 +358,20 @@ impl Limit {
     }
 }
 
-/// A state industry does not know fails the parse: a new state would be a
-/// new meaning, which version 1 does not allow.
+/// The state of a limit. One industry does not know is [`LimitState::Unknown`]:
+/// a reader leaves such a factory alone, as one held until cleared, and
+/// never reads it as a limit it may replace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum LimitState {
     None,
     Ok,
     Expired,
     Unreadable,
+    /// A state tehas names that industry does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// One running cycle. Where its step is (`step_number` to `step_since`)
@@ -798,10 +810,11 @@ pub fn order_show() -> Vec<String> {
     [ORDER, "--json"].map(str::to_owned).to_vec()
 }
 
-/// What state the start order is in. A state industry does not know fails
-/// the parse, as a limit's does.
+/// What state the start order is in. One industry does not know is
+/// [`OrderState::Unknown`], which never confirms an order set or cleared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum OrderState {
     /// No order: the factory starts by its own rule.
     None,
@@ -810,6 +823,9 @@ pub enum OrderState {
     Expired,
     /// The factory cannot read its order file, and starts by its own rule.
     Unreadable,
+    /// A state tehas names that industry does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// The start order, as `tehas order --json` shows it and as the `order`
@@ -974,8 +990,9 @@ impl Start {
 }
 
 /// What `tehas start <issue>` said, from its exit status and the first line
-/// of its standard error.
+/// of its standard error. An exit it does not know is [`StartAsk::Broken`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StartAsk {
     /// 0: the approval was recorded. The next poll starts the issue when
     /// there is room and nothing holds it.
@@ -999,8 +1016,10 @@ impl StartAsk {
 }
 
 /// What `tehasbot refresh --pr N` said, from its exit status and the first
-/// line of its standard error.
+/// line of its standard error. An exit it does not know is
+/// [`RefreshAsk::Broken`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RefreshAsk {
     /// 0: the request was written. The dispatcher checks it again at the
     /// start.
@@ -1112,12 +1131,17 @@ pub fn speaks_v1(json: &str) -> bool {
 }
 
 /// What a line of `tehas history` is: a cycle or a planning turn. A kind
-/// industry does not know leaves the line out.
+/// industry does not know is [`CycleKind::Unknown`]: the line is kept, and a
+/// reader that counts cycles or turns passes over it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum CycleKind {
     Work,
     Plan,
+    /// A kind tehas names that industry does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// One line of `tehas history --json`, with the fields the ticket page
@@ -1236,6 +1260,7 @@ pub struct CycleWrites {
 
 /// The `cycles` of `tehas disk --cycles --json`.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Cycles {
     /// The daemon answered: one entry per running cycle, none when no cycle
     /// runs.
@@ -1243,13 +1268,17 @@ pub enum Cycles {
     /// The daemon would not list the containers. Nothing is known of who
     /// writes, which is not the same as nobody writing.
     Unreadable { why: String },
+    /// A state industry does not know, as tehas wrote it. Nothing is known
+    /// of who writes, as with [`Cycles::Unreadable`]; whatever else the
+    /// answer holds is not read.
+    Unknown { state: String },
 }
 
 /// `tehas disk --cycles --json`, the part industry reads (host/docs/api.md,
-/// "tehas disk"). Stricter than the rest of this crate: the state must be
-/// one tehas names, every container must be the one of its issue, and a
-/// figure that is none must say why, so a reading that is not whole is never
-/// read as a cycle that wrote nothing.
+/// "tehas disk"). Stricter than the rest of this crate: a state it does not
+/// know reads as nothing known, every container must be the one of its
+/// issue, and a figure that is none must say why, so a reading that is not
+/// whole is never read as a cycle that wrote nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiskCycles {
     pub cycles: Cycles,
@@ -1337,9 +1366,14 @@ impl DiskCycles {
                     cycles: Cycles::Read(out),
                 })
             }
-            (state, _) => Err(refuse(format!(
-                "cycles state {state:?} is not one tehas names"
-            ))),
+            (state, _) if state.trim().is_empty() => {
+                Err(refuse("the cycles name no state".to_owned()))
+            }
+            (state, _) => Ok(DiskCycles {
+                cycles: Cycles::Unknown {
+                    state: state.to_owned(),
+                },
+            }),
         }
     }
 }
@@ -1361,21 +1395,29 @@ pub const HOST_MESSAGE_TEXT_MAX: usize = 200;
 
 /// How loud a host message is. `warn` and `alert` make the factory's health
 /// `warn`; `info` changes no status.
+/// A level industry does not know, in a message another host or a newer
+/// tehas set, is [`HostMessageLevel::Unknown`]; it is never sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum HostMessageLevel {
     Info,
     Warn,
     Alert,
+    /// A level tehas names that industry does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 impl HostMessageLevel {
-    /// The level as `--level` takes it.
-    pub fn word(self) -> &'static str {
+    /// The level as `--level` takes it. None for a level industry does not
+    /// know, which it has no word to send for.
+    pub fn word(self) -> Option<&'static str> {
         match self {
-            HostMessageLevel::Info => "info",
-            HostMessageLevel::Warn => "warn",
-            HostMessageLevel::Alert => "alert",
+            HostMessageLevel::Info => Some("info"),
+            HostMessageLevel::Warn => Some("warn"),
+            HostMessageLevel::Alert => Some("alert"),
+            HostMessageLevel::Unknown => None,
         }
     }
 }
@@ -1486,8 +1528,9 @@ pub struct HostMessageSet {
 
 impl HostMessageSet {
     /// The arguments after `tehas`. None when tehas would refuse a field or
-    /// change the text.
+    /// change the text, or the level is one industry does not know.
     pub fn args(&self) -> Option<Vec<String>> {
+        let level = self.level.word()?;
         let ok = id_ok(&self.id)
             && host_message_text(&self.text).as_deref() == Some(self.text.as_str())
             && self.link.as_deref().is_none_or(host_message_link_ok);
@@ -1499,7 +1542,7 @@ impl HostMessageSet {
             "set",
             &self.id,
             "--level",
-            self.level.word(),
+            level,
             "--text",
             &self.text,
         ]
