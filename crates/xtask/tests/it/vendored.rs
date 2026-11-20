@@ -314,7 +314,7 @@ fn the_kit_is_taken_from_a_checkouts_committed_files() {
     std::fs::write(dir.join(KIT).join("feed.js"), "edited").unwrap();
     std::fs::write(dir.join(KIT).join("new.js"), "new").unwrap();
 
-    let (commit, got) = pull_kit(&dir).unwrap();
+    let (commit, got) = pull_kit(&dir, None).unwrap();
     assert_eq!(commit.len(), 40);
     let want: BTreeMap<String, Vec<u8>> = files
         .iter()
@@ -324,6 +324,51 @@ fn the_kit_is_taken_from_a_checkouts_committed_files() {
 
     std::fs::write(dir.join(KIT).join("feed.js"), "feed?").unwrap();
     git(&dir, &["commit", "-q", "-am", "edit the kit by hand"]);
-    let err = pull_kit(&dir).unwrap_err();
+    let err = pull_kit(&dir, None).unwrap_err();
     assert_eq!(err, "kit feed.js: not the file its MANIFEST names");
+}
+
+#[test]
+fn the_kit_is_taken_at_the_commit_named_and_not_at_head() {
+    let dir = TestDir::new("xtask-kit-at");
+    let first = kit(&[("feed.js", "feed")]);
+    for (p, d) in &first {
+        let to = dir.join(KIT).join(p);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, d).unwrap();
+    }
+    git(&dir, &["init", "-q"]);
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-q", "-m", "kit"]);
+    let at = String::from_utf8(
+        std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&dir)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_owned();
+    for (p, d) in kit(&[("feed.js", "feed2"), ("press.js", "press")]) {
+        std::fs::write(dir.join(KIT).join(p), d).unwrap();
+    }
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-q", "-m", "kit 2"]);
+
+    let (commit, got) = pull_kit(&dir, Some(&at)).unwrap();
+    assert_eq!(commit, at);
+    let want: BTreeMap<String, Vec<u8>> = first
+        .iter()
+        .map(|(p, d)| (format!("{KIT}{p}"), d.clone()))
+        .collect();
+    assert_eq!(got, want);
+    let (head, _) = pull_kit(&dir, None).unwrap();
+    assert_ne!(head, at);
+
+    let short = pull_kit(&dir, Some(&at[..12])).unwrap_err();
+    assert!(short.contains("40 lower-case hex"), "{short}");
+    let missing = pull_kit(&dir, Some(&"0".repeat(40))).unwrap_err();
+    assert!(missing.contains("no commit"), "{missing}");
 }

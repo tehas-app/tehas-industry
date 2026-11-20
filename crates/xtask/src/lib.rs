@@ -371,18 +371,35 @@ pub fn without_kit<T: Clone>(files: &BTreeMap<String, T>) -> BTreeMap<String, T>
         .collect()
 }
 
-/// The kit's committed files at the HEAD of the tehas checkout `checkout`,
-/// by their path in the vendored folder, and that commit. Files changed but
-/// not committed are not taken. The kit must hold to its own manifest.
-pub fn pull_kit(checkout: &Path) -> Result<(String, BTreeMap<String, Vec<u8>>), String> {
+/// The kit's committed files at commit `at` of the tehas checkout
+/// `checkout` (its HEAD when `None`), by their path in the vendored folder,
+/// and that commit. A commit is named by all 40 hex digits, so the pin is
+/// the one asked for. Files changed but not committed are not taken. The
+/// kit must hold to its own manifest.
+pub fn pull_kit(
+    checkout: &Path,
+    at: Option<&str>,
+) -> Result<(String, BTreeMap<String, Vec<u8>>), String> {
     let dir = checkout.to_string_lossy();
+    if let Some(at) = at
+        && !is_commit(at)
+    {
+        return Err(format!(
+            "{at:?} is not a commit: name one by its 40 lower-case hex digits"
+        ));
+    }
+    let rev = format!("{}^{{commit}}", at.unwrap_or("HEAD"));
     let head = run(
         "git",
-        &["-C", &dir, "rev-parse", "--verify", "HEAD^{commit}"],
-    )?;
+        &["-C", &dir, "rev-parse", "--verify", "--quiet", &rev],
+    )
+    .map_err(|e| format!("{dir}: no commit {}: {e}", at.unwrap_or("HEAD")))?;
     let commit = String::from_utf8_lossy(&head).trim().to_owned();
-    if !is_commit(&commit) {
-        return Err(format!("{dir}: HEAD is not a commit: {commit:?}"));
+    if !is_commit(&commit) || at.is_some_and(|a| a != commit) {
+        return Err(format!(
+            "{dir}: {} is not a commit: {commit:?}",
+            at.unwrap_or("HEAD")
+        ));
     }
     let gz = run(
         "git",

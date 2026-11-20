@@ -1,9 +1,9 @@
 //! `cargo xtask tehas pull <tag> [--key <file>]` takes the factory's files at
 //! that tehas release into `vendor/tehas/`. `cargo xtask tehas check` pulls
 //! the tag the folder names again and fails when any file differs.
-//! `cargo xtask tehas kit <checkout>` takes the front-end kit from the
-//! committed files of a local tehas checkout, until a tag ships it; the
-//! check fails while it does.
+//! `cargo xtask tehas kit <checkout> [<commit>]` takes the front-end kit
+//! from the committed files of a local tehas checkout, at its HEAD or at
+//! the commit named, until a tag ships it; the check fails while it does.
 //! `cargo xtask web` writes the `assets.rs` of the workshop, the wizard and
 //! the concierge, naming each script and style by a hash of its bytes;
 //! `cargo xtask web check` fails when one is not the one it would write.
@@ -22,7 +22,7 @@ use xtask::{
 
 const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
        cargo xtask tehas check
-       cargo xtask tehas kit <tehas checkout>
+       cargo xtask tehas kit <tehas checkout> [<commit>]
        cargo xtask web [check]
        cargo xtask quick [base]";
 
@@ -33,7 +33,8 @@ fn main() -> ExitCode {
         ["tehas", "pull", tag] => pull_to_vendor(tag, None),
         ["tehas", "pull", tag, "--key", key] => pull_to_vendor(tag, Some(key)),
         ["tehas", "check"] => check(),
-        ["tehas", "kit", checkout] => kit_to_vendor(checkout),
+        ["tehas", "kit", checkout] => kit_to_vendor(checkout, None),
+        ["tehas", "kit", checkout, commit] => kit_to_vendor(checkout, Some(commit)),
         ["web"] => web(false),
         ["web", "check"] => web(true),
         ["quick"] => quick("origin/main"),
@@ -78,11 +79,11 @@ fn pull_to_vendor(tag: &str, key: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-fn kit_to_vendor(checkout: &str) -> Result<(), String> {
+fn kit_to_vendor(checkout: &str, at: Option<&str>) -> Result<(), String> {
     let dir = root().join(VENDOR);
     let have =
         check_folder(&dir).map_err(|e| format!("{VENDOR} does not match {MANIFEST}:\n{e}"))?;
-    let (commit, kit) = pull_kit(std::path::Path::new(checkout))?;
+    let (commit, kit) = pull_kit(std::path::Path::new(checkout), at)?;
     let (manifest, files) = with_kit(&have, &read_folder(&dir)?, &kit, &commit);
     write(&dir, &manifest, &files)?;
     println!(
