@@ -8,15 +8,20 @@
 //!   `import *` or `export * from`; `html` keeps its name.
 //! - An element file (`<name>.js` beside a `<name>.render.js`) and a
 //!   `.model.js` file never reach Solid or the kit's drawing files
-//!   (`feed.js`, `parts.js`, `state.js`) but through a `.render.js` file.
+//!   (`feed.js`, `parts.js`, `state.js`, `stream.js`) but through a
+//!   `.render.js` file. `press.js` and `request.js` hold no library.
 //! - In a file that imports Solid, every template is an `html` template,
 //!   none is joined with `+` or called as `html(…)`, and none sets `style=`.
 //! - No script names Solid 1.x's API.
 //! - An island's render module reads nothing from the server itself: no
 //!   `fetch`, no `EventSource`, and none of a wire module's reads
-//!   (`read…`, `open…`). The kit's `feed.js` sends no header, and industry's
-//!   reads name the viewer, so the page's controller reads and writes the
-//!   store, and the island asks it with an event. Its posts are actions.
+//!   (`read…`, `open…`). The chat's stream is the kit's, followed for the
+//!   page's controller into the page store, and the controller's two reads
+//!   write the store too; the island asks it with an event. Its posts are
+//!   actions that press with the kit's `press.js`.
+//! - No script of the chat's or the ticket's page reads with `EventSource`
+//!   or a stream reader of its own, and a wire module sends through the
+//!   kit's press.
 //!
 //! The islands' models are pure, and their tests run in Node here.
 
@@ -25,7 +30,7 @@ use std::path::{Path, PathBuf};
 
 const KIT: &str = "vendor/tehas/host/fun/kit/";
 const SOLID: &str = "vendor/tehas/host/fun/kit/vendor/solid.js";
-const DRAWING: [&str; 3] = ["feed.js", "parts.js", "state.js"];
+const DRAWING: [&str; 4] = ["feed.js", "parts.js", "state.js", "stream.js"];
 
 /// What the kit's Solid exports (tehas's `host/docs/frontend.md`).
 const EXPORTS: [&str; 27] = [
@@ -632,4 +637,41 @@ fn the_island_models_pass_their_node_tests() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+#[test]
+fn the_workshops_streams_and_presses_are_the_kits() {
+    let all = scripts();
+    // The chat's and the ticket's pages; the landing page is not moved yet.
+    let pages = ["chat.js", "ticket.js", "industry-chat", "industry-ticket"];
+    let workshop: Vec<(&String, &String)> = all
+        .iter()
+        .filter(|(p, _)| {
+            p.strip_prefix("crates/workshop/assets/")
+                .is_some_and(|name| pages.iter().any(|n| name.starts_with(n)))
+        })
+        .collect();
+    for (path, text) in &workshop {
+        let code = code_only(text);
+        assert!(
+            !code.contains("EventSource"),
+            "{path} reads with EventSource"
+        );
+        assert!(!code.contains("getReader("), "{path} reads a stream itself");
+    }
+    let wires: Vec<_> = workshop
+        .iter()
+        .filter(|(p, _)| p.ends_with(".wire.js"))
+        .collect();
+    assert!(wires.len() >= 2, "{} wire modules", wires.len());
+    for (path, text) in wires {
+        let press = imports(text)
+            .iter()
+            .any(|i| resolve(dir_of(path), &i.from) == format!("{KIT}press.js"));
+        assert!(press, "{path} does not press with the kit");
+        assert!(
+            !code_only(text).contains("method: \"POST\""),
+            "{path} posts with a fetch of its own"
+        );
+    }
 }

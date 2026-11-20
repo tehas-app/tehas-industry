@@ -48,33 +48,35 @@ function fakeServer(routes) {
 const MARKDOWN = ["millwright", "question", "admin", "sender"];
 const para = (t) => "<p>" + t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") + "</p>";
 
-// A stand-in for EventSource: a test makes it send events.
+// Stand-ins for the tabs' event streams, as the kit's stream reads them
+// with `fetch`: each opened stream is kept, closed when the page aborts it,
+// and a test makes it send events.
 function fakeStreams() {
   const all = [];
-  class FakeEventSource {
-    constructor(url) {
-      this.url = url;
-      this.closed = false;
-      this.on = {};
-      all.push(this);
-    }
-    addEventListener(name, fn) {
-      (this.on[name] = this.on[name] || []).push(fn);
-    }
-    close() {
-      this.closed = true;
-    }
-    // A line written in Markdown comes with the server's `html`
-    // (line.rs); a test that gives none gets its text as one escaped
-    // paragraph, as the server would send plain text.
-    send(name, data) {
-      if (name === "line" && data.html === undefined && MARKDOWN.includes(data.line && data.line.kind)) {
-        data = Object.assign({}, data, { html: para(String(data.line.text || "")) });
-      }
-      for (const fn of this.on[name] || []) fn({ data: JSON.stringify(data) });
-    }
+  const enc = new TextEncoder();
+  function connect(url, opts = {}) {
+    let out = null;
+    const s = {
+      url,
+      headers: opts.headers || {},
+      closed: false,
+      // A line written in Markdown comes with the server's `html`
+      // (line.rs); a test that gives none gets its text as one escaped
+      // paragraph, as the server would send plain text.
+      send(name, data) {
+        if (s.closed) return;
+        if (name === "line" && data.html === undefined && MARKDOWN.includes(data.line && data.line.kind)) {
+          data = Object.assign({}, data, { html: para(String(data.line.text || "")) });
+        }
+        out.enqueue(enc.encode("event: " + name + "\ndata: " + JSON.stringify(data) + "\n\n"));
+      },
+    };
+    const body = new ReadableStream({ start: (c) => (out = c), cancel: () => (s.closed = true) });
+    if (opts.signal) opts.signal.addEventListener("abort", () => (s.closed = true));
+    all.push(s);
+    return new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } });
   }
-  return { EventSource: FakeEventSource, all, open: () => all.filter((s) => !s.closed) };
+  return { connect, all, open: () => all.filter((s) => !s.closed) };
 }
 
 function memory() {
@@ -129,6 +131,8 @@ async function page(opts = {}) {
     ),
   );
   const streams = fakeStreams();
+  // The kit's stream and press read through the window's `fetch`.
+  window.fetch = (url, opts) => (url.includes("/events?") ? Promise.resolve(streams.connect(url, opts)) : server.fetch(url, opts));
   const asked = [];
   const copied = [];
   const hash = { fns: [] };
@@ -136,7 +140,6 @@ async function page(opts = {}) {
   const chat = Chat.start({
     root,
     fetch: server.fetch,
-    EventSource: streams.EventSource,
     session: memory(),
     local: memory(),
     location,
@@ -925,6 +928,25 @@ const tests = {
     await settle();
     check(yes.server.posts("/api/acme-web/control").length === 1, "confirming did not take control");
     check(!yes.root.querySelector(".compose textarea").disabled, "still a reader after taking control");
+  },
+
+  // The kit's stream and press ask as the page asked before them: the
+  // stream as an EventSource asks, the viewer in its address; a press with
+  // the viewer's header and a JSON body, an empty one when there is none.
+  async the_stream_and_the_presses_ask_as_before() {
+    const p = await page({ confirm: true });
+    const s = p.stream();
+    check(s.url.startsWith("/api/acme-web/events?viewer=w") && s.url.includes("&tail="), s.url);
+    check(s.headers.Accept === "text/event-stream" && s.headers["Cache-Control"] === "no-cache", JSON.stringify(s.headers));
+    check(Object.keys(s.headers).length === 2, "the stream names the viewer in a header: " + JSON.stringify(s.headers));
+    at(p, "Viewer 1", "Viewer 2");
+    await settle();
+    p.root.querySelector(".take").click();
+    await settle();
+    const [take] = p.server.posts("/api/acme-web/control");
+    check(take && take.body === "", "the press to take control has a body: " + JSON.stringify(take));
+    check(take.headers["Content-Type"] === "application/json" && /^w[0-9a-f]{24}$/.test(take.headers["X-Viewer"]), JSON.stringify(take.headers));
+    check(Object.keys(take.headers).length === 2, "other headers: " + JSON.stringify(take.headers));
   },
 
   // The page is three islands on tehas's kit, each drawn in Solid from the

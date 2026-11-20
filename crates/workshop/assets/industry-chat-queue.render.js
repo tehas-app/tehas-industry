@@ -13,14 +13,13 @@ import {
   html,
 } from "../../../vendor/tehas/host/fun/kit/vendor/solid.js";
 import { view } from "../../../vendor/tehas/host/fun/kit/parts.js";
-import { useChat, useEnv } from "./industry-chat.state.js";
+import { useChat } from "./industry-chat.state.js";
 import { isReader, reasonOf } from "./industry-chat-talk.model.js";
 import { moveFor, queueView, takes } from "./industry-chat-queue.model.js";
 import { post } from "./industry-chat.wire.js";
 
 export const mount = view(() => {
   const { state, actions } = useChat();
-  const { env, me } = useEnv();
   const reader = () => isReader(state.presence);
   const factory = () => state.factories.find((f) => f.name === state.current);
   const m = createMemo(() => queueView(state.q, state.activity, factory()));
@@ -30,7 +29,7 @@ export const mount = view(() => {
 
   const move = action(async function* (m) {
     setMoving(true);
-    const { status, answer } = yield post(env, me, state.current, "queue", m);
+    const { status, answer } = yield post(state.current, "queue", m);
     if (status === 200 && answer.order) actions.queue(answer);
     else if (status === 423) actions.locked(answer.holder);
     else actions.note(reasonOf(answer, "The queue did not change."));

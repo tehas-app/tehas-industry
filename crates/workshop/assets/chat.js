@@ -15,9 +15,9 @@ import "./industry-chat-bar.js";
 import "./industry-chat-queue.js";
 import "./industry-chat-talk.js";
 import { resetPage } from "../../../vendor/tehas/host/fun/kit/state.js";
-import { provide, shows, useChat } from "./industry-chat.state.js";
+import { follow, provide, shows, useChat } from "./industry-chat.state.js";
 import * as Talk from "./industry-chat-talk.model.js";
-import { openEvents, readFactories, readWaits, viewerId } from "./industry-chat.wire.js";
+import { events, readFactories, readWaits, viewerId } from "./industry-chat.wire.js";
 
 export const Chat = (() => {
   const { el } = Kit;
@@ -82,12 +82,8 @@ export const Chat = (() => {
       ),
     );
 
-    let stream = null;
-
     // Opens tab `name`, at line `seq` when one is given.
     function open(name, seq) {
-      if (stream) stream.close();
-      stream = null;
       try {
         env.local.setItem("tab", name);
       } catch (_) {
@@ -96,39 +92,7 @@ export const Chat = (() => {
       actions.opened(name, seq);
       // A linked line is read from a little before it, however old it is.
       const from = seq ? "&after=" + Math.max(0, seq - Talk.CONTEXT - 1) : "&tail=" + Talk.SHOWN_MAX;
-      const s = openEvents(env, me, name, from);
-      stream = s;
-      // Events of a stream closed by a tab switch are dropped.
-      const mine = (fn) => (e) => {
-        if (stream !== s) return;
-        let data;
-        try {
-          data = JSON.parse(e.data);
-        } catch (_) {
-          return;
-        }
-        fn(data);
-      };
-      s.addEventListener(
-        "line",
-        mine((d) => actions.line(Number(d.seq), d.line || {}, d.html, Date.now())),
-      );
-      s.addEventListener(
-        "queue",
-        mine((d) => actions.queue(d)),
-      );
-      s.addEventListener(
-        "activity",
-        mine((d) => actions.activity(d && d.issues)),
-      );
-      s.addEventListener(
-        "presence",
-        mine((d) => actions.presence(d)),
-      );
-      s.addEventListener(
-        "waits",
-        mine((d) => actions.waits(d)),
-      );
+      follow(...events(me, name, from));
     }
 
     // A tab pressed in the bar.
@@ -235,7 +199,6 @@ if (typeof document !== "undefined") {
     Chat.start({
       root: app,
       fetch: window.fetch.bind(window),
-      EventSource: window.EventSource,
       session: chatStorage(() => window.sessionStorage),
       local: chatStorage(() => window.localStorage),
       location: window.location,

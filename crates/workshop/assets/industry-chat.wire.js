@@ -1,8 +1,11 @@
 // The chat's requests to the workshop, each sent as the chat page has always
-// sent it: the viewer id in X-Viewer, a move or a message as JSON. Every way
-// the page names who it is lives here, in these few functions, and nowhere
-// else. No library: the islands call these from their actions, and the page
-// controller opens the stream.
+// sent it: the viewer id in X-Viewer (industry-chat.state.js), a move or a
+// message as JSON, the cookie as the browser sends it. Every way the page
+// names who it is lives here, in these few functions, and nowhere else. The
+// islands press from their actions with the kit's press, and the page
+// controller reads and follows the stream with the kit's stream.
+import { PressError, press } from "../../../vendor/tehas/host/fun/kit/press.js";
+import { viewerHeaders } from "./industry-chat.state.js";
 
 const VIEWER = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -29,27 +32,34 @@ export function api(current, path) {
   return "/api/" + encodeURIComponent(current) + "/" + path;
 }
 
-// A request that never reached the server answers status 0, so every
-// caller gets its button back and says why.
-/** @returns {Promise<{ status: number, answer: any }>} */
-export async function post(env, me, current, path, body) {
-  let r;
+const postHeaders = () => ({ "Content-Type": "application/json", ...viewerHeaders() });
+
+// The answer's text as JSON, or null.
+function json(text) {
   try {
-    r = await env.fetch(api(current, path), {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Viewer": me },
-      body: body === undefined ? "" : JSON.stringify(body),
-    });
+    return JSON.parse(text);
   } catch (_) {
+    return null;
+  }
+}
+
+// A press to tab `current`, its body as JSON, an empty one when there is
+// none. Every status is an answer the caller says; a request that never
+// reached the server answers status 0, so every caller gets its button back
+// and says why.
+/** @returns {Promise<{ status: number, answer: any }>} */
+export async function post(current, path, body) {
+  try {
+    const r = await press(api(current, path), {
+      headers: postHeaders,
+      body: body === undefined ? "" : JSON.stringify(body),
+      parse: "text",
+    });
+    return { status: r.status, answer: json(r.data) || {} };
+  } catch (e) {
+    if (e instanceof PressError) return { status: e.status, answer: (typeof e.data === "string" ? null : e.data) || {} };
     return { status: 0, answer: { error: "The workshop could not be reached." } };
   }
-  let answer = null;
-  try {
-    answer = await r.json();
-  } catch (_) {
-    answer = null;
-  }
-  return { status: r.status, answer: answer || {} };
 }
 
 /** The factories that have a chat. Throws when they cannot be read. */
@@ -73,7 +83,15 @@ export async function readWaits(env, me, current) {
   }
 }
 
-/** The event stream of `current`, from `from` (`&tail=…` or `&after=…`). */
-export function openEvents(env, me, current, from) {
-  return new env.EventSource(api(current, "events") + "?viewer=" + encodeURIComponent(me) + from);
+// What an EventSource sends, as the chat's stream was read before the kit.
+const EVENTS = { Accept: "text/event-stream", "Cache-Control": "no-cache" };
+
+/**
+ * The event stream of `current`, from `from` (`&tail=…` or `&after=…`), as
+ * the kit's stream follows it: the viewer in the address, the cookie as the
+ * browser sends it.
+ * @returns {[string, { headers: Record<string, string> }]}
+ */
+export function events(me, current, from) {
+  return [api(current, "events") + "?viewer=" + encodeURIComponent(me) + from, { headers: EVENTS }];
 }

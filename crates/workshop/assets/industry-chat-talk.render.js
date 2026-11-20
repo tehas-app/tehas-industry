@@ -23,7 +23,7 @@ import { post } from "./industry-chat.wire.js";
 
 export const mount = view((_props, ctx) => {
   const { state, actions } = useChat();
-  const { env, me } = useEnv();
+  const { env } = useEnv();
   const who = createMemo(() => presenceView(state.presence, state.current));
   const reader = () => who().reader;
   const factory = () => state.factories.find((f) => f.name === state.current);
@@ -108,7 +108,7 @@ export const mount = view((_props, ctx) => {
 
   // --- talking to the server ----------------------------------------------
 
-  const send = (path, body) => post(env, me, state.current, path, body);
+  const send = (path, body) => post(state.current, path, body);
 
   // Sends `text` as the person's message; true when it went. The dots show
   // as soon as the message is taken, not only when the stream sends it
