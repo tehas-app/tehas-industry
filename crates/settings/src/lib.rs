@@ -1792,9 +1792,21 @@ pub fn obsolete(s: &Settings, secrets: &str) -> Vec<String> {
     out
 }
 
-/// What `secrets` holds that industry refuses: a token of a person or of a
-/// per-role identity, where the app is the only identity.
+/// What `secrets` holds that industry refuses: every line the secrets
+/// file's grammar does not take ([`envfile`]), then a token of a person or
+/// of a per-role identity, where the app is the only identity.
 pub fn refused_secrets(secrets: &str) -> Vec<String> {
+    let mut out: Vec<String> = envfile::problems(secrets)
+        .into_iter()
+        .map(|p| format!("industry's secrets, {p}"))
+        .collect();
+    out.extend(refused_names(secrets));
+    out
+}
+
+/// The names in `secrets` industry refuses whatever their lines look like:
+/// [`refused_secrets`] without the grammar.
+pub fn refused_names(secrets: &str) -> Vec<String> {
     assignments(secrets)
         .iter()
         .filter_map(|(name, _)| match name.as_str() {
@@ -2186,6 +2198,105 @@ pub fn concierge_mcp_key_env(project: &str) -> String {
 
 fn env_suffix(name: &str) -> String {
     name.to_ascii_uppercase().replace('-', "_")
+}
+
+/// The gateway keys of industry's own callers, each with whose it is. A
+/// factory whose [`gateway_key_env`] is one of these would be handed that
+/// caller's key, and be that caller at the gateway.
+fn own_gateway_keys() -> [(String, &'static str); 3] {
+    [
+        (gateway_key_env(MILLWRIGHT), "millwright and the workshop"),
+        (gateway_key_env(CONCIERGE), "the concierge"),
+        (mcp_caller_key_env(), "the industry MCP server's caller"),
+    ]
+}
+
+/// Why a factory may not be named `name`, whatever else the settings hold;
+/// None when it may. A name of industry's own is refused even while the
+/// part it names is not set, so turning that part on later never meets a
+/// factory that already holds its key. So is any name whose secret would be
+/// one of industry's own (`mcp-caller`). A developer `alice` beside a
+/// factory `dev-alice` is refused with the developer, in `load`.
+pub fn reserved_factory_name(name: &str) -> Option<String> {
+    if [
+        CHAT_NAME,
+        INDUSTRY_NAME,
+        CONCIERGE,
+        GATEWAY_NAME,
+        WIZARD_NAME,
+        OBEYA_NAME,
+    ]
+    .contains(&name)
+    {
+        return Some(format!(
+            "{name}.<domain> is industry's own name; pick another project name"
+        ));
+    }
+    if name == MILLWRIGHT {
+        return Some(format!(
+            "{MILLWRIGHT} is millwright's name at the gateway; pick another project name"
+        ));
+    }
+    if name == ENGINEER {
+        return Some(format!(
+            "{ENGINEER} is the industrial engineer's name at the gateway; pick another project name"
+        ));
+    }
+    let key = gateway_key_env(name);
+    own_gateway_keys()
+        .into_iter()
+        .find(|(k, _)| *k == key)
+        .map(|(k, who)| {
+            format!("its gateway key would be {k}, the key of {who}; pick another project name")
+        })
+}
+
+/// Every variable of industry's secrets that two of `owners` would share,
+/// one line each. An owner is `(variable, who)`; the same who may hold a
+/// variable more than once. Names that differ only in case or in `-` and
+/// `_` fold to one variable, so this is the check that two names the
+/// settings take are two secrets.
+pub fn secret_clashes(owners: &[(String, String)]) -> Vec<String> {
+    let mut first: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut out = Vec::new();
+    for (var, who) in owners {
+        match first.get(var.as_str()) {
+            Some(had) if *had != who.as_str() => out.push(format!(
+                "{var} would be the secret of {had} and of {who}; rename one of them"
+            )),
+            Some(_) => {}
+            None => {
+                first.insert(var, who);
+            }
+        }
+    }
+    out
+}
+
+/// What `secret_clashes` is asked of loaded settings: each factory's keys,
+/// each developer's, and industry's own callers'.
+fn secret_owners(
+    factories: &BTreeMap<String, Factory>,
+    developers: &BTreeMap<String, Developer>,
+    concierge: Option<&Concierge>,
+) -> Vec<(String, String)> {
+    let mut owners: Vec<(String, String)> = own_gateway_keys()
+        .into_iter()
+        .map(|(k, who)| (k, who.to_owned()))
+        .collect();
+    for f in factories.keys() {
+        let who = format!("factory {f}");
+        owners.push((gateway_key_env(f), who.clone()));
+        owners.push((mcp_key_env(f), who.clone()));
+        owners.push((concierge_mcp_key_env(f), who));
+    }
+    for p in concierge.iter().flat_map(|c| c.factories.keys()) {
+        owners.push((concierge_mcp_key_env(p), format!("factory {p}")));
+    }
+    for d in developers.keys() {
+        owners.push((developer_key_env(d), format!("developer {d}")));
+    }
+    owners
 }
 
 /// A gateway key is at least this long, so it cannot be guessed.
@@ -3983,34 +4094,8 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             ));
             continue;
         }
-        if [
-            CHAT_NAME,
-            INDUSTRY_NAME,
-            CONCIERGE,
-            GATEWAY_NAME,
-            WIZARD_NAME,
-            OBEYA_NAME,
-        ]
-        .contains(&name.as_str())
-        {
-            problems.push(format!(
-                "{at}: {name}.<domain> is industry's own name; pick another project name"
-            ));
-            continue;
-        }
-        // Millwright and the workshop both call the gateway with
-        // INDUSTRY_GATEWAY_KEY_MILLWRIGHT; a factory of that name would share
-        // the key and look like the same caller.
-        if name == ENGINEER && file.engineer.is_some() {
-            problems.push(format!(
-                "{at}: {ENGINEER} is the industrial engineer's name at the gateway; pick another project name"
-            ));
-            continue;
-        }
-        if name == MILLWRIGHT && (file.millwright.is_some() || workshop_file.is_some()) {
-            problems.push(format!(
-                "{at}: {MILLWRIGHT} is millwright's name at the gateway; pick another project name"
-            ));
+        if let Some(why) = reserved_factory_name(&name) {
+            problems.push(format!("{at}: {why}"));
             continue;
         }
         // A factory's machine is the Incus container of its name, so a
@@ -4229,6 +4314,11 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         }
     }
     let developers = developers(file.developers, &pools, &factories, &mut problems);
+    problems.extend(
+        secret_clashes(&secret_owners(&factories, &developers, concierge.as_ref()))
+            .into_iter()
+            .map(|c| format!("industry's secrets: {c}")),
+    );
     let apps = apps(file.apps, &factories, &mut notes);
     let skills = skill_repos(file.skills, &mut problems);
     let mut seen = BTreeSet::new();

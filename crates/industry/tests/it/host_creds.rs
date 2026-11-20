@@ -273,6 +273,66 @@ fn unset_checks_the_name_and_the_layer_as_set_does() {
     assert_eq!(*r.stored.borrow(), "A=1\n", "nothing written");
 }
 
+/// A layer under a name no factory may take is never written: it would be
+/// read by no factory, or hold another caller's key.
+#[test]
+fn a_layer_for_a_reserved_name_is_refused() {
+    let r = Fake::default();
+    for name in ["industry", "engineer", "gateway", "mcp-caller"] {
+        let e = set(&r, &host(), Some(name), "A", "1", &mut |_| {}).unwrap_err();
+        assert!(e.starts_with(&format!("{name}: ")), "{e}");
+        let e = unset(&r, &host(), Some(name), &["A"], &mut |_| {}).unwrap_err();
+        assert!(e.starts_with(&format!("{name}: ")), "{e}");
+    }
+    assert!(r.argv.borrow().is_empty(), "nothing ran");
+}
+
+/// Millwright's and the concierge's layers are read over the shared one, so
+/// they can be written though no factory may take those names.
+#[test]
+fn millwrights_and_the_concierges_layers_can_be_set() {
+    for name in ["millwright", "concierge"] {
+        let r = Fake::default();
+        set(&r, &host(), Some(name), "A", "1", &mut |_| {}).unwrap();
+        assert!(
+            r.argv
+                .borrow()
+                .iter()
+                .any(|a| a.ends_with(&format!("{name}.env"))),
+            "{:?}",
+            r.argv.borrow()
+        );
+    }
+}
+
+/// What `secrets set` writes is always inside the secrets file's grammar,
+/// so a layer it made is never refused by a reader.
+#[test]
+fn set_value_writes_only_lines_the_grammar_takes() {
+    let mut text = String::new();
+    for (i, v) in [
+        "plain",
+        "with space",
+        "x$HOME",
+        "back\\slash",
+        "a=b c\"",
+        "~home",
+        "semi;colon",
+        "app[bot]",
+        "tab\tin",
+    ]
+    .iter()
+    .enumerate()
+    {
+        text = set_value(&text, &format!("K{i}"), v).unwrap();
+        assert_eq!(
+            settings::envfile::value_of(&text, &format!("K{i}")).as_deref(),
+            Some(*v)
+        );
+    }
+    assert!(settings::envfile::problems(&text).is_empty(), "{text}");
+}
+
 /// What systemctl says when a unit started too often in a short time.
 const START_LIMIT: &str = "Job for industry-gateway.service failed because start of the \
                            service was attempted too often.";
