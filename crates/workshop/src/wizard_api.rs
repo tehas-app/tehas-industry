@@ -3,14 +3,15 @@
 //! GitHub before the press" and "Private repositories"): who they are to a
 //! repository, file an issue, withdraw it, change it. And, for the service
 //! itself, [`token`]: a short-lived token that reads one factory's
-//! repository, so the wizard never holds the App's key.
+//! repository, asked with a person's session, so the wizard never holds the
+//! App's key.
 //!
 //! Every call to GitHub is made with the person's own token, so GitHub shows
 //! the work as theirs. The workshop keeps no ticket state yet, so the state is
 //! read from the issue's labels, its comments and its timeline each time it
 //! matters. No token is put in a URL, a log line or a reply.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Mutex;
 
 use hyper::Method;
@@ -34,6 +35,15 @@ const PRESS_LOST: i64 = 300;
 const BODY_MAX: usize = 60_000;
 /// Timeline pages read for one issue, a hundred events each.
 const TIMELINE_PAGES: usize = 10;
+/// A factory's read token is served again until this many seconds before it
+/// expires, then minted anew: more than the wizard's own five minutes, so
+/// what it is given outlasts the point where it would ask again.
+pub const TOKEN_RENEW: u64 = 10 * 60;
+/// The most read tokens minted for one factory in an hour. A held token
+/// lasts an hour, so the wizard needs about one: past this the route refuses
+/// rather than ask GitHub again.
+pub const MINTS_PER_HOUR: usize = 6;
+const MINT_WINDOW: i64 = 3600;
 
 /// An answer: a status and a JSON body.
 #[derive(Debug)]
@@ -74,6 +84,18 @@ pub struct Kept {
     /// added, so two points pressed at once do not both start from the
     /// same text and the second write drop the first.
     adding: tokio::sync::Mutex<()>,
+    /// Each factory's read token and when it was minted, by factory. Held
+    /// across a mint, so two asks at once mint one.
+    minted: tokio::sync::Mutex<HashMap<String, Minted>>,
+}
+
+/// A factory's read token as last minted, and when each mint of the last
+/// hour was asked, refused ones included.
+#[derive(Default)]
+struct Minted {
+    /// The token, GitHub's `expires_at` and that time in seconds.
+    held: Option<(String, String, u64)>,
+    asked: VecDeque<i64>,
 }
 
 /// What a request is served with.
@@ -167,9 +189,14 @@ pub async fn serve(
 /// `POST /wizard/token {"factory"}`: a token for that factory's one
 /// repository that can only read, minted with the App's key, which stays
 /// here. The repository is the workshop's own, from the factory's settings:
-/// nothing in the body but the factory's name is read. No session: the token
-/// is the service's, for its checkout and its reads.
-pub async fn token(env: &Env<'_>, body: &[u8]) -> Reply {
+/// nothing in the body but the factory's name is read.
+///
+/// The person of the session must be able to read that repository, so the
+/// token reads nothing they could not. One token per factory is held and
+/// served again until [`TOKEN_RENEW`] before it expires, and at most
+/// [`MINTS_PER_HOUR`] are minted for a factory in an hour: no caller drives
+/// GitHub's minting.
+pub async fn token(env: &Env<'_>, body: &[u8], person: &Person) -> Reply {
     let v = match parse(body) {
         Ok(v) => v,
         Err(r) => return r,
@@ -181,9 +208,39 @@ pub async fn token(env: &Env<'_>, body: &[u8]) -> Reply {
         Ok(r) => r,
         Err(r) => return r,
     };
+    match standing(env, person, factory, repo).await {
+        Ok(s) if s.can_read => {}
+        Ok(_) => return fail(403, "you may not read this factory's repository"),
+        Err(r) => return r,
+    }
+    let answer = |(token, expires_at, expires): &(String, String, u64)| {
+        ok(json!({"token": token, "expires_at": expires_at, "expires": expires}))
+    };
+    let now = u64::try_from(env.now).unwrap_or(0);
+    let mut minted = env.kept.minted.lock().await;
+    let m = minted.entry(factory.to_owned()).or_default();
+    if let Some(held) = &m.held
+        && now.saturating_add(TOKEN_RENEW) < held.2
+    {
+        return answer(held);
+    }
+    while m.asked.front().is_some_and(|&t| t <= env.now - MINT_WINDOW) {
+        m.asked.pop_front();
+    }
+    if m.asked.len() >= MINTS_PER_HOUR {
+        return fail(
+            429,
+            &format!(
+                "{factory}: at most {MINTS_PER_HOUR} read tokens an hour are minted for the wizard"
+            ),
+        );
+    }
+    m.asked.push_back(env.now);
     match env.gh.read_token(repo).await {
-        Ok((token, expires_at, expires)) => {
-            ok(json!({"token": token, "expires_at": expires_at, "expires": expires}))
+        Ok(t) => {
+            let r = answer(&t);
+            m.held = Some(t);
+            r
         }
         Err(_) => fail(502, "GitHub did not give a token for the wizard"),
     }

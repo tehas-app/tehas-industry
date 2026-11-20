@@ -639,7 +639,18 @@ a random salt made each UTC day and the address. The old salts and the hashes
 made with them are deleted by the first message of a new day, or by the hourly
 sweep if none comes, so counts work within a day and addresses cannot be read
 back or linked across days. Of a header with several values, the last is read. A request
-without the header counts against one shared bucket, `unknown` (rule 2). The 10
+without the header counts against one shared bucket, `unknown` (rule 2).
+
+The header is believed only from the proxy (#1306, before rc.1). `config.json`
+names it in `proxy`: `concierge create` writes the bridge's own address, where
+Caddy reaches the container and writes `address_header` over what a visitor
+sent. From that peer, the header's last value is the address, and a value that
+is not an IP address counts under `unknown`, so no text a visitor makes up is
+a bucket of its own. From any other peer the header is not read: the peer's
+own address is the address. A `config.json` without `proxy`, as an older
+`concierge create` wrote it, is refused: `serve` stops with exit 78 and a
+message that says to run `industry concierge create` again. Served, it would
+count every visitor through Caddy as one address. The 10
 minute rate is a fixed window, the current time divided by 600, not a sliding one.
 
 Logs say what happened by factory and word, never what was said, and never an
@@ -1024,8 +1035,10 @@ factories and the operator reach them as before. A running instance that holds t
 address by DHCP stops `concierge create`, and is moved by hand.
 
 The public way in is **not** built here. The contract is: something public ends
-TLS at `url`'s name, forwards to the container's port, and sets `address_header`
-itself on every request, overwriting what the client sent. A Cloudflare tunnel or
+TLS at `url`'s name, forwards to the container's port from the host, so it
+reaches it from the bridge's own address, and sets `address_header` itself on
+every request, overwriting what the client sent. From anywhere else the header
+is not believed (see "An address is a hash"). A Cloudflare tunnel or
 a proxy on a public machine both meet it. Which one is the owner's. It lives in
 the operator's machine repository.
 

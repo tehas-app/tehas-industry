@@ -323,7 +323,11 @@ pub fn config_json(s: &Settings) -> Result<String, Stop> {
                 .collect()
         })
         .unwrap_or_default();
-    let mut v = json!({"concierge": c, "gateway_url": g.url});
+    // Caddy reaches the container from the bridge's own address and writes
+    // `address_header` itself, so that is the one peer the header is
+    // believed from (#1306).
+    let (bridge, _) = settings_phase::bridge(s).map_err(Stop::Settings)?;
+    let mut v = json!({"concierge": c, "gateway_url": g.url, "proxy": bridge});
     if !wizard.is_empty() {
         v["wizard"] = json!(wizard);
     }

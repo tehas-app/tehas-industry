@@ -234,6 +234,17 @@ clock, so a wrong clock in the browser changes nothing. The page shows that age.
 The answer also carries `panel`, the panel's HTML drawn by the server, which the
 script swaps in, so one place in Rust adds up, words the states and escapes.
 
+What `/usage.json` answers is narrowed (#1132, before rc.1). It needs a live
+session of the landing site, as every route there does: without one it is
+401. Its fields are `at`, `live_at`, `behind_bytes` and `unreadable` of the
+gate's answer, `age_seconds` and `panel`. It carries none of the gate's rows
+(`in_flight`, `last_5m`, `last_60m`, `minutes`, `hours`, `days`,
+`by_issue`) and no `first_error`: the rows name every factory and each person
+whose local work went through the gateway, and the error is text from the
+records. A program that needs the rows reads them on the host with
+`industry status --records` or the gate's `usage --json`, as the operator.
+A factory's `/factory/<name>/usage.json` already answers the panel alone.
+
 `crates/chat/src/pages.rs` renders the panel in the first page, so it shows
 with no script. The page then polls `/usage.json` every 30 seconds and redraws.
 The drawing is inline SVG, with no library.

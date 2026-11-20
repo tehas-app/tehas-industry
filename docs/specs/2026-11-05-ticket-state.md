@@ -98,7 +98,10 @@ sign-out on either site ends both sessions.
   the sign-in page, or 401 for JSON and streams. This holds whatever a
   factory's `tickets` setting is.
 - Any GitHub account may sign in. Who may change work is still tehas's rule
-  (its allowed labellers), applied to the person's own account.
+  (its allowed labellers), applied to the person's own account. The chat's
+  acts, which go out as the administrator's word and not under the person's
+  token, need an allowed labeller themselves (#1154; the chat spec, "Who may
+  act").
 - The sign-in page is a standard one: a large tehas logo, the industry's name
   and one "Sign in with GitHub" button, in foreman's theme
   (`crates/foreman/assets/theme.css`), light and dark. The logo is drawn from

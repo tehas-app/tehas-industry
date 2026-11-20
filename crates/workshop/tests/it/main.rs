@@ -13,6 +13,7 @@ mod ask_report;
 mod attach;
 mod auth;
 mod browser;
+mod chat_callers;
 mod config;
 mod feed;
 mod fields;
