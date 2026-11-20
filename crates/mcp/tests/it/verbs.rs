@@ -289,6 +289,134 @@ fn history_of_an_issue_filters_the_sessions() {
     );
 }
 
+/// An ended run of issue 12 with the id `work-12-<n>`.
+fn ended_run(n: u64) -> Value {
+    json!({"id": format!("work-12-{n}"), "kind": "work", "issue": 12,
+           "started": format!("2026-10-{:02}T10:00:00Z", n), "ended": format!("2026-10-{:02}T11:00:00Z", n),
+           "outcome": "parked"})
+}
+
+fn page(runs: &[u64], next: Option<&str>) -> Value {
+    let mut p =
+        json!({"api": 1, "sessions": runs.iter().map(|n| ended_run(*n)).collect::<Vec<_>>()});
+    if let Some(n) = next {
+        p["next"] = json!(n);
+    }
+    p
+}
+
+fn ids(out: &str) -> Vec<String> {
+    out.lines()
+        .map(|l| {
+            serde_json::from_str::<Value>(l).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+fn sessions_asked(fake: &fake::Fake) -> Vec<Value> {
+    fake.seen()
+        .iter()
+        .filter(|s| s.body["method"] == "tools/call")
+        .map(|s| s.body["params"]["arguments"].clone())
+        .collect()
+}
+
+/// The read follows `next` with `before`, and a run that two pages both
+/// carry is printed once (#1104).
+#[test]
+fn history_pages_on_and_counts_an_overlapping_run_once() {
+    let fake = fake::start(
+        Script::default()
+            .page("factory_sessions", None, page(&[5, 4], Some("c1")))
+            .page("factory_sessions", Some("c1"), page(&[4, 3], Some("c2")))
+            .page("factory_sessions", Some("c2"), page(&[2], None)),
+    );
+    let out = run(&fake, "pages", &["history", "--issue", "12"]);
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{out:?}");
+    assert_eq!(
+        ids(&stdout(&out)),
+        ["work-12-2", "work-12-3", "work-12-4", "work-12-5"]
+    );
+    assert_eq!(
+        sessions_asked(&fake),
+        [
+            json!({"issue": 12, "limit": 200}),
+            json!({"issue": 12, "limit": 200, "before": "c1"}),
+            json!({"issue": 12, "limit": 200, "before": "c2"}),
+        ]
+    );
+}
+
+/// A page the factory gives again under a fresh cursor brings no new run:
+/// the read stops there and says so, and nothing is printed twice.
+#[test]
+fn history_stops_on_a_repeated_page_and_says_so() {
+    let fake = fake::start(
+        Script::default()
+            .page("factory_sessions", None, page(&[5, 4], Some("c1")))
+            .page("factory_sessions", Some("c1"), page(&[3], Some("c2")))
+            .page("factory_sessions", Some("c2"), page(&[3], Some("c3")))
+            .page("factory_sessions", Some("c3"), page(&[1], None)),
+    );
+    let out = run(&fake, "repeat", &["history", "--issue", "12"]);
+    assert_eq!(ids(&stdout(&out)), ["work-12-3", "work-12-4", "work-12-5"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("page 3 brought no new run"), "{err}");
+    assert_eq!(sessions_asked(&fake).len(), 3);
+}
+
+/// A factory that ignores `before` answers the first page again with the
+/// cursor it was given: the runs print once and the stop is said.
+#[test]
+fn history_of_a_factory_that_ignores_the_cursor_prints_each_run_once() {
+    let fake = fake::start(Script::default().tool("factory_sessions", page(&[5, 4], Some("c1"))));
+    let out = run(&fake, "ignored", &["history", "--issue", "12"]);
+    assert_eq!(ids(&stdout(&out)), ["work-12-4", "work-12-5"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("page 2 brought no new run"), "{err}");
+}
+
+/// A walk that reaches the page bound with more to come says the older runs
+/// were not read, rather than looking like the start of the record.
+#[test]
+fn history_says_when_it_stops_at_the_page_bound() {
+    let mut script = Script::default();
+    for i in 0..=100u64 {
+        let before = (i > 0).then(|| format!("c{i}"));
+        let next = format!("c{}", i + 1);
+        let mut p = json!({"api": 1, "sessions": [ended_run(1)], "next": next});
+        p["sessions"][0]["id"] = json!(format!("work-12-{}", 1000 - i));
+        script = script.page("factory_sessions", before.as_deref(), p);
+    }
+    let fake = fake::start(script);
+    let out = run(&fake, "bound", &["history", "--issue", "12"]);
+    assert_eq!(stdout(&out).lines().count(), 100);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("stopped at 100 pages with more to come"),
+        "{err}"
+    );
+    assert_eq!(sessions_asked(&fake).len(), 100);
+}
+
+/// A factory that did not filter by issue does not lend its other runs the
+/// issue that was asked about.
+#[test]
+fn history_of_an_issue_leaves_out_another_issue_s_runs() {
+    let mut other = ended_run(3);
+    other["id"] = json!("work-14-1");
+    other["issue"] = json!(14);
+    let fake = fake::start(Script::default().tool(
+        "factory_sessions",
+        json!({"api": 1, "sessions": [ended_run(4), other, ended_run(2)]}),
+    ));
+    let out = stdout(&run(&fake, "other", &["history", "--issue", "12"]));
+    assert_eq!(ids(&out), ["work-12-2", "work-12-4"]);
+}
+
 #[test]
 fn history_of_an_issue_that_never_ran_is_empty() {
     // `factory_issue` would be a tool error here, which the adapter would

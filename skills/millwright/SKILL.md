@@ -182,7 +182,10 @@ For each factory:
    one is still in review, so its case stays open. A new stop is
    `parked-again`, closed by hand is `moot` or `abandoned`. Record it with
    `mw-mem case outcome`. This is the data everything else learns from: do it
-   every pass.
+   every pass. A read of steps 2 and 3 that ends `unread <n> rows under
+   another industry name` and exits 1 did not read every row: report the
+   names it gives, and run `mw-mem adopt <name>` only once the owner says
+   those rows are this factory's.
    Look at a run whose host has gone quiet: load falling while runs are
    mid-step means reading the processes in the run's container. One trial
    hung on a design bug for half an hour, and its stop later named only

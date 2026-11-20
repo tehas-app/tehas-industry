@@ -71,6 +71,61 @@ the newer code.
 
 ## One audit
 
+An audit's agent writes nothing to any forge: no close, reopen, merge,
+comment, label, edit or push, and no `gh api` write. That is not left to its
+brief. The pass clones the target (the newest release tag, or the default
+branch) into a scratch folder of its own, writes the brief to a file, and
+starts the agent there with
+
+    audit-agent <clone> <brief-file>
+
+which loads the factory's settings and runs `MW_AUDIT_AGENT`, the harness's
+headless command (`pi -p`), in a sandbox that bubblewrap makes, where no
+credential of the pass exists:
+
+- its own PID namespace and `/proc`, so no environ of the pass can be read;
+- no descriptor of the pass: the script closes every inherited one, the
+  binary refuses to start with one left (a descriptor on a folder reaches
+  past the mounts), and the agent's output and error are pipes;
+- of the pass's environment only `PATH`, `HOME`, the locale and terminal
+  variables and those `MW_AUDIT_AGENT_ENV` names, such as
+  `ANTHROPIC_API_KEY`: a forge variable, an `MW_` one or a `*_FILE` one
+  there is refused;
+- only the system's folders (`/usr`, `/etc`, `/opt` and the like),
+  read-only. The home is an empty tmpfs at the same path, and `/tmp` is one
+  too. `/home`, `/var/lib`, `/run` and `/mnt` are not there, so neither is
+  the pass's `gh` hosts.yml, `~/.ssh`, `~/.config`, its state or a host's
+  secrets folder;
+- the clone, the one place it writes, with its `.git` read-only, so it
+  leaves no hook for the pass to run;
+- the network, for its model, but no `GH_` or `GITHUB_` variable, an empty
+  `gh` configuration, a git configuration that pushes nowhere, no SSH agent,
+  and `MW_AUDIT=1`, under which `file-issue new` and `comment` exit 77.
+
+The agent's own install and model login are shown to it only when
+`MW_AUDIT_AGENT_KEEP` names them (words, absolute or relative to the home,
+such as `.pi/agent/auth.json .local/share/pi`), read-only. A kept path that is
+or holds `~/.ssh`, `~/.config`, a secrets folder or a file a key variable
+names is refused. The clone must carry no credential: a GitHub token
+anywhere in its git configuration, a URL with a password or an http one
+with a user (a remote's `url` or `pushurl`, an `insteadOf` section), or an
+extra header stops it with 64.
+
+The network stays, for the model, so the agent can reach what listens on
+the host's loopback. That holds no credential of the pass, but a local
+service that takes writes without a key is in its reach.
+
+It exits 78 and no audit runs without `MW_AUDIT_AGENT`, with a kept path or
+passed variable it refuses, with a descriptor left open, with an agent whose program the sandbox does not show, or on a host
+where bubblewrap cannot make the sandbox (the message names what to install
+or allow): report it, and the owner fixes it. It never runs the agent
+without the sandbox. Never audit in the pass's own shell, or through a
+subagent that shares it: that agent holds the pass's `gh`. Read only what the
+agent printed, and remove the clone after: never run anything in it.
+
+The agent does steps 1 to 3 and prints its checked findings as text. The pass
+that started it does step 4 and 5.
+
 1. **Scope.** Read the component's map (README, AGENTS.md or equivalent) and
    pick the parts the lens bears on most. Do not read the whole tree: a lens
    has a few places that matter (the boundaries for `security`, the long
@@ -82,7 +137,8 @@ the newer code.
    and line, the input that reaches it, what happens. Run it when the claim
    is about behaviour. A finding that cannot be shown is dropped, not filed
    as a maybe.
-4. **Search, then file.** `file-issue search <words>` on its own again for
+4. **Search, then file (the pass, not the agent).** Read the findings the
+   agent printed. `file-issue search <words>` on its own again for
    each finding, read the result against what step 3 of "Which audit next"
    found, then `file-issue new <component> <severity> <title> <body-file>`
    for each finding not filed yet, one finding each. The body says the lens,

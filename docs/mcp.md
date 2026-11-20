@@ -173,9 +173,22 @@ line. A factory's URL is behind an accessor rather than a public field for the
 same reason: a log line of a server's settings names factories, not hosts.
 
 What the server forwards is also bounded. Only the arguments a tool declares
-(`factory`, and a `stage` or a `cursor` for the two that page) go on to a
-factory; anything else the caller put in its `arguments` is left behind, so a
-value the caller holds on to is never written into a factory's request body.
+go on to a factory; anything else the caller put in its `arguments` is left
+behind, so a value the caller holds on to is never written into a factory's
+request body. The declared arguments are what `tools/list` shows:
+
+| Tool | Arguments it takes |
+| --- | --- |
+| `factory_status` | `factory` |
+| `factory_sessions` | `factory`; `issue` (an integer), `kind`, `limit` (an integer, 1 to 200) and `before`, the filters and the page of the factory's own tool; and `cursor` |
+| `industry_status` | none |
+| `industry_schedule` | `factory` |
+| `industry_spend` | `factory` |
+
+A filter the server did not pass on would answer a narrower question with the
+factory's whole list, so the sessions tool declares every key the factory's
+own tool takes (#1165). The values go on as the caller gave them, and the
+factory refuses one it does not take.
 
 ## What is not here
 

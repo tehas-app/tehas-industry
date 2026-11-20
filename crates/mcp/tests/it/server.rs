@@ -507,6 +507,83 @@ async fn only_the_declared_arguments_reach_a_factory() {
     assert!(pairs[1].1.seen().is_empty());
 }
 
+/// The sessions tool's filters and page reach the factory with the values
+/// the caller gave them, in the shape `industry-mcp history` and `refused`
+/// send, and the keys around them that it does not declare still stay
+/// behind (#1165). A filter dropped here would answer one issue's question
+/// with every run the factory has.
+#[tokio::test]
+async fn the_sessions_filters_and_page_reach_the_factory() {
+    let pairs = factories();
+    let addr = server(&pairs).await;
+    let asks = [
+        json!({"issue": 12, "limit": 200}),
+        json!({"issue": 12, "limit": 200, "before": "work-12-1"}),
+        json!({"issue": 9, "kind": "work", "limit": 1}),
+    ];
+    for (i, want) in asks.iter().enumerate() {
+        let before = pairs[0].1.seen().len();
+        let mut args = want.clone();
+        args["factory"] = json!(WEB);
+        args["token"] = json!(WEB_KEY);
+        args["url"] = json!(pairs[1].1.url);
+        let (_, json) = ask(addr, call(10 + i as u64, "factory_sessions", args)).await;
+        assert_eq!(json["result"]["isError"], Value::Null, "{want}: {json}");
+        let called = pairs[0]
+            .1
+            .seen()
+            .into_iter()
+            .skip(before)
+            .find(|s| s.body["method"] == "tools/call")
+            .expect("the factory was asked");
+        let mut wanted = want.clone();
+        wanted["factory"] = json!(WEB);
+        assert_eq!(called.body["params"]["arguments"], wanted, "{want}");
+    }
+    assert!(pairs[1].1.seen().is_empty());
+}
+
+/// `tools/list` types each key of the sessions tool as the factory's own
+/// tool takes it, so a caller that reads the schema sends a number where a
+/// number goes.
+#[tokio::test]
+async fn the_sessions_schema_types_its_keys() {
+    let pairs = factories();
+    let addr = server(&pairs).await;
+    let (_, list) = ask(addr, rpc(4, "tools/list", json!({}))).await;
+    let sessions = list["result"]["tools"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .find(|t| t["name"] == "factory_sessions")
+        .expect("the sessions tool")
+        .clone();
+    let properties = &sessions["inputSchema"]["properties"];
+    for (key, kind) in [
+        ("factory", "string"),
+        ("issue", "integer"),
+        ("kind", "string"),
+        ("limit", "integer"),
+        ("before", "string"),
+        ("cursor", "string"),
+    ] {
+        assert_eq!(properties[key]["type"], kind, "{key}: {sessions}");
+        assert!(
+            properties[key]["description"]
+                .as_str()
+                .is_some_and(|d| !d.is_empty() && d != key),
+            "{key} is described: {sessions}"
+        );
+    }
+    assert_eq!(properties["limit"]["minimum"], 1);
+    assert_eq!(properties["limit"]["maximum"], 200);
+    assert_eq!(
+        properties.as_object().map(|p| p.len()),
+        Some(6),
+        "{sessions}"
+    );
+}
+
 #[tokio::test]
 async fn no_request_of_any_factory_carries_a_key_of_industry_s() {
     // A factory's key value is industry's secret for it: the stub answers its
