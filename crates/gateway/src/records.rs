@@ -1,8 +1,10 @@
 //! One record per request, and the totals made from them. A record holds
 //! counts, never a prompt or an answer.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
@@ -95,76 +97,183 @@ pub enum Unread {
 /// this bounds one file, not what is kept.
 pub const ROTATE_BYTES: u64 = 64 * 1024 * 1024;
 
+/// How often a failure that lasts is said again, with the records it lost.
+/// A full disk does not clear by itself, so once is not enough, and once per
+/// request is too often.
+pub const SAY_AGAIN: Duration = Duration::from_secs(600);
+
+/// How often the records held by a failure are tried again while no new one
+/// comes. Without it a failure would clear only with the next request, and
+/// while the loop holds every budget for it the next request may never come.
+pub const TRY_AGAIN: Duration = Duration::from_secs(5);
+
+/// How many records a failure holds, to write once it clears. Past this the
+/// oldest is lost and counted.
+pub const HELD: usize = 1024;
+
+/// How the records writer is doing, as `live.json` shows it to the gate and
+/// the loop: a gateway that has stopped writing its records is told from one
+/// that saw no traffic.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Health {
+    /// When the last record was written. None before the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written: Option<String>,
+    /// The failure while it lasts. None while records are written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failing: Option<String>,
+    /// When the failure began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    /// Records the failure holds, to write once it clears.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub held: u64,
+    /// Records lost since the failure began, past [`HELD`]. A lost record's
+    /// request was answered, so its tokens are spent and counted nowhere.
+    pub lost: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// The writer's [`Health`], shared with the task that writes `live.json`.
+#[derive(Clone, Debug, Default)]
+pub struct Watch(Arc<Mutex<Health>>);
+
+impl Watch {
+    pub fn get(&self) -> Health {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set(&self, f: impl FnOnce(&mut Health)) {
+        f(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+}
+
 /// Append each record as a line of JSON to `path`. Before a line would take
 /// the file past `max`, the file is renamed by `rotated_name` and a new one
 /// is started, so a line is never split between two files.
 ///
 /// A record that cannot be written is reported on standard error; the request
 /// it counts has already been answered. A failed write reopens the file once
-/// and tries again. A failure is said once, not once per request, and the
-/// first write that works again says so.
-pub async fn write(path: &Path, max: u64, records: mpsc::UnboundedReceiver<Record>) {
+/// and tries again. A record that still fails is held, up to [`HELD`], and
+/// tried again with the next record or after [`TRY_AGAIN`], so a failure
+/// clears once the cause does, with or without traffic. A failure is said
+/// when it begins, again every [`SAY_AGAIN`] while it lasts with what it
+/// holds and has lost, and the first write that works again says so.
+/// `watch` holds the same for `live.json`.
+///
+/// A file that cannot be rotated keeps taking records up to twice `max`, and
+/// past that a record is held rather than the disk filled.
+pub async fn write(path: &Path, max: u64, records: mpsc::UnboundedReceiver<Record>, watch: Watch) {
     write_saying(
         path,
         max,
         records,
+        Saying {
+            watch,
+            again: SAY_AGAIN,
+            retry: TRY_AGAIN,
+        },
         |what| eprintln!("records: {what}"),
         || {},
     )
     .await;
 }
 
+/// Where the writer tells how it is doing, beside what it says.
+pub struct Saying {
+    /// Its [`Health`], for `live.json`.
+    pub watch: Watch,
+    /// How often a failure that lasts is said again: [`SAY_AGAIN`].
+    pub again: Duration,
+    /// How often held records are tried again with no new one: [`TRY_AGAIN`].
+    pub retry: Duration,
+}
+
 /// `write`, saying what goes wrong and right through `say`, and calling
-/// `handled` once each record is written or given up on. A test waits on
-/// `handled` to know the writer has caught up, rather than on a clock.
+/// `handled` once each record has been tried, and once each time held
+/// records are tried again with no new one. A test waits on `handled` to
+/// know the writer has caught up, rather than on a clock.
 pub async fn write_saying(
     path: &Path,
     max: u64,
     mut records: mpsc::UnboundedReceiver<Record>,
+    saying: Saying,
     say: impl FnMut(&str),
     mut handled: impl FnMut(),
 ) {
     let mut out = Out {
         path,
+        max,
         file: None,
         size: 0,
         failing: None,
+        since: Utc::now(),
+        held: VecDeque::new(),
+        lost: 0,
+        said: None,
+        rotate_said: None,
+        again: saying.again,
+        watch: saying.watch,
         say,
     };
     out.reopen().await;
-    while let Some(r) = records.recv().await {
-        let mut line = serde_json::to_vec(&r).expect("a record serializes");
-        line.push(b'\n');
-        if out.size > 0 && out.size.saturating_add(line.len() as u64) > max {
-            out.rotate().await;
-        }
-        let mut done = out.append(&line).await;
-        if done.is_err() {
-            out.reopen().await;
-            done = out.append(&line).await;
-        }
-        match done {
-            Ok(()) => {
-                out.size = out.size.saturating_add(line.len() as u64);
-                if out.failing.take().is_some() {
-                    (out.say)(&format!("writing {} again", path.display()));
+    loop {
+        let next = if out.held.is_empty() && out.failing.is_none() {
+            records.recv().await
+        } else {
+            match tokio::time::timeout(saying.retry, records.recv()).await {
+                Ok(next) => next,
+                Err(_) => {
+                    out.flush().await;
+                    handled();
+                    continue;
                 }
             }
-            Err(e) => out.fail(&format!("cannot write {}: {e}", path.display())),
+        };
+        let Some(r) = next else { break };
+        let mut line = serde_json::to_vec(&r).expect("a record serializes");
+        line.push(b'\n');
+        if out.held.len() >= HELD {
+            out.held.pop_front();
+            out.lost = out.lost.saturating_add(1);
         }
+        out.held.push_back(line);
+        out.flush().await;
         handled();
     }
 }
 
-/// The records file being written, and whether its last failure was said.
+/// The records file being written, and what has been said of its failure.
 struct Out<'a, S: FnMut(&str)> {
     path: &'a Path,
+    /// The size past which the file is rotated.
+    max: u64,
     file: Option<tokio::fs::File>,
     /// The file's size as this writer knows it: what it found plus what it
     /// wrote.
     size: u64,
     /// The failure said last, until a write works again.
     failing: Option<String>,
+    /// When the failure began.
+    since: DateTime<Utc>,
+    /// Records not yet written, oldest first: the one in hand, and those a
+    /// failure holds.
+    held: VecDeque<Vec<u8>>,
+    /// Records lost since the failure began, past [`HELD`].
+    lost: u64,
+    /// When the failure was last said.
+    said: Option<Instant>,
+    /// When a rotation that failed was last said. A file that cannot be
+    /// rotated is tried each record, and is said once each `again`.
+    rotate_said: Option<Instant>,
+    again: Duration,
+    watch: Watch,
     say: S,
 }
 
@@ -197,29 +306,152 @@ impl<S: FnMut(&str)> Out<'_, S> {
         file.flush().await
     }
 
+    /// Write the held records, oldest first, until one fails. A file that
+    /// did not open, with nothing held, is opened again.
+    async fn flush(&mut self) {
+        if self.file.is_none() && self.held.is_empty() {
+            self.reopen().await;
+            if self.file.is_some() {
+                self.written(false);
+            }
+            return;
+        }
+        let mut wrote = false;
+        while let Some(line) = self.held.pop_front() {
+            match self.put(&line).await {
+                Ok(()) => wrote = true,
+                Err(e) => {
+                    self.held.push_front(line);
+                    self.fail(&e);
+                    return;
+                }
+            }
+        }
+        if wrote || self.failing.is_some() {
+            self.written(wrote);
+        }
+    }
+
+    /// Write one line, rotating the file first when it would pass its size.
+    async fn put(&mut self, line: &[u8]) -> Result<(), String> {
+        let len = line.len() as u64;
+        if self.size > 0 && self.size.saturating_add(len) > self.max {
+            self.rotate().await;
+        }
+        // A rotation that failed leaves the file growing: past twice its
+        // size a record is held, said and counted, and the disk is spared.
+        if self.size > 0 && self.size.saturating_add(len) > self.max.saturating_mul(2) {
+            return Err(format!(
+                "cannot write {}: it is past twice its rotation size and was not rotated",
+                self.path.display()
+            ));
+        }
+        let mut done = self.append(line).await;
+        if done.is_err() {
+            self.reopen().await;
+            done = self.append(line).await;
+        }
+        match done {
+            Ok(()) => {
+                self.size = self.size.saturating_add(len);
+                Ok(())
+            }
+            Err(e) => Err(format!("cannot write {}: {e}", self.path.display())),
+        }
+    }
+
     /// Rename the file and start a new one. A rename that fails keeps the
-    /// file growing rather than losing a record.
+    /// file, up to the writer's bound, rather than losing a record.
     async fn rotate(&mut self) {
         if let Some(mut f) = self.file.take() {
             let _ = f.flush().await;
         }
         let to = rotated_name(self.path, Utc::now());
-        if let Err(e) = tokio::fs::rename(self.path, &to).await {
-            self.fail(&format!(
-                "cannot rotate {} to {}: {e}",
-                self.path.display(),
-                to.display()
-            ));
+        match tokio::fs::rename(self.path, &to).await {
+            Ok(()) => self.rotate_said = None,
+            Err(e) => {
+                if due(self.rotate_said, self.again) {
+                    (self.say)(&format!(
+                        "cannot rotate {} to {}: {e}",
+                        self.path.display(),
+                        to.display()
+                    ));
+                    self.rotate_said = Some(Instant::now());
+                }
+            }
         }
         self.reopen().await;
     }
 
+    /// Every held record written, `wrote` when any was: a failure that was
+    /// said is said to be over.
+    fn written(&mut self, wrote: bool) {
+        if self.failing.take().is_some() {
+            (self.say)(&format!(
+                "writing {} again: {} lost since {}",
+                self.path.display(),
+                records(self.lost),
+                stamp(self.since)
+            ));
+        }
+        self.lost = 0;
+        self.said = None;
+        let now = wrote.then(|| stamp(Utc::now()));
+        self.watch.set(|h| {
+            *h = Health {
+                written: now.or(h.written.take()),
+                ..Health::default()
+            }
+        });
+    }
+
+    /// Say `what` when the failure begins, and again each `again` while it
+    /// lasts, with what it holds and has lost.
     fn fail(&mut self, what: &str) {
         if self.failing.is_none() {
-            (self.say)(what);
-            self.failing = Some(what.to_owned());
+            self.since = Utc::now();
         }
+        let held = self.held.len() as u64;
+        if self.failing.is_none() || due(self.said, self.again) {
+            let since = if held == 0 && self.lost == 0 {
+                String::new()
+            } else {
+                format!(
+                    "; {} held and {} lost since {}",
+                    records(held),
+                    records(self.lost),
+                    stamp(self.since)
+                )
+            };
+            (self.say)(&format!("{what}{since}"));
+            self.said = Some(Instant::now());
+        }
+        self.failing = Some(what.to_owned());
+        let (since, lost) = (stamp(self.since), self.lost);
+        self.watch.set(|h| {
+            h.failing = Some(what.to_owned());
+            h.since = Some(since);
+            h.held = held;
+            h.lost = lost;
+        });
     }
+}
+
+/// Whether something last said at `said` is due to be said again.
+fn due(said: Option<Instant>, again: Duration) -> bool {
+    said.is_none_or(|at| at.elapsed() >= again)
+}
+
+fn records(n: u64) -> String {
+    if n == 1 {
+        "1 record".to_owned()
+    } else {
+        format!("{n} records")
+    }
+}
+
+fn stamp(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
 /// Where a rotated file goes: `records-20261103T120007.123Z.jsonl` beside

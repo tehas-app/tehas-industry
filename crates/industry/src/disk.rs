@@ -1270,12 +1270,11 @@ pub fn dir_beside(loop_state: &Path) -> Option<std::path::PathBuf> {
 /// What the loop does with the last finding at `now`. Pure.
 ///
 /// The hold step on, or unknown, holds: a disk that could not be read is not
-/// room. A finding that does not read holds too. A stale finding keeps what
-/// it said, and says it is stale: a hold the guard set stays until the guard
-/// reads the disk under its undo line, which is when it lifts on its own, and
-/// a guard that stopped while the disk had room does not make room into a
-/// hold. No finding at all, as on a host whose guard has not run, holds
-/// nothing.
+/// room. A finding that does not read holds too. A stale finding holds
+/// whatever it said, and says so: a guard that stopped reading cannot say
+/// the disk has room now, so no new cycle starts until it reports again
+/// (issue #1313). No finding at all, as on a host whose guard has not run,
+/// holds nothing.
 pub fn hold(last: Result<Option<&Finding>, &str>, now: i64) -> Hold {
     let f = match last {
         Err(e) => {
@@ -1323,12 +1322,13 @@ pub fn hold(last: Result<Option<&Finding>, &str>, now: i64) -> Hold {
     };
     if stale {
         why = format!(
-            "{why}, as the disk guard last read it {} s ago: it may have stopped",
+            "{why}, as the disk guard last read it {} s ago: it may have stopped, \
+             so no new cycle starts until it reports again",
             now.saturating_sub(f.at)
         );
     }
     Hold {
-        holding,
+        holding: holding || stale,
         why,
         at: Some(f.at),
         stale,

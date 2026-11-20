@@ -55,6 +55,8 @@ pub struct Seconds {
 
 #[derive(Clone, Default)]
 pub struct InFlight {
+    /// How the records writer is doing, written beside what is in flight.
+    pub records: crate::records::Watch,
     counts: Arc<Mutex<BTreeMap<Key, u64>>>,
     /// Tokens by second since the epoch, then key.
     spent: Arc<Mutex<BTreeMap<i64, BTreeMap<Key, u64>>>>,
@@ -229,14 +231,21 @@ struct File<'a> {
     at: String,
     in_flight: &'a [Row],
     seconds: &'a Seconds,
+    records: &'a crate::records::Health,
 }
 
 /// What `live.json` holds.
-pub fn render(at: DateTime<Utc>, rows: &[Row], seconds: &Seconds) -> String {
+pub fn render(
+    at: DateTime<Utc>,
+    rows: &[Row],
+    seconds: &Seconds,
+    records: &crate::records::Health,
+) -> String {
     serde_json::to_string(&File {
         at: at.to_rfc3339_opts(SecondsFormat::Secs, true),
         in_flight: rows,
         seconds,
+        records,
     })
     .expect("rows serialize")
 }
@@ -258,7 +267,7 @@ pub async fn write(path: PathBuf, live: InFlight, every: Duration) {
     loop {
         ticks.tick().await;
         let now = Utc::now();
-        let text = render(now, &live.rows(), &live.seconds(now));
+        let text = render(now, &live.rows(), &live.seconds(now), &live.records.get());
         if let Err(e) = write_once(&path, &text).await {
             eprintln!("live: cannot write {}: {e}", path.display());
         }

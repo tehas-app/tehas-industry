@@ -1562,7 +1562,15 @@ async fn records_are_written_as_lines() {
     let (tx, rx) = mpsc::unbounded_channel();
     let writer = tokio::spawn({
         let path = path.clone();
-        async move { gateway::records::write(&path, gateway::records::ROTATE_BYTES, rx).await }
+        async move {
+            gateway::records::write(
+                &path,
+                gateway::records::ROTATE_BYTES,
+                rx,
+                Default::default(),
+            )
+            .await
+        }
     });
     let r = Record {
         time: chrono::Utc::now(),
@@ -1617,7 +1625,7 @@ async fn a_full_records_file_is_rotated_and_no_line_is_split() {
     let (tx, rx) = mpsc::unbounded_channel();
     let writer = tokio::spawn({
         let path = path.clone();
-        async move { gateway::records::write(&path, 2 * line, rx).await }
+        async move { gateway::records::write(&path, 2 * line, rx, Default::default()).await }
     });
     for _ in 0..5 {
         tx.send(a_record()).unwrap();
@@ -1662,23 +1670,41 @@ fn a_rotated_name_that_is_taken_moves_on_and_still_sorts_by_age() {
     assert!(second > first);
 }
 
-#[tokio::test]
-async fn a_records_file_that_cannot_be_written_is_said_once_and_kept_trying() {
-    let dir = records_dir("unwritable");
-    // A directory where the file should be: every open fails.
-    let path = dir.join("records.jsonl");
-    std::fs::create_dir(&path).unwrap();
+/// A records writer at `path` with room for `max` bytes a file, saying what
+/// it says into the list it answers, and each record handled on the
+/// receiver. A failure that lasts is said again each `again`, and what it
+/// holds is tried again each `retry` with no new record.
+#[allow(clippy::type_complexity)]
+fn a_watched_writer(
+    path: &std::path::Path,
+    max: u64,
+    again: Duration,
+    retry: Duration,
+) -> (
+    mpsc::UnboundedSender<Record>,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    mpsc::UnboundedReceiver<()>,
+    gateway::records::Watch,
+    tokio::task::JoinHandle<()>,
+) {
     let (tx, rx) = mpsc::unbounded_channel();
     let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let (handled, mut caught_up) = mpsc::unbounded_channel();
+    let (handled, caught_up) = mpsc::unbounded_channel();
+    let watch = gateway::records::Watch::default();
     let writer = tokio::spawn({
-        let path = path.clone();
+        let path = path.to_owned();
         let said = said.clone();
+        let watch = watch.clone();
         async move {
             gateway::records::write_saying(
                 &path,
-                gateway::records::ROTATE_BYTES,
+                max,
                 rx,
+                gateway::records::Saying {
+                    watch,
+                    again,
+                    retry,
+                },
                 |w| said.lock().unwrap().push(w.to_owned()),
                 move || {
                     let _ = handled.send(());
@@ -1687,26 +1713,225 @@ async fn a_records_file_that_cannot_be_written_is_said_once_and_kept_trying() {
             .await
         }
     });
-    tx.send(a_record()).unwrap();
-    tx.send(a_record()).unwrap();
-    // Both failed records handled, so the way is cleared only after them.
-    for _ in 0..2 {
+    (tx, said, caught_up, watch, writer)
+}
+
+async fn caught_up_with(caught_up: &mut mpsc::UnboundedReceiver<()>, n: usize) {
+    for _ in 0..n {
         timeout(Duration::from_secs(5), caught_up.recv())
             .await
             .expect("the writer handles each record")
             .expect("the writer is still running");
     }
-    // The way is clear again: the next record is written.
+}
+
+#[tokio::test]
+async fn a_records_file_that_cannot_be_written_is_said_once_and_kept_trying() {
+    let dir = records_dir("unwritable");
+    // A directory where the file should be: every open fails.
+    let path = dir.join("records.jsonl");
+    std::fs::create_dir(&path).unwrap();
+    let (tx, said, mut caught_up, watch, writer) = a_watched_writer(
+        &path,
+        gateway::records::ROTATE_BYTES,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+    );
+    tx.send(a_record()).unwrap();
+    tx.send(a_record()).unwrap();
+    // Both failed records handled, so the way is cleared only after them.
+    caught_up_with(&mut caught_up, 2).await;
+    let health = watch.get();
+    assert_eq!((health.held, health.lost), (2, 0), "{health:?}");
+    assert!(
+        health
+            .failing
+            .as_deref()
+            .is_some_and(|f| f.starts_with("cannot")),
+        "{health:?}"
+    );
+    assert!(
+        health.since.is_some() && health.written.is_none(),
+        "{health:?}"
+    );
+    // The way is clear again: the next record is written, after the two
+    // held ones.
     std::fs::remove_dir(&path).unwrap();
     tx.send(a_record()).unwrap();
     drop(tx);
     writer.await.unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(text.lines().count(), 1, "{text}");
+    assert_eq!(text.lines().count(), 3, "{text}");
     let said = said.lock().unwrap();
     assert_eq!(said.len(), 2, "one failure and one recovery: {said:?}");
     assert!(said[0].starts_with("cannot open"), "{said:?}");
     assert!(said[1].starts_with("writing"), "{said:?}");
+    assert!(said[1].contains("0 records lost since"), "{said:?}");
+    let health = watch.get();
+    assert!(
+        health.failing.is_none() && health.held == 0 && health.lost == 0,
+        "{health:?}"
+    );
+    assert!(health.written.is_some(), "{health:?}");
+}
+
+/// A failure that never clears, as a full disk, is said again while it lasts,
+/// with what it has lost, and never said to be over (#1257).
+#[tokio::test]
+async fn a_failure_that_lasts_is_said_again_with_what_it_lost() {
+    let dir = records_dir("lasting");
+    let path = dir.join("records.jsonl");
+    std::fs::create_dir(&path).unwrap();
+    // Said again at once, so the test waits on no clock.
+    let (tx, said, mut caught_up, watch, writer) = a_watched_writer(
+        &path,
+        gateway::records::ROTATE_BYTES,
+        Duration::ZERO,
+        Duration::from_secs(3600),
+    );
+    for _ in 0..3 {
+        tx.send(a_record()).unwrap();
+    }
+    caught_up_with(&mut caught_up, 3).await;
+    drop(tx);
+    writer.await.unwrap();
+    let said = said.lock().unwrap();
+    assert!(said.len() > 2, "said more than once: {said:?}");
+    assert!(said.iter().all(|w| w.starts_with("cannot")), "{said:?}");
+    assert!(
+        said.last()
+            .unwrap()
+            .contains("3 records held and 0 records lost since"),
+        "{said:?}"
+    );
+    assert_eq!(watch.get().held, 3);
+}
+
+/// A failure that clears while no request comes still clears: the held
+/// record is tried again on its own, so the budgets the loop holds for it
+/// are not held for good (#1257).
+#[tokio::test]
+async fn a_failure_that_clears_with_no_new_request_writes_what_it_held() {
+    let dir = records_dir("clears-quietly");
+    let path = dir.join("records.jsonl");
+    std::fs::create_dir(&path).unwrap();
+    let (tx, said, mut caught_up, watch, writer) = a_watched_writer(
+        &path,
+        gateway::records::ROTATE_BYTES,
+        Duration::from_secs(3600),
+        Duration::from_millis(10),
+    );
+    tx.send(a_record()).unwrap();
+    caught_up_with(&mut caught_up, 1).await;
+    assert!(watch.get().failing.is_some(), "{:?}", watch.get());
+    std::fs::remove_dir(&path).unwrap();
+    // No new record: each try again is handled, and one of them writes.
+    for _ in 0..500 {
+        caught_up_with(&mut caught_up, 1).await;
+        if watch.get().failing.is_none() {
+            break;
+        }
+    }
+    let health = watch.get();
+    assert!(
+        health.failing.is_none() && health.held == 0 && health.written.is_some(),
+        "{health:?}"
+    );
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        text.lines().count(),
+        1,
+        "the held record is written: {text}"
+    );
+    assert!(
+        said.lock()
+            .unwrap()
+            .iter()
+            .any(|w| w.starts_with("writing")),
+        "{:?}",
+        said.lock().unwrap()
+    );
+    drop(tx);
+    writer.await.unwrap();
+}
+
+/// Past what a failure holds, the oldest record is lost and counted.
+#[tokio::test]
+async fn a_failure_holds_so_many_records_and_counts_the_rest_lost() {
+    let dir = records_dir("held-bound");
+    let path = dir.join("records.jsonl");
+    std::fs::create_dir(&path).unwrap();
+    let (tx, _said, mut caught_up, watch, writer) = a_watched_writer(
+        &path,
+        gateway::records::ROTATE_BYTES,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+    );
+    let n = gateway::records::HELD + 3;
+    for _ in 0..n {
+        tx.send(a_record()).unwrap();
+    }
+    caught_up_with(&mut caught_up, n).await;
+    let health = watch.get();
+    assert_eq!(
+        (health.held, health.lost),
+        (gateway::records::HELD as u64, 3),
+        "{health:?}"
+    );
+    drop(tx);
+    writer.await.unwrap();
+}
+
+/// A file that cannot be rotated takes records up to twice its size, then
+/// loses them, counted, rather than fill the disk.
+#[tokio::test]
+async fn a_file_that_cannot_be_rotated_stops_at_twice_its_size() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = records_dir("unrotatable");
+    let path = dir.join("records.jsonl");
+    let line = serde_json::to_vec(&a_record()).unwrap().len() as u64 + 1;
+    std::fs::write(&path, "").unwrap();
+    // A directory that takes no new name: the file is written, never renamed.
+    std::fs::set_permissions(&*dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    // A user who can write anyway (root) cannot see this fail.
+    let probe = std::fs::write(dir.join("probe"), "");
+    let (tx, said, mut caught_up, watch, writer) = a_watched_writer(
+        &path,
+        2 * line,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+    );
+    for _ in 0..6 {
+        tx.send(a_record()).unwrap();
+    }
+    caught_up_with(&mut caught_up, 6).await;
+    drop(tx);
+    writer.await.unwrap();
+    std::fs::set_permissions(&*dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    if probe.is_ok() {
+        return;
+    }
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        text.lines().count(),
+        4,
+        "twice the size, then no more: {text}"
+    );
+    assert_eq!(watch.get().held, 2);
+    let said = said.lock().unwrap();
+    let rotations = said
+        .iter()
+        .filter(|w| w.starts_with("cannot rotate"))
+        .count();
+    assert_eq!(
+        rotations, 1,
+        "a failed rotation is said once an interval: {said:?}"
+    );
+    assert!(
+        said.iter()
+            .any(|w| w.contains("past twice its rotation size")),
+        "{said:?}"
+    );
 }
 
 // --- Servers that name their models ------------------------------------------
