@@ -1,9 +1,16 @@
 # Releases as the factory's target
 
 Status: accepted by the owner on 2026-11-12. It builds on "Milestones" in
-`2026-11-05-ticket-state.md` and changes three things there: people plan
-later releases, the queue works toward the releases in order, and the
-Milestones view opens from the factory's dashboard.
+`2026-11-05-ticket-state.md` and changes three things there: the queue
+works toward the releases in order, the Milestones view opens from the
+factory's dashboard, and a release is a target people plan with.
+
+Amended on 2026-11-19 for industry 1.0 (`docs/plans/2026-11-19-v1.0.0.md`,
+"One milestone model"): one model of three milestones, current, next and
+the backlog, for every factory whose milestones industry keeps, Obeya on
+or off; no majors; and releases are optional, kept by industry, kept by
+hand, or none. "Later milestones" and the four milestones Obeya planned
+with are gone.
 
 ## Why
 
@@ -20,87 +27,88 @@ coming after it.
 - **Preferred, not strict.** Release work goes first, and other work fills
   any lane it leaves free. A lane never sits idle while work can start
   (owner: "never waste resources if there is work to be done").
-- **People plan later releases.** Beside the current and the next milestone,
-  a person can make later ones for what is wanted soon but is not in the
-  next release. That order is how they say what matters after the next one.
+- **Three releases** (owner, 2026-11-19). Current, the latest release's
+  minor, takes the patches. Next is the minor worked toward, and holds at
+  most ten open tickets. The backlog is the last open milestone and holds
+  the rest. What matters after next is said by the order within the
+  backlog.
 
-## Later milestones
+## Who keeps the milestones
 
-- **"Plan a later release"** in the Milestones view makes the milestone after
-  the last open one, as the person who pressed it. Its version is that
-  milestone's next minor; its name comes from the lists as any milestone's
-  does, so neither word repeats within the last 50. Any signed-in person may
-  press it; GitHub decides whether their account may write to the
-  repository, as it does for a pull.
-- **"Plan a later release" is for factories without Obeya.** With Obeya on,
-  people plan with current, next and the backlog (see "With Obeya on:
-  planning the releases"). The Milestones view still offers the press
-  there today; a milestone made with it sits between next and the backlog,
-  which Obeya shows as unreadable.
-- **A later milestone becomes the next one in turn.** When the next one is
-  released, the first later one is the new next, and industry makes no new
-  name. `queue::milestone::to_make` already reads it that way: the next one
-  is any open milestone after the current one.
-- **Epics can be pulled into any open milestone,** the later ones included,
-  and moved from one to another the same way.
-- **A major moves the later ones with it.** Making the next milestone the
-  major 1.0 renames the later ones 1.1, 1.2 and so on, in their order, and
-  keeps their names, so the order the person set holds. The confirmation
-  names every version that changes.
-- A later milestone with no issues in it can be dropped by a person: it is
-  closed on GitHub. One that holds issues cannot be dropped; its epics are
-  moved out first.
+A factory's `factory.toml` says it in one key (owner, 2026-11-19: releases
+are optional):
 
-## The queue works toward the releases
+```toml
+[workshop]
+milestones = "industry"   # or "hand" or "none"
+```
 
-- **The rule:** after the Priority pins, the queue rule takes epics and
-  loose issues in release order: those in the earliest open milestone first,
-  then the next milestone's, then each later one's, then the work in no
-  milestone. The
-  current milestone counts as the earliest, so patch work a person pulled
-  into it goes first.
-- **Within one milestone the administrator's order holds,** as it does today
-  for all the work. The release order only moves whole groups.
-- **An epic's milestone is its own,** which a pull sets on it and its parts
-  alike. An epic in no milestone takes the earliest milestone of its parts.
-- **Only industry's milestones count:** a title that `parse_title` reads and
-  that is open. Any other milestone, and a closed one, is read as no
-  milestone, so a project that keeps milestones of its own sees no change.
-- **The lane kept for a loose issue** (a bug) is kept as before; it goes to
-  the earliest loose issue in release order.
-- **Preferred:** the rule goes down the whole list until the lanes are full,
-  as it does now. Work that waits, is blocked or overlaps is passed over,
-  and the next work takes the lane, whatever its milestone.
-- The rule is `queue::rank`, a pure function (AGENTS.md rule 4). The
-  view it reads carries each open issue's milestone version, from the read
-  the sync already makes (`milestone { number title state }`). The ticket
-  page's place in line uses the same rule, so it says the same order.
-- The Milestones view says what the factory works toward: the earliest open
-  milestone with open issues, and that other work only fills free lanes.
+- **`"industry"`:** industry keeps the three milestones below. It needs
+  `tickets = "managed"`, as the milestones pass runs only where industry
+  keeps the tickets; with tickets by labels the key is refused.
+- **`"hand"`:** a person makes, titles and closes the milestones on GitHub.
+  An open milestone counts when its title starts with a version: `1.2`,
+  `v1.2.0`, `1.2.3`, a prerelease such as `1.3.0-rc.1`, or `1.2 Ripeä
+  Ilves`. They rank by that version. One with no version in its title
+  ranks after them, by its due date (none last), then by its number
+  (`queue::milestone::hand_rank`). Industry never creates, retitles or
+  closes a milestone in this mode, and puts no issue in one: no strays, no
+  refill, no closed bug joins one. The Milestones and Releases views show
+  them, current being the one of the latest release's minor when it is
+  open, and offer no press. Obeya's release routes answer that the
+  factory plans no releases.
+- **`"none"`:** no releases. The queue reads no milestone, and the factory
+  is a queue: the administrator's order alone.
+- **Left out,** it is `"industry"` when the factory's tickets are managed
+  and `"none"` when they are kept by labels: what each factory did before
+  the key. No live setting changes.
+- Any other value is refused with 78 and a message that names the three,
+  as every malformed setting is (AGENTS.md rule 2).
 
-## With Obeya on
+## Three milestones
 
-A factory with Obeya on (`[workshop] obeya`, tehas-obeya's decisions A8 to
-A10) plans with live, current, next and a backlog, and the milestones pass
-keeps them. A factory without Obeya keeps everything above exactly; its
-store gains no field.
+This is the mode kept by industry, the same for every factory in it, with
+Obeya on or off (one code path, `queue::milestone::to_make` and
+`queue::release`).
 
-- **Four milestones.** The pass makes live (the latest release's minor) and
-  three after it: Obeya's current, next and the backlog, the last open one
-  (`queue::release::to_make`, `slots`). The first pass with Obeya takes the
-  latest release as handled.
-- **The roll.** After a minor or a major is released, two are open after
-  live. The backlog is retitled one minor up under its own name, then a
-  fresh next is made at the backlog's old version, with a name that is not
-  the backlog's (`queue::release::roll`). A patch rolls nothing.
+- **Current, next and the backlog.** The milestones pass keeps exactly
+  three open industry milestones (`queue::milestone::to_make`,
+  `queue::release::slots`): current, the latest release's minor; next, the
+  first open one after it; and the backlog, the last open one. Each one
+  missing after the last open one is made as its next minor. Before any
+  release tag there is no current one, next is 0.1 and the backlog 0.2.
+- **The roll.** After next is released as a minor, the old next is current
+  and the old current closes. The backlog is retitled one minor up under
+  its own name, then a fresh next is made at the backlog's old version,
+  with a name that is not the backlog's (`queue::release::roll`). A patch
+  rolls nothing. The first pass takes the latest release as handled.
+- **No majors.** Industry never makes, proposes or renames to a major. A
+  milestone whose title `parse_title` reads as a major past the latest
+  release is a person's (`queue::milestone::owned`): it is no slot, it
+  takes no pull, and nothing is made beside it or for it. Once that major
+  is released by a person, its milestone is the current one.
+- **Milestones industry does not own are left alone.** A project's own
+  milestones, a person's major, and an extra open industry milestone
+  between next and the backlog, such as a later release planned before
+  1.0 or Obeya's next of before, are no slot (`queue::release::extra`).
+  Nothing is closed, retitled or emptied for them. An extra one becomes
+  next in turn, when the one before it is released, and no roll is needed
+  then. The Milestones view shows each one after next, and a person may
+  drop one that holds no issues; `industry doctor` names each, from the
+  list the pass keeps in the workshop's state
+  (`milestones/<factory>.extra`).
+- **Epics can be pulled into any open milestone of industry's,** current,
+  next, an extra one or the backlog, and moved from one to another the
+  same way.
 - **Strays.** Every open ticket in no industry milestone goes to the
   backlog, and an epic's parts to the epic's release
   (`queue::release::strays_except`). Left alone: the control issue
   (`TEHAS_CONTROL_ISSUE`; when it does not read as a number, no stray is
-  placed at all), a release's tracking issue, and an issue in an open
-  milestone of the project's own. The tracking issue carries no label or
-  marker, so it is known by a title naming `vX.Y.Z` and a `## Parts`
-  section, as the `millwright-release` skill writes it.
+  placed at all), a release's tracking issue, an issue in an open
+  milestone of the project's own, and an issue in a milestone that is no
+  slot. The tracking issue carries no label or marker, so it is known by a
+  title naming `vX.Y.Z` and a `## Parts` section, as the
+  `millwright-release` skill writes it.
 - **The refill.** Once per completed release (`Releases.refilled`), when
   the next release holds no ticket, the tracker counts none open in it and
   no person chose a ticket for it (`Releases.chosen`), up to as many
@@ -113,6 +121,48 @@ store gains no field.
   (`Releases.slots_at`), so a sync that read the old milestones never
   places anything. Every write is the App's. The work order is not
   rewritten: the queue already takes work in release order.
+
+## The queue works toward the releases
+
+- **The rule:** after the Priority pins, the queue rule takes epics and
+  loose issues in release order: those in the earliest open milestone first,
+  then the next milestone's, then any other open one's in order, the
+  backlog's last, then the work in no milestone. The
+  current milestone counts as the earliest, so patch work a person pulled
+  into it goes first.
+- **Within one milestone the administrator's order holds,** as it does today
+  for all the work. The release order only moves whole groups.
+- **An epic's milestone is its own,** which a pull sets on it and its parts
+  alike. An epic in no milestone takes the earliest milestone of its parts.
+- **Only the milestones that count count.** Kept by industry: an open one
+  whose title `parse_title` reads. Kept by hand: an open one, ranked as
+  "Who keeps the milestones" says. With no releases: none. Any other
+  milestone, and a closed one, is read as no milestone, so a project that
+  keeps milestones of its own beside industry's sees no change.
+- **The lane kept for a loose issue** (a bug) is kept as before; it goes to
+  the earliest loose issue in release order.
+- **Preferred:** the rule goes down the whole list until the lanes are full,
+  as it does now. Work that waits, is blocked or overlaps is passed over,
+  and the next work takes the lane, whatever its milestone.
+- The rule is `queue::rank`, a pure function (AGENTS.md rule 4). The
+  view it reads carries each open issue's milestone version, or its rank
+  when the milestones are kept by hand, from the read the sync already
+  makes (`milestone { number title state dueOn }`). The ticket page's place
+  in line uses the same rule, so it says the same order.
+- The Milestones view says what the factory works toward: the earliest open
+  milestone with open issues, and that other work only fills free lanes.
+
+## With Obeya on
+
+A factory with Obeya on (`[workshop] obeya`) keeps the same three
+milestones as any other ("Three milestones"). Obeya plans with them in the
+same words. Until industry 1.0, Obeya planned with four, live, current,
+next and the backlog, as tehas-obeya's A8 mapped them; the owner's option A
+(2026-11-19) replaces A8: Obeya's live is current, its current is next,
+and its next merges into the backlog. A9 (the backlog keeps its name and
+moves one minor up, and a fresh next is made at its old version) and A10
+(the refill takes as many tickets as the release shipped, 1 to 10, and the
+chats hear of it) are confirmed as they stand, for every factory.
 
 ## On the factory's dashboard
 
@@ -138,11 +188,11 @@ store gains no field.
 
 ## With Obeya on: planning the releases
 
-This applies to a factory with Obeya on (`[workshop] obeya`), as
-tehas-obeya's spec `docs/specs/2026-11-18-obeya.md` and its decisions A8 to
-A14 describe it. It adds to "With Obeya on", which says how the milestones
-pass keeps the four milestones, the roll, the strays and the refill. A
-factory without Obeya keeps everything else in this spec.
+This applies to a factory with Obeya on (`[workshop] obeya`) whose
+milestones industry keeps, as tehas-obeya's spec
+`docs/specs/2026-11-18-obeya.md` and its decisions A9 to A14 describe it.
+It adds to "Three milestones", which says how the milestones pass keeps
+them, the roll, the strays and the refill.
 
 - **The backlog is fixed.** It is always the last open milestone and keeps
   its name when a release completes, retitled one minor up (A9).
@@ -152,19 +202,21 @@ factory without Obeya keeps everything else in this spec.
 - **An epic ships as one.** All of an epic's parts take the epic's
   release. Moving any of them, on Obeya's board or from a chat, moves the
   whole epic, and a ticket filed into an epic joins the epic's release.
-- **The cap of ten.** Current and next each take at most ten open tickets
-  (`queue::release::CAP`); the backlog takes the rest. A unit pinned to the
-  front of the order weighs nothing under the cap (A14).
+- **The cap of ten.** Next takes at most ten open tickets
+  (`queue::release::CAP`); current and the backlog take any number. A unit
+  pinned to the front of the order weighs nothing under the cap (A14).
 - **Auto release proposes, a person applies.** `POST /obeya/f/<f>/releases/plan`
   returns a plan from `queue::release::auto` and changes nothing.
   `POST .../releases/apply` writes it as the person who pressed, and only
-  when the board is still the one the plan was made from. In the plan, a
-  unit (a ticket, or an epic) with any ticket under way, in review or
-  finished stays where it is, whole. Urgent units go first, each to the
-  earliest of current and next with room (`queue::release::urgent`, A11).
-  The rest keep their order and are dealt in waves between current and
-  next. An epic bigger than the room goes only to a release with nothing
-  else in it. What fits nowhere goes to the backlog.
+  when the board is still the one the plan was made from. Auto release
+  deals into next only, with no waves between two minors. What is in
+  current stays there: a person pulls a patch into current, and Auto
+  release never fills it. In next and the backlog, a unit (a ticket, or an
+  epic) with any ticket under way, in review or finished stays where it
+  is, whole. Urgent units go first, to next when it has room
+  (`queue::release::urgent`, A11). The rest keep their order. An epic
+  bigger than the room goes only to an empty next. What does not fit goes
+  to the backlog.
 - **The work order follows.** Applying a plan rewrites the work order in
   the releases' order (`queue::release::order_after`): the Priority pins
   first, then the epics and loose tickets release by release. An epic with
@@ -174,32 +226,41 @@ factory without Obeya keeps everything else in this spec.
   release and a place in it, as the person (`queue::release::place`).
   Obeya's moves name the board they were made on, and such a move is
   refused when the board has changed since (tehas-obeya B9); a move with no
-  place goes to the end of the release. A unit with a
-  ticket being planned or built is refused, and stays where it is.
+  place goes to the end of the release. A unit with a ticket being planned
+  or built is refused, and stays where it is. Before the first release
+  there is no current milestone, and a move to it is refused.
 - **The record of tickets a person chose.** A ticket a person put in a
   release, by a move or an applied plan, is recorded in `Releases.chosen`
   with that release. The refill reads it, so a release a person filled is
   never refilled. A ticket that landed in a release by the default rule is
   not chosen.
+- **The board's answer.** `GET .../releases` gives `slots`, current, next
+  and the backlog in that order, each with its milestone (`number`,
+  `title`, `version`; null for current before the first release), `open`,
+  `cap` (10 for next, null for the others) and its units. It has no
+  `live`.
 - **Pure.** Each rule is a pure function in `queue::release`, with its own
   tests (AGENTS.md rule 4): `auto`, `place`, `order_after`, `urgent`,
-  `board`, `basis`, `strays`, `writes`, `roll` and `refill`. The workshop
-  reads the tracker and the store and writes what they return.
+  `board`, `basis`, `strays`, `writes`, `slots`, `extra`, `roll` and
+  `refill`. The workshop reads the tracker and the store and writes what
+  they return.
 
 ## Before the first release, and during prereleases
 
 Settled on 2026-11-19, as "Prereleases and a project with no release yet"
 in `2026-11-05-ticket-state.md` describes. A project with no release tag
-gets its milestones from 0.1, with no live release, so its target is 0.1.
-A project whose highest tag is a prerelease, such as `v1.0.0-beta.9`, plans
-from that minor: 1.0 is live and takes the fixes, and planning starts at
-1.1. Such a project makes its own releases: the view shows the
+gets its milestones from 0.1, with no current release, so its target is
+0.1. A project whose highest tag is a prerelease, such as `v1.0.0-beta.9`,
+plans from that minor: 1.0 is current and takes the fixes, and planning
+starts at 1.1. Such a project makes its own releases: the view shows the
 prerelease as the latest tag, says so, and offers no release press.
 
 ## Not in this
 
-- No due dates on milestones, and no estimate of when one is done.
-- No reordering of later milestones by drag. A person moves epics between
-  them instead.
+- No estimate of when a milestone is done.
+- No due dates on milestones industry keeps. A due date only orders the
+  milestones a person keeps by hand that have no version.
+- No majors from industry, and no press to make one. Majors may come in a
+  later 1.x as an addition.
 - The administrator's order inside a milestone stays where it is edited
   today, in the queue page and the chat.

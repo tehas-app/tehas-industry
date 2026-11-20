@@ -159,10 +159,10 @@ fn shown(number: u64, minor: u64) -> Shown {
 fn milestones() -> Milestones {
     Milestones {
         repo: REPO.into(),
-        latest: Some("0.9.0".into()),
-        current: Some(shown(1, 9)),
-        next: Some(shown(2, 10)),
-        later: vec![shown(3, 11), shown(4, 12)],
+        latest: Some("0.10.0".into()),
+        current: Some(shown(2, 10)),
+        next: Some(shown(3, 11)),
+        backlog: Some(shown(4, 12)),
         ..Milestones::default()
     }
 }
@@ -332,7 +332,7 @@ async fn rig_with(read: bool) -> Rig {
             factory: FACTORY.into(),
             repo: REPO.into(),
             release: None,
-            obeya: true,
+            mode: settings::Milestones::Industry,
             control: Some(1),
         }],
         None,
@@ -728,10 +728,11 @@ async fn the_releases_board_shows_current_next_and_the_backlog() {
     let session = r.session().await;
     let (status, body) = r.obeya(&session, "GET", "releases", None).await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["live"]["number"], 1);
+    assert!(body.get("live").is_none(), "{body}");
     assert_eq!(body["slots"][0]["slot"], "current");
     assert_eq!(body["slots"][0]["number"], 2);
-    assert_eq!(body["slots"][0]["cap"], 10);
+    assert_eq!(body["slots"][0]["cap"], Value::Null);
+    assert_eq!(body["slots"][1]["cap"], 10);
     assert_eq!(body["slots"][2]["cap"], Value::Null);
     assert_eq!(units(&body, 0), [json!({"issue": 431})]);
     assert_eq!(units(&body, 1), [json!({"epic": 405})]);
@@ -749,13 +750,14 @@ async fn auto_release_is_planned_then_applied_on_the_same_board_only() {
         .obeya(&session, "POST", "releases/plan", Some(json!({})))
         .await;
     assert_eq!(status, 200, "{plan}");
-    // The urgent bug goes to current; the epic under way stays in next.
+    // The urgent bug goes to next, after the epic under way that stays
+    // there; Auto release puts nothing in current.
     assert_eq!(plan["moved"], 1);
     assert_eq!(plan["urgent"], 1);
     let moves = plan["plan"]["moves"].as_array().unwrap();
     assert_eq!(moves.len(), 1, "{plan}");
     assert_eq!(moves[0]["pin"], json!({"issue": 432}));
-    assert_eq!(moves[0]["to"], "current");
+    assert_eq!(moves[0]["to"], "next");
     assert!(r.milestone_writes().is_empty(), "a plan writes nothing");
 
     let (status, body) = r
@@ -784,16 +786,15 @@ async fn auto_release_is_planned_then_applied_on_the_same_board_only() {
         .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["moved"], 1);
-    assert_eq!(r.milestone_writes(), [(432, 2)]);
+    assert_eq!(r.milestone_writes(), [(432, 3)]);
     let (_, board) = r.obeya(&session, "GET", "releases", None).await;
-    // Urgent work first, as Auto release deals it: 431 waits for a person,
-    // which is urgent too, and keeps its place before the bug.
+    // Current keeps what a person put there; the bug follows the epic.
+    assert_eq!(units(&board, 0), [json!({"issue": 431})]);
     assert_eq!(
-        units(&board, 0),
-        [json!({"issue": 431}), json!({"issue": 432})]
+        units(&board, 1),
+        [json!({"epic": 405}), json!({"issue": 432})]
     );
-    assert_eq!(board["slots"][0]["units"][0]["tickets"][0]["chosen"], false);
-    assert_eq!(board["slots"][0]["units"][1]["tickets"][0]["chosen"], true);
+    assert_eq!(board["slots"][1]["units"][1]["tickets"][0]["chosen"], true);
     assert!(
         r.heard()
             .iter()

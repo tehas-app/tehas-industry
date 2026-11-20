@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use queue::milestone::to_make;
 use queue::milestone::{Standing, Version};
 use queue::release::{
     self, Board, CAP, Due, Facts, Moved, Plan, Slot, Slots, Stage, Ticket, Unit, Write, auto,
-    basis, chosen_in, due, in_review, moved_tickets, order_after, place, refill, refill_size, roll,
-    slots, strays, strays_except, to_make, underway, wants_refill, writes,
+    basis, chosen_in, due, extra, in_review, moved_tickets, order_after, place, refill,
+    refill_size, roll, slots, strays, strays_except, underway, wants_refill, writes,
 };
 use queue::ticket::{Hold, Ticket as Now};
 use queue::{Epic, Item, Order, Pin, State, View};
@@ -114,16 +115,39 @@ fn a_board_in_place_moves_nothing() {
 }
 
 #[test]
-fn current_and_next_take_at_most_ten() {
+fn next_takes_at_most_ten_and_current_none() {
     let b = board(vec![], vec![], loose(1..=30));
     let p = auto(&b, CAP);
-    assert_eq!(p.board.load(Slot::Current), 10);
+    assert!(
+        p.board.current.is_empty(),
+        "Auto release never fills current"
+    );
     assert_eq!(p.board.load(Slot::Next), 10);
-    assert_eq!(p.board.load(Slot::Backlog), 10);
+    assert_eq!(issues(&p.board, Slot::Next), (1..=10).collect::<Vec<_>>());
     assert_eq!(
         issues(&p.board, Slot::Backlog),
-        (21..=30).collect::<Vec<_>>()
+        (11..=30).collect::<Vec<_>>()
     );
+    assert!(p.moves.iter().all(|m| m.to == Slot::Next));
+}
+
+#[test]
+fn what_a_person_put_in_current_stays_there() {
+    // Over the cap, open and urgent alike: current is a person's.
+    let b = board(loose(1..=14), vec![], vec![u(hot(20))]);
+    let p = auto(&b, CAP);
+    assert_eq!(
+        issues(&p.board, Slot::Current),
+        (1..=14).collect::<Vec<_>>()
+    );
+    assert_eq!(issues(&p.board, Slot::Next), vec![20]);
+}
+
+#[test]
+fn only_next_is_capped() {
+    assert!(Slot::Next.capped());
+    assert!(!Slot::Current.capped());
+    assert!(!Slot::Backlog.capped());
 }
 
 #[test]
@@ -134,47 +158,40 @@ fn a_pinned_unit_takes_no_room_under_the_cap() {
     backlog.extend(loose(1..=30));
     let p = auto(&board(vec![], vec![], backlog), CAP);
     // The pin ranks first, and ten others still fit beside it.
-    assert_eq!(pins(&p.board, Slot::Current)[0], Pin::Epic(40));
-    assert_eq!(p.board.load(Slot::Current), 10);
-    assert_eq!(issues(&p.board, Slot::Current).len(), 13);
+    assert_eq!(pins(&p.board, Slot::Next)[0], Pin::Epic(40));
     assert_eq!(p.board.load(Slot::Next), 10);
+    assert_eq!(issues(&p.board, Slot::Next).len(), 13);
 }
 
 #[test]
-fn the_rest_keep_their_order_dealt_in_waves() {
+fn the_rest_keep_their_order_with_no_waves() {
     let b = board(vec![], vec![], loose(1..=6));
     let p = auto(&b, CAP);
-    assert_eq!(issues(&p.board, Slot::Current), vec![1, 3, 5]);
-    assert_eq!(issues(&p.board, Slot::Next), vec![2, 4, 6]);
+    assert_eq!(issues(&p.board, Slot::Next), vec![1, 2, 3, 4, 5, 6]);
+    assert!(p.board.current.is_empty());
     assert!(p.board.backlog.is_empty());
 }
 
 #[test]
-fn urgent_units_go_first_to_the_earliest_with_room() {
+fn urgent_units_go_first() {
     let b = board(
         vec![u(busy(10))],
         vec![],
         vec![u(t(1)), u(t(2)), u(t(3)), u(hot(4))],
     );
     let p = auto(&b, CAP);
-    assert_eq!(issues(&p.board, Slot::Current), vec![10, 4, 1, 3]);
-    assert_eq!(issues(&p.board, Slot::Next), vec![2]);
-}
-
-#[test]
-fn urgent_goes_to_next_when_current_is_full() {
-    let full: Vec<Unit> = (1..=10).map(|n| u(busy(n))).collect();
-    let b = board(full, vec![u(t(20))], vec![u(hot(30))]);
-    let p = auto(&b, CAP);
-    assert_eq!(issues(&p.board, Slot::Next), vec![30, 20]);
-    assert_eq!(p.board.load(Slot::Current), 10);
+    assert_eq!(issues(&p.board, Slot::Current), vec![10]);
+    assert_eq!(issues(&p.board, Slot::Next), vec![4, 1, 2, 3]);
 }
 
 #[test]
 fn urgent_with_no_room_goes_to_the_front_of_the_backlog() {
-    let cur: Vec<Unit> = (1..=10).map(|n| u(busy(n))).collect();
     let next: Vec<Unit> = (11..=20).map(|n| u(busy(n))).collect();
-    let b = board(cur, next, vec![u(busy(40)), u(t(21)), u(t(22)), u(hot(39))]);
+    let b = board(
+        vec![],
+        next,
+        vec![u(busy(40)), u(t(21)), u(t(22)), u(hot(39))],
+    );
     let p = auto(&b, CAP);
     assert_eq!(issues(&p.board, Slot::Backlog), vec![40, 39, 21, 22]);
     assert!(p.moves.is_empty(), "nothing changed release");
@@ -184,7 +201,7 @@ fn urgent_with_no_room_goes_to_the_front_of_the_backlog() {
 fn an_epic_moves_whole() {
     let b = board(vec![], vec![], vec![epic(1, &[t(2), t(3), t(4)])]);
     let p = auto(&b, CAP);
-    assert_eq!(issues(&p.board, Slot::Current), vec![2, 3, 4]);
+    assert_eq!(issues(&p.board, Slot::Next), vec![2, 3, 4]);
     assert_eq!(p.moves.len(), 1);
     assert_eq!(p.counts(), (3, 0));
 }
@@ -209,62 +226,52 @@ fn a_loose_ticket_under_way_stays() {
     let b = board(vec![], vec![], vec![u(busy(5)), u(t(6))]);
     let p = auto(&b, CAP);
     assert_eq!(issues(&p.board, Slot::Backlog), vec![5]);
-    assert_eq!(issues(&p.board, Slot::Current), vec![6]);
+    assert_eq!(issues(&p.board, Slot::Next), vec![6]);
 }
 
 #[test]
 fn finished_tickets_do_not_count_toward_the_cap() {
     let mut parts: Vec<Ticket> = (1..=8).map(done).collect();
     parts.extend([t(9), busy(10)]);
-    let b = board(vec![epic(100, &parts)], vec![], loose(11..=30));
-    assert_eq!(b.load(Slot::Current), 2);
+    let b = board(vec![], vec![epic(100, &parts)], loose(11..=30));
+    assert_eq!(b.load(Slot::Next), 2);
     let p = auto(&b, CAP);
-    assert_eq!(p.board.load(Slot::Current), 10);
-    assert_eq!(p.board.current.len(), 9, "the epic and eight loose tickets");
+    assert_eq!(p.board.load(Slot::Next), 10);
+    assert_eq!(p.board.next.len(), 9, "the epic and eight loose tickets");
 }
 
 #[test]
-fn an_epic_bigger_than_the_room_goes_only_to_an_empty_release() {
+fn an_epic_bigger_than_the_room_goes_only_to_an_empty_next() {
     let big: Vec<Ticket> = (1..=12).map(t).collect();
     let b = board(vec![], vec![], vec![epic(100, &big), u(t(20))]);
     let p = auto(&b, CAP);
-    assert_eq!(pins(&p.board, Slot::Current), vec![Pin::Epic(100)]);
-    assert_eq!(issues(&p.board, Slot::Next), vec![20]);
+    assert_eq!(pins(&p.board, Slot::Next), vec![Pin::Epic(100)]);
+    assert_eq!(issues(&p.board, Slot::Backlog), vec![20]);
 
-    let b = board(vec![u(busy(30))], vec![u(busy(31))], vec![epic(100, &big)]);
+    let b = board(vec![], vec![u(busy(31))], vec![epic(100, &big)]);
     let p = auto(&b, CAP);
     assert_eq!(pins(&p.board, Slot::Backlog), vec![Pin::Epic(100)]);
 }
 
 #[test]
 fn a_unit_that_does_not_fit_is_passed_over() {
-    let cur: Vec<Unit> = (1..=9).map(|n| u(busy(n))).collect();
+    let next: Vec<Unit> = (1..=8).map(|n| u(busy(n))).collect();
     let b = board(
-        cur,
         vec![],
+        next,
         vec![epic(100, &[t(20), t(21), t(22)]), u(t(30))],
     );
     let p = auto(&b, CAP);
-    assert_eq!(pins(&p.board, Slot::Next), vec![Pin::Epic(100)]);
-    assert_eq!(issues(&p.board, Slot::Current).last(), Some(&30));
-    assert_eq!(p.board.load(Slot::Current), 10);
+    assert_eq!(pins(&p.board, Slot::Backlog), vec![Pin::Epic(100)]);
+    assert_eq!(issues(&p.board, Slot::Next).last(), Some(&30));
+    assert_eq!(p.board.load(Slot::Next), 9);
 }
 
 #[test]
-fn the_wave_starts_at_current_after_the_urgent_ones() {
-    // The urgent one lands in current; the wave still starts at current.
-    let b = board(vec![], vec![], vec![u(hot(1)), u(t(2)), u(t(3))]);
+fn units_in_next_can_move_back_to_the_backlog() {
+    let b = board(vec![], loose(1..=14), vec![]);
     let p = auto(&b, CAP);
-    assert_eq!(issues(&p.board, Slot::Current), vec![1, 2]);
-    assert_eq!(issues(&p.board, Slot::Next), vec![3]);
-}
-
-#[test]
-fn units_in_current_can_move_back_to_the_backlog() {
-    let full: Vec<Unit> = (15..=24).map(|n| u(busy(n))).collect();
-    let b = board(loose(1..=14), full, vec![]);
-    let p = auto(&b, CAP);
-    assert_eq!(p.board.load(Slot::Current), 10);
+    assert_eq!(p.board.load(Slot::Next), 10);
     assert_eq!(issues(&p.board, Slot::Backlog), vec![11, 12, 13, 14]);
     assert!(p.moves.iter().all(|m| m.to == Slot::Backlog));
 }
@@ -304,270 +311,15 @@ fn counts_tickets_not_units() {
         Moved {
             pin: Pin::Epic(1),
             from: Slot::Backlog,
-            to: Slot::Current,
+            to: Slot::Next,
             tickets: 3,
             urgent: true,
         }
     );
 }
 
-// The prototype's autoPlan (tehas-obeya `prototype/index.html`), ported
-// step for step over its flat lists of tickets, so the two are held to the
-// same answers.
-
-fn proto_auto_plan(
-    order: &[Vec<u64>],
-    state_of: &dyn Fn(u64) -> &'static str,
-    urgent: &dyn Fn(u64) -> bool,
-    group_of: &dyn Fn(u64) -> String,
-    cap: usize,
-) -> Vec<Vec<u64>> {
-    let last = order.len() - 1;
-    let all: Vec<u64> = order.iter().flatten().copied().collect();
-    let fixed_group: BTreeSet<String> = all
-        .iter()
-        .filter(|n| ["plan", "build", "review", "ship"].contains(&state_of(**n)))
-        .map(|n| group_of(*n))
-        .collect();
-    let fixed: Vec<Vec<u64>> = order
-        .iter()
-        .map(|l| {
-            l.iter()
-                .copied()
-                .filter(|n| fixed_group.contains(&group_of(*n)))
-                .collect()
-        })
-        .collect();
-    let mut units: Vec<Vec<u64>> = Vec::new();
-    let mut by_key: BTreeMap<String, usize> = BTreeMap::new();
-    for &n in &all {
-        if fixed_group.contains(&group_of(n)) {
-            continue;
-        }
-        let i = *by_key.entry(group_of(n)).or_insert_with(|| {
-            units.push(Vec::new());
-            units.len() - 1
-        });
-        units[i].push(n);
-    }
-    let load: Vec<usize> = fixed
-        .iter()
-        .map(|l| l.iter().filter(|n| state_of(**n) != "ship").count())
-        .collect();
-    let mut out: Vec<Vec<u64>> = order.iter().map(|_| Vec::new()).collect();
-    let used = |out: &Vec<Vec<u64>>, ri: usize| load[ri] + out[ri].len();
-    let fits = |out: &Vec<Vec<u64>>, ri: usize, u: &[u64]| {
-        ri < last && (used(out, ri) + u.len() <= cap || used(out, ri) == 0)
-    };
-    let working: Vec<usize> = [0, 1].into_iter().filter(|k| *k < last).collect();
-    let (mut front, mut back): (Vec<u64>, Vec<u64>) = (Vec::new(), Vec::new());
-    for u in units.iter().filter(|u| u.iter().any(|n| urgent(*n))) {
-        match working.iter().copied().find(|k| fits(&out, *k, u)) {
-            None => front.extend(u),
-            Some(k) => out[k].extend(u),
-        }
-    }
-    let mut wave = 0;
-    for u in units.iter().filter(|u| !u.iter().any(|n| urgent(*n))) {
-        let k = [wave, 1 - wave]
-            .into_iter()
-            .filter(|x| working.contains(x))
-            .find(|x| fits(&out, *x, u));
-        match k {
-            None => back.extend(u),
-            Some(k) => {
-                out[k].extend(u);
-                wave = if k == 0 { 1 } else { 0 };
-            }
-        }
-    }
-    out[last].extend(front);
-    out[last].extend(back);
-    (0..order.len())
-        .map(|k| {
-            let busy = fixed[k].iter().copied().filter(|n| state_of(*n) != "ship");
-            let done = fixed[k].iter().copied().filter(|n| state_of(*n) == "ship");
-            busy.chain(out[k].iter().copied()).chain(done).collect()
-        })
-        .collect()
-}
-
-fn stage_of(state: &str) -> Stage {
-    match state {
-        "ship" => Stage::Finished,
-        "plan" | "build" => Stage::Underway,
-        "review" => Stage::Review,
-        _ => Stage::Open,
-    }
-}
-
-/// A board as the prototype draws a release: open and under way tickets in
-/// work order, then the finished ones.
-fn drawn(b: &Board, s: Slot) -> Vec<u64> {
-    let all: Vec<Ticket> = b.get(s).iter().flat_map(|u| u.tickets.clone()).collect();
-    let live = all.iter().filter(|t| t.stage != Stage::Finished);
-    let finished = all.iter().filter(|t| t.stage == Stage::Finished);
-    live.chain(finished).map(|t| t.issue).collect()
-}
-
-/// The prototype's sample, `index.html`: its tickets and stages, its epics
-/// and releases, and the tickets in no release joined to the backlog.
-struct Sample {
-    stages: BTreeMap<u64, &'static str>,
-    urgent: BTreeSet<u64>,
-    /// Per release, epics as (epic, parts) and loose tickets as (0, [n]).
-    releases: [Vec<(u64, Vec<u64>)>; 3],
-}
-
-fn sample() -> Sample {
-    let stages: BTreeMap<u64, &'static str> = [
-        (409, "ship"),
-        (410, "ship"),
-        (411, "ship"),
-        (416, "ship"),
-        (418, "ask"),
-        (419, "queue"),
-        (420, "queue"),
-        (422, "ship"),
-        (423, "ship"),
-        (424, "review"),
-        (425, "approve"),
-        (427, "build"),
-        (428, "queue"),
-        (429, "plan"),
-        (431, "stop"),
-        (432, "queue"),
-        (435, "review"),
-        (437, "queue"),
-        (440, "build"),
-        (443, "queue"),
-        (444, "queue"),
-        (445, "queue"),
-        (446, "queue"),
-        (450, "queue"),
-        (451, "queue"),
-        (452, "queue"),
-        (453, "queue"),
-        (455, "queue"),
-        (456, "queue"),
-        (457, "queue"),
-    ]
-    .into_iter()
-    .collect();
-    // isUrgent: marked (440, 435, 455), or at stop, ask or approve.
-    let marked = [440, 435, 455];
-    let urgent = stages
-        .iter()
-        .filter(|(n, s)| marked.contains(*n) || ["stop", "ask", "approve"].contains(*s))
-        .map(|(n, _)| *n)
-        .collect();
-    let releases = [
-        vec![
-            (412, vec![409, 410, 411, 427, 428, 429]),
-            (415, vec![416, 418, 419, 420]),
-            (421, vec![422, 423, 424]),
-        ],
-        vec![(430, vec![431, 432]), (436, vec![437, 451])],
-        vec![
-            (447, vec![445, 450]),
-            (448, vec![443, 444]),
-            (449, vec![452]),
-            (454, vec![453, 446]),
-            (0, vec![425]),
-            (0, vec![435]),
-            (0, vec![440]),
-            (0, vec![455]),
-            (0, vec![456]),
-            (0, vec![457]),
-        ],
-    ];
-    Sample {
-        stages,
-        urgent,
-        releases,
-    }
-}
-
-impl Sample {
-    fn board(&self) -> Board {
-        let unit = |(e, ns): &(u64, Vec<u64>)| Unit {
-            pin: if *e == 0 {
-                Pin::Issue(ns[0])
-            } else {
-                Pin::Epic(*e)
-            },
-            tickets: ns
-                .iter()
-                .map(|n| Ticket {
-                    issue: *n,
-                    stage: stage_of(self.stages[n]),
-                    urgent: self.urgent.contains(n),
-                })
-                .collect(),
-            pinned: false,
-        };
-        let [c, n, b] = &self.releases;
-        board(
-            c.iter().map(unit).collect(),
-            n.iter().map(unit).collect(),
-            b.iter().map(unit).collect(),
-        )
-    }
-
-    fn order(&self) -> Vec<Vec<u64>> {
-        self.releases
-            .iter()
-            .map(|r| r.iter().flat_map(|(_, ns)| ns.clone()).collect())
-            .collect()
-    }
-
-    fn group(&self) -> BTreeMap<u64, String> {
-        let mut g = BTreeMap::new();
-        for (e, ns) in self.releases.iter().flatten() {
-            for n in ns {
-                let key = if *e == 0 {
-                    format!("t{n}")
-                } else {
-                    format!("e{e}")
-                };
-                g.insert(*n, key);
-            }
-        }
-        g
-    }
-}
-
-#[test]
-fn auto_agrees_with_the_prototype_on_its_sample() {
-    let s = sample();
-    let stages = s.stages.clone();
-    let urgent = s.urgent.clone();
-    let group = s.group();
-    let proto = proto_auto_plan(
-        &s.order(),
-        &|n| stages[&n],
-        &|n| urgent.contains(&n),
-        &|n| group[&n].clone(),
-        CAP,
-    );
-    // What the prototype's own autoPlan gives for its sample, run in node.
-    let recorded: Vec<Vec<u64>> = vec![
-        vec![
-            427, 428, 429, 418, 419, 420, 424, 431, 432, 425, 409, 410, 411, 416, 422, 423,
-        ],
-        vec![455, 437, 451, 445, 450, 443, 444, 452, 453, 446],
-        vec![435, 440, 456, 457],
-    ];
-    assert_eq!(proto, recorded);
-    let p = auto(&s.board(), CAP);
-    let got: Vec<Vec<u64>> = Slot::ALL.iter().map(|sl| drawn(&p.board, *sl)).collect();
-    assert_eq!(got, recorded);
-    // movesIn: 11 tickets change release, 3 of them urgent.
-    assert_eq!(p.counts(), (11, 3));
-}
-
-/// A small, stable generator, so the comparison covers many boards and
-/// fails the same way on every machine.
+/// A small, stable generator, so the rules are held on many boards and
+/// fail the same way on every machine.
 struct Lcg(u64);
 
 impl Lcg {
@@ -580,61 +332,88 @@ impl Lcg {
     }
 }
 
+/// Every unit of `b`, by its pin, in slot order.
+fn all_pins(b: &Board) -> Vec<Pin> {
+    Slot::ALL.iter().flat_map(|s| pins(b, *s)).collect()
+}
+
 #[test]
-fn auto_agrees_with_the_prototype_on_many_boards() {
-    let states = [
-        "queue", "queue", "queue", "plan", "build", "review", "ship", "stop",
+fn auto_holds_its_rules_on_many_boards() {
+    let stages = [
+        Stage::Open,
+        Stage::Open,
+        Stage::Open,
+        Stage::Underway,
+        Stage::Review,
+        Stage::Finished,
     ];
     let mut rng = Lcg(7);
     for round in 0..500 {
-        let mut stages: BTreeMap<u64, &'static str> = BTreeMap::new();
-        let mut urgent = BTreeSet::new();
-        let mut group = BTreeMap::new();
-        let mut releases: [Vec<(u64, Vec<u64>)>; 3] = Default::default();
-        let mut next_issue = 1;
-        let units = rng.next(30);
-        for _ in 0..units {
-            let slot = rng.next(3) as usize;
+        let mut b = Board::default();
+        let mut issue = 1;
+        for _ in 0..rng.next(30) {
             let size = if rng.next(3) == 0 {
                 1 + rng.next(12)
             } else {
-                0
+                1
             };
-            let epic = if size == 0 { 0 } else { 1000 + next_issue };
-            let mut ns = Vec::new();
-            for _ in 0..size.max(1) {
-                let n = next_issue;
-                next_issue += 1;
-                stages.insert(n, states[rng.next(states.len() as u64) as usize]);
-                if rng.next(6) == 0 {
-                    urgent.insert(n);
-                }
-                let key = if epic == 0 {
-                    format!("t{n}")
-                } else {
-                    format!("e{epic}")
-                };
-                group.insert(n, key);
-                ns.push(n);
-            }
-            releases[slot].push((epic, ns));
+            let tickets: Vec<Ticket> = (0..size)
+                .map(|_| {
+                    issue += 1;
+                    Ticket {
+                        issue,
+                        stage: stages[rng.next(stages.len() as u64) as usize],
+                        urgent: rng.next(6) == 0,
+                    }
+                })
+                .collect();
+            let unit = if size == 1 && rng.next(2) == 0 {
+                u(tickets[0])
+            } else {
+                issue += 1;
+                epic(1000 + issue, &tickets)
+            };
+            b.get_mut(Slot::ALL[rng.next(3) as usize]).push(unit);
         }
-        let s = Sample {
-            stages: stages.clone(),
-            urgent: urgent.clone(),
-            releases,
-        };
         let cap = [CAP, 3, 1][round % 3];
-        let proto = proto_auto_plan(
-            &s.order(),
-            &|n| stages[&n],
-            &|n| urgent.contains(&n),
-            &|n| group[&n].clone(),
-            cap,
+        let p = auto(&b, cap);
+        assert_eq!(
+            p.board.current, b.current,
+            "round {round}: current is a person's"
         );
-        let p = auto(&s.board(), cap);
-        let got: Vec<Vec<u64>> = Slot::ALL.iter().map(|sl| drawn(&p.board, *sl)).collect();
-        assert_eq!(got, proto, "round {round}");
+        let mut before = all_pins(&b);
+        let mut after = all_pins(&p.board);
+        before.sort_by_key(|p| format!("{p:?}"));
+        after.sort_by_key(|p| format!("{p:?}"));
+        assert_eq!(before, after, "round {round}: nothing lost or made");
+        for s in [Slot::Next, Slot::Backlog] {
+            for unit in b.get(s).iter().filter(|u| u.fixed()) {
+                assert!(
+                    p.board.get(s).contains(unit),
+                    "round {round}: a fixed unit stays"
+                );
+            }
+        }
+        let placed: Vec<&Unit> = p.board.next.iter().filter(|u| !u.fixed()).collect();
+        let fixed_load: usize = p
+            .board
+            .next
+            .iter()
+            .filter(|u| u.fixed())
+            .map(Unit::weight)
+            .sum();
+        let load: usize = fixed_load + placed.iter().map(|u| u.weight()).sum::<usize>();
+        // What stayed may be over the cap; what Auto release placed is not,
+        // but for one unit alone in an empty next.
+        assert!(
+            placed.is_empty() || load <= cap || (fixed_load == 0 && placed.len() == 1),
+            "round {round}: next holds {load} over {cap}"
+        );
+        assert!(
+            p.moves
+                .iter()
+                .all(|m| m.from != Slot::Current && m.to != Slot::Current)
+        );
     }
 }
 
@@ -729,114 +508,174 @@ fn chosen_counts_only_the_milestone_a_person_last_chose() {
 // Slots, the roll and what to make.
 
 #[test]
-fn slots_are_the_three_after_live() {
-    let open = [v("0.9.0"), v("0.10.0"), v("0.11.0"), v("0.12.0")];
+fn slots_are_current_next_and_the_backlog() {
+    let open = [v("0.9.0"), v("0.10.0"), v("0.11.0")];
     let s = slots(&open, v("0.9.1")).unwrap();
     assert_eq!(
         s,
         Slots {
-            live: Some(v("0.9.0")),
-            current: v("0.10.0"),
-            next: v("0.11.0"),
-            backlog: v("0.12.0"),
+            current: Some(v("0.9.0")),
+            next: v("0.10.0"),
+            backlog: v("0.11.0"),
         }
     );
-    assert_eq!(s.slot_of(v("0.11.0")), Some(Slot::Next));
-    assert_eq!(s.slot_of(v("0.9.0")), None);
-    assert_eq!(s.version(Slot::Backlog), v("0.12.0"));
+    assert_eq!(s.slot_of(v("0.9.0")), Some(Slot::Current));
+    assert_eq!(
+        s.slot_of(v("0.9.3")),
+        Some(Slot::Current),
+        "a patch's minor"
+    );
+    assert_eq!(s.slot_of(v("0.10.0")), Some(Slot::Next));
+    assert_eq!(s.slot_of(v("0.8.0")), None);
+    assert_eq!(s.version(Slot::Backlog), Some(v("0.11.0")));
+    assert!(extra(&open, v("0.9.1")).is_empty());
 }
 
 #[test]
-fn no_slots_before_three_are_open() {
-    assert_eq!(
-        slots(&[v("0.9.0"), v("0.10.0"), v("0.11.0")], v("0.9.0")),
-        None
-    );
+fn no_slots_before_next_and_the_backlog_are_open() {
+    assert_eq!(slots(&[v("0.9.0"), v("0.10.0")], v("0.9.0")), None);
     assert_eq!(slots(&[], v("0.9.0")), None);
 }
 
 #[test]
+fn current_is_none_while_its_milestone_is_not_open() {
+    let s = slots(&[v("0.10.0"), v("0.11.0")], v("0.9.0")).unwrap();
+    assert_eq!(s.current, None);
+    assert_eq!(s.version(Slot::Current), None);
+    assert_eq!(s.slot_of(v("0.9.0")), None);
+}
+
+#[test]
 fn a_milestone_between_next_and_backlog_is_no_slot() {
-    let open = [v("0.10.0"), v("0.11.0"), v("0.12.0"), v("0.13.0")];
-    let s = slots(&open, v("0.9.0")).unwrap();
-    assert_eq!(s.live, None);
-    assert_eq!(s.backlog, v("0.13.0"));
-    assert_eq!(s.slot_of(v("0.12.0")), None);
-}
-
-#[test]
-fn roll_keeps_the_backlog_name_and_makes_next_at_its_version() {
-    // 0.10.0 is out: 0.11 is current now, 0.12 the backlog.
+    // Obeya's four from before 1.0: live, current, next and the backlog.
     let open = [v("0.9.0"), v("0.10.0"), v("0.11.0"), v("0.12.0")];
+    let s = slots(&open, v("0.9.0")).unwrap();
+    assert_eq!(s.current, Some(v("0.9.0")));
+    assert_eq!(s.next, v("0.10.0"));
+    assert_eq!(s.backlog, v("0.12.0"));
+    assert_eq!(s.slot_of(v("0.11.0")), None);
+    assert_eq!(extra(&open, v("0.9.0")), vec![v("0.11.0")]);
+    // Later milestones a person planned without Obeya: all but the last.
+    let open = [
+        v("0.9.0"),
+        v("0.10.0"),
+        v("0.11.0"),
+        v("0.12.0"),
+        v("0.13.0"),
+    ];
+    assert_eq!(extra(&open, v("0.9.0")), vec![v("0.11.0"), v("0.12.0")]);
+    // Nothing is made or rolled for them.
+    assert!(to_make(&open, Standing::Released(v("0.9.0"))).is_empty());
+    assert_eq!(roll(&open, v("0.9.0")), None);
+}
+
+#[test]
+fn a_major_a_person_made_is_no_slot() {
+    let open = [v("0.9.0"), v("0.10.0"), v("0.11.0"), v("1.0.0")];
+    let s = slots(&open, v("0.9.0")).unwrap();
+    assert_eq!(s.backlog, v("0.11.0"));
+    assert_eq!(s.slot_of(v("1.0.0")), None);
+    assert!(extra(&open, v("0.9.0")).is_empty());
+}
+
+#[test]
+fn a_minor_release_rolls_the_backlog_and_makes_next_at_its_version() {
+    // Current 0.9, next 0.10, backlog 0.11; 0.10.0 is out. 0.10 is current
+    // now, and only the backlog is open after it.
+    let open = [v("0.9.0"), v("0.10.0"), v("0.11.0")];
+    assert_eq!(due(Some(v("0.9.0")), v("0.10.0")), Due::Released);
     let r = roll(&open, v("0.10.0")).unwrap();
-    assert_eq!(r.backlog, (v("0.12.0"), v("0.13.0")));
-    assert_eq!(r.next, v("0.12.0"));
+    assert_eq!(r.backlog, Some((v("0.11.0"), v("0.12.0"))));
+    assert_eq!(r.next, v("0.11.0"));
+    // After the roll the three are whole again, and nothing more is made.
+    let after = [v("0.10.0"), v("0.11.0"), v("0.12.0")];
+    let s = slots(&after, v("0.10.0")).unwrap();
+    assert_eq!(
+        (s.current, s.next, s.backlog),
+        (Some(v("0.10.0")), v("0.11.0"), v("0.12.0"))
+    );
+    assert!(to_make(&after, Standing::Released(v("0.10.0"))).is_empty());
 }
 
 #[test]
-fn roll_after_a_major() {
-    let open = [v("1.0.0"), v("1.1.0"), v("1.2.0")];
-    let r = roll(&open, v("1.0.0")).unwrap();
-    assert_eq!(r.backlog, (v("1.2.0"), v("1.3.0")));
-    assert_eq!(r.next, v("1.2.0"));
+fn a_roll_that_stopped_after_the_retitle_only_makes_the_next() {
+    // The pass retitled the backlog 0.11 to 0.12, then failed to make 0.11.
+    // The next pass must not move the backlog again.
+    let open = [v("0.10.0"), v("0.12.0")];
+    let r = roll(&open, v("0.10.0")).unwrap();
+    assert_eq!(r.backlog, None);
+    assert_eq!(r.next, v("0.11.0"));
 }
 
 #[test]
-fn no_roll_when_three_are_open() {
-    let open = [v("0.10.0"), v("0.11.0"), v("0.12.0"), v("0.13.0")];
+fn a_patch_rolls_nothing() {
+    let open = [v("0.9.0"), v("0.10.0"), v("0.11.0")];
+    assert_eq!(due(Some(v("0.9.0")), v("0.9.1")), Due::Nothing);
+    assert_eq!(roll(&open, v("0.9.1")), None);
+    assert!(to_make(&open, Standing::Released(v("0.9.1"))).is_empty());
+}
+
+#[test]
+fn with_an_extra_open_the_extra_is_the_new_next() {
+    let open = [v("0.10.0"), v("0.11.0"), v("0.12.0")];
     assert_eq!(roll(&open, v("0.10.0")), None);
-    assert_eq!(roll(&[v("0.10.0"), v("0.11.0")], v("0.10.0")), None);
+    let s = slots(&open, v("0.10.0")).unwrap();
+    assert_eq!((s.next, s.backlog), (v("0.11.0"), v("0.12.0")));
 }
 
 #[test]
-fn to_make_gives_live_current_next_backlog_from_nothing() {
-    assert_eq!(
-        to_make(&[], Standing::Released(v("0.9.0"))),
-        vec![v("0.9.0"), v("0.10.0"), v("0.11.0"), v("0.12.0")]
-    );
-    assert_eq!(
-        to_make(&[v("0.9.0"), v("0.10.0")], Standing::Released(v("0.9.2"))),
-        vec![v("0.11.0"), v("0.12.0")]
-    );
-    let all = [v("0.9.0"), v("0.10.0"), v("0.11.0"), v("0.12.0")];
-    assert!(to_make(&all, Standing::Released(v("0.9.0"))).is_empty());
-}
-
-#[test]
-fn a_prerelease_is_live_with_three_after_it() {
+fn a_prerelease_is_current_with_two_after_it() {
     let s = Standing::Pre(v("1.0.0"));
-    assert_eq!(
-        to_make(&[], s),
-        vec![v("1.0.0"), v("1.1.0"), v("1.2.0"), v("1.3.0")]
-    );
-    let open = [v("1.0.0"), v("1.1.0"), v("1.2.0"), v("1.3.0")];
+    let open = [v("1.0.0"), v("1.1.0"), v("1.2.0")];
     let slots = slots(&open, s.base()).unwrap();
-    assert_eq!(slots.live, Some(v("1.0.0")));
-    assert_eq!(slots.current, v("1.1.0"));
+    assert_eq!(slots.current, Some(v("1.0.0")));
+    assert_eq!(slots.next, v("1.1.0"));
     // The final 1.0.0 after 1.0.0-beta.9 moves no milestone.
     assert_eq!(due(Some(v("1.0.0")), v("1.0.0")), Due::Nothing);
 }
 
 #[test]
-fn without_a_release_tag_there_is_no_live_and_current_is_0_1() {
+fn without_a_release_tag_there_is_no_current_and_next_is_0_1() {
     let s = Standing::Untagged;
-    assert_eq!(to_make(&[], s), vec![v("0.1.0"), v("0.2.0"), v("0.3.0")]);
-    let open = [v("0.1.0"), v("0.2.0"), v("0.3.0")];
+    let open = [v("0.1.0"), v("0.2.0")];
     assert!(to_make(&open, s).is_empty());
     let got = slots(&open, s.base()).unwrap();
-    assert_eq!(got.live, None);
     assert_eq!(
         (got.current, got.next, got.backlog),
-        (v("0.1.0"), v("0.2.0"), v("0.3.0"))
+        (None, v("0.1.0"), v("0.2.0"))
     );
     // The first pass takes 0.0 as handled; until 0.1.0 is out nothing rolls.
     assert_eq!(due(None, s.base()), Due::Start);
     assert_eq!(due(Some(s.base()), s.base()), Due::Nothing);
-    // Once 0.1.0 is out: the backlog moves to 0.4, and 0.3 is the new next.
+    // Once 0.1.0 is out: 0.1 is current, the backlog moves to 0.3, and 0.2
+    // is the new next.
     assert_eq!(due(Some(s.base()), v("0.1.0")), Due::Released);
     let r = roll(&open, v("0.1.0")).unwrap();
-    assert_eq!(r.backlog, (v("0.3.0"), v("0.4.0")));
-    assert_eq!(r.next, v("0.3.0"));
+    assert_eq!(r.backlog, Some((v("0.2.0"), v("0.3.0"))));
+    assert_eq!(r.next, v("0.2.0"));
+}
+
+#[test]
+fn nothing_is_written_to_current_before_it_is_open() {
+    let s = Slots {
+        current: None,
+        next: v("0.1.0"),
+        backlog: v("0.2.0"),
+    };
+    let before = board(vec![], vec![], loose([5]));
+    let after = place(&before, &Pin::Issue(5), Slot::Current, 0).unwrap();
+    let plan = Plan {
+        basis: basis(&before),
+        moves: vec![Moved {
+            pin: Pin::Issue(5),
+            from: Slot::Backlog,
+            to: Slot::Current,
+            tickets: 1,
+            urgent: false,
+        }],
+        board: after,
+    };
+    assert!(writes(&plan, &s).is_empty());
 }
 
 // The board from the queue's view, and the strays.
@@ -870,10 +709,9 @@ fn view(epics: Vec<(u64, Vec<(u64, State)>)>, loose: Vec<(u64, State)>) -> View 
     }
 }
 
-fn four() -> Slots {
+fn three() -> Slots {
     Slots {
-        live: Some(v("0.9.0")),
-        current: v("0.10.0"),
+        current: Some(v("0.10.0")),
         next: v("0.11.0"),
         backlog: v("0.12.0"),
     }
@@ -884,7 +722,7 @@ fn a_ticket_in_no_release_goes_to_the_backlog() {
     let mut vw = view(vec![], vec![(7, State::CanStart), (8, State::CanStart)]);
     vw.releases.insert(8, v("0.12.0"));
     assert_eq!(
-        strays(&vw, &four()),
+        strays(&vw, &three()),
         vec![Write {
             issue: 7,
             to: v("0.12.0"),
@@ -895,7 +733,7 @@ fn a_ticket_in_no_release_goes_to_the_backlog() {
         epics: vec![],
         loose: vec![7, 8],
     };
-    let b = release::board(&order, &vw, &four(), &Facts::default());
+    let b = release::board(&order, &vw, &three(), &Facts::default());
     assert_eq!(pins(&b, Slot::Backlog), vec![Pin::Issue(8), Pin::Issue(7)]);
 }
 
@@ -913,7 +751,7 @@ fn a_priority_pin_marks_its_unit_or_its_epic() {
         epics: vec![1],
         loose: vec![7, 8],
     };
-    let b = release::board(&order, &vw, &four(), &Facts::default());
+    let b = release::board(&order, &vw, &three(), &Facts::default());
     let marked: Vec<(Pin, bool)> = b
         .current
         .iter()
@@ -943,7 +781,7 @@ fn a_part_joins_its_epics_release() {
     vw.releases.insert(1, v("0.11.0"));
     vw.releases.insert(2, v("0.11.0"));
     assert_eq!(
-        strays(&vw, &four()),
+        strays(&vw, &three()),
         vec![Write {
             issue: 3,
             to: v("0.11.0"),
@@ -961,7 +799,7 @@ fn parts_spread_over_releases_join_the_epic() {
     vw.releases.insert(3, v("0.10.0"));
     let to = v("0.10.0");
     assert_eq!(
-        strays(&vw, &four()),
+        strays(&vw, &three()),
         vec![Write { issue: 1, to }, Write { issue: 2, to }]
     );
 }
@@ -971,27 +809,27 @@ fn an_epic_and_parts_in_none_go_to_the_backlog_together() {
     let vw = view(vec![(1, vec![(2, State::CanStart)])], vec![]);
     let to = v("0.12.0");
     assert_eq!(
-        strays(&vw, &four()),
+        strays(&vw, &three()),
         vec![Write { issue: 1, to }, Write { issue: 2, to }]
     );
 }
 
 #[test]
-fn issues_in_live_are_left_alone() {
+fn issues_in_a_milestone_that_is_no_slot_are_left_alone() {
     let mut vw = view(
         vec![(1, vec![(2, State::CanStart), (3, State::CanStart)])],
         vec![(7, State::CanStart)],
     );
     vw.releases.insert(2, v("0.9.0"));
     vw.releases.insert(7, v("0.9.0"));
-    assert!(strays(&vw, &four()).is_empty());
+    assert!(strays(&vw, &three()).is_empty());
     let order = Order {
         priority: vec![],
         epics: vec![1],
         loose: vec![7],
     };
     assert_eq!(
-        release::board(&order, &vw, &four(), &Facts::default()),
+        release::board(&order, &vw, &three(), &Facts::default()),
         Board::default()
     );
 }
@@ -1021,7 +859,7 @@ fn the_board_reads_stages_order_and_finished_parts() {
         finished: [(1, vec![6])].into_iter().collect(),
         urgent: [3, 9].into_iter().collect(),
     };
-    let b = release::board(&order, &vw, &four(), &facts);
+    let b = release::board(&order, &vw, &three(), &facts);
     assert_eq!(
         pins(&b, Slot::Current),
         vec![
@@ -1183,7 +1021,7 @@ fn an_epic_with_a_part_in_review_stays_in_auto_release() {
     let b = board(vec![], vec![], vec![epic(1, &[review(2), t(3)]), u(t(4))]);
     let p = auto(&b, CAP);
     assert_eq!(pins(&p.board, Slot::Backlog), vec![Pin::Epic(1)]);
-    assert_eq!(pins(&p.board, Slot::Current), vec![Pin::Issue(4)]);
+    assert_eq!(pins(&p.board, Slot::Next), vec![Pin::Issue(4)]);
 }
 
 #[test]
@@ -1205,26 +1043,35 @@ fn writes_set_each_moved_unit_to_its_new_release() {
         vec![epic(1, &[t(2), t(3)]), u(t(4)), u(busy(5))],
     );
     let p = auto(&b, CAP);
+    let to = v("0.11.0");
     assert_eq!(
-        writes(&p, &four()),
+        writes(&p, &three()),
         vec![
-            Write {
-                issue: 1,
-                to: v("0.10.0"),
-            },
-            Write {
-                issue: 2,
-                to: v("0.10.0"),
-            },
-            Write {
-                issue: 3,
-                to: v("0.10.0"),
-            },
-            Write {
-                issue: 4,
-                to: v("0.11.0"),
-            },
+            Write { issue: 1, to },
+            Write { issue: 2, to },
+            Write { issue: 3, to },
+            Write { issue: 4, to },
         ]
+    );
+    // A person's move into current writes its milestone, the patch one.
+    let after = place(&b, &Pin::Issue(4), Slot::Current, 0).unwrap();
+    let plan = Plan {
+        basis: basis(&b),
+        moves: vec![Moved {
+            pin: Pin::Issue(4),
+            from: Slot::Backlog,
+            to: Slot::Current,
+            tickets: 1,
+            urgent: false,
+        }],
+        board: after,
+    };
+    assert_eq!(
+        writes(&plan, &three()),
+        vec![Write {
+            issue: 4,
+            to: v("0.10.0")
+        }]
     );
 }
 
@@ -1243,16 +1090,17 @@ fn order_after_keeps_priority_and_follows_the_plan() {
     let p: Plan = auto(&b, 1);
     let after = order_after(&order, &p);
     assert_eq!(after.priority, vec![Pin::Issue(8)]);
-    // Current takes 9, next takes epic 1; the rest stay in the backlog.
+    // Next takes 9; the rest stay in the backlog, in order.
     assert_eq!(after.loose, vec![9, 8, 31]);
     assert_eq!(after.epics, vec![1, 4, 30]);
+    assert!(pins(&p.board, Slot::Current).is_empty());
 }
 
 #[test]
 fn order_after_keeps_a_busy_epic_at_its_index() {
     // Epic 4 has a part being built: Auto release leaves it in the backlog,
-    // and the order keeps it second, where it was. Epic 1 moves to current
-    // and so to the front; epic 6 follows the plan around the busy one.
+    // and the order keeps it second, where it was. Epic 6 moves to next
+    // and so to the front; epic 1 follows the plan around the busy one.
     let b = board(
         vec![],
         vec![],
@@ -1268,9 +1116,11 @@ fn order_after_keeps_a_busy_epic_at_its_index() {
         loose: vec![],
     };
     let p = auto(&b, 1);
-    assert_eq!(pins(&p.board, Slot::Current), vec![Pin::Epic(6)]);
-    assert_eq!(pins(&p.board, Slot::Next), vec![Pin::Epic(1)]);
-    // Without the rule the plan's order would put 4 after 1: [6, 1, 4, 30].
+    assert_eq!(pins(&p.board, Slot::Next), vec![Pin::Epic(6)]);
+    assert_eq!(
+        pins(&p.board, Slot::Backlog),
+        vec![Pin::Epic(4), Pin::Epic(1)]
+    );
     assert_eq!(order_after(&order, &p).epics, vec![6, 4, 1, 30]);
 
     // The same with the busy epic first: it stays first.
@@ -1324,13 +1174,13 @@ fn a_plan_reads_and_writes_as_json() {
     let p = auto(&b, CAP);
     let json = serde_json::to_value(&p).unwrap();
     assert_eq!(json["moves"][0]["pin"], serde_json::json!({"epic": 1}));
-    assert_eq!(json["moves"][0]["to"], "current");
-    assert_eq!(json["board"]["current"][0]["tickets"][0]["stage"], "open");
+    assert_eq!(json["moves"][0]["to"], "next");
+    assert_eq!(json["board"]["next"][0]["tickets"][0]["stage"], "open");
     let back: Plan = serde_json::from_value(json).unwrap();
     assert_eq!(back, p);
 }
 
-// What a pass with Obeya does about the latest release.
+// What a pass does about the latest release.
 
 #[test]
 fn the_first_pass_takes_the_latest_release_as_handled() {
@@ -1357,11 +1207,11 @@ fn strays_leave_out_what_is_skipped() {
         vec![(20, vec![(21, State::CanStart), (22, State::CanStart)])],
         vec![(1, State::CanStart), (7, State::CanStart)],
     );
-    let all: Vec<u64> = strays(&vw, &four()).iter().map(|w| w.issue).collect();
+    let all: Vec<u64> = strays(&vw, &three()).iter().map(|w| w.issue).collect();
     assert_eq!(all, vec![20, 21, 22, 1, 7]);
     let skip: BTreeSet<u64> = [1, 20].into_iter().collect();
     assert_eq!(
-        strays_except(&vw, &four(), &skip),
+        strays_except(&vw, &three(), &skip),
         vec![Write {
             issue: 7,
             to: v("0.12.0"),
@@ -1369,8 +1219,8 @@ fn strays_leave_out_what_is_skipped() {
         "the skipped issue, and a skipped epic with its parts, stay as they are"
     );
     assert_eq!(
-        strays_except(&vw, &four(), &BTreeSet::new()),
-        strays(&vw, &four())
+        strays_except(&vw, &three(), &BTreeSet::new()),
+        strays(&vw, &three())
     );
 }
 

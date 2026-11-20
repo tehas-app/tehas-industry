@@ -62,6 +62,8 @@ pub struct Watched {
     pub markers: BTreeSet<String>,
     /// How its tickets are kept: by labels alone, or managed in the store.
     pub tickets: settings::Tickets,
+    /// Who keeps its milestones, which the queue ranks by.
+    pub milestones: settings::Milestones,
     /// The workshop's App login, `<slug>[bot]`: a label it set is the queue's.
     pub login: String,
     pub mcp: Arc<mcp::Client>,
@@ -293,6 +295,7 @@ pub async fn keep_milestones(
     store: Arc<Store>,
     gh: Arc<Gh>,
     setup: crate::milestones::Setup,
+    state: std::path::PathBuf,
 ) {
     let Some(wanted) = app.milestones_wanted(&setup.factory) else {
         return;
@@ -300,12 +303,17 @@ pub async fn keep_milestones(
     let mut notice = Notice::default();
     loop {
         let at = web_kit::now();
-        let lineup = setup.obeya.then(|| app.lineup(&setup.factory)).flatten();
+        let lineup = (setup.mode == settings::Milestones::Industry)
+            .then(|| app.lineup(&setup.factory))
+            .flatten();
         let read = crate::milestones::keep_with(&*gh, &setup, &store, at, lineup.as_ref())
             .await
             .map(|(view, refilled)| {
                 if let Some(r) = refilled {
                     app.refilled(&setup.factory, r);
+                }
+                if let Err(e) = crate::milestones::write_extra(&state, &setup, &view) {
+                    eprintln!("industry-workshop: {}: milestones: {e}", setup.factory);
                 }
                 view
             });
@@ -358,6 +366,7 @@ pub async fn queue_pass(
         managed,
         orders: f.ordering.orders(),
         refreshes: &refreshes,
+        milestones: f.milestones,
     };
     let r = github::sync(gh, &f.mcp, &f.repo, &order, &rules).await?;
     for why in r.unlabelled.iter().chain(&r.files_unread) {

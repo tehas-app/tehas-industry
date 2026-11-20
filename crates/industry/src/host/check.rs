@@ -213,13 +213,47 @@ pub fn run<R: Runner>(
 }
 
 /// The check `doctor` runs: as `run`, and millwright's last run fails it.
+/// It also names each extra milestone ([`extra_milestones`]).
 pub fn doctor<R: Runner>(
     r: &R,
     l: &Layout,
     s: &Settings,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Vec<String>> {
+    extra_milestones(r, s, say);
     check(r, l, s, LastRun::Fails, say)
+}
+
+/// Says each open industry milestone between a factory's next and its
+/// backlog, as the workshop's milestones pass last found them: no slot,
+/// which industry leaves alone (spec `docs/specs/2026-11-12-release-target.md`,
+/// "Three milestones"). A note, not a failure: nothing is wrong with the
+/// host, and a person decides what goes. A file that cannot be read says
+/// nothing; the workshop's own check covers the container.
+pub fn extra_milestones<R: Runner>(r: &R, s: &Settings, say: &mut impl FnMut(&str)) {
+    for name in s.factories.keys() {
+        if s.tickets(name) != settings::Tickets::Managed
+            || s.milestones(name) != settings::Milestones::Industry
+        {
+            continue;
+        }
+        let file = format!("{}/{name}.extra", crate::workshop::MILESTONES_EXTRA);
+        let Ok(out) = r.ask(
+            "incus",
+            &v(&["exec", crate::workshop::CONTAINER, "--", "cat", &file]),
+        ) else {
+            continue;
+        };
+        if !out.ok() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        for title in text.lines().map(str::trim).filter(|t| !t.is_empty()) {
+            say(&format!(
+                "{name}: milestone {title:?} sits between next and the backlog, so it is no slot and industry leaves it alone; move its tickets and close it on GitHub, or drop it in the Milestones view once it is empty"
+            ));
+        }
+    }
 }
 
 fn check<R: Runner>(
