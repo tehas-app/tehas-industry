@@ -191,3 +191,22 @@ fn the_gateway_is_an_http_or_https_url_as_the_settings_take_it() {
         assert!(Relay::new(bad, KEY).is_err(), "{bad}");
     }
 }
+
+/// The relay puts the gateway key on every request, so it sends it only to
+/// the hosts the settings rule allows (#1080): https anywhere, plain http to
+/// a local address. A name is judged where the relay connects.
+#[test]
+fn the_gateway_key_goes_over_plain_http_only_to_a_local_address() {
+    for good in [
+        "http://192.0.2.1:8480",
+        "http://127.0.0.1:8480",
+        "https://8.8.4.4:8480",
+    ] {
+        assert!(Relay::new(good, KEY).is_ok(), "{good}");
+    }
+    for bad in ["http://8.8.4.4:8480", "http://1.1.1.1/"] {
+        let e = Relay::new(bad, KEY).err().unwrap();
+        assert!(e.contains("use https"), "{bad}: {e}");
+        assert!(!e.contains(KEY), "the key is never shown");
+    }
+}

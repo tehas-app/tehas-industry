@@ -12,7 +12,7 @@
 //! name = "main"
 //! servers = [
 //!   { url = "https://llm.example/v1", token_env = "INDUSTRY_MODEL_TOKEN_MAIN" },
-//!   { url = "http://fleet.example/v1" },
+//!   { url = "http://192.0.2.7:8080/v1", token_env = "INDUSTRY_MODEL_TOKEN_LAN" },
 //! ]
 //!
 //! [[caller]]                 # a factory, millwright or the concierge
@@ -26,6 +26,11 @@
 //! pool = "main"
 //! key_env = "INDUSTRY_GATEWAY_KEY_DEV_ALICE"
 //! ```
+//!
+//! A server's token goes over `https://` to any host and over plain
+//! `http://` only to a local address (`settings::safe_hosts`): an address is
+//! checked here, and a name where the gateway connects. A server with no
+//! token is sent no key, so it is taken in plain http to any host.
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
@@ -303,6 +308,14 @@ impl Config {
                         "pool {}: server {:?} is not an http(s) URL without a query or a user",
                         p.name, s.url
                     ));
+                }
+                // The token goes there: https, or plain http to a local
+                // address, which the connector checks again for a name.
+                if s.token_env.is_some()
+                    && let Some(why) =
+                        settings::safe_hosts::problem(&url, settings::safe_hosts::Names::AtConnect)
+                {
+                    return Err(format!("pool {}: server {why}", p.name));
                 }
                 let token = match &s.token_env {
                     Some(var) => Some(Secret(secret(var, &format!("pool {}", p.name))?)),

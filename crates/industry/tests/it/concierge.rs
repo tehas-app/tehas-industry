@@ -39,6 +39,7 @@ pool = "main"
 [concierge.factory.acme-web]
 repo = "example-org/acme-web"
 dashboard = "https://acme-web.example.org"
+mcp_url = "https://acme-web.example.org/mcp"
 
 [concierge.factory.acme-site]
 repo = "example-org/acme-site"
@@ -1022,7 +1023,9 @@ fn config_json_links_the_wizard_of_each_factory_it_is_on_for() {
     .unwrap();
     std::fs::write(
         web.join("millwright.env"),
-        "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n",
+        // Its TEHAS_DOMAIN is a public name, so the workshop reads it at its
+        // local one.
+        "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\nMW_MCP_URL=http://acme-web.tehas/mcp\n",
     )
     .unwrap();
     let text = concierge::config_json(&w.settings()).unwrap_or_else(|e| panic!("{e:?}"));

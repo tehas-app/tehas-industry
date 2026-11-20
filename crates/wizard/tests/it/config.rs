@@ -51,6 +51,22 @@ fn a_bad_config_is_refused_with_each_problem() {
     assert!(serde_json::from_value::<Config>(v).is_err());
 }
 
+/// The gateway's key and the wizard's own go over plain http only to a local
+/// address (#1080).
+#[test]
+fn a_key_goes_over_plain_http_only_to_a_local_address() {
+    let mut v = good();
+    v["gateway_url"] = json!("http://8.8.8.8:8480");
+    v["workshop"]["url"] = json!("http://8.8.8.8:8490");
+    let p = problems(&read(&v));
+    assert_eq!(p.len(), 2, "{p:?}");
+    assert!(p.iter().all(|p| p.contains("use https")), "{p:?}");
+    assert!(
+        p[0].starts_with("gateway_url") && p[1].starts_with("workshop url"),
+        "{p:?}"
+    );
+}
+
 #[test]
 fn the_wizard_takes_no_app() {
     // The workshop mints the read tokens; a config that names an App is refused.

@@ -534,3 +534,37 @@ fn cli_exits_77_when_refused() {
     assert_eq!(out.status.code(), Some(77), "{out:?}");
     assert!(!String::from_utf8_lossy(&out.stderr).contains("wrong"));
 }
+
+/// The factory's key goes over plain http only to a local address (#1083):
+/// an address off the network is refused before any request is made, and a
+/// name is held to the same rule where it connects.
+#[test]
+fn a_plain_http_url_off_the_network_is_refused_before_any_request() {
+    for url in ["http://8.8.8.8/mcp", "http://1.1.1.1/mcp"] {
+        let e = Client::new(url, KEY.to_owned()).unwrap_err();
+        assert!(e.contains("use https"), "{url}: {e}");
+    }
+    for url in [
+        "https://8.8.8.8/mcp",
+        "http://192.0.2.1/mcp",
+        "http://factory.example/mcp",
+    ] {
+        assert!(Client::new(url, KEY.to_owned()).is_ok(), "{url}");
+    }
+}
+
+#[test]
+fn cli_exits_78_for_a_plain_http_url_off_the_network() {
+    let (_dir, key) = key_file("public");
+    let out = cli(
+        Some("http://8.8.8.8/mcp"),
+        Some(&key),
+        &["call", "factory_status"],
+    );
+    assert_eq!(out.status.code(), Some(78), "{out:?}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("MW_MCP_URL") && err.contains("use https"),
+        "{err}"
+    );
+}
