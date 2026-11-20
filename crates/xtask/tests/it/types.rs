@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use testing::{TestDir, write_exe};
 use xtask::root;
 use xtask::types::{
-    OPTIONS, TSC_VAR, TSC_VERSION, args, check, check_targets, choose, find_tsc, parse_version,
-    scripts,
+    OPTIONS, TSC_VAR, TSC_VERSION, args, check, check_targets, choose, find_tsc, held_errors,
+    parse_version, scripts,
 };
 use xtask::web::{CONCIERGE, TARGETS, WIZARD, WORKSHOP};
 
@@ -47,6 +47,23 @@ fn the_scripts_pass_the_type_check() {
     if let Err(e) = check_targets(&tsc, &root(), &TARGETS) {
         panic!("{e}");
     }
+}
+
+#[test]
+fn errors_in_the_vendored_kit_are_not_held_against_the_scripts() {
+    let report = "vendor/tehas/host/fun/kit/parts.js(55,46): error TS2365: one\n\
+                  vendor/tehas/host/fun/kit/parts.js(56,45): error TS2345: two\n  \
+                  Type 'string' is not assignable.\n\
+                  crates/workshop/assets/chat.js(3,3): error TS2339: three\n  \
+                  More about three.";
+    assert_eq!(
+        held_errors(report),
+        "crates/workshop/assets/chat.js(3,3): error TS2339: three\n  More about three."
+    );
+    assert_eq!(
+        held_errors("vendor/tehas/host/fun/kit/vendor/solid.js(7,1): error TS1: x"),
+        ""
+    );
 }
 
 #[test]
@@ -105,15 +122,40 @@ fn each_crate_checks_the_scripts_it_serves() {
         !workshop.iter().any(|n| n.ends_with(".css")),
         "no styles: {workshop:?}"
     );
+    // The wizard and the concierge check their own scripts, the workshop's
+    // helpers they import and the kit's they serve.
     let wizard = names(&scripts(&root(), &WIZARD).unwrap());
-    assert_eq!(wizard.len(), 3, "{wizard:?}");
-    for want in ["wizard.js", "kit.js", "stream.js"] {
+    for want in [
+        "wizard.js",
+        "industry-wizard.js",
+        "industry-wizard.model.js",
+        "industry-wizard.render.js",
+        "industry-wizard.state.js",
+        "industry-wizard.wire.js",
+        "kit.js",
+        "industry-ask.render.js",
+        "feed.js",
+        "stream.js",
+        "press.js",
+    ] {
         assert!(wizard.iter().any(|n| n == want), "{want}: {wizard:?}");
     }
     let concierge = names(&scripts(&root(), &CONCIERGE).unwrap());
-    assert_eq!(concierge.len(), 2, "{concierge:?}");
-    for want in ["concierge.js", "kit.js"] {
+    for want in [
+        "concierge.js",
+        "industry-concierge.model.js",
+        "industry-concierge.render.js",
+        "industry-concierge.state.js",
+        "industry-concierge.wire.js",
+        "kit.js",
+        "industry-ask.render.js",
+        "feed.js",
+        "press.js",
+    ] {
         assert!(concierge.iter().any(|n| n == want), "{want}: {concierge:?}");
+    }
+    for site in [&wizard, &concierge] {
+        assert!(!site.iter().any(|n| n.contains(".test.")), "{site:?}");
     }
 }
 

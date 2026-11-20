@@ -39,7 +39,7 @@ function fakeServer(routes) {
   const calls = [];
   const fetch = async (url, opts = {}) => {
     const method = (opts.method || "GET").toUpperCase();
-    calls.push({ method, url, body: opts.body });
+    calls.push({ method, url, body: opts.body, opts });
     const answer = routes[method + " " + url];
     if (!answer) return new Response(JSON.stringify({ error: "no route" }), { status: 404 });
     const [status, body] = typeof answer === "function" ? await answer() : answer;
@@ -69,6 +69,10 @@ function fakeStreams() {
       end() {
         out.close();
       },
+      // The connection breaks, as a reset while the workshop restarts.
+      break() {
+        out.error(new TypeError("network error"));
+      },
     };
     all.push(s);
     return { s, response: new Response(body, { status: 200 }) };
@@ -88,6 +92,17 @@ function events(name) {
 // A press's answer: the view `name`, as its parts.
 function answer(name) {
   return [200, { parts: PARTS[name] }];
+}
+
+// The page that is open, stopped when the next opens. The kit's stream and
+// press read through the window's `fetch`, so each page puts its stand-in
+// there.
+let opened = null;
+function open(fetch, deps) {
+  if (opened) opened.stop();
+  window.fetch = fetch;
+  opened = Ticket.start(deps);
+  return opened;
 }
 
 // The page's `<main>` as the server's template writes it.
@@ -116,7 +131,9 @@ function memoryStorage() {
 // The page, opened: its stream's first events are the view `name`, none
 // when null. A press answers that view, unless `routes` says otherwise.
 // `stream` answers the stream's request instead, when given: a
-// [status, body] of a refusal.
+// [status, body] of a refusal (a string body is sent as it is), or a
+// function called on each request that returns one, an Error to fail as
+// the network fails, or null to answer with the stream.
 async function page(name, routes, local, stream) {
   const stage = document.getElementById("stage");
   stage.replaceChildren();
@@ -128,12 +145,15 @@ async function page(name, routes, local, stream) {
   const fetch = (url, opts = {}) => {
     if (url !== BASE + "/events") return server.fetch(url, opts);
     server.calls.push({ method: (opts.method || "GET").toUpperCase(), url });
-    if (stream) return Promise.resolve(new Response(JSON.stringify(stream[1]), { status: stream[0] }));
+    const refused = typeof stream === "function" ? stream() : stream;
+    if (refused instanceof Error) return Promise.reject(refused);
+    if (refused && refused[0] === 204) return Promise.resolve(new Response(null, { status: 204 }));
+    if (refused) return Promise.resolve(new Response(typeof refused[1] === "string" ? refused[1] : JSON.stringify(refused[1]), { status: refused[0] }));
     const { s, response } = streams.open(url, opts);
     if (name) s.view(name);
     return Promise.resolve(response);
   };
-  const t = Ticket.start({ root, fetch, now: () => NOW, local: local || memoryStorage() });
+  const t = open(fetch, { root, now: () => NOW, local: local || memoryStorage() });
   await settle();
   return { root, server, streams, t };
 }
@@ -155,6 +175,28 @@ async function eventually(cond) {
 
 function assert(ok, what) {
   if (!ok) throw new Error(what);
+}
+
+// The window's timers `scale` times faster, each wait of a second or more
+// kept in `waits` but the kit's 30 s bound on an answer: the stream's waits
+// before it asks again. `all` keeps the bound too. `real` waits real time.
+function fastClock(scale = 20) {
+  const real = window.setTimeout;
+  const waits = [];
+  const all = [];
+  window.setTimeout = (fn, ms = 0, ...rest) => {
+    if (ms >= 1000) all.push(ms);
+    if (ms >= 1000 && ms !== 30000) waits.push(ms);
+    return real(fn, ms >= 100 ? ms / scale : ms, ...rest);
+  };
+  return { waits, all, real: (ms) => new Promise((r) => real(r, ms)), restore: () => (window.setTimeout = real) };
+}
+
+// The page hidden, as a tab in the background, until `show` is called.
+function hidePage() {
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+  document.dispatchEvent(new Event("visibilitychange"));
+  return () => delete document.hidden;
 }
 
 // Whether `e` is shown: there, and neither it nor a parent hidden.
@@ -338,6 +380,22 @@ function choose(root, files) {
   input.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
+// The chosen files are the page's own list, drawn in Solid: a fresh chat
+// from the stream takes the same list in place, with the files still on it.
+check("chosen_files_stay_when_a_fresh_chat_comes", async () => {
+  const { root, streams } = await page("attached");
+  choose(root, [new File(["hello"], "notes.md")]);
+  const list = root.querySelector(".tk-files");
+  assert(list.querySelectorAll("li").length === 1 && !list.hidden, "the chosen file is not listed");
+  const pane = root.querySelector('[data-part="chat"]');
+  // The same part again changes nothing; a part that differs is drawn.
+  streams.all[0].send("chat", PARTS.attached.chat + "\n");
+  assert(await eventually(() => root.querySelector('[data-part="chat"]') !== pane), "no fresh chat was drawn");
+  const after = root.querySelector(".tk-files");
+  assert(after === list, "the fresh chat drew another list");
+  assert(after.querySelectorAll("li").length === 1 && after.textContent.includes("notes.md"), "the chosen file is gone");
+});
+
 check("files_are_chosen_listed_taken_off_and_sent", async () => {
   let release = null;
   const gate = new Promise((r) => (release = r));
@@ -511,11 +569,139 @@ check("a_stream_that_could_not_read_the_ticket_says_why", async () => {
   assert(!root.querySelector(".tk-error"), "a failed read drew over the page");
 });
 
+// A refusal is said in the server's words, as before the kit, and ends
+// the stream; one with no JSON is said by its status.
 check("a_refused_stream_says_why_and_stops", async () => {
-  const { root, server } = await page("base", {}, null, [401, { error: "sign in first" }]);
-  assert(root.querySelector(".tk-error").textContent === "sign in first", root.textContent);
-  await new Promise((r) => setTimeout(r, 50));
-  assert(server.calls.length === 1, "asked again after a refusal");
+  const clock = fastClock();
+  try {
+    for (const [answer, said] of [
+      [[401, { error: "sign in first" }], "sign in first"],
+      [[404, "Not Found"], "The server answered 404."],
+    ]) {
+      const { root, server } = await page("base", {}, null, answer);
+      assert(await eventually(() => root.querySelector(".tk-error")), "no refusal: " + root.textContent);
+      assert(root.querySelector(".tk-error").textContent === said, root.textContent);
+      await clock.real(250);
+      assert(server.calls.length === 1, "asked again after a refusal");
+    }
+  } finally {
+    clock.restore();
+  }
+});
+
+// A failure before the first view is said in the server's words, asked
+// again, and the view that comes draws over it.
+check("a_server_failure_before_any_view_is_said_and_tried_again", async () => {
+  let n = 0;
+  const { root, server } = await page("base", {}, null, () => (n++ === 0 ? [503, { error: "the store is busy" }] : null));
+  assert(await eventually(() => root.querySelector(".tk-error")), "no failure: " + root.textContent);
+  assert(root.querySelector(".tk-error").textContent === "the store is busy", root.textContent);
+  assert(await eventually(() => root.querySelector(".tk-head h1")), "the view after the failure did not draw");
+  assert(!root.querySelector(".tk-error"), "the failure stays over the view");
+  assert(server.calls.filter((c) => c.url === BASE + "/events").length === 2, "requests: " + server.calls.length);
+});
+
+// The stream waits as the page waited before the kit: 2 s after a
+// request that failed, then 4 s, and 1 s after a stream the server ended.
+check("a_failed_or_ended_stream_waits_as_before", async () => {
+  const clock = fastClock();
+  try {
+    let n = 0;
+    const { root, streams } = await page("base", {}, null, () => (n++ < 2 ? new TypeError("Failed to fetch") : null));
+    assert(await eventually(() => streams.all.length === 1), "the stream did not open after two failures");
+    assert(await eventually(() => root.querySelector(".tk-head h1")), "the view after two failures did not draw");
+    streams.all[0].end();
+    assert(await eventually(() => streams.all.length === 2), "the ended stream was not asked again");
+    assert(JSON.stringify(clock.waits) === "[2000,4000,1000]", "waits: " + JSON.stringify(clock.waits));
+  } finally {
+    clock.restore();
+  }
+});
+
+// The waits of origin/main's ticket.js, its own reader before the kit: a
+// stream that ends or breaks is asked again after 1 s, and a failed
+// request after 2 s, then 4 s, from 2 s again after any stream that
+// opened. Before the kit's `broken: "end"` the kit waited 4 s after an
+// end and a failure, and 2 s after a break.
+check("the_waits_match_before_the_kit", async () => {
+  const clock = fastClock();
+  try {
+    let n = 0;
+    const { root, streams } = await page("base", {}, null, () => ([1, 2, 4].includes(n++) ? new TypeError("Failed to fetch") : null));
+    assert(await eventually(() => root.querySelector(".tk-head h1")), "the view did not draw");
+    streams.all[0].end();
+    assert(await eventually(() => streams.all.length === 2), "the stream was not asked again after an end and two failures");
+    await settle();
+    streams.all[1].break();
+    assert(await eventually(() => streams.all.length === 3), "the stream was not asked again after a break and a failure");
+    assert(JSON.stringify(clock.waits) === "[1000,2000,4000,1000,2000]", "waits: " + JSON.stringify(clock.waits));
+  } finally {
+    clock.restore();
+  }
+});
+
+// Failures in a row wait no longer than 30 s, as before the kit. Each
+// request also sets the kit's 30 s limit on an answer, so the waits are
+// every second timer.
+check("failures_wait_no_longer_than_30_s", async () => {
+  const clock = fastClock(200);
+  try {
+    let n = 0;
+    const { streams } = await page("base", {}, null, () => (n++ < 7 ? new TypeError("Failed to fetch") : null));
+    assert(await eventually(() => streams.all.length === 1), "the stream did not open after seven failures");
+    const limits = clock.all.filter((_, i) => i % 2 === 0);
+    const waits = clock.all.filter((_, i) => i % 2 === 1);
+    assert(limits.length === 8 && limits.every((ms) => ms === 30000), "timers: " + JSON.stringify(clock.all));
+    assert(JSON.stringify(waits) === "[2000,4000,8000,16000,30000,30000,30000]", "waits: " + JSON.stringify(waits));
+  } finally {
+    clock.restore();
+  }
+});
+
+// A 204 ends the stream with no message, as it ends an EventSource, where
+// the page asked again: one of the cases the kit does not keep (docs/plans,
+// What still differs from before the kit).
+check("a_204_ends_the_stream", async () => {
+  const clock = fastClock();
+  try {
+    const none = await page("base", {}, null, [204, null]);
+    await clock.real(250);
+    assert(none.server.calls.filter((c) => c.url === BASE + "/events").length === 1, "a 204 was asked again");
+    assert(!none.root.querySelector(".tk-error"), "a 204 drew an error: " + none.root.textContent);
+  } finally {
+    clock.restore();
+  }
+});
+
+// A page in the background asks again too, as it did before the kit.
+check("a_hidden_page_asks_again_while_hidden", async () => {
+  const clock = fastClock();
+  const show = hidePage();
+  try {
+    let n = 0;
+    const { root, streams } = await page("base", {}, null, () => (n++ < 1 ? new TypeError("Failed to fetch") : null));
+    assert(await eventually(() => streams.all.length === 1), "a hidden page did not ask again");
+    assert(await eventually(() => root.querySelector(".tk-head h1")), "the view did not draw");
+    assert(document.hidden, "the page showed");
+  } finally {
+    show();
+    clock.restore();
+  }
+});
+
+// A press sends what the page always sent: a JSON body, the content type
+// named in lower case and no other header, the cookie as the browser sends
+// it. The wire's case is what a raw capture sees, so it is pinned here.
+check("a_press_asks_as_before", async () => {
+  const { root, server } = await page("base");
+  root.querySelector('.tk-quick button[data-kind="top"]').click();
+  await settle();
+  const [act] = server.posts(BASE + "/act");
+  assert(act, "no press");
+  const o = act.opts;
+  assert(o.method === "POST" && JSON.stringify(o.headers) === JSON.stringify({ "content-type": "application/json" }), JSON.stringify(o.headers));
+  assert(o.credentials === undefined, "credentials: " + o.credentials);
+  assert(act.body === JSON.stringify(JSON.parse(act.body)) && JSON.parse(act.body).kind === "top", act.body);
 });
 
 check("a_labels_factory_has_no_quick_actions", async () => {
@@ -573,7 +759,7 @@ async function framed(name, routes, more, status) {
   const sent = [];
   const wizard = { postMessage: (data, origin) => sent.push({ data, origin }) };
   let listener = null;
-  const t = Ticket.start({ root, fetch, parent: wizard, listen: (fn) => (listener = fn) });
+  const t = open(fetch, { root, parent: wizard, listen: (fn) => (listener = fn) });
   const post = async (data, origin, source) => {
     listener({ data, origin: origin || WIZARD, source: source || wizard });
     await settle();
@@ -653,6 +839,25 @@ check("withdraw_asks_why_then_posts_once", async () => {
   const posts = f.server.posts(BASE + "/withdraw?frame=1");
   assert(posts.length === 1 && posts[0].body === JSON.stringify({ reason: "Done another way" }), JSON.stringify(posts));
   assert(!shown(f.root.querySelector(".tk-walk")), "the form stays");
+});
+
+// In the frame a press sends the session as its one other header, and no
+// cookie.
+check("a_press_in_the_frame_asks_as_before", async () => {
+  const f = await framed("walk", { ["POST " + BASE + "/withdraw?frame=1"]: answer("walk_none") });
+  await f.post({ session: "s1", filed: true });
+  buttonsNamed(f.root.querySelector(".tk-opening"), "Withdraw")[0].click();
+  await settle();
+  f.root.querySelector(".tk-walk input").value = "Done another way";
+  f.root.querySelector(".tk-walk").requestSubmit();
+  await settle();
+  const [w] = f.server.posts(BASE + "/withdraw?frame=1");
+  assert(w, "no press");
+  const o = w.opts;
+  const want = { "content-type": "application/json", "X-Industry-Session": "s1" };
+  assert(o.method === "POST" && JSON.stringify(o.headers) === JSON.stringify(want), JSON.stringify(o.headers));
+  assert(o.credentials === "omit", "it sends cookies");
+  assert(w.body === JSON.stringify({ reason: "Done another way" }), w.body);
 });
 
 check("change_it_asks_in_the_chat_and_saves_only_on_the_press", async () => {

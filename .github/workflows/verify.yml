@@ -3,8 +3,9 @@
 # it again before it builds a release. The one secret it may use is
 # GENERIC_NAMES, the private list of names for scripts/check-generic.sh;
 # a run without it checks addresses only and says so. The tests open the
-# *.test.html pages in a headless Chrome, and check the pages' scripts with
-# TypeScript's native tsc; a step here installs each.
+# *.test.html pages in a headless Chrome, run the pages' scripts' tests in
+# Node, and check those scripts with TypeScript's native tsc; a step here
+# installs each.
 #
 # The org is on GitHub Free, so a private repository cannot require this
 # check: a red run warns, it does not block a merge.
@@ -102,6 +103,43 @@ jobs:
             rm -f "$dir/tsc.tgz"
           fi
           echo "INDUSTRY_TSC=$bin" >> "$GITHUB_ENV"
+      - name: node at the pinned version
+        env:
+          # The version and sha256 that vendor/tehas/host/versions.env
+          # names; crates/testing/tests/it/node.rs fails when they differ.
+          NODE_VERSION: 26.13.1
+          NODE_SHA256: 5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864
+        run: |
+          # Kept between runs, like the browser. On the PATH, so the page
+          # scripts' Node tests run: under CI a missing node fails them.
+          # The host's runners share the cache: a node is unpacked in a
+          # folder of its own, run, and only then moved into place, so a
+          # cancelled run leaves no half a node there and two first runs
+          # do not unpack over each other. One that does not run is
+          # replaced.
+          root=$HOME/.cache/tehas-industry-node
+          dir=$root/$NODE_VERSION
+          bin=$dir/bin/node
+          if [ "$("$bin" --version 2>/dev/null)" != "v$NODE_VERSION" ]; then
+            mkdir -p "$root"
+            find "$root" -maxdepth 1 -name '.new.*' -mmin +120 -exec rm -rf {} +
+            new=$(mktemp -d "$root/.new.XXXXXX")
+            curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
+              -o "$new/node.tar.xz" \
+              "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz"
+            echo "$NODE_SHA256  $new/node.tar.xz" | sha256sum -c -
+            tar -xJf "$new/node.tar.xz" -C "$new" --strip-components=1
+            rm -f "$new/node.tar.xz"
+            test "$("$new/bin/node" --version)" = "v$NODE_VERSION"
+            # Another runner may have put a good one there meanwhile.
+            if [ "$("$bin" --version 2>/dev/null)" != "v$NODE_VERSION" ]; then
+              rm -rf "$dir"
+              mv -T "$new" "$dir"
+            fi
+            rm -rf "$new"
+          fi
+          test "$("$bin" --version)" = "v$NODE_VERSION"
+          echo "$dir/bin" >> "$GITHUB_PATH"
       - name: scripts/verify.sh
         run: scripts/verify.sh
       - name: remove the names list

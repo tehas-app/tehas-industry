@@ -16,16 +16,36 @@ const CSS: &str = "text/css; charset=utf-8";
 /// `concierge.css` as the pages name it.
 pub const CONCIERGE_CSS: &str = "/assets/concierge.3ec27932.css";
 /// `concierge.js` as the pages name it.
-pub const CONCIERGE_JS: &str = "/assets/concierge.9ecb5048.js";
+pub const CONCIERGE_JS: &str = "/assets/concierge.e42d479c.js";
+/// `feed.js` as the pages name it.
+pub const FEED_JS: &str = "/assets/feed.8420e891.js";
+/// `industry-ask.render.js` as the pages name it.
+pub const INDUSTRY_ASK_RENDER_JS: &str = "/assets/industry-ask.render.288d24d6.js";
+/// `industry-concierge.model.js` as the pages name it.
+pub const INDUSTRY_CONCIERGE_MODEL_JS: &str = "/assets/industry-concierge.model.4ab31ed9.js";
+/// `industry-concierge.render.js` as the pages name it.
+pub const INDUSTRY_CONCIERGE_RENDER_JS: &str = "/assets/industry-concierge.render.ee67b5c7.js";
+/// `industry-concierge.state.js` as the pages name it.
+pub const INDUSTRY_CONCIERGE_STATE_JS: &str = "/assets/industry-concierge.state.c21cad0c.js";
+/// `industry-concierge.wire.js` as the pages name it.
+pub const INDUSTRY_CONCIERGE_WIRE_JS: &str = "/assets/industry-concierge.wire.599672ce.js";
 /// `kit.js` as the pages name it.
 pub const KIT_JS: &str = "/assets/kit.f86f0e8b.js";
+/// `press.js` as the pages name it.
+pub const PRESS_JS: &str = "/assets/press.783b4c91.js";
+/// `request.js` as the pages name it.
+pub const REQUEST_JS: &str = "/assets/request.b2368766.js";
+/// `solid.js` as the pages name it.
+pub const SOLID_JS: &str = "/assets/solid.445e62f1.js";
+/// `state.js` as the pages name it.
+pub const STATE_JS: &str = "/assets/state.4778e78a.js";
 /// `theme-beesknees26.css` as the pages name it.
 pub const THEME_BEESKNEES26_CSS: &str = "/assets/theme-beesknees26.89b39a07.css";
 /// `theme-industry.css` as the pages name it.
 pub const THEME_INDUSTRY_CSS: &str = "/assets/theme-industry.e350442f.css";
 
 /// Every file above, for the server.
-pub const FILES: [Asset; 5] = [
+pub const FILES: [Asset; 15] = [
     Asset {
         path: CONCIERGE_CSS,
         kind: CSS,
@@ -37,9 +57,59 @@ pub const FILES: [Asset; 5] = [
         bytes: include_bytes!("../assets/concierge.js"),
     },
     Asset {
+        path: FEED_JS,
+        kind: JS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/feed.js"),
+    },
+    Asset {
+        path: INDUSTRY_ASK_RENDER_JS,
+        kind: JS,
+        bytes: include_bytes!("../../workshop/assets/industry-ask.render.js"),
+    },
+    Asset {
+        path: INDUSTRY_CONCIERGE_MODEL_JS,
+        kind: JS,
+        bytes: include_bytes!("../assets/industry-concierge.model.js"),
+    },
+    Asset {
+        path: INDUSTRY_CONCIERGE_RENDER_JS,
+        kind: JS,
+        bytes: include_bytes!("../assets/industry-concierge.render.js"),
+    },
+    Asset {
+        path: INDUSTRY_CONCIERGE_STATE_JS,
+        kind: JS,
+        bytes: include_bytes!("../assets/industry-concierge.state.js"),
+    },
+    Asset {
+        path: INDUSTRY_CONCIERGE_WIRE_JS,
+        kind: JS,
+        bytes: include_bytes!("../assets/industry-concierge.wire.js"),
+    },
+    Asset {
         path: KIT_JS,
         kind: JS,
         bytes: include_bytes!("../../workshop/assets/kit.js"),
+    },
+    Asset {
+        path: PRESS_JS,
+        kind: JS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/press.js"),
+    },
+    Asset {
+        path: REQUEST_JS,
+        kind: JS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/request.js"),
+    },
+    Asset {
+        path: SOLID_JS,
+        kind: JS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/vendor/solid.js"),
+    },
+    Asset {
+        path: STATE_JS,
+        kind: JS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/state.js"),
     },
     Asset {
         path: THEME_BEESKNEES26_CSS,
@@ -53,10 +123,108 @@ pub const FILES: [Asset; 5] = [
     },
 ];
 
-/// The import map: each path a script imports another by, as a browser
-/// asks for it, and the name that holds the hash of that file.
-pub const IMPORTS: [(&str, &str); 1] = [("/workshop/assets/kit.js", KIT_JS)];
+/// Each path a script imports another by, as a browser asks for it with
+/// no import map, and the file the server answers it with, under that
+/// plain name.
+pub const PLAIN: [(&str, &str); 11] = [
+    (
+        "/assets/industry-concierge.model.js",
+        INDUSTRY_CONCIERGE_MODEL_JS,
+    ),
+    (
+        "/assets/industry-concierge.render.js",
+        INDUSTRY_CONCIERGE_RENDER_JS,
+    ),
+    (
+        "/assets/industry-concierge.state.js",
+        INDUSTRY_CONCIERGE_STATE_JS,
+    ),
+    (
+        "/assets/industry-concierge.wire.js",
+        INDUSTRY_CONCIERGE_WIRE_JS,
+    ),
+    (
+        "/crates/workshop/assets/industry-ask.render.js",
+        INDUSTRY_ASK_RENDER_JS,
+    ),
+    ("/crates/workshop/assets/kit.js", KIT_JS),
+    ("/vendor/tehas/host/fun/kit/feed.js", FEED_JS),
+    ("/vendor/tehas/host/fun/kit/press.js", PRESS_JS),
+    ("/vendor/tehas/host/fun/kit/request.js", REQUEST_JS),
+    ("/vendor/tehas/host/fun/kit/state.js", STATE_JS),
+    ("/vendor/tehas/host/fun/kit/vendor/solid.js", SOLID_JS),
+];
 
 /// What `concierge.js` imports, by itself or through another script: its
 /// page preloads them.
-pub const CONCIERGE_JS_IMPORTS: [&str; 1] = [KIT_JS];
+pub const CONCIERGE_JS_IMPORTS: [&str; 11] = [
+    "/assets/industry-concierge.model.js",
+    "/assets/industry-concierge.render.js",
+    "/assets/industry-concierge.state.js",
+    "/assets/industry-concierge.wire.js",
+    "/crates/workshop/assets/industry-ask.render.js",
+    "/crates/workshop/assets/kit.js",
+    "/vendor/tehas/host/fun/kit/feed.js",
+    "/vendor/tehas/host/fun/kit/press.js",
+    "/vendor/tehas/host/fun/kit/request.js",
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
+
+/// What `feed.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const FEED_JS_IMPORTS: [&str; 3] = [
+    "/vendor/tehas/host/fun/kit/request.js",
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
+
+/// What `industry-ask.render.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const INDUSTRY_ASK_RENDER_JS_IMPORTS: [&str; 4] = [
+    "/vendor/tehas/host/fun/kit/feed.js",
+    "/vendor/tehas/host/fun/kit/request.js",
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
+
+/// What `industry-concierge.render.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const INDUSTRY_CONCIERGE_RENDER_JS_IMPORTS: [&str; 10] = [
+    "/assets/industry-concierge.model.js",
+    "/assets/industry-concierge.state.js",
+    "/assets/industry-concierge.wire.js",
+    "/crates/workshop/assets/industry-ask.render.js",
+    "/crates/workshop/assets/kit.js",
+    "/vendor/tehas/host/fun/kit/feed.js",
+    "/vendor/tehas/host/fun/kit/press.js",
+    "/vendor/tehas/host/fun/kit/request.js",
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
+
+/// What `industry-concierge.state.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const INDUSTRY_CONCIERGE_STATE_JS_IMPORTS: [&str; 2] = [
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
+
+/// What `industry-concierge.wire.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const INDUSTRY_CONCIERGE_WIRE_JS_IMPORTS: [&str; 6] = [
+    "/assets/industry-concierge.model.js",
+    "/assets/industry-concierge.state.js",
+    "/vendor/tehas/host/fun/kit/press.js",
+    "/vendor/tehas/host/fun/kit/request.js",
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
+
+/// What `press.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const PRESS_JS_IMPORTS: [&str; 1] = ["/vendor/tehas/host/fun/kit/request.js"];
+
+/// What `state.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const STATE_JS_IMPORTS: [&str; 1] = ["/vendor/tehas/host/fun/kit/vendor/solid.js"];

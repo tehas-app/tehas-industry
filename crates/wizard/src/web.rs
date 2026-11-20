@@ -133,11 +133,6 @@ fn broken(e: &str) -> Response<Out> {
     )
 }
 
-/// The page's import map ([`web_kit::modules`]).
-pub fn import_map() -> String {
-    web_kit::modules::import_map("", &crate::assets::IMPORTS)
-}
-
 /// The page of one factory, an askama template under `assets/`. Each value
 /// it writes is escaped by `web_kit::Html` (`askama.toml`).
 #[derive(Template)]
@@ -202,7 +197,7 @@ fn page(factory: &str, site: &Site, landing: &str) -> Response<Out> {
             "the page could not be made",
         );
     };
-    let Ok(v) = HeaderValue::from_str(&web_kit::modules::allow_import_map(&csp, &html)) else {
+    let Ok(v) = HeaderValue::from_str(&csp) else {
         return error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "the page could not be made",
@@ -247,6 +242,27 @@ fn asset(path: &str, request: &HeaderMap) -> Option<Response<Out>> {
         header::CACHE_CONTROL,
         HeaderValue::from_static(HASHED_CACHE),
     );
+    Some(r)
+}
+
+/// A script under the plain name an import asks for: the page has no
+/// import map, so it allows no script inside it ([`crate::assets::PLAIN`]).
+/// It is checked before each use.
+fn plain(path: &str, request: &HeaderMap) -> Option<Response<Out>> {
+    let file = |to: &str| {
+        crate::assets::FILES
+            .iter()
+            .find(|a| a.path == to)
+            .map(|a| (a.kind, Bytes::from_static(a.bytes)))
+    };
+    let mut r = kit(web_kit::modules::plain(
+        path,
+        &crate::assets::PLAIN,
+        file,
+        request,
+    )?);
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     Some(r)
 }
 
@@ -452,6 +468,11 @@ impl<M: Model + 'static> App<M> {
         let query = req.uri().query().unwrap_or("").to_owned();
         if method == Method::GET && path == "/health" {
             return full(StatusCode::OK, "text/plain; charset=utf-8", "ok");
+        }
+        if method == Method::GET
+            && let Some(r) = plain(&path, req.headers())
+        {
+            return r;
         }
         let parts = web_kit::segments(&path);
         match parts.as_slice() {

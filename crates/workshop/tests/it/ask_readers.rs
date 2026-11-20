@@ -48,18 +48,11 @@ fn the_rust_reader_makes_the_fixture_says() {
 #[test]
 fn the_page_reader_makes_the_fixture_says_too() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let out = std::process::Command::new("node")
-        .arg(dir.join("ask_page.js"))
-        .current_dir(&dir)
-        .output();
-    let out = match out {
-        Ok(o) => o,
-        // Node is how the page is checked. Where it is absent the check is
-        // skipped rather than passed: an untested page is not a tested one.
-        Err(_) => {
-            eprintln!("skipped: node is not installed, so the page's reader is unchecked");
-            return;
-        }
+    let page = dir.join("ask_page.js");
+    // Node is how the page is checked ([`testing::node`]): an untested page
+    // is not a tested one.
+    let Some(out) = testing::node::run(&dir, &[page.as_os_str()], "the page reader's tests") else {
+        return;
     };
     assert!(
         out.status.success(),

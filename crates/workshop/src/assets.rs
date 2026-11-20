@@ -16,17 +16,65 @@ const CSS: &str = "text/css; charset=utf-8";
 /// `business.css` as the pages name it.
 pub const BUSINESS_CSS: &str = "/business.f1aa6cca.css";
 /// `chat.css` as the pages name it.
-pub const CHAT_CSS: &str = "/chat.814076ba.css";
+pub const CHAT_CSS: &str = "/chat.4bdb0987.css";
 /// `chat.js` as the pages name it.
-pub const CHAT_JS: &str = "/chat.03bf2d92.js";
+pub const CHAT_JS: &str = "/chat.832e52da.js";
+/// `feed.js` as the pages name it.
+pub const FEED_JS: &str = "/feed.8420e891.js";
+/// `industry-ask.render.js` as the pages name it.
+pub const INDUSTRY_ASK_RENDER_JS: &str = "/industry-ask.render.288d24d6.js";
+/// `industry-chat-bar.js` as the pages name it.
+pub const INDUSTRY_CHAT_BAR_JS: &str = "/industry-chat-bar.d1f02bff.js";
+/// `industry-chat-bar.model.js` as the pages name it.
+pub const INDUSTRY_CHAT_BAR_MODEL_JS: &str = "/industry-chat-bar.model.e1cd2b79.js";
+/// `industry-chat-bar.render.js` as the pages name it.
+pub const INDUSTRY_CHAT_BAR_RENDER_JS: &str = "/industry-chat-bar.render.beca4c1b.js";
+/// `industry-chat-queue.js` as the pages name it.
+pub const INDUSTRY_CHAT_QUEUE_JS: &str = "/industry-chat-queue.caa3b6fe.js";
+/// `industry-chat-queue.model.js` as the pages name it.
+pub const INDUSTRY_CHAT_QUEUE_MODEL_JS: &str = "/industry-chat-queue.model.99c12155.js";
+/// `industry-chat-queue.render.js` as the pages name it.
+pub const INDUSTRY_CHAT_QUEUE_RENDER_JS: &str = "/industry-chat-queue.render.853a73a2.js";
+/// `industry-chat-talk.js` as the pages name it.
+pub const INDUSTRY_CHAT_TALK_JS: &str = "/industry-chat-talk.d8b254de.js";
+/// `industry-chat-talk.model.js` as the pages name it.
+pub const INDUSTRY_CHAT_TALK_MODEL_JS: &str = "/industry-chat-talk.model.08980b72.js";
+/// `industry-chat-talk.render.js` as the pages name it.
+pub const INDUSTRY_CHAT_TALK_RENDER_JS: &str = "/industry-chat-talk.render.17f51708.js";
+/// `industry-chat.state.js` as the pages name it.
+pub const INDUSTRY_CHAT_STATE_JS: &str = "/industry-chat.state.a0d156b0.js";
+/// `industry-chat.wire.js` as the pages name it.
+pub const INDUSTRY_CHAT_WIRE_JS: &str = "/industry-chat.wire.6ca34b1b.js";
+/// `industry-ticket.model.js` as the pages name it.
+pub const INDUSTRY_TICKET_MODEL_JS: &str = "/industry-ticket.model.3a42c48d.js";
+/// `industry-ticket.render.js` as the pages name it.
+pub const INDUSTRY_TICKET_RENDER_JS: &str = "/industry-ticket.render.faa07791.js";
+/// `industry-ticket.state.js` as the pages name it.
+pub const INDUSTRY_TICKET_STATE_JS: &str = "/industry-ticket.state.badd7309.js";
+/// `industry-ticket.wire.js` as the pages name it.
+pub const INDUSTRY_TICKET_WIRE_JS: &str = "/industry-ticket.wire.86d5180a.js";
+/// `island.js` as the pages name it.
+pub const ISLAND_JS: &str = "/island.2f9c8d0e.js";
+/// `kit.css` as the pages name it.
+pub const KIT_CSS: &str = "/kit.2c23133c.css";
 /// `kit.js` as the pages name it.
 pub const KIT_JS: &str = "/kit.f86f0e8b.js";
 /// `landing.js` as the pages name it.
 pub const LANDING_JS: &str = "/landing.b9ac809d.js";
 /// `milestones.js` as the pages name it.
 pub const MILESTONES_JS: &str = "/milestones.900b1e75.js";
+/// `parts.js` as the pages name it.
+pub const PARTS_JS: &str = "/parts.42e6cac8.js";
+/// `press.js` as the pages name it.
+pub const PRESS_JS: &str = "/press.783b4c91.js";
+/// `request.js` as the pages name it.
+pub const REQUEST_JS: &str = "/request.b2368766.js";
+/// `solid.js` as the pages name it.
+pub const SOLID_JS: &str = "/solid.445e62f1.js";
+/// `state.js` as the pages name it.
+pub const STATE_JS: &str = "/state.4778e78a.js";
 /// `stream.js` as the pages name it.
-pub const STREAM_JS: &str = "/stream.9a99cb3b.js";
+pub const STREAM_JS: &str = "/stream.a9a9e33d.js";
 /// `swap.js` as the pages name it.
 pub const SWAP_JS: &str = "/swap.b1820c81.js";
 /// `theme-beesknees26.css` as the pages name it.
@@ -36,10 +84,10 @@ pub const THEME_INDUSTRY_CSS: &str = "/theme-industry.e350442f.css";
 /// `ticket.css` as the pages name it.
 pub const TICKET_CSS: &str = "/ticket.75050590.css";
 /// `ticket.js` as the pages name it.
-pub const TICKET_JS: &str = "/ticket.0cac0787.js";
+pub const TICKET_JS: &str = "/ticket.06b6d93f.js";
 
 /// Every file above, for the server.
-pub const FILES: [Asset; 12] = [
+pub const FILES: [Asset; 36] = [
     Asset {
         path: BUSINESS_CSS,
         kind: CSS,
@@ -54,6 +102,101 @@ pub const FILES: [Asset; 12] = [
         path: CHAT_JS,
         kind: JS,
         bytes: include_bytes!("../assets/chat.js"),
+    },
+    Asset {
+        path: FEED_JS,
+        kind: JS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/feed.js"),
+    },
+    Asset {
+        path: INDUSTRY_ASK_RENDER_JS,
+        kind: JS,
+        bytes: include_bytes!("../assets/industry-ask.render.js"),
+    },
+    Asset {
+        path: INDUSTRY_CHAT_BAR_JS,
+        kind: JS,
+        bytes: include_bytes!("../assets/industry-chat-bar.js"),
+    },
+    Asset {
+        path: INDUSTRY_CHAT_BAR_MODEL_JS,
+        kind: JS,
+        bytes: include_bytes!("../assets/industry-chat-bar.model.js"),
+    },
+    Asset {
+        path: INDUSTRY_CHAT_BAR_RENDER_JS,
+        kind: JS,
+        bytes: include_bytes!("../assets/industry-chat-bar.render.js"),
+    },
+    Asset {
+        path: INDUSTRY_CHAT_QUEUE_JS,
+        kind: JS,
+        bytes: include_bytes!("../assets/industry-chat-queue.js"),
+    },
+    Asset {
+        path: INDUSTRY_CHAT_QUEUE_MODEL_JS,
+        kind: JS,
+        bytes: include_bytes!("../assets/industry-chat-queue.model.js"),
+    },
+    Asset {
+        path: INDUSTRY_CHAT_QUEUE_RENDER_JS,
+        kind: JS,
+        bytes: include_bytes!("../assets/industry-chat-queue.render.js"),
+    },
+    Asset {
+        path: INDUSTRY_CHAT_TALK_JS,
+        kind: JS,
+        bytes: include_bytes!("../assets/industry-chat-talk.js"),
+    },
+    Asset {
+        path: INDUSTRY_CHAT_TALK_MODEL_JS,
+        kind: JS,
+        bytes: include_bytes!("../assets/industry-chat-talk.model.js"),
+    },
+    Asset {
+        path: INDUSTRY_CHAT_TALK_RENDER_JS,
+        kind: JS,
+        bytes: include_bytes!("../assets/industry-chat-talk.render.js"),
+    },
+    Asset {
+        path: INDUSTRY_CHAT_STATE_JS,
+        kind: JS,
+        bytes: include_bytes!("../assets/industry-chat.state.js"),
+    },
+    Asset {
+        path: INDUSTRY_CHAT_WIRE_JS,
+        kind: JS,
+        bytes: include_bytes!("../assets/industry-chat.wire.js"),
+    },
+    Asset {
+        path: INDUSTRY_TICKET_MODEL_JS,
+        kind: JS,
+        bytes: include_bytes!("../assets/industry-ticket.model.js"),
+    },
+    Asset {
+        path: INDUSTRY_TICKET_RENDER_JS,
+        kind: JS,
+        bytes: include_bytes!("../assets/industry-ticket.render.js"),
+    },
+    Asset {
+        path: INDUSTRY_TICKET_STATE_JS,
+        kind: JS,
+        bytes: include_bytes!("../assets/industry-ticket.state.js"),
+    },
+    Asset {
+        path: INDUSTRY_TICKET_WIRE_JS,
+        kind: JS,
+        bytes: include_bytes!("../assets/industry-ticket.wire.js"),
+    },
+    Asset {
+        path: ISLAND_JS,
+        kind: JS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/island.js"),
+    },
+    Asset {
+        path: KIT_CSS,
+        kind: CSS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/kit.css"),
     },
     Asset {
         path: KIT_JS,
@@ -71,9 +214,34 @@ pub const FILES: [Asset; 12] = [
         bytes: include_bytes!("../assets/milestones.js"),
     },
     Asset {
+        path: PARTS_JS,
+        kind: JS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/parts.js"),
+    },
+    Asset {
+        path: PRESS_JS,
+        kind: JS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/press.js"),
+    },
+    Asset {
+        path: REQUEST_JS,
+        kind: JS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/request.js"),
+    },
+    Asset {
+        path: SOLID_JS,
+        kind: JS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/vendor/solid.js"),
+    },
+    Asset {
+        path: STATE_JS,
+        kind: JS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/state.js"),
+    },
+    Asset {
         path: STREAM_JS,
         kind: JS,
-        bytes: include_bytes!("../assets/stream.js"),
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/stream.js"),
     },
     Asset {
         path: SWAP_JS,
@@ -102,22 +270,275 @@ pub const FILES: [Asset; 12] = [
     },
 ];
 
-/// The import map: each path a script imports another by, as a browser
-/// asks for it, and the name that holds the hash of that file.
-pub const IMPORTS: [(&str, &str); 3] = [
+/// Each path a script imports another by, as a browser asks for it with
+/// no import map, and the file the server answers it with, under that
+/// plain name.
+pub const PLAIN: [(&str, &str); 25] = [
+    ("/industry-chat-bar.js", INDUSTRY_CHAT_BAR_JS),
+    ("/industry-chat-bar.model.js", INDUSTRY_CHAT_BAR_MODEL_JS),
+    ("/industry-chat-bar.render.js", INDUSTRY_CHAT_BAR_RENDER_JS),
+    ("/industry-chat-queue.js", INDUSTRY_CHAT_QUEUE_JS),
+    (
+        "/industry-chat-queue.model.js",
+        INDUSTRY_CHAT_QUEUE_MODEL_JS,
+    ),
+    (
+        "/industry-chat-queue.render.js",
+        INDUSTRY_CHAT_QUEUE_RENDER_JS,
+    ),
+    ("/industry-chat-talk.js", INDUSTRY_CHAT_TALK_JS),
+    ("/industry-chat-talk.model.js", INDUSTRY_CHAT_TALK_MODEL_JS),
+    (
+        "/industry-chat-talk.render.js",
+        INDUSTRY_CHAT_TALK_RENDER_JS,
+    ),
+    ("/industry-chat.state.js", INDUSTRY_CHAT_STATE_JS),
+    ("/industry-chat.wire.js", INDUSTRY_CHAT_WIRE_JS),
+    ("/industry-ticket.model.js", INDUSTRY_TICKET_MODEL_JS),
+    ("/industry-ticket.render.js", INDUSTRY_TICKET_RENDER_JS),
+    ("/industry-ticket.state.js", INDUSTRY_TICKET_STATE_JS),
+    ("/industry-ticket.wire.js", INDUSTRY_TICKET_WIRE_JS),
     ("/kit.js", KIT_JS),
-    ("/stream.js", STREAM_JS),
     ("/swap.js", SWAP_JS),
+    ("/vendor/tehas/host/fun/kit/feed.js", FEED_JS),
+    ("/vendor/tehas/host/fun/kit/island.js", ISLAND_JS),
+    ("/vendor/tehas/host/fun/kit/parts.js", PARTS_JS),
+    ("/vendor/tehas/host/fun/kit/press.js", PRESS_JS),
+    ("/vendor/tehas/host/fun/kit/request.js", REQUEST_JS),
+    ("/vendor/tehas/host/fun/kit/state.js", STATE_JS),
+    ("/vendor/tehas/host/fun/kit/stream.js", STREAM_JS),
+    ("/vendor/tehas/host/fun/kit/vendor/solid.js", SOLID_JS),
 ];
 
 /// What `chat.js` imports, by itself or through another script: its
 /// page preloads them.
-pub const CHAT_JS_IMPORTS: [&str; 2] = [KIT_JS, SWAP_JS];
+pub const CHAT_JS_IMPORTS: [&str; 20] = [
+    "/industry-chat-bar.js",
+    "/industry-chat-bar.model.js",
+    "/industry-chat-bar.render.js",
+    "/industry-chat-queue.js",
+    "/industry-chat-queue.model.js",
+    "/industry-chat-queue.render.js",
+    "/industry-chat-talk.js",
+    "/industry-chat-talk.model.js",
+    "/industry-chat-talk.render.js",
+    "/industry-chat.state.js",
+    "/industry-chat.wire.js",
+    "/kit.js",
+    "/swap.js",
+    "/vendor/tehas/host/fun/kit/island.js",
+    "/vendor/tehas/host/fun/kit/parts.js",
+    "/vendor/tehas/host/fun/kit/press.js",
+    "/vendor/tehas/host/fun/kit/request.js",
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/stream.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
+
+/// What `feed.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const FEED_JS_IMPORTS: [&str; 3] = [
+    "/vendor/tehas/host/fun/kit/request.js",
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
+
+/// What `industry-ask.render.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const INDUSTRY_ASK_RENDER_JS_IMPORTS: [&str; 4] = [
+    "/vendor/tehas/host/fun/kit/feed.js",
+    "/vendor/tehas/host/fun/kit/request.js",
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
+
+/// What `industry-chat-bar.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const INDUSTRY_CHAT_BAR_JS_IMPORTS: [&str; 10] = [
+    "/industry-chat-bar.model.js",
+    "/industry-chat-bar.render.js",
+    "/industry-chat-talk.model.js",
+    "/industry-chat.state.js",
+    "/vendor/tehas/host/fun/kit/island.js",
+    "/vendor/tehas/host/fun/kit/parts.js",
+    "/vendor/tehas/host/fun/kit/request.js",
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/stream.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
+
+/// What `industry-chat-bar.render.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const INDUSTRY_CHAT_BAR_RENDER_JS_IMPORTS: [&str; 8] = [
+    "/industry-chat-bar.model.js",
+    "/industry-chat-talk.model.js",
+    "/industry-chat.state.js",
+    "/vendor/tehas/host/fun/kit/parts.js",
+    "/vendor/tehas/host/fun/kit/request.js",
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/stream.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
+
+/// What `industry-chat-queue.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const INDUSTRY_CHAT_QUEUE_JS_IMPORTS: [&str; 12] = [
+    "/industry-chat-queue.model.js",
+    "/industry-chat-queue.render.js",
+    "/industry-chat-talk.model.js",
+    "/industry-chat.state.js",
+    "/industry-chat.wire.js",
+    "/vendor/tehas/host/fun/kit/island.js",
+    "/vendor/tehas/host/fun/kit/parts.js",
+    "/vendor/tehas/host/fun/kit/press.js",
+    "/vendor/tehas/host/fun/kit/request.js",
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/stream.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
+
+/// What `industry-chat-queue.render.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const INDUSTRY_CHAT_QUEUE_RENDER_JS_IMPORTS: [&str; 10] = [
+    "/industry-chat-queue.model.js",
+    "/industry-chat-talk.model.js",
+    "/industry-chat.state.js",
+    "/industry-chat.wire.js",
+    "/vendor/tehas/host/fun/kit/parts.js",
+    "/vendor/tehas/host/fun/kit/press.js",
+    "/vendor/tehas/host/fun/kit/request.js",
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/stream.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
+
+/// What `industry-chat-talk.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const INDUSTRY_CHAT_TALK_JS_IMPORTS: [&str; 13] = [
+    "/industry-chat-queue.model.js",
+    "/industry-chat-talk.model.js",
+    "/industry-chat-talk.render.js",
+    "/industry-chat.state.js",
+    "/industry-chat.wire.js",
+    "/swap.js",
+    "/vendor/tehas/host/fun/kit/island.js",
+    "/vendor/tehas/host/fun/kit/parts.js",
+    "/vendor/tehas/host/fun/kit/press.js",
+    "/vendor/tehas/host/fun/kit/request.js",
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/stream.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
+
+/// What `industry-chat-talk.render.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const INDUSTRY_CHAT_TALK_RENDER_JS_IMPORTS: [&str; 11] = [
+    "/industry-chat-queue.model.js",
+    "/industry-chat-talk.model.js",
+    "/industry-chat.state.js",
+    "/industry-chat.wire.js",
+    "/swap.js",
+    "/vendor/tehas/host/fun/kit/parts.js",
+    "/vendor/tehas/host/fun/kit/press.js",
+    "/vendor/tehas/host/fun/kit/request.js",
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/stream.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
+
+/// What `industry-chat.state.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const INDUSTRY_CHAT_STATE_JS_IMPORTS: [&str; 5] = [
+    "/industry-chat-talk.model.js",
+    "/vendor/tehas/host/fun/kit/request.js",
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/stream.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
+
+/// What `industry-chat.wire.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const INDUSTRY_CHAT_WIRE_JS_IMPORTS: [&str; 7] = [
+    "/industry-chat-talk.model.js",
+    "/industry-chat.state.js",
+    "/vendor/tehas/host/fun/kit/press.js",
+    "/vendor/tehas/host/fun/kit/request.js",
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/stream.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
+
+/// What `industry-ticket.render.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const INDUSTRY_TICKET_RENDER_JS_IMPORTS: [&str; 10] = [
+    "/industry-ticket.model.js",
+    "/industry-ticket.state.js",
+    "/industry-ticket.wire.js",
+    "/kit.js",
+    "/swap.js",
+    "/vendor/tehas/host/fun/kit/press.js",
+    "/vendor/tehas/host/fun/kit/request.js",
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/stream.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
+
+/// What `industry-ticket.state.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const INDUSTRY_TICKET_STATE_JS_IMPORTS: [&str; 2] = [
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
+
+/// What `industry-ticket.wire.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const INDUSTRY_TICKET_WIRE_JS_IMPORTS: [&str; 5] = [
+    "/industry-ticket.state.js",
+    "/vendor/tehas/host/fun/kit/press.js",
+    "/vendor/tehas/host/fun/kit/request.js",
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
 
 /// What `milestones.js` imports, by itself or through another script: its
 /// page preloads them.
-pub const MILESTONES_JS_IMPORTS: [&str; 1] = [KIT_JS];
+pub const MILESTONES_JS_IMPORTS: [&str; 1] = ["/kit.js"];
+
+/// What `parts.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const PARTS_JS_IMPORTS: [&str; 2] = [
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
+
+/// What `press.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const PRESS_JS_IMPORTS: [&str; 1] = ["/vendor/tehas/host/fun/kit/request.js"];
+
+/// What `state.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const STATE_JS_IMPORTS: [&str; 1] = ["/vendor/tehas/host/fun/kit/vendor/solid.js"];
+
+/// What `stream.js` imports, by itself or through another script: its
+/// page preloads them.
+pub const STREAM_JS_IMPORTS: [&str; 3] = [
+    "/vendor/tehas/host/fun/kit/request.js",
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];
 
 /// What `ticket.js` imports, by itself or through another script: its
 /// page preloads them.
-pub const TICKET_JS_IMPORTS: [&str; 3] = [KIT_JS, STREAM_JS, SWAP_JS];
+pub const TICKET_JS_IMPORTS: [&str; 11] = [
+    "/industry-ticket.model.js",
+    "/industry-ticket.render.js",
+    "/industry-ticket.state.js",
+    "/industry-ticket.wire.js",
+    "/kit.js",
+    "/swap.js",
+    "/vendor/tehas/host/fun/kit/press.js",
+    "/vendor/tehas/host/fun/kit/request.js",
+    "/vendor/tehas/host/fun/kit/state.js",
+    "/vendor/tehas/host/fun/kit/stream.js",
+    "/vendor/tehas/host/fun/kit/vendor/solid.js",
+];

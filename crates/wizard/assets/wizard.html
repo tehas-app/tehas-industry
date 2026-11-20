@@ -6,14 +6,15 @@
 <meta name="referrer" content="no-referrer">
 <title>New ticket</title>
 <link rel="stylesheet" href="{{ crate::assets::THEME_BEESKNEES26_CSS }}">
+<link rel="stylesheet" href="{{ crate::assets::KIT_CSS }}">
 <link rel="stylesheet" href="{{ crate::assets::THEME_INDUSTRY_CSS }}">
 <link rel="stylesheet" href="{{ crate::assets::WIZARD_CSS }}">
-<script type="importmap">{{ crate::web::import_map()|safe }}</script>
 {% for path in crate::assets::WIZARD_JS_IMPORTS %}<link rel="modulepreload" href="{{ path }}">
 {% endfor %}<script type="module" src="{{ crate::assets::WIZARD_JS }}"></script>
 </head>
 <body>
-<main id="wizard" class="dock" data-factory="{{factory}}" data-landing="{{landing}}" data-tickets="{{tickets}}" data-issue="{{issue}}">
+<industry-wizard data-tehas-island="contents" factory="{{factory}}" landing="{{landing}}" tickets="{{tickets}}" issue="{{issue}}">
+<main id="wizard" class="dock">
   <header class="top">
     <h1 id="title">New ticket</h1>
     <span id="pill" class="pill" hidden></span>
@@ -34,5 +35,6 @@
     </div>
   </footer>
 </main>
+</industry-wizard>
 </body>
 </html>

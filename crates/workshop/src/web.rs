@@ -631,8 +631,9 @@ fn full(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Respo
 
 /// A file a page loads. One named by the hash of its bytes never changes,
 /// so a browser keeps it for a year without asking again, and it goes out
-/// gzip, compressed once, to a browser that takes that. Any other is checked
-/// before each use, as a page is.
+/// gzip, compressed once, to a browser that takes that. Any other, such as a
+/// script under the plain name an import asks for, is checked before each
+/// use, as a page is, and costs a 304 with no body while it reads the same.
 fn asset_reply(
     path: &str,
     kind: &'static str,
@@ -641,7 +642,10 @@ fn asset_reply(
 ) -> Response<Out> {
     static PACKED: web_kit::gzip::Packed = web_kit::gzip::Packed::new();
     if !pages::hashed(path) {
-        return full(StatusCode::OK, kind, bytes);
+        let tag = tag_of(&bytes);
+        let mut r = full(StatusCode::OK, kind, bytes);
+        r.headers_mut().insert(header::ETAG, tag);
+        return unless_held(request.get(header::IF_NONE_MATCH), r);
     }
     let body = PACKED.body(path, request, bytes);
     let mut r = full(StatusCode::OK, kind, body.bytes.clone());
@@ -659,18 +663,17 @@ const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; i
      font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; \
      form-action 'self'; frame-ancestors 'none'";
 
-/// A page with [`POLICY`], its import map allowed by its hash.
+/// A page with [`POLICY`].
 fn page(body: String) -> Response<Out> {
     page_under(POLICY, body)
 }
 
-/// A page with `policy`, its import map allowed by its hash. A policy that
-/// cannot be a header leaves the page with [`POLICY`] alone: its map and
-/// its modules do not run then, which is the safe side.
+/// A page with `policy`, which allows no script inside the page: the pages
+/// have no import map ([`pages::asset`]). A policy that cannot be a header
+/// leaves the page with [`POLICY`].
 fn page_under(policy: &str, body: String) -> Response<Out> {
     let tag = tag_of(body.as_bytes());
-    let policy = HeaderValue::from_str(&web_kit::modules::allow_import_map(policy, &body))
-        .unwrap_or(HeaderValue::from_static(POLICY));
+    let policy = HeaderValue::from_str(policy).unwrap_or(HeaderValue::from_static(POLICY));
     let mut r = full(StatusCode::OK, "text/html; charset=utf-8", body);
     r.headers_mut()
         .insert(header::CONTENT_SECURITY_POLICY, policy);
