@@ -446,15 +446,22 @@ apply (`tehas:plan` or `tehas:ready`).
   declined `MW_STALE_HOURS` ago or more and that still conflicts, is one the
   refresh did not resolve. `factory stale` reads the asks from `industry
   status --json` through `MW_GATE` and marks it `takeover=yes` unless
-  `tehas:refreshing` says a refresh is queued or another open pull request
-  closes the issue (`also=`), and `millwright-brainstorm` resolves its
+  `tehas:refreshing` says a refresh is queued, another open pull request
+  closes the issue (`also=`) or the issue is closed (`closed=yes`: its work
+  landed another way, so the pull request is a person's to close), and
+  `millwright-brainstorm` resolves its
   conflicts on a new branch. With no gate, or no answer from it, `factory
   stale` says so on standard error and marks none. Once that branch's pull request is open the refresh leaves the old
   one alone, and `factory stale` reads it `also=<new>`, `takeover=no`.
   `factory stale` reads the stopped
   (`needs-human-attention`) and questioned (`tehas:question`) issues with no
   open pull request, and the bot's pull requests from `feature/issue-<n>-*`;
-  an issue with `tehas:running` is never stale.
+  an issue with `tehas:running` is never stale. Industry asks for a refresh
+  only while the issue carries `tehas:awaiting-merge` or
+  `needs-human-attention`, so a pull request whose issue carries only
+  `tehas:question` is never `takeover=yes`. An answer that lacks a list or a
+  field the read asks for exits 2 and prints nothing, so no `stale pull`
+  line means no stale pull request only when the exit is 0.
 - A question asked by an account whose comments are hidden is invisible to
   the dispatcher ("its question is not among the last 100 comments").
 - A planning session open on an issue blocks cycles on it ("a planning
