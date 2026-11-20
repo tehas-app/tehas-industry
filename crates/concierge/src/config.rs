@@ -54,10 +54,10 @@ fn problems(c: &Config) -> Vec<String> {
         "proxy is missing, so no visitor's address could be told apart: \
          run `industry concierge create` again, which writes it",
     );
-    check(
-        settings::is_server_url(&c.gateway_url),
-        "gateway_url is not an http(s) URL without a user or a query",
-    );
+    // The concierge's gateway key goes there: https, or plain http to a
+    // local address only (`settings::safe_hosts`), and never in the URL.
+    let gateway = key_url_problem(&c.gateway_url).map(|p| format!("gateway_url: {p}"));
+    check(gateway.is_none(), gateway.as_deref().unwrap_or_default());
     check(s.listen.port() != 0, "listen has no port");
     check(settings::is_origin(&s.url), "url is not an origin");
     check(
@@ -95,6 +95,12 @@ fn problems(c: &Config) -> Vec<String> {
     out
 }
 
+/// What is wrong with sending a key to `url` (`settings::safe_hosts`): a
+/// name is judged where the connection is made.
+fn key_url_problem(url: &str) -> Option<String> {
+    settings::safe_hosts::problem(url, settings::safe_hosts::Names::AtConnect)
+}
+
 fn factory_problems(
     s: &Concierge,
     factories: &BTreeMap<String, ConciergeFactory>,
@@ -119,10 +125,10 @@ fn factory_problems(
             host(&f.dashboard) != host(&s.url),
             &problem("dashboard is on the concierge's own host"),
         );
-        check(
-            settings::is_server_url(&f.mcp_url),
-            &problem("mcp_url is not an http(s) URL without a user or a query"),
-        );
+        // The concierge's MCP key for the factory goes there.
+        if let Some(p) = key_url_problem(&f.mcp_url) {
+            check(false, &problem(&format!("mcp_url: {p}")));
+        }
     }
 }
 

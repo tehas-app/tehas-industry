@@ -68,8 +68,8 @@ impl fmt::Debug for Chat {
 }
 
 impl Chat {
-    /// A client of the chat at `url` (http or https, no query) with the
-    /// sender's key `key`.
+    /// A client of the chat at `url` (https, or plain http to a local
+    /// address; no query) with the sender's key `key`.
     pub fn new(url: &str, key: String) -> Result<Chat, String> {
         let uri: Uri = url
             .parse()
@@ -83,6 +83,10 @@ impl Chat {
         }
         if uri.query().is_some() {
             return Err(format!("the chat URL has a query: {url}"));
+        }
+        if let Some(p) = settings::safe_hosts::problem(url, settings::safe_hosts::Names::AtConnect)
+        {
+            return Err(format!("the chat URL: {p}"));
         }
         if key.is_empty() {
             return Err("the chat key is empty".into());

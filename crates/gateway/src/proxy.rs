@@ -24,7 +24,6 @@ use hyper::body::Incoming;
 use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -61,7 +60,11 @@ type Out = BoxBody<Bytes, hyper::Error>;
 
 pub struct Gateway {
     config: Config,
+    /// For a server with a token: plain http only to a local address.
     client: Client<web_kit::Https, Full<Bytes>>,
+    /// For a server with no token, which is sent no key: plain http to any
+    /// host, as the pool file allows.
+    keyless: Client<web_kit::Https, Full<Bytes>>,
     records: mpsc::UnboundedSender<Record>,
     live: InFlight,
 }
@@ -72,19 +75,34 @@ impl Gateway {
         records: mpsc::UnboundedSender<Record>,
         live: InFlight,
     ) -> Arc<Self> {
-        let mut http = HttpConnector::new();
-        http.set_connect_timeout(Some(CONNECT));
-        // HttpConnector refuses https by default; the TLS layer on top
-        // handles it, as `build()` would have set.
-        http.enforce_http(false);
-        let https = web_kit::https_over(http);
-        let client = Client::builder(TokioExecutor::new()).build(https);
+        let tuning = web_kit::Tuning {
+            connect_timeout: Some(CONNECT),
+            ..web_kit::Tuning::default()
+        };
+        // A server's token goes over plain http only to a local address:
+        // the connector holds that rule, whatever the pool file says.
+        let client = Client::builder(TokioExecutor::new()).build(web_kit::https_tuned(&tuning));
+        let keyless = Client::builder(TokioExecutor::new()).build(web_kit::Https::keyless(
+            web_kit::Resolver::system(),
+            &tuning,
+        ));
         Arc::new(Gateway {
             config,
             client,
+            keyless,
             records,
             live,
         })
+    }
+
+    /// The client for `server`: the one that holds plain http to a local
+    /// address when the server is sent a token.
+    fn client_of(&self, server: &crate::config::Server) -> &Client<web_kit::Https, Full<Bytes>> {
+        if server.token.is_some() {
+            &self.client
+        } else {
+            &self.keyless
+        }
     }
 
     /// Answer connections on `listener` for ever.
@@ -247,7 +265,8 @@ impl Gateway {
                 issue,
                 cluster,
             };
-            let result = match tokio::time::timeout(HEAD, self.client.request(out)).await {
+            let result = match tokio::time::timeout(HEAD, self.client_of(server).request(out)).await
+            {
                 Ok(result) => {
                     waiting.answered();
                     result
@@ -368,7 +387,9 @@ impl Gateway {
             let Ok(out) = out.body(Full::new(Bytes::new())) else {
                 continue;
             };
-            let Ok(Ok(resp)) = tokio::time::timeout(HEAD, self.client.request(out)).await else {
+            let Ok(Ok(resp)) =
+                tokio::time::timeout(HEAD, self.client_of(server).request(out)).await
+            else {
                 continue;
             };
             if !resp.status().is_success() {

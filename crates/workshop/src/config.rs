@@ -25,9 +25,11 @@ pub use settings::reserved;
 
 /// One factory's settings for the chat, from its `instance.env` and
 /// `millwright.env`, with every problem listed. The MCP URL is
-/// `MW_MCP_URL` from `millwright.env` when it sets one, else the factory's
-/// dashboard name, where tehas serves `/mcp`. That name is plain http: the
-/// host's Caddy file (`host/names.rs`) has `auto_https off` and nothing on 443.
+/// [`settings::factory_mcp_url`]: `MW_MCP_URL` from `millwright.env` when it
+/// sets one, else the factory's dashboard name, where tehas serves `/mcp`.
+/// That name is plain http: the host's Caddy file (`host/names.rs`) has
+/// `auto_https off` and nothing on 443. It is a local name, on the bridge
+/// (`settings::safe_hosts`).
 pub fn factory_config(
     name: &str,
     instance_env: &str,
@@ -51,13 +53,20 @@ pub fn factory_config(
             problems.push(format!("millwright.env: {e}"));
             BTreeSet::new()
         });
-    let mcp_url = match (
-        env_value(millwright_env, "MW_MCP_URL").filter(|u| !u.is_empty()),
-        env_value(instance_env, "TEHAS_DOMAIN").filter(|d| settings::is_domain(d)),
-    ) {
-        (Some(u), _) => u,
-        (None, Some(d)) => format!("http://{d}/mcp"),
-        (None, None) => {
+    let domain = env_value(instance_env, "TEHAS_DOMAIN");
+    let mcp_url = match settings::factory_mcp_url(millwright_env, domain.as_deref()) {
+        Some(u) => {
+            // The factory's MCP key goes there. A name is judged where the
+            // connection is made: `web_kit` sends plain http only to a local
+            // address.
+            if let Some(p) =
+                settings::safe_hosts::problem(&u, settings::safe_hosts::Names::AtConnect)
+            {
+                problems.push(format!("the MCP URL: {p}"));
+            }
+            u
+        }
+        None => {
             problems.push(
                 "no MCP URL: set MW_MCP_URL in millwright.env or TEHAS_DOMAIN in instance.env"
                     .to_owned(),

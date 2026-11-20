@@ -306,6 +306,39 @@ fn a_factory_using_industrys_models_needs_its_key() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A server's token goes over plain http only to a local address (#1179). A
+/// server with no token is sent no key, and is taken in plain http anywhere.
+#[test]
+fn a_token_over_plain_http_off_the_network_is_refused() {
+    let env = |v: &str| (v == "TOKEN").then(|| "t0ken".to_owned());
+    let pool = |servers: &str| {
+        format!(
+            "listen = \"127.0.0.1:8480\"\nrecords = \"/tmp/r.jsonl\"\n[[pool]]\nname = \"main\"\nservers = [{servers}]\n"
+        )
+    };
+    // A name is judged where the gateway connects, by its address: web-kit's
+    // `connect` tests hold the connector to that.
+    for bad in [
+        "{ url = \"http://8.8.8.8/v1\", token_env = \"TOKEN\" }",
+        "{ url = \"http://1.1.1.1/v1\", token_env = \"TOKEN\" }",
+    ] {
+        let e = Config::parse(&pool(bad), env).err().unwrap();
+        assert!(
+            e.contains("pool main: server") && e.contains("use https"),
+            "{bad}: {e}"
+        );
+        assert!(!e.contains("t0ken"), "the token is never shown");
+    }
+    for good in [
+        "{ url = \"https://llm.example/v1\", token_env = \"TOKEN\" }",
+        "{ url = \"http://192.0.2.7:8080/v1\", token_env = \"TOKEN\" }",
+        "{ url = \"http://127.0.0.1:8080/v1\", token_env = \"TOKEN\" }",
+        "{ url = \"http://fleet.example/v1\" }",
+    ] {
+        Config::parse(&pool(good), env).unwrap_or_else(|e| panic!("{good}: {e}"));
+    }
+}
+
 #[test]
 fn no_gateway_section_is_refused() {
     let dir = scratch();

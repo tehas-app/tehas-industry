@@ -682,6 +682,32 @@ async fn a_request_without_a_key_is_refused_and_no_factory_is_asked() {
     }
 }
 
+/// The strength rule holds for every bearer the server admits, not only for
+/// the operator's copy (#1190): a bearer short of it gets the very answer an
+/// absent key gets, so the refusal tells a weak key from a wrong one by
+/// nothing, and no factory is asked.
+#[tokio::test]
+async fn a_weak_bearer_gets_the_answer_of_no_key() {
+    let pairs = factories();
+    let addr = server(&pairs).await;
+    let body = call(1, "factory_status", json!({"factory": WEB}));
+    let none = send(addr, "POST", None, &body).await;
+    assert_eq!(none.0, 401);
+    for weak in [
+        "short",
+        &CALLER[..settings::MCP_KEY_MIN - 1],
+        "callerkey 0123456789abcdef0123456789",
+        "callerkey-0123456789abcdef012345678!",
+    ] {
+        assert!(!settings::is_mcp_key(weak), "{weak}");
+        let got = send(addr, "POST", Some(weak), &body).await;
+        assert_eq!((got.0, &got.1), (none.0, &none.1), "{weak:?}");
+    }
+    for (_, f) in &pairs {
+        assert!(f.seen().is_empty(), "a factory saw a refused request");
+    }
+}
+
 #[tokio::test]
 async fn an_origin_is_refused() {
     let pairs = factories();

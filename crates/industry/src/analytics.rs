@@ -28,7 +28,7 @@ pub use factory_api::ANALYTICS as FEATURE;
 /// tehas's exit when the factory's analytics are switched off: not a failure.
 pub const OFF: i32 = 69;
 /// The secret the post sends, in industry's secrets' `industry.env`.
-pub const KEY_ENV: &str = "INDUSTRY_WAREHOUSE_ARCHIVE_KEY";
+pub const KEY_ENV: &str = settings::WAREHOUSE_ARCHIVE_KEY;
 /// A copy or a wait older than this is shown on `industry status`: the
 /// factory keeps ten days, so seven leaves time to act.
 pub const STALE_AFTER: u64 = 7 * 24 * 60 * 60;

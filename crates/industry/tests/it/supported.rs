@@ -219,3 +219,32 @@ fn settings_check_lists_every_refused_secrets_line() {
         "a missing directory is not vouched for: {said}"
     );
 }
+
+/// A URL that would send a key over plain http off the network stops the
+/// check with 78, and every one is listed with its fix (#1080, #1179).
+#[test]
+fn settings_check_refuses_a_key_sent_over_plain_http_off_the_network() {
+    let d = TestDir::new("industry-key-hosts");
+    let repo = d.path().join("settings");
+    copy_tree(&example_dir(), &repo);
+    let toml = repo.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let public = text.replacen(
+        "url = \"http://192.0.2.1:8480\"",
+        "url = \"http://8.8.8.8:8480\"",
+        1,
+    );
+    assert_ne!(public, text, "the example names the gateway's URL");
+    let public = public.replacen(
+        "servers = []",
+        "servers = [{ url = \"http://models.example.org/v1\", token_env = \"INDUSTRY_MODEL_TOKEN_MAIN\" }]",
+        1,
+    );
+    std::fs::write(&toml, public).unwrap();
+    let (code, said) = check(&repo);
+    assert_eq!(code, Some(78), "{said}");
+    assert!(said.contains("industry.toml: gateway url"), "{said}");
+    assert!(said.contains("industry.toml: pool main: server"), "{said}");
+    assert!(said.contains("use https"), "{said}");
+    assert!(!said.contains("the settings are good"), "{said}");
+}

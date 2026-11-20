@@ -14,7 +14,6 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request};
 use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use serde_json::{Value, json};
 
@@ -44,7 +43,7 @@ impl Answer {
 }
 
 pub struct Workshop {
-    client: Client<HttpConnector, Full<Bytes>>,
+    client: Client<web_kit::Https, Full<Bytes>>,
     base: String,
     host: HeaderValue,
     /// The landing site's origin, where the frame's pop-up signs in.
@@ -68,7 +67,9 @@ impl Workshop {
             .and_then(|a| HeaderValue::from_str(a).ok())
             .ok_or("the landing site is not an origin")?;
         Ok(Workshop {
-            client: Client::builder(TokioExecutor::new()).build_http(),
+            // The wizard's key rides on every call: plain http goes only
+            // to a local address.
+            client: Client::builder(TokioExecutor::new()).build(web_kit::https()),
             base: base.trim_end_matches('/').to_owned(),
             host,
             landing: landing.to_owned(),

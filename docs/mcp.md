@@ -129,7 +129,7 @@ factories = ["acme-web", "acme-api"]           # the factories that key may read
 | Key | What it is |
 | --- | --- |
 | `listen` | The address and port the server binds, with a port of its own: `:0` is refused, as every other listener's is. One address, as `[workshop]` and `[concierge]` each hold one. The example binds the loopback, which is where it stays until the owner adds the Caddy route. `Config::listen` hands the address back as a `SocketAddr`, and whoever binds it does so through the same helper the workshop uses at its bind (`workshop::config::loopback`), which is what makes "the loopback is where it stays" a rule of the code and not of the example. There is no listener yet, so that is the step that owns it |
-| `key_env` | The name of the variable in industry's secrets that holds the caller's key. It must be an `INDUSTRY_` variable, so nothing named so is ever pushed to a factory. It must not be an `INDUSTRY_MCP_KEY_...` name, which is what a factory's own key starts with: one variable cannot open this server and read a factory with it. `settings::mcp_caller_key_env` is the name it wants |
+| `key_env` | The name of the variable in industry's secrets that holds the caller's key. It must be an `INDUSTRY_` variable, so nothing named so is ever pushed to a factory. It must not name a key with another use (`settings::other_key_of`): a factory's MCP key (`INDUSTRY_MCP_KEY_...`), the concierge's (`INDUSTRY_CONCIERGE_MCP_KEY_...`), any gateway caller's key but this one, the workshop's secrets, the apps' and the services' keys, the warehouse's archive key, a deploy token, a name no longer used, or a model server's token. One variable cannot open this server and open or read anything else with it. `settings::mcp_caller_key_env` is the name it wants |
 | `factories` | The factories the caller key may read. Each must be one of `factories/`. The list is never empty |
 
 Without the section there is no server, and nothing else changes.
@@ -142,7 +142,10 @@ Two kinds of key are involved, and one never becomes the other.
 compares a presented bearer by its SHA-256 digest, the way the gateway looks
 a caller up, so the cost of a wrong key does not depend on which part of it
 matched. It is at least 32 characters of `A-Za-z0-9_-`, the shape tehas takes
-for an MCP key, so a key industry gives a caller is one tehas would take.
+for an MCP key, so a key industry gives a caller is one tehas would take. The
+server refuses to start on a shorter one, and holds every presented bearer to
+the same rule before it compares: a weak bearer gets the 401 an absent one
+gets.
 
 ```
 printf '%s' "$KEY" | sudo industry secrets set INDUSTRY_GATEWAY_KEY_MCP_CALLER
@@ -151,7 +154,11 @@ printf '%s' "$KEY" | sudo industry secrets set INDUSTRY_GATEWAY_KEY_MCP_CALLER
 The variable is not one of the `INDUSTRY_MCP_KEY_...` names below: those hold
 the key industry uses to *read* a factory, and one value that both opened this
 server and read a factory would give a caller handed it both. The section
-refuses such a name; `settings::mcp_caller_key_env` is the name it wants.
+refuses such a name, and every other name industry gives a key, by the names
+industry makes rather than by their shape (`settings::other_key_of`). A
+factory named `mcp-caller` would have this very name as its gateway key, so
+the section refuses the name while that factory is there.
+`settings::mcp_caller_key_env` is the name it wants.
 
 **Each factory's key** is what industry already holds to read that factory:
 the variable `settings::mcp_key_env` names, `INDUSTRY_MCP_KEY_<PROJECT>`, the
