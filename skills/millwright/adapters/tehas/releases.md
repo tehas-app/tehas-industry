@@ -35,7 +35,11 @@ fetch): a setting fixed in the settings repository but never pulled still
 loads its old value, and a release that refuses it stops every command with
 78 (v0.14.2's `TEHAS_IMPROVE_REPO`, 19 commits behind). After tagging what
 is on the default branch, `release shipped <tracker> <tag> <next>` moves the
-done parts under "Shipped in <tag>" and renames the tracker. A drain that answers drained while a poll is
+done parts under "Shipped in <tag>" and renames the tracker. A tag with no release yet is
+read with `release tag <tag>`: the workflow takes minutes, so `pending` is
+normal and is not reported. Only `stuck` is, with the bound the line names.
+A plain read of GitHub's releases cannot tell the two apart: a missing
+release there has no age. A drain that answers drained while a poll is
 still starting cycles is #795: until it ships, read `factory decisions` after
 the drain for a `start` line before updating.
 
