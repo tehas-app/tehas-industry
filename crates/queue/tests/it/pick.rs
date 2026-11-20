@@ -51,7 +51,7 @@ fn order(priority: Vec<Pin>, epics: Vec<u64>, loose: Vec<u64>) -> Order {
     }
 }
 
-use State::{CanStart, NeedsApproval, Reserved, Running, Waits};
+use State::{CanStart, Held, InReview, NeedsApproval, Running, Waits};
 
 #[test]
 fn single_priority_issue_goes_first() {
@@ -123,8 +123,8 @@ fn no_free_lane_picks_nothing() {
 }
 
 #[test]
-fn reserved_is_never_picked() {
-    let v = view(vec![(1, vec![(2, CanStart)])], vec![(9, Reserved)]);
+fn held_is_never_picked() {
+    let v = view(vec![(1, vec![(2, CanStart)])], vec![(9, Held)]);
     let o = order(vec![Pin::Issue(9)], vec![1], vec![9]);
     assert_eq!(pick(&o, &v, 1, 0), vec![2]);
 }
@@ -135,7 +135,8 @@ fn only_can_start_is_picked() {
         Running,
         Waits(vec![1]),
         NeedsApproval,
-        Reserved,
+        Held,
+        InReview,
         State::Stuck(9),
     ] {
         let v = view(
@@ -217,10 +218,10 @@ fn a_planning_turn_holds_as_a_run_does() {
 
 #[test]
 fn a_refresh_of_a_pull_request_in_review_holds_as_a_run_does() {
-    // #4 is in review, so it reads as Reserved, and a refresh of its pull
+    // #4 is in review, so it reads as InReview, and a refresh of its pull
     // request changes its paths. The factory never holds a refresh with
     // --only, so #5 waits here until the refresh ends.
-    let mut v = view(vec![], vec![(4, State::Reserved), (5, CanStart)]);
+    let mut v = view(vec![], vec![(4, State::InReview), (5, CanStart)]);
     let o = order(vec![], vec![], vec![4, 5]);
     let paths = named(&[(4, &["src/q.rs"]), (5, &["src/"])]);
     assert_eq!(rank(&o, &v, 2, &paths).ranked, vec![5]);
@@ -244,7 +245,7 @@ fn an_asked_refresh_holds_an_issue_and_says_so() {
     // the factory took it, so #5 waits though no label shows it yet.
     let mut v = view(
         vec![],
-        vec![(4, State::Reserved), (5, CanStart), (6, CanStart)],
+        vec![(4, State::InReview), (5, CanStart), (6, CanStart)],
     );
     let o = order(vec![], vec![], vec![4, 5, 6]);
     let paths = named(&[(4, &["src/q.rs"]), (5, &["src/"]), (6, &["README.md"])]);
@@ -264,7 +265,7 @@ fn an_asked_refresh_holds_an_issue_and_says_so() {
 
 #[test]
 fn a_refresh_that_meets_nothing_holds_nothing() {
-    let mut v = view(vec![], vec![(4, State::Reserved), (5, CanStart)]);
+    let mut v = view(vec![], vec![(4, State::InReview), (5, CanStart)]);
     let o = order(vec![], vec![], vec![4, 5]);
     let paths = named(&[(4, &["src/q.rs"]), (5, &["docs/"])]);
     v.refreshing.insert(4, 40);
@@ -319,14 +320,14 @@ fn the_ranking_is_every_issue_the_rule_would_start() {
             (7, CanStart),
             (8, CanStart),
             (9, NeedsApproval),
-            (10, Reserved),
+            (10, Held),
             (11, CanStart),
         ],
     );
     let o = order(vec![Pin::Issue(11)], vec![1], vec![7, 8, 9, 10, 11]);
     let got = rank(&o, &v, 3, &named(&[(2, &["lib/"]), (8, &["lib/x.rs"])]));
     // #8 meets running #2 and is left out; #4 waits on its blocker, #9 on
-    // approval, #10 is reserved.
+    // approval, #10 is held.
     assert_eq!(got.ranked, vec![11, 7, 3]);
     assert_eq!(got.held[&8].with, 2);
     assert_eq!(got.first(3, 1), vec![11, 7]);

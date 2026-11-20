@@ -74,7 +74,7 @@ impl Slots {
 pub enum Stage {
     /// Not started, or stopped and waiting on a person: it may move.
     Open,
-    /// In review, or reserved: Auto release leaves it where it is, and a
+    /// In review, or held: Auto release leaves it where it is, and a
     /// person may still move it.
     Review,
     /// Being planned or built, a refresh of its pull request included:
@@ -461,11 +461,11 @@ pub fn underway(view: &View, issue: u64) -> bool {
         || view.refreshing.contains_key(&issue)
 }
 
-/// Whether a ticket is in review or reserved, and not being built. A
+/// Whether a ticket is in review or held, and not being built. A
 /// stopped pull request (`State::Stuck`) is not: it waits on a person, as
 /// the prototype's stopped stage does, and may move.
 pub fn in_review(view: &View, issue: u64) -> bool {
-    !underway(view, issue) && view.state(issue) == Some(&State::Reserved)
+    !underway(view, issue) && matches!(view.state(issue), Some(State::Held | State::InReview))
 }
 
 /// Whether a ticket is urgent: a problem (a bug), a paused or stopped run,

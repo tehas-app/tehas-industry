@@ -220,10 +220,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   missing, or no industry-gate user with a shell and no
                   other group (run init) exit 78 before anything runs, a
                   missing program or skill exits 1. Safe to run again.
-                  A container made under the old name, foreman, is
-                  renamed workshop first. A host still under
-                  the chat era's names (the millwright container, chat
-                  create) is refused: upgrade to v0.13.1 first
+                  A container under a name from before 0.37.x (foreman,
+                  millwright) is refused: 1.0 upgrades from 0.37.x only
   concierge create
                   make the concierge's container, or bring it up to date: the
                   container, industry-concierge from /usr/local/bin, its

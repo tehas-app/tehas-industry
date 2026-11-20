@@ -842,7 +842,7 @@ fn the_board_reads_stages_order_and_finished_parts() {
             (4, vec![(5, State::NeedsApproval)]),
         ],
         vec![
-            (7, State::Reserved),
+            (7, State::InReview),
             (8, State::CanStart),
             (9, State::Stuck(90)),
         ],
@@ -886,7 +886,7 @@ fn the_board_reads_stages_order_and_finished_parts() {
 
 #[test]
 fn a_refresh_of_a_ticket_in_review_is_work_under_way() {
-    let mut vw = view(vec![], vec![(7, State::Reserved)]);
+    let mut vw = view(vec![], vec![(7, State::InReview)]);
     vw.working.insert(7);
     assert!(underway(&vw, 7));
     assert!(!in_review(&vw, 7));
@@ -1235,4 +1235,11 @@ fn a_refill_tells_the_open_tickets_it_moved() {
     assert_eq!(moved_tickets(&p), vec![1, 2, 3]);
     let still = auto(&board(loose([1]), vec![], vec![]), CAP);
     assert!(moved_tickets(&still).is_empty());
+}
+
+#[test]
+fn a_held_ticket_stands_as_one_in_review() {
+    let vw = view(vec![], vec![(7, State::Held), (8, State::InReview)]);
+    assert!(in_review(&vw, 7));
+    assert!(in_review(&vw, 8));
 }

@@ -315,14 +315,9 @@ pub fn run<R: Runner>(
 
     // A host that workshop create or init would refuse is refused here,
     // before the swap, rather than left half upgraded.
-    let here = match s.workshop {
-        Some(_) => {
-            crate::workshop::container_here(r).map_err(|e| format!("{e}; nothing was changed"))?
-        }
-        None => None,
-    };
-    crate::workshop::chat_era_left(r, l, &tokens, here)
-        .map_err(|e| format!("{e}\nnothing was changed"))?;
+    if s.workshop.is_some() {
+        crate::workshop::container_here(r).map_err(|e| format!("{e}; nothing was changed"))?;
+    }
 
     let fetched = if s.skills.is_empty() {
         Vec::new()

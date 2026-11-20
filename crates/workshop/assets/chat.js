@@ -84,7 +84,8 @@ export const Chat = (() => {
     if (state === "Planning") return { text: "planning", kind: "run" };
     if (state === "CanStart") return { text: "can start", kind: "go" };
     if (state === "NeedsApproval") return { text: "needs approval", kind: "ask" };
-    if (state === "Reserved") return { text: "reserved", kind: "quiet" };
+    if (state === "Held") return { text: "held", kind: "quiet" };
+    if (state === "InReview") return { text: "in review", kind: "quiet" };
     if (state === "Unreadable") return { text: "waits, marker does not read", kind: "wait", hint: HELD.Unreadable };
     if (state && state.Stuck) return stuckPill(state.Stuck);
     if (state && state.Unnamed && HELD[state.Unnamed]) {
@@ -122,7 +123,8 @@ export const Chat = (() => {
       return { text: "waits", kind: "wait" };
     }
     if (parts.length === 0) return { text: "no open parts", kind: "quiet" };
-    return { text: "reserved", kind: "quiet" };
+    if (parts.some((p) => p.state === "InReview")) return { text: "in review", kind: "quiet" };
+    return { text: "held", kind: "quiet" };
   }
 
   // The tab and the line a link names: `#<factory>` or `#<factory>/<seq>`.

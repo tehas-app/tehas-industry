@@ -182,7 +182,7 @@ fn the_line_table_comes_from_one_command() {
         "queue": {
             "read_at": now,
             "slots": { "lanes": 3, "allowed": null, "busy": 0 },
-            "counts": { "can_start": 0, "needs_approval": 74, "waits": 0, "stuck": 11, "running": 0, "reserved": 0 },
+            "counts": { "can_start": 0, "needs_approval": 74, "waits": 0, "stuck": 11, "running": 0, "held": 0, "in_review": 0 },
             "oldest_approval": null,
         },
         "shift": null,
