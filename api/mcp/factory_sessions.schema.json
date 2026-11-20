@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-industry/api/mcp/factory_sessions.schema.json",
+  "title": "industry MCP tool factory_sessions",
+  "description": "What the industry MCP server's factory_sessions answers: one page of the factory's own factory_sessions, as the factory gave it, with factory added. The filters (issue, kind, limit, before) go on to the factory and do not change this shape: a filtered page is a page with fewer sessions, and next is the cursor to give as before for the page after it. The factory's tehas defines the rest in the outputSchema of its own tools/list, so this schema is open: it names the fields industry reads and leaves the others to the factory. crates/mcp/tests/it/output.rs checks the sample beside this file against it, that tools/list carries this schema as the tool's outputSchema, and that the server's answers in the tests are valid under it.",
+  "type": "object",
+  "required": [
+    "factory"
+  ],
+  "properties": {
+    "factory": {
+      "type": "string",
+      "description": "The factory the answer is of, as the settings name it. The server writes it, whatever the answer held."
+    },
+    "api": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The version of the factory's answer, as tehas gives it. Not industry's."
+    },
+    "days": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "The days the factory's snapshot covers."
+    },
+    "stale": {
+      "type": "boolean",
+      "description": "True when the factory's snapshot is more than ten minutes old."
+    },
+    "sessions": {
+      "type": "array",
+      "description": "The runs of this page, newest first.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The run's id. A reader keeps a run once by it."
+          },
+          "issue": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The issue it ran on."
+          },
+          "kind": {
+            "type": "string",
+            "description": "work, plan or another word the factory names."
+          }
+        }
+      }
+    },
+    "next": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "When more runs remain: the cursor to pass as before for the next page."
+    },
+    "leftOut": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Runs the factory skipped while filling this page."
+    },
+    "value": {
+      "description": "A factory's answer that is not an object, whole."
+    }
+  }
+}

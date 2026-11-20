@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-industry/api/mcp/industry_status.schema.json",
+  "title": "industry MCP tool industry_status",
+  "description": "What the industry MCP server's industry_status answers: industry's own state, version 1, with factory set to industry. The fan-out across the factories is a later part, so past api and factory the shape is open: it is the state the step that starts the server gives it. crates/mcp/tests/it/output.rs checks the sample beside this file against it, that tools/list carries this schema as the tool's outputSchema, and that the server's answers in the tests are valid under it.",
+  "type": "object",
+  "required": [
+    "api",
+    "factory"
+  ],
+  "properties": {
+    "api": {
+      "const": 1
+    },
+    "factory": {
+      "const": "industry",
+      "description": "The answer is industry's own, not a factory's."
+    }
+  }
+}

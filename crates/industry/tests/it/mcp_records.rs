@@ -79,7 +79,7 @@ fn the_schedule_is_the_factory_s_row_of_the_last_turn_and_its_pool() {
     assert_eq!(got["pool"]["ceiling"], 2);
     assert_eq!(got["pool"]["max_wait"], 3600);
     assert_eq!(got["pool"]["running"], 2, "the pool's slots, shared");
-    let f = &got["factory"];
+    let f = &got["row"];
     assert_eq!(f["name"], "acme-web");
     assert_eq!(f["priority"], "normal");
     assert_eq!(f["waiting"], 3);
@@ -188,4 +188,123 @@ fn a_records_file_that_does_not_read_is_an_error_not_a_zero() {
     let gone = d.path().join("no-such-dir/records.jsonl");
     let err = industry::mcp::spend(&gone, "acme-web", now()).unwrap_err();
     assert!(err.contains("no state directory"), "{err}");
+}
+
+/// A caller key the server takes: 32 characters or more of `A-Za-z0-9_-`.
+const CALLER: &str = "callerkey-0123456789abcdef0123456789";
+
+/// The industry MCP server with the readers `industry::mcp` holds, over the
+/// snapshot and the records file in `d`, read at `now()`. The factory's own
+/// server is never asked, so its URL is one nothing answers.
+async fn server(d: &TestDir) -> mcp::Client {
+    use mcp::server::{Config, FactorySecrets, Records, Server};
+    use std::sync::Arc;
+    let state = d.path().to_owned();
+    let records_file = d.path().join("records.jsonl");
+    let records = Records {
+        schedule: Arc::new(move |name: &str| industry::mcp::schedule(&state, name, now())),
+        spend: Arc::new(move |name: &str| industry::mcp::spend(&records_file, name, now())),
+    };
+    let options = settings::McpOptions {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        key_env: "INDUSTRY_GATEWAY_KEY_MCP_CALLER".to_owned(),
+        factories: vec!["acme-web".to_owned()],
+    };
+    let config = Config::from_options(
+        &options,
+        |_| Some(CALLER.to_owned()),
+        |_| {
+            Some(FactorySecrets::new(
+                "http://127.0.0.1:9/mcp".to_owned(),
+                "factorykey".to_owned(),
+            ))
+        },
+        serde_json::json!({}),
+        records,
+    )
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind(config.listen())
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(Arc::new(Server::new(config)).serve(listener));
+    mcp::Client::new(&format!("http://{addr}/mcp"), CALLER.to_owned()).unwrap()
+}
+
+/// A file of `api/mcp/`.
+fn api_mcp(name: &str) -> serde_json::Value {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../api/mcp/");
+    let text = std::fs::read_to_string(format!("{path}{name}")).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+/// What the server's `industry_schedule` and `industry_spend` answer from
+/// the real readers is valid under each tool's schema, and is the sample
+/// beside it, so the sample is an answer and not a hand-written one.
+#[tokio::test]
+async fn the_server_s_schedule_and_spend_are_their_samples_and_valid_under_their_schemas() {
+    let d = dir();
+    industry::save_status(d.path(), &snapshot(30)).unwrap();
+    std::fs::write(
+        d.path().join("records.jsonl"),
+        [
+            line("acme-web", counted(100)),
+            line("acme-web", Tokens::Unknown { reason: None }),
+            line("acme-api", counted(7)),
+        ]
+        .concat(),
+    )
+    .unwrap();
+    let client = server(&d).await;
+    for tool in ["industry_schedule", "industry_spend"] {
+        let got = client
+            .call(tool, serde_json::json!({"factory": "acme-web"}))
+            .await
+            .unwrap();
+        let schema = api_mcp(&format!("{tool}.schema.json"));
+        let errors = testing::schema::check(&schema, &got);
+        assert!(errors.is_empty(), "{tool}: {errors:#?}\n{got:#}");
+        assert_eq!(got["factory"], "acme-web", "{tool}");
+        assert_eq!(got["api"], 1, "{tool}");
+        assert_eq!(
+            got,
+            api_mcp(&format!("{tool}.sample.json")),
+            "{tool}: {got:#}"
+        );
+    }
+}
+
+/// A factory's request names its issue, and the gateway keeps `0` as an
+/// issue number as it keeps any other (gateway `zero_is_an_issue_number`).
+/// What the server answers for such records, groups and `by_issue` with
+/// those numbers, is still valid under the spend schema.
+#[tokio::test]
+async fn the_server_s_spend_of_issues_zero_included_is_valid_under_its_schema() {
+    let d = dir();
+    industry::save_status(d.path(), &snapshot(30)).unwrap();
+    let on = |issue: u64| {
+        let mut l: serde_json::Value = serde_json::from_str(&line("acme-web", counted(5))).unwrap();
+        l["issue"] = serde_json::json!(issue);
+        format!("{l}\n")
+    };
+    std::fs::write(
+        d.path().join("records.jsonl"),
+        [on(0), on(101), line("acme-web", counted(9))].concat(),
+    )
+    .unwrap();
+    let got = server(&d)
+        .await
+        .call("industry_spend", serde_json::json!({"factory": "acme-web"}))
+        .await
+        .unwrap();
+    let issues: Vec<&serde_json::Value> = got["hours"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| &g["issue"])
+        .collect();
+    assert!(issues.contains(&&serde_json::json!(0)), "{got:#}");
+    assert!(issues.contains(&&serde_json::json!(101)), "{got:#}");
+    let errors = testing::schema::check(&api_mcp("industry_spend.schema.json"), &got);
+    assert!(errors.is_empty(), "{errors:#?}\n{got:#}");
 }
