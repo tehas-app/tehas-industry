@@ -488,10 +488,7 @@ impl Server {
         // `industry_status` is industry's own answer, so it asks no factory
         // and its `factory` is the one word the server fills in.
         if tool == Tool::IndustryStatus {
-            return rpc_result(
-                id.clone(),
-                json!({"structuredContent": industry_status(&self.config.industry)}),
-            );
+            return answered(id, industry_status(&self.config.industry));
         }
         // The one argument the caller may give is read as a string, so
         // `{"factory": 12}` is refused as the name that is not a name rather
@@ -554,7 +551,7 @@ impl Server {
                     other => answer[VALUE] = other,
                 }
                 answer[FACTORY] = json!(factory.name);
-                rpc_result(id.clone(), json!({"structuredContent": answer}))
+                answered(id, answer)
             }
             // A factory's own words go only to a caller that may read it, so
             // the factory is named: three of them answering the same words
@@ -580,8 +577,9 @@ async fn records(factory: &Factory, tool: Tool, read: Reader, id: &Value) -> Res
                 Value::Object(map) => Value::Object(map),
                 other => json!({ VALUE: other }),
             };
+            answer[API] = json!(OWN_API);
             answer[FACTORY] = json!(factory.name);
-            rpc_result(id.clone(), json!({"structuredContent": answer}))
+            answered(id, answer)
         }
         Err(why) => {
             eprintln!(
@@ -617,6 +615,13 @@ const VERSION_NAME: header::HeaderName = header::HeaderName::from_static("mcp-pr
 const PARSE_ERROR: i64 = -32700;
 /// The JSON-RPC error tehas answers a request of another revision with.
 const VERSION_MISSING: i64 = -32022;
+/// The key of the version of an answer. A forwarded answer keeps the one its
+/// factory gave, which is tehas's; the three tools of industry's own write
+/// [`OWN_API`] there.
+const API: &str = "api";
+/// The version of the answers of industry's own tools, the `"api": 1` their
+/// schemas in `api/mcp/` hold. Within it a field is only added.
+pub const OWN_API: u64 = 1;
 /// The key an answer that is not an object is put under, so a factory that
 /// answers with a list or a word still reaches the caller whole.
 const VALUE: &str = "value";
@@ -671,12 +676,14 @@ impl Tool {
     }
 
     /// The keys of `arguments` this tool declares, and the only ones
-    /// [`declared`] lets through. `factory_sessions`, which pages, takes one
-    /// key besides the factory's name; `industry_status` reaches nothing.
+    /// [`declared`] lets through. `factory_sessions` takes the filters and
+    /// the page of the factory's own tool (tehas `console/mcp/src/sessions.rs`:
+    /// `issue`, `kind`, `limit` and `before`) and the `cursor` it took
+    /// before them; `industry_status` reaches nothing.
     pub fn keys(&self) -> &'static [&'static str] {
         match self {
             Tool::FactoryStatus | Tool::IndustrySchedule | Tool::IndustrySpend => &[FACTORY],
-            Tool::FactorySessions => &[FACTORY, "cursor"],
+            Tool::FactorySessions => &[FACTORY, "issue", "kind", "limit", "before", "cursor"],
             Tool::IndustryStatus => &[],
         }
     }
@@ -718,6 +725,43 @@ impl Tool {
     }
 }
 
+impl Tool {
+    /// The tool's `outputSchema`, the file `api/mcp/<name>.schema.json`:
+    /// `tools/list` gives that file as it is, so the published contract and
+    /// what a caller is told are one text. Each is read once.
+    pub fn output_schema(&self) -> &'static Value {
+        static SCHEMAS: OnceLock<Vec<Value>> = OnceLock::new();
+        let all = SCHEMAS.get_or_init(|| {
+            Tool::ALL
+                .iter()
+                .map(|tool| {
+                    // The files are part of the build, and a test reads each
+                    // one, so one that does not parse never reaches a server.
+                    serde_json::from_str(tool.schema_text())
+                        .unwrap_or_else(|e| panic!("api/mcp/{}.schema.json: {e}", tool.name()))
+                })
+                .collect()
+        });
+        let at = Tool::ALL
+            .iter()
+            .position(|t| t == self)
+            .expect("a tool of ALL");
+        &all[at]
+    }
+
+    fn schema_text(&self) -> &'static str {
+        match self {
+            Tool::FactoryStatus => include_str!("../../../api/mcp/factory_status.schema.json"),
+            Tool::FactorySessions => include_str!("../../../api/mcp/factory_sessions.schema.json"),
+            Tool::IndustryStatus => include_str!("../../../api/mcp/industry_status.schema.json"),
+            Tool::IndustrySchedule => {
+                include_str!("../../../api/mcp/industry_schedule.schema.json")
+            }
+            Tool::IndustrySpend => include_str!("../../../api/mcp/industry_spend.schema.json"),
+        }
+    }
+}
+
 /// The name `industry_status` answers for, and the string `Tool` gives it.
 pub const INDUSTRY_STATUS: &str = "industry_status";
 
@@ -726,6 +770,18 @@ fn property(name: &str) -> Value {
     match name {
         FACTORY => json!({"type": "string", "description": "the factory to read"}),
         "cursor" => json!({"type": "string", "description": "the next page"}),
+        "issue" => {
+            json!({"type": "integer", "minimum": 1, "description": "only the runs of this issue"})
+        }
+        "kind" => {
+            json!({"type": "string", "description": "only the runs of this kind: work, plan or another the factory names"})
+        }
+        "limit" => {
+            json!({"type": "integer", "minimum": 1, "maximum": 200, "description": "the most runs on one page"})
+        }
+        "before" => {
+            json!({"type": "string", "description": "the runs older than this cursor, the `next` of the page before"})
+        }
         other => json!({"type": "string", "description": other}),
     }
 }
@@ -753,6 +809,7 @@ fn tools() -> Vec<Value> {
                     "properties": properties,
                     "required": required,
                 },
+                "outputSchema": tool.output_schema(),
             })
         })
         .collect()
@@ -785,6 +842,20 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Response<Body> {
     response(
         StatusCode::OK,
         json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}),
+    )
+}
+
+/// A tool's answer: `answer` as its `structuredContent`, which its
+/// `outputSchema` describes, and the same JSON as one text block, which MCP
+/// 2025-06-18 asks of a tool that returns structured content so a client that
+/// reads only `content` still gets it. tehas answers the same way.
+fn answered(id: &Value, answer: Value) -> Response<Body> {
+    rpc_result(
+        id.clone(),
+        json!({
+            "content": [{"type": "text", "text": answer.to_string()}],
+            "structuredContent": answer,
+        }),
     )
 }
 
@@ -828,6 +899,7 @@ pub fn industry_status(settings: &Value) -> Value {
         Value::Object(map) => Value::Object(map),
         other => json!({ VALUE: other }),
     };
+    answer[API] = json!(OWN_API);
     answer[FACTORY] = json!(INDUSTRY);
     answer
 }

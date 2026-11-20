@@ -47,6 +47,7 @@ const USAGE: &str = "usage: industry-millwright factory <verb> [args]
        industry-millwright release --repo OWNER/NAME --mw-mem PATH <verb> <tracker> [args]
        industry-millwright industry status [industry]
        industry-millwright pseudonym <name...> | list
+       industry-millwright audit-agent <clone> <brief-file>
   factory  one verb of the millwright's adapter against the factory
            scripts/factory loaded the settings of; `factory` alone prints
            its verbs, their lines and their exits
@@ -140,7 +141,8 @@ const USAGE: &str = "usage: industry-millwright factory <verb> [args]
            backlog (MW_BACKLOG, MW_COMPONENTS, MW_REPO, MW_FACTORY,
            MW_INDUSTRY). Its usage is the script's.
   exit: 0 done, 1 GitHub failed, 3 an open backlog issue has the title, 64 bad
-        usage, 65 the body looks like it holds a token, 78 a setting missing
+        usage, 65 the body looks like it holds a token, 77 new or comment
+        from an audit's agent (MW_AUDIT set), 78 a setting missing
         or malformed, or the backlog is one of the components' repositories
   release  the release tracked in one issue, as scripts/release documents
            it: show, take, drop, tick and shipped. take, drop and shipped
@@ -155,7 +157,13 @@ const USAGE: &str = "usage: industry-millwright factory <verb> [args]
         or malformed, or a settings file that does not load
   pseudonym  scripts/pseudonym: a stable private pseudonym for a real name,
            and the table of them.
-  exit: 0 printed, 64 no name given, 78 the salt or table cannot be made";
+  exit: 0 printed, 64 no name given, 78 the salt or table cannot be made
+  audit-agent  starts an audit's agent, MW_AUDIT_AGENT, in the audit's own
+           clone, in a bubblewrap sandbox with no credential of the pass and
+           MW_AUDIT=1 (`audit-agent` alone prints the details).
+  exit: the agent's own; 64 bad usage, clone or brief, 78 MW_AUDIT_AGENT not
+        set, MW_AUDIT_AGENT_KEEP or MW_AUDIT_AGENT_ENV refused, a descriptor
+        left open or no sandbox, 127 the agent did not start";
 
 /// A verb on one issue of one repository.
 struct OneIssue {
@@ -377,6 +385,11 @@ fn dispatch(args: &[String], stdin: Option<String>) -> ExitCode {
             let env = std::env::vars().collect();
             return ExitCode::from(sweep::run(rest, &env, &held_line));
         }
+        Some(("audit-agent", rest)) => {
+            return ExitCode::from(millwright::audit_agent::run(rest, |k| {
+                std::env::var(k).ok()
+            }));
+        }
         Some(("pseudonym", rest)) => {
             let places = pseudonym::Places::read(|k| std::env::var(k).ok());
             return ExitCode::from(pseudonym::run(rest, &places));
@@ -433,6 +446,10 @@ fn file_issue_verb(args: &[String]) -> ExitCode {
         eprintln!("{}", file_issue::USAGE);
         return ExitCode::from(file_issue::BAD_USAGE);
     };
+    if let Some(why) = file_issue::refused_in_audit(&verb, |k| std::env::var(k).ok()) {
+        eprintln!("{why}");
+        return ExitCode::from(file_issue::IN_AUDIT);
+    }
     let code = file_issue::run(
         &verb,
         &settings,
@@ -507,7 +524,8 @@ impl release::Memory for MwMem {
 
 fn release_verb(r: &Release) -> ExitCode {
     let gh = TrackerGh::new(Gh::ambient(), &r.repo);
-    let today = chrono::DateTime::from_timestamp(now(), 0)
+    let now = now();
+    let today = chrono::DateTime::from_timestamp(now, 0)
         .map(|d| d.format("%Y-%m-%d").to_string())
         .unwrap_or_default();
     let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
@@ -515,6 +533,7 @@ fn release_verb(r: &Release) -> ExitCode {
         out: &mut out,
         err: &mut err,
         today,
+        now,
     };
     ExitCode::from(release::run(&r.args, &gh, &MwMem(r.mem.clone()), &mut io))
 }

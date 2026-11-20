@@ -10,6 +10,7 @@ use decision::Priority;
 use industry::backend::{Backend, Incus, Output, first_line};
 use industry::disk;
 use industry::tick::{API_EVERY, Memory, Saved, tick};
+use industry::usage;
 use serde_json::{Value, json};
 use settings::Settings;
 
@@ -207,7 +208,7 @@ fn settings_with(
         millwright: None,
         workshop: None,
         notes: Vec::new(),
-        obsolete: Vec::new(),
+        refused: Default::default(),
         github: Some(settings::Github { app_id: 1 }),
         concierge: None,
         wizard: None,
@@ -278,6 +279,14 @@ fn record(time: &str, name: &str, tokens: u64) -> String {
     )
 }
 
+/// One line of the gateway's records file: a request of `name`'s whose usage
+/// the gateway could not read, in the moment `time`.
+fn unread_record(time: &str, name: &str) -> String {
+    format!(
+        "{{\"time\":\"{time}\",\"caller\":\"{name}\",\"pool\":\"main\",\"status\":200,\"stream\":true,\"usage\":\"unknown\",\"reason\":\"gone\"}}\n"
+    )
+}
+
 /// One record of the gateway's shape, in the pool `pool`.
 fn record_in(time: &str, name: &str, pool: &str, tokens: u64) -> String {
     format!(
@@ -292,6 +301,95 @@ fn today(now: i64) -> String {
     chrono::DateTime::from_timestamp(now, 0)
         .expect("the test clock is in chrono's range")
         .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+/// Requests whose usage the gateway could not read are not free: each counts
+/// against the budget, and the log says so once a day (#1170).
+#[tokio::test]
+async fn requests_of_unread_usage_count_against_a_budget() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, unread_record(&today(T), "spent")).unwrap();
+    let fake = Fake::default().with("spent", machine());
+    let mut s = settings_with(4, &[("spent", Priority::High)], None, &["spent"]);
+    s.gateway = Some(gateway(&records));
+    let mut m = Memory::default();
+
+    let log = tick(&fake, &s, None, &mut m, T).await;
+    assert!(
+        log.iter()
+            .any(|l| l == "spent: 0 cycles, plan on, token budget spent"),
+        "{log:?}"
+    );
+    let said = |log: &[String]| {
+        log.iter()
+            .filter(|l| {
+                l.starts_with("spent: 1 requests in ")
+                    && l.contains("had usage the gateway could not read")
+                    && l.contains(&usage::UNKNOWN_REQUEST_TOKENS.to_string())
+            })
+            .count()
+    };
+    assert_eq!(said(&log), 1, "{log:?}");
+    let log = tick(&fake, &s, None, &mut m, T + 30).await;
+    assert_eq!(said(&log), 0, "said once a day: {log:?}");
+}
+
+/// A gateway whose records writer is failing, or whose `live.json` has gone
+/// stale beside its records, may have answered requests no record holds:
+/// the budgets hold until it writes again (#1257).
+#[tokio::test]
+async fn a_gateway_that_cannot_write_its_records_holds_the_budgets() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, record(&today(T), "spent", 1)).unwrap();
+    let fake = Fake::default().with("spent", machine());
+    let mut s = settings_with(4, &[("spent", Priority::High)], None, &["spent"]);
+    s.gateway = Some(gateway(&records));
+    let live = |at: i64, records: &str| {
+        std::fs::write(
+            d.join("live.json"),
+            format!(
+                "{{\"at\":\"{}\",\"in_flight\":[],\"records\":{records}}}",
+                today(at)
+            ),
+        )
+        .unwrap();
+    };
+    let held = |log: &[String]| {
+        log.iter()
+            .any(|l| l == "spent: 0 cycles, plan on, token budget spent")
+    };
+
+    live(T, r#"{"written":"2026-11-19T12:00:00Z","lost":0}"#);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &mut m, T).await;
+    assert!(!held(&log), "{log:?}");
+
+    live(
+        T,
+        r#"{"failing":"cannot write records.jsonl: No space left on device","since":"2026-11-19T12:00:00Z","lost":4}"#,
+    );
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &mut m, T).await;
+    assert!(held(&log), "{log:?}");
+    assert!(
+        log.iter()
+            .any(|l| l.contains("the gateway cannot write its records since")
+                && l.contains("No space left on device")
+                && l.contains("4 lost")),
+        "{log:?}"
+    );
+
+    live(T - 600, r#"{"lost":0}"#);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &mut m, T).await;
+    assert!(held(&log), "{log:?}");
+    assert!(
+        log.iter()
+            .any(|l| l.contains("live.json is 600 s old: the gateway has stopped")),
+        "{log:?}"
+    );
 }
 
 /// The token budgets (spec, "Limits, later"): a factory at its budget is
@@ -980,6 +1078,59 @@ async fn a_factory_that_stops_answering_keeps_its_running_cycles_counted() {
     assert!(log.contains(&"busy: answers again".to_owned()), "{log:?}");
 }
 
+/// A factory refused for its own files (#1308) is read as one that did not
+/// answer: what it runs still counts, it gets no limit, and the one it holds
+/// expires. The other factories go on.
+#[tokio::test]
+async fn a_refused_factory_is_down_and_the_others_go_on() {
+    let fake = Fake::default()
+        .with("busy", machine())
+        .with("other", machine());
+    fake.set("busy", |m| {
+        m.status = status(|v| {
+            v["running"] = json!([{"issue": 1, "since": "2026-10-17T11:20:00Z", "step": "review"}]);
+        });
+    });
+    let mut s = settings(
+        2,
+        &[("busy", Priority::Normal), ("other", Priority::Normal)],
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &mut m, T).await;
+    assert_eq!(m.saved.running["busy"], 1);
+    fake.take();
+
+    let why = "factories/busy/sandbox.txt: not a file a factory has";
+    s.refused.insert("busy".to_owned(), vec![why.to_owned()]);
+    let log = tick(&fake, &s, None, &mut m, T + 30).await;
+    assert!(
+        log.contains(&format!("busy: refused, no limit sent: {why}")),
+        "{log:?}"
+    );
+    let calls = fake.take();
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with("busy: status") || c.starts_with("busy: limit")),
+        "no status read and no limit sent: {calls:?}"
+    );
+    assert!(
+        calls.iter().any(|c| c.starts_with("other: status")),
+        "the other factory is read: {calls:?}"
+    );
+    assert_eq!(m.saved.running["busy"], 1, "still counted");
+
+    let log = tick(&fake, &s, None, &mut m, T + 60).await;
+    assert!(
+        !log.iter().any(|l| l.contains("refused")),
+        "said once: {log:?}"
+    );
+
+    s.refused.clear();
+    let log = tick(&fake, &s, None, &mut m, T + 90).await;
+    assert!(log.contains(&"busy: answers again".to_owned()), "{log:?}");
+}
+
 #[tokio::test]
 async fn a_stale_factory_is_down() {
     let fake = Fake::default().with("a", machine());
@@ -1433,7 +1584,11 @@ async fn the_status_shows_each_factory_its_allowance_and_why() {
     assert_eq!(lowly.limit_at, None, "no status, no limit");
 
     assert_eq!(
-        industry::status::render(&snap, T + 5, None),
+        industry::status::render(
+            &industry::status::View::new(snap.clone(), Vec::new()),
+            T + 5,
+            None
+        ),
         "last turn 5 s ago\n\
          pool main: 0 of 1 cycles running, max wait 86400 s\n\
          \x20 high   high    0 running  allowed 1, plan on: given\n\
@@ -1551,7 +1706,11 @@ async fn the_status_shows_each_factory_versions() {
     assert_eq!(row("before").versions, None, "its tehas does not say");
     assert_eq!(row("gone").versions, None, "no answer, nothing said");
 
-    let text = industry::status::render(&snap, T, None);
+    let text = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T,
+        None,
+    );
     assert!(
         text.contains("tehas v0.25.1, the latest; pi-rukas v0.14.53, behind v0.14.54"),
         "{text}"
@@ -1627,7 +1786,11 @@ async fn the_status_shows_a_factory_at_its_token_budget() {
         snap.pools[0].factories[0].why.as_deref(),
         Some("token budget spent")
     );
-    let text = industry::status::render(&snap, T, None);
+    let text = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T,
+        None,
+    );
     assert!(
         text.contains("allowed 0, plan on: token budget spent"),
         "{text}"
@@ -1647,7 +1810,11 @@ async fn the_status_shows_what_the_analytics_copy_needs() {
         (name == "high").then(|| "analytics: last copied 8 days ago".to_owned())
     });
     assert_eq!(
-        industry::status::render(&snap, T + 5, None),
+        industry::status::render(
+            &industry::status::View::new(snap.clone(), Vec::new()),
+            T + 5,
+            None
+        ),
         "last turn 5 s ago\n\
          pool main: 0 of 1 cycles running, max wait 86400 s\n\
          \x20 high  high    0 running  allowed 1, plan on: given\n\
@@ -1665,12 +1832,20 @@ fn an_old_snapshot_says_the_loop_may_have_stopped() {
         features: Vec::new(),
         lines: Vec::new(),
         disk: None,
-        skill_repos: Vec::new(),
     };
-    let text = industry::status::render(&snap, T + industry::status::STOPPED_AFTER + 1, None);
+    let text = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T + industry::status::STOPPED_AFTER + 1,
+        None,
+    );
     assert!(text.contains("the loop may have stopped"), "{text}");
     assert!(
-        !industry::status::render(&snap, T + 30, None).contains("stopped"),
+        !industry::status::render(
+            &industry::status::View::new(snap.clone(), Vec::new()),
+            T + 30,
+            None
+        )
+        .contains("stopped"),
         "no warning while the loop is within its periods"
     );
 }
@@ -1706,7 +1881,12 @@ async fn the_snapshot_carries_the_features_the_settings_derive() {
     let none = industry::status::snapshot(&s, &m, T);
     assert!(none.features.is_empty(), "{:?}", none.features);
     assert!(
-        !industry::status::render(&none, T, None).contains("features"),
+        !industry::status::render(
+            &industry::status::View::new(none.clone(), Vec::new()),
+            T,
+            None
+        )
+        .contains("features"),
         "nothing on, no line"
     );
 
@@ -1718,9 +1898,18 @@ async fn the_snapshot_carries_the_features_the_settings_derive() {
     assert_eq!(snap.features, s.features());
     assert_eq!(snap.features, ["gateway", "archive"]);
     assert!(
-        industry::status::render(&snap, T, None).ends_with("\nfeatures: gateway, archive"),
+        industry::status::render(
+            &industry::status::View::new(snap.clone(), Vec::new()),
+            T,
+            None
+        )
+        .ends_with("\nfeatures: gateway, archive"),
         "{}",
-        industry::status::render(&snap, T, None)
+        industry::status::render(
+            &industry::status::View::new(snap.clone(), Vec::new()),
+            T,
+            None
+        )
     );
     industry::save_status(&d, &snap).unwrap();
     assert_eq!(industry::load_status(&d).unwrap().features, snap.features);
@@ -1853,7 +2042,11 @@ async fn a_reported_tag_that_is_not_one_line_is_refused_and_said() {
 
     let snap = industry::status::snapshot(&s, &m, T);
     assert_eq!(snap.pools[0].factories[0].installed, None);
-    let text = industry::status::render(&snap, T, None);
+    let text = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T,
+        None,
+    );
     assert!(!text.contains("factory.toml says"), "{text}");
     assert!(!text.contains("9 cycles, plan on, given"), "{text}");
 }
@@ -1876,7 +2069,11 @@ async fn a_reported_tag_of_200_characters_is_refused() {
 
     let snap = industry::status::snapshot(&s, &m, T);
     assert_eq!(snap.pools[0].factories[0].installed, None);
-    let text = industry::status::render(&snap, T, None);
+    let text = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T,
+        None,
+    );
     assert!(
         !text.contains(&long) && !text.contains("factory.toml says"),
         "{text}"
@@ -1954,7 +2151,11 @@ async fn the_status_says_a_factory_runs_another_tag_than_its_own() {
     assert_eq!(both[0].installed.as_deref(), Some("v0.9.9"));
     assert_eq!(both[1].installed.as_deref(), Some("v0.8.0"));
 
-    let text = industry::status::render(&snap, T, None);
+    let text = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T,
+        None,
+    );
     assert!(
         text.contains(
             "  last reported running v0.9.9, factory.toml says v0.8.0: industry factory upgrade drifty"
@@ -2015,7 +2216,11 @@ async fn drift_is_said_no_more_the_turn_after_the_factory_reports_its_tag() {
         snap.pools[0].factories[0].installed.as_deref(),
         Some("v0.8.0")
     );
-    let text = industry::status::render(&snap, T + 30, None);
+    let text = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T + 30,
+        None,
+    );
     assert!(!text.contains("factory.toml says"), "{text}");
 }
 
@@ -2226,7 +2431,11 @@ async fn a_factory_with_room_that_starts_nothing_is_reported_stuck_once() {
     assert!(f.stuck);
     assert_eq!(f.stuck_for, settings::STUCK_AFTER_DEFAULT + 30);
     assert!(f.blockers.is_empty(), "its tehas does not say them");
-    let shown = industry::status::render(&snap, now - 30, None);
+    let shown = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        now - 30,
+        None,
+    );
     assert!(shown.contains("(stuck 1830 s: nothing started)"), "{shown}");
     assert!(!shown.contains("held"), "{shown}");
 
@@ -2351,7 +2560,11 @@ async fn the_disk_hold_gives_every_factory_0_and_lifts_on_its_own() {
     );
     assert!(m.disk.as_ref().is_some_and(|h| h.holding));
     let snap = industry::status::snapshot(&s, &m, T);
-    let text = industry::status::render(&snap, T, None);
+    let text = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T,
+        None,
+    );
     assert!(
         text.contains("disk: held, every factory gets a limit of 0"),
         "{text}"
@@ -2384,7 +2597,8 @@ async fn the_disk_hold_gives_every_factory_0_and_lifts_on_its_own() {
 }
 
 /// A finding that does not read, and a disk the guard could not read, hold:
-/// neither is room. A stale finding keeps what it said, and says it is stale.
+/// neither is room. A stale finding holds whatever it said, and says it is
+/// stale.
 #[tokio::test]
 async fn a_finding_that_does_not_read_or_an_unread_disk_holds() {
     let d = dir();
@@ -2418,6 +2632,21 @@ async fn a_finding_that_does_not_read_or_an_unread_disk_holds() {
     assert!(held(&log), "{log:?}");
     let hold = m.disk.unwrap();
     assert!(hold.stale && hold.why.contains("3600 s ago"), "{hold:?}");
+
+    // A guard that stopped while the disk had room holds too, until it
+    // reports again (#1313).
+    guard_wrote(&d, T - 3600, 50, disk::State::Off);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, Some(&state), &mut m, T).await;
+    assert!(held(&log), "{log:?}");
+    let hold = m.disk.unwrap();
+    assert!(hold.holding && hold.stale, "{hold:?}");
+    assert!(hold.why.contains("until it reports again"), "{hold:?}");
+
+    guard_wrote(&d, T - 30, 50, disk::State::Off);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, Some(&state), &mut m, T).await;
+    assert!(!held(&log), "{log:?}");
 }
 
 /// No finding at all, as before the guard's first turn, holds nothing.
@@ -2503,7 +2732,11 @@ async fn a_drained_factory_raises_paused_and_undraining_clears_it() {
     assert_eq!(a.alerts.len(), 1);
     assert_eq!(a.alerts[0].since, T);
     assert!(snap.pools[0].factories[1].alerts.is_empty());
-    let text = industry::status::render(&snap, T + 7230, None);
+    let text = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T + 7230,
+        None,
+    );
     assert!(text.contains("alert paused since"), "{text}");
 
     fake.set("a", |m| m.status = status(|_| {}));
@@ -2547,7 +2780,11 @@ async fn industry_status_says_what_an_earlier_disk_guard_froze() {
     assert!(path.exists());
     tick(&fake, &s, Some(&state), &mut m, T).await;
     let snap = industry::status::snapshot(&s, &m, T);
-    let text = industry::status::render(&snap, T, None);
+    let text = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T,
+        None,
+    );
     assert!(
         text.contains(
             "disk: acme-web: #12 (tehas-work-12) is frozen by an earlier disk guard since"

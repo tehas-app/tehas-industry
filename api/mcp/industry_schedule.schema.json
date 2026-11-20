@@ -1,0 +1,474 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-industry/api/mcp/industry_schedule.schema.json",
+  "title": "industry MCP tool industry_schedule",
+  "description": "What the industry MCP server's industry_schedule answers, version 1: one factory's place in the scheduler's last turn, read from the snapshot the loop writes (docs/mcp.md). Every object is closed, so a field industry adds is added here too. The times are seconds since the epoch, the spans seconds. crates/mcp/tests/it/output.rs checks the sample beside this file against it, that tools/list carries this schema as the tool's outputSchema, and that the server's answers in the tests are valid under it.",
+  "type": "object",
+  "required": [
+    "api",
+    "factory",
+    "at",
+    "age",
+    "stopped",
+    "pool",
+    "row",
+    "held_since",
+    "limit_until",
+    "limit_expired"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "api": {
+      "const": 1
+    },
+    "factory": {
+      "type": "string",
+      "description": "The factory the answer is of, as the settings name it. The server writes it, whatever the answer held."
+    },
+    "at": {
+      "type": "integer",
+      "description": "The turn the snapshot was written at."
+    },
+    "age": {
+      "type": "integer",
+      "description": "The snapshot's age when it was read."
+    },
+    "stopped": {
+      "type": "boolean",
+      "description": "The snapshot is older than three periods: the loop may have stopped, and its limits have expired."
+    },
+    "pool": {
+      "type": "object",
+      "required": [
+        "name",
+        "ceiling",
+        "max_wait",
+        "running"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "ceiling": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_wait": {
+          "type": "integer"
+        },
+        "running": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The cycles running across the pool."
+        }
+      }
+    },
+    "row": {
+      "$ref": "#/$defs/row",
+      "description": "The factory's row as industry status --json shows it."
+    },
+    "held_since": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "When the held clock started, while it holds anything."
+    },
+    "limit_until": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "When the last limit set runs out; null when none was set."
+    },
+    "limit_expired": {
+      "type": "boolean",
+      "description": "The last limit set has run out."
+    }
+  },
+  "$defs": {
+    "hold": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "since",
+        "by",
+        "reason",
+        "stopped"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "since": {
+          "type": "string",
+          "description": "When the hold began, an ISO time in UTC."
+        },
+        "by": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stopped": {
+          "type": "boolean"
+        }
+      }
+    },
+    "versions": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "platform",
+        "rukas"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "platform": {
+          "type": "object",
+          "required": [
+            "release",
+            "latest",
+            "behind"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "release": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "latest": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "behind": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          }
+        },
+        "rukas": {
+          "type": "object",
+          "required": [
+            "version",
+            "latest",
+            "behind"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "version": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "latest": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "behind": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "alert": {
+      "type": "object",
+      "required": [
+        "kind",
+        "since",
+        "text",
+        "link"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "paused",
+            "frozen",
+            "held-by-one",
+            "liveness"
+          ]
+        },
+        "since": {
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        },
+        "link": {
+          "type": "string"
+        }
+      }
+    },
+    "refreshes": {
+      "type": "object",
+      "required": [
+        "asks",
+        "hold"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "asks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ask"
+          }
+        },
+        "hold": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "required": [
+            "text",
+            "since",
+            "lasts"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "since": {
+              "type": "integer"
+            },
+            "lasts": {
+              "type": "boolean"
+            }
+          }
+        },
+        "held": {
+          "type": "array",
+          "description": "Left out when empty.",
+          "items": {
+            "type": "object",
+            "required": [
+              "pr",
+              "why"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "pr": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "why": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "ask": {
+      "type": "object",
+      "required": [
+        "pr",
+        "head_sha",
+        "since",
+        "at",
+        "outcome",
+        "why"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "pr": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "head_sha": {
+          "type": "string"
+        },
+        "since": {
+          "type": "integer"
+        },
+        "at": {
+          "type": "integer"
+        },
+        "outcome": {
+          "enum": [
+            "asked",
+            "declined",
+            "retry"
+          ]
+        },
+        "why": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "row": {
+      "type": "object",
+      "required": [
+        "name",
+        "priority",
+        "tag",
+        "installed",
+        "running",
+        "cycles",
+        "plan",
+        "why",
+        "held",
+        "passed_over",
+        "waiting",
+        "all_hands",
+        "stuck",
+        "stuck_for",
+        "blockers",
+        "problem",
+        "limit_at",
+        "hold",
+        "analytics",
+        "versions",
+        "alerts",
+        "refreshes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "priority": {
+          "enum": [
+            "high",
+            "normal",
+            "low"
+          ]
+        },
+        "tag": {
+          "type": "string",
+          "description": "The tag its factory.toml held when the loop read the settings."
+        },
+        "installed": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the factory last reported it runs; null when not known."
+        },
+        "running": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cycles": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "The allowance; null before the factory's first decision."
+        },
+        "plan": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "why": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why the allowance is what it is: down, paused, nothing waiting, at its own limits, wip full, another factory is all-hands, given, given after the waiting limit, held for priority, the pool is full, token budget spent, held by the disk guard."
+        },
+        "held": {
+          "type": "integer",
+          "description": "Seconds held for priority."
+        },
+        "passed_over": {
+          "type": "boolean"
+        },
+        "waiting": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "all_hands": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "stuck": {
+          "type": "boolean"
+        },
+        "stuck_for": {
+          "type": "integer"
+        },
+        "blockers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "problem": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit_at": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "When its limit was last set."
+        },
+        "hold": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "$ref": "#/$defs/hold"
+        },
+        "analytics": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "versions": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "$ref": "#/$defs/versions"
+        },
+        "alerts": {
+          "type": "array",
+          "description": "The alerts that hold, newest first.",
+          "items": {
+            "$ref": "#/$defs/alert"
+          }
+        },
+        "refreshes": {
+          "$ref": "#/$defs/refreshes"
+        }
+      }
+    }
+  }
+}

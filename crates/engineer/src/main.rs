@@ -43,8 +43,7 @@ const USAGE: &str = "usage: industry-engineer check --settings DIR [--secrets DI
   --settings    the folder that holds industry.toml
   --state       where the store is (default /var/lib/industry-engineer)
   --secrets     the secrets as files of mode 600, each named by its
-                variable: INDUSTRY_GITHUB_APP_KEY (the app's key; the old
-                name INDUSTRY_WORKSHOP_APP_KEY is read if it is absent),
+                variable: INDUSTRY_GITHUB_APP_KEY (the app's key),
                 INDUSTRY_GITHUB_APP_ID while industry.toml has no [github],
                 INDUSTRY_ENGINEER_GATEWAY_KEY, and each factory's MCP key
                 (default <state>/secrets)
@@ -392,14 +391,13 @@ fn ready(a: &Args) -> Result<Ready, Vec<String>> {
         problems.extend(p);
         Vec::new()
     });
-    let key_file = settings::app_key_file(&secrets, |w| eprintln!("industry-engineer: {w}"));
-    let pem = web_kit::secret(&secrets.join(key_file))
+    let pem = web_kit::secret(&secrets.join(settings::GITHUB_APP_KEY))
         .map_err(|e| problems.push(e))
         .ok();
     if let Some(pem) = &pem
         && let Err(e) = github_app_check(app_id, pem)
     {
-        problems.push(format!("{key_file}: {e}"));
+        problems.push(format!("{}: {e}", settings::GITHUB_APP_KEY));
     }
     let mut with_keys = Vec::new();
     for setup in setups {

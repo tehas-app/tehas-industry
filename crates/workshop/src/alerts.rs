@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use wire::alerts::{Alert, Kind};
-use wire::status::Snapshot;
+use wire::status::View;
 
 use crate::pages::{escape, when};
 
@@ -23,7 +23,7 @@ fn kind_word(kind: Kind) -> &'static str {
 }
 
 /// Each factory of the status with its alerts, in the status's order.
-fn factories(status: &Snapshot) -> impl Iterator<Item = (&str, &[Alert])> {
+fn factories(status: &View) -> impl Iterator<Item = (&str, &[Alert])> {
     status
         .pools
         .iter()
@@ -41,7 +41,7 @@ fn safe_link(link: &str) -> Option<&str> {
 /// the page, which says why. Nothing otherwise, or from a loop that says
 /// nothing of the disk. A hold sets every limit to 0, so the allowances below
 /// it would read wrong without this.
-fn disk(status: &Snapshot) -> String {
+fn disk(status: &View) -> String {
     let Some(d) = &status.disk else {
         return String::new();
     };
@@ -76,7 +76,7 @@ fn disk(status: &Snapshot) -> String {
 /// The banners of the landing page: the disk guard's (`disk`), then one per
 /// factory with alerts, each alert newest first with its kind, since, text
 /// and link. Nothing at all when the guard is off and no factory has one.
-pub fn banners(status: Option<&Snapshot>, now: i64) -> String {
+pub fn banners(status: Option<&View>, now: i64) -> String {
     let Some(status) = status else {
         return String::new();
     };
@@ -115,7 +115,7 @@ pub fn banners(status: Option<&Snapshot>, now: i64) -> String {
 
 /// An alert as a chat compares it: its factory, kind and link. Its text may
 /// change from turn to turn; it is the same alert.
-fn keys(status: &Snapshot) -> BTreeSet<(String, Kind, String)> {
+fn keys(status: &View) -> BTreeSet<(String, Kind, String)> {
     factories(status)
         .flat_map(|(name, alerts)| {
             alerts
@@ -128,7 +128,7 @@ fn keys(status: &Snapshot) -> BTreeSet<(String, Kind, String)> {
 /// The chat lines from one status read to the next, as (factory, line): an
 /// alert that started, and one that ended. With no read before, nothing: the
 /// alerts that held before workshop ran are on the page, and are not news.
-pub fn said(prev: Option<&Snapshot>, next: &Snapshot) -> Vec<(String, String)> {
+pub fn said(prev: Option<&View>, next: &View) -> Vec<(String, String)> {
     let Some(prev) = prev else {
         return Vec::new();
     };

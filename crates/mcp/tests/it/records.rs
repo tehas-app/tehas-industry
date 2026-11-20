@@ -53,7 +53,6 @@ listen = "192.0.2.1:8480"
 url = "http://192.0.2.1:8480"
 
 [millwright]
-login = "acme-millwright"
 model = "small-model"
 pool = "main"
 tickets = "{db}"

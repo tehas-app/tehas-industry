@@ -1024,6 +1024,35 @@ impl GitHub for Gh {
     }
 }
 
+/// The fields of a tag's target that give its date: the tagger's of an
+/// annotated tag, the commit's of a lightweight one.
+const TAG_TARGET: &str =
+    "name target { __typename ... on Tag { tagger { date } } ... on Commit { committedDate } }";
+
+/// The newest tag by its commit's date.
+fn newest_tag_query() -> String {
+    format!(
+        "query($owner: String!, $name: String!) {{
+  repository(owner: $owner, name: $name) {{
+    refs(refPrefix: \"refs/tags/\", first: 1, orderBy: {{field: TAG_COMMIT_DATE, direction: DESC}}) {{ nodes {{ {TAG_TARGET} }} }}
+  }}
+}}"
+    )
+}
+
+/// A tag and the release made from it, in one answer, so the two are read
+/// at the same moment.
+fn tag_query() -> String {
+    format!(
+        "query($owner: String!, $name: String!, $ref: String!, $tag: String!) {{
+  repository(owner: $owner, name: $name) {{
+    ref(qualifiedName: $ref) {{ {TAG_TARGET} }}
+    release(tagName: $tag) {{ isDraft publishedAt }}
+  }}
+}}"
+    )
+}
+
 /// The query [`TrackerGh::node`] sends: what a release part's state is read
 /// from, and an epic's sub-issues.
 const PART_QUERY: &str = "query($owner: String!, $name: String!, $n: Int!) {
@@ -1162,6 +1191,79 @@ impl crate::release::Tracker for TrackerGh {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .ok_or_else(|| format!("{} {tag}: no publishedAt", self.repo))
+    }
+
+    fn tag(&self, tag: Option<&str>) -> Result<crate::release::TagFacts, String> {
+        let name = match tag {
+            Some(t) => t.to_owned(),
+            None => {
+                let v = self
+                    .gh
+                    .on_repo(&self.repo, &newest_tag_query(), json!({}))?;
+                let refs = &v["data"]["repository"]["refs"]["nodes"];
+                let Value::Array(nodes) = refs else {
+                    return Err(format!("the tags of {}: GitHub did not answer", self.repo));
+                };
+                match nodes.first().and_then(|n| n["name"].as_str()) {
+                    Some(n) => n.to_owned(),
+                    None => return Err(format!("{} has no tag", self.repo)),
+                }
+            }
+        };
+        let v = self.gh.on_repo(
+            &self.repo,
+            &tag_query(),
+            json!({"ref": format!("refs/tags/{name}"), "tag": name}),
+        )?;
+        let repo = &v["data"]["repository"];
+        if !repo.is_object() {
+            return Err(format!("{} {name}: GitHub did not answer", self.repo));
+        }
+        let at = |s: &str| {
+            chrono::DateTime::parse_from_rfc3339(s)
+                .map(|d| d.timestamp())
+                .map_err(|_| format!("{} {name}: {s:?} is not a time", self.repo))
+        };
+        let target = &repo["ref"]["target"];
+        let (tagged_at, lightweight) = match target["__typename"].as_str() {
+            Some("Tag") => (at(target["tagger"]["date"].as_str().unwrap_or(""))?, false),
+            Some("Commit") => (at(target["committedDate"].as_str().unwrap_or(""))?, true),
+            _ if repo["ref"].is_null() => return Err(format!("{} has no tag {name}", self.repo)),
+            _ => {
+                return Err(format!(
+                    "{} {name}: a tag of neither a commit nor a tag object",
+                    self.repo
+                ));
+            }
+        };
+        // Only GitHub's own null says there is no release: an answer
+        // without the field is not read as one.
+        let Some(release) = repo.get("release") else {
+            return Err(format!("{} {name}: no release in the answer", self.repo));
+        };
+        let release = match release {
+            Value::Null => None,
+            r if r["isDraft"].as_bool() == Some(true) => {
+                Some(crate::release::Published { at: None })
+            }
+            r => Some(crate::release::Published {
+                at: Some(
+                    r["publishedAt"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            format!("{} {name}: a release with no publishedAt", self.repo)
+                        })?
+                        .to_owned(),
+                ),
+            }),
+        };
+        Ok(crate::release::TagFacts {
+            name,
+            tagged_at,
+            lightweight,
+            release,
+        })
     }
 
     fn merged_since(&self, at: &str) -> Result<Vec<crate::release::Merged>, String> {

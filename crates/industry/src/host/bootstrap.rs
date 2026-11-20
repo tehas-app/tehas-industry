@@ -13,17 +13,6 @@ use crate::create::{Runner, Step};
 use crate::github;
 
 const REMOTE_PRESEED: &str = "/tmp/industry-preseed.toml";
-/// The programs of a release.
-const PROGRAMS: [&str; 8] = [
-    "industry",
-    "industry-gateway",
-    "industry-workshop",
-    "industry-mcp",
-    "industry-millwright",
-    "industry-concierge",
-    "industry-wizard",
-    "industry-patrol",
-];
 
 /// The download, on the laptop: the release's tarball, hash and signature
 /// into `dir`, through `github-client` with the token the laptop's `gh` is
@@ -51,7 +40,7 @@ pub fn install_steps(
     arch: &str,
     dir: &Path,
     preseed: Option<&Path>,
-) -> Vec<Step> {
+) -> Result<Vec<Step>, String> {
     let remote = format!("/tmp/industry-{tag}.tar.gz");
     let host = Layout::system();
     let bin = host.bin().display().to_string();
@@ -64,7 +53,8 @@ pub fn install_steps(
         Step::new(what, "ssh", a)
     };
     let mut programs = vec!["sudo", "tar", "-xzf", &remote, "-C", &bin];
-    programs.extend(PROGRAMS);
+    // Named one by one: a bare tar would unpack the laptop's program too.
+    programs.extend(release::host_programs()?);
     let mut steps = vec![
         Step::new(
             "copy the release",
@@ -100,7 +90,7 @@ pub fn install_steps(
             ],
         ));
     }
-    steps
+    Ok(steps)
 }
 
 /// `ssh`'s arguments for `init` on the host, with a terminal, so it asks

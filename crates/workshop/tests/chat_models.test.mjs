@@ -83,6 +83,10 @@ test("a pill says the state, and asks link to where someone is needed", () => {
   assert.equal(stateOf({ Unnamed: "Nonsense" }).text, "unknown");
   assert.equal(epicState({ epic: 1, parts: [item(4, "x", "Planning")] }).text, "planning #4");
   assert.equal(epicState({ epic: 1, parts: [] }).text, "no open parts");
+  assert.deepEqual(stateOf("Held"), { text: "held", kind: "quiet" });
+  assert.deepEqual(stateOf("InReview"), { text: "in review", kind: "quiet" });
+  assert.equal(epicState({ epic: 1, parts: [item(4, "x", "Held"), item(5, "y", "InReview")] }).text, "in review");
+  assert.equal(epicState({ epic: 1, parts: [item(4, "x", "Held")] }).text, "held");
   const q = queue();
   q.view.loose[9].state = { Stuck: 73 };
   const pill = queueView(q, {}, web).loose.find((r) => r.n === 9).pill;

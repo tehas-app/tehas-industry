@@ -17,7 +17,7 @@
 //! the browser that asked, as it does a GitHub sign-in.
 //!
 //! Each factory's ticket pages and their session are on a host site of
-//! their own, `<factory><host_label>.<suffix>` (spec
+//! their own, `<factory>-host.<suffix>` (spec
 //! `docs/specs/2026-11-08-host-bridge.md`, "The host site"), a sibling of
 //! the factory's site and not a name under it. Its cookie is at `Path=/`,
 //! with the `__Host-` prefix on https, and the same hand-off fills it at its
@@ -237,9 +237,9 @@ pub struct Auth {
     terminals_on: bool,
     /// The factories of `[workshop]`, whose sites may ask for a hand-off.
     factories: BTreeSet<String>,
-    /// `[workshop] host_label`: with it, each factory's ticket pages are on
-    /// its host site, and its factory site holds no session.
-    host_label: Option<String>,
+    /// Whether each factory's ticket pages are on its host site, and its
+    /// factory site holds no session.
+    host_sites: bool,
 }
 
 impl fmt::Debug for Auth {
@@ -276,15 +276,14 @@ impl Auth {
             terminals: Mutex::new(HashMap::new()),
             terminals_on: false,
             factories: BTreeSet::new(),
-            host_label: None,
+            host_sites: false,
         }
     }
 
     /// The same sign-in, with each factory's ticket pages on its host site,
-    /// `<factory><label>.<suffix>`, when `label` is given (`[workshop]
-    /// host_label`, which the settings check).
-    pub fn with_host_label(mut self, label: Option<String>) -> Auth {
-        self.host_label = label;
+    /// `<factory>-host.<suffix>` ([`settings::HOST_LABEL`]), when `on`.
+    pub fn with_host_sites(mut self, on: bool) -> Auth {
+        self.host_sites = on;
         self
     }
 
@@ -303,16 +302,17 @@ impl Auth {
     /// The origin of `factory`'s host site, when there are host sites and it
     /// is a factory of `[workshop]`.
     pub fn host_site(&self, factory: &str) -> Option<String> {
-        let label = self.host_label.as_deref()?;
-        if !self.factories.contains(factory) {
+        if !self.host_sites || !self.factories.contains(factory) {
             return None;
         }
-        settings::host_origin(&self.oauth.site(false), factory, label)
+        settings::host_origin(&self.oauth.site(false), factory)
     }
 
     /// The factory whose host site's first label is `first`, if any.
     pub fn host_factory(&self, first: &str) -> Option<&str> {
-        let f = first.strip_suffix(self.host_label.as_deref()?)?;
+        let f = first
+            .strip_suffix(settings::HOST_LABEL)
+            .filter(|_| self.host_sites)?;
         self.factories.get(f).map(String::as_str)
     }
 

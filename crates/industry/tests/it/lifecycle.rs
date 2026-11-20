@@ -1025,6 +1025,7 @@ impl Dirs {
         std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
         let settings = settings::Settings {
             models: Default::default(),
+            refused: Default::default(),
             backend: settings::Backend::Incus {
                 user: "tehas".to_owned(),
                 image: settings::IMAGE_DEFAULT.to_owned(),
@@ -1078,7 +1079,6 @@ impl Dirs {
             millwright: None,
             workshop: None,
             notes: Vec::new(),
-            obsolete: Vec::new(),
             github: Some(settings::Github { app_id: 1 }),
             concierge: None,
             wizard: None,

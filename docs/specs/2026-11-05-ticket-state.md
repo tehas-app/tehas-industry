@@ -192,6 +192,9 @@ Releasing is adding `tehas:ready` again, from the page or on GitHub.
   what it waited on, and a release puts it back.
 - The hold comment carries a hidden marker. A hold is live until `tehas:ready`
   is added after it, so it is rebuilt from GitHub when the store is lost.
+- A comment that begins with the marker holds even when the rest does not
+  read as the workshop writes it (#1269). Its author is the holder, and its
+  reason says what did not read. A person's hold is never ignored.
 - The millwright respects a hold by reading that marker on GitHub, not
   industry's database, so it holds without industry too. Its skill and
   scripts change for this.
@@ -222,7 +225,7 @@ does not read one, and industry neither writes nor reads it (#1029).
 
 ## The ticket page
 
-Its home is the factory's host site, `<factory><host_label>.<suffix>/ticket/<n>`
+Its home is the factory's host site, `<factory>-host.<suffix>/ticket/<n>`
 (spec `2026-11-08-host-bridge.md`, "The host site"). Industry's pages and,
 under the host bridge, the factory's dashboard link a ticket at
 `<factory>.<suffix>/host/ticket/<n>`, which sends it on there. The chat site keeps it at

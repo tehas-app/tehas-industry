@@ -33,7 +33,7 @@ tower-service.workspace = true
 web-kit = { path = "../web-kit" }
 
 [dev-dependencies]
-testing = { path = "../testing", features = ["fakes"] }
+testing = { path = "../testing", features = ["fakes", "schema"] }
 
 [lints]
 workspace = true

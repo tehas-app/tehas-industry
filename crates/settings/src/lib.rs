@@ -169,18 +169,18 @@
 //! (`INDUSTRY_WORKSHOP_SENDER_WORK_SESSION`), never a setting (spec
 //! `2026-11-01-chat-messages.md`, "Senders").
 //!
-//! `[foreman]`, the name of `[workshop]` before the rename, is still read as
-//! it, with a warning, in industry.toml and in a factory's `factory.toml`;
-//! beside `[workshop]` it is refused. `[chat]`, the name before that, is
-//! refused (`docs/plans/2026-11-07-workshop-rename.md`). Each
-//! `INDUSTRY_WORKSHOP_*` secret falls back to its `INDUSTRY_FOREMAN_*` name
-//! the same way ([`renamed_secret`]).
+//! `[foreman]` and `[chat]`, the names of `[workshop]` before the renames,
+//! are refused in industry.toml and in a factory's `factory.toml`, and so is
+//! a secret under an `INDUSTRY_FOREMAN_*` name ([`foreman_secret`]): each
+//! refusal names the new name (`docs/plans/2026-11-07-workshop-rename.md`).
 //!
-//! Industry acts as the one app of `[github]`, so these are read and ignored,
-//! each with a warning ([`obsolete`]): `[workshop]` and `[concierge]`
-//! `app_id`, `installation` and `login`, `[millwright] login`, `[front]
-//! client_id`, a factory's `TEHAS_GITHUB_APP_INSTALLATION`, `TEHAS_BOT_LOGIN`
-//! and `TEHAS_MILLWRIGHT_LOGIN`, and the secrets of the per-role apps.
+//! Industry acts as the one app of `[github]`, so the settings of the
+//! per-role apps before it are refused, each with what to do: `[workshop]`
+//! and `[concierge]` `app_id`, `installation` and `login`, `[millwright]
+//! login`, `[front] client_id`, and a factory's
+//! `TEHAS_GITHUB_APP_INSTALLATION`, `TEHAS_BOT_LOGIN` and
+//! `TEHAS_MILLWRIGHT_LOGIN`. So are those apps' secrets
+//! ([`refused_secrets`]).
 //!
 //! A factory's `factory.toml` may hold `[workshop]` with `tickets`, `wizard`,
 //! `obeya`, `milestones` and `retract_links` only, to set them for that
@@ -631,13 +631,18 @@ pub struct Settings {
     pub models: RoleModels,
     /// The GitHub App industry acts as, when `[github]` is there.
     pub github: Option<Github>,
-    /// The settings that are no longer used, by name, once each. They loaded
-    /// and were ignored; `notes` says each, and [`obsolete`] adds the secrets.
-    pub obsolete: Vec<String>,
     /// What loaded but should change, one per line: a setting under an old
     /// name, say. Each command that loads the settings says them.
     pub notes: Vec<String>,
+    /// The factories refused for their own files, by name, with every
+    /// problem found in them. Only [`load_each`] gives settings with any: a
+    /// refused factory is in no other field but the lists of industry.toml
+    /// that name it, and nothing acts on it.
+    pub refused: Refused,
 }
+
+/// The factories refused for their own files: each name with its problems.
+pub type Refused = BTreeMap<String, Vec<String>>;
 
 impl Settings {
     /// The login factory `name` posts as: its own app's when its
@@ -1037,12 +1042,6 @@ pub struct Workshop {
     /// The landing site as a browser reaches it, when set: an origin whose
     /// first label is `industry`.
     pub url: Option<String>,
-    /// What follows a factory's name in the first label of its host site,
-    /// `<factory><host_label>.<suffix>`, where its ticket pages and their
-    /// session are (spec `2026-11-08-host-bridge.md`, "The host site").
-    /// Needed with `url` and workshop factories: a factory's own site holds
-    /// no session, so its ticket pages have no other home.
-    pub host_label: Option<String>,
     /// How every factory's tickets are kept unless it sets its own.
     pub tickets: Tickets,
     /// Whether every factory shows the ticket wizard unless it sets its own.
@@ -1071,15 +1070,6 @@ pub const SENDER_KEY_PREFIX: &str = "INDUSTRY_WORKSHOP_SENDER_";
 /// has no `_`, so two names never share a variable.
 pub fn sender_key_env(name: &str) -> String {
     format!("{SENDER_KEY_PREFIX}{}", env_suffix(name))
-}
-
-/// [`SENDER_KEY_PREFIX`] before the rename.
-pub const OLD_SENDER_KEY_PREFIX: &str = "INDUSTRY_FOREMAN_SENDER_";
-
-/// The variable that held the key of the sender `name` before the rename,
-/// read for one release (see [`renamed_secret`]).
-pub fn old_sender_key_env(name: &str) -> String {
-    format!("{OLD_SENDER_KEY_PREFIX}{}", env_suffix(name))
 }
 
 /// A sender's name: lowercase letters, digits and single `-` inside, at
@@ -1296,25 +1286,11 @@ pub fn command_timeout(name: &str, millwright_env: &str) -> Result<u32, String> 
     })
 }
 
-/// The variable in industry's secrets that holds the workshop's App private key.
-pub const WORKSHOP_APP_KEY: &str = "INDUSTRY_WORKSHOP_APP_KEY";
-
-/// The variables in industry's secrets that hold the workshop's App's client id
-/// and secret, for the GitHub sign-in (spec `2026-11-05-ticket-state.md`).
-pub const WORKSHOP_CLIENT_ID: &str = "INDUSTRY_WORKSHOP_CLIENT_ID";
-pub const WORKSHOP_CLIENT_SECRET: &str = "INDUSTRY_WORKSHOP_CLIENT_SECRET";
-/// [`WORKSHOP_APP_KEY`]'s name before the rename, read for one release when
-/// the new one is not set (docs/plans/2026-11-07-workshop-rename.md).
-pub const OLD_APP_KEY: &str = "INDUSTRY_FOREMAN_APP_KEY";
-/// [`WORKSHOP_CLIENT_ID`]'s and [`WORKSHOP_CLIENT_SECRET`]'s names before
-/// the rename, read for one release as [`OLD_APP_KEY`] is.
-pub const OLD_CLIENT_ID: &str = "INDUSTRY_FOREMAN_CLIENT_ID";
-pub const OLD_CLIENT_SECRET: &str = "INDUSTRY_FOREMAN_CLIENT_SECRET";
-
 /// What every workshop secret's name starts with.
 pub const WORKSHOP_SECRET_PREFIX: &str = "INDUSTRY_WORKSHOP_";
-/// What the same secrets' names started with before the rename.
-pub const OLD_SECRET_PREFIX: &str = "INDUSTRY_FOREMAN_";
+/// What the workshop's secrets' names started with before the rename. A
+/// secret still under one is refused ([`foreman_secret`]).
+pub const FOREMAN_SECRET_PREFIX: &str = "INDUSTRY_FOREMAN_";
 /// What the workshop's secrets' names started with in the chat era, before the
 /// foreman rename. No release reads them any more.
 pub const CHAT_ERA_SECRET_PREFIX: &str = "INDUSTRY_CHAT_";
@@ -1325,15 +1301,6 @@ pub const WORKSHOP_CONTAINERS: [&str; 2] = ["workshop", "foreman"];
 pub const CHAT_ERA_UPGRADE: &str = "upgrade to v0.13.1 first and finish its foreman migration \
      (deploy/README.md, \"From the chat to foreman\")";
 
-/// The name a workshop secret had before the rename, for any
-/// `INDUSTRY_WORKSHOP_*`: the app key, the client id and secret, the gate's
-/// key, the listen address and each sender's key. None for any other name.
-pub fn old_secret_name(name: &str) -> Option<String> {
-    name.strip_prefix(WORKSHOP_SECRET_PREFIX)
-        .filter(|rest| !rest.is_empty())
-        .map(|rest| format!("{OLD_SECRET_PREFIX}{rest}"))
-}
-
 /// The problem with a secret under a chat-era name, None for any other.
 /// A host that still holds one has not finished the foreman migration, and
 /// this release no longer knows those names.
@@ -1342,55 +1309,24 @@ pub fn chat_era_secret(name: &str) -> Option<String> {
         .then(|| format!("{name} is a chat-era name; {CHAT_ERA_UPGRADE}"))
 }
 
-/// A workshop secret read under its new name or its old one.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Renamed {
-    /// The value, from whichever name holds it.
-    pub value: Option<String>,
-    /// What to say when the old name still holds it.
-    pub note: Option<String>,
-}
-
-/// The value of the workshop secret `name`, given what its new name and its
-/// old one ([`old_secret_name`]) hold. The old name is read for one release
-/// with a note. Both set and different is refused: either could be the real
-/// one, so a person decides.
-pub fn renamed_secret(
-    name: &str,
-    new: Option<String>,
-    old: Option<String>,
-) -> Result<Renamed, String> {
-    let Some(old_name) = old_secret_name(name) else {
-        return Ok(Renamed {
-            value: new,
-            note: None,
-        });
-    };
-    match (new, old) {
-        (Some(n), Some(o)) if n != o => Err(format!(
-            "{name} and {old_name} are both set and differ; {old_name} is its old name \
-             (docs/plans/2026-11-07-workshop-rename.md): keep the right one under {name} \
-             and take {old_name} out"
-        )),
-        (Some(n), Some(_)) => Ok(Renamed {
-            value: Some(n),
-            note: Some(format!(
-                "{old_name} is {name}'s old name and holds the same; take it out \
-                 (docs/plans/2026-11-07-workshop-rename.md)"
-            )),
-        }),
-        (None, Some(o)) => Ok(Renamed {
-            value: Some(o),
-            note: Some(format!(
-                "{old_name} is {name}'s old name; rename it \
-                 (docs/plans/2026-11-07-workshop-rename.md)"
-            )),
-        }),
-        (n, None) => Ok(Renamed {
-            value: n,
-            note: None,
-        }),
-    }
+/// The problem with a secret under its name before the workshop rename,
+/// None for any other: `INDUSTRY_FOREMAN_<rest>` is `INDUSTRY_WORKSHOP_<rest>`
+/// now, and the old name is no longer read.
+pub fn foreman_secret(name: &str) -> Option<String> {
+    let rest = name
+        .strip_prefix(FOREMAN_SECRET_PREFIX)
+        .filter(|r| !r.is_empty())?;
+    let workshop = format!("{WORKSHOP_SECRET_PREFIX}{rest}");
+    // The app's key and sign-in moved on again, to the one app's names.
+    let now = RETIRED_SECRETS
+        .iter()
+        .find(|(n, _)| *n == workshop)
+        .and_then(|(_, new)| *new)
+        .map_or(workshop.clone(), str::to_owned);
+    Some(format!(
+        "{name} is the workshop's old name for {workshop} and is no longer read: \
+         sudo industry secrets set {now} with its value, then sudo industry secrets unset {name}"
+    ))
 }
 
 /// The concierge's settings (spec `2026-10-30-concierge.md`, "Settings"):
@@ -1592,8 +1528,6 @@ pub const OBEYA_KEY: &str = "INDUSTRY_OBEYA_KEY";
 /// The concierge's name as the gateway's caller and under the domain. No
 /// project may take it.
 pub const CONCIERGE: &str = "concierge";
-/// The variable in industry's secrets that holds the concierge App's private key.
-pub const CONCIERGE_APP_KEY: &str = "INDUSTRY_CONCIERGE_APP_KEY";
 /// The label of the concierge's panel, in the line `concierge create`
 /// prints, when `[concierge]` sets none.
 pub const CONCIERGE_LABEL_DEFAULT: &str = "Ask the concierge";
@@ -1702,103 +1636,69 @@ pub const DEPLOY_TOKEN: &str = "INDUSTRY_DEPLOY_TOKEN";
 /// `factory create` leaves it out of the factory's tokens.
 pub const CYCLE_TOKEN: &str = "GH_CYCLE_TOKEN";
 
-/// The names in industry's secrets that are no longer used. Each is read and
-/// ignored, with a warning, except [`WORKSHOP_APP_KEY`], [`WORKSHOP_CLIENT_ID`]
-/// and [`WORKSHOP_CLIENT_SECRET`], which stand in for their new names while
-/// those are not set.
-const OBSOLETE_SECRETS: [&str; 8] = [
-    CYCLE_TOKEN,
-    GITHUB_APP_ID,
-    "INDUSTRY_GITHUB_APP_INSTALLATION",
-    WORKSHOP_APP_KEY,
-    WORKSHOP_CLIENT_ID,
-    WORKSHOP_CLIENT_SECRET,
-    CONCIERGE_APP_KEY,
-    "INDUSTRY_OAUTH_CLIENT_SECRET",
+/// The names in industry's secrets of the per-role apps before the one app,
+/// each refused, with the name that took its place when one did.
+const RETIRED_SECRETS: [(&str, Option<&str>); 6] = [
+    ("INDUSTRY_GITHUB_APP_INSTALLATION", None),
+    ("INDUSTRY_WORKSHOP_APP_KEY", Some(GITHUB_APP_KEY)),
+    ("INDUSTRY_WORKSHOP_CLIENT_ID", Some(GITHUB_CLIENT_ID)),
+    (
+        "INDUSTRY_WORKSHOP_CLIENT_SECRET",
+        Some(GITHUB_CLIENT_SECRET),
+    ),
+    ("INDUSTRY_CONCIERGE_APP_KEY", None),
+    ("INDUSTRY_OAUTH_CLIENT_SECRET", None),
 ];
 
-fn obsolete_line(name: &str) -> String {
-    format!("{name} is no longer used: industry acts as the app in [github]")
+/// The refusal of a secret of the per-role apps, None for any other.
+fn retired_secret(name: &str) -> Option<String> {
+    let (_, new) = RETIRED_SECRETS.iter().find(|(n, _)| *n == name)?;
+    Some(match new {
+        Some(new) => format!(
+            "{name} is no longer read: industry acts as the app in [github], whose name for it \
+             is {new}; sudo industry secrets set {new} with its value if it is not set, then \
+             sudo industry secrets unset {name}"
+        ),
+        None => format!(
+            "{name} is no longer read: industry acts as the app in [github]; \
+             sudo industry secrets unset {name}"
+        ),
+    })
 }
 
-/// The warning for a secret that is no longer used, with how to take it out.
-pub fn obsolete_secret_line(name: &str) -> String {
+/// What a setting of the per-role apps is told: where it is, and that it goes.
+fn retired_setting(at: &str, name: &str) -> String {
     format!(
-        "{}; remove it with industry secrets unset {name}",
-        obsolete_line(name)
+        "{at}: {name} is no longer read: industry acts as the app in [github]; take it out in \
+         a pull request"
     )
 }
 
-/// The warning for an old secret read in place of `new`, which is not set:
-/// taking the old one out first would leave nothing to read.
-pub fn standing_in_line(old: &str, new: &str) -> String {
-    format!(
-        "{}; read as {new} until {new} is set, then remove it with industry secrets unset {old}",
-        obsolete_line(old)
-    )
-}
-
-/// The new name an old secret stands in for while that name is not set, if
-/// it stands in for one: the workshop's app key and client, and each
-/// `INDUSTRY_FOREMAN_*` name for its `INDUSTRY_WORKSHOP_*` one.
-fn stands_in_for(old: &str) -> Option<String> {
-    match old {
-        WORKSHOP_APP_KEY => Some(GITHUB_APP_KEY.to_owned()),
-        WORKSHOP_CLIENT_ID => Some(GITHUB_CLIENT_ID.to_owned()),
-        WORKSHOP_CLIENT_SECRET => Some(GITHUB_CLIENT_SECRET.to_owned()),
-        _ => old
-            .strip_prefix(OLD_SECRET_PREFIX)
-            .filter(|rest| !rest.is_empty())
-            .map(|rest| format!("{WORKSHOP_SECRET_PREFIX}{rest}")),
-    }
-}
-
-/// The warnings about what is no longer used: `s`'s own settings, and the
-/// names `secrets` (industry's shared layer as text) still holds, one line per
-/// name however often it is set. `INDUSTRY_GITHUB_APP_ID` is used while
-/// `[github]` is missing, where `industry github setup` keeps the ID until
-/// the settings have it: its line says what to add.
+/// The warnings about what is no longer used, from `secrets` (industry's
+/// shared layer as text): `INDUSTRY_GITHUB_APP_ID`, used while `[github]` is
+/// missing, where `industry github setup` keeps the ID until the settings
+/// have it, and taken out once they do; and [`CYCLE_TOKEN`], which an older
+/// industry wrote in a factory's own layer and `factory create` leaves out.
 pub fn obsolete(s: &Settings, secrets: &str) -> Vec<String> {
-    let set = assignments(secrets);
-    let is_set = |n: &str| set.iter().any(|(name, _)| name == n);
-    let mut seen = BTreeSet::new();
-    let mut removable: Vec<&str> = Vec::new();
-    let mut out: Vec<String> = s
-        .obsolete
-        .iter()
-        .filter(|n| seen.insert((*n).clone()))
-        .map(|n| obsolete_line(n))
-        .collect();
-    for (name, _) in &set {
-        let old = OBSOLETE_SECRETS.contains(&name.as_str()) || name.starts_with(OLD_SECRET_PREFIX);
-        if !old || !seen.insert(name.clone()) {
-            continue;
-        }
-        out.push(match (name.as_str(), s.github) {
-            (GITHUB_APP_ID, None) => {
-                let id = envfile::value_of(secrets, name).unwrap_or_default();
-                format!(
-                    "INDUSTRY_GITHUB_APP_ID stands in until industry.toml has [github] app_id: \
-                     add [github] app_id = {} in a pull request",
-                    id.trim()
-                )
-            }
-            _ => match stands_in_for(name) {
-                Some(new) if !is_set(&new) => standing_in_line(name, &new),
-                _ => {
-                    removable.push(name.as_str());
-                    obsolete_secret_line(name)
-                }
-            },
+    let unused = |name: &str| {
+        format!(
+            "{name} is no longer used: industry acts as the app in [github]; \
+             remove it with industry secrets unset {name}"
+        )
+    };
+    let mut out = Vec::new();
+    if let Some(id) = envfile::value_of(secrets, GITHUB_APP_ID) {
+        out.push(match s.github {
+            None => format!(
+                "INDUSTRY_GITHUB_APP_ID stands in until industry.toml has [github] app_id: \
+                 add [github] app_id = {} in a pull request",
+                id.trim()
+            ),
+            Some(_) => unused(GITHUB_APP_ID),
         });
     }
-    // One call takes them all out: it restarts the readers once, where a
-    // call per name can hit systemd's start limit.
-    if removable.len() > 1 {
-        out.push(format!(
-            "remove them in one call with industry secrets unset {}",
-            removable.join(" ")
-        ));
+    if envfile::value_of(secrets, CYCLE_TOKEN).is_some() {
+        out.push(unused(CYCLE_TOKEN));
     }
     out
 }
@@ -1828,7 +1728,7 @@ pub fn refused_names(secrets: &str) -> Vec<String> {
                 "GH_TOKEN is refused: industry acts as the app in [github], never as a user; take it out"
                     .to_owned(),
             ),
-            _ => None,
+            name => foreman_secret(name).or_else(|| retired_secret(name)),
         })
         .collect()
 }
@@ -1863,19 +1763,6 @@ pub fn app_id_in(
         .ok_or_else(|| format!("{}: not an app ID", file.display()))
 }
 
-/// The file in `secrets` the app's key is in: [`GITHUB_APP_KEY`],
-/// else the workshop's old name when only that one is there, which is said
-/// once (`warn`). With neither, the new name, so what is missing is named
-/// as it should be set.
-pub fn app_key_file(secrets: &Path, warn: impl FnOnce(&str)) -> &'static str {
-    let here = |n: &str| std::fs::symlink_metadata(secrets.join(n)).is_ok();
-    if !here(GITHUB_APP_KEY) && here(WORKSHOP_APP_KEY) {
-        warn(&standing_in_line(WORKSHOP_APP_KEY, GITHUB_APP_KEY));
-        return WORKSHOP_APP_KEY;
-    }
-    GITHUB_APP_KEY
-}
-
 /// The ID of the app industry acts as: `[github] app_id`, else the
 /// `INDUSTRY_GITHUB_APP_ID` secret (in `secrets`, industry's shared layer as
 /// text) an earlier industry kept, which [`obsolete`] then warns of; else
@@ -1891,12 +1778,10 @@ pub fn app_id(s: &Settings, secrets: &str) -> Result<u64, String> {
 }
 
 /// The app's private key from `secrets` (industry's shared layer as text):
-/// [`GITHUB_APP_KEY`], else the workshop's old name for it, which [`obsolete`]
-/// then warns of.
+/// [`GITHUB_APP_KEY`].
 pub fn app_key(secrets: &str) -> Result<String, String> {
-    [GITHUB_APP_KEY, WORKSHOP_APP_KEY]
-        .iter()
-        .find_map(|n| envfile::value_of(secrets, n).filter(|v| !v.trim().is_empty()))
+    envfile::value_of(secrets, GITHUB_APP_KEY)
+        .filter(|v| !v.trim().is_empty())
         .ok_or_else(|| format!("{GITHUB_APP_KEY} is not in industry's secrets"))
 }
 
@@ -2609,9 +2494,6 @@ struct IndustryFile {
     gateway: Option<GatewayFile>,
     millwright: Option<MillwrightFile>,
     workshop: Option<WorkshopFile>,
-    /// `[workshop]`'s name before the rename, read as it with a warning.
-    /// `[chat]` at all is refused before this is read.
-    foreman: Option<WorkshopFile>,
     github: Option<GithubFile>,
     concierge: Option<ConciergeFile>,
     wizard: Option<WizardFile>,
@@ -2769,7 +2651,7 @@ struct WorkshopFile {
     pass_minutes: Option<u32>,
     shift_hours: Option<u32>,
     shift_context_tokens: Option<u64>,
-    // Read and ignored, each with a warning (see `obsolete`).
+    // Refused, each with what to do (see `retired_setting`).
     app_id: Option<toml::Value>,
     installation: Option<toml::Value>,
     login: Option<toml::Value>,
@@ -2777,7 +2659,11 @@ struct WorkshopFile {
     pool: String,
     vision_model: Option<String>,
     url: Option<String>,
-    host_label: Option<String>,
+    /// The host site's label end when it was a setting (#1401). Only the
+    /// fixed one, [`HOST_LABEL`], is taken, with a note, so that a settings
+    /// tree 0.37.x still reads (it needs the key) loads here too.
+    #[serde(rename = "host_label")]
+    old_host_label: Option<toml::Value>,
     tickets: Option<String>,
     wizard: Option<bool>,
     obeya: Option<bool>,
@@ -2865,7 +2751,7 @@ struct ConciergeFile {
     label: Option<String>,
     model: String,
     pool: String,
-    // Read and ignored, each with a warning (see `obsolete`).
+    // Refused, each with what to do (see `retired_setting`).
     app_id: Option<toml::Value>,
     installation: Option<toml::Value>,
     login: Option<toml::Value>,
@@ -2954,8 +2840,6 @@ struct FactoryFile {
     machine: FactoryMachine,
     budget: Option<BudgetFile>,
     workshop: Option<FactoryWorkshopFile>,
-    /// `[workshop]`'s old name, read as it with a warning.
-    foreman: Option<FactoryWorkshopFile>,
     release: Option<ReleaseFile>,
     alerts: Option<AlertsFile>,
     remanufacture: Option<RemanufactureFile>,
@@ -3847,27 +3731,53 @@ fn credential(file: &str, place: &str) -> String {
     )
 }
 
-/// The refusal of industry.toml's chat-era name for `[workshop]`, None when
-/// there is none. `[chat]` is two renames back and no longer read; `[foreman]`
-/// is read as `[workshop]`, with a warning.
+/// The refusal of industry.toml's old names for `[workshop]`, None when
+/// there is none. Neither is read: `[chat]` is two renames back, and
+/// `[foreman]` is renamed in the settings.
 fn old_workshop_tables(table: &toml::Table) -> Option<String> {
     if table.contains_key("chat") {
         Some(format!(
             "industry.toml: [chat] is [workshop]'s chat-era name and is no longer read; {CHAT_ERA_UPGRADE}"
         ))
-    } else if table.contains_key("foreman") && table.contains_key("workshop") {
-        Some(
-            "industry.toml: both [workshop] and [foreman]; [foreman] is [workshop]'s old name, keep only [workshop]"
-                .to_owned(),
-        )
     } else {
-        None
+        foreman_table("industry.toml", table)
     }
 }
 
-/// Read the settings under `root`, the repository's top.
+/// The refusal of `[foreman]`, `[workshop]`'s name before the rename, in
+/// `file`, None when it has none.
+fn foreman_table(file: &str, table: &toml::Table) -> Option<String> {
+    table.contains_key("foreman").then(|| {
+        format!(
+            "{file}: [foreman] is [workshop]'s old name and is no longer read: rename it \
+             [workshop], and [foreman.senders.<name>] to [workshop.senders.<name>], in a pull \
+             request"
+        )
+    })
+}
+
+/// Read the settings under `root`, the repository's top. Any problem,
+/// industry's or one factory's, refuses them all: for the commands that
+/// check, deploy or change the industry. See [`load_each`].
 pub fn load(root: &Path) -> Result<Settings, Problems> {
+    let s = load_each(root)?;
+    if s.refused.is_empty() {
+        return Ok(s);
+    }
+    Err(Problems(s.refused.into_values().flatten().collect()))
+}
+
+/// Read the settings under `root`, refusing a factory whose own files have a
+/// problem and keeping the rest. A problem in a factory's directory (a file
+/// it may not hold, a malformed `factory.toml` or `instance.env`, models no
+/// server serves) puts that factory in [`Settings::refused`]; a section of
+/// industry.toml that names it skips it, so the refusal is said once, of the
+/// file at fault. A problem of industry.toml, of a section's use of a
+/// factory, or of a factory's directory name is industry's, and refuses
+/// everything, as [`load`] does.
+pub fn load_each(root: &Path) -> Result<Settings, Problems> {
     let mut problems = Vec::new();
+    let mut refused = Refused::new();
 
     let industry = root.join("industry.toml");
     let text = match std::fs::read_to_string(&industry) {
@@ -4016,11 +3926,29 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
 
     let mut notes = Vec::new();
     let mut obsolete = Vec::new();
-    if file.foreman.is_some() {
-        obsolete.push("[foreman]".to_owned());
+    let workshop_file = file.workshop;
+    if let Some(label) = workshop_file
+        .as_ref()
+        .and_then(|w| w.old_host_label.as_ref())
+    {
+        let gone = format!(
+            "industry.toml: [workshop] host_label is no longer a setting: every factory's host \
+             site is <factory>{HOST_LABEL}.<suffix>"
+        );
+        if label.as_str() == Some(HOST_LABEL) {
+            notes.push(format!(
+                "{gone}; take the key out once no host runs industry 0.37.x, which needs it"
+            ));
+        } else {
+            // 0.37.x refuses the tree without the key, so while a host runs
+            // it the fix is the fixed value, not taking the key out.
+            problems.push(format!(
+                "{gone}, and {label} is another; set it to \"{HOST_LABEL}\" in a pull request, \
+                 or take the key out if no host runs industry 0.37.x, which needs it (the host \
+                 sites become <factory>{HOST_LABEL}.<suffix>, so update their DNS and links)"
+            ));
+        }
     }
-    // [foreman] is [workshop]'s old name, read as it; both is refused above.
-    let workshop_file = file.workshop.or(file.foreman);
     if let Some(w) = &workshop_file {
         for (name, set) in [
             ("[workshop] app_id", w.app_id.is_some()),
@@ -4130,10 +4058,11 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             catalog: gateway.as_ref().and_then(|g| g.catalog.as_ref()),
             github,
         };
-        match factory(&name, &at, &path, &given, &mut obsolete) {
+        match factory(&name, &at, &path, &given) {
             Ok(f) => {
+                let mut own = Vec::new();
                 if gateway.is_none() && !f.has_own_models() {
-                    problems.push(format!(
+                    own.push(format!(
                         "{at}/{MODELS}: missing, and industry.toml has no [gateway] to give the factory industry's"
                     ));
                 }
@@ -4143,16 +4072,22 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
                 {
                     for (var, model) in factory_models_in(&f, &models) {
                         if !g.serves(&f.pool, &model) {
-                            problems.push(format!(
+                            own.push(format!(
                                 "{at}: {var} {model:?} is served by no server of pool {}; add it to a server's models in industry.toml",
                                 f.pool
                             ));
                         }
                     }
                 }
-                factories.insert(name, f);
+                if own.is_empty() {
+                    factories.insert(name, f);
+                } else {
+                    refused.insert(name, own);
+                }
             }
-            Err(mut p) => problems.append(&mut p),
+            Err(p) => {
+                refused.insert(name, p);
+            }
         }
     }
 
@@ -4170,10 +4105,10 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
     }
     let millwright = file
         .millwright
-        .and_then(|b| millwright(b, gateway.as_ref(), &factories, &mut problems));
+        .and_then(|b| millwright(b, gateway.as_ref(), &factories, &refused, &mut problems));
     let workshop_given = workshop_file.is_some();
-    let workshop =
-        workshop_file.and_then(|c| workshop(c, gateway.as_ref(), &factories, &mut problems));
+    let workshop = workshop_file
+        .and_then(|c| workshop(c, gateway.as_ref(), &factories, &refused, &mut problems));
     // One gateway key is one caller on one pool, so a workshop pool unlike
     // millwright's would load and then be ignored.
     if let (Some(c), Some(m)) = (&workshop, &millwright)
@@ -4199,7 +4134,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
     }
     let concierge = file
         .concierge
-        .and_then(|c| concierge(c, gateway.as_ref(), &factories, &mut problems));
+        .and_then(|c| concierge(c, gateway.as_ref(), &factories, &refused, &mut problems));
     let wizard = match file.wizard {
         Some(w) => wizard(w, gateway.as_ref(), workshop_given, &mut problems),
         None => {
@@ -4283,7 +4218,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         .collect();
     let mcp = file
         .mcp
-        .and_then(|m| mcp(m, &factories, &token_envs, &mut problems));
+        .and_then(|m| mcp(m, &factories, &token_envs, &refused, &mut problems));
     let archive = file.archive.and_then(|a| archive(a, &mut problems));
     let disk_file = file.disk.unwrap_or_default();
     notes.extend(disk_file.gone());
@@ -4291,7 +4226,9 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
     let warehouse = file
         .warehouse
         .and_then(|w| warehouse(w, archive.is_some(), &mut problems));
-    let fleet = file.fleet.and_then(|f| fleet(f, &factories, &mut problems));
+    let fleet = file
+        .fleet
+        .and_then(|f| fleet(f, &factories, &refused, &mut problems));
     let patrol = file.patrol.and_then(|p| patrol(p, &mut problems));
     let engineer = file.engineer.and_then(|e| {
         engineer(
@@ -4299,6 +4236,7 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             gateway.as_ref(),
             workshop_given,
             &factories,
+            &refused,
             &mut problems,
         )
     });
@@ -4343,17 +4281,17 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
         engineer.as_ref(),
         &factories,
     ));
-    let developers = developers(file.developers, &pools, &factories, &mut problems);
+    let developers = developers(file.developers, &pools, &factories, &refused, &mut problems);
     problems.extend(
         secret_clashes(&secret_owners(&factories, &developers, concierge.as_ref()))
             .into_iter()
             .map(|c| format!("industry's secrets: {c}")),
     );
-    let apps = apps(file.apps, &factories, &mut notes);
+    let apps = apps(file.apps, &factories, &refused, &mut notes);
     let skills = skill_repos(file.skills, &mut problems);
     let mut seen = BTreeSet::new();
     obsolete.retain(|n| seen.insert(n.clone()));
-    notes.extend(obsolete.iter().map(|n| obsolete_line(n)));
+    problems.extend(obsolete.iter().map(|n| retired_setting("industry.toml", n)));
 
     match backend {
         Some(backend) if problems.is_empty() => Ok(Settings {
@@ -4379,10 +4317,15 @@ pub fn load(root: &Path) -> Result<Settings, Problems> {
             disk,
             github,
             models,
-            obsolete,
             notes,
+            refused,
         }),
-        _ => Err(Problems(problems)),
+        _ => {
+            // Industry's problems refuse everything, and with them every
+            // factory's own is said.
+            problems.extend(refused.into_values().flatten());
+            Err(Problems(problems))
+        }
     }
 }
 
@@ -4471,8 +4414,11 @@ fn developers(
     files: Vec<DeveloperFile>,
     pools: &BTreeMap<String, Pool>,
     factories: &BTreeMap<String, Factory>,
+    refused: &Refused,
     problems: &mut Vec<String>,
 ) -> BTreeMap<String, Developer> {
+    // A refused factory's name is still taken.
+    let taken = |n: &str| factories.contains_key(n) || refused.contains_key(n);
     let mut out = BTreeMap::new();
     for d in files {
         let at = format!("industry.toml: developer {:?}", d.name);
@@ -4485,10 +4431,10 @@ fn developers(
         } else if out.contains_key(&d.name) {
             problems.push(format!("{at}: twice"));
             ok = false;
-        } else if factories.contains_key(&d.name) {
+        } else if taken(&d.name) {
             problems.push(format!("{at}: a factory's name; pick another"));
             ok = false;
-        } else if factories.contains_key(&format!("dev-{}", d.name)) {
+        } else if taken(&format!("dev-{}", d.name)) {
             problems.push(format!(
                 "{at}: its key would be factory dev-{}'s; pick another",
                 d.name
@@ -4506,7 +4452,10 @@ fn developers(
             problems.push(format!("{at}: one of industry's own names; pick another"));
             ok = false;
         }
-        if !factories.contains_key(&d.project) {
+        if refused.contains_key(&d.project) {
+            // The factory's refusal says why; its developer gets no key.
+            ok = false;
+        } else if !factories.contains_key(&d.project) {
             problems.push(format!(
                 "{at}: project {:?} is not a factory of factories/",
                 d.project
@@ -4542,6 +4491,7 @@ fn developers(
 fn apps(
     values: Vec<toml::Value>,
     factories: &BTreeMap<String, Factory>,
+    refused: &Refused,
     notes: &mut Vec<String>,
 ) -> BTreeMap<String, App> {
     let mut out = BTreeMap::new();
@@ -4573,7 +4523,7 @@ fn apps(
         } else if !seen.insert(a.name.clone()) {
             notes.push(format!("{at}: twice"));
             ok = false;
-        } else if factories.contains_key(&a.name) {
+        } else if factories.contains_key(&a.name) || refused.contains_key(&a.name) {
             notes.push(format!("{at}: factory {:?}'s name; pick another", a.name));
             ok = false;
         } else if [
@@ -4595,7 +4545,9 @@ fn apps(
             notes.push(format!("{at}: repo {:?} is not owner/name", a.repo));
             ok = false;
         }
-        if !factories.contains_key(&a.factory) {
+        if refused.contains_key(&a.factory) {
+            ok = false;
+        } else if !factories.contains_key(&a.factory) {
             notes.push(format!(
                 "{at}: factory {:?} is not a factory of factories/",
                 a.factory
@@ -4653,13 +4605,7 @@ struct Given<'a> {
     github: Option<Github>,
 }
 
-fn factory(
-    name: &str,
-    at: &str,
-    path: &Path,
-    given: &Given<'_>,
-    obsolete: &mut Vec<String>,
-) -> Result<Factory, Vec<String>> {
+fn factory(name: &str, at: &str, path: &Path, given: &Given<'_>) -> Result<Factory, Vec<String>> {
     let (pools, sizes, industry_alerts) = (given.pools, given.sizes, given.alerts);
     let mut problems = Vec::new();
     let mut present = Vec::new();
@@ -4700,7 +4646,7 @@ fn factory(
     if let Some(env) = &env {
         for name in OBSOLETE_INSTANCE {
             if assignments(env).iter().any(|(n, _)| n == name) {
-                obsolete.push((*name).to_owned());
+                problems.push(retired_setting(&format!("{at}/instance.env"), name));
             }
         }
         if !env_is_readable(env) {
@@ -4767,6 +4713,15 @@ fn factory(
     }
 
     let file: Option<FactoryFile> = text("factory.toml", &mut problems).and_then(|t| {
+        // Checked on the bare table, so the refusal names the fix.
+        if let Some(why) = t
+            .parse::<toml::Table>()
+            .ok()
+            .and_then(|table| foreman_table(&format!("{at}/factory.toml"), &table))
+        {
+            problems.push(why);
+            return None;
+        }
         toml::from_str(&t)
             .map_err(|e| problems.push(format!("{at}/factory.toml: {e}")))
             .ok()
@@ -4817,15 +4772,7 @@ fn factory(
     }
     let budget = file.budget.map(|b| b.budget()).unwrap_or_default();
     problems.extend(budget_problems(&format!("{at}/factory.toml:"), &budget));
-    if file.foreman.is_some() {
-        obsolete.push("[foreman]".to_owned());
-    }
-    if file.workshop.is_some() && file.foreman.is_some() {
-        problems.push(format!(
-            "{at}/factory.toml: both [workshop] and [foreman]; [foreman] is [workshop]'s old name, keep only [workshop]"
-        ));
-    }
-    let own = file.workshop.or(file.foreman);
+    let own = file.workshop;
     let tickets = tickets_of(
         &format!("{at}/factory.toml"),
         own.as_ref().and_then(|f| f.tickets.as_deref()),
@@ -5117,7 +5064,7 @@ fn key_url_problems(
 }
 
 /// What a factory's `instance.env` set for the app of its own, before the
-/// industry had one. Each is read and ignored, with a warning.
+/// industry had one. Each is refused.
 pub const OBSOLETE_INSTANCE: [&str; 3] = [
     "TEHAS_GITHUB_APP_INSTALLATION",
     "TEHAS_BOT_LOGIN",
@@ -5355,6 +5302,7 @@ fn workshop(
     c: WorkshopFile,
     gateway: Option<&Gateway>,
     factories: &BTreeMap<String, Factory>,
+    refused: &Refused,
     problems: &mut Vec<String>,
 ) -> Option<Workshop> {
     let start = problems.len();
@@ -5457,9 +5405,11 @@ fn workshop(
             continue;
         }
         let Some(f) = factories.get(name) else {
-            problems.push(format!(
-                "industry.toml: workshop factory {name:?} is not in factories/"
-            ));
+            if !refused.contains_key(name) {
+                problems.push(format!(
+                    "industry.toml: workshop factory {name:?} is not in factories/"
+                ));
+            }
             continue;
         };
         let at = format!("factories/{name}");
@@ -5493,19 +5443,8 @@ fn workshop(
             }
         }
     }
-    if c.host_label.is_none() && c.url.is_some() && !c.factories.is_empty() {
-        problems.push(
-            "industry.toml: [workshop] host_label is needed: ticket pages live on <factory><host_label>.<suffix>; add host_label = \"-host\" and run sudo industry workshop create"
-                .to_owned(),
-        );
-    }
-    if let Some(label) = &c.host_label {
-        problems.extend(host_label_problems(
-            label,
-            c.url.as_deref(),
-            &c.factories,
-            factories,
-        ));
+    if let Some(url) = &c.url {
+        problems.extend(host_site_problems(url, &c.factories, factories));
     }
     let tickets = tickets_of("industry.toml", c.tickets.as_deref(), problems).unwrap_or_default();
     let senders = senders(c.senders, &c.factories, problems);
@@ -5522,7 +5461,6 @@ fn workshop(
         pool: c.pool,
         vision_model: c.vision_model,
         url: c.url,
-        host_label: c.host_label,
         tickets,
         wizard: c.wizard.unwrap_or(false),
         obeya: c.obeya.unwrap_or(false),
@@ -5531,59 +5469,49 @@ fn workshop(
     })
 }
 
-/// What is wrong with `[workshop] host_label`, given `[workshop] url`, the
-/// factories of `[workshop]` and every factory. The host site must be a site
-/// of its own: a script on the factory's site or on a preview under it must
-/// not reach its cookie (spec `2026-11-08-host-bridge.md`, "The host site").
-fn host_label_problems(
-    label: &str,
-    url: Option<&str>,
+/// What follows a factory's name in the first label of its host site,
+/// `<factory>-host.<suffix>`, where its ticket pages and their session are
+/// (spec `2026-11-08-host-bridge.md`, "The host site"). A factory's own site
+/// holds no session, so its ticket pages have no other home. It is a sibling
+/// of the factory's site, never a name under it.
+pub const HOST_LABEL: &str = "-host";
+
+/// What is wrong with the host sites of the factories of `[workshop]`, given
+/// `[workshop] url` and every factory. The host site must be a site of its
+/// own: a script on the factory's site or on a preview under it must not
+/// reach its cookie (spec `2026-11-08-host-bridge.md`, "The host site").
+fn host_site_problems(
+    url: &str,
     workshop: &[String],
     factories: &BTreeMap<String, Factory>,
 ) -> Vec<String> {
-    let at = format!("industry.toml: workshop host_label {label:?}");
-    if !is_host_label(label) {
-        return vec![format!(
-            "{at} is not a label's end: a - and then lowercase letters, digits and -, \
-             ending in a letter or a digit"
-        )];
-    }
-    let Some(url) = url else {
-        return vec![format!(
-            "{at} needs workshop url: the host sites are named from it"
-        )];
-    };
     let mut out = Vec::new();
+    if workshop.is_empty() {
+        return out;
+    }
     if !host_sites_apart(url) {
         out.push(format!(
-            "{at}: workshop url {url:?} is http under a suffix of more than one label, \
-             where a factory's site or a preview could set a cookie the host site takes; \
+            "industry.toml: workshop url {url:?} is http under a suffix of more than one label, \
+             where a factory's site or a preview could set a cookie its host site takes; \
              use https, or a suffix of one label"
         ));
     }
     for f in workshop {
-        let name = format!("{f}{label}");
+        let name = format!("{f}{HOST_LABEL}");
         if !is_name(&name) {
             out.push(format!(
-                "{at}: {name:?}, the host site of {f:?}, is not a DNS label of at most 63"
+                "industry.toml: {name:?}, the host site of {f:?}, is not a DNS label of at most 63; \
+                 take a shorter factory name"
             ));
         }
         if factories.contains_key(&name) {
             out.push(format!(
-                "{at}: {name:?}, the host site of {f:?}, is a factory's name; \
-                 pick another host_label"
+                "industry.toml: {name:?}, the host site of {f:?}, is a factory's name; \
+                 rename that factory"
             ));
         }
     }
     out
-}
-
-/// A `[workshop] host_label`: `-` and then lowercase letters, digits and
-/// `-`, ending in a letter or a digit, so a factory's name and it are one
-/// DNS label, and the host site is a sibling of the factory's site, never a
-/// name under it.
-pub fn is_host_label(s: &str) -> bool {
-    s.len() >= 2 && s.starts_with('-') && is_name(&s[1..])
 }
 
 /// Whether a site named from `url` with a first label of its own is a site
@@ -5608,9 +5536,9 @@ pub fn host_sites_apart(url: &str) -> bool {
 }
 
 /// Where `factory`'s host site is: [`dashboard_origin`] of
-/// `<factory><label>`. None when `url` has no first label `industry`.
-pub fn host_origin(url: &str, factory: &str, label: &str) -> Option<String> {
-    dashboard_origin(url, &format!("{factory}{label}"))
+/// `<factory>-host` ([`HOST_LABEL`]). None when `url` has no first label `industry`.
+pub fn host_origin(url: &str, factory: &str) -> Option<String> {
+    dashboard_origin(url, &format!("{factory}{HOST_LABEL}"))
 }
 
 /// `[workshop.senders]`, each checked: a name that can be a variable's, and
@@ -5657,6 +5585,7 @@ fn millwright(
     b: MillwrightFile,
     gateway: Option<&Gateway>,
     factories: &BTreeMap<String, Factory>,
+    refused: &Refused,
     problems: &mut Vec<String>,
 ) -> Option<Millwright> {
     let start = problems.len();
@@ -5692,9 +5621,11 @@ fn millwright(
     let mut decides = BTreeMap::new();
     for name in &b.factories {
         let Some(f) = factories.get(name) else {
-            problems.push(format!(
-                "industry.toml: millwright factory {name:?} is not in factories/"
-            ));
+            if !refused.contains_key(name) {
+                problems.push(format!(
+                    "industry.toml: millwright factory {name:?} is not in factories/"
+                ));
+            }
             continue;
         };
         let at = format!("factories/{name}/instance.env");
@@ -5727,6 +5658,7 @@ fn mcp(
     m: McpFile,
     factories: &BTreeMap<String, Factory>,
     token_envs: &[&str],
+    refused: &Refused,
     problems: &mut Vec<String>,
 ) -> Option<McpOptions> {
     let start = problems.len();
@@ -5761,7 +5693,8 @@ fn mcp(
         }
         Some(var) => match other_key_of(
             var,
-            factories.keys().map(String::as_str),
+            // A refused factory's key is still its own.
+            factories.keys().chain(refused.keys()).map(String::as_str),
             token_envs.iter().copied(),
         ) {
             None => Some(var.clone()),
@@ -5793,7 +5726,7 @@ fn mcp(
             ));
             continue;
         }
-        if !factories.contains_key(name) {
+        if !factories.contains_key(name) && !refused.contains_key(name) {
             problems.push(format!(
                 "industry.toml: mcp factory {name:?} is not in factories/"
             ));
@@ -5955,6 +5888,7 @@ fn warehouse(w: WarehouseFile, archive: bool, problems: &mut Vec<String>) -> Opt
 fn fleet(
     f: FleetFile,
     factories: &BTreeMap<String, Factory>,
+    refused: &Refused,
     problems: &mut Vec<String>,
 ) -> Option<Fleet> {
     let start = problems.len();
@@ -6000,7 +5934,7 @@ fn fleet(
                         continue;
                     }
                     under.insert(name, industry);
-                    if !factories.contains_key(name) {
+                    if !factories.contains_key(name) && !refused.contains_key(name) {
                         problems.push(format!(
                             "industry.toml: fleet factory {name:?} is not in factories/"
                         ));
@@ -6065,20 +5999,16 @@ pub fn other_key_of<'a>(
     factories: impl IntoIterator<Item = &'a str>,
     token_envs: impl IntoIterator<Item = &'a str>,
 ) -> Option<String> {
-    const FIXED: [&str; 15] = [
+    const FIXED: [&str; 11] = [
         GITHUB_APP_KEY,
         GITHUB_CLIENT_ID,
         GITHUB_CLIENT_SECRET,
         GITHUB_APP_ID,
         FACTORY_APP_KEY,
-        CONCIERGE_APP_KEY,
         MILLWRIGHT_TOKEN,
         ENGINEER_GATEWAY_KEY,
         WIZARD_KEY,
         OBEYA_KEY,
-        WORKSHOP_APP_KEY,
-        WORKSHOP_CLIENT_ID,
-        WORKSHOP_CLIENT_SECRET,
         WAREHOUSE_ARCHIVE_KEY,
         DEPLOY_TOKEN,
     ];
@@ -6096,7 +6026,7 @@ pub fn other_key_of<'a>(
     }
     if [
         WORKSHOP_SECRET_PREFIX,
-        OLD_SECRET_PREFIX,
+        FOREMAN_SECRET_PREFIX,
         CHAT_ERA_SECRET_PREFIX,
     ]
     .iter()
@@ -6104,7 +6034,7 @@ pub fn other_key_of<'a>(
     {
         return Some("a secret of the workshop".to_owned());
     }
-    if FIXED.contains(&var) || OBSOLETE_SECRETS.contains(&var) {
+    if FIXED.contains(&var) || RETIRED_SECRETS.iter().any(|(n, _)| *n == var) {
         return Some("a key of industry's own".to_owned());
     }
     if token_envs.into_iter().any(|t| t == var) {
@@ -6441,6 +6371,7 @@ fn engineer(
     gateway: Option<&Gateway>,
     workshop: bool,
     factories: &BTreeMap<String, Factory>,
+    refused: &Refused,
     problems: &mut Vec<String>,
 ) -> Option<Engineer> {
     let start = problems.len();
@@ -6494,7 +6425,7 @@ fn engineer(
                     problems.push(format!(
                         "industry.toml: engineer factories names {name:?} twice"
                     ));
-                } else if !factories.contains_key(name) {
+                } else if !factories.contains_key(name) && !refused.contains_key(name) {
                     problems.push(format!(
                         "industry.toml: engineer factory {name:?} is not a factory of factories/"
                     ));
@@ -6654,6 +6585,7 @@ fn concierge(
     c: ConciergeFile,
     gateway: Option<&Gateway>,
     factories: &BTreeMap<String, Factory>,
+    refused: &Refused,
     problems: &mut Vec<String>,
 ) -> Option<Concierge> {
     let start = problems.len();
@@ -6758,8 +6690,8 @@ fn concierge(
                 continue;
             }
             (None, Some(url)) => url,
-            // concierge_managed said why.
-            (None, None) if managed.is_some() => continue,
+            // concierge_managed said why, or the factory's refusal does.
+            (None, None) if managed.is_some() || refused.contains_key(&name) => continue,
             (None, None) => {
                 problems.push(format!("{at}: not in factories/, so it needs an mcp_url"));
                 continue;

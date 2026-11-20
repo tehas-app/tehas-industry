@@ -26,6 +26,7 @@ pub mod obeya;
 /// rather than in `main.rs` so `host::cli` can take its host command set from
 /// the same list (`host::cli::factory_ops`).
 pub mod ops;
+pub mod refused;
 pub mod remanufacture;
 pub mod reviews;
 pub mod status;

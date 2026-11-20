@@ -197,7 +197,7 @@ fn with_industrys_own_app_its_key_is_asked_not_a_token() {
     h.answer(
         "systemd-creds decrypt",
         0,
-        "INDUSTRY_GITHUB_APP_ID=1\nINDUSTRY_GITHUB_APP_INSTALLATION=2\n\
+        "INDUSTRY_GITHUB_APP_ID=1\n\
          INDUSTRY_MODEL_TOKEN_MAIN=b\nINDUSTRY_MODEL_TOKEN_BACKUP=c\n\
          INDUSTRY_GATEWAY_KEY_ACME_WEB=0123456789abcdef0123456789abcdef0123\n",
     );
@@ -258,16 +258,11 @@ fn chat_alone_gets_millwrights_gateway_key() {
     let mut text = std::fs::read_to_string(&toml).unwrap();
     text.push_str(
         "\n[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
-         app_id = 1\ninstallation = 2\nlogin = \"acme-chat[bot]\"\n\
          model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
     );
     std::fs::write(&toml, text).unwrap();
     let factory = dir.join("factories/acme-web");
     std::fs::write(factory.join("millwright.env"), "").unwrap();
-    let env = factory.join("instance.env");
-    let mut text = std::fs::read_to_string(&env).unwrap();
-    text.push_str("TEHAS_MILLWRIGHT_LOGIN=acme-chat[bot]\n");
-    std::fs::write(&env, text).unwrap();
     let h = Host::default();
     absent_bridge(&h);
     run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap();
@@ -288,16 +283,11 @@ fn chat_asks_for_its_apps_key_and_generates_each_mcp_key() {
     let mut text = std::fs::read_to_string(&toml).unwrap();
     text.push_str(
         "\n[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
-         app_id = 1\ninstallation = 2\nlogin = \"acme-chat[bot]\"\n\
          model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
     );
     std::fs::write(&toml, text).unwrap();
     let factory = dir.join("factories/acme-web");
     std::fs::write(factory.join("millwright.env"), "").unwrap();
-    let env = factory.join("instance.env");
-    let mut text = std::fs::read_to_string(&env).unwrap();
-    text.push_str("TEHAS_MILLWRIGHT_LOGIN=acme-chat[bot]\n");
-    std::fs::write(&env, text).unwrap();
     let h = Host::default();
     absent_bridge(&h);
     let mut said = Vec::new();
@@ -357,7 +347,6 @@ fn init_generates_the_wizard_s_key() {
     let mut text = std::fs::read_to_string(&toml).unwrap();
     text.push_str(
         "\n[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
-         app_id = 1\ninstallation = 2\nlogin = \"acme-chat[bot]\"\n\
          model = \"qwen3.8-flash-next\"\npool = \"main\"\nwizard = true\n\
          \n[wizard]\nlisten = \"0.0.0.0:8492\"\nurl = \"http://wizard.tehas\"\n\
          model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
@@ -365,10 +354,6 @@ fn init_generates_the_wizard_s_key() {
     std::fs::write(&toml, text).unwrap();
     let factory = dir.join("factories/acme-web");
     std::fs::write(factory.join("millwright.env"), "").unwrap();
-    let env = factory.join("instance.env");
-    let mut text = std::fs::read_to_string(&env).unwrap();
-    text.push_str("TEHAS_MILLWRIGHT_LOGIN=acme-chat[bot]\n");
-    std::fs::write(&env, text).unwrap();
     let h = Host::default();
     absent_bridge(&h);
     let mut said = Vec::new();
@@ -398,7 +383,6 @@ fn init_generates_obeyas_key() {
     let mut text = std::fs::read_to_string(&toml).unwrap();
     text.push_str(
         "\n[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
-         app_id = 1\ninstallation = 2\nlogin = \"acme-chat[bot]\"\n\
          model = \"qwen3.8-flash-next\"\npool = \"main\"\nobeya = true\n\
          \n[obeya]\nlisten = \"0.0.0.0:8493\"\nurl = \"http://obeya.tehas\"\n\
          model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
@@ -406,10 +390,6 @@ fn init_generates_obeyas_key() {
     std::fs::write(&toml, text).unwrap();
     let factory = dir.join("factories/acme-web");
     std::fs::write(factory.join("millwright.env"), "").unwrap();
-    let env = factory.join("instance.env");
-    let mut text = std::fs::read_to_string(&env).unwrap();
-    text.push_str("TEHAS_MILLWRIGHT_LOGIN=acme-chat[bot]\n");
-    std::fs::write(&env, text).unwrap();
     let h = Host::default();
     absent_bridge(&h);
     let mut said = Vec::new();
@@ -495,12 +475,9 @@ fn init_generates_concierge_keys() {
 
 #[test]
 fn init_never_asks_the_concierge_an_app_key() {
-    // The concierge acts as the industry's app: its old settings are ignored.
+    // The concierge acts as the industry's app, with no key of its own.
     let (_root, l) = host();
-    with_concierge(
-        &l,
-        "app_id = 1\ninstallation = 2\nlogin = \"acme-concierge[bot]\"\n",
-    );
+    with_concierge(&l, "");
     let h = Host::default();
     absent_bridge(&h);
     let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap();
@@ -659,20 +636,15 @@ fn with_workshop(l: &Layout) {
     let mut text = std::fs::read_to_string(&toml).unwrap();
     text.push_str(
         "\n[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
-         app_id = 1\ninstallation = 2\nlogin = \"acme-chat[bot]\"\n\
          model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
     );
     std::fs::write(&toml, text).unwrap();
     let factory = dir.join("factories/acme-web");
     std::fs::write(factory.join("millwright.env"), "").unwrap();
-    let env = factory.join("instance.env");
-    let mut text = std::fs::read_to_string(&env).unwrap();
-    text.push_str("TEHAS_MILLWRIGHT_LOGIN=acme-chat[bot]\n");
-    std::fs::write(&env, text).unwrap();
 }
 
 #[test]
-fn init_moves_the_workshops_app_secrets_from_their_foreman_names() {
+fn init_refuses_a_workshop_secret_under_its_foreman_name() {
     let (_root, l) = host();
     with_workshop(&l);
     let h = Host::default();
@@ -680,70 +652,16 @@ fn init_moves_the_workshops_app_secrets_from_their_foreman_names() {
     h.answer(
         "systemd-creds decrypt",
         0,
-        "INDUSTRY_GITHUB_APP_KEY=a\nINDUSTRY_FOREMAN_APP_KEY=key\nINDUSTRY_FOREMAN_CLIENT_ID=id\n\
-         INDUSTRY_FOREMAN_CLIENT_SECRET=secret\n",
-    );
-    let mut said = Vec::new();
-    let mut p = Script::default();
-    run(&h, &l, &answers(), &facts(), &mut p, &mut |m| {
-        said.push(m.to_owned())
-    })
-    .unwrap();
-    let written = h
-        .input_text("systemd-creds encrypt --name=industry.env")
-        .unwrap();
-    for (old, new, value) in [
-        (
-            "INDUSTRY_FOREMAN_APP_KEY",
-            "INDUSTRY_WORKSHOP_APP_KEY",
-            "key",
-        ),
-        (
-            "INDUSTRY_FOREMAN_CLIENT_ID",
-            "INDUSTRY_WORKSHOP_CLIENT_ID",
-            "id",
-        ),
-        (
-            "INDUSTRY_FOREMAN_CLIENT_SECRET",
-            "INDUSTRY_WORKSHOP_CLIENT_SECRET",
-            "secret",
-        ),
-    ] {
-        assert_eq!(
-            settings::envfile::value_of(&written, new).as_deref(),
-            Some(value),
-            "{written}"
-        );
-        assert!(
-            settings::envfile::value_of(&written, old).is_none(),
-            "{written}"
-        );
-        assert!(
-            said.iter()
-                .any(|m| m == &format!("{old} is now {new}: moved")),
-            "{said:?}"
-        );
-        assert!(!p.asked_hidden.iter().any(|a| a == new), "{new} was asked");
-    }
-}
-
-#[test]
-fn init_leaves_a_workshop_secret_under_both_names_differing_to_a_person() {
-    let (_root, l) = host();
-    with_workshop(&l);
-    let h = Host::default();
-    absent_bridge(&h);
-    h.answer(
-        "systemd-creds decrypt",
-        0,
-        "INDUSTRY_GITHUB_APP_KEY=a\nINDUSTRY_FOREMAN_APP_KEY=key\nINDUSTRY_WORKSHOP_CLIENT_ID=new\n\
-         INDUSTRY_FOREMAN_CLIENT_ID=old\n",
+        "INDUSTRY_GITHUB_APP_KEY=a\nINDUSTRY_FOREMAN_CLIENT_ID=secret-id\n",
     );
     let e = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap_err();
     assert!(
-        e.contains("INDUSTRY_WORKSHOP_CLIENT_ID and INDUSTRY_FOREMAN_CLIENT_ID"),
+        e.contains(
+            "INDUSTRY_FOREMAN_CLIENT_ID is the workshop's old name for INDUSTRY_WORKSHOP_CLIENT_ID"
+        ) && e.contains("sudo industry secrets set INDUSTRY_GITHUB_CLIENT_ID"),
         "{e}"
     );
+    assert!(!e.contains("secret-id"), "names only: {e}");
     assert!(!h.ran("systemd-creds encrypt"), "nothing is written");
 }
 

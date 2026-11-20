@@ -22,10 +22,14 @@ pub enum State {
     /// nobody can see on what. For the fields it stands as a wait does.
     Unreadable,
     NeedsApproval,
-    /// Held by someone (`MW_RESERVED`, or in review): never marked.
-    Reserved,
+    /// Held for someone: the millwright reserves it (`MW_RESERVED`), or it
+    /// carries industry's cross-project hold. Never marked.
+    Held,
+    /// A pull request that closes it is open: it is in review. Never
+    /// marked.
+    InReview,
     /// In review with a cycle stopped: this pull request needs someone. As
-    /// Reserved, never marked.
+    /// InReview, never marked.
     Stuck(u64),
 }
 
@@ -34,7 +38,10 @@ pub enum State {
 /// does not read is `State::Unreadable`, not one of these.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Unnamed {
-    /// No wrapped comment marker from an account the dispatcher counts.
+    /// No wrapped comment marker from an account the dispatcher counts: one
+    /// named in `TEHAS_ALLOWED_LABELERS`, or its millwright
+    /// (`TEHAS_MILLWRIGHT_LOGIN`, which is industry's app). A marker from the
+    /// factory's own app, when it has one, is not counted.
     NoMarker,
     /// The newest counted marker was edited by an account other than its
     /// author.
@@ -90,7 +97,7 @@ pub struct View {
     /// The issues a cycle works on now, by their labels: the issue carries
     /// `tehas:running`, or its pull request `tehas:refreshing`. The overlap
     /// hold counts them as running whatever their state, because an issue in
-    /// review reads as Reserved while a refresh of its pull request changes
+    /// review reads as InReview while a refresh of its pull request changes
     /// its paths, and the factory's `--only` never holds a refresh.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub working: BTreeSet<u64>,
@@ -166,7 +173,7 @@ impl View {
 /// ([`View::by_release`]), with no overlap held: where a ticket stands in
 /// line. An id in the order but missing from the view is skipped.
 pub fn pick(order: &Order, view: &View, lanes: u32, running: u32) -> Vec<u64> {
-    rank(order, view, lanes, &BTreeMap::new()).first(lanes, running)
+    rank(order, view, lanes, &BTreeMap::new(), &BTreeMap::new()).first(lanes, running)
 }
 
 /// Why an issue that could start is held: it names a path that running work,
@@ -195,6 +202,10 @@ pub struct Picked {
     pub ranked: Vec<u64>,
     /// Each issue the rule would have ranked but holds, and why.
     pub held: BTreeMap<u64, Overlap>,
+    /// Each issue that could start but is stalled ([`crate::stall`]), with
+    /// the dispatcher's reason: it is left out of the ranking and holds
+    /// nothing behind it.
+    pub skipped: BTreeMap<u64, String>,
 }
 
 impl Picked {
@@ -217,7 +228,17 @@ impl Picked {
 /// that change the same files are never handed to the factory together. An
 /// issue that names no paths is never held: nothing can be compared, as in
 /// the factory's own hold.
-pub fn rank(order: &Order, view: &View, lanes: u32, paths: &BTreeMap<u64, Vec<String>>) -> Picked {
+///
+/// An issue in `stalled` (from [`crate::stall::Stalls::stalled`]) counts as
+/// one that cannot start: it is left out of the ranking, keeps no lane for a
+/// loose issue and holds no path, and [`Picked::skipped`] says why.
+pub fn rank(
+    order: &Order,
+    view: &View,
+    lanes: u32,
+    paths: &BTreeMap<u64, Vec<String>>,
+    stalled: &BTreeMap<u64, String>,
+) -> Picked {
     let busy: Vec<u64> = view
         .loose
         .values()
@@ -232,9 +253,16 @@ pub fn rank(order: &Order, view: &View, lanes: u32, paths: &BTreeMap<u64, Vec<St
     let named = |n: u64| paths.get(&n).map(Vec::as_slice).unwrap_or(&[]);
     let meet = |n: u64, m: u64| crate::paths::shared(named(n), named(m));
 
-    let mut out = Picked::default();
+    let mut out = Picked {
+        skipped: stalled
+            .iter()
+            .filter(|(n, _)| view.state(**n) == Some(&State::CanStart))
+            .map(|(&n, why)| (n, why.clone()))
+            .collect(),
+        ..Picked::default()
+    };
     let mut seen = BTreeSet::new();
-    for n in candidates(order, view, lanes) {
+    for n in candidates(order, view, lanes, stalled) {
         if !seen.insert(n) {
             continue;
         }
@@ -261,22 +289,24 @@ pub fn rank(order: &Order, view: &View, lanes: u32, paths: &BTreeMap<u64, Vec<St
     out
 }
 
-/// Every issue the rule would start, in order, repeats included.
-fn candidates(order: &Order, view: &View, lanes: u32) -> Vec<u64> {
+/// Every issue the rule would start, in order, repeats included. A stalled
+/// issue is none of them.
+fn candidates(order: &Order, view: &View, lanes: u32, stalled: &BTreeMap<u64, String>) -> Vec<u64> {
     let order = &view.by_release(order);
+    let starts = |n: &u64| !stalled.contains_key(n);
     let mut candidates = Vec::new();
     let mut epic_pinned = false;
 
     for pin in &order.priority {
         match *pin {
             Pin::Issue(n) => {
-                if view.state(n) == Some(&State::CanStart) {
+                if view.state(n) == Some(&State::CanStart) && starts(&n) {
                     candidates.push(n);
                 }
             }
             Pin::Epic(e) => {
                 let before = candidates.len();
-                candidates.extend(view.startable_parts(e));
+                candidates.extend(view.startable_parts(e).filter(starts));
                 epic_pinned |= candidates.len() > before;
             }
         }
@@ -288,20 +318,23 @@ fn candidates(order: &Order, view: &View, lanes: u32) -> Vec<u64> {
     if lanes > 1
         && !epic_pinned
         && !loose_running
-        && let Some(&n) = order.loose.iter().find(|&&n| view.loose_can_start(n))
+        && let Some(&n) = order
+            .loose
+            .iter()
+            .find(|&&n| view.loose_can_start(n) && starts(&n))
     {
         candidates.push(n);
     }
 
     for &e in &order.epics {
-        candidates.extend(view.startable_parts(e));
+        candidates.extend(view.startable_parts(e).filter(starts));
     }
     candidates.extend(
         order
             .loose
             .iter()
             .copied()
-            .filter(|&n| view.loose_can_start(n)),
+            .filter(|&n| view.loose_can_start(n) && starts(&n)),
     );
     candidates
 }

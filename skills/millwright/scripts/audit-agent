@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Starts the agent of one audit (skills/millwright-audit, "One audit") in
+# the audit's own clone, in a bubblewrap sandbox where no credential of the
+# pass exists:
+#   MW_FACTORY=<name> audit-agent <clone> <brief-file>
+# MW_AUDIT_AGENT, the harness's headless run (`pi -p`), is a setting of the
+# factory's millwright.env or local file, so this loads the settings first.
+# Exit: the agent's own; 64 bad usage, a clone that is not a git checkout or
+#   a brief that does not read, or a clone that holds a credential; 78
+#   settings missing or malformed, MW_AUDIT_AGENT not set,
+#   MW_AUDIT_AGENT_KEEP or MW_AUDIT_AGENT_ENV refused, a descriptor left
+#   open, no sandbox on this host, or
+#   industry-millwright not on PATH; 127 the agent did not start.
+#
+# The rules live in industry-millwright audit-agent, with Rust tests
+# (crates/millwright/tests/it/audit_agent.rs). This script loads the settings.
+set -uo pipefail
+# shellcheck source=mw-env.sh
+. "$(dirname "$0")/mw-env.sh"
+mw_load || exit
+command -v industry-millwright >/dev/null || { echo "millwright: audit-agent needs industry-millwright on PATH" >&2; exit 78; }
+# A descriptor the caller left open would pass into the sandbox and reach
+# past its mounts, so close all but the standard three. 255 is bash's own,
+# closed on exec. industry-millwright refuses any that is left.
+for fd in /proc/$$/fd/*; do
+  fd=${fd##*/}
+  [ "$fd" -gt 2 ] && [ "$fd" != 255 ] && eval "exec $fd>&-"
+done
+exec industry-millwright audit-agent "$@"

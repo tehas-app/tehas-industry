@@ -27,10 +27,14 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
        industry factory archive <project> --repo DIR [--secrets DIR]
        industry factory add <project> --repo DIR --instance DIR --tag vX.Y.Z
                 --pool NAME --size NAME [--priority high|normal|low]
+                [--tokens-per-day N | --tokens-per-month N | --no-budget]
+                [--app-id N --app-slug SLUG | --no-app]
        industry factory set <project> --repo DIR [--tag vX.Y.Z] [--pool NAME]
                 [--size NAME] [--priority high|normal|low]
+                [--tokens-per-day N | --tokens-per-month N | --no-budget]
                 [--app-id N --app-slug SLUG | --no-app]
        industry pool set <name> --repo DIR [--ceiling N] [--max-wait SECONDS]
+                [--tokens-per-day N | --tokens-per-month N | --no-budget]
        industry millwright --repo DIR --state DIR --secrets DIR
        industry millwright-gate --repo DIR [--state DIR]
        industry disk guard --once --repo DIR --state DIR
@@ -45,7 +49,11 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                 --state DIR
 
   loop            every 30 seconds, read each factory's status, decide each
-                  pool and set the factories' limits
+                  pool and set the factories' limits. A factory whose own
+                  files have a problem is refused and gets no limit, and its
+                  cycles still count; the others go on. Industry's own
+                  problems, or a refused factory this loop has not loaded
+                  before, set no limit that turn; with --once they exit 78
   status          the pools and factories as the loop left them on its last
                   turn: what each is allowed and why. With --records, the
                   gateway's token totals per factory, pool and model for
@@ -138,8 +146,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   [warehouse], INDUSTRY_WAREHOUSE_ARCHIVE_KEY in the secrets'
                   industry.env is needed, or it exits 78
   factory add     make factories/<project>/ from a tehas instance directory
-  factory set     change a factory's factory.toml. --app-id N --app-slug S
-                  gives it a GitHub App of its own ([github]; its key is
+  factory set     change a factory's factory.toml. --app-id N --app-slug S,
+                  with add or set, gives it a GitHub App of its own ([github]; its key is
                   INDUSTRY_FACTORY_APP_KEY in its own secrets layer);
                   --no-app takes it out
   millwright        one run of millwright: bring its tickets index up to date,
@@ -151,11 +159,14 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   skipped
   millwright-gate the forced command of workshop's SSH key: runs
                   SSH_ORIGINAL_COMMAND when it is exactly status --json,
-                  usage --json <project>, or factory drain, undrain, hold, api,
-                  disk [--full], clean [--dry-run] or history <project> for a factory of
-                  [workshop], with
-                  --state for status, and for usage unless [gateway] records
-                  is set: the gateway's state directory is beside it.
+                  live --json, usage --json <project>, or factory drain,
+                  undrain, hold, api, status, disk [--full], clean
+                  [--dry-run], history, history --issue <n>, order, order
+                  clear or order --issues <list> --only, each of a
+                  <project> that is a factory of [workshop], with
+                  --state for status --json, and for usage and live unless
+                  [gateway] records is set: the gateway's state directory is
+                  beside it.
                   A drain through the gate keeps a hold note by the chat, and
                   an undrain clears it. factory hold prints held and the
                   note, or not held; a note that does not read exits 1.
@@ -169,6 +180,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   its lines cursor), it exits 78 before the panel sees an
                   answer, as a host fault is not a factory with no work.
                   One read per project: a second one exits 75.
+                  A request that names a factory whose own files have a
+                  problem exits 78 with them; the others are answered.
                   Anything else exits 77, and settings without [workshop] exit 78,
                   as does usage --json <project> when it cannot read the totals
   disk guard      read the disk that holds the Incus storage pool ([disk]
@@ -214,11 +227,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   missing, or no industry-gate user with a shell and no
                   other group (run init) exit 78 before anything runs, a
                   missing program or skill exits 1. Safe to run again.
-                  A container made under the old name, foreman, is
-                  renamed workshop first. foreman create is its old name
-                  and does the same, for one release. A host still under
-                  the chat era's names (the millwright container, chat
-                  create) is refused: upgrade to v0.13.1 first
+                  A container under a name from before 0.37.x (foreman,
+                  millwright) is refused: 1.0 upgrades from 0.37.x only
   concierge create
                   make the concierge's container, or bring it up to date: the
                   container, industry-concierge from /usr/local/bin, its
@@ -310,7 +320,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   comments. A change that leaves the settings malformed is
                   put back. Review it and open a pull request
   --tokens-per-day N / --tokens-per-month N
-                  the token budget of a factory (factory set) or a pool
+                  the token budget of a factory (factory add or set) or a pool
                   (pool set): what it may spend of industry's models in a
                   UTC day or in a calendar month, one of the two. At it the
                   loop starts no new cycle; what runs keeps running
@@ -332,8 +342,9 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
   --engineer      the engineer's state directory, which holds its store
                   (default /var/lib/industry-engineer)
   --once          one turn, then exit
-  --json          the snapshot as the loop wrote it, with the same totals
-                  under \"usage\"";
+  --json          the view of the snapshot, version 1 under \"api\"
+                  (api/status.schema.json), with the same totals under
+                  \"usage\"";
 
 enum Edit {
     Add {
@@ -531,9 +542,9 @@ fn args() -> Option<Args> {
                 state: state?,
             });
         }
-        // `foreman` is the workshop's name before the rename, for one
-        // release. `chat`, the name before that, is refused in host::cli.
-        "workshop" | "foreman" if it.next().as_deref() == Some("create") => {
+        // `foreman` and `chat`, the workshop's names before the renames, are
+        // refused in host::cli.
+        "workshop" if it.next().as_deref() == Some("create") => {
             let (mut repo, mut secrets, mut skills) = (None, None, None);
             while let Some(a) = it.next() {
                 match a.as_str() {
@@ -1503,12 +1514,13 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
     let record = |line: &str| {
         journal(industry::journal::GATE, "industry millwright-gate", line);
     };
-    let s = match settings(repo) {
+    // One factory's files refuse only the requests that name it.
+    let s = match settings::load_each(repo) {
         Ok(s) => s,
         Err(problems) => {
             record(&format!(
                 "stopped: the settings are malformed: {}",
-                problems.lines().collect::<Vec<_>>().join("; ")
+                problems.0.join("; ")
             ));
             return ExitCode::from(78);
         }
@@ -1530,6 +1542,15 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
         }
     };
     let asked = shown(&command);
+    if let Some(name) = request.factory()
+        && let Some(problems) = s.refused.get(name)
+    {
+        record(&format!(
+            "{asked}: stopped: factories/{name} is refused: {}",
+            problems.join("; ")
+        ));
+        return ExitCode::from(78);
+    }
     let Backend::Incus { user, .. } = &s.backend;
     let backend = Incus { user: user.clone() };
     let runner = industry::create::System;
@@ -1791,12 +1812,9 @@ fn pass_through(
 
 /// What `industry status --state DIR --json` prints.
 fn status_json(state: &Path) -> Result<String, String> {
-    industry::load_status(state).map(|mut snapshot| {
-        industry::status::set_skill_repos(
-            &mut snapshot,
-            &industry::host::layout::Layout::system().skills(),
-        );
-        json_value(&snapshot, None)
+    industry::load_status(state).map(|snapshot| {
+        let skills = industry::host::layout::Layout::system().skills();
+        json_value(&industry::status::view(snapshot, &skills), None)
     })
 }
 
@@ -1892,7 +1910,7 @@ fn edit_settings(edit: &Edit, repo: &Path, change: &industry::edit::FactoryChang
 /// snapshot, the day and the hour of the totals are one instant. The two
 /// views are put together here, so `status` stays the snapshot's own view.
 fn status(state: &Path, records: Option<&Path>, engineer: &Path, json: bool) -> ExitCode {
-    let mut snapshot = match industry::load_status(state) {
+    let snapshot = match industry::load_status(state) {
         Ok(s) => s,
         Err(e) => {
             log(&e);
@@ -1901,10 +1919,7 @@ fn status(state: &Path, records: Option<&Path>, engineer: &Path, json: bool) -> 
     };
     // The host's own record of what is installed, which the loop does not
     // keep: on a machine that is no host there is none, and nothing shows.
-    industry::status::set_skill_repos(
-        &mut snapshot,
-        &industry::host::layout::Layout::system().skills(),
-    );
+    let view = industry::status::view(snapshot, &industry::host::layout::Layout::system().skills());
     let t = now();
     let stamp = match utc_of(t) {
         Ok(stamp) => stamp,
@@ -1923,16 +1938,16 @@ fn status(state: &Path, records: Option<&Path>, engineer: &Path, json: bool) -> 
         None => None,
     };
     let text = if json {
-        json_value(&snapshot, totals.as_ref())
+        json_value(&view, totals.as_ref())
     } else {
-        let mut text = industry::status::render(&snapshot, t, totals.as_ref());
-        let factories: Vec<String> = snapshot
+        let mut text = industry::status::render(&view, t, totals.as_ref());
+        let factories: Vec<String> = view
             .pools
             .iter()
             .flat_map(|p| &p.factories)
             .map(|f| f.name.clone())
             .collect();
-        for line in scoring_lines(&snapshot.features, engineer, &factories) {
+        for line in scoring_lines(&view.features, engineer, &factories) {
             text.push('\n');
             text.push_str(&line);
         }
@@ -2024,12 +2039,12 @@ fn status_line(state: &Path) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// The snapshot as the loop wrote it, with the totals under `usage` when the
-/// records were read. `usage::Totals` owns that shape.
-fn json_value(snapshot: &industry::status::Snapshot, totals: Option<&usage::Totals>) -> String {
+/// The view of the snapshot, with the totals under `usage` when the records
+/// were read. `usage::Totals` owns that part's shape.
+fn json_value(view: &industry::status::View, totals: Option<&usage::Totals>) -> String {
     match totals {
-        Some(t) => t.merged_with(snapshot),
-        None => serde_json::to_value(snapshot).expect("a snapshot is JSON"),
+        Some(t) => t.merged_with(view),
+        None => serde_json::to_value(view).expect("a view is JSON"),
     }
     .to_string()
 }
@@ -2047,8 +2062,16 @@ fn utc_of(t: i64) -> Result<DateTime<Utc>, ExitCode> {
 }
 
 async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool) -> ExitCode {
-    if let Err(code) = first_settings(repo) {
-        return code;
+    // Industry's own problems stop the loop before it starts; one factory's
+    // refuse that factory, each turn, below.
+    match settings::load_each(repo) {
+        Ok(s) => s.notes.iter().for_each(|n| log(n)),
+        Err(problems) => {
+            for p in &problems.0 {
+                log(p);
+            }
+            return ExitCode::from(78);
+        }
     }
     if let Err(e) = std::fs::create_dir_all(state) {
         log(&format!("{}: {e}", state.display()));
@@ -2086,6 +2109,11 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
     let mut reader: Result<industry::reviews::Reader, String> =
         Err("no secrets: the loop was started without --secrets".to_owned());
 
+    // The settings of the last turn that set limits, for the factories a
+    // later turn refuses, and the refusals said, so each is said once.
+    let mut last: Option<Settings> = None;
+    let mut said_refused = settings::Refused::new();
+
     let period = u64::try_from(control::PERIOD).unwrap_or(30);
     let mut interval = tokio::time::interval(Duration::from_secs(period));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -2101,11 +2129,11 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
         // The settings are read again each turn, so a merged change applies
         // without a restart. Malformed ones stop the turn: no limit is set,
         // and the ones held expire.
-        let current = match settings(repo) {
+        let mut current = match settings::load_each(repo) {
             Ok(s) => s,
             Err(problems) => {
                 log("the settings are malformed; no limits set this turn:");
-                for p in problems.lines() {
+                for p in &problems.0 {
                     log(p);
                 }
                 if once {
@@ -2114,6 +2142,23 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
                 continue;
             }
         };
+        if current.refused != said_refused {
+            for line in industry::refused::lines(&current.refused) {
+                log(&line);
+            }
+            said_refused.clone_from(&current.refused);
+        }
+        if let Err(missing) = industry::refused::keep_last(&mut current, last.as_ref()) {
+            log(&format!(
+                "no limits set this turn: this loop has not loaded {} before, so what it runs cannot be counted",
+                missing.join(", ")
+            ));
+            if once {
+                return ExitCode::from(78);
+            }
+            continue;
+        }
+        last = Some(current.clone());
         let Backend::Incus { user, .. } = &current.backend;
         let backend = Incus { user: user.clone() };
         let t = now();

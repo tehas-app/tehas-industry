@@ -1,6 +1,11 @@
 use std::collections::BTreeMap;
 
-use queue::{Epic, Item, Order, Overlap, Pin, State, View, pick, rank};
+use queue::{Epic, Item, Order, Overlap, Picked, Pin, State, View, pick};
+
+/// [`queue::rank`] with nothing stalled.
+fn rank(o: &Order, v: &View, lanes: u32, paths: &BTreeMap<u64, Vec<String>>) -> Picked {
+    queue::rank(o, v, lanes, paths, &BTreeMap::new())
+}
 
 fn item(issue: u64, state: State) -> Item {
     Item {
@@ -46,7 +51,7 @@ fn order(priority: Vec<Pin>, epics: Vec<u64>, loose: Vec<u64>) -> Order {
     }
 }
 
-use State::{CanStart, NeedsApproval, Reserved, Running, Waits};
+use State::{CanStart, Held, InReview, NeedsApproval, Running, Waits};
 
 #[test]
 fn single_priority_issue_goes_first() {
@@ -118,8 +123,8 @@ fn no_free_lane_picks_nothing() {
 }
 
 #[test]
-fn reserved_is_never_picked() {
-    let v = view(vec![(1, vec![(2, CanStart)])], vec![(9, Reserved)]);
+fn held_is_never_picked() {
+    let v = view(vec![(1, vec![(2, CanStart)])], vec![(9, Held)]);
     let o = order(vec![Pin::Issue(9)], vec![1], vec![9]);
     assert_eq!(pick(&o, &v, 1, 0), vec![2]);
 }
@@ -130,7 +135,8 @@ fn only_can_start_is_picked() {
         Running,
         Waits(vec![1]),
         NeedsApproval,
-        Reserved,
+        Held,
+        InReview,
         State::Stuck(9),
     ] {
         let v = view(
@@ -212,10 +218,10 @@ fn a_planning_turn_holds_as_a_run_does() {
 
 #[test]
 fn a_refresh_of_a_pull_request_in_review_holds_as_a_run_does() {
-    // #4 is in review, so it reads as Reserved, and a refresh of its pull
+    // #4 is in review, so it reads as InReview, and a refresh of its pull
     // request changes its paths. The factory never holds a refresh with
     // --only, so #5 waits here until the refresh ends.
-    let mut v = view(vec![], vec![(4, State::Reserved), (5, CanStart)]);
+    let mut v = view(vec![], vec![(4, State::InReview), (5, CanStart)]);
     let o = order(vec![], vec![], vec![4, 5]);
     let paths = named(&[(4, &["src/q.rs"]), (5, &["src/"])]);
     assert_eq!(rank(&o, &v, 2, &paths).ranked, vec![5]);
@@ -239,7 +245,7 @@ fn an_asked_refresh_holds_an_issue_and_says_so() {
     // the factory took it, so #5 waits though no label shows it yet.
     let mut v = view(
         vec![],
-        vec![(4, State::Reserved), (5, CanStart), (6, CanStart)],
+        vec![(4, State::InReview), (5, CanStart), (6, CanStart)],
     );
     let o = order(vec![], vec![], vec![4, 5, 6]);
     let paths = named(&[(4, &["src/q.rs"]), (5, &["src/"]), (6, &["README.md"])]);
@@ -259,7 +265,7 @@ fn an_asked_refresh_holds_an_issue_and_says_so() {
 
 #[test]
 fn a_refresh_that_meets_nothing_holds_nothing() {
-    let mut v = view(vec![], vec![(4, State::Reserved), (5, CanStart)]);
+    let mut v = view(vec![], vec![(4, State::InReview), (5, CanStart)]);
     let o = order(vec![], vec![], vec![4, 5]);
     let paths = named(&[(4, &["src/q.rs"]), (5, &["docs/"])]);
     v.refreshing.insert(4, 40);
@@ -314,14 +320,14 @@ fn the_ranking_is_every_issue_the_rule_would_start() {
             (7, CanStart),
             (8, CanStart),
             (9, NeedsApproval),
-            (10, Reserved),
+            (10, Held),
             (11, CanStart),
         ],
     );
     let o = order(vec![Pin::Issue(11)], vec![1], vec![7, 8, 9, 10, 11]);
     let got = rank(&o, &v, 3, &named(&[(2, &["lib/"]), (8, &["lib/x.rs"])]));
     // #8 meets running #2 and is left out; #4 waits on its blocker, #9 on
-    // approval, #10 is reserved.
+    // approval, #10 is held.
     assert_eq!(got.ranked, vec![11, 7, 3]);
     assert_eq!(got.held[&8].with, 2);
     assert_eq!(got.first(3, 1), vec![11, 7]);
@@ -441,4 +447,64 @@ fn by_release_keeps_pins_and_moves_only_groups() {
     assert_eq!(by.priority, vec![Pin::Issue(8)]);
     assert_eq!(by.epics, vec![5, 1, 3]);
     assert_eq!(by.loose, vec![9, 7, 8]);
+}
+
+/// A stalled issue leaves the ranking with its reason, and shadows nothing
+/// behind it: no path, and no lane kept for a loose issue (#1411).
+#[test]
+fn a_stalled_issue_leaves_the_ranking_and_holds_nothing() {
+    let v = view(
+        vec![(1, vec![(2, CanStart), (3, CanStart)])],
+        vec![(7, CanStart), (8, CanStart)],
+    );
+    let o = order(vec![Pin::Issue(7)], vec![1], vec![7, 8]);
+    let paths = named(&[(7, &["src/q.rs"]), (8, &["src/q.rs"])]);
+    let none = BTreeMap::new();
+    let before = queue::rank(&o, &v, 3, &paths, &none);
+    assert_eq!(before.ranked, vec![7, 2, 3]);
+    assert_eq!(before.held[&8].with, 7);
+
+    let stalled: BTreeMap<u64, String> = [(7, "its spec could not be fetched".to_owned())].into();
+    let got = queue::rank(&o, &v, 3, &paths, &stalled);
+    assert_eq!(got.ranked, vec![8, 2, 3], "#8 takes the loose lane");
+    assert!(got.held.is_empty(), "{:?}", got.held);
+    assert_eq!(got.skipped, stalled);
+
+    // A stalled part of a pinned epic is left out the same way.
+    let o = order(vec![Pin::Epic(1)], vec![1], vec![7, 8]);
+    let stalled: BTreeMap<u64, String> = [(2, "why".to_owned())].into();
+    let got = queue::rank(&o, &v, 3, &BTreeMap::new(), &stalled);
+    assert!(!got.ranked.contains(&2), "{:?}", got.ranked);
+    assert!(got.ranked.contains(&3), "{:?}", got.ranked);
+
+    // An issue that could not start anyway is not called skipped.
+    let v = view(vec![], vec![(7, Running), (8, CanStart)]);
+    let got = queue::rank(&o, &v, 3, &BTreeMap::new(), &[(7, "x".to_owned())].into());
+    assert!(got.skipped.is_empty());
+}
+
+/// A stall and the release order together: the target release's stalled
+/// work steps aside, and what comes first is the next of that release, then
+/// the later one's. The bug lane goes to the earliest release bug that is
+/// not stalled.
+#[test]
+fn a_stalled_issue_in_the_target_release_gives_way_in_release_order() {
+    let base = view(
+        vec![
+            (1, vec![(2, CanStart)]),
+            (3, vec![(4, CanStart), (5, CanStart)]),
+        ],
+        vec![(7, CanStart), (8, CanStart)],
+    );
+    let v = in_releases(base, &[(3, 10), (8, 10), (1, 11)]);
+    let o = order(vec![], vec![1, 3], vec![7, 8]);
+    assert_eq!(
+        rank(&o, &v, 2, &BTreeMap::new()).ranked,
+        vec![8, 4, 5, 2, 7]
+    );
+
+    let stalled: BTreeMap<u64, String> = [(4, "why".to_owned()), (8, "why".to_owned())].into();
+    let got = queue::rank(&o, &v, 2, &BTreeMap::new(), &stalled);
+    assert_eq!(got.ranked, vec![7, 5, 2]);
+    assert_eq!(got.skipped, stalled);
 }

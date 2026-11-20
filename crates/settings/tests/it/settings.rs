@@ -1896,6 +1896,141 @@ fn rewrite_industry(repo: &Repo, from: &str, to: &str) {
     repo.write("industry.toml", &text.replace(from, to));
 }
 
+// --- One factory's files refuse that factory (#1308) -------------------------
+
+/// `workshop_repo`, with acme-api and acme-ops beside acme-web, all three in
+/// `[workshop]` and `[millwright]`.
+fn three_factories() -> Repo {
+    let repo = workshop_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    let millwright = MILLWRIGHT.replace("small-model", "qwen3.8-flash-next");
+    repo.write("industry.toml", &format!("{text}{millwright}"));
+    for name in ["acme-api", "acme-ops"] {
+        repo.factory(name);
+        repo.write(&format!("factories/{name}/instance.env"), ENV);
+        repo.write(
+            &format!("factories/{name}/millwright.env"),
+            "MW_REPO=acme/web\nMW_ADAPTER=tehas\n",
+        );
+    }
+    rewrite_industry(
+        &repo,
+        "factories = [\"acme-web\"]\npass_minutes",
+        "factories = [\"acme-web\", \"acme-api\", \"acme-ops\"]\npass_minutes",
+    );
+    rewrite_industry(
+        &repo,
+        "factories = [\"acme-web\"]\n",
+        "factories = [\"acme-web\", \"acme-api\", \"acme-ops\"]\n",
+    );
+    repo
+}
+
+#[test]
+fn a_file_a_factory_may_not_hold_refuses_that_factory_only() {
+    let repo = three_factories();
+    assert!(repo.load().is_ok(), "{:#?}", repo.load());
+    repo.write(
+        "factories/acme-api/sandbox.txt",
+        "a layer from a newer release\n",
+    );
+    let s = settings::load_each(repo.path()).unwrap();
+    assert_eq!(
+        s.refused,
+        std::collections::BTreeMap::from([(
+            "acme-api".to_owned(),
+            vec!["factories/acme-api/sandbox.txt: not a file a factory has".to_owned()]
+        )])
+    );
+    assert_eq!(
+        s.factories.keys().collect::<Vec<_>>(),
+        ["acme-ops", "acme-web"],
+        "the others load"
+    );
+    let w = s.workshop.expect("[workshop] still loads");
+    assert_eq!(w.factories, ["acme-web", "acme-api", "acme-ops"]);
+    let m = s.millwright.expect("[millwright] still loads");
+    assert_eq!(
+        m.factories.keys().collect::<Vec<_>>(),
+        ["acme-ops", "acme-web"]
+    );
+    // `load` refuses all, and says the file once: no section adds that the
+    // factory it names is not in factories/.
+    assert_eq!(
+        repo.load().unwrap_err(),
+        ["factories/acme-api/sandbox.txt: not a file a factory has"]
+    );
+}
+
+#[test]
+fn a_malformed_factory_toml_refuses_that_factory_only() {
+    let repo = three_factories();
+    repo.write(
+        "factories/acme-ops/factory.toml",
+        "tag = \"v0.8.0\"\npool = 3\n",
+    );
+    let s = settings::load_each(repo.path()).unwrap();
+    assert_eq!(s.refused.keys().collect::<Vec<_>>(), ["acme-ops"]);
+    assert!(
+        s.refused["acme-ops"]
+            .iter()
+            .all(|p| p.starts_with("factories/acme-ops/factory.toml")),
+        "{:#?}",
+        s.refused
+    );
+    assert_eq!(
+        s.factories.keys().collect::<Vec<_>>(),
+        ["acme-api", "acme-web"]
+    );
+}
+
+#[test]
+fn industrys_own_problem_still_refuses_everything_and_says_the_factorys_too() {
+    let repo = three_factories();
+    repo.write("factories/acme-api/sandbox.txt", "\n");
+    rewrite_industry(&repo, "ceiling = 4", "ceiling = 0");
+    let problems = settings::load_each(repo.path()).unwrap_err().0;
+    assert!(
+        problems.iter().any(|p| p.contains("ceiling 0")),
+        "{problems:#?}"
+    );
+    assert!(
+        problems
+            .iter()
+            .any(|p| p == "factories/acme-api/sandbox.txt: not a file a factory has"),
+        "{problems:#?}"
+    );
+    assert!(
+        !problems.iter().any(|p| p.contains("not in factories/")),
+        "{problems:#?}"
+    );
+}
+
+#[test]
+fn a_refused_factory_s_name_is_still_taken() {
+    let repo = three_factories();
+    repo.write("factories/acme-api/sandbox.txt", "\n");
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!(
+            "{text}\n[[developer]]\nname = \"acme-api\"\nproject = \"acme-web\"\npool = \"main\"\n\
+             \n[[developer]]\nname = \"alice\"\nproject = \"acme-api\"\npool = \"main\"\n"
+        ),
+    );
+    let problems = settings::load_each(repo.path()).unwrap_err().0;
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("developer \"acme-api\": a factory's name")),
+        "{problems:#?}"
+    );
+    assert!(
+        !problems.iter().any(|p| p.contains("alice")),
+        "a developer of a refused factory is the factory's refusal, not another: {problems:#?}"
+    );
+}
+
 #[test]
 fn workshop_is_optional() {
     let repo = Repo::new();
@@ -1919,7 +2054,6 @@ fn workshop_loads() {
             pool: "main".to_owned(),
             vision_model: None,
             url: None,
-            host_label: None,
             tickets: settings::Tickets::Labels,
             wizard: false,
             obeya: false,
@@ -2038,7 +2172,7 @@ fn workshop_url_is_kept_when_it_is_an_origin_on_the_industry_name() {
     rewrite_industry(
         &repo,
         "pass_minutes = 10\n",
-        "pass_minutes = 10\nurl = \"http://industry.tehas\"\nhost_label = \"-host\"\n",
+        "pass_minutes = 10\nurl = \"http://industry.tehas\"\n",
     );
     let chat = repo.load().unwrap().workshop.unwrap();
     assert_eq!(chat.url.as_deref(), Some("http://industry.tehas"));
@@ -2080,88 +2214,78 @@ fn workshop_terminal_chat_is_off_unless_turned_on() {
     assert!(repo.load().unwrap().workshop.unwrap().terminal_chat);
 }
 
-/// `workshop_repo` with `[workshop] url` and `host_label` set.
-fn host_label_repo(url: &str, label: &str) -> Repo {
+/// `workshop_repo` with `[workshop] url` set, and `more` after it.
+fn url_repo(url: &str, more: &str) -> Repo {
     let repo = workshop_repo();
     rewrite_industry(
         &repo,
         "pass_minutes = 10\n",
-        &format!("pass_minutes = 10\nurl = \"{url}\"\nhost_label = \"{label}\"\n"),
+        &format!("pass_minutes = 10\nurl = \"{url}\"\n{more}"),
     );
     repo
 }
 
 #[test]
-fn workshop_host_label_is_needed_with_url_and_factories() {
-    // A factory's own site holds no session (#816), so without a host site
-    // its ticket pages would have no home: the settings stop the command.
-    let repo = workshop_repo();
-    rewrite_industry(
-        &repo,
-        "pass_minutes = 10\n",
-        "pass_minutes = 10\nurl = \"http://industry.tehas\"\n",
-    );
-    refused(&repo, "[workshop] host_label is needed");
-    refused(&repo, "sudo industry workshop create");
-    // Without a url there is no sign-in: no label is needed.
-    let chat = workshop_repo().load().unwrap().workshop.unwrap();
-    assert_eq!(chat.host_label, None);
+fn a_host_site_needs_no_setting() {
+    // The host site is <factory>-host, fixed (#1401).
     for url in [
         "http://industry.tehas",
         "http://industry.tehas:8490",
         "https://industry.example.org",
     ] {
-        let chat = host_label_repo(url, "-host")
-            .load()
-            .unwrap()
-            .workshop
-            .unwrap();
-        assert_eq!(chat.host_label.as_deref(), Some("-host"), "{url}");
+        let s = url_repo(url, "").load().unwrap();
+        assert!(s.workshop.is_some(), "{url}");
+        assert!(s.notes.iter().all(|n| !n.contains("host_label")), "{url}");
     }
+    assert_eq!(settings::HOST_LABEL, "-host");
 }
 
 #[test]
-fn workshop_host_label_refuses_what_is_no_label_end() {
-    for bad in ["host", "-", "--", "-Host", "-host-", "-ho.st", "-ho_st", ""] {
-        let repo = host_label_repo("http://industry.tehas", bad);
-        refused(&repo, "is not a label's end");
-    }
-}
-
-#[test]
-fn workshop_host_label_needs_the_url() {
-    let repo = workshop_repo();
-    rewrite_industry(
-        &repo,
-        "pass_minutes = 10\n",
-        "pass_minutes = 10\nhost_label = \"-host\"\n",
+fn the_old_host_label_setting_is_taken_only_as_the_fixed_one_with_a_note() {
+    // 0.37.x needs the key, so a tree both read keeps it until the last
+    // host is upgraded.
+    let s = url_repo("http://industry.tehas", "host_label = \"-host\"\n")
+        .load()
+        .unwrap();
+    assert!(
+        s.notes.iter().any(
+            |n| n.contains("[workshop] host_label is no longer a setting")
+                && n.contains("<factory>-host.<suffix>")
+                && n.contains("take the key out")
+        ),
+        "{:#?}",
+        s.notes
     );
-    refused(&repo, "needs workshop url");
+    for other in ["\"-site\"", "\"\"", "1"] {
+        let repo = url_repo("http://industry.tehas", &format!("host_label = {other}\n"));
+        refused(&repo, "[workshop] host_label is no longer a setting");
+        // Taking the key out would stop a host still on 0.37.x, which
+        // needs it, from reading the settings and so from upgrading.
+        refused(&repo, "set it to \"-host\" in a pull request");
+        refused(&repo, "take the key out if no host runs industry 0.37.x");
+    }
 }
 
 #[test]
-fn workshop_host_label_refuses_http_under_a_suffix_of_more_than_one_label() {
+fn host_sites_refuse_http_under_a_suffix_of_more_than_one_label() {
     // A preview there could set a cookie for the whole suffix, which the
     // host site would be sent: checked in a browser while writing the spec.
     for url in [
         "http://industry.example.org",
         "http://industry.tehas.lan:8490",
     ] {
-        let repo = host_label_repo(url, "-host");
-        refused(&repo, "use https, or a suffix of one label");
+        refused(&url_repo(url, ""), "use https, or a suffix of one label");
     }
 }
 
 #[test]
-fn workshop_host_label_refuses_a_host_site_that_is_a_factory_s_name() {
-    let repo = host_label_repo("http://industry.tehas", "-host");
+fn a_host_site_that_is_a_factory_s_name_is_refused() {
+    let repo = url_repo("http://industry.tehas", "");
     repo.factory("acme-web-host");
     refused(
         &repo,
         "\"acme-web-host\", the host site of \"acme-web\", is a factory's name",
     );
-    let repo = host_label_repo("http://industry.tehas", &format!("-{}", "x".repeat(60)));
-    refused(&repo, "is not a DNS label of at most 63");
 }
 
 #[test]
@@ -2178,13 +2302,10 @@ fn host_sites_are_apart_on_https_or_under_one_label() {
         assert_eq!(settings::host_sites_apart(url), apart, "{url}");
     }
     assert_eq!(
-        settings::host_origin("http://industry.tehas:8490", "acme-web", "-host").as_deref(),
+        settings::host_origin("http://industry.tehas:8490", "acme-web").as_deref(),
         Some("http://acme-web-host.tehas:8490")
     );
-    assert_eq!(
-        settings::host_origin("http://chat.tehas", "acme-web", "-host"),
-        None
-    );
+    assert_eq!(settings::host_origin("http://chat.tehas", "acme-web"), None);
 }
 
 #[test]
@@ -2513,10 +2634,9 @@ fn workshop_factory_leaves_its_mcp_server_to_industry() {
             "factories/acme-web/instance.env",
             &format!("{ENV}{WORKSHOP_ENV_MORE}{line}"),
         );
-        let mut problems = repo.load().unwrap_err();
-        // A key list is refused for the factory itself, which workshop then
-        // does not find.
-        problems.retain(|p| !p.contains("is not in factories/"));
+        // Refused for the factory itself, and said once: workshop does not
+        // add that it cannot find the factory.
+        let problems = repo.load().unwrap_err();
         assert_eq!(problems.len(), 1, "{line:?}: {problems:#?}");
         let p = &problems[0];
         assert!(
@@ -2745,110 +2865,51 @@ fn mcp_key_env_forms_name() {
         settings::mcp_key_env("acme-web"),
         "INDUSTRY_MCP_KEY_ACME_WEB"
     );
-    assert_eq!(settings::WORKSHOP_APP_KEY, "INDUSTRY_WORKSHOP_APP_KEY");
-    assert_eq!(settings::OLD_APP_KEY, "INDUSTRY_FOREMAN_APP_KEY");
-    assert_eq!(settings::OLD_CLIENT_ID, "INDUSTRY_FOREMAN_CLIENT_ID");
-    assert_eq!(
-        settings::OLD_CLIENT_SECRET,
-        "INDUSTRY_FOREMAN_CLIENT_SECRET"
-    );
 }
 
 #[test]
-fn each_workshop_secret_has_its_foreman_name() {
-    for (new, old) in [
-        (settings::WORKSHOP_APP_KEY, settings::OLD_APP_KEY),
-        (settings::WORKSHOP_CLIENT_ID, settings::OLD_CLIENT_ID),
+fn a_secret_under_its_foreman_name_is_refused_with_the_new_name() {
+    for (old, workshop, new) in [
         (
-            settings::WORKSHOP_CLIENT_SECRET,
-            settings::OLD_CLIENT_SECRET,
+            "INDUSTRY_FOREMAN_APP_KEY",
+            "INDUSTRY_WORKSHOP_APP_KEY",
+            "INDUSTRY_GITHUB_APP_KEY",
         ),
-        ("INDUSTRY_WORKSHOP_GATE_KEY", "INDUSTRY_FOREMAN_GATE_KEY"),
-        ("INDUSTRY_WORKSHOP_LISTEN", "INDUSTRY_FOREMAN_LISTEN"),
+        (
+            "INDUSTRY_FOREMAN_CLIENT_ID",
+            "INDUSTRY_WORKSHOP_CLIENT_ID",
+            "INDUSTRY_GITHUB_CLIENT_ID",
+        ),
+        (
+            "INDUSTRY_FOREMAN_GATE_KEY",
+            "INDUSTRY_WORKSHOP_GATE_KEY",
+            "INDUSTRY_WORKSHOP_GATE_KEY",
+        ),
+        (
+            "INDUSTRY_FOREMAN_SENDER_WORK_SESSION",
+            "INDUSTRY_WORKSHOP_SENDER_WORK_SESSION",
+            "INDUSTRY_WORKSHOP_SENDER_WORK_SESSION",
+        ),
     ] {
-        assert_eq!(settings::old_secret_name(new).as_deref(), Some(old));
+        let e = settings::foreman_secret(old).unwrap();
+        assert!(
+            e.contains(&format!("{old} is the workshop's old name for {workshop}"))
+                && e.contains(&format!("sudo industry secrets set {new}"))
+                && e.contains(&format!("sudo industry secrets unset {old}")),
+            "{e}"
+        );
+        let refused = settings::refused_secrets(&format!("{old}=secret-a\n"));
+        assert_eq!(refused, vec![e], "{old}");
+        assert!(!refused[0].contains("secret-a"), "names only: {refused:?}");
     }
-    assert_eq!(
-        settings::old_secret_name(&settings::sender_key_env("work-session")),
-        Some(settings::old_sender_key_env("work-session"))
-    );
-    assert_eq!(
-        settings::old_sender_key_env("work-session"),
-        "INDUSTRY_FOREMAN_SENDER_WORK_SESSION"
-    );
-}
-
-#[test]
-fn only_workshop_secrets_have_an_old_name() {
     for name in [
-        "INDUSTRY_WORKSHOP_",
-        "INDUSTRY_MILLWRIGHT_TOKEN",
+        "INDUSTRY_FOREMAN_",
+        "INDUSTRY_WORKSHOP_APP_KEY",
         "INDUSTRY_CHAT_APP_KEY",
-        "INDUSTRY_FOREMAN_APP_KEY",
-        "WORKSHOP_APP_KEY",
+        "FOREMAN_APP_KEY",
     ] {
-        assert_eq!(settings::old_secret_name(name), None, "{name}");
+        assert_eq!(settings::foreman_secret(name), None, "{name}");
     }
-}
-
-fn some(s: &str) -> Option<String> {
-    Some(s.to_owned())
-}
-
-#[test]
-fn a_workshop_secret_under_its_new_name_is_read_with_no_note() {
-    assert_eq!(
-        settings::renamed_secret(settings::WORKSHOP_APP_KEY, some("k"), None),
-        Ok(settings::Renamed {
-            value: some("k"),
-            note: None
-        })
-    );
-}
-
-#[test]
-fn a_workshop_secret_under_its_old_name_is_read_with_a_note() {
-    let r = settings::renamed_secret("INDUSTRY_WORKSHOP_GATE_KEY", None, some("k")).unwrap();
-    assert_eq!(r.value, some("k"));
-    let note = r.note.unwrap();
-    assert!(
-        note.contains("INDUSTRY_FOREMAN_GATE_KEY is INDUSTRY_WORKSHOP_GATE_KEY's old name")
-            && note.contains("docs/plans/2026-11-07-workshop-rename.md"),
-        "{note}"
-    );
-}
-
-#[test]
-fn a_workshop_secret_under_both_names_alike_is_read_with_a_note() {
-    let r = settings::renamed_secret(settings::WORKSHOP_CLIENT_ID, some("k"), some("k")).unwrap();
-    assert_eq!(r.value, some("k"));
-    assert!(r.note.unwrap().contains("take it out"));
-}
-
-#[test]
-fn a_workshop_secret_under_both_names_differing_is_refused() {
-    let e = settings::renamed_secret(
-        &settings::sender_key_env("work-session"),
-        some("secret-a"),
-        some("secret-b"),
-    )
-    .unwrap_err();
-    assert!(
-        e.contains("INDUSTRY_WORKSHOP_SENDER_WORK_SESSION and INDUSTRY_FOREMAN_SENDER_WORK_SESSION are both set and differ"),
-        "{e}"
-    );
-    assert!(!e.contains("secret-"), "names only, never values: {e}");
-}
-
-#[test]
-fn a_workshop_secret_under_neither_name_is_none() {
-    assert_eq!(
-        settings::renamed_secret(settings::WORKSHOP_APP_KEY, None, None),
-        Ok(settings::Renamed {
-            value: None,
-            note: None
-        })
-    );
 }
 
 #[test]
@@ -2860,7 +2921,7 @@ fn a_chat_era_secret_is_refused_with_the_way_on() {
         "{e}"
     );
     assert_eq!(settings::chat_era_secret("INDUSTRY_FOREMAN_APP_KEY"), None);
-    assert_eq!(settings::chat_era_secret(settings::WORKSHOP_APP_KEY), None);
+    assert_eq!(settings::chat_era_secret("INDUSTRY_WORKSHOP_APP_KEY"), None);
 }
 
 #[test]
@@ -3441,20 +3502,6 @@ fn concierge_is_on_another_host_than_each_dashboard() {
 }
 
 #[test]
-fn concierge_outsider_check_gone() {
-    // The concierge acts as the industry's app, so no login of its own is
-    // compared with a factory's accounts.
-    for line in [
-        "TEHAS_BOT_LOGIN=acme-concierge[bot]\n",
-        "TEHAS_MILLWRIGHT_LOGIN=acme-concierge\n",
-    ] {
-        let repo = concierge_repo();
-        concierge_env(&repo, line);
-        repo.load().unwrap();
-    }
-}
-
-#[test]
 fn no_factory_called_concierge() {
     let repo = Repo::new();
     repo.factory("acme-web").factory("concierge");
@@ -3492,10 +3539,9 @@ fn dashboard_keys_setting_refused_in_instance_env() {
     ] {
         let repo = concierge_repo();
         concierge_env(&repo, line);
-        let mut problems = repo.load().unwrap_err();
-        // A key list is refused for the factory itself, which the concierge
-        // then does not find.
-        problems.retain(|p| !p.contains("not in factories/"));
+        // Refused for the factory itself, and said once: the concierge does
+        // not add that the factory is not in factories/.
+        let problems = repo.load().unwrap_err();
         assert_eq!(problems.len(), 1, "{line:?}: {problems:#?}");
         let p = &problems[0];
         assert!(
@@ -3524,7 +3570,6 @@ fn concierge_key_names() {
         settings::concierge_mcp_key_env("acme-web"),
         "INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB"
     );
-    assert_eq!(settings::CONCIERGE_APP_KEY, "INDUSTRY_CONCIERGE_APP_KEY");
     assert!(settings::is_industry_env(&settings::concierge_mcp_key_env(
         "acme-web"
     )));
@@ -4135,7 +4180,7 @@ fn the_endpoints_are_listed_only_with_a_url_and_a_person() {
     rewrite_industry(
         &repo,
         "model = \"qwen3.8-flash-next\"\n",
-        "model = \"qwen3.8-flash-next\"\nurl = \"http://industry.tehas\"\nhost_label = \"-host\"\n",
+        "model = \"qwen3.8-flash-next\"\nurl = \"http://industry.tehas\"\n",
     );
     let e = settings::endpoints(&repo.load().unwrap());
     assert_eq!(e.len(), 2, "each pool with a server: {e:?}");
@@ -4982,7 +5027,7 @@ fn obeya_needs_a_host_of_its_own() {
         rewrite_industry(
             &repo,
             "pass_minutes = 10\n",
-            "pass_minutes = 10\nurl = \"http://industry.tehas\"\nhost_label = \"-host\"\n",
+            "pass_minutes = 10\nurl = \"http://industry.tehas\"\n",
         );
         repo
     };
@@ -6247,7 +6292,7 @@ fn github_section_reads_app_id() {
         settings::GITHUB_CLIENT_SECRET,
         "INDUSTRY_GITHUB_CLIENT_SECRET"
     );
-    assert!(s.obsolete.is_empty() && s.notes.is_empty(), "{:?}", s.notes);
+    assert!(s.notes.is_empty(), "{:?}", s.notes);
 
     rewrite_industry(&repo, "app_id = 1", "app_id = 0");
     refused(&repo, "github app_id 0 is not an ID");
@@ -6300,9 +6345,9 @@ fn settings_without_github_load_with_a_warning_and_the_app_id_is_asked_at_use() 
 }
 
 /// A deployed industry: the per-role apps' settings from before the one
-/// app, a factory's triple, `[foreman]` and the front's client id.
+/// app, a factory's triple and the front's client id.
 #[test]
-fn old_fields_warn_and_load() {
+fn old_fields_are_refused_each_where_it_is() {
     let repo = workshop_repo();
     rewrite_industry(
         &repo,
@@ -6341,113 +6386,86 @@ fn old_fields_warn_and_load() {
             &format!("{env}{triple}"),
         );
     }
-    repo.write(
-        "factories/acme-api/factory.toml",
-        &format!("{FACTORY}\n[foreman]\ntickets = \"managed\"\n"),
-    );
-    // acme-api is millwright's, not the workshop's; the concierge names acme-web.
-    let s = repo.load().unwrap_or_else(|p| panic!("{p:#?}"));
-    assert!(s.workshop.is_some() && s.millwright.is_some() && s.concierge.is_some());
-    assert_eq!(s.github, Some(settings::Github { app_id: 1 }));
-
-    let secrets = "INDUSTRY_GITHUB_APP_ID=1\nINDUSTRY_GITHUB_APP_INSTALLATION=2\n\
-                   INDUSTRY_WORKSHOP_APP_KEY=k\nINDUSTRY_WORKSHOP_CLIENT_ID=i\n\
-                   INDUSTRY_WORKSHOP_CLIENT_SECRET=s\nINDUSTRY_FOREMAN_APP_KEY=k\n\
-                   INDUSTRY_FOREMAN_CLIENT_ID=i\nINDUSTRY_CONCIERGE_APP_KEY=k\n\
-                   INDUSTRY_OAUTH_CLIENT_SECRET=s\nINDUSTRY_GATEWAY_KEY_X=ok\nINDUSTRY_GITHUB_APP_KEY=k\n\
-                   GH_CYCLE_TOKEN=ghp_x\n";
-    let mut lines = settings::obsolete(&s, secrets);
-    // The last line names every secret that can go now, for one call: one
-    // call restarts the readers once.
-    assert_eq!(
-        lines.pop().unwrap(),
-        "remove them in one call with industry secrets unset INDUSTRY_GITHUB_APP_ID \
-         INDUSTRY_GITHUB_APP_INSTALLATION INDUSTRY_WORKSHOP_APP_KEY INDUSTRY_FOREMAN_APP_KEY \
-         INDUSTRY_FOREMAN_CLIENT_ID INDUSTRY_CONCIERGE_APP_KEY INDUSTRY_OAUTH_CLIENT_SECRET \
-         GH_CYCLE_TOKEN"
-    );
-    let names: Vec<&str> = lines
-        .iter()
-        .map(|l| {
-            l.split_once(" is no longer used: industry acts as the app in [github]")
-                .unwrap()
-                .0
-        })
-        .collect();
+    // Each is refused where it is, with what to do; none loads.
+    let problems = repo.load().unwrap_err();
     let mut expected = vec![
-        "[workshop] app_id",
-        "[workshop] installation",
-        "[workshop] login",
-        "[concierge] app_id",
-        "[concierge] installation",
-        "[concierge] login",
-        "[millwright] login",
-        "[front] client_id",
-        "[foreman]",
-        "TEHAS_GITHUB_APP_INSTALLATION",
-        "TEHAS_BOT_LOGIN",
-        "TEHAS_MILLWRIGHT_LOGIN",
-        "INDUSTRY_GITHUB_APP_ID",
-        "INDUSTRY_GITHUB_APP_INSTALLATION",
-        "INDUSTRY_WORKSHOP_APP_KEY",
-        "INDUSTRY_WORKSHOP_CLIENT_ID",
-        "INDUSTRY_WORKSHOP_CLIENT_SECRET",
-        "INDUSTRY_FOREMAN_APP_KEY",
-        "INDUSTRY_FOREMAN_CLIENT_ID",
-        "INDUSTRY_CONCIERGE_APP_KEY",
-        "INDUSTRY_OAUTH_CLIENT_SECRET",
-        "GH_CYCLE_TOKEN",
+        "industry.toml: [workshop] app_id".to_owned(),
+        "industry.toml: [workshop] installation".to_owned(),
+        "industry.toml: [workshop] login".to_owned(),
+        "industry.toml: [concierge] app_id".to_owned(),
+        "industry.toml: [concierge] installation".to_owned(),
+        "industry.toml: [concierge] login".to_owned(),
+        "industry.toml: [millwright] login".to_owned(),
+        "industry.toml: [front] client_id".to_owned(),
     ];
-    let mut got = names.clone();
+    for f in ["acme-web", "acme-api"] {
+        for name in [
+            "TEHAS_GITHUB_APP_INSTALLATION",
+            "TEHAS_BOT_LOGIN",
+            "TEHAS_MILLWRIGHT_LOGIN",
+        ] {
+            expected.push(format!("factories/{f}/instance.env: {name}"));
+        }
+    }
+    let tail =
+        " is no longer read: industry acts as the app in [github]; take it out in a pull request";
+    let mut got: Vec<String> = problems
+        .iter()
+        .filter_map(|p| p.strip_suffix(tail).map(str::to_owned))
+        .collect();
     got.sort();
     expected.sort();
-    assert_eq!(got, expected, "each name once: {lines:#?}");
-    // A secret's line says how to take it out; a setting's is a pull request's
-    // to change, so its line names no command.
-    let line = |name: &str| {
-        lines
-            .iter()
-            .find(|l| l.starts_with(&format!("{name} is no longer used")))
-            .unwrap()
-            .as_str()
-    };
-    for name in [
-        "GH_CYCLE_TOKEN",
-        "INDUSTRY_GITHUB_APP_ID",
-        "INDUSTRY_GITHUB_APP_INSTALLATION",
-        "INDUSTRY_WORKSHOP_APP_KEY",
-        "INDUSTRY_FOREMAN_APP_KEY",
-        "INDUSTRY_FOREMAN_CLIENT_ID",
-        "INDUSTRY_CONCIERGE_APP_KEY",
+    assert_eq!(got, expected, "{problems:#?}");
+}
+
+#[test]
+fn the_old_apps_secrets_are_refused_each_with_what_to_do() {
+    let secrets = "INDUSTRY_GITHUB_APP_INSTALLATION=2\nINDUSTRY_WORKSHOP_APP_KEY=k\n\
+                   INDUSTRY_WORKSHOP_CLIENT_ID=i\nINDUSTRY_WORKSHOP_CLIENT_SECRET=s\n\
+                   INDUSTRY_CONCIERGE_APP_KEY=k\nINDUSTRY_OAUTH_CLIENT_SECRET=s\n\
+                   INDUSTRY_GATEWAY_KEY_X=ok\nINDUSTRY_GITHUB_APP_KEY=k\nGH_CYCLE_TOKEN=ghp_x\n";
+    let refused = settings::refused_secrets(secrets);
+    assert_eq!(refused.len(), 6, "{refused:#?}");
+    for (name, new) in [
+        ("INDUSTRY_WORKSHOP_APP_KEY", "INDUSTRY_GITHUB_APP_KEY"),
+        ("INDUSTRY_WORKSHOP_CLIENT_ID", "INDUSTRY_GITHUB_CLIENT_ID"),
+        (
+            "INDUSTRY_WORKSHOP_CLIENT_SECRET",
+            "INDUSTRY_GITHUB_CLIENT_SECRET",
+        ),
     ] {
-        assert_eq!(
-            line(name),
-            format!(
-                "{name} is no longer used: industry acts as the app in [github]; \
-                 remove it with industry secrets unset {name}"
-            )
+        assert!(
+            refused.contains(&format!(
+                "{name} is no longer read: industry acts as the app in [github], whose name for \
+                 it is {new}; sudo industry secrets set {new} with its value if it is not set, \
+                 then sudo industry secrets unset {name}"
+            )),
+            "{refused:#?}"
         );
     }
-    // An old name still read in place of a new one that is not set says to set
-    // the new one first: taking the old one out would leave nothing to read.
+    for name in [
+        "INDUSTRY_GITHUB_APP_INSTALLATION",
+        "INDUSTRY_CONCIERGE_APP_KEY",
+        "INDUSTRY_OAUTH_CLIENT_SECRET",
+    ] {
+        assert!(
+            refused.contains(&format!(
+                "{name} is no longer read: industry acts as the app in [github]; \
+                 sudo industry secrets unset {name}"
+            )),
+            "{refused:#?}"
+        );
+    }
+    assert!(refused.iter().all(|l| !l.contains("=k")), "names only");
+    // The cycle token an older industry wrote in a factory's layer is said,
+    // not refused: factory create leaves it out.
+    let s = Repo::new().load().unwrap();
     assert_eq!(
-        line("INDUSTRY_WORKSHOP_CLIENT_ID"),
-        "INDUSTRY_WORKSHOP_CLIENT_ID is no longer used: industry acts as the app in [github]; \
-         read as INDUSTRY_GITHUB_CLIENT_ID until INDUSTRY_GITHUB_CLIENT_ID is set, then remove \
-         it with industry secrets unset INDUSTRY_WORKSHOP_CLIENT_ID"
-    );
-    assert_eq!(
-        line("[workshop] app_id"),
-        "[workshop] app_id is no longer used: industry acts as the app in [github]"
-    );
-    // The load says the ones of industry.toml and instance.env itself.
-    assert!(
-        s.notes
-            .iter()
-            .any(|n| n
-                == "[workshop] app_id is no longer used: industry acts as the app in [github]"),
-        "{:?}",
-        s.notes
+        settings::obsolete(&s, secrets),
+        [
+            "GH_CYCLE_TOKEN is no longer used: industry acts as the app in [github]; \
+          remove it with industry secrets unset GH_CYCLE_TOKEN"
+        ]
     );
 }
 
@@ -6489,145 +6507,62 @@ fn millwright_token_refused() {
 }
 
 #[test]
-fn app_key_prefers_new_name() {
-    let both = "INDUSTRY_WORKSHOP_APP_KEY=old\nINDUSTRY_GITHUB_APP_KEY=new\n";
-    assert_eq!(settings::app_key(both).unwrap(), "new");
-    let repo = Repo::new();
-    let s = repo.load().unwrap();
-    // The old name is left over: one warning to take it out.
+fn app_key_reads_the_apps_name_alone() {
     assert_eq!(
-        settings::obsolete(&s, both),
-        [
-            "INDUSTRY_WORKSHOP_APP_KEY is no longer used: industry acts as the app in [github]; \
-             remove it with industry secrets unset INDUSTRY_WORKSHOP_APP_KEY"
-        ]
+        settings::app_key("INDUSTRY_GITHUB_APP_KEY=new\n").unwrap(),
+        "new"
     );
-    let only_new = "INDUSTRY_GITHUB_APP_KEY=new\n";
-    assert_eq!(settings::app_key(only_new).unwrap(), "new");
-    assert!(settings::obsolete(&s, only_new).is_empty());
-
-    let old = "INDUSTRY_WORKSHOP_APP_KEY=old\n";
-    assert_eq!(settings::app_key(old).unwrap(), "old");
-    // It stands in: the new name is set first, then the old one taken out.
-    assert_eq!(
-        settings::obsolete(&s, old),
-        [
-            "INDUSTRY_WORKSHOP_APP_KEY is no longer used: industry acts as the app in [github]; \
-             read as INDUSTRY_GITHUB_APP_KEY until INDUSTRY_GITHUB_APP_KEY is set, then remove \
-             it with industry secrets unset INDUSTRY_WORKSHOP_APP_KEY"
-        ]
-    );
-
-    let e = settings::app_key("INDUSTRY_GATEWAY_KEY_X=a\n").unwrap_err();
+    let e = settings::app_key("INDUSTRY_WORKSHOP_APP_KEY=old\n").unwrap_err();
     assert!(
         e.contains("INDUSTRY_GITHUB_APP_KEY is not in industry's secrets"),
         "{e}"
     );
 }
 
-// --- [foreman] is still [workshop] ---------------------------------------------
-
-const FOREMAN_APP: &str = "app_id = 1\ninstallation = 2\nlogin = \"acme-millwright[bot]\"\n";
+// --- [foreman] is refused ---------------------------------------------------
 
 #[test]
-fn foreman_is_read_as_workshop_with_a_note() {
-    let named = workshop_repo();
+fn foreman_is_refused_with_the_rename() {
     let repo = workshop_repo();
     rewrite_industry(&repo, "\n[workshop]\n", "\n[foreman]\n");
-    rewrite_industry(
+    refused(
         &repo,
-        "pass_minutes = 10\n",
-        &format!("pass_minutes = 10\n{FOREMAN_APP}"),
+        "industry.toml: [foreman] is [workshop]'s old name and is no longer read: rename it [workshop]",
     );
-    let s = repo.load().unwrap();
-    assert_eq!(s.workshop, named.load().unwrap().workshop);
-    assert!(s.workshop.is_some());
-    // One line for [foreman]; its app fields are ignored, each once.
-    let lines = settings::obsolete(&s, "");
-    assert_eq!(
-        lines.iter().filter(|l| l.starts_with("[foreman] ")).count(),
-        1,
-        "{lines:?}"
-    );
-    assert!(
-        lines.iter().any(|l| l.starts_with("[workshop] app_id ")),
-        "{lines:?}"
-    );
-    // A [foreman]-only industry without [github] loads, and says so.
-    rewrite_industry(&repo, "[github]\napp_id = 1\n", "");
-    let s = repo.load().unwrap();
-    assert!(
-        s.notes.iter().any(|n| n.contains("has no [github]")),
-        "{:#?}",
-        s.notes
-    );
-}
-
-#[test]
-fn foreman_senders_are_read_as_workshop_senders() {
+    // Its senders too, which the message names.
     let repo = workshop_repo();
-    rewrite_industry(&repo, "\n[workshop]\n", "\n[foreman]\n");
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     repo.write(
         "industry.toml",
         &format!("{text}\n[foreman.senders.work-session]\nfactories = [\"acme-web\"]\n"),
     );
-    let senders = repo.load().unwrap().workshop.unwrap().senders;
-    assert!(senders.contains_key("work-session"), "{senders:?}");
+    refused(
+        &repo,
+        "[foreman.senders.<name>] to [workshop.senders.<name>]",
+    );
 }
 
 #[test]
-fn a_malformed_foreman_is_refused_as_workshop_is() {
-    let repo = workshop_repo();
-    rewrite_industry(&repo, "\n[workshop]\n", "\n[foreman]\n");
-    rewrite_industry(&repo, "pass_minutes = 10\n", "pass_minutes = 0\n");
-    refused(&repo, "workshop pass_minutes 0 is not 1 to");
-}
-
-#[test]
-fn foreman_and_workshop_together_are_refused() {
+fn foreman_beside_workshop_is_refused_as_well() {
     let repo = workshop_repo();
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     repo.write(
         "industry.toml",
         &format!("{text}\n[foreman]\nnot_a_key = 1\n"),
     );
-    refused(&repo, "both [workshop] and [foreman]");
+    refused(&repo, "[foreman] is [workshop]'s old name");
 }
 
 #[test]
-fn a_factory_foreman_table_is_read_as_workshop_with_a_note() {
+fn a_factory_foreman_table_is_refused_with_the_rename() {
     let repo = workshop_repo();
     repo.write(
         "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[foreman]\ntickets = \"managed\"\nwizard = true\n"),
-    );
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write("industry.toml", &format!("{text}{WIZARD}"));
-    let s = repo.load().unwrap();
-    assert_eq!(s.tickets("acme-web"), settings::Tickets::Managed);
-    assert!(s.wizard("acme-web"));
-    assert!(
-        settings::obsolete(&s, "")
-            .iter()
-            .any(|l| l.starts_with("[foreman] ")),
-        "{:?}",
-        s.notes
-    );
-}
-
-#[test]
-fn a_factory_with_foreman_and_workshop_tables_is_refused() {
-    let repo = workshop_repo();
-    repo.write(
-        "factories/acme-web/factory.toml",
-        &format!(
-            "{FACTORY}\n[workshop]\ntickets = \"managed\"\n[foreman]\ntickets = \"managed\"\n"
-        ),
+        &format!("{FACTORY}\n[foreman]\ntickets = \"managed\"\n"),
     );
     refused(
         &repo,
-        "factories/acme-web/factory.toml: both [workshop] and [foreman]",
+        "factories/acme-web/factory.toml: [foreman] is [workshop]'s old name and is no longer read: rename it [workshop]",
     );
 }
 

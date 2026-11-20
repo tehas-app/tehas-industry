@@ -39,9 +39,6 @@ url = "GATEWAY"
 listen = "0.0.0.0:8490"
 factories = ["acme-web"]
 pass_minutes = 10
-app_id = 123456
-installation = 7890123
-login = "acme-millwright[bot]"
 model = "qwen3.8-flash-next"
 pool = "main"
 
@@ -57,8 +54,7 @@ const FACTORY: &str = "tag = \"v0.8.0\"\npool = \"main\"\nsize = \"small\"\nprio
 
 const ENV: &str = "TEHAS_REPO=acme/acme-web\nTEHAS_CONTROL_ISSUE=1\nTEHAS_ALLOWED_LABELERS=\"alice\"\n\
 PI_ENSEMBLE_SUBAGENT_PROVIDER=fleet\nPI_ENSEMBLE_SUBAGENT_MODEL=qwen3.8-flash-next\n\
-TEHAS_MILLWRIGHT_LOGIN=acme-millwright[bot]\nTEHAS_GITHUB_APP_ID=1\nTEHAS_GITHUB_APP_INSTALLATION=2\n\
-TEHAS_BOT_LOGIN=tehas-bot[bot]\n";
+TEHAS_GITHUB_APP_ID=1\n";
 
 /// A settings folder for acme-web, whose MCP server is at `mcp`, and a
 /// secrets folder with the App's key, the engineer's gateway key and
@@ -98,7 +94,7 @@ impl Setup {
         );
         write("settings/factories/acme-web/millwright.md", "Notes.\n");
         let s = Setup { dir };
-        s.secret("INDUSTRY_WORKSHOP_APP_KEY", PEM);
+        s.secret("INDUSTRY_GITHUB_APP_KEY", PEM);
         s.secret(settings::ENGINEER_GATEWAY_KEY, GATEWAY_KEY);
         s.secret(&settings::mcp_key_env("acme-web"), fake_mcp::KEY);
         s
@@ -183,7 +179,7 @@ fn a_missing_or_open_secret_stops_it() {
     );
 
     let s = Setup::new("http://127.0.0.1:9/mcp");
-    let key = s.dir.join("secrets/INDUSTRY_WORKSHOP_APP_KEY");
+    let key = s.dir.join("secrets/INDUSTRY_GITHUB_APP_KEY");
     std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
     let o = s.run("check", None);
     assert_eq!(o.status.code(), Some(1), "{}", text(&o));

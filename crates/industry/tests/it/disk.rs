@@ -75,7 +75,7 @@ fn settings() -> Settings {
         millwright: None,
         workshop: None,
         notes: Vec::new(),
-        obsolete: Vec::new(),
+        refused: Default::default(),
         github: Some(settings::Github { app_id: 1 }),
         concierge: None,
         wizard: None,
@@ -888,11 +888,10 @@ fn a_hold_with_the_pause_step_still_reads() {
     assert!(!back.holding);
 }
 
-/// A stale finding is told from a fresh one, and keeps what it said: a hold
-/// the guard set stays until a turn of the guard lifts it, and a stale
-/// finding of room makes no hold.
+/// A stale finding is told from a fresh one and holds, whatever it said: a
+/// guard that stopped reading cannot say the disk has room now (#1313).
 #[test]
-fn a_stale_finding_keeps_what_it_said_and_says_it_is_stale() {
+fn a_stale_finding_holds_and_says_it_is_stale() {
     let on = disk::read(&at(90), &settings(), T, None);
     let later = T + disk::STALE_AFTER + 1;
     let hold = disk::hold(Ok(Some(&on)), later);
@@ -902,8 +901,12 @@ fn a_stale_finding_keeps_what_it_said_and_says_it_is_stale() {
 
     let off = disk::read(&at(50), &settings(), T, None);
     let hold = disk::hold(Ok(Some(&off)), later);
-    assert!(!hold.holding && hold.stale, "{hold:?}");
-    assert!(!disk::hold(Ok(Some(&off)), T + 60).stale);
+    assert!(hold.holding && hold.stale, "{hold:?}");
+    assert!(hold.why.contains("under the hold line"), "{hold:?}");
+    assert!(hold.why.contains("until it reports again"), "{hold:?}");
+
+    let fresh = disk::hold(Ok(Some(&off)), T + disk::STALE_AFTER);
+    assert!(!fresh.holding && !fresh.stale, "{fresh:?}");
 }
 
 /// The loop finds the guard's directory beside its own, as the units lay

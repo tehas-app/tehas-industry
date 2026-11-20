@@ -31,7 +31,7 @@ use fake::Script;
 /// pins it for the key the server holds itself; a factory's key is given to its
 /// own server as it is, which
 /// `a_factory_s_key_is_taken_as_it_is_and_only_emptiness_refuses` pins.
-const CALLER: &str = "callerkey-0123456789abcdef0123456789";
+pub(super) const CALLER: &str = "callerkey-0123456789abcdef0123456789";
 /// The keys of these tests. The stub of a factory answers only the key it was
 /// started with, `fake::KEY`, so that is what the settings reader gives for a
 /// call that must be answered. `WEB_KEY` and `API_KEY` are what industry holds
@@ -41,8 +41,8 @@ const WEB_KEY: &str = "factorykey-acme-web-0123456789abcdef";
 /// The second factory's key, so a leak from one is not mistaken for the other.
 const API_KEY: &str = "factorykey-acme-api-0123456789abcdef";
 
-const WEB: &str = "acme-web";
-const API: &str = "acme-api";
+pub(super) const WEB: &str = "acme-web";
+pub(super) const API: &str = "acme-api";
 
 fn status_of(state: &str) -> Value {
     json!({"status": state, "queue": {"building": 1}})
@@ -119,7 +119,7 @@ async fn server(pairs: &[(String, fake::Fake)]) -> SocketAddr {
 /// accepts for a key of its own is what
 /// `a_short_caller_key_stops_the_server_starting` pins, and a factory's key is
 /// taken as it is.
-async fn server_with(
+pub(super) async fn server_with(
     pairs: &[(String, fake::Fake)],
     caller: &str,
     key: impl Fn(&str) -> String,
@@ -244,16 +244,16 @@ fn arguments(name: &str, filler: Option<(&str, Value)>) -> Value {
 }
 
 /// A JSON-RPC call of `method`, with `params`.
-fn rpc(id: u64, method: &str, params: Value) -> String {
+pub(super) fn rpc(id: u64, method: &str, params: Value) -> String {
     json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string()
 }
 
-fn call(id: u64, name: &str, args: Value) -> String {
+pub(super) fn call(id: u64, name: &str, args: Value) -> String {
     rpc(id, "tools/call", json!({"name": name, "arguments": args}))
 }
 
 /// Ask as the caller does: the handshake, then the request.
-async fn ask(addr: SocketAddr, body: String) -> (u16, Value) {
+pub(super) async fn ask(addr: SocketAddr, body: String) -> (u16, Value) {
     let (status, json, _) =
         send(addr, "POST", Some(CALLER), &rpc(1, "initialize", json!({}))).await;
     assert_eq!(status, 200, "the handshake comes first: {json}");
@@ -505,6 +505,83 @@ async fn only_the_declared_arguments_reach_a_factory() {
     // The other factory was not read by the calls that named its URL in an
     // argument.
     assert!(pairs[1].1.seen().is_empty());
+}
+
+/// The sessions tool's filters and page reach the factory with the values
+/// the caller gave them, in the shape `industry-mcp history` and `refused`
+/// send, and the keys around them that it does not declare still stay
+/// behind (#1165). A filter dropped here would answer one issue's question
+/// with every run the factory has.
+#[tokio::test]
+async fn the_sessions_filters_and_page_reach_the_factory() {
+    let pairs = factories();
+    let addr = server(&pairs).await;
+    let asks = [
+        json!({"issue": 12, "limit": 200}),
+        json!({"issue": 12, "limit": 200, "before": "work-12-1"}),
+        json!({"issue": 9, "kind": "work", "limit": 1}),
+    ];
+    for (i, want) in asks.iter().enumerate() {
+        let before = pairs[0].1.seen().len();
+        let mut args = want.clone();
+        args["factory"] = json!(WEB);
+        args["token"] = json!(WEB_KEY);
+        args["url"] = json!(pairs[1].1.url);
+        let (_, json) = ask(addr, call(10 + i as u64, "factory_sessions", args)).await;
+        assert_eq!(json["result"]["isError"], Value::Null, "{want}: {json}");
+        let called = pairs[0]
+            .1
+            .seen()
+            .into_iter()
+            .skip(before)
+            .find(|s| s.body["method"] == "tools/call")
+            .expect("the factory was asked");
+        let mut wanted = want.clone();
+        wanted["factory"] = json!(WEB);
+        assert_eq!(called.body["params"]["arguments"], wanted, "{want}");
+    }
+    assert!(pairs[1].1.seen().is_empty());
+}
+
+/// `tools/list` types each key of the sessions tool as the factory's own
+/// tool takes it, so a caller that reads the schema sends a number where a
+/// number goes.
+#[tokio::test]
+async fn the_sessions_schema_types_its_keys() {
+    let pairs = factories();
+    let addr = server(&pairs).await;
+    let (_, list) = ask(addr, rpc(4, "tools/list", json!({}))).await;
+    let sessions = list["result"]["tools"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .find(|t| t["name"] == "factory_sessions")
+        .expect("the sessions tool")
+        .clone();
+    let properties = &sessions["inputSchema"]["properties"];
+    for (key, kind) in [
+        ("factory", "string"),
+        ("issue", "integer"),
+        ("kind", "string"),
+        ("limit", "integer"),
+        ("before", "string"),
+        ("cursor", "string"),
+    ] {
+        assert_eq!(properties[key]["type"], kind, "{key}: {sessions}");
+        assert!(
+            properties[key]["description"]
+                .as_str()
+                .is_some_and(|d| !d.is_empty() && d != key),
+            "{key} is described: {sessions}"
+        );
+    }
+    assert_eq!(properties["limit"]["minimum"], 1);
+    assert_eq!(properties["limit"]["maximum"], 200);
+    assert_eq!(
+        properties.as_object().map(|p| p.len()),
+        Some(6),
+        "{sessions}"
+    );
 }
 
 #[tokio::test]

@@ -22,6 +22,11 @@ pub const KEY: &str = "k";
 pub struct Script {
     /// Tool name to its structured content.
     pub tools: HashMap<String, Value>,
+    /// A tool's answer for one value of its `before` argument, as a factory
+    /// that pages answers: the tool's name and the cursor, `None` for a call
+    /// without one. A call with no page of its own gets the tool's answer in
+    /// `tools`.
+    pub pages: HashMap<(String, Option<String>), Value>,
     /// Tools `tools/list` names but `tools/call` does not know.
     pub listed_only: Vec<String>,
     /// Answer every request with this status and an empty body.
@@ -45,6 +50,13 @@ pub struct Script {
 impl Script {
     pub fn tool(mut self, name: &str, content: Value) -> Script {
         self.tools.insert(name.to_owned(), content);
+        self
+    }
+
+    /// What `name` answers a call whose `before` is `before`.
+    pub fn page(mut self, name: &str, before: Option<&str>, content: Value) -> Script {
+        self.pages
+            .insert((name.to_owned(), before.map(str::to_owned)), content);
         self
     }
 }
@@ -198,9 +210,11 @@ async fn answer(
             let mut names: Vec<&String> = script
                 .tools
                 .keys()
+                .chain(script.pages.keys().map(|(name, _)| name))
                 .chain(script.listed_only.iter())
                 .collect();
             names.sort();
+            names.dedup();
             let tools: Vec<Value> = names
                 .iter()
                 .map(|n| json!({"name": n, "inputSchema": {"type": "object"}}))
@@ -213,7 +227,11 @@ async fn answer(
         }
         "tools/call" => {
             let name = body["params"]["name"].as_str().unwrap_or("");
-            match script.tools.get(name) {
+            let before = body["params"]["arguments"]["before"]
+                .as_str()
+                .map(str::to_owned);
+            let paged = script.pages.get(&(name.to_owned(), before));
+            match paged.or_else(|| script.tools.get(name)) {
                 Some(content) => json!({"jsonrpc": "2.0", "id": id, "result": {
                     "content": [{"type": "text", "text": content.to_string()}],
                     "structuredContent": content,

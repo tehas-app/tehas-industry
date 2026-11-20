@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 use testing::TestDir;
-use wire::status::Snapshot;
+use wire::status::View;
 use workshop::liveness::{due, noted_path, panel, read_mark, write_mark};
 use workshop::session::Beat;
 
@@ -28,8 +28,9 @@ fn the_session_writes_the_file_the_loop_reads() {
     assert_eq!(written, fixture);
 }
 
-fn status() -> Snapshot {
+fn status() -> View {
     serde_json::from_value(json!({
+        "api": 1,
         "at": T,
         "pools": [],
         "liveness": [
@@ -70,7 +71,7 @@ fn the_panel_shows_each_part_and_how_long_it_has_failed() {
 #[test]
 fn no_parts_is_no_panel() {
     assert_eq!(panel(None, T), "");
-    let empty: Snapshot = serde_json::from_value(json!({"at": T, "pools": []})).unwrap();
+    let empty: View = serde_json::from_value(json!({"api": 1, "at": T, "pools": []})).unwrap();
     assert_eq!(panel(Some(&empty), T), "");
 }
 

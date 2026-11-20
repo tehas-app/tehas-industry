@@ -26,6 +26,45 @@ fn ok<R: Runner>(r: &R, program: &str, args: &[String]) -> bool {
     r.ask(program, args).is_ok_and(|o| o.ok())
 }
 
+/// The probe container, there already or launched now. A launch that fails
+/// gives its own reason: a broken Incus is not a broken network.
+fn probe<R: Runner>(r: &R) -> Result<(), String> {
+    if ok(r, "incus", &v(&["info", PROBE])) {
+        return Ok(());
+    }
+    let start = format!("cannot start a container from {IMAGE} on the bridge");
+    match r.run_last_error(
+        "incus",
+        &v(&["launch", IMAGE, PROBE, "--ephemeral", "--quiet"]),
+        &[],
+    ) {
+        Ok(o) if o.ok() => Ok(()),
+        Ok(o) => Err(format!("{start}: {}", o.failure())),
+        Err(e) => Err(format!("{start}: {e}")),
+    }
+}
+
+/// From the probe container: GitHub, and the gateway when there is one.
+fn reach<R: Runner>(r: &R, s: &Settings, failed: &mut Vec<String>) {
+    let github = "for i in $(seq 30); do wget -q -T 5 --spider https://github.com && exit 0; sleep 2; done; exit 1";
+    if !ok(r, "incus", &v(&["exec", PROBE, "--", "sh", "-c", github])) {
+        failed.push("a container on the bridge cannot reach https://github.com".to_owned());
+    }
+    if let Some(g) = &s.gateway {
+        let (ip, port) = (g.listen.ip().to_string(), g.listen.port().to_string());
+        if !ok(
+            r,
+            "incus",
+            &v(&["exec", PROBE, "--", "nc", "-z", "-w", "3", &ip, &port]),
+        ) {
+            failed.push(format!(
+                "a container on the bridge cannot reach the gateway at {}",
+                g.listen
+            ));
+        }
+    }
+}
+
 /// The units a host with these settings runs.
 pub fn running(s: &Settings) -> Vec<&'static str> {
     let mut u = ENABLE.to_vec();
@@ -270,33 +309,9 @@ fn check<R: Runner>(
         }
     }
     millwright(r, l, s, last, &mut failed, say);
-    if !ok(r, "incus", &v(&["info", PROBE])) {
-        let launched = r.run(
-            "incus",
-            &v(&["launch", IMAGE, PROBE, "--ephemeral", "--quiet"]),
-        );
-        if !launched.is_ok_and(|o| o.ok()) {
-            failed.push(format!(
-                "cannot start a container from {IMAGE} on the bridge"
-            ));
-        }
-    }
-    let github = "for i in $(seq 30); do wget -q -T 5 --spider https://github.com && exit 0; sleep 2; done; exit 1";
-    if !ok(r, "incus", &v(&["exec", PROBE, "--", "sh", "-c", github])) {
-        failed.push("a container on the bridge cannot reach https://github.com".to_owned());
-    }
-    if let Some(g) = &s.gateway {
-        let (ip, port) = (g.listen.ip().to_string(), g.listen.port().to_string());
-        if !ok(
-            r,
-            "incus",
-            &v(&["exec", PROBE, "--", "nc", "-z", "-w", "3", &ip, &port]),
-        ) {
-            failed.push(format!(
-                "a container on the bridge cannot reach the gateway at {}",
-                g.listen
-            ));
-        }
+    match probe(r) {
+        Ok(()) => reach(r, s, &mut failed),
+        Err(e) => failed.push(e),
     }
     let _ = r.ask("incus", &v(&["delete", "--force", PROBE]));
     let status = format!(

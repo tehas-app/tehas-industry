@@ -43,12 +43,15 @@ web-kit = { path = "../web-kit" }
 base64.workspace = true
 
 [dev-dependencies]
-testing = { path = "../testing", features = ["fakes"] }
+testing = { path = "../testing", features = ["fakes", "schema"] }
 # The clock a drain test pauses and moves on.
 tokio = { workspace = true, features = ["test-util"] }
 concierge_service = { package = "concierge", path = "../concierge" }
 # The config `wizard create` writes is checked against the one the wizard reads.
 wizard_service = { package = "wizard", path = "../wizard" }
+# The MCP server, started with the readers of `industry::mcp`, so a test
+# reads what its tools answer and holds it to their schemas in `api/mcp/`.
+mcp = { path = "../mcp" }
 
 [lints]
 workspace = true

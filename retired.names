@@ -126,3 +126,69 @@ out.renames	#1453
 # The connector over a caller's own HttpConnector, which could send a key
 # over plain http to any host; web_kit::https_tuned and Https::new replace it.
 \bhttps_over\b	#1179
+
+# The upgrade's and bootstrap's hand lists of a release's programs, which
+# crates/industry/src/release-programs replaced.
+\bADDED_PROGRAMS\b	#1239
+\bLAPTOP_PROGRAM\b	#1239
+
+# The workshop's foreman names, read for one release after the rename and
+# refused from 1.0 (plan 2026-11-19-v1.0.0.md, "Old names still read"): the
+# fallbacks, the moves init made, the release's industry-foreman and the
+# upgrade's handling of a release from before the rename.
+\bOLD_APP_KEY\b	#1442
+\bOLD_CLIENT_ID\b	#1442
+\bOLD_CLIENT_SECRET\b	#1442
+\bOLD_SECRET_PREFIX\b	#1442
+\bOLD_SENDER_KEY_PREFIX\b	#1442
+\bold_sender_key_env\b	#1442
+\bold_secret_name\b	#1442
+\brenamed_secret\b	#1442
+\brenamed_secrets\b	#1442
+\bOLD_WORKSHOP_PROGRAM\b	#1442
+\bbefore_rename\b	#1442
+INDUSTRY_FOREMAN_APP_KEY	#1442
+INDUSTRY_FOREMAN_CLIENT_ID	#1442
+INDUSTRY_FOREMAN_CLIENT_SECRET	#1442
+INDUSTRY_FOREMAN_SENDER_	#1442
+stage/industry-foreman	#1442
+foreman create is workshop create's old name	#1442
+
+# [workshop] host_label: the host site is <factory>-host, fixed (#1401). 1.0
+# takes the key only as "-host", with a note, for trees 0.37.x still reads.
+\bis_host_label\b	#1401
+\bhost_label_problems\b	#1401
+\bwith_host_label\b	#1401
+host_label = "	#1401
+host_label = \"	#1401
+host_label is needed	#1401
+
+# The per-role apps' names, read and ignored with a warning before 1.0 and
+# refused from it (plan 2026-11-19-v1.0.0.md, "Old names still read").
+# The names themselves stay in the code that refuses them.
+settings::app_key_file	#1442
+config::app_key_file	#1442
+\bstanding_in_line\b	#1442
+\bobsolete_secret_line\b	#1442
+\bstands_in_for\b	#1442
+\bOBSOLETE_SECRETS\b	#1442
+\bWORKSHOP_APP_KEY\b	#1442
+\bWORKSHOP_CLIENT_ID\b	#1442
+\bWORKSHOP_CLIENT_SECRET\b	#1442
+\bCONCIERGE_APP_KEY\b	#1442
+
+# "Reserved" in the queue's view stood for two facts: it is Held (the
+# millwright's reservation, or industry's hold) or InReview (#1255).
+State::Reserved	#1255
+=== "Reserved"	#1255
+
+# The host migration from before 0.37.x, which 1.0 no longer runs: a
+# container under an old name is refused instead.
+\brename_steps\b	#1481
+\bmoved_steps\b	#1481
+\bchat_era_left\b	#1481
+\bchat_era_gone\b	#1481
+industry-foreman-gate	#1481
+
+# The snapshot no longer carries the host's skills; the view does (#1469).
+\bset_skill_repos\b	#1469

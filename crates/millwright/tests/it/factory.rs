@@ -1262,7 +1262,7 @@ fn stale_reads_the_refresh_asks_through_the_gate() {
 
     f.put(
         "gate.status",
-        r#"{"at": 1, "pools": [{"name": "main", "ceiling": 1, "max_wait": 0, "factories": [{
+        r#"{"api": 1, "at": 1, "pools": [{"name": "main", "ceiling": 1, "max_wait": 0, "factories": [{
             "name": "t1", "priority": "normal", "tag": "v0.29.0", "installed": null,
             "running": 0, "cycles": null, "plan": null, "why": null, "held": 0,
             "problem": null, "limit_at": null}]}]}"#,

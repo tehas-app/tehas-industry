@@ -389,7 +389,7 @@ async fn no_events_tool_is_one_note_and_no_event() {
 #[tokio::test]
 async fn gate_status_is_asked_for_as_json() {
     let gate = gate_running(
-        r#"[ "$*" = "status --json" ] || exit 77; echo '{"at":1793280000,"pools":[]}'"#,
+        r#"[ "$*" = "status --json" ] || exit 77; echo '{"api":1,"at":1793280000,"pools":[]}'"#,
     );
     let v = watch::status_once(&gate).await.unwrap();
     assert_eq!(v.at, 1_793_280_000);
@@ -1381,7 +1381,8 @@ async fn a_press_reads_the_epics_fresh_after_a_recent_sync() {
 fn refreshes_asked_are_the_pending_asks_of_the_factory() {
     let now = 1_800_000_000;
     let ask = |pr: u64, at: i64, outcome: &str| json!({"pr": pr, "head_sha": "abc1234", "since": at, "at": at, "outcome": outcome});
-    let status: wire::status::Snapshot = serde_json::from_value(json!({
+    let status: wire::status::View = serde_json::from_value(json!({
+        "api": 1,
         "at": now,
         "pools": [{"name": "main", "ceiling": 4, "max_wait": 86400, "factories": [
             {"name": "web", "priority": "high", "tag": "v0.30.0", "running": 0, "held": 0,
@@ -1414,8 +1415,9 @@ fn a_held_issue_is_said_once() {
         shared: vec!["src/q.rs".to_owned()],
         refresh,
     };
+    let none = std::collections::BTreeMap::new();
     let mut said = std::collections::BTreeMap::new();
-    let held = [(5, o(4, Some(104)))].into();
+    let held = watch::held_says(&[(5, o(4, Some(104)))].into(), &none);
     assert_eq!(
         watch::held_lines("web", &mut said, &held),
         [
@@ -1423,8 +1425,25 @@ fn a_held_issue_is_said_once() {
         ]
     );
     assert!(watch::held_lines("web", &mut said, &held).is_empty());
-    let held = [(5, o(4, None))].into();
+    let held = watch::held_says(&[(5, o(4, None))].into(), &none);
     assert_eq!(watch::held_lines("web", &mut said, &held).len(), 1);
     assert!(watch::held_lines("web", &mut said, &Default::default()).is_empty());
     assert!(said.is_empty());
+}
+
+/// A stalled issue is said with the dispatcher's reason, beside the
+/// overlap hold's.
+#[test]
+fn a_stalled_issue_is_said_with_its_reason() {
+    let held = watch::held_says(
+        &Default::default(),
+        &[(7, "its question on record could not be read".to_owned())].into(),
+    );
+    let mut said = std::collections::BTreeMap::new();
+    assert_eq!(
+        watch::held_lines("web", &mut said, &held),
+        [
+            "web: #7 held out of the start order: the factory refused it on 2 syncs running while it was first and a lane was free: its question on record could not be read"
+        ]
+    );
 }

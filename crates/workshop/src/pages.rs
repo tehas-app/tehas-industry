@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use askama::Template;
-use wire::status::{Factory, Pool, Snapshot};
+use wire::status::{Factory, Pool, View};
 
 /// What the settings say of the factories, for the pages: which names are
 /// factories, the repository of each factory with a chat, for its GitHub
@@ -535,7 +535,7 @@ pub fn endpoints(list: &[settings::Endpoint]) -> String {
 /// names them under `features`. Nothing at all when it names none: a status
 /// from a loop older than the list carries none, and that does not mean
 /// everything is off. A factory's own features are its tehas's, not these.
-pub fn features(status: Option<&Snapshot>) -> String {
+pub fn features(status: Option<&View>) -> String {
     let names = status.map_or(&[][..], |s| s.features.as_slice());
     if names.is_empty() {
         return String::new();
@@ -604,7 +604,7 @@ fn human_bytes(b: u64) -> String {
 /// Nothing when the status says nothing of the disk, as from a loop older
 /// than the hold. Every value from the status is escaped, the host's name
 /// among them.
-fn disk_panel(status: &Snapshot) -> String {
+fn disk_panel(status: &View) -> String {
     let Some(d) = &status.disk else {
         return String::new();
     };
@@ -699,12 +699,7 @@ pub struct ObeyaLinks {
     pub factories: BTreeSet<String>,
 }
 
-pub fn landing(
-    status: Option<&Snapshot>,
-    known: &Known,
-    chat: &[String],
-    opts: &Landing,
-) -> String {
+pub fn landing(status: Option<&View>, known: &Known, chat: &[String], opts: &Landing) -> String {
     let mut body = String::new();
     if let Some(at) = status.map(|s| s.at) {
         let _ = writeln!(

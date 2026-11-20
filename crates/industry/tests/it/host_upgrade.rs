@@ -44,7 +44,7 @@ fn host() -> (testing::TestDir, Layout, Host) {
     h.answer("uname -m", 0, "x86_64\n");
     h.answer("systemd-creds decrypt", 0, &app_secrets());
     let same = format!("v{}", industry::host::release::version());
-    for tag in ["v9.0.0", "v0.0.1", "v0.13.1", &same] {
+    for tag in ["v9.0.0", "v0.0.1", "v0.37.0", &same] {
         released(&h, tag);
     }
     (r, l, h)
@@ -136,10 +136,6 @@ fn downgrade_needs_force() {
     let (_r, l, h) = host();
     let e = run(&h, &l, Some("v0.0.1"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("--force"), "{e}");
-    assert!(
-        e.contains("roll back only by renaming the container back by hand"),
-        "{e}"
-    );
     assert!(downloads(&h, "v0.0.1").is_empty());
 }
 
@@ -153,18 +149,14 @@ fn the_same_release_needs_force_and_no_rollback_note() {
 }
 
 #[test]
-fn a_forced_downgrade_says_how_to_roll_back_the_rename() {
+fn a_forced_downgrade_below_the_oldest_release_is_refused_before_any_download() {
+    // Industry 1.0 upgrades from 0.37.x only, and goes back no further: a
+    // release from before the workshop rename would make a second container.
     let (_r, l, h) = host();
-    let mut said = Vec::new();
-    let _ = run(&h, &l, Some("v0.0.1"), true, signed, &mut |s: &str| {
-        said.push(s.to_owned());
-    });
-    assert!(
-        said.iter()
-            .any(|s| s.contains("renaming the container back by hand")
-                && s.contains("From foreman to the workshop")),
-        "{said:#?}"
-    );
+    let e = run(&h, &l, Some("v0.0.1"), true, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("older than v0.37.0"), "{e}");
+    assert!(e.contains("nothing was changed"), "{e}");
+    assert!(downloads(&h, "v0.0.1").is_empty());
 }
 
 #[test]
@@ -310,6 +302,41 @@ fn failed_check_rolls_back() {
     drop(calls);
 }
 
+#[test]
+fn a_rollback_whose_units_do_not_come_back_says_so() {
+    let (_r, l, h) = host();
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    let (first, rest) = e.split_once('\n').expect(&e);
+    assert!(first.contains("industry-loop.service"), "{e}");
+    assert!(
+        rest.contains("is back in place, but its units did not come back"),
+        "{e}"
+    );
+    assert!(
+        rest.contains("industry-loop.service"),
+        "the second check's lines: {e}"
+    );
+    assert!(e.ends_with("run industry doctor"), "{e}");
+}
+
+#[test]
+fn a_clean_rollback_gives_only_the_first_failure() {
+    let (_r, l, h) = host();
+    let bin = l.bin().display().to_string();
+    h.until(
+        &format!("install -m 0755 {bin}/industry.prev"),
+        "systemctl is-active --quiet industry-loop.service",
+        3,
+        "",
+    );
+    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert_eq!(
+        e,
+        "industry-loop.service is not running (journalctl -u industry-loop.service)"
+    );
+}
+
 /// The bearer each request for a file of the release carried, and whether
 /// any request to the storage it redirects to carried one.
 fn download_bearers(h: &Host) -> (Vec<Option<String>>, bool) {
@@ -450,23 +477,16 @@ fn a_user_token_stops_the_upgrade_before_any_command() {
 #[test]
 fn an_upgrade_says_once_what_is_no_longer_used() {
     let (_r, l, h) = host();
-    let old = format!(
-        "INDUSTRY_WORKSHOP_APP_KEY=x\nINDUSTRY_GITHUB_APP_ID=1\n{}",
-        app_secrets()
-    );
+    let old = format!("INDUSTRY_GITHUB_APP_ID=1\n{}", app_secrets());
     h.answer("systemd-creds decrypt", 0, &old);
     let mut said = Vec::new();
     run(&h, &l, Some("v9.0.0"), false, signed, &mut |s: &str| {
         said.push(s.to_owned());
     })
     .unwrap();
-    for name in ["INDUSTRY_WORKSHOP_APP_KEY", "INDUSTRY_GITHUB_APP_ID"] {
-        let line = format!(
-            "{name} is no longer used: industry acts as the app in [github]; \
-             remove it with industry secrets unset {name}"
-        );
-        assert_eq!(said.iter().filter(|l| **l == line).count(), 1, "{said:#?}");
-    }
+    let line = "INDUSTRY_GITHUB_APP_ID is no longer used: industry acts as the app in [github]; \
+                remove it with industry secrets unset INDUSTRY_GITHUB_APP_ID";
+    assert_eq!(said.iter().filter(|l| **l == line).count(), 1, "{said:#?}");
 }
 
 /// The settings as they are before the settings pull adds `[github]`.
@@ -519,11 +539,17 @@ fn without_github_and_without_the_old_id_the_upgrade_is_refused() {
 }
 
 #[test]
-fn the_old_workshop_key_name_still_upgrades() {
+fn the_old_workshop_key_name_stops_the_upgrade_before_any_change() {
     let (_r, l, h) = host();
     let key = app_secrets().replace("INDUSTRY_GITHUB_APP_KEY", "INDUSTRY_WORKSHOP_APP_KEY");
     h.answer("systemd-creds decrypt", 0, &key);
-    run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(
+        e.contains("INDUSTRY_WORKSHOP_APP_KEY is no longer read")
+            && e.contains("sudo industry secrets set INDUSTRY_GITHUB_APP_KEY"),
+        "{e}"
+    );
+    assert!(!h.ran("install -m 0755"), "{:#?}", h.calls.borrow());
 }
 
 const CHAT: [&str; 4] = [
@@ -739,16 +765,11 @@ fn with_workshop_settings(l: &Layout) {
     );
     text.push_str(
         "\n[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
-         app_id = 1\ninstallation = 2\nlogin = \"acme-chat[bot]\"\n\
          model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
     );
     std::fs::write(&toml, text).unwrap();
     let factory = dir.join("factories/acme-web");
     std::fs::write(factory.join("millwright.env"), "").unwrap();
-    let env = factory.join("instance.env");
-    let mut text = std::fs::read_to_string(&env).unwrap();
-    text.push_str("TEHAS_MILLWRIGHT_LOGIN=acme-chat[bot]\n");
-    std::fs::write(&env, text).unwrap();
 }
 
 /// The containers of `there` are here, and no other of the workshop's names.
@@ -825,50 +846,27 @@ fn a_workshop_whose_container_is_not_there_is_not_made_by_an_upgrade() {
 }
 
 #[test]
-fn a_container_under_the_old_name_is_brought_up_to_date_too() {
-    // workshop create renames it; the upgrade only has to find it.
-    let (_r, l, h) = host();
-    with_workshop_settings(&l);
-    containers(&h, &["foreman"]);
-    run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
-    assert!(
-        workshop_create_line(&h).is_some(),
-        "{:#?}",
-        h.calls.borrow()
-    );
-}
-
-#[test]
-fn a_container_under_the_chat_era_name_is_refused_before_any_change() {
-    let (_r, l, h) = host();
-    with_workshop_settings(&l);
-    containers(&h, &["millwright"]);
-    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
-    assert!(e.contains("upgrade to v0.13.1 first"), "{e}");
-    assert!(e.contains("From the chat to foreman"), "{e}");
-    assert!(e.contains("nothing was changed"), "{e}");
-    assert!(!h.ran("install -m 0755"), "{:#?}", h.calls.borrow());
-    assert!(workshop_create_line(&h).is_none());
-}
-
-#[test]
-fn two_of_the_workshops_containers_are_refused_before_any_change() {
+fn a_container_under_a_name_from_before_0_37_is_refused_before_any_change() {
     for there in [
-        &["foreman", "workshop"][..],
+        &["foreman"][..],
+        &["millwright"],
+        &["foreman", "workshop"],
         &["millwright", "workshop"],
-        &["millwright", "foreman"],
         &["millwright", "foreman", "workshop"],
     ] {
         let (_r, l, h) = host();
         with_workshop_settings(&l);
         containers(&h, there);
         let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
-        assert!(e.contains("a person decides which"), "{there:?}: {e}");
+        assert!(e.contains("from before 0.37.x"), "{there:?}: {e}");
+        assert!(e.contains("docs/upgrade-1.0.md"), "{there:?}: {e}");
+        assert!(e.contains("nothing was changed"), "{there:?}: {e}");
         assert!(
             !h.ran("install -m 0755"),
             "{there:?}: {:#?}",
             h.calls.borrow()
         );
+        assert!(workshop_create_line(&h).is_none(), "{there:?}");
     }
 }
 
@@ -903,145 +901,28 @@ fn a_workshop_that_does_not_take_the_release_says_so_and_keeps_the_host_upgraded
     );
 }
 
-/// A release from before the workshop rename, unpacked: it carries the
-/// workshop's program as industry-foreman alone.
-fn before_the_rename(l: &Layout) {
-    let (_, _, new) = paths(l);
-    std::fs::create_dir_all(&new).unwrap();
-    std::fs::write(format!("{new}/industry-foreman"), "old").unwrap();
-}
-
 #[test]
-fn a_rollback_from_before_the_rename_puts_its_industry_foreman_in_place() {
+fn a_rollback_leaves_the_workshops_old_program_name_out() {
+    // A release before 1.0 carries industry-workshop under its old name too;
+    // a host never runs that copy, so it is not put in place.
     let (_r, l, h) = host();
-    with_workshop_settings(&l);
-    containers(&h, &["foreman"]);
-    before_the_rename(&l);
-    let mut said = Vec::new();
-    run(&h, &l, Some("v0.13.1"), true, signed, &mut |s: &str| {
-        said.push(s.to_owned());
-    })
-    .unwrap();
     let (bin, _, new) = paths(&l);
+    std::fs::create_dir_all(&new).unwrap();
+    std::fs::write(format!("{new}/industry-workshop"), "old").unwrap();
+    std::fs::write(format!("{new}/industry-foreman"), "old").unwrap();
+    run(&h, &l, Some("v0.37.0"), true, signed, &mut quiet()).unwrap();
     assert!(
         h.ran(&format!(
-            "install -m 0755 {new}/industry-foreman {bin}/industry-foreman"
+            "install -m 0755 {new}/industry-workshop {bin}/industry-workshop"
         )),
         "{:#?}",
         h.calls.borrow()
     );
     assert!(
-        !h.ran(&format!("install -m 0755 {new}/industry-workshop")),
+        !h.ran(&format!("{bin}/industry-foreman")),
         "{:#?}",
         h.calls.borrow()
     );
-    // That release has no workshop create; its own foreman create is the
-    // person's to run.
-    assert!(workshop_create_line(&h).is_none());
-    assert!(
-        said.iter()
-            .any(|s| s.contains("sudo industry foreman create")),
-        "{said:#?}"
-    );
-}
-
-#[test]
-fn a_chat_era_host_can_go_back_to_a_release_from_before_the_rename() {
-    let (_r, l, h) = host();
-    with_workshop_settings(&l);
-    containers(&h, &["millwright"]);
-    before_the_rename(&l);
-    run(&h, &l, Some("v0.13.1"), true, signed, &mut quiet()).unwrap();
-    let (bin, _, new) = paths(&l);
-    assert!(h.ran(&format!(
-        "install -m 0755 {new}/industry-foreman {bin}/industry-foreman"
-    )));
-}
-
-#[test]
-fn a_rollback_from_before_the_rename_is_refused_while_the_workshop_container_is_here() {
-    let (_r, l, h) = host();
-    with_workshop_settings(&l);
-    containers(&h, &["workshop"]);
-    before_the_rename(&l);
-    let e = run(&h, &l, Some("v0.13.1"), true, signed, &mut quiet()).unwrap_err();
-    assert!(e.contains("from before the workshop rename"), "{e}");
-    assert!(e.contains("renaming the container back by hand"), "{e}");
-    assert!(e.contains("nothing was changed"), "{e}");
-    assert!(!h.ran("cp -p"), "{:#?}", h.calls.borrow());
-    assert!(!h.ran("install -m 0755"), "{:#?}", h.calls.borrow());
-}
-
-#[test]
-fn a_failed_rollback_from_before_the_rename_puts_industry_foreman_back() {
-    let (_r, l, h) = host();
-    with_the_chat(&l);
-    std::fs::write(l.bin().join("industry-foreman"), "new").unwrap();
-    containers(&h, &[]);
-    before_the_rename(&l);
-    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
-    run(&h, &l, Some("v0.13.1"), true, signed, &mut quiet()).unwrap_err();
-    let bin = l.bin().display().to_string();
-    assert!(h.ran(&format!(
-        "cp -p {bin}/industry-foreman {bin}/industry-foreman.prev"
-    )));
-    assert!(h.ran(&format!(
-        "install -m 0755 {bin}/industry-foreman.prev {bin}/industry-foreman"
-    )));
-}
-
-#[test]
-fn a_chat_era_secret_is_refused_before_any_change() {
-    let (_r, l, h) = host();
-    h.answer(
-        "systemd-creds decrypt",
-        0,
-        &format!("INDUSTRY_CHAT_APP_KEY=abc\n{}", app_secrets()),
-    );
-    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
-    assert!(
-        e.contains("INDUSTRY_CHAT_APP_KEY is a chat-era name"),
-        "{e}"
-    );
-    assert!(e.contains("upgrade to v0.13.1 first"), "{e}");
-    assert!(e.contains("nothing was changed"), "{e}");
-    assert!(!h.ran("install -m 0755"), "{:#?}", h.calls.borrow());
-}
-
-#[test]
-fn the_chat_eras_gate_line_is_refused_before_any_change() {
-    let (_r, l, h) = host();
-    let keys = l.home().join(".ssh/authorized_keys");
-    std::fs::create_dir_all(keys.parent().unwrap()).unwrap();
-    std::fs::write(
-        &keys,
-        "restrict,command=\"x\" ssh-ed25519 AAAAOld industry-chat-gate\n",
-    )
-    .unwrap();
-    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
-    assert!(e.contains("industry-chat-gate"), "{e}");
-    assert!(e.contains("nothing was changed"), "{e}");
-    assert!(!h.ran("install -m 0755"), "{:#?}", h.calls.borrow());
-}
-
-#[test]
-fn the_chat_eras_names_in_a_running_container_are_refused_before_any_change() {
-    let (_r, l, h) = host();
-    with_workshop_settings(&l);
-    containers(&h, &["foreman"]);
-    h.answer("incus info foreman", 0, "Status: RUNNING\n");
-    h.answer(
-        "incus exec foreman -- sh -c ! test -e /var/lib/industry-chat",
-        1,
-        "",
-    );
-    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
-    assert!(
-        e.contains("the chat era's names are still in the foreman container"),
-        "{e}"
-    );
-    assert!(e.contains("nothing was changed"), "{e}");
-    assert!(!h.ran("install -m 0755"), "{:#?}", h.calls.borrow());
 }
 
 /// The example's settings with `[millwright]` over acme-web, and its unit
@@ -1057,17 +938,13 @@ fn with_millwright(l: &Layout) {
     std::fs::write(
         &toml,
         format!(
-            "{text}\n[millwright]\nlogin = \"acme-millwright\"\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\ntickets = \"/srv/industry/archive/tickets.db\"\nfactories = [\"acme-web\"]\n"
+            "{text}\n[millwright]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\ntickets = \"/srv/industry/archive/tickets.db\"\nfactories = [\"acme-web\"]\n"
         ),
     )
     .unwrap();
     let env = l.settings().join("factories/acme-web/instance.env");
     let text = std::fs::read_to_string(&env).unwrap();
-    std::fs::write(
-        &env,
-        format!("{text}TEHAS_MILLWRIGHT_LOGIN=acme-millwright\n"),
-    )
-    .unwrap();
+    std::fs::write(&env, text).unwrap();
     let factories = vec!["acme-web".to_owned()];
     industry::host::machine::write_units(l, &l.settings(), Some(&factories)).unwrap();
 }

@@ -49,6 +49,23 @@ fn github(rel: &Path, a: &Seen) -> Answer {
                 {"number":33,"title":"part of the epic","closingIssuesReferences":{"nodes":[{"number":40}]}}]}}}"#,
             );
         }
+        let query = body["query"].as_str().unwrap_or("");
+        if query.contains("refs(refPrefix") {
+            return Answer::new(
+                200,
+                std::fs::read_to_string(rel.join("newest.json")).unwrap_or_default(),
+            );
+        }
+        if let Some(t) = body["variables"]["tag"].as_str() {
+            log(format!(
+                "tag {t} {}",
+                body["variables"]["ref"].as_str().unwrap_or("")
+            ));
+            return Answer::new(
+                200,
+                std::fs::read_to_string(rel.join("tag.json")).unwrap_or_default(),
+            );
+        }
         let n = body["variables"]["n"].as_u64().unwrap_or(0);
         return Answer::new(
             200,
@@ -499,4 +516,179 @@ fn without_industry_millwright_on_path_it_stops_with_78() {
     assert_eq!(o.status.code(), Some(78), "{}", stderr(&o));
     assert!(stderr(&o).contains("release needs industry-millwright on PATH"));
     assert_eq!(s.read("gh.log"), "");
+}
+
+/// `tag.json` for an annotated tag made at `tagged`, with `release` as
+/// GitHub's GraphQL gives it (`null`, or an object).
+fn tagged(s: &Skill, tagged: &str, release: &str) {
+    s.put(
+        "tag.json",
+        &format!(
+            "{{\"data\":{{\"repository\":{{\"ref\":{{\"name\":\"v0.9.0\",\"target\":             {{\"__typename\":\"Tag\",\"tagger\":{{\"date\":\"{tagged}\"}}}}}},\"release\":{release}}}}}}}"
+        ),
+    );
+}
+
+fn minutes_ago(m: i64) -> String {
+    (chrono::Utc::now() - chrono::Duration::minutes(m))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string()
+}
+
+#[test]
+fn a_tag_whose_release_is_published_says_when() {
+    let s = Skill::new("tag-published");
+    tagged(
+        &s,
+        &minutes_ago(30),
+        r#"{"isDraft":false,"publishedAt":"2026-11-05T10:20:56Z"}"#,
+    );
+    let o = s.run(&["tag", "v0.9.0"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert_eq!(
+        stdout(&o),
+        "tag       published v0.9.0 at 2026-11-05T10:20:56Z\n"
+    );
+    assert!(s.read("gh.log").contains("tag v0.9.0 refs/tags/v0.9.0"));
+}
+
+/// The window of #1206: a tag minutes old with no release is pending, not
+/// a finding.
+#[test]
+fn a_young_tag_with_no_release_is_pending() {
+    let s = Skill::new("tag-pending");
+    tagged(&s, &minutes_ago(4), "null");
+    let o = s.run(&["tag", "v0.9.0"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let out = stdout(&o);
+    assert!(
+        out.starts_with("tag       pending v0.9.0: tagged 4 min old"),
+        "{out}"
+    );
+    assert!(
+        out.contains("(stuck after 60 min)"),
+        "the bound is said: {out}"
+    );
+}
+
+#[test]
+fn an_old_tag_with_no_release_is_stuck() {
+    let s = Skill::new("tag-stuck");
+    tagged(&s, &minutes_ago(95), "null");
+    let o = s.run(&["tag", "v0.9.0"]);
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert!(
+        stdout(&o).starts_with("tag       stuck v0.9.0: tagged 95 min old"),
+        "{}",
+        stdout(&o)
+    );
+    let o = s.run(&["tag", "v0.9.0", "--stuck-after", "120"]);
+    assert_eq!(o.status.code(), Some(0), "a longer bound: {}", stdout(&o));
+    assert!(
+        stdout(&o).contains("(stuck after 120 min)"),
+        "{}",
+        stdout(&o)
+    );
+}
+
+#[test]
+fn a_draft_is_no_release() {
+    let s = Skill::new("tag-draft");
+    tagged(
+        &s,
+        &minutes_ago(95),
+        r#"{"isDraft":true,"publishedAt":null}"#,
+    );
+    let o = s.run(&["tag", "v0.9.0"]);
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert!(stdout(&o).contains("a draft is there"), "{}", stdout(&o));
+}
+
+/// A failed read is neither pending nor stuck.
+#[test]
+fn a_tag_github_does_not_answer_for_is_not_read() {
+    let s = Skill::new("tag-unread");
+    s.put("fail", "");
+    let o = s.run(&["tag", "v0.9.0"]);
+    assert_eq!(o.status.code(), Some(2), "{}", stdout(&o));
+    let out = stdout(&o);
+    assert!(out.starts_with("tag       not-read "), "{out}");
+    assert!(!out.contains("pending") && !out.contains("stuck"), "{out}");
+}
+
+#[test]
+fn a_tag_that_is_not_there_is_not_read() {
+    let s = Skill::new("tag-missing");
+    s.put(
+        "tag.json",
+        r#"{"data":{"repository":{"ref":null,"release":null}}}"#,
+    );
+    let o = s.run(&["tag", "v9.9.9"]);
+    assert_eq!(o.status.code(), Some(2), "{}", stdout(&o));
+    assert!(stdout(&o).contains("has no tag v9.9.9"), "{}", stdout(&o));
+}
+
+#[test]
+fn with_no_tag_named_the_newest_is_read() {
+    let s = Skill::new("tag-newest");
+    s.put(
+        "newest.json",
+        r#"{"data":{"repository":{"refs":{"nodes":[{"name":"v0.9.0"}]}}}}"#,
+    );
+    tagged(&s, &minutes_ago(4), "null");
+    let o = s.run(&["tag"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert!(s.read("gh.log").contains("tag v0.9.0 refs/tags/v0.9.0"));
+    assert!(stdout(&o).contains("pending v0.9.0"), "{}", stdout(&o));
+}
+
+#[test]
+fn a_bound_that_is_not_minutes_stops_before_any_read() {
+    let s = Skill::new("tag-bound");
+    for bad in ["0", "-5", "+5", "an hour", ""] {
+        let o = s.run(&["tag", "v0.9.0", "--stuck-after", bad]);
+        assert_eq!(o.status.code(), Some(64), "{bad:?}");
+    }
+    assert!(!s.read("gh.log").contains("tag v0.9.0"), "nothing was read");
+}
+
+/// The reading alone, with no clock: the bound is where pending turns stuck.
+#[test]
+fn the_bound_is_where_a_pending_tag_turns_stuck() {
+    use millwright::release::{TagFacts, TagState, tag_reading};
+    let facts = Ok(TagFacts {
+        name: "v1.0.0".to_owned(),
+        tagged_at: 1_000_000,
+        lightweight: true,
+        release: None,
+    });
+    let at = |minutes: i64| tag_reading(&facts, 1_000_000 + minutes * 60, 60);
+    assert_eq!(at(59).0, TagState::Pending);
+    assert_eq!(at(60).0, TagState::Stuck);
+    assert!(at(5).1.contains("its commit is 5 min old"), "{}", at(5).1);
+    assert_eq!(
+        tag_reading(&Err("GitHub could not be reached".to_owned()), 0, 60),
+        (
+            TagState::NotRead,
+            "not-read GitHub could not be reached".to_owned()
+        )
+    );
+}
+
+/// An answer with the tag and no release field is not read as no release.
+#[test]
+fn an_answer_without_the_release_is_not_read() {
+    let s = Skill::new("tag-no-release-field");
+    s.put(
+        "tag.json",
+        &format!(
+            "{{\"data\":{{\"repository\":{{\"ref\":{{\"name\":\"v0.9.0\",\"target\":{{\"__typename\":\"Tag\",\"tagger\":{{\"date\":\"{}\"}}}}}}}}}}}}",
+            minutes_ago(95)
+        ),
+    );
+    let o = s.run(&["tag", "v0.9.0"]);
+    assert_eq!(o.status.code(), Some(2), "{}", stdout(&o));
+    let out = stdout(&o);
+    assert!(out.starts_with("tag       not-read "), "{out}");
+    assert!(!out.contains("stuck"), "{out}");
 }

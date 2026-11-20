@@ -18,26 +18,31 @@ use crate::create::{Runner, Step, run_steps};
 
 /// The programs every release has had, there on any host `init` set up.
 const PROGRAMS: [&str; 2] = ["industry", "industry-gateway"];
-/// The programs a host from an earlier release may not have: the workshop's,
-/// and the skills beside them come from the same release, the concierge's
-/// and the wizard's.
-const ADDED_PROGRAMS: [&str; 6] = [
-    crate::workshop::PROGRAMS[0],
-    crate::workshop::PROGRAMS[1],
-    crate::workshop::PROGRAMS[2],
-    crate::workshop::PROGRAMS[3],
-    crate::concierge::PROGRAM,
-    crate::wizard::PROGRAM,
-];
+/// The programs a host from an earlier release may not have: every program
+/// of the release a host runs but [`PROGRAMS`], from the list the release is
+/// packed by (`release-programs`).
+fn added_known() -> Result<Vec<&'static str>, String> {
+    Ok(release::host_programs()?
+        .into_iter()
+        .filter(|p| !PROGRAMS.contains(p))
+        .collect())
+}
 
-/// The workshop's program under its name before the rename, which a release
-/// from before it carries in its place.
-const OLD_WORKSHOP_PROGRAM: &str = "industry-foreman";
+/// Every program of this release an upgrade puts in place on a host after
+/// the rename: what the tests hold to the release's list.
+pub fn programs() -> Result<Vec<&'static str>, String> {
+    Ok(PROGRAMS.into_iter().chain(added_known()?).collect())
+}
 
-/// What a move to an older release is told: that release's `create` knows
-/// the container only under its old name, and would make a new one.
-const ROLLBACK: &str = "after the workshop rename, roll back only by renaming the container back \
-     by hand (deploy/README.md, \"From foreman to the workshop\")";
+/// The oldest release a host moves to, back or forward: industry 1.0 upgrades
+/// from 0.37.x only. A release before the workshop rename (v0.14.0) would
+/// make a second container beside the one there, and one before 0.37.0 was
+/// never checked against this release's settings and state.
+const OLDEST: &str = "v0.37.0";
+
+/// The workshop's program under its old name, which releases before 1.0
+/// still carry beside it. A host never runs it, so it is never put in place.
+const OLD_WORKSHOP_COPY: &str = "industry-foreman";
 
 /// What was in place before the swap, so a rollback puts back only that and
 /// takes away what the host did not have.
@@ -46,60 +51,51 @@ struct Kept {
     skills: bool,
 }
 
-/// Whether the release unpacked in `new` is from before the workshop rename:
-/// it carries the workshop's program as `industry-foreman` alone.
-fn before_rename(new: &Path) -> bool {
-    !new.join(crate::workshop::PROGRAMS[0]).exists() && new.join(OLD_WORKSHOP_PROGRAM).is_file()
-}
-
-/// A program of a release that a host never runs: the laptop's.
-const LAPTOP_PROGRAM: &str = "industry-fleet";
-
-/// The programs a release puts in place beside [`PROGRAMS`]: the workshop's
-/// under the name that release gives it, then every other program the
-/// unpacked release in `new` carries. This program's lists are only as new
-/// as this release: a program a later release adds is put in place from the
-/// release itself, so an upgrade to it needs no second, forced run (#753).
-fn added_programs(new: &Path, before_rename: bool) -> Vec<String> {
-    let mut added: Vec<String> = ADDED_PROGRAMS
-        .into_iter()
-        .map(|p| {
-            if before_rename && p == crate::workshop::PROGRAMS[0] {
-                OLD_WORKSHOP_PROGRAM
-            } else {
-                p
-            }
-        })
-        .map(str::to_owned)
-        .collect();
+/// The programs a release puts in place beside [`PROGRAMS`]: those this
+/// release names, then every other program the unpacked release in `new`
+/// carries. This program's lists are only as new as this release: a program
+/// a later release adds is put in place from the release itself, so an
+/// upgrade to it needs no second, forced run (#753).
+fn added_programs(new: &Path) -> Result<Vec<String>, String> {
+    let mut added: Vec<String> = added_known()?.into_iter().map(str::to_owned).collect();
+    let aside = not_a_hosts()?;
     let mut more: Vec<String> = std::fs::read_dir(new)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| a_later_program(n))
+        .filter(|n| a_later_program(n, &aside))
         .filter(|n| !PROGRAMS.contains(&n.as_str()) && !added.contains(n))
         .collect();
     more.sort();
     added.extend(more);
-    added
+    Ok(added)
+}
+
+/// The programs of a release a host does not run: the laptop's, and the
+/// workshop's old names, which releases before 1.0 still carry and a host
+/// never puts in place.
+fn not_a_hosts() -> Result<Vec<&'static str>, String> {
+    Ok(release::programs()?
+        .into_iter()
+        .filter(|(_, g)| *g != release::Goes::Host)
+        .map(|(p, _)| p)
+        .chain([OLD_WORKSHOP_COPY, "industry-chat"])
+        .collect())
 }
 
 /// Whether a file of an unpacked release is a program a host runs that this
-/// program does not name: `industry-` and a lowercase word or words. Not the
-/// laptop's, and not the workshop's old names, which [`added_programs`]
-/// handles by the rename.
-fn a_later_program(name: &str) -> bool {
+/// program does not name: `industry-` and a lowercase word or words, and
+/// none of `aside`.
+fn a_later_program(name: &str, aside: &[&str]) -> bool {
     name.strip_prefix("industry-").is_some_and(|w| {
         !w.is_empty()
             && w.bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
             && !w.starts_with('-')
             && !w.ends_with('-')
-    }) && name != LAPTOP_PROGRAM
-        && name != OLD_WORKSHOP_PROGRAM
-        && name != "industry-chat"
+    }) && !aside.contains(&name)
 }
 
 /// The version as it sorts: a prerelease (`-alpha.N`, `-beta.N`, `-rc.N`)
@@ -221,16 +217,14 @@ pub fn run<R: Runner>(
         ));
     }
     if !newer(current, &tag)? && !force && !again {
-        let mut e = format!(
+        return Err(format!(
             "{tag} is not newer than this program's v{current}; --force to move to it anyway"
-        );
-        if older {
-            e.push_str(&format!("\n{ROLLBACK}"));
-        }
-        return Err(e);
+        ));
     }
-    if older {
-        say(ROLLBACK);
+    if newer(&tag, OLDEST)? {
+        return Err(format!(
+            "{tag} is older than {OLDEST}, the oldest release this one moves to; nothing was changed"
+        ));
     }
     let arch = release::arch(&output(
         r,
@@ -319,33 +313,10 @@ pub fn run<R: Runner>(
         )
     })?;
 
-    let before_rename = before_rename(&new);
-    if before_rename {
-        // That release's create knows the container only as foreman, and
-        // would make a fresh one beside this.
-        let workshop_here = r
-            .ask(
-                "incus",
-                &["info".to_owned(), crate::workshop::CONTAINER.to_owned()],
-            )
-            .is_ok_and(|o| o.ok());
-        if workshop_here {
-            return Err(format!(
-                "{tag} is from before the workshop rename and the {} container is here; \
-                 {ROLLBACK}; nothing was changed",
-                crate::workshop::CONTAINER
-            ));
-        }
-    } else {
-        // A host that workshop create or init would refuse is refused here,
-        // before the swap, rather than left half upgraded.
-        let here = match s.workshop {
-            Some(_) => crate::workshop::container_here(r)
-                .map_err(|e| format!("{e}; nothing was changed"))?,
-            None => None,
-        };
-        crate::workshop::chat_era_left(r, l, &tokens, here)
-            .map_err(|e| format!("{e}\nnothing was changed"))?;
+    // A host that workshop create or init would refuse is refused here,
+    // before the swap, rather than left half upgraded.
+    if s.workshop.is_some() {
+        crate::workshop::container_here(r).map_err(|e| format!("{e}; nothing was changed"))?;
     }
 
     let fetched = if s.skills.is_empty() {
@@ -374,11 +345,11 @@ pub fn run<R: Runner>(
         fetched
     };
 
-    let added = added_programs(&new, before_rename);
+    let added = added_programs(&new).map_err(|e| format!("{e}; nothing was changed"))?;
     let kept = Kept {
-        added: ADDED_PROGRAMS
+        added: added_known()
+            .map_err(|e| format!("{e}; nothing was changed"))?
             .into_iter()
-            .chain([OLD_WORKSHOP_PROGRAM])
             .map(str::to_owned)
             .chain(added.iter().cloned())
             .fold(Vec::new(), |mut v, p| {
@@ -420,15 +391,6 @@ pub fn run<R: Runner>(
             } else {
                 skill_repos::put_lines(&fetched).iter().for_each(|l| say(l));
             }
-            if before_rename {
-                if s.workshop.is_some() {
-                    say(&format!(
-                        "{tag} is from before the workshop rename: its own \
-                         sudo industry foreman create brings the container up to date"
-                    ));
-                }
-                return Ok(());
-            }
             workshop(r, l, &s, &dir, say).map_err(|e| {
                 format!(
                     "upgraded to {tag}, but the workshop's container did not take it: {e}\n\
@@ -453,8 +415,15 @@ pub fn run<R: Runner>(
                 })
                 .collect();
             let _ = run_steps(r, &off, say);
-            let _ = settle(r, l, &s, None, say);
-            Err(failed)
+            // Whether the host came back on the old release decides what a
+            // person does next, so a second failure is said with the first.
+            match settle(r, l, &s, None, say) {
+                Ok(()) => Err(failed),
+                Err(again) => Err(format!(
+                    "{failed}\nv{current} is back in place, but its units did not come back:\n\
+                     {again}\nrun industry doctor"
+                )),
+            }
         }
     }
 }
@@ -608,7 +577,6 @@ fn workshop<R: Runner>(
     if current.workshop.is_none() {
         return Ok(());
     }
-    // Under either name: workshop create renames one made as foreman.
     if crate::workshop::container_here(r)?.is_none() {
         say("no workshop container here; workshop create makes it");
         return Ok(());

@@ -43,7 +43,7 @@ pub struct Totals {
 }
 
 impl Totals {
-    /// The snapshot as `status --json` prints it, with these totals under
+    /// The view as `status --json` prints it, with these totals under
     /// `usage`. One owner for the wire shape: the merged object is built
     /// from the two typed parts, so `usage` cannot go missing.
     pub fn merged_with<S: Serialize>(&self, snapshot: &S) -> serde_json::Value {
@@ -268,31 +268,54 @@ fn stamp_in_span(stamp: &str, at: &str) -> bool {
     !at.is_empty() && stamp.starts_with(at)
 }
 
+/// What a request whose usage the gateway could not read costs a budget:
+/// about one agent turn's prompt. Its answer was cut off, said no usage or
+/// was too long to read, and its tokens were spent all the same, so it is
+/// not free (issue #1170).
+pub const UNKNOWN_REQUEST_TOKENS: u64 = 32_768;
+
 /// What the records say was spent, per factory and per pool, per day. A factory
 /// and a pool can share a name (`settings::is_name` keeps nothing apart), so
 /// the kind is part of the key: one's spending is never read as the other's.
 #[derive(Debug, Default)]
 pub struct Spending {
-    days: BTreeMap<(bool, String, String), u64>,
+    /// The tokens counted, and the requests whose usage did not read.
+    days: BTreeMap<(bool, String, String), (u64, u64)>,
 }
 
 impl Spending {
     /// What `name` spent in the span `at`, as a pool when `as_pool`, else as
-    /// a factory.
+    /// a factory: the tokens counted, and [`UNKNOWN_REQUEST_TOKENS`] for each
+    /// request whose usage did not read.
     pub fn of(&self, name: &str, as_pool: bool, at: &str) -> u64 {
+        let (tokens, unknown) = self.counted(name, as_pool, at);
+        tokens.saturating_add(unknown.saturating_mul(UNKNOWN_REQUEST_TOKENS))
+    }
+
+    /// How many of `name`'s requests in the span `at` had usage the gateway
+    /// could not read, as a pool when `as_pool`.
+    pub fn unknown(&self, name: &str, as_pool: bool, at: &str) -> u64 {
+        self.counted(name, as_pool, at).1
+    }
+
+    fn counted(&self, name: &str, as_pool: bool, at: &str) -> (u64, u64) {
         self.days
             .iter()
             .filter(|((pool, n, day), _)| *pool == as_pool && n == name && stamp_in_span(day, at))
-            .fold(0, |spent, (_, tokens)| spent.saturating_add(*tokens))
+            .fold((0, 0), |(t, u), (_, (tokens, unknown))| {
+                (t.saturating_add(*tokens), u.saturating_add(*unknown))
+            })
     }
 
-    /// `tokens` spent by `name` on `day`, as a pool when `as_pool`.
-    pub fn add(&mut self, as_pool: bool, name: &str, day: String, tokens: u64) {
+    /// `tokens` spent by `name` on `day`, and `unknown` requests whose usage
+    /// did not read, as a pool when `as_pool`.
+    pub fn add(&mut self, as_pool: bool, name: &str, day: String, tokens: u64, unknown: u64) {
         let spent = self
             .days
             .entry((as_pool, name.to_owned(), day))
             .or_default();
-        *spent = spent.saturating_add(tokens);
+        spent.0 = spent.0.saturating_add(tokens);
+        spent.1 = spent.1.saturating_add(unknown);
     }
 }
 
@@ -606,6 +629,59 @@ struct LiveFile {
     /// An older gateway writes none.
     #[serde(default)]
     seconds: Option<FileSeconds>,
+    /// How the gateway's records writer is doing. An older gateway writes
+    /// none.
+    #[serde(default)]
+    records: Option<FileRecords>,
+}
+
+#[derive(Deserialize)]
+struct FileRecords {
+    #[serde(default)]
+    failing: Option<String>,
+    #[serde(default)]
+    since: Option<String>,
+    #[serde(default)]
+    held: u64,
+    #[serde(default)]
+    lost: u64,
+}
+
+/// Whether the gateway's records can be trusted for a budget, by `live.json`
+/// (`text`, from `path`) at `now`. The gateway writes it every second beside
+/// its records, so one older than [`LIVE_MAX_AGE_SECONDS`] is a gateway that
+/// stopped, or one that cannot write there, as on a full disk: then the
+/// requests it answers may be in no record. One that says its writer is
+/// failing has answered requests whose records are lost. Either way what the
+/// records say is not all that was spent (issue #1257). No `live.json` at all
+/// is a gateway that has not written one, or one older than the file, and
+/// says nothing either way.
+pub fn records_trusted(text: Option<&str>, path: &Path, now: DateTime<Utc>) -> Result<(), String> {
+    let Some(text) = text else {
+        return Ok(());
+    };
+    let file =
+        serde_json::from_str::<LiveFile>(text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let age = (now - file.at).num_seconds();
+    if age.abs() > LIVE_MAX_AGE_SECONDS {
+        return Err(format!(
+            "{} is {age} s old: the gateway has stopped, or cannot write beside its \
+             records, so its records may not hold every request",
+            path.display()
+        ));
+    }
+    match file.records {
+        Some(FileRecords {
+            failing: Some(failing),
+            since,
+            held,
+            lost,
+        }) => Err(format!(
+            "the gateway cannot write its records since {}: {failing}; {held} held and {lost} lost",
+            since.as_deref().unwrap_or("an unknown time")
+        )),
+        _ => Ok(()),
+    }
 }
 
 #[derive(Deserialize)]

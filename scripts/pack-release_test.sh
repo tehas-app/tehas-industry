@@ -20,13 +20,20 @@ for p in a b c d e f g h i; do printf '%s\n' "$p" >"$tmp/$p"; done
 tarball=$tmp/dist/industry-v0.0.1-linux-x86_64.tar.gz
 (cd "$tmp/dist" && sha256sum -c industry-v0.0.1-linux-x86_64.tar.gz.sha256 >/dev/null)
 tar -tzf "$tarball" >"$tmp/list"
-for p in industry industry-gateway industry-workshop industry-foreman industry-mcp industry-millwright industry-concierge industry-wizard industry-fleet industry-patrol; do
+# The names the upgrade reads too, so a program packed here is one it knows.
+grep -v '^#' "$root/crates/industry/src/release-programs" | while read -r p _; do
+  [ -z "$p" ] || echo "$p"
+done >"$tmp/programs"
+[ -s "$tmp/programs" ] || fail "crates/industry/src/release-programs names no program"
+while read -r p; do
   grep -qx "$p" "$tmp/list" || fail "no $p in the pack"
+done <"$tmp/programs"
+for old in industry-chat industry-foreman; do
+  ! grep -qx "$old" "$tmp/list" || fail "the pack still carries $old"
 done
-! grep -qx industry-chat "$tmp/list" || fail "the pack still carries industry-chat"
 mkdir "$tmp/x"
 tar -xzf "$tarball" -C "$tmp/x"
-[ "$(cat "$tmp/x/industry-workshop")" = c ] && [ "$(cat "$tmp/x/industry-foreman")" = c ] && [ "$(cat "$tmp/x/industry-mcp")" = d ] &&
+[ "$(cat "$tmp/x/industry-workshop")" = c ] && [ "$(cat "$tmp/x/industry-mcp")" = d ] &&
   [ "$(cat "$tmp/x/industry-millwright")" = e ] && [ "$(cat "$tmp/x/industry-concierge")" = f ] && [ "$(cat "$tmp/x/industry-wizard")" = g ] &&
   [ "$(cat "$tmp/x/industry-fleet")" = h ] && [ "$(cat "$tmp/x/industry-patrol")" = i ] ||
   fail "the programs are not where they were given"
@@ -38,7 +45,7 @@ cmp -s "$tmp/want" "$tmp/got" || fail "the skills packed are not the workshop's:
 while read -r s; do
   diff -r "$root/skills/$s" "$tmp/x/skills/$s" >/dev/null || fail "skills/$s is not packed as it is"
 done <"$tmp/want"
-if grep -v '^skills/' "$tmp/list" | grep -vqx 'industry\|industry-gateway\|industry-workshop\|industry-foreman\|industry-mcp\|industry-millwright\|industry-concierge\|industry-wizard\|industry-fleet\|industry-patrol'; then
+if grep -v '^skills/' "$tmp/list" | grep -vqxF -f "$tmp/programs"; then
   fail "the pack has more than the programs and the skills"
 fi
 if "$root/scripts/pack-release.sh" 0.0.1 "$tmp/y" x86_64 "$tmp/a" "$tmp/b" "$tmp/c" "$tmp/d" "$tmp/e" "$tmp/f" "$tmp/g" "$tmp/h" "$tmp/i" 2>/dev/null; then

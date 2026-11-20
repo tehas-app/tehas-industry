@@ -1,13 +1,15 @@
 //! The answers of a factory's read-only MCP server (tehas
 //! `host/docs/mcp-server.md`, "Tools"), as industry reads them:
-//! `factory_status`, `factory_sessions` and
-//! `factory_events`, and the health page the server serves beside them
+//! `factory_status`, `factory_sessions`, `factory_events` and
+//! `factory_decisions`, and the health page the server serves beside them
 //! (`GET /health`).
 //!
 //! These answers carry no `"api"`. A field shown to a person or used as a
 //! hint reads as none when it does not read. A count a decision rests on,
 //! such as `queue.building`, does not read at all when it is damaged: read
 //! as 0 it would show a busy factory as idle.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::DateTime;
 use serde::de::DeserializeOwned;
@@ -81,6 +83,116 @@ impl Status {
             .iter()
             .filter(|c| c.running == Some(true))
             .count()
+    }
+}
+
+/// The issues the cycles of a `factory_status` answer name, running or
+/// not, or none when the answer cannot say for every cycle: it is stale, it
+/// has no list of cycles, or a cycle is not an object or names no issue.
+/// A reader that would take an issue for idle when no cycle names it
+/// (#1094) reads the labels instead on none.
+pub fn cycle_issues(answer: &Value) -> Option<BTreeSet<u64>> {
+    if answer["stale"].as_bool() != Some(false) {
+        return None;
+    }
+    answer["cycles"]
+        .as_array()?
+        .iter()
+        .map(|c| c.as_object()?.get("issue")?.as_u64())
+        .collect()
+}
+
+/// `factory_decisions`: the dispatcher's last decisions, newest last
+/// (tehas `host/docs/mcp-server.md`, "Tools").
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Decisions {
+    /// A decision that does not read as an object is left out.
+    #[serde(deserialize_with = "list_of_decisions")]
+    pub decisions: Vec<Decision>,
+    /// Whether the read reached the start of the log.
+    #[serde(default, deserialize_with = "readable")]
+    pub whole: Option<bool>,
+}
+
+/// One of `factory_decisions` `decisions`. Each field is none when it is
+/// left out or does not read.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Decision {
+    /// RFC 3339, as the server gives it.
+    #[serde(default, deserialize_with = "readable")]
+    pub time: Option<String>,
+    #[serde(default = "unknown_decision", deserialize_with = "decision_kind")]
+    pub decision: DecisionKind,
+    #[serde(default, deserialize_with = "readable")]
+    pub issue: Option<u64>,
+    /// The dispatcher's reason, masked and cut by the server.
+    #[serde(default, deserialize_with = "readable")]
+    pub reason: Option<String>,
+}
+
+/// What the dispatcher decided. A word tehas adds later reads as
+/// [`DecisionKind::Unknown`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DecisionKind {
+    Start,
+    Skip,
+    Wait,
+    /// It keeps a parked issue parked without starting it.
+    Hold,
+    /// It dropped a refresh request.
+    Drop,
+    /// A finish ask the poll took.
+    Finish,
+    #[serde(other)]
+    Unknown,
+}
+
+fn unknown_decision() -> DecisionKind {
+    DecisionKind::Unknown
+}
+
+fn decision_kind<'de, D: Deserializer<'de>>(d: D) -> Result<DecisionKind, D::Error> {
+    Ok(readable::<D, DecisionKind>(d)?.unwrap_or(DecisionKind::Unknown))
+}
+
+fn list_of_decisions<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Decision>, D::Error> {
+    match Option::<Value>::deserialize(d)? {
+        Some(Value::Array(items)) => Ok(items
+            .into_iter()
+            .filter_map(|v| serde_json::from_value(v).ok())
+            .collect()),
+        _ => Err(serde::de::Error::custom("decisions is not a list")),
+    }
+}
+
+impl Decision {
+    /// When, in seconds since the epoch, or none when the time does not
+    /// read.
+    pub fn at(&self) -> Option<i64> {
+        DateTime::parse_from_rfc3339(self.time.as_deref()?)
+            .ok()
+            .map(|t| t.timestamp())
+    }
+}
+
+impl Decisions {
+    /// A `factory_decisions` answer. One without a list of decisions does
+    /// not read.
+    pub fn read(answer: &Value) -> Result<Self, String> {
+        serde_json::from_value(answer.clone()).map_err(|e| format!("factory_decisions: {e}"))
+    }
+
+    /// The newest decision of each issue, of those that name an issue and a
+    /// time that reads.
+    pub fn newest(&self) -> BTreeMap<u64, &Decision> {
+        let mut out = BTreeMap::new();
+        for d in &self.decisions {
+            if let (Some(n), Some(_)) = (d.issue, d.at()) {
+                out.insert(n, d);
+            }
+        }
+        out
     }
 }
 

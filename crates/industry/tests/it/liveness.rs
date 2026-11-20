@@ -311,17 +311,12 @@ fn settings(d: &TestDir, workshop: bool, millwright_env: &str) -> settings::Sett
         );
         text.push_str(
             "\n[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
-             app_id = 1\ninstallation = 2\nlogin = \"acme-chat[bot]\"\n\
              model = \"qwen3.8-flash-next\"\npool = \"main\"\n\
-             url = \"http://industry.tehas\"\nhost_label = \"-host\"\n",
+             url = \"http://industry.tehas\"\n",
         );
         std::fs::write(&toml, text).unwrap();
         let factory = repo.join("factories/acme-web");
         std::fs::write(factory.join("millwright.env"), millwright_env).unwrap();
-        let env = factory.join("instance.env");
-        let mut text = std::fs::read_to_string(&env).unwrap();
-        text.push_str("TEHAS_MILLWRIGHT_LOGIN=acme-chat[bot]\n");
-        std::fs::write(&env, text).unwrap();
     }
     settings::load(&repo).unwrap()
 }
@@ -438,9 +433,12 @@ fn status_shows_what_fails_and_for_how_long() {
         features: Vec::new(),
         lines: Vec::new(),
         disk: None,
-        skill_repos: Vec::new(),
     };
-    let text = industry::status::render(&snap, T + 90, None);
+    let text = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T + 90,
+        None,
+    );
     assert!(
         text.contains("failing for 90 s: workshop: industry-workshop.service is not active"),
         "{text}"
@@ -451,7 +449,11 @@ fn status_shows_what_fails_and_for_how_long() {
         liveness: parts(&state, &up),
         ..snap
     };
-    let text = industry::status::render(&snap, T + 150, None);
+    let text = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T + 150,
+        None,
+    );
     assert!(text.contains("workshop: all 4 parts working"), "{text}");
     assert!(!text.contains("failing for"), "{text}");
 }
@@ -464,7 +466,7 @@ fn line_record(factory: &str, at: i64) -> String {
         "queue": {
             "read_at": at - 60,
             "slots": { "lanes": 3, "allowed": 2, "busy": 1 },
-            "counts": { "can_start": 2, "needs_approval": 71, "waits": 0, "stuck": 3, "running": 1, "reserved": 0 },
+            "counts": { "can_start": 2, "needs_approval": 71, "waits": 0, "stuck": 3, "running": 1, "held": 0, "in_review": 0 },
             "oldest_approval": 16 * 86_400,
         },
         "shift": null,
@@ -550,7 +552,11 @@ fn the_status_shows_each_factory_s_line_and_a_stale_one_as_stale() {
         record: Some(record),
         problem: None,
     }];
-    let fresh = industry::status::render(&snap, T + 60, None);
+    let fresh = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T + 60,
+        None,
+    );
     assert!(
         fresh.contains(
             "line: 2 can start, 71 need approval (oldest 16 days), 0 wait, 3 stuck, 1 running; \
@@ -559,7 +565,11 @@ fn the_status_shows_each_factory_s_line_and_a_stale_one_as_stale() {
         "{fresh}"
     );
     assert!(!fresh.contains("stale"), "{fresh}");
-    let stale = industry::status::render(&snap, T + 901, None);
+    let stale = industry::status::render(
+        &industry::status::View::new(snap.clone(), Vec::new()),
+        T + 901,
+        None,
+    );
     assert!(stale.contains("recorded 15 min ago, stale"), "{stale}");
 }
 

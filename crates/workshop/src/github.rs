@@ -291,13 +291,77 @@ fn stuck_pull(issue: &Value) -> Option<u64> {
 /// `owner/name`, which a link's blocker is named in; `reserved` is
 /// `MW_RESERVED`; `open` the open issues, which a marker's blocker must be
 /// among to hold; `markers` the accounts whose blocked marker tehas counts
-/// (its allowed labellers and the millwright).
+/// (its allowed labellers and the millwright). `tehas:running` alone says
+/// it runs: see [`state_live`] for the reading against the factory's cycles.
 pub fn state(
     issue: &Value,
     repo: &str,
     reserved: &BTreeSet<u64>,
     open: &BTreeSet<u64>,
     markers: &BTreeSet<String>,
+) -> State {
+    state_live(issue, repo, reserved, open, markers, None)
+}
+
+/// The cycles a `factory_status` answer names, and when the health file
+/// they come from was written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Live {
+    /// The issues its cycles name (`factory_api::mcp::cycle_issues`).
+    pub issues: BTreeSet<u64>,
+    /// Its `time`, in seconds since the epoch.
+    pub at: i64,
+}
+
+/// How long before a status's `time` a `tehas:running` may have been put
+/// on and its cycle still be missing from the status: one poll of the
+/// dispatcher, which marks an issue before it starts the cycle.
+pub const RUNNING_SLACK: i64 = 120;
+
+impl Live {
+    /// The live cycles of a `factory_status` answer, or none when it cannot
+    /// say for every cycle or its `time` does not read: then the label
+    /// decides.
+    pub fn of(status: &Value) -> Option<Live> {
+        let issues = factory_api::mcp::cycle_issues(status)?;
+        let at = status["time"].as_str().and_then(epoch_of)?;
+        Some(Live {
+            issues,
+            at: i64::try_from(at).ok()?,
+        })
+    }
+
+    /// Whether `tehas:running` on `issue` belongs to a cycle: one the status
+    /// names, or one that started too lately for the status to name it. A
+    /// label whose adding is not among the events read counts as a cycle's.
+    fn runs(&self, issue: &Value, number: u64) -> bool {
+        if self.issues.contains(&number) {
+            return true;
+        }
+        let added = label_events(issue)
+            .into_iter()
+            .filter(|e| e.added && e.label == RUNNING)
+            .map(|e| e.at)
+            .max();
+        added.is_none_or(|t| t >= self.at - RUNNING_SLACK)
+    }
+}
+
+/// [`state`], with `live` the factory's cycles now ([`Live::of`]). An
+/// issue labelled `tehas:running` that no cycle names, and that was
+/// labelled before the status was written, is read by its other labels, so
+/// a label a finished cycle left behind does not keep a startable issue out
+/// of the line (#1094). A cycle that started after the status was written
+/// is in no list yet (tehas `host/docs/mcp-server.md`), so a label put on
+/// since keeps the issue running. With `live` none the label decides, as
+/// the status could not say.
+pub fn state_live(
+    issue: &Value,
+    repo: &str,
+    reserved: &BTreeSet<u64>,
+    open: &BTreeSet<u64>,
+    markers: &BTreeSet<String>,
+    live: Option<&Live>,
 ) -> State {
     let number = issue["number"].as_u64().unwrap_or(0);
     let labels = labels_of(issue);
@@ -307,10 +371,15 @@ pub fn state(
     if let Some(pull) = stuck_pull(issue) {
         return State::Stuck(pull);
     }
-    if reserved.contains(&number) || in_review {
-        return State::Reserved;
+    // A reservation is a person's choice and says more than the pull
+    // request does, so it wins.
+    if reserved.contains(&number) {
+        return State::Held;
     }
-    if labels.contains(RUNNING) {
+    if in_review {
+        return State::InReview;
+    }
+    if labels.contains(RUNNING) && live.is_none_or(|l| l.runs(issue, number)) {
         return State::Running;
     }
     if labels.contains(PLANNING) {
@@ -320,7 +389,7 @@ pub fn state(
     // improvement loop: such a finding is held as one in review is, never
     // marked to start.
     if ticket::industry::held(|l| labels.contains(l)) {
-        return State::Reserved;
+        return State::Held;
     }
     // As the dispatcher reads it, links before the label: a link to an open
     // issue holds whatever the labels (`links_ok`). A link the queue cannot
@@ -408,12 +477,23 @@ pub fn is_epic(issue: &Value) -> bool {
 /// The queue's view of a factory's open issues. An epic is an open issue
 /// with sub-issues or the label `epic`; a part of an open epic is in that
 /// epic (the lowest numbered, when two name it); every other open issue is
-/// loose. Pull requests are left out.
+/// loose. Pull requests are left out. Each state is read by [`state`].
 pub fn view(
     issues: &[Value],
     repo: &str,
     reserved: &BTreeSet<u64>,
     markers: &BTreeSet<String>,
+) -> View {
+    view_live(issues, repo, reserved, markers, None)
+}
+
+/// [`view`], each state read by [`state_live`] against `live`.
+pub fn view_live(
+    issues: &[Value],
+    repo: &str,
+    reserved: &BTreeSet<u64>,
+    markers: &BTreeSet<String>,
+    live: Option<&Live>,
 ) -> View {
     let mut by_number: BTreeMap<u64, &Value> = BTreeMap::new();
     for i in issues {
@@ -436,7 +516,7 @@ pub fn view(
     let item = |n: u64| Item {
         issue: n,
         title: title(by_number[&n]),
-        state: state(by_number[&n], repo, reserved, &open, markers),
+        state: state_live(by_number[&n], repo, reserved, &open, markers, live),
     };
     let mut placed = BTreeSet::new();
     let mut epics = BTreeMap::new();
@@ -618,7 +698,7 @@ pub fn hold_of(issue: &Value, events: &[LabelEvent]) -> Option<(Hold, i64)> {
     let hold = ticket::hold_live(&comments, ready_at)?;
     let posted = comments
         .iter()
-        .filter(|(_, author, body)| *author == hold.by && body.starts_with(ticket::HOLD_MARKER))
+        .filter(|(_, author, body)| *author == hold.by && ticket::is_hold_comment(body))
         .map(|(at, _, _)| *at)
         .max()
         .and_then(|t| i64::try_from(t).ok())?;
@@ -1931,6 +2011,15 @@ pub struct SyncReport {
     pub ranked: Vec<u64>,
     /// What the overlap hold kept out of the ranking, and why.
     pub held: BTreeMap<u64, Overlap>,
+    /// The issues left out of the ranking as stalled, each with the
+    /// dispatcher's reason (`queue::stall`).
+    pub skipped: BTreeMap<u64, String>,
+    /// What this sync learnt of the issues the factory keeps refusing, for
+    /// the next sync's [`Rules::stalls`].
+    pub stalls: queue::stall::Stalls,
+    /// Why the factory's decisions were not read, when they were not: then
+    /// nothing is stalled.
+    pub decisions_unread: Option<String>,
     /// Why the files of the pull requests being refreshed were not read,
     /// when they were not: their issues then count every path.
     pub files_unread: Option<String>,
@@ -1990,6 +2079,9 @@ pub struct Rules<'a> {
     /// Who keeps the factory's milestones, which the queue ranks by
     /// ([`releases`]).
     pub milestones: settings::Milestones,
+    /// What the last sync learnt of the issues the factory keeps refusing
+    /// (`queue::stall`).
+    pub stalls: &'a queue::stall::Stalls,
 }
 
 /// The epics among `issues`, as the milestones read them.
@@ -2022,6 +2114,50 @@ fn running(status: &Value, repo: &str) -> Result<u32, String> {
     }
     let building = status.queue.building.unwrap_or(0);
     Ok(u32::try_from((status.running() as u64).max(building)).unwrap_or(u32::MAX))
+}
+
+/// The most decisions one sync reads, the most `factory_decisions` gives.
+const DECISIONS: u64 = 200;
+
+/// The newest decision of each issue the factory's dispatcher logged, as
+/// the stall rule reads it (`queue::stall`).
+async fn decisions(mcp: &mcp::Client) -> Result<BTreeMap<u64, queue::stall::Decided>, String> {
+    use factory_api::mcp::DecisionKind;
+    use queue::stall::{Decided, Said};
+    let answer = mcp
+        .call("factory_decisions", json!({ "limit": DECISIONS }))
+        .await
+        .map_err(|e| format!("the factory's decisions could not be read: {e}"))?;
+    let read = factory_api::mcp::Decisions::read(&answer)?;
+    Ok(read
+        .newest()
+        .into_iter()
+        .filter_map(|(n, d)| {
+            let said = match d.decision {
+                DecisionKind::Skip | DecisionKind::Hold => Said::Refused,
+                DecisionKind::Wait => Said::Waits,
+                _ => Said::Other,
+            };
+            let reason = d.reason.clone().unwrap_or_default();
+            Some((
+                n,
+                Decided {
+                    at: d.at()?,
+                    said,
+                    reason,
+                },
+            ))
+        })
+        .collect())
+}
+
+/// Why an issue is left out of the start order as stalled, in a clause for
+/// the chat.
+pub fn stalled_says(reason: &str) -> String {
+    format!(
+        "the factory refused it on {} syncs running while it was first and a lane was free: {reason}",
+        queue::stall::SYNCS
+    )
 }
 
 /// Why an issue is held for an overlap, in a clause for the chat.
@@ -2148,7 +2284,7 @@ pub fn order_issues(picked: &Picked) -> Vec<u64> {
 
 /// Whether a number industry reserves is one tehas would start: it carries a
 /// label tehas reads as ready, which is all tehas reads about it. `state`
-/// answers Reserved before it looks at labels, so this is where the two facts
+/// answers Held before it looks at labels, so this is where the two facts
 /// meet.
 fn reserved_starts(issues: &[Value], reserved: &BTreeSet<u64>) -> bool {
     issues.iter().any(|i| {
@@ -2236,8 +2372,13 @@ pub async fn sync(
         .await
         .map_err(|e| format!("the factory's status could not be read: {e}"))?;
     let running = running(&status, repo)?;
+    let live = Live::of(&status);
+    let (decided, decisions_unread) = match decisions(mcp).await {
+        Ok(d) => (Some(d), None),
+        Err(why) => (None, Some(why)),
+    };
     let issues = gh.issues(repo).await?;
-    let mut view = view(&issues, repo, rules.reserved, rules.markers);
+    let mut view = view_live(&issues, repo, rules.reserved, rules.markers, live.as_ref());
     view.releases = releases(&issues, rules.milestones);
     refreshes_asked(&mut view, &issues, rules.refreshes);
     // The label is for people: `view` already reads these issues as epics.
@@ -2277,7 +2418,19 @@ pub async fn sync(
         ),
     };
     refresh_paths(&mut paths, &view, &files);
-    let picked = queue::rank(&order, &view, rules.lanes, &paths);
+    let mut picked = queue::rank(&order, &view, rules.lanes, &paths, &rules.stalls.stalled());
+    let stalls = rules.stalls.step(&queue::stall::Seen {
+        decided,
+        first: picked.ranked.first().copied(),
+        free: running < rules.lanes,
+        updated: issues
+            .iter()
+            .filter_map(|i| Some((i["number"].as_u64()?, i["updatedAt"].as_str()?.to_owned())))
+            .collect(),
+    });
+    if stalls.stalled() != rules.stalls.stalled() {
+        picked = queue::rank(&order, &view, rules.lanes, &paths, &stalls.stalled());
+    }
     let shown = send_order(
         rules.orders,
         &picked,
@@ -2302,6 +2455,9 @@ pub async fn sync(
         next,
         ranked: picked.ranked,
         held: picked.held,
+        skipped: picked.skipped,
+        stalls,
+        decisions_unread,
         files_unread,
         order: shown,
         labelled,

@@ -8,8 +8,18 @@ rules bind as if they were in `SKILL.md`. Paths are from the skill's folder.
 
 A person holds an issue to say "don't touch this until I say so". On GitHub
 a hold is a comment whose first line begins `<!-- industry:hold by=<login>`,
-posted by that person, with `tehas:ready` taken off. It is live until a
-`tehas:ready` is added after it, and only a person adds that. The millwright
+posted by that person, with `tehas:ready` taken off. The workshop writes it
+as these two lines, then a blank line and how to release it:
+
+    <!-- industry:hold by=alice -->
+    Held by alice: waits for the schema change
+
+A comment whose first line that is not blank begins `<!-- industry:hold`,
+after any `>` and spaces, holds even when the rest does not read: a missing
+second line, a quoted marker, another login in `by=`. Its author is then the
+holder, and `held` prints the reason as "a hold comment that does not
+read (...)". Name it in the report so the person can mend it. It is live
+until a `tehas:ready` is added after it, and only a person adds that. The millwright
 reads the hold on GitHub, not in industry's store, so it holds where industry
 is not running.
 

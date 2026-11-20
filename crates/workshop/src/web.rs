@@ -7,7 +7,7 @@
 //! factory of `[workshop]` for that factory's site, where only `/host/` is
 //! served (spec `docs/specs/2026-11-08-host-bridge.md`): the host bridge's
 //! answer, a terminal's routes and a way on to the host site, and no
-//! session. `<factory><host_label>` is that factory's host site, where the
+//! session. `<factory>-host` is that factory's host site, where the
 //! ticket page and its session are. Anything else is not found. Every
 //! window of a factory sees the same lines
 //! and queue; only the window at the controls may send a message or move the
@@ -56,7 +56,7 @@ use crate::usage::{self, Book, Panel, Usage};
 use crate::watch::Floor;
 use crate::wizard_api;
 use web_kit::now;
-use wire::status::Snapshot;
+use wire::status::View as Status;
 use wire::usage::LiveLine;
 
 mod fragments;
@@ -104,7 +104,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// The allowance `industry status --json` gives `factory`, when it has one.
-fn allowed_of(status: &Snapshot, factory: &str) -> Option<u32> {
+fn allowed_of(status: &Status, factory: &str) -> Option<u32> {
     status
         .pools
         .iter()
@@ -139,6 +139,10 @@ struct Synced {
     /// `view`.
     started: Option<i64>,
     read_from: Option<i64>,
+    /// What the queue rule learnt of the issues the factory keeps refusing
+    /// (`queue::stall`), for the next sync. A restart forgets it, which
+    /// stalls nothing.
+    stalls: queue::stall::Stalls,
 }
 
 struct Tab {
@@ -327,7 +331,7 @@ pub struct App {
     notify: broadcast::Sender<(String, i64)>,
     changes: broadcast::Sender<Change>,
     tabs: BTreeMap<String, Tab>,
-    status: Mutex<Option<Snapshot>>,
+    status: Mutex<Option<Status>>,
     known: Mutex<Known>,
     usage: Mutex<KeptUsage>,
     /// Each new line of seconds, for the pages' live streams.
@@ -1760,6 +1764,23 @@ impl App {
         }
     }
 
+    /// What the last sync of `factory` learnt of the issues the factory
+    /// keeps refusing, for the next.
+    pub fn stalls(&self, factory: &str) -> queue::stall::Stalls {
+        self.tabs
+            .get(factory)
+            .map(|tab| lock(&tab.synced).stalls.clone())
+            .unwrap_or_default()
+    }
+
+    /// Keeps what a sync of `factory` learnt of the issues the factory
+    /// keeps refusing ([`App::stalls`]).
+    pub fn stalls_read(&self, factory: &str, stalls: queue::stall::Stalls) {
+        if let Some(tab) = self.tabs.get(factory) {
+            lock(&tab.synced).stalls = stalls;
+        }
+    }
+
     /// What the last sync of `factory` read beside its view, for the line's
     /// record.
     pub fn line_read(&self, factory: &str, created: BTreeMap<u64, i64>, running: u32) {
@@ -1823,7 +1844,7 @@ impl App {
     /// the alerts that started or ended since the last read
     /// (`alerts::said`). A factory with no chat has its alerts on the page
     /// only.
-    pub fn set_status(&self, status: Snapshot) {
+    pub fn set_status(&self, status: Status) {
         let lines = {
             let mut kept = lock(&self.status);
             let lines = crate::alerts::said(kept.as_ref(), &status);
@@ -1907,7 +1928,7 @@ impl App {
     }
 
     /// What `industry status --json` printed last, if it has been read.
-    pub fn status(&self) -> Option<Snapshot> {
+    pub fn status(&self) -> Option<Status> {
         lock(&self.status).clone()
     }
 
