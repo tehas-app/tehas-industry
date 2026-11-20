@@ -132,7 +132,13 @@ async function page(opts = {}) {
   );
   const streams = fakeStreams();
   // The kit's stream and press read through the window's `fetch`.
-  window.fetch = (url, opts) => (url.includes("/events?") ? Promise.resolve(streams.connect(url, opts)) : server.fetch(url, opts));
+  // `opts.events` answers a stream's request instead, when it returns a
+  // Response.
+  window.fetch = (url, init) => {
+    if (!url.includes("/events?")) return server.fetch(url, init);
+    const answer = opts.events && opts.events(url);
+    return Promise.resolve(answer || streams.connect(url, init));
+  };
   const asked = [];
   const copied = [];
   const hash = { fns: [] };
@@ -947,6 +953,24 @@ const tests = {
     check(take && take.body === "", "the press to take control has a body: " + JSON.stringify(take));
     check(take.headers["Content-Type"] === "application/json" && /^w[0-9a-f]{24}$/.test(take.headers["X-Viewer"]), JSON.stringify(take.headers));
     check(Object.keys(take.headers).length === 2, "other headers: " + JSON.stringify(take.headers));
+  },
+
+  // A stream answered with a status that is not 2xx is asked again on the
+  // kit's backoff, a server failure as a refusal, where the EventSource the
+  // page used before the kit gave up for good. The plan
+  // (docs/plans/2026-11-19-solid-ui.md) leaves that to the owner; this pins
+  // what the page does now.
+  async a_refused_stream_is_asked_again_on_the_kits_backoff() {
+    const asked = [];
+    await page({
+      events: (url) => {
+        asked.push(url.split("?")[0]);
+        return new Response(JSON.stringify({ error: "the workshop is busy" }), { status: 503 });
+      },
+    });
+    check(asked.length === 1, "asked: " + JSON.stringify(asked));
+    await new Promise((r) => setTimeout(r, 1300));
+    check(asked.length === 2 && asked.every((u) => u === "/api/acme-web/events"), "asked: " + JSON.stringify(asked));
   },
 
   // The page is three islands on tehas's kit, each drawn in Solid from the
