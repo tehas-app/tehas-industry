@@ -2,12 +2,15 @@
 # packed, signed with industry's own key, checked, and published as the
 # tag's GitHub Release. Written by a person: CI files are protected.
 #
+# A tag is vX.Y.Z, or a pre-release vX.Y.Z-beta.N or vX.Y.Z-rc.N. A
+# pre-release is published as a GitHub pre-release and never as the latest
+# release, so `industry upgrade` and `deploy/install`, which read the latest
+# release, never move a host to one; a host takes it by name with
+# `industry upgrade --version`.
+#
 # Assets of a release vX.Y.Z, for ARCH x86_64 and aarch64:
 #   industry-vX.Y.Z-linux-ARCH.tar.gz           industry, industry-gateway,
-#                                               industry-workshop (and as
-#                                               industry-foreman, for one
-#                                               release: docs/plans/
-#                                               2026-11-07-workshop-rename.md),
+#                                               industry-workshop,
 #                                               industry-mcp,
 #                                               industry-millwright,
 #                                               industry-concierge,
@@ -31,7 +34,10 @@
 name: release
 on:
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'
 permissions:
   contents: write
 defaults:
@@ -53,10 +59,18 @@ jobs:
           persist-credentials: false
       - name: the tag is the program's version
         run: |
-          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release tag: $TAG" >&2; exit 1; }
+          # The same shape as scripts/pack-release.sh takes.
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(beta|rc)\.(0|[1-9][0-9]*))?$ ]] || { echo "not a release tag: $TAG" >&2; exit 1; }
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/industry/Cargo.toml | head -1)
           [ "v$version" = "$TAG" ] || { echo "crates/industry is $version, the tag is $TAG" >&2; exit 1; }
           echo "DIST=$RUNNER_TEMP/dist" >>"$GITHUB_ENV"
+          if [[ $TAG == *-* ]]; then
+            echo "PRERELEASE=true" >>"$GITHUB_ENV"
+            echo "MAKE_LATEST=false" >>"$GITHUB_ENV"
+          else
+            echo "PRERELEASE=false" >>"$GITHUB_ENV"
+            echo "MAKE_LATEST=true" >>"$GITHUB_ENV"
+          fi
       - name: minisign and zig at pinned versions
         run: |
           # minisign 0.12 and zig 0.14.1, checked against their hashes.
@@ -149,7 +163,8 @@ jobs:
         run: |
           api=https://api.github.com/repos/$REPO
           auth=(-H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json")
-          body=$(jq -n --arg tag "$TAG" '{tag_name: $tag, name: $tag, draft: true, generate_release_notes: true}')
+          body=$(jq -n --arg tag "$TAG" --argjson pre "$PRERELEASE" --arg latest "$MAKE_LATEST" \
+            '{tag_name: $tag, name: $tag, draft: true, prerelease: $pre, make_latest: $latest, generate_release_notes: true}')
           # A draft until every asset is on it, so no one downloads a
           # release that is missing its signature.
           release=$(curl -fsS "${auth[@]}" -X POST "$api/releases" -d "$body") || {
@@ -162,5 +177,7 @@ jobs:
               "https://uploads.github.com/repos/$REPO/releases/$id/assets?name=$(basename "$f")" >/dev/null
             echo "uploaded $(basename "$f")"
           done
-          curl -fsS "${auth[@]}" -X PATCH "$api/releases/$id" -d '{"draft": false}' >/dev/null
+          # make_latest again as the draft is published: a draft is never
+          # latest, so GitHub decides it then.
+          curl -fsS "${auth[@]}" -X PATCH "$api/releases/$id" -d "{\"draft\": false, \"make_latest\": \"$MAKE_LATEST\"}" >/dev/null
           echo "published $TAG"

@@ -1,6 +1,6 @@
 //! The two questions about a planned release that only GitHub can answer:
-//! is the tag the latest release, and does its release carry the files the
-//! host would install. Both are reads of GitHub's API through
+//! is the tag the latest release, or a pre-release newer than it, and does
+//! its release carry the files the host would install. Both are reads of GitHub's API through
 //! `github-client`. Nothing is downloaded: a check that fetched the tarball
 //! would become the thing it reports on.
 //!
@@ -37,7 +37,8 @@ pub fn files(tag: &str, arch: &str) -> [String; 3] {
     [t.clone(), format!("{t}.sha256"), format!("{t}.minisig")]
 }
 
-/// A planned tag that is GitHub's latest release and carries every file.
+/// A planned tag that is GitHub's latest release, or a pre-release newer
+/// than it, and carries every file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checked {
     pub tag: String,
@@ -58,7 +59,8 @@ pub enum Refusal {
     Read { what: String, why: String },
     /// GitHub answered with something that is not a release tag.
     BadLatest(String),
-    /// The planned tag is not GitHub's latest release.
+    /// The planned tag is not GitHub's latest release, nor a pre-release
+    /// newer than it.
     NotLatest { planned: String, latest: String },
     /// The planned tag's release lacks this file, or there is no release.
     NoAsset { tag: String, asset: String },
@@ -75,7 +77,8 @@ impl std::fmt::Display for Refusal {
             }
             Refusal::NotLatest { planned, latest } => write!(
                 f,
-                "{planned} is not the latest release: GitHub's latest is {latest}"
+                "{planned} is not the latest release, nor a pre-release newer than it: \
+                 GitHub's latest is {latest}"
             ),
             Refusal::NoAsset { tag, asset } => {
                 write!(f, "the release {tag} has no {asset}")
@@ -124,9 +127,27 @@ fn read(
     Ok((latest, names))
 }
 
+/// Whether `planned` may be rolled out while `latest` is GitHub's latest
+/// release: it is that release, or a pre-release (`-beta.N`, `-rc.N`) of a
+/// later one. A pre-release is never GitHub's latest, so a rollout names it;
+/// one older than the latest release is as stale as any older tag.
+pub fn may_roll_out(planned: &str, latest: &str) -> bool {
+    if planned == latest {
+        return true;
+    }
+    match (
+        queue::milestone::Tag::parse(planned),
+        queue::milestone::Tag::parse(latest),
+    ) {
+        (Some(p), Some(l)) => p.pre.is_some() && p > l,
+        _ => false,
+    }
+}
+
 /// Checks `tag` for the host whose `uname -m` is `uname_m`: the tag is
-/// GitHub's latest release and the release carries the tarball, its hash
-/// and its signature. Exactly two reads of GitHub's API, with the token
+/// GitHub's latest release, or a pre-release newer than it
+/// ([`may_roll_out`]), and the release carries the tarball, its hash and
+/// its signature. Exactly two reads of GitHub's API, with the token
 /// `gh` is signed in with here or as a stranger when it has none; the tag
 /// and the architecture are refused before either is made.
 pub fn check<R: Runner>(r: &R, tag: &str, uname_m: &str) -> Result<Checked, Refusal> {
@@ -148,7 +169,7 @@ pub fn check<R: Runner>(r: &R, tag: &str, uname_m: &str) -> Result<Checked, Refu
         });
     }
 
-    if latest != tag {
+    if !may_roll_out(tag, &latest) {
         return Err(Refusal::NotLatest {
             planned: tag.to_owned(),
             latest,
