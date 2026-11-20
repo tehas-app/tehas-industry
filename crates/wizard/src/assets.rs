@@ -44,7 +44,7 @@ pub const SOLID_JS: &str = "/assets/solid.445e62f1.js";
 /// `state.js` as the pages name it.
 pub const STATE_JS: &str = "/assets/state.4778e78a.js";
 /// `stream.js` as the pages name it.
-pub const STREAM_JS: &str = "/assets/stream.f01e46b6.js";
+pub const STREAM_JS: &str = "/assets/stream.a9a9e33d.js";
 /// `theme-beesknees26.css` as the pages name it.
 pub const THEME_BEESKNEES26_CSS: &str = "/assets/theme-beesknees26.89b39a07.css";
 /// `theme-industry.css` as the pages name it.
