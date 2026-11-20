@@ -24,8 +24,12 @@ pub struct Counts {
     pub stuck: u32,
     /// A run or a planning turn is going on.
     pub running: u32,
-    /// Held by someone, or in review.
-    pub reserved: u32,
+    /// Held for someone: the millwright's reservation or industry's hold.
+    #[serde(default)]
+    pub held: u32,
+    /// In review, with no stopped cycle.
+    #[serde(default)]
+    pub in_review: u32,
 }
 
 /// The slots of the factory.
@@ -155,7 +159,8 @@ pub fn counts(view: &View) -> Counts {
             State::Waits(_) | State::Unnamed(_) | State::Unreadable => &mut c.waits,
             State::Stuck(_) => &mut c.stuck,
             State::Running | State::Planning => &mut c.running,
-            State::Reserved => &mut c.reserved,
+            State::Held => &mut c.held,
+            State::InReview => &mut c.in_review,
         };
         *n += 1;
     }

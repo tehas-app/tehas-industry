@@ -176,3 +176,16 @@ config::app_key_file	#1442
 \bWORKSHOP_CLIENT_ID\b	#1442
 \bWORKSHOP_CLIENT_SECRET\b	#1442
 \bCONCIERGE_APP_KEY\b	#1442
+
+# "Reserved" in the queue's view stood for two facts: it is Held (the
+# millwright's reservation, or industry's hold) or InReview (#1255).
+State::Reserved	#1255
+=== "Reserved"	#1255
+
+# The host migration from before 0.37.x, which 1.0 no longer runs: a
+# container under an old name is refused instead.
+\brename_steps\b	#1481
+\bmoved_steps\b	#1481
+\bchat_era_left\b	#1481
+\bchat_era_gone\b	#1481
+industry-foreman-gate	#1481

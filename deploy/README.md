@@ -1285,24 +1285,16 @@ no longer reads the old ones:
 - The release no longer carries `industry-foreman`, and `industry upgrade`
   moves to no release older than v0.37.0.
 
-`workshop create` still renames a container left under the name `foreman`,
-and stops when a host has two of the `millwright`, `foreman` and `workshop`
-containers, or a new state directory beside an old one: a person says which
-is real. A factory may not be called `workshop` or `foreman` while the
-settings have the workshop: a factory's machine is the Incus container of its
-name.
+`workshop create` and `industry upgrade` refuse a host with a container
+under a name from before 0.37.x, `foreman` or `millwright`, alone or beside
+`workshop`, before any step: industry 1.0 upgrades from 0.37.x only, which
+already moved every container to its new name (`docs/upgrade-1.0.md`). A
+factory may not be called `workshop` or `foreman` while the settings have the
+workshop: a factory's machine is the Incus container of its name.
 
-This release no longer reads the chat names either. A host still under them
-is refused. Any of these marks one:
-
-- `[chat]` in its settings;
-- a container `millwright` and no `foreman` or `workshop`;
-- a secret named `INDUSTRY_CHAT_*` in industry's secrets, which v0.13.1's
-  `init` moves;
-- a line ending in `industry-chat-gate` in industry's
-  `~/.ssh/authorized_keys`;
-- in the container, `/var/lib/industry-chat`, `/var/lib/industry-chat-relay`,
-  `/usr/local/bin/industry-chat` or the user `chat-relay`.
+This release no longer reads the chat names either. A secret named
+`INDUSTRY_CHAT_*` in industry's secrets is refused, as is a container
+`millwright`.
 
 ### From the chat to foreman
 

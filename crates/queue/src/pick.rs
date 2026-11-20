@@ -22,10 +22,14 @@ pub enum State {
     /// nobody can see on what. For the fields it stands as a wait does.
     Unreadable,
     NeedsApproval,
-    /// Held by someone (`MW_RESERVED`, or in review): never marked.
-    Reserved,
+    /// Held for someone: the millwright reserves it (`MW_RESERVED`), or it
+    /// carries industry's cross-project hold. Never marked.
+    Held,
+    /// A pull request that closes it is open: it is in review. Never
+    /// marked.
+    InReview,
     /// In review with a cycle stopped: this pull request needs someone. As
-    /// Reserved, never marked.
+    /// InReview, never marked.
     Stuck(u64),
 }
 
@@ -93,7 +97,7 @@ pub struct View {
     /// The issues a cycle works on now, by their labels: the issue carries
     /// `tehas:running`, or its pull request `tehas:refreshing`. The overlap
     /// hold counts them as running whatever their state, because an issue in
-    /// review reads as Reserved while a refresh of its pull request changes
+    /// review reads as InReview while a refresh of its pull request changes
     /// its paths, and the factory's `--only` never holds a refresh.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub working: BTreeSet<u64>,

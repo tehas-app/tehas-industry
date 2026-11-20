@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use queue::{Epic, Item, Move, Order, Pin, State, View, apply, describe, reconcile, settle};
+use queue::{
+    Epic, Item, Move, Order, Pin, State, View, apply, describe, held_back, reconcile, settle,
+};
 
 fn item(issue: u64, state: State) -> Item {
     Item {
@@ -46,7 +48,7 @@ fn order(priority: Vec<Pin>, epics: Vec<u64>, loose: Vec<u64>) -> Order {
     }
 }
 
-use State::{CanStart, NeedsApproval, Planning, Reserved, Running, Waits};
+use State::{CanStart, Held, InReview, NeedsApproval, Planning, Running, Waits};
 
 /// Epics 1 (parts 2, 3) and 4 (part 5), loose 7, 8 and 9.
 fn sample() -> View {
@@ -241,8 +243,8 @@ fn an_epic_with_a_running_part_is_neither_moved_nor_pinned() {
 fn an_epic_whose_part_is_refreshed_is_neither_moved_nor_pinned() {
     let mut v = view(
         vec![
-            (1, vec![(2, Reserved), (3, CanStart)]),
-            (4, vec![(5, Reserved)]),
+            (1, vec![(2, Held), (3, CanStart)]),
+            (4, vec![(5, InReview)]),
         ],
         vec![],
     );
@@ -306,12 +308,9 @@ fn an_epic_with_a_part_being_planned_is_neither_moved_nor_pinned() {
 }
 
 #[test]
-fn an_epic_whose_parts_wait_or_are_reserved_still_moves() {
+fn an_epic_whose_parts_wait_or_are_held_still_moves() {
     let v = view(
-        vec![(
-            1,
-            vec![(2, Reserved), (3, Waits(vec![2])), (4, NeedsApproval)],
-        )],
+        vec![(1, vec![(2, Held), (3, Waits(vec![2])), (4, NeedsApproval)])],
         vec![],
     );
     let o = order(vec![], vec![1], vec![]);
@@ -436,7 +435,7 @@ fn settle_keeps_epic_while_parts_wait() {
 #[test]
 fn settle_unpins_finished_epic() {
     let v = view(
-        vec![(1, vec![(2, Running), (3, State::Reserved)]), (4, vec![])],
+        vec![(1, vec![(2, Running), (3, State::InReview)]), (4, vec![])],
         vec![],
     );
     let o = order(
@@ -516,11 +515,11 @@ fn describe_names_place_from_one() {
 fn describe_says_why_a_pin_does_not_go_next() {
     let v = view(
         vec![
-            (1, vec![(2, State::Reserved), (3, Waits(vec![2]))]),
+            (1, vec![(2, State::Held), (3, Waits(vec![2]))]),
             (4, vec![(5, CanStart)]),
         ],
         vec![
-            (7, State::Reserved),
+            (7, State::Held),
             (8, Waits(vec![5, 7])),
             (9, NeedsApproval),
             (10, Running),
@@ -535,7 +534,7 @@ fn describe_says_why_a_pin_does_not_go_next() {
     );
     assert_eq!(
         note(&o, &v, &pin(Pin::Issue(7), 0)),
-        "Moved #7 to place 1 in Priority: it is reserved, so it does not start"
+        "Moved #7 to place 1 in Priority: it is held, so it does not start"
     );
     assert_eq!(
         note(&o, &v, &pin(Pin::Issue(8), 0)),
@@ -553,7 +552,7 @@ fn describe_says_why_a_pin_does_not_go_next() {
     let o = order(vec![Pin::Epic(4)], vec![1, 4], vec![7, 8, 9, 10]);
     assert_eq!(
         note(&o, &v, &pin(Pin::Issue(7), 1)),
-        "Moved #7 to place 2 in Priority: it is reserved, so it does not start"
+        "Moved #7 to place 2 in Priority: it is held, so it does not start"
     );
 }
 
@@ -565,4 +564,17 @@ fn epic_pinned_as_an_issue_is_refused() {
     };
     let err = apply(&sample_order(), &sample(), &m).unwrap_err();
     assert_eq!(err, "#1 is an epic: pin it as an epic.");
+}
+
+#[test]
+fn a_held_ticket_and_one_in_review_say_which_they_are() {
+    let v = view(vec![], vec![(7, Held), (8, InReview)]);
+    assert_eq!(
+        held_back(&Pin::Issue(7), &v).as_deref(),
+        Some("it is held, so it does not start")
+    );
+    assert_eq!(
+        held_back(&Pin::Issue(8), &v).as_deref(),
+        Some("it is in review, so it does not start")
+    );
 }
