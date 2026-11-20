@@ -1,0 +1,1033 @@
+//! `cargo xtask surface` writes `api/surface-1.0.txt`: every public name of
+//! industry 1.x, one per line with its kind first, sorted. It reads them
+//! from the code: the two usage texts, the settings crate's file structs,
+//! the routes of the servers' handlers, the consts that name labels,
+//! markers, secrets and feature words, the milestone name lists and the
+//! public items of `factory-api`. `docs/contract.md` says what each kind
+//! means and why the names in [`NOT_PUBLIC`] are left out.
+//!
+//! Which handler or const holds a kind of name is chosen here, in
+//! [`ROUTES`] and the functions below; the names themselves come from the
+//! code. A source that moved stops the generator with its path, rather than
+//! dropping its names from the list.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use syn::visit::Visit;
+use syn::{Expr, Lit};
+
+pub mod code;
+pub mod factory_api;
+pub mod routes;
+pub mod settings;
+pub mod usage;
+
+use code::{Code, VisitNode, fill, literals, matched_literals};
+
+/// The surface list, from the repository's root.
+pub const FILE: &str = "api/surface-1.0.txt";
+
+/// What the file says first, before its names.
+const HEADER: &str = "\
+# The public surface of industry 1.x: one name per line, its kind first.
+# Written by `cargo xtask surface` from the code; do not edit it by hand.
+# docs/contract.md says what each kind means, what is internal and what is
+# building. crates/xtask/tests/it/surface.rs fails when a name here is gone
+# from the code, and when this file is not what the generator writes.
+#
+# A placeholder is written <like-this>. ANY is a route that takes any method.
+";
+
+/// Why a name the code has is not on the surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// It goes before the freeze (plan, "Before the freeze").
+    Old,
+    /// Its feature is building: outside the contract until it ships.
+    Building,
+    /// Only industry's own parts use it, and they ship together.
+    Internal,
+}
+
+/// Names the code has that the surface leaves out. A `*` matches any text.
+/// Each entry must match a name the generator found, so the list cannot
+/// keep an entry for a name that is gone.
+pub const NOT_PUBLIC: [(&str, Why); 21] = [
+    // Old keys the settings still parse: to refuse them with the fix, or to
+    // ignore them with a warning.
+    ("setting industry.toml [workshop] app_id", Why::Old),
+    ("setting industry.toml [workshop] installation", Why::Old),
+    ("setting industry.toml [workshop] login", Why::Old),
+    ("setting industry.toml [concierge] app_id", Why::Old),
+    ("setting industry.toml [concierge] installation", Why::Old),
+    ("setting industry.toml [concierge] login", Why::Old),
+    ("setting industry.toml [millwright] login", Why::Old),
+    ("setting industry.toml [front] client_id", Why::Old),
+    ("setting industry.toml [disk] pause_*", Why::Old),
+    ("secret INDUSTRY_GITHUB_APP_ID", Why::Old),
+    ("secret INDUSTRY_MILLWRIGHT_TOKEN", Why::Old),
+    // #1401: a factory's host site is <factory>-host.
+    ("setting industry.toml [workshop] host_label", Why::Old),
+    // Feature words tehas 1.0 folded.
+    ("factory-api const HOST_MESSAGE_HEALTH", Why::Old),
+    ("factory-api const REFRESH_PR_STARTS", Why::Old),
+    // The industry MCP server: nothing deploys it yet.
+    ("section industry.toml [mcp]", Why::Building),
+    ("setting industry.toml [mcp] *", Why::Building),
+    ("secret INDUSTRY_GATEWAY_KEY_MCP_CALLER", Why::Building),
+    // Terminal chat, experimental: `[workshop] terminal_chat`, /host/cli/*
+    // and the bridge answer's `chat`.
+    (
+        "setting industry.toml [workshop] terminal_chat",
+        Why::Building,
+    ),
+    ("field GET /host/bridge.json chat*", Why::Building),
+    // [[app]] and its deploy token: read by nothing yet (epic #415).
+    ("setting industry.toml app", Why::Building),
+    ("secret INDUSTRY_DEPLOY_TOKEN", Why::Building),
+];
+
+/// A handler whose routes are read, the prefix its paths go under, and the
+/// routes of it that are public: all of them, or those its list matches.
+pub struct RouteSource {
+    pub kind: &'static str,
+    pub file: &'static str,
+    pub func: &'static str,
+    pub prefix: &'static str,
+    pub public: Option<&'static [&'static str]>,
+}
+
+pub const ROUTES: [RouteSource; 7] = [
+    RouteSource {
+        kind: "route",
+        file: "crates/workshop/src/web.rs",
+        func: "wizard_route",
+        prefix: "/wizard/",
+        public: None,
+    },
+    RouteSource {
+        kind: "route",
+        file: "crates/workshop/src/wizard_api.rs",
+        func: "serve",
+        prefix: "/wizard/",
+        public: None,
+    },
+    RouteSource {
+        kind: "route",
+        file: "crates/workshop/src/web.rs",
+        func: "obeya_route",
+        prefix: "/obeya/",
+        public: None,
+    },
+    RouteSource {
+        kind: "route",
+        file: "crates/workshop/src/web/obeya.rs",
+        func: "obeya_factory",
+        prefix: "/obeya/f/<factory>/",
+        public: None,
+    },
+    RouteSource {
+        kind: "route",
+        file: "crates/workshop/src/web.rs",
+        func: "factory_site",
+        prefix: "/host/",
+        public: None,
+    },
+    // The workshop's own pages and their scripts' routes are internal; the
+    // health check and the senders' messages are another program's.
+    RouteSource {
+        kind: "route",
+        file: "crates/workshop/src/web.rs",
+        func: "handle",
+        prefix: "/",
+        public: Some(&["GET /health", "* /api/<factory>/messages*"]),
+    },
+    // The concierge's page and its script's routes are internal; the panel
+    // URL `tehas panel set` stores in a factory, and the health check, are
+    // not.
+    RouteSource {
+        kind: "concierge-route",
+        file: "crates/concierge/src/web.rs",
+        func: "handle",
+        prefix: "/",
+        public: Some(&["GET /health", "GET /f/<project>"]),
+    },
+];
+
+const MAIN: &str = "crates/industry/src/main.rs";
+const HOST_CLI: &str = "crates/industry/src/host/cli.rs";
+const CREDS: &str = "crates/industry/src/host/creds.rs";
+const ANALYTICS: &str = "crates/industry/src/analytics.rs";
+const WORKSHOP_RS: &str = "crates/industry/src/workshop.rs";
+const GITHUB_APP: &str = "crates/github-app/src/lib.rs";
+const GATEWAY_CONFIG: &str = "crates/gateway/src/config.rs";
+const PROXY: &str = "crates/gateway/src/proxy.rs";
+const WEB: &str = "crates/workshop/src/web.rs";
+const FRAGMENT: &str = "crates/workshop/src/fragment.rs";
+const OBEYA: &str = "crates/workshop/src/obeya.rs";
+const TICKET: &str = "crates/queue/src/ticket.rs";
+const BLOCKED: &str = "crates/queue/src/blocked.rs";
+const MILESTONE: &str = "crates/queue/src/milestone.rs";
+const MARKER: &str = "crates/millwright/src/marker.rs";
+const RELEASE: &str = "crates/millwright/src/release.rs";
+const FLEET_UNLOCK: &str = "crates/fleet/src/unlock.rs";
+
+/// What the generator found, and the entries of [`NOT_PUBLIC`] that
+/// matched nothing.
+pub struct Surface {
+    pub names: BTreeSet<String>,
+    pub unused: Vec<&'static str>,
+}
+
+/// Whether `name` matches `pattern`, where `*` is any text.
+pub fn glob(pattern: &str, name: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == name;
+    }
+    let (first, last) = (parts[0], parts[parts.len() - 1]);
+    if !name.starts_with(first) || name.len() < first.len() + last.len() {
+        return false;
+    }
+    let mut rest = &name[first.len()..];
+    for mid in &parts[1..parts.len() - 1] {
+        match rest.find(mid) {
+            Some(at) => rest = &rest[at + mid.len()..],
+            None => return false,
+        }
+    }
+    rest.ends_with(last)
+}
+
+/// The names of a surface file: its lines that are not comments or empty.
+pub fn names(text: &str) -> BTreeSet<String> {
+    text.lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The file's text for `names`.
+pub fn text(names: &BTreeSet<String>) -> String {
+    let mut out = String::from(HEADER);
+    out.push('\n');
+    for n in names {
+        out.push_str(n);
+        out.push('\n');
+    }
+    out
+}
+
+/// The Rust files under `dir`, from `root`, that hold `needle`.
+fn files_with(root: &Path, dir: &str, needle: &str) -> Result<Vec<String>, String> {
+    fn walk(path: &Path, out: &mut Vec<std::path::PathBuf>) -> std::io::Result<()> {
+        for e in std::fs::read_dir(path)? {
+            let p = e?.path();
+            if p.is_dir() {
+                walk(&p, out)?;
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+        Ok(())
+    }
+    let mut found = Vec::new();
+    walk(&root.join(dir), &mut found).map_err(|e| format!("{dir}: {e}"))?;
+    let mut out = Vec::new();
+    for p in found {
+        let text = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        if text.contains(needle) {
+            let rel = p.strip_prefix(root).map_err(|e| e.to_string())?;
+            out.push(rel.to_string_lossy().into_owned());
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Every public name, from the code under `root`.
+pub fn generate(root: &Path) -> Result<Surface, String> {
+    let exits = files_with(root, "crates/industry/src", "ExitCode::")?;
+    let mut files: Vec<&str> = vec![
+        MAIN,
+        HOST_CLI,
+        CREDS,
+        ANALYTICS,
+        WORKSHOP_RS,
+        GITHUB_APP,
+        GATEWAY_CONFIG,
+        PROXY,
+        WEB,
+        FRAGMENT,
+        OBEYA,
+        TICKET,
+        BLOCKED,
+        MILESTONE,
+        MARKER,
+        RELEASE,
+        FLEET_UNLOCK,
+        settings::SOURCE,
+    ];
+    files.extend(ROUTES.iter().map(|r| r.file));
+    files.extend(factory_api::MODULES.iter().map(|(f, _)| *f));
+    files.extend(exits.iter().map(String::as_str));
+    let code = Code::load(root, &files)?;
+
+    let mut all = BTreeSet::new();
+    commands(&code, &mut all)?;
+    exit_statuses(&code, &exits, &mut all)?;
+    file_names(&code, &mut all)?;
+    let settings = settings_lines(&code)?;
+    values(&code, &settings, &mut all)?;
+    all.extend(settings);
+    secrets(&code, &mut all)?;
+    for r in &ROUTES {
+        for route in routes::routes(&code, r.file, r.func, r.prefix)? {
+            let public = r
+                .public
+                .is_none_or(|list| list.iter().any(|p| glob(p, &route)));
+            if public {
+                all.insert(format!("{} {route}", r.kind));
+            }
+        }
+    }
+    bridge(&code, &mut all)?;
+    gateway(&code, &mut all)?;
+    github(&code, &mut all)?;
+    milestones(&code, &mut all)?;
+    for w in code
+        .str_list(factory_api::MODULES[0].0, "NEEDED")?
+        .into_iter()
+        .chain(code.str_list(factory_api::MODULES[0].0, "OPTIONAL")?)
+    {
+        all.insert(format!("feature-word {w}"));
+    }
+    all.extend(factory_api::lines(&code)?);
+
+    let mut used = vec![false; NOT_PUBLIC.len()];
+    let names = all
+        .into_iter()
+        .filter(|n| {
+            let mut keep = true;
+            for (i, (p, _)) in NOT_PUBLIC.iter().enumerate() {
+                if glob(p, n) {
+                    used[i] = true;
+                    keep = false;
+                }
+            }
+            keep
+        })
+        .collect();
+    let unused = NOT_PUBLIC
+        .iter()
+        .zip(used)
+        .filter(|(_, u)| !u)
+        .map(|((p, _), _)| *p)
+        .collect();
+    Ok(Surface { names, unused })
+}
+
+/// The const `name` of `rel` as a usage text, from its string literal.
+fn usage_text(code: &Code, rel: &str) -> Result<String, String> {
+    code.str_const(rel, "USAGE")
+}
+
+fn commands(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
+    for rel in [MAIN, HOST_CLI] {
+        let found = usage::commands("industry", &usage_text(code, rel)?);
+        if found.is_empty() {
+            return Err(format!("{rel}: USAGE names no command"));
+        }
+        for (command, flags) in found {
+            for f in flags {
+                all.insert(format!("flag {command} {f}"));
+            }
+            all.insert(format!("command {command}"));
+        }
+    }
+    Ok(())
+}
+
+/// The statuses `industry` may end with: each `ExitCode::from` of an
+/// integer or of an integer const, and `SUCCESS` and `FAILURE`. A status
+/// passed through from another program is not a literal, and not listed.
+fn exit_statuses(code: &Code, files: &[String], all: &mut BTreeSet<String>) -> Result<(), String> {
+    let mut consts: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
+    for rel in files.iter().map(String::as_str).chain([FLEET_UNLOCK]) {
+        for item in code.items(rel)? {
+            if let syn::Item::Const(c) = item
+                && let Ok(n) = code.int_const(rel, &c.ident.to_string())
+            {
+                consts.entry(c.ident.to_string()).or_default().insert(n);
+            }
+        }
+    }
+    #[derive(Default)]
+    struct V {
+        literal: BTreeSet<u64>,
+        named: BTreeSet<String>,
+    }
+    impl<'a> Visit<'a> for V {
+        fn visit_expr_call(&mut self, c: &'a syn::ExprCall) {
+            if let Expr::Path(f) = &*c.func
+                && f.path.segments.len() >= 2
+                && f.path
+                    .segments
+                    .iter()
+                    .rev()
+                    .nth(1)
+                    .is_some_and(|s| s.ident == "ExitCode")
+                && f.path.segments.last().is_some_and(|s| s.ident == "from")
+                && let Some(arg) = c.args.first()
+            {
+                match arg {
+                    Expr::Lit(syn::ExprLit {
+                        lit: Lit::Int(i), ..
+                    }) => {
+                        if let Ok(n) = i.base10_parse() {
+                            self.literal.insert(n);
+                        }
+                    }
+                    Expr::Path(p) => {
+                        if let Some(last) = p.path.segments.last() {
+                            self.named.insert(last.ident.to_string());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            syn::visit::visit_expr_call(self, c);
+        }
+        fn visit_expr_path(&mut self, p: &'a syn::ExprPath) {
+            let segs: Vec<String> = p
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect();
+            match segs.as_slice() {
+                [.., e, s] if e == "ExitCode" && s == "SUCCESS" => {
+                    self.literal.insert(0);
+                }
+                [.., e, s] if e == "ExitCode" && s == "FAILURE" => {
+                    self.literal.insert(1);
+                }
+                _ => {}
+            }
+        }
+        fn visit_item_mod(&mut self, m: &'a syn::ItemMod) {
+            if !code::is_test(&m.attrs) {
+                syn::visit::visit_item_mod(self, m);
+            }
+        }
+    }
+    let mut v = V::default();
+    for rel in files {
+        code.file(rel)?.visit_with(&mut v);
+    }
+    let mut statuses = v.literal;
+    for name in v.named {
+        // A local binding such as `code` is no const: it passes a status on.
+        if let Some(values) = consts.get(&name) {
+            if values.len() > 1 {
+                return Err(format!("the exit const {name} has more than one value"));
+            }
+            statuses.extend(values);
+        }
+    }
+    for s in statuses {
+        all.insert(format!("exit industry {s}"));
+    }
+    Ok(())
+}
+
+/// The files the settings directory and the secrets may hold.
+fn file_names(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
+    all.insert("file settings industry.toml".to_owned());
+    all.insert(format!(
+        "file settings {}",
+        code.str_const(settings::SOURCE, "MODELS")?
+    ));
+    for list in ["FACTORY_FILES", "MILLWRIGHT_FILES"] {
+        for f in code.str_list(settings::SOURCE, list)? {
+            all.insert(format!("file settings factories/<project>/{f}"));
+        }
+    }
+    // A layer of the secrets is `<name>.env`: industry's own, or a factory's.
+    let layer = code.formats(CREDS, "layer")?;
+    let consts = BTreeMap::new();
+    for f in layer {
+        let lits = literals(code.function(CREDS, "layer")?.block);
+        for name in lits.iter().filter(|l| !l.contains('{')) {
+            all.insert(format!(
+                "file secrets {}",
+                fill(&f, &consts, &[("", name.as_str())])?
+            ));
+        }
+        all.insert(format!(
+            "file secrets {}",
+            fill(&f, &consts, &[("", "<project>")])?
+        ));
+        // A layer of a part's own, `layer(Some(settings::MILLWRIGHT))`.
+        for c in layer_consts(code.file(HOST_CLI)?) {
+            let name = code.str_const(settings::SOURCE, &c)?;
+            all.insert(format!(
+                "file secrets {}",
+                fill(&f, &consts, &[("", &name)])?
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The consts `layer(Some(CONST))` names a secrets layer by.
+fn layer_consts(file: &syn::File) -> BTreeSet<String> {
+    struct V(BTreeSet<String>);
+    impl<'a> Visit<'a> for V {
+        fn visit_expr_call(&mut self, c: &'a syn::ExprCall) {
+            if let Expr::Path(f) = &*c.func
+                && f.path.segments.last().is_some_and(|s| s.ident == "layer")
+                && let Some(Expr::Call(some)) = c.args.first()
+                && matches!(&*some.func, Expr::Path(p) if p.path.is_ident("Some"))
+                && let Some(Expr::Path(arg)) = some.args.first()
+                && arg.path.segments.len() > 1
+                && let Some(last) = arg.path.segments.last()
+            {
+                self.0.insert(last.ident.to_string());
+            }
+            syn::visit::visit_expr_call(self, c);
+        }
+    }
+    let mut v = V(BTreeSet::new());
+    v.visit_file(file);
+    v.0
+}
+
+fn settings_lines(code: &Code) -> Result<BTreeSet<String>, String> {
+    let out: BTreeSet<String> = settings::lines(code, "industry.toml", "IndustryFile")?
+        .into_iter()
+        .chain(settings::lines(code, "factory.toml", "FactoryFile")?)
+        .collect();
+    Ok(out)
+}
+
+/// The values a setting takes from a fixed set, each as `value <file>
+/// <section> <key> <value>`, read from the function that parses it.
+fn values(
+    code: &Code,
+    settings: &BTreeSet<String>,
+    all: &mut BTreeSet<String>,
+) -> Result<(), String> {
+    let src = settings::SOURCE;
+    let mut found: Vec<(Vec<&str>, BTreeSet<String>)> = vec![
+        (
+            vec!["factory.toml priority"],
+            matched_literals(code.function(src, "priority")?.block),
+        ),
+        (
+            vec![
+                "industry.toml [workshop] tickets",
+                "factory.toml [workshop] tickets",
+            ],
+            matched_literals(code.function(src, "tickets_of")?.block),
+        ),
+        (
+            vec!["factory.toml [workshop] milestones"],
+            matched_literals(code.function(src, "milestones_of")?.block),
+        ),
+        (
+            vec![
+                "industry.toml [alerts] pause_after",
+                "industry.toml [alerts] freeze_after",
+                "factory.toml [alerts] pause_after",
+                "factory.toml [alerts] freeze_after",
+            ],
+            // A person writes "off" for no alert; a span such as "2h" is free
+            // text in a grammar, not a value from a set.
+            matched_literals(code.function(src, "alert_span")?.block)
+                .into_iter()
+                .filter(|v| v == "off")
+                .collect(),
+        ),
+    ];
+    let memory = code.enumeration(src, "ObeyaMemory")?;
+    let lower = code::serde_value(&memory.attrs, "rename_all").as_deref() == Some("lowercase");
+    if !lower {
+        return Err(format!("{src}: ObeyaMemory is not renamed lowercase"));
+    }
+    found.push((
+        vec!["industry.toml [obeya] memory"],
+        memory
+            .variants
+            .iter()
+            .map(|v| v.ident.to_string().to_lowercase())
+            .collect(),
+    ));
+    found.push((
+        vec!["industry.toml [backend] kind"],
+        compared_with(code.file(src)?, "kind"),
+    ));
+    for (keys, values) in found {
+        if values.is_empty() {
+            return Err(format!("{src}: no value read for {}", keys.join(", ")));
+        }
+        for key in keys {
+            if !settings.contains(&format!("setting {key}")) {
+                return Err(format!(
+                    "the setting {key} is gone; its values have nowhere to go"
+                ));
+            }
+            for v in &values {
+                all.insert(format!("value {key} {v}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The string literals compared with a field `field` (`b.kind != "incus"`).
+fn compared_with(file: &syn::File, field: &str) -> BTreeSet<String> {
+    struct V<'f> {
+        field: &'f str,
+        out: BTreeSet<String>,
+    }
+    impl<'a> Visit<'a> for V<'_> {
+        fn visit_expr_binary(&mut self, b: &'a syn::ExprBinary) {
+            if matches!(b.op, syn::BinOp::Eq(_) | syn::BinOp::Ne(_)) {
+                let is_field = |e: &Expr| matches!(e, Expr::Field(f) if matches!(&f.member, syn::Member::Named(m) if m == self.field));
+                let lit = |e: &Expr| match e {
+                    Expr::Lit(syn::ExprLit {
+                        lit: Lit::Str(s), ..
+                    }) => Some(s.value()),
+                    _ => None,
+                };
+                if is_field(&b.left)
+                    && let Some(v) = lit(&b.right)
+                {
+                    self.out.insert(v);
+                }
+                if is_field(&b.right)
+                    && let Some(v) = lit(&b.left)
+                {
+                    self.out.insert(v);
+                }
+            }
+            syn::visit::visit_expr_binary(self, b);
+        }
+        fn visit_item_mod(&mut self, m: &'a syn::ItemMod) {
+            if !code::is_test(&m.attrs) {
+                syn::visit::visit_item_mod(self, m);
+            }
+        }
+    }
+    let mut v = V {
+        field,
+        out: BTreeSet::new(),
+    };
+    v.visit_file(file);
+    v.out
+}
+
+/// The secrets' names: each string const that names an `INDUSTRY_`
+/// variable, each `*_key_env` of the settings crate as it names one, and
+/// the gateway keys of the parts that are callers by a fixed name.
+fn secrets(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
+    let src = settings::SOURCE;
+    for rel in [src, GITHUB_APP, ANALYTICS, WORKSHOP_RS, CREDS] {
+        for (_, v) in code.str_consts(rel)? {
+            let name = v.starts_with("INDUSTRY_")
+                && !v.ends_with('_')
+                && v.bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+            if name {
+                all.insert(format!("secret {v}"));
+            }
+        }
+    }
+    let consts = code.str_consts(src)?;
+    let mut derived = 0;
+    for item in code.items(src)? {
+        let syn::Item::Fn(f) = item else { continue };
+        let name = f.sig.ident.to_string();
+        let string = matches!(&f.sig.output, syn::ReturnType::Type(_, t)
+            if matches!(&**t, syn::Type::Path(p) if p.path.is_ident("String")));
+        if !name.ends_with("_key_env") || !string || !matches!(f.vis, syn::Visibility::Public(_)) {
+            continue;
+        }
+        let param = f.sig.inputs.iter().find_map(|i| match i {
+            syn::FnArg::Typed(t) => match &*t.pat {
+                syn::Pat::Ident(id) => Some(format!("<{}>", id.ident.to_string().to_uppercase())),
+                _ => None,
+            },
+            syn::FnArg::Receiver(_) => None,
+        });
+        for f in code.formats(src, &name)? {
+            let v = fill(&f, &consts, &[("", param.as_deref().unwrap_or(""))])?;
+            if v.starts_with("INDUSTRY_") {
+                all.insert(format!("secret {v}"));
+                derived += 1;
+            }
+        }
+    }
+    if derived == 0 {
+        return Err(format!("{src}: no *_key_env names a secret"));
+    }
+    // `gateway_key_env(settings::MILLWRIGHT)`: a part that calls the gateway
+    // under its own name.
+    let prefix = code.str_const(src, "GATEWAY_KEY_PREFIX")?;
+    struct V(BTreeSet<String>);
+    impl<'a> Visit<'a> for V {
+        fn visit_expr_call(&mut self, c: &'a syn::ExprCall) {
+            if let Expr::Path(f) = &*c.func
+                && f.path
+                    .segments
+                    .last()
+                    .is_some_and(|s| s.ident == "gateway_key_env")
+                && let Some(Expr::Path(arg)) = c.args.first()
+                && let Some(last) = arg.path.segments.last()
+            {
+                self.0.insert(last.ident.to_string());
+            }
+            syn::visit::visit_expr_call(self, c);
+        }
+    }
+    let mut v = V(BTreeSet::new());
+    v.visit_file(code.file(GATEWAY_CONFIG)?);
+    if v.0.is_empty() {
+        return Err(format!(
+            "{GATEWAY_CONFIG}: no gateway_key_env of a fixed name"
+        ));
+    }
+    for c in v.0 {
+        let name = code.str_const(src, &c)?;
+        all.insert(format!(
+            "secret {prefix}{}",
+            name.to_ascii_uppercase().replace('-', "_")
+        ));
+    }
+    Ok(())
+}
+
+/// The host bridge's answer: its fields and its menu items.
+fn bridge(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
+    let at = "field GET /host/bridge.json";
+    let answer = code.function(WEB, "bridge_answer")?;
+    // Its fields: the keys of the object it starts from, and those it sets
+    // with `v["key"] = ...`.
+    for key in json_keys(answer.block) {
+        all.insert(format!("{at} {key}"));
+    }
+    // A menu item's keys: the object each item of `menu` is made as.
+    for key in let_json_keys(answer.block, "menu") {
+        all.insert(format!("{at} menu[].{key}"));
+    }
+    // What Obeya's fragment adds: its notes on tickets, each an object
+    // pushed onto `notes`.
+    let merge = code.function(FRAGMENT, "merge_as")?;
+    let added = assigned_keys(merge.block);
+    if !added.contains("ticketNotes") {
+        return Err(format!("{FRAGMENT}: merge_as no longer sets ticketNotes"));
+    }
+    for key in added {
+        all.insert(format!("{at} {key}"));
+    }
+    for key in pushed_json_keys(merge.block, "notes") {
+        all.insert(format!("{at} ticketNotes[].{key}"));
+    }
+    for (rel, name) in [
+        (WEB, "WIZARD_ITEM"),
+        (WEB, "RELEASES_ITEM"),
+        (FRAGMENT, "ITEM"),
+    ] {
+        all.insert(format!("bridge-menu-item {}", code.str_const(rel, name)?));
+    }
+    for lit in literals(code.file(WEB)?) {
+        if lit.starts_with("x-industry-") {
+            all.insert(format!("header {lit}"));
+        }
+    }
+    Ok(())
+}
+
+/// The keys of the first `json!({...})` object in `block`, the answer it
+/// starts from, and each key set as `v["key"] = ...`.
+fn json_keys(block: &syn::Block) -> BTreeSet<String> {
+    let mut v = JsonObjects::default();
+    block.visit_with(&mut v);
+    let top: BTreeSet<String> =
+        v.0.into_iter()
+            .next()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+    top.into_iter().chain(assigned_keys(block)).collect()
+}
+
+/// The keys of the `json!({...})` objects in the value of `let <name> = ...`.
+fn let_json_keys(block: &syn::Block, name: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for stmt in &block.stmts {
+        if let syn::Stmt::Local(l) = stmt
+            && let Some(init) = &l.init
+        {
+            let named = match &l.pat {
+                syn::Pat::Ident(i) => i.ident == name,
+                syn::Pat::Type(t) => matches!(&*t.pat, syn::Pat::Ident(i) if i.ident == name),
+                _ => false,
+            };
+            if named {
+                let mut v = JsonObjects::default();
+                v.visit_expr(&init.expr);
+                out.extend(v.0.into_iter().flatten());
+            }
+        }
+    }
+    out
+}
+
+/// The keys of the `json!({...})` objects pushed with `<name>.push(...)`.
+fn pushed_json_keys(block: &syn::Block, name: &str) -> BTreeSet<String> {
+    struct V<'n>(&'n str, BTreeSet<String>);
+    impl<'a> Visit<'a> for V<'_> {
+        fn visit_expr_method_call(&mut self, c: &'a syn::ExprMethodCall) {
+            if c.method == "push"
+                && matches!(&*c.receiver, Expr::Path(p) if p.path.is_ident(self.0))
+            {
+                let mut v = JsonObjects::default();
+                for a in &c.args {
+                    v.visit_expr(a);
+                }
+                self.1.extend(v.0.into_iter().flatten());
+            }
+            syn::visit::visit_expr_method_call(self, c);
+        }
+    }
+    let mut v = V(name, BTreeSet::new());
+    block.visit_with(&mut v);
+    v.1
+}
+
+/// The keys of each `json!({...})` object, in the order they come.
+#[derive(Default)]
+struct JsonObjects(Vec<Vec<String>>);
+
+impl<'a> Visit<'a> for JsonObjects {
+    fn visit_macro(&mut self, m: &'a syn::Macro) {
+        if m.path.is_ident("json") {
+            for t in m.tokens.clone() {
+                if let proc_macro2::TokenTree::Group(g) = t
+                    && g.delimiter() == proc_macro2::Delimiter::Brace
+                {
+                    self.0.push(object_keys(g.stream()));
+                }
+            }
+        }
+    }
+}
+
+/// The keys of one JSON object's tokens: each string literal before a `:`
+/// at its own level.
+fn object_keys(stream: proc_macro2::TokenStream) -> Vec<String> {
+    let tokens: Vec<proc_macro2::TokenTree> = stream.into_iter().collect();
+    let mut out = Vec::new();
+    for pair in tokens.windows(2) {
+        if let (proc_macro2::TokenTree::Literal(l), proc_macro2::TokenTree::Punct(p)) =
+            (&pair[0], &pair[1])
+            && p.as_char() == ':'
+            && let Ok(Lit::Str(s)) = syn::parse_str::<Lit>(&l.to_string())
+        {
+            out.push(s.value());
+        }
+    }
+    out
+}
+
+/// Each `x["key"] = ...` in `block`, at the top of the value.
+fn assigned_keys(block: &syn::Block) -> BTreeSet<String> {
+    #[derive(Default)]
+    struct V(BTreeSet<String>);
+    impl<'a> Visit<'a> for V {
+        fn visit_expr_assign(&mut self, a: &'a syn::ExprAssign) {
+            if let Expr::Index(i) = &*a.left
+                && matches!(&*i.expr, Expr::Path(_))
+                && let Expr::Lit(syn::ExprLit {
+                    lit: Lit::Str(s), ..
+                }) = &*i.index
+            {
+                self.0.insert(s.value());
+            }
+            syn::visit::visit_expr_assign(self, a);
+        }
+    }
+    let mut v = V::default();
+    block.visit_with(&mut v);
+    v.0
+}
+
+/// The gateway: its routes under a pool, the headers it reads and the
+/// statuses it answers with.
+fn gateway(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
+    let split = code.function(PROXY, "split")?;
+    let v1 = literals(split.block)
+        .into_iter()
+        .find(|l| l.starts_with("v1"))
+        .ok_or_else(|| format!("{PROXY}: split takes no v1/ path"))?;
+    let prefix = format!("/<pool>/{v1}");
+    all.insert(format!("gateway-route ANY {prefix}<path>"));
+    for r in routes::routes(code, PROXY, "handle", &prefix)? {
+        all.insert(format!("gateway-route {r}"));
+    }
+    for (name, value) in code.str_consts(PROXY)? {
+        if name.ends_with("_HEADER") {
+            all.insert(format!("gateway-header {value}"));
+        }
+    }
+    let handle = code.function(PROXY, "handle")?;
+    if calls(handle.block, "bearer") {
+        all.insert("gateway-header authorization".to_owned());
+    }
+    #[derive(Default)]
+    struct V(BTreeSet<String>);
+    impl<'a> Visit<'a> for V {
+        fn visit_expr_path(&mut self, p: &'a syn::ExprPath) {
+            let segs: Vec<String> = p
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect();
+            if let [.., s, name] = segs.as_slice()
+                && s == "StatusCode"
+            {
+                self.0.insert(name.clone());
+            }
+        }
+        fn visit_item_mod(&mut self, m: &'a syn::ItemMod) {
+            if !code::is_test(&m.attrs) {
+                syn::visit::visit_item_mod(self, m);
+            }
+        }
+    }
+    let mut v = V::default();
+    v.visit_file(code.file(PROXY)?);
+    for name in v.0 {
+        let n = status_number(&name)
+            .ok_or_else(|| format!("{PROXY}: StatusCode::{name} has no number here; add it"))?;
+        if n >= 400 {
+            all.insert(format!("gateway-status {n}"));
+        }
+    }
+    Ok(())
+}
+
+fn calls(block: &syn::Block, name: &str) -> bool {
+    struct V<'n>(&'n str, bool);
+    impl<'a> Visit<'a> for V<'_> {
+        fn visit_expr_call(&mut self, c: &'a syn::ExprCall) {
+            if let Expr::Path(f) = &*c.func
+                && f.path.segments.last().is_some_and(|s| s.ident == self.0)
+            {
+                self.1 = true;
+            }
+            syn::visit::visit_expr_call(self, c);
+        }
+    }
+    let mut v = V(name, false);
+    block.visit_with(&mut v);
+    v.1
+}
+
+fn status_number(name: &str) -> Option<u16> {
+    Some(match name {
+        "OK" => 200,
+        "BAD_REQUEST" => 400,
+        "UNAUTHORIZED" => 401,
+        "FORBIDDEN" => 403,
+        "NOT_FOUND" => 404,
+        "METHOD_NOT_ALLOWED" => 405,
+        "PAYLOAD_TOO_LARGE" => 413,
+        "TOO_MANY_REQUESTS" => 429,
+        "INTERNAL_SERVER_ERROR" => 500,
+        "BAD_GATEWAY" => 502,
+        "SERVICE_UNAVAILABLE" => 503,
+        "GATEWAY_TIMEOUT" => 504,
+        _ => return None,
+    })
+}
+
+/// What industry writes on GitHub and posts elsewhere: its labels, its
+/// markers, how it knows a release's tracking issue, and the analytics copy.
+fn github(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
+    for l in code.str_list(TICKET, "industry::ALL")? {
+        all.insert(format!("label {l}"));
+    }
+    // The millwright's escalation, named among tehas's labels.
+    all.insert(format!(
+        "label {}",
+        code.str_const(TICKET, "label::ESCALATED")?
+    ));
+    let consts = code.str_consts(TICKET)?;
+    for f in code.formats(TICKET, "hold_comment")? {
+        if f.starts_with("{HOLD_MARKER}") {
+            all.insert(format!(
+                "marker {}",
+                fill(&f, &consts, &[("by", "<login>"), ("", "<n>,<n>")])?
+            ));
+        }
+    }
+    let blocked = format!(
+        "{}{}{}<n>,<n>{}",
+        code.str_const(BLOCKED, "WRAP")?,
+        code.str_const(TICKET, "label::BLOCKED")?,
+        code.str_const(BLOCKED, "BY")?,
+        code.str_const(BLOCKED, "WRAP_END")?
+    );
+    all.insert(format!("marker {blocked}"));
+    for f in code.formats(MARKER, "line")? {
+        all.insert(format!(
+            "marker {}",
+            fill(&f, &BTreeMap::new(), &[("issue", "<n>"), ("", "<action>")])?
+        ));
+    }
+    for w in literals(code.function(MARKER, "word")?.block) {
+        all.insert(format!("marker-action {w}"));
+    }
+    // A release's tracking issue: a title naming vX.Y.Z and a parts section.
+    let tracker = code.function(OBEYA, "release_tracker")?;
+    let parts = code.str_const(RELEASE, "PARTS")?;
+    if !literals(tracker.block).contains(&parts) {
+        return Err(format!(
+            "{OBEYA}: release_tracker no longer reads {parts:?}"
+        ));
+    }
+    all.insert(format!("release-tracker section {parts}"));
+    all.insert("release-tracker title vX.Y.Z".to_owned());
+    for f in code.formats(ANALYTICS, "post_one")? {
+        if f.contains("/v1/") {
+            let path = f.trim_start_matches("{}");
+            all.insert(format!(
+                "sends POST [warehouse] url {}",
+                fill(path, &BTreeMap::new(), &[("", "<project>")])?
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The milestone title's shape and its two name lists.
+fn milestones(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
+    code.function(MILESTONE, "parse_title")?;
+    let title = code.formats(MILESTONE, "title")?;
+    if title.first().map(String::as_str) != Some("{}.{} {} {}") {
+        return Err(format!("{MILESTONE}: the title's shape changed: {title:?}"));
+    }
+    all.insert("milestone-title <major>.<minor> <Adjective> <Animal>".to_owned());
+    for (name, kind) in [("ADJECTIVES", "adjective"), ("ANIMALS", "animal")] {
+        let words = code.str_const(MILESTONE, name)?;
+        for w in words.lines().map(str::trim).filter(|w| !w.is_empty()) {
+            all.insert(format!("milestone-{kind} {w}"));
+        }
+    }
+    Ok(())
+}

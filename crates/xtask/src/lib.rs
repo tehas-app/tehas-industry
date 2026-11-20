@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub mod quick;
+pub mod surface;
 pub mod types;
 pub mod web;
 

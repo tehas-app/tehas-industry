@@ -1,0 +1,365 @@
+# The contract of industry 1.x
+
+What industry promises the programs and people that use it, from v1.0.0 on:
+what is public, what is internal, and what is building. The plan
+`docs/plans/2026-11-19-v1.0.0.md` is where this was decided; its Decisions
+section wins over this page where the two differ, until this page is
+changed to match.
+
+Industry's readers are few: its operator, the end-to-end tests of the
+tehas system, Obeya, the factories' dashboards and the skills in this
+repository. Each of them breaks with no warning when a public name changes,
+so the names are written down and a test holds them.
+
+## The rules
+
+- Within 1.x the public surface is only added to. A command, flag, exit
+  status, setting, value, route, field, label, marker or public item of
+  `factory-api` keeps its name and its meaning. A change to either waits for
+  a major version.
+- A public name is one line of `api/surface-1.0.txt`. A name that is not
+  there is internal or building, and may change in any release.
+- A building feature's settings, commands, routes and fields are outside the
+  contract until the release that ships it. Then its names join the list.
+- Until v1.0.0-rc.1, the freeze, a public name may still go or change: the
+  plan's "Before the freeze" lists those that will. From rc.1 on, nothing on
+  the list goes.
+
+## How the list is kept
+
+`api/surface-1.0.txt` holds one name per line, its kind first, sorted. It is
+written by `cargo xtask surface` from the code, never by hand
+(`crates/xtask/src/surface/`). `cargo xtask surface check` says whether it
+is current.
+
+`crates/xtask/tests/it/surface.rs`, part of the gate, fails when:
+
+- a line of the file is gone from the code: a public name went;
+- the file is not what the generator writes: run `cargo xtask surface` and
+  commit the result, so a new name shows in the pull request's diff;
+- a name on the list is also in `retired.names`;
+- an entry of the generator's `NOT_PUBLIC` list matches no name the code
+  has, so the list of what is left out cannot keep a name that is gone.
+
+`retired.names` is the other half. It fails when a deleted name comes back.
+The two never hold the same name. Before the freeze, a pull request that
+deletes a public name runs `cargo xtask surface`, so the line goes, and adds
+the name to `retired.names`. After the freeze a name on the list cannot go
+in 1.x, so `retired.names` then takes only internal names and the names of
+building features.
+
+### The kinds
+
+| Kind | A line names | Read from |
+| --- | --- | --- |
+| `command`, `flag` | An `industry` command (every leading part of one too) and a flag it takes | The synopsis of the two usage texts, `USAGE` in `crates/industry/src/main.rs` and `crates/industry/src/host/cli.rs`. The description below a synopsis is not read |
+| `exit` | A status `industry` may end with | Each `ExitCode::from` of an integer or an integer const in `crates/industry/src`, and `SUCCESS` and `FAILURE`. See "Exit statuses" |
+| `file` | A file the settings directory or the secrets directory may hold | `FACTORY_FILES`, `MILLWRIGHT_FILES` and `MODELS` in the settings crate, and `creds::layer` |
+| `section`, `setting` | A table and a key of `industry.toml` or `factory.toml` | The structs the settings crate parses the files into, walked from `IndustryFile` and `FactoryFile`; a map's key is a placeholder |
+| `value` | A value a setting takes from a fixed set | The function or enum that parses it: `priority`, `tickets_of`, `milestones_of`, `alert_span`'s `"off"`, `ObeyaMemory`, the comparison of `[backend] kind` |
+| `secret` | A variable of the secrets | The string consts that name an `INDUSTRY_` variable, each `*_key_env` function of the settings crate, and the parts that call the gateway under a fixed name |
+| `route` | A route of the workshop another program calls | The handlers in `ROUTES` in the generator |
+| `concierge-route`, `gateway-route` | A route of the concierge or of the gateway | Their handlers |
+| `header`, `gateway-header` | A request header a route reads | The `x-industry-` literals of the workshop's web code; the gateway's `*_HEADER` consts and its bearer key |
+| `gateway-status` | A status the gateway answers with, 400 and up | Each `StatusCode` of `crates/gateway/src/proxy.rs` |
+| `field` | A field of the host bridge's answer | `bridge_answer` and Obeya's `fragment::merge_as` |
+| `bridge-menu-item` | A menu item the bridge adds to a dashboard | `WIZARD_ITEM`, `RELEASES_ITEM` and the fragment's `ITEM` |
+| `label`, `marker`, `marker-action` | What industry writes on GitHub | `queue::ticket`, `queue::blocked` and `millwright::marker` |
+| `release-tracker` | How a release's tracking issue is known | `workshop::obeya::release_tracker` and the millwright's `PARTS` |
+| `milestone-title`, `milestone-adjective`, `milestone-animal` | The milestone title's shape and its two name lists | `queue::milestone`: `title`, `parse_title` and `names/*.txt` |
+| `sends` | What industry posts to another service | The warehouse post of `crates/industry/src/analytics.rs` |
+| `feature-word` | A feature word industry reads in a factory's `tehas api --json` | `NEEDED` and `OPTIONAL` of `factory-api` |
+| `factory-api` | A public item of the `factory-api` crate: const, static, fn, type, struct, field, enum, variant, method | The crate's four modules: `pub` items, `pub` fields, variants and the `pub` methods of inherent `impl`s. A `pub mod` in a file the generator does not read, or a `pub use`, stops it |
+
+A placeholder is written `<like-this>`. `ANY` is a route that takes any
+method. Which handler or const holds a kind of name is the generator's
+choice; the names themselves come from the code, and a source that moves
+stops the generator with its path rather than dropping names.
+
+## What is public
+
+| Surface | In 1.0 | On the list |
+| --- | --- | --- |
+| The `industry` commands and their flags | Public. The two usage texts are the list | `command`, `flag` |
+| Exit statuses | Public: the meanings below | `exit`, for the whole program |
+| `industry status --json` | Public: a view of its own, which the gate's `status --json` prints too, `"api": 1`, with `api/status.schema.json` and the samples `api/status.sample.json` and `api/status.records.json` (`--records`). A reader refuses another version. The loop's state file stays internal (Decisions) | No: the schema is the list |
+| `industry.toml`, `factory.toml` and the files a factory's directory may hold | Public: every key, what a missing one does, and that a malformed one stops the command with 78 | `file`, `section`, `setting`, `value` |
+| The secrets' names and the secrets file's grammar | Public. The grammar is the tightened one (#1084, #1106), and `industry settings check --secrets <dir>` lists every line it refuses | `secret`, `file`, `flag` |
+| `factory-api` public items | Public under semver from 1.0, at industry's version. Trimmed before rc.1 to what industry's other crates and the end-to-end tests use (Decisions) | `factory-api` |
+| The host bridge's answer (`"bridge": 1`) and the routes under `/host/` | Public. tehas froze `/host/` as the host's namespace (#1400) | `route`, `field`, `bridge-menu-item` |
+| The gateway: `/<pool>/v1/<path>`, the key, the issue header, its statuses | Public. The records file's lines are internal | `gateway-route`, `gateway-header`, `gateway-status` |
+| The routes Obeya and the wizard call on the workshop (`/obeya/*`, `/wizard/*`), and `/health` | Public. Pages, their markup, scripts and CSS class names are internal | `route`, `header` |
+| The senders' messages to the chat, `POST /api/<factory>/messages` and its answer | Public, with `[workshop.senders.<name>]` and `INDUSTRY_WORKSHOP_SENDER_<NAME>`. Decided, see "Borderline names" | `route`, `section`, `secret` |
+| The concierge's panel URL `/f/<project>` and its `/health` | Public: `concierge create` prints the `tehas panel set` line that stores the URL in a factory | `concierge-route` |
+| Labels and markers industry writes on GitHub | Public: `cross-project`, `tehas:millwright-escalated`, the millwright's and the hold's markers, and the `tehas:blocked` marker as tehas defines it | `label`, `marker`, `marker-action` |
+| "Blocked by" links the App writes | Public: see "Blocked by links" | `setting` for `[workshop] retract_links` |
+| Milestones industry writes | Public: see "Milestones" | `milestone-*`, `release-tracker` |
+| The analytics copy posted to the warehouse, `POST /v1/analytics/<project>` | Public for what industry sends and when it deletes a copy. The export's shape is tehas's | `sends` |
+| State under `--state`, the workshop's store, the usage database | The update from 0.37.x is public. The files' shapes are internal | No |
+
+GitHub's things are named as GitHub's: a label, a milestone, a comment, the
+App. Industry's own vocabulary is not put on them.
+
+Every part that is built and deployed ships in 1.0 with its surface frozen
+(Decisions): the workshop, the wizard, Obeya's routes, the gateway and its
+token budgets, the concierge, the night guard, remanufacture, the engineer's
+scoring and achievements.
+
+The token budgets ship (Decisions): `[budget]` in `factory.toml`,
+`[pool.<name>.budget]`, and `--tokens-per-day`, `--tokens-per-month` and
+`--no-budget` on `factory add`, `factory set` and `pool set`. The usage
+text's synopsis now names them, and the app flags on `factory add`, as the
+parser takes them.
+
+## What is internal
+
+Internal names may change in any release. Each ships in the same release as
+whatever uses it.
+
+- `industry-millwright`, the `mw-*` scripts and `skills/millwright/scripts/`.
+  They are versioned with the skill (Decisions). Their medium bugs are still
+  required for 1.0.
+- `industry-fleet`, `industry-engineer`, `industry-patrol`,
+  `industry-concierge`, `industry-workshop`, `industry-wizard` and
+  `industry-mcp`. The `industry` verbs of each part are public.
+- The gate's own words, what `millwright-gate` runs from
+  `SSH_ORIGINAL_COMMAND` (`status --json`, `live --json`, `usage --json`,
+  `factory drain|undrain|hold|api|status|disk|clean|history|order`). The
+  workshop calls them, and `industry upgrade` updates both sides together.
+  The command `industry millwright-gate` and its flags are public. Decided,
+  see "Borderline names".
+- The workshop's pages, their scripts' routes (`/api/<factory>/ticket/*`,
+  `/api/<factory>/lines` and the like), `/factory/<name>/*`, the host site's
+  ticket page and its API, `/usage.json` and `/live`.
+- The concierge's page and its script's routes.
+- The keys of `millwright.env`. The file's name is public.
+- Environment names that are not secrets: `INDUSTRY_BY`,
+  `INDUSTRY_WORKSHOP_PI`, `INDUSTRY_WORKSHOP_LISTEN`, `INDUSTRY_TSC`,
+  `INDUSTRY_TEST_BROWSER`, `INDUSTRY_VERSION`.
+- tehas's labels industry writes (`tehas:ready`, `tehas:blocked` and the
+  others): tehas owns them, in `host/labels.tsv`.
+- The markers industry only reads: `<!-- tehas:park ...` and
+  `<!-- pi-rukas:handoff ...`. They are tehas's and pi-rukas's.
+- State and store shapes, the gateway's records file, the archive's layout
+  under `[archive] dir`, `remanufacture-<project>.json`.
+- `remanufacture count --json`. Its one reader is the
+  millwright-remanufacture skill, which ships in the same release, so it has
+  no version key, schema or sample (Decisions).
+
+## What is building
+
+A building feature may change or go until the release that ships it. Its
+names are not on the list, and those the code already has are in the
+generator's `NOT_PUBLIC` as building.
+
+- The industry MCP server (Decisions): its five tools, its refusals, `[mcp]`
+  and `INDUSTRY_GATEWAY_KEY_MCP_CALLER`. No release program starts it and no
+  Caddy route reaches it (`docs/mcp.md`). It ships in a later release that
+  deploys it. Each tool already publishes an output schema, and its answers
+  carry `"api": 1`: `api/mcp/<tool>.schema.json`, with a sample beside each.
+  `INDUSTRY_MCP_KEY_<PROJECT>`, the key industry reads a factory's own MCP
+  server with, is public.
+- Terminal chat: `[workshop] terminal_chat`, `/host/cli/*` and the bridge
+  answer's `chat`. The code calls it experimental. Decided, see "Borderline names".
+- `[[app]]` and `INDUSTRY_DEPLOY_TOKEN`, the deploy commands of epic #415.
+  Nothing reads them yet. Decided, see "Borderline names".
+- The Kubernetes backend. It is in the spec and the README only.
+- Spend limits beyond the token budgets.
+- Messages between factories (#660 to #671).
+- The merge queue (`docs/specs/2026-11-05-merge-queue.md`, a draft).
+- The contractors view (#1387), with tehas outsource in 1.1.
+- The change watcher and webhooks (#1402, #1403), with tehas#2436.
+
+## Exit statuses
+
+Every `industry` command ends with one of these, as sysexits has them where
+it has a name for the case:
+
+| Status | Means |
+| --- | --- |
+| 0 | Done |
+| 1 | It failed: something could not be read, run or written. Whether a command may simply be run again is its own rule (`factory upgrade`, #1074, is settled before rc.1) |
+| 3 | `remanufacture sent`: the module was sent before and is unchanged since. Nothing was written |
+| 64 | The command line is not one the usage text names |
+| 69 | `millwright-gate`: the factory lacks the feature the word needs |
+| 75 | Busy: another run holds the lock (`factory archive`, the gate's reads). Try again later |
+| 77 | Refused: not root where root is needed, or a word the gate does not run |
+| 78 | The settings, the secrets or an argument they are read with are missing or malformed, checked before anything is touched |
+
+A command that passes another program's status on (`bootstrap`, the host
+forms run through `systemd-run`) has no table of its own: what that program
+ends with is what it ends with. A table per command is not written yet; the
+usage text names some of them where it describes a command.
+
+## Settings
+
+- A key that is missing takes its default, or, when it has none, stops the
+  command with 78 before it touches a machine, a cluster or GitHub
+  (AGENTS.md, rule 2).
+- A key or value that is malformed stops the command with 78, with a
+  message that names the file, the key and what is wrong.
+- A key that was removed or renamed is refused with 78 and a message that
+  names the fix, and `industry settings check` finds it first and lists
+  every one, not the first (owner, 2026-11-19). `[foreman]`, the
+  `INDUSTRY_FOREMAN_*` secrets and the per-role apps' settings and secrets
+  are refused so. Still warned of in 1.0, and refused in 1.1:
+  `INDUSTRY_GITHUB_APP_ID` while `[github]` is missing, `GH_CYCLE_TOKEN`, and
+  `[disk] pause_*`. `[workshop] host_label` is taken only as `"-host"`, with
+  a note, so a tree 0.37.x still reads can be upgraded from.
+- One factory's bad files refuse that factory, not the industry: the loop
+  and the gate go on for the others, and every other command refuses them
+  all (#1308). `industry status` does not exit 0 for a sweep that read
+  nothing (#1336).
+- `[backend] kind` keeps one value, `incus`. Another kind is refused today,
+  so a new one is an addition.
+
+## Rules for readers and writers
+
+The same rules as tehas's contract:
+
+- A reader ignores a field it does not know.
+- A reader treats an enum value it does not know as unknown, not as an
+  error. `factory-api` reads a value tehas adds as the enum's `Unknown`
+  variant.
+- Every JSON object industry prints for a program carries a version key,
+  and a schema and a sample live in the repository: the gate's lines
+  (`"api":1`), the bridge answer (`"bridge":1`), `industry status --json`
+  (`"api":1`, `api/status.*`) and the MCP tools' answers (`"api":1`,
+  `api/mcp/`). `remanufacture count --json` is internal, and the
+  concierge's `status` has no version key yet.
+- A setting that was removed or renamed is refused with 78 and a message
+  that names the fix. `industry settings check` lists every one.
+
+## Milestones
+
+The workshop writes GitHub milestones through the App. The rules are in
+`crates/queue/src/milestone.rs` and `release.rs`; the spec is
+`docs/specs/2026-11-12-release-target.md`. What is frozen:
+
+- The title: `<major>.<minor> <Adjective> <Animal>`, as in "0.9 Ripeä
+  Ilves". `parse_title` takes any other shape as not industry's, a leading
+  "v" included.
+- The two name lists, add-only. `parse_title` accepts only words on the
+  lists, so a word that goes makes an old milestone unreadable. Both lists
+  are on the surface word by word.
+- No word repeats within the last 50 names (`WINDOW`).
+- Releases are optional for a factory, in one of three modes: none (the
+  factory is a queue), kept by industry, or kept by hand. In the last, an
+  open milestone counts when its title starts with a version (`1.2`,
+  `v1.2.0`, `1.2 Ripeä Ilves`), they rank by that version, and one with no
+  version ranks after them, by due date, then by number. Industry never
+  creates, retitles or closes a milestone in that mode. A factory chooses
+  the mode with `[workshop] milestones` in its `factory.toml`: `"none"`,
+  `"industry"` or `"hand"`. Without it a factory whose tickets are managed
+  is kept by industry, and one whose tickets are kept by labels has none.
+  `"industry"` needs `[workshop] tickets = "managed"`; a value outside the
+  three, or `"industry"` with labels, stops the command with 78.
+- Kept by industry: three open industry milestones per factory, and no more.
+  **current**, the latest release's minor, where patches are released;
+  **next**, the next minor; **backlog**, the last open one.
+- The roll: after a minor release the old next is current and a new next is
+  made. A patch release rolls nothing.
+- No majors. Industry never makes, proposes or renames to a major. A person
+  decides and designs one. Majors may come in a later 1.x as an addition.
+  The workshop's button for a major (`Press::Major`), `milestone::majors`
+  and "Plan a later release" went in #1479 and are in `retired.names`.
+- The cap of 10 open tickets in next, strays and the refill, as the spec
+  has them.
+- A release's tracking issue is known by a title naming `vX.Y.Z` and a
+  `## Parts` section.
+- Industry leaves alone every milestone it does not own, a major or a later
+  milestone a factory already has at the upgrade included. `industry doctor`
+  names an extra one between next and the backlog.
+
+The code follows this model since #1479: `queue::release` keeps the slots
+current, next and backlog, with Obeya or without it. The routes Obeya calls
+carry the milestones' words (`releases/move`), and those words change with
+tehas-obeya before the freeze.
+
+## Blocked by links
+
+The App writes a GitHub "blocked by" link only for a real dependency, one a
+`tehas:blocked` marker names (#1407, #1409, landed in #1490). An epic's
+order only ranks its parts; it makes no link. What is frozen:
+
+- A link the App writes stands for a dependency a marker names, and the App
+  writes no link that would close a cycle.
+- The workshop retracts a link the App wrote that no marker names any more.
+  It retracts only a link whose newest add was by the App's bot, so a
+  person's link stays, and none of an issue's links when its comments
+  could not all be read.
+- `[workshop] retract_links` in a factory's `factory.toml`, true by
+  default, holds the retraction off for that factory when false.
+
+## Borderline names
+
+The draft left these open. The owner took each recommendation as the
+decision on 2026-11-19 ("use your recommendations as decisions"), and the
+plan's Decisions say so.
+
+1. **Senders: `[workshop.senders.<name>]` and
+   `INDUSTRY_WORKSHOP_SENDER_<NAME>`.** Recommended: public. They are the
+   chat's senders (`docs/specs/2026-11-01-chat-messages.md`), built and read
+   by the workshop today, not the messages between factories of #660 to
+   #671. With them, `POST /api/<factory>/messages` and
+   `GET /api/<factory>/messages/<id>`, which a sender calls. Applied: on the
+   list.
+2. **`/usage.json` and `/live`.** Recommended: internal. The only caller is
+   the workshop's own landing page. #1132 changes who may call
+   `/usage.json`; that is easier with the route internal. Applied: not on
+   the list.
+3. **Terminal chat, `/host/cli/*`.** Recommended: building. The code calls
+   it experimental and it is off by default. tehas calls the routes, so
+   when it ships they are public. Applied: building, with
+   `[workshop] terminal_chat` and the bridge answer's `chat`.
+4. **The gate's own commands.** Recommended: internal. The workshop calls
+   them over SSH, and `industry upgrade` runs `workshop create`, so both
+   sides ship together. Applied: not on the list. The usage text of
+   `millwright-gate` now names every word the gate takes.
+5. **`industry-patrol`.** Recommended: internal, as the plan's table has it.
+   Its units run it, from the same release; no person or other program
+   does. The night guard's settings, `[patrol]`, are public. Applied: not on
+   the list.
+6. **`[fleet.<industry>]`, `[patrol]` and the `MW_*` keys.** Recommended:
+   `[fleet.<industry>]` and `[patrol]` public, since a person writes them in
+   `industry.toml` and a settings change that refuses them breaks a host;
+   the `MW_*` keys of `millwright.env` internal, versioned with the skill as
+   its scripts are. Applied that way.
+7. **`[[app]]` and `INDUSTRY_DEPLOY_TOKEN`.** Recommended: building. The
+   settings say nothing reads them yet. Applied: building.
+8. **Enum values in settings.** Recommended: they count as names, since a
+   value that goes breaks settings that load today. Applied: `value` lines
+   for `priority`, `[workshop] tickets`, `[workshop] milestones` (added
+   when #1479 merged, by the same rule), `[obeya] memory`,
+   `[backend] kind`, and the `"off"` that `[alerts] pause_after` and
+   `freeze_after` take beside a span. A span itself (`2h`) is free text in
+   a grammar, not a value from a set, so it has no line.
+
+## Appendix: notes from the first draft
+
+The first list was read by hand from origin/main at 600049ab on 2026-11-19
+(1453 names). The generator replaced it. These of its findings still hold
+and are not settled elsewhere on this page:
+
+- **No exit table per command.** The statuses are listed for the whole
+  program. A command's own table needs the code to say which command a
+  status belongs to, which it does not today.
+- **`concierge status` has no version key.** `industry status --json` now
+  prints a versioned view (#1469), and `remanufacture count --json` is
+  internal.
+- **`factory-api` exposes about 420 items**, many of them argument builders
+  and parsers. Under semver each is frozen; the trim before rc.1 decides
+  what stays.
+- **Secret names are derived** (`INDUSTRY_GATEWAY_KEY_<NAME>` upper-cases a
+  name and maps `-` to `_`), so a factory's name can collide with a fixed
+  key. The load refuses a developer whose key would be factory
+  `dev-<name>`'s and reserves `concierge`, `chat` and `industry`. The names
+  a factory may not take are #1169.
+- **`[[pool.<name>.servers]] token_env`** names a secret the operator
+  chooses. Its shape is not checked to be `INDUSTRY_`.
+- **The host form** (`sudo industry factory ...` without `--repo`, and
+  `workshop|wizard|obeya|concierge create`) is a second form of the same
+  commands, not listed apart.
+- **The wizard's `/wizard/*` routes** are called by `industry-wizard`,
+  whose container `wizard create` updates and `industry upgrade` does not.
+  The two can skew, which is why the routes are public.

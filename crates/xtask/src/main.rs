@@ -6,6 +6,9 @@
 //! `cargo xtask web check` fails when one is not the one it would write.
 //! Both then check the scripts' types with the pinned `tsc`, when it is
 //! there.
+//! `cargo xtask surface` writes `api/surface-1.0.txt`, the public names of
+//! industry 1.x, from the code; `cargo xtask surface check` fails when the
+//! file is not what it would write.
 //! `cargo xtask quick [base]` is the light check for while a change is made:
 //! the format, clippy, and the tests of the crates changed since `base`
 //! (origin/main when not named). `scripts/verify.sh` stays the gate.
@@ -17,6 +20,7 @@ use xtask::{KEY, MANIFEST, VENDOR, check_folder, differences, pull, root, write}
 const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
        cargo xtask tehas check
        cargo xtask web [check]
+       cargo xtask surface [check]
        cargo xtask quick [base]";
 
 fn main() -> ExitCode {
@@ -28,6 +32,8 @@ fn main() -> ExitCode {
         ["tehas", "check"] => check(),
         ["web"] => web(false),
         ["web", "check"] => web(true),
+        ["surface"] => surface(false),
+        ["surface", "check"] => surface(true),
         ["quick"] => quick("origin/main"),
         ["quick", base] => quick(base),
         _ => {
@@ -123,6 +129,33 @@ fn web(check: bool) -> Result<(), String> {
         None => println!(
             "type check skipped: no tsc {TSC_VERSION}; name one in {TSC_VAR} or put it on PATH"
         ),
+    }
+    Ok(())
+}
+
+/// Writes `api/surface-1.0.txt`, or with `check` only compares it.
+fn surface(check: bool) -> Result<(), String> {
+    use xtask::surface::{FILE, generate, text};
+    let root = root();
+    let found = generate(&root)?;
+    if !found.unused.is_empty() {
+        return Err(format!(
+            "NOT_PUBLIC entries that match no name: {}",
+            found.unused.join(", ")
+        ));
+    }
+    let want = text(&found.names);
+    let path = root.join(FILE);
+    let have = std::fs::read_to_string(&path).unwrap_or_default();
+    if have == want {
+        println!("{FILE} is current ({} names)", found.names.len());
+    } else if check {
+        return Err(format!("{FILE} is stale: run cargo xtask surface"));
+    } else {
+        std::fs::create_dir_all(path.parent().unwrap_or(&root))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        std::fs::write(&path, want).map_err(|e| format!("{}: {e}", path.display()))?;
+        println!("wrote {FILE} ({} names)", found.names.len());
     }
     Ok(())
 }

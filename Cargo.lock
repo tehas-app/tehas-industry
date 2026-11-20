@@ -2225,8 +2225,10 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "minisign-verify",
+ "proc-macro2",
  "serde_json",
  "sha2",
+ "syn 2.0.119",
  "tar",
  "testing",
  "web-kit",
