@@ -17,8 +17,8 @@ use industry::create::{
     Setup, Sources, Step, boot_state, check_step, create, endpoint, factory_tokens, factory_trees,
     forget_steps, gateway_models, install_steps, instance_env, instance_on_machine,
     instance_push_steps, keep_steps, machine_extra_steps, machine_steps, memory_bytes,
-    merge_tokens, providers, release_files, release_steps, restore_steps, run_steps, slice_check,
-    tokens, upgrade_files, with_mcp,
+    merge_tokens, providers, refused_tokens, release_files, release_steps, restore_steps,
+    run_steps, slice_check, tokens, upgrade_files, with_mcp,
 };
 
 const TOKEN: &str = "ghp_not_a_real_token_0123456789";
@@ -1536,6 +1536,108 @@ fn a_factory_never_gets_industrys_own_tokens() {
     );
 }
 
+/// A line the secrets file's grammar does not take is refused, never kept as
+/// written: the filter cannot keep a line it cannot name off a factory
+/// (#1106). The refusal says the line, never the value.
+#[test]
+fn a_malformed_tokens_line_stops_the_tokens_rather_than_reach_a_factory() {
+    const REAL: &str = "sk-real-model-token-0123456789";
+    let via = ["fleet".to_owned()];
+    for line in [
+        format!("INDUSTRY_MCP_KEY_ACME WEB={REAL}"),
+        format!("INDUSTRY-GATEWAY-KEY-ACME-WEB={REAL}"),
+        format!("INDUSTRY_MODEL_TOKEN_MAIN ={REAL}"),
+        format!("TEHAS_MODEL_KEY_OPEN AI={REAL}"),
+        format!("INDUSTRY_MODEL_TOKEN_MAIN={REAL} trailing"),
+        format!("INDUSTRY_MODEL_TOKEN_MAIN=\"$X{REAL}\""),
+        REAL.to_owned(),
+    ] {
+        let tokens = format!("GH_TOKEN=gh\nINDUSTRY_GATEWAY_KEY_ACME_WEB={GATEWAY_KEY}\n{line}\n");
+        for gateway in [None, Some(&via[..])] {
+            let e = factory_tokens(&tokens, "acme-web", gateway).unwrap_err();
+            assert!(e.contains("line 3: "), "{line:?}: {e}");
+            assert!(!e.contains(REAL), "the value is never said: {e}");
+        }
+    }
+    // The tab after export is the shell's too: the line is named, and so
+    // dropped (#1084).
+    let tokens = format!("GH_TOKEN=gh\nexport\tINDUSTRY_MODEL_TOKEN_MAIN={REAL}\n");
+    assert_eq!(
+        factory_tokens(&tokens, "acme-web", None).unwrap(),
+        "GH_TOKEN=gh\n"
+    );
+}
+
+/// A name that holds `INDUSTRY_` in another spelling is industry's own all
+/// the same, and stays home.
+#[test]
+fn a_misspelt_industry_name_is_kept_back_from_a_factory() {
+    let tokens = "GH_TOKEN=gh\nexportINDUSTRY_MODEL_TOKEN_MAIN=glued\n\
+                  industry_gateway_key_acme_web=lower\nX_INDUSTRY_Y=inside\n";
+    let out = factory_tokens(tokens, "acme-web", None).unwrap();
+    assert_eq!(out, "GH_TOKEN=gh\n");
+}
+
+/// A factory under a name of industry's own, or one whose key is another
+/// caller's, is given nothing: the name it would look its key up by is that
+/// caller's (#1169).
+#[test]
+fn a_factory_with_a_reserved_name_gets_no_tokens() {
+    let tokens = format!(
+        "GH_TOKEN=gh\nINDUSTRY_GATEWAY_KEY_MILLWRIGHT={GATEWAY_KEY}\n\
+         INDUSTRY_GATEWAY_KEY_MCP_CALLER={GATEWAY_KEY}\nINDUSTRY_GATEWAY_KEY_CONCIERGE={GATEWAY_KEY}\n"
+    );
+    let via = ["fleet".to_owned()];
+    for name in ["millwright", "mcp-caller", "concierge", "engineer"] {
+        let e = factory_tokens(&tokens, name, Some(&via)).unwrap_err();
+        assert!(e.contains(&format!("factories/{name}: ")), "{e}");
+        assert!(!e.contains(GATEWAY_KEY), "{e}");
+    }
+    for name in ["MILLWRIGHT", "mcp_caller", "Acme-Web"] {
+        let e = factory_tokens(&tokens, name, Some(&via)).unwrap_err();
+        assert!(e.contains("not a project name"), "{name}: {e}");
+    }
+}
+
+/// Each tokens file is read through the grammar, and every refused line of
+/// both is listed with its file, so `create` exits 78 having said them all.
+#[test]
+fn the_tokens_files_are_read_through_the_grammar() {
+    let d = Dirs::new();
+    let shared = d.secrets.join(SHARED);
+    std::fs::write(&shared, "GH_TOKEN=x\nA =1\nB=two words\n").unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let e = tokens(&d.secrets, &d.repo, "acme-web").unwrap_err();
+    assert!(
+        e.contains("industry.env: line 2: ") && e.contains("industry.env: line 3: B: "),
+        "{e}"
+    );
+    let own = d.secrets.join("acme-web.env");
+    std::fs::write(&own, format!("{}C=\"$D\"\n", own_layer())).unwrap();
+    let refused = refused_tokens(&d.secrets, &d.repo, "acme-web");
+    assert_eq!(refused.len(), 4, "{refused:#?}");
+    assert!(
+        refused[0].contains("industry.env: line 2: "),
+        "{refused:#?}"
+    );
+    assert!(
+        refused[1].contains("industry.env: line 3: "),
+        "{refused:#?}"
+    );
+    assert!(
+        refused[2].contains("industry.env: GH_TOKEN is refused"),
+        "{refused:#?}"
+    );
+    assert!(
+        refused[3].contains("acme-web.env: line 2: C: "),
+        "{refused:#?}"
+    );
+    std::fs::write(&shared, "GH2=x\n").unwrap();
+    std::fs::write(&own, own_layer()).unwrap();
+    assert!(refused_tokens(&d.secrets, &d.repo, "acme-web").is_empty());
+    assert!(tokens(&d.secrets, &d.repo, "acme-web").is_ok());
+}
+
 /// tehas from v0.27.0 refuses GH_CYCLE_TOKEN in its tokens, and a host can
 /// still hold it in industry.env from before the one app.
 #[test]
@@ -2909,7 +3011,8 @@ fn a_chat_factory_needs_a_good_mcp_key() {
         "has a space 0123456789abcdefghijklmnop",
         "quote\"0123456789abcdefghijklmnopqrstu",
     ] {
-        let all = format!("INDUSTRY_MCP_KEY_ACME_WEB={bad}\n");
+        // Quoted, as the secrets file's grammar takes a value with a space.
+        let all = format!("INDUSTRY_MCP_KEY_ACME_WEB='{bad}'\n");
         let e = with_mcp("", &all, "acme-web", true, false).unwrap_err();
         assert!(
             e.contains("INDUSTRY_MCP_KEY_ACME_WEB") && e.contains("at least 32"),
@@ -3098,7 +3201,7 @@ fn with_mcp_refuses_a_bad_key() {
         "{e}"
     );
     let bad = "has a space 0123456789abcdefghijklmnop";
-    let all = format!("INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB={bad}\n");
+    let all = format!("INDUSTRY_CONCIERGE_MCP_KEY_ACME_WEB='{bad}'\n");
     let e = with_mcp("", &all, "acme-web", false, true).unwrap_err();
     assert!(e.contains("at least 32") && !e.contains(bad), "{e}");
 }

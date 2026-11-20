@@ -423,6 +423,7 @@ pub fn key(secrets: Option<&Path>) -> Result<String, String> {
         ));
     }
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    settings::envfile::checked(&path.display().to_string(), &text)?;
     match settings::envfile::parse(&text).remove(KEY_ENV) {
         Some(k) if !k.is_empty() && k.bytes().all(|b| b.is_ascii_graphic()) => Ok(k),
         Some(_) => Err(format!("{}: {KEY_ENV} is not a key", path.display())),

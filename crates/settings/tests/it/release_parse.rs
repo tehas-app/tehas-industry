@@ -33,9 +33,10 @@ fn refused(text: &str, says: &str) {
 #[test]
 fn a_repeated_key_is_refused_rather_than_the_later_line_winning() {
     let text = "schema = 9\nrollback = both\nmin-rollback = 9\nschema = 10\n";
-    // The parsers this one must not be: the later line wins in each.
-    assert_eq!(envfile::value_of(text, "schema").as_deref(), Some("10"));
-    assert_eq!(envfile::parse(text)["schema"], "10");
+    // The parser this one must not be: the secrets reader refuses every
+    // line, as a space before = is a command to the shell.
+    assert_eq!(envfile::value_of(text, "schema"), None);
+    assert_eq!(envfile::problems(text).len(), 4);
 
     refused(text, "line 4: schema is set again (first on line 1)");
 }
