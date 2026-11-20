@@ -25,16 +25,28 @@ pub trait GitHub {
     /// The open issues that carry `needs-human-attention`.
     fn parked(&self, repo: &str) -> Result<Vec<u64>, String>;
     fn issue(&self, repo: &str, number: u64) -> Result<Issue, String>;
-    /// `login` may write to `repo`. Anything GitHub does not confirm is no.
-    fn can_write(&self, repo: &str, login: &str) -> bool;
+    /// `login` may write to `repo`: `Ok(false)` only when GitHub answered
+    /// that it may not. A read that failed is an error, never a no, since a
+    /// no leads to a write (tehas-industry#1219).
+    fn can_write(&self, repo: &str, login: &str) -> Result<bool, String>;
     /// Issues and pull requests updated at or after `since`, oldest first.
     fn tickets(&self, repo: &str, since: Option<&str>) -> Result<Vec<Ticket>, String>;
     /// Issue and pull request comments updated at or after `since`, oldest first.
     fn comments(&self, repo: &str, since: Option<&str>) -> Result<Vec<TicketComment>, String>;
     fn comment(&self, repo: &str, number: u64, body: &str) -> Result<(), String>;
     fn add_label(&self, repo: &str, number: u64, label: &str) -> Result<(), String>;
-    /// Make the label if the repository has none of that name.
-    fn make_label(&self, repo: &str, label: &str, color: &str, description: &str);
+    /// Take `label` off issue `number`. A label that is not there is gone
+    /// already.
+    fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<(), String>;
+    /// Make the label if the repository has none of that name. An error is
+    /// anything but a label that is there afterwards.
+    fn make_label(
+        &self,
+        repo: &str,
+        label: &str,
+        color: &str,
+        description: &str,
+    ) -> Result<(), String>;
 }
 
 /// The user agent GitHub requires.
@@ -687,20 +699,8 @@ impl Titles for Gh {
         GitHub::add_label(self, repo, number, label)
     }
 
-    /// A label that is not there is gone already.
     fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<(), String> {
-        match self.write(
-            Method::DELETE,
-            &format!(
-                "repos/{repo}/issues/{number}/labels/{}",
-                escape(label, false)
-            ),
-            &json!({}),
-        ) {
-            Ok(_) => Ok(()),
-            Err(why) if why.contains("404") => Ok(()),
-            Err(why) => Err(why),
-        }
+        GitHub::remove_label(self, repo, number, label)
     }
 }
 
@@ -791,12 +791,27 @@ impl GitHub for Gh {
         })
     }
 
-    fn can_write(&self, repo: &str, login: &str) -> bool {
-        self.json(&format!(
+    fn can_write(&self, repo: &str, login: &str) -> Result<bool, String> {
+        let path = format!(
             "repos/{repo}/collaborators/{}/permission",
             escape(login, false)
-        ))
-        .is_ok_and(|v| matches!(v["permission"].as_str(), Some("admin" | "write")))
+        );
+        let v = match self.json(&path) {
+            Ok(v) => v,
+            // GitHub's answer for an account that is no collaborator.
+            Err(why) if why.starts_with("GitHub answered 404 ") => return Ok(false),
+            Err(why) => return Err(format!("whether {login} may write to {repo}: {why}")),
+        };
+        match v["permission"].as_str() {
+            Some("admin" | "write" | "maintain") => Ok(true),
+            Some("read" | "triage" | "none") => Ok(false),
+            Some(p) => Err(format!(
+                "whether {login} may write to {repo}: GitHub answered the permission {p:?}"
+            )),
+            None => Err(format!(
+                "whether {login} may write to {repo}: GitHub's answer names no permission"
+            )),
+        }
     }
 
     fn tickets(&self, repo: &str, since: Option<&str>) -> Result<Vec<Ticket>, String> {
@@ -869,13 +884,44 @@ impl GitHub for Gh {
         .map(|_| ())
     }
 
-    fn make_label(&self, repo: &str, label: &str, color: &str, description: &str) {
-        // It fails when the label is there already, which is fine.
-        let _ = self.write(
+    /// A label that is there already makes GitHub answer 422. A 422 is taken
+    /// as that only once GitHub shows the label, since the same status also
+    /// answers a name or color it refuses.
+    fn make_label(
+        &self,
+        repo: &str,
+        label: &str,
+        color: &str,
+        description: &str,
+    ) -> Result<(), String> {
+        let made = self.write(
             Method::POST,
             &format!("repos/{repo}/labels"),
             &json!({ "name": label, "color": color, "description": description }),
         );
+        match made {
+            Ok(_) => Ok(()),
+            Err(why) if why.starts_with("GitHub answered 422 ") => self
+                .json(&format!("repos/{repo}/labels/{}", escape(label, false)))
+                .map(|_| ())
+                .map_err(|e| format!("the label {label} of {repo}: {why}; and then {e}")),
+            Err(why) => Err(format!("the label {label} of {repo}: {why}")),
+        }
+    }
+
+    fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<(), String> {
+        match self.write(
+            Method::DELETE,
+            &format!(
+                "repos/{repo}/issues/{number}/labels/{}",
+                escape(label, false)
+            ),
+            &json!({}),
+        ) {
+            Ok(_) => Ok(()),
+            Err(why) if why.starts_with("GitHub answered 404 ") => Ok(()),
+            Err(why) => Err(why),
+        }
     }
 }
 
