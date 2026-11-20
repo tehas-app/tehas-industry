@@ -361,8 +361,9 @@ pub struct Graph {
     pub closure: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
 }
 
-/// Where a script is served under its plain name: at `prefix` beside the site's own scripts, or at its path in the
-/// repository ([`File::keep_path`]).
+/// Where a script is served under its plain name: at `prefix` beside the
+/// site's own scripts, or at its path in the repository
+/// ([`File::keep_path`]).
 pub fn plain_path(prefix: &str, module: &File) -> String {
     if module.keep_path {
         format!("/{}/{}", module.dir, module.name)
@@ -371,12 +372,13 @@ pub fn plain_path(prefix: &str, module: &File) -> String {
     }
 }
 
-/// The [`Graph`] of `modules`, served under `prefix`: the map is from each path an import asks for to the file the
-/// server answers it with. A browser resolves an import from where the
-/// importing script was loaded: a page's entry script by its hashed name at
-/// `prefix`, any other at its [`plain_path`]. An import that does not land
-/// on the plain path of the file it names stops the step, as does a script
-/// that imports a file the site does not serve.
+/// The [`Graph`] of `modules`, served under `prefix`: the map is from each
+/// path an import asks for to the file the server answers it with. A
+/// browser resolves an import from where the importing script was loaded: a
+/// page's entry script by its hashed name at `prefix`, any other at its
+/// [`plain_path`]. An import that does not land on the plain path of the
+/// file it names stops the step, as does a script that imports a file the
+/// site does not serve.
 pub fn plain_graph(prefix: &str, modules: &[&File]) -> Result<Graph, String> {
     let mut graph = Graph::default();
     let mut direct: std::collections::BTreeMap<&str, Vec<String>> = Default::default();

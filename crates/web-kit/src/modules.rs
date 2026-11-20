@@ -9,9 +9,9 @@ use base64::Engine as _;
 
 /// A script a site serves under the plain name an import asks for: checked
 /// before each use (`no-cache`), with an entity tag of its bytes, and a 304
-/// with no body while the browser holds the same bytes. `None` when `path` is not one of `plain`, the pairs of
-/// the path an import asks for and the hashed path of the file, which
-/// `file` gives as its type and bytes.
+/// with no body while the browser holds the same bytes. `None` when `path`
+/// is not one of `plain`, the pairs of the path an import asks for and the
+/// hashed path of the file, which `file` gives as its type and bytes.
 pub fn plain(
     path: &str,
     plain: &[(&str, &str)],
