@@ -401,6 +401,27 @@ fn a_wait_is_counted_from_the_ask_its_own_time() {
     );
 }
 
+/// GitHub for the deck's own test: every issue it is asked about is open, so
+/// every ask is live and the rows are the tool's whole output.
+struct AllOpen;
+
+impl millwright::mem::subject::Subjects for AllOpen {
+    fn subjects(&self, _repo: &str, numbers: &[u64]) -> millwright::mem::subject::Read {
+        numbers
+            .iter()
+            .map(|n| {
+                let open = millwright::mem::subject::Subject {
+                    pull: false,
+                    state: "OPEN".into(),
+                    updated_at: "2026-11-04T00:00:00Z".into(),
+                    labels: Vec::new(),
+                };
+                (*n, Ok(open))
+            })
+            .collect()
+    }
+}
+
 /// Whether `tool` is an executable file in a directory on PATH.
 /// The row the deck reads is the row the millwright's tool prints. Both
 /// sides are checked here: the tool's own output (`mw-mem ask`, which runs
@@ -415,12 +436,13 @@ fn what_ask_open_prints_is_what_the_deck_reads() {
         "MW_INDUSTRY" => Some("i1".into()),
         "MW_FACTORY" => Some("f1".into()),
         "MW_MEMORY" => Some(db.display().to_string()),
+        "MW_REPO" => Some("o/r".into()),
         _ => None,
     })
     .unwrap();
     let mem = |args: &[&str]| {
         let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
-        millwright::mem::run(&args, &settings)
+        millwright::mem::run(&args, &settings, &AllOpen)
     };
     let run = |args: &[&str]| -> String {
         mem(args).unwrap_or_else(|stop| panic!("mw-mem {args:?}: {}", stop.why))

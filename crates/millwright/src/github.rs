@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use crate::bounded::{self, Kill};
 use crate::facts::{Comment, Event, EventKind, Issue};
 use crate::file_issue;
+use crate::mem::subject::{Read, Subject, Subjects};
 use crate::overlap::{Line, Pull, Running};
 use crate::pulls::{self, Linked, Note, Titles};
 use crate::tickets::{Ticket, TicketComment};
@@ -1272,4 +1273,181 @@ fn address(v: &Value, repo: &str) -> Result<String, String> {
         .as_str()
         .map(|u| format!("{u}\n"))
         .ok_or_else(|| format!("{repo}: GitHub gave no address"))
+}
+
+/// How many issues and pull requests one query of [`Subjects`] asks about.
+/// GitHub limits what one query may cost, and a factory's asks can name
+/// hundreds of issues.
+pub const SUBJECTS_PER_QUERY: usize = 50;
+
+/// What a query of [`Subjects`] reads of each number: the same fields of an
+/// issue and of a pull request.
+const SUBJECT_FIELDS: &str = "__typename
+      ... on Issue { state updatedAt labels(first: 100) { nodes { name } } }
+      ... on PullRequest { state updatedAt labels(first: 100) { nodes { name } } }";
+
+/// The query of [`Subjects`] for `numbers`: one field a number, `n<number>`.
+pub fn subjects_query(numbers: &[u64]) -> String {
+    let fields: String = numbers
+        .iter()
+        .map(|n| format!("    n{n}: issueOrPullRequest(number: {n}) {{ {SUBJECT_FIELDS} }}\n"))
+        .collect();
+    format!(
+        "query($owner: String!, $name: String!) {{\n  repository(owner: $owner, name: $name) {{\n{fields}  }}\n}}"
+    )
+}
+
+/// One number of a [`subjects_query`] answer: what it read, or why not. A
+/// field GitHub named an error for is not read, even where part of it came
+/// back: its labels may be the part missing.
+fn subject_of(node: &Value, why: Option<&str>) -> Result<Subject, String> {
+    if let Some(why) = why {
+        return Err(why.to_owned());
+    }
+    if node.is_null() {
+        return Err("GitHub answered nothing for it".to_owned());
+    }
+    let pull = match node["__typename"].as_str() {
+        Some("Issue") => false,
+        Some("PullRequest") => true,
+        _ => return Err("GitHub did not say whether it is an issue".into()),
+    };
+    let state = s(node, "state");
+    if state.is_empty() {
+        return Err("GitHub gave no state".into());
+    }
+    Ok(Subject {
+        pull,
+        state,
+        updated_at: s(node, "updatedAt"),
+        labels: names_of(node),
+    })
+}
+
+/// What one [`subjects_query`] answer `v` says of each number of `chunk`.
+/// The answer may be partial: GitHub answers a number that is no issue with
+/// that field null and an error naming it, and the other fields still read.
+/// An error that names no field may be about any of them, so it fails every
+/// number, as an answer with no repository does.
+fn subjects_of(v: &Value, chunk: &[u64]) -> Read {
+    let errors: Vec<(&str, &str)> = v["errors"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .map(|e| {
+            let field = e["path"][1].as_str().unwrap_or_default();
+            (field, e["message"].as_str().unwrap_or("no message"))
+        })
+        .collect();
+    let fields = &v["data"]["repository"];
+    let whole = if fields.is_object() {
+        errors.iter().find(|(f, _)| f.is_empty()).map(|e| e.1)
+    } else {
+        Some(
+            errors
+                .first()
+                .map_or("GitHub answered no repository", |e| e.1),
+        )
+    };
+    if let Some(why) = whole {
+        return chunk
+            .iter()
+            .map(|n| (*n, Err(format!("GraphQL: {why}"))))
+            .collect();
+    }
+    chunk
+        .iter()
+        .map(|n| {
+            let field = format!("n{n}");
+            let why = errors.iter().find(|(f, _)| *f == field).map(|e| e.1);
+            (*n, subject_of(&fields[&field], why))
+        })
+        .collect()
+}
+
+impl Subjects for Gh {
+    fn subjects(&self, repo: &str, numbers: &[u64]) -> Read {
+        let Some((owner, name)) = repo.split_once('/') else {
+            return numbers
+                .iter()
+                .map(|n| (*n, Err(format!("{repo}: not owner/name"))))
+                .collect();
+        };
+        let mut read = Vec::new();
+        for chunk in numbers.chunks(SUBJECTS_PER_QUERY) {
+            let got = self
+                .rest(
+                    Method::POST,
+                    "graphql",
+                    Some(&json!({
+                        "query": subjects_query(chunk),
+                        "variables": {"owner": owner, "name": name},
+                    })),
+                )
+                .and_then(|got| {
+                    serde_json::from_slice::<Value>(&got.body)
+                        .map_err(|_| "GraphQL: not JSON".to_owned())
+                });
+            match got {
+                Ok(v) => read.extend(subjects_of(&v, chunk)),
+                Err(why) => read.extend(chunk.iter().map(|n| (*n, Err(why.clone())))),
+            }
+        }
+        read
+    }
+}
+
+#[cfg(test)]
+mod subject_tests {
+    use super::*;
+
+    fn open() -> Value {
+        json!({"__typename": "Issue", "state": "OPEN", "updatedAt": "2026-11-02T00:00:00Z",
+               "labels": {"nodes": [{"name": "bug"}]}})
+    }
+
+    #[test]
+    fn a_number_github_named_an_error_for_is_not_read_even_with_part_of_it() {
+        let v = json!({
+            "data": {"repository": {"n1": open(), "n2": null, "n3": open()}},
+            "errors": [
+                {"path": ["repository", "n2"], "message": "no such issue"},
+                {"path": ["repository", "n3", "labels"], "message": "labels timed out"},
+            ],
+        });
+        let read = subjects_of(&v, &[1, 2, 3, 4]);
+        assert_eq!(read[0].1.as_ref().unwrap().labels, ["bug"]);
+        assert_eq!(read[1].1, Err("no such issue".into()));
+        assert_eq!(
+            read[2].1,
+            Err("labels timed out".into()),
+            "partial is not read"
+        );
+        assert_eq!(read[3].1, Err("GitHub answered nothing for it".into()));
+    }
+
+    #[test]
+    fn an_error_about_no_field_or_no_repository_fails_every_number() {
+        let v = json!({
+            "data": {"repository": {"n1": open()}},
+            "errors": [{"message": "something went wrong"}],
+        });
+        assert_eq!(
+            subjects_of(&v, &[1]),
+            vec![(1, Err("GraphQL: something went wrong".into()))]
+        );
+        let v =
+            json!({"data": null, "errors": [{"type": "RATE_LIMITED", "message": "rate limited"}]});
+        assert_eq!(
+            subjects_of(&v, &[1, 2]),
+            vec![
+                (1, Err("GraphQL: rate limited".into())),
+                (2, Err("GraphQL: rate limited".into()))
+            ]
+        );
+        assert_eq!(
+            subjects_of(&json!({}), &[1]),
+            vec![(1, Err("GraphQL: GitHub answered no repository".into()))]
+        );
+    }
 }

@@ -124,7 +124,9 @@ const ASKS: &str = "CREATE TABLE IF NOT EXISTS asks (
   question TEXT NOT NULL,
   options TEXT NOT NULL DEFAULT '',
   answer TEXT,
-  answered_at TEXT
+  answered_at TEXT,
+  pr INTEGER,
+  restated_at TEXT
 );";
 
 const HOLDS: &str = "CREATE TABLE IF NOT EXISTS holds (
@@ -171,6 +173,7 @@ struct Flags {
     case_skills: bool,
     action_skills: bool,
     ask_options: bool,
+    ask_subjects: bool,
     setting: bool,
     patrol: bool,
 }
@@ -190,7 +193,8 @@ impl Flags {
     (SELECT count(*) = 4 FROM pragma_table_info('lessons')
       WHERE name IN ('setting', 'source', 'retired_at', 'retired_by')),
     (SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'audits'
-      AND sql LIKE '%''patrol''%')",
+      AND sql LIKE '%''patrol''%'),
+    (SELECT count(*) = 2 FROM pragma_table_info('asks') WHERE name IN ('pr', 'restated_at'))",
             [],
             |r| {
                 let f = |i| r.get::<_, i64>(i).map(|n| n == 1);
@@ -204,6 +208,7 @@ impl Flags {
                     ask_options: f(6)?,
                     setting: f(7)?,
                     patrol: f(8)?,
+                    ask_subjects: f(9)?,
                 })
             },
         )
@@ -220,6 +225,11 @@ impl Flags {
         add(
             self.ask_options,
             "ALTER TABLE asks ADD COLUMN options TEXT NOT NULL DEFAULT '';",
+        );
+        add(
+            self.ask_subjects,
+            "ALTER TABLE asks ADD COLUMN pr INTEGER;
+ALTER TABLE asks ADD COLUMN restated_at TEXT;",
         );
         add(
             self.case_skills,

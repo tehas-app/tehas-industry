@@ -165,7 +165,11 @@ For each factory:
    `../millwright-disk/SKILL.md` before anything is unstuck: a stop on a full
    disk is not about its issue.
 2. **Read what waits on the owner.** `mw-mem ask open` (the newest 20; its
-   last line names the issues the rest hold) and `mw-mem hold list`. An
+   last line names the issues the rest hold) and `mw-mem hold list`. An ask
+   whose issue closed or whose pull request merged is not shown: its line in
+   brackets gives the answer that settles it, so record that answer. An ask
+   GitHub did not answer for is named too and the read exits 1: it still
+   holds its issue, and the report says it was not read. An
    answer that came since (in chat, a comment, a merge) is recorded and
    acted on now. Issues an open ask holds are not requeued. A
    hold whose lift condition the pass can check itself, such as a named pull
@@ -185,7 +189,8 @@ For each factory:
    uncommitted work.
 4. **Unstick stopped runs** (`references/unstick.md`), most recent first.
 5. **Stuck pull requests** (`references/stuck-pull-requests.md`).
-6. **Abandoned work.** `factory stale` and `mw-mem ask stale`, then
+6. **Abandoned work.** `factory stale` and `mw-mem ask stale` (which also
+   names, in brackets, an issue that waits on a person with no open ask), then
    `../millwright-brainstorm/SKILL.md`, "Abandoned work", for each line.
    Run it every pass, not only when the sweep says `stale`. A line with
    `mw=<ISO>` you acted on already: report it, do not act again.
