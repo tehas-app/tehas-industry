@@ -361,11 +361,24 @@ pub async fn tick<B: Backend + Sync>(
         }
     }
 
+    // A factory refused for its own files is read as one that did not
+    // answer: what it ran still counts, it gets no limit, and the one it
+    // holds expires.
+    for (name, problems) in &settings.refused {
+        if settings.factories.contains_key(name) {
+            note(
+                &mut log,
+                memory,
+                name,
+                format!("refused, no limit sent: {}", problems.join("; ")),
+            );
+        }
+    }
     // Only a managed factory's status is read; any other counts as down.
     let managed: Vec<&str> = names
         .iter()
         .copied()
-        .filter(|n| memory.managed.get(*n) == Some(&true))
+        .filter(|n| memory.managed.get(*n) == Some(&true) && !settings.refused.contains_key(*n))
         .collect();
     let answers = join_all(managed.iter().map(|n| read_status(backend, n))).await;
     // The status is a file the factory's poll publishes, so it shows a drain
