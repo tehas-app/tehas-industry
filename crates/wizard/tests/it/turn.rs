@@ -300,6 +300,7 @@ async fn issues_are_read_with_the_workshop_s_token_once_it_gives_one() {
         std::sync::Arc::new(reach),
         "acme",
     ));
+    tools.token.offer("a-frame-session");
     let store = common::store(&dir);
     let draft = store.new_draft("acme", "ann", Kind::Feature, NOW).unwrap();
     let search = call("search_issues", json!({"words": "token panel"}));

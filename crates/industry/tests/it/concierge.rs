@@ -996,6 +996,9 @@ fn the_service_reads_what_config_json_writes() {
     let path = w.root.join("config.json");
     std::fs::write(&path, text).unwrap();
     let read = concierge_service::config::load(&path).unwrap();
+    // The address header is believed from Caddy on the bridge alone.
+    let (bridge, _) = settings::bridge::bridge(&s).unwrap();
+    assert_eq!(read.proxy, Some(std::net::IpAddr::V4(bridge)));
     assert_eq!(read.concierge, s.concierge.unwrap());
     assert_eq!(read.gateway_url, s.gateway.unwrap().url);
 }

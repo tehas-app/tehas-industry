@@ -179,6 +179,25 @@ window that had it has been gone for a minute *(builder's call)*; then the
 first to type or drag takes it without the warning. The server holds who has
 control and refuses a message or a move from anyone else.
 
+**Who may act** (#1154, before rc.1). A message, taking control, pressing a
+wait and moving the queue are acts on the factory: the message goes to an
+agent that holds the factory's credentials, as the administrator's word. Each
+of `POST /api/<factory>/say`, `control`, `waits` and `queue` needs:
+
+- a live session cookie of the chat site, from the GitHub sign-in;
+- whose login is one of the factory's allowed labellers,
+  `TEHAS_ALLOWED_LABELERS` in its `instance.env` (compared without case);
+- and, as before, an `X-Viewer` header naming the window.
+
+No session answers 401. A session of any other GitHub account answers 403,
+with a message that names `TEHAS_ALLOWED_LABELERS` as the fix, and nothing
+reaches the agent or the store. `X-Viewer` names a window, never a person: it
+says who is at the controls among the people who may act, and grants
+nothing. An administrator's line keeps the login of who sent it. Reading the
+chat, its lines, queue, waits and stream, still needs only a session.
+millwright's own move through `industry-workshop queue`, with no `X-Viewer`
+and from the loopback only, is not a person and is taken as before.
+
 The look is beesknees26: ink and muted green on a near-white ground, white
 panels with soft shadows, IBM Plex, no motion. Its tokens are copied from
 tehas's theme file into tehas-industry, with a note naming the tehas version

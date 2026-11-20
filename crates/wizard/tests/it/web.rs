@@ -930,3 +930,70 @@ async fn a_draft_being_filed_is_not_discarded() {
     );
     assert!(!w.app.filing_kept(id));
 }
+
+/// The workshop mints a factory's read token only for a session it takes
+/// (#1311), so the session of a call the workshop just took is the one the
+/// token is asked with, at once the first time: a private repository's
+/// checkout needs it.
+#[tokio::test]
+async fn a_call_s_session_is_what_the_read_token_is_asked_with() {
+    let dir = testing::TestDir::new("wizard-web-token");
+    let github = fake::start();
+    let workshop = fake::start();
+    workshop.set("/wizard/who", 200, &who("ann", true, true, "public"));
+    workshop.set(
+        "/wizard/token",
+        200,
+        &json!({"token": "read-token", "expires": 4_070_908_800_u64}),
+    );
+    let reach = |key: &str| {
+        Workshop::new(
+            &workshop.url,
+            "http://industry.example.org",
+            Secret::new(key),
+        )
+        .unwrap()
+    };
+    let (mut tools, _) = common::tools(&dir, &github.url);
+    // No git: the checkout's refresh fails at once and reaches no network.
+    tools.checkout = Arc::new(
+        wizard::checkout::Checkout::at(&dir.join("checkout"), "acme/app").with_git("false"),
+    );
+    tools.token = Arc::new(wizard::Token::from_workshop(
+        Arc::new(reach("wizard-key")),
+        "acme",
+    ));
+    let mut app = App::new(
+        Shared(Arc::new(Script::new(Vec::new())), None),
+        common::store(&dir),
+        reach("wizard-key"),
+        WizardLimits::default(),
+    )
+    .with_clock(|| NOW);
+    app.add("acme", tools, Some("http://acme.example.org".to_owned()));
+    let app = Arc::new(app);
+    assert_eq!(workshop.asked("/wizard/token"), 0);
+    let req = Request::builder()
+        .method("GET")
+        .uri("/api/acme/drafts")
+        .header("x-industry-session", SESSION)
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    let res = Arc::clone(&app).handle(req).await;
+    assert_eq!(res.status().as_u16(), 200);
+    for _ in 0..200 {
+        if workshop.asked("/wizard/token") > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let seen = workshop.seen();
+    let ask = seen
+        .iter()
+        .find(|s| s.path == "/wizard/token")
+        .expect("the token was asked");
+    assert_eq!(ask.headers["x-industry-session"], SESSION);
+    let held = app.sites()["acme"].tools.token().await.unwrap();
+    assert_eq!(held.text(), "read-token");
+    assert_eq!(workshop.asked("/wizard/token"), 1, "held, not asked again");
+}
