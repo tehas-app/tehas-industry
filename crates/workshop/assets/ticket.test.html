@@ -616,28 +616,33 @@ check("a_failed_or_ended_stream_waits_as_before", async () => {
   }
 });
 
-// Where the kit's waits are not the page's old ones (docs/plans,
-// "What the kit changes"): a stream that breaks once open waits 2 s, where
-// the page waited 1 s; a failure after a stream the server ended waits
-// 4 s, where it waited 2 s; a 204 ends the stream, where the page asked
-// again. Pinned so that a change in the kit shows here.
-check("where_the_waits_differ_from_before_the_kit", async () => {
+// The waits of origin/main's ticket.js, its own reader before the kit: a
+// stream that ends or breaks is asked again after 1 s, and a failed
+// request after 2 s, then 4 s, from 2 s again after any stream that
+// opened. Before the kit's `broken: "end"` the kit waited 4 s after an
+// end and a failure, and 2 s after a break.
+check("the_waits_match_before_the_kit", async () => {
   const clock = fastClock();
   try {
-    const broken = await page("base");
-    assert(await eventually(() => broken.root.querySelector(".tk-head h1")), "the view did not draw");
-    broken.streams.all[0].break();
-    assert(await eventually(() => broken.streams.all.length === 2), "the broken stream was not asked again");
-    assert(JSON.stringify(clock.waits) === "[2000]", "after a break: " + JSON.stringify(clock.waits));
-
-    clock.waits.length = 0;
     let n = 0;
-    const ended = await page("base", {}, null, () => (n++ === 1 ? new TypeError("Failed to fetch") : null));
-    assert(await eventually(() => ended.root.querySelector(".tk-head h1")), "the view did not draw");
-    ended.streams.all[0].end();
-    assert(await eventually(() => ended.streams.all.length === 2), "the stream was not asked again after the failure");
-    assert(JSON.stringify(clock.waits) === "[1000,4000]", "after an end and a failure: " + JSON.stringify(clock.waits));
+    const { root, streams } = await page("base", {}, null, () => ([1, 2, 4].includes(n++) ? new TypeError("Failed to fetch") : null));
+    assert(await eventually(() => root.querySelector(".tk-head h1")), "the view did not draw");
+    streams.all[0].end();
+    assert(await eventually(() => streams.all.length === 2), "the stream was not asked again after an end and two failures");
+    await settle();
+    streams.all[1].break();
+    assert(await eventually(() => streams.all.length === 3), "the stream was not asked again after a break and a failure");
+    assert(JSON.stringify(clock.waits) === "[1000,2000,4000,1000,2000]", "waits: " + JSON.stringify(clock.waits));
+  } finally {
+    clock.restore();
+  }
+});
 
+// A 204 ends the stream with no message, as it ends an EventSource, where
+// the page asked again: the one wait the kit does not keep (docs/plans).
+check("a_204_ends_the_stream", async () => {
+  const clock = fastClock();
+  try {
     const none = await page("base", {}, null, [204, null]);
     await clock.real(250);
     assert(none.server.calls.filter((c) => c.url === BASE + "/events").length === 1, "a 204 was asked again");
