@@ -20,7 +20,7 @@ pub const CHAT_CSS: &str = "/chat.4bdb0987.css";
 /// `chat.js` as the pages name it.
 pub const CHAT_JS: &str = "/chat.832e52da.js";
 /// `feed.js` as the pages name it.
-pub const FEED_JS: &str = "/feed.75dd7bd6.js";
+pub const FEED_JS: &str = "/feed.8420e891.js";
 /// `industry-chat-bar.js` as the pages name it.
 pub const INDUSTRY_CHAT_BAR_JS: &str = "/industry-chat-bar.d1f02bff.js";
 /// `industry-chat-bar.model.js` as the pages name it.
@@ -72,7 +72,7 @@ pub const SOLID_JS: &str = "/solid.445e62f1.js";
 /// `state.js` as the pages name it.
 pub const STATE_JS: &str = "/state.4778e78a.js";
 /// `stream.js` as the pages name it.
-pub const STREAM_JS: &str = "/stream.dea135cd.js";
+pub const STREAM_JS: &str = "/stream.c17e47cf.js";
 /// `swap.js` as the pages name it.
 pub const SWAP_JS: &str = "/swap.b1820c81.js";
 /// `theme-beesknees26.css` as the pages name it.
