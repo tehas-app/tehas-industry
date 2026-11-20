@@ -127,7 +127,8 @@ function memoryStorage() {
 // The page, opened: its stream's first events are the view `name`, none
 // when null. A press answers that view, unless `routes` says otherwise.
 // `stream` answers the stream's request instead, when given: a
-// [status, body] of a refusal.
+// [status, body] of a refusal, or a function called on each request that
+// returns one, or null to answer with the stream.
 async function page(name, routes, local, stream) {
   const stage = document.getElementById("stage");
   stage.replaceChildren();
@@ -139,7 +140,8 @@ async function page(name, routes, local, stream) {
   const fetch = (url, opts = {}) => {
     if (url !== BASE + "/events") return server.fetch(url, opts);
     server.calls.push({ method: (opts.method || "GET").toUpperCase(), url });
-    if (stream) return Promise.resolve(new Response(JSON.stringify(stream[1]), { status: stream[0] }));
+    const refused = typeof stream === "function" ? stream() : stream;
+    if (refused) return Promise.resolve(new Response(JSON.stringify(refused[1]), { status: refused[0] }));
     const { s, response } = streams.open(url, opts);
     if (name) s.view(name);
     return Promise.resolve(response);
@@ -544,6 +546,19 @@ check("a_refused_stream_says_why_and_stops", async () => {
   assert(root.querySelector(".tk-error").textContent === "Sign in to see this ticket.", root.textContent);
   await new Promise((r) => setTimeout(r, 50));
   assert(server.calls.length === 1, "asked again after a refusal");
+});
+
+// The server's text of a failure before the first view is not shown: the
+// kit's stream gives the status alone. The page says it, asks again on the
+// kit's backoff, and the view that comes draws over it.
+check("a_server_failure_before_any_view_is_said_and_tried_again", async () => {
+  let n = 0;
+  const { root, server } = await page("base", {}, null, () => (n++ === 0 ? [503, { error: "the store is busy" }] : null));
+  assert(await eventually(() => root.querySelector(".tk-error")), "no failure: " + root.textContent);
+  assert(root.querySelector(".tk-error").textContent === "The server answered 503.", root.textContent);
+  assert(await eventually(() => root.querySelector(".tk-head h1")), "the view after the failure did not draw");
+  assert(!root.querySelector(".tk-error"), "the failure stays over the view");
+  assert(server.calls.filter((c) => c.url === BASE + "/events").length === 2, "requests: " + server.calls.length);
 });
 
 // A press sends what the page always sent: a JSON body, the content type
