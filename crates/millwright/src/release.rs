@@ -28,7 +28,104 @@ pub const USAGE: &str = "Usage: MW_FACTORY=<name> release <verb> [args]
                  after tagging what is on the default branch: the parts that
                  are done move to \"## Shipped in <tag>\", and the tracker is
                  renamed to <next-version> for the parts still open
+  tag [<tag>] [--stuck-after <minutes>]
+                 the tag (the newest when none is named) and its release:
+                 published, pending while the release workflow may still run,
+                 stuck once the tag is older than the minutes (default 60)
+                 with no release, or not read; exit 0 published or pending,
+                 1 stuck, 2 not read
 The release's kind comes from the tracker's title: \"v1.2.3\" with a patch";
+
+/// How long a tag may wait for its release before the wait is a finding.
+/// The release workflow takes minutes; an hour is far past it, and the line
+/// says the bound, so a report can name it.
+pub const STUCK_AFTER_MINUTES: u64 = 60;
+
+/// A tag and its release, as GitHub has them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TagFacts {
+    pub name: String,
+    /// When the tag was made, in seconds since the epoch: the tagger's date
+    /// of an annotated tag, or its commit's date of a lightweight one.
+    pub tagged_at: i64,
+    /// Whether `tagged_at` is the commit's date, which may be far older
+    /// than the tag.
+    pub lightweight: bool,
+    pub release: Option<Published>,
+}
+
+/// The release of a tag.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Published {
+    /// When it was published, as GitHub wrote it; none for a draft.
+    pub at: Option<String>,
+}
+
+/// What a pass reads of a tag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TagState {
+    Published,
+    /// No release yet, and the tag is younger than the bound.
+    Pending,
+    /// No release, and the tag is older than the bound.
+    Stuck,
+    /// GitHub could not be read: neither of the two above.
+    NotRead,
+}
+
+impl TagState {
+    pub fn exit(self) -> u8 {
+        match self {
+            TagState::Published | TagState::Pending => 0,
+            TagState::Stuck => 1,
+            TagState::NotRead => 2,
+        }
+    }
+}
+
+/// The line for a tag read at `now` (seconds since the epoch), and its
+/// state. A failed read is its own state, never a pending or a stuck one.
+pub fn tag_reading(
+    read: &Result<TagFacts, String>,
+    now: i64,
+    stuck_after_minutes: u64,
+) -> (TagState, String) {
+    let t = match read {
+        Ok(t) => t,
+        Err(why) => return (TagState::NotRead, format!("not-read {why}")),
+    };
+    if let Some(Published { at: Some(at) }) = &t.release {
+        return (TagState::Published, format!("published {} at {at}", t.name));
+    }
+    let minutes = u64::try_from(now.saturating_sub(t.tagged_at) / 60).unwrap_or(0);
+    let draft = if t.release.is_some() {
+        ", a draft is there"
+    } else {
+        ""
+    };
+    let since = if t.lightweight {
+        "its commit is"
+    } else {
+        "tagged"
+    };
+    let state = if minutes >= stuck_after_minutes {
+        TagState::Stuck
+    } else {
+        TagState::Pending
+    };
+    let word = if state == TagState::Stuck {
+        "stuck"
+    } else {
+        "pending"
+    };
+    (
+        state,
+        format!(
+            "{word} {}: {since} {minutes} min old, no release yet{draft} (stuck after {stuck_after_minutes} min)",
+            t.name
+        ),
+    )
+}
 
 /// Bad usage or a refused take: the script's 64.
 pub const USAGE_EXIT: u8 = 64;
@@ -443,6 +540,9 @@ pub trait Tracker {
     fn latest_release(&self) -> Result<Option<String>, String>;
     fn published_at(&self, tag: &str) -> Result<String, String>;
     fn merged_since(&self, at: &str) -> Result<Vec<Merged>, String>;
+    /// The tag, or the newest tag when none is named, and its release. A
+    /// tag that is not there is an error.
+    fn tag(&self, tag: Option<&str>) -> Result<TagFacts, String>;
 }
 
 /// The memory, where `take`, `drop` and `shipped` log what they did. A log
@@ -457,6 +557,8 @@ pub struct Io<'a> {
     pub err: &'a mut dyn Write,
     /// `YYYY-MM-DD`, UTC: the date on a moved-out line.
     pub today: String,
+    /// Seconds since the epoch: what a tag's age is counted from.
+    pub now: i64,
 }
 
 /// How a verb ended: its exit code.
@@ -497,11 +599,15 @@ macro_rules! read {
 
 /// The verb in `args`, as `release <verb> <tracker> [args]` takes it. Exit:
 /// 0 done (show: can be tagged); 1 show: parts still open, or a GitHub call
-/// failed; 64 bad usage or a refused take.
+/// failed; 64 bad usage or a refused take. `tag` has its own: 0 published or
+/// pending, 1 stuck, 2 not read.
 pub fn run(args: &[String], gh: &dyn Tracker, mem: &dyn Memory, io: &mut Io) -> Exit {
     let Some(verb) = args.first().filter(|v| !v.is_empty()) else {
         return usage(io);
     };
+    if verb == "tag" {
+        return tag(&args[1..], gh, io);
+    }
     let tracker = match num(args.get(1)) {
         Ok(t) => t,
         Err(why) => return refuse(io, &why),
@@ -521,6 +627,38 @@ pub fn run(args: &[String], gh: &dyn Tracker, mem: &dyn Memory, io: &mut Io) -> 
         "shipped" => shipped(tracker, rest, gh, mem, io),
         _ => usage(io),
     }
+}
+
+/// `tag [<tag>] [--stuck-after <minutes>]`. A bound that is not a whole
+/// number of minutes above 0 stops the verb before it reads anything.
+fn tag(rest: &[String], gh: &dyn Tracker, io: &mut Io) -> Exit {
+    let mut name = None;
+    let mut bound = STUCK_AFTER_MINUTES;
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i].as_str() {
+            "--stuck-after" => {
+                match rest
+                    .get(i + 1)
+                    .filter(|m| m.bytes().all(|b| b.is_ascii_digit()))
+                    .and_then(|m| m.parse::<u64>().ok())
+                {
+                    Some(m) if m > 0 => bound = m,
+                    _ => return usage(io),
+                }
+                i += 2;
+            }
+            t if name.is_none() && !t.is_empty() && !t.starts_with('-') => {
+                name = Some(t);
+                i += 1;
+            }
+            _ => return usage(io),
+        }
+    }
+    let read = gh.tag(name);
+    let (state, line) = tag_reading(&read, io.now, bound);
+    let _ = writeln!(io.out, "tag       {line}");
+    state.exit()
 }
 
 fn show(tracker: u64, rest: &[String], gh: &dyn Tracker, io: &mut Io) -> Exit {
