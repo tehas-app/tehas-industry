@@ -86,12 +86,21 @@ export async function readWaits(env, me, current) {
 // What an EventSource sends, as the chat's stream was read before the kit.
 const EVENTS = { Accept: "text/event-stream", "Cache-Control": "no-cache" };
 
+// An EventSource gives up for good on an answer that is not 200 and an
+// event stream.
+/** @param {number} status @param {string} type */
+const eventSource = (status, type) => status !== 200 || type !== "text/event-stream";
+
+// And it asks again after Chromium's 3 s, after a failure and after an end
+// alike, while the tab is hidden too, so a hidden tab stays counted as here.
+const STREAM = { headers: EVENTS, end: eventSource, retry: 3000, grow: /** @type {const} */ ("fixed"), ended: 3000, hidden: /** @type {const} */ ("live") };
+
 /**
  * The event stream of `current`, from `from` (`&tail=…` or `&after=…`), as
  * the kit's stream follows it: the viewer in the address, the cookie as the
- * browser sends it.
- * @returns {[string, { headers: Record<string, string> }]}
+ * browser sends it, and the waits and the ends of an EventSource.
+ * @returns {[string, typeof STREAM]}
  */
 export function events(me, current, from) {
-  return [api(current, "events") + "?viewer=" + encodeURIComponent(me) + from, { headers: EVENTS }];
+  return [api(current, "events") + "?viewer=" + encodeURIComponent(me) + from, STREAM];
 }

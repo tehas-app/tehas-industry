@@ -70,6 +70,12 @@ function fakeStreams() {
         }
         out.enqueue(enc.encode("event: " + name + "\ndata: " + JSON.stringify(data) + "\n\n"));
       },
+      // The server ends the stream.
+      end() {
+        if (s.closed) return;
+        s.closed = true;
+        out.close();
+      },
     };
     const body = new ReadableStream({ start: (c) => (out = c), cancel: () => (s.closed = true) });
     if (opts.signal) opts.signal.addEventListener("abort", () => (s.closed = true));
@@ -85,6 +91,32 @@ function memory() {
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 0)).then(() => new Promise((r) => setTimeout(r, 0)));
+
+// The window's timers 20 times faster, each wait of a second or more kept
+// in `waits` but the kit's 30 s bound on an answer: the stream's waits
+// before it asks again. `real` waits real time.
+function fastClock() {
+  const real = window.setTimeout;
+  const waits = [];
+  window.setTimeout = (fn, ms = 0, ...rest) => {
+    if (ms >= 1000 && ms !== 30000) waits.push(ms);
+    return real(fn, ms >= 100 ? ms / 20 : ms, ...rest);
+  };
+  return { waits, real: (ms) => new Promise((r) => real(r, ms)), restore: () => (window.setTimeout = real) };
+}
+
+// The page hidden, as a tab in the background, until `show` is called.
+function hidePage() {
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+  document.dispatchEvent(new Event("visibilitychange"));
+  return () => delete document.hidden;
+}
+
+// Waits for `cond`, a few seconds at most.
+async function eventually(cond) {
+  for (let i = 0; i < 150 && !cond(); i++) await new Promise((r) => setTimeout(r, 20));
+  return cond();
+}
 
 function item(issue, title, state) {
   return { issue, title, state };
@@ -955,22 +987,61 @@ const tests = {
     check(Object.keys(take.headers).length === 2, "other headers: " + JSON.stringify(take.headers));
   },
 
-  // A stream answered with a status that is not 2xx is asked again on the
-  // kit's backoff, a server failure as a refusal, where the EventSource the
-  // page used before the kit gave up for good. The plan
-  // (docs/plans/2026-11-19-solid-ui.md) leaves that to the owner; this pins
-  // what the page does now.
-  async a_refused_stream_is_asked_again_on_the_kits_backoff() {
-    const asked = [];
-    await page({
-      events: (url) => {
-        asked.push(url.split("?")[0]);
-        return new Response(JSON.stringify({ error: "the workshop is busy" }), { status: 503 });
-      },
-    });
-    check(asked.length === 1, "asked: " + JSON.stringify(asked));
-    await new Promise((r) => setTimeout(r, 1300));
-    check(asked.length === 2 && asked.every((u) => u === "/api/acme-web/events"), "asked: " + JSON.stringify(asked));
+  // The stream ends for good on an answer an EventSource gave up on, as the
+  // page's EventSource did before the kit: a status that is not 200, a
+  // server failure among them, or a 200 that is not an event stream.
+  async a_refused_stream_ends_as_an_eventsource_ends() {
+    const clock = fastClock();
+    try {
+      for (const [status, type] of [[503, "application/json"], [401, "application/json"], [200, "text/html"]]) {
+        const asked = [];
+        await page({
+          events: (url) => {
+            asked.push(url.split("?")[0]);
+            return new Response(JSON.stringify({ error: "no" }), { status, headers: { "Content-Type": type } });
+          },
+        });
+        // Past the EventSource's 3 s, and many times past the kit's 1 s.
+        await clock.real(400);
+        check(asked.length === 1, status + " " + type + " was asked again: " + JSON.stringify(asked));
+      }
+    } finally {
+      clock.restore();
+    }
+  },
+
+  // A stream that breaks or that the server ends is asked again after 3 s,
+  // each time, as Chromium's EventSource waited.
+  async a_broken_or_ended_stream_is_asked_again_after_3_s() {
+    const clock = fastClock();
+    try {
+      let n = 0;
+      const p = await page({ events: () => (n++ < 2 ? Promise.reject(new TypeError("Failed to fetch")) : null) });
+      check(await eventually(() => p.streams.open().length === 1), "the stream did not open after two failures");
+      at(p, null);
+      await settle();
+      p.stream().end();
+      check(await eventually(() => p.streams.all.length === 2), "the ended stream was not asked again");
+      check(JSON.stringify(clock.waits) === "[3000,3000,3000]", "waits: " + JSON.stringify(clock.waits));
+    } finally {
+      clock.restore();
+    }
+  },
+
+  // A tab in the background asks again too, so its viewer stays counted as
+  // here, as with the EventSource.
+  async a_hidden_tab_asks_again_while_hidden() {
+    const clock = fastClock();
+    const show = hidePage();
+    try {
+      let n = 0;
+      const p = await page({ events: () => (n++ < 1 ? Promise.reject(new TypeError("Failed to fetch")) : null) });
+      check(await eventually(() => p.streams.open().length === 1), "a hidden tab did not ask again");
+      check(document.hidden, "the page showed");
+    } finally {
+      show();
+      clock.restore();
+    }
   },
 
   // The page is three islands on tehas's kit, each drawn in Solid from the

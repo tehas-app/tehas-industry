@@ -187,7 +187,7 @@ export const useChat = pageStore("chat", {
  * Follows the event stream at `src` with `options` (industry-chat.wire.js),
  * its events into the store, and stops following the one before: the
  * events of a tab left behind are dropped. The kit connects again when it
- * ends or breaks.
+ * ends or breaks, as an EventSource would (the options).
  * @param {string} src
  * @param {object} options
  */

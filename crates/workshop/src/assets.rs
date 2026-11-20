@@ -40,9 +40,9 @@ pub const INDUSTRY_CHAT_TALK_MODEL_JS: &str = "/industry-chat-talk.model.08980b7
 /// `industry-chat-talk.render.js` as the pages name it.
 pub const INDUSTRY_CHAT_TALK_RENDER_JS: &str = "/industry-chat-talk.render.17f51708.js";
 /// `industry-chat.state.js` as the pages name it.
-pub const INDUSTRY_CHAT_STATE_JS: &str = "/industry-chat.state.21be9d2d.js";
+pub const INDUSTRY_CHAT_STATE_JS: &str = "/industry-chat.state.a0d156b0.js";
 /// `industry-chat.wire.js` as the pages name it.
-pub const INDUSTRY_CHAT_WIRE_JS: &str = "/industry-chat.wire.35bf7802.js";
+pub const INDUSTRY_CHAT_WIRE_JS: &str = "/industry-chat.wire.6ca34b1b.js";
 /// `industry-ticket.model.js` as the pages name it.
 pub const INDUSTRY_TICKET_MODEL_JS: &str = "/industry-ticket.model.28e065d8.js";
 /// `industry-ticket.render.js` as the pages name it.
