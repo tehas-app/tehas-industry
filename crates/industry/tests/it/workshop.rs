@@ -41,6 +41,53 @@ const RUKAS_TAGS: &str = "\
 /// How the container's user asks for pi-rukas's tags.
 const RUKAS_TAGS_ASK: &str = "incus exec workshop --cwd /home/millwright --env HOME=/home/millwright \
      --env USER=millwright -- runuser -u millwright -- git ls-remote --tags";
+/// A command as the container's user, as [`RUKAS_TAGS_ASK`] runs one.
+fn as_millwright(command: &str) -> String {
+    RUKAS_TAGS_ASK.replace("git ls-remote --tags", command)
+}
+
+/// The vendored versions.env with `follow` as its one `PI_RUKAS_FOLLOW`
+/// line. `release:0` is what a tehas checkout, or a vendored 1.0.x release,
+/// carries.
+fn versions_following(follow: &str) -> String {
+    let mut text: String = toolchain::VENDORED
+        .lines()
+        .filter(|l| !l.starts_with("PI_RUKAS_FOLLOW="))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    text.push_str(&format!("PI_RUKAS_FOLLOW={follow}\n"));
+    text
+}
+
+/// The toolchain of the vendored versions.env, read as `workshop create`
+/// reads it.
+fn vendored() -> toolchain::Toolchain {
+    match workshop::toolchain_of(toolchain::VENDORED) {
+        Ok(t) => t,
+        Err(_) => panic!("the vendored versions.env does not read"),
+    }
+}
+
+fn following(follow: &str) -> toolchain::Toolchain {
+    toolchain::parse(&versions_following(follow)).unwrap()
+}
+
+/// The commit the vendored tehas release pins pi-rukas at.
+fn pinned_commit() -> String {
+    match vendored().rukas_follow {
+        toolchain::Follow::Commit(c) => c,
+        other => panic!("the vendored release follows {other:?}, not a commit"),
+    }
+}
+
+/// The pi-rukas part of a run alone, for a toolchain the vendored release
+/// does not have: what it ended with and what it said.
+fn rukas_run(f: &Fake, tools: &toolchain::Toolchain) -> (Result<(), Stop>, Vec<String>) {
+    let mut said = Vec::new();
+    let got = workshop::rukas(f, tools, &mut |l: &str| said.push(l.to_owned()));
+    (got, said)
+}
+
 /// How the run reads the digest the container has applied.
 const APPLIED_READ: &str = "incus exec workshop -- cat /var/lib/industry-workshop/applied";
 const HOST_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyOfTheIndustryHost root@host\n";
@@ -375,7 +422,7 @@ fn steps_in_order() {
         !ran[launch].contains("nesting"),
         "no nesting: the chat runs no Docker"
     );
-    let t = toolchain::vendored().unwrap();
+    let t = vendored();
     let node = format!("https://nodejs.org/dist/v{}/", t.node);
     let bun = format!(
         "https://github.com/oven-sh/bun/releases/download/bun-v{}/",
@@ -386,7 +433,13 @@ fn steps_in_order() {
         t.pi
     );
     let rukas = format!("git clone --quiet {}", t.rukas_repo);
-    let checkout = format!("checkout -q --detach {RUKAS_COMMIT}");
+    // The release pins pi-rukas: its commit is checked out, and no tag is
+    // looked up.
+    let checkout = format!("checkout -q --detach {}", pinned_commit());
+    assert!(
+        !f.asked.borrow().iter().any(|l| l.contains("ls-remote")),
+        "a pinned commit asks upstream for no tags"
+    );
     let order = [
         "incus launch",
         "useradd --create-home --shell /bin/bash millwright",
@@ -1554,7 +1607,7 @@ fn node_is_pinned_by_its_sha256_and_checked() {
         !apt.contains("nodejs") && !apt.contains(" npm"),
         "the distro's node is not the pinned one: {apt}"
     );
-    let t = toolchain::vendored().unwrap();
+    let t = vendored();
     let (tarball, sha) = t.node_tarball("x86_64").unwrap();
     let node = &ran[position(&ran, &tarball)];
     assert!(node.contains(&sha), "{node}");
@@ -1587,7 +1640,7 @@ fn node_is_pinned_by_its_sha256_and_checked() {
 /// names a version or a checksum of its own.
 #[test]
 fn versions_are_the_vendored_factory_files() {
-    let t = toolchain::vendored().unwrap();
+    let t = vendored();
     let env = toolchain::VENDORED;
     for (key, value) in [
         ("NODE_VERSION", &t.node),
@@ -1623,7 +1676,7 @@ fn versions_are_the_vendored_factory_files() {
 
 #[test]
 fn checksums_are_for_x86_64_only() {
-    let t = toolchain::vendored().unwrap();
+    let t = vendored();
     for arch in ["aarch64", "riscv64"] {
         assert!(t.node_tarball(arch).is_none(), "{arch}");
         assert!(t.bun_zip(arch).is_none(), "{arch}");
@@ -1632,18 +1685,14 @@ fn checksums_are_for_x86_64_only() {
 
 #[test]
 fn pi_rukas_follows_the_newest_release_of_its_line() {
-    let t = toolchain::vendored().unwrap();
+    let t = following("release:0");
     assert!(t.rukas_needs_tags());
     assert_eq!(
         t.rukas_target(RUKAS_TAGS),
         Some((RUKAS_COMMIT.to_owned(), "release v0.14.50".to_owned()))
     );
     let line = |follow: &str, refs: &str| {
-        let env = toolchain::VENDORED.replace(
-            "PI_RUKAS_FOLLOW=release:0",
-            &format!("PI_RUKAS_FOLLOW={follow}"),
-        );
-        toolchain::parse(&env).map(|t| t.rukas_target(refs).map(|(c, _)| c))
+        toolchain::parse(&versions_following(follow)).map(|t| t.rukas_target(refs).map(|(c, _)| c))
     };
     assert_eq!(
         line("release", RUKAS_TAGS).unwrap().as_deref(),
@@ -1671,37 +1720,139 @@ fn pi_rukas_follows_the_newest_release_of_its_line() {
     assert_eq!(line("release:0", twice).unwrap(), None);
 }
 
+/// A tehas release from v1.1.0 pins pi-rukas: its versions.env ends with
+/// the commit its line resolved to when it was packed.
+#[test]
+fn the_release_pins_pi_rukas_by_commit() {
+    let t = vendored();
+    let pinned = pinned_commit();
+    assert!(
+        toolchain::VENDORED.ends_with(&format!("\nPI_RUKAS_FOLLOW=commit:{pinned}\n")),
+        "the pin is the last line"
+    );
+    assert!(!t.rukas_needs_tags());
+    // The tags are not read, whatever they say.
+    for refs in ["", RUKAS_TAGS] {
+        assert_eq!(
+            t.rukas_target(refs),
+            Some((pinned.clone(), "pinned".to_owned()))
+        );
+    }
+}
+
+/// The last `PI_RUKAS_FOLLOW` line wins, as tehas reads it: a release's pin
+/// after a checkout's line is the pin.
+#[test]
+fn the_last_follow_line_wins() {
+    let pinned = "6666666666666666666666666666666666666666";
+    let both = |first: &str, last: &str| {
+        let text = versions_following(first);
+        toolchain::parse(&format!("{text}PI_RUKAS_FOLLOW={last}\n"))
+            .unwrap()
+            .rukas_follow
+    };
+    assert_eq!(
+        both("release:0", &format!("commit:{pinned}")),
+        toolchain::Follow::Commit(pinned.to_owned())
+    );
+    assert_eq!(
+        both(&format!("commit:{pinned}"), "release:0"),
+        toolchain::Follow::Release(Some("0".to_owned()))
+    );
+}
+
+/// A pin that is not a full commit id as git prints it is refused, and the
+/// verb stops as on any bad setting, with 78.
+#[test]
+fn a_bad_pinned_commit_is_refused() {
+    let good = "188a7a75b20354ed1bf4d81d409bbed0de993b05";
+    assert!(toolchain::parse(&versions_following(&format!("commit:{good}"))).is_ok());
+    for refused in [
+        "commit:".to_owned(),
+        "commit".to_owned(),
+        "commit:188a7a7".to_owned(),
+        format!("commit:{good}0"),
+        format!("commit:{}", &good[..39]),
+        format!("commit:{}", good.to_ascii_uppercase()),
+        format!("commit:{}g", &good[..39]),
+        format!("commit: {good}"),
+        format!("commit:{good}:"),
+        format!("pinned:{good}"),
+        good.to_owned(),
+        "release:".to_owned(),
+        "release:0.14.2".to_owned(),
+        "branch:main".to_owned(),
+    ] {
+        let text = versions_following(&refused);
+        let e = toolchain::parse(&text).unwrap_err();
+        assert!(e.contains("PI_RUKAS_FOLLOW"), "{refused}: {e}");
+        assert!(
+            matches!(workshop::toolchain_of(&text), Err(Stop::Settings(_))),
+            "{refused} is a bad setting"
+        );
+    }
+}
+
 /// A missing or misshapen value stops before anything is made.
 #[test]
 fn a_bad_versions_env_is_refused() {
     let env = toolchain::VENDORED;
     assert!(toolchain::parse(env).is_ok());
+    // Each from is anchored at a line's start: the comments name some keys.
     for (from, to) in [
-        ("NODE_VERSION=", "NODE_VERSIONX="),
-        ("NODE_SHA256=", "NODE_SHA256X="),
-        ("BUN_VERSION=", "BUN_VERSIONX="),
-        ("BUN_SHA256=", "BUN_SHA256X="),
-        ("PI_VERSION=", "PI_VERSIONX="),
-        ("PI_RUKAS_REPO=", "PI_RUKAS_REPOX="),
-        ("PI_RUKAS_FOLLOW=", "PI_RUKAS_FOLLOWX="),
-        ("PI_RUKAS_REPO=https://", "PI_RUKAS_REPO=http://"),
-        ("NODE_VERSION=", "NODE_VERSION=v"),
-        ("BUN_SHA256=", "BUN_SHA256=zz"),
+        ("\nNODE_VERSION=", "\nNODE_VERSIONX="),
+        ("\nNODE_SHA256=", "\nNODE_SHA256X="),
+        ("\nBUN_VERSION=", "\nBUN_VERSIONX="),
+        ("\nBUN_SHA256=", "\nBUN_SHA256X="),
+        ("\nPI_VERSION=", "\nPI_VERSIONX="),
+        ("\nPI_RUKAS_REPO=", "\nPI_RUKAS_REPOX="),
+        ("\nPI_RUKAS_FOLLOW=", "\nPI_RUKAS_FOLLOWX="),
+        ("\nPI_RUKAS_REPO=https://", "\nPI_RUKAS_REPO=http://"),
+        ("\nNODE_VERSION=", "\nNODE_VERSION=v"),
+        ("\nBUN_SHA256=", "\nBUN_SHA256=zz"),
+        ("\nPI_RUKAS_FOLLOW=commit:", "\nPI_RUKAS_FOLLOW=commit:x"),
     ] {
-        let broken = env.replacen(from, to, 1);
-        assert_ne!(broken, env, "{from}");
+        assert_eq!(env.matches(from).count(), 1, "{from}");
+        let broken = env.replace(from, to);
         assert!(toolchain::parse(&broken).is_err(), "{from} -> {to}");
+        assert!(
+            matches!(workshop::toolchain_of(&broken), Err(Stop::Settings(_))),
+            "{from} -> {to}"
+        );
     }
+}
+
+/// A line, as a tehas checkout or a vendored 1.0.x release carries it: the
+/// newest tag of the line is checked out, then installed.
+#[test]
+fn a_line_takes_its_newest_tag_then_installs() {
+    let f = Fake::default();
+    fresh(&f);
+    let (got, said) = rukas_run(&f, &following("release:0"));
+    got.unwrap();
+    assert!(
+        said.contains(&format!("pi-rukas: release v0.14.50 ({RUKAS_COMMIT})")),
+        "{said:#?}"
+    );
+    assert!(
+        f.asked
+            .borrow()
+            .iter()
+            .any(|l| l.starts_with(RUKAS_TAGS_ASK))
+    );
+    let ran = f.ran();
+    let fetch = position(&ran, "fetch --quiet --tags --force origin");
+    let checkout = position(&ran, &format!("checkout -q --detach {RUKAS_COMMIT}"));
+    let install = position(&ran, "./install.sh");
+    assert!(fetch < checkout && checkout < install, "{ran:#?}");
 }
 
 #[test]
 fn no_answer_from_pi_rukas_stops_before_its_install() {
-    let w = full_world();
     let f = Fake::default();
     fresh(&f);
-    fix_repo_answers(&f, &w);
     f.answer(RUKAS_TAGS_ASK, 128, "");
-    let Err(Stop::Failed(e)) = run(&f, &w) else {
+    let Err(Stop::Failed(e)) = rukas_run(&f, &following("release:0")).0 else {
         panic!("no tags answered, and the run went on");
     };
     assert!(e.contains("ls-remote"), "{e}");
@@ -1720,7 +1871,7 @@ fn pinned_bun_meets_pi_rukas() {
     met(r#"{"engines":{"bun":">= 1.4.2"}}"#).unwrap();
     met(r#"{"engines":{"node":">=20"}}"#).unwrap();
     met(r#"{"name":"x"}"#).unwrap();
-    let t = toolchain::vendored().unwrap();
+    let t = vendored();
     workshop::bun_engine_met(RUKAS_PACKAGE, &t.bun, "release v0.14.50").unwrap();
     let newer = met(r#"{"engines":{"bun":">=1.10.0"}}"#).unwrap_err();
     assert!(
@@ -1737,6 +1888,56 @@ fn pinned_bun_meets_pi_rukas() {
     }
 }
 
+/// The pinned commit's answer is the clone: a commit the fetch does not
+/// bring fails the checkout, and nothing is installed.
+#[test]
+fn a_pinned_commit_upstream_lacks_stops_before_its_install() {
+    let w = full_world();
+    let f = Fake::default();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    f.fails
+        .borrow_mut()
+        .push(as_millwright("git -C /home/millwright/pi-rukas checkout"));
+    let Err(Stop::Failed(e)) = run(&f, &w) else {
+        panic!("the pinned commit was not there, and the run went on");
+    };
+    assert!(e.contains("move pi-rukas to the commit"), "{e}");
+    assert!(
+        !f.asked.borrow().iter().any(|l| l.contains("ls-remote")),
+        "a pinned commit asks upstream for no tags"
+    );
+    let ran = f.ran();
+    position(&ran, &format!("checkout -q --detach {}", pinned_commit()));
+    assert!(
+        !ran.iter().any(|l| l.contains("./install.sh")),
+        "pi-rukas's installer ran: {ran:#?}"
+    );
+}
+
+/// The same check of bun for a line as for a pin.
+#[test]
+fn a_bun_too_old_for_a_line_stops_before_its_install() {
+    let f = Fake::default();
+    fresh(&f);
+    f.answer(
+        "incus exec workshop -- cat /home/millwright/pi-rukas/extension/package.json",
+        0,
+        r#"{"engines":{"bun":">=9.0.0"}}"#,
+    );
+    let Err(Stop::Failed(e)) = rukas_run(&f, &following("release:0")).0 else {
+        panic!("a bun pi-rukas refuses is not installed against");
+    };
+    assert!(
+        e.contains(">=9.0.0") && e.contains("release v0.14.50"),
+        "{e}"
+    );
+    assert!(
+        !f.ran().iter().any(|l| l.contains("./install.sh")),
+        "pi-rukas's installer ran"
+    );
+}
+
 #[test]
 fn a_bun_too_old_for_pi_rukas_stops_before_its_install() {
     let w = full_world();
@@ -1751,9 +1952,9 @@ fn a_bun_too_old_for_pi_rukas_stops_before_its_install() {
     let Err(Stop::Failed(e)) = run(&f, &w) else {
         panic!("a bun pi-rukas refuses is not installed against");
     };
-    let t = toolchain::vendored().unwrap();
+    let t = vendored();
     assert!(e.contains(">=9.0.0") && e.contains(&t.bun), "{e}");
-    assert!(e.contains("release v0.14.50"), "{e}");
+    assert!(e.contains(&format!("pinned ({})", pinned_commit())), "{e}");
     let ran = f.ran();
     assert!(
         !ran.iter().any(|l| l.contains("./install.sh")),

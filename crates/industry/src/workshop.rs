@@ -667,7 +667,7 @@ pub fn rukas_release_steps(commit: &str) -> Vec<Step> {
         ),
         unless(
             incus(
-                "move pi-rukas to the release the factory follows",
+                "move pi-rukas to the commit the factory follows",
                 as_user(
                     HOME,
                     &[],
@@ -677,6 +677,46 @@ pub fn rukas_release_steps(commit: &str) -> Vec<Step> {
             as_user(HOME, &[], &["sh", "-c", &rukas_at]),
         ),
     ]
+}
+
+/// The toolchain of the text of a factory's versions.env. A value industry
+/// cannot read is a bad setting, which stops the verb with 78.
+pub fn toolchain_of(versions: &str) -> Result<Toolchain, Stop> {
+    toolchain::parse(versions)
+        .map_err(|e| Stop::Settings(format!("vendor/tehas/host/versions.env: {e}")))
+}
+
+/// pi-rukas in the container, once its clone is there: moved to the commit
+/// the factory follows, its engines checked against the pinned bun, then
+/// installed. A line asks upstream for its tags; a pinned commit asks
+/// nothing, and a commit the fetch does not bring stops at the checkout.
+pub fn rukas<R: Runner>(r: &R, tools: &Toolchain, say: &mut impl FnMut(&str)) -> Result<(), Stop> {
+    let refs = if tools.rukas_needs_tags() {
+        asked(r, "incus", &rukas_tags(tools)).ok_or_else(|| {
+            Stop::Failed(format!(
+                "{}: no answer to git ls-remote --tags",
+                tools.rukas_repo
+            ))
+        })?
+    } else {
+        String::new()
+    };
+    let (commit, what) = tools.rukas_target(&refs).ok_or_else(|| {
+        Stop::Failed(format!(
+            "{}: no commit for {:?}, which the factory follows",
+            tools.rukas_repo, tools.rukas_follow
+        ))
+    })?;
+    say(&format!("pi-rukas: {what} ({commit})"));
+    run_steps(r, &rukas_release_steps(&commit), say).map_err(Stop::Failed)?;
+    let package = asked(
+        r,
+        "incus",
+        &exec(&["cat", &format!("{PI_RUKAS}/extension/package.json")]),
+    )
+    .ok_or_else(|| Stop::Failed("pi-rukas's extension/package.json: not there".to_owned()))?;
+    bun_engine_met(&package, &tools.bun, &format!("{what} ({commit})")).map_err(Stop::Failed)?;
+    run_steps(r, &rukas_steps(), say).map_err(Stop::Failed)
 }
 
 /// pi-rukas's own install, once [`bun_engine_met`] has read the clone, and
@@ -1548,7 +1588,7 @@ pub fn create<R: Runner>(
         secret_files.push((settings::GITHUB_APP_ID.to_owned(), app_id.to_string()));
     }
     gate_user(r)?;
-    let tools = toolchain::vendored().map_err(Stop::Failed)?;
+    let tools = toolchain_of(toolchain::VENDORED)?;
     let arch = std::env::consts::ARCH;
     let pinned_for = |what: &str| {
         Stop::Failed(format!(
@@ -1691,32 +1731,7 @@ pub fn create<R: Runner>(
     container_here(r).map_err(Stop::Failed)?;
     names_again(r, l, s, say)?;
     run_steps(r, &container_steps(&c), say).map_err(Stop::Failed)?;
-    let refs = if tools.rukas_needs_tags() {
-        asked(r, "incus", &rukas_tags(&tools)).ok_or_else(|| {
-            Stop::Failed(format!(
-                "{}: no answer to git ls-remote --tags",
-                tools.rukas_repo
-            ))
-        })?
-    } else {
-        String::new()
-    };
-    let (commit, what) = tools.rukas_target(&refs).ok_or_else(|| {
-        Stop::Failed(format!(
-            "{}: no commit for {:?}, which the factory follows",
-            tools.rukas_repo, tools.rukas_follow
-        ))
-    })?;
-    say(&format!("pi-rukas: {what} ({commit})"));
-    run_steps(r, &rukas_release_steps(&commit), say).map_err(Stop::Failed)?;
-    let package = asked(
-        r,
-        "incus",
-        &exec(&["cat", &format!("{PI_RUKAS}/extension/package.json")]),
-    )
-    .ok_or_else(|| Stop::Failed("pi-rukas's extension/package.json: not there".to_owned()))?;
-    bun_engine_met(&package, &tools.bun, &what).map_err(Stop::Failed)?;
-    run_steps(r, &rukas_steps(), say).map_err(Stop::Failed)?;
+    rukas(r, &tools, say)?;
     let cloned = r
         .ask("incus", &exec(&["test", "-d", &format!("{CLONE}/.git")]))
         .is_ok_and(|o| o.ok());
