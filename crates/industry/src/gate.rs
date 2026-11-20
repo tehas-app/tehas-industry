@@ -70,6 +70,26 @@ pub enum Gated {
 pub const ORDER_REASON: &str = "industry queue";
 
 impl Gated {
+    /// The factory the request names, None for one of the whole industry.
+    pub fn factory(&self) -> Option<&str> {
+        match self {
+            Gated::Status | Gated::Live => None,
+            Gated::Usage(n)
+            | Gated::Drain(n)
+            | Gated::Undrain(n)
+            | Gated::Hold(n)
+            | Gated::Api(n)
+            | Gated::History(n)
+            | Gated::FactoryStatus(n)
+            | Gated::Order(n)
+            | Gated::OrderClear(n)
+            | Gated::Disk { name: n, .. }
+            | Gated::Clean { name: n, .. }
+            | Gated::IssueHistory { name: n, .. }
+            | Gated::OrderSet { name: n, .. } => Some(n),
+        }
+    }
+
     /// The `tehas` arguments of an order request, `--json` included. None
     /// for another request, or an order tehas would refuse.
     pub fn order_args(&self) -> Option<Vec<String>> {

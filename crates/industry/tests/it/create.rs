@@ -1055,6 +1055,7 @@ impl Dirs {
     fn with(&self, source: settings::Source) -> settings::Settings {
         settings::Settings {
             models: Default::default(),
+            refused: Default::default(),
             backend: settings::Backend::Incus {
                 user: "tehas".to_owned(),
                 image: settings::IMAGE_DEFAULT.to_owned(),

@@ -45,7 +45,11 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                 --state DIR
 
   loop            every 30 seconds, read each factory's status, decide each
-                  pool and set the factories' limits
+                  pool and set the factories' limits. A factory whose own
+                  files have a problem is refused and gets no limit, and its
+                  cycles still count; the others go on. Industry's own
+                  problems, or a refused factory this loop has not loaded
+                  before, set no limit that turn; with --once they exit 78
   status          the pools and factories as the loop left them on its last
                   turn: what each is allowed and why. With --records, the
                   gateway's token totals per factory, pool and model for
@@ -169,6 +173,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   its lines cursor), it exits 78 before the panel sees an
                   answer, as a host fault is not a factory with no work.
                   One read per project: a second one exits 75.
+                  A request that names a factory whose own files have a
+                  problem exits 78 with them; the others are answered.
                   Anything else exits 77, and settings without [workshop] exit 78,
                   as does usage --json <project> when it cannot read the totals
   disk guard      read the disk that holds the Incus storage pool ([disk]
@@ -1503,12 +1509,13 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
     let record = |line: &str| {
         journal(industry::journal::GATE, "industry millwright-gate", line);
     };
-    let s = match settings(repo) {
+    // One factory's files refuse only the requests that name it.
+    let s = match settings::load_each(repo) {
         Ok(s) => s,
         Err(problems) => {
             record(&format!(
                 "stopped: the settings are malformed: {}",
-                problems.lines().collect::<Vec<_>>().join("; ")
+                problems.0.join("; ")
             ));
             return ExitCode::from(78);
         }
@@ -1530,6 +1537,15 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
         }
     };
     let asked = shown(&command);
+    if let Some(name) = request.factory()
+        && let Some(problems) = s.refused.get(name)
+    {
+        record(&format!(
+            "{asked}: stopped: factories/{name} is refused: {}",
+            problems.join("; ")
+        ));
+        return ExitCode::from(78);
+    }
     let Backend::Incus { user, .. } = &s.backend;
     let backend = Incus { user: user.clone() };
     let runner = industry::create::System;
@@ -2047,8 +2063,16 @@ fn utc_of(t: i64) -> Result<DateTime<Utc>, ExitCode> {
 }
 
 async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool) -> ExitCode {
-    if let Err(code) = first_settings(repo) {
-        return code;
+    // Industry's own problems stop the loop before it starts; one factory's
+    // refuse that factory, each turn, below.
+    match settings::load_each(repo) {
+        Ok(s) => s.notes.iter().for_each(|n| log(n)),
+        Err(problems) => {
+            for p in &problems.0 {
+                log(p);
+            }
+            return ExitCode::from(78);
+        }
     }
     if let Err(e) = std::fs::create_dir_all(state) {
         log(&format!("{}: {e}", state.display()));
@@ -2086,6 +2110,11 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
     let mut reader: Result<industry::reviews::Reader, String> =
         Err("no secrets: the loop was started without --secrets".to_owned());
 
+    // The settings of the last turn that set limits, for the factories a
+    // later turn refuses, and the refusals said, so each is said once.
+    let mut last: Option<Settings> = None;
+    let mut said_refused = settings::Refused::new();
+
     let period = u64::try_from(control::PERIOD).unwrap_or(30);
     let mut interval = tokio::time::interval(Duration::from_secs(period));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -2101,11 +2130,11 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
         // The settings are read again each turn, so a merged change applies
         // without a restart. Malformed ones stop the turn: no limit is set,
         // and the ones held expire.
-        let current = match settings(repo) {
+        let mut current = match settings::load_each(repo) {
             Ok(s) => s,
             Err(problems) => {
                 log("the settings are malformed; no limits set this turn:");
-                for p in problems.lines() {
+                for p in &problems.0 {
                     log(p);
                 }
                 if once {
@@ -2114,6 +2143,23 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
                 continue;
             }
         };
+        if current.refused != said_refused {
+            for line in industry::refused::lines(&current.refused) {
+                log(&line);
+            }
+            said_refused.clone_from(&current.refused);
+        }
+        if let Err(missing) = industry::refused::keep_last(&mut current, last.as_ref()) {
+            log(&format!(
+                "no limits set this turn: this loop has not loaded {} before, so what it runs cannot be counted",
+                missing.join(", ")
+            ));
+            if once {
+                return ExitCode::from(78);
+            }
+            continue;
+        }
+        last = Some(current.clone());
         let Backend::Incus { user, .. } = &current.backend;
         let backend = Incus { user: user.clone() };
         let t = now();

@@ -10,19 +10,33 @@
 # the build.
 #
 # Usage: skills/millwright/scripts/test.sh
+#        INDUSTRY_MILLWRIGHT=<binary> skills/millwright/scripts/test.sh
+#        runs that industry-millwright and builds nothing (the gate's way).
 # Exit: 0 every case passed, 1 a case failed.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 root=$(cd "$here/../../.." && pwd)
-cargo build -q --manifest-path "$root/Cargo.toml" -p millwright --bin industry-millwright || exit 1
+# The gate names the binary its tests built: a build of the crate alone
+# resolves other features and compiles it again.
+mwbin=${INDUSTRY_MILLWRIGHT:-}
+if [ -z "$mwbin" ]; then
+  cargo build -q --manifest-path "$root/Cargo.toml" -p millwright --bin industry-millwright || exit 1
+  mwbin=${CARGO_TARGET_DIR:-$root/target}/debug/industry-millwright
+fi
+if [ ! -x "$mwbin" ]; then
+  echo "FAIL  no industry-millwright at $mwbin: cargo build -p millwright, or set INDUSTRY_MILLWRIGHT"
+  exit 1
+fi
 mkdir -p "$tmp/real"
-ln -s "${CARGO_TARGET_DIR:-$root/target}/debug/industry-millwright" "$tmp/real/industry-millwright"
+ln -s "$(realpath "$mwbin")" "$tmp/real/industry-millwright"
 # The stubs below hand mem to it, so mw-mem's verbs still run.
 export PATH="$tmp/real:$PATH" TEST_MILLWRIGHT_BIN=$tmp/real/industry-millwright
+# A millwright's session runs the gate with its own MW_ settings set; no
+# case may read them.
+unset "${!MW_@}"
 export HOME=$tmp MW_MEMORY=$tmp/m.db
-unset MW_FACTORY MW_FACTORY_FILE
 fails=0
 check() { # name expected actual
   if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: expected '$2', got '$3'"; fails=1; fi
@@ -129,14 +143,8 @@ sm lesson keep soon 2>/dev/null
 check "lesson keep takes a number" 64 $?
 sm lesson stale >/dev/null 2>&1
 check "lesson stale needs its days" 64 $?
-first=""
-for n in $(seq 1 22); do
-  id=$(sm lesson add factory "s-many-$n" r w)
-  age "$id" $((100 + n))
-  first=$id
-done
-out=$(sm lesson stale 14)
-check "lesson stale lists at most 20, oldest first" "20 $first" "$(grep -c . <<<"$out") $(head -1 <<<"$out" | sed 's/^#\([0-9]*\) .*/\1/')"
+# At most 20, oldest first: crates/millwright/tests/it/mem.rs, where the
+# 22 lessons it takes cost no process each.
 check "the usage text still names every command" 1 "$(m nosuch 2>&1 | grep -c 'lesson keep')"
 check "the usage text names the last command too" 1 "$(m nosuch 2>&1 | grep -c '^  export')"
 
@@ -639,13 +647,8 @@ export MCP_LOG=$tmp/mcp.log
 mf() { MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/factory" "$@"; }
 # From here scripts/factory runs industry-millwright factory: a copy of the
 # build, so that a stub written over it later never reaches the build itself.
-mwbin=${INDUSTRY_MILLWRIGHT:-$here/../../../target/debug/industry-millwright}
-if [ ! -x "$mwbin" ]; then
-  echo "FAIL  no industry-millwright at $mwbin: cargo build -p millwright, or set INDUSTRY_MILLWRIGHT"
-  exit 1
-fi
 rm -f "$tmp/bin/industry-millwright"
-cp "$mwbin" "$tmp/bin/industry-millwright"
+cp "$TEST_MILLWRIGHT_BIN" "$tmp/bin/industry-millwright"
 echo key >"$tmp/mcp.key"
 # The chat exports its own factory's MCP pair, and a session loads the others
 # with it still set. Each read goes to the loaded factory's URL with that
