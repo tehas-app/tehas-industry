@@ -69,6 +69,10 @@ function fakeStreams() {
       end() {
         out.close();
       },
+      // The connection breaks, as a reset while the workshop restarts.
+      break() {
+        out.error(new TypeError("network error"));
+      },
     };
     all.push(s);
     return { s, response: new Response(body, { status: 200 }) };
@@ -143,6 +147,7 @@ async function page(name, routes, local, stream) {
     server.calls.push({ method: (opts.method || "GET").toUpperCase(), url });
     const refused = typeof stream === "function" ? stream() : stream;
     if (refused instanceof Error) return Promise.reject(refused);
+    if (refused && refused[0] === 204) return Promise.resolve(new Response(null, { status: 204 }));
     if (refused) return Promise.resolve(new Response(typeof refused[1] === "string" ? refused[1] : JSON.stringify(refused[1]), { status: refused[0] }));
     const { s, response } = streams.open(url, opts);
     if (name) s.view(name);
@@ -595,8 +600,8 @@ check("a_server_failure_before_any_view_is_said_and_tried_again", async () => {
 });
 
 // The stream waits as the page waited before the kit: 2 s after a
-// failure, then 4 s, and 1 s after a stream the server ended.
-check("a_broken_or_ended_stream_waits_as_before", async () => {
+// request that failed, then 4 s, and 1 s after a stream the server ended.
+check("a_failed_or_ended_stream_waits_as_before", async () => {
   const clock = fastClock();
   try {
     let n = 0;
@@ -606,6 +611,37 @@ check("a_broken_or_ended_stream_waits_as_before", async () => {
     streams.all[0].end();
     assert(await eventually(() => streams.all.length === 2), "the ended stream was not asked again");
     assert(JSON.stringify(clock.waits) === "[2000,4000,1000]", "waits: " + JSON.stringify(clock.waits));
+  } finally {
+    clock.restore();
+  }
+});
+
+// Where the kit's waits are not the page's old ones (docs/plans,
+// "What the kit changes"): a stream that breaks once open waits 2 s, where
+// the page waited 1 s; a failure after a stream the server ended waits
+// 4 s, where it waited 2 s; a 204 ends the stream, where the page asked
+// again. Pinned so that a change in the kit shows here.
+check("where_the_waits_differ_from_before_the_kit", async () => {
+  const clock = fastClock();
+  try {
+    const broken = await page("base");
+    assert(await eventually(() => broken.root.querySelector(".tk-head h1")), "the view did not draw");
+    broken.streams.all[0].break();
+    assert(await eventually(() => broken.streams.all.length === 2), "the broken stream was not asked again");
+    assert(JSON.stringify(clock.waits) === "[2000]", "after a break: " + JSON.stringify(clock.waits));
+
+    clock.waits.length = 0;
+    let n = 0;
+    const ended = await page("base", {}, null, () => (n++ === 1 ? new TypeError("Failed to fetch") : null));
+    assert(await eventually(() => ended.root.querySelector(".tk-head h1")), "the view did not draw");
+    ended.streams.all[0].end();
+    assert(await eventually(() => ended.streams.all.length === 2), "the stream was not asked again after the failure");
+    assert(JSON.stringify(clock.waits) === "[1000,4000]", "after an end and a failure: " + JSON.stringify(clock.waits));
+
+    const none = await page("base", {}, null, [204, null]);
+    await clock.real(250);
+    assert(none.server.calls.filter((c) => c.url === BASE + "/events").length === 1, "a 204 was asked again");
+    assert(!none.root.querySelector(".tk-error"), "a 204 drew an error: " + none.root.textContent);
   } finally {
     clock.restore();
   }

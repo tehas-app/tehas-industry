@@ -43,9 +43,10 @@ export async function call(url, frame, session, body, ended) {
 /** @param {number} status */
 const refused = (status) => status < 500 && (status < 200 || status > 299);
 
-// The waits the page had before the kit: a failure asked again after 2 s,
-// then 4 s and so on, a stream the server ended after 1 s, and while the
-// page is hidden too.
+// The waits the page had before the kit: a request that failed asked
+// again after 2 s, then 4 s and so on, a stream the server ended after 1 s,
+// and while the page is hidden too. The kit differs after a break, after a
+// failure that follows an end, and on a 204 (docs/plans/2026-11-19-solid-ui.md).
 const WAITS = { end: refused, retry: 2000, ended: 1000, hidden: /** @type {const} */ ("live") };
 
 // How the page follows the ticket's stream (kit/stream.js): in the frame
