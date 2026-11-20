@@ -39,6 +39,8 @@ fn issue(n: u64, touches: Vec<Touch>) -> Item {
         head: String::new(),
         draft: false,
         conflicting: false,
+        mergeable_unknown: false,
+        issue_open: None,
         others: Vec::new(),
     }
 }
@@ -50,6 +52,7 @@ fn pull(n: u64, draft: bool, conflicting: bool, labels: &[&str]) -> Item {
         head: HEAD.into(),
         draft,
         conflicting,
+        issue_open: Some(true),
         labels: labels.iter().map(|l| (*l).to_owned()).collect(),
         ..issue(n, vec![t("bot", "2026-11-01T00:00:00Z")])
     }
@@ -161,13 +164,13 @@ fn takeover_for_a_conflict_the_refresh_did_not_resolve_draft_or_not() {
     let mut taken = pull(206, false, true, &[]);
     taken.others = vec![300];
     let cases = [
-        (pull(201, true, true, &[]), "also=- takeover=yes"),
+        (pull(201, true, true, &[]), "also=- closed=no takeover=yes"),
         (pull(202, false, true, &["tehas:question"]), "takeover=yes"),
         (pull(203, false, true, &[]), "takeover=yes"),
         (pull(204, true, false, &[]), "takeover=no"),
         (pull(205, true, true, &["tehas:refreshing"]), "takeover=no"),
         // Taken over already, or a person's pull request carries it.
-        (taken, "also=300 takeover=no"),
+        (taken, "also=300 closed=no takeover=no"),
     ];
     let asks: Vec<Ask> = (201..=206)
         .map(|n| ask(n, HEAD, "asked", 12 * HOUR))
@@ -302,7 +305,7 @@ fn items_reads_only_the_factorys_cycle_pull_requests() {
         json!({"number": n, "title": "t", "isDraft": true, "mergeable": "CONFLICTING",
                "headRefName": head, "headRefOid": "abc1234", "createdAt": "2026-10-01T00:00:00Z", "author": {"login": who},
                "labels": {"nodes": []},
-               "closingIssuesReferences": {"nodes": [{"number": 34, "labels": {"nodes": [{"name": "tehas:question"}]},
+               "closingIssuesReferences": {"nodes": [{"number": 34, "state": "OPEN", "labels": {"nodes": [{"name": "tehas:question"}]},
                    "closedByPullRequestsReferences": {"nodes": [{"number": n}]}}]},
                "timelineItems": {"totalCount": 1, "nodes": [
                   {"__typename": "PullRequestCommit", "commit": {"committedDate": "2026-10-02T00:00:00Z", "author": {"user": {"login": "tehas-bot"}}}}]}})
@@ -337,11 +340,134 @@ fn items_reads_the_other_open_pull_requests_of_the_issue() {
         {"number": 10, "title": "t", "isDraft": false, "mergeable": "CONFLICTING",
          "headRefName": "feature/issue-34-x", "createdAt": "2026-10-01T00:00:00Z", "author": {"login": "tehas-bot"},
          "labels": {"nodes": []},
-         "closingIssuesReferences": {"nodes": [{"number": 34, "labels": {"nodes": []},
+         "closingIssuesReferences": {"nodes": [{"number": 34, "state": "OPEN", "labels": {"nodes": []},
              "closedByPullRequestsReferences": {"nodes": [{"number": 10}, {"number": 41}]}}]},
          "timelineItems": {"totalCount": 0, "nodes": []}}]});
     let items = stale::items(&answer(pulls), "tehas-bot").unwrap();
     let pull = items.iter().find(|i| i.kind == Kind::Pull).unwrap();
     assert_eq!(pull.others, [41]);
     assert!(!pull.takeover(&[ask(10, "", "asked", 12 * HOUR)], 12, NOW));
+}
+
+/// Work whose issue is closed landed another way, or is not wanted: the
+/// line says so and offers no takeover (tehas-industry#1114). Nor does a
+/// pull request whose issue's state was not read, since it does not close
+/// it.
+#[test]
+fn a_pull_request_whose_issue_is_closed_is_no_takeover() {
+    let asks = [ask(201, HEAD, "asked", 12 * HOUR)];
+    for (open, want) in [
+        (Some(true), "closed=no takeover=yes"),
+        (Some(false), "closed=yes takeover=no"),
+        (None, "closed=- takeover=no"),
+    ] {
+        let p = Item {
+            issue_open: open,
+            ..pull(201, false, true, &["needs-human-attention"])
+        };
+        let lines = stale::stale(std::slice::from_ref(&p), &asks, &mw(), 12, NOW);
+        assert!(lines[0].contains(want), "{open:?}: {}", lines[0]);
+    }
+}
+
+/// One pull request from the factory's cycle branch, its issue's `state`
+/// and its own `mergeable` as given.
+fn cycle_pull(state: &str, mergeable: &str) -> serde_json::Value {
+    json!({"totalCount": 1, "nodes": [
+        {"number": 10, "title": "t", "isDraft": false, "mergeable": mergeable,
+         "headRefName": "feature/issue-34-x", "headRefOid": HEAD,
+         "createdAt": "2026-10-01T00:00:00Z", "author": {"login": "tehas-bot"},
+         "labels": {"nodes": []},
+         "closingIssuesReferences": {"nodes": [{"number": 34, "state": state,
+             "labels": {"nodes": [{"name": "needs-human-attention"}]},
+             "closedByPullRequestsReferences": {"nodes": [{"number": 10}]}}]},
+         "timelineItems": {"totalCount": 0, "nodes": []}}]})
+}
+
+#[test]
+fn items_read_the_issue_s_state_and_a_mergeable_not_worked_out() {
+    let asks = [ask(10, HEAD, "declined", 12 * HOUR)];
+    let read = |state: &str, mergeable: &str| {
+        let items = stale::items(&answer(cycle_pull(state, mergeable)), "tehas-bot").unwrap();
+        items.into_iter().find(|i| i.kind == Kind::Pull).unwrap()
+    };
+    let p = read("OPEN", "CONFLICTING");
+    assert_eq!(p.issue_open, Some(true));
+    assert!(p.takeover(&asks, 12, NOW));
+
+    let shipped = read("CLOSED", "CONFLICTING");
+    assert_eq!(shipped.issue_open, Some(false));
+    assert!(!shipped.takeover(&asks, 12, NOW));
+
+    for word in ["UNKNOWN", "SOMETHING_NEW"] {
+        let p = read("OPEN", word);
+        assert!(p.mergeable_unknown && !p.conflicting, "{word}");
+        assert!(!p.takeover(&asks, 12, NOW), "{word}");
+        let lines = stale::stale(std::slice::from_ref(&p), &asks, &mw(), 12, NOW);
+        assert!(lines[0].contains(" conflict=unknown "), "{}", lines[0]);
+    }
+    let p = read("OPEN", "MERGEABLE");
+    assert!(!p.mergeable_unknown && !p.conflicting);
+}
+
+/// A list or a field the query asks for and the answer lacks is an error,
+/// never an item left out or read as not conflicting: a broken read is not
+/// "nothing to take over" (tehas-industry#1189, #1135).
+#[test]
+fn an_answer_that_lacks_what_the_query_asks_for_is_an_error() {
+    type Edit = fn(&mut serde_json::Value);
+    let cases: [(&str, Edit); 12] = [
+        ("pullRequests: no list of nodes", |r| {
+            r["pullRequests"]["nodes"] = json!(null);
+        }),
+        ("stopped: no list of nodes", |r| {
+            r["stopped"] = json!({"totalCount": 0});
+        }),
+        ("pullRequests: an item with no number", |r| {
+            r["pullRequests"]["nodes"][0]["number"] = json!(null);
+        }),
+        ("pullRequests #10: no createdAt", |r| {
+            r["pullRequests"]["nodes"][0]["createdAt"] = json!(null);
+        }),
+        ("pullRequests #10: no mergeable", |r| {
+            r["pullRequests"]["nodes"][0]["mergeable"] = json!(null);
+        }),
+        ("pullRequests #10: no isDraft", |r| {
+            r["pullRequests"]["nodes"][0]["isDraft"] = json!("no");
+        }),
+        ("pullRequests #10: no headRefName", |r| {
+            r["pullRequests"]["nodes"][0]["headRefName"] = json!(null);
+        }),
+        ("pullRequests #10: timelineItems: no count", |r| {
+            r["pullRequests"]["nodes"][0]["timelineItems"]["totalCount"] = json!(null);
+        }),
+        (
+            "pullRequests #10: timelineItems: an item with no time",
+            |r| {
+                r["pullRequests"]["nodes"][0]["timelineItems"]["nodes"] =
+                    json!([{"__typename": "LabeledEvent", "actor": {"login": "x"}}]);
+            },
+        ),
+        (
+            "pullRequests #10: closingIssuesReferences: no list of nodes",
+            |r| {
+                r["pullRequests"]["nodes"][0]["closingIssuesReferences"] = json!({});
+            },
+        ),
+        ("pullRequests #10: issue #34: no state", |r| {
+            r["pullRequests"]["nodes"][0]["closingIssuesReferences"]["nodes"][0]["state"] =
+                json!(null);
+        }),
+        (
+            "stopped #6: closedByPullRequestsReferences: no count",
+            |r| {
+                r["stopped"]["nodes"][1]["closedByPullRequestsReferences"] = json!({});
+            },
+        ),
+    ];
+    for (want, edit) in cases {
+        let mut a = answer(cycle_pull("OPEN", "CONFLICTING"));
+        edit(&mut a["data"]["repository"]);
+        assert_eq!(stale::items(&a, "tehas-bot").unwrap_err(), want);
+    }
 }

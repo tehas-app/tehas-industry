@@ -99,9 +99,9 @@ fn factory() -> Factory {
 fn issue(comments: &[serde_json::Value]) -> serde_json::Value {
     json!({"data": {"repository": {"issue": {
         "number": 1, "state": "OPEN", "title": "t", "body": "b", "lastEditedAt": null,
-        "labels": {"nodes": []},
-        "timelineItems": {"nodes": []},
-        "comments": {"nodes": comments},
+        "labels": {"totalCount": 0, "nodes": []},
+        "timelineItems": {"pageInfo": {"hasPreviousPage": false}, "nodes": []},
+        "comments": {"pageInfo": {"hasPreviousPage": false}, "nodes": comments},
     }}}})
 }
 

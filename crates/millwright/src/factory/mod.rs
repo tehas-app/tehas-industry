@@ -102,17 +102,21 @@ pub const USAGE: &str = "usage: MW_FACTORY=<name> scripts/factory <verb> [args]
                            mw=<ISO|-> <title>
                          stale pull #<n> issue=<n> last=<ISO> by=<login>
                            for=<age> mw=<ISO|-> draft=<yes|no>
-                           conflict=<yes|no> also=<n,...|-> takeover=<yes|no>
-                           <title>
+                           conflict=<yes|no|unknown> also=<n,...|->
+                           closed=<yes|no|-> takeover=<yes|no> <title>
                        mw=<ISO>: the millwright acted since anyone else
-                       touched it. also=: other open pull requests that
-                       close the issue. takeover=yes: it conflicts at a
-                       head industry asked the factory to refresh, the
-                       factory took or declined that ask MW_STALE_HOURS
-                       ago or more, no refresh is queued and no other pull
-                       request closes the issue. The asks come from
-                       industry status --json through MW_GATE; without
-                       it every pull request is takeover=no.
+                       touched it. conflict=unknown: GitHub has not worked
+                       it out. also=: other open pull requests that close
+                       the issue. closed=: whether that issue is closed.
+                       takeover=yes: it conflicts at a head industry asked
+                       the factory to refresh, the factory took or declined
+                       that ask MW_STALE_HOURS ago or more, no refresh is
+                       queued, no other pull request closes the issue and
+                       the issue is open. Industry asks only while the
+                       issue carries tehas:awaiting-merge or
+                       needs-human-attention. The asks come from industry
+                       status --json through MW_GATE; without it every
+                       pull request is takeover=no.
                        exit 0 read, 2 GitHub not read, 78 a setting
   disk [--full]        the disk: free and total per file system, and with
                        --full where the space went
