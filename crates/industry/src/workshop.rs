@@ -270,8 +270,6 @@ pub struct WorkshopMachine<'a> {
     /// `[workshop] url`, which is in none of those files: the workshop reads it from
     /// the clone when it starts.
     pub url: Option<&'a str>,
-    /// `[workshop] host_label`, read from the clone too.
-    pub host_label: Option<&'a str>,
     /// The settings the workshop reads from the clone when it starts, from
     /// [`start_settings`], so a change to any of them restarts it.
     pub start_settings: Vec<(String, Vec<u8>)>,
@@ -497,7 +495,7 @@ pub fn moved_steps() -> Vec<Step> {
     };
     let gone = |path: &str| exec(&["sh", "-c", &format!("! test -e {path}")]);
     let old_key = format!("{SECRETS}/{OLD_GATE_KEY}");
-    let old_secrets = format!("{SECRETS}/{}*", settings::OLD_SECRET_PREFIX);
+    let old_secrets = format!("{SECRETS}/{}*", settings::FOREMAN_SECRET_PREFIX);
     let old_units: Vec<String> = OLD_UNITS
         .iter()
         .map(|u| format!("/etc/systemd/system/{u}"))
@@ -1402,9 +1400,6 @@ pub fn digest(c: &WorkshopMachine<'_>) -> Result<String, String> {
     if let Some(url) = c.url {
         part("[workshop] url", url.as_bytes());
     }
-    if let Some(label) = c.host_label {
-        part("[workshop] host_label", label.as_bytes());
-    }
     for (name, bytes) in &c.start_settings {
         part(name, bytes);
     }
@@ -1514,18 +1509,6 @@ pub(crate) fn word(v: &str) -> bool {
     !v.is_empty() && v.bytes().all(|b| b.is_ascii_graphic())
 }
 
-/// The secret `name` in `tokens`, or under its name before the rename, which
-/// is said ([`settings::renamed_secret`]). Both set and different is an
-/// error: either could be the real one.
-fn renamed(tokens: &str, name: &str, say: &mut impl FnMut(&str)) -> Result<Option<String>, String> {
-    let old = settings::old_secret_name(name).and_then(|o| value_of(tokens, &o));
-    let r = settings::renamed_secret(name, value_of(tokens, name), old)?;
-    if let Some(note) = &r.note {
-        say(note);
-    }
-    Ok(r.value)
-}
-
 /// The secrets the container gets, as (variable, file contents), checked.
 /// Every problem names the variable, never its value.
 fn workshop_secrets(
@@ -1534,23 +1517,24 @@ fn workshop_secrets(
     chat: &settings::Workshop,
     wizard: bool,
     obeya: bool,
-    say: &mut impl FnMut(&str),
 ) -> Result<Vec<(String, String)>, Stop> {
     let mut problems: Vec<String> = settings::envfile::parse(tokens)
         .keys()
-        .filter_map(|name| settings::chat_era_secret(name))
+        .filter_map(|name| {
+            settings::chat_era_secret(name).or_else(|| settings::foreman_secret(name))
+        })
         .collect();
     let mut out = Vec::new();
     let missing = |name: &str| format!("{name} is not in industry's secrets");
     // The app's key is the industry's: its own name first, else the
-    // workshop's (or the foreman's) old one. The container gets it under the
-    // name the host has it by, and the workshop reads either.
+    // workshop's old one. The container gets it under the name the host has
+    // it by, and the workshop reads either.
     let mut key_name = settings::GITHUB_APP_KEY;
     let key = match value_of(tokens, settings::GITHUB_APP_KEY) {
         Some(k) => Ok(Some(k)),
         None => {
             key_name = settings::WORKSHOP_APP_KEY;
-            renamed(tokens, settings::WORKSHOP_APP_KEY, say)
+            Ok(value_of(tokens, settings::WORKSHOP_APP_KEY))
         }
     };
     match key {
@@ -1587,7 +1571,7 @@ fn workshop_secrets(
     ] {
         let (name, got) = match value_of(tokens, new) {
             Some(v) => (new, Ok(Some(v))),
-            None => (old, renamed(tokens, old, say)),
+            None => (old, Ok(value_of(tokens, old))),
         };
         match got {
             Err(e) => problems.push(e),
@@ -1639,11 +1623,10 @@ fn workshop_secrets(
     // it (spec 2026-11-01-chat-messages.md, "Senders").
     for sender in chat.senders.keys() {
         let name = settings::sender_key_env(sender);
-        match renamed(tokens, &name, say) {
-            Err(e) => problems.push(e),
-            Ok(None) => problems.push(missing(&name)),
-            Ok(Some(k)) if !word(&k) => problems.push(format!("{name}: not one word")),
-            Ok(Some(k)) => out.push((name, k)),
+        match value_of(tokens, &name) {
+            None => problems.push(missing(&name)),
+            Some(k) if !word(&k) => problems.push(format!("{name}: not one word")),
+            Some(k) => out.push((name, k)),
         }
     }
     if problems.is_empty() {
@@ -1880,14 +1863,8 @@ pub fn create<R: Runner>(
     let settings::Backend::Incus { image, .. } = &s.backend;
     let tokens = create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
     let app_id = settings::app_id(s, &tokens).map_err(Stop::Settings)?;
-    let mut secret_files = workshop_secrets(
-        &tokens,
-        app_id,
-        chat,
-        s.wizard.is_some(),
-        s.obeya.is_some(),
-        say,
-    )?;
+    let mut secret_files =
+        workshop_secrets(&tokens, app_id, chat, s.wizard.is_some(), s.obeya.is_some())?;
     // Without [github] the workshop finds the ID as every command does: from
     // the old secret, handed to it beside the key.
     if s.github.is_none() {
@@ -2030,7 +2007,6 @@ pub fn create<R: Runner>(
             &chat.factories,
         ),
         url: chat.url.as_deref(),
-        host_label: chat.host_label.as_deref(),
         start_settings: start_settings(
             repo,
             s.factories

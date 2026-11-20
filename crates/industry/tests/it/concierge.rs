@@ -1009,7 +1009,7 @@ fn config_json_links_the_wizard_of_each_factory_it_is_on_for() {
     let section = format!(
         "{CONCIERGE}\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
          app_id = 123456\ninstallation = 7890123\nlogin = \"acme-millwright[bot]\"\n\
-         model = \"qwen3.8-flash-next\"\npool = \"main\"\nurl = \"http://industry.tehas\"\nhost_label = \"-host\"\n\
+         model = \"qwen3.8-flash-next\"\npool = \"main\"\nurl = \"http://industry.tehas\"\n\
          wizard = true\n\n[wizard]\nlisten = \"0.0.0.0:8492\"\nurl = \"http://wizard.tehas\"\n\
          model = \"qwen3.8-flash-next\"\npool = \"main\"\n"
     );

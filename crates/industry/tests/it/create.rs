@@ -2955,7 +2955,6 @@ fn chat_of(factories: &[&str]) -> settings::Workshop {
         pool: "main".to_owned(),
         vision_model: None,
         url: None,
-        host_label: None,
         tickets: settings::Tickets::Labels,
         wizard: false,
         obeya: false,

@@ -88,7 +88,7 @@ fn chat() -> WorkshopNames {
     WorkshopNames {
         port: 8490,
         factories: vec!["acme-web".into(), "acme-api".into()],
-        host_label: None,
+        host_sites: false,
     }
 }
 
@@ -210,12 +210,12 @@ fn with_chat_each_of_its_factories_sends_host_to_the_workshop() {
 }
 
 #[test]
-fn with_a_host_label_each_factory_gets_a_host_site_of_the_workshop_s() {
+fn with_a_url_each_factory_gets_a_host_site_of_the_workshop_s() {
     let mut chat = chat();
-    // No label, no host site: what runs today is unchanged.
+    // No url, no sign-in and no host site.
     let c = caddyfile("tehas", bridge(), PREFIX, Some(&chat), None, None);
     assert!(!c.contains("-host.tehas"), "{c}");
-    chat.host_label = Some("-host".into());
+    chat.host_sites = true;
     let c = caddyfile(
         "tehas",
         bridge(),
@@ -338,7 +338,7 @@ fn managed_factory_gets_mcp_once() {
     let chat = WorkshopNames {
         port: 8490,
         factories: vec!["acme-web".into(), "acme-api".into()],
-        host_label: None,
+        host_sites: false,
     };
     let c = caddyfile(
         "tehas",
@@ -502,7 +502,7 @@ fn the_concierge_reaches_the_mcp_of_its_own_factories_and_no_more() {
     let chat = WorkshopNames {
         port: 8490,
         factories: vec!["acme-web".to_owned(), "only-chat".to_owned()],
-        host_label: None,
+        host_sites: false,
     };
     let c = caddyfile(
         "tehas",

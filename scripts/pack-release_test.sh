@@ -28,10 +28,12 @@ done >"$tmp/programs"
 while read -r p; do
   grep -qx "$p" "$tmp/list" || fail "no $p in the pack"
 done <"$tmp/programs"
-! grep -qx industry-chat "$tmp/list" || fail "the pack still carries industry-chat"
+for old in industry-chat industry-foreman; do
+  ! grep -qx "$old" "$tmp/list" || fail "the pack still carries $old"
+done
 mkdir "$tmp/x"
 tar -xzf "$tarball" -C "$tmp/x"
-[ "$(cat "$tmp/x/industry-workshop")" = c ] && [ "$(cat "$tmp/x/industry-foreman")" = c ] && [ "$(cat "$tmp/x/industry-mcp")" = d ] &&
+[ "$(cat "$tmp/x/industry-workshop")" = c ] && [ "$(cat "$tmp/x/industry-mcp")" = d ] &&
   [ "$(cat "$tmp/x/industry-millwright")" = e ] && [ "$(cat "$tmp/x/industry-concierge")" = f ] && [ "$(cat "$tmp/x/industry-wizard")" = g ] &&
   [ "$(cat "$tmp/x/industry-fleet")" = h ] && [ "$(cat "$tmp/x/industry-patrol")" = i ] ||
   fail "the programs are not where they were given"

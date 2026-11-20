@@ -131,3 +131,34 @@ out.renames	#1453
 # crates/industry/src/release-programs replaced.
 \bADDED_PROGRAMS\b	#1239
 \bLAPTOP_PROGRAM\b	#1239
+
+# The workshop's foreman names, read for one release after the rename and
+# refused from 1.0 (plan 2026-11-19-v1.0.0.md, "Old names still read"): the
+# fallbacks, the moves init made, the release's industry-foreman and the
+# upgrade's handling of a release from before the rename.
+\bOLD_APP_KEY\b	#1442
+\bOLD_CLIENT_ID\b	#1442
+\bOLD_CLIENT_SECRET\b	#1442
+\bOLD_SECRET_PREFIX\b	#1442
+\bOLD_SENDER_KEY_PREFIX\b	#1442
+\bold_sender_key_env\b	#1442
+\bold_secret_name\b	#1442
+\brenamed_secret\b	#1442
+\brenamed_secrets\b	#1442
+\bOLD_WORKSHOP_PROGRAM\b	#1442
+\bbefore_rename\b	#1442
+INDUSTRY_FOREMAN_APP_KEY	#1442
+INDUSTRY_FOREMAN_CLIENT_ID	#1442
+INDUSTRY_FOREMAN_CLIENT_SECRET	#1442
+INDUSTRY_FOREMAN_SENDER_	#1442
+stage/industry-foreman	#1442
+foreman create is workshop create's old name	#1442
+
+# [workshop] host_label: the host site is <factory>-host, fixed (#1401). 1.0
+# takes the key only as "-host", with a note, for trees 0.37.x still reads.
+\bis_host_label\b	#1401
+\bhost_label_problems\b	#1401
+\bwith_host_label\b	#1401
+host_label = "	#1401
+host_label = \"	#1401
+host_label is needed	#1401

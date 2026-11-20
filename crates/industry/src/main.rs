@@ -221,8 +221,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   other group (run init) exit 78 before anything runs, a
                   missing program or skill exits 1. Safe to run again.
                   A container made under the old name, foreman, is
-                  renamed workshop first. foreman create is its old name
-                  and does the same, for one release. A host still under
+                  renamed workshop first. A host still under
                   the chat era's names (the millwright container, chat
                   create) is refused: upgrade to v0.13.1 first
   concierge create
@@ -537,9 +536,9 @@ fn args() -> Option<Args> {
                 state: state?,
             });
         }
-        // `foreman` is the workshop's name before the rename, for one
-        // release. `chat`, the name before that, is refused in host::cli.
-        "workshop" | "foreman" if it.next().as_deref() == Some("create") => {
+        // `foreman` and `chat`, the workshop's names before the renames, are
+        // refused in host::cli.
+        "workshop" if it.next().as_deref() == Some("create") => {
             let (mut repo, mut secrets, mut skills) = (None, None, None);
             while let Some(a) = it.next() {
                 match a.as_str() {
