@@ -11,6 +11,7 @@
      tests/it/browser.rs runs it in the gate. -->
 <link rel="stylesheet" href="../../../vendor/tehas/host/fun/theme-beesknees26.css">
 <link rel="stylesheet" href="../../../vendor/tehas/host/fun/business.css">
+<link rel="stylesheet" href="../../../vendor/tehas/host/fun/kit/kit.css">
 <link rel="stylesheet" href="theme-industry.css">
 <link rel="stylesheet" href="chat.css">
 <style>
@@ -47,33 +48,44 @@ function fakeServer(routes) {
 const MARKDOWN = ["millwright", "question", "admin", "sender"];
 const para = (t) => "<p>" + t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") + "</p>";
 
-// A stand-in for EventSource: a test makes it send events.
+// Stand-ins for the tabs' event streams, as the kit's stream reads them
+// with `fetch`: each opened stream is kept, closed when the page aborts it,
+// and a test makes it send events.
 function fakeStreams() {
   const all = [];
-  class FakeEventSource {
-    constructor(url) {
-      this.url = url;
-      this.closed = false;
-      this.on = {};
-      all.push(this);
-    }
-    addEventListener(name, fn) {
-      (this.on[name] = this.on[name] || []).push(fn);
-    }
-    close() {
-      this.closed = true;
-    }
-    // A line written in Markdown comes with the server's `html`
-    // (line.rs); a test that gives none gets its text as one escaped
-    // paragraph, as the server would send plain text.
-    send(name, data) {
-      if (name === "line" && data.html === undefined && MARKDOWN.includes(data.line && data.line.kind)) {
-        data = Object.assign({}, data, { html: para(String(data.line.text || "")) });
-      }
-      for (const fn of this.on[name] || []) fn({ data: JSON.stringify(data) });
-    }
+  const enc = new TextEncoder();
+  function connect(url, opts = {}) {
+    let out = null;
+    const s = {
+      url,
+      headers: opts.headers || {},
+      closed: false,
+      // A line written in Markdown comes with the server's `html`
+      // (line.rs); a test that gives none gets its text as one escaped
+      // paragraph, as the server would send plain text.
+      // `id`, when given, is the event's id, as the workshop sends one on
+      // each line.
+      send(name, data, id) {
+        if (s.closed) return;
+        if (name === "line" && data.html === undefined && MARKDOWN.includes(data.line && data.line.kind)) {
+          data = Object.assign({}, data, { html: para(String(data.line.text || "")) });
+        }
+        const head = id === undefined ? "" : "id: " + id + "\n";
+        out.enqueue(enc.encode(head + "event: " + name + "\ndata: " + JSON.stringify(data) + "\n\n"));
+      },
+      // The server ends the stream.
+      end() {
+        if (s.closed) return;
+        s.closed = true;
+        out.close();
+      },
+    };
+    const body = new ReadableStream({ start: (c) => (out = c), cancel: () => (s.closed = true) });
+    if (opts.signal) opts.signal.addEventListener("abort", () => (s.closed = true));
+    all.push(s);
+    return new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } });
   }
-  return { EventSource: FakeEventSource, all, open: () => all.filter((s) => !s.closed) };
+  return { connect, all, open: () => all.filter((s) => !s.closed) };
 }
 
 function memory() {
@@ -82,6 +94,32 @@ function memory() {
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 0)).then(() => new Promise((r) => setTimeout(r, 0)));
+
+// The window's timers 20 times faster, each wait of a second or more kept
+// in `waits` but the kit's 30 s bound on an answer: the stream's waits
+// before it asks again. `real` waits real time.
+function fastClock() {
+  const real = window.setTimeout;
+  const waits = [];
+  window.setTimeout = (fn, ms = 0, ...rest) => {
+    if (ms >= 1000 && ms !== 30000) waits.push(ms);
+    return real(fn, ms >= 100 ? ms / 20 : ms, ...rest);
+  };
+  return { waits, real: (ms) => new Promise((r) => real(r, ms)), restore: () => (window.setTimeout = real) };
+}
+
+// The page hidden, as a tab in the background, until `show` is called.
+function hidePage() {
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+  document.dispatchEvent(new Event("visibilitychange"));
+  return () => delete document.hidden;
+}
+
+// Waits for `cond`, a few seconds at most.
+async function eventually(cond) {
+  for (let i = 0; i < 150 && !cond(); i++) await new Promise((r) => setTimeout(r, 20));
+  return cond();
+}
 
 function item(issue, title, state) {
   return { issue, title, state };
@@ -128,6 +166,14 @@ async function page(opts = {}) {
     ),
   );
   const streams = fakeStreams();
+  // The kit's stream and press read through the window's `fetch`.
+  // `opts.events` answers a stream's request instead, when it returns a
+  // Response.
+  window.fetch = (url, init) => {
+    if (!url.includes("/events?")) return server.fetch(url, init);
+    const answer = opts.events && opts.events(url);
+    return Promise.resolve(answer || streams.connect(url, init));
+  };
   const asked = [];
   const copied = [];
   const hash = { fns: [] };
@@ -135,7 +181,6 @@ async function page(opts = {}) {
   const chat = Chat.start({
     root,
     fetch: server.fetch,
-    EventSource: streams.EventSource,
     session: memory(),
     local: memory(),
     location,
@@ -924,6 +969,201 @@ const tests = {
     await settle();
     check(yes.server.posts("/api/acme-web/control").length === 1, "confirming did not take control");
     check(!yes.root.querySelector(".compose textarea").disabled, "still a reader after taking control");
+  },
+
+  // The kit's stream and press ask as the page asked before them: the
+  // stream as an EventSource asks, the viewer in its address; a press with
+  // the viewer's header and a JSON body, an empty one when there is none.
+  async the_stream_and_the_presses_ask_as_before() {
+    const p = await page({ confirm: true });
+    const s = p.stream();
+    check(s.url.startsWith("/api/acme-web/events?viewer=w") && s.url.includes("&tail="), s.url);
+    check(s.headers.Accept === "text/event-stream" && s.headers["Cache-Control"] === "no-cache", JSON.stringify(s.headers));
+    check(Object.keys(s.headers).length === 2, "the stream names the viewer in a header: " + JSON.stringify(s.headers));
+    at(p, "Viewer 1", "Viewer 2");
+    await settle();
+    p.root.querySelector(".take").click();
+    await settle();
+    const [take] = p.server.posts("/api/acme-web/control");
+    check(take && take.body === "", "the press to take control has a body: " + JSON.stringify(take));
+    check(take.headers["Content-Type"] === "application/json" && /^w[0-9a-f]{24}$/.test(take.headers["X-Viewer"]), JSON.stringify(take.headers));
+    check(Object.keys(take.headers).length === 2, "other headers: " + JSON.stringify(take.headers));
+  },
+
+  // The stream ends for good on an answer an EventSource gave up on, as the
+  // page's EventSource did before the kit: a status that is not 200, a
+  // server failure among them, or a 200 that is not an event stream.
+  async a_refused_stream_ends_as_an_eventsource_ends() {
+    const clock = fastClock();
+    try {
+      for (const [status, type] of [[503, "application/json"], [401, "application/json"], [200, "text/html"]]) {
+        const asked = [];
+        await page({
+          events: (url) => {
+            asked.push(url.split("?")[0]);
+            return new Response(JSON.stringify({ error: "no" }), { status, headers: { "Content-Type": type } });
+          },
+        });
+        // Past the EventSource's 3 s, and many times past the kit's 1 s.
+        await clock.real(400);
+        check(asked.length === 1, status + " " + type + " was asked again: " + JSON.stringify(asked));
+      }
+    } finally {
+      clock.restore();
+    }
+  },
+
+  // A stream that breaks or that the server ends is asked again after 3 s,
+  // each time, as Chromium's EventSource waited.
+  async a_broken_or_ended_stream_is_asked_again_after_3_s() {
+    const clock = fastClock();
+    try {
+      let n = 0;
+      const p = await page({ events: () => (n++ < 2 ? Promise.reject(new TypeError("Failed to fetch")) : null) });
+      check(await eventually(() => p.streams.open().length === 1), "the stream did not open after two failures");
+      at(p, null);
+      await settle();
+      p.stream().end();
+      check(await eventually(() => p.streams.all.length === 2), "the ended stream was not asked again");
+      check(JSON.stringify(clock.waits) === "[3000,3000,3000]", "waits: " + JSON.stringify(clock.waits));
+    } finally {
+      clock.restore();
+    }
+  },
+
+  // A stream asked again says the last line it got in Last-Event-ID, as
+  // the EventSource did, so the workshop sends only the lines after it.
+  async a_stream_asked_again_names_the_last_line_it_got() {
+    const clock = fastClock();
+    try {
+      const p = await page();
+      check(!("Last-Event-ID" in p.stream().headers), "the first stream names a line: " + JSON.stringify(p.stream().headers));
+      p.stream().send("line", { seq: 7, line: { kind: "note", text: "seven", links: [], at: 7 } }, 7);
+      await settle();
+      p.stream().end();
+      check(await eventually(() => p.streams.all.length === 2), "the ended stream was not asked again");
+      const again = p.streams.all[1];
+      check(again.headers["Last-Event-ID"] === "7", "headers: " + JSON.stringify(again.headers));
+      check(again.url === p.streams.all[0].url, "the address changed: " + again.url);
+    } finally {
+      clock.restore();
+    }
+  },
+
+  // A tab in the background asks again too, so its viewer stays counted as
+  // here, as with the EventSource.
+  async a_hidden_tab_asks_again_while_hidden() {
+    const clock = fastClock();
+    const show = hidePage();
+    try {
+      let n = 0;
+      const p = await page({ events: () => (n++ < 1 ? Promise.reject(new TypeError("Failed to fetch")) : null) });
+      check(await eventually(() => p.streams.open().length === 1), "a hidden tab did not ask again");
+      check(document.hidden, "the page showed");
+    } finally {
+      show();
+      clock.restore();
+    }
+  },
+
+  // The page is three islands on tehas's kit, each drawn in Solid from the
+  // one page store.
+  async the_page_is_three_islands_that_draw() {
+    const p = await page();
+    for (const name of ["industry-chat-bar", "industry-chat-talk", "industry-chat-queue"]) {
+      const island = p.root.querySelector(name);
+      check(island, "no " + name);
+      check(island.hasAttribute("data-tehas-mounted"), name + " did not draw");
+      check(getComputedStyle(island).display === "contents", name + " is not laid out as its children");
+    }
+    check(p.root.querySelector("industry-chat-talk > .panel.chat"), "the conversation is not in its island");
+    check(p.root.querySelector("industry-chat-queue > .panel.queue-panel"), "the queue is not in its island");
+  },
+
+  // A tab pressed is an event the page's controller hears, and it opens the
+  // tab; the bar never opens a stream itself.
+  async a_tab_press_is_the_bars_event() {
+    const p = await page();
+    const heard = [];
+    p.root.addEventListener("industry-chat-bar:open", (e) => heard.push(e.detail));
+    p.root.querySelector('.tab[data-factory="acme-api"]').click();
+    await settle();
+    check(JSON.stringify(heard) === JSON.stringify([{ name: "acme-api" }]), "heard: " + JSON.stringify(heard));
+    check(p.stream().url.startsWith("/api/acme-api/events?"), p.stream().url);
+  },
+
+  // Rows are keyed by what they are, so a queue sent again, or more lines,
+  // keep the nodes already drawn: a drag or a focus is not lost.
+  async a_new_queue_or_more_lines_keep_the_nodes_drawn() {
+    const p = await page();
+    at(p, null);
+    p.stream().send("queue", queue());
+    p.stream().send("line", { seq: 1, line: { kind: "millwright", text: "first", links: [], at: 1 } });
+    await settle();
+    const nine = p.root.querySelector('[data-list="loose"] .item[data-n="9"]');
+    const epic = p.root.querySelector('[data-list="epics"] > .item[data-n="1"]');
+    const first = p.root.querySelector("#l1");
+    const q = queue();
+    q.view.loose[9].title = "Fix the header, again";
+    p.stream().send("queue", q);
+    for (let i = 2; i <= 250; i++) p.stream().send("line", { seq: i, line: { kind: "note", text: "line " + i, links: [], at: i } });
+    await settle();
+    check(p.root.querySelector('[data-list="loose"] .item[data-n="9"]') === nine, "a new queue drew #9 again");
+    check(nine.querySelector(".title-text").textContent === "Fix the header, again", "the new title is not shown");
+    check(p.root.querySelector('[data-list="epics"] > .item[data-n="1"]') === epic, "a new queue drew the epic again");
+    check(p.root.querySelector("#l1") === first, "more lines drew the first again");
+    check(p.root.querySelector(".stream").children.length === 250, "lines: " + p.root.querySelector(".stream").children.length);
+  },
+
+  // A choice in "What waits on you" is pressed once: every button waits
+  // while it goes and only the pressed one says so. The row is let go, then
+  // the choice goes as a message; when that fails the page asks the server
+  // what waits again, so the row comes back, and says why.
+  async a_choice_goes_once_and_its_row_comes_back_when_the_send_fails() {
+    const row = { issue: 4, link: "acme/acme-web/issues/4", question: "Ship it?", options: ["Yes", "No"] };
+    let p = null;
+    p = await page({
+      routes: {
+        "POST /api/acme-web/waits": [200, { ok: true }],
+        // By then the server has stopped holding the row, and its stream
+        // has taken it away.
+        "POST /api/acme-web/say": () => {
+          p.stream().send("waits", []);
+          return [500, { error: "The model is down." }];
+        },
+        "GET /api/acme-web/waits": [200, [row]],
+      },
+    });
+    at(p, null);
+    p.stream().send("waits", [row]);
+    await settle();
+    const panel = p.root.querySelector(".waits-panel");
+    check(!panel.hidden, "the deck is hidden");
+    const buttons = [...panel.querySelectorAll(".waits button")];
+    check(buttons.map((b) => b.textContent).join() === "Yes,No", "buttons: " + buttons.map((b) => b.textContent));
+
+    buttons[0].click();
+    check(buttons.every((b) => b.disabled), "a button stayed pressable while the choice went");
+    check(buttons[0].getAttribute("aria-busy") === "true", "the pressed choice does not say it is busy");
+    check(!buttons[1].hasAttribute("aria-busy"), "the other choice says it is busy");
+    buttons[1].click();
+    await settle();
+    await settle();
+
+    const calls = p.server.calls
+      .filter((c) => c.url.includes("/waits") || c.url.includes("/say"))
+      .map((c) => c.method + " " + c.url + " " + (c.body || ""));
+    const want = [
+      'POST /api/acme-web/waits {"issue":4}',
+      'POST /api/acme-web/say {"text":"For #4: Yes"}',
+      "GET /api/acme-web/waits ",
+    ];
+    check(JSON.stringify(calls) === JSON.stringify(want), "calls: " + JSON.stringify(calls));
+    check(!panel.hidden, "the deck did not come back");
+    const again = [...panel.querySelectorAll(".waits button")];
+    check(again.length === 2 && again.every((b) => !b.disabled), "the row's choices are not pressable again");
+    check(!again.some((b) => b.hasAttribute("aria-busy")), "a choice still says it is busy");
+    check(p.root.querySelector(".stream").textContent.includes("The model is down."), "the failure is not said");
   },
 };
 

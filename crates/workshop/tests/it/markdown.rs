@@ -222,7 +222,7 @@ fn no_page_script_renders_markdown_and_the_chat_pages_make_no_html() {
         // The pages that show what GitHub, a model or a person wrote make
         // no HTML of their own. The landing page swaps in panels the server
         // drew, which hold no such text as it came.
-        if name == "chat.js" || name == "ticket.js" {
+        if name == "chat.js" || name == "ticket.js" || name.starts_with("industry-") {
             for sink in ["innerHTML", "outerHTML", "insertAdjacentHTML", "DOMParser"] {
                 assert!(!text.contains(sink), "{name} has {sink}");
             }

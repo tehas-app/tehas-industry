@@ -127,6 +127,28 @@ pub fn find_tsc() -> Result<Option<PathBuf>, String> {
     choose(named, on_path, version_of)
 }
 
+/// The vendored files tsc reads but this check does not hold: the kit and
+/// its Solid are tehas's, checked where they are written, and the bundle is
+/// minified.
+pub const NOT_CHECKED: &str = "vendor/tehas/";
+
+/// `report`, what tsc printed, without the errors in the files under
+/// [`NOT_CHECKED`]. An error is its first line and the indented lines after
+/// it.
+pub fn held_errors(report: &str) -> String {
+    let mut out = Vec::new();
+    let mut keep = true;
+    for line in report.lines() {
+        if !line.starts_with(char::is_whitespace) {
+            keep = !line.starts_with(NOT_CHECKED);
+        }
+        if keep {
+            out.push(line);
+        }
+    }
+    out.join("\n")
+}
+
 /// Checks `scripts` with the `tsc` at `tsc`. What it reports is the error.
 pub fn check(tsc: &Path, root: &Path, scripts: &[PathBuf]) -> Result<(), String> {
     let out = Command::new(tsc)
@@ -140,11 +162,14 @@ pub fn check(tsc: &Path, root: &Path, scripts: &[PathBuf]) -> Result<(), String>
     let mut report = String::from_utf8_lossy(&out.stdout).into_owned();
     report.push_str(&String::from_utf8_lossy(&out.stderr));
     let report = report.trim();
-    Err(if report.is_empty() {
-        format!("tsc failed ({}) and said nothing", out.status)
-    } else {
-        report.to_owned()
-    })
+    if report.is_empty() {
+        return Err(format!("tsc failed ({}) and said nothing", out.status));
+    }
+    let held = held_errors(report);
+    if held.trim().is_empty() {
+        return Ok(());
+    }
+    Err(held)
 }
 
 /// Checks the scripts of every target under `root`.

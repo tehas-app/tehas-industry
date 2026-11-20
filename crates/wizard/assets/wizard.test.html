@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Wizard page test</title>
 <link rel="stylesheet" href="../../../vendor/tehas/host/fun/theme-beesknees26.css">
+<link rel="stylesheet" href="../../../vendor/tehas/host/fun/kit/kit.css">
 <link rel="stylesheet" href="../../workshop/assets/theme-industry.css">
 <link rel="stylesheet" href="wizard.css">
 <!--
@@ -15,7 +16,8 @@
       --virtual-time-budget=5000 --dump-dom "file://.../wizard.test.html?state=talking"
 
   ?state= is one of: signin, opening, drafts, discard-all, talking, choices,
-  chip-press, issue, close, review, filed, handoff, cannot, busy, behind. The page drives the
+  chip-press, issue, close, review, filed, handoff, cannot, busy, behind,
+  shapes, stream, gone. The page drives the
   wizard to that state, checks it, and checks the layout: the dock fills
   the width and nothing reaches past it, so there is no sideways scroll.
   The verdict is in #result: "PASS <state>" or "FAIL <state>: <reasons>".
@@ -41,6 +43,9 @@ let opened = null;
 // The open stream, so a state can send a frame on it.
 let streamOut = null;
 let reads = 0;
+// A state may answer the draft's stream itself: a Response, or null for
+// the usual one.
+let streamAnswer = null;
 
 function check(ok, what) {
   if (!ok) problems.push(what);
@@ -98,7 +103,7 @@ window.fetch = function (url, init) {
   const path = String(url).replace(/^.*\/api\/acme\//, "");
   const body = init.body ? JSON.parse(init.body) : null;
   const session = init.headers && init.headers["X-Industry-Session"];
-  calls.push({ method, path, body, session });
+  calls.push({ method, path, body, session, headers: Object.keys(init.headers || {}), credentials: init.credentials, cache: init.cache });
   if (path === "session") return json(200, { session: "frame-session-1" });
   if (!session) return json(401, { error: "Sign in to carry on. Your drafts are kept.", sign_in: true });
   const can_file = state !== "cannot";
@@ -113,12 +118,17 @@ window.fetch = function (url, init) {
   if (!m) return json(404, { error: "There is no such call." });
   const d = drafts[m[1]];
   if (!d) return json(404, { error: "There is no such draft." });
+  if (m[3] && streamAnswer) {
+    const answer = streamAnswer(path);
+    if (answer) return answer;
+  }
   if (m[3]) {
     // The stream: the version now, then it stays open.
     const enc = new TextEncoder();
     const stream = new ReadableStream({
       start(c) {
         streamOut = (frame) => c.enqueue(enc.encode(JSON.stringify(frame) + "\n"));
+        streamOut.end = () => c.close();
         streamOut({ version: d.draft.version });
       },
     });
@@ -347,6 +357,54 @@ const drive = {
     check(said.length === 1 && said[0].body.version === 3, "the say did not send the version shown");
     check(!filed(), "typing yes filed");
   },
+  // Every request goes as before the kit: the session in its header and
+  // nothing else of the page's, no cookie, nothing cached.
+  async shapes() {
+    await this.talking();
+    document.getElementById("text").value = "Yes";
+    document.getElementById("send").click();
+    await until("the say", () => calls.some((c) => /\/say$/.test(c.path)));
+    const streams = calls.filter((c) => c.path.includes("?after="));
+    check(streams.length >= 1, "no stream");
+    for (const c of calls) {
+      check(c.credentials === "omit", c.method + " " + c.path + " sends credentials " + c.credentials);
+      check(c.cache === "no-store", c.method + " " + c.path + " may be cached: " + c.cache);
+      const want = c.path === "session" ? ["Content-Type"] : c.body ? ["X-Industry-Session", "Content-Type"] : ["X-Industry-Session"];
+      check(JSON.stringify(c.headers) === JSON.stringify(want), c.method + " " + c.path + " sends " + JSON.stringify(c.headers));
+    }
+    check(calls.some((c) => c.method === "GET" && c.path === "drafts/7"), "the draft was not read");
+  },
+  // A stream that ends is asked again from the last line it brought; one
+  // that is refused is asked again; the end of a session signs out.
+  async stream() {
+    let n = 0;
+    streamAnswer = () => {
+      n++;
+      if (n === 2) return json(503, { error: "down" });
+      if (n === 4) return json(401, { error: "Sign in again, please.", sign_in: true });
+      return null;
+    };
+    await this.talking();
+    const asked = () => calls.filter((c) => c.path.includes("?after=")).map((c) => c.path);
+    check(asked()[0] === "drafts/7?after=2", "first stream: " + asked()[0]);
+    streamOut({ seq: 3, at: NOW, who: "wizard", text: "And who reads it?", step: 2, superseded: false });
+    await until("the new line", () => shows("And who reads it?"));
+    streamOut.end();
+    await until("the third stream", () => asked().length >= 3);
+    check(asked()[1] === "drafts/7?after=3" && asked()[2] === "drafts/7?after=3", "asked again: " + JSON.stringify(asked()));
+    streamOut.end();
+    await until("the sign-in", () => buttonNamed("Sign in"));
+    check(shows("Sign in again, please."), "the refusal's words are not said");
+  },
+  // A draft gone from the stream goes back to the list and says why.
+  async gone() {
+    streamAnswer = () => json(404, { error: "There is no such draft." });
+    await this.opening();
+    await press("Something new or better");
+    await until("the word", () => shows("This draft is no longer here."));
+    await until("the start", () => buttonNamed("Something new or better"));
+    check(calls.filter((c) => c.path.includes("?after=")).length === 1, "a gone draft was asked for again");
+  },
 };
 
 function layout() {
@@ -366,13 +424,14 @@ function layout() {
 async function run() {
   const page = await (await realFetch("wizard.html")).text();
   const parsed = new DOMParser().parseFromString(page, "text/html");
-  const main = document.importNode(parsed.getElementById("wizard"), true);
-  main.dataset.factory = "acme";
-  main.dataset.landing = LANDING;
-  main.dataset.tickets = state === "handoff" ? location.origin : "";
-  main.dataset.issue = "http://acme.test/host/ticket/{n}";
-  document.body.prepend(main);
-  // The page's script imports the workshop's kit and stream reader itself.
+  // The dock is an island; its attributes are what the server writes.
+  const dock = document.importNode(parsed.querySelector("industry-wizard"), true);
+  dock.setAttribute("factory", "acme");
+  dock.setAttribute("landing", LANDING);
+  dock.setAttribute("tickets", state === "handoff" ? location.origin : "");
+  dock.setAttribute("issue", "http://acme.test/host/ticket/{n}");
+  document.body.prepend(dock);
+  // The page's script imports the island, the kit and Solid itself.
   const script = document.createElement("script");
   script.type = "module";
   script.src = "wizard.js";

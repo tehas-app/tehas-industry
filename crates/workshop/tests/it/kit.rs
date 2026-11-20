@@ -50,22 +50,14 @@ fn each_shared_helper_has_one_definition() {
     }
 }
 
-/// The helpers' behaviour, run in the helpers' own file. Node is how the
-/// page scripts are checked; where it is absent the check is skipped, not
-/// passed.
+/// The helpers' behaviour, run in the helpers' own file, in Node
+/// ([`testing::node`]).
 #[test]
 fn the_helpers_do_what_they_say() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let out = match std::process::Command::new("node")
-        .arg(dir.join("kit_page.js"))
-        .current_dir(&dir)
-        .output()
-    {
-        Ok(o) => o,
-        Err(_) => {
-            eprintln!("skipped: node is not installed, so kit.js is unchecked");
-            return;
-        }
+    let page = dir.join("kit_page.js");
+    let Some(out) = testing::node::run(&dir, &[page.as_os_str()], "kit.js's tests") else {
+        return;
     };
     assert!(
         out.status.success(),

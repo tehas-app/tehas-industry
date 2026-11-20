@@ -5,7 +5,7 @@
 //! reader, in [`util`] hex, the constant-time compare, the clock and
 //! random bytes, in [`theme`] the factory's theme, fonts and favicon, in
 //! [`gzip`] the compressed form of the scripts and styles, and in
-//! [`modules`] the import map of the pages' scripts.
+//! [`modules`] how the pages' scripts are found.
 
 pub mod connect;
 pub mod gzip;

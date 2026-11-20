@@ -1461,19 +1461,10 @@ async fn page_headers() {
     let s = site().await;
     let got = s.get(&format!("/f/{F}"), None).await;
     assert_eq!(got.status, 200);
-    // The one script inside the page is its import map, allowed by its hash.
-    let map = web_kit::modules::hash_source(&concierge::web::import_map());
-    let csp = CSP.replace("script-src 'self'", &format!("script-src 'self' {map}"));
-    assert_eq!(got.header("content-security-policy"), Some(csp.as_str()));
-    assert!(
-        got.body.contains(&format!(
-            "{}{}</script>",
-            web_kit::modules::OPEN,
-            concierge::web::import_map()
-        )),
-        "{}",
-        got.body
-    );
+    // No script inside the page, not even an import map: the policy
+    // allows the site's own files alone.
+    assert_eq!(got.header("content-security-policy"), Some(CSP));
+    assert!(!got.body.contains(web_kit::modules::OPEN), "{}", got.body);
     assert_eq!(got.header("referrer-policy"), Some("no-referrer"));
     assert_eq!(got.header("x-content-type-options"), Some("nosniff"));
 
@@ -1724,6 +1715,20 @@ fn asset(name: &str) -> String {
     std::fs::read_to_string(path).unwrap()
 }
 
+/// The page's own scripts, one after the other.
+fn scripts() -> String {
+    [
+        "concierge.js",
+        "industry-concierge.model.js",
+        "industry-concierge.render.js",
+        "industry-concierge.state.js",
+        "industry-concierge.wire.js",
+    ]
+    .iter()
+    .map(|n| asset(n))
+    .collect()
+}
+
 /// The part of `html` from each `<tag` to its `>`.
 fn tags<'a>(html: &'a str, tag: &str) -> Vec<&'a str> {
     let open = format!("<{tag}");
@@ -1740,18 +1745,13 @@ async fn page_has_no_inline_script_or_style() {
     let s = site().await;
     let page = s.get(&format!("/f/{F}"), None).await.body;
     let scripts = tags(&page, "script");
-    assert!(!scripts.is_empty());
-    // The import map is data, not code, and the policy allows it by hash.
-    let (maps, scripts): (Vec<&str>, Vec<&str>) = scripts
-        .into_iter()
-        .partition(|t| *t == "<script type=\"importmap\"");
-    assert_eq!(maps.len(), 1, "{page}");
-    assert!(!scripts.is_empty());
+    // One script, the page's module, and no import map.
+    assert_eq!(scripts.len(), 1, "{page}");
     for tag in scripts {
         assert!(tag.contains("type=\"module\" src=\"/assets/"), "{tag}");
     }
-    // Every other script is empty: its code is in its file.
-    assert!(page.matches("<script").count() == page.matches("></script>").count() + 1);
+    // It is empty: its code is in its file.
+    assert!(page.matches("<script").count() == page.matches("></script>").count());
     assert!(!page.contains("<style"));
     assert!(!page.contains(" style="));
     for tag in tags(&page, "") {
@@ -1830,11 +1830,13 @@ async fn page_assets_are_all_served() {
     let mut paths: Vec<String> = Vec::new();
     for text in [page.as_str(), theme.body.as_str()] {
         // Each path the page or the theme names, from its opening quote:
-        // the import map's paths a script asks for are names, not files.
-        for (i, _) in text.match_indices("\"/assets/") {
-            let rest = &text[i + 1..];
-            let end = rest.find('"').unwrap();
-            paths.push(rest[..end].to_owned());
+        // the scripts the page preloads under their plain names among them.
+        for from in ["\"/assets/", "\"/vendor/", "\"/crates/"] {
+            for (i, _) in text.match_indices(from) {
+                let rest = &text[i + 1..];
+                let end = rest.find('"').unwrap();
+                paths.push(rest[..end].to_owned());
+            }
         }
     }
     assert!(paths.iter().any(|p| p.ends_with(".woff2")), "{paths:?}");
@@ -1847,17 +1849,47 @@ async fn page_assets_are_all_served() {
         let got = s.get(&path, None).await;
         assert_eq!(got.status, 200, "{path}");
         assert_eq!(got.header("x-content-type-options"), Some("nosniff"));
-        // A name that holds a hash never changes its bytes; a font may.
+        // A name that holds a hash never changes its bytes; a font may,
+        // and a script under the plain name an import asks for is checked
+        // before each use.
         let hashed = assets::FILES.iter().any(|a| a.path == path);
+        let plain = assets::PLAIN.iter().any(|(p, _)| *p == path);
         let cache = if hashed {
             "public, max-age=31536000, immutable"
+        } else if plain {
+            "no-cache"
         } else {
             "max-age=3600"
         };
         assert_eq!(got.header("cache-control"), Some(cache), "{path}");
+        if plain {
+            assert!(got.header("etag").is_some(), "{path}");
+        }
     }
-    for a in &assets::FILES {
+    // The page names its module and styles by hash, and preloads every
+    // script the module imports at the path the import asks for.
+    for a in assets::FILES
+        .iter()
+        .filter(|a| a.kind == "text/css; charset=utf-8")
+    {
         assert!(page.contains(a.path), "{} is not on the page", a.path);
+    }
+    assert!(page.contains(assets::CONCIERGE_JS));
+    for path in assets::CONCIERGE_JS_IMPORTS {
+        assert!(
+            page.contains(&format!("<link rel=\"modulepreload\" href=\"{path}\">")),
+            "{path} is not preloaded"
+        );
+    }
+    for want in [
+        "/assets/industry-concierge.render.js",
+        "/crates/workshop/assets/kit.js",
+        "/crates/workshop/assets/industry-ask.render.js",
+        "/vendor/tehas/host/fun/kit/feed.js",
+        "/vendor/tehas/host/fun/kit/press.js",
+        "/vendor/tehas/host/fun/kit/vendor/solid.js",
+    ] {
+        assert!(assets::CONCIERGE_JS_IMPORTS.contains(&want), "{want}");
     }
     let licence = s.get("/assets/IBMPlex-OFL.txt", None).await;
     assert_eq!(licence.status, 200);
@@ -1915,8 +1947,10 @@ async fn page_assets_are_a_fixed_list() {
 
 #[tokio::test]
 async fn page_script_has_no_way_to_make_html() {
-    // The page's own script and the helpers it loads first (kit.js).
-    let script = asset("concierge.js") + &asset("../../workshop/assets/kit.js");
+    // The page's own scripts and the workshop's helpers they load.
+    let script = scripts()
+        + &asset("../../workshop/assets/kit.js")
+        + &asset("../../workshop/assets/industry-ask.render.js");
     for sink in [
         "innerHTML",
         "outerHTML",
@@ -1937,7 +1971,7 @@ async fn page_script_has_no_way_to_make_html() {
 
 #[tokio::test]
 async fn page_script_keeps_the_secret_out_of_urls() {
-    let script = asset("concierge.js");
+    let script = scripts();
     // One place builds the header, and no URL is built from the secret.
     assert_eq!(script.matches("Bearer").count(), 1);
     assert!(script.contains("\"concierge:\" + "));

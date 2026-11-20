@@ -131,7 +131,10 @@ pub fn signin(href: &str) -> String {
 }
 
 /// A file the pages load, by its path: its type and its bytes. Scripts and
-/// styles are named by a hash of their bytes ([`crate::assets`]); the fonts,
+/// styles are named by a hash of their bytes ([`crate::assets`]). The pages
+/// have no import map, so a script another imports is also served at the
+/// path the import asks for, under its plain name
+/// ([`crate::assets::PLAIN`]); the fonts,
 /// the favicon and the wordmark keep their names. The theme, its fonts, the
 /// favicon and the wordmark are the pinned tehas release's ([`web_kit::theme`]), and the theme names its
 /// fonts under `/fonts/`, where this server keeps them. The dashboard's
@@ -152,6 +155,9 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     if let Some(a) = crate::assets::FILES.iter().find(|a| a.path == path) {
         return Some((a.kind, a.bytes));
     }
+    if let Some((_, to)) = crate::assets::PLAIN.iter().find(|(p, _)| *p == path) {
+        return asset(to);
+    }
     if path == "/favicon.svg" {
         return Some(("image/svg+xml", web_kit::theme::FAVICON));
     }
@@ -161,12 +167,6 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     web_kit::theme::font_file(path.strip_prefix("/fonts/")?)
 }
 
-/// The pages' import map ([`web_kit::modules`]), its paths at the site's
-/// root.
-pub fn import_map() -> String {
-    web_kit::modules::import_map("", &crate::assets::IMPORTS)
-}
-
 /// `path` names a file by the hash of its bytes, on any site: its bytes
 /// never change, so a browser may keep it for good.
 pub fn hashed(path: &str) -> bool {
@@ -174,24 +174,24 @@ pub fn hashed(path: &str) -> bool {
 }
 
 /// The files the ticket page loads, the only ones a host site serves: the
-/// chat site's, at the same paths.
-const TICKET_ASSETS: [&str; 10] = [
+/// chat site's, at the same paths. Its scripts are the ones `ticket.js`
+/// imports ([`crate::assets::TICKET_JS_IMPORTS`]).
+const TICKET_ASSETS: [&str; 7] = [
     crate::assets::BUSINESS_CSS,
     crate::assets::THEME_INDUSTRY_CSS,
     crate::assets::CHAT_CSS,
     crate::assets::TICKET_CSS,
     crate::assets::TICKET_JS,
-    crate::assets::KIT_JS,
-    crate::assets::SWAP_JS,
-    crate::assets::STREAM_JS,
     "/favicon.svg",
     "/tehas-logotype.svg",
 ];
 
 /// The ticket page's files as a host site serves them: [`TICKET_ASSETS`],
-/// the theme and its fonts, at the root, as on the chat site.
+/// the scripts it imports, the theme and its fonts, at the root, as on the
+/// chat site.
 pub fn ticket_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     let shown = TICKET_ASSETS.contains(&path)
+        || crate::assets::TICKET_JS_IMPORTS.contains(&path)
         || path == crate::assets::THEME_BEESKNEES26_CSS
         || path.starts_with("/fonts/");
     if !shown {

@@ -7,6 +7,15 @@
 //! (the vendored one, or `--key` for the first pull or a new key). `api/` is
 //! not in the tarball, so it comes from the source of the tag's commit,
 //! fetched from GitHub by that commit's hash.
+//!
+//! The front-end kit (`host/fun/kit/`) comes with the release from the tag
+//! that first ships it. Until then `cargo xtask tehas kit <checkout>` takes
+//! it from the committed files of a local tehas checkout, checked against
+//! the kit's own manifest, and the manifest here names that commit on a
+//! `kit` line, so the folder says it is not all from the tag. `cargo xtask
+//! tehas check` refuses a folder with that line ([`kit_pin_refused`]): a
+//! commit no tag ships cannot be checked against anything outside this
+//! repository, so it does not merge.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -50,6 +59,10 @@ pub const RELEASE_FILES: [&str; 8] = [
     "host/fun/IBMPlex-OFL.txt",
 ];
 
+/// The front-end kit's folder, in a tehas checkout, its release tarball and
+/// the vendored folder.
+pub const KIT: &str = "host/fun/kit/";
+
 /// The repository's root.
 pub fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -91,6 +104,7 @@ pub fn tarball(tag: &str) -> String {
 /// A path inside the release tarball, below its top folder, is one to take.
 pub fn from_release(path: &str) -> bool {
     RELEASE_FILES.contains(&path)
+        || (path.starts_with(KIT) && path.len() > KIT.len())
         || path
             .strip_prefix("host/fun/IBMPlex")
             .is_some_and(|rest| rest.ends_with(".woff2") && !rest.contains('/'))
@@ -193,12 +207,14 @@ pub fn untar(gz: &[u8], keep: impl Fn(&str) -> bool) -> Result<BTreeMap<String, 
 }
 
 /// What a pull took: the tag, its commit, the tarball's hash and every
-/// file's hash by its path in the vendored folder.
+/// file's hash by its path in the vendored folder. `kit` is the tehas commit
+/// the kit's files came from when they are not the tag's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
     pub tag: String,
     pub commit: String,
     pub release: String,
+    pub kit: Option<String>,
     pub files: BTreeMap<String, String>,
 }
 
@@ -214,6 +230,7 @@ impl Manifest {
             tag: tag.to_owned(),
             commit: commit.to_owned(),
             release: release.to_owned(),
+            kit: None,
             files: files
                 .iter()
                 .map(|(p, d)| (p.clone(), sha256_hex(d)))
@@ -231,6 +248,9 @@ impl Manifest {
         let _ = writeln!(out, "tag {}", self.tag);
         let _ = writeln!(out, "commit {}", self.commit);
         let _ = writeln!(out, "release {} {}", tarball(&self.tag), self.release);
+        if let Some(kit) = &self.kit {
+            let _ = writeln!(out, "kit {kit}");
+        }
         for (path, hash) in &self.files {
             let _ = writeln!(out, "file {hash} {path}");
         }
@@ -238,7 +258,7 @@ impl Manifest {
     }
 
     pub fn parse(text: &str) -> Result<Manifest, String> {
-        let (mut tag, mut commit, mut release) = (None, None, None);
+        let (mut tag, mut commit, mut release, mut kit) = (None, None, None, None);
         let mut files = BTreeMap::new();
         for line in text.lines() {
             if line.is_empty() || line.starts_with('#') {
@@ -249,6 +269,7 @@ impl Manifest {
                 ["tag", t] => tag = Some((*t).to_owned()),
                 ["commit", c] => commit = Some((*c).to_owned()),
                 ["release", _, h] => release = Some((*h).to_owned()),
+                ["kit", c] if is_commit(c) => kit = Some((*c).to_owned()),
                 ["file", h, p] => {
                     files.insert((*p).to_owned(), (*h).to_owned());
                 }
@@ -261,9 +282,145 @@ impl Manifest {
             tag,
             commit: commit.ok_or(format!("{MANIFEST} names no commit"))?,
             release: release.ok_or(format!("{MANIFEST} names no release"))?,
+            kit,
             files,
         })
     }
+}
+
+/// A full commit hash: 40 lowercase hex characters.
+pub fn is_commit(text: &str) -> bool {
+    text.len() == 40 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The kit's files hold to the kit's own `MANIFEST`: its first line is
+/// `kit <n>`, then `file <sha256> <bytes> <path>` for every other file, and
+/// no file is left out. `files` are by their path inside the kit. Gives `n`.
+pub fn check_kit(files: &BTreeMap<String, Vec<u8>>) -> Result<u32, String> {
+    let text = files
+        .get(MANIFEST)
+        .ok_or_else(|| format!("the kit has no {MANIFEST}"))?;
+    let text = std::str::from_utf8(text).map_err(|e| format!("the kit's {MANIFEST}: {e}"))?;
+    let mut lines = text.lines();
+    let number = lines
+        .next()
+        .and_then(|l| l.strip_prefix("kit "))
+        .and_then(|n| n.parse().ok())
+        .ok_or_else(|| format!("the kit's {MANIFEST} does not start with kit <n>"))?;
+    let mut listed = std::collections::BTreeSet::new();
+    for line in lines.filter(|l| !l.is_empty()) {
+        let words: Vec<&str> = line.split(' ').collect();
+        let ["file", hash, size, path] = words.as_slice() else {
+            return Err(format!(
+                "the kit's {MANIFEST}: a line it cannot read: {line:?}"
+            ));
+        };
+        let data = files
+            .get(*path)
+            .ok_or_else(|| format!("kit {path}: in its {MANIFEST}, not in the kit"))?;
+        if sha256_hex(data) != *hash || data.len().to_string() != *size {
+            return Err(format!("kit {path}: not the file its {MANIFEST} names"));
+        }
+        listed.insert(*path);
+    }
+    for path in files.keys() {
+        if path != MANIFEST && !listed.contains(path.as_str()) {
+            return Err(format!("kit {path}: not in its {MANIFEST}"));
+        }
+    }
+    Ok(number)
+}
+
+/// The vendored folder's files and manifest with the kit replaced by
+/// `kit`, files by their path in the vendored folder, from tehas `commit`.
+pub fn with_kit(
+    manifest: &Manifest,
+    files: &BTreeMap<String, Vec<u8>>,
+    kit: &BTreeMap<String, Vec<u8>>,
+    commit: &str,
+) -> (Manifest, BTreeMap<String, Vec<u8>>) {
+    let mut out: BTreeMap<String, Vec<u8>> = files
+        .iter()
+        .filter(|(p, _)| !p.starts_with(KIT))
+        .map(|(p, d)| (p.clone(), d.clone()))
+        .collect();
+    out.extend(kit.iter().map(|(p, d)| (p.clone(), d.clone())));
+    let mut m = Manifest::of(&manifest.tag, &manifest.commit, &manifest.release, &out);
+    m.kit = Some(commit.to_owned());
+    (m, out)
+}
+
+/// Why the check refuses `manifest`: its kit is from a tehas commit, not
+/// from its tag, and the check can compare that kit with nothing but the
+/// folder's own manifests. None when the whole folder is the tag's.
+pub fn kit_pin_refused(manifest: &Manifest) -> Option<String> {
+    let kit = manifest.kit.as_deref()?;
+    Some(format!(
+        "the kit is from tehas commit {kit}, which tag {} does not ship: \
+         pull a tag that ships it (cargo xtask tehas pull <tag>) before this merges",
+        manifest.tag
+    ))
+}
+
+/// `files` without the kit's, which a manifest with a `kit` line has from
+/// a commit and not from its tag.
+pub fn without_kit<T: Clone>(files: &BTreeMap<String, T>) -> BTreeMap<String, T> {
+    files
+        .iter()
+        .filter(|(p, _)| !p.starts_with(KIT))
+        .map(|(p, d)| (p.clone(), d.clone()))
+        .collect()
+}
+
+/// The kit's committed files at commit `at` of the tehas checkout
+/// `checkout` (its HEAD when `None`), by their path in the vendored folder,
+/// and that commit. A commit is named by all 40 hex digits, so the pin is
+/// the one asked for. Files changed but not committed are not taken. The
+/// kit must hold to its own manifest.
+pub fn pull_kit(
+    checkout: &Path,
+    at: Option<&str>,
+) -> Result<(String, BTreeMap<String, Vec<u8>>), String> {
+    let dir = checkout.to_string_lossy();
+    if let Some(at) = at
+        && !is_commit(at)
+    {
+        return Err(format!(
+            "{at:?} is not a commit: name one by its 40 lower-case hex digits"
+        ));
+    }
+    let rev = format!("{}^{{commit}}", at.unwrap_or("HEAD"));
+    let head = run(
+        "git",
+        &["-C", &dir, "rev-parse", "--verify", "--quiet", &rev],
+    )
+    .map_err(|e| format!("{dir}: no commit {}: {e}", at.unwrap_or("HEAD")))?;
+    let commit = String::from_utf8_lossy(&head).trim().to_owned();
+    if !is_commit(&commit) || at.is_some_and(|a| a != commit) {
+        return Err(format!(
+            "{dir}: {} is not a commit: {commit:?}",
+            at.unwrap_or("HEAD")
+        ));
+    }
+    let gz = run(
+        "git",
+        &[
+            "-C",
+            &dir,
+            "archive",
+            "--format=tar.gz",
+            "--prefix=tehas/",
+            &commit,
+            KIT.trim_end_matches('/'),
+        ],
+    )?;
+    let files = untar(&gz, |p| p.starts_with(KIT))?;
+    let inside: BTreeMap<String, Vec<u8>> = files
+        .iter()
+        .map(|(p, d)| (p[KIT.len()..].to_owned(), d.clone()))
+        .collect();
+    check_kit(&inside)?;
+    Ok((commit, files))
 }
 
 /// Every file of a folder but its manifest, by its path inside it.

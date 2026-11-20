@@ -72,25 +72,52 @@ impl Site {
         }
     }
 
-    /// The page, its script and its styles, as served.
+    /// The page, its scripts and its styles, as served: the scripts are
+    /// the page's own, the dock's island, and the island's model, render
+    /// module, store and wire module, one after the other.
     async fn all(&self) -> (String, String, String) {
         let html = self.get("/f/acme").await;
-        let js = self.get(assets::WIZARD_JS).await;
         let css = self.get(assets::WIZARD_CSS).await;
-        for s in [&html, &js, &css] {
+        let mut js = String::new();
+        for path in SCRIPTS {
+            let s = self.get(path).await;
+            assert_eq!(s.status, 200, "{path}");
+            js.push_str(&s.text);
+        }
+        for s in [&html, &css] {
             assert_eq!(s.status, 200);
         }
-        (html.text, js.text, css.text)
+        (html.text, js, css.text)
     }
 }
 
-/// The text of the function `name` in `js`, up to the next one. Enough
-/// for a script written one function after another.
+/// The wizard's own scripts, by the names that hold their hashes.
+const SCRIPTS: [&str; 6] = [
+    assets::WIZARD_JS,
+    assets::INDUSTRY_WIZARD_JS,
+    assets::INDUSTRY_WIZARD_MODEL_JS,
+    assets::INDUSTRY_WIZARD_RENDER_JS,
+    assets::INDUSTRY_WIZARD_STATE_JS,
+    assets::INDUSTRY_WIZARD_WIRE_JS,
+];
+
+/// The text of the function `name` in `js`, up to the next one, or to its
+/// closing brace for a function at the top of a module. Enough for scripts
+/// written one function after another.
 fn function<'a>(js: &'a str, name: &str) -> &'a str {
     let start = js
         .find(&format!("function {name}("))
         .unwrap_or_else(|| panic!("no function {name}"));
+    let line = js[..start].rfind('\n').map_or(0, |n| n + 1);
+    let top = matches!(
+        &js[line..start],
+        "" | "export " | "async " | "export async "
+    );
     let rest = &js[start + 1..];
+    if top {
+        let end = rest.find("\n}\n").map_or(js.len(), |e| start + 1 + e + 2);
+        return &js[start..end];
+    }
     let end = [
         "\n  function ",
         "\n  async function ",
@@ -121,15 +148,8 @@ async fn the_page_is_served_with_its_files_and_no_inline_code() {
     let s = site();
     let page = s.get("/f/acme").await;
     let csp = page.headers["content-security-policy"].to_str().unwrap();
-    // The one script inside the page is its import map, by its hash alone.
-    let map = wizard::web::import_map();
-    assert!(
-        csp.contains(&format!(
-            "script-src 'self' {};",
-            web_kit::modules::hash_source(&map)
-        )),
-        "{csp}"
-    );
+    // No script inside the page, not even an import map.
+    assert!(csp.contains("script-src 'self';"), "{csp}");
     assert!(csp.contains("style-src 'self';"), "{csp}");
     assert!(csp.contains("connect-src 'self';"), "{csp}");
     assert!(
@@ -137,28 +157,30 @@ async fn the_page_is_served_with_its_files_and_no_inline_code() {
         "{csp}"
     );
     assert!(!csp.contains("unsafe-inline"), "{csp}");
+    assert!(!csp.contains("sha256-"), "{csp}");
     let html = &page.text;
-    // The import map, then the shared helpers and stream reader preloaded,
-    // then the page's module, and the stylesheets, all from here, and no
-    // code inline.
-    assert_eq!(html.matches("<script").count(), 2);
-    let scripts = format!(
-        "<script type=\"importmap\">{map}</script>\n\
-         <link rel=\"modulepreload\" href=\"{}\">\n\
-         <link rel=\"modulepreload\" href=\"{}\">\n\
-         <script type=\"module\" src=\"{}\"></script>",
-        assets::KIT_JS,
-        assets::STREAM_JS,
+    // What the page's module imports, preloaded, then the module, and the
+    // stylesheets, all from here, and no code inline.
+    assert_eq!(html.matches("<script").count(), 1);
+    assert!(!html.contains("importmap"));
+    let mut scripts = String::new();
+    for path in assets::WIZARD_JS_IMPORTS {
+        scripts.push_str(&format!("<link rel=\"modulepreload\" href=\"{path}\">\n"));
+    }
+    scripts.push_str(&format!(
+        "<script type=\"module\" src=\"{}\"></script>",
         assets::WIZARD_JS
-    );
+    ));
     assert!(html.contains(&scripts), "{html}");
-    assert!(
-        map.contains(&format!(
-            "\"/workshop/assets/kit.js\":\"{}\"",
-            assets::KIT_JS
-        )),
-        "{map}"
-    );
+    for want in [
+        "/assets/industry-wizard.js",
+        "/assets/industry-wizard.render.js",
+        "/crates/workshop/assets/kit.js",
+        "/vendor/tehas/host/fun/kit/island.js",
+        "/vendor/tehas/host/fun/kit/vendor/solid.js",
+    ] {
+        assert!(assets::WIZARD_JS_IMPORTS.contains(&want), "{want}");
+    }
     assert!(html.contains(&format!(
         "<link rel=\"stylesheet\" href=\"{}\">",
         assets::WIZARD_CSS
@@ -175,28 +197,9 @@ async fn the_page_is_served_with_its_files_and_no_inline_code() {
     assert!(!handler, "an inline handler");
     let js = s.get(assets::WIZARD_JS).await;
     assert_eq!(js.headers["content-type"], "text/javascript; charset=utf-8");
-    let stream = s.get(assets::STREAM_JS).await;
-    assert_eq!(
-        stream.headers["content-type"],
-        "text/javascript; charset=utf-8"
-    );
-    // The one stream reader, the ticket page's, and no copy of it here.
-    assert_eq!(
-        stream.text,
-        include_str!("../../../workshop/assets/stream.js")
-    );
-    assert!(js.text.contains("Stream.read(") && !js.text.contains("getReader("));
-    // The shared helpers, the workshop's, and no copy of them here.
-    let kit = s.get(assets::KIT_JS).await;
-    assert_eq!(
-        kit.headers["content-type"],
-        "text/javascript; charset=utf-8"
-    );
-    assert_eq!(kit.text, include_str!("../../../workshop/assets/kit.js"));
-    assert!(js.text.contains("= Kit;") && !js.text.contains("function el("));
     let css = s.get(assets::WIZARD_CSS).await;
     assert_eq!(css.headers["content-type"], "text/css; charset=utf-8");
-    for a in [&js, &stream, &kit, &css] {
+    for a in [&js, &css] {
         assert_eq!(a.headers["x-content-type-options"], "nosniff");
         // Each name holds a hash of the bytes, so a browser keeps it.
         assert_eq!(
@@ -204,16 +207,42 @@ async fn the_page_is_served_with_its_files_and_no_inline_code() {
             "public, max-age=31536000, immutable"
         );
     }
-    // The page names no file by a fixed name. (The import map's paths are
-    // what a script asks for, and start elsewhere.)
-    for fixed in ["/assets/wizard.js", "/assets/kit.js", "/assets/wizard.css"] {
+    // Every script an import asks for is answered at that path under its
+    // plain name, checked before each use, and costs a 304 while the same.
+    for (path, _) in assets::PLAIN {
+        let a = s.get(path).await;
+        assert_eq!(a.status, 200, "{path}");
+        assert_eq!(a.headers["content-type"], "text/javascript; charset=utf-8");
+        assert_eq!(a.headers["x-content-type-options"], "nosniff");
+        assert_eq!(a.headers["cache-control"], "no-cache", "{path}");
+        let tag = a.headers["etag"].to_str().unwrap().to_owned();
+        let again = s.get_with(path, &[("if-none-match", &tag)]).await;
+        assert_eq!(again.status, 304, "{path}");
+        assert!(again.bytes.is_empty(), "{path}");
+    }
+    // The shared helpers, the workshop's, and no copy of them here.
+    let kit = s.get("/crates/workshop/assets/kit.js").await;
+    assert_eq!(kit.text, include_str!("../../../workshop/assets/kit.js"));
+    let (_, all, _) = s.all().await;
+    assert!(all.contains("Kit.ago(") && !all.contains("function ago("));
+    // The page names no file by a fixed name, and the old reader is gone.
+    for fixed in [
+        "/assets/wizard.js",
+        "/assets/kit.js",
+        "/assets/wizard.css",
+        "/assets/stream.js",
+    ] {
         assert!(!html.contains(&format!("\"{fixed}")), "{fixed}");
         assert_eq!(s.get(fixed).await.status, 404, "{fixed}");
     }
-    // The script sets no style attribute, which the policy would refuse.
-    assert!(!js.text.contains("setAttribute(\"style\""));
-    assert!(!js.text.contains("innerHTML"));
+    // The scripts set no style attribute, which the policy would refuse.
+    assert!(!all.contains("setAttribute(\"style\""));
+    assert!(!all.contains("innerHTML"));
     assert_eq!(s.get("/assets/other.js").await.status, 404);
+    assert_eq!(
+        s.get("/vendor/tehas/host/fun/kit/other.js").await.status,
+        404
+    );
 }
 
 #[tokio::test]
@@ -258,10 +287,12 @@ async fn the_page_wears_the_factory_s_theme() {
     let page = s.get("/f/acme").await;
     let csp = page.headers["content-security-policy"].to_str().unwrap();
     assert!(csp.contains("font-src 'self';"), "{csp}");
-    // The theme first, industry's additions to it, then the page's own.
+    // The theme first, the kit's rules, industry's additions to the
+    // theme, then the page's own.
     let links = format!(
-        "<link rel=\"stylesheet\" href=\"{}\">\n<link rel=\"stylesheet\" href=\"{}\">\n<link rel=\"stylesheet\" href=\"{}\">",
+        "<link rel=\"stylesheet\" href=\"{}\">\n<link rel=\"stylesheet\" href=\"{}\">\n<link rel=\"stylesheet\" href=\"{}\">\n<link rel=\"stylesheet\" href=\"{}\">",
         assets::THEME_BEESKNEES26_CSS,
+        assets::KIT_CSS,
         assets::THEME_INDUSTRY_CSS,
         assets::WIZARD_CSS
     );
@@ -306,9 +337,16 @@ async fn file_it_is_not_among_the_chips() {
     assert!(typing < bar);
     let between = &html[log..bar];
     assert!(!between.contains("File it"));
-    // The script never makes it: no chip, no bubble says it.
-    assert!(!js.contains("File it on GitHub"));
-    assert!(!function(&js, "chips").contains("file"));
+    // The dock draws it once, in its bar after the box, and never as a
+    // chip or a bubble: the model, which makes those, never says it.
+    assert_eq!(js.matches("File it on GitHub").count(), 1);
+    let drawn = js
+        .find(">File it on GitHub</button>")
+        .expect("the drawn button");
+    assert!(js[..drawn].rfind("id=\"filebar\"") > js[..drawn].rfind("id=\"box\""));
+    let model = include_str!("../../assets/industry-wizard.model.js");
+    assert!(!model.contains("File it") && !model.contains("fileIt"));
+    assert!(!function(&js, "choiceBlock").contains("file"));
 }
 
 #[tokio::test]
@@ -317,7 +355,7 @@ async fn typing_yes_does_not_file() {
     // One call files, in the one function the button runs.
     assert_eq!(js.matches("/file\"").count(), 1, "one call files");
     assert!(function(&js, "fileIt").contains("/file\""));
-    assert!(js.contains("fileButton.addEventListener(\"click\", fileIt)"));
+    assert!(js.contains("onClick=${fileIt}>File it on GitHub</button>"));
     assert_eq!(js.matches("fileIt").count(), 2, "only the button runs it");
     // Sending what was typed only says it.
     let send = function(&js, "send");
@@ -334,14 +372,15 @@ async fn typing_yes_does_not_file() {
 #[tokio::test]
 async fn a_chip_press_says_its_text() {
     let (_, js, _) = site().all().await;
-    let chips = function(&js, "choiceChips");
+    let chips = function(&js, "choiceBlock");
     // Each choice, and "No, something new", says its own words.
-    assert!(chips.contains("[c, () => say(c, false)]"));
-    assert!(chips.contains("[NOT_THIS, () => say(NOT_THIS, false)]"));
+    assert!(chips.contains("({ label: c, act: \"say\", arg: c })"));
+    assert!(chips.contains("{ label: NOT_THIS, act: \"say\", arg: NOT_THIS }"));
     assert!(js.contains("const NOT_THIS = \"No, something new\";"));
+    assert!(js.contains("say: (text) => say(text, false),"));
     assert!(!chips.contains("file"));
     // Drawn under the wizard's latest answer, from the line's choices.
-    assert!(function(&js, "renderTalk").contains("choiceChips(l.choices, l.issue)"));
+    assert!(function(&js, "talkBlocks").contains("choiceBlock(l.choices, l.issue, link)"));
 }
 
 #[tokio::test]
@@ -349,19 +388,18 @@ async fn an_issue_to_go_to_is_a_link_not_words() {
     let (html, js, _) = site().all().await;
     // The factory's ticket page, on its own site beside the landing site.
     assert!(
-        html.contains("data-issue=\"http://acme.example.org/host/ticket/{n}\""),
+        html.contains("issue=\"http://acme.example.org/host/ticket/{n}\""),
         "{html}"
     );
-    let chips = function(&js, "choiceChips");
-    assert!(
-        chips.contains("el(\"a\", { class: \"chip go\", text: `Go to issue #${issue} instead` })")
-    );
-    assert!(chips.contains("a.target = \"_blank\""));
-    assert!(chips.contains("a.rel = \"noopener noreferrer\""));
+    let chips = function(&js, "choiceBlock");
+    assert!(chips.contains("block.issue = { href, text: `Go to issue #${issue} instead` }"));
+    assert!(js.contains(
+        "<a class=\"chip go\" href=${b.issue.href} target=\"_blank\" rel=\"noopener noreferrer\">${b.issue.text}</a>"
+    ));
     // The link is drawn from the number alone: nothing it says is sent.
     let href = function(&js, "issueHref");
     assert!(href.contains("Number.isInteger(n)"));
-    assert!(href.contains("issueLink.replace(\"{n}\", String(n))"));
+    assert!(href.contains("link.replace(\"{n}\", String(n))"));
 }
 
 #[test]
@@ -400,22 +438,24 @@ async fn only_the_version_shown_is_sent() {
     assert!(!js.contains("S.version"));
     // A newer one only reads the draft again, and holds back filing.
     let newer = function(&js, "newer");
-    assert!(newer.contains("S.behind = true"));
+    assert!(newer.contains("A.behind()"));
     assert!(newer.contains("reload()"));
-    assert!(function(&js, "canFile").contains("!S.behind"));
-    assert!(function(&js, "fileIt").contains("if (!canFile()) return;"));
+    assert!(function(&js, "canFile").contains("!s.behind"));
+    assert!(function(&js, "fileIt").contains("if (filingNow || !canFile(S, false)) return;"));
     // Only a drawn snapshot moves the version shown on.
-    assert!(function(&js, "load").contains("S.shown = S.draft.version;"));
+    assert!(function(&js, "load").contains("A.loaded(loaded(S.draft, S.last, r.body));"));
+    assert!(js.contains("d.shown = got.draft.version;"));
 }
 
 #[tokio::test]
 async fn the_review_shows_what_is_filed() {
     let (_, js, _) = site().all().await;
-    let review = function(&js, "renderReview");
+    let review = function(&js, "reviewBlocks");
     assert!(review.contains(
-        "\"This is exactly what would be filed.\", audience, \"Change anything by telling me.\""
+        "\"This is exactly what would be filed.\", audience || \"\", \"Change anything by telling me.\""
     ));
-    assert!(review.contains("el(\"p\", { class: \"muted\", text: SHAPED })"));
+    assert!(review.contains("shaped: SHAPED"));
+    assert!(js.contains("<p class=\"muted\">${b.shaped}</p>"));
     // The words workshop's `wizard_api::SHAPED` starts every body with.
     assert!(js.contains("const SHAPED = \"Shaped with the ticket wizard.\";"));
 }
@@ -423,17 +463,20 @@ async fn the_review_shows_what_is_filed() {
 #[tokio::test]
 async fn no_review_chip_or_card_without_a_title() {
     let (_, js, _) = site().all().await;
-    let talk = function(&js, "renderTalk");
+    let talk = function(&js, "talkBlocks");
     // A card walked back clears the title, and with it the review.
-    assert!(talk.contains("else if (d.title) log.append(chips([[\"Review ticket\", review]]));"));
-    assert!(talk.contains("l.who === \"card\" && l === lastCard && d.title"));
-    assert!(function(&js, "canFile").contains("!!S.draft.title"));
+    assert!(talk.contains(
+        "else if (draft.title) out.push({ t: \"chips\", presses: [{ label: \"Review ticket\", act: \"review\" }] });"
+    ));
+    assert!(talk.contains("l.who === \"card\" && l === lastCard && draft.title"));
+    assert!(function(&js, "canFile").contains("!!s.draft.title"));
 }
 
 #[tokio::test]
 async fn discard_all_asks_with_the_count() {
     let (_, js, _) = site().all().await;
-    let ask = function(&js, "askDiscardAll");
+    let ask = function(&js, "discardAllAsk");
+    assert!(function(&js, "askDiscardAll").contains("A.ask(discardAllAsk(S.me.drafts.length));"));
     assert!(ask.contains("Discard all ${n} ${drafts(n)}?"));
     assert!(
         ask.contains("They were never filed, so nothing changes on GitHub. This can't be undone.")
@@ -442,14 +485,16 @@ async fn discard_all_asks_with_the_count() {
     assert!(ask.contains("`Discard all ${n}`"));
     // The count it asked about goes with the call, so a list that changed
     // in between is refused.
-    assert!(ask.contains("\"drafts/discard-all\", { count: n }"));
+    assert!(ask.contains("act: \"discardAll\", arg: n"));
+    assert!(function(&js, "discardAll").contains("\"drafts/discard-all\", { count: n }"));
 }
 
 #[tokio::test]
 async fn close_says_nothing_was_filed() {
     let (html, js, _) = site().all().await;
     assert!(html.contains("<button id=\"close\""));
-    let leave = function(&js, "askLeave");
+    let leave = function(&js, "leaveAsk");
+    assert!(function(&js, "askLeave").contains("A.ask(leaveAsk(S.draft.id));"));
     assert!(leave.contains("Nothing has been filed. Nothing goes to GitHub."));
     for b in ["\"Throw it away\"", "\"Keep it for later\"", "\"Stay\""] {
         assert!(leave.contains(b), "{b}");
@@ -459,22 +504,23 @@ async fn close_says_nothing_was_filed() {
 #[tokio::test]
 async fn cannot_file_is_said_before_starting() {
     let (_, js, _) = site().all().await;
-    let start = function(&js, "showStart");
+    let start = function(&js, "startBlocks");
     // The notice comes first, and without can_file there is no way to start.
     let notice = start.find("me.notice").expect("the notice");
-    let kinds = start.find("kindChoice(").expect("the kinds");
+    let kinds = start.find("kindBlocks(").expect("the kinds");
     assert!(notice < kinds);
-    assert!(start.contains("if (me.can_file)"));
-    assert!(function(&js, "kindChoice").contains("Something new or better"));
-    assert!(function(&js, "kindChoice").contains("Something is broken"));
+    assert!(start.contains("if (me.can_file) presses.push("));
+    assert!(start.contains("} else if (me.can_file) {"));
+    assert!(function(&js, "kindBlocks").contains("Something new or better"));
+    assert!(function(&js, "kindBlocks").contains("Something is broken"));
 }
 
 #[tokio::test]
 async fn the_page_takes_a_code_only_from_the_landing_origin() {
     let (html, js, _) = site().all().await;
     // The landing origin comes from the config, into the page.
-    assert!(html.contains(&format!("data-landing=\"{LANDING}\"")));
-    assert!(html.contains("data-factory=\"acme\""));
+    assert!(html.contains(&format!(" landing=\"{LANDING}\"")));
+    assert!(html.contains(" factory=\"acme\""));
     assert!(
         !js.contains("http://"),
         "no origin is written into the script"
@@ -490,9 +536,10 @@ async fn the_page_takes_a_code_only_from_the_landing_origin() {
     // The pop-up is the landing site's, with this page's origin and a
     // challenge of a verifier made here.
     let open = function(&js, "signIn");
-    assert!(open.contains("landing + \"/auth/frame?origin=\""));
+    assert!(open.contains("signinUrl(landing, location.origin, challengeOf(verifier))"));
     assert!(open.contains("crypto.getRandomValues"));
-    assert!(open.contains("sha256("));
+    assert!(function(&js, "signinUrl").contains("landing + \"/auth/frame?origin=\""));
+    assert!(function(&js, "challengeOf").contains("sha256("));
     // The session is held in memory and sent as the header the API reads.
     assert!(!js.contains("localStorage"));
     assert!(!js.contains("document.cookie"));
@@ -520,11 +567,17 @@ async fn a_landing_origin_is_written_into_the_page_escaped() {
         _dir: dir,
     };
     let html = s.get("/f/acme").await.text;
-    assert!(html.contains("data-landing=\"http://a.example.org:8&quot;x&lt;y&gt;\""));
+    assert!(html.contains(" landing=\"http://a.example.org:8&quot;x&lt;y&gt;\""));
 }
 
 /// the workshop's ticket page script, which the wizard's frame holds after filing.
-const TICKET_JS: &str = include_str!("../../../workshop/assets/ticket.js");
+/// The ticket page's script, its Solid side and how it asks the server.
+const TICKET_JS: &str = concat!(
+    include_str!("../../../workshop/assets/ticket.js"),
+    include_str!("../../../workshop/assets/industry-ticket.render.js"),
+    include_str!("../../../workshop/assets/industry-ticket.wire.js"),
+    include_str!("../../../workshop/assets/industry-ticket.state.js"),
+);
 const TICKET_PARTS: &str = include_str!("../../../workshop/src/ticket_parts.rs");
 /// the workshop's chat site beside `LANDING`, where the ticket pages are.
 const TICKETS: &str = "http://chat.example.org";
@@ -541,21 +594,25 @@ async fn after_filing_the_frame_shows_the_ticket() {
         csp.ends_with("frame-ancestors http://acme.example.org"),
         "{csp}"
     );
-    assert!(page.text.contains(&format!("data-tickets=\"{TICKETS}\"")));
-    let js = s.get(assets::WIZARD_JS).await.text;
+    assert!(page.text.contains(&format!(" tickets=\"{TICKETS}\"")));
+    let (_, js, _) = s.all().await;
 
     // Filing draws the filed view, which holds the ticket's page in the
     // frame form, by its number, with no session in its address.
     let file = function(&js, "fileIt");
-    assert!(file.contains("S.filed = { number: r.body.number"), "{file}");
+    assert!(file.contains("A.filed({ number: r.body.number"), "{file}");
     assert!(file.contains("fresh: true"), "{file}");
-    assert!(file.contains("render()"), "{file}");
-    let filed = function(&js, "renderFiled");
-    assert!(filed.contains("showTicket(f)"), "{filed}");
-    let show = function(&js, "showTicket");
+    assert!(js.contains("d.view = \"filed\";"));
+    assert!(
+        js.contains(
+            "const framing = () => S.view === \"filed\" && !!S.filed && isOrigin(tickets);"
+        )
+    );
+    assert!(js.contains("src=${() => ticketUrl(tickets, factory, S.filed.number)}"));
+    let show = function(&js, "ticketUrl");
     assert!(
         show.contains(
-            "tickets + \"/\" + encodeURIComponent(factory) + \"/ticket/\" + f.number + \"?frame=1\""
+            "tickets + \"/\" + encodeURIComponent(factory) + \"/ticket/\" + n + \"?frame=1\""
         ),
         "{show}"
     );
@@ -563,17 +620,17 @@ async fn after_filing_the_frame_shows_the_ticket() {
         !show.contains("session"),
         "the session is in the address: {show}"
     );
-    assert!(show.contains("allow-scripts allow-same-origin allow-forms allow-popups"));
+    assert!(js.contains("sandbox=\"allow-scripts allow-same-origin allow-forms allow-popups"));
     // The session goes by message to the ticket page's exact origin, and
     // only when that frame asks for it.
     let pass = function(&js, "onTicket");
     assert!(pass.contains("event.origin !== tickets"), "{pass}");
     assert!(
-        pass.contains("event.source !== S.ticket.frame.contentWindow"),
+        pass.contains("event.source !== frameEl.contentWindow"),
         "{pass}"
     );
     assert!(
-        pass.contains("postMessage({ session: S.session, filed: S.ticket.fresh }, tickets)"),
+        pass.contains("postMessage({ session: S.session, filed: !!S.filed.fresh }, tickets)"),
         "{pass}"
     );
     assert!(pass.contains("signedOut("), "{pass}");
@@ -587,7 +644,7 @@ async fn after_filing_the_frame_shows_the_ticket() {
     // The opening is the server's, in the chat it renders, hidden until
     // the wizard says it filed the ticket.
     assert!(TICKET_JS.contains("if (data.filed === true) {"));
-    assert!(TICKET_JS.contains("opening.hidden = !state.filed"));
+    assert!(TICKET_JS.contains("opening.hidden = !s.filed"));
     assert!(TICKET_PARTS.contains("Filed as #{n}. Nothing is being worked on yet."));
     for b in [
         "ASK_PLAN: &str = \"Ask for a plan\"",
@@ -606,5 +663,5 @@ async fn after_filing_the_frame_shows_the_ticket() {
 
     // Without a ticket site to frame, the filed view says so plainly and
     // frames nothing.
-    assert!(show.contains("if (!ticketsOk())"), "{show}");
+    assert!(js.contains("return framing() ? [] : filedBlocks(S.filed);"));
 }
