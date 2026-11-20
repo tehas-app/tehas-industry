@@ -46,9 +46,13 @@ test("only a plain origin frames the page", () => {
   for (const no of ["", "https://a.example.org/x", "https://u@a.example.org", "javascript:x", "https://a b"]) assert.ok(!isOrigin(no), no);
 });
 
-test("a refused stream is said by its status", () => {
-  assert.equal(refusal(401), "Sign in to see this ticket.");
-  assert.equal(refusal(404), "There is no such ticket here.");
-  assert.equal(refusal(400), "That is not the number of a ticket.");
-  assert.equal(refusal(502), "The server answered 502.");
+test("a refused stream is said in the server's words, else by its status", () => {
+  assert.equal(refusal(401, { error: "Sign in with GitHub first." }), "Sign in with GitHub first.");
+  assert.equal(refusal(404, { error: "No ticket #9 here." }), "No ticket #9 here.");
+  assert.equal(refusal(502, { error: "" }), "");
+  assert.equal(refusal(502, "Bad gateway"), "The server answered 502.");
+  assert.equal(refusal(400, { error: 7 }), "The server answered 400.");
+  assert.equal(refusal(503, null), "The server answered 503.");
+  assert.equal(refusal(503, ""), "The server answered 503.");
+  assert.equal(refusal(500), "The server answered 500.");
 });

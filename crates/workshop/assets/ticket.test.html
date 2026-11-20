@@ -127,8 +127,9 @@ function memoryStorage() {
 // The page, opened: its stream's first events are the view `name`, none
 // when null. A press answers that view, unless `routes` says otherwise.
 // `stream` answers the stream's request instead, when given: a
-// [status, body] of a refusal, or a function called on each request that
-// returns one, or null to answer with the stream.
+// [status, body] of a refusal (a string body is sent as it is), or a
+// function called on each request that returns one, an Error to fail as
+// the network fails, or null to answer with the stream.
 async function page(name, routes, local, stream) {
   const stage = document.getElementById("stage");
   stage.replaceChildren();
@@ -141,7 +142,8 @@ async function page(name, routes, local, stream) {
     if (url !== BASE + "/events") return server.fetch(url, opts);
     server.calls.push({ method: (opts.method || "GET").toUpperCase(), url });
     const refused = typeof stream === "function" ? stream() : stream;
-    if (refused) return Promise.resolve(new Response(JSON.stringify(refused[1]), { status: refused[0] }));
+    if (refused instanceof Error) return Promise.reject(refused);
+    if (refused) return Promise.resolve(new Response(typeof refused[1] === "string" ? refused[1] : JSON.stringify(refused[1]), { status: refused[0] }));
     const { s, response } = streams.open(url, opts);
     if (name) s.view(name);
     return Promise.resolve(response);
@@ -168,6 +170,26 @@ async function eventually(cond) {
 
 function assert(ok, what) {
   if (!ok) throw new Error(what);
+}
+
+// The window's timers 20 times faster, each wait of a second or more kept
+// in `waits` but the kit's 30 s bound on an answer: the stream's waits
+// before it asks again. `real` waits real time.
+function fastClock() {
+  const real = window.setTimeout;
+  const waits = [];
+  window.setTimeout = (fn, ms = 0, ...rest) => {
+    if (ms >= 1000 && ms !== 30000) waits.push(ms);
+    return real(fn, ms >= 100 ? ms / 20 : ms, ...rest);
+  };
+  return { waits, real: (ms) => new Promise((r) => real(r, ms)), restore: () => (window.setTimeout = real) };
+}
+
+// The page hidden, as a tab in the background, until `show` is called.
+function hidePage() {
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+  document.dispatchEvent(new Event("visibilitychange"));
+  return () => delete document.hidden;
 }
 
 // Whether `e` is shown: there, and neither it nor a parent hidden.
@@ -540,25 +562,69 @@ check("a_stream_that_could_not_read_the_ticket_says_why", async () => {
   assert(!root.querySelector(".tk-error"), "a failed read drew over the page");
 });
 
+// A refusal is said in the server's words, as before the kit, and ends
+// the stream; one with no JSON is said by its status.
 check("a_refused_stream_says_why_and_stops", async () => {
-  const { root, server } = await page("base", {}, null, [401, { error: "sign in first" }]);
-  assert(await eventually(() => root.querySelector(".tk-error")), "no refusal: " + root.textContent);
-  assert(root.querySelector(".tk-error").textContent === "Sign in to see this ticket.", root.textContent);
-  await new Promise((r) => setTimeout(r, 50));
-  assert(server.calls.length === 1, "asked again after a refusal");
+  const clock = fastClock();
+  try {
+    for (const [answer, said] of [
+      [[401, { error: "sign in first" }], "sign in first"],
+      [[404, "Not Found"], "The server answered 404."],
+    ]) {
+      const { root, server } = await page("base", {}, null, answer);
+      assert(await eventually(() => root.querySelector(".tk-error")), "no refusal: " + root.textContent);
+      assert(root.querySelector(".tk-error").textContent === said, root.textContent);
+      await clock.real(250);
+      assert(server.calls.length === 1, "asked again after a refusal");
+    }
+  } finally {
+    clock.restore();
+  }
 });
 
-// The server's text of a failure before the first view is not shown: the
-// kit's stream gives the status alone. The page says it, asks again on the
-// kit's backoff, and the view that comes draws over it.
+// A failure before the first view is said in the server's words, asked
+// again, and the view that comes draws over it.
 check("a_server_failure_before_any_view_is_said_and_tried_again", async () => {
   let n = 0;
   const { root, server } = await page("base", {}, null, () => (n++ === 0 ? [503, { error: "the store is busy" }] : null));
   assert(await eventually(() => root.querySelector(".tk-error")), "no failure: " + root.textContent);
-  assert(root.querySelector(".tk-error").textContent === "The server answered 503.", root.textContent);
+  assert(root.querySelector(".tk-error").textContent === "the store is busy", root.textContent);
   assert(await eventually(() => root.querySelector(".tk-head h1")), "the view after the failure did not draw");
   assert(!root.querySelector(".tk-error"), "the failure stays over the view");
   assert(server.calls.filter((c) => c.url === BASE + "/events").length === 2, "requests: " + server.calls.length);
+});
+
+// The stream waits as the page waited before the kit: 2 s after a
+// failure, then 4 s, and 1 s after a stream the server ended.
+check("a_broken_or_ended_stream_waits_as_before", async () => {
+  const clock = fastClock();
+  try {
+    let n = 0;
+    const { root, streams } = await page("base", {}, null, () => (n++ < 2 ? new TypeError("Failed to fetch") : null));
+    assert(await eventually(() => streams.all.length === 1), "the stream did not open after two failures");
+    assert(await eventually(() => root.querySelector(".tk-head h1")), "the view after two failures did not draw");
+    streams.all[0].end();
+    assert(await eventually(() => streams.all.length === 2), "the ended stream was not asked again");
+    assert(JSON.stringify(clock.waits) === "[2000,4000,1000]", "waits: " + JSON.stringify(clock.waits));
+  } finally {
+    clock.restore();
+  }
+});
+
+// A page in the background asks again too, as it did before the kit.
+check("a_hidden_page_asks_again_while_hidden", async () => {
+  const clock = fastClock();
+  const show = hidePage();
+  try {
+    let n = 0;
+    const { root, streams } = await page("base", {}, null, () => (n++ < 1 ? new TypeError("Failed to fetch") : null));
+    assert(await eventually(() => streams.all.length === 1), "a hidden page did not ask again");
+    assert(await eventually(() => root.querySelector(".tk-head h1")), "the view did not draw");
+    assert(document.hidden, "the page showed");
+  } finally {
+    show();
+    clock.restore();
+  }
 });
 
 // A press sends what the page always sent: a JSON body, the content type

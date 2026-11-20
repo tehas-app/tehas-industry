@@ -7,13 +7,13 @@ export const PARTS = ["head", "progress", "chat", "logbook"];
 export const SEND = "Send";
 export const WITHDRAW = "Withdraw";
 
-// What the page says when the workshop refuses its stream. The stream
-// gives the status, not the answer's text.
-/** @param {number} status */
-export function refusal(status) {
-  if (status === 400) return "That is not the number of a ticket.";
-  if (status === 401) return "Sign in to see this ticket.";
-  if (status === 404) return "There is no such ticket here.";
+// What the page says when the workshop refuses its stream: the server's
+// own words from the answer's JSON (the kit's StreamError carries it as
+// `data`), else its status.
+/** @param {number} status @param {unknown} [data] */
+export function refusal(status, data) {
+  const said = data && typeof data === "object" ? /** @type {{ error?: unknown }} */ (data).error : undefined;
+  if (typeof said === "string") return said;
   return "The server answered " + status + ".";
 }
 

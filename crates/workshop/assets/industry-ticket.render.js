@@ -504,12 +504,12 @@ function page(deps) {
   }
 
   // Follows the ticket's stream (kit/stream.js), in a root of its own so a
-  // refusal or a sign-out ends it. The server sends each part as HTML in an
-  // event of its name, the first view at once, and `failed` when it could
-  // not build the first. The kit connects again when the stream ends or
-  // breaks, slower each time. A refusal (sign in, no such ticket) is shown
-  // and ends the following; a server failure before any view is shown and
-  // tried again.
+  // sign-out ends it. The server sends each part as HTML in an event of its
+  // name, the first view at once, and `failed` when it could not build the
+  // first. The kit connects again when the stream ends or breaks, slower
+  // each time, and ends it on a refusal (industry-ticket.wire.js). A
+  // refusal (sign in, no such ticket) is shown in the server's words; a
+  // server failure before any view is shown and tried again.
   function follow() {
     unfollow();
     createRoot((dispose) => {
@@ -518,13 +518,13 @@ function page(deps) {
       createEffect(
         () => live.error(),
         (e) => {
-          const status = e && /** @type {{ status?: number }} */ (e).status;
+          const { status, data } = /** @type {{ status?: number, data?: unknown }} */ (e || {});
           if (!status) return;
           if (frame && status === 401) signedOut();
           else if (status < 500) {
             unfollow();
-            fail(refusal(status));
-          } else if (!s.shown) fail(refusal(status));
+            fail(refusal(status, data));
+          } else if (!s.shown) fail(refusal(status, data));
         },
       );
     });

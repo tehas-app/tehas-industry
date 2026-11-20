@@ -39,9 +39,18 @@ export async function call(url, frame, session, body, ended) {
   }
 }
 
+// A refusal ends the stream for good: an answer under 500 that is not 2xx.
+/** @param {number} status */
+const refused = (status) => status < 500 && (status < 200 || status > 299);
+
+// The waits the page had before the kit: a failure asked again after 2 s,
+// then 4 s and so on, a stream the server ended after 1 s, and while the
+// page is hidden too.
+const WAITS = { end: refused, retry: 2000, ended: 1000, hidden: /** @type {const} */ ("live") };
+
 // How the page follows the ticket's stream (kit/stream.js): in the frame
 // with the session as a header and no cookie, else with the cookie alone.
-/** @returns {{ headers?: () => object, credentials?: RequestCredentials }} */
+/** @returns {{ headers?: () => object, credentials?: RequestCredentials, end: (status: number) => boolean, retry: number, ended: number, hidden: "live" }} */
 export function events(frame) {
-  return frame ? { headers: sessionHeaders, credentials: "omit" } : {};
+  return frame ? { ...WAITS, headers: sessionHeaders, credentials: "omit" } : { ...WAITS };
 }
