@@ -59,6 +59,15 @@ pub struct Item {
     pub head: String,
     pub draft: bool,
     pub conflicting: bool,
+    /// For a pull request: GitHub has not worked out whether it conflicts
+    /// (`UNKNOWN`, or a word this reader does not know). It is then not
+    /// [`Item::conflicting`] either, and never a takeover.
+    pub mergeable_unknown: bool,
+    /// For a pull request: whether the issue its branch names is open, or
+    /// `None` when the pull request does not close it, so its state was not
+    /// read. Work whose issue is closed has landed or is not wanted, and is
+    /// never a takeover (tehas-industry#1114).
+    pub issue_open: Option<bool>,
     /// For a pull request: the other open pull requests that close its issue.
     pub others: Vec<u64>,
 }
@@ -113,11 +122,20 @@ impl Item {
     /// body. Not while a refresh is queued, and not when another open pull
     /// request closes the issue: that one carries the work, a takeover's or
     /// a person's. With no ask at this head it is never a takeover: industry
-    /// has not had its turn.
+    /// has not had its turn. Nor when the issue is closed: its work landed
+    /// another way, or is not wanted, and the pull request is a person's to
+    /// close (tehas-industry#1114).
+    ///
+    /// Industry asks only for a pull request whose issue carries
+    /// `tehas:awaiting-merge` or `needs-human-attention` (and none of
+    /// `tehas:running`, `tehas:millwright-escalated` or `tehas:plan`), so one
+    /// whose issue carries neither, a `tehas:question` alone among them, is
+    /// never a takeover: no ask is ever made for it.
     pub fn takeover(&self, asks: &[Ask], hours: u64, now: i64) -> bool {
         let bound = i64::try_from(hours.saturating_mul(3600)).unwrap_or(i64::MAX);
         self.kind == Kind::Pull
             && self.conflicting
+            && self.issue_open == Some(true)
             && !self.has(REFRESHING)
             && self.others.is_empty()
             && !self.head.is_empty()
@@ -134,12 +152,14 @@ impl Item {
 ///
 /// ```text
 /// stale issue #<n> last=<ISO> by=<login> for=<age> mw=<ISO|-> <title>
-/// stale pull #<n> issue=<n> last=<ISO> by=<login> for=<age> mw=<ISO|-> draft=<yes|no> conflict=<yes|no> also=<n,...|-> takeover=<yes|no> <title>
+/// stale pull #<n> issue=<n> last=<ISO> by=<login> for=<age> mw=<ISO|-> draft=<yes|no> conflict=<yes|no|unknown> also=<n,...|-> closed=<yes|no|-> takeover=<yes|no> <title>
 /// ```
 ///
 /// An issue a run owns is not stale. `mw=` is the millwright's touch since
 /// the last one by anyone else: it has acted, and acting again only repeats
-/// it. `also=` the other open pull requests that close the issue.
+/// it. `conflict=unknown`: GitHub has not worked it out. `also=` the other
+/// open pull requests that close the issue. `closed=` whether that issue is
+/// closed, `-` when the pull request does not close it.
 /// `takeover=yes` is [`Item::takeover`] with `asks`. An item whose last
 /// touch cannot be known is left out: a wrong `stale` would act on it.
 pub fn stale(items: &[Item], asks: &[Ask], ignore: &[String], hours: u64, now: i64) -> Vec<String> {
@@ -167,13 +187,17 @@ pub fn stale(items: &[Item], asks: &[Ask], ignore: &[String], hours: u64, now: i
                 it.number, last.at, last.who, it.title
             ),
             Kind::Pull => format!(
-                "stale pull #{} issue={} last={} by={} for={age} mw={mw} draft={} conflict={} also={} takeover={} {}",
+                "stale pull #{} issue={} last={} by={} for={age} mw={mw} draft={} conflict={} also={} closed={} takeover={} {}",
                 it.number,
                 it.issue.map_or("-".to_owned(), |n| n.to_string()),
                 last.at,
                 last.who,
                 yes(it.draft),
-                yes(it.conflicting),
+                if it.mergeable_unknown {
+                    "unknown"
+                } else {
+                    yes(it.conflicting)
+                },
                 if it.others.is_empty() {
                     "-".to_owned()
                 } else {
@@ -183,6 +207,7 @@ pub fn stale(items: &[Item], asks: &[Ask], ignore: &[String], hours: u64, now: i
                         .collect::<Vec<_>>()
                         .join(",")
                 },
+                it.issue_open.map_or("-", |open| yes(!open)),
                 yes(it.takeover(asks, hours, now)),
                 it.title
             ),
@@ -232,7 +257,7 @@ pub fn query() -> String {
       number title isDraft mergeable headRefName headRefOid createdAt lastEditedAt
       author {{ login }} editor {{ login }}
       labels(first: 50) {{ nodes {{ name }} }}
-      closingIssuesReferences(first: 5) {{ nodes {{ number labels(first: 50) {{ nodes {{ name }} }}
+      closingIssuesReferences(first: 5) {{ nodes {{ number state labels(first: 50) {{ nodes {{ name }} }}
         closedByPullRequestsReferences(first: 10, includeClosedPrs: false) {{ nodes {{ number }} }} }} }}
       {pull}
         ... on PullRequestCommit {{ commit {{ committedDate author {{ user {{ login }} }} }} }}
@@ -256,15 +281,30 @@ fn text(v: &Value, key: &str) -> String {
     v[key].as_str().unwrap_or_default().to_owned()
 }
 
-fn nodes(v: &Value) -> &[Value] {
-    v["nodes"].as_array().map_or(&[], Vec::as_slice)
+/// The nodes of the list `v`, which the query asks for. One the answer does
+/// not carry is a broken read, never an empty list: no rows would read as
+/// nothing to take over (tehas-industry#1189).
+fn nodes<'a>(v: &'a Value, what: &str) -> Result<&'a [Value], String> {
+    v["nodes"]
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or_else(|| format!("{what}: no list of nodes"))
 }
 
-fn names(v: &Value) -> Vec<String> {
-    nodes(&v["labels"])
+fn names(v: &Value, what: &str) -> Result<Vec<String>, String> {
+    nodes(&v["labels"], &format!("{what}: labels"))?
         .iter()
-        .filter_map(|l| l["name"].as_str().map(str::to_owned))
+        .map(|l| {
+            l["name"]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("{what}: a label with no name"))
+        })
         .collect()
+}
+
+fn flag(v: &Value, key: &str, what: &str) -> Result<bool, String> {
+    v[key].as_bool().ok_or_else(|| format!("{what}: no {key}"))
 }
 
 fn touch(who: &Value, at: &Value) -> Option<Touch> {
@@ -274,43 +314,57 @@ fn touch(who: &Value, at: &Value) -> Option<Touch> {
     })
 }
 
-/// Who touched it and when, from the timeline and the last edit of its text.
-fn touches(v: &Value) -> (Vec<Touch>, bool) {
+/// Who touched it and when, from the timeline and the last edit of its text,
+/// and whether the timeline was cut. A touch with no time, or a timeline
+/// with no count, is an error: the last touch decides what is stale.
+fn touches(v: &Value, what: &str) -> Result<(Vec<Touch>, bool), String> {
     let line = &v["timelineItems"];
-    let mut found: Vec<Touch> = nodes(line)
+    let what = format!("{what}: timelineItems");
+    let read = nodes(line, &what)?;
+    let mut found: Vec<Touch> = read
         .iter()
-        .filter_map(|e| {
-            if let Some(c) = e.get("commit") {
-                return touch(&c["author"]["user"], &c["committedDate"]);
-            }
-            let who = if e.get("actor").is_some() {
-                &e["actor"]
+        .map(|e| {
+            let t = if let Some(c) = e.get("commit") {
+                touch(&c["author"]["user"], &c["committedDate"])
             } else {
-                &e["author"]
+                let who = if e.get("actor").is_some() {
+                    &e["actor"]
+                } else {
+                    &e["author"]
+                };
+                touch(who, &e["createdAt"])
             };
-            touch(who, &e["createdAt"])
+            t.ok_or_else(|| format!("{what}: an item with no time"))
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     found.extend(touch(&v["editor"], &v["lastEditedAt"]));
-    let read = nodes(line).len() as u64;
-    let cut = line["totalCount"].as_u64().is_some_and(|n| n > read);
-    (found, cut)
+    let total = line["totalCount"]
+        .as_u64()
+        .ok_or_else(|| format!("{what}: no count"))?;
+    Ok((found, total > read.len() as u64))
 }
 
-fn base(v: &Value, kind: Kind) -> Option<Item> {
-    let (touches, cut) = touches(v);
-    Some(Item {
+fn base(v: &Value, kind: Kind, list: &str) -> Result<Item, String> {
+    let number = v["number"]
+        .as_u64()
+        .ok_or_else(|| format!("{list}: an item with no number"))?;
+    let what = format!("{list} #{number}");
+    let (touches, cut) = touches(v, &what)?;
+    Ok(Item {
         kind,
-        number: v["number"].as_u64()?,
+        number,
         title: text(v, "title"),
-        opened: touch(&v["author"], &v["createdAt"])?,
+        opened: touch(&v["author"], &v["createdAt"])
+            .ok_or_else(|| format!("{what}: no createdAt"))?,
         touches,
         cut,
-        labels: names(v),
+        labels: names(v, &what)?,
         issue: None,
         head: String::new(),
         draft: false,
         conflicting: false,
+        mergeable_unknown: false,
+        issue_open: None,
         others: Vec::new(),
     })
 }
@@ -318,7 +372,9 @@ fn base(v: &Value, kind: Kind) -> Option<Item> {
 /// The items in GitHub's answer to [`query`]: the stopped or questioned
 /// issues with no open pull request, and the pull requests `login` opened
 /// from a cycle's branch. Any list past one page is an error: a half-read
-/// answer would hide what is stale.
+/// answer would hide what is stale. So is a list or a field the query asks
+/// for that the answer does not carry, since it would leave an item out or
+/// read it as not conflicting (tehas-industry#1189).
 pub fn items(answer: &Value, login: &str) -> Result<Vec<Item>, String> {
     let repo = &answer["data"]["repository"];
     if repo.is_null() {
@@ -333,50 +389,73 @@ pub fn items(answer: &Value, login: &str) -> Result<Vec<Item>, String> {
             return Err(format!("{list}: {total} open, more than one page of 100"));
         }
     }
-    for i in nodes(&repo["stopped"]).iter().chain(nodes(&repo["asked"])) {
-        let in_review = i["closedByPullRequestsReferences"]["totalCount"]
-            .as_u64()
-            .unwrap_or(0)
-            > 0;
-        if in_review {
-            continue;
-        }
-        let Some(it) = base(i, Kind::Issue) else {
-            continue;
-        };
-        if !found
-            .iter()
-            .any(|f| f.kind == Kind::Issue && f.number == it.number)
-        {
-            found.push(it);
+    for list in ["stopped", "asked"] {
+        for i in nodes(&repo[list], list)? {
+            let it = base(i, Kind::Issue, list)?;
+            let in_review = i["closedByPullRequestsReferences"]["totalCount"]
+                .as_u64()
+                .ok_or_else(|| {
+                    format!(
+                        "{list} #{}: closedByPullRequestsReferences: no count",
+                        it.number
+                    )
+                })?
+                > 0;
+            if in_review {
+                continue;
+            }
+            if !found
+                .iter()
+                .any(|f| f.kind == Kind::Issue && f.number == it.number)
+            {
+                found.push(it);
+            }
         }
     }
-    for p in nodes(&repo["pullRequests"]) {
-        let head = text(p, "headRefName");
-        let Some(number) = pull::issue_of(&head) else {
+    for p in nodes(&repo["pullRequests"], "pullRequests")? {
+        let mut it = base(p, Kind::Pull, "pullRequests")?;
+        let what = format!("pullRequests #{}", it.number);
+        let head = p["headRefName"]
+            .as_str()
+            .ok_or_else(|| format!("{what}: no headRefName"))?;
+        let Some(number) = pull::issue_of(head) else {
             continue;
         };
         if !settings::same_login(p["author"]["login"].as_str().unwrap_or_default(), login) {
             continue;
         }
-        let Some(mut it) = base(p, Kind::Pull) else {
-            continue;
-        };
-        if let Some(issue) = nodes(&p["closingIssuesReferences"])
+        let closes = nodes(
+            &p["closingIssuesReferences"],
+            &format!("{what}: closingIssuesReferences"),
+        )?;
+        if let Some(issue) = closes.iter().find(|i| i["number"].as_u64() == Some(number)) {
+            let of = format!("{what}: issue #{number}");
+            it.labels.extend(names(issue, &of)?);
+            it.others = nodes(
+                &issue["closedByPullRequestsReferences"],
+                &format!("{of}: closedByPullRequestsReferences"),
+            )?
             .iter()
-            .find(|i| i["number"].as_u64() == Some(number))
-        {
-            it.labels.extend(names(issue));
-            it.others = nodes(&issue["closedByPullRequestsReferences"])
-                .iter()
-                .filter_map(|o| o["number"].as_u64())
-                .filter(|o| *o != it.number)
-                .collect();
+            .filter_map(|o| o["number"].as_u64())
+            .filter(|o| *o != it.number)
+            .collect();
+            it.issue_open = match issue["state"].as_str() {
+                Some("OPEN") => Some(true),
+                Some(_) => Some(false),
+                None => return Err(format!("{of}: no state")),
+            };
         }
         it.issue = Some(number);
         it.head = text(p, "headRefOid");
-        it.draft = p["isDraft"].as_bool().unwrap_or(false);
-        it.conflicting = p["mergeable"].as_str() == Some("CONFLICTING");
+        it.draft = flag(p, "isDraft", &what)?;
+        match p["mergeable"].as_str() {
+            Some("CONFLICTING") => it.conflicting = true,
+            Some("MERGEABLE") => {}
+            // GitHub works it out lazily, and may name a state this reader
+            // does not know: neither is read as a conflict or as none.
+            Some(_) => it.mergeable_unknown = true,
+            None => return Err(format!("{what}: no mergeable")),
+        }
         found.push(it);
     }
     Ok(found)

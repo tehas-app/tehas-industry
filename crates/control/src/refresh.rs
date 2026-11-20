@@ -472,6 +472,14 @@ pub fn settle(records: &Records, answers: &[Answer], now: Seconds) -> (Records, 
                 ));
                 continue;
             }
+            // An answer this does not know asked nothing it can count on.
+            _ => {
+                warnings.push(format!(
+                    "tehasbot refresh answered in a way industry does not know: {}; no refresh asked this turn",
+                    a.said
+                ));
+                continue;
+            }
         };
         // Only an answered ask starts the clock: a failed one never reached
         // the factory. A failure carries the clock it found; an answer after

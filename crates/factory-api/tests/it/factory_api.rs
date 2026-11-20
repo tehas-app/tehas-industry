@@ -263,8 +263,12 @@ fn each_limit_state() {
 }
 
 #[test]
-fn an_unknown_limit_state_is_refused() {
-    assert!(status_with(|v| v["limit"]["state"] = json!("later")).is_err());
+fn an_unknown_limit_state_reads_as_unknown() {
+    let s = status_with(|v| v["limit"]["state"] = json!("later")).unwrap();
+    assert_eq!(s.limit.state, LimitState::Unknown);
+    assert!(!s.limit.lasts());
+    // A state is a word: anything else still does not read.
+    assert!(status_with(|v| v["limit"]["state"] = json!(3)).is_err());
 }
 
 #[test]
@@ -621,7 +625,7 @@ fn history_issue_is_the_shape_of_tehas_history() {
 fn a_history_line_that_does_not_read_is_left_out() {
     let h = History::parse(
         r#"{"api": 1, "cycles": [
-            {"kind": "refresh", "issue": 4},
+            {"kind": 7, "issue": 4},
             {"kind": "work"},
             {"kind": "work", "issue": 4, "stepNumber": "x", "ended": "never"}
         ]}"#,
@@ -819,12 +823,12 @@ fn a_disk_cycles_answer_that_is_not_whole_is_refused() {
             }),
         ),
         (
-            "unknown state",
-            changed(CYCLES, |v| v["cycles"]["state"] = json!("partial")),
+            "empty state",
+            changed(CYCLES, |v| v["cycles"]["state"] = json!("")),
         ),
         (
-            "state in capitals",
-            changed(CYCLES, |v| v["cycles"]["state"] = json!("Read")),
+            "state not a word",
+            changed(CYCLES, |v| v["cycles"]["state"] = json!(1)),
         ),
         (
             "unreadable with a list",

@@ -79,6 +79,17 @@ fn industry() -> Industry {
         if v["query"].as_str().is_some_and(|q| q.contains("search(")) {
             return Answer::new(200, r#"{"data":{"search":{"nodes":[]}}}"#);
         }
+        // What `mw-mem ask` reads of an ask's issue: open.
+        if let Some(n) = github_reach::subject_numbers(v["query"].as_str().unwrap_or_default()) {
+            return github_reach::subjects(&n, |_| {
+                Some(github_reach::subject(
+                    "Issue",
+                    "OPEN",
+                    "2026-11-05T10:00:00Z",
+                    &[],
+                ))
+            });
+        }
         let one = held.join(format!("held-{}.json", v["variables"]["n"]));
         Answer::new(
             200,
@@ -95,9 +106,9 @@ fn industry() -> Industry {
 fn issue(comments: &[serde_json::Value]) -> serde_json::Value {
     json!({"data": {"repository": {"issue": {
         "number": 1, "state": "OPEN", "title": "t", "body": "b", "lastEditedAt": null,
-        "labels": {"nodes": []},
-        "timelineItems": {"nodes": []},
-        "comments": {"nodes": comments},
+        "labels": {"totalCount": 0, "nodes": []},
+        "timelineItems": {"pageInfo": {"hasPreviousPage": false}, "nodes": []},
+        "comments": {"pageInfo": {"hasPreviousPage": false}, "nodes": comments},
     }}}})
 }
 

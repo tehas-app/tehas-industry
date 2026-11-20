@@ -122,3 +122,7 @@ slots.live	#1453
 buttons.major	#1453
 view.renames	#1453
 out.renames	#1453
+
+# The connector over a caller's own HttpConnector, which could send a key
+# over plain http to any host; web_kit::https_tuned and Https::new replace it.
+\bhttps_over\b	#1179

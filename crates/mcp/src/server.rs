@@ -146,8 +146,9 @@ impl Factory {
         if !settings::is_name(name) {
             return Err(format!("factory {name:?}: not a name"));
         }
-        if !settings::is_server_url(url) {
-            return Err(format!("factory {name}: {url:?} is not an http(s) URL"));
+        if let Some(p) = settings::safe_hosts::problem(url, settings::safe_hosts::Names::AtConnect)
+        {
+            return Err(format!("factory {name}: {p}"));
         }
         if key.is_empty() {
             return Err(format!(
@@ -359,6 +360,8 @@ impl Config {
     }
 
     /// Whether `key` is the caller's: the digests are compared, never the key.
+    /// The digest is of a key [`key_of`] took, and `handle` holds a bearer to
+    /// the same rule before it asks.
     fn is_caller(&self, key: &str) -> bool {
         self.caller == KeyDigest::of(key)
     }
@@ -423,7 +426,10 @@ impl Server {
         let Some(key) = web_kit::bearer(req.headers()) else {
             return empty(StatusCode::UNAUTHORIZED);
         };
-        if !self.config.is_caller(key) {
+        // The strength rule holds where a key is admitted, not only where
+        // the caller's copy is read: a bearer short of it is refused with the
+        // answer a wrong key gets, so the refusal tells nothing apart.
+        if !settings::is_mcp_key(key) || !self.config.is_caller(key) {
             return empty(StatusCode::UNAUTHORIZED);
         }
         if req.headers().contains_key(header::ORIGIN) {

@@ -241,7 +241,8 @@ impl Index {
         let tx = self.db.transaction().map_err(sqlerr)?;
         for c in comments {
             // Who wrote it is checked when the index is read, against the
-            // bot and millwright of that day.
+            // bot and millwright of that day, by the fold of the login: kept
+            // without the App's `[bot]`, compared in lower case.
             let sig = marker::park(&c.body, c.number).map(|p| p.sig);
             let decision = marker::decision(&c.body, c.number).map(|a| a.word());
             let row = format!("comment {} of {project}#{}", c.id, c.number);
@@ -256,7 +257,11 @@ impl Index {
                    created_at = excluded.created_at, updated_at = excluded.updated_at,
                    body = excluded.body, park_sig = excluded.park_sig, decision = excluded.decision",
                 params![
-                    project, number, id, c.author, c.created_at, c.updated_at, c.body, sig,
+                    project,
+                    number,
+                    id,
+                    settings::login_slug(&c.author),
+                    c.created_at, c.updated_at, c.body, sig,
                     decision
                 ],
             )
@@ -377,7 +382,7 @@ impl Index {
                 .prepare(
                     "SELECT c.number FROM comments c JOIN tickets t
                        ON t.project = c.project AND t.number = c.number
-                     WHERE c.project = ?1 AND c.park_sig = ?2 AND c.author = ?3 AND c.number != ?4
+                     WHERE c.project = ?1 AND c.park_sig = ?2 AND lower(c.author) = ?3 AND c.number != ?4
                      GROUP BY c.number ORDER BY max(t.updated_at) DESC LIMIT ?5",
                 )
                 .map_err(sqlerr)?;
@@ -386,7 +391,7 @@ impl Index {
                     params![
                         project,
                         sig,
-                        bot,
+                        settings::login_fold(bot),
                         issue,
                         i64::try_from(limit).unwrap_or(i64::MAX)
                     ],
@@ -443,16 +448,21 @@ impl Index {
             .prepare(
                 "SELECT c.number, c.id, c.decision, c.created_at,
                    (SELECT count(*) FROM comments p WHERE p.project = c.project AND p.number = c.number
-                      AND p.author = ?3 AND p.park_sig IS NOT NULL AND p.created_at > c.created_at),
+                      AND lower(p.author) = ?3 AND p.park_sig IS NOT NULL AND p.created_at > c.created_at),
                    t.pull, t.state, t.state_reason, t.merged, t.labels
                  FROM comments c JOIN tickets t ON t.project = c.project AND t.number = c.number
-                 WHERE c.project = ?1 AND c.author = ?2 AND c.decision IN ('retry', 'change')
+                 WHERE c.project = ?1 AND lower(c.author) = ?2 AND c.decision IN ('retry', 'change')
                  ORDER BY c.created_at DESC LIMIT ?4",
             )
             .map_err(sqlerr)?;
         let rows = stmt
             .query_map(
-                params![project, me, bot, i64::try_from(limit).unwrap_or(i64::MAX)],
+                params![
+                    project,
+                    settings::login_fold(me),
+                    settings::login_fold(bot),
+                    i64::try_from(limit).unwrap_or(i64::MAX)
+                ],
                 |r| {
                     let parked: i64 = r.get(4)?;
                     let state: String = r.get(6)?;

@@ -35,9 +35,12 @@ pub fn valid_args() -> Vec<String> {
     ["settings", "valid"].map(str::to_owned).to_vec()
 }
 
-/// When a load checks a setting.
+/// When a load checks a setting. One industry does not know is
+/// [`When::Unknown`], and such a setting is sent to the console to check
+/// whatever its value, so the console, not industry, decides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum When {
     /// It has a default, so it always holds something.
     Always,
@@ -47,6 +50,9 @@ pub enum When {
     Named,
     /// When a command requires it.
     Required,
+    /// A rule tehas names that industry does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// One row of the rules.
@@ -97,15 +103,18 @@ impl Rules {
     }
 
     /// The pairs of `values` a load would check, in the order of `values`:
-    /// every one with a value, and a `named` setting even when its value is
-    /// empty. An empty value is unset otherwise. A name with no row is sent
-    /// too: the console takes anything for it, and the role settings have no
-    /// row of their own.
+    /// every one with a value, and a `named` setting or one whose `when`
+    /// industry does not know even when its value is empty. An empty value
+    /// is unset otherwise. A name with no row is sent too: the console takes
+    /// anything for it, and the role settings have no row of their own.
     pub fn to_check<'a>(&self, values: &'a BTreeMap<String, String>) -> Vec<(&'a str, &'a str)> {
         values
             .iter()
             .filter(|(name, value)| {
-                !value.is_empty() || self.row(name).is_some_and(|r| r.when == When::Named)
+                !value.is_empty()
+                    || self
+                        .row(name)
+                        .is_some_and(|r| matches!(r.when, When::Named | When::Unknown))
             })
             .map(|(n, v)| (n.as_str(), v.as_str()))
             .collect()

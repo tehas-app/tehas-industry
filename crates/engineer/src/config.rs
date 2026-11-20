@@ -38,13 +38,9 @@ pub fn setups(settings: &Settings, engineer: &Engineer) -> Result<Vec<Setup>, Ve
         }
         // Optional: a factory the millwright does not watch has none.
         let millwright = std::fs::read_to_string(f.dir.join("millwright.env")).unwrap_or_default();
-        let mcp_url = match (
-            env_value(&millwright, "MW_MCP_URL").filter(|u| !u.is_empty()),
-            &f.domain,
-        ) {
-            (Some(u), _) => u,
-            (None, Some(d)) => format!("http://{d}/mcp"),
-            (None, None) => {
+        let mcp_url = match settings::factory_mcp_url(&millwright, f.domain.as_deref()) {
+            Some(u) => u,
+            None => {
                 problems.push(format!(
                     "factories/{name}: no MCP URL: set MW_MCP_URL in millwright.env or TEHAS_DOMAIN in instance.env"
                 ));

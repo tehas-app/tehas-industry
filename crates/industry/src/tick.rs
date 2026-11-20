@@ -19,7 +19,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use control::refresh::{self as refreshes, Answer as RefreshAnswer, Ask};
-use control::{Answer, Sent, limit_to_send, observe};
+use control::{Answer, Sent, limit_known, limit_to_send, observe};
 use decision::{Allowance, Seconds, State, Why};
 use factory_api::{Api, Limit, LimitShow, RefreshAsk, Status};
 use futures_util::FutureExt as _;
@@ -371,7 +371,8 @@ pub async fn tick<B: Backend + Sync>(
     // a drain made since the last poll (AGENTS.md rule 2). Only a factory
     // the status says is free is asked: one stale or held gets no limit
     // anyway.
-    let free = |a: &Result<Status, String>| a.as_ref().is_ok_and(|s| !s.stale && !s.limit.lasts());
+    let free =
+        |a: &Result<Status, String>| a.as_ref().is_ok_and(|s| !s.stale && !left_alone(&s.limit));
     let limits = join_all(managed.iter().zip(&answers).map(|(n, a)| async move {
         if free(a) {
             Some(read_limit(backend, n).await)
@@ -410,6 +411,13 @@ pub async fn tick<B: Backend + Sync>(
                 }
                 if s.stale {
                     note(&mut log, memory, name, "stale".to_owned());
+                } else if !limit_known(&s.limit) {
+                    note(
+                        &mut log,
+                        memory,
+                        name,
+                        "its limit is in a state industry does not know; no limit sent".to_owned(),
+                    );
                 } else if s.limit.lasts() {
                     note(
                         &mut log,
@@ -618,7 +626,11 @@ pub async fn tick<B: Backend + Sync>(
     let due: Vec<(&String, factory_api::LimitSet)> = allowances
         .iter()
         .filter(|(n, _)| memory.managed.get(*n) == Some(&true))
-        .filter(|(n, _)| statuses.get(n.as_str()).is_some_and(|s| !s.limit.lasts()))
+        .filter(|(n, _)| {
+            statuses
+                .get(n.as_str())
+                .is_some_and(|s| !left_alone(&s.limit))
+        })
         .filter_map(|(n, a)| Some((n, limit_to_send(a, memory.sent.get(n).copied(), now)?)))
         .collect();
     let results = join_all(due.iter().map(|(name, limit)| async move {
@@ -660,11 +672,19 @@ pub async fn tick<B: Backend + Sync>(
 }
 
 /// The issues `status`'s start order lets start, or None when it holds no
-/// order with `--only` in force: then any ready issue may start.
+/// order with `--only` in force: then any ready issue may start. An order in
+/// a state industry does not know is not known to be in force, so it reads
+/// as none: any ready issue may start, and a refresh with paths is held.
 fn only_order(status: &factory_api::Status) -> Option<BTreeSet<u64>> {
     let o = status.order.as_ref()?;
     (o.state == factory_api::OrderState::Ok && o.only == Some(true))
         .then(|| o.issues.iter().copied().collect())
+}
+
+/// Whether the loop sends `limit`'s factory no limit: it holds one until
+/// cleared, or one in a state industry does not know.
+fn left_alone(limit: &factory_api::Limit) -> bool {
+    limit.lasts() || !limit_known(limit)
 }
 
 /// Decide the refreshes to ask each managed factory for, from its newest
@@ -882,6 +902,10 @@ fn refresh_line(a: &RefreshAnswer) -> String {
         RefreshAsk::Declined(why) => format!("refresh of #{pr} at {at} declined: {why}"),
         RefreshAsk::Retry => format!("refresh ask of #{pr} at {at} failed: {}", a.said),
         RefreshAsk::Broken(_) => format!("refresh ask of #{pr} at {at} broken: {}", a.said),
+        _ => format!(
+            "refresh ask of #{pr} at {at} answered in a way industry does not know: {}",
+            a.said
+        ),
     }
 }
 

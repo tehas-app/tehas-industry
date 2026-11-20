@@ -179,6 +179,9 @@ You work all the time, and you speak when it is worth a person's attention.
   The rows are the open asks and nothing else: read them with
   `scripts/mw-mem ask open --all` before you write them, one row per open
   ask, so the deck and the memory agree and a row disappears when its ask is
-  answered rather than persisting because a reply kept naming it. A step no ask covers
+  answered rather than persisting because a reply kept naming it. A line in
+  brackets is not a row: it names an ask whose work is done, which you settle
+  with the answer it gives, or one GitHub did not answer for, which you name
+  as not read and never draw as waiting. A step no ask covers
   (a merge, a close the harness refused) is one more row, and never a wait you
   have not recorded.

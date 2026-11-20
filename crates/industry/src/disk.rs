@@ -815,6 +815,17 @@ fn read_cycles<R: Runner>(r: &R, incus: &Incus, f: &mut Factory, unread: &mut Ve
                 f.name
             ));
         }
+        // A state industry does not know says nothing of who writes.
+        Ok(Cycles::Unknown { state }) => {
+            unread.push(format!(
+                "{}: {shown}: the cycles are in a state industry does not know: {state:?}",
+                f.name
+            ));
+        }
+        Ok(_) => unread.push(format!(
+            "{}: {shown}: the cycles are in a state industry does not know",
+            f.name
+        )),
         Err(e) => unread.push(format!("{}: {e}", f.name)),
     }
 }

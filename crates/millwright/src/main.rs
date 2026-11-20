@@ -83,19 +83,25 @@ const USAGE: &str = "usage: industry-millwright factory <verb> [args]
            factory's pull requests, that nobody but the --ignore logins has
            touched for H hours (1 to 720), oldest first, one a line:
              stale issue #<n> last=<ISO> by=<login> for=<age> mw=<ISO|-> <title>
-             stale pull #<n> issue=<n> last=<ISO> by=<login> for=<age> mw=<ISO|-> draft=<yes|no> conflict=<yes|no> also=<n,...|-> takeover=<yes|no> <title>
+             stale pull #<n> issue=<n> last=<ISO> by=<login> for=<age> mw=<ISO|-> draft=<yes|no> conflict=<yes|no|unknown> also=<n,...|-> closed=<yes|no|-> takeover=<yes|no> <title>
            mw=: an --ignore login's touch since the last other one, so it has
-           acted already. also=: the other open pull requests that close the
-           issue. takeover=yes: it conflicts at a head industry asked FACTORY
-           to refresh, and the factory took or declined that ask H hours ago
-           or more; no refresh is queued and no other pull request closes the
-           issue. --industry-stdin reads the asks from `industry status
-           --json` on standard input. Without it, or when it does not read,
-           every pull request is takeover=no and standard error says why. An
-           issue a run owns, or one whose last touch cannot be known, is left
-           out.
-  exit: 0 read, 2 GitHub could not be read, 64 bad argument, 78 a login or
-        the hours are not one
+           acted already. conflict=unknown: GitHub has not worked it out
+           yet. also=: the other open pull requests that close the issue.
+           closed=: whether that issue is closed, - when the pull request
+           does not close it. takeover=yes: it conflicts at a head industry
+           asked FACTORY to refresh, and the factory took or declined that
+           ask H hours ago or more; no refresh is queued, no other pull
+           request closes the issue and the issue is open. Industry asks
+           only while the issue carries tehas:awaiting-merge or
+           needs-human-attention, so one with neither is never
+           takeover=yes. --industry-stdin reads the asks from `industry
+           status --json` on standard input. Without it, or when it does
+           not read, every pull request is takeover=no and standard error
+           says why. An issue a run owns, or one whose last touch cannot be
+           known, is left out.
+  exit: 0 read, 2 GitHub could not be read or its answer lacks a list or a
+        field asked for, so no line is printed, 64 bad argument, 78 a login
+        or the hours are not one
   held     whether a person holds the issue on GitHub: a hold comment with
            no tehas:ready added after it. When it is held, one line:
              held #<n> by=<login> <reason>
@@ -396,7 +402,8 @@ fn dispatch(args: &[String], stdin: Option<String>) -> ExitCode {
 /// memory is opened (rule 2); then the verb, whose arguments are all checked
 /// before it writes.
 fn mem_verb(args: &[String]) -> ExitCode {
-    let done = mem::Settings::read(|k| std::env::var(k).ok()).and_then(|s| mem::run(args, &s));
+    let done = mem::Settings::read(|k| std::env::var(k).ok())
+        .and_then(|s| mem::run(args, &s, &Gh::ambient()));
     match done {
         Ok(out) => {
             print!("{out}");

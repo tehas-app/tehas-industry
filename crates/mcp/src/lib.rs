@@ -16,7 +16,6 @@ use std::error::Error;
 use std::fmt;
 use std::future::Future;
 use std::io;
-use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -27,13 +26,13 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, Uri};
-use hyper_rustls::{HttpsConnector, MaybeHttpsStream};
+use hyper_rustls::MaybeHttpsStream;
 use hyper_util::client::legacy::Client as HttpClient;
-use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::connect::dns::{GaiResolver, Name};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
+use web_kit::Addrs;
 
 /// The revision the handshake asks for. The server also speaks 2026-07-28,
 /// which has no `initialize`; this client starts with one.
@@ -119,7 +118,8 @@ impl fmt::Debug for Client {
 }
 
 impl Client {
-    /// A client of the server at `url` (http or https) with the key `key`.
+    /// A client of the server at `url` with the key `key`: https, or plain
+    /// http to a local address (`settings::safe_hosts`).
     pub fn new(url: &str, key: String) -> Result<Client, String> {
         Client::with_lookup(url, key, system_lookup())
     }
@@ -134,6 +134,12 @@ impl Client {
         }
         if uri.host().is_none_or(str::is_empty) {
             return Err(format!("the MCP URL has no host: {url}"));
+        }
+        // The key rides on every request, so the URL is held to where a key
+        // may go before any is made; a name is judged where it connects.
+        if let Some(p) = settings::safe_hosts::problem(url, settings::safe_hosts::Names::AtConnect)
+        {
+            return Err(format!("the MCP URL: {p}"));
         }
         if key.is_empty() {
             return Err("the MCP key is empty".into());
@@ -393,21 +399,28 @@ impl Client {
 }
 
 /// The HTTP client of every request this crate makes: the name lookup and
-/// the connect bounded as `Bounded` says, http or https.
+/// the connect bounded as `Bounded` says, https to any host and plain http to
+/// a local address only (`web_kit::connect`), since every request carries a
+/// key.
 fn http_client(find: Find) -> HttpClient<Bounded, Full<Bytes>> {
-    let mut http = HttpConnector::new_with_resolver(Lookup(find));
-    // The outer bound is the one that fires. hyper-util divides a connect
-    // timeout over the addresses of one host and starts the second address
-    // family only after its own happy-eyeballs wait, so the inner bound is
-    // a backstop kept short on purpose: given the whole of
-    // `CONNECT_TIMEOUT` it ends the wait itself, at the preferred family,
-    // and never lets a working address of the other family be tried.
-    http.set_connect_timeout(Some(CONNECT_TIMEOUT / 4));
-    http.set_happy_eyeballs_timeout(Some(Duration::from_millis(200)));
-    // The request is small and the answer follows it, so waiting for the
-    // answer before the bytes are sent costs a round trip on every call.
-    http.set_nodelay(true);
-    let https = web_kit::https_over(http);
+    let https = web_kit::Https::new(
+        lookup(find),
+        &web_kit::Tuning {
+            // The outer bound is the one that fires. hyper-util divides a
+            // connect timeout over the addresses of one host and starts the
+            // second address family only after its own happy-eyeballs wait,
+            // so the inner bound is a backstop kept short on purpose: given
+            // the whole of `CONNECT_TIMEOUT` it ends the wait itself, at the
+            // preferred family, and never lets a working address of the
+            // other family be tried.
+            connect_timeout: Some(CONNECT_TIMEOUT / 4),
+            happy_eyeballs_timeout: Some(Duration::from_millis(200)),
+            // The request is small and the answer follows it, so waiting for
+            // the answer before the bytes are sent costs a round trip on
+            // every call.
+            nodelay: true,
+        },
+    );
     HttpClient::builder(TokioExecutor::new()).build(Bounded { inner: https })
 }
 
@@ -424,8 +437,6 @@ fn health_uri(mcp: &Uri) -> Result<Uri, hyper::http::Error> {
     b.build()
 }
 
-/// The addresses of a name.
-type Addrs = Box<dyn Iterator<Item = SocketAddr> + Send>;
 /// Finds a name's addresses: the operating system's resolver, but in a test.
 type Find =
     Arc<dyn Fn(Name) -> Pin<Box<dyn Future<Output = io::Result<Addrs>> + Send>> + Send + Sync>;
@@ -442,20 +453,9 @@ fn system_lookup() -> Find {
 /// A name lookup under `LOOKUP_TIMEOUT`, which is what the connector calls
 /// for a host. A lookup that ran out is an error of the lookup, so the
 /// connector names that step and nothing has to guess it from the time spent.
-#[derive(Clone)]
-struct Lookup(Find);
-
-impl tower_service::Service<Name> for Lookup {
-    type Response = Addrs;
-    type Error = io::Error;
-    type Future = Pin<Box<dyn Future<Output = io::Result<Addrs>> + Send>>;
-
-    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
-
-    fn call(&mut self, name: Name) -> Self::Future {
-        let found = (self.0)(name);
+fn lookup(find: Find) -> web_kit::Resolver {
+    web_kit::Resolver::new(move |name| {
+        let found = find(name);
         Box::pin(async move {
             tokio::time::timeout(LOOKUP_TIMEOUT, found)
                 .await
@@ -466,7 +466,7 @@ impl tower_service::Service<Name> for Lookup {
                     ))
                 })
         })
-    }
+    })
 }
 
 /// The name lookup and the TCP connect, under `CONNECT_TIMEOUT` together.
@@ -477,7 +477,7 @@ impl tower_service::Service<Name> for Lookup {
 /// here instead, and its errors name the step and the host:port.
 #[derive(Clone)]
 struct Bounded {
-    inner: HttpsConnector<HttpConnector<Lookup>>,
+    inner: web_kit::Https,
 }
 
 impl fmt::Debug for Bounded {

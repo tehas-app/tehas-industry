@@ -20,7 +20,7 @@ fn factory() -> Factory {
         repo: "acme/web".into(),
         bot: "acme-bot".into(),
         me: "acme-millwright".into(),
-        allowed: vec!["alice".into()],
+        allowed: vec!["alice".into(), "carol".into()],
         control: 1,
         max_starts: 2,
         gives_files: true,
@@ -571,6 +571,57 @@ fn an_escalated_issue_waits_until_a_person_hands_it_back() {
 }
 
 #[test]
+fn an_answer_after_the_ask_is_read_even_with_the_escalation_label_on() {
+    let mut i = parked();
+    i.labels.push(facts::ESCALATED.into());
+    i.comments
+        .push(mine(7, Action::Ask, 12, 101, &decision(Action::Ask)));
+    i.comments.push(said(102, "carol", 15, "Start it again."));
+    let x = decide_with(&i, &BTreeSet::from(["carol".to_owned()]));
+    assert_eq!(x.answer.unwrap().by, "carol");
+    assert!(i.labels.iter().any(|l| l == facts::ESCALATED));
+}
+
+/// One rule for "the same account": an App is `<slug>[bot]` in REST and
+/// `<slug>` in GraphQL, and GitHub's case is not the setting's.
+#[test]
+fn the_bot_and_millwright_are_known_by_either_spelling() {
+    let f = Factory {
+        bot: "acme-bot[bot]".into(),
+        me: "Acme-Millwright".into(),
+        allowed: vec!["Alice".into(), "carol".into(), "acme-bot".into()],
+        ..factory()
+    };
+    let mut i = parked();
+    i.labels.push(facts::ESCALATED.into());
+    i.comments[0].author = "ACME-bot".into();
+    i.events.push(labeled(facts::READY, "acme-millwright", 11));
+    i.comments
+        .push(mine(7, Action::Ask, 12, 101, &decision(Action::Ask)));
+    i.comments
+        .push(said(102, "Acme-Bot", 13, "Visible ones only."));
+    assert_eq!(
+        facts::answer_candidates(&i, &f),
+        BTreeSet::new(),
+        "the bot is no candidate"
+    );
+    i.comments.push(said(103, "carol", 14, "All of them."));
+    let both = BTreeSet::from(["carol".to_owned(), "Acme-Bot".to_owned()]);
+    let Read::Decide(x) = facts::read(&i, &f, &both) else {
+        panic!("decided")
+    };
+    assert_eq!(x.parks.len(), 1, "the park is the bot's");
+    assert_eq!(x.asked.len(), 1, "the question is millwright's");
+    assert_eq!(x.starts, 1, "the label is millwright's");
+    assert_eq!(x.answer.unwrap().by, "carol");
+    assert_eq!(
+        x.approval,
+        facts::READY,
+        "Alice's approval counts as alice's"
+    );
+}
+
+#[test]
 fn an_issue_a_person_escalated_is_not_read() {
     let mut i = parked();
     i.labels.push(facts::ESCALATED.into());
@@ -592,13 +643,19 @@ fn a_question_waits_for_an_answer_from_a_writer() {
         .push(mine(7, Action::Ask, 12, 101, &decision(Action::Ask)));
     assert_eq!(skip(&i), Skip::Waiting);
 
-    // The bot and outsiders do not answer.
+    // The bot and outsiders do not answer, nor does a writer who is not an
+    // allowed labeller, whatever the caller says of them.
     i.comments
         .push(said(102, "acme-bot", 13, "Visible ones only."));
     i.comments.push(said(103, "mallory", 14, "All of them."));
     let candidates = facts::answer_candidates(&i, &factory());
-    assert_eq!(candidates, BTreeSet::from(["mallory".to_owned()]));
+    assert!(candidates.is_empty(), "{candidates:?}");
     assert_eq!(skip(&i), Skip::Waiting);
+    let mallory = BTreeSet::from(["mallory".to_owned()]);
+    let Read::Skip(s) = facts::read(&i, &factory(), &mallory) else {
+        panic!("mallory answered")
+    };
+    assert_eq!(s, Skip::Waiting);
 
     i.comments
         .push(said(104, "carol", 15, "Visible ones only."));

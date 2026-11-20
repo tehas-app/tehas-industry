@@ -75,7 +75,7 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
                 chat session from this sender; prints the session's answer
                 once the turn that took it ends. Waits 300 seconds unless
                 --wait says otherwise, at most 3600
-  MW_MCP_URL       the factory's MCP URL, http or https
+  MW_MCP_URL       the factory's MCP URL: https, or plain http to a local address
   MW_MCP_KEY_FILE  a file that holds the key
   MW_SETTINGS_DIR  a directory holding industry.toml, for the two millwright
                    verbs: the index, millwright's login and the factories
@@ -85,7 +85,7 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
                    when MW_SETTINGS_DIR does not say where it is
   MW_ENGINEER_DB   the engineer's store, for failing-scores, when it is not
                    /var/lib/industry-engineer/engineer.db
-  MW_CHAT_URL      the chat's address, http or https, for chat-send
+  MW_CHAT_URL      the chat's address, https or local http, for chat-send
   MW_CHAT_KEY_FILE a file that holds this sender's key, for chat-send
 exit: 0 done, 1 failed, 64 bad argument, 69 the factory has no such tool,
       75 chat-send delivered the message but no answer came in time: do

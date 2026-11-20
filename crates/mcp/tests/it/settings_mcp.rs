@@ -206,6 +206,44 @@ fn mcp_refuses_a_key_env_that_holds_a_key_of_the_server() {
     assert_eq!(s.mcp.unwrap().key_env, settings::mcp_caller_key_env());
 }
 
+/// The rule asks industry's own names, not a shape (#1196): the concierge's
+/// key for a factory's MCP server, a factory's gateway key, millwright's, any
+/// other caller of the gateway and a model server's token each hold a key
+/// with another use, and the caller's key must be one of its own. The words
+/// name the variable that is taken.
+#[test]
+fn mcp_refuses_a_key_env_that_holds_any_other_key() {
+    let repo = Repo::new();
+    repo.factories();
+    for var in [
+        settings::concierge_mcp_key_env("acme-web"),
+        settings::gateway_key_env("acme-web"),
+        settings::gateway_key_env(settings::MILLWRIGHT),
+        settings::gateway_key_env(settings::CONCIERGE),
+        settings::developer_key_env("alice"),
+        "INDUSTRY_GATEWAY_KEY_SOMEONE".to_owned(),
+        settings::sender_key_env("obeya"),
+        settings::GITHUB_APP_KEY.to_owned(),
+        settings::WIZARD_KEY.to_owned(),
+    ] {
+        repo.industry(&format!(
+            "{INDUSTRY}\n[mcp]\nlisten = \"127.0.0.1:8492\"\nkey_env = \"{var}\"\nfactories = [\"acme-web\"]\n"
+        ));
+        refused(&repo, &format!("mcp key_env \"{var}\" holds"));
+        refused(&repo, &settings::mcp_caller_key_env());
+    }
+    // A model server's token, by the pool that names it.
+    let pools = INDUSTRY.replace(
+        "[pool.main]\nceiling = 4\n",
+        "[pool.main]\nceiling = 4\nservers = [{ url = \"https://llm.example/v1\", token_env = \"INDUSTRY_MODEL_TOKEN_MAIN\" }]\n",
+    );
+    repo.industry(&format!(
+        "{pools}\n[gateway]\nlisten = \"192.0.2.1:8480\"\nurl = \"http://192.0.2.1:8480\"\n\
+         \n[mcp]\nlisten = \"127.0.0.1:8492\"\nkey_env = \"INDUSTRY_MODEL_TOKEN_MAIN\"\nfactories = [\"acme-web\"]\n"
+    ));
+    refused(&repo, "a model server's token");
+}
+
 /// The key is a secret, so the section holds a variable name and nothing
 /// else: a name of a factory's variable would push it to a factory.
 #[test]

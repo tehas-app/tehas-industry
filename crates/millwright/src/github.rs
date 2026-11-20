@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use crate::bounded::{self, Kill};
 use crate::facts::{Comment, Event, EventKind, Issue};
 use crate::file_issue;
+use crate::mem::subject::{Read, Subject, Subjects};
 use crate::overlap::{Line, Pull, Running};
 use crate::pulls::{self, Linked, Note, Titles};
 use crate::tickets::{Ticket, TicketComment};
@@ -25,16 +26,28 @@ pub trait GitHub {
     /// The open issues that carry `needs-human-attention`.
     fn parked(&self, repo: &str) -> Result<Vec<u64>, String>;
     fn issue(&self, repo: &str, number: u64) -> Result<Issue, String>;
-    /// `login` may write to `repo`. Anything GitHub does not confirm is no.
-    fn can_write(&self, repo: &str, login: &str) -> bool;
+    /// `login` may write to `repo`: `Ok(false)` only when GitHub answered
+    /// that it may not. A read that failed is an error, never a no, since a
+    /// no leads to a write (tehas-industry#1219).
+    fn can_write(&self, repo: &str, login: &str) -> Result<bool, String>;
     /// Issues and pull requests updated at or after `since`, oldest first.
     fn tickets(&self, repo: &str, since: Option<&str>) -> Result<Vec<Ticket>, String>;
     /// Issue and pull request comments updated at or after `since`, oldest first.
     fn comments(&self, repo: &str, since: Option<&str>) -> Result<Vec<TicketComment>, String>;
     fn comment(&self, repo: &str, number: u64, body: &str) -> Result<(), String>;
     fn add_label(&self, repo: &str, number: u64, label: &str) -> Result<(), String>;
-    /// Make the label if the repository has none of that name.
-    fn make_label(&self, repo: &str, label: &str, color: &str, description: &str);
+    /// Take `label` off issue `number`. A label that is not there is gone
+    /// already.
+    fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<(), String>;
+    /// Make the label if the repository has none of that name. An error is
+    /// anything but a label that is there afterwards.
+    fn make_label(
+        &self,
+        repo: &str,
+        label: &str,
+        color: &str,
+        description: &str,
+    ) -> Result<(), String>;
 }
 
 /// The user agent GitHub requires.
@@ -146,17 +159,109 @@ fn message_of(body: &Bytes) -> Option<String> {
     v.get("message").and_then(Value::as_str).map(str::to_owned)
 }
 
-const ISSUE_QUERY: &str = "query($owner: String!, $name: String!, $n: Int!) {
-  repository(owner: $owner, name: $name) { issue(number: $n) {
-    number state title body lastEditedAt
-    labels(first: 100) { nodes { name } }
-    timelineItems(last: 250, itemTypes: [LABELED_EVENT, UNLABELED_EVENT, RENAMED_TITLE_EVENT]) {
-      nodes { __typename
+/// The most items of a list one GraphQL request may ask for. GitHub answers
+/// no more, so a window past it would be cut with nothing to say so.
+const PAGE: u32 = 100;
+
+/// The issue's two lists that [`Gh::issue`] reads whole, newest page first:
+/// the name, the arguments besides the window, and what a node holds.
+const ISSUE_LISTS: [(&str, &str, &str); 2] = [
+    (
+        "timelineItems",
+        ", itemTypes: [LABELED_EVENT, UNLABELED_EVENT, RENAMED_TITLE_EVENT]",
+        "__typename
         ... on LabeledEvent { createdAt actor { login } label { name } }
         ... on UnlabeledEvent { createdAt actor { login } label { name } }
-        ... on RenamedTitleEvent { createdAt actor { login } } } }
-    comments(last: 100) { nodes { databaseId author { login } createdAt lastEditedAt editor { login } body } }
-  } } }";
+        ... on RenamedTitleEvent { createdAt actor { login } }",
+    ),
+    (
+        "comments",
+        "",
+        "databaseId author { login } createdAt lastEditedAt editor { login } body",
+    ),
+];
+
+/// One page of `list`, the newest, or with `before` the one before the
+/// cursor `$before`.
+fn issue_list((list, args, fields): (&str, &str, &str), before: bool) -> String {
+    let before = if before { ", before: $before" } else { "" };
+    format!(
+        "{list}(last: {PAGE}{before}{args}) {{
+      pageInfo {{ hasPreviousPage startCursor }}
+      nodes {{ {fields} }} }}"
+    )
+}
+
+/// The query [`Gh::issue`] sends first: the issue, its labels and the newest
+/// page of each of [`ISSUE_LISTS`].
+fn issue_query() -> String {
+    let lists: Vec<String> = ISSUE_LISTS.iter().map(|l| issue_list(*l, false)).collect();
+    format!(
+        "query($owner: String!, $name: String!, $n: Int!) {{
+  repository(owner: $owner, name: $name) {{ issue(number: $n) {{
+    number state title body lastEditedAt
+    labels(first: {PAGE}) {{ totalCount nodes {{ name }} }}
+    {}
+  }} }} }}",
+        lists.join("\n    ")
+    )
+}
+
+/// The query for the page of one of [`ISSUE_LISTS`] before `$before`.
+fn older_query(list: (&str, &str, &str)) -> String {
+    format!(
+        "query($owner: String!, $name: String!, $n: Int!, $before: String!) {{
+  repository(owner: $owner, name: $name) {{ issue(number: $n) {{
+    {}
+  }} }} }}",
+        issue_list(list, true)
+    )
+}
+
+/// Every node of `list` of issue `number`, oldest first, from `first`, its
+/// newest page, and the pages before it. A page with no nodes or no page
+/// info is an error, never an empty list: the run decides on the newest
+/// approval, park and answer, and on how many starts it made, so a list read
+/// in part would hide them (tehas-industry#1263).
+fn whole_list(
+    gh: &Gh,
+    repo: &str,
+    number: u64,
+    list: (&str, &str, &str),
+    first: &Value,
+) -> Result<Vec<Value>, String> {
+    let name = list.0;
+    let what = |e: &str| format!("{repo}#{number}: {name}: {e}");
+    let mut pages: Vec<Vec<Value>> = Vec::new();
+    let mut page = first.clone();
+    for _ in 0..PAGES_MAX {
+        let nodes = page["nodes"]
+            .as_array()
+            .ok_or_else(|| what("the answer holds no list of nodes"))?;
+        pages.push(nodes.clone());
+        let info = &page["pageInfo"];
+        match info["hasPreviousPage"].as_bool() {
+            Some(false) => {
+                pages.reverse();
+                return Ok(pages.concat());
+            }
+            Some(true) => {}
+            None => return Err(what("the answer does not say whether there is more")),
+        }
+        let before = info["startCursor"]
+            .as_str()
+            .ok_or_else(|| what("the answer names no page before this one"))?;
+        let v = gh
+            .on_repo(
+                repo,
+                &older_query(list),
+                json!({"n": number, "before": before}),
+            )
+            .map_err(|e| what(&e))?;
+        page = v["data"]["repository"]["issue"][name].clone();
+    }
+    Err(what(&format!("more than {PAGES_MAX} pages of {PAGE}")))
+}
 
 /// The most open issues or pull requests [`Gh::line`] reads, one page.
 /// Past it the line is not read whole, so it is not read at all.
@@ -365,18 +470,23 @@ impl Gh {
     /// One GraphQL request with `variables`, GitHub's whole answer. An
     /// answer with errors is an error, as `gh` had it.
     pub(crate) fn graphql(&self, query: &str, variables: Value) -> Result<Value, String> {
-        let got = self.rest(
-            Method::POST,
-            "graphql",
-            Some(&json!({"query": query, "variables": variables})),
-        )?;
-        let v: Value =
-            serde_json::from_slice(&got.body).map_err(|_| "GraphQL: not JSON".to_owned())?;
+        let v = self.graphql_answer(query, variables)?;
         if let Some(e) = v["errors"].as_array().and_then(|e| e.first()) {
             let why = e["message"].as_str().unwrap_or("no message");
             return Err(format!("GraphQL: {why}"));
         }
         Ok(v)
+    }
+
+    /// One GraphQL request with `variables`, GitHub's whole answer with any
+    /// errors in it: for a caller that reads which part of a query failed.
+    pub(crate) fn graphql_answer(&self, query: &str, variables: Value) -> Result<Value, String> {
+        let got = self.rest(
+            Method::POST,
+            "graphql",
+            Some(&json!({"query": query, "variables": variables})),
+        )?;
+        serde_json::from_slice(&got.body).map_err(|_| "GraphQL: not JSON".to_owned())
     }
 
     /// A query on `repo` alone, with `$owner` and `$name`.
@@ -682,20 +792,8 @@ impl Titles for Gh {
         GitHub::add_label(self, repo, number, label)
     }
 
-    /// A label that is not there is gone already.
     fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<(), String> {
-        match self.write(
-            Method::DELETE,
-            &format!(
-                "repos/{repo}/issues/{number}/labels/{}",
-                escape(label, false)
-            ),
-            &json!({}),
-        ) {
-            Ok(_) => Ok(()),
-            Err(why) if why.contains("404") => Ok(()),
-            Err(why) => Err(why),
-        }
+        GitHub::remove_label(self, repo, number, label)
     }
 }
 
@@ -728,15 +826,14 @@ impl GitHub for Gh {
     }
 
     fn issue(&self, repo: &str, number: u64) -> Result<Issue, String> {
-        let v = self.on_repo(repo, ISSUE_QUERY, json!({"n": number}))?;
+        let v = self.on_repo(repo, &issue_query(), json!({"n": number}))?;
         let i = &v["data"]["repository"]["issue"];
         if i.is_null() {
             return Err(format!("{repo}#{number}: no such issue"));
         }
-        let events = i["timelineItems"]["nodes"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let [events, comments] = ISSUE_LISTS.map(|l| whole_list(self, repo, number, l, &i[l.0]));
+        let events = events?
+            .iter()
             .filter_map(|e| {
                 let label = e["label"]["name"].as_str().unwrap_or_default().to_owned();
                 let kind = match e["__typename"].as_str()? {
@@ -752,13 +849,13 @@ impl GitHub for Gh {
                 })
             })
             .collect();
-        let comments = i["comments"]["nodes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|c| {
-                Some(Comment {
-                    id: c["databaseId"].as_u64()?,
+        let comments = comments?
+            .iter()
+            .map(|c| {
+                Ok(Comment {
+                    id: c["databaseId"]
+                        .as_u64()
+                        .ok_or_else(|| format!("{repo}#{number}: a comment with no id"))?,
                     author: login_of(&c["author"]),
                     at: s(c, "createdAt"),
                     edited_at: opt(c, "lastEditedAt"),
@@ -768,16 +865,23 @@ impl GitHub for Gh {
                     body: s(c, "body"),
                 })
             })
-            .collect();
+            .collect::<Result<_, String>>()?;
+        let labels = &i["labels"];
+        let label_nodes = labels["nodes"]
+            .as_array()
+            .ok_or_else(|| format!("{repo}#{number}: labels: no list of nodes"))?;
+        match labels["totalCount"].as_u64() {
+            Some(n) if n <= u64::from(PAGE) => {}
+            Some(n) => return Err(format!("{repo}#{number}: {n} labels, more than {PAGE}")),
+            None => return Err(format!("{repo}#{number}: labels: no count")),
+        }
         Ok(Issue {
             number,
             open: i["state"].as_str() == Some("OPEN"),
             title: s(i, "title"),
             body: s(i, "body"),
-            labels: i["labels"]["nodes"]
-                .as_array()
-                .into_iter()
-                .flatten()
+            labels: label_nodes
+                .iter()
                 .filter_map(|l| l["name"].as_str().map(str::to_owned))
                 .collect(),
             edited_at: opt(i, "lastEditedAt"),
@@ -786,12 +890,27 @@ impl GitHub for Gh {
         })
     }
 
-    fn can_write(&self, repo: &str, login: &str) -> bool {
-        self.json(&format!(
+    fn can_write(&self, repo: &str, login: &str) -> Result<bool, String> {
+        let path = format!(
             "repos/{repo}/collaborators/{}/permission",
             escape(login, false)
-        ))
-        .is_ok_and(|v| matches!(v["permission"].as_str(), Some("admin" | "write")))
+        );
+        let v = match self.json(&path) {
+            Ok(v) => v,
+            // GitHub's answer for an account that is no collaborator.
+            Err(why) if why.starts_with("GitHub answered 404 ") => return Ok(false),
+            Err(why) => return Err(format!("whether {login} may write to {repo}: {why}")),
+        };
+        match v["permission"].as_str() {
+            Some("admin" | "write" | "maintain") => Ok(true),
+            Some("read" | "triage" | "none") => Ok(false),
+            Some(p) => Err(format!(
+                "whether {login} may write to {repo}: GitHub answered the permission {p:?}"
+            )),
+            None => Err(format!(
+                "whether {login} may write to {repo}: GitHub's answer names no permission"
+            )),
+        }
     }
 
     fn tickets(&self, repo: &str, since: Option<&str>) -> Result<Vec<Ticket>, String> {
@@ -864,13 +983,44 @@ impl GitHub for Gh {
         .map(|_| ())
     }
 
-    fn make_label(&self, repo: &str, label: &str, color: &str, description: &str) {
-        // It fails when the label is there already, which is fine.
-        let _ = self.write(
+    /// A label that is there already makes GitHub answer 422. A 422 is taken
+    /// as that only once GitHub shows the label, since the same status also
+    /// answers a name or color it refuses.
+    fn make_label(
+        &self,
+        repo: &str,
+        label: &str,
+        color: &str,
+        description: &str,
+    ) -> Result<(), String> {
+        let made = self.write(
             Method::POST,
             &format!("repos/{repo}/labels"),
             &json!({ "name": label, "color": color, "description": description }),
         );
+        match made {
+            Ok(_) => Ok(()),
+            Err(why) if why.starts_with("GitHub answered 422 ") => self
+                .json(&format!("repos/{repo}/labels/{}", escape(label, false)))
+                .map(|_| ())
+                .map_err(|e| format!("the label {label} of {repo}: {why}; and then {e}")),
+            Err(why) => Err(format!("the label {label} of {repo}: {why}")),
+        }
+    }
+
+    fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<(), String> {
+        match self.write(
+            Method::DELETE,
+            &format!(
+                "repos/{repo}/issues/{number}/labels/{}",
+                escape(label, false)
+            ),
+            &json!({}),
+        ) {
+            Ok(_) => Ok(()),
+            Err(why) if why.starts_with("GitHub answered 404 ") => Ok(()),
+            Err(why) => Err(why),
+        }
     }
 }
 
@@ -1123,4 +1273,181 @@ fn address(v: &Value, repo: &str) -> Result<String, String> {
         .as_str()
         .map(|u| format!("{u}\n"))
         .ok_or_else(|| format!("{repo}: GitHub gave no address"))
+}
+
+/// How many issues and pull requests one query of [`Subjects`] asks about.
+/// GitHub limits what one query may cost, and a factory's asks can name
+/// hundreds of issues.
+pub const SUBJECTS_PER_QUERY: usize = 50;
+
+/// What a query of [`Subjects`] reads of each number: the same fields of an
+/// issue and of a pull request.
+const SUBJECT_FIELDS: &str = "__typename
+      ... on Issue { state updatedAt labels(first: 100) { nodes { name } } }
+      ... on PullRequest { state updatedAt labels(first: 100) { nodes { name } } }";
+
+/// The query of [`Subjects`] for `numbers`: one field a number, `n<number>`.
+pub fn subjects_query(numbers: &[u64]) -> String {
+    let fields: String = numbers
+        .iter()
+        .map(|n| format!("    n{n}: issueOrPullRequest(number: {n}) {{ {SUBJECT_FIELDS} }}\n"))
+        .collect();
+    format!(
+        "query($owner: String!, $name: String!) {{\n  repository(owner: $owner, name: $name) {{\n{fields}  }}\n}}"
+    )
+}
+
+/// One number of a [`subjects_query`] answer: what it read, or why not. A
+/// field GitHub named an error for is not read, even where part of it came
+/// back: its labels may be the part missing.
+fn subject_of(node: &Value, why: Option<&str>) -> Result<Subject, String> {
+    if let Some(why) = why {
+        return Err(why.to_owned());
+    }
+    if node.is_null() {
+        return Err("GitHub answered nothing for it".to_owned());
+    }
+    let pull = match node["__typename"].as_str() {
+        Some("Issue") => false,
+        Some("PullRequest") => true,
+        _ => return Err("GitHub did not say whether it is an issue".into()),
+    };
+    let state = s(node, "state");
+    if state.is_empty() {
+        return Err("GitHub gave no state".into());
+    }
+    Ok(Subject {
+        pull,
+        state,
+        updated_at: s(node, "updatedAt"),
+        labels: names_of(node),
+    })
+}
+
+/// What one [`subjects_query`] answer `v` says of each number of `chunk`.
+/// The answer may be partial: GitHub answers a number that is no issue with
+/// that field null and an error naming it, and the other fields still read.
+/// An error that names no field may be about any of them, so it fails every
+/// number, as an answer with no repository does.
+fn subjects_of(v: &Value, chunk: &[u64]) -> Read {
+    let errors: Vec<(&str, &str)> = v["errors"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .map(|e| {
+            let field = e["path"][1].as_str().unwrap_or_default();
+            (field, e["message"].as_str().unwrap_or("no message"))
+        })
+        .collect();
+    let fields = &v["data"]["repository"];
+    let whole = if fields.is_object() {
+        errors.iter().find(|(f, _)| f.is_empty()).map(|e| e.1)
+    } else {
+        Some(
+            errors
+                .first()
+                .map_or("GitHub answered no repository", |e| e.1),
+        )
+    };
+    if let Some(why) = whole {
+        return chunk
+            .iter()
+            .map(|n| (*n, Err(format!("GraphQL: {why}"))))
+            .collect();
+    }
+    chunk
+        .iter()
+        .map(|n| {
+            let field = format!("n{n}");
+            let why = errors.iter().find(|(f, _)| *f == field).map(|e| e.1);
+            (*n, subject_of(&fields[&field], why))
+        })
+        .collect()
+}
+
+impl Subjects for Gh {
+    fn subjects(&self, repo: &str, numbers: &[u64]) -> Read {
+        let Some((owner, name)) = repo.split_once('/') else {
+            return numbers
+                .iter()
+                .map(|n| (*n, Err(format!("{repo}: not owner/name"))))
+                .collect();
+        };
+        let mut read = Vec::new();
+        for chunk in numbers.chunks(SUBJECTS_PER_QUERY) {
+            let got = self
+                .rest(
+                    Method::POST,
+                    "graphql",
+                    Some(&json!({
+                        "query": subjects_query(chunk),
+                        "variables": {"owner": owner, "name": name},
+                    })),
+                )
+                .and_then(|got| {
+                    serde_json::from_slice::<Value>(&got.body)
+                        .map_err(|_| "GraphQL: not JSON".to_owned())
+                });
+            match got {
+                Ok(v) => read.extend(subjects_of(&v, chunk)),
+                Err(why) => read.extend(chunk.iter().map(|n| (*n, Err(why.clone())))),
+            }
+        }
+        read
+    }
+}
+
+#[cfg(test)]
+mod subject_tests {
+    use super::*;
+
+    fn open() -> Value {
+        json!({"__typename": "Issue", "state": "OPEN", "updatedAt": "2026-11-02T00:00:00Z",
+               "labels": {"nodes": [{"name": "bug"}]}})
+    }
+
+    #[test]
+    fn a_number_github_named_an_error_for_is_not_read_even_with_part_of_it() {
+        let v = json!({
+            "data": {"repository": {"n1": open(), "n2": null, "n3": open()}},
+            "errors": [
+                {"path": ["repository", "n2"], "message": "no such issue"},
+                {"path": ["repository", "n3", "labels"], "message": "labels timed out"},
+            ],
+        });
+        let read = subjects_of(&v, &[1, 2, 3, 4]);
+        assert_eq!(read[0].1.as_ref().unwrap().labels, ["bug"]);
+        assert_eq!(read[1].1, Err("no such issue".into()));
+        assert_eq!(
+            read[2].1,
+            Err("labels timed out".into()),
+            "partial is not read"
+        );
+        assert_eq!(read[3].1, Err("GitHub answered nothing for it".into()));
+    }
+
+    #[test]
+    fn an_error_about_no_field_or_no_repository_fails_every_number() {
+        let v = json!({
+            "data": {"repository": {"n1": open()}},
+            "errors": [{"message": "something went wrong"}],
+        });
+        assert_eq!(
+            subjects_of(&v, &[1]),
+            vec![(1, Err("GraphQL: something went wrong".into()))]
+        );
+        let v =
+            json!({"data": null, "errors": [{"type": "RATE_LIMITED", "message": "rate limited"}]});
+        assert_eq!(
+            subjects_of(&v, &[1, 2]),
+            vec![
+                (1, Err("GraphQL: rate limited".into())),
+                (2, Err("GraphQL: rate limited".into()))
+            ]
+        );
+        assert_eq!(
+            subjects_of(&json!({}), &[1]),
+            vec![(1, Err("GraphQL: GitHub answered no repository".into()))]
+        );
+    }
 }

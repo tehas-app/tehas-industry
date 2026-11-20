@@ -55,8 +55,9 @@ pub fn observe(
     let report = match s.all_hands {
         Some(all_hands) if !s.stale => Some(Report {
             // A limit that lasts until cleared starts nothing more, as a
-            // pause does, and the loop does not replace it.
-            paused: s.is_paused() || s.limit.lasts(),
+            // pause does, and the loop does not replace it. Nor one in a
+            // state industry does not know, which may hold the factory.
+            paused: s.is_paused() || s.limit.lasts() || !limit_known(&s.limit),
             all_hands,
             // The queue unread is nothing known to be waiting.
             waiting: s.demand.as_ref().map_or(0, |d| d.waiting),
@@ -88,6 +89,19 @@ pub struct Sent {
     pub cycles: u32,
     pub plan: bool,
     pub at: Seconds,
+}
+
+/// Whether industry knows the state of `limit`. A state it does not know
+/// may hold the factory: such a factory is left alone, as one held until
+/// cleared, starts nothing in the decision, and gets no limit. The states
+/// are named here, not asked of `factory_api`, so a state it names later
+/// stays unknown here until this reads it.
+pub fn limit_known(limit: &factory_api::Limit) -> bool {
+    use factory_api::LimitState;
+    matches!(
+        limit.state,
+        LimitState::None | LimitState::Ok | LimitState::Expired | LimitState::Unreadable
+    )
 }
 
 /// The limit to send now, or none when the factory holds the same one and

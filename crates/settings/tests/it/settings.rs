@@ -2964,6 +2964,7 @@ pool = "main"
 [concierge.factory.acme-web]
 repo = "acme/web"
 dashboard = "https://acme-web.example.org"
+mcp_url = "https://acme-web.example.org/mcp"
 
 [concierge.factory.acme-site]
 repo = "acme/site"
@@ -3079,15 +3080,61 @@ fn concierge_takes_what_it_is_given() {
 
 #[test]
 fn concierge_managed_defaults_its_mcp_url() {
-    let c = concierge_repo().load().unwrap().concierge.unwrap();
+    // The default is plain http on the factory's dashboard name, which is a
+    // local name only under the landing site's suffix.
+    let repo = concierge_repo();
+    rewrite_industry(
+        &repo,
+        "mcp_url = \"https://acme-web.example.org/mcp\"\n",
+        "",
+    );
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!("{text}{WORKSHOP}url = \"http://industry.tehas\"\nhost_label = \"-host\"\n"),
+    );
+    concierge_env_domain(&repo, "acme-web.tehas");
+    repo.write(
+        "factories/acme-web/millwright.env",
+        "MW_REPO=acme/web\nMW_ADAPTER=tehas\n",
+    );
+    repo.write("factories/acme-web/millwright.md", "Notes.\n");
+    let c = repo.load().unwrap().concierge.unwrap();
     assert_eq!(
         c.factories["acme-web"],
         settings::ConciergeFactory {
             repo: "acme/web".to_owned(),
             dashboard: "https://acme-web.example.org".to_owned(),
-            mcp_url: "http://acme-web.example.org/mcp".to_owned(),
+            mcp_url: "http://acme-web.tehas/mcp".to_owned(),
             managed: true,
         }
+    );
+}
+
+#[test]
+fn concierge_refuses_a_default_mcp_url_on_a_public_name() {
+    // TEHAS_DOMAIN under a public domain would send the concierge's MCP key
+    // over the internet in plain http (#1082).
+    let repo = concierge_repo();
+    rewrite_industry(
+        &repo,
+        "mcp_url = \"https://acme-web.example.org/mcp\"\n",
+        "",
+    );
+    let e = repo.load().unwrap_err().join("\n");
+    assert!(
+        e.contains("concierge factory acme-web: mcp_url")
+            && e.contains("http://acme-web.example.org/mcp")
+            && e.contains("use https"),
+        "{e}"
+    );
+}
+
+/// acme-web's `instance.env` with `TEHAS_DOMAIN` set to `domain`.
+fn concierge_env_domain(repo: &Repo, domain: &str) {
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}TEHAS_DOMAIN={domain}\n"),
     );
 }
 
@@ -3096,13 +3143,13 @@ fn concierge_managed_keeps_an_mcp_url_it_is_given() {
     let repo = concierge_repo();
     rewrite_industry(
         &repo,
-        "dashboard = \"https://acme-web.example.org\"\n",
-        "dashboard = \"https://acme-web.example.org\"\nmcp_url = \"http://web.example.org/mcp\"\n",
+        "mcp_url = \"https://acme-web.example.org/mcp\"\n",
+        "mcp_url = \"https://web.example.org/mcp\"\n",
     );
     let c = repo.load().unwrap().concierge.unwrap();
     assert_eq!(
         c.factories["acme-web"].mcp_url,
-        "http://web.example.org/mcp"
+        "https://web.example.org/mcp"
     );
     assert!(c.factories["acme-web"].managed);
 }
@@ -3123,6 +3170,11 @@ fn concierge_managed_needs_a_domain_for_its_mcp_url() {
         ),
     ] {
         let repo = concierge_repo();
+        rewrite_industry(
+            &repo,
+            "mcp_url = \"https://acme-web.example.org/mcp\"\n",
+            "",
+        );
         repo.write("factories/acme-web/instance.env", &format!("{ENV}{env}"));
         let problems = repo.load().unwrap_err();
         assert_eq!(problems.len(), 1, "{env:?}: {problems:#?}");
@@ -6908,4 +6960,157 @@ fn the_app_s_links_are_retracted_unless_a_factory_holds_it_off() {
         &format!("{FACTORY}\n[workshop]\nretract_links = \"no\"\n"),
     );
     refused(&repo, "expected a boolean");
+}
+
+// --- Keys travel only to safe hosts (#1080, #1082, #1083, #1179) -----------
+
+/// A key goes over plain http only to a local address. Each URL of the
+/// settings a key goes to is held to it, and the words name the fix.
+#[test]
+fn a_gateway_url_on_a_public_address_in_plain_http_is_refused() {
+    let repo = Repo::new();
+    with_gateway(&repo);
+    rewrite_industry(
+        &repo,
+        "url = \"http://192.0.2.1:8480/\"",
+        "url = \"http://8.8.8.8:8480/\"",
+    );
+    let e = repo.load().unwrap_err().join("\n");
+    assert!(
+        e.contains("industry.toml: gateway url")
+            && e.contains("8.8.8.8")
+            && e.contains("use https"),
+        "{e}"
+    );
+    // The same address over https, the bridge's, and this machine's all load.
+    for url in [
+        "https://8.8.8.8:8480/",
+        "http://192.0.2.1:8480/",
+        "http://127.0.0.1:8480/",
+    ] {
+        let repo = Repo::new();
+        with_gateway(&repo);
+        rewrite_industry(
+            &repo,
+            "url = \"http://192.0.2.1:8480/\"",
+            &format!("url = \"{url}\""),
+        );
+        repo.load().unwrap_or_else(|e| panic!("{url}: {e:?}"));
+    }
+}
+
+#[test]
+fn a_model_server_with_a_token_in_plain_http_off_the_network_is_refused() {
+    let repo = Repo::new();
+    with_gateway(&repo);
+    rewrite_industry(
+        &repo,
+        "{ url = \"https://llm.example/v1\", token_env",
+        "{ url = \"http://llm.example/v1\", token_env",
+    );
+    let e = repo.load().unwrap_err().join("\n");
+    assert!(
+        e.contains("pool main: server")
+            && e.contains("http://llm.example/v1")
+            && e.contains("use https"),
+        "{e}"
+    );
+    // A server with no token is sent no key, and loads in plain http: the
+    // fixture's own `http://fleet.example/v1` is one.
+    let repo = Repo::new();
+    with_gateway(&repo);
+    repo.load().unwrap();
+    // A token to a private address in plain http loads.
+    rewrite_industry(
+        &repo,
+        "{ url = \"https://llm.example/v1\", token_env",
+        "{ url = \"http://198.51.100.20:8080/v1\", token_env",
+    );
+    repo.load().unwrap();
+}
+
+#[test]
+fn a_warehouse_off_the_network_in_plain_http_is_refused() {
+    let repo = Repo::new();
+    with_gateway(&repo);
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!("{text}\n[archive]\ndir = \"/var/lib/industry/archive\"\n[warehouse]\nurl = \"http://warehouse.example.org:7480\"\n"),
+    );
+    let e = repo.load().unwrap_err().join("\n");
+    assert!(
+        e.contains("industry.toml: warehouse url") && e.contains("use https"),
+        "{e}"
+    );
+}
+
+/// The MCP URL of a factory the workshop reads: `MW_MCP_URL`, else the one
+/// made from `TEHAS_DOMAIN`. A name in plain http is local only under the
+/// landing site's suffix, `[workshop] url`'s.
+#[test]
+fn a_factory_s_mcp_url_in_plain_http_is_local_only_under_the_landing_site_s_suffix() {
+    let landing = "url = \"http://industry.tehas\"\nhost_label = \"-host\"\n";
+    let with_landing = |repo: &Repo| {
+        let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+        repo.write("industry.toml", &format!("{text}{landing}"));
+    };
+    let mw = |repo: &Repo, more: &str| {
+        repo.write(
+            "factories/acme-web/millwright.env",
+            &format!("MW_REPO=acme/web\nMW_ADAPTER=tehas\n{more}"),
+        );
+    };
+    // Under the suffix, by MW_MCP_URL or by TEHAS_DOMAIN: loads.
+    let repo = workshop_repo();
+    with_landing(&repo);
+    mw(&repo, "MW_MCP_URL=http://acme-web.tehas/mcp\n");
+    repo.load().unwrap();
+    let repo = workshop_repo();
+    with_landing(&repo);
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}TEHAS_DOMAIN=acme-web.tehas\n"),
+    );
+    repo.load().unwrap();
+    // A public name, given or made: refused, with the fix.
+    for (more, domain) in [
+        ("MW_MCP_URL=http://tehas.app/mcp\n", ""),
+        ("", "TEHAS_DOMAIN=tehas.app\n"),
+    ] {
+        let repo = workshop_repo();
+        with_landing(&repo);
+        mw(&repo, more);
+        repo.write("factories/acme-web/instance.env", &format!("{ENV}{domain}"));
+        let e = repo.load().unwrap_err().join("\n");
+        assert!(
+            e.contains("factories/acme-web: the MCP URL")
+                && e.contains("http://tehas.app/mcp")
+                && e.contains("use https"),
+            "{more}{domain}: {e}"
+        );
+    }
+    // Over https a public name loads; without a landing site in plain http
+    // no name is local.
+    let repo = workshop_repo();
+    mw(&repo, "MW_MCP_URL=https://tehas.app/mcp\n");
+    repo.load().unwrap();
+    let repo = workshop_repo();
+    mw(&repo, "MW_MCP_URL=http://acme-web.tehas/mcp\n");
+    assert!(repo.load().is_err());
+}
+
+/// A factory that neither the workshop nor the engineer reads is checked only
+/// when its `millwright.env` names a URL: the millwright reads that one.
+#[test]
+fn a_millwright_s_mcp_url_is_checked_when_it_is_given() {
+    let repo = Repo::new();
+    with_gateway(&repo);
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/millwright.env",
+        "MW_REPO=acme/web\nMW_ADAPTER=tehas\nMW_MCP_URL=http://8.8.8.8/mcp\n",
+    );
+    let e = repo.load().unwrap_err().join("\n");
+    assert!(e.contains("factories/acme-web: the MCP URL"), "{e}");
 }

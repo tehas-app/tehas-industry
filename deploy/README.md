@@ -223,6 +223,31 @@ row can hit systemd's start limit.
 It changes the layer only: a copy that `workshop create` put in the
 workshop's container stays there.
 
+### Where a key may go
+
+Industry sends a key or a token over `https://` to any host, and over plain
+`http://` only to a local address: a loopback address or `localhost`, a
+private address (the RFC 1918 ranges, where the bridge is, the shared range
+of RFC 6598 a tailnet uses, and IPv6 unique local addresses), an address of
+a documentation range, which no network routes, or a name under the landing
+site's suffix when `[workshop] url` is `http://industry.<suffix>`. The
+host's Caddy serves those names in plain http on the bridge, and the
+factories' MCP servers are read there. A link-local address and a name under
+a public domain are not local.
+
+`industry settings check` holds each URL a key goes to to this rule, and a
+settings change that breaks it is refused with 78 and a line that names the
+fix: `[gateway] url`, each model server that has a `token_env`, `[warehouse]
+url`, each `[concierge.factory.*] mcp_url` (or the one made from
+`TEHAS_DOMAIN`), and the MCP URL of each factory the workshop or the
+engineer reads (`MW_MCP_URL`, or `http://<TEHAS_DOMAIN>/mcp`). A factory
+whose `TEHAS_DOMAIN` is a public name sets `MW_MCP_URL` to its local name.
+Every program that holds a key checks again where it connects: plain http
+goes out only to a local address, after the name is looked up, so a local
+name the DNS points elsewhere sends nothing. A model server with no
+`token_env` is sent no key, and the gateway takes it in plain http to any
+host.
+
 ## Factories
 
 `sudo industry factory create <project>` (and `upgrade`, `drain` and the

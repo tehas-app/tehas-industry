@@ -151,7 +151,9 @@ pub fn started(answer: io::Result<Output>, issue: u64) -> Result<(), String> {
         factory_api::StartAsk::Refused(why) => {
             return Err(format!("tehas start {issue}: refused: {why}"));
         }
-        factory_api::StartAsk::Broken(_) => {
+        // Broken, or an answer industry does not know: nothing it can
+        // count on was recorded.
+        _ => {
             return Err(format!("tehas start {issue}: {}", out.failure()));
         }
     }

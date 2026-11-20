@@ -75,3 +75,47 @@ pub fn dir(name: &str) -> TestDir {
 pub fn start(answer: impl Fn(&Seen) -> Answer + Send + Sync + 'static) -> Fake {
     testing::fake_http::start_with(answer)
 }
+
+/// The numbers a query of `mem ask` reads, from its `n<number>:` fields, or
+/// `None` when `query` is not that query.
+pub fn subject_numbers(query: &str) -> Option<Vec<u64>> {
+    if !query.contains("issueOrPullRequest") {
+        return None;
+    }
+    Some(
+        query
+            .split_whitespace()
+            .filter_map(|w| w.strip_prefix('n')?.strip_suffix(':')?.parse().ok())
+            .collect(),
+    )
+}
+
+/// An issue or a pull request as that query reads it.
+pub fn subject(kind: &str, state: &str, updated: &str, labels: &[&str]) -> Value {
+    let labels: Vec<Value> = labels.iter().map(|l| json!({"name": l})).collect();
+    json!({"__typename": kind, "state": state, "updatedAt": updated, "labels": {"nodes": labels}})
+}
+
+/// GitHub's answer to that query, with `of` saying what each number is:
+/// `None` is no such issue, which GitHub answers with the field null and an
+/// error naming it.
+pub fn subjects(numbers: &[u64], of: impl Fn(u64) -> Option<Value>) -> Answer {
+    let mut fields = serde_json::Map::new();
+    let mut errors = Vec::new();
+    for n in numbers {
+        let node = of(*n).unwrap_or(Value::Null);
+        if node.is_null() {
+            errors.push(json!({
+                "type": "NOT_FOUND",
+                "path": ["repository", format!("n{n}")],
+                "message": format!("Could not resolve to an issue or pull request with the number of {n}."),
+            }));
+        }
+        fields.insert(format!("n{n}"), node);
+    }
+    let mut v = json!({"data": {"repository": fields}});
+    if !errors.is_empty() {
+        v["errors"] = Value::Array(errors);
+    }
+    Answer::new(200, v.to_string())
+}

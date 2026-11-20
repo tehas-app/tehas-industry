@@ -322,8 +322,13 @@ impl Past<'_> {
         self.lines.iter().filter(move |c| c.kind == kind)
     }
 
+    /// The last cycle or planning turn. A line of a kind industry does not
+    /// know says nothing of where the ticket stands.
     fn last(&self) -> Option<&Cycle> {
-        self.lines.last()
+        self.lines
+            .iter()
+            .rev()
+            .find(|c| matches!(c.kind, CycleKind::Work | CycleKind::Plan))
     }
 
     fn last_of(&self, kind: CycleKind) -> Option<&Cycle> {

@@ -61,6 +61,18 @@ fn a_limit_until_cleared_starts_nothing_like_a_pause() {
 }
 
 #[test]
+fn a_limit_in_an_unknown_state_starts_nothing_like_a_pause() {
+    let s = status(|v| {
+        v["limit"] = json!({"state": "frozen", "cycles": 3, "until": "2026-10-17T14:05:00Z"})
+    });
+    assert!(!control::limit_known(&s.limit));
+    let r = observe("a", Priority::Normal, Answer::Status(&s), 0, false)
+        .report
+        .unwrap();
+    assert!(r.paused);
+}
+
+#[test]
 fn no_answer_is_down_with_the_last_known_running() {
     let f = observe("a", Priority::Low, Answer::None, 3, false);
     assert_eq!(f.running, 3);
