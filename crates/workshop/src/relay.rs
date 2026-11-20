@@ -56,13 +56,14 @@ pub fn listen_addr(text: &str) -> Result<SocketAddr, String> {
 }
 
 /// A gateway's URL as the settings take it, with no slash at its end.
-/// Requests keep their own path after it.
+/// Requests keep their own path after it. The key goes there, so it is held
+/// to the rule of where a key may go (`settings::safe_hosts`): https, or
+/// plain http to a local address, which the connector checks again for a
+/// name at the connect.
 fn gateway_root(url: &str) -> Result<String, String> {
     let root = url.trim_end_matches('/');
-    if !settings::is_server_url(root) {
-        return Err(format!(
-            "{url:?} is not an http(s) URL without a user or a query"
-        ));
+    if let Some(p) = settings::safe_hosts::problem(root, settings::safe_hosts::Names::AtConnect) {
+        return Err(p);
     }
     Ok(root.to_owned())
 }

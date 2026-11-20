@@ -1,11 +1,13 @@
 //! What the industry's web servers and clients share, so each piece has one
-//! definition: the HTTPS connector, the reply helpers, bearer parsing, the
+//! definition: in [`connect`] the connector, which sends plain http only to
+//! a local address, the reply helpers, bearer parsing, the
 //! path segments a server routes on, HTML escaping and the secret file
 //! reader, in [`util`] hex, the constant-time compare, the clock and
 //! random bytes, in [`theme`] the factory's theme, fonts and favicon, in
 //! [`gzip`] the compressed form of the scripts and styles, and in
 //! [`modules`] the import map of the pages' scripts.
 
+pub mod connect;
 pub mod gzip;
 pub mod modules;
 pub mod theme;
@@ -19,43 +21,11 @@ use bytes::Bytes;
 use http_body_util::Full;
 use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Response, StatusCode};
-use hyper_util::client::legacy::connect::HttpConnector;
 use serde_json::{Value, json};
 
 pub use util::{hex, now, random, random_id, same};
 
-/// The connector every outbound client uses: TLS from the webpki roots,
-/// HTTP/1.
-pub type Https = hyper_rustls::HttpsConnector<HttpConnector>;
-
-/// A connector for `https://` and, for the tests' fake servers, `http://`.
-pub fn https() -> Https {
-    let mut http = HttpConnector::new();
-    http.enforce_http(false);
-    https_over(http)
-}
-
-/// A connector that refuses `http://`: for downloads that must be TLS.
-pub fn https_only() -> Https {
-    let mut http = HttpConnector::new();
-    http.enforce_http(false);
-    hyper_rustls::HttpsConnectorBuilder::new()
-        .with_webpki_roots()
-        .https_only()
-        .enable_http1()
-        .wrap_connector(http)
-}
-
-/// [`https`] over a connector the caller has tuned (timeouts, nodelay, a
-/// resolver). An `HttpConnector` must have had `enforce_http(false)`, or
-/// `https://` fails.
-pub fn https_over<H>(http: H) -> hyper_rustls::HttpsConnector<H> {
-    hyper_rustls::HttpsConnectorBuilder::new()
-        .with_webpki_roots()
-        .https_or_http()
-        .enable_http1()
-        .wrap_connector(http)
-}
+pub use connect::{Addrs, Https, Resolver, Tuning, https, https_only, https_tuned};
 
 /// A reply of `status` and content type `kind`, with no other header.
 pub fn reply(

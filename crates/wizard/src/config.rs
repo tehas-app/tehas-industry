@@ -73,10 +73,13 @@ pub fn problems(c: &Config) -> Vec<String> {
         }
     };
     let w = &c.wizard;
-    check(
-        settings::is_server_url(&c.gateway_url),
-        "gateway_url is not an http(s) URL without a user or a query".to_owned(),
-    );
+    // A key goes to each of the two: the gateway's and the wizard's own.
+    let key_url = |url: &str, what: &str| {
+        settings::safe_hosts::problem(url, settings::safe_hosts::Names::AtConnect)
+            .map(|p| format!("{what}: {p}"))
+    };
+    let gateway = key_url(&c.gateway_url, "gateway_url");
+    check(gateway.is_none(), gateway.unwrap_or_default());
     check(w.listen.port() != 0, "wizard listen has no port".to_owned());
     check(
         settings::is_origin(&w.url),
@@ -100,10 +103,8 @@ pub fn problems(c: &Config) -> Vec<String> {
             && l.tokens_per_draft != 0,
         "a wizard limit of 0 lets no one in".to_owned(),
     );
-    check(
-        settings::is_server_url(&c.workshop.url),
-        "workshop url is not an http(s) URL without a user or a query".to_owned(),
-    );
+    let workshop = key_url(&c.workshop.url, "workshop url");
+    check(workshop.is_none(), workshop.unwrap_or_default());
     check(
         settings::is_origin(&c.workshop.landing) && authority(&c.workshop.landing).is_some(),
         "workshop landing is not an origin".to_owned(),

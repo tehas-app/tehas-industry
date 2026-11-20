@@ -1801,3 +1801,23 @@ async fn without_model_lists_models_is_the_first_servers_answer() {
         "passed through to the first server alone"
     );
 }
+
+/// A server with no token is sent no key, so the gateway takes it over plain
+/// http to any host, as its pool file does (#1179). `0.0.0.0` is not a local
+/// address to `settings::safe_hosts`, and Linux connects it to this machine,
+/// so it stands in for a host off the network here.
+#[tokio::test]
+async fn a_server_with_no_token_is_dialled_in_plain_http_off_the_network() {
+    let up = upstream().await;
+    let off = format!("http://0.0.0.0:{}/v1", up.addr.port());
+    let mut gw = gateway_of(vec![format!("{{ url = \"{off}\" }}")]).await;
+    let resp = chat(&gw, r#"{"model":"chat","messages":[]}"#).await;
+    assert_eq!(resp.status(), 200, "{}", text(resp).await);
+    let seen = up.seen();
+    assert_eq!(seen.len(), 1);
+    assert!(
+        !seen[0].headers.contains_key("authorization"),
+        "no key goes to a server without a token"
+    );
+    gw.record().await;
+}

@@ -399,7 +399,7 @@ pub fn developer_key<R: Runner>(
 /// The name of an app's deploy token in the app's own layer. A name of its
 /// own, not `GH_TOKEN`, so a read that fell back to another layer's token
 /// could not pass unnoticed.
-pub const DEPLOY_TOKEN: &str = "INDUSTRY_DEPLOY_TOKEN";
+pub const DEPLOY_TOKEN: &str = settings::DEPLOY_TOKEN;
 
 /// The deploy token of `app`, read only from the app's own layer,
 /// `<app>.env`. A missing layer, or one without the token, stops this app's

@@ -113,6 +113,13 @@ fn what_settings_checked_is_checked_again() {
     let bad = [
         ("/gateway_url", json!("ftp://gateway")),
         ("/gateway_url", json!("")),
+        // The gateway key and a factory's MCP key go over plain http only to
+        // a local address (#1082).
+        ("/gateway_url", json!("http://8.8.8.8:8480")),
+        (
+            "/concierge/factories/acme-web/mcp_url",
+            json!("http://8.8.8.8/mcp"),
+        ),
         ("/concierge/listen", json!("0.0.0.0:0")),
         (
             "/concierge/url",

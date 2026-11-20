@@ -446,7 +446,8 @@ fn with_concierge(l: &Layout, app: &str) {
          address_header = \"cf-connecting-ip\"\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n\
          {app}\n\
          [concierge.factory.acme-web]\nrepo = \"example-org/acme-web\"\n\
-         dashboard = \"https://acme-web.example.org\"\n\n\
+         dashboard = \"https://acme-web.example.org\"\n\
+         mcp_url = \"https://acme-web.example.org/mcp\"\n\n\
          [concierge.factory.acme-site]\nrepo = \"acme/site\"\n\
          dashboard = \"https://acme.example.org\"\nmcp_url = \"https://acme.example.org/mcp\"\n",
     ));
