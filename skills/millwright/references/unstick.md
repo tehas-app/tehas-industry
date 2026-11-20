@@ -75,7 +75,8 @@ rules bind as if they were in `SKILL.md`. Paths are from the skill's folder.
      the asks" keeps for the owner (a hard rule, a protected path, a schema
      or public interface, behaviour users rely on, security), or the same
      stop twice after a decision of yours. Record the question with
-     `mw-mem ask add <issue> "<question>" "<choice> | <choice>"`: the
+     `mw-mem ask add <issue> "<question>" "<choice> | <choice>"`, with
+     `--pr <n>` when it is about a pull request, so its merge retires it: the
      question one way a person can answer it, and the choices as few as the
      work allows, four at the most, each a thing the pass can then do. The
      chat turns those choices into buttons, so a question and each choice are
@@ -85,13 +86,17 @@ rules bind as if they were in `SKILL.md`. Paths are from the skill's folder.
      hold a tab, which separates the fields of `ask open`. Report the open
      asks in the shape the page reads (the chat's own rules say it), or the
      wait is seen only as prose nobody presses. When the owner answers,
-     `mw-mem ask answer <id> "<answer>"` and act on it.
+     `mw-mem ask answer <id> "<answer>"` and act on it. `ask add` refuses an
+     ask on a CLOSED issue: the work is done, so there is nothing to ask.
      Before naming an open ask to the owner again, re-read it against the
      page it is about: the issue, the pull request, the park. When its
      source has moved (a new head, a new park, a merged blocker, a changed
-     body), the old ask is answered by events: answer it with what moved
-     (`ask answer <id> "moot: <what moved>"`) and add a corrected one, never
-     the same question again.
+     body), restate it with what moved (`ask restate <id> "<question>"
+     "<choices>"`), never the same question again. A restatement is not an
+     answer: `ask answer` refuses one, since it would take the decision off
+     the deck while the owner has decided nothing. When the move ended the
+     decision (the issue closed, the pull request merged), answer it with
+     that (`ask answer <id> "moot: <what moved>"`).
 5. Record it: `mw-mem case add <issue> <cap> "<real cause>" "<action>" "<evidence>"`,
    and `mw-mem act` for each change you made, one short line each (see
    "Actions as data" in `references/learning.md`). A lesson that held again gets

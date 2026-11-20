@@ -9,11 +9,18 @@
 //! cases that are the binary's alone say so and are left out then. The shim
 //! `mw-mem` runs them the same way.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use rusqlite::Connection;
+use serde_json::Value;
 use testing::TestDir;
+use testing::fake_http::{Answer, Fake};
+
+use crate::github_reach;
 
 struct Factory {
     industry: &'static str,
@@ -46,6 +53,12 @@ struct Out {
 struct Mem {
     dir: TestDir,
     db: PathBuf,
+    /// The GitHub `ask` reads an ask's issue on, as `o/r`.
+    fake: Fake,
+    /// What it says of a number: missing is an open issue, `Null` none.
+    github: Arc<Mutex<HashMap<u64, Value>>>,
+    /// While set, it answers nothing it can read.
+    down: Arc<AtomicBool>,
 }
 
 fn script() -> Option<PathBuf> {
@@ -68,7 +81,45 @@ impl Mem {
             .unwrap();
         }
         let db = dir.join("m.db");
-        Mem { dir, db }
+        github_reach::gh_on_path(&dir.join("bin"));
+        let github: Arc<Mutex<HashMap<u64, Value>>> = Arc::default();
+        let down = Arc::new(AtomicBool::new(false));
+        let (says, off) = (github.clone(), down.clone());
+        let fake = testing::fake_http::start_with(move |a| {
+            if off.load(Ordering::SeqCst) {
+                return Answer::new(502, "{}");
+            }
+            let v: Value = serde_json::from_str(&a.body).unwrap_or_default();
+            let Some(numbers) =
+                github_reach::subject_numbers(v["query"].as_str().unwrap_or_default())
+            else {
+                return Answer::new(404, r#"{"message":"Not Found"}"#);
+            };
+            let says = says.lock().unwrap();
+            github_reach::subjects(&numbers, |n| {
+                Some(says.get(&n).cloned().unwrap_or_else(|| {
+                    github_reach::subject("Issue", "OPEN", "2099-01-01T00:00:00Z", &[])
+                }))
+                .filter(|v| !v.is_null())
+            })
+        });
+        Mem {
+            dir,
+            db,
+            fake,
+            github,
+            down,
+        }
+    }
+
+    /// GitHub says `n` is `node` from now on.
+    fn says(&self, n: u64, node: Value) {
+        self.github.lock().unwrap().insert(n, node);
+    }
+
+    /// The GraphQL requests GitHub was sent.
+    fn reads(&self) -> usize {
+        self.fake.asked("/graphql")
     }
 
     /// One verb as factory `f`, with `env` added.
@@ -83,7 +134,16 @@ impl Mem {
         };
         c.args(args)
             .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    self.dir.join("bin").display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            )
+            .env("MW_GITHUB_API", &self.fake.url)
+            .env("MW_REPO", "o/r")
             .env("HOME", &self.dir)
             .env("MW_FACTORY", f.name)
             .env("MW_MEMORY", &self.db)
@@ -750,6 +810,8 @@ fn init_brings_an_older_memory_up_to_date_and_keeps_every_row() {
         ("cases", "skills"),
         ("actions", "skills"),
         ("asks", "options"),
+        ("asks", "pr"),
+        ("asks", "restated_at"),
         ("lessons", "trait"),
         ("lessons", "reviewed_at"),
         ("lessons", "setting"),
@@ -1159,6 +1221,313 @@ fn an_ask_is_open_until_answered_and_stale_after_the_hours() {
     );
     assert_eq!(m.run_as(&F2, &[], &["ask", "answer", &a1, "x"]).code, 1);
     assert_eq!(m.code(&["ask", "answer", "1"]), 64);
+}
+
+/// An issue or a pull request in `state`, last changed at `updated`.
+fn node(kind: &str, state: &str, updated: &str, labels: &[&str]) -> Value {
+    github_reach::subject(kind, state, updated, labels)
+}
+
+#[test]
+fn ask_open_shows_only_asks_whose_work_is_not_done() {
+    // #1287: an ask outlived its work, the deck kept offering it.
+    let m = Mem::new();
+    for p in [40, 41] {
+        m.says(p, node("PullRequest", "OPEN", "2026-11-06T16:00:00Z", &[]));
+    }
+    m.ok(&["ask", "add", "12", "Read it?", "Read | Leave"]);
+    m.ok(&[
+        "ask",
+        "add",
+        "13",
+        "Merge the train?",
+        "Merge | Wait",
+        "--pr",
+        "40",
+    ]);
+    m.ok(&["ask", "add", "14", "Split it?"]);
+    m.ok(&["ask", "add", "15", "Rebase it?", "", "--pr", "41"]);
+    assert_eq!(
+        m.one("SELECT group_concat(ifnull(pr, '-'), ' ') FROM asks"),
+        "- 40 - 41"
+    );
+    m.says(12, node("Issue", "CLOSED", "2026-11-06T16:07:13Z", &[]));
+    m.says(
+        40,
+        node("PullRequest", "MERGED", "2026-11-06T16:07:13Z", &[]),
+    );
+    m.says(
+        41,
+        node("PullRequest", "CLOSED", "2026-11-06T16:07:13Z", &[]),
+    );
+    let before = m.reads();
+    let open = m.ok(&["ask", "open"]);
+    assert_eq!(m.reads() - before, 1, "one read for the whole deck");
+    let lines: Vec<&str> = open.lines().collect();
+    assert_eq!(
+        lines[0].split('\t').collect::<Vec<_>>()[2..],
+        ["14", "Split it?", ""]
+    );
+    assert_eq!(
+        lines[1].split('\t').collect::<Vec<_>>()[2..],
+        ["15", "Rebase it?", ""],
+        "a pull request closed unmerged leaves the ask live"
+    );
+    assert_eq!(
+        lines[2..],
+        [
+            "(not shown: ask 1 on #12 is retired, issue #12 is CLOSED; settle it with `mw-mem ask answer 1 \"retired: issue #12 is CLOSED\"`)",
+            "(not shown: ask 2 on #13 is retired, pull request #40 is MERGED; settle it with `mw-mem ask answer 2 \"retired: pull request #40 is MERGED\"`)",
+        ]
+    );
+    assert_eq!(m.ok(&["ask", "open", "--all"]), open);
+    let q = github_reach::queries(&m.fake);
+    let (vars, query) = q.last().unwrap();
+    assert_eq!(
+        (vars["owner"].as_str(), vars["name"].as_str()),
+        (Some("o"), Some("r"))
+    );
+    for n in ["n12:", "n13:", "n14:", "n15:", "n40:", "n41:"] {
+        assert!(query.contains(n), "{n}: {query}");
+    }
+
+    m.exec("UPDATE asks SET at = '2026-01-01T00:00:00Z'");
+    let stale = m.ok(&["ask", "stale"]);
+    assert_eq!(
+        stale.lines().filter(|l| l.contains('\t')).count(),
+        2,
+        "{stale}"
+    );
+    assert!(
+        stale.contains("(not shown: ask 1 on #12 is retired"),
+        "{stale}"
+    );
+
+    // Settled as the line says, the row is gone and the issue no longer read.
+    m.ok(&["ask", "answer", "1", "retired: issue #12 is CLOSED"]);
+    m.ok(&["ask", "answer", "2", "retired: pull request #40 is MERGED"]);
+    assert_eq!(m.ok(&["ask", "open"]).lines().count(), 2);
+    assert!(
+        !github_reach::queries(&m.fake)
+            .last()
+            .unwrap()
+            .1
+            .contains("n12:")
+    );
+}
+
+#[test]
+fn ask_open_names_an_ask_it_could_not_read_and_never_shows_it_live() {
+    let m = Mem::new();
+    m.ok(&["ask", "add", "12", "Read it?"]);
+    m.ok(&["ask", "add", "13", "Merge it?"]);
+    m.says(13, Value::Null);
+    let o = m.run(&["ask", "open"]);
+    assert_eq!(o.code, 1, "{}", o.stderr);
+    assert_eq!(
+        o.stdout.lines().collect::<Vec<_>>()[1],
+        "(not shown: ask 2 on #13 was not read, so it is not known to be live, and it still holds #13: #13 was not read: Could not resolve to an issue or pull request with the number of 13.)"
+    );
+    assert!(o.stdout.starts_with("1\t"), "the issue that read is shown");
+    assert_eq!(
+        o.stderr.trim(),
+        "millwright: 1 of the asks could not be read on GitHub, so they are named, not shown as live"
+    );
+
+    m.down.store(true, Ordering::SeqCst);
+    let o = m.run(&["ask", "open", "--all"]);
+    assert_eq!(o.code, 1);
+    assert!(
+        !o.stdout.contains('\t'),
+        "GitHub down: no row is live: {}",
+        o.stdout
+    );
+    assert_eq!(o.stdout.lines().count(), 2, "{}", o.stdout);
+    assert!(
+        o.stdout.contains("ask 1 on #12 was not read"),
+        "{}",
+        o.stdout
+    );
+    assert_eq!(
+        m.run(&["ask", "stale"]).code,
+        0,
+        "nothing is old, so nothing is read"
+    );
+    m.exec("UPDATE asks SET at = '2026-01-01T00:00:00Z'");
+    assert_eq!(m.run(&["ask", "stale"]).code, 1);
+}
+
+#[test]
+fn ask_add_refuses_a_closed_issue_and_says_when_the_pull_merged() {
+    let m = Mem::new();
+    m.says(12, node("Issue", "CLOSED", "2026-11-06T16:07:13Z", &[]));
+    m.says(
+        30,
+        node("PullRequest", "MERGED", "2026-11-06T16:07:13Z", &[]),
+    );
+    m.says(
+        40,
+        node("PullRequest", "MERGED", "2026-11-06T16:07:13Z", &[]),
+    );
+    m.says(41, node("Issue", "OPEN", "2026-11-06T16:07:13Z", &[]));
+    let o = m.run(&["ask", "add", "12", "Read it?"]);
+    assert_eq!(
+        (o.code, o.stderr.trim()),
+        (
+            1,
+            "millwright: ask add: issue #12 is CLOSED; an ask on it waits on work that is done; nothing recorded"
+        )
+    );
+    assert_eq!(
+        m.run(&["ask", "add", "30", "Read it?"]).code,
+        1,
+        "a merged pull request in the issue's place"
+    );
+    let o = m.run(&["ask", "add", "13", "What follows the merge?", "--pr", "40"]);
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert_eq!(
+        o.stderr.trim(),
+        "millwright: ask add: pull request #40 is MERGED; the ask is recorded, so say in it what is left to decide"
+    );
+    assert_eq!(
+        m.run(&["ask", "add", "13", "Merge it?", "--pr", "41"]).code,
+        1,
+        "an issue named as the pull request"
+    );
+    m.down.store(true, Ordering::SeqCst);
+    let o = m.run(&["ask", "add", "14", "Split it?"]);
+    assert_eq!(o.code, 1, "a guess is not recorded");
+    assert!(o.stderr.contains("#14 was not read"), "{}", o.stderr);
+    let before = m.reads();
+    m.ok(&["ask", "add", "0", "Free the disk?"]);
+    assert_eq!(m.reads(), before, "the factory itself is not read");
+    m.down.store(false, Ordering::SeqCst);
+    assert_eq!(
+        m.one("SELECT group_concat(issue || ':' || ifnull(pr, '-'), ' ') FROM asks"),
+        "13:40 0:-",
+        "only what was admitted is stored"
+    );
+
+    let o = m.run_as(&F1, &[("MW_REPO", "")], &["ask", "open"]);
+    assert_eq!(o.code, 78, "no repository, nothing to read the asks on");
+    let o = m.run_as(&F1, &[("MW_REPO", "not a repo")], &["case", "open"]);
+    assert_eq!(
+        (o.code, o.stderr.trim()),
+        (78, "millwright: MW_REPO is owner/name, not not a repo")
+    );
+}
+
+#[test]
+fn a_restated_ask_stays_open_and_an_answer_that_asks_back_is_refused() {
+    // #1098: a restatement stored as the answer hid the ask from the deck.
+    let m = Mem::new();
+    let id = m.ok(&["ask", "add", "273", "Merge it?", "Merge | Wait"]);
+    m.exec("UPDATE asks SET at = '2026-11-02T19:00:00Z'");
+    let o = m.run(&[
+        "ask",
+        "answer",
+        &id,
+        "Restated with this pass's reading, case 488: merge, restart or leave?",
+    ]);
+    assert_eq!(o.code, 64);
+    assert!(o.stderr.contains("mw-mem ask restate 1"), "{}", o.stderr);
+    assert_eq!(
+        m.code(&["ask", "answer", &id, "Merge | Restart | Leave"]),
+        64
+    );
+    assert_eq!(m.one("SELECT count(*) FROM asks WHERE answer IS NULL"), "1");
+
+    m.ok(&[
+        "ask",
+        "restate",
+        &id,
+        "Merge, restart with more memory, or leave it?",
+        "Merge (my pick) | Restart | Leave it",
+    ]);
+    assert_eq!(
+        m.ok(&["ask", "open"]),
+        "1\t2026-11-02T19:00\t273\tMerge, restart with more memory, or leave it?\tMerge (my pick) | Restart | Leave it",
+        "the same ask, its id and its wait kept"
+    );
+    assert_eq!(m.one("SELECT restated_at IS NOT NULL FROM asks"), "1");
+    assert_eq!(m.code(&["ask", "restate", "99", "q?"]), 1);
+    assert_eq!(m.run_as(&F2, &[], &["ask", "restate", &id, "q?"]).code, 1);
+    m.ok(&["ask", "answer", &id, "Merge"]);
+    let o = m.run(&["ask", "restate", &id, "Again?"]);
+    assert_eq!(o.code, 1, "an answered ask is asked anew, not restated");
+    assert_eq!(
+        m.one("SELECT question FROM asks"),
+        "Merge, restart with more memory, or leave it?"
+    );
+}
+
+#[test]
+fn ask_stale_names_a_settled_issue_that_still_waits_on_a_person() {
+    // #1262: the one ask on a ticket settled, the ticket still waited, and no
+    // row asked anyone.
+    let m = Mem::new();
+    for (issue, answer) in [
+        ("670", "superseded by a wording correction"),
+        ("671", "Leave it"),
+        ("672", "Merge"),
+        ("673", "Close it"),
+        ("674", "Wait for the design"),
+        ("675", "Read it"),
+    ] {
+        let id = m.ok(&["ask", "add", issue, "Which?"]);
+        m.ok(&["ask", "answer", &id, answer]);
+    }
+    m.exec("UPDATE asks SET answered_at = '2026-11-01T09:45:06Z' WHERE issue != 675");
+    m.ok(&["ask", "add", "674", "And now?"]);
+    m.says(
+        670,
+        node(
+            "Issue",
+            "OPEN",
+            "2026-11-05T00:00:00Z",
+            &["needs-human-attention", "tehas:question"],
+        ),
+    );
+    m.says(671, node("Issue", "OPEN", "2026-10-24T21:42:06Z", &[]));
+    m.says(
+        672,
+        node("Issue", "OPEN", "2026-11-03T00:00:00Z", &["tehas:ready"]),
+    );
+    m.says(
+        673,
+        node(
+            "Issue",
+            "CLOSED",
+            "2026-10-01T00:00:00Z",
+            &["needs-human-attention"],
+        ),
+    );
+    m.says(
+        675,
+        node(
+            "Issue",
+            "OPEN",
+            "2026-10-01T00:00:00Z",
+            &["needs-human-attention"],
+        ),
+    );
+    let before = m.reads();
+    assert_eq!(
+        m.ok(&["ask", "stale"]),
+        "(#670 carries needs-human-attention and no open ask: ask 1 was answered 2026-11-01T09:45 (\"superseded by a wording correction\"). Ask again, or report it held by that answer)\n\
+         (#671 is untouched since ask 2 was answered 2026-11-01T09:45 (\"Leave it\"). Report it held by that answer, or ask again)"
+    );
+    assert_eq!(
+        m.reads() - before,
+        1,
+        "the settled issues in one read; no stale ask to read"
+    );
+    let q = github_reach::queries(&m.fake);
+    let query = &q.last().unwrap().1;
+    assert!(
+        !query.contains("n674:") && !query.contains("n675:"),
+        "{query}"
+    );
 }
 
 #[test]
