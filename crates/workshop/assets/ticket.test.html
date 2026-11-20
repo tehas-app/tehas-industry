@@ -177,17 +177,19 @@ function assert(ok, what) {
   if (!ok) throw new Error(what);
 }
 
-// The window's timers 20 times faster, each wait of a second or more kept
-// in `waits` but the kit's 30 s bound on an answer: the stream's waits
-// before it asks again. `real` waits real time.
-function fastClock() {
+// The window's timers `scale` times faster, each wait of a second or more
+// kept in `waits` but the kit's 30 s bound on an answer: the stream's waits
+// before it asks again. `all` keeps the bound too. `real` waits real time.
+function fastClock(scale = 20) {
   const real = window.setTimeout;
   const waits = [];
+  const all = [];
   window.setTimeout = (fn, ms = 0, ...rest) => {
+    if (ms >= 1000) all.push(ms);
     if (ms >= 1000 && ms !== 30000) waits.push(ms);
-    return real(fn, ms >= 100 ? ms / 20 : ms, ...rest);
+    return real(fn, ms >= 100 ? ms / scale : ms, ...rest);
   };
-  return { waits, real: (ms) => new Promise((r) => real(r, ms)), restore: () => (window.setTimeout = real) };
+  return { waits, all, real: (ms) => new Promise((r) => real(r, ms)), restore: () => (window.setTimeout = real) };
 }
 
 // The page hidden, as a tab in the background, until `show` is called.
@@ -633,6 +635,24 @@ check("the_waits_match_before_the_kit", async () => {
     streams.all[1].break();
     assert(await eventually(() => streams.all.length === 3), "the stream was not asked again after a break and a failure");
     assert(JSON.stringify(clock.waits) === "[1000,2000,4000,1000,2000]", "waits: " + JSON.stringify(clock.waits));
+  } finally {
+    clock.restore();
+  }
+});
+
+// Failures in a row wait no longer than 30 s, as before the kit. Each
+// request also sets the kit's 30 s limit on an answer, so the waits are
+// every second timer.
+check("failures_wait_no_longer_than_30_s", async () => {
+  const clock = fastClock(200);
+  try {
+    let n = 0;
+    const { streams } = await page("base", {}, null, () => (n++ < 7 ? new TypeError("Failed to fetch") : null));
+    assert(await eventually(() => streams.all.length === 1), "the stream did not open after seven failures");
+    const limits = clock.all.filter((_, i) => i % 2 === 0);
+    const waits = clock.all.filter((_, i) => i % 2 === 1);
+    assert(limits.length === 8 && limits.every((ms) => ms === 30000), "timers: " + JSON.stringify(clock.all));
+    assert(JSON.stringify(waits) === "[2000,4000,8000,16000,30000,30000,30000]", "waits: " + JSON.stringify(waits));
   } finally {
     clock.restore();
   }
