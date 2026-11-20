@@ -5,13 +5,10 @@
 //!
 //! The scripts are JavaScript modules that import each other by relative
 //! path, as the files lie in the repository, so `tsc`, Node and the test
-//! pages read them as they are. A site loads them one of two ways
-//! ([`Loading`]). With an import map, the generated file holds the map that
-//! points each path a browser asks for at the name with the hash. With
-//! none, a page names only its entry script by hash, and the server answers
-//! each path an import asks for with that file under its plain name. Either
-//! way the file says, for each script, what it imports, which its page
-//! preloads.
+//! pages read them as they are. A page names only its entry script by hash,
+//! and the server answers each path an import asks for with that file under
+//! its plain name. The file says, for each script, what it imports, which
+//! its page preloads.
 //!
 //! Nothing is transformed: the bytes served are the bytes in `assets/`. The
 //! step runs by hand, never from `build.rs`, and the gate checks that the
@@ -31,21 +28,9 @@ pub struct Source {
     pub dir: &'static str,
     pub only: &'static [&'static str],
     pub pick: &'static [&'static str],
-    /// With no import map, its scripts are served at their path in the
-    /// repository, where the relative imports of a site's own scripts point.
+    /// Its scripts are served at their path in the repository, where the
+    /// relative imports of a site's own scripts point.
     pub keep_path: bool,
-}
-
-/// How a site's pages load the scripts their entry script imports.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Loading {
-    /// An import map in the page, an inline script its policy allows by
-    /// hash, points each path at the name with the hash.
-    Map,
-    /// No import map, so no inline script: each import is answered at the
-    /// path it asks for, under the file's plain name, and checked before
-    /// each use. Only the entry scripts the pages name are hashed.
-    Plain,
 }
 
 /// One crate's generated `assets.rs`: where it is written, the path its
@@ -55,7 +40,6 @@ pub struct Target {
     pub generated: &'static str,
     pub prefix: &'static str,
     pub sources: &'static [Source],
-    pub loading: Loading,
 }
 
 /// The workshop's files, from the repository's root.
@@ -120,8 +104,7 @@ pub const SOLID: Source = Source {
 };
 
 /// The workshop serves its files, the theme, the dashboard's stylesheet and
-/// the kit at the root of each of its sites, with no import map: its pages'
-/// policy allows no script inside a page.
+/// the kit at the root of each of its sites.
 pub const WORKSHOP: Target = Target {
     generated: "crates/workshop/src/assets.rs",
     prefix: "/",
@@ -137,7 +120,6 @@ pub const WORKSHOP: Target = Target {
         KIT,
         SOLID,
     ],
-    loading: Loading::Plain,
 };
 
 /// The workshop's helpers, its one-off reads through the kit's feed, and
@@ -154,8 +136,7 @@ pub const HELPERS: Source = Source {
 };
 
 /// The wizard serves under `/assets/` its own files, the theme, the
-/// workshop's files its page shares and the kit, with no import map: its
-/// page's policy allows no script inside the page.
+/// workshop's files its page shares and the kit.
 pub const WIZARD: Target = Target {
     generated: "crates/wizard/src/assets.rs",
     prefix: "/assets/",
@@ -171,13 +152,11 @@ pub const WIZARD: Target = Target {
         KIT,
         SOLID,
     ],
-    loading: Loading::Plain,
 };
 
 /// The concierge serves under `/assets/` its own files, the workshop's
 /// helpers and industry's additions to the theme, the theme and the kit's
-/// scripts, with no import map, as the wizard does. Its page holds no
-/// island.
+/// scripts, as the wizard does. Its page holds no island.
 pub const CONCIERGE: Target = Target {
     generated: "crates/concierge/src/assets.rs",
     prefix: "/assets/",
@@ -193,7 +172,6 @@ pub const CONCIERGE: Target = Target {
         KIT_SCRIPTS,
         SOLID,
     ],
-    loading: Loading::Plain,
 };
 
 /// Every generated file `cargo xtask web` writes.
@@ -265,16 +243,10 @@ pub fn constant(name: &str) -> String {
         .collect()
 }
 
-/// The text of `assets.rs` for `files`, each served under `prefix`, for a
-/// site with an import map.
+/// The text of `assets.rs` for `files`, each served under `prefix`. Files
+/// that are not scripts or styles are left out. The text is as rustfmt
+/// writes it, since the gate checks the format too.
 pub fn generate(prefix: &str, files: &[File]) -> Result<String, String> {
-    generate_as(Loading::Map, prefix, files)
-}
-
-/// The text of `assets.rs` for `files`, each served under `prefix`, loaded
-/// as `loading` says. Files that are not scripts or styles are left out.
-/// The text is as rustfmt writes it, since the gate checks the format too.
-pub fn generate_as(loading: Loading, prefix: &str, files: &[File]) -> Result<String, String> {
     if !prefix.starts_with('/') || !prefix.ends_with('/') {
         return Err(format!("{prefix:?}: a prefix starts and ends with /"));
     }
@@ -309,10 +281,7 @@ pub fn generate_as(loading: Loading, prefix: &str, files: &[File]) -> Result<Str
         .filter(|(_, kind, _, _)| *kind == "JS")
         .map(|(_, _, file, _)| *file)
         .collect();
-    let graph = match loading {
-        Loading::Map => module_graph(prefix, &modules)?,
-        Loading::Plain => plain_graph(prefix, &modules)?,
-    };
+    let graph = plain_graph(prefix, &modules)?;
     let mut out = String::from(HEAD);
     for (name, _, _, hashed) in &named {
         out.push_str(&format!(
@@ -337,23 +306,11 @@ pub fn generate_as(loading: Loading, prefix: &str, files: &[File]) -> Result<Str
         .iter()
         .map(|(path, to)| format!("(\"{path}\", {to})"))
         .collect();
-    match loading {
-        Loading::Map => {
-            out.push_str(
-                "\n/// The import map: each path a script imports another by, as a browser\n\
-                 /// asks for it, and the name that holds the hash of that file.\n",
-            );
-            out.push_str(&array("IMPORTS", "(&str, &str)", &map));
-        }
-        Loading::Plain => {
-            out.push_str(
-                "\n/// Each path a script imports another by, as a browser asks for it with\n\
-                 /// no import map, and the file the server answers it with, under that\n\
-                 /// plain name.\n",
-            );
-            out.push_str(&array("PLAIN", "(&str, &str)", &map));
-        }
-    }
+    out.push_str(
+        "\n/// Each path a script imports another by, as a browser asks for it, and\n\
+         /// the file the server answers it with, under that plain name.\n",
+    );
+    out.push_str(&array("PLAIN", "(&str, &str)", &map));
     let plain_of: std::collections::BTreeMap<&str, &str> = graph
         .map
         .iter()
@@ -364,17 +321,11 @@ pub fn generate_as(loading: Loading, prefix: &str, files: &[File]) -> Result<Str
             "\n/// What `{name}` imports, by itself or through another script: its\n\
              /// page preloads them.\n"
         ));
-        let deps: Vec<String> = match loading {
-            Loading::Map => deps.iter().cloned().collect(),
-            Loading::Plain => {
-                let mut paths: Vec<String> = deps
-                    .iter()
-                    .map(|d| format!("\"{}\"", plain_of.get(d.as_str()).unwrap_or(&"")))
-                    .collect();
-                paths.sort();
-                paths
-            }
-        };
+        let mut deps: Vec<String> = deps
+            .iter()
+            .map(|d| format!("\"{}\"", plain_of.get(d.as_str()).unwrap_or(&"")))
+            .collect();
+        deps.sort();
         out.push_str(&array(
             &format!("{}_IMPORTS", constant(name)),
             "&str",
@@ -400,8 +351,8 @@ fn array(name: &str, item: &str, items: &[String]) -> String {
     out
 }
 
-/// How a target's scripts import each other: the import map, from the path a
-/// browser asks for to the constant of the file, and for each script that
+/// How a target's scripts import each other: from the path a browser asks
+/// for to the constant of the file, and for each script that
 /// imports any, the constants of all it imports, by itself or through
 /// another.
 #[derive(Debug, Default)]
@@ -410,50 +361,7 @@ pub struct Graph {
     pub closure: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
 }
 
-/// The [`Graph`] of `modules`, served under `prefix`. Every script is served
-/// from the same folder, `prefix`, whatever folder it lies in, so an import
-/// is asked for at its path from `prefix`. A script that imports a file the
-/// site does not serve, or two files asked for at one path, stop the step:
-/// the page would break in a browser.
-pub fn module_graph(prefix: &str, modules: &[&File]) -> Result<Graph, String> {
-    let mut graph = Graph::default();
-    let mut direct: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
-    let mut asked: std::collections::BTreeMap<String, String> = Default::default();
-    for module in modules {
-        let text = std::str::from_utf8(&module.bytes)
-            .map_err(|e| format!("{}/{}: {e}", module.dir, module.name))?;
-        let mut deps = Vec::new();
-        for spec in imports(text).map_err(|e| format!("{}/{}: {e}", module.dir, module.name))? {
-            if !spec.starts_with("./") && !spec.starts_with("../") {
-                return Err(format!(
-                    "{}/{}: imports {spec:?}; a script imports a file by its relative path",
-                    module.dir, module.name
-                ));
-            }
-            let file = resolve(&module.dir, &spec);
-            let Some(to) = modules.iter().find(|m| resolve(&m.dir, &m.name) == file) else {
-                return Err(format!(
-                    "{}/{}: imports {spec}, which this site does not serve",
-                    module.dir, module.name
-                ));
-            };
-            let path = format!("/{}", resolve(prefix, &spec));
-            if let Some(was) = asked.get(&path).filter(|was| **was != file) {
-                return Err(format!("{path} is asked for as both {was} and {file}"));
-            }
-            asked.insert(path.clone(), file);
-            let to = constant(&to.name);
-            graph.map.insert(path, to.clone());
-            deps.push(to);
-        }
-        direct.insert(module.name.as_str(), deps);
-    }
-    graph.closure = closure(modules, &direct);
-    Ok(graph)
-}
-
-/// Where a script is served under its plain name on a site with no import
-/// map: at `prefix` beside the site's own scripts, or at its path in the
+/// Where a script is served under its plain name: at `prefix` beside the site's own scripts, or at its path in the
 /// repository ([`File::keep_path`]).
 pub fn plain_path(prefix: &str, module: &File) -> String {
     if module.keep_path {
@@ -463,8 +371,7 @@ pub fn plain_path(prefix: &str, module: &File) -> String {
     }
 }
 
-/// The [`Graph`] of `modules` on a site with no import map, served under
-/// `prefix`: the map is from each path an import asks for to the file the
+/// The [`Graph`] of `modules`, served under `prefix`: the map is from each path an import asks for to the file the
 /// server answers it with. A browser resolves an import from where the
 /// importing script was loaded: a page's entry script by its hashed name at
 /// `prefix`, any other at its [`plain_path`]. An import that does not land
@@ -543,7 +450,7 @@ fn closure(
 
 /// The paths `text`'s import statements name, and those its dynamic
 /// imports name: an island's element loads its render module with
-/// `import("./<name>.render.js")`, which the import map must hold too. A
+/// `import("./<name>.render.js")`, which its page preloads too. A
 /// statement starts a line with `import` and runs to the line that ends
 /// with `;`. A dynamic import names its path as one quoted string; a line
 /// that is a comment is not read.
@@ -722,7 +629,7 @@ pub fn target_files(root: &Path, target: &Target) -> Result<Vec<File>, String> {
 pub fn text(root: &Path, target: &Target) -> Result<String, String> {
     rustfmt(
         root,
-        &generate_as(target.loading, target.prefix, &target_files(root, target)?)?,
+        &generate(target.prefix, &target_files(root, target)?)?,
     )
 }
 

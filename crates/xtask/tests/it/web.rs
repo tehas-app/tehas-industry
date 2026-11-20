@@ -4,8 +4,8 @@
 
 use xtask::root;
 use xtask::web::{
-    File, HASH_LEN, Loading, Source, TARGETS, Target, constant, generate, generate_as, hashed_name,
-    imports, kind, module_graph, plain_graph, relative, resolve, rustfmt, target_files, text,
+    File, HASH_LEN, Source, TARGETS, Target, constant, generate, hashed_name, imports, kind,
+    plain_graph, relative, resolve, rustfmt, target_files, text,
 };
 
 #[test]
@@ -63,7 +63,6 @@ fn a_named_file_that_is_missing_stops_the_step() {
             pick: &[],
             keep_path: false,
         }],
-        loading: Loading::Map,
     };
     assert!(
         target_files(&root(), &target)
@@ -229,93 +228,6 @@ fn a_path_resolves_as_a_browser_resolves_it() {
 }
 
 #[test]
-fn the_import_map_holds_each_path_a_browser_asks_for() {
-    let kit = module(
-        "crates/workshop/assets",
-        "kit.js",
-        "export const Kit = 1;\n",
-    );
-    let stream = module(
-        "crates/workshop/assets",
-        "stream.js",
-        "import { Kit } from \"./kit.js\";\n",
-    );
-    let page = module(
-        "crates/wizard/assets",
-        "wizard.js",
-        "import { Stream } from \"../../workshop/assets/stream.js\";\n",
-    );
-    let graph = module_graph("/assets/", &[&kit, &stream, &page]).unwrap();
-    let map: Vec<(&str, &str)> = graph
-        .map
-        .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str()))
-        .collect();
-    // Every script is served from /assets/, so stream.js asks for kit.js
-    // there, and the page asks for stream.js where its path points.
-    assert_eq!(
-        map,
-        [
-            ("/assets/kit.js", "KIT_JS"),
-            ("/workshop/assets/stream.js", "STREAM_JS"),
-        ]
-    );
-    let preload: Vec<&String> = graph.closure["wizard.js"].iter().collect();
-    assert_eq!(preload, ["KIT_JS", "STREAM_JS"], "through stream.js too");
-    assert!(!graph.closure.contains_key("kit.js"), "it imports nothing");
-
-    let text = generate("/assets/", &[kit, stream, page]).unwrap();
-    assert!(text.contains("(\"/assets/kit.js\", KIT_JS)"), "{text}");
-    assert!(
-        text.contains("pub const WIZARD_JS_IMPORTS: [&str; 2] = [KIT_JS, STREAM_JS];"),
-        "{text}"
-    );
-}
-
-#[test]
-fn an_island_and_the_kit_it_loads_are_in_the_import_map() {
-    let solid = module(
-        "vendor/tehas/host/fun/kit/vendor",
-        "solid.js",
-        "export const html = 1;\n",
-    );
-    let island = module(
-        "vendor/tehas/host/fun/kit",
-        "island.js",
-        "export const island = 1;\n",
-    );
-    let element = module(
-        "crates/workshop/assets",
-        "x-y.js",
-        "import { island } from \"../../../vendor/tehas/host/fun/kit/island.js\";\n\
-         island(\"x-y\", { load: () => import(\"./x-y.render.js\") });\n",
-    );
-    let render = module(
-        "crates/workshop/assets",
-        "x-y.render.js",
-        "import { html } from \"../../../vendor/tehas/host/fun/kit/vendor/solid.js\";\n",
-    );
-    let graph = module_graph("/", &[&solid, &island, &element, &render]).unwrap();
-    let map: Vec<(&str, &str)> = graph
-        .map
-        .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str()))
-        .collect();
-    assert_eq!(
-        map,
-        [
-            ("/vendor/tehas/host/fun/kit/island.js", "ISLAND_JS"),
-            ("/vendor/tehas/host/fun/kit/vendor/solid.js", "SOLID_JS"),
-            ("/x-y.render.js", "X_Y_RENDER_JS"),
-        ]
-    );
-    // The page preloads the render module and the library too: the island
-    // loads them as soon as it is on the page.
-    let preload: Vec<&String> = graph.closure["x-y.js"].iter().collect();
-    assert_eq!(preload, ["ISLAND_JS", "SOLID_JS", "X_Y_RENDER_JS"]);
-}
-
-#[test]
 fn the_workshop_serves_the_kit_and_solid() {
     let text = text(&root(), &TARGETS[0]).unwrap();
     for name in [
@@ -331,9 +243,8 @@ fn the_workshop_serves_the_kit_and_solid() {
             "{name}: {text}"
         );
     }
-    // No import map: the kit's own modules ask for each other beside them,
-    // at the kit's path in the repository, and the server answers there.
-    assert!(!text.contains("pub const IMPORTS:"), "{text}");
+    // The kit's own modules ask for each other beside them, at the kit's
+    // path in the repository, and the server answers there.
     for want in [
         "(\"/vendor/tehas/host/fun/kit/state.js\", STATE_JS)",
         "(\"/vendor/tehas/host/fun/kit/vendor/solid.js\", SOLID_JS)",
@@ -345,7 +256,7 @@ fn the_workshop_serves_the_kit_and_solid() {
 }
 
 #[test]
-fn with_no_import_map_each_import_is_answered_where_a_browser_asks() {
+fn each_import_is_answered_where_a_browser_asks() {
     let solid = module(
         "vendor/tehas/host/fun/kit/vendor",
         "solid.js",
@@ -391,8 +302,7 @@ fn with_no_import_map_each_import_is_answered_where_a_browser_asks() {
             ("/x-y.render.js", "X_Y_RENDER_JS"),
         ]
     );
-    let text = generate_as(Loading::Plain, "/", &[solid, island, element, render, page]).unwrap();
-    assert!(!text.contains("pub const IMPORTS:"), "{text}");
+    let text = generate("/", &[solid, island, element, render, page]).unwrap();
     assert!(
         text.contains("pub const PLAIN: [(&str, &str); 4]"),
         "{text}"
@@ -409,9 +319,9 @@ fn with_no_import_map_each_import_is_answered_where_a_browser_asks() {
 }
 
 #[test]
-fn with_no_import_map_an_import_that_misses_its_file_stops_the_step() {
-    // The kit asks for Solid as if it lay at the site's root: with no map,
-    // a browser asks where the kit is, which is not where Solid is served.
+fn an_import_that_misses_its_file_stops_the_step() {
+    // Solid is served at the site's root, but the kit asks for it beside
+    // the kit, where a browser looks.
     let solid = module(
         "vendor/tehas/host/fun/kit/vendor",
         "solid.js",
@@ -441,7 +351,7 @@ fn a_script_that_imports_what_the_site_does_not_serve_stops_the_step() {
         "wizard.js",
         "import { Swap } from \"../../workshop/assets/swap.js\";\n",
     );
-    let err = module_graph("/assets/", &[&page]).unwrap_err();
+    let err = plain_graph("/assets/", &[&page]).unwrap_err();
     assert!(err.contains("does not serve"), "{err}");
 
     let bare = module(
@@ -449,46 +359,21 @@ fn a_script_that_imports_what_the_site_does_not_serve_stops_the_step() {
         "wizard.js",
         "import { Kit } from \"kit\";\n",
     );
-    let err = module_graph("/assets/", &[&bare]).unwrap_err();
+    let err = plain_graph("/assets/", &[&bare]).unwrap_err();
     assert!(err.contains("relative path"), "{err}");
-}
-
-#[test]
-fn two_files_asked_for_at_one_path_stop_the_step() {
-    let own = module("crates/wizard/assets", "a.js", "export const A = 1;\n");
-    let shared = module("crates/workshop/assets", "a.js", "export const A = 2;\n");
-    let page = module(
-        "crates/wizard/assets",
-        "p.js",
-        "import { A } from \"./a.js\";\n",
-    );
-    let lib = module(
-        "crates/workshop/assets",
-        "q.js",
-        "import { A } from \"./a.js\";\n",
-    );
-    // Both ask for /assets/a.js, one meaning each file. (The constants
-    // clash too, which `generate` refuses first.)
-    let err = module_graph("/assets/", &[&own, &shared, &page, &lib]).unwrap_err();
-    assert!(err.contains("/assets/a.js"), "{err}");
 }
 
 #[test]
 fn every_site_serves_what_its_scripts_import() {
     for target in &TARGETS {
         let text = text(&root(), target).unwrap();
-        let list = match target.loading {
-            Loading::Map => "pub const IMPORTS:",
-            Loading::Plain => "pub const PLAIN:",
-        };
-        assert!(text.contains(list), "{}", target.generated);
+        assert!(text.contains("pub const PLAIN:"), "{}", target.generated);
     }
     // The wizard and the concierge import the workshop's helpers from the
     // repository's root, so a browser asks for them there from `/assets/`,
     // and they load the kit and Solid at the kit's path, as the workshop's
-    // pages do: none of the three sites holds an import map.
+    // pages do.
     for target in [&TARGETS[1], &TARGETS[2]] {
-        assert_eq!(target.loading, Loading::Plain, "{}", target.generated);
         let text = text(&root(), target).unwrap();
         for want in [
             "(\"/crates/workshop/assets/kit.js\", KIT_JS)",
@@ -498,7 +383,6 @@ fn every_site_serves_what_its_scripts_import() {
         ] {
             assert!(text.contains(want), "{want}: {text}");
         }
-        assert!(!text.contains("pub const IMPORTS:"), "{text}");
     }
 }
 
