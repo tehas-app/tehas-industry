@@ -659,7 +659,8 @@ check("failures_wait_no_longer_than_30_s", async () => {
 });
 
 // A 204 ends the stream with no message, as it ends an EventSource, where
-// the page asked again: the one wait the kit does not keep (docs/plans).
+// the page asked again: one of the cases the kit does not keep (docs/plans,
+// What still differs from before the kit).
 check("a_204_ends_the_stream", async () => {
   const clock = fastClock();
   try {
