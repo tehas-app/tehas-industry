@@ -1,6 +1,11 @@
 use std::collections::BTreeMap;
 
-use queue::{Epic, Item, Order, Overlap, Pin, State, View, pick, rank};
+use queue::{Epic, Item, Order, Overlap, Picked, Pin, State, View, pick};
+
+/// [`queue::rank`] with nothing stalled.
+fn rank(o: &Order, v: &View, lanes: u32, paths: &BTreeMap<u64, Vec<String>>) -> Picked {
+    queue::rank(o, v, lanes, paths, &BTreeMap::new())
+}
 
 fn item(issue: u64, state: State) -> Item {
     Item {
@@ -441,4 +446,64 @@ fn by_release_keeps_pins_and_moves_only_groups() {
     assert_eq!(by.priority, vec![Pin::Issue(8)]);
     assert_eq!(by.epics, vec![5, 1, 3]);
     assert_eq!(by.loose, vec![9, 7, 8]);
+}
+
+/// A stalled issue leaves the ranking with its reason, and shadows nothing
+/// behind it: no path, and no lane kept for a loose issue (#1411).
+#[test]
+fn a_stalled_issue_leaves_the_ranking_and_holds_nothing() {
+    let v = view(
+        vec![(1, vec![(2, CanStart), (3, CanStart)])],
+        vec![(7, CanStart), (8, CanStart)],
+    );
+    let o = order(vec![Pin::Issue(7)], vec![1], vec![7, 8]);
+    let paths = named(&[(7, &["src/q.rs"]), (8, &["src/q.rs"])]);
+    let none = BTreeMap::new();
+    let before = queue::rank(&o, &v, 3, &paths, &none);
+    assert_eq!(before.ranked, vec![7, 2, 3]);
+    assert_eq!(before.held[&8].with, 7);
+
+    let stalled: BTreeMap<u64, String> = [(7, "its spec could not be fetched".to_owned())].into();
+    let got = queue::rank(&o, &v, 3, &paths, &stalled);
+    assert_eq!(got.ranked, vec![8, 2, 3], "#8 takes the loose lane");
+    assert!(got.held.is_empty(), "{:?}", got.held);
+    assert_eq!(got.skipped, stalled);
+
+    // A stalled part of a pinned epic is left out the same way.
+    let o = order(vec![Pin::Epic(1)], vec![1], vec![7, 8]);
+    let stalled: BTreeMap<u64, String> = [(2, "why".to_owned())].into();
+    let got = queue::rank(&o, &v, 3, &BTreeMap::new(), &stalled);
+    assert!(!got.ranked.contains(&2), "{:?}", got.ranked);
+    assert!(got.ranked.contains(&3), "{:?}", got.ranked);
+
+    // An issue that could not start anyway is not called skipped.
+    let v = view(vec![], vec![(7, Running), (8, CanStart)]);
+    let got = queue::rank(&o, &v, 3, &BTreeMap::new(), &[(7, "x".to_owned())].into());
+    assert!(got.skipped.is_empty());
+}
+
+/// A stall and the release order together: the target release's stalled
+/// work steps aside, and what comes first is the next of that release, then
+/// the later one's. The bug lane goes to the earliest release bug that is
+/// not stalled.
+#[test]
+fn a_stalled_issue_in_the_target_release_gives_way_in_release_order() {
+    let base = view(
+        vec![
+            (1, vec![(2, CanStart)]),
+            (3, vec![(4, CanStart), (5, CanStart)]),
+        ],
+        vec![(7, CanStart), (8, CanStart)],
+    );
+    let v = in_releases(base, &[(3, 10), (8, 10), (1, 11)]);
+    let o = order(vec![], vec![1, 3], vec![7, 8]);
+    assert_eq!(
+        rank(&o, &v, 2, &BTreeMap::new()).ranked,
+        vec![8, 4, 5, 2, 7]
+    );
+
+    let stalled: BTreeMap<u64, String> = [(4, "why".to_owned()), (8, "why".to_owned())].into();
+    let got = queue::rank(&o, &v, 2, &BTreeMap::new(), &stalled);
+    assert_eq!(got.ranked, vec![7, 5, 2]);
+    assert_eq!(got.skipped, stalled);
 }

@@ -104,7 +104,9 @@ Try in this order.
 - **Protected or people-only paths** (`.github/`, `.pi/`, `scripts/verify.sh`).
   #457, #539 (`.pi/smoke-cmd`), #412.
 - **`tehas:blocked by=` marker in the body.** The dispatcher reads it only
-  from a comment by an allowed account; a body-only marker holds forever.
+  from a comment by an account in `TEHAS_ALLOWED_LABELERS` or by the
+  millwright's app (industry's, `TEHAS_MILLWRIGHT_LOGIN`); a body-only
+  marker holds forever, and so does one from any other account.
   #582, #96, #414 needed comment markers. A native "blocked by" link to an
   open issue holds too, and the queue shows it.
 - **Re-adding a label the issue already has.** No label event, so the edited
