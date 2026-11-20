@@ -8,7 +8,7 @@
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
-use wire::status::Snapshot;
+use wire::status::View;
 
 use crate::pages::escape;
 
@@ -29,7 +29,7 @@ fn duration(seconds: i64) -> String {
 /// The landing page's panel, from the status read at `now`. Nothing without
 /// parts: industry checks none without `[workshop]`, and an older loop says
 /// nothing of them.
-pub fn panel(status: Option<&Snapshot>, now: i64) -> String {
+pub fn panel(status: Option<&View>, now: i64) -> String {
     let parts = status.map_or(&[][..], |s| s.liveness.as_slice());
     if parts.is_empty() {
         return String::new();
@@ -64,7 +64,7 @@ pub fn panel(status: Option<&Snapshot>, now: i64) -> String {
 /// factory's chat and its text. A change about no one factory goes to every
 /// one of `factories`, and one about a factory not among them to none. Also
 /// the new mark: the latest change's time.
-pub fn due(status: &Snapshot, mark: i64, factories: &[String]) -> (Vec<(String, String)>, i64) {
+pub fn due(status: &View, mark: i64, factories: &[String]) -> (Vec<(String, String)>, i64) {
     let mut out = Vec::new();
     let mut latest = mark;
     for a in status.alerts.iter().filter(|a| a.at > mark) {

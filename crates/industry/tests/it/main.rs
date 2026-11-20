@@ -41,6 +41,7 @@ mod refused;
 mod remanufacture;
 mod reviews;
 mod status;
+mod status_view;
 mod supported;
 mod usage;
 mod usage_answer;

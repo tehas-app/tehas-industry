@@ -189,3 +189,6 @@ State::Reserved	#1255
 \bchat_era_left\b	#1481
 \bchat_era_gone\b	#1481
 industry-foreman-gate	#1481
+
+# The snapshot no longer carries the host's skills; the view does (#1469).
+\bset_skill_repos\b	#1469

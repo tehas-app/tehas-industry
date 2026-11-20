@@ -10,7 +10,7 @@ use queue::line::{Feed, Holds, Pass, Record, Shift, Slots};
 use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::sync::broadcast;
-use wire::status::Snapshot;
+use wire::status::View;
 use workshop::pacer::Input;
 use workshop::store::Store;
 use workshop::web::{App, Sink};
@@ -124,6 +124,7 @@ async fn the_app_takes_the_allowance_from_the_status_and_the_slots_from_the_sync
     assert_eq!(before.feed, feed());
 
     app.set_status(snapshot(json!({
+        "api": 1,
         "at": NOW,
         "pools": [{ "name": "main", "ceiling": 4, "max_wait": 3600, "factories": [
             { "name": "other", "priority": "normal", "tag": "v1", "running": 0, "held": 0,
@@ -151,12 +152,13 @@ async fn the_app_takes_the_allowance_from_the_status_and_the_slots_from_the_sync
     assert_eq!(r.shift, None);
 }
 
-fn snapshot(v: Value) -> Snapshot {
+fn snapshot(v: Value) -> View {
     serde_json::from_value(v).expect("a status")
 }
 
-fn status_with(record: &Value) -> Snapshot {
+fn status_with(record: &Value) -> View {
     snapshot(json!({
+        "api": 1,
         "at": NOW,
         "pools": [],
         "lines": [
@@ -189,7 +191,10 @@ fn the_landing_page_shows_each_record_and_a_stale_one_as_stale() {
 fn a_status_without_records_draws_no_panel() {
     assert_eq!(workshop::record::panel(None, NOW), "");
     assert_eq!(
-        workshop::record::panel(Some(&snapshot(json!({ "at": NOW, "pools": [] }))), NOW),
+        workshop::record::panel(
+            Some(&snapshot(json!({ "api": 1, "at": NOW, "pools": [] }))),
+            NOW
+        ),
         ""
     );
 }

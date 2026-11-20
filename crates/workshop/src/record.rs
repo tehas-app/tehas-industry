@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use queue::line::{Column, Feed, Record};
 use tokio::sync::mpsc;
-use wire::status::Snapshot;
+use wire::status::View;
 
 use crate::pages::escape;
 use crate::session::Passed;
@@ -87,7 +87,7 @@ pub async fn keep(
 
 /// The columns the status carries in `lines`: each factory with its record,
 /// or why it has none.
-pub fn columns(status: &Snapshot) -> Vec<Column> {
+pub fn columns(status: &View) -> Vec<Column> {
     status
         .lines
         .iter()
@@ -104,7 +104,7 @@ pub fn columns(status: &Snapshot) -> Vec<Column> {
 
 /// The landing page's panel of the line, from the status read at `now`.
 /// Nothing when the status carries no records.
-pub fn panel(status: Option<&Snapshot>, now: i64) -> String {
+pub fn panel(status: Option<&View>, now: i64) -> String {
     let columns = status.map(columns).unwrap_or_default();
     if columns.is_empty() {
         return String::new();
