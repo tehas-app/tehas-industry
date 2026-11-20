@@ -6,9 +6,7 @@
 //! A field read through `#[serde(default)]` parses as none when tehas
 //! renames it, so each field the loop reads is asserted to have its value.
 
-use factory_api::{
-    CycleKind, Cycles, DiskCycles, Freeze, History, HistoryLines, LimitState, Status,
-};
+use crate::{CycleKind, Cycles, DiskCycles, Freeze, History, HistoryLines, LimitState, Status};
 
 const BUSY: &str = include_str!("../../../../vendor/tehas/api/status.busy.json");
 const QUIET: &str = include_str!("../../../../vendor/tehas/api/status.quiet.json");
@@ -148,7 +146,7 @@ fn a_quiet_factory() {
     assert_eq!(s.hold, None);
     assert_eq!(s.room, None);
     // tehas says it does not know: every value stays unknown.
-    assert_eq!(s.versions, Some(factory_api::Versions::default()));
+    assert_eq!(s.versions, Some(crate::Versions::default()));
 }
 
 #[test]
@@ -227,7 +225,7 @@ fn the_history_sample_reads_as_whole_lines() {
     assert_eq!(h.cycles[0]["failureCause"], "exit-1");
     assert_eq!(h.cycles[2]["parkReason"], "findings-open");
     assert_eq!(
-        factory_api::line_ended(&h.cycles[1]).map(|t| t.timestamp()),
+        crate::line_ended(&h.cycles[1]).map(|t| t.timestamp()),
         Some(unix("2025-10-17T11:21:00Z"))
     );
     assert_eq!(h.next.as_deref(), Some("1760700300-7-4"));

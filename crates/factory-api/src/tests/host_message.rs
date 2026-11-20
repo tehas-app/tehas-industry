@@ -4,9 +4,9 @@
 //! `vendor/tehas/api/host-messages.sample.json`; the rules of `set` are the
 //! ones host/docs/api.md gives at v0.29.0, which ships no sample of them.
 
-use factory_api::{
-    HOST_MESSAGE, HOST_MESSAGE_HEALTH, HostMessage, HostMessageLevel, HostMessageSet, HostMessages,
-    host_message_clear, host_message_link_ok, host_message_list, host_message_text,
+use crate::{
+    HOST_MESSAGE, HostMessage, HostMessageLevel, HostMessageSet, HostMessages, host_message_clear,
+    host_message_link_ok, host_message_list, host_message_text,
 };
 
 const SAMPLE: &str = include_str!("../../../../vendor/tehas/api/host-messages.sample.json");
@@ -27,14 +27,12 @@ fn set(id: &str, text: &str, link: Option<&str>) -> HostMessageSet {
 #[test]
 fn host_message_is_needed_and_its_health_word_is_not() {
     assert_eq!(HOST_MESSAGE, "host-message");
-    assert_eq!(HOST_MESSAGE_HEALTH, "host-message-health");
-    assert!(factory_api::NEEDED.contains(&HOST_MESSAGE));
-    assert!(!factory_api::NEEDED.contains(&HOST_MESSAGE_HEALTH));
-    assert!(!factory_api::OPTIONAL.contains(&HOST_MESSAGE));
-    assert!(!factory_api::OPTIONAL.contains(&HOST_MESSAGE_HEALTH));
-    let api = factory_api::Api::parse(
-        &serde_json::json!({"api": 1, "repo": "acme/web", "features": factory_api::NEEDED})
-            .to_string(),
+    assert!(crate::NEEDED.contains(&HOST_MESSAGE));
+    assert!(!crate::NEEDED.contains(&"host-message-health"));
+    assert!(!crate::OPTIONAL.contains(&HOST_MESSAGE));
+    assert!(!crate::OPTIONAL.contains(&"host-message-health"));
+    let api = crate::Api::parse(
+        &serde_json::json!({"api": 1, "repo": "acme/web", "features": crate::NEEDED}).to_string(),
     )
     .unwrap();
     assert!(api.check_manageable().is_ok());

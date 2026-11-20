@@ -5,13 +5,13 @@
 //! written here add what the samples do not show, such as an order set
 //! without an expiry.
 
-use factory_api::{
+use crate::{
     Api, ORDER_MAX, OrderSet, OrderShow, OrderState, START_ORDER, Status, issue_list, order_clear,
     order_show,
 };
 use serde_json::{Value, json};
 
-const STATUS_JSON: &str = include_str!("../fixtures/status.json");
+const STATUS_JSON: &str = include_str!("../../tests/fixtures/status.json");
 const ORDER_OK: &str = include_str!("../../../../vendor/tehas/api/order.sample.json");
 const ORDER_EXPIRED: &str = include_str!("../../../../vendor/tehas/api/order.expired.json");
 const ORDER_NONE: &str = include_str!("../../../../vendor/tehas/api/order.empty.json");
@@ -233,8 +233,8 @@ fn status_reads_its_order_object() {
 
 #[test]
 fn start_order_is_a_needed_feature() {
-    assert!(factory_api::NEEDED.contains(&START_ORDER));
-    assert!(!factory_api::OPTIONAL.contains(&START_ORDER));
+    assert!(crate::NEEDED.contains(&START_ORDER));
+    assert!(!crate::OPTIONAL.contains(&START_ORDER));
     let api = Api::parse(
         r#"{"api":1,"repo":"acme/web","features":["status","limit","start-order","host-message","host-message-health","refresh-pr","refresh-pr-starts"]}"#,
     )
@@ -245,6 +245,6 @@ fn start_order_is_a_needed_feature() {
     let old = Api::parse(r#"{"api":1,"repo":"acme/web","features":["status","limit"]}"#).unwrap();
     assert!(matches!(
         old.check_manageable(),
-        Err(factory_api::Error::Missing(START_ORDER))
+        Err(crate::Error::Missing(START_ORDER))
     ));
 }

@@ -1,12 +1,12 @@
 //! `tehas start <issue>`: the arguments industry builds, what its answer and
-//! its exit statuses mean. `fixtures/start-usage.txt` is the command's usage
+//! its exit statuses mean. `tests/fixtures/start-usage.txt` is the command's usage
 //! text at tehas v0.30.2 (console/src/usage/start.txt at commit ce0bfc34).
 //! The vendored release predates it, so it is copied here; copy it again
 //! from the tag `vendor/tehas/MANIFEST` names when that moves past v0.30.2.
 
-use factory_api::{Api, HOST_START, NEEDED, OPTIONAL, Start, StartAsk, start_args};
+use crate::{Api, HOST_START, NEEDED, OPTIONAL, Start, StartAsk, start_args};
 
-const USAGE: &str = include_str!("../fixtures/start-usage.txt");
+const USAGE: &str = include_str!("../../tests/fixtures/start-usage.txt");
 
 /// The feature turns the host start on where a factory has it; a factory
 /// without it is still managed, and its millwright keeps the grant.
@@ -29,10 +29,10 @@ fn the_arguments_approve_one_issue() {
     assert!(USAGE.contains("tehas start <issue>"));
     assert!(USAGE.contains("tehas start ... --json"));
     assert_eq!(start_args(0), None);
-    assert_eq!(start_args(factory_api::ISSUE_MAX + 1), None);
-    assert!(start_args(factory_api::ISSUE_MAX).is_some());
+    assert_eq!(start_args(crate::ISSUE_MAX + 1), None);
+    assert!(start_args(crate::ISSUE_MAX).is_some());
     // Never --clear: industry takes no approval back.
-    for n in [1, 12, factory_api::ISSUE_MAX] {
+    for n in [1, 12, crate::ISSUE_MAX] {
         assert!(!start_args(n).unwrap().iter().any(|a| a == "--clear"));
     }
 }

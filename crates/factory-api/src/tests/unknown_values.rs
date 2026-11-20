@@ -3,9 +3,9 @@
 //! it then does with it is the careful thing. One test per enum, each on a
 //! vendored sample with the word changed.
 
-use factory_api::disk::Disk;
-use factory_api::settings_rules::{Rules, When};
-use factory_api::{
+use crate::disk::Disk;
+use crate::settings_rules::{Rules, When};
+use crate::{
     CycleKind, Cycles, DiskCycles, Drain, History, HostMessageLevel, HostMessageSet, HostMessages,
     LimitShow, LimitState, OrderSet, OrderShow, OrderState, RefreshAsk, StartAsk, mcp,
 };

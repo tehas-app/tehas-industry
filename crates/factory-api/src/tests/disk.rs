@@ -9,8 +9,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use factory_api::disk::{Disk, disk_args};
-use factory_api::{DISK, OPTIONAL};
+use crate::disk::{Disk, disk_args};
+use crate::{DISK, OPTIONAL};
 use serde_json::Value;
 
 fn api_dir() -> PathBuf {
