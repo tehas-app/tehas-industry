@@ -50,7 +50,7 @@ pub const INDUSTRY_TICKET_RENDER_JS: &str = "/industry-ticket.render.3c556831.js
 /// `industry-ticket.state.js` as the pages name it.
 pub const INDUSTRY_TICKET_STATE_JS: &str = "/industry-ticket.state.badd7309.js";
 /// `industry-ticket.wire.js` as the pages name it.
-pub const INDUSTRY_TICKET_WIRE_JS: &str = "/industry-ticket.wire.4517cab0.js";
+pub const INDUSTRY_TICKET_WIRE_JS: &str = "/industry-ticket.wire.5648fcdf.js";
 /// `island.js` as the pages name it.
 pub const ISLAND_JS: &str = "/island.2f9c8d0e.js";
 /// `kit.css` as the pages name it.

@@ -39,7 +39,7 @@ function fakeServer(routes) {
   const calls = [];
   const fetch = async (url, opts = {}) => {
     const method = (opts.method || "GET").toUpperCase();
-    calls.push({ method, url, body: opts.body });
+    calls.push({ method, url, body: opts.body, opts });
     const answer = routes[method + " " + url];
     if (!answer) return new Response(JSON.stringify({ error: "no route" }), { status: 404 });
     const [status, body] = typeof answer === "function" ? await answer() : answer;
@@ -546,6 +546,21 @@ check("a_refused_stream_says_why_and_stops", async () => {
   assert(server.calls.length === 1, "asked again after a refusal");
 });
 
+// A press sends what the page always sent: a JSON body, the content type
+// named in lower case and no other header, the cookie as the browser sends
+// it. The wire's case is what a raw capture sees, so it is pinned here.
+check("a_press_asks_as_before", async () => {
+  const { root, server } = await page("base");
+  root.querySelector('.tk-quick button[data-kind="top"]').click();
+  await settle();
+  const [act] = server.posts(BASE + "/act");
+  assert(act, "no press");
+  const o = act.opts;
+  assert(o.method === "POST" && JSON.stringify(o.headers) === JSON.stringify({ "content-type": "application/json" }), JSON.stringify(o.headers));
+  assert(o.credentials === undefined, "credentials: " + o.credentials);
+  assert(act.body === JSON.stringify(JSON.parse(act.body)) && JSON.parse(act.body).kind === "top", act.body);
+});
+
 check("a_labels_factory_has_no_quick_actions", async () => {
   const { root } = await page("labels");
   assert(!root.querySelector(".tk-quick"), "quick actions on a labels factory");
@@ -681,6 +696,25 @@ check("withdraw_asks_why_then_posts_once", async () => {
   const posts = f.server.posts(BASE + "/withdraw?frame=1");
   assert(posts.length === 1 && posts[0].body === JSON.stringify({ reason: "Done another way" }), JSON.stringify(posts));
   assert(!shown(f.root.querySelector(".tk-walk")), "the form stays");
+});
+
+// In the frame a press sends the session as its one other header, and no
+// cookie.
+check("a_press_in_the_frame_asks_as_before", async () => {
+  const f = await framed("walk", { ["POST " + BASE + "/withdraw?frame=1"]: answer("walk_none") });
+  await f.post({ session: "s1", filed: true });
+  buttonsNamed(f.root.querySelector(".tk-opening"), "Withdraw")[0].click();
+  await settle();
+  f.root.querySelector(".tk-walk input").value = "Done another way";
+  f.root.querySelector(".tk-walk").requestSubmit();
+  await settle();
+  const [w] = f.server.posts(BASE + "/withdraw?frame=1");
+  assert(w, "no press");
+  const o = w.opts;
+  const want = { "content-type": "application/json", "X-Industry-Session": "s1" };
+  assert(o.method === "POST" && JSON.stringify(o.headers) === JSON.stringify(want), JSON.stringify(o.headers));
+  assert(o.credentials === "omit", "it sends cookies");
+  assert(w.body === JSON.stringify({ reason: "Done another way" }), w.body);
 });
 
 check("change_it_asks_in_the_chat_and_saves_only_on_the_press", async () => {

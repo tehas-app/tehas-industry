@@ -10,6 +10,11 @@ import { sessionHeaders } from "./industry-ticket.state.js";
 // says so already, and nothing draws over it.
 export const SIGNED_OUT = new Error("Signed out. Sign in again in the wizard.");
 
+// The content type as the page always named it, in lower case: the kit's
+// press would name it `Content-Type`.
+const JSON_TYPE = { "content-type": "application/json" };
+const framed = () => ({ ...JSON_TYPE, ...sessionHeaders() });
+
 // A press, posted to `url` as JSON; the answer is the page's view, with its
 // parts, or null when it is not JSON. `session` is the frame's, and `ended`
 // is called when the workshop refuses it.
@@ -17,7 +22,7 @@ export async function call(url, frame, session, body, ended) {
   if (frame && !session) throw SIGNED_OUT;
   let r;
   try {
-    r = await press(url, frame ? { body, headers: sessionHeaders, credentials: "omit", parse: "text" } : { body, parse: "text" });
+    r = await press(url, frame ? { body, headers: framed, credentials: "omit", parse: "text" } : { body, headers: JSON_TYPE, parse: "text" });
   } catch (e) {
     if (!(e instanceof PressError)) throw e;
     if (frame && e.status === 401) {
