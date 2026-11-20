@@ -965,3 +965,34 @@ fn a_damaged_preview_list_is_none_and_the_status_still_reads() {
         assert_eq!(s.previews, None, "{d}");
     }
 }
+
+/// The vendored busy sample carries previews from tehas 1.0. A list that
+/// does not read is none, not an error, so the sample's is asserted here:
+/// otherwise a change to the shape would pass every test unseen.
+#[test]
+fn the_vendored_previews_read() {
+    let busy = include_str!("../../../../vendor/tehas/api/status.busy.json");
+    let s = factory_api::Status::parse(busy).unwrap();
+    let got: Vec<(u64, &str, Option<&str>)> = s
+        .previews
+        .as_deref()
+        .expect("the busy sample's previews read")
+        .iter()
+        .map(|p| (p.number, p.state.as_str(), p.url.as_deref()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (31, "serving", Some("https://uat-31.example.org/")),
+            (30, "building", None),
+        ]
+    );
+}
+
+/// tehas 1.0 says whether it runs as a lab (`testFeatures.lab`). Industry
+/// does not read it, and the status still reads.
+#[test]
+fn the_vendored_lab_status_reads() {
+    let lab = include_str!("../../../../vendor/tehas/api/status.lab.json");
+    factory_api::Status::parse(lab).unwrap();
+}

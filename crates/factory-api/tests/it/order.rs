@@ -15,6 +15,7 @@ const STATUS_JSON: &str = include_str!("../fixtures/status.json");
 const ORDER_OK: &str = include_str!("../../../../vendor/tehas/api/order.sample.json");
 const ORDER_EXPIRED: &str = include_str!("../../../../vendor/tehas/api/order.expired.json");
 const ORDER_NONE: &str = include_str!("../../../../vendor/tehas/api/order.empty.json");
+const ORDER_UNREADABLE: &str = include_str!("../../../../vendor/tehas/api/order.unreadable.json");
 const BUSY: &str = include_str!("../../../../vendor/tehas/api/status.busy.json");
 
 fn set(issues: &[u64], only: bool, for_seconds: Option<u32>, reason: Option<&str>) -> OrderSet {
@@ -175,6 +176,10 @@ fn the_vendored_orders_parse() {
     let none = OrderShow::parse(ORDER_NONE).unwrap();
     assert_eq!(none.order.state, OrderState::None);
     assert!(none.order.issues.is_empty());
+
+    let unreadable = OrderShow::parse(ORDER_UNREADABLE).unwrap();
+    assert_eq!(unreadable.order.state, OrderState::Unreadable);
+    assert!(!unreadable.holds(&set(&[12, 8], true, None, None)));
 
     let busy = Status::parse(BUSY).unwrap().order.unwrap();
     assert_eq!(busy.state, OrderState::Ok);

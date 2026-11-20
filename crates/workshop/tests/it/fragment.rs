@@ -92,10 +92,11 @@ fn a_good_fragment_is_read_and_anything_else_is_not() {
 fn the_item_goes_after_industrys_and_the_notes_link_through_the_workshop() {
     let v = merged(good());
     assert_eq!(ids(&v), ["ticket", "releases", "obeya"], "{v}");
-    // No `open` until the vendored tehas has it.
+    // tehas 1.0's bridge takes `open`, so Obeya's is passed on.
     assert_eq!(
         v["menu"][2],
-        json!({"id": "obeya", "label": "Obeya", "url": "http://obeya.example.org/f/acme-web/"})
+        json!({"id": "obeya", "label": "Obeya",
+               "url": "http://obeya.example.org/f/acme-web/", "open": "page"})
     );
     assert_eq!(
         v["ticketNotes"],
@@ -115,51 +116,38 @@ fn the_item_goes_after_industrys_and_the_notes_link_through_the_workshop() {
     assert_eq!(ids(&v), ["obeya"], "{v}");
 }
 
-/// tehas's host bridge schema once a menu item may open as a page of its
-/// own: the menu item's part of it, as tehas's change has it.
-const PAGE_ITEMS: &str = r#"{"properties": {"menu": {"type": "array", "maxItems": 4,
-  "items": {"type": "object", "required": ["id", "label", "url"], "properties": {
-    "id": {"type": "string", "pattern": "^[a-z0-9-]{1,32}$"},
-    "label": {"type": "string", "minLength": 1, "maxLength": 24},
-    "url": {"type": "string", "maxLength": 512, "pattern": "^https?://\\S*$"},
-    "open": {"enum": ["dock", "page"]}}}}}}"#;
+const VENDORED: &str = include_str!("../../../../vendor/tehas/api/host-bridge.schema.json");
 
 #[test]
-fn the_vendored_tehas_knows_no_open_yet() {
-    let vendored = include_str!("../../../../vendor/tehas/api/host-bridge.schema.json");
-    assert!(
-        fragment::opens(vendored).is_empty(),
-        "tehas's contract has `open` now: the merge passes it on, so check \
-         the bridge samples and this test"
-    );
+fn the_vendored_tehas_takes_dock_and_page() {
+    assert_eq!(fragment::opens(VENDORED), ["dock", "page"]);
     assert!(fragment::opens("not json").is_empty());
+    assert!(fragment::opens("{}").is_empty());
 }
 
 #[test]
-fn once_tehas_knows_open_the_item_keeps_it() {
-    let opens = fragment::opens(PAGE_ITEMS);
-    assert_eq!(opens, ["dock", "page"]);
-    let at = |open: Value| {
+fn an_open_tehas_knows_is_kept_and_any_other_is_left_out() {
+    let opens = fragment::opens(VENDORED);
+    let at = |open: Value, opens: &[String]| {
         let mut f = good();
         f["menu"][0]["open"] = open;
-        fragment::merge_as(answer(), Some(&kept(f)), OBEYA, FACTORY, NOW, &opens)["menu"][2].clone()
+        fragment::merge_as(answer(), Some(&kept(f)), OBEYA, FACTORY, NOW, opens)["menu"][2].clone()
     };
-    assert_eq!(
-        at(json!("page")),
-        json!({"id": "obeya", "label": "Obeya",
-               "url": "http://obeya.example.org/f/acme-web/", "open": "page"})
-    );
-    assert_eq!(at(json!("dock"))["open"], "dock");
+    assert_eq!(at(json!("dock"), &opens)["open"], "dock");
     // An `open` tehas does not know, or none: the item without it.
     for odd in [json!("window"), json!(1), Value::Null] {
-        let item = at(odd.clone());
+        let item = at(odd.clone(), &opens);
         assert_eq!(item["id"], "obeya", "{odd}");
         assert!(item.get("open").is_none(), "{odd}: {item}");
     }
-    // The vendored contract's merge is the one `merge` makes.
+    // A tehas whose bridge has no `open`: the item without it.
+    let item = at(json!("page"), &[]);
+    assert_eq!(item["id"], "obeya", "{item}");
+    assert!(item.get("open").is_none(), "{item}");
+    // `merge` is the merge against the vendored contract.
     assert_eq!(
         merged(good()),
-        fragment::merge_as(answer(), Some(&kept(good())), OBEYA, FACTORY, NOW, &[])
+        fragment::merge_as(answer(), Some(&kept(good())), OBEYA, FACTORY, NOW, &opens)
     );
 }
 

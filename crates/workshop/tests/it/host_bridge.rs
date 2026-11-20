@@ -44,6 +44,7 @@ struct MenuItem {
     id: String,
     label: String,
     url: String,
+    open: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -124,6 +125,12 @@ fn breaches(b: &Bridge, now: i64) -> Vec<&'static str> {
                 && !m.url.split('/').nth(2).is_some_and(|a| a.contains('@'));
             if !url_ok {
                 out.push("menu.url");
+            }
+            if m.open
+                .as_deref()
+                .is_some_and(|o| o != "dock" && o != "page")
+            {
+                out.push("menu.open");
             }
         }
     }
@@ -518,10 +525,11 @@ fn the_merged_answer_has_the_samples_fields_and_passes_every_rule() {
         for k in v.as_object().unwrap().keys() {
             assert!(full.get(k).is_some(), "{k} is not the contract's");
         }
+        let sample = full["menu"].as_array().unwrap();
         for m in v["menu"].as_array().unwrap() {
             for k in m.as_object().unwrap().keys() {
                 assert!(
-                    full["menu"][0].get(k).is_some(),
+                    sample.iter().any(|s| s.get(k).is_some()),
                     "menu.{k} is not the contract's"
                 );
             }
@@ -691,7 +699,7 @@ async fn obeyas_fragment_reaches_the_bridge_and_its_last_good_one_is_kept() {
     let v = bridge_of(addr).await;
     assert_eq!(
         v["menu"],
-        serde_json::json!([{"id": "obeya", "label": "Obeya", "url": format!("{origin}/f/{FACTORY}/")}])
+        serde_json::json!([{"id": "obeya", "label": "Obeya", "url": format!("{origin}/f/{FACTORY}/"), "open": "page"}])
     );
     assert_eq!(v["ticketNotes"][0]["link"], "/host/obeya/ticket/418");
     let good = v;
