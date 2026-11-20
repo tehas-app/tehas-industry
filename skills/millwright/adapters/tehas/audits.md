@@ -6,8 +6,12 @@ Read with `../../../millwright-audit/SKILL.md`.
 
 Set `MW_AUDIT_TARGETS` in the factory's `millwright.env` to the components
 worth auditing, as words of `MW_COMPONENTS` (`"pi-rukas tehas"`). Audit the
-newest release tag: tehas's `vX.Y.Z`, and for pi-rukas the newest tag of the
-line the host follows (`PI_RUKAS_FOLLOW` in `host/versions.env`).
+newest release tag: tehas's `vX.Y.Z`, and for pi-rukas the tag that
+`PI_RUKAS_FOLLOW` in the host's `host/versions.env` leads to. The last
+`PI_RUKAS_FOLLOW` line counts. A host installed from a release (v1.1.0 on)
+pins a commit, `commit:<sha>`: audit the newest pi-rukas tag at or after
+that commit. A host on a checkout follows a line, `release:<line>`: audit
+the newest tag of that line.
 
 ## Patrol targets
 
