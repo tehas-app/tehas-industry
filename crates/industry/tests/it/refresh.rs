@@ -729,3 +729,32 @@ async fn no_start_order_holds_a_refresh_with_paths() {
 fn an_ask_holds_in_the_workshop_for_two_rechecks() {
     assert_eq!(wire::refreshes::ASKED_HOLDS, 2 * control::refresh::RECHECK);
 }
+
+/// A start order in a state industry does not know says nothing of what may
+/// start: it may not be in force, and then any ready issue may. So a pull
+/// request with paths is held as with no order, even when it meets none of
+/// the issues the order names.
+#[tokio::test]
+async fn a_start_order_in_an_unknown_state_holds_a_refresh_with_paths() {
+    let fake = Fake::new(V029);
+    *fake.order.lock().unwrap() =
+        Some(json!({"state": "frozen", "issues": [7], "only": true, "reason": "industry queue"}));
+    let mut m = Memory::default();
+    let p = Pull {
+        files: vec!["src/q.rs".to_owned()],
+        ..pull(1, HEAD)
+    };
+    turn(&fake, &mut m, T, vec![]).await;
+    fake.take();
+    read(&mut m, T + 120, vec![p]);
+    m.reviews.get_mut("web").unwrap().bodies = BTreeMap::from([(7, vec!["docs/".to_owned()])]);
+    let log = tick(&fake, &settings(), None, &mut m, T + 120).await;
+    send_refreshes(&fake, &mut m);
+    wait_refreshes(&mut m).await;
+    assert!(fake.refreshes().is_empty());
+    assert!(
+        log.iter().any(|l| l
+            == "web: refresh of #1 held: the factory holds no start order, so any ready issue may start"),
+        "{log:?}"
+    );
+}

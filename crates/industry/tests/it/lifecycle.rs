@@ -488,6 +488,22 @@ async fn drain_does_not_replace_a_persons_limit() {
     assert!(!f.ran("tehas@a drain"));
 }
 
+#[tokio::test]
+async fn a_limit_in_an_unknown_state_is_neither_drained_nor_undrained() {
+    let unknown = || limit_shown(r#"{"api":1,"state":"frozen","cycles":0}"#);
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[unknown()]);
+    let e = drain(&f, "a", DRAIN_FOR, &mut quiet()).await.unwrap_err();
+    assert!(e.contains("does not know"), "{e}");
+    assert!(!f.ran("tehas@a drain"));
+
+    let f = Fake::default();
+    f.answer("tehas@a limit --json", &[unknown()]);
+    let e = undrain(&f, "a", &mut quiet()).await.unwrap_err();
+    assert!(e.contains("does not know"), "{e}");
+    assert!(!f.ran("tehas@a limit clear"));
+}
+
 // --- Undrain ----------------------------------------------------------------
 
 #[tokio::test]
@@ -600,6 +616,8 @@ async fn an_undrain_that_cannot_read_the_limit_after_the_clear_fails() {
     for after in [
         out(1, "", "tehas: limit file unreadable"),
         limit_shown(r#"{"api":1,"state":"unreadable"}"#),
+        // A state industry does not know.
+        limit_shown(r#"{"api":1,"state":"frozen"}"#),
         a_persons_limit(),
     ] {
         let f = Fake {

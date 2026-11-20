@@ -90,7 +90,6 @@ fn the_vendored_rules_parse() {
 fn rules_of_another_shape_are_refused() {
     for bad in [
         RULES.replace(r#""api": 1"#, r#""api": 2"#),
-        RULES.replace(r#""when": "given""#, r#""when": "sometimes""#),
         RULES.replace(r#""reason": "expected a domain""#, r#""why": "x""#),
         r#"{"api":1,"required":[],"roles":[],"settings":[]}"#.to_owned(),
         r#"{"api":1,"roles":[],"settings":[]}"#.to_owned(),

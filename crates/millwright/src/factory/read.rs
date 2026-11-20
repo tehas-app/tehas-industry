@@ -205,10 +205,19 @@ pub fn mark_refused(stops: &[String], refused: &HashSet<String>) -> Vec<String> 
         .collect()
 }
 
-/// The cycles of `tehas history --json`, those that read; none when the
-/// answer is no history.
+/// The cycles and planning turns of `tehas history --json`, those that
+/// read; none when the answer is no history. A line of a kind industry does
+/// not know is left out: its end is not a run's end.
 pub fn cycles(history: &str) -> Vec<Cycle> {
-    factory_api::History::parse(history).map_or_else(|_| Vec::new(), |h| h.cycles)
+    factory_api::History::parse(history).map_or_else(
+        |_| Vec::new(),
+        |h| {
+            h.cycles
+                .into_iter()
+                .filter(|c| matches!(c.kind, CycleKind::Work | CycleKind::Plan))
+                .collect()
+        },
+    )
 }
 
 /// Each line of `tehas history --json` as tehas printed it, one compact

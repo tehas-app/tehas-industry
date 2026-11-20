@@ -1116,6 +1116,43 @@ async fn a_drained_factory_is_left_alone_and_gives_up_its_slot() {
     assert!(!fake.take().iter().any(|c| c.starts_with("held: limit")));
 }
 
+/// A limit in a state industry does not know may hold the factory: the loop
+/// sends it none, whether the status or the limit read says it, and its
+/// slot goes to the others.
+#[tokio::test]
+async fn a_limit_in_an_unknown_state_is_left_alone() {
+    for in_status in [true, false] {
+        let fake = Fake::default()
+            .with("held", machine())
+            .with("other", machine());
+        fake.set("held", |m| {
+            if in_status {
+                m.status = status(|v| v["limit"] = json!({"state": "frozen"}));
+            } else {
+                m.shown = shown(&json!({"state": "frozen"}));
+            }
+        });
+        let s = settings(1, &[("held", Priority::High), ("other", Priority::Low)]);
+        let mut m = Memory::default();
+        let log = tick(&fake, &s, None, &mut m, T).await;
+        assert!(
+            log.contains(
+                &"held: its limit is in a state industry does not know; no limit sent".to_owned()
+            ),
+            "{in_status}: {log:?}"
+        );
+        let calls = fake.take();
+        assert!(
+            !calls.iter().any(|c| c.starts_with("held: limit set")),
+            "{in_status}: {calls:?}"
+        );
+        assert!(
+            calls.contains(&format!("other: {}", limit(1, "room given"))),
+            "{in_status}: {calls:?}"
+        );
+    }
+}
+
 /// The status is a file the factory's poll publishes, so right after a drain
 /// it still shows the limit from before. The limit itself says the factory
 /// is held, and the loop goes by it.
