@@ -68,7 +68,7 @@ fn set_arguments() {
         info.args().unwrap(),
         ["host-message", "set", "a", "--level", "info", "--text", "x"]
     );
-    assert_eq!(HostMessageLevel::Alert.word(), "alert");
+    assert_eq!(HostMessageLevel::Alert.word(), Some("alert"));
 }
 
 #[test]
@@ -155,7 +155,6 @@ fn the_list_reads_as_the_docs_print_it() {
     for bad in [
         r#"{"api":2,"messages":[]}"#,
         r#"{"api":1}"#,
-        r#"{"api":1,"messages":[{"id":"a","level":"loud","text":"x","link":null,"at":"2026-11-12T18:03:00Z"}]}"#,
         r#"{"api":1,"messages":[{"id":"a","level":"info","text":"x","link":null,"at":"yesterday"}]}"#,
     ] {
         assert!(HostMessages::parse(bad).is_err(), "{bad}");

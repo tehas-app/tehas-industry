@@ -251,12 +251,12 @@ fn an_answer_that_is_not_whole_is_refused() {
             "a blank why",
         ),
         (
-            FULL.replace(r#""cut": "time""#, r#""cut": "soon""#),
-            "a cut tehas does not name",
+            FULL.replace(r#""cut": "time""#, r#""cut": " ""#),
+            "a blank cut",
         ),
         (
-            FULL.replace(r#""state": "read""#, r#""state": "maybe""#),
-            "a docker state tehas does not name",
+            FULL.replace(r#""state": "read""#, r#""state": """#),
+            "an empty docker state",
         ),
         (FULL.replace(r#""state": "read", "#, ""), "no docker state"),
     ] {

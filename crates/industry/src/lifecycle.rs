@@ -142,6 +142,9 @@ enum Held {
     Drain,
     /// A person's, with its reason.
     Person(String),
+    /// A limit in a state industry does not know: it may hold the factory,
+    /// so nothing replaces or clears it.
+    Unknown,
 }
 
 async fn limit<B: Backend>(backend: &B, name: &str) -> Result<Limit, String> {
@@ -155,6 +158,9 @@ async fn limit<B: Backend>(backend: &B, name: &str) -> Result<Limit, String> {
 }
 
 fn held_by(limit: &Limit) -> Held {
+    if !control::limit_known(limit) {
+        return Held::Unknown;
+    }
     match &limit.reason {
         _ if !limit.lasts() => Held::No,
         Some(r) if r == DRAINING => Held::Drain,
@@ -173,6 +179,7 @@ fn told(limit: &Limit) -> String {
         LimitState::Ok => "ok",
         LimitState::Expired => "expired",
         LimitState::Unreadable => "unreadable",
+        _ => "unknown",
     };
     match limit.until {
         Some(until) => format!("{state} until {}", until.format("%Y-%m-%dT%H:%M:%SZ")),
@@ -185,6 +192,8 @@ fn person(reason: &str) -> String {
         "it holds a limit a person set until cleared ({reason:?}); a drain would replace it, so clear it on the factory first"
     )
 }
+
+const UNKNOWN_LIMIT: &str = "its limit is in a state industry does not know, and may hold the factory; a drain would replace it, so read `tehas limit` on the factory first";
 
 /// Drain the factory and wait until no cycle runs, for at most `bound`. The
 /// drain lasts until `undrain`, so stopping this command, or the bound
@@ -207,8 +216,10 @@ async fn drain_then<B: Backend>(
     say: &mut impl FnMut(&str),
     placed: &mut impl FnMut(),
 ) -> Result<(), String> {
-    if let Held::Person(reason) = held(backend, name).await? {
-        return Err(person(&reason));
+    match held(backend, name).await? {
+        Held::Person(reason) => return Err(person(&reason)),
+        Held::Unknown => return Err(UNKNOWN_LIMIT.to_owned()),
+        Held::No | Held::Drain => {}
     }
     let wait = DRAIN_WAIT.to_string();
     let began = tokio::time::Instant::now();
@@ -327,6 +338,9 @@ pub async fn undrain<B: Backend>(
         Held::Person(reason) => Err(format!(
             "its limit lasts until cleared but is not a drain ({reason:?}); a person set it, so clear it on the factory"
         )),
+        Held::Unknown => Err(
+            "its limit is in a state industry does not know, so it is not cleared; read `tehas limit` on the factory".to_owned(),
+        ),
         Held::Drain => {
             let out = tehas(backend, name, &["limit", "clear"]).await?;
             if !out.ok() {
@@ -355,6 +369,9 @@ pub async fn undrain<B: Backend>(
                 Held::Person(reason) => Err(format!(
                     "tehas limit clear ran, but the factory now holds a limit until cleared ({reason:?})"
                 )),
+                Held::Unknown => Err(
+                    "tehas limit clear ran, but the factory's limit is now in a state industry does not know, so the clear is not confirmed".to_owned(),
+                ),
             }
         }
     }
@@ -815,8 +832,10 @@ async fn move_at<R: Runner, B: Backend>(
     } else {
         held(backend, name).await?
     };
-    if let Held::Person(reason) = &before {
-        return Err(person(reason));
+    match &before {
+        Held::Person(reason) => return Err(person(reason)),
+        Held::Unknown => return Err(UNKNOWN_LIMIT.to_owned()),
+        Held::No | Held::Drain => {}
     }
     // A drain an earlier upgrade left is this upgrade's to clear; any other
     // drain held before is a person's, and stays.

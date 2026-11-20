@@ -104,9 +104,10 @@ impl Links<'_> {
 /// when it takes work.
 ///
 /// Paused is either pause switch. Drained is a limit of 0 cycles that lasts
-/// until cleared, which is what `tehas drain` sets; a limit that expires is
-/// industry's own, set every turn, and holding a factory for priority or a
-/// budget is not a pause.
+/// until cleared, which is what `tehas drain` sets. A limit in a state
+/// industry does not know may hold it, and the loop sends it none, so it
+/// counts too. A limit that expires is industry's own, set every turn, and
+/// holding a factory for priority or a budget is not a pause.
 fn stopped(status: &Status, name: &str) -> Option<(String, String)> {
     // The factory's own words for its hold, when they are about this.
     let said = |why: &str| {
@@ -129,6 +130,12 @@ fn stopped(status: &Status, name: &str) -> Option<(String, String)> {
             _ => format!("tehas resume on the factory, and take {PAUSE} off the control issue"),
         };
         return Some((reason, end));
+    }
+    if !control::limit_known(&status.limit) {
+        return Some((
+            "its limit is in a state industry does not know, so industry sends it none".to_owned(),
+            "an industry that reads the state, or tehas limit clear on the factory".to_owned(),
+        ));
     }
     if status.limit.lasts() && status.limit.cycles == Some(0) {
         let reason =

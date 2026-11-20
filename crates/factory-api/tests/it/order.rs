@@ -194,8 +194,6 @@ fn order_show_refuses_what_this_version_never_answers() {
         // Another API version, or none.
         r#"{"api":2,"state":"none"}"#,
         r#"{"state":"none"}"#,
-        // A state industry does not know.
-        r#"{"api":1,"state":"paused"}"#,
         // An order it holds, without `only`.
         r#"{"api":1,"state":"ok","issues":[3]}"#,
         r#"{"api":1,"state":"expired","issues":[3]}"#,
@@ -226,8 +224,11 @@ fn status_reads_its_order_object() {
     // An older tehas says nothing of an order.
     assert_eq!(status_with(None).order, None);
     // One that does not read costs the status nothing.
-    assert_eq!(status_with(Some(json!({"state": "odd"}))).order, None);
+    assert_eq!(status_with(Some(json!({"state": 3}))).order, None);
     assert_eq!(status_with(Some(json!("ok"))).order, None);
+    // A state industry does not know reads as unknown.
+    let odd = status_with(Some(json!({"state": "odd"}))).order.unwrap();
+    assert_eq!(odd.state, OrderState::Unknown);
 }
 
 #[test]

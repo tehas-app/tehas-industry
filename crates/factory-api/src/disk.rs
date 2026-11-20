@@ -58,7 +58,8 @@ pub struct Place {
     pub bytes: Option<u64>,
     /// `whole`, or the bound the walk ran out of. tehas leaves `cut` out
     /// of a place whose walk finished, though its schema lists it as
-    /// required.
+    /// required. A word industry does not know is a bound too: anything but
+    /// `whole` is a walk that did not finish.
     #[serde(default = "whole")]
     pub cut: String,
 }
@@ -67,19 +68,15 @@ fn whole() -> String {
     "whole".to_owned()
 }
 
-/// The bounds a place's walk can run out of, and `whole` for none.
-const CUTS: [&str; 5] = ["whole", "entries", "depth", "time", "unreadable"];
-
 /// `full.docker`: `docker system df` as the daemon printed it.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct DockerDf {
-    /// `read`, `none` or `unreadable`.
+    /// `read`, `none` or `unreadable`. A word industry does not know reads
+    /// as `unreadable`: its lines are not shown.
     pub state: String,
     #[serde(default)]
     pub lines: Vec<String>,
 }
-
-const DOCKER_STATES: [&str; 3] = ["read", "none", "unreadable"];
 
 /// A container the daemon still holds back.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -107,8 +104,8 @@ pub struct DiskFull {
 
 /// `tehas disk [--full] --json`. Stricter than the rest of this crate, as
 /// [`DiskCycles`](crate::DiskCycles) is: a figure that is none must say why,
-/// and a state must be one tehas names, so a reading that is not whole is
-/// never read as plenty of room.
+/// and a cut or a state industry does not know reads as a reading that is
+/// not whole, so it is never read as plenty of room.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Disk {
@@ -142,17 +139,11 @@ impl Disk {
             }
         }
         if let Some(full) = &d.full {
-            if let Some(p) = full.places.iter().find(|p| !CUTS.contains(&p.cut.as_str())) {
-                return refuse(format!(
-                    "{}: cut {:?} is not one tehas names",
-                    p.path, p.cut
-                ));
+            if let Some(p) = full.places.iter().find(|p| p.cut.trim().is_empty()) {
+                return refuse(format!("{}: a cut with no word", p.path));
             }
-            if !DOCKER_STATES.contains(&full.docker.state.as_str()) {
-                return refuse(format!(
-                    "docker state {:?} is not one tehas names",
-                    full.docker.state
-                ));
+            if full.docker.state.trim().is_empty() {
+                return refuse("a docker state with no word".to_owned());
             }
         }
         Ok(d)
@@ -208,8 +199,10 @@ impl Disk {
                     l.split_whitespace().collect::<Vec<_>>().join(" ")
                 )
             })),
-            "unreadable" => out.push("cut docker system df".to_owned()),
-            _ => {}
+            "none" => {}
+            // `unreadable`, or a state industry does not know: either way
+            // the lines are not a reading to show.
+            _ => out.push("cut docker system df".to_owned()),
         }
         match full.stopped_containers {
             Some(n) => {

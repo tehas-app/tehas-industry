@@ -594,6 +594,21 @@ fn stopped_in_planning() {
     assert_eq!(what(&v), "Stopped while planning");
 }
 
+/// A line of a kind industry does not know, after the planning turns, does
+/// not move where the ticket stopped.
+#[test]
+fn a_line_of_an_unknown_kind_does_not_say_where_it_stopped() {
+    let mut history = planned();
+    history.push(line(CycleKind::Unknown, T0 + 4000, T0 + 4100));
+    let f = Facts {
+        history: Some(&history),
+        ..facts(&Ticket::NeedsPerson)
+    };
+    let v = shown(&f);
+    assert_eq!(v["stages"][2]["name"], "Planning · stopped");
+    assert_eq!(what(&v), "Stopped while planning");
+}
+
 #[test]
 fn stopped_with_no_history_read_says_where_it_cannot() {
     let v = shown(&facts(&Ticket::NeedsPerson));

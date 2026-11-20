@@ -56,6 +56,10 @@ fn every_doubt_refuses_with_its_reason() {
             Box::new(|s| s.limit.state = LimitState::Unreadable),
             Why::Unreadable,
         ),
+        (
+            Box::new(|s| s.limit.state = LimitState::Unknown),
+            Why::UnknownLimit,
+        ),
         (Box::new(|s| s.limit.plan = Some(true)), Why::PlanOn),
         (Box::new(|s| s.limit.plan = None), Why::PlanUnsaid),
         (Box::new(|s| s.limit.until = None), Why::Lasts),

@@ -66,6 +66,8 @@ pub enum Why {
     Cleared,
     Expired,
     Unreadable,
+    /// The limit is in a state industry does not know.
+    UnknownLimit,
     /// The limit lasts until cleared: a drain or a person set it, not
     /// industry, which always sets one that expires.
     Lasts,
@@ -85,6 +87,7 @@ impl fmt::Display for Why {
             Why::Cleared => "the factory holds no limit, so its own loop may run",
             Why::Expired => "the factory's limit expired",
             Why::Unreadable => "the factory's limit does not read",
+            Why::UnknownLimit => "the factory's limit is in a state industry does not know",
             Why::Lasts => "the factory's limit lasts until cleared: industry did not set it",
             Why::PastUntil => "the factory's limit is past its time",
             Why::PlanOn => "the factory's limit allows planning, so its own loop may run",
@@ -108,6 +111,7 @@ pub fn factory_loop_held(status: Option<&Status>, now: DateTime<Utc>) -> Result<
         LimitState::Expired => return Err(Why::Expired),
         LimitState::Unreadable => return Err(Why::Unreadable),
         LimitState::Ok => {}
+        _ => return Err(Why::UnknownLimit),
     }
     match l.plan {
         Some(true) => return Err(Why::PlanOn),
