@@ -192,3 +192,9 @@ industry-foreman-gate	#1481
 
 # The snapshot no longer carries the host's skills; the view does (#1469).
 \bset_skill_repos\b	#1469
+
+# factory-api names nothing used, deleted in the trim for 1.0: the feature
+# words tehas 1.0 folded, and the arguments of tehas freeze.
+\bHOST_MESSAGE_HEALTH\b	#1496
+\bREFRESH_PR_STARTS\b	#1496
+\bfreeze_args\b	#1496

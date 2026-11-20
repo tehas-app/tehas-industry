@@ -41,7 +41,7 @@ pub fn valid_args() -> Vec<String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive]
-pub enum When {
+pub(crate) enum When {
     /// It has a default, so it always holds something.
     Always,
     /// When the instance gives it a value.
@@ -57,20 +57,20 @@ pub enum When {
 
 /// One row of the rules.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct Rule {
-    pub name: String,
+pub(crate) struct Rule {
+    pub(crate) name: String,
     /// The shape's name, such as `repo` or `one-of`. Industry never checks
     /// a value by it: the console does.
-    pub rule: String,
-    pub when: When,
+    pub(crate) rule: String,
+    pub(crate) when: When,
     /// The value a load uses when the instance leaves the setting out.
     #[serde(default)]
-    pub default: Option<String>,
+    pub(crate) default: Option<String>,
     /// The words of a `one-of` row.
     #[serde(default)]
-    pub words: Option<Vec<String>>,
+    pub(crate) words: Option<Vec<String>>,
     /// What the check says for a value the rule refuses.
-    pub reason: String,
+    pub(crate) reason: String,
 }
 
 /// `console settings rules --json`, the same as the release's
@@ -80,11 +80,11 @@ pub struct Rules {
     #[allow(dead_code)]
     api: V1,
     /// The settings an instance has to set itself.
-    pub required: Vec<String>,
+    pub(crate) required: Vec<String>,
     /// The suffixes of `PI_ENSEMBLE_MODEL_<ROLE>` and
     /// `PI_ENSEMBLE_PROVIDER_<ROLE>`.
-    pub roles: Vec<String>,
-    pub settings: Vec<Rule>,
+    pub(crate) roles: Vec<String>,
+    pub(crate) settings: Vec<Rule>,
 }
 
 impl Rules {

@@ -1,16 +1,16 @@
 //! The factory API's JSON, parsed from the examples in tehas's
-//! `docs/specs/2026-10-17-factories.md` (copied verbatim into `fixtures/`).
+//! `docs/specs/2026-10-17-factories.md` (copied verbatim into `tests/fixtures/`).
 //! The other cases change one field of those examples, as agreed with the
 //! session building tehas #299 to #301.
 
-use factory_api::{
+use crate::{
     Api, CYCLE_WRITES, CycleWrites, Cycles, DiskCycles, Drain, Error, FREEZE, Freeze, History,
-    LimitSet, LimitShow, LimitState, Status, freeze_args, history_after, history_issue, thaw_args,
+    LimitSet, LimitShow, LimitState, Status, history_after, history_issue, thaw_args,
 };
 use serde_json::{Value, json};
 
-const API_JSON: &str = include_str!("../fixtures/api.json");
-const STATUS_JSON: &str = include_str!("../fixtures/status.json");
+const API_JSON: &str = include_str!("../../tests/fixtures/api.json");
+const STATUS_JSON: &str = include_str!("../../tests/fixtures/status.json");
 
 /// The fixture with `change` applied, as JSON text.
 fn changed(fixture: &str, change: impl FnOnce(&mut Value)) -> String {
@@ -421,7 +421,7 @@ fn limit_set_refuses_no_expiry_and_a_reason_tehas_would_change() {
 
 #[test]
 fn api_md_api_example_is_not_yet_manageable() {
-    let api = Api::parse(include_str!("../fixtures/api-md-api.json")).unwrap();
+    let api = Api::parse(include_str!("../../tests/fixtures/api-md-api.json")).unwrap();
     assert_eq!(api.millwright, None);
     // tehas #299 alone has no limit: industry waits for #301.
     assert!(matches!(
@@ -432,7 +432,7 @@ fn api_md_api_example_is_not_yet_manageable() {
 
 #[test]
 fn api_md_status_example() {
-    let s = Status::parse(include_str!("../fixtures/api-md-status.json")).unwrap();
+    let s = Status::parse(include_str!("../../tests/fixtures/api-md-status.json")).unwrap();
     assert!(s.is_paused());
     assert_eq!(s.limit.state, LimitState::None);
     assert_eq!(s.hold.unwrap().why, "pause");
@@ -447,7 +447,7 @@ fn api_md_status_example() {
 
 #[test]
 fn api_md_limit_example() {
-    let l = LimitShow::parse(include_str!("../fixtures/api-md-limit.json")).unwrap();
+    let l = LimitShow::parse(include_str!("../../tests/fixtures/api-md-limit.json")).unwrap();
     assert_eq!(l.limit.state, LimitState::Ok);
     assert_eq!((l.limit.cycles, l.limit.plan), (Some(1), Some(false)));
     assert_eq!(l.limit.reason.as_deref(), Some("held for alpha"));
@@ -456,7 +456,7 @@ fn api_md_limit_example() {
 
 #[test]
 fn api_md_drain_example() {
-    let d = Drain::parse(include_str!("../fixtures/api-md-drain.json")).unwrap();
+    let d = Drain::parse(include_str!("../../tests/fixtures/api-md-drain.json")).unwrap();
     assert!(!d.drained);
     assert_eq!(d.running, [12]);
     assert_eq!(d.limit.state, LimitState::Ok);
@@ -478,7 +478,7 @@ fn a_drained_factory() {
 
 #[test]
 fn drain_must_say_api_1_and_be_whole() {
-    let good = include_str!("../fixtures/api-md-drain.json");
+    let good = include_str!("../../tests/fixtures/api-md-drain.json");
     assert!(Drain::parse(&changed(good, |v| v["api"] = json!(2))).is_err());
     for field in ["drained", "running", "limit"] {
         let missing = changed(good, |v| {
@@ -644,19 +644,14 @@ fn history_must_say_api_1() {
 
 #[test]
 fn history_lines_keep_each_line_as_it_came() {
-    let h = factory_api::HistoryLines::parse(
+    let h = crate::HistoryLines::parse(
         r#"{"api": 1, "cycles": [{"kind": "refresh", "x": 1}, 3], "next": "1-2-3"}"#,
     )
     .unwrap();
     assert_eq!(h.cycles, [json!({"kind": "refresh", "x": 1}), json!(3)]);
     assert_eq!(h.next.as_deref(), Some("1-2-3"));
     for none in [r#"{"api": 1}"#, r#"{"api": 1, "cycles": null}"#] {
-        assert!(
-            factory_api::HistoryLines::parse(none)
-                .unwrap()
-                .cycles
-                .is_empty()
-        );
+        assert!(crate::HistoryLines::parse(none).unwrap().cycles.is_empty());
     }
     for bad in [
         r#"{"api": 1, "cycles": "x"}"#,
@@ -665,13 +660,13 @@ fn history_lines_keep_each_line_as_it_came() {
         r#"{"api": 2, "cycles": []}"#,
         r#"{"cycles": []}"#,
     ] {
-        assert!(factory_api::HistoryLines::parse(bad).is_err(), "{bad}");
+        assert!(crate::HistoryLines::parse(bad).is_err(), "{bad}");
     }
 }
 
 #[test]
 fn a_line_ended_when_its_ended_reads_as_a_time() {
-    let at = |v: Value| factory_api::line_ended(&v).map(|t| t.timestamp());
+    let at = |v: Value| crate::line_ended(&v).map(|t| t.timestamp());
     assert_eq!(at(json!({"ended": "1970-01-01T00:01:00Z"})), Some(60));
     assert_eq!(at(json!({"ended": "never"})), None);
     assert_eq!(at(json!({"ended": 5})), None);
@@ -681,9 +676,9 @@ fn a_line_ended_when_its_ended_reads_as_a_time() {
 
 #[test]
 fn speaks_v1_reads_only_the_version() {
-    assert!(factory_api::speaks_v1(r#"{"api": 1, "cycles": "x"}"#));
+    assert!(crate::speaks_v1(r#"{"api": 1, "cycles": "x"}"#));
     for no in [r#"{"api": 2}"#, r#"{"api": "1"}"#, "{}", "[]", "not json"] {
-        assert!(!factory_api::speaks_v1(no), "{no}");
+        assert!(!crate::speaks_v1(no), "{no}");
     }
 }
 
@@ -697,12 +692,10 @@ fn the_freeze_feature() {
     assert!(!Api::parse(API_JSON).unwrap().has(FREEZE));
 }
 
-/// `tehas freeze` and `tehas thaw` take an issue and `--json`, nothing else.
+/// `tehas thaw` takes an issue and `--json`, nothing else.
 #[test]
-fn freeze_and_thaw_take_an_issue() {
-    assert_eq!(freeze_args(12).unwrap(), ["freeze", "12", "--json"]);
+fn thaw_takes_an_issue() {
     assert_eq!(thaw_args(12).unwrap(), ["thaw", "12", "--json"]);
-    assert_eq!(freeze_args(0), None);
     assert_eq!(thaw_args(0), None);
 }
 
@@ -725,7 +718,7 @@ fn a_freeze_answer_needs_every_field() {
 /// `cycle-writes` is a feature industry uses when a factory has it.
 #[test]
 fn the_cycle_writes_feature() {
-    assert!(factory_api::OPTIONAL.contains(&CYCLE_WRITES));
+    assert!(crate::OPTIONAL.contains(&CYCLE_WRITES));
     let api = Api::parse(&changed(API_JSON, |v| {
         v["features"] = json!(["status", "limit", "cycle-writes"])
     }))
@@ -737,7 +730,7 @@ fn the_cycle_writes_feature() {
 /// The read asks for the cycles as JSON and never publishes, which writes.
 #[test]
 fn the_disk_cycles_arguments() {
-    let args = factory_api::disk_cycles_args();
+    let args = crate::disk_cycles_args();
     assert_eq!(args, ["disk", "--cycles", "--json"]);
     assert!(!args.iter().any(|a| a == "--publish"));
 }
@@ -867,9 +860,9 @@ fn a_disk_cycles_answer_that_is_not_whole_is_refused() {
         (
             "issue past ISSUE_MAX",
             changed(CYCLES, |v| {
-                v["cycles"]["list"][0]["issue"] = json!(factory_api::ISSUE_MAX + 1);
+                v["cycles"]["list"][0]["issue"] = json!(crate::ISSUE_MAX + 1);
                 v["cycles"]["list"][0]["container"] =
-                    json!(format!("tehas-work-{}", factory_api::ISSUE_MAX + 1));
+                    json!(format!("tehas-work-{}", crate::ISSUE_MAX + 1));
             }),
         ),
         (
@@ -910,8 +903,8 @@ fn a_disk_cycles_answer_that_is_not_whole_is_refused() {
 fn a_tehas_without_previews_says_none() {
     let s = status_with(|_| {}).unwrap();
     assert_eq!(s.previews, None, "the field left out is not an empty list");
-    assert!(factory_api::OPTIONAL.contains(&factory_api::STATUS_PREVIEWS));
-    assert!(!factory_api::NEEDED.contains(&factory_api::STATUS_PREVIEWS));
+    assert!(crate::OPTIONAL.contains(&crate::STATUS_PREVIEWS));
+    assert!(!crate::NEEDED.contains(&crate::STATUS_PREVIEWS));
 }
 
 #[test]
@@ -976,7 +969,7 @@ fn a_damaged_preview_list_is_none_and_the_status_still_reads() {
 #[test]
 fn the_vendored_previews_read() {
     let busy = include_str!("../../../../vendor/tehas/api/status.busy.json");
-    let s = factory_api::Status::parse(busy).unwrap();
+    let s = crate::Status::parse(busy).unwrap();
     let got: Vec<(u64, &str, Option<&str>)> = s
         .previews
         .as_deref()
@@ -998,5 +991,5 @@ fn the_vendored_previews_read() {
 #[test]
 fn the_vendored_lab_status_reads() {
     let lab = include_str!("../../../../vendor/tehas/api/status.lab.json");
-    factory_api::Status::parse(lab).unwrap();
+    crate::Status::parse(lab).unwrap();
 }

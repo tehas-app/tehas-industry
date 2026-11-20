@@ -24,15 +24,15 @@ use crate::{readable, readable_items};
 pub struct Status {
     /// The health: `pass`, `warn` or `fail`. See [`Status::health`].
     #[serde(default, deserialize_with = "readable")]
-    pub status: Option<String>,
+    pub(crate) status: Option<String>,
     /// The health text.
     #[serde(default, deserialize_with = "readable")]
     pub output: Option<String>,
     /// The answer may be more than ten minutes old.
     #[serde(default, deserialize_with = "readable")]
-    pub stale: Option<bool>,
+    pub(crate) stale: Option<bool>,
     #[serde(default, deserialize_with = "readable")]
-    pub paused: Option<bool>,
+    pub(crate) paused: Option<bool>,
     /// The repository the factory works, `owner/name`.
     #[serde(default, deserialize_with = "readable")]
     pub repo: Option<String>,
@@ -108,10 +108,10 @@ pub fn cycle_issues(answer: &Value) -> Option<BTreeSet<u64>> {
 pub struct Decisions {
     /// A decision that does not read as an object is left out.
     #[serde(deserialize_with = "list_of_decisions")]
-    pub decisions: Vec<Decision>,
+    pub(crate) decisions: Vec<Decision>,
     /// Whether the read reached the start of the log.
     #[serde(default, deserialize_with = "readable")]
-    pub whole: Option<bool>,
+    pub(crate) whole: Option<bool>,
 }
 
 /// One of `factory_decisions` `decisions`. Each field is none when it is
@@ -120,11 +120,11 @@ pub struct Decisions {
 pub struct Decision {
     /// RFC 3339, as the server gives it.
     #[serde(default, deserialize_with = "readable")]
-    pub time: Option<String>,
+    pub(crate) time: Option<String>,
     #[serde(default = "unknown_decision", deserialize_with = "decision_kind")]
     pub decision: DecisionKind,
     #[serde(default, deserialize_with = "readable")]
-    pub issue: Option<u64>,
+    pub(crate) issue: Option<u64>,
     /// The dispatcher's reason, masked and cut by the server.
     #[serde(default, deserialize_with = "readable")]
     pub reason: Option<String>,
@@ -201,7 +201,7 @@ impl Decisions {
 pub struct StatusLimit {
     /// As `tehas status`: `none`, `lasts`, `expired` or `unreadable`.
     #[serde(default, deserialize_with = "readable")]
-    pub state: Option<String>,
+    pub(crate) state: Option<String>,
 }
 
 impl StatusLimit {
@@ -269,7 +269,7 @@ fn object_or_default<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(
 
 /// A count the server gives as a whole number or as a list of what it
 /// counts; none when left out. Anything else is an error naming `field`.
-pub fn count(v: &Value, field: &str) -> Result<Option<u64>, String> {
+pub(crate) fn count(v: &Value, field: &str) -> Result<Option<u64>, String> {
     match v {
         Value::Null => Ok(None),
         Value::Number(n) => n
@@ -338,14 +338,14 @@ pub struct Session {
     pub id: Option<String>,
     /// `work` or `plan`.
     #[serde(default, deserialize_with = "readable")]
-    pub kind: Option<String>,
+    pub(crate) kind: Option<String>,
     #[serde(default, deserialize_with = "readable")]
     pub issue: Option<u64>,
     /// How it ended, as a word: `pr`, `refused` and so on.
     #[serde(default, deserialize_with = "readable")]
-    pub outcome: Option<String>,
+    pub(crate) outcome: Option<String>,
     #[serde(default, deserialize_with = "readable")]
-    pub failed_step: Option<String>,
+    pub(crate) failed_step: Option<String>,
     /// The pull request it opened or worked on.
     #[serde(default, deserialize_with = "readable")]
     pub pr_url: Option<String>,
@@ -356,7 +356,7 @@ pub struct Session {
 
 impl Session {
     /// Whether the run has ended: `tehas history` lists only those.
-    pub fn has_ended(&self) -> bool {
+    pub(crate) fn has_ended(&self) -> bool {
         self.ended.as_deref().is_some_and(|s| !s.is_empty())
     }
 
@@ -431,7 +431,7 @@ pub fn history_line(run: &Value, issue: Option<u64>) -> Value {
 pub struct StatusLines {
     /// The health. See [`StatusLines::health`].
     #[serde(default, deserialize_with = "readable")]
-    pub status: Option<String>,
+    pub(crate) status: Option<String>,
     #[serde(default, deserialize_with = "readable")]
     pub output: Option<String>,
     #[serde(default, deserialize_with = "readable")]
@@ -459,7 +459,7 @@ pub struct StatusLines {
     pub generated_at: Option<String>,
     /// The keys this type does not read, with their values.
     #[serde(flatten)]
-    pub rest: Map<String, Value>,
+    pub(crate) rest: Map<String, Value>,
 }
 
 impl StatusLines {
@@ -511,7 +511,7 @@ impl<'de> Deserialize<'de> for Planning {
 
 /// How old the health page may be and still be believed, as `tehas status`
 /// believes it: ten minutes.
-pub const HEALTH_STALE_SECONDS: i64 = 600;
+pub(crate) const HEALTH_STALE_SECONDS: i64 = 600;
 
 /// A `factory_status` answer from the factory's health page (`GET /health`,
 /// tehas `tehasbot health`), at `now`, seconds since the epoch. The page
@@ -555,7 +555,7 @@ pub struct Events {
     pub events: Vec<Value>,
     /// Where the next read starts: pass it as `after`.
     #[serde(default, deserialize_with = "readable")]
-    pub next: Option<String>,
+    pub(crate) next: Option<String>,
 }
 
 impl Events {
@@ -578,7 +578,7 @@ impl Events {
 pub struct Event {
     /// Where this event is in the log.
     #[serde(default, deserialize_with = "readable")]
-    pub cursor: Option<String>,
+    pub(crate) cursor: Option<String>,
     /// `start`, `skip`, `done` and so on.
     #[serde(default, deserialize_with = "readable")]
     pub kind: Option<String>,
@@ -616,7 +616,7 @@ pub fn status_repo(answer: &Value) -> Option<String> {
 /// Of `factory_status`, the keys a reader that shows a stranger the factory
 /// may pass on. Copied by name, so a field tehas adds later stays out until
 /// someone decides on it.
-pub const OVERVIEW: [&str; 6] = ["paused", "planning", "queue", "stale", "hold", "repo"];
+pub(crate) const OVERVIEW: [&str; 6] = ["paused", "planning", "queue", "stale", "hold", "repo"];
 
 /// The [`OVERVIEW`] keys of a `factory_status` answer, each as given. A key
 /// left out stays out, and an answer that is not an object gives none.

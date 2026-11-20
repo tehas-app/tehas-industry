@@ -4,7 +4,7 @@
 //! `tehas disk --cycles --json`, `tehas order --json` and `tehas
 //! host-message list --json`, `tehas start --json`, and the arguments of
 //! `tehas limit set`, `tehas history` (`--after` and `--issue`), `tehas
-//! freeze`, `tehas thaw`, `tehas disk --cycles`, `tehas order set`, `tehas
+//! thaw`, `tehas disk --cycles`, `tehas order set`, `tehas
 //! host-message` and `tehas start`.
 //! The shapes are tehas's, in its `docs/specs/2026-10-17-factories.md`,
 //! tehas#1145, tehas#1918, tehas#1873 and tehas#1967.
@@ -33,6 +33,9 @@ pub mod disk;
 pub mod mcp;
 pub mod settings_rules;
 
+#[cfg(test)]
+mod tests;
+
 /// The API version industry speaks.
 pub const API: u64 = 1;
 
@@ -48,9 +51,9 @@ pub const LOWEST: &str = "v0.29.0";
 // one thing where it is used, and a factory without it goes on without that.
 
 /// `tehas status --json`.
-pub const STATUS: &str = "status";
+pub(crate) const STATUS: &str = "status";
 /// `tehas limit` with `--json` and `set`.
-pub const LIMIT: &str = "limit";
+pub(crate) const LIMIT: &str = "limit";
 /// `tehas freeze` and `tehas thaw` (host/docs/api.md, "tehas freeze and
 /// tehas thaw").
 pub const FREEZE: &str = "freeze";
@@ -78,13 +81,7 @@ pub const CYCLE_WRITES: &str = "cycle-writes";
 pub const START_ORDER: &str = "start-order";
 /// `tehas host-message` (host/docs/api.md, "tehas host-message", v0.29.0):
 /// short messages a host posts for the factory.
-pub const HOST_MESSAGE: &str = "host-message";
-/// Health, `tehas status`, the MCP server and the dashboard show the host
-/// messages (v0.29.0), so industry's alerts sent with [`HOST_MESSAGE`] show
-/// with the workshop down. tehas 1.0 folds it into [`HOST_MESSAGE`] and no
-/// longer names it; every release from [`LOWEST`] that names
-/// [`HOST_MESSAGE`] shows them, so [`NEEDED`] does not ask for it.
-pub const HOST_MESSAGE_HEALTH: &str = "host-message-health";
+pub(crate) const HOST_MESSAGE: &str = "host-message";
 /// The release carries its settings rules, and its console checks a value
 /// with the factory's own reason (host/docs/api.md, "Settings rules",
 /// tehas#1879, v0.29.0). [`settings_rules`] reads them.
@@ -92,12 +89,7 @@ pub const SETTINGS_RULES: &str = "settings-rules";
 /// `tehasbot refresh --pr N` asks for the refresh of one pull request
 /// (host/docs/api.md, v0.29.0). [`refresh_pr_args`] builds it. Industry
 /// schedules every factory's refreshes this way (tehas-industry#1041).
-pub const REFRESH_PR: &str = "refresh-pr";
-/// The dispatcher starts a refresh `tehasbot refresh --pr N` asked for while
-/// the factory's own scan is off (v0.29.0). tehas 1.0 folds it into
-/// [`REFRESH_PR`] and no longer names it; every release from [`LOWEST`] that
-/// names [`REFRESH_PR`] starts them, so [`NEEDED`] does not ask for it.
-pub const REFRESH_PR_STARTS: &str = "refresh-pr-starts";
+pub(crate) const REFRESH_PR: &str = "refresh-pr";
 
 /// `tehas start <issue>` approves an issue from the host, in place of a
 /// `tehas:ready` label (host/docs/api.md, "tehas start", tehas#1967,
@@ -111,7 +103,7 @@ pub const HOST_START: &str = "host-start";
 /// `previews`), when the host builds previews. A factory without the
 /// feature, or with previews off, leaves the field out, and its tickets
 /// show no link to try a change.
-pub const STATUS_PREVIEWS: &str = "status-previews";
+pub(crate) const STATUS_PREVIEWS: &str = "status-previews";
 
 /// What industry needs a factory to have before it manages it.
 pub const NEEDED: [&str; 5] = [STATUS, LIMIT, START_ORDER, HOST_MESSAGE, REFRESH_PR];
@@ -157,7 +149,7 @@ impl From<serde_json::Error> for Error {
 
 /// `"api": 1`, and nothing else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct V1;
+pub(crate) struct V1;
 
 impl<'de> Deserialize<'de> for V1 {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -176,18 +168,18 @@ impl<'de> Deserialize<'de> for V1 {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Api {
-    pub api: V1,
+    pub(crate) api: V1,
     /// The release tag; none when installed from a checkout with no tag.
     #[serde(default)]
     pub tehas: Option<String>,
     /// The commit; none when not installed from a git checkout.
     #[serde(default)]
-    pub commit: Option<String>,
+    pub(crate) commit: Option<String>,
     pub repo: String,
-    pub features: Vec<String>,
+    pub(crate) features: Vec<String>,
     /// `TEHAS_MILLWRIGHT_LOGIN`, or none.
     #[serde(default)]
-    pub millwright: Option<String>,
+    pub(crate) millwright: Option<String>,
     /// The same, as a factory before tehas v0.14.0 names it. `parse` moves
     /// it to `millwright`.
     #[serde(default, rename = "fixer")]
@@ -220,11 +212,11 @@ impl Api {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
-    pub api: V1,
+    pub(crate) api: V1,
     /// When the last poll ran.
-    pub time: DateTime<Utc>,
+    pub(crate) time: DateTime<Utc>,
     /// Seconds since the last poll.
-    pub age: u64,
+    pub(crate) age: u64,
     /// The last poll is older than ten minutes. Industry then counts the
     /// factory as down.
     pub stale: bool,
@@ -447,7 +439,7 @@ pub struct Prototype {
 }
 
 /// The word of a preview that is up, the only state whose `url` is given.
-pub const PREVIEW_SERVING: &str = "serving";
+pub(crate) const PREVIEW_SERVING: &str = "serving";
 
 /// The longest preview state word or address read. tehas's are far
 /// shorter; anything longer is not one of its.
@@ -574,7 +566,7 @@ pub struct Demand {
     /// Seconds since the first waiting issue was accepted. None when
     /// nothing waits.
     #[serde(default)]
-    pub oldest_wait: Option<u64>,
+    pub(crate) oldest_wait: Option<u64>,
     /// Why the factory holds a refresh it was asked for, for a person. None
     /// when nothing holds one.
     #[serde(default)]
@@ -601,7 +593,7 @@ pub struct Room {
     #[serde(default)]
     pub refreshes: Option<u32>,
     #[serde(default, deserialize_with = "room_at_least_zero")]
-    pub max_awaiting: Option<u32>,
+    pub(crate) max_awaiting: Option<u32>,
     #[serde(default)]
     pub slice: Option<u32>,
     /// Room under the limit: its cycles less those running, 0 when it
@@ -632,7 +624,7 @@ impl Room {
 /// reason.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct LimitShow {
-    pub api: V1,
+    pub(crate) api: V1,
     #[serde(flatten)]
     pub limit: Limit,
 }
@@ -646,12 +638,12 @@ impl LimitShow {
 /// `tehas drain --json`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Drain {
-    pub api: V1,
+    pub(crate) api: V1,
     /// No cycle runs.
     pub drained: bool,
     /// The issues whose cycles still run.
     pub running: Vec<u64>,
-    pub limit: Limit,
+    pub(crate) limit: Limit,
 }
 
 impl Drain {
@@ -672,7 +664,7 @@ pub struct LimitSet {
 }
 
 /// tehas's own cap on a reason.
-pub const REASON_MAX: usize = 200;
+pub(crate) const REASON_MAX: usize = 200;
 
 impl LimitSet {
     /// The arguments after `tehas`. None when they would be refused: no
@@ -704,13 +696,13 @@ impl LimitSet {
 
 /// The subcommand of the start order: `tehas order`, `tehas order set` and
 /// `tehas order clear`.
-pub const ORDER: &str = "order";
+pub(crate) const ORDER: &str = "order";
 
 /// The most issues `tehas order set` takes.
 pub const ORDER_MAX: usize = 200;
 
 /// The longest `--for` tehas takes for an order, in seconds.
-pub const ORDER_FOR_MAX: u32 = 999_999_999;
+pub(crate) const ORDER_FOR_MAX: u32 = 999_999_999;
 
 /// `tehas order set`: the whole order ready issues start in. Without
 /// `--for` the factory keeps it on disk until it is replaced or cleared, so
@@ -841,7 +833,7 @@ pub struct Order {
     pub only: Option<bool>,
     /// None when the order was set without an expiry, as industry sets it.
     #[serde(default)]
-    pub until: Option<DateTime<Utc>>,
+    pub(crate) until: Option<DateTime<Utc>>,
     #[serde(default)]
     pub reason: Option<String>,
 }
@@ -850,7 +842,7 @@ pub struct Order {
 /// --json`, which answer the same object.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct OrderShow {
-    pub api: V1,
+    pub(crate) api: V1,
     #[serde(flatten)]
     pub order: Order,
 }
@@ -955,22 +947,22 @@ pub fn start_args(issue: u64) -> Option<Vec<String>> {
 /// What `tehas start <issue> --json` printed.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Start {
-    pub api: V1,
-    pub issue: u64,
+    pub(crate) api: V1,
+    pub(crate) issue: u64,
     /// What was recorded, or taken back by `--clear`; None from a `--clear`
     /// that found none.
     #[serde(default)]
-    pub approval: Option<HostApproval>,
+    pub(crate) approval: Option<HostApproval>,
     #[serde(default)]
-    pub cleared: bool,
+    pub(crate) cleared: bool,
 }
 
 /// The approval `tehas start` recorded: `by` and `how` are both `host`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct HostApproval {
-    pub at: DateTime<Utc>,
-    pub by: String,
-    pub how: String,
+pub(crate) struct HostApproval {
+    pub(crate) at: DateTime<Utc>,
+    pub(crate) by: String,
+    pub(crate) how: String,
 }
 
 impl Start {
@@ -1059,7 +1051,7 @@ impl RefreshAsk {
 /// the list `runs`, since it holds planning turns too.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct History {
-    pub api: V1,
+    pub(crate) api: V1,
     /// A line that does not read is left out, as tehas leaves out a line of
     /// its store it cannot read.
     #[serde(alias = "runs", deserialize_with = "readable_items")]
@@ -1091,7 +1083,7 @@ pub const CAP_DISK: &str = "disk";
 /// The list is `runs` from tehas 1.0, as in [`History`].
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct HistoryLines {
-    pub api: V1,
+    pub(crate) api: V1,
     #[serde(default, alias = "runs", deserialize_with = "list_or_none")]
     pub cycles: Vec<Value>,
     #[serde(default)]
@@ -1205,27 +1197,21 @@ impl<'de> Deserialize<'de> for Cycle {
 /// what was done is read from these fields, not from the exit.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Freeze {
-    pub api: V1,
+    pub(crate) api: V1,
     pub issue: u64,
     /// The issue has a running cycle. Without one there is nothing to hold.
-    pub running: bool,
+    pub(crate) running: bool,
     /// A freeze is asked of the cycle's watch.
     pub asked: bool,
     /// The watch has paused the cycle's container. After a freeze it turns
     /// true on the watch's next look, and after a thaw false.
-    pub frozen: bool,
+    pub(crate) frozen: bool,
 }
 
 impl Freeze {
     pub fn parse(json: &str) -> Result<Self, Error> {
         Ok(serde_json::from_str(json)?)
     }
-}
-
-/// The arguments after `tehas` for `tehas freeze <issue> --json`. None for
-/// issue 0, which is no issue.
-pub fn freeze_args(issue: u64) -> Option<Vec<String>> {
-    (issue > 0).then(|| vec!["freeze".to_owned(), issue.to_string(), "--json".to_owned()])
 }
 
 /// The arguments after `tehas` for `tehas thaw <issue> --json`. None for
@@ -1412,7 +1398,7 @@ pub enum HostMessageLevel {
 impl HostMessageLevel {
     /// The level as `--level` takes it. None for a level industry does not
     /// know, which it has no word to send for.
-    pub fn word(self) -> Option<&'static str> {
+    pub(crate) fn word(self) -> Option<&'static str> {
         match self {
             HostMessageLevel::Info => Some("info"),
             HostMessageLevel::Warn => Some("warn"),
@@ -1426,18 +1412,18 @@ impl HostMessageLevel {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct HostMessage {
     pub id: String,
-    pub level: HostMessageLevel,
-    pub text: String,
+    pub(crate) level: HostMessageLevel,
+    pub(crate) text: String,
     #[serde(default)]
-    pub link: Option<String>,
+    pub(crate) link: Option<String>,
     /// When it was last set, UTC.
-    pub at: DateTime<Utc>,
+    pub(crate) at: DateTime<Utc>,
 }
 
 /// `tehas host-message list --json`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct HostMessages {
-    pub api: V1,
+    pub(crate) api: V1,
     pub messages: Vec<HostMessage>,
 }
 

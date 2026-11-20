@@ -1,6 +1,6 @@
 [package]
 name = "factory-api"
-version = "0.1.0"
+version = "0.37.8"
 description = "The JSON a tehas factory prints: tehas api, tehas status --json, tehas limit"
 edition.workspace = true
 rust-version.workspace = true
