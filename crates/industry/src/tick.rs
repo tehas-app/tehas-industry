@@ -89,6 +89,9 @@ pub struct Memory {
     /// its own line: only the status read says a factory is down or answers
     /// again, and it keeps the factory's one standing problem.
     pub budget_said: BTreeMap<String, String>,
+    /// The span (day or month) a name's requests of unread usage were last
+    /// said for, so a budget that counts them says so once a span.
+    pub budget_unknown: BTreeMap<String, String>,
     /// The factories held by their pool's budget, said once, whether or not
     /// their own budget holds them too. The allowance gives one reason for
     /// both budgets, and this says the pool's is one of them. It is not a problem of the factory: that is the
@@ -1237,6 +1240,7 @@ fn spent_totals(
     }
     if wanted.is_empty() {
         memory.budget_said.clear();
+        memory.budget_unknown.clear();
         return BTreeMap::new();
     }
     // The span names come from the loop's own clock, and a clock chrono
@@ -1277,13 +1281,16 @@ fn spent_totals(
             Span::Day => &day,
             Span::Month => &month,
         };
+        let as_pool = *kind == AsPool::Pool;
+        let unknown = spending.unknown(name, as_pool, at);
         out.insert(
             key.clone(),
             Spent {
-                tokens: Some(spending.of(name, *kind == AsPool::Pool, at)),
+                tokens: Some(spending.of(name, as_pool, at)),
                 problem: None,
             },
         );
+        unknown_said(log, memory, key, at, unknown);
     }
     // The log of the budgets' own problems, once the whole turn's read is
     // known: a name is spoken for by the status read or by these totals,
@@ -1292,6 +1299,32 @@ fn spent_totals(
         budget_said(log, memory, &out, key);
     }
     out
+}
+
+/// Say, once a span, that a budget counts requests whose usage the gateway
+/// could not read, and at what: a factory held by them is told from one
+/// that spent its tokens in counted requests.
+fn unknown_said(
+    log: &mut Vec<String>,
+    memory: &mut Memory,
+    key: &(String, AsPool),
+    at: &str,
+    unknown: u64,
+) {
+    let (name, kind) = key;
+    let line = match kind {
+        AsPool::Factory => name.clone(),
+        AsPool::Pool => format!("pool {name}"),
+    };
+    if unknown == 0 || memory.budget_unknown.get(&line).is_some_and(|s| s == at) {
+        return;
+    }
+    log.push(format!(
+        "{line}: {unknown} requests in {at} had usage the gateway could not read; \
+         the budget counts each as {} tokens",
+        usage::UNKNOWN_REQUEST_TOKENS
+    ));
+    memory.budget_unknown.insert(line, at.to_owned());
 }
 
 /// The span a budget is read over: the day or the month of the loop's clock.

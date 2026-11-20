@@ -57,6 +57,16 @@ shows when the tokens were made rather than when they were counted.
 `end` is the last whole second. Each `tokens` has 300 numbers, the last for
 `end`. A row with no tokens in any of them is left out.
 
+It also carries how the records writer is doing (issue #1257):
+`"records":{"written":"2026-11-03T12:00:04Z","lost":0}` while records are
+written, and `failing`, `since`, `held` and `lost` while they are not. A
+record that cannot be written is held, up to 1024 of them, and tried again
+with the next record or every 5 seconds, so a failure clears once its cause
+does, even with no traffic; past that bound the oldest is lost. The loop's
+token budgets hold while `records` says `failing`, and while `live.json` is
+more than 30 seconds from its clock: a gateway that cannot write beside its
+records, as on a full disk, cannot write this file either.
+
 ### Gate: `live --json`
 
 A new exact request. It prints one JSON line a second, flushed, until its

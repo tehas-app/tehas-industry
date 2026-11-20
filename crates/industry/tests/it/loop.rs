@@ -10,6 +10,7 @@ use decision::Priority;
 use industry::backend::{Backend, Incus, Output, first_line};
 use industry::disk;
 use industry::tick::{API_EVERY, Memory, Saved, tick};
+use industry::usage;
 use serde_json::{Value, json};
 use settings::Settings;
 
@@ -278,6 +279,14 @@ fn record(time: &str, name: &str, tokens: u64) -> String {
     )
 }
 
+/// One line of the gateway's records file: a request of `name`'s whose usage
+/// the gateway could not read, in the moment `time`.
+fn unread_record(time: &str, name: &str) -> String {
+    format!(
+        "{{\"time\":\"{time}\",\"caller\":\"{name}\",\"pool\":\"main\",\"status\":200,\"stream\":true,\"usage\":\"unknown\",\"reason\":\"gone\"}}\n"
+    )
+}
+
 /// One record of the gateway's shape, in the pool `pool`.
 fn record_in(time: &str, name: &str, pool: &str, tokens: u64) -> String {
     format!(
@@ -292,6 +301,95 @@ fn today(now: i64) -> String {
     chrono::DateTime::from_timestamp(now, 0)
         .expect("the test clock is in chrono's range")
         .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+/// Requests whose usage the gateway could not read are not free: each counts
+/// against the budget, and the log says so once a day (#1170).
+#[tokio::test]
+async fn requests_of_unread_usage_count_against_a_budget() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, unread_record(&today(T), "spent")).unwrap();
+    let fake = Fake::default().with("spent", machine());
+    let mut s = settings_with(4, &[("spent", Priority::High)], None, &["spent"]);
+    s.gateway = Some(gateway(&records));
+    let mut m = Memory::default();
+
+    let log = tick(&fake, &s, None, &mut m, T).await;
+    assert!(
+        log.iter()
+            .any(|l| l == "spent: 0 cycles, plan on, token budget spent"),
+        "{log:?}"
+    );
+    let said = |log: &[String]| {
+        log.iter()
+            .filter(|l| {
+                l.starts_with("spent: 1 requests in ")
+                    && l.contains("had usage the gateway could not read")
+                    && l.contains(&usage::UNKNOWN_REQUEST_TOKENS.to_string())
+            })
+            .count()
+    };
+    assert_eq!(said(&log), 1, "{log:?}");
+    let log = tick(&fake, &s, None, &mut m, T + 30).await;
+    assert_eq!(said(&log), 0, "said once a day: {log:?}");
+}
+
+/// A gateway whose records writer is failing, or whose `live.json` has gone
+/// stale beside its records, may have answered requests no record holds:
+/// the budgets hold until it writes again (#1257).
+#[tokio::test]
+async fn a_gateway_that_cannot_write_its_records_holds_the_budgets() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, record(&today(T), "spent", 1)).unwrap();
+    let fake = Fake::default().with("spent", machine());
+    let mut s = settings_with(4, &[("spent", Priority::High)], None, &["spent"]);
+    s.gateway = Some(gateway(&records));
+    let live = |at: i64, records: &str| {
+        std::fs::write(
+            d.join("live.json"),
+            format!(
+                "{{\"at\":\"{}\",\"in_flight\":[],\"records\":{records}}}",
+                today(at)
+            ),
+        )
+        .unwrap();
+    };
+    let held = |log: &[String]| {
+        log.iter()
+            .any(|l| l == "spent: 0 cycles, plan on, token budget spent")
+    };
+
+    live(T, r#"{"written":"2026-11-19T12:00:00Z","lost":0}"#);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &mut m, T).await;
+    assert!(!held(&log), "{log:?}");
+
+    live(
+        T,
+        r#"{"failing":"cannot write records.jsonl: No space left on device","since":"2026-11-19T12:00:00Z","lost":4}"#,
+    );
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &mut m, T).await;
+    assert!(held(&log), "{log:?}");
+    assert!(
+        log.iter()
+            .any(|l| l.contains("the gateway cannot write its records since")
+                && l.contains("No space left on device")
+                && l.contains("4 lost")),
+        "{log:?}"
+    );
+
+    live(T - 600, r#"{"lost":0}"#);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &mut m, T).await;
+    assert!(held(&log), "{log:?}");
+    assert!(
+        log.iter()
+            .any(|l| l.contains("live.json is 600 s old: the gateway has stopped")),
+        "{log:?}"
+    );
 }
 
 /// The token budgets (spec, "Limits, later"): a factory at its budget is
@@ -2384,7 +2482,8 @@ async fn the_disk_hold_gives_every_factory_0_and_lifts_on_its_own() {
 }
 
 /// A finding that does not read, and a disk the guard could not read, hold:
-/// neither is room. A stale finding keeps what it said, and says it is stale.
+/// neither is room. A stale finding holds whatever it said, and says it is
+/// stale.
 #[tokio::test]
 async fn a_finding_that_does_not_read_or_an_unread_disk_holds() {
     let d = dir();
@@ -2418,6 +2517,21 @@ async fn a_finding_that_does_not_read_or_an_unread_disk_holds() {
     assert!(held(&log), "{log:?}");
     let hold = m.disk.unwrap();
     assert!(hold.stale && hold.why.contains("3600 s ago"), "{hold:?}");
+
+    // A guard that stopped while the disk had room holds too, until it
+    // reports again (#1313).
+    guard_wrote(&d, T - 3600, 50, disk::State::Off);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, Some(&state), &mut m, T).await;
+    assert!(held(&log), "{log:?}");
+    let hold = m.disk.unwrap();
+    assert!(hold.holding && hold.stale, "{hold:?}");
+    assert!(hold.why.contains("until it reports again"), "{hold:?}");
+
+    guard_wrote(&d, T - 30, 50, disk::State::Off);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, Some(&state), &mut m, T).await;
+    assert!(!held(&log), "{log:?}");
 }
 
 /// No finding at all, as before the guard's first turn, holds nothing.

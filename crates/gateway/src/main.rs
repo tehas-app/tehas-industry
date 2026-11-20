@@ -130,10 +130,11 @@ async fn main() -> ExitCode {
     };
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let records = config.records.clone();
-    tokio::spawn(async move {
-        gateway::records::write(&records, gateway::records::ROTATE_BYTES, rx).await
-    });
     let live = InFlight::default();
+    let watch = live.records.clone();
+    tokio::spawn(async move {
+        gateway::records::write(&records, gateway::records::ROTATE_BYTES, rx, watch).await
+    });
     tokio::spawn(gateway::live::write(
         live_path,
         live.clone(),

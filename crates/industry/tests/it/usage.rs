@@ -527,12 +527,12 @@ fn readable_records() -> String {
 #[test]
 fn a_factory_s_spent_tokens_are_input_and_output_of_its_day() {
     let text = readable_records();
-    // alpha: 100+20, 5+5 and 1+1 of the day; the cached 40 is input the
-    // server did not do again, and the hour before the hour still counts
-    // for the day.
+    // alpha: 100+20, 5+5 and 1+1 of the day, and one request whose usage
+    // did not read; the cached 40 is part of input, not added again, and
+    // the hour before the hour still counts for the day.
     assert_eq!(
         spent_in(&text, "alpha", "2026-10-17", false),
-        132,
+        132 + usage::UNKNOWN_REQUEST_TOKENS,
         "input plus output, not cached"
     );
     assert_eq!(
@@ -549,7 +549,7 @@ fn a_pool_s_spent_tokens_are_every_request_of_its_pool() {
     // two of them together: a record's `pool` is what the settings name.
     assert_eq!(
         spent_in(&text, "main", "2026-10-17", true),
-        132,
+        132 + usage::UNKNOWN_REQUEST_TOKENS,
         "alpha's requests, all of them of pool main"
     );
     assert_eq!(
@@ -716,16 +716,19 @@ fn the_month_is_a_span_too() {
         counted("2026-10-01T09:00:00Z", "alpha", "main", "gpt", 6, 6, None)
     );
     let text = format!("{text}{month}");
-    assert_eq!(spent_in(&text, "alpha", "2026-10", false), 144);
+    assert_eq!(
+        spent_in(&text, "alpha", "2026-10", false),
+        144 + usage::UNKNOWN_REQUEST_TOKENS
+    );
     assert_eq!(spent_in(&text, "alpha", "2026-09", false), 0);
     assert_eq!(usage::month(&now()), "2026-10");
 }
 
+/// A request whose usage did not read is not free: it counts against a
+/// budget at `UNKNOWN_REQUEST_TOKENS`, as a factory and as a pool, and the
+/// read says how many there were (#1170).
 #[test]
-fn a_request_whose_usage_did_not_read_is_not_counted_as_zero_tokens() {
-    // The module's own rule, kept here too: an answer that should have said
-    // how many tokens it used adds nothing. The loop holds such a factory by
-    // what the totals do say, not by what they cannot.
+fn a_request_whose_usage_did_not_read_costs_a_budget() {
     let text = line(
         "2026-10-17T13:06:00Z",
         "alpha",
@@ -734,7 +737,10 @@ fn a_request_whose_usage_did_not_read_is_not_counted_as_zero_tokens() {
         200,
         UNKNOWN,
     );
-    assert_eq!(spent_in(&text, "alpha", "2026-10-17", false), 0);
+    let floor = usage::UNKNOWN_REQUEST_TOKENS;
+    assert!(floor > 0);
+    assert_eq!(spent_in(&text, "alpha", "2026-10-17", false), floor);
+    assert_eq!(spent_in(&text, "main", "2026-10-17", true), floor);
     let counted = counted(
         "2026-10-17T13:06:00Z",
         "alpha",
@@ -744,7 +750,73 @@ fn a_request_whose_usage_did_not_read_is_not_counted_as_zero_tokens() {
         4,
         Some(9),
     );
-    assert_eq!(spent_in(&counted, "alpha", "2026-10-17", false), 7);
+    let both = format!("{text}\n{counted}");
+    assert_eq!(spent_in(&both, "alpha", "2026-10-17", false), floor + 7);
+
+    let d = dir();
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, format!("{both}\n")).unwrap();
+    let spent = usage_db::spending(&records, now()).unwrap();
+    assert_eq!(spent.unknown("alpha", false, "2026-10-17"), 1);
+    assert_eq!(spent.unknown("alpha", false, "2026-10-16"), 0);
+}
+
+/// Cached tokens are part of input as the server counts it, so a budget
+/// counts them once, in input, and never adds them again.
+#[test]
+fn cached_tokens_count_once_as_part_of_input() {
+    let counted = counted(
+        "2026-10-17T13:06:00Z",
+        "alpha",
+        "main",
+        "gpt",
+        30,
+        4,
+        Some(20),
+    );
+    assert_eq!(spent_in(&counted, "alpha", "2026-10-17", false), 34);
+}
+
+/// `live.json` beside the records says whether they hold every request the
+/// gateway answered: a writer that is failing, or a file gone stale, is
+/// doubt, and the budgets hold on it (#1257).
+#[test]
+fn live_json_says_whether_the_records_can_be_trusted() {
+    let path = std::path::Path::new("/state/gateway/live.json");
+    let at = |when: DateTime<Utc>, records: &str| {
+        format!(
+            "{{\"at\":\"{}\",\"in_flight\":[]{records}}}",
+            when.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        )
+    };
+    let now = now();
+    assert_eq!(usage::records_trusted(None, path, now), Ok(()));
+    let older = at(now, "");
+    assert_eq!(usage::records_trusted(Some(&older), path, now), Ok(()));
+    let fine = at(now, r#","records":{"lost":0}"#);
+    assert_eq!(usage::records_trusted(Some(&fine), path, now), Ok(()));
+
+    let failing = at(
+        now,
+        r#","records":{"failing":"cannot write x: No space left on device","since":"2026-10-17T12:00:00Z","lost":7}"#,
+    );
+    let e = usage::records_trusted(Some(&failing), path, now).unwrap_err();
+    assert!(
+        e.contains("since 2026-10-17T12:00:00Z") && e.contains("7 lost"),
+        "{e}"
+    );
+
+    let stale = at(
+        now - chrono::TimeDelta::seconds(31),
+        r#","records":{"lost":0}"#,
+    );
+    let e = usage::records_trusted(Some(&stale), path, now).unwrap_err();
+    assert!(e.contains("31 s old"), "{e}");
+    let ahead = at(now + chrono::TimeDelta::seconds(31), "");
+    assert!(usage::records_trusted(Some(&ahead), path, now).is_err());
+
+    let e = usage::records_trusted(Some("{"), path, now).unwrap_err();
+    assert!(e.starts_with("/state/gateway/live.json: "), "{e}");
 }
 
 /// What `name` spent in `at`, by the day rows of a `usage.db` made from
@@ -794,7 +866,7 @@ fn the_spent_read_of_a_file_says_what_did_not_read() {
         usage_db::spending(&path, now())
             .unwrap()
             .of("alpha", false, "2026-10-17"),
-        132
+        132 + usage::UNKNOWN_REQUEST_TOKENS
     );
 
     let missing = d.join("nope.jsonl");
