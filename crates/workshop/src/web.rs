@@ -7,7 +7,7 @@
 //! factory of `[workshop]` for that factory's site, where only `/host/` is
 //! served (spec `docs/specs/2026-11-08-host-bridge.md`): the host bridge's
 //! answer, a terminal's routes and a way on to the host site, and no
-//! session. `<factory><host_label>` is that factory's host site, where the
+//! session. `<factory>-host` is that factory's host site, where the
 //! ticket page and its session are. Anything else is not found. Every
 //! window of a factory sees the same lines
 //! and queue; only the window at the controls may send a message or move the

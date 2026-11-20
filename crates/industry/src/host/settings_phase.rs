@@ -286,46 +286,19 @@ fn mark_stale(path: PathBuf) -> Result<(), String> {
     std::fs::write(&path, "").map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The shared layer with the workshop's App key, client id and client
-/// secret under their new names: one kept under the old name only is moved,
-/// and one under both names is left to a person when the two differ, since
-/// either could be the real one. A secret under a chat-era name is refused:
-/// this release does not know those names.
-fn renamed_secrets(text: &str, say: &mut impl FnMut(&str)) -> Result<String, String> {
+/// The refusal of a secret under a chat-era name: this release does not know
+/// those names. One under a foreman name is refused before this, with the
+/// rest of [`settings::refused_secrets`].
+fn chat_era_secrets(text: &str) -> Result<(), String> {
     let chat_era: Vec<String> = envfile::parse(text)
         .keys()
         .filter_map(|name| settings::chat_era_secret(name))
         .collect();
-    if !chat_era.is_empty() {
-        return Err(chat_era.join("\n"));
+    if chat_era.is_empty() {
+        Ok(())
+    } else {
+        Err(chat_era.join("\n"))
     }
-    let mut text = text.to_owned();
-    for (new, old) in [
-        (settings::WORKSHOP_APP_KEY, settings::OLD_APP_KEY),
-        (settings::WORKSHOP_CLIENT_ID, settings::OLD_CLIENT_ID),
-        (
-            settings::WORKSHOP_CLIENT_SECRET,
-            settings::OLD_CLIENT_SECRET,
-        ),
-    ] {
-        match (envfile::value_of(&text, new), envfile::value_of(&text, old)) {
-            (_, None) => {}
-            (Some(n), Some(o)) if n != o => {
-                return Err(format!(
-                    "{new} and {old} are both set and differ; {old} is its old name: \
-                     sudo industry secrets set {new} with the right one, then run init again"
-                ));
-            }
-            (n, Some(o)) => {
-                if n.is_none() {
-                    text = creds::set_value(&text, new, &o)?;
-                }
-                say(&format!("{old} is now {new}: moved"));
-                text = creds::without(&text, old)?;
-            }
-        }
-    }
-    Ok(text)
 }
 
 /// The secrets the settings name: asked when a person can give them,
@@ -365,7 +338,7 @@ fn secrets<R: Runner, P: Prompt>(
     let mut gateway_reads: Vec<String> = Vec::new();
     let mut text = before.clone();
     if s.workshop.is_some() {
-        text = renamed_secrets(&text, say)?;
+        chat_era_secrets(&text)?;
     }
     let mut asked = Vec::new();
     if !no_app {

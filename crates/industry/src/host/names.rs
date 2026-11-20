@@ -19,8 +19,8 @@
 //! Caddy takes an exact name over a wildcard, which is why the settings
 //! refuse a factory called `chat` or `industry`.
 //!
-//! With `[workshop] host_label`, which the settings need with `[workshop]
-//! url`, each factory of `[workshop]` also gets a host site, `<factory><label>.<suffix>`, that goes to the workshop whole,
+//! With `[workshop] url`, each factory of `[workshop]` also gets a host
+//! site, `<factory>-host.<suffix>`, that goes to the workshop whole,
 //! behind the same door: its ticket pages and their session, on a site apart
 //! from the factory's and the previews under it (spec
 //! `2026-11-08-host-bridge.md`, "The host site"). The factory site keeps
@@ -84,8 +84,9 @@ pub struct WorkshopNames {
     pub port: u16,
     /// The factories with a session, whose MCP server the workshop reads.
     pub factories: Vec<String>,
-    /// `[workshop] host_label`: with it, each factory has a host site.
-    pub host_label: Option<String>,
+    /// Whether each factory has a host site, `<factory>-host`: with
+    /// `[workshop] url`, where the sign-in sends people back.
+    pub host_sites: bool,
 }
 
 impl From<&settings::Workshop> for WorkshopNames {
@@ -93,7 +94,7 @@ impl From<&settings::Workshop> for WorkshopNames {
         Self {
             port: c.listen.port(),
             factories: c.factories.clone(),
-            host_label: c.host_label.clone(),
+            host_sites: c.url.is_some(),
         }
     }
 }
@@ -460,7 +461,8 @@ pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> St
     }
     // Each host site is the workshop's whole, behind the same door as the
     // factory site's /host/*.
-    if let Some((c, label)) = chat.and_then(|c| Some((c, c.host_label.as_deref()?))) {
+    if let Some(c) = chat.filter(|c| c.host_sites) {
+        let label = settings::HOST_LABEL;
         for f in &c.factories {
             out.push_str(&format!(
                 "\nhttp://{f}{label}.{domain} {{\n    import {COMPRESS}\n{}{}{}}}\n",

@@ -210,7 +210,7 @@ struct World {
 
 const CHAT: &str = "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
                     model = \"qwen3.8-flash-next\"\npool = \"main\"\n\
-                    url = \"http://industry.lan\"\nhost_label = \"-host\"\n";
+                    url = \"http://industry.lan\"\n";
 
 fn world(chat: bool, secrets: &[(&str, &str)]) -> World {
     let root = testing::TestDir::new("industry-workshop-create");
@@ -2394,27 +2394,6 @@ fn the_chat_eras_gate_line_in_industrys_keys_stops_before_any_step() {
 }
 
 #[test]
-fn the_app_key_under_its_old_name_is_read() {
-    let mut s = all_secrets();
-    s[0].0 = "INDUSTRY_FOREMAN_APP_KEY";
-    let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let w = world(true, &pairs);
-    let f = Fake::default();
-    fresh(&f);
-    fix_repo_answers(&f, &w);
-    let said = run(&f, &w).unwrap();
-    assert!(
-        said.iter()
-            .any(|l| l.contains("INDUSTRY_FOREMAN_APP_KEY is INDUSTRY_WORKSHOP_APP_KEY's old name")),
-        "{said:#?}"
-    );
-    let pem = f
-        .input_of("/var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_APP_KEY")
-        .expect("the key goes in under its new name");
-    assert_eq!(pem.trim_end(), APP_KEY.trim_end());
-}
-
-#[test]
 fn the_app_key_under_the_industrys_name_alone_starts_the_workshop() {
     let mut s = all_secrets();
     s[0].0 = "INDUSTRY_GITHUB_APP_KEY";
@@ -2431,105 +2410,33 @@ fn the_app_key_under_the_industrys_name_alone_starts_the_workshop() {
 }
 
 #[test]
-fn the_app_key_under_both_names_differing_is_78() {
-    let mut s = all_secrets();
-    s.push((
-        "INDUSTRY_FOREMAN_APP_KEY",
-        "c29tZXRoaW5nIGVsc2U=".to_owned(),
-    ));
-    let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let w = world(true, &pairs);
-    let f = Fake::default();
-    fresh(&f);
-    fix_repo_answers(&f, &w);
-    let Err(Stop::Settings(e)) = run(&f, &w) else {
-        panic!("two keys must stop the run");
-    };
-    assert!(e.contains("both set and differ"), "{e}");
-    assert!(f.ran().is_empty(), "{:#?}", f.ran());
-}
-
-#[test]
-fn the_sign_in_secrets_under_their_old_names_are_read() {
-    let s: Vec<(&str, String)> = all_secrets()
-        .into_iter()
-        .map(|(k, v)| match k {
-            "INDUSTRY_WORKSHOP_CLIENT_ID" => ("INDUSTRY_FOREMAN_CLIENT_ID", v),
-            "INDUSTRY_WORKSHOP_CLIENT_SECRET" => ("INDUSTRY_FOREMAN_CLIENT_SECRET", v),
-            _ => (k, v),
-        })
-        .collect();
-    let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let w = world(true, &pairs);
-    let f = Fake::default();
-    fresh(&f);
-    fix_repo_answers(&f, &w);
-    let said = run(&f, &w).unwrap();
+fn a_secret_under_its_foreman_name_is_78() {
     for (old, new) in [
+        ("INDUSTRY_FOREMAN_APP_KEY", "INDUSTRY_WORKSHOP_APP_KEY"),
         ("INDUSTRY_FOREMAN_CLIENT_ID", "INDUSTRY_WORKSHOP_CLIENT_ID"),
         (
-            "INDUSTRY_FOREMAN_CLIENT_SECRET",
-            "INDUSTRY_WORKSHOP_CLIENT_SECRET",
+            "INDUSTRY_FOREMAN_SENDER_WORK_SESSION",
+            "INDUSTRY_WORKSHOP_SENDER_WORK_SESSION",
         ),
     ] {
+        let mut s = all_secrets();
+        s.push((old, "sender-key-0123456789abcdef".to_owned()));
+        let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let w = world(true, &pairs);
+        with_sender(&w);
+        let f = Fake::default();
+        fresh(&f);
+        fix_repo_answers(&f, &w);
+        let Err(Stop::Settings(e)) = run(&f, &w) else {
+            panic!("{old} must stop the run");
+        };
         assert!(
-            said.iter()
-                .any(|l| l.contains(&format!("{old} is {new}'s old name"))),
-            "{said:#?}"
+            e.contains(&format!("{old} is the workshop's old name for {new}")),
+            "{e}"
         );
-        assert!(
-            f.input_of(&format!("/var/lib/industry-workshop/secrets/{new}"))
-                .is_some(),
-            "{new} goes in under its new name"
-        );
+        assert!(!e.contains("sender-key-"), "names only: {e}");
+        assert!(f.ran().is_empty(), "{:#?}", f.ran());
     }
-}
-
-#[test]
-fn a_senders_key_under_its_old_name_is_read() {
-    let key = "sender-key-0123456789abcdef";
-    let mut s = all_secrets();
-    s.push(("INDUSTRY_FOREMAN_SENDER_WORK_SESSION", key.to_owned()));
-    let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let w = world(true, &pairs);
-    with_sender(&w);
-    let f = Fake::default();
-    fresh(&f);
-    fix_repo_answers(&f, &w);
-    let said = run(&f, &w).unwrap();
-    assert!(
-        said.iter().any(|l| l.contains(
-            "INDUSTRY_FOREMAN_SENDER_WORK_SESSION is INDUSTRY_WORKSHOP_SENDER_WORK_SESSION's old name"
-        )),
-        "{said:#?}"
-    );
-    let file = "/var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_SENDER_WORK_SESSION";
-    assert_eq!(f.input_of(file).unwrap().trim(), key);
-}
-
-#[test]
-fn a_senders_key_under_both_names_differing_is_78() {
-    let mut s = all_secrets();
-    s.push((
-        "INDUSTRY_WORKSHOP_SENDER_WORK_SESSION",
-        "sender-key-new-0123456789".to_owned(),
-    ));
-    s.push((
-        "INDUSTRY_FOREMAN_SENDER_WORK_SESSION",
-        "sender-key-old-0123456789".to_owned(),
-    ));
-    let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let w = world(true, &pairs);
-    with_sender(&w);
-    let f = Fake::default();
-    fresh(&f);
-    fix_repo_answers(&f, &w);
-    let Err(Stop::Settings(e)) = run(&f, &w) else {
-        panic!("two keys must stop the run");
-    };
-    assert!(e.contains("both set and differ"), "{e}");
-    assert!(!e.contains("is not in industry's secrets"), "{e}");
-    assert!(f.ran().is_empty(), "{:#?}", f.ran());
 }
 
 #[test]
@@ -2550,8 +2457,8 @@ fn a_secret_under_a_chat_era_name_is_78() {
 }
 
 #[test]
-fn foreman_create_runs_workshop_create_and_says_so() {
-    let w = world(false, &[]);
+fn foreman_create_is_refused_with_the_new_name() {
+    let w = world(true, &[]);
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_industry"))
         .args(["foreman", "create", "--repo"])
         .arg(&w.repo)
@@ -2560,13 +2467,12 @@ fn foreman_create_runs_workshop_create_and_says_so() {
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(78), "{err}");
     assert!(
-        err.contains("foreman create is workshop create's old name; running workshop create"),
+        err.contains("foreman is the workshop's old name and is no longer known"),
         "{err}"
     );
-    // workshop create's own refusal: these settings have no [workshop].
-    assert_eq!(out.status.code(), Some(78), "{err}");
-    assert!(err.contains("no [workshop]"), "{err}");
+    assert!(err.contains("sudo industry workshop create"), "{err}");
 }
 
 #[test]

@@ -3,9 +3,6 @@
 #
 #   host    installed on a host by deploy/install and bootstrap, and put in
 #           place by industry upgrade
-#   old     the workshop's program under its name before the rename, for
-#           one release (docs/plans/2026-11-07-workshop-rename.md): an old
-#           host's upgrade runs the program it has
 #   laptop  the laptop's; a host does not install it
 #
 # crates/industry/src/host/release.rs reads this list, and the tests in
@@ -14,7 +11,6 @@
 industry host
 industry-gateway host
 industry-workshop host
-industry-foreman old
 industry-mcp host
 industry-millwright host
 industry-concierge host

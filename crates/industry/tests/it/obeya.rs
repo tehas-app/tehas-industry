@@ -33,7 +33,7 @@ const PROGRAM: &str = "the program";
 
 const WORKSHOP: &str = "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
     app_id = 123456\ninstallation = 7890123\nlogin = \"acme-millwright[bot]\"\n\
-    model = \"qwen3.8-flash-next\"\npool = \"main\"\nurl = \"http://industry.tehas\"\nhost_label = \"-host\"\n\
+    model = \"qwen3.8-flash-next\"\npool = \"main\"\nurl = \"http://industry.tehas\"\n\
     obeya = true\n";
 const OBEYA: &str = "\n[obeya]\nlisten = \"0.0.0.0:8493\"\nurl = \"http://obeya.tehas\"\n\
     model = \"qwen3.8-flash-next\"\npool = \"main\"\n\n\
@@ -637,10 +637,7 @@ fn a_bad_secret_stops_create_before_any_machine() {
 fn a_bad_setting_stops_create_before_any_machine() {
     // No [workshop] url: no landing site.
     let w = world();
-    w.industry_toml(
-        "url = \"http://industry.tehas\"\nhost_label = \"-host\"\n",
-        "",
-    );
+    w.industry_toml("url = \"http://industry.tehas\"\n", "");
     assert!(refused_before_any_machine(&w).contains("[workshop] url"));
 
     // No [obeya.release]: nothing to run.

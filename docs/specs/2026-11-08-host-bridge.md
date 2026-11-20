@@ -197,18 +197,16 @@ show a dashboard has no XSS, and the cookie could not be hardened under
 seam finding 5; owner decision 1) moves the ticket pages and their session to
 a site of their own.
 
-**The setting.** `[workshop] host_label`, for example `"-host"`, names each
-factory's host site: `<factory><host_label>.<suffix>`, the suffix as
-`[workshop] url` names it. The name was not chosen when this was built, so it
-is a setting. Since #816 it is needed whenever `[workshop] url` is set, as a
-factory site no longer holds a session; the settings refuse its absence and
-`industry upgrade` stops at its settings check with nothing changed. The label
-starts with `-` and is one DNS label with the factory's name, so the host
-site is a sibling of the factory's site and never a name under it. The
-settings refuse:
+**The name.** Each factory's host site is `<factory>-host.<suffix>`, the
+suffix as `[workshop] url` names it, for every factory of `[workshop]` once
+`url` is set. `-host` and the factory's name are one DNS label, so the host
+site is a sibling of the factory's site and never a name under it. Up to
+0.37.x the label was a setting, `[workshop] host_label`, because no name had
+been chosen; the owner fixed it to `-host` for 1.0 (#1401). 1.0 takes the old
+key only as `"-host"`, with a note to take it out, so one settings tree
+serves 0.37.x (which needs it) and 1.0 during the upgrade; any other value is
+refused with 78. The settings refuse:
 
-- a label that is not `-` and then lowercase letters, digits and `-`;
-- a label without `[workshop] url`, which names the host sites;
 - a host site that is a factory's name, or longer than a DNS label;
 - `http` under a suffix of more than one label (below).
 

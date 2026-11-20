@@ -169,12 +169,10 @@
 //! (`INDUSTRY_WORKSHOP_SENDER_WORK_SESSION`), never a setting (spec
 //! `2026-11-01-chat-messages.md`, "Senders").
 //!
-//! `[foreman]`, the name of `[workshop]` before the rename, is still read as
-//! it, with a warning, in industry.toml and in a factory's `factory.toml`;
-//! beside `[workshop]` it is refused. `[chat]`, the name before that, is
-//! refused (`docs/plans/2026-11-07-workshop-rename.md`). Each
-//! `INDUSTRY_WORKSHOP_*` secret falls back to its `INDUSTRY_FOREMAN_*` name
-//! the same way ([`renamed_secret`]).
+//! `[foreman]` and `[chat]`, the names of `[workshop]` before the renames,
+//! are refused in industry.toml and in a factory's `factory.toml`, and so is
+//! a secret under an `INDUSTRY_FOREMAN_*` name ([`foreman_secret`]): each
+//! refusal names the new name (`docs/plans/2026-11-07-workshop-rename.md`).
 //!
 //! Industry acts as the one app of `[github]`, so these are read and ignored,
 //! each with a warning ([`obsolete`]): `[workshop]` and `[concierge]`
@@ -1045,12 +1043,6 @@ pub struct Workshop {
     /// The landing site as a browser reaches it, when set: an origin whose
     /// first label is `industry`.
     pub url: Option<String>,
-    /// What follows a factory's name in the first label of its host site,
-    /// `<factory><host_label>.<suffix>`, where its ticket pages and their
-    /// session are (spec `2026-11-08-host-bridge.md`, "The host site").
-    /// Needed with `url` and workshop factories: a factory's own site holds
-    /// no session, so its ticket pages have no other home.
-    pub host_label: Option<String>,
     /// How every factory's tickets are kept unless it sets its own.
     pub tickets: Tickets,
     /// Whether every factory shows the ticket wizard unless it sets its own.
@@ -1079,15 +1071,6 @@ pub const SENDER_KEY_PREFIX: &str = "INDUSTRY_WORKSHOP_SENDER_";
 /// has no `_`, so two names never share a variable.
 pub fn sender_key_env(name: &str) -> String {
     format!("{SENDER_KEY_PREFIX}{}", env_suffix(name))
-}
-
-/// [`SENDER_KEY_PREFIX`] before the rename.
-pub const OLD_SENDER_KEY_PREFIX: &str = "INDUSTRY_FOREMAN_SENDER_";
-
-/// The variable that held the key of the sender `name` before the rename,
-/// read for one release (see [`renamed_secret`]).
-pub fn old_sender_key_env(name: &str) -> String {
-    format!("{OLD_SENDER_KEY_PREFIX}{}", env_suffix(name))
 }
 
 /// A sender's name: lowercase letters, digits and single `-` inside, at
@@ -1311,18 +1294,11 @@ pub const WORKSHOP_APP_KEY: &str = "INDUSTRY_WORKSHOP_APP_KEY";
 /// and secret, for the GitHub sign-in (spec `2026-11-05-ticket-state.md`).
 pub const WORKSHOP_CLIENT_ID: &str = "INDUSTRY_WORKSHOP_CLIENT_ID";
 pub const WORKSHOP_CLIENT_SECRET: &str = "INDUSTRY_WORKSHOP_CLIENT_SECRET";
-/// [`WORKSHOP_APP_KEY`]'s name before the rename, read for one release when
-/// the new one is not set (docs/plans/2026-11-07-workshop-rename.md).
-pub const OLD_APP_KEY: &str = "INDUSTRY_FOREMAN_APP_KEY";
-/// [`WORKSHOP_CLIENT_ID`]'s and [`WORKSHOP_CLIENT_SECRET`]'s names before
-/// the rename, read for one release as [`OLD_APP_KEY`] is.
-pub const OLD_CLIENT_ID: &str = "INDUSTRY_FOREMAN_CLIENT_ID";
-pub const OLD_CLIENT_SECRET: &str = "INDUSTRY_FOREMAN_CLIENT_SECRET";
-
 /// What every workshop secret's name starts with.
 pub const WORKSHOP_SECRET_PREFIX: &str = "INDUSTRY_WORKSHOP_";
-/// What the same secrets' names started with before the rename.
-pub const OLD_SECRET_PREFIX: &str = "INDUSTRY_FOREMAN_";
+/// What the workshop's secrets' names started with before the rename. A
+/// secret still under one is refused ([`foreman_secret`]).
+pub const FOREMAN_SECRET_PREFIX: &str = "INDUSTRY_FOREMAN_";
 /// What the workshop's secrets' names started with in the chat era, before the
 /// foreman rename. No release reads them any more.
 pub const CHAT_ERA_SECRET_PREFIX: &str = "INDUSTRY_CHAT_";
@@ -1333,15 +1309,6 @@ pub const WORKSHOP_CONTAINERS: [&str; 2] = ["workshop", "foreman"];
 pub const CHAT_ERA_UPGRADE: &str = "upgrade to v0.13.1 first and finish its foreman migration \
      (deploy/README.md, \"From the chat to foreman\")";
 
-/// The name a workshop secret had before the rename, for any
-/// `INDUSTRY_WORKSHOP_*`: the app key, the client id and secret, the gate's
-/// key, the listen address and each sender's key. None for any other name.
-pub fn old_secret_name(name: &str) -> Option<String> {
-    name.strip_prefix(WORKSHOP_SECRET_PREFIX)
-        .filter(|rest| !rest.is_empty())
-        .map(|rest| format!("{OLD_SECRET_PREFIX}{rest}"))
-}
-
 /// The problem with a secret under a chat-era name, None for any other.
 /// A host that still holds one has not finished the foreman migration, and
 /// this release no longer knows those names.
@@ -1350,55 +1317,18 @@ pub fn chat_era_secret(name: &str) -> Option<String> {
         .then(|| format!("{name} is a chat-era name; {CHAT_ERA_UPGRADE}"))
 }
 
-/// A workshop secret read under its new name or its old one.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Renamed {
-    /// The value, from whichever name holds it.
-    pub value: Option<String>,
-    /// What to say when the old name still holds it.
-    pub note: Option<String>,
-}
-
-/// The value of the workshop secret `name`, given what its new name and its
-/// old one ([`old_secret_name`]) hold. The old name is read for one release
-/// with a note. Both set and different is refused: either could be the real
-/// one, so a person decides.
-pub fn renamed_secret(
-    name: &str,
-    new: Option<String>,
-    old: Option<String>,
-) -> Result<Renamed, String> {
-    let Some(old_name) = old_secret_name(name) else {
-        return Ok(Renamed {
-            value: new,
-            note: None,
-        });
-    };
-    match (new, old) {
-        (Some(n), Some(o)) if n != o => Err(format!(
-            "{name} and {old_name} are both set and differ; {old_name} is its old name \
-             (docs/plans/2026-11-07-workshop-rename.md): keep the right one under {name} \
-             and take {old_name} out"
-        )),
-        (Some(n), Some(_)) => Ok(Renamed {
-            value: Some(n),
-            note: Some(format!(
-                "{old_name} is {name}'s old name and holds the same; take it out \
-                 (docs/plans/2026-11-07-workshop-rename.md)"
-            )),
-        }),
-        (None, Some(o)) => Ok(Renamed {
-            value: Some(o),
-            note: Some(format!(
-                "{old_name} is {name}'s old name; rename it \
-                 (docs/plans/2026-11-07-workshop-rename.md)"
-            )),
-        }),
-        (n, None) => Ok(Renamed {
-            value: n,
-            note: None,
-        }),
-    }
+/// The problem with a secret under its name before the workshop rename,
+/// None for any other: `INDUSTRY_FOREMAN_<rest>` is `INDUSTRY_WORKSHOP_<rest>`
+/// now, and the old name is no longer read.
+pub fn foreman_secret(name: &str) -> Option<String> {
+    let rest = name
+        .strip_prefix(FOREMAN_SECRET_PREFIX)
+        .filter(|r| !r.is_empty())?;
+    Some(format!(
+        "{name} is the workshop's old name for {WORKSHOP_SECRET_PREFIX}{rest} and is no longer \
+         read: sudo industry secrets set {WORKSHOP_SECRET_PREFIX}{rest} with its value, then \
+         sudo industry secrets unset {name}"
+    ))
 }
 
 /// The concierge's settings (spec `2026-10-30-concierge.md`, "Settings"):
@@ -1747,17 +1677,13 @@ pub fn standing_in_line(old: &str, new: &str) -> String {
 }
 
 /// The new name an old secret stands in for while that name is not set, if
-/// it stands in for one: the workshop's app key and client, and each
-/// `INDUSTRY_FOREMAN_*` name for its `INDUSTRY_WORKSHOP_*` one.
+/// it stands in for one: the workshop's app key and client.
 fn stands_in_for(old: &str) -> Option<String> {
     match old {
         WORKSHOP_APP_KEY => Some(GITHUB_APP_KEY.to_owned()),
         WORKSHOP_CLIENT_ID => Some(GITHUB_CLIENT_ID.to_owned()),
         WORKSHOP_CLIENT_SECRET => Some(GITHUB_CLIENT_SECRET.to_owned()),
-        _ => old
-            .strip_prefix(OLD_SECRET_PREFIX)
-            .filter(|rest| !rest.is_empty())
-            .map(|rest| format!("{WORKSHOP_SECRET_PREFIX}{rest}")),
+        _ => None,
     }
 }
 
@@ -1778,8 +1704,7 @@ pub fn obsolete(s: &Settings, secrets: &str) -> Vec<String> {
         .map(|n| obsolete_line(n))
         .collect();
     for (name, _) in &set {
-        let old = OBSOLETE_SECRETS.contains(&name.as_str()) || name.starts_with(OLD_SECRET_PREFIX);
-        if !old || !seen.insert(name.clone()) {
+        if !OBSOLETE_SECRETS.contains(&name.as_str()) || !seen.insert(name.clone()) {
             continue;
         }
         out.push(match (name.as_str(), s.github) {
@@ -1836,7 +1761,7 @@ pub fn refused_names(secrets: &str) -> Vec<String> {
                 "GH_TOKEN is refused: industry acts as the app in [github], never as a user; take it out"
                     .to_owned(),
             ),
-            _ => None,
+            name => foreman_secret(name),
         })
         .collect()
 }
@@ -2617,9 +2542,6 @@ struct IndustryFile {
     gateway: Option<GatewayFile>,
     millwright: Option<MillwrightFile>,
     workshop: Option<WorkshopFile>,
-    /// `[workshop]`'s name before the rename, read as it with a warning.
-    /// `[chat]` at all is refused before this is read.
-    foreman: Option<WorkshopFile>,
     github: Option<GithubFile>,
     concierge: Option<ConciergeFile>,
     wizard: Option<WizardFile>,
@@ -2785,7 +2707,11 @@ struct WorkshopFile {
     pool: String,
     vision_model: Option<String>,
     url: Option<String>,
-    host_label: Option<String>,
+    /// The host site's label end when it was a setting (#1401). Only the
+    /// fixed one, [`HOST_LABEL`], is taken, with a note, so that a settings
+    /// tree 0.37.x still reads (it needs the key) loads here too.
+    #[serde(rename = "host_label")]
+    old_host_label: Option<toml::Value>,
     tickets: Option<String>,
     wizard: Option<bool>,
     obeya: Option<bool>,
@@ -2962,8 +2888,6 @@ struct FactoryFile {
     machine: FactoryMachine,
     budget: Option<BudgetFile>,
     workshop: Option<FactoryWorkshopFile>,
-    /// `[workshop]`'s old name, read as it with a warning.
-    foreman: Option<FactoryWorkshopFile>,
     release: Option<ReleaseFile>,
     alerts: Option<AlertsFile>,
     remanufacture: Option<RemanufactureFile>,
@@ -3855,22 +3779,29 @@ fn credential(file: &str, place: &str) -> String {
     )
 }
 
-/// The refusal of industry.toml's chat-era name for `[workshop]`, None when
-/// there is none. `[chat]` is two renames back and no longer read; `[foreman]`
-/// is read as `[workshop]`, with a warning.
+/// The refusal of industry.toml's old names for `[workshop]`, None when
+/// there is none. Neither is read: `[chat]` is two renames back, and
+/// `[foreman]` is renamed in the settings.
 fn old_workshop_tables(table: &toml::Table) -> Option<String> {
     if table.contains_key("chat") {
         Some(format!(
             "industry.toml: [chat] is [workshop]'s chat-era name and is no longer read; {CHAT_ERA_UPGRADE}"
         ))
-    } else if table.contains_key("foreman") && table.contains_key("workshop") {
-        Some(
-            "industry.toml: both [workshop] and [foreman]; [foreman] is [workshop]'s old name, keep only [workshop]"
-                .to_owned(),
-        )
     } else {
-        None
+        foreman_table("industry.toml", table)
     }
+}
+
+/// The refusal of `[foreman]`, `[workshop]`'s name before the rename, in
+/// `file`, None when it has none.
+fn foreman_table(file: &str, table: &toml::Table) -> Option<String> {
+    table.contains_key("foreman").then(|| {
+        format!(
+            "{file}: [foreman] is [workshop]'s old name and is no longer read: rename it \
+             [workshop], and [foreman.senders.<name>] to [workshop.senders.<name>], in a pull \
+             request"
+        )
+    })
 }
 
 /// Read the settings under `root`, the repository's top. Any problem,
@@ -4043,11 +3974,29 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
 
     let mut notes = Vec::new();
     let mut obsolete = Vec::new();
-    if file.foreman.is_some() {
-        obsolete.push("[foreman]".to_owned());
+    let workshop_file = file.workshop;
+    if let Some(label) = workshop_file
+        .as_ref()
+        .and_then(|w| w.old_host_label.as_ref())
+    {
+        let gone = format!(
+            "industry.toml: [workshop] host_label is no longer a setting: every factory's host \
+             site is <factory>{HOST_LABEL}.<suffix>"
+        );
+        if label.as_str() == Some(HOST_LABEL) {
+            notes.push(format!(
+                "{gone}; take the key out once no host runs industry 0.37.x, which needs it"
+            ));
+        } else {
+            // 0.37.x refuses the tree without the key, so while a host runs
+            // it the fix is the fixed value, not taking the key out.
+            problems.push(format!(
+                "{gone}, and {label} is another; set it to \"{HOST_LABEL}\" in a pull request, \
+                 or take the key out if no host runs industry 0.37.x, which needs it (the host \
+                 sites become <factory>{HOST_LABEL}.<suffix>, so update their DNS and links)"
+            ));
+        }
     }
-    // [foreman] is [workshop]'s old name, read as it; both is refused above.
-    let workshop_file = file.workshop.or(file.foreman);
     if let Some(w) = &workshop_file {
         for (name, set) in [
             ("[workshop] app_id", w.app_id.is_some()),
@@ -4819,6 +4768,15 @@ fn factory(
     }
 
     let file: Option<FactoryFile> = text("factory.toml", &mut problems).and_then(|t| {
+        // Checked on the bare table, so the refusal names the fix.
+        if let Some(why) = t
+            .parse::<toml::Table>()
+            .ok()
+            .and_then(|table| foreman_table(&format!("{at}/factory.toml"), &table))
+        {
+            problems.push(why);
+            return None;
+        }
         toml::from_str(&t)
             .map_err(|e| problems.push(format!("{at}/factory.toml: {e}")))
             .ok()
@@ -4869,15 +4827,7 @@ fn factory(
     }
     let budget = file.budget.map(|b| b.budget()).unwrap_or_default();
     problems.extend(budget_problems(&format!("{at}/factory.toml:"), &budget));
-    if file.foreman.is_some() {
-        obsolete.push("[foreman]".to_owned());
-    }
-    if file.workshop.is_some() && file.foreman.is_some() {
-        problems.push(format!(
-            "{at}/factory.toml: both [workshop] and [foreman]; [foreman] is [workshop]'s old name, keep only [workshop]"
-        ));
-    }
-    let own = file.workshop.or(file.foreman);
+    let own = file.workshop;
     let tickets = tickets_of(
         &format!("{at}/factory.toml"),
         own.as_ref().and_then(|f| f.tickets.as_deref()),
@@ -5548,19 +5498,8 @@ fn workshop(
             }
         }
     }
-    if c.host_label.is_none() && c.url.is_some() && !c.factories.is_empty() {
-        problems.push(
-            "industry.toml: [workshop] host_label is needed: ticket pages live on <factory><host_label>.<suffix>; add host_label = \"-host\" and run sudo industry workshop create"
-                .to_owned(),
-        );
-    }
-    if let Some(label) = &c.host_label {
-        problems.extend(host_label_problems(
-            label,
-            c.url.as_deref(),
-            &c.factories,
-            factories,
-        ));
+    if let Some(url) = &c.url {
+        problems.extend(host_site_problems(url, &c.factories, factories));
     }
     let tickets = tickets_of("industry.toml", c.tickets.as_deref(), problems).unwrap_or_default();
     let senders = senders(c.senders, &c.factories, problems);
@@ -5577,7 +5516,6 @@ fn workshop(
         pool: c.pool,
         vision_model: c.vision_model,
         url: c.url,
-        host_label: c.host_label,
         tickets,
         wizard: c.wizard.unwrap_or(false),
         obeya: c.obeya.unwrap_or(false),
@@ -5586,59 +5524,49 @@ fn workshop(
     })
 }
 
-/// What is wrong with `[workshop] host_label`, given `[workshop] url`, the
-/// factories of `[workshop]` and every factory. The host site must be a site
-/// of its own: a script on the factory's site or on a preview under it must
-/// not reach its cookie (spec `2026-11-08-host-bridge.md`, "The host site").
-fn host_label_problems(
-    label: &str,
-    url: Option<&str>,
+/// What follows a factory's name in the first label of its host site,
+/// `<factory>-host.<suffix>`, where its ticket pages and their session are
+/// (spec `2026-11-08-host-bridge.md`, "The host site"). A factory's own site
+/// holds no session, so its ticket pages have no other home. It is a sibling
+/// of the factory's site, never a name under it.
+pub const HOST_LABEL: &str = "-host";
+
+/// What is wrong with the host sites of the factories of `[workshop]`, given
+/// `[workshop] url` and every factory. The host site must be a site of its
+/// own: a script on the factory's site or on a preview under it must not
+/// reach its cookie (spec `2026-11-08-host-bridge.md`, "The host site").
+fn host_site_problems(
+    url: &str,
     workshop: &[String],
     factories: &BTreeMap<String, Factory>,
 ) -> Vec<String> {
-    let at = format!("industry.toml: workshop host_label {label:?}");
-    if !is_host_label(label) {
-        return vec![format!(
-            "{at} is not a label's end: a - and then lowercase letters, digits and -, \
-             ending in a letter or a digit"
-        )];
-    }
-    let Some(url) = url else {
-        return vec![format!(
-            "{at} needs workshop url: the host sites are named from it"
-        )];
-    };
     let mut out = Vec::new();
+    if workshop.is_empty() {
+        return out;
+    }
     if !host_sites_apart(url) {
         out.push(format!(
-            "{at}: workshop url {url:?} is http under a suffix of more than one label, \
-             where a factory's site or a preview could set a cookie the host site takes; \
+            "industry.toml: workshop url {url:?} is http under a suffix of more than one label, \
+             where a factory's site or a preview could set a cookie its host site takes; \
              use https, or a suffix of one label"
         ));
     }
     for f in workshop {
-        let name = format!("{f}{label}");
+        let name = format!("{f}{HOST_LABEL}");
         if !is_name(&name) {
             out.push(format!(
-                "{at}: {name:?}, the host site of {f:?}, is not a DNS label of at most 63"
+                "industry.toml: {name:?}, the host site of {f:?}, is not a DNS label of at most 63; \
+                 take a shorter factory name"
             ));
         }
         if factories.contains_key(&name) {
             out.push(format!(
-                "{at}: {name:?}, the host site of {f:?}, is a factory's name; \
-                 pick another host_label"
+                "industry.toml: {name:?}, the host site of {f:?}, is a factory's name; \
+                 rename that factory"
             ));
         }
     }
     out
-}
-
-/// A `[workshop] host_label`: `-` and then lowercase letters, digits and
-/// `-`, ending in a letter or a digit, so a factory's name and it are one
-/// DNS label, and the host site is a sibling of the factory's site, never a
-/// name under it.
-pub fn is_host_label(s: &str) -> bool {
-    s.len() >= 2 && s.starts_with('-') && is_name(&s[1..])
 }
 
 /// Whether a site named from `url` with a first label of its own is a site
@@ -5663,9 +5591,9 @@ pub fn host_sites_apart(url: &str) -> bool {
 }
 
 /// Where `factory`'s host site is: [`dashboard_origin`] of
-/// `<factory><label>`. None when `url` has no first label `industry`.
-pub fn host_origin(url: &str, factory: &str, label: &str) -> Option<String> {
-    dashboard_origin(url, &format!("{factory}{label}"))
+/// `<factory>-host` ([`HOST_LABEL`]). None when `url` has no first label `industry`.
+pub fn host_origin(url: &str, factory: &str) -> Option<String> {
+    dashboard_origin(url, &format!("{factory}{HOST_LABEL}"))
 }
 
 /// `[workshop.senders]`, each checked: a name that can be a variable's, and
@@ -6157,7 +6085,7 @@ pub fn other_key_of<'a>(
     }
     if [
         WORKSHOP_SECRET_PREFIX,
-        OLD_SECRET_PREFIX,
+        FOREMAN_SECRET_PREFIX,
         CHAT_ERA_SECRET_PREFIX,
     ]
     .iter()

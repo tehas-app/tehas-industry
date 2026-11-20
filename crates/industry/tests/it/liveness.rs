@@ -313,7 +313,7 @@ fn settings(d: &TestDir, workshop: bool, millwright_env: &str) -> settings::Sett
             "\n[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
              app_id = 1\ninstallation = 2\nlogin = \"acme-chat[bot]\"\n\
              model = \"qwen3.8-flash-next\"\npool = \"main\"\n\
-             url = \"http://industry.tehas\"\nhost_label = \"-host\"\n",
+             url = \"http://industry.tehas\"\n",
         );
         std::fs::write(&toml, text).unwrap();
         let factory = repo.join("factories/acme-web");
