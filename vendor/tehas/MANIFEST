@@ -2,9 +2,9 @@
 # `cargo xtask tehas pull <tag>`. Never edit this folder by hand:
 # run the step with the new tag. `cargo xtask tehas check` pulls
 # the tag again and compares.
-tag v1.0.0-rc.2
-commit 0eaa0e56c5c62728a57e0400007d1e45502bcea3
-release tehas-v1.0.0-rc.2-linux-x86_64.tar.gz bb18346e35c0774fe78a768b2c88c6cf869a2f8740cacd1cb203d4fb51035c89
+tag v1.0.0
+commit d0fecd62c871ab87542a703615aa4ec4bb1a6086
+release tehas-v1.0.0-linux-x86_64.tar.gz 362b10130094bfd8e830acc61321ca03fca03d0736fb066e51c13a4c27a1c461
 file 7d192cb48cfb435bed622239c74cbd0fb22d33dd98a1e7cd8e2951bc5f438f52 api/analytics-copy.empty.json
 file 17edfbaff5e15f8001bed94b392010d005800aa8d6923800365c9137ce421151 api/analytics-copy.sample.json
 file 08b180a213a1f159e9f61ba276a0de6dd34c606725249c90486adcb090fc4b77 api/analytics-copy.schema.json
@@ -65,12 +65,12 @@ file 70b60f8140b9571e9cc461dcc62c4b50e3f5f46c8dbd1ea3a595b631cbef73f6 api/start.
 file 2a4eb3f30527d624e9000efcdb675bebe01be22754b41ddb491b7d113c710d6a api/start.schema.json
 file 8f969df411e8b3b306a63f093d67a971d5c9c47a0ee1b43890a71953d347bdf1 api/state-check.sample.json
 file 594b9f565d6c164f14be3ff5eab2dbd5b175ae14651850a76554374d685ba417 api/state-check.schema.json
-file ed09e4f1512b0f49888cdc89b1c7def0ed25c6487971e3e818d0401ed2a8a52b api/state-copy.empty.json
-file 4e16e5b4f58390e4d613e3b9dd53925cee5faa82df064eb3e2f525c1b2503a2c api/state-copy.sample.json
-file 35d2a3c92f9a47b1e9ed11d20005fbb7a3369d08d7b2c36ccae6b43555827b2d api/state-copy.schema.json
-file 4b625651c09606e451ad9855749c14cc1b506e94892d10ff5cc46dbc073261e4 api/state-load.empty.json
-file 60d886a75f396bb0d0d224c2b861246f323fdf72ecdcad962fe03b5c6f803814 api/state-load.sample.json
-file 39b953609abe8358d21d60701ef92d8603f9c90572db804754a20ac2354c42f4 api/state-load.schema.json
+file 02a0b0e2316deda265ef3171c10fd863c312b5e02c4e60625db493dc44660b1a api/state-copy.empty.json
+file e9e00f176564df62c2ace2877dab51465d0da7d00a15357b45f585a2732e5f3e api/state-copy.sample.json
+file 2854e8e070674aa95ac86ddf397ec6d7b8e525111f0737556998fc37b40eb6a6 api/state-copy.schema.json
+file 07d635749689118fed864572f016ff6d3006bb374767d0ca2a030ecbe19edf74 api/state-load.empty.json
+file 0dfde3742a77a5e8c748d6f1a6cf8e2d83c50efbbe6210d1f50608f3942e4415 api/state-load.sample.json
+file 1a0761fd5318de953772364abb180a1483d82211b4c07e2e69ebeb65a7f242dc api/state-load.schema.json
 file 6e69d947380de6d90d8366355d5f562f8d17b0db30c97bf64bc241db975242e6 api/status.busy.json
 file fae35d51966543544c5671301d1e207a5b4e299d6aec220b92588fcd9e87479d api/status.lab.json
 file e9c3606b6f956982580ec464d2700a7bdf94351365377ec6895170daa6a9b156 api/status.outsourced.json
