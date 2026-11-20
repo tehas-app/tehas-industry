@@ -507,7 +507,8 @@ impl release::Memory for MwMem {
 
 fn release_verb(r: &Release) -> ExitCode {
     let gh = TrackerGh::new(Gh::ambient(), &r.repo);
-    let today = chrono::DateTime::from_timestamp(now(), 0)
+    let now = now();
+    let today = chrono::DateTime::from_timestamp(now, 0)
         .map(|d| d.format("%Y-%m-%d").to_string())
         .unwrap_or_default();
     let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
@@ -515,6 +516,7 @@ fn release_verb(r: &Release) -> ExitCode {
         out: &mut out,
         err: &mut err,
         today,
+        now,
     };
     ExitCode::from(release::run(&r.args, &gh, &MwMem(r.mem.clone()), &mut io))
 }
