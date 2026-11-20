@@ -93,7 +93,7 @@ fn setup(mcp_url: &str) -> Setup {
             "\n[workshop]\nlisten = \"127.0.0.1:{port}\"\nfactories = [\"acme-web\"]\n\
              app_id = 123456\ninstallation = 7890123\nlogin = \"acme-millwright[bot]\"\n\
              model = \"qwen3.8-flash-next\"\npool = \"main\"\n\
-             url = \"http://industry.tehas\"\nhost_label = \"-host\"\n"
+             url = \"http://industry.tehas\"\n"
         ),
     );
     let factory = repo.join("factories/acme-web");
@@ -870,10 +870,7 @@ async fn without_the_sign_in_s_secrets_or_url_is_78_before_pi_starts() {
     let toml = std::fs::read_to_string(s.repo.join("industry.toml")).unwrap();
     std::fs::write(
         s.repo.join("industry.toml"),
-        toml.replace(
-            "url = \"http://industry.tehas\"\nhost_label = \"-host\"\n",
-            "",
-        ),
+        toml.replace("url = \"http://industry.tehas\"\n", ""),
     )
     .unwrap();
     let out = s

@@ -402,7 +402,7 @@ fn a_factory_site_is_one_of_workshop_on_the_landing_suffix() {
 
 #[test]
 fn only_the_chat_and_host_sites_may_ask_for_a_hand_off() {
-    let a = with_sites().with_host_label(Some("-host".to_owned()));
+    let a = with_sites().with_host_sites(true);
     for site in ["http://chat.tehas", "http://acme-web-host.tehas"] {
         let s = a.ask(site, "/x", 1_000).unwrap();
         assert!(
@@ -481,7 +481,7 @@ use workshop::auth::{
 };
 
 fn with_host_sites() -> Auth {
-    with_sites().with_host_label(Some("-host".to_owned()))
+    with_sites().with_host_sites(true)
 }
 
 #[test]
@@ -563,7 +563,7 @@ fn an_https_host_site_reads_its_prefixed_cookie_alone() {
     o.origin = "https://industry.example.org".into();
     let a = Auth::new(o, gh)
         .with_factories(["acme-web".to_owned()])
-        .with_host_label(Some("-host".to_owned()));
+        .with_host_sites(true);
     let site = "https://acme-web-host.example.org";
     let landing = a.session_for(janit(), 1_000).unwrap();
     let asked = a.ask(site, "/ticket/7", 1_000).unwrap();

@@ -44,7 +44,7 @@ fn host() -> (testing::TestDir, Layout, Host) {
     h.answer("uname -m", 0, "x86_64\n");
     h.answer("systemd-creds decrypt", 0, &app_secrets());
     let same = format!("v{}", industry::host::release::version());
-    for tag in ["v9.0.0", "v0.0.1", "v0.13.1", &same] {
+    for tag in ["v9.0.0", "v0.0.1", "v0.37.0", &same] {
         released(&h, tag);
     }
     (r, l, h)
@@ -136,10 +136,6 @@ fn downgrade_needs_force() {
     let (_r, l, h) = host();
     let e = run(&h, &l, Some("v0.0.1"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("--force"), "{e}");
-    assert!(
-        e.contains("roll back only by renaming the container back by hand"),
-        "{e}"
-    );
     assert!(downloads(&h, "v0.0.1").is_empty());
 }
 
@@ -153,18 +149,14 @@ fn the_same_release_needs_force_and_no_rollback_note() {
 }
 
 #[test]
-fn a_forced_downgrade_says_how_to_roll_back_the_rename() {
+fn a_forced_downgrade_below_the_oldest_release_is_refused_before_any_download() {
+    // Industry 1.0 upgrades from 0.37.x only, and goes back no further: a
+    // release from before the workshop rename would make a second container.
     let (_r, l, h) = host();
-    let mut said = Vec::new();
-    let _ = run(&h, &l, Some("v0.0.1"), true, signed, &mut |s: &str| {
-        said.push(s.to_owned());
-    });
-    assert!(
-        said.iter()
-            .any(|s| s.contains("renaming the container back by hand")
-                && s.contains("From foreman to the workshop")),
-        "{said:#?}"
-    );
+    let e = run(&h, &l, Some("v0.0.1"), true, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("older than v0.37.0"), "{e}");
+    assert!(e.contains("nothing was changed"), "{e}");
+    assert!(downloads(&h, "v0.0.1").is_empty());
 }
 
 #[test]
@@ -938,91 +930,28 @@ fn a_workshop_that_does_not_take_the_release_says_so_and_keeps_the_host_upgraded
     );
 }
 
-/// A release from before the workshop rename, unpacked: it carries the
-/// workshop's program as industry-foreman alone.
-fn before_the_rename(l: &Layout) {
-    let (_, _, new) = paths(l);
-    std::fs::create_dir_all(&new).unwrap();
-    std::fs::write(format!("{new}/industry-foreman"), "old").unwrap();
-}
-
 #[test]
-fn a_rollback_from_before_the_rename_puts_its_industry_foreman_in_place() {
+fn a_rollback_leaves_the_workshops_old_program_name_out() {
+    // A release before 1.0 carries industry-workshop under its old name too;
+    // a host never runs that copy, so it is not put in place.
     let (_r, l, h) = host();
-    with_workshop_settings(&l);
-    containers(&h, &["foreman"]);
-    before_the_rename(&l);
-    let mut said = Vec::new();
-    run(&h, &l, Some("v0.13.1"), true, signed, &mut |s: &str| {
-        said.push(s.to_owned());
-    })
-    .unwrap();
     let (bin, _, new) = paths(&l);
+    std::fs::create_dir_all(&new).unwrap();
+    std::fs::write(format!("{new}/industry-workshop"), "old").unwrap();
+    std::fs::write(format!("{new}/industry-foreman"), "old").unwrap();
+    run(&h, &l, Some("v0.37.0"), true, signed, &mut quiet()).unwrap();
     assert!(
         h.ran(&format!(
-            "install -m 0755 {new}/industry-foreman {bin}/industry-foreman"
+            "install -m 0755 {new}/industry-workshop {bin}/industry-workshop"
         )),
         "{:#?}",
         h.calls.borrow()
     );
     assert!(
-        !h.ran(&format!("install -m 0755 {new}/industry-workshop")),
+        !h.ran(&format!("{bin}/industry-foreman")),
         "{:#?}",
         h.calls.borrow()
     );
-    // That release has no workshop create; its own foreman create is the
-    // person's to run.
-    assert!(workshop_create_line(&h).is_none());
-    assert!(
-        said.iter()
-            .any(|s| s.contains("sudo industry foreman create")),
-        "{said:#?}"
-    );
-}
-
-#[test]
-fn a_chat_era_host_can_go_back_to_a_release_from_before_the_rename() {
-    let (_r, l, h) = host();
-    with_workshop_settings(&l);
-    containers(&h, &["millwright"]);
-    before_the_rename(&l);
-    run(&h, &l, Some("v0.13.1"), true, signed, &mut quiet()).unwrap();
-    let (bin, _, new) = paths(&l);
-    assert!(h.ran(&format!(
-        "install -m 0755 {new}/industry-foreman {bin}/industry-foreman"
-    )));
-}
-
-#[test]
-fn a_rollback_from_before_the_rename_is_refused_while_the_workshop_container_is_here() {
-    let (_r, l, h) = host();
-    with_workshop_settings(&l);
-    containers(&h, &["workshop"]);
-    before_the_rename(&l);
-    let e = run(&h, &l, Some("v0.13.1"), true, signed, &mut quiet()).unwrap_err();
-    assert!(e.contains("from before the workshop rename"), "{e}");
-    assert!(e.contains("renaming the container back by hand"), "{e}");
-    assert!(e.contains("nothing was changed"), "{e}");
-    assert!(!h.ran("cp -p"), "{:#?}", h.calls.borrow());
-    assert!(!h.ran("install -m 0755"), "{:#?}", h.calls.borrow());
-}
-
-#[test]
-fn a_failed_rollback_from_before_the_rename_puts_industry_foreman_back() {
-    let (_r, l, h) = host();
-    with_the_chat(&l);
-    std::fs::write(l.bin().join("industry-foreman"), "new").unwrap();
-    containers(&h, &[]);
-    before_the_rename(&l);
-    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
-    run(&h, &l, Some("v0.13.1"), true, signed, &mut quiet()).unwrap_err();
-    let bin = l.bin().display().to_string();
-    assert!(h.ran(&format!(
-        "cp -p {bin}/industry-foreman {bin}/industry-foreman.prev"
-    )));
-    assert!(h.ran(&format!(
-        "install -m 0755 {bin}/industry-foreman.prev {bin}/industry-foreman"
-    )));
 }
 
 #[test]

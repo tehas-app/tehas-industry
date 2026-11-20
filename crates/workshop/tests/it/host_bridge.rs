@@ -328,7 +328,7 @@ async fn server_full(
                 })),
             )
             .with_factories([FACTORY.to_owned()])
-            .with_host_label(Some("-host".to_owned())),
+            .with_host_sites(true),
         ));
     }
     if let Some(on) = wizard {

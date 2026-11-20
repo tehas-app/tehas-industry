@@ -124,8 +124,6 @@ pub fn verify_obeya(
 pub enum Goes {
     /// On a host: installed, and put in place by an upgrade.
     Host,
-    /// The workshop's program under its name before the rename.
-    Old,
     /// On the laptop, never a host.
     Laptop,
 }
@@ -142,10 +140,9 @@ pub fn programs() -> Result<Vec<(&'static str, Goes)>, String> {
         .map(
             |l| match l.split_whitespace().collect::<Vec<_>>().as_slice() {
                 [name, "host"] => Ok((*name, Goes::Host)),
-                [name, "old"] => Ok((*name, Goes::Old)),
                 [name, "laptop"] => Ok((*name, Goes::Laptop)),
                 _ => Err(format!(
-                    "release-programs: {l:?} is not a program and host, old or laptop"
+                    "release-programs: {l:?} is not a program and host or laptop"
                 )),
             },
         )

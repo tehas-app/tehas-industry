@@ -225,7 +225,7 @@ does not read one, and industry neither writes nor reads it (#1029).
 
 ## The ticket page
 
-Its home is the factory's host site, `<factory><host_label>.<suffix>/ticket/<n>`
+Its home is the factory's host site, `<factory>-host.<suffix>/ticket/<n>`
 (spec `2026-11-08-host-bridge.md`, "The host site"). Industry's pages and,
 under the host bridge, the factory's dashboard link a ticket at
 `<factory>.<suffix>/host/ticket/<n>`, which sends it on there. The chat site keeps it at

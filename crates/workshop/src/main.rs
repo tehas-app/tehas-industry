@@ -927,7 +927,7 @@ async fn serve(s: Serve) -> ExitCode {
     app.sign_in_with(Arc::new(
         auth::Auth::new(r.oauth, Arc::clone(&gh))
             .with_factories(sites)
-            .with_host_label(r.workshop.host_label.clone())
+            .with_host_sites(r.workshop.url.is_some())
             .with_terminals(r.workshop.terminal_chat),
     ));
     app.senders_with(r.senders);

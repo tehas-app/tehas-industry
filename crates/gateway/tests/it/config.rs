@@ -391,7 +391,6 @@ fn chat_alone_is_a_gateway_caller() {
         pool: "main".into(),
         vision_model: None,
         url: None,
-        host_label: None,
         tickets: settings::Tickets::Labels,
         wizard: false,
         obeya: false,

@@ -2,7 +2,7 @@
 //! ticket page"): one person's chat about one ticket, the ticket's logbook,
 //! and what may be pressed on it.
 //!
-//! Its home is the factory's host site, `<factory><host_label>.<suffix>/ticket/<n>`
+//! Its home is the factory's host site, `<factory>-host.<suffix>/ticket/<n>`
 //! (spec `docs/specs/2026-11-08-host-bridge.md`), where every link to a
 //! ticket leads, through `/host/ticket/<n>` on the factory's own site; the
 //! chat site keeps it at `/<factory>/ticket/<n>`, which the wizard's frame

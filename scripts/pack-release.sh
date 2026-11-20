@@ -8,10 +8,9 @@
 # aarch64, INDUSTRY, GATEWAY, WORKSHOP, MCP, MILLWRIGHT, CONCIERGE, WIZARD and
 # FLEET and PATROL the built programs. FLEET, industry-fleet, is the laptop's: a host does
 # not install it. PATROL, industry-patrol, is the night guard's: the host
-# pushes it into the workshop's container. WORKSHOP goes in as industry-foreman too, its name before
-# the rename, for one release: a host's upgrade runs the program it has,
-# which puts the names it knows in place. industry-chat, the name before
-# that, is no longer carried (docs/plans/2026-11-07-workshop-rename.md).
+# pushes it into the workshop's container. The workshop's old names,
+# industry-foreman and industry-chat, are no longer carried: every release a
+# host upgrades from knows industry-workshop.
 # The programs packed are the ones crates/industry/src/release-programs
 # lists, which the upgrade reads too: a program staged here and not in the
 # list, or listed and not staged, stops the pack.
@@ -33,7 +32,6 @@ trap 'rm -rf "$stage"' EXIT
 install -m 0755 "$4" "$stage/industry"
 install -m 0755 "$5" "$stage/industry-gateway"
 install -m 0755 "$6" "$stage/industry-workshop"
-install -m 0755 "$6" "$stage/industry-foreman"
 install -m 0755 "$7" "$stage/industry-mcp"
 install -m 0755 "$8" "$stage/industry-millwright"
 install -m 0755 "$9" "$stage/industry-concierge"

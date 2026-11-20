@@ -25,7 +25,7 @@ const ADDRESS: &str = "192.0.2.253";
 
 const WORKSHOP: &str = "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
     app_id = 123456\ninstallation = 7890123\nlogin = \"acme-millwright[bot]\"\n\
-    model = \"qwen3.8-flash-next\"\npool = \"main\"\nurl = \"http://industry.tehas\"\nhost_label = \"-host\"\n\
+    model = \"qwen3.8-flash-next\"\npool = \"main\"\nurl = \"http://industry.tehas\"\n\
     wizard = true\n";
 const WIZARD: &str = "\n[wizard]\nlisten = \"0.0.0.0:8492\"\nurl = \"http://wizard.tehas\"\n\
     model = \"qwen3.8-flash-next\"\npool = \"main\"\n";
@@ -409,10 +409,7 @@ fn a_bad_setting_stops_create_before_any_machine() {
 
     // No [workshop] url: no landing site, and no dashboard origin.
     let w = world();
-    w.industry_toml(
-        "url = \"http://industry.tehas\"\nhost_label = \"-host\"\n",
-        "",
-    );
+    w.industry_toml("url = \"http://industry.tehas\"\n", "");
     assert!(refused_before_any_machine(&w).contains("[workshop] url"));
 
     // A factory whose repository cannot be told when create reads it: the
@@ -725,7 +722,7 @@ fn create_puts_no_app_key_in_the_container() {
     let b64 = base64::engine::general_purpose::STANDARD.encode(APP_KEY);
     for (line, text) in f.inputs.borrow().iter() {
         assert!(!line.contains("INDUSTRY_WORKSHOP_APP_KEY"), "{line}");
-        assert!(!line.contains(settings::OLD_APP_KEY), "{line}");
+        assert!(!line.contains("INDUSTRY_FOREMAN_APP_KEY"), "{line}");
         for key in ["PRIVATE KEY", "BEGIN", b64.as_str()] {
             assert!(!text.contains(key), "the App's key goes in with {line}");
         }

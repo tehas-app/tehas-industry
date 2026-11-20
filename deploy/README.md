@@ -112,7 +112,7 @@ bridge there and sends ticket links on to the host site, with no session
 (spec `2026-11-08-host-bridge.md`). The factory's own pages and `/mcp` on
 that name stay as they were. A factory only under `[concierge]` gets no
 `/host/*`. Each such factory also has a host site,
-`<project><host_label>.<suffix>` (see "Ticket pages on a host site"), that
+`<project>-host.<suffix>` (see "Ticket pages on a host site"), that
 goes to the workshop whole behind the same door.
 
 The host bridge is for the tailnet names only. A proxy that publishes a
@@ -765,9 +765,9 @@ Some are warned of and still read. `INDUSTRY_WORKSHOP_APP_KEY`,
 `INDUSTRY_WORKSHOP_CLIENT_ID` and `INDUSTRY_WORKSHOP_CLIENT_SECRET` stand in
 when the `INDUSTRY_GITHUB_*` name is absent; the new name wins when both are
 set. While the new name is absent the warning says to set it first, then
-remove the old one with `industry secrets unset`. `[foreman]` is still read as `[workshop]`, and an `INDUSTRY_FOREMAN_*`
-secret, a sender's key among them, is still read where its
-`INDUSTRY_WORKSHOP_*` name is absent (see "From foreman to the workshop").
+remove the old one with `industry secrets unset`. `[foreman]` and every
+`INDUSTRY_FOREMAN_*` secret are refused with 78, each with its new name (see
+"From foreman to the workshop").
 Settings with no `[github]` are warned of, and `INDUSTRY_GITHUB_APP_ID` stands
 in until the setting is merged.
 
@@ -1265,11 +1265,31 @@ Up to industry 0.13.x, the workshop was called foreman: the program
 and `/var/lib/industry-foreman-relay`, the relay's user `foreman-relay`, the
 units `industry-foreman*.service` and `industry-foreman-pull.timer`, and the
 secrets `INDUSTRY_FOREMAN_*` (plan `docs/plans/2026-11-07-workshop-rename.md`).
-This release reads both names, so a host upgrades first and its settings
-change after.
 
-This release no longer reads the chat names. A host still under them is
-refused. Any of these marks one:
+Industry 1.0 upgrades from 0.37.x only, which knows the workshop's names, and
+no longer reads the old ones:
+
+- `[foreman]` in industry.toml or a factory's `factory.toml` is refused with
+  78: rename it `[workshop]`, and `[foreman.senders.<name>]` to
+  `[workshop.senders.<name>]`, in a pull request. `industry settings check`
+  finds it.
+- A secret named `INDUSTRY_FOREMAN_<rest>` is refused with 78: set it as
+  `INDUSTRY_WORKSHOP_<rest>` with `sudo industry secrets set`, then take the
+  old one out with `sudo industry secrets unset`.
+- `industry foreman create` is refused with 78: run `sudo industry workshop
+  create`.
+- The release no longer carries `industry-foreman`, and `industry upgrade`
+  moves to no release older than v0.37.0.
+
+`workshop create` still renames a container left under the name `foreman`,
+and stops when a host has two of the `millwright`, `foreman` and `workshop`
+containers, or a new state directory beside an old one: a person says which
+is real. A factory may not be called `workshop` or `foreman` while the
+settings have the workshop: a factory's machine is the Incus container of its
+name.
+
+This release no longer reads the chat names either. A host still under them
+is refused. Any of these marks one:
 
 - `[chat]` in its settings;
 - a container `millwright` and no `foreman` or `workshop`;
@@ -1280,106 +1300,16 @@ refused. Any of these marks one:
 - in the container, `/var/lib/industry-chat`, `/var/lib/industry-chat-relay`,
   `/usr/local/bin/industry-chat` or the user `chat-relay`.
 
-Upgrade such a host to v0.13.1 first and finish its foreman migration, as
-"From the chat to foreman" below says, `sudo industry init` included. Then
-come back here. Check for these before the first `sudo industry upgrade`:
-that run is v0.13.1's program, which only asks this release whether it takes
-the settings. It swaps the programs, and this release's `workshop create`
-then refuses the host. From there `sudo industry upgrade --force --version
-v0.13.1` puts v0.13.1 back. From the second run on, this release refuses
-such a host before anything is touched.
-
-A factory may not be called `workshop` or `foreman` while the settings have
-the workshop: a factory's machine is the Incus container of its name.
-
-1. `sudo industry upgrade`, then once more with the new program:
-   `sudo industry upgrade --force --version <the same tag>`. The first run is
-   the old release's program; it puts only the names it knows in place, and
-   the release carries the program as `industry-foreman` as well for it. The
-   second run puts `industry-workshop` in place and runs `workshop create`,
-   which renames the container. In the `foreman` container, started for it
-   if it is stopped, it checks that nothing of the chat era is left. Then it
-   stops foreman's units, stops the container and renames it `workshop`.
-   Caddy's names are written again on this run and every later one. Inside
-   the container it takes out the old units first, so nothing runs from
-   what moves. Then it moves `/var/lib/industry-foreman` and
-   `/var/lib/industry-foreman-relay`, renames the relay's user to
-   `workshop-relay`, renames the gate's key to `INDUSTRY_WORKSHOP_GATE_KEY`,
-   takes out `/usr/local/bin/industry-foreman` and deletes the container's
-   secret files named `INDUSTRY_FOREMAN_*`. Last it writes the new units and
-   starts the workshop. Each step is skipped when it is done. The sessions
-   stop mid-pass, as on any restart, and pick up from GitHub. No factory is
-   touched.
-2. `sudo industry init`, which moves `INDUSTRY_FOREMAN_APP_KEY`,
-   `INDUSTRY_FOREMAN_CLIENT_ID` and `INDUSTRY_FOREMAN_CLIENT_SECRET` in the
-   secrets to their `INDUSTRY_WORKSHOP_*` names. Every other
-   `INDUSTRY_FOREMAN_*` secret, a sender's key among them, is still read under
-   its old name, with a warning, until it is set under its
-   `INDUSTRY_WORKSHOP_*` name with `industry secrets set`. Both names set to
-   different values is refused.
-3. A pull request on the settings that renames `[foreman]` to `[workshop]`,
-   and `[foreman.senders.<name>]` to `[workshop.senders.<name>]`. `industry
-   settings check` says so while the old name is there. Both at once is
-   refused, whatever they hold.
-
-`workshop create` stops when a host has two of the `millwright`, `foreman`
-and `workshop` containers, or a new state directory beside an old one: a
-person says which is real.
-
-To go back to the release before, undo by hand what the steps above did,
-before `sudo industry upgrade --force --version <that tag>`. The old
-program knows only the foreman names, and its `foreman create` would make a
-new `foreman` container beside `workshop`, so the upgrade refuses while a
-`workshop` container is here.
-
-- The container: `incus stop workshop && incus rename workshop foreman`.
-  In it, move `/var/lib/industry-workshop` and
-  `/var/lib/industry-workshop-relay` back, rename the user `workshop-relay`
-  back to `foreman-relay`, and rename the gate's key files in the secrets
-  back to `INDUSTRY_FOREMAN_GATE_KEY` and `INDUSTRY_FOREMAN_GATE_KEY.pub`. The
-  other secret files under `INDUSTRY_FOREMAN_*` names are gone; the old
-  release's `foreman create` writes them again from the host's secrets.
-- After step 2, the host's secrets: set `INDUSTRY_FOREMAN_APP_KEY`,
-  `INDUSTRY_FOREMAN_CLIENT_ID` and `INDUSTRY_FOREMAN_CLIENT_SECRET` again
-  with `industry secrets set`, from their `INDUSTRY_WORKSHOP_*` values, and
-  any other secret you moved to an `INDUSTRY_WORKSHOP_*` name.
-- After step 3, the settings: a pull request that renames `[workshop]` back
-  to `[foreman]`.
-
-The upgrade then puts the old release's `industry-foreman` in place, and
-its `sudo industry foreman create` brings the container up to date. The
-next release reads only the workshop names.
-
 ### From the chat to foreman
 
 Up to industry 0.7.x, foreman was called the chat: the program `industry-chat`, the
 command `industry chat create`, the section `[chat]`, the container
-`millwright` and the secret `INDUSTRY_CHAT_APP_KEY`. This release reads both
-names, so a host upgrades first and its settings change after:
-
-1. `sudo industry upgrade`, then once more with the new program:
-   `sudo industry upgrade --force --version <the same tag>`. The first run is
-   the old release's program; it puts only the names it knows in place, and
-   the release carries `industry-chat` as well for it. The second run puts
-   `industry-foreman` in place and runs `foreman create`, which renames the
-   container: it stops the chat, stops the container, renames it `foreman`,
-   then moves `/var/lib/industry-chat` and `/var/lib/industry-chat-relay`,
-   the relay's user, the gate's key and the units to the new names, writes
-   Caddy's names again, and starts foreman. The sessions stop mid-pass, as
-   on any restart, and pick up from GitHub. No factory is touched.
-2. `sudo industry init`, which moves `INDUSTRY_CHAT_APP_KEY` in the secrets
-   to `INDUSTRY_FOREMAN_APP_KEY`. Until then foreman reads the old name.
-3. A pull request on the settings that renames `[chat]` to `[foreman]`.
-   `industry settings check` says so while the old name is there. Both at
-   once is refused.
-
-`foreman create` stops when a host has both a `millwright` and a `foreman`
-container, or a new state directory beside an old one: a person says which
-is real. To go back to the release before, rename the container back by
-hand first (`incus stop foreman && incus rename foreman millwright`) and
-move its state back: the old program's `chat create` knows only the old
-names, and would make a new container. The next release reads only the new
-names.
+`millwright` and the secret `INDUSTRY_CHAT_APP_KEY`. v0.13.1 moves a host
+from those names to foreman's, in `sudo industry upgrade` (twice: the second
+run is its own program), `sudo industry init` and a pull request that
+renames `[chat]` to `[foreman]`; its own `deploy/README.md` gives the steps.
+This release refuses a host still under the chat names, as "From foreman to
+the workshop" lists.
 
 ### A factory's token use
 
@@ -1413,40 +1343,31 @@ restarts the workshop when it changes, after pulling the settings into its clone
 ### Ticket pages on a host site
 
 A factory's ticket pages and their session are on a host site of their own,
-named by `[workshop] host_label`, where neither the dashboard nor a
-pull-request preview can reach the session's cookie (spec
-`docs/specs/2026-11-08-host-bridge.md`, "The host site"). The label is
-required whenever `url` is set:
+`<project>-host.<suffix>`, where neither the dashboard nor a pull-request
+preview can reach the session's cookie (spec
+`docs/specs/2026-11-08-host-bridge.md`, "The host site"). Every factory of
+`[workshop]` has one once `url` is set:
 
 ```toml
 [workshop]
-url = "http://industry.tehas"
-host_label = "-host"   # ticket pages at http://<project>-host.tehas
+url = "http://industry.tehas"   # ticket pages at http://<project>-host.tehas
 ```
 
-The label starts with `-`, then lowercase letters, digits and `-`. The
-settings refuse `url` without it, and refuse it when a host site would take a factory's
-name, or when `url` is `http` under a suffix of more than one label: there a
-preview could set a cookie the host site is sent. Use https there.
+The settings refuse a host site that would take a factory's name, and `url`
+when it is `http` under a suffix of more than one label: there a preview
+could set a cookie the host site is sent. Use https there.
 
 The factory's own name keeps `/host/bridge.json` and the terminal's
 `/host/cli/*`, and sends `/host/ticket/<n>` on to the host site; nothing else
 of the workshop's is there, and no session. The dashboard's ticket links keep
-working through that.
+working through that. A person signs in on the host site once, through the
+same hand-off from the landing site.
 
-A host that does not have the label yet sets it before it upgrades past the
-release that made it required (tehas-industry#816), in this order:
-
-1. Add `host_label = "-host"` under `[workshop]` in the settings.
-2. Run `sudo industry workshop create`, which writes Caddy's names again and
-   restarts the workshop. No DNS change is needed: every name under the
-   suffix already reaches Caddy.
-3. Then run `sudo industry upgrade`.
-
-An upgrade run first stops at its settings check with "[workshop] host_label
-is needed" and changes nothing, so the host keeps its current release. A
-person signs in on the host site once, through the same hand-off from the
-landing site.
+The name was a setting, `[workshop] host_label`, up to 0.37.x, which needs
+it whenever `url` is set (tehas-industry#1401). Industry 1.0 takes the key
+only as `"-host"`, with a note to take it out, so that one settings tree
+serves both releases during the upgrade. Any other value is refused with
+78. Once no host runs 0.37.x, take the key out in a pull request.
 
 ### Ticket chat from a terminal (experimental)
 

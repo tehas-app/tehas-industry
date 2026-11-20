@@ -672,7 +672,7 @@ fn with_workshop(l: &Layout) {
 }
 
 #[test]
-fn init_moves_the_workshops_app_secrets_from_their_foreman_names() {
+fn init_refuses_a_workshop_secret_under_its_foreman_name() {
     let (_root, l) = host();
     with_workshop(&l);
     let h = Host::default();
@@ -680,70 +680,16 @@ fn init_moves_the_workshops_app_secrets_from_their_foreman_names() {
     h.answer(
         "systemd-creds decrypt",
         0,
-        "INDUSTRY_GITHUB_APP_KEY=a\nINDUSTRY_FOREMAN_APP_KEY=key\nINDUSTRY_FOREMAN_CLIENT_ID=id\n\
-         INDUSTRY_FOREMAN_CLIENT_SECRET=secret\n",
-    );
-    let mut said = Vec::new();
-    let mut p = Script::default();
-    run(&h, &l, &answers(), &facts(), &mut p, &mut |m| {
-        said.push(m.to_owned())
-    })
-    .unwrap();
-    let written = h
-        .input_text("systemd-creds encrypt --name=industry.env")
-        .unwrap();
-    for (old, new, value) in [
-        (
-            "INDUSTRY_FOREMAN_APP_KEY",
-            "INDUSTRY_WORKSHOP_APP_KEY",
-            "key",
-        ),
-        (
-            "INDUSTRY_FOREMAN_CLIENT_ID",
-            "INDUSTRY_WORKSHOP_CLIENT_ID",
-            "id",
-        ),
-        (
-            "INDUSTRY_FOREMAN_CLIENT_SECRET",
-            "INDUSTRY_WORKSHOP_CLIENT_SECRET",
-            "secret",
-        ),
-    ] {
-        assert_eq!(
-            settings::envfile::value_of(&written, new).as_deref(),
-            Some(value),
-            "{written}"
-        );
-        assert!(
-            settings::envfile::value_of(&written, old).is_none(),
-            "{written}"
-        );
-        assert!(
-            said.iter()
-                .any(|m| m == &format!("{old} is now {new}: moved")),
-            "{said:?}"
-        );
-        assert!(!p.asked_hidden.iter().any(|a| a == new), "{new} was asked");
-    }
-}
-
-#[test]
-fn init_leaves_a_workshop_secret_under_both_names_differing_to_a_person() {
-    let (_root, l) = host();
-    with_workshop(&l);
-    let h = Host::default();
-    absent_bridge(&h);
-    h.answer(
-        "systemd-creds decrypt",
-        0,
-        "INDUSTRY_GITHUB_APP_KEY=a\nINDUSTRY_FOREMAN_APP_KEY=key\nINDUSTRY_WORKSHOP_CLIENT_ID=new\n\
-         INDUSTRY_FOREMAN_CLIENT_ID=old\n",
+        "INDUSTRY_GITHUB_APP_KEY=a\nINDUSTRY_FOREMAN_CLIENT_ID=secret-id\n",
     );
     let e = run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap_err();
     assert!(
-        e.contains("INDUSTRY_WORKSHOP_CLIENT_ID and INDUSTRY_FOREMAN_CLIENT_ID"),
+        e.contains(
+            "INDUSTRY_FOREMAN_CLIENT_ID is the workshop's old name for INDUSTRY_WORKSHOP_CLIENT_ID"
+        ) && e.contains("sudo industry secrets set INDUSTRY_WORKSHOP_CLIENT_ID"),
         "{e}"
     );
+    assert!(!e.contains("secret-id"), "names only: {e}");
     assert!(!h.ran("systemd-creds encrypt"), "nothing is written");
 }
 

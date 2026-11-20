@@ -951,13 +951,13 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         }
         "factory" => return factory(rest),
         "workshop" => return workshop(rest),
-        // The workshop's name before the rename, for one release. A host's
-        // upgrade from foreman runs it, so it must do the same.
+        // The workshop's name before the rename. Every release it is upgraded
+        // from knows the new name.
         "foreman" => {
-            if rest.first().map(String::as_str) == Some("create") {
-                say("foreman create is workshop create's old name; running workshop create");
-            }
-            return workshop(rest);
+            say(
+                "foreman is the workshop's old name and is no longer known: run sudo industry workshop create",
+            );
+            return Some(ExitCode::from(78));
         }
         // The chat era's name. A host's upgrade from it runs this, and is
         // told the way on.

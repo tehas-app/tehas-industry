@@ -288,24 +288,24 @@ async fn server() -> Server {
 /// The server, with the assistant answering through `assistant` when given:
 /// the model and the factory's status.
 async fn server_with(assistant: Option<(Arc<dyn Ask>, Arc<dyn Runs>)>) -> Server {
-    server_on(assistant, "http://industry.example.org", None).await
+    server_on(assistant, "http://industry.example.org", false).await
 }
 
-/// The server with the landing site at `landing`, and host sites named by
-/// `host_label` when given.
+/// The server with the landing site at `landing`, and host sites when
+/// `host_sites`.
 async fn server_on(
     assistant: Option<(Arc<dyn Ask>, Arc<dyn Runs>)>,
     landing: &str,
-    host_label: Option<&str>,
+    host_sites: bool,
 ) -> Server {
-    server_full(assistant, landing, host_label, false).await
+    server_full(assistant, landing, host_sites, false).await
 }
 
 /// [`server_on`], with terminals allowed to sign in when `terminals`.
 async fn server_full(
     assistant: Option<(Arc<dyn Ask>, Arc<dyn Runs>)>,
     landing: &str,
-    host_label: Option<&str>,
+    host_sites: bool,
     terminals: bool,
 ) -> Server {
     let d = dir();
@@ -336,7 +336,7 @@ async fn server_full(
             })),
         )
         .with_factories([MANAGED.to_owned(), LABELS.to_owned()])
-        .with_host_label(host_label.map(str::to_owned))
+        .with_host_sites(host_sites)
         .with_terminals(terminals),
     );
     let at = seconds();
@@ -2440,7 +2440,7 @@ const HTTPS_SITE_ORIGIN: &str = "https://acme-web.example.org";
 const PREVIEW_ORIGIN: &str = "https://uat-7.acme-web.example.org";
 
 async fn host_server() -> Server {
-    server_on(None, "https://industry.example.org", Some("-host")).await
+    server_on(None, "https://industry.example.org", true).await
 }
 
 /// `cookies` as one `Cookie` header, each `name=value` in the header's form.
@@ -2774,7 +2774,7 @@ async fn with_host_sites_a_factory_site_holds_no_session_and_links_on() {
     assert!(s.fake.writes().is_empty());
     // No route on a factory site sets a cookie, with terminals on too, and
     // what #816 retired is not found, with a session cookie or without.
-    let s = server_full(None, "https://industry.example.org", Some("-host"), true).await;
+    let s = server_full(None, "https://industry.example.org", true, true).await;
     let cookie = format!("{COOKIE}={}", s.janit);
     for (method, path, want) in [
         ("GET", "/host/bridge.json", 200),
@@ -2813,7 +2813,7 @@ async fn with_host_sites_a_factory_site_holds_no_session_and_links_on() {
 async fn over_http_a_host_site_s_cookie_has_no_prefix() {
     // A browser refuses the prefix over http; the settings allow http only
     // under a suffix of one label, where no other name sets this cookie.
-    let s = server_on(None, "http://industry.tehas", Some("-host")).await;
+    let s = server_on(None, "http://industry.tehas", true).await;
     let (status, h, _) = s
         .on("acme-web-host.tehas", "GET", "/ticket/398", &[], None)
         .await;
@@ -2977,7 +2977,7 @@ const TERM_HOST: &str = "acme-web-host.example.org";
 const TERM_HOST_ORIGIN: &str = "http://acme-web-host.example.org";
 
 async fn terminal_server() -> Server {
-    server_full(None, "http://industry.example.org", Some("-host"), true).await
+    server_full(None, "http://industry.example.org", true, true).await
 }
 
 #[tokio::test]
@@ -2988,7 +2988,7 @@ async fn terminals_are_off_unless_turned_on() {
     assert!(!bridge.contains("\"chat\""), "{bridge}");
     let (status, _) = s.term("POST", "/host/cli/sign-in", None, None).await;
     assert_eq!(status, 404);
-    let s = server_on(None, "http://industry.example.org", Some("-host")).await;
+    let s = server_on(None, "http://industry.example.org", true).await;
     let cookie = format!("{COOKIE}={}", s.janit);
     let (status, _, _) = s
         .on(
