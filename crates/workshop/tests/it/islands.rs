@@ -35,6 +35,9 @@ use std::path::{Path, PathBuf};
 
 const KIT: &str = "vendor/tehas/host/fun/kit/";
 const SOLID: &str = "vendor/tehas/host/fun/kit/vendor/solid.js";
+/// The one file that imports Solid and draws nothing: the reads through the
+/// kit's feed, a render module with no element.
+const NO_DRAWING: [&str; 1] = ["crates/workshop/assets/industry-ask.render.js"];
 const DRAWING: [&str; 4] = ["feed.js", "parts.js", "state.js", "stream.js"];
 
 /// What the kit's Solid exports (tehas's `host/docs/frontend.md`).
@@ -532,7 +535,7 @@ fn an_islands_render_module_reads_nothing_from_the_server() {
 
 #[test]
 fn a_render_modules_templates_are_html_templates_with_no_style() {
-    let mut drawing = 0;
+    let mut undrawn = Vec::new();
     for (path, text) in scripts() {
         let uses_solid = imports(&text)
             .iter()
@@ -541,10 +544,11 @@ fn a_render_modules_templates_are_html_templates_with_no_style() {
             continue;
         }
         let t = templates(&text);
-        // A render module with no element may draw nothing, as the reads
-        // through the feed (industry-ask.render.js) do not.
-        if !t.tags.is_empty() {
-            drawing += 1;
+        if NO_DRAWING.contains(&path.as_str()) {
+            assert!(t.tags.is_empty(), "{path} draws; take it off NO_DRAWING");
+            undrawn.push(path.clone());
+        } else {
+            assert!(!t.tags.is_empty(), "{path}: no html template");
         }
         for (n, tag) in t.tags.iter().enumerate() {
             assert_eq!(
@@ -568,7 +572,10 @@ fn a_render_modules_templates_are_html_templates_with_no_style() {
             "{path}"
         );
     }
-    assert!(drawing >= 6, "{drawing} files draw in html templates");
+    assert_eq!(
+        undrawn, NO_DRAWING,
+        "the files that import Solid and draw nothing"
+    );
 }
 
 #[test]
