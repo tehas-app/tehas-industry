@@ -163,8 +163,10 @@ fn a_ready_before_the_hold_does_not_release_it() {
     assert!(hold::live(&i).unwrap().is_some());
 }
 
+/// Anyone who may comment may hold in their own name, so a hold in another's
+/// name holds as its author's, and says so (#1269).
 #[test]
-fn a_hold_in_another_s_name_is_not_a_hold() {
+fn a_hold_in_another_s_name_holds_as_its_author_s() {
     let i = issue(
         &[facts::PARKED],
         vec![ready("alice", 1)],
@@ -173,8 +175,33 @@ fn a_hold_in_another_s_name_is_not_a_hold() {
             said(101, "mallory", 20, &hold_comment("alice", "x", &[])),
         ],
     );
-    assert_eq!(hold::live(&i).unwrap(), None);
-    assert!(matches!(read(&i), Read::Decide(_)));
+    let h = hold::live(&i).unwrap().expect("held");
+    assert_eq!(h.by, "mallory");
+    assert!(h.reason.contains("names alice"), "{}", h.reason);
+    assert!(matches!(read(&i), Read::Skip(Skip::Held)));
+}
+
+/// A hold whose rest does not read holds, as a hold whose time does not
+/// read does: one polarity (#1269).
+#[test]
+fn a_hold_that_does_not_read_holds() {
+    for body in [
+        "<!-- industry:hold by=alice -->",
+        "\n<!-- industry:hold by=alice -->\nHeld by alice: x",
+        "> <!-- industry:hold by=alice -->\n> Held by alice: x",
+    ] {
+        let i = issue(
+            &[facts::PARKED],
+            vec![ready("alice", 1)],
+            vec![
+                said(100, "tehas-bot", 10, &park(7, 'a')),
+                said(101, "alice", 20, body),
+            ],
+        );
+        let h = hold::live(&i).unwrap().expect(body);
+        assert!(hold::line(7, &h).contains("does not read"), "{body:?}");
+        assert!(matches!(read(&i), Read::Skip(Skip::Held)), "{body:?}");
+    }
 }
 
 #[test]

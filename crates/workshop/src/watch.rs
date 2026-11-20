@@ -217,14 +217,30 @@ pub async fn keep_queue(app: Arc<App>, store: Arc<Store>, gh: Arc<Gh>, f: Arc<Wa
     let mut queue = Notice::default();
     let mut issue_fields = Notice::default();
     let mut held_said = BTreeMap::new();
+    let mut decisions_said: Option<String> = None;
     let mut fields_at: Option<i64> = None;
     let mut refused = queue::fields::Refused::default();
     loop {
         let began = web_kit::now();
         match queue_pass(&app, &store, &gh, &f).await {
-            Ok((view, held)) => {
+            Ok(Pass {
+                view,
+                held,
+                decisions_unread,
+            }) => {
                 if let Some(said) = queue.worked() {
                     eprintln!("industry-workshop: {}: queue: {said}", f.name);
+                }
+                // Said once while it stands: a factory that does not serve
+                // its decisions to this key would say it on every sync.
+                if decisions_unread != decisions_said {
+                    if let Some(why) = &decisions_unread {
+                        eprintln!(
+                            "industry-workshop: {}: queue: {why}; nothing is stalled",
+                            f.name
+                        );
+                    }
+                    decisions_said = decisions_unread;
                 }
                 for line in held_lines(&f.name, &mut held_said, &held) {
                     eprintln!("industry-workshop: {line}");
@@ -343,17 +359,13 @@ pub async fn keep_milestones(
 /// One sync of `f`'s queue: the rule's ranking handed to the factory by
 /// `tehas order set`, and, for a factory whose tickets are managed, each
 /// ticket's state, hold and history kept in the store. It gives back the
-/// view and what the overlap hold kept out of the order, and why. A refresh
+/// view and what the overlap hold and the stall rule (`queue::stall`) kept
+/// out of the order, and why. A refresh
 /// industry asked for holds an issue as a running one does
 /// ([`refreshes_asked`]). A store that cannot keep the
 /// tickets is logged and does not pause the queue: the order was already
 /// sent, and the next sync records what this one missed.
-pub async fn queue_pass(
-    app: &App,
-    store: &Store,
-    gh: &Gh,
-    f: &Watched,
-) -> Result<(queue::View, BTreeMap<u64, queue::Overlap>), String> {
+pub async fn queue_pass(app: &App, store: &Store, gh: &Gh, f: &Watched) -> Result<Pass, String> {
     let order = store.order(&f.name)?;
     let managed = (f.tickets == settings::Tickets::Managed).then_some(f.login.as_str());
     // A factory without `start-order` is older than industry manages
@@ -367,6 +379,7 @@ pub async fn queue_pass(
     }
     app.sync_started(&f.name, web_kit::now());
     let refreshes = refreshes_asked(app.status().as_ref(), &f.name, web_kit::now());
+    let stalls = app.stalls(&f.name);
     let rules = github::Rules {
         lanes: f.lanes,
         reserved: &f.reserved,
@@ -375,8 +388,10 @@ pub async fn queue_pass(
         orders: f.ordering.orders(),
         refreshes: &refreshes,
         milestones: f.milestones,
+        stalls: &stalls,
     };
     let r = github::sync(gh, &f.mcp, &f.repo, &order, &rules).await?;
+    app.stalls_read(&f.name, r.stalls.clone());
     for why in r.unlabelled.iter().chain(&r.files_unread) {
         eprintln!("industry-workshop: {}: {why}", f.name);
     }
@@ -387,17 +402,40 @@ pub async fn queue_pass(
         }
     }
     let kept = r.view.clone();
+    let held = held_says(&r.held, &r.skipped);
     app.open_read(&f.name, r.open);
-    app.held_read(
-        &f.name,
-        r.held
-            .iter()
-            .map(|(&n, o)| (n, github::overlap_says(o)))
-            .collect(),
-    );
+    app.held_read(&f.name, held.clone());
     app.synced(&f.name, r.view, r.next).await?;
     app.line_read(&f.name, r.created, r.running);
-    Ok((kept, r.held))
+    Ok(Pass {
+        view: kept,
+        held,
+        decisions_unread: r.decisions_unread,
+    })
+}
+
+/// What one [`queue_pass`] gives back.
+#[derive(Debug)]
+pub struct Pass {
+    pub view: queue::View,
+    /// Each issue left out of the start order, with why ([`held_says`]).
+    pub held: BTreeMap<u64, String>,
+    /// Why the factory's decisions were not read, when they were not.
+    pub decisions_unread: Option<String>,
+}
+
+/// Why each issue a sync left out of the start order is out, in a clause
+/// for the chat: the overlap hold's issues and the stalled ones.
+pub fn held_says(
+    held: &BTreeMap<u64, queue::Overlap>,
+    skipped: &BTreeMap<u64, String>,
+) -> BTreeMap<u64, String> {
+    let mut out: BTreeMap<u64, String> = skipped
+        .iter()
+        .map(|(&n, why)| (n, github::stalled_says(why)))
+        .collect();
+    out.extend(held.iter().map(|(&n, o)| (n, github::overlap_says(o))));
+    out
 }
 
 /// The pull requests of `factory` whose refresh industry asked for and the
@@ -421,16 +459,14 @@ pub fn refreshes_asked(
 }
 
 /// The lines to log for the issues `held` holds that `said` has not said
-/// yet, each once while its reason stands; `said` becomes `held`'s.
+/// yet, each once while its reason stands; `said` becomes `held`'s. `held`
+/// is [`held_says`]'s.
 pub fn held_lines(
     factory: &str,
     said: &mut BTreeMap<u64, String>,
-    held: &BTreeMap<u64, queue::Overlap>,
+    held: &BTreeMap<u64, String>,
 ) -> Vec<String> {
-    let now: BTreeMap<u64, String> = held
-        .iter()
-        .map(|(n, o)| (*n, github::overlap_says(o)))
-        .collect();
+    let now = held.clone();
     let lines = now
         .iter()
         .filter(|(n, why)| said.get(n) != Some(why))

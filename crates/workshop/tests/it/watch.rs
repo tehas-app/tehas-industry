@@ -1414,8 +1414,9 @@ fn a_held_issue_is_said_once() {
         shared: vec!["src/q.rs".to_owned()],
         refresh,
     };
+    let none = std::collections::BTreeMap::new();
     let mut said = std::collections::BTreeMap::new();
-    let held = [(5, o(4, Some(104)))].into();
+    let held = watch::held_says(&[(5, o(4, Some(104)))].into(), &none);
     assert_eq!(
         watch::held_lines("web", &mut said, &held),
         [
@@ -1423,8 +1424,25 @@ fn a_held_issue_is_said_once() {
         ]
     );
     assert!(watch::held_lines("web", &mut said, &held).is_empty());
-    let held = [(5, o(4, None))].into();
+    let held = watch::held_says(&[(5, o(4, None))].into(), &none);
     assert_eq!(watch::held_lines("web", &mut said, &held).len(), 1);
     assert!(watch::held_lines("web", &mut said, &Default::default()).is_empty());
     assert!(said.is_empty());
+}
+
+/// A stalled issue is said with the dispatcher's reason, beside the
+/// overlap hold's.
+#[test]
+fn a_stalled_issue_is_said_with_its_reason() {
+    let held = watch::held_says(
+        &Default::default(),
+        &[(7, "its question on record could not be read".to_owned())].into(),
+    );
+    let mut said = std::collections::BTreeMap::new();
+    assert_eq!(
+        watch::held_lines("web", &mut said, &held),
+        [
+            "web: #7 held out of the start order: the factory refused it on 2 syncs running while it was first and a lane was free: its question on record could not be read"
+        ]
+    );
 }
