@@ -8,7 +8,7 @@ use std::path::Path;
 
 use industry::backend::Output;
 use industry::create::Runner;
-use industry::host::check::sizes;
+use industry::host::check::{extra_milestones, sizes};
 
 /// Answers by the start of the command line, the longest that matches;
 /// anything else exits 0 with nothing printed.
@@ -153,4 +153,52 @@ fn a_limit_that_cannot_be_read_fails() {
         failed.iter().any(|l| l.contains("read limits.cpu")),
         "{failed:?}"
     );
+}
+
+/// The example's acme-web with its tickets managed, so industry keeps its
+/// milestones.
+fn managed() -> settings::Settings {
+    let mut s = example();
+    s.factories.get_mut("acme-web").unwrap().tickets = Some(settings::Tickets::Managed);
+    s
+}
+
+const EXTRA: &str =
+    "incus exec workshop -- cat /var/lib/industry-workshop/milestones/acme-web.extra";
+
+#[test]
+fn doctor_names_each_extra_milestone_as_a_note() {
+    let f = Fake::default();
+    f.answer(EXTRA, 0, "0.11 Ruskea Ilves\n0.12 Ripeä Karhu\n");
+    let mut said = Vec::new();
+    extra_milestones(&f, &managed(), &mut |l: &str| said.push(l.to_owned()));
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(
+        said[0].starts_with(
+            "acme-web: milestone \"0.11 Ruskea Ilves\" sits between next and the backlog"
+        ),
+        "{said:?}"
+    );
+    assert!(said[1].contains("0.12 Ripeä Karhu"), "{said:?}");
+}
+
+#[test]
+fn doctor_says_nothing_of_milestones_it_cannot_read_or_does_not_keep() {
+    // None, or the file is not there.
+    for (status, out) in [(0, ""), (1, "cat: no such file\n")] {
+        let f = Fake::default();
+        f.answer(EXTRA, status, out);
+        let mut said = Vec::new();
+        extra_milestones(&f, &managed(), &mut |l: &str| said.push(l.to_owned()));
+        assert!(said.is_empty(), "{said:?}");
+    }
+    // Milestones kept by hand, or tickets by labels: nothing is asked.
+    let mut by_hand = managed();
+    by_hand.factories.get_mut("acme-web").unwrap().milestones = Some(settings::Milestones::Hand);
+    for s in [by_hand, example()] {
+        let f = Fake::default();
+        f.answer(EXTRA, 0, "0.11 Ruskea Ilves\n");
+        extra_milestones(&f, &s, &mut |_: &str| panic!("said something"));
+        assert!(f.calls.borrow().is_empty());
+    }
 }

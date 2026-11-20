@@ -46,7 +46,7 @@ const ISSUES_QUERY: &str = "query($owner: String!, $name: String!, $after: Strin
       pageInfo { hasNextPage endCursor }
       nodes { __typename number title state url body createdAt updatedAt author { login }
         issueType { name }
-        milestone { number title state }
+        milestone { number title state dueOn }
         labels(first: 50) { nodes { name } }
         subIssues(first: 50) { nodes { number } }
         blockedBy(first: 50) { totalCount nodes { number state repository { nameWithOwner } } }
@@ -520,6 +520,49 @@ fn release(issue: &Value) -> Option<queue::milestone::Version> {
         return None;
     }
     queue::milestone::parse_title(m["title"].as_str()?).map(|(v, _)| v)
+}
+
+/// Each open issue's release as the queue ranks it, by who keeps the
+/// factory's milestones: none for a factory without releases; the version
+/// of an open industry milestone when industry keeps them ([`view`] reads
+/// it so); and the rank of an open milestone a person keeps by hand
+/// (`queue::milestone::hand_rank`).
+pub fn releases(
+    issues: &[Value],
+    mode: settings::Milestones,
+) -> BTreeMap<u64, queue::milestone::Version> {
+    issues
+        .iter()
+        .filter(|i| i["__typename"].as_str().is_none_or(|t| t == "Issue"))
+        .filter(|i| i["state"].as_str().is_none_or(|s| s == "OPEN"))
+        .filter_map(|i| {
+            let n = i["number"].as_u64()?;
+            let v = match mode {
+                settings::Milestones::None => None,
+                settings::Milestones::Industry => release(i),
+                settings::Milestones::Hand => hand_release(i),
+            }?;
+            Some((n, v))
+        })
+        .collect()
+}
+
+/// The rank of the open milestone an issue is in, when a person keeps the
+/// milestones by hand. A closed one counts as none.
+fn hand_release(issue: &Value) -> Option<queue::milestone::Version> {
+    let m = &issue["milestone"];
+    if m["state"].as_str() != Some("OPEN") {
+        return None;
+    }
+    let due = m["dueOn"]
+        .as_str()
+        .and_then(epoch_of)
+        .and_then(|t| i64::try_from(t).ok());
+    Some(queue::milestone::hand_rank(
+        m["title"].as_str()?,
+        due,
+        m["number"].as_u64()?,
+    ))
 }
 
 /// A GitHub time of a node's `createdAt`, in seconds since the epoch.
@@ -1454,6 +1497,10 @@ impl crate::milestones::Forge for Gh {
                     open: m["state"].as_str()? == "open",
                     open_issues: m["open_issues"].as_u64().unwrap_or(0),
                     closed_issues: m["closed_issues"].as_u64().unwrap_or(0),
+                    due: m["due_on"]
+                        .as_str()
+                        .and_then(epoch_of)
+                        .and_then(|t| i64::try_from(t).ok()),
                 })
             })
             .collect())
@@ -1928,6 +1975,9 @@ pub struct Rules<'a> {
     /// took, from `industry status --json`: an issue whose paths meet one is
     /// held out of the start order until the refresh is done (#824).
     pub refreshes: &'a BTreeSet<u64>,
+    /// Who keeps the factory's milestones, which the queue ranks by
+    /// ([`releases`]).
+    pub milestones: settings::Milestones,
 }
 
 /// The epics among `issues`, as the milestones read them.
@@ -2176,6 +2226,7 @@ pub async fn sync(
     let running = running(&status, repo)?;
     let issues = gh.issues(repo).await?;
     let mut view = view(&issues, repo, rules.reserved, rules.markers);
+    view.releases = releases(&issues, rules.milestones);
     refreshes_asked(&mut view, &issues, rules.refreshes);
     // The label is for people: `view` already reads these issues as epics.
     // A write that fails is retried on the next sync and keeps nothing else

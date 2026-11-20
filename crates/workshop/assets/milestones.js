@@ -1,6 +1,6 @@
 // The Milestones view: what the factory works toward, the current and the
-// next milestone side by side, the later ones, the open epics in none, and
-// the presses. The server decides what may be pressed; this only draws what
+// next milestone side by side, the backlog and any other open one after
+// next, the open epics in none, and the presses. The server decides what may be pressed; this only draws what
 // it says. Every text goes in by textContent.
 
 import { Kit } from "./kit.js";
@@ -76,7 +76,7 @@ import { Kit } from "./kit.js";
 
   // Every open milestone an epic can go to, in version order.
   function open(view) {
-    return [view.current, view.next, ...view.later].filter(Boolean);
+    return [view.current, view.next, ...view.later, view.backlog].filter(Boolean);
   }
 
   // A picker of the open milestones but `from`, and a button that moves the
@@ -84,7 +84,7 @@ import { Kit } from "./kit.js";
   function mover(view, epic, from, label) {
     const to = open(view).filter((m) => m.number !== from);
     const wrap = el("span", { class: "btns" });
-    if (!to.length || frame) return wrap;
+    if (!to.length || frame || view.hand) return wrap;
     const pick = /** @type {HTMLSelectElement} */ (el("select", { class: "ms-pick" }));
     pick.setAttribute("aria-label", label + " #" + epic + " to");
     to.forEach((m) => {
@@ -122,7 +122,9 @@ import { Kit } from "./kit.js";
       // Before the first release no milestone is current: 0.1 is the next.
       const text = which === "current" && !view.latest
         ? "No release yet. The first release is the next milestone."
-        : "Not made yet. Industry makes it on its next pass.";
+        : view.hand
+          ? "No open milestone here."
+          : "Not made yet. Industry makes it on its next pass.";
       body.append(el("p", { class: "quiet", text: text }));
       return;
     }
@@ -155,9 +157,7 @@ import { Kit } from "./kit.js";
       btns.append(btn);
     }
     if (which === "next" && b.minor) {
-      // Before the first release the base is 0.0.0, so 0.1.0 is a minor.
-      const major = b.minor.split(".")[0] !== (view.latest || "0.0.0").split(".")[0];
-      const btn = el("button", { class: "btn", text: (major ? "Release the major (" : "Release the minor (") + b.minor + ")" });
+      const btn = el("button", { class: "btn", text: "Release the minor (" + b.minor + ")" });
       btn.type = "button";
       if (m.open_issues > 0) {
         btn.disabled = true;
@@ -166,18 +166,6 @@ import { Kit } from "./kit.js";
       btn.addEventListener("click", () => {
         if (confirm("Open a pull request that bumps the version to " + b.minor + "?")) {
           press({ action: "release" }, btn);
-        }
-      });
-      btns.append(btn);
-    }
-    if (which === "next" && b.major) {
-      const btn = el("button", { class: "btn", text: "Make it a major" });
-      btn.type = "button";
-      btn.addEventListener("click", () => {
-        const moves = view.renames.map((r) => r[0] + " becomes " + r[1]).join(", ");
-        if (confirm("Make the next milestone the major " + b.major + "? It is released as " + b.major +
-          ". " + moves + ".")) {
-          press({ action: "major", confirm: b.major }, btn);
         }
       });
       btns.append(btn);
@@ -192,21 +180,32 @@ import { Kit } from "./kit.js";
     p.hidden = false;
     p.textContent = view.target
       ? "The factory works toward " + view.target +
-        " first, then each later release in order. Other work fills any lane left free."
+        " first, then each release after it in order. Other work fills any lane left free."
       : "No release has open work: the factory takes work in the queue's order.";
   }
 
+  // The backlog, then any other open milestone after next. Kept by
+  // industry, those others are no slot: industry leaves them alone, and a
+  // person may drop one that holds nothing.
   function later(view) {
     const body = document.querySelector("#ms-later .pad");
     body.replaceChildren();
-    if (!view.later.length) {
-      body.append(el("p", { class: "quiet", text: "No later release is planned." }));
+    if (view.hand) {
+      body.append(el("p", { class: "quiet", text: "A person keeps these milestones by hand, on GitHub." }));
     }
-    view.later.forEach((m) => {
+    if (!view.later.length && !view.backlog) {
+      body.append(el("p", { class: "quiet", text: "No other milestone is open." }));
+    }
+    const shown = view.backlog ? [...view.later, view.backlog] : view.later;
+    shown.forEach((m) => {
+      const backlog = m === view.backlog;
       const box = el("div", { class: "ms-later" });
-      box.append(el("h3", { text: m.title }), progress(m));
+      box.append(el("h3", { text: (backlog ? "Backlog: " : "") + m.title }), progress(m));
+      if (!backlog && !view.hand) {
+        box.append(el("p", { class: "quiet", text: "No slot: it sits between next and the backlog, and industry leaves it alone." }));
+      }
       if (m.epics.length) box.append(epicList(view, m));
-      if (!frame && m.open_issues + m.closed_issues === 0) {
+      if (!backlog && !view.hand && !frame && m.open_issues + m.closed_issues === 0) {
         const btn = el("button", { class: "btn", text: "Drop it" });
         btn.type = "button";
         btn.addEventListener("click", () => {
@@ -220,18 +219,6 @@ import { Kit } from "./kit.js";
       }
       body.append(box);
     });
-    if (view.buttons.plan) {
-      const btn = el("button", { class: "btn", text: "Plan a later release (" + view.buttons.plan + ")" });
-      btn.type = "button";
-      btn.addEventListener("click", () => {
-        if (confirm("Make the milestone " + view.buttons.plan + " on GitHub, for work wanted after the next release?")) {
-          press({ action: "plan" }, btn);
-        }
-      });
-      const btns = el("div", { class: "btns" });
-      btns.append(btn);
-      body.append(btns);
-    }
   }
 
   function epics(view) {

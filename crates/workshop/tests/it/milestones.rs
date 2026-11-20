@@ -155,6 +155,7 @@ impl Forge for Fake {
             open: true,
             open_issues: 0,
             closed_issues: 0,
+            due: None,
         });
         h.wrote.push(Wrote::Made {
             who: who(w),
@@ -276,13 +277,6 @@ impl Forge for Fake {
     }
 }
 
-fn only_plan(v: &str) -> Buttons {
-    Buttons {
-        plan: Some(v.to_owned()),
-        ..Buttons::default()
-    }
-}
-
 fn dir(name: &str) -> TestDir {
     TestDir::new(&format!("workshop-milestones-{name}"))
 }
@@ -299,7 +293,7 @@ fn setup(release: bool) -> Setup {
             files: vec!["Cargo.toml".to_owned()],
             pattern: "version = \"{version}\"".to_owned(),
         }),
-        obeya: false,
+        mode: settings::Milestones::Industry,
         control: None,
     }
 }
@@ -321,18 +315,27 @@ fn open(number: u64, title: &str, open_issues: u64) -> Milestone {
         open: true,
         open_issues,
         closed_issues: 2,
+        due: None,
     }
 }
 
-/// A project at 0.9.2 with its current 0.9 and next 0.10.
+/// A project at 0.9.2 with its current 0.9, next 0.10 and backlog 0.11.
 fn project() -> Fake {
     let current = named(&[], "0.9.0");
     let next = named(std::slice::from_ref(&current), "0.10.0");
+    let backlog = named(&[current.clone(), next.clone()], "0.11.0");
     let f = Fake::default();
     {
         let mut h = f.hub();
         h.tags = vec!["v0.9.0".into(), "v0.9.1".into(), "v0.9.2".into()];
-        h.milestones = vec![open(1, &current, 1), open(2, &next, 0)];
+        h.milestones = vec![
+            open(1, &current, 1),
+            open(2, &next, 0),
+            Milestone {
+                closed_issues: 0,
+                ..open(3, &backlog, 0)
+            },
+        ];
         h.files = vec![(
             "Cargo.toml".to_owned(),
             "[workspace.package]\nversion = \"0.9.2\"\n".to_owned(),
@@ -357,7 +360,7 @@ fn project() -> Fake {
 }
 
 #[tokio::test]
-async fn there_is_always_a_current_and_a_next() {
+async fn there_are_always_a_current_a_next_and_a_backlog() {
     let d = dir("always");
     let s = store(&d);
     let f = Fake::default();
@@ -365,12 +368,22 @@ async fn there_is_always_a_current_and_a_next() {
     let got = keep(&f, &setup(true), &s, 1000).await.unwrap();
     let current = named(&[], "0.9.0");
     let next = named(std::slice::from_ref(&current), "0.10.0");
-    assert_eq!(f.wrote(), vec![made(current.clone()), made(next.clone())]);
+    let backlog = named(&[current.clone(), next.clone()], "0.11.0");
+    assert_eq!(
+        f.wrote(),
+        vec![
+            made(current.clone()),
+            made(next.clone()),
+            made(backlog.clone())
+        ]
+    );
     assert_eq!(got.current.unwrap().title, current);
     assert_eq!(got.next.unwrap().title, next);
+    assert_eq!(got.backlog.unwrap().title, backlog);
+    assert!(got.later.is_empty());
     // A second pass makes nothing more.
     keep(&f, &setup(true), &s, 1100).await.unwrap();
-    assert_eq!(f.wrote().len(), 2);
+    assert_eq!(f.wrote().len(), 3);
 }
 
 /// Merges the pending release's pull request, as a person does.
@@ -415,11 +428,15 @@ async fn a_project_without_a_release_tag_starts_at_0_1() {
     assert_eq!(got.latest, None);
     assert_eq!(got.current, None);
     assert_eq!(got.next.as_ref().unwrap().title, first);
-    assert_eq!(got.later[0].title, second);
+    assert_eq!(got.backlog.as_ref().unwrap().title, second);
+    let r = workshop::obeya::releases_of(&got).unwrap();
+    assert_eq!(
+        (r.slots.current, r.slots.next, r.slots.backlog),
+        (None, v("0.1.0"), v("0.2.0"))
+    );
     // No patch before the first release, and 0.1.0 is a minor.
     assert_eq!(got.buttons.patch, None);
     assert_eq!(got.buttons.minor.as_deref(), Some("0.1.0"));
-    assert_eq!(got.buttons.major.as_deref(), Some("1.0.0"));
     // A second pass makes, closes and tags nothing.
     f.hub().wrote.clear();
     keep(&f, &setup(true), &s, 1100).await.unwrap();
@@ -441,54 +458,35 @@ async fn a_project_without_a_release_tag_starts_at_0_1() {
     assert_eq!(bump.files[0].1, "[package]\nversion = \"0.1.0\"\n");
     let kept = s.releases("acme-web").unwrap().pending.unwrap();
     assert_eq!((kept.version.as_str(), kept.kind), ("0.1.0", Kind::Minor));
-    // Once merged it is tagged, 0.1 is current and 0.2 stays next.
+    // Once merged it is tagged and 0.1 is current. The backlog moves up to
+    // 0.3 under its own name, and 0.2 is a fresh next.
     merge(&f);
     f.hub().wrote.clear();
+    let (_, name) = queue::milestone::parse_title(&second).unwrap();
     let got = keep(&f, &setup(true), &s, 1300).await.unwrap();
+    let wrote = f.wrote();
     assert_eq!(
-        f.wrote(),
-        vec![Wrote::Tagged {
+        wrote[0],
+        Wrote::Tagged {
             tag: "v0.1.0".into(),
             sha: "merge-sha".into()
-        }]
+        }
     );
+    let moved = title(v("0.3.0"), &name);
+    assert_eq!(
+        wrote[1],
+        Wrote::Edited {
+            who: APP.into(),
+            number: 2,
+            title: Some(moved.clone()),
+            open: None
+        }
+    );
+    assert_eq!(wrote.len(), 3, "{wrote:?}");
     assert_eq!(got.current.unwrap().title, first);
-    assert_eq!(got.next.unwrap().title, second);
+    assert_eq!(got.next.unwrap().version, "0.2");
+    assert_eq!(got.backlog.unwrap().title, moved);
     assert_eq!(got.buttons.patch.as_deref(), Some("0.1.1"));
-}
-
-#[tokio::test]
-async fn with_obeya_a_project_without_a_release_tag_has_no_live_release() {
-    let d = dir("untagged-obeya");
-    let s = store(&d);
-    let f = Fake::default();
-    let got = keep(&f, &with_obeya(), &s, 1000).await.unwrap();
-    assert_eq!(open_versions(&f), ["0.1.0", "0.2.0", "0.3.0"]);
-    assert_eq!(got.current, None);
-    let r = workshop::obeya::releases_of(&got).unwrap();
-    assert_eq!(r.slots.live, None);
-    assert_eq!(
-        (r.slots.current, r.slots.next, r.slots.backlog),
-        (v("0.1.0"), v("0.2.0"), v("0.3.0"))
-    );
-    // Nothing rolls until 0.1.0 is out.
-    f.hub().wrote.clear();
-    keep(&f, &with_obeya(), &s, 1100).await.unwrap();
-    assert!(f.wrote().is_empty(), "{:?}", f.wrote());
-    // The first release: 0.1 is live, the backlog moves up to 0.4 under its
-    // name and 0.3 is the new next.
-    f.hub().tags.push("v0.1.0".into());
-    let backlog = f.hub().milestones[2].title.clone();
-    keep(&f, &with_obeya(), &s, 1200).await.unwrap();
-    let mut open = open_versions(&f);
-    open.sort_by_key(|o| v(o));
-    assert_eq!(open, ["0.1.0", "0.2.0", "0.3.0", "0.4.0"]);
-    let moved = &f.hub().milestones[2].title;
-    assert_eq!(
-        moved.split_once(' ').unwrap().1,
-        backlog.split_once(' ').unwrap().1
-    );
-    assert!(moved.starts_with("0.4 "), "{moved}");
 }
 
 #[tokio::test]
@@ -504,21 +502,20 @@ async fn a_prerelease_makes_its_minor_current_and_offers_no_release_press() {
     let got = keep(&f, &setup(true), &s, 1000).await.unwrap();
     let current = named(&[], "1.0.0");
     let next = named(std::slice::from_ref(&current), "1.1.0");
-    assert_eq!(f.wrote(), vec![made(current.clone()), made(next.clone())]);
+    let backlog = named(&[current.clone(), next.clone()], "1.2.0");
+    assert_eq!(
+        f.wrote(),
+        vec![made(current.clone()), made(next.clone()), made(backlog)]
+    );
     assert_eq!(got.latest.as_deref(), Some("1.0.0-beta.9"));
     assert_eq!(got.current.unwrap().version, "1.0");
     assert_eq!(got.next.unwrap().version, "1.1");
-    // It makes its own releases: no patch, minor or major, only planning.
+    assert_eq!(got.backlog.unwrap().version, "1.2");
+    // It makes its own releases: no patch and no minor.
     assert!(got.own_releases);
-    assert_eq!(got.buttons, only_plan("1.2"));
+    assert_eq!(got.buttons, Buttons::default());
     f.hub().wrote.clear();
-    for p in [
-        Press::Patch,
-        Press::Release,
-        Press::Major {
-            confirm: "2.0.0".into(),
-        },
-    ] {
+    for p in [Press::Patch, Press::Release] {
         let r = press(&f, &setup(true), &s, "alice", PERSON, &p, 1100).await;
         assert!(
             matches!(r, Err(Refused::Conflict(ref w)) if w.contains("its own releases")),
@@ -548,7 +545,7 @@ async fn milestones_left_at_the_old_minor_close_when_a_prerelease_passes_them() 
     f.hub().tags = vec!["v0.32.0".into(), "v1.0.0-beta.1".into()];
     f.hub().milestones = vec![open(1, &old, 0), open(2, &older, 0)];
     keep(&f, &setup(true), &s, 1000).await.unwrap();
-    assert_eq!(open_versions(&f), ["1.0.0", "1.1.0"]);
+    assert_eq!(open_versions(&f), ["1.0.0", "1.1.0", "1.2.0"]);
 }
 
 #[tokio::test]
@@ -730,60 +727,42 @@ async fn a_press_reads_the_epics_fresh_after_a_recent_read() {
 }
 
 #[tokio::test]
-async fn a_major_only_on_a_persons_press() {
+async fn a_major_a_person_made_is_left_alone() {
     let d = dir("major");
     let s = store(&d);
     let f = project();
-    // A pass never makes a major.
-    keep(&f, &setup(true), &s, 1000).await.unwrap();
-    assert!(f.wrote().is_empty());
-    let next = f.hub().milestones[1].title.clone();
-    let wrong = press(
+    let titles: Vec<String> = f.hub().milestones.iter().map(|m| m.title.clone()).collect();
+    let major = named(&titles, "1.0.0");
+    f.hub().milestones.push(open(4, &major, 1));
+    // A pass never makes, retitles or closes a major, and makes nothing
+    // beside it: it is not one of the three.
+    let got = keep(&f, &setup(true), &s, 1000).await.unwrap();
+    assert!(f.wrote().is_empty(), "{:?}", f.wrote());
+    assert_eq!(got.next.as_ref().unwrap().version, "0.10");
+    assert_eq!(got.backlog.as_ref().unwrap().version, "0.11");
+    assert!(got.later.is_empty());
+    assert_eq!(got.buttons.minor.as_deref(), Some("0.10.0"));
+    // No pull goes into it.
+    let refused = press(
         &f,
         &setup(true),
         &s,
         "alice",
         PERSON,
-        &Press::Major {
-            confirm: "0.10.0".into(),
+        &Press::Pull {
+            epic: 40,
+            into: Target::Milestone(4),
         },
         1000,
     )
     .await;
-    assert!(
-        matches!(wrong, Err(Refused::Conflict(ref w)) if w.contains("1.0.0")),
-        "{wrong:?}"
-    );
-    assert!(f.wrote().is_empty());
-    press(
-        &f,
-        &setup(true),
-        &s,
-        "alice",
-        PERSON,
-        &Press::Major {
-            confirm: "1.0.0".into(),
-        },
-        1000,
-    )
-    .await
-    .unwrap();
-    let renamed = next.replacen("0.10", "1.0", 1);
-    assert_eq!(
-        f.wrote(),
-        vec![Wrote::Edited {
-            who: PERSON.into(),
-            number: 2,
-            title: Some(renamed.clone()),
-            open: None
-        }]
-    );
-    // The major counts as the next one: nothing is made beside it.
-    let got = keep(&f, &setup(true), &s, 1100).await.unwrap();
-    assert_eq!(got.next.unwrap().title, renamed);
-    assert_eq!(f.wrote().len(), 1);
-    assert_eq!(got.buttons.major, None);
-    assert_eq!(got.buttons.minor.as_deref(), Some("1.0.0"));
+    assert!(matches!(refused, Err(Refused::Conflict(_))), "{refused:?}");
+    // The release of the next one is a minor.
+    press(&f, &setup(true), &s, "alice", PERSON, &Press::Release, 1100)
+        .await
+        .unwrap();
+    let kept = s.releases("acme-web").unwrap().pending.unwrap();
+    assert_eq!((kept.version.as_str(), kept.kind), ("0.10.0", Kind::Minor));
 }
 
 #[tokio::test]
@@ -825,7 +804,7 @@ async fn a_release_press_opens_a_bump_pull_request_as_the_person() {
         "{again:?}"
     );
     let shown = keep(&f, &setup(true), &s, 1002).await.unwrap();
-    assert_eq!(shown.buttons, only_plan("0.11"));
+    assert_eq!(shown.buttons, Buttons::default());
     assert_eq!(shown.pending.unwrap().pull, 100);
     assert!(!f.wrote().iter().any(|w| matches!(w, Wrote::Tagged { .. })));
 }
@@ -950,7 +929,9 @@ async fn the_tag_follows_a_merge_after_a_restart() {
             sha: "merge-sha".into()
         }
     );
-    // 0.10 is the current one now: 0.9 closes and a new next is made.
+    // 0.10 is the current one now: 0.9 closes. No pass handled a release
+    // before, so nothing rolls: the backlog 0.11 is next, and a backlog is
+    // made after it.
     assert_eq!(
         after[1],
         Wrote::Edited {
@@ -961,9 +942,10 @@ async fn the_tag_follows_a_merge_after_a_restart() {
         }
     );
     let titles: Vec<String> = f.hub().milestones.iter().map(|m| m.title.clone()).collect();
-    assert_eq!(after[2], made(named(&titles[..2], "0.11.0")));
+    assert_eq!(after[2], made(named(&titles[..3], "0.12.0")));
     assert_eq!(got.current.unwrap().version, "0.10");
     assert_eq!(got.next.unwrap().version, "0.11");
+    assert_eq!(got.backlog.unwrap().version, "0.12");
     let r = s.releases("acme-web").unwrap();
     assert_eq!(r.pending, None);
     assert_eq!(r.done[0].pressed_by, "alice");
@@ -1016,18 +998,11 @@ async fn a_factory_without_release_settings_shows_no_buttons() {
     let s = store(&d);
     let f = project();
     let got = keep(&f, &setup(false), &s, 1000).await.unwrap();
-    // Planning a later release makes no release, so it needs no settings.
-    assert_eq!(got.buttons, only_plan("0.11"));
+    assert_eq!(got.buttons, Buttons::default());
     // The milestones are still there, and an epic can still be pulled in.
-    assert!(got.current.is_some() && got.next.is_some());
+    assert!(got.current.is_some() && got.next.is_some() && got.backlog.is_some());
     assert_eq!(got.epics.len(), 1);
-    for p in [
-        Press::Patch,
-        Press::Release,
-        Press::Major {
-            confirm: "1.0.0".into(),
-        },
-    ] {
+    for p in [Press::Patch, Press::Release] {
         let r = press(&f, &setup(false), &s, "alice", PERSON, &p, 1000).await;
         assert!(
             matches!(r, Err(Refused::Conflict(ref w)) if w.contains("[release]")),
@@ -1057,7 +1032,6 @@ fn the_view_shows_epics_in_neither_and_each_milestone_s_own() {
     assert_eq!(got.next.as_ref().unwrap().epics[0].number, 50);
     assert_eq!(got.buttons.patch.as_deref(), Some("0.9.3"));
     assert_eq!(got.buttons.minor.as_deref(), Some("0.10.0"));
-    assert_eq!(got.buttons.major.as_deref(), Some("1.0.0"));
 }
 
 #[test]
@@ -1072,32 +1046,35 @@ fn a_press_reads_as_the_page_sends_it() {
             into: Target::Current
         }
     );
-    assert_eq!(
-        p(r#"{"action":"major","confirm":"1.0.0"}"#).unwrap(),
-        Press::Major {
-            confirm: "1.0.0".into()
-        }
-    );
+    // The presses industry 1.0 retired read as no press at all.
     for bad in [
         r#"{"action":"merge"}"#,
         r#"{"action":"pull","epic":4,"into":"later"}"#,
-        r#"{"action":"major"}"#,
+        r#"{"action":"major","confirm":"1.0.0"}"#,
+        r#"{"action":"plan"}"#,
         r#"{}"#,
     ] {
         assert!(p(bad).is_err(), "{bad}");
     }
 }
 
-// --- Later milestones and the target (spec 2026-11-12-release-target.md) ---
+// --- Extra milestones and the target (spec 2026-11-12-release-target.md) ---
 
-/// [`project`] with a later 0.11 planned, holding epic 60.
-fn with_later() -> Fake {
+/// [`project`] as a factory left it from before industry kept three: 0.11,
+/// planned as a later release and holding epic 60, sits between next and a
+/// backlog 0.12. It is no slot.
+fn with_extra() -> Fake {
     let f = project();
     {
         let mut h = f.hub();
+        h.milestones[2].open_issues = 2;
+        h.milestones[2].closed_issues = 2;
         let titles: Vec<String> = h.milestones.iter().map(|m| m.title.clone()).collect();
-        let later = named(&titles, "0.11.0");
-        h.milestones.push(open(3, &later, 2));
+        let backlog = named(&titles, "0.12.0");
+        h.milestones.push(Milestone {
+            closed_issues: 0,
+            ..open(4, &backlog, 0)
+        });
         h.epics.push(Epic {
             number: 60,
             title: "Wanted soon".into(),
@@ -1109,54 +1086,49 @@ fn with_later() -> Fake {
 }
 
 #[tokio::test]
-async fn a_person_plans_a_later_release_as_themselves() {
-    let d = dir("plan");
+async fn an_extra_milestone_is_left_alone_and_named() {
+    let d = dir("extra");
     let s = store(&d);
-    let f = project();
-    let titles: Vec<String> = f.hub().milestones.iter().map(|m| m.title.clone()).collect();
-    let said = press(&f, &setup(false), &s, "alice", PERSON, &Press::Plan, 1000)
-        .await
-        .unwrap();
-    let later = named(&titles, "0.11.0");
-    assert_eq!(
-        f.wrote(),
-        vec![Wrote::Made {
-            who: PERSON.into(),
-            title: later.clone()
-        }]
-    );
-    assert!(said.contains(&later), "{said}");
-    // A pass keeps it, makes nothing beside it, and shows it after the next.
-    let got = keep(&f, &setup(false), &s, 1100).await.unwrap();
-    assert_eq!(f.wrote().len(), 1);
+    let f = with_extra();
+    let extra = f.hub().milestones[2].title.clone();
+    let got = keep(&f, &setup(false), &s, 1000).await.unwrap();
+    // Nothing is made, closed, retitled or emptied for it.
+    assert!(f.wrote().is_empty(), "{:?}", f.wrote());
     assert_eq!(
         got.later
             .iter()
             .map(|m| m.title.clone())
             .collect::<Vec<_>>(),
-        vec![later]
+        vec![extra.clone()]
     );
-    assert_eq!(got.buttons.plan.as_deref(), Some("0.12"));
+    assert_eq!(got.backlog.as_ref().unwrap().version, "0.12");
+    let r = workshop::obeya::releases_of(&got).unwrap();
+    assert_eq!(r.slots.slot_of(v("0.11.0")), None);
+    assert_eq!(r.slots.backlog, v("0.12.0"));
+    // The pass writes it down where `industry doctor` reads it.
+    workshop::milestones::write_extra(d.path(), &setup(false), &got).unwrap();
+    let path = workshop::milestones::extra_path(d.path(), "acme-web");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        format!("{extra}\n")
+    );
+    // And empties it once there is none.
+    let none = keep(&project(), &setup(false), &s, 1100).await.unwrap();
+    workshop::milestones::write_extra(d.path(), &setup(false), &none).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
 }
 
 #[tokio::test]
-async fn a_dropped_later_release_is_opened_again_not_made_twice() {
-    let d = dir("plan-again");
+async fn a_closed_backlog_is_opened_again_not_made_twice() {
+    let d = dir("open-again");
     let s = store(&d);
     let f = project();
-    let titles: Vec<String> = f.hub().milestones.iter().map(|m| m.title.clone()).collect();
-    let later = named(&titles, "0.11.0");
-    f.hub().milestones.push(Milestone {
-        open: false,
-        ..open(3, &later, 0)
-    });
-    press(&f, &setup(false), &s, "alice", PERSON, &Press::Plan, 1000)
-        .await
-        .unwrap();
+    f.hub().milestones[2].open = false;
+    keep(&f, &setup(false), &s, 1000).await.unwrap();
     assert_eq!(
         f.wrote(),
         vec![Wrote::Edited {
-            who: PERSON.into(),
+            who: APP.into(),
             number: 3,
             title: None,
             open: Some(true)
@@ -1165,33 +1137,28 @@ async fn a_dropped_later_release_is_opened_again_not_made_twice() {
 }
 
 #[tokio::test]
-async fn an_epic_is_pulled_into_a_later_release_and_moved_between_them() {
+async fn an_epic_is_pulled_into_any_open_milestone_and_moved_between_them() {
     let d = dir("pull-later");
     let s = store(&d);
-    let f = with_later();
+    let f = with_extra();
     let pull = |epic, into| Press::Pull { epic, into };
-    press(
-        &f,
-        &setup(false),
-        &s,
-        "alice",
-        PERSON,
-        &pull(40, Target::Milestone(3)),
-        1000,
-    )
-    .await
-    .unwrap();
-    press(
-        &f,
-        &setup(false),
-        &s,
-        "alice",
-        PERSON,
-        &pull(60, Target::Next),
-        1000,
-    )
-    .await
-    .unwrap();
+    for (epic, into) in [
+        (40, Target::Milestone(3)),
+        (60, Target::Next),
+        (40, Target::Milestone(4)),
+    ] {
+        press(
+            &f,
+            &setup(false),
+            &s,
+            "alice",
+            PERSON,
+            &pull(epic, into),
+            1000,
+        )
+        .await
+        .unwrap();
+    }
     let placed = |issue, milestone| Wrote::Placed {
         who: PERSON.into(),
         issue,
@@ -1204,13 +1171,18 @@ async fn an_epic_is_pulled_into_a_later_release_and_moved_between_them() {
             placed(41, 3),
             placed(42, 3),
             placed(60, 2),
-            placed(61, 2)
+            placed(61, 2),
+            placed(40, 4),
+            placed(41, 4),
+            placed(42, 4)
         ]
     );
-    // Not into an old milestone, nor one of the project's own.
-    f.hub().milestones.push(open(4, "0.8 Sorja Käki", 0));
-    f.hub().milestones.push(open(5, "Q4 launch", 0));
-    for m in [4, 5, 99] {
+    // Not into an old milestone, a person's major, nor one of the
+    // project's own.
+    f.hub().milestones.push(open(5, "0.8 Sorja Käki", 0));
+    f.hub().milestones.push(open(6, "Q4 launch", 0));
+    f.hub().milestones.push(open(7, "1.0 Sorja Käki", 0));
+    for m in [5, 6, 7, 99] {
         let refused = press(
             &f,
             &setup(false),
@@ -1229,15 +1201,27 @@ async fn an_epic_is_pulled_into_a_later_release_and_moved_between_them() {
 }
 
 #[tokio::test]
-async fn only_an_empty_later_release_can_be_dropped() {
+async fn only_an_empty_extra_milestone_can_be_dropped() {
     let d = dir("drop");
     let s = store(&d);
-    let f = with_later();
+    let f = with_extra();
+    // An empty extra 0.12, and the backlog 0.13 after it.
+    {
+        let mut h = f.hub();
+        h.milestones[3].title = h.milestones[3].title.replacen("0.12", "0.13", 1);
+        let titles: Vec<String> = h.milestones.iter().map(|m| m.title.clone()).collect();
+        let empty = named(&titles, "0.12.0");
+        h.milestones.push(Milestone {
+            closed_issues: 0,
+            ..open(5, &empty, 0)
+        });
+    }
     let drop = |milestone| Press::Drop { milestone };
     for (m, why) in [
         (1, "the current one"),
         (2, "the next one"),
         (3, "it holds issues"),
+        (4, "the backlog, empty as it is"),
     ] {
         let refused = press(&f, &setup(false), &s, "alice", PERSON, &drop(m), 1000).await;
         assert!(
@@ -1245,81 +1229,23 @@ async fn only_an_empty_later_release_can_be_dropped() {
             "{why}: {refused:?}"
         );
     }
-    let titles: Vec<String> = f.hub().milestones.iter().map(|m| m.title.clone()).collect();
-    let empty = named(&titles, "0.12.0");
-    f.hub().milestones.push(Milestone {
-        closed_issues: 0,
-        ..open(4, &empty, 0)
-    });
-    press(&f, &setup(false), &s, "alice", PERSON, &drop(4), 1000)
+    press(&f, &setup(false), &s, "alice", PERSON, &drop(5), 1000)
         .await
         .unwrap();
     assert_eq!(
         f.wrote(),
         vec![Wrote::Edited {
             who: PERSON.into(),
-            number: 4,
+            number: 5,
             title: None,
             open: Some(false)
         }]
     );
 }
 
-#[tokio::test]
-async fn a_major_moves_the_later_releases_and_keeps_their_names() {
-    let d = dir("major-later");
-    let s = store(&d);
-    let f = with_later();
-    let (next, later) = {
-        let h = f.hub();
-        (h.milestones[1].title.clone(), h.milestones[2].title.clone())
-    };
-    let got = keep(&f, &setup(true), &s, 1000).await.unwrap();
-    assert_eq!(
-        got.renames,
-        vec![("0.10".into(), "1.0".into()), ("0.11".into(), "1.1".into())]
-    );
-    let said = press(
-        &f,
-        &setup(true),
-        &s,
-        "alice",
-        PERSON,
-        &Press::Major {
-            confirm: "1.0.0".into(),
-        },
-        1000,
-    )
-    .await
-    .unwrap();
-    let edited = |number, title: String| Wrote::Edited {
-        who: PERSON.into(),
-        number,
-        title: Some(title),
-        open: None,
-    };
-    let (next_to, later_to) = (
-        next.replacen("0.10", "1.0", 1),
-        later.replacen("0.11", "1.1", 1),
-    );
-    // The last one first, so a pass in between never reads it as the next.
-    assert_eq!(
-        f.wrote(),
-        vec![edited(3, later_to.clone()), edited(2, next_to.clone())]
-    );
-    assert!(
-        said.contains(&next_to) && said.contains(&later_to),
-        "{said}"
-    );
-    let got = keep(&f, &setup(true), &s, 1100).await.unwrap();
-    assert_eq!(got.next.unwrap().title, next_to);
-    assert_eq!(got.later[0].title, later_to);
-    assert_eq!(f.wrote().len(), 2, "nothing made beside them");
-}
-
 #[test]
-fn the_view_names_the_target_and_shows_later_releases() {
-    let f = with_later();
+fn the_view_names_the_target_and_shows_what_is_after_next() {
+    let f = with_extra();
     let mut h = f.hub();
     let got = view(
         &setup(true),
@@ -1347,9 +1273,20 @@ fn the_view_names_the_target_and_shows_later_releases() {
         Vec::new(),
         None,
     );
-    // The next one has none open either: the later one is the target.
+    // The next one has none open either: the extra one is the target.
     assert_eq!(got.target.as_deref(), Some(h.milestones[2].title.as_str()));
     h.milestones[2].open_issues = 0;
+    h.milestones[3].open_issues = 4;
+    let got = view(
+        &setup(true),
+        &h.milestones,
+        &h.tags,
+        &h.epics,
+        Vec::new(),
+        None,
+    );
+    assert_eq!(got.target.as_deref(), Some(h.milestones[3].title.as_str()));
+    h.milestones[3].open_issues = 0;
     let got = view(
         &setup(true),
         &h.milestones,
@@ -1364,7 +1301,6 @@ fn the_view_names_the_target_and_shows_later_releases() {
 #[test]
 fn the_new_presses_read_as_the_page_sends_them() {
     let p = |s: &str| serde_json::from_str::<Press>(s);
-    assert_eq!(p(r#"{"action":"plan"}"#).unwrap(), Press::Plan);
     assert_eq!(
         p(r#"{"action":"drop","milestone":7}"#).unwrap(),
         Press::Drop { milestone: 7 }
@@ -1384,15 +1320,23 @@ fn the_new_presses_read_as_the_page_sends_them() {
     }
 }
 
-// --- With Obeya on: four milestones, the roll, strays and the refill ------
+// --- The three releases: the roll, strays and the refill, Obeya or not ----
 
 const CONTROL: u64 = 1;
 
-fn with_obeya() -> Setup {
+/// A factory whose milestones industry keeps, with its control issue.
+fn kept() -> Setup {
     Setup {
-        obeya: true,
         control: Some(CONTROL),
         ..setup(true)
+    }
+}
+
+/// A factory whose milestones a person keeps by hand.
+fn by_hand() -> Setup {
+    Setup {
+        mode: settings::Milestones::Hand,
+        ..kept()
     }
 }
 
@@ -1437,58 +1381,100 @@ fn titles(f: &Fake) -> Vec<(u64, String, bool)> {
         .collect()
 }
 
-/// A project at 0.9.0 whose pass with Obeya made live 0.9, current 0.10,
-/// next 0.11 and the backlog 0.12, numbered 1 to 4.
-async fn four(s: &Store) -> Fake {
+/// A project at 0.9.0 whose pass made current 0.9, next 0.10 and the
+/// backlog 0.11, numbered 1 to 3.
+async fn three(s: &Store) -> Fake {
     let f = Fake::default();
     f.hub().tags = vec!["v0.9.0".into()];
-    keep_with(&f, &with_obeya(), s, 1000, None).await.unwrap();
+    keep_with(&f, &kept(), s, 1000, None).await.unwrap();
     f.hub().wrote.clear();
     f
 }
 
 #[tokio::test]
-async fn without_obeya_a_pass_is_as_it_was() {
-    let d = dir("no-obeya");
+async fn kept_by_hand_a_pass_only_reads() {
+    let d = dir("by-hand");
     let s = store(&d);
     let f = Fake::default();
-    f.hub().tags = vec!["v0.9.0".into()];
+    {
+        let mut h = f.hub();
+        h.tags = vec!["v1.1.0".into()];
+        h.milestones = vec![
+            open(1, "Someday", 0),
+            Milestone {
+                due: Some(5000),
+                ..open(2, "Soon", 1)
+            },
+            open(3, "v1.2.0", 2),
+            open(4, "1.1 the fixes", 0),
+            Milestone {
+                open: false,
+                ..open(5, "1.0", 0)
+            },
+        ];
+        h.closed = vec![Closed {
+            number: 8,
+            title: "fix: a typo".into(),
+            completed: true,
+            closed_at: 1200,
+            ..Closed::default()
+        }];
+    }
     let l = lineup(&[(7, None)], 5000);
-    let (got, refilled) = keep_with(&f, &setup(true), &s, 1000, Some(&l))
-        .await
-        .unwrap();
-    let current = named(&[], "0.9.0");
-    let next = named(std::slice::from_ref(&current), "0.10.0");
-    assert_eq!(f.wrote(), vec![made(current), made(next)]);
-    assert_eq!(refilled, None);
-    assert!(got.later.is_empty());
-    // A release later: no roll, no backlog, no stray placed.
-    f.hub().tags.push("v0.10.0".into());
-    f.hub().wrote.clear();
-    keep_with(&f, &setup(true), &s, 2000, Some(&l))
-        .await
-        .unwrap();
-    assert!(
-        f.wrote().iter().all(|w| !matches!(
-            w,
-            Wrote::Placed { .. } | Wrote::Edited { title: Some(_), .. }
-        )),
-        "{:?}",
-        f.wrote()
-    );
-    let kept = s.releases("acme-web").unwrap();
-    assert_eq!((kept.refilled, kept.slots_at), (None, None));
-    let stored = serde_json::to_value(s.releases("acme-web").unwrap()).unwrap();
-    assert!(stored.get("refilled").is_none() && stored.get("slots_at").is_none());
+    for at in [1000, 1300] {
+        let (got, refilled) = keep_with(&f, &by_hand(), &s, at, Some(&l)).await.unwrap();
+        // Nothing made, retitled or closed, no stray or closed bug placed.
+        assert!(f.wrote().is_empty(), "{:?}", f.wrote());
+        assert_eq!(refilled, None);
+        assert!(got.hand);
+        assert_eq!(got.current.as_ref().unwrap().title, "1.1 the fixes");
+        assert_eq!(got.next.as_ref().unwrap().title, "v1.2.0");
+        let later: Vec<&str> = got.later.iter().map(|m| m.title.as_str()).collect();
+        assert_eq!(later, ["Soon", "Someday"], "by due date, none last");
+        assert_eq!(got.backlog, None);
+        assert_eq!(got.target.as_deref(), Some("v1.2.0"));
+        assert_eq!(got.buttons, Buttons::default());
+        // Obeya has no slots to plan with here.
+        assert!(workshop::obeya::releases_of(&got).is_none());
+    }
+    for p in [
+        Press::Patch,
+        Press::Release,
+        Press::Drop { milestone: 1 },
+        Press::Pull {
+            epic: 40,
+            into: Target::Next,
+        },
+    ] {
+        let r = press(&f, &by_hand(), &s, "alice", PERSON, &p, 1400).await;
+        assert!(
+            matches!(r, Err(Refused::Conflict(ref w)) if w.contains("by hand")),
+            "{p:?}: {r:?}"
+        );
+    }
+    assert!(f.wrote().is_empty(), "{:?}", f.wrote());
 }
 
 #[tokio::test]
-async fn with_obeya_there_are_live_current_next_and_a_backlog() {
-    let d = dir("obeya-four");
+async fn kept_by_hand_an_industry_title_counts_by_its_version() {
+    let d = dir("by-hand-titles");
     let s = store(&d);
     let f = Fake::default();
     f.hub().tags = vec!["v0.9.0".into()];
-    let (got, refilled) = keep_with(&f, &with_obeya(), &s, 1000, None).await.unwrap();
+    f.hub().milestones = vec![open(1, "0.10 Ripeä Ilves", 0), open(2, "0.9", 0)];
+    let (got, _) = keep_with(&f, &by_hand(), &s, 1000, None).await.unwrap();
+    assert!(f.wrote().is_empty(), "{:?}", f.wrote());
+    assert_eq!(got.current.unwrap().title, "0.9");
+    assert_eq!(got.next.unwrap().title, "0.10 Ripeä Ilves");
+}
+
+#[tokio::test]
+async fn a_first_pass_makes_current_next_and_the_backlog() {
+    let d = dir("three");
+    let s = store(&d);
+    let f = Fake::default();
+    f.hub().tags = vec!["v0.9.0".into()];
+    let (got, refilled) = keep_with(&f, &kept(), &s, 1000, None).await.unwrap();
     assert_eq!(refilled, None);
     let made_titles: Vec<String> = f
         .wrote()
@@ -1502,31 +1488,91 @@ async fn with_obeya_there_are_live_current_next_and_a_backlog() {
         .iter()
         .map(|t| queue::milestone::parse_title(t).unwrap().0.to_string())
         .collect();
-    assert_eq!(versions, ["0.9.0", "0.10.0", "0.11.0", "0.12.0"]);
-    assert_eq!(got.later.len(), 2);
-    let kept = s.releases("acme-web").unwrap();
-    assert_eq!(kept.refilled.as_deref(), Some("0.9.0"));
-    assert_eq!(kept.slots_at, Some(1000));
+    assert_eq!(versions, ["0.9.0", "0.10.0", "0.11.0"]);
+    assert!(got.later.is_empty());
+    assert_eq!(got.backlog.unwrap().version, "0.11");
+    let r = s.releases("acme-web").unwrap();
+    assert_eq!(r.refilled.as_deref(), Some("0.9.0"));
+    assert_eq!(r.slots_at, Some(1000));
     // The next pass makes nothing more.
     f.hub().wrote.clear();
-    keep_with(&f, &with_obeya(), &s, 1100, None).await.unwrap();
+    keep_with(&f, &kept(), &s, 1100, None).await.unwrap();
     assert!(f.wrote().is_empty(), "{:?}", f.wrote());
 }
 
 #[tokio::test]
-async fn a_release_rolls_the_backlog_up_under_its_name_and_makes_a_fresh_next() {
-    let d = dir("obeya-roll");
+async fn the_four_from_before_keep_their_extra_and_it_is_next_in_turn() {
+    // Obeya's pass before 1.0 kept live 0.9, current 0.10, next 0.11 and
+    // the backlog 0.12. Now 0.9 is current, 0.10 next and 0.12 the
+    // backlog; 0.11 is no slot.
+    let d = dir("four-before");
     let s = store(&d);
-    let f = four(&s).await;
+    let f = Fake::default();
+    let mut titles: Vec<String> = Vec::new();
+    for ver in ["0.9.0", "0.10.0", "0.11.0", "0.12.0"] {
+        titles.push(named(&titles, ver));
+    }
+    f.hub().tags = vec!["v0.9.0".into()];
+    f.hub().milestones = titles
+        .iter()
+        .enumerate()
+        .map(|(i, t)| open(i as u64 + 1, t, 0))
+        .collect();
+    s.update_releases("acme-web", |r| {
+        r.refilled = Some("0.9.0".into());
+        Ok(())
+    })
+    .unwrap();
+    let (got, _) = keep_with(&f, &kept(), &s, 1000, Some(&lineup(&[], 900)))
+        .await
+        .unwrap();
+    assert!(f.wrote().is_empty(), "{:?}", f.wrote());
+    assert_eq!(got.current.unwrap().version, "0.9");
+    assert_eq!(got.next.unwrap().version, "0.10");
+    assert_eq!(
+        got.later
+            .iter()
+            .map(|m| m.version.as_str())
+            .collect::<Vec<_>>(),
+        ["0.11"]
+    );
+    assert_eq!(got.backlog.unwrap().version, "0.12");
+    // A ticket in it stays there: no stray, no move.
+    let l = lineup(&[(7, Some("0.11.0"))], 1500);
+    keep_with(&f, &kept(), &s, 2000, Some(&l)).await.unwrap();
+    assert!(f.wrote().is_empty(), "{:?}", f.wrote());
+    // 0.10.0 is out: 0.9 closes, 0.10 is current and 0.11 the next, with
+    // nothing retitled and nothing made.
+    f.hub().tags.push("v0.10.0".into());
+    let (got, _) = keep_with(&f, &kept(), &s, 3000, None).await.unwrap();
+    assert_eq!(
+        f.wrote(),
+        vec![Wrote::Edited {
+            who: APP.into(),
+            number: 1,
+            title: None,
+            open: Some(false)
+        }]
+    );
+    assert_eq!(got.next.unwrap().title, titles[2]);
+    assert_eq!(got.backlog.unwrap().title, titles[3]);
+    assert!(got.later.is_empty());
+}
+
+#[tokio::test]
+async fn a_minor_release_rolls_the_backlog_up_under_its_name_and_makes_a_fresh_next() {
+    let d = dir("roll");
+    let s = store(&d);
+    let f = three(&s).await;
     let before = titles(&f);
-    let backlog = before[3].1.clone();
+    let backlog = before[2].1.clone();
     let (_, name) = queue::milestone::parse_title(&backlog).unwrap();
     f.hub().tags.push("v0.10.0".into());
-    let (_, refilled) = keep_with(&f, &with_obeya(), &s, 2000, Some(&lineup(&[], 1500)))
+    let (got, refilled) = keep_with(&f, &kept(), &s, 2000, Some(&lineup(&[], 1500)))
         .await
         .unwrap();
     assert_eq!(refilled, None, "no sync has read the rolled milestones yet");
-    let retitled = queue::milestone::title(v("0.13.0"), &name);
+    let retitled = queue::milestone::title(v("0.12.0"), &name);
     let wrote = f.wrote();
     assert_eq!(
         wrote[0],
@@ -1536,13 +1582,13 @@ async fn a_release_rolls_the_backlog_up_under_its_name_and_makes_a_fresh_next() 
             title: None,
             open: Some(false)
         },
-        "live 0.9 closes once 0.10 is out"
+        "the old current 0.9 closes once 0.10 is out"
     );
     assert_eq!(
         wrote[1],
         Wrote::Edited {
             who: APP.into(),
-            number: 4,
+            number: 3,
             title: Some(retitled.clone()),
             open: None
         }
@@ -1552,40 +1598,84 @@ async fn a_release_rolls_the_backlog_up_under_its_name_and_makes_a_fresh_next() 
     };
     assert_eq!(who, APP);
     let (fresh_v, fresh_name) = queue::milestone::parse_title(fresh).unwrap();
-    assert_eq!(fresh_v, v("0.12.0"));
+    assert_eq!(fresh_v, v("0.11.0"));
     assert_ne!(fresh_name, name, "the new next takes a fresh name");
     assert_eq!(wrote.len(), 3, "{wrote:?}");
-    let kept = s.releases("acme-web").unwrap();
-    assert_eq!(kept.refilled.as_deref(), Some("0.9.0"), "not refilled yet");
-    assert_eq!(kept.slots_at, Some(2000));
+    // The old next is current.
+    assert_eq!(got.current.unwrap().title, before[1].1);
+    assert_eq!(got.next.unwrap().title, *fresh);
+    assert_eq!(got.backlog.unwrap().title, retitled);
+    let r = s.releases("acme-web").unwrap();
+    assert_eq!(r.refilled.as_deref(), Some("0.9.0"), "not refilled yet");
+    assert_eq!(r.slots_at, Some(2000));
+}
+
+#[tokio::test]
+async fn a_roll_that_stopped_after_the_retitle_is_not_rolled_twice() {
+    // A pass retitled the backlog 0.11 to 0.12 after 0.10.0, then GitHub
+    // refused the new next. The pass after it makes 0.11 and moves nothing.
+    let d = dir("roll-resumed");
+    let s = store(&d);
+    let f = three(&s).await;
+    let before = titles(&f);
+    let (_, name) = queue::milestone::parse_title(&before[2].1).unwrap();
+    let retitled = queue::milestone::title(v("0.12.0"), &name);
+    {
+        let mut h = f.hub();
+        h.tags.push("v0.10.0".into());
+        h.milestones[0].open = false;
+        h.milestones[2].title = retitled.clone();
+    }
+    let (got, _) = keep_with(&f, &kept(), &s, 2000, None).await.unwrap();
+    let wrote = f.wrote();
+    let [Wrote::Made { title: fresh, .. }] = wrote.as_slice() else {
+        panic!("{wrote:?}")
+    };
+    assert_eq!(queue::milestone::parse_title(fresh).unwrap().0, v("0.11.0"));
+    assert_eq!(got.next.unwrap().title, *fresh);
+    assert_eq!(got.backlog.unwrap().title, retitled);
+}
+
+#[tokio::test]
+async fn a_patch_release_rolls_nothing() {
+    let d = dir("patch-rolls-nothing");
+    let s = store(&d);
+    let f = three(&s).await;
+    f.hub().tags.push("v0.9.1".into());
+    let (got, _) = keep_with(&f, &kept(), &s, 2000, Some(&lineup(&[], 1500)))
+        .await
+        .unwrap();
+    assert!(f.wrote().is_empty(), "{:?}", f.wrote());
+    assert_eq!(got.current.unwrap().version, "0.9");
+    assert_eq!(got.buttons.patch.as_deref(), Some("0.9.2"));
 }
 
 #[tokio::test]
 async fn the_refill_waits_for_a_sync_after_the_roll_and_fills_next_once() {
     let d = dir("obeya-refill");
     let s = store(&d);
-    let f = four(&s).await;
+    let f = three(&s).await;
     // 0.10 shipped 2 tickets.
     f.hub().milestones[1].closed_issues = 2;
     f.hub().tags.push("v0.10.0".into());
-    keep_with(&f, &with_obeya(), &s, 2000, None).await.unwrap();
+    keep_with(&f, &kept(), &s, 2000, None).await.unwrap();
     f.hub().wrote.clear();
-    // The new next is milestone 5, at 0.12; the backlog is 4, now 0.13.
-    let fresh = titles(&f)[4].clone();
-    assert_eq!(fresh.0, 5);
+    // The new next is milestone 4, at 0.11; the backlog is 3, now 0.12.
+    let fresh = titles(&f)[3].clone();
+    assert_eq!(fresh.0, 4);
     let tickets = [
-        (30, Some("0.13.0")),
-        (31, Some("0.13.0")),
-        (32, Some("0.13.0")),
+        (30, Some("0.12.0")),
+        (31, Some("0.12.0")),
+        (32, Some("0.12.0")),
     ];
     // A sync that began before the roll read the old milestones.
-    let (_, got) = keep_with(&f, &with_obeya(), &s, 2100, Some(&lineup(&tickets, 2000)))
+    let (_, got) = keep_with(&f, &kept(), &s, 2100, Some(&lineup(&tickets, 2000)))
         .await
         .unwrap();
     assert_eq!(got, None);
     assert!(f.wrote().is_empty(), "{:?}", f.wrote());
     // One that began after it: 0.10 shipped 2 tickets, so 2 move.
-    let (_, got) = keep_with(&f, &with_obeya(), &s, 2200, Some(&lineup(&tickets, 2050)))
+    let (_, got) = keep_with(&f, &kept(), &s, 2200, Some(&lineup(&tickets, 2050)))
         .await
         .unwrap();
     assert_eq!(
@@ -1601,12 +1691,12 @@ async fn the_refill_waits_for_a_sync_after_the_roll_and_fills_next_once() {
             Wrote::Placed {
                 who: APP.into(),
                 issue: 30,
-                milestone: 5
+                milestone: 4
             },
             Wrote::Placed {
                 who: APP.into(),
                 issue: 31,
-                milestone: 5
+                milestone: 4
             }
         ]
     );
@@ -1616,7 +1706,7 @@ async fn the_refill_waits_for_a_sync_after_the_roll_and_fills_next_once() {
     );
     // Once per release: the next pass, even on an empty next, fills nothing.
     f.hub().wrote.clear();
-    let (_, got) = keep_with(&f, &with_obeya(), &s, 2300, Some(&lineup(&tickets, 2250)))
+    let (_, got) = keep_with(&f, &kept(), &s, 2300, Some(&lineup(&tickets, 2250)))
         .await
         .unwrap();
     assert_eq!(got, None);
@@ -1627,7 +1717,7 @@ async fn the_refill_waits_for_a_sync_after_the_roll_and_fills_next_once() {
 async fn the_refill_takes_as_many_as_the_release_shipped() {
     let d = dir("obeya-shipped");
     let s = store(&d);
-    let f = four(&s).await;
+    let f = three(&s).await;
     s.update_releases("acme-web", |r| {
         r.done.push(Done {
             version: "0.10.0".into(),
@@ -1643,10 +1733,10 @@ async fn the_refill_takes_as_many_as_the_release_shipped() {
     })
     .unwrap();
     f.hub().tags.push("v0.10.0".into());
-    keep_with(&f, &with_obeya(), &s, 2000, None).await.unwrap();
+    keep_with(&f, &kept(), &s, 2000, None).await.unwrap();
     f.hub().wrote.clear();
-    let tickets: Vec<(u64, Option<&str>)> = (30..36).map(|n| (n, Some("0.13.0"))).collect();
-    let (_, got) = keep_with(&f, &with_obeya(), &s, 2100, Some(&lineup(&tickets, 2050)))
+    let tickets: Vec<(u64, Option<&str>)> = (30..36).map(|n| (n, Some("0.12.0"))).collect();
+    let (_, got) = keep_with(&f, &kept(), &s, 2100, Some(&lineup(&tickets, 2050)))
         .await
         .unwrap();
     assert_eq!(got.unwrap().tickets, vec![30, 31, 32]);
@@ -1656,17 +1746,17 @@ async fn the_refill_takes_as_many_as_the_release_shipped() {
 async fn no_refill_while_the_tracker_counts_open_issues_in_next() {
     let d = dir("obeya-next-held");
     let s = store(&d);
-    let f = four(&s).await;
+    let f = three(&s).await;
     f.hub().tags.push("v0.10.0".into());
-    keep_with(&f, &with_obeya(), &s, 2000, None).await.unwrap();
-    f.hub().milestones[4].open_issues = 1;
+    keep_with(&f, &kept(), &s, 2000, None).await.unwrap();
+    f.hub().milestones[3].open_issues = 1;
     f.hub().wrote.clear();
     let (_, got) = keep_with(
         &f,
-        &with_obeya(),
+        &kept(),
         &s,
         2100,
-        Some(&lineup(&[(30, Some("0.13.0"))], 2050)),
+        Some(&lineup(&[(30, Some("0.12.0"))], 2050)),
     )
     .await
     .unwrap();
@@ -1683,37 +1773,33 @@ async fn no_refill_while_the_tracker_counts_open_issues_in_next() {
 async fn strays_go_to_the_backlog_but_not_the_control_issue_or_what_is_skipped() {
     let d = dir("obeya-strays");
     let s = store(&d);
-    let f = four(&s).await;
+    let f = three(&s).await;
     let mut l = lineup(
         &[(CONTROL, None), (5, None), (7, None), (8, Some("0.10.0"))],
         1500,
     );
     l.skip.insert(5);
-    keep_with(&f, &with_obeya(), &s, 2000, Some(&l))
-        .await
-        .unwrap();
+    keep_with(&f, &kept(), &s, 2000, Some(&l)).await.unwrap();
     assert_eq!(
         f.wrote(),
         vec![Wrote::Placed {
             who: APP.into(),
             issue: 7,
-            milestone: 4
+            milestone: 3
         }]
     );
     // A control issue that did not read: no stray is placed at all.
     f.hub().wrote.clear();
     let unknown = Setup {
         control: None,
-        ..with_obeya()
+        ..kept()
     };
     keep_with(&f, &unknown, &s, 2100, Some(&l)).await.unwrap();
     assert!(f.wrote().is_empty(), "{:?}", f.wrote());
     // A sync that began before the milestones were made read none of them.
     f.hub().wrote.clear();
     l.read_from = 1000;
-    keep_with(&f, &with_obeya(), &s, 2200, Some(&l))
-        .await
-        .unwrap();
+    keep_with(&f, &kept(), &s, 2200, Some(&l)).await.unwrap();
     assert!(f.wrote().is_empty(), "{:?}", f.wrote());
 }
 
@@ -1731,26 +1817,22 @@ fn placed(f: &Fake) -> Vec<u64> {
 async fn a_pass_places_a_few_strays_and_the_next_read_the_rest() {
     let d = dir("obeya-strays-budget");
     let s = store(&d);
-    let f = four(&s).await;
+    let f = three(&s).await;
     let loose: Vec<(u64, Option<&str>)> = (100..150).map(|n| (n, None)).collect();
     let l = lineup(&loose, 1500);
-    keep_with(&f, &with_obeya(), &s, 2000, Some(&l))
-        .await
-        .unwrap();
+    keep_with(&f, &kept(), &s, 2000, Some(&l)).await.unwrap();
     let first: Vec<u64> = (100..100 + queue::budget::WRITES_PER_PASS as u64).collect();
     assert_eq!(placed(&f), first);
     // The same read again places nothing: it did not see those writes.
     f.hub().wrote.clear();
-    keep_with(&f, &with_obeya(), &s, 2300, Some(&l))
-        .await
-        .unwrap();
+    keep_with(&f, &kept(), &s, 2300, Some(&l)).await.unwrap();
     assert!(placed(&f).is_empty(), "{:?}", f.wrote());
     // A sync after them reads them in the backlog, and the next few go.
     let mut fresh = lineup(&loose, 2100);
     for n in &first {
-        fresh.view.releases.insert(*n, v("0.12.0"));
+        fresh.view.releases.insert(*n, v("0.11.0"));
     }
-    keep_with(&f, &with_obeya(), &s, 2600, Some(&fresh))
+    keep_with(&f, &kept(), &s, 2600, Some(&fresh))
         .await
         .unwrap();
     assert_eq!(placed(&f), (120..140).collect::<Vec<u64>>());
@@ -1760,11 +1842,11 @@ async fn a_pass_places_a_few_strays_and_the_next_read_the_rest() {
 async fn a_spent_rate_limit_ends_the_pass_and_the_next_waits_for_a_fresh_read() {
     let d = dir("obeya-strays-limit");
     let s = store(&d);
-    let f = four(&s).await;
+    let f = three(&s).await;
     f.hub().places_left = Some(3);
     let loose: Vec<(u64, Option<&str>)> = (100..110).map(|n| (n, None)).collect();
     let l = lineup(&loose, 1500);
-    let got = keep_with(&f, &with_obeya(), &s, 2000, Some(&l)).await;
+    let got = keep_with(&f, &kept(), &s, 2000, Some(&l)).await;
     assert!(
         matches!(&got, Err(w) if github_client::limit::is_spent(w)),
         "{got:?}"
@@ -1774,15 +1856,13 @@ async fn a_spent_rate_limit_ends_the_pass_and_the_next_waits_for_a_fresh_read() 
     // on the limit again; a fresh read places the rest.
     f.hub().places_left = None;
     f.hub().wrote.clear();
-    keep_with(&f, &with_obeya(), &s, 2300, Some(&l))
-        .await
-        .unwrap();
+    keep_with(&f, &kept(), &s, 2300, Some(&l)).await.unwrap();
     assert!(placed(&f).is_empty(), "{:?}", f.wrote());
     let mut fresh = lineup(&loose, 2100);
     for n in 100..103 {
-        fresh.view.releases.insert(n, v("0.12.0"));
+        fresh.view.releases.insert(n, v("0.11.0"));
     }
-    keep_with(&f, &with_obeya(), &s, 2600, Some(&fresh))
+    keep_with(&f, &kept(), &s, 2600, Some(&fresh))
         .await
         .unwrap();
     assert_eq!(placed(&f), (103..110).collect::<Vec<u64>>());

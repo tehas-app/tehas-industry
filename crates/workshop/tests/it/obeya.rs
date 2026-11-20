@@ -36,14 +36,14 @@ fn shown(number: u64, minor: u64) -> Shown {
     }
 }
 
-/// Live 0.9, then 0.10, 0.11 and 0.12 open after it.
+/// Current 0.10, next 0.11 and the backlog 0.12.
 fn milestones() -> Milestones {
     Milestones {
         repo: "acme/acme-web".into(),
-        latest: Some("0.9.0".into()),
-        current: Some(shown(1, 9)),
-        next: Some(shown(2, 10)),
-        later: vec![shown(3, 11), shown(4, 12)],
+        latest: Some("0.10.0".into()),
+        current: Some(shown(2, 10)),
+        next: Some(shown(3, 11)),
+        backlog: Some(shown(4, 12)),
         ..Milestones::default()
     }
 }
@@ -573,51 +573,71 @@ fn a_waiting_approval_alone_is_not_urgent() {
 }
 
 #[test]
-fn the_slots_are_the_milestones_after_live() {
+fn the_slots_are_current_next_and_the_backlog() {
     let r = obeya::releases_of(&milestones()).unwrap();
-    assert_eq!(r.slots.live, Some(v(0, 9)));
-    assert_eq!(r.slots.current, v(0, 10));
+    assert_eq!(r.slots.current, Some(v(0, 10)));
     assert_eq!(r.slots.next, v(0, 11));
     assert_eq!(r.slots.backlog, v(0, 12));
     assert_eq!(r.shown[&Slot::Current].number, 2);
     assert_eq!(r.shown[&Slot::Backlog].number, 4);
-    assert_eq!(r.live.as_ref().map(|m| m.number), Some(1));
     assert_eq!(r.milestone(v(0, 11)).map(|m| m.number), Some(3));
+}
+
+#[test]
+fn an_extra_milestone_between_next_and_the_backlog_is_no_slot() {
+    let m = Milestones {
+        later: vec![shown(4, 12)],
+        backlog: Some(shown(5, 13)),
+        ..milestones()
+    };
+    let r = obeya::releases_of(&m).unwrap();
+    assert_eq!(r.slots.backlog, v(0, 13));
+    assert_eq!(r.slots.slot_of(v(0, 12)), None);
+    assert_eq!(r.milestone(v(0, 12)).map(|m| m.number), Some(4));
+}
+
+#[test]
+fn milestones_kept_by_hand_have_no_slots() {
+    let m = Milestones {
+        hand: true,
+        ..milestones()
+    };
+    assert!(obeya::releases_of(&m).is_none());
 }
 
 #[test]
 fn too_few_milestones_are_no_slots() {
     let mut m = milestones();
-    m.later.pop();
+    m.backlog = None;
     assert!(obeya::releases_of(&m).is_none());
     assert!(obeya::releases_of(&Milestones::default()).is_none());
 }
 
 #[test]
-fn before_any_release_tag_the_slots_start_at_0_1_with_no_live() {
+fn before_any_release_tag_there_is_no_current_and_next_is_0_1() {
     let m = Milestones {
         repo: "acme/acme-web".into(),
         latest: None,
         next: Some(shown(1, 1)),
-        later: vec![shown(2, 2), shown(3, 3)],
+        backlog: Some(shown(2, 2)),
         ..Milestones::default()
     };
     let r = obeya::releases_of(&m).unwrap();
-    assert_eq!(r.slots.live, None);
-    assert_eq!(r.live, None);
-    assert_eq!(r.slots.current, v(0, 1));
-    assert_eq!(r.slots.backlog, v(0, 3));
+    assert_eq!(r.slots.current, None);
+    assert!(!r.shown.contains_key(&Slot::Current));
+    assert_eq!(r.slots.next, v(0, 1));
+    assert_eq!(r.slots.backlog, v(0, 2));
 }
 
 #[test]
-fn a_prerelease_is_live_as_its_own_minor() {
+fn a_prerelease_is_current_as_its_own_minor() {
     let m = Milestones {
-        latest: Some("0.9.0-beta.4".into()),
+        latest: Some("0.10.0-beta.4".into()),
         ..milestones()
     };
     let r = obeya::releases_of(&m).unwrap();
-    assert_eq!(r.slots.live, Some(v(0, 9)));
-    assert_eq!(r.slots.current, v(0, 10));
+    assert_eq!(r.slots.current, Some(v(0, 10)));
+    assert_eq!(r.slots.next, v(0, 11));
 }
 
 #[test]
@@ -637,7 +657,9 @@ fn the_board_shows_each_release_with_its_cap_and_its_units() {
     let slots = b["slots"].as_array().unwrap();
     assert_eq!(slots[0]["slot"], "current");
     assert_eq!(slots[0]["number"], 2);
-    assert_eq!(slots[0]["cap"], 10);
+    // Only next is capped.
+    assert_eq!(slots[0]["cap"], Value::Null);
+    assert_eq!(slots[1]["cap"], 10);
     assert_eq!(slots[2]["cap"], Value::Null);
     let current = &slots[0]["units"][0];
     assert_eq!(current["pin"], json!({"issue": 431}));
@@ -652,7 +674,7 @@ fn the_board_shows_each_release_with_its_cap_and_its_units() {
     assert_eq!(backlog["pin"], json!({"issue": 432}));
     assert_eq!(backlog["urgent"], true);
     assert_eq!(backlog["tickets"][0]["chosen"], false);
-    assert_eq!(b["live"]["number"], 1);
+    assert!(b.get("live").is_none(), "current is the latest release's");
     assert_eq!(b["basis"], queue::release::basis(&board));
     assert_eq!(board.backlog[0].tickets[0].stage, Stage::Open);
 }

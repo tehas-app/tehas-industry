@@ -1540,7 +1540,7 @@ fn managed(release: bool) -> workshop::milestones::Setup {
             files: vec!["Cargo.toml".to_owned()],
             pattern: "version = \"{version}\"".to_owned(),
         }),
-        obeya: false,
+        mode: settings::Milestones::Industry,
         control: None,
     }
 }
@@ -1563,6 +1563,7 @@ fn milestone_view(release: bool) -> workshop::milestones::View {
         open: true,
         open_issues: 0,
         closed_issues: 1,
+        due: None,
     };
     workshop::milestones::view(
         &managed(release),
@@ -1627,10 +1628,7 @@ async fn a_factory_without_release_settings_shows_no_buttons() {
         .industry("GET", "/factory/acme-web/milestones.json", None)
         .await;
     let v: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(
-        v["view"]["buttons"],
-        json!({"patch": null, "minor": null, "major": null, "plan": "0.11"})
-    );
+    assert_eq!(v["view"]["buttons"], json!({"patch": null, "minor": null}));
     assert_eq!(v["view"]["next"]["title"], "0.10 Rohkea Karhu");
 }
 
@@ -1671,10 +1669,7 @@ async fn the_releases_view_is_read_only_and_framed_by_the_dashboard_alone() {
     let v: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["view"]["current"]["title"], "0.9 Ripeä Ilves");
     assert_eq!(v["view"]["next"]["title"], "0.10 Rohkea Karhu");
-    assert_eq!(
-        v["view"]["buttons"],
-        json!({"patch": null, "minor": null, "major": null, "plan": null})
-    );
+    assert_eq!(v["view"]["buttons"], json!({"patch": null, "minor": null}));
     assert!(v["view"]["pending"].is_null(), "{body}");
     assert!(!body.contains("janit"), "no login: {body}");
     // The full view, its JSON and every press still need the sign-in.
