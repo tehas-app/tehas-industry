@@ -36,32 +36,32 @@ pub fn disk_args(full: bool) -> Vec<String> {
 /// One file system the factory cares about.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FileSystem {
+pub(crate) struct FileSystem {
     /// Every watched path on it, the one that opened the entry first.
-    pub paths: Vec<String>,
+    pub(crate) paths: Vec<String>,
     #[serde(default)]
-    pub mount: Option<String>,
+    pub(crate) mount: Option<String>,
     #[serde(default)]
-    pub free_bytes: Option<u64>,
+    pub(crate) free_bytes: Option<u64>,
     #[serde(default)]
-    pub total_bytes: Option<u64>,
+    pub(crate) total_bytes: Option<u64>,
     /// Why a figure is none. Every none figure has one.
     #[serde(default)]
-    pub why: Option<String>,
+    pub(crate) why: Option<String>,
 }
 
 /// One place of `full.places`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct Place {
-    pub path: String,
+pub(crate) struct Place {
+    pub(crate) path: String,
     #[serde(default)]
-    pub bytes: Option<u64>,
+    pub(crate) bytes: Option<u64>,
     /// `whole`, or the bound the walk ran out of. tehas leaves `cut` out
     /// of a place whose walk finished, though its schema lists it as
     /// required. A word industry does not know is a bound too: anything but
     /// `whole` is a walk that did not finish.
     #[serde(default = "whole")]
-    pub cut: String,
+    pub(crate) cut: String,
 }
 
 fn whole() -> String {
@@ -70,36 +70,36 @@ fn whole() -> String {
 
 /// `full.docker`: `docker system df` as the daemon printed it.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct DockerDf {
+pub(crate) struct DockerDf {
     /// `read`, `none` or `unreadable`. A word industry does not know reads
     /// as `unreadable`: its lines are not shown.
-    pub state: String,
+    pub(crate) state: String,
     #[serde(default)]
-    pub lines: Vec<String>,
+    pub(crate) lines: Vec<String>,
 }
 
 /// A container the daemon still holds back.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct StoppedContainer {
-    pub id: String,
-    pub image: String,
+pub(crate) struct StoppedContainer {
+    pub(crate) id: String,
+    pub(crate) image: String,
     #[serde(default)]
-    pub command: Option<String>,
+    pub(crate) command: Option<String>,
 }
 
 /// `full`, what fills the file systems.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DiskFull {
+pub(crate) struct DiskFull {
     #[serde(default)]
-    pub places: Vec<Place>,
-    pub docker: DockerDf,
+    pub(crate) places: Vec<Place>,
+    pub(crate) docker: DockerDf,
     /// How many containers the daemon holds back. None from a tehas that
     /// names them only with `--publish` (before tehas#1924).
     #[serde(default)]
-    pub stopped_containers: Option<u64>,
+    pub(crate) stopped_containers: Option<u64>,
     #[serde(default)]
-    pub containers: Vec<StoppedContainer>,
+    pub(crate) containers: Vec<StoppedContainer>,
 }
 
 /// `tehas disk [--full] --json`. Stricter than the rest of this crate, as
@@ -114,12 +114,12 @@ pub struct Disk {
     /// When the answer was made: `time` from tehas 1.0, `generatedAt`
     /// before it.
     #[serde(default, rename = "time", alias = "generatedAt")]
-    pub generated_at: Option<String>,
+    pub(crate) generated_at: Option<String>,
     #[serde(default)]
-    pub docker_root: Option<String>,
-    pub filesystems: Vec<FileSystem>,
+    pub(crate) docker_root: Option<String>,
+    pub(crate) filesystems: Vec<FileSystem>,
     #[serde(default)]
-    pub full: Option<DiskFull>,
+    pub(crate) full: Option<DiskFull>,
 }
 
 impl Disk {
@@ -153,7 +153,7 @@ impl Disk {
     /// which tehas asks for first, or Docker's root. `/tmp` and the scratch
     /// disk are smaller by design, so a floor meant for the work does not
     /// apply to them.
-    pub fn holds_work(&self, fs: &FileSystem) -> bool {
+    pub(crate) fn holds_work(&self, fs: &FileSystem) -> bool {
         let home = self.filesystems.first().and_then(|f| f.paths.first());
         fs.paths
             .iter()

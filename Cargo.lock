@@ -559,7 +559,7 @@ dependencies = [
 
 [[package]]
 name = "factory-api"
-version = "0.1.0"
+version = "0.37.8"
 dependencies = [
  "chrono",
  "serde",
