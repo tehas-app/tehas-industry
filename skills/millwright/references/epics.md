@@ -13,7 +13,10 @@ each in turn, unless `reserved is <epic>` exits 0 or 2 (on 2 the hold was
 not read, and the epic waits for a pass where it reads):
 
 1. `factory chain <epic>`: its parts in order, with where each stands. A part
-   done, running, in review or already queued needs nothing.
+   done, running, in review or already queued needs nothing. Parts read from
+   the body's list, not from sub-issues, are not linked to the epic: say so
+   in the report. A body whose list names no issue has parts not yet
+   written: that is planning work (step 3), not an empty epic.
 2. A part that is a run's issue as it is (`millwright-shape`: what to build,
    where, how to tell it is done) is queued as "Feed the line" says, with
    every check of a ready. The chain's order only ranks: parts run side by

@@ -980,11 +980,15 @@ impl<'a> Tehas<'a> {
             Ok(_) => "the answer has no data".to_owned(),
             Err(why) => why,
         };
+        Err(self.not_read(epic, what, why))
+    }
+
+    fn not_read(&self, epic: u64, what: &str, why: String) -> Next {
         say(format!(
             "{}: chain #{epic}: GitHub not read ({what}): {why}",
             self.factory
         ));
-        Err(exit(2))
+        exit(2)
     }
 
     fn chain(&self, n: u64) -> Next {
@@ -999,21 +1003,33 @@ impl<'a> Tehas<'a> {
             Ok(a) => a,
             Err(next) => return next,
         };
-        let Some((title, parts)) = read::epic(&answer) else {
+        let Some(epic) = read::epic(&answer, self.repo) else {
             say(format!(
                 "{}: chain #{n}: GitHub not read (epic): the answer has no issue",
                 self.factory
             ));
             return exit(2);
         };
-        print_lines(&[format!("#{n} epic: {title}")]);
+        print_lines(&[format!("#{n} epic: {}", epic.title), epic.source_line()]);
+        let parts = epic.parts;
         if parts.is_empty() {
-            print_lines(&["no parts found"]);
             return exit(0);
         }
-        let info = match self.graphql(n, "parts", vars(), &read::parts_query(&parts)) {
-            Ok(a) => a,
-            Err(next) => return next,
+        let (query, more) = read::parts_query(&parts);
+        let mut parts_vars = vars();
+        if let (Some(v), Value::Object(m)) = (parts_vars.as_object_mut(), more) {
+            v.extend(m);
+        }
+        // A part that does not read is named on its own line: one cited
+        // number must not take the whole chain down with it.
+        let read = self
+            .gh
+            .graphql_answer(&query, parts_vars)
+            .and_then(|v| read::parts_errors(&v).map(|()| v));
+        let info = match read {
+            Ok(v) if v.get("data").is_some_and(|d| !d.is_null()) => v,
+            Ok(_) => return self.not_read(n, "parts", "the answer has no data".into()),
+            Err(why) => return self.not_read(n, "parts", why),
         };
         let blockers = read::blockers(&info);
         let states = if blockers.is_empty() {
