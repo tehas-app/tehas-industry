@@ -3,6 +3,7 @@
 //! dependency in it again.
 
 mod client;
+mod output;
 mod records;
 mod scores;
 mod server;
