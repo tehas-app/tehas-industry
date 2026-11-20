@@ -1,0 +1,11 @@
+{
+  "factory": "acme-web",
+  "api": 1,
+  "days": 30,
+  "stale": false,
+  "sessions": [
+    {"id": "20261101-112000-101-w1", "issue": 101, "kind": "work", "outcome": "merged", "startedAt": "2026-11-01T11:20:00Z", "endedAt": "2026-11-01T11:58:00Z"},
+    {"id": "20261101-090500-101-p1", "issue": 101, "kind": "plan", "outcome": "planned", "startedAt": "2026-11-01T09:05:00Z", "endedAt": "2026-11-01T09:12:00Z"}
+  ],
+  "next": "20261101-090500-101-p1"
+}

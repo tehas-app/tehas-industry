@@ -937,6 +937,7 @@ dependencies = [
  "gateway",
  "github-app",
  "github-client",
+ "mcp",
  "millwright",
  "minisign-verify",
  "patrol",

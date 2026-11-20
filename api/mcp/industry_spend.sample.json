@@ -1,0 +1,78 @@
+{
+  "api": 1,
+  "factory": "acme-web",
+  "at": "2026-11-01T12:00:07Z",
+  "live_at": null,
+  "behind_bytes": 0,
+  "in_flight": null,
+  "last_5m": [
+    {
+      "factory": "acme-web",
+      "person": "-",
+      "pool": "main",
+      "model": "m",
+      "requests": 2,
+      "unknown": 1,
+      "input": 100,
+      "output": 1,
+      "cached": 0,
+      "timed": 0,
+      "rate_sum": 0
+    }
+  ],
+  "last_60m": [],
+  "minutes": [
+    {
+      "at": "2026-11-01T12:00",
+      "factory": "acme-web",
+      "person": "-",
+      "issue": null,
+      "pool": "main",
+      "model": "m",
+      "requests": 2,
+      "unknown": 1,
+      "input": 100,
+      "output": 1,
+      "cached": 0,
+      "timed": 0,
+      "rate_sum": 0
+    }
+  ],
+  "hours": [
+    {
+      "at": "2026-11-01T12",
+      "factory": "acme-web",
+      "person": "-",
+      "issue": null,
+      "pool": "main",
+      "model": "m",
+      "requests": 2,
+      "unknown": 1,
+      "input": 100,
+      "output": 1,
+      "cached": 0,
+      "timed": 0,
+      "rate_sum": 0
+    }
+  ],
+  "days": [
+    {
+      "at": "2026-11-01",
+      "factory": "acme-web",
+      "person": "-",
+      "issue": null,
+      "pool": "main",
+      "model": "m",
+      "requests": 2,
+      "unknown": 1,
+      "input": 100,
+      "output": 1,
+      "cached": 0,
+      "timed": 0,
+      "rate_sum": 0
+    }
+  ],
+  "by_issue": {},
+  "unreadable": 0,
+  "first_error": null
+}

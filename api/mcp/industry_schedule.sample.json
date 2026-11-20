@@ -1,0 +1,43 @@
+{
+  "api": 1,
+  "factory": "acme-web",
+  "at": 1793534377,
+  "age": 30,
+  "stopped": false,
+  "pool": {
+    "name": "main",
+    "ceiling": 2,
+    "max_wait": 3600,
+    "running": 2
+  },
+  "row": {
+    "name": "acme-web",
+    "priority": "normal",
+    "tag": "v0.9.0",
+    "installed": "v0.9.0",
+    "running": 0,
+    "cycles": 0,
+    "plan": true,
+    "why": "held for priority",
+    "held": 600,
+    "passed_over": true,
+    "waiting": 3,
+    "all_hands": false,
+    "stuck": false,
+    "stuck_for": 0,
+    "blockers": [],
+    "problem": null,
+    "limit_at": 1793534377,
+    "hold": null,
+    "analytics": null,
+    "versions": null,
+    "alerts": [],
+    "refreshes": {
+      "asks": [],
+      "hold": null
+    }
+  },
+  "held_since": 1793533777,
+  "limit_until": 1793534467,
+  "limit_expired": false
+}

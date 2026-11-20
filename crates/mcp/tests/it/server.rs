@@ -31,7 +31,7 @@ use fake::Script;
 /// pins it for the key the server holds itself; a factory's key is given to its
 /// own server as it is, which
 /// `a_factory_s_key_is_taken_as_it_is_and_only_emptiness_refuses` pins.
-const CALLER: &str = "callerkey-0123456789abcdef0123456789";
+pub(super) const CALLER: &str = "callerkey-0123456789abcdef0123456789";
 /// The keys of these tests. The stub of a factory answers only the key it was
 /// started with, `fake::KEY`, so that is what the settings reader gives for a
 /// call that must be answered. `WEB_KEY` and `API_KEY` are what industry holds
@@ -41,8 +41,8 @@ const WEB_KEY: &str = "factorykey-acme-web-0123456789abcdef";
 /// The second factory's key, so a leak from one is not mistaken for the other.
 const API_KEY: &str = "factorykey-acme-api-0123456789abcdef";
 
-const WEB: &str = "acme-web";
-const API: &str = "acme-api";
+pub(super) const WEB: &str = "acme-web";
+pub(super) const API: &str = "acme-api";
 
 fn status_of(state: &str) -> Value {
     json!({"status": state, "queue": {"building": 1}})
@@ -119,7 +119,7 @@ async fn server(pairs: &[(String, fake::Fake)]) -> SocketAddr {
 /// accepts for a key of its own is what
 /// `a_short_caller_key_stops_the_server_starting` pins, and a factory's key is
 /// taken as it is.
-async fn server_with(
+pub(super) async fn server_with(
     pairs: &[(String, fake::Fake)],
     caller: &str,
     key: impl Fn(&str) -> String,
@@ -244,16 +244,16 @@ fn arguments(name: &str, filler: Option<(&str, Value)>) -> Value {
 }
 
 /// A JSON-RPC call of `method`, with `params`.
-fn rpc(id: u64, method: &str, params: Value) -> String {
+pub(super) fn rpc(id: u64, method: &str, params: Value) -> String {
     json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string()
 }
 
-fn call(id: u64, name: &str, args: Value) -> String {
+pub(super) fn call(id: u64, name: &str, args: Value) -> String {
     rpc(id, "tools/call", json!({"name": name, "arguments": args}))
 }
 
 /// Ask as the caller does: the handshake, then the request.
-async fn ask(addr: SocketAddr, body: String) -> (u16, Value) {
+pub(super) async fn ask(addr: SocketAddr, body: String) -> (u16, Value) {
     let (status, json, _) =
         send(addr, "POST", Some(CALLER), &rpc(1, "initialize", json!({}))).await;
     assert_eq!(status, 200, "the handshake comes first: {json}");

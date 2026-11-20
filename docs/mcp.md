@@ -36,6 +36,36 @@ text is forwarded only for a factory the caller may read.
 `industry_status` is answered by industry itself, for its own settings. It
 does not fan out across the factories: that is the next part.
 
+## Output schemas
+
+Each tool declares an `outputSchema` in its `tools/list` entry, as MCP
+2025-06-18 allows, and answers with `structuredContent` valid under it and
+the same JSON in one text block, the way tehas's own server answers. The
+schemas are files, one per tool, with a sample beside each:
+`api/mcp/<tool>.schema.json` and `api/mcp/<tool>.sample.json`. `tools/list`
+gives each file as it is, so the published schema and what a caller is told
+are one text.
+
+- The three tools of industry's own carry `"api": 1`, the version of their
+  answer. Within version 1 a field is only added. `industry_schedule` and
+  `industry_spend` are closed: every field is named, so a field industry
+  adds to the scheduler's or the gateway's answer fails the tests until the
+  schema names it too. `industry_status` is open past `api` and `factory`
+  until the fan-out settles what it answers.
+- The two factory tools are open. They name the fields industry reads, such
+  as the runs of `factory_sessions` with their `id` and `issue` and the
+  `next` cursor a caller passes back as `before`, and leave the rest to the
+  factory: its own `tools/list` carries tehas's schema for the whole answer.
+  `api` there is the factory's version, not industry's. The sessions filters
+  narrow a page and do not change its shape.
+
+`crates/mcp/tests/it/output.rs` holds each sample to its schema, `tools/list`
+to the files, and each answer of the server in its tests to its schema.
+`crates/industry/tests/it/mcp_records.rs` runs the server with the real
+readers of the scheduler and the gateway, and holds their answers to the
+schemas and to the samples, so those two samples are answers and not
+hand-written.
+
 ## The scheduler and the gateway
 
 `industry_schedule` and `industry_spend` answer what only industry knows
@@ -56,7 +86,8 @@ reads), its pool, and what follows from the two.
 | `at`, `age` | The turn the snapshot was written at, and its age in seconds |
 | `stopped` | The snapshot is older than three periods: the loop may have stopped, and its limits have expired |
 | `pool` | `name`, `ceiling`, `max_wait`, and `running`: the cycles running across the pool |
-| `factory` | The row `industry status --json` shows: `priority`, `running`, `waiting`, `all_hands`, `held`, `passed_over`, the allowance `cycles` and `plan`, `why`, `stuck`, `problem`, `limit_at`, the person's `hold`, `versions` and `refreshes` (the asks, those the overlap hold keeps back and why, and the factory's refresh hold) |
+| `api`, `factory` | The answer's version, 1, and the factory's name |
+| `row` | The factory's row as `industry status --json` shows it: `priority`, `running`, `waiting`, `all_hands`, `held`, `passed_over`, the allowance `cycles` and `plan`, `why`, `stuck`, `problem`, `limit_at`, the person's `hold`, `versions` and `refreshes` (the asks, those the overlap hold keeps back and why, and the factory's refresh hold) |
 | `held_since` | When the held clock started, while it holds anything |
 | `limit_until` | When the last limit set runs out: `limit_at` plus `control::LIMIT_FOR` |
 | `limit_expired` | The last limit set has run out |

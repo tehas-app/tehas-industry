@@ -187,7 +187,10 @@ pub struct Schedule {
     /// stopped, and the limits it set have expired.
     pub stopped: bool,
     pub pool: SchedulePool,
-    pub factory: Factory,
+    /// The factory's row of the snapshot. Not `factory`: the server writes
+    /// that key with the factory's name on every answer, which would put the
+    /// name where the row was.
+    pub row: Factory,
     /// When the held clock started, while it holds anything.
     pub held_since: Option<Seconds>,
     /// When the last limit set runs out: `limit_at` and the
@@ -229,7 +232,7 @@ pub fn schedule(s: &Snapshot, factory: &str, now: Seconds) -> Option<Schedule> {
             max_wait: pool.max_wait,
             running: pool.factories.iter().map(|f| f.running).sum(),
         },
-        factory: f.clone(),
+        row: f.clone(),
         held_since: (f.held > 0).then(|| s.at - f.held),
         limit_until,
         limit_expired: limit_until.is_some_and(|until| until <= now),

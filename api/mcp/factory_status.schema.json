@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-industry/api/mcp/factory_status.schema.json",
+  "title": "industry MCP tool factory_status",
+  "description": "What the industry MCP server's factory_status answers: the factory's own factory_status, as the factory gave it, with factory added. The factory's tehas defines the rest in the outputSchema of its own tools/list (tehas host/docs/mcp-server.md), so this schema is open: it names the fields industry reads and leaves the others to the factory. crates/mcp/tests/it/output.rs checks the sample beside this file against it, that tools/list carries this schema as the tool's outputSchema, and that the server's answers in the tests are valid under it.",
+  "type": "object",
+  "required": [
+    "factory"
+  ],
+  "properties": {
+    "factory": {
+      "type": "string",
+      "description": "The factory the answer is of, as the settings name it. The server writes it, whatever the answer held."
+    },
+    "api": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The version of the factory's answer, as tehas gives it. Not industry's."
+    },
+    "status": {
+      "type": "string",
+      "description": "The factory: pass, warn or fail."
+    },
+    "output": {
+      "type": "string",
+      "description": "One line saying why the state is what it is."
+    },
+    "stale": {
+      "type": "boolean",
+      "description": "True when the factory's records are more than ten minutes old."
+    },
+    "queue": {
+      "type": "object",
+      "description": "The queue counts."
+    },
+    "cycles": {
+      "type": "array",
+      "description": "The cycles running now.",
+      "items": {
+        "type": "object"
+      }
+    },
+    "value": {
+      "description": "A factory's answer that is not an object, whole."
+    }
+  }
+}
