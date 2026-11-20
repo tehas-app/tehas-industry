@@ -227,10 +227,23 @@ pub async fn run(
         let answer = model.ask(&ask, None).await?.text;
         let object = object(&answer).ok_or("the model's answer holds no JSON object")?;
         let facts: Vec<Facts> = for_model.iter().map(|(_, x)| x.clone()).collect();
+        // An index that does not answer is not one that holds nothing: read
+        // as a no, every retry and change would go to a person for a reason
+        // that is not true (tehas-industry#1130). The first failure stops
+        // the run before anything is written.
+        let unread: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
         let plan = check::check(object, &facts, |p| {
-            index.holds(&f.project, p.issue, p.comment).unwrap_or(false)
+            index
+                .holds(&f.project, p.issue, p.comment)
+                .unwrap_or_else(|e| {
+                    unread.borrow_mut().get_or_insert(e);
+                    false
+                })
         })
         .map_err(|e| format!("the model's decisions: {e}"))?;
+        if let Some(e) = unread.into_inner() {
+            return Err(format!("the ticket index could not say what it holds: {e}"));
+        }
         decided.extend(plan.apply.iter().cloned());
         report.plan = Plan {
             apply: Vec::new(),

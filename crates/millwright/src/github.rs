@@ -158,17 +158,109 @@ fn message_of(body: &Bytes) -> Option<String> {
     v.get("message").and_then(Value::as_str).map(str::to_owned)
 }
 
-const ISSUE_QUERY: &str = "query($owner: String!, $name: String!, $n: Int!) {
-  repository(owner: $owner, name: $name) { issue(number: $n) {
-    number state title body lastEditedAt
-    labels(first: 100) { nodes { name } }
-    timelineItems(last: 250, itemTypes: [LABELED_EVENT, UNLABELED_EVENT, RENAMED_TITLE_EVENT]) {
-      nodes { __typename
+/// The most items of a list one GraphQL request may ask for. GitHub answers
+/// no more, so a window past it would be cut with nothing to say so.
+const PAGE: u32 = 100;
+
+/// The issue's two lists that [`Gh::issue`] reads whole, newest page first:
+/// the name, the arguments besides the window, and what a node holds.
+const ISSUE_LISTS: [(&str, &str, &str); 2] = [
+    (
+        "timelineItems",
+        ", itemTypes: [LABELED_EVENT, UNLABELED_EVENT, RENAMED_TITLE_EVENT]",
+        "__typename
         ... on LabeledEvent { createdAt actor { login } label { name } }
         ... on UnlabeledEvent { createdAt actor { login } label { name } }
-        ... on RenamedTitleEvent { createdAt actor { login } } } }
-    comments(last: 100) { nodes { databaseId author { login } createdAt lastEditedAt editor { login } body } }
-  } } }";
+        ... on RenamedTitleEvent { createdAt actor { login } }",
+    ),
+    (
+        "comments",
+        "",
+        "databaseId author { login } createdAt lastEditedAt editor { login } body",
+    ),
+];
+
+/// One page of `list`, the newest, or with `before` the one before the
+/// cursor `$before`.
+fn issue_list((list, args, fields): (&str, &str, &str), before: bool) -> String {
+    let before = if before { ", before: $before" } else { "" };
+    format!(
+        "{list}(last: {PAGE}{before}{args}) {{
+      pageInfo {{ hasPreviousPage startCursor }}
+      nodes {{ {fields} }} }}"
+    )
+}
+
+/// The query [`Gh::issue`] sends first: the issue, its labels and the newest
+/// page of each of [`ISSUE_LISTS`].
+fn issue_query() -> String {
+    let lists: Vec<String> = ISSUE_LISTS.iter().map(|l| issue_list(*l, false)).collect();
+    format!(
+        "query($owner: String!, $name: String!, $n: Int!) {{
+  repository(owner: $owner, name: $name) {{ issue(number: $n) {{
+    number state title body lastEditedAt
+    labels(first: {PAGE}) {{ totalCount nodes {{ name }} }}
+    {}
+  }} }} }}",
+        lists.join("\n    ")
+    )
+}
+
+/// The query for the page of one of [`ISSUE_LISTS`] before `$before`.
+fn older_query(list: (&str, &str, &str)) -> String {
+    format!(
+        "query($owner: String!, $name: String!, $n: Int!, $before: String!) {{
+  repository(owner: $owner, name: $name) {{ issue(number: $n) {{
+    {}
+  }} }} }}",
+        issue_list(list, true)
+    )
+}
+
+/// Every node of `list` of issue `number`, oldest first, from `first`, its
+/// newest page, and the pages before it. A page with no nodes or no page
+/// info is an error, never an empty list: the run decides on the newest
+/// approval, park and answer, and on how many starts it made, so a list read
+/// in part would hide them (tehas-industry#1263).
+fn whole_list(
+    gh: &Gh,
+    repo: &str,
+    number: u64,
+    list: (&str, &str, &str),
+    first: &Value,
+) -> Result<Vec<Value>, String> {
+    let name = list.0;
+    let what = |e: &str| format!("{repo}#{number}: {name}: {e}");
+    let mut pages: Vec<Vec<Value>> = Vec::new();
+    let mut page = first.clone();
+    for _ in 0..PAGES_MAX {
+        let nodes = page["nodes"]
+            .as_array()
+            .ok_or_else(|| what("the answer holds no list of nodes"))?;
+        pages.push(nodes.clone());
+        let info = &page["pageInfo"];
+        match info["hasPreviousPage"].as_bool() {
+            Some(false) => {
+                pages.reverse();
+                return Ok(pages.concat());
+            }
+            Some(true) => {}
+            None => return Err(what("the answer does not say whether there is more")),
+        }
+        let before = info["startCursor"]
+            .as_str()
+            .ok_or_else(|| what("the answer names no page before this one"))?;
+        let v = gh
+            .on_repo(
+                repo,
+                &older_query(list),
+                json!({"n": number, "before": before}),
+            )
+            .map_err(|e| what(&e))?;
+        page = v["data"]["repository"]["issue"][name].clone();
+    }
+    Err(what(&format!("more than {PAGES_MAX} pages of {PAGE}")))
+}
 
 /// The most open issues or pull requests [`Gh::line`] reads, one page.
 /// Past it the line is not read whole, so it is not read at all.
@@ -733,15 +825,14 @@ impl GitHub for Gh {
     }
 
     fn issue(&self, repo: &str, number: u64) -> Result<Issue, String> {
-        let v = self.on_repo(repo, ISSUE_QUERY, json!({"n": number}))?;
+        let v = self.on_repo(repo, &issue_query(), json!({"n": number}))?;
         let i = &v["data"]["repository"]["issue"];
         if i.is_null() {
             return Err(format!("{repo}#{number}: no such issue"));
         }
-        let events = i["timelineItems"]["nodes"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let [events, comments] = ISSUE_LISTS.map(|l| whole_list(self, repo, number, l, &i[l.0]));
+        let events = events?
+            .iter()
             .filter_map(|e| {
                 let label = e["label"]["name"].as_str().unwrap_or_default().to_owned();
                 let kind = match e["__typename"].as_str()? {
@@ -757,13 +848,13 @@ impl GitHub for Gh {
                 })
             })
             .collect();
-        let comments = i["comments"]["nodes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|c| {
-                Some(Comment {
-                    id: c["databaseId"].as_u64()?,
+        let comments = comments?
+            .iter()
+            .map(|c| {
+                Ok(Comment {
+                    id: c["databaseId"]
+                        .as_u64()
+                        .ok_or_else(|| format!("{repo}#{number}: a comment with no id"))?,
                     author: login_of(&c["author"]),
                     at: s(c, "createdAt"),
                     edited_at: opt(c, "lastEditedAt"),
@@ -773,16 +864,23 @@ impl GitHub for Gh {
                     body: s(c, "body"),
                 })
             })
-            .collect();
+            .collect::<Result<_, String>>()?;
+        let labels = &i["labels"];
+        let label_nodes = labels["nodes"]
+            .as_array()
+            .ok_or_else(|| format!("{repo}#{number}: labels: no list of nodes"))?;
+        match labels["totalCount"].as_u64() {
+            Some(n) if n <= u64::from(PAGE) => {}
+            Some(n) => return Err(format!("{repo}#{number}: {n} labels, more than {PAGE}")),
+            None => return Err(format!("{repo}#{number}: labels: no count")),
+        }
         Ok(Issue {
             number,
             open: i["state"].as_str() == Some("OPEN"),
             title: s(i, "title"),
             body: s(i, "body"),
-            labels: i["labels"]["nodes"]
-                .as_array()
-                .into_iter()
-                .flatten()
+            labels: label_nodes
+                .iter()
                 .filter_map(|l| l["name"].as_str().map(str::to_owned))
                 .collect(),
             edited_at: opt(i, "lastEditedAt"),

@@ -303,6 +303,28 @@ async fn a_model_answer_without_json_fails_the_run_and_writes_nothing() {
     assert!(h.writes.borrow().is_empty());
 }
 
+/// A precedent the index cannot look up is no answer from it, so the retry
+/// is not left to a person as one that "named no past ticket": the run
+/// stops and says why, and writes nothing (tehas-industry#1130). An issue
+/// past what SQLite keeps is one such failure of `Index::holds`.
+#[tokio::test(flavor = "current_thread")]
+async fn an_index_that_cannot_answer_fails_the_run_and_writes_nothing() {
+    let h = hub(vec![parked(7, true)]);
+    let index = synced(&h);
+    let model = canned(&format!(
+        r#"{{"decisions": [{{"issue": 7, "action": "retry", "why": "x", "precedent": [{{"issue": {}}}]}}]}}"#,
+        u64::MAX
+    ));
+    let e = run::run(&h, &model, &index, &factory(), &run::NoHostStart)
+        .await
+        .unwrap_err();
+    assert!(
+        e.starts_with("the ticket index could not say what it holds: "),
+        "{e}"
+    );
+    assert!(h.writes.borrow().is_empty(), "{:?}", h.writes.borrow());
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn nothing_to_decide_asks_no_model() {
     let mut i = parked(7, true);
