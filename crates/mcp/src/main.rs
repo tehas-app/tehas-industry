@@ -606,6 +606,51 @@ async fn call(client: &Client, tool: &str, args: Value) -> Result<Value, Failure
         .map_err(|e| Failure::Mcp(tool.to_owned(), e))
 }
 
+/// The runs of a `history` read, gathered page by page. A run is kept once,
+/// by its `id` (the whole run when it has none), so a page the factory gives
+/// twice is not counted twice (#1104). For one issue, a run that names
+/// another is left out: a factory that did not filter does not lend its runs
+/// the issue asked about.
+struct History {
+    issue: Option<u64>,
+    seen: std::collections::HashSet<String>,
+    runs: Vec<Value>,
+}
+
+impl History {
+    fn new(issue: Option<u64>) -> History {
+        History {
+            issue,
+            seen: std::collections::HashSet::new(),
+            runs: Vec::new(),
+        }
+    }
+
+    /// Keep the runs of `page` not seen before, and say how many runs of the
+    /// page were new, kept or not: a page of another issue's runs still moves
+    /// the read on.
+    fn add(&mut self, page: Vec<Value>) -> usize {
+        let mut new = 0;
+        for run in page {
+            let key = match run.get("id").and_then(Value::as_str) {
+                Some(id) => format!("id {id}"),
+                None => format!("run {run}"),
+            };
+            if !self.seen.insert(key) {
+                continue;
+            }
+            new += 1;
+            if let (Some(want), Some(got)) = (self.issue, run.get("issue").and_then(Value::as_u64))
+                && want != got
+            {
+                continue;
+            }
+            self.runs.push(run);
+        }
+        new
+    }
+}
+
 /// The sweep's lines over `/mcp`.
 async fn status_sweep(client: &Client) -> Result<Vec<String>, Failure> {
     let status = call(client, "factory_status", json!({})).await?;
@@ -679,9 +724,17 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
             // `factory_issue` would tell the story in one call, but it is a
             // tool error for an issue that never ran, and that would read as
             // a factory that did not answer. The sessions filter is empty.
-            let mut runs = Vec::new();
+            let mut runs = History::new(issue);
             let mut before: Option<String> = None;
-            for _ in 0..PAGES_MAX {
+            let mut pages = 0;
+            loop {
+                if pages == PAGES_MAX {
+                    eprintln!(
+                        "industry-mcp: history: stopped at {PAGES_MAX} pages with more to come; older runs are not shown"
+                    );
+                    break;
+                }
+                pages += 1;
                 let mut args = json!({"limit": 200});
                 if let Some(n) = issue {
                     args["issue"] = json!(n);
@@ -691,12 +744,19 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
                 }
                 let page = call(client, "factory_sessions", args).await?;
                 let page = answers::SessionLines::read(&page).map_err(Failure::Other)?;
-                runs.extend(page.sessions);
-                match page.next {
-                    Some(n) if before.as_deref() != Some(n.as_str()) => before = Some(n),
-                    _ => break,
+                let added = runs.add(page.sessions);
+                let Some(next) = page.next else { break };
+                // A page that brings no run not seen before is a factory that
+                // did not take the cursor: the next one would be the same.
+                if added == 0 || before.as_deref() == Some(next.as_str()) {
+                    eprintln!(
+                        "industry-mcp: history: page {pages} brought no new run for the cursor {next:?}; stopped there"
+                    );
+                    break;
                 }
+                before = Some(next);
             }
+            let runs = runs.runs;
             // The server gives the newest first; `tehas history` the oldest.
             for run in runs.iter().rev().filter(|r| answers::session_ended(r)) {
                 println!("{}", answers::history_line(run, issue));

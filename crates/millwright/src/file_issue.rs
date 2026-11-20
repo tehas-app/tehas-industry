@@ -45,6 +45,20 @@ pub const TOKEN: u8 = 65;
 /// A setting is missing or malformed, or the backlog is one of the
 /// components' repositories.
 pub const SETTINGS: u8 = 78;
+/// A write asked for from an audit's agent (`MW_AUDIT`), which files nothing.
+pub const IN_AUDIT: u8 = 77;
+
+/// Why `verb` is refused, when it writes and `var` says it runs in an
+/// audit's agent ([`crate::audit_agent`]). The agent returns its findings as
+/// text, and the parent, which holds the search and the private and public
+/// rule, files them (#1159).
+pub fn refused_in_audit(verb: &Verb, var: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let writes = matches!(verb, Verb::New { .. } | Verb::Comment { .. });
+    let in_audit = var(crate::audit_agent::MARK).is_some_and(|v| !v.is_empty());
+    (writes && in_audit).then(|| {
+        "millwright: an audit's agent files nothing (MW_AUDIT is set): return the finding as text, and the pass that started the audit files it".to_owned()
+    })
+}
 
 pub const SEVERITIES: [&str; 4] = ["critical", "high", "medium", "low"];
 

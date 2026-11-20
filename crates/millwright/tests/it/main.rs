@@ -6,6 +6,7 @@ mod github_reach;
 
 mod adapter_docs;
 mod approvals;
+mod audit_agent;
 mod deploy_reader;
 mod factory;
 mod factory_read;

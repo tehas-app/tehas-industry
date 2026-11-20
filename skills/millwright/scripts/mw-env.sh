@@ -32,6 +32,19 @@
 #                          the millwright give an issue a person wrote its
 #                          first ready (0 unset). The chat sets it from the
 #                          factory's instance.env; no file needs to.
+#   MW_AUDIT_AGENT=<command>
+#                          the harness's headless run an audit's agent starts
+#                          with (`pi -p`), through `scripts/audit-agent`;
+#                          no audit runs without it
+#   MW_AUDIT_AGENT_KEEP="<path> ..."
+#                          the agent's install and model login, absolute or
+#                          under the home, shown to it read-only in its
+#                          sandbox; one that holds a credential is refused
+#   MW_AUDIT_AGENT_ENV="<name> ..."
+#                          the variables of the pass passed on to an audit's
+#                          agent beside PATH, HOME, the locale and terminal
+#                          ones: its model's login and endpoint. A forge
+#                          variable, an MW_ one or a *_FILE one is refused
 #   MW_FACTORY_LOGIN=<login>
 #                          the login the factory opens its pull requests as,
 #                          <slug>[bot] for an App. The chat sets it to the

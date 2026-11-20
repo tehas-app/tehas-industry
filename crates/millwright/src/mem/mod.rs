@@ -17,6 +17,7 @@ pub mod lesson;
 pub mod log;
 pub mod recall;
 pub mod stats;
+pub mod strays;
 pub mod subject;
 pub mod triage;
 
@@ -170,7 +171,15 @@ pub const USAGE: &str = "Usage: MW_FACTORY=<name> mw-mem <command> [args]
                                           another factory, with the traits
                                           the two share
   export [min-seen]                       lessons as markdown, to fold into
-                                          the skill (default: seen >= 2)";
+                                          the skill (default: seen >= 2)
+  adopt <industry>                        this factory's rows stamped with
+                                          that industry's name take
+                                          MW_INDUSTRY; one line per table.
+                                          Only once a person says the rows
+                                          are this factory's
+case open, ask open, ask stale, hold list and hold free exit 1, after what
+they read and a line `unread <n> rows under another industry name`, when
+this factory has such rows under another industry name: adopt moves them.";
 
 /// Why a verb stopped: its exit code, the line it says on stderr, and what
 /// it still prints on standard output (`hold free`'s holds).
@@ -608,22 +617,64 @@ pub fn run(
         "act" | "observe" | "observed" => Verb::Log(log::parse(verb, rest)?),
         "stats" => Verb::Stats(stats::parse(rest)?),
         "widen" => Verb::Widen,
+        "adopt" => match rest {
+            [name] if is_industry_name(name) => Verb::Adopt(name.clone()),
+            [name] => {
+                return Err(Stop::bad(format!(
+                    "adopt: {name:?} is not an industry name"
+                )));
+            }
+            _ => return Err(Stop::usage()),
+        },
         _ => return Err(Stop::usage()),
     };
     let db = db::open(&settings.memory)?;
+    // The reads a pass acts on say what they could not see (#1346).
+    let strays = match &verb {
+        Verb::Case(case::Case::Open(_)) => Some(strays::CASES),
+        Verb::Ask(ask::Ask::Open(_) | ask::Ask::Stale) => Some(strays::ASKS),
+        Verb::Hold(hold::Hold::Free { .. } | hold::Hold::List { all: false }) => {
+            Some(strays::HOLDS)
+        }
+        _ => None,
+    };
+    let out = run_verb(&db, settings, github, verb)?;
+    match strays {
+        Some(read) => strays::checked(&db, settings, &read, out),
+        None => Ok(out),
+    }
+}
+
+/// An industry's name as the settings take one: lowercase letters, digits
+/// and dashes.
+fn is_industry_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn run_verb(
+    db: &Connection,
+    settings: &Settings,
+    github: &dyn subject::Subjects,
+    verb: Verb,
+) -> Result<String, Stop> {
     match verb {
         Verb::Init => Ok(String::new()),
-        Verb::Case(c) => case::run(&db, settings, c),
-        Verb::Lesson(l) => lesson::run(&db, settings, l),
-        Verb::Recall(r) => recall::run(&db, settings, &r),
-        Verb::Export(min) => recall::export(&db, settings, min),
-        Verb::Ask(a) => ask::run(&db, settings, github, a),
-        Verb::Hold(h) => hold::run(&db, settings, h),
-        Verb::Triage(t) => triage::run(&db, settings, t),
-        Verb::Audit(a) => audit::run(&db, settings, a),
-        Verb::Log(l) => log::run(&db, settings, l),
-        Verb::Stats(s) => stats::run(&db, settings, s),
-        Verb::Widen => stats::widen(&db),
+        Verb::Case(c) => case::run(db, settings, c),
+        Verb::Lesson(l) => lesson::run(db, settings, l),
+        Verb::Recall(r) => recall::run(db, settings, &r),
+        Verb::Export(min) => recall::export(db, settings, min),
+        Verb::Ask(a) => ask::run(db, settings, github, a),
+        Verb::Hold(h) => hold::run(db, settings, h),
+        Verb::Triage(t) => triage::run(db, settings, t),
+        Verb::Audit(a) => audit::run(db, settings, a),
+        Verb::Log(l) => log::run(db, settings, l),
+        Verb::Stats(s) => stats::run(db, settings, s),
+        Verb::Widen => stats::widen(db),
+        Verb::Adopt(name) => strays::adopt(db, settings, &name),
     }
 }
 
@@ -640,6 +691,9 @@ enum Verb {
     Log(log::Log),
     Stats(stats::Stats),
     Widen,
+    /// This factory's rows stamped with another industry's name take
+    /// MW_INDUSTRY.
+    Adopt(String),
 }
 
 /// The scope test, with ?1 the industry, ?2 the factory and ?3 its traits

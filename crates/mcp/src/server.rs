@@ -671,12 +671,14 @@ impl Tool {
     }
 
     /// The keys of `arguments` this tool declares, and the only ones
-    /// [`declared`] lets through. `factory_sessions`, which pages, takes one
-    /// key besides the factory's name; `industry_status` reaches nothing.
+    /// [`declared`] lets through. `factory_sessions` takes the filters and
+    /// the page of the factory's own tool (tehas `console/mcp/src/sessions.rs`:
+    /// `issue`, `kind`, `limit` and `before`) and the `cursor` it took
+    /// before them; `industry_status` reaches nothing.
     pub fn keys(&self) -> &'static [&'static str] {
         match self {
             Tool::FactoryStatus | Tool::IndustrySchedule | Tool::IndustrySpend => &[FACTORY],
-            Tool::FactorySessions => &[FACTORY, "cursor"],
+            Tool::FactorySessions => &[FACTORY, "issue", "kind", "limit", "before", "cursor"],
             Tool::IndustryStatus => &[],
         }
     }
@@ -726,6 +728,18 @@ fn property(name: &str) -> Value {
     match name {
         FACTORY => json!({"type": "string", "description": "the factory to read"}),
         "cursor" => json!({"type": "string", "description": "the next page"}),
+        "issue" => {
+            json!({"type": "integer", "minimum": 1, "description": "only the runs of this issue"})
+        }
+        "kind" => {
+            json!({"type": "string", "description": "only the runs of this kind: work, plan or another the factory names"})
+        }
+        "limit" => {
+            json!({"type": "integer", "minimum": 1, "maximum": 200, "description": "the most runs on one page"})
+        }
+        "before" => {
+            json!({"type": "string", "description": "the runs older than this cursor, the `next` of the page before"})
+        }
         other => json!({"type": "string", "description": other}),
     }
 }
