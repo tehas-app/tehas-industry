@@ -112,10 +112,10 @@ fn github(stub: &Path, a: &Seen) -> Answer {
             "stops"
         } else if q.contains("subIssues") {
             "epic"
+        } else if q.contains("closedByPullRequestsReferences") {
+            "parts"
         } else if q.contains("issueOrPullRequest") {
             "blockers"
-        } else if q.contains(": issue(") {
-            "parts"
         } else {
             "other"
         }
@@ -1071,7 +1071,7 @@ fn chain_lists_the_parts_where_they_are_and_the_head() {
     // The head line ends with a blank, as the adapter always printed it.
     assert_eq!(
         o.out,
-        "#10 epic: E\n#11 done  a\n#12 can start  b\nhead: #12 \n"
+        "#10 epic: E\nparts: the issues its body's list names; it has no sub-issues\n#11 done  a\n#12 can start  b\nhead: #12 \n"
     );
     let log = f.read("gh.log");
     assert!(
@@ -1102,7 +1102,66 @@ fn chain_lists_the_parts_where_they_are_and_the_head() {
         r#"{"data":{"repository":{"issue":{"title":"E","body":"","subIssues":{"nodes":[]},"comments":{"nodes":[]}}}}}"#,
     );
     let o = f.run(&["chain", "10"]);
-    assert_eq!((o.code, o.out.lines().last()), (0, Some("no parts found")));
+    assert_eq!(
+        (o.code, o.out.lines().last()),
+        (
+            0,
+            Some("no parts found: no sub-issues, no blocked marker, and no list in the body")
+        )
+    );
+}
+
+/// An epic whose list cites a pull request, another repository's issue, a
+/// number that is gone and a colour still lists its parts and its head
+/// (issues #1248, #1250): GitHub's "could not resolve" on one number is
+/// that number's line, not the chain's end.
+#[test]
+fn chain_reads_past_a_reference_that_is_not_a_part() {
+    let f = F::new();
+    f.put(
+        "gh.epic.json",
+        r#"{"data":{"repository":{"issue":{"title":"E","body":"- part #11\n- landed in #791\n- upstream trail/pi#1896\n- gone #2457\n- `--accent: #2457c5` and --b: #3a3a3a","subIssues":{"nodes":[]},"comments":{"nodes":[]}}}}}"#,
+    );
+    f.put(
+        "gh.parts.json",
+        r#"{"data":{"repository":{
+  "p11":{"__typename":"Issue","number":11,"state":"OPEN","title":"a","labels":{"nodes":[{"name":"tehas:ready"}]},"comments":{"nodes":[]},"blockedBy":{"totalCount":0,"nodes":[]},"closedByPullRequestsReferences":{"nodes":[]}},
+  "p791":{"__typename":"PullRequest","number":791,"state":"MERGED","title":"braces"},
+  "p2457":null},
+  "x747261696c2f7069":{"p1896":{"__typename":"Issue","number":1896,"state":"OPEN","title":"ask"}}},
+  "errors":[{"type":"NOT_FOUND","path":["repository","p2457"],"message":"Could not resolve to an issue or pull request with the number of 2457."}]}"#,
+    );
+    let o = f.run(&["chain", "10"]);
+    assert_eq!(o.code, 0, "{}", o.err);
+    assert_eq!(
+        o.out,
+        "#10 epic: E\nparts: the issues its body's list names; it has no sub-issues\n\
+         #11 can start  a\n\
+         #791 cited: a pull request (merged), not a part  braces\n\
+         trail/pi#1896 elsewhere: open in another repository, not this factory's to start  ask\n\
+         #2457 not found: no issue or pull request has this number\n\
+         head: #11 \n"
+    );
+    assert!(
+        f.read("gh.log").contains(
+            r#"graphql {"o":"o","r":"r","ox747261696c2f7069":"trail","rx747261696c2f7069":"pi"}"#
+        ),
+        "{}",
+        f.read("gh.log")
+    );
+    // Any other error still fails the read, as before.
+    f.put(
+        "gh.parts.json",
+        r#"{"data":{"repository":{"p11":null}},"errors":[{"type":"RATE_LIMITED","message":"slow down"}]}"#,
+    );
+    let o = f.run(&["chain", "10"]);
+    assert_eq!((o.code, o.out.lines().count()), (2, 2));
+    assert!(
+        o.err
+            .contains("GitHub not read (parts): GraphQL: slow down"),
+        "{}",
+        o.err
+    );
 }
 
 #[test]

@@ -139,25 +139,217 @@ fn an_epics_parts_are_its_sub_issues_then_its_marker_then_its_list() {
         json!({"data": {"repository": {"issue": {"title": "E", "body": body,
             "subIssues": {"nodes": sub}, "comments": {"nodes": comments}}}}})
     };
+    let own = |ns: &[u64]| ns.iter().map(|n| read::Part::own(*n)).collect::<Vec<_>>();
+    let parts = |e: Value| read::epic(&e, REPO).unwrap().parts;
     let list = "1. first #4\n  * second #5 and #6\n- #4 again\nnot a list #9\n2) no #8";
-    assert_eq!(
-        read::epic(&epic(json!([]), json!([]), list)).unwrap().1,
-        ["4", "5", "6"]
-    );
+    assert_eq!(parts(epic(json!([]), json!([]), list)), own(&[4, 5, 6]));
     let marked = json!([{"body": "<!-- tehas:blocked by=7,8 -->"}, {"body": "no marker"}]);
+    assert_eq!(parts(epic(json!([]), marked.clone(), list)), own(&[7, 8]));
+    assert_eq!(parts(epic(json!([{"number": 3}]), marked, list)), own(&[3]));
+    assert!(read::epic(&v(r#"{"data":{"repository":{"issue":null}}}"#), REPO).is_none());
+}
+
+/// A sub-issue of another repository is that repository's, not this one's
+/// number (issue #1248).
+#[test]
+fn a_sub_issue_elsewhere_keeps_its_repository() {
+    let e = json!({"data": {"repository": {"issue": {"title": "E", "body": "",
+        "subIssues": {"nodes": [
+            {"number": 3, "repository": {"nameWithOwner": "Acme/Acme-Web"}},
+            {"number": 1896, "repository": {"nameWithOwner": "trail/pi"}}]},
+        "comments": {"nodes": []}}}}});
+    let epic = read::epic(&e, REPO).unwrap();
     assert_eq!(
-        read::epic(&epic(json!([]), marked.clone(), list))
-            .unwrap()
-            .1,
-        ["7", "8"]
+        epic.parts.iter().map(read::Part::name).collect::<Vec<_>>(),
+        ["#3", "trail/pi#1896"]
+    );
+    assert_eq!(epic.source_line(), "parts: its sub-issues");
+}
+
+/// The references GitHub would link, and nothing else that has a `#` and
+/// digits (issues #1248, #1249, #1250).
+#[test]
+fn a_list_item_names_only_what_github_would_link() {
+    let names = |line: &str| {
+        read::references(line, REPO)
+            .iter()
+            .map(read::Part::name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names("- #4, (#5) and #6."), ["#4", "#5", "#6"]);
+    assert_eq!(
+        names("- “#4” and “trail/pi#5” and é#6"),
+        ["#4", "trail/pi#5"],
+        "a character wider than a byte before a reference"
     );
     assert_eq!(
-        read::epic(&epic(json!([{"number": 3}]), marked, list))
-            .unwrap()
-            .1,
-        ["3"]
+        names("- trail/pi-rukas#1896 and tehas-app/tehas-backlog#1184"),
+        ["trail/pi-rukas#1896", "tehas-app/tehas-backlog#1184"],
+        "another repository's number keeps its repository"
     );
-    assert!(read::epic(&v(r#"{"data":{"repository":{"issue":null}}}"#)).is_none());
+    assert_eq!(
+        names("- Acme/acme-web#7"),
+        ["#7"],
+        "the epic's own, named in full"
+    );
+    assert_eq!(
+        names("- see https://github.com/trail/pi/issues/12 and github.com/acme/acme-web/pull/9#x"),
+        ["trail/pi#12", "#9"]
+    );
+    for none in [
+        "- --accent: #2457c5",
+        "- `--accent: #2457` in the stylesheet",
+        "- ``a ` #3`` quoted",
+        "- https://example.com/page#12",
+        "- &#123; and x=#4 and word#5 and a/b/c#6",
+        "- #12abc and #0",
+        "- notgithub.com/acme/x/issues/3 and github.com/acme/x/wiki/3",
+    ] {
+        assert_eq!(names(none), Vec::<String>::new(), "{none}");
+    }
+}
+
+/// An epic whose list names no issue says so, so it reads neither as one
+/// with parts nor as one with nothing written (issue #1249), and a fenced
+/// block's lines are not the body's list (issue #1250).
+#[test]
+fn an_epic_says_where_its_parts_came_from() {
+    let epic = |body: &str, comments: Value| {
+        let e = json!({"data": {"repository": {"issue": {"title": "E", "body": body,
+            "subIssues": {"nodes": []}, "comments": {"nodes": comments}}}}});
+        read::epic(&e, REPO).unwrap()
+    };
+    let unwritten = epic(
+        "## Sub-issues (to cut)\n1. the check\n2. use it\n- upstream half",
+        json!([]),
+    );
+    assert!(unwritten.parts.is_empty());
+    assert_eq!(
+        unwritten.source_line(),
+        "no parts found: no sub-issues, no blocked marker, and none of the body's 3 list items names an issue"
+    );
+    assert_eq!(
+        epic("prose only #4", json!([])).source_line(),
+        "no parts found: no sub-issues, no blocked marker, and no list in the body"
+    );
+    let fenced = epic("```css\n- a: #123\n```\n- part #5", json!([]));
+    assert_eq!(fenced.parts, [read::Part::own(5)]);
+    assert_eq!(
+        fenced.source_line(),
+        "parts: the issues its body's list names; it has no sub-issues"
+    );
+    let marked = epic("", json!([{"body": "<!-- tehas:blocked by=7 -->"}]));
+    assert_eq!(
+        marked.source_line(),
+        "parts: its own blocked marker; it has no sub-issues"
+    );
+}
+
+/// Each number is asked as an issue or a pull request, in the repository
+/// its reference names (issues #1248, #1250).
+#[test]
+fn the_parts_read_asks_each_repository_for_its_own_numbers() {
+    let parts = [
+        read::Part::own(4),
+        read::Part {
+            repo: Some("trail/pi".into()),
+            number: 12,
+        },
+        read::Part {
+            repo: Some("trail/pi".into()),
+            number: 13,
+        },
+    ];
+    let (q, vars) = read::parts_query(&parts);
+    let alias = "x747261696c2f7069";
+    assert!(q.starts_with(&format!(
+        "query($o: String!, $r: String!, $o{alias}: String!, $r{alias}: String!) {{ repository(owner: $o, name: $r) {{ p4: issueOrPullRequest(number: 4)"
+    )), "{q}");
+    assert!(q.contains(&format!(
+        "{alias}: repository(owner: $o{alias}, name: $r{alias}) {{ p12: issueOrPullRequest(number: 12)"
+    )));
+    assert_eq!(
+        q.matches(": repository(").count(),
+        1,
+        "one read per repository"
+    );
+    assert!(q.contains(" p13: issueOrPullRequest(number: 13)"));
+    assert_eq!(
+        vars,
+        json!({format!("o{alias}"): "trail", format!("r{alias}"): "pi"})
+    );
+}
+
+/// A part that does not read is named on its line; any other error still
+/// fails the read.
+#[test]
+fn only_a_part_that_does_not_read_is_forgiven() {
+    let errors = |e: Value| read::parts_errors(&json!({"data": {}, "errors": e}));
+    assert_eq!(
+        errors(json!([{"type": "NOT_FOUND", "path": ["repository", "p2457"]}])),
+        Ok(())
+    );
+    assert_eq!(
+        errors(json!([{"type": "NOT_FOUND", "path": ["xab"]},
+            {"type": "FORBIDDEN", "path": ["xab", "p3"]}])),
+        Ok(())
+    );
+    assert_eq!(read::parts_errors(&json!({"data": {}})), Ok(()));
+    for bad in [
+        json!([{"type": "FORBIDDEN", "path": ["repository", "p3"], "message": "m"}]),
+        json!([{"type": "NOT_FOUND", "path": ["repository"], "message": "m"}]),
+        json!([{"type": "NOT_FOUND", "message": "m"}]),
+        json!([{"type": "RATE_LIMITED", "path": ["repository", "p3"], "message": "m"}]),
+        json!([{"type": "NOT_FOUND", "path": ["repository", "p3", "labels"], "message": "m"}]),
+    ] {
+        assert_eq!(errors(bad.clone()), Err("GraphQL: m".into()), "{bad}");
+    }
+}
+
+/// A cited pull request, another repository's issue and a number that does
+/// not read each have a line of their own, and none is the chain's head.
+#[test]
+fn a_part_the_factory_cannot_start_says_why() {
+    let none = Default::default();
+    let elsewhere = read::Part {
+        repo: Some("trail/pi".into()),
+        number: 12,
+    };
+    let info = json!({"data": {
+        "repository": {
+            "p791": {"__typename": "PullRequest", "number": 791, "state": "MERGED", "title": "braces"},
+            "p2457": null},
+        "x747261696c2f7069": {"p12": {"__typename": "Issue", "number": 12, "state": "OPEN", "title": "ask"}},
+        "x6e6f2f6e6f": null}});
+    let line = |p: &read::Part| read::part_line(&info, p, REPO, &none);
+    let lines = [
+        line(&read::Part::own(791)),
+        line(&read::Part::own(2457)),
+        line(&elsewhere),
+        line(&read::Part {
+            repo: Some("no/no".into()),
+            number: 1,
+        }),
+    ];
+    assert_eq!(
+        lines,
+        [
+            "#791 cited: a pull request (merged), not a part  braces",
+            "#2457 not found: no issue or pull request has this number",
+            "trail/pi#12 elsewhere: open in another repository, not this factory's to start  ask",
+            "no/no#1 not found: GitHub shows no such repository to this token",
+        ]
+    );
+    assert_eq!(
+        read::head_line(&lines),
+        "head: none: every open part waits, is parked or is not queued"
+    );
+    let mut done = info.clone();
+    done["data"]["x747261696c2f7069"]["p12"]["state"] = json!("CLOSED");
+    assert_eq!(
+        read::part_line(&done, &elsewhere, REPO, &none),
+        "trail/pi#12 done  ask"
+    );
 }
 
 #[test]
@@ -170,7 +362,7 @@ fn a_part_in_review_running_parked_or_unqueued_says_so() {
             "closedByPullRequestsReferences": {"nodes": closing}}}}})
     };
     let none = Default::default();
-    let line = |info: Value| read::part_line(&info, "1", REPO, &none);
+    let line = |info: Value| read::part_line(&info, &read::Part::own(1), REPO, &none);
     assert_eq!(
         line(part("OPEN", &["tehas:ready"], json!([{"number": 9}]))),
         "#1 review #9  t"
@@ -189,8 +381,13 @@ fn a_part_in_review_running_parked_or_unqueued_says_so() {
         "#1 done  t"
     );
     assert_eq!(
-        read::part_line(&json!({"data": {"repository": {}}}), "2", REPO, &none),
-        "#2 not found"
+        read::part_line(
+            &json!({"data": {"repository": {}}}),
+            &read::Part::own(2),
+            REPO,
+            &none
+        ),
+        "#2 not found: no issue or pull request has this number"
     );
     assert_eq!(
         read::head_line(&["#1 parked  t".into()]),
@@ -214,7 +411,7 @@ fn a_parts_links_hold_as_the_queue_reads_them() {
     };
     let link = |n: u64, state: &str, repo: &str| json!({"number": n, "state": state, "repository": {"nameWithOwner": repo}});
     let none = Default::default();
-    let line = |info: Value| read::part_line(&info, "1", REPO, &none);
+    let line = |info: Value| read::part_line(&info, &read::Part::own(1), REPO, &none);
     assert_eq!(
         line(part(
             json!({"totalCount": 1, "nodes": [link(5, "OPEN", REPO)]})
@@ -255,14 +452,14 @@ fn a_parts_marker_reads_as_the_queue_reads_it() {
     let reads = part("<!-- tehas:blocked by=7 -->");
     assert_eq!(read::blockers(&reads), [7]);
     assert_eq!(
-        read::part_line(&reads, "1", REPO, &open),
+        read::part_line(&reads, &read::Part::own(1), REPO, &open),
         "#1 waits #7 (open)  t"
     );
     for bad in ["<!-- tehas:blocked by=7abc -->", "tehas:blocked by=07"] {
         let info = part(bad);
         assert!(read::blockers(&info).is_empty(), "{bad}");
         assert_eq!(
-            read::part_line(&info, "1", REPO, &open),
+            read::part_line(&info, &read::Part::own(1), REPO, &open),
             "#1 held: its blocked marker does not read  t",
             "{bad}"
         );
