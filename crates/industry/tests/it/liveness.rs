@@ -459,7 +459,7 @@ fn line_record(factory: &str, at: i64) -> String {
         "queue": {
             "read_at": at - 60,
             "slots": { "lanes": 3, "allowed": 2, "busy": 1 },
-            "counts": { "can_start": 2, "needs_approval": 71, "waits": 0, "stuck": 3, "running": 1, "reserved": 0 },
+            "counts": { "can_start": 2, "needs_approval": 71, "waits": 0, "stuck": 3, "running": 1, "held": 0, "in_review": 0 },
             "oldest_approval": 16 * 86_400,
         },
         "shift": null,

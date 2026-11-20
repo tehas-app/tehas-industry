@@ -141,24 +141,28 @@ fn parts_fall_back_to_list() {
 // --- state ---
 
 #[test]
-fn state_reserved_wins() {
+fn state_a_reservation_is_held_and_wins() {
     // In MW_RESERVED, with tehas:ready.
     assert_eq!(
         state(&issue(2), &set(&[2]), &none(), &markers()),
-        State::Reserved
+        State::Held
     );
-    // Running, but reserved still.
+    // Running, but held still.
     assert_eq!(
         state(&issue(6), &set(&[6]), &none(), &markers()),
-        State::Reserved
+        State::Held
     );
 }
 
 #[test]
-fn state_reserved_by_pull_request_in_review() {
+fn state_a_pull_request_is_in_review() {
     assert_eq!(
         state(&issue(8), &none(), &none(), &markers()),
-        State::Reserved
+        State::InReview
+    ); // Reserved as well: the reservation is the one shown.
+    assert_eq!(
+        state(&issue(8), &set(&[8]), &none(), &markers()),
+        State::Held
     );
 }
 
@@ -169,7 +173,7 @@ fn a_cross_project_finding_never_starts_and_either_label_alone_does() {
         json!({"number": 40, "labels": {"nodes": names}, "comments": {"nodes": []}})
     };
     let both = with(&["tehas:ready", "tehas:improvement", "cross-project"]);
-    assert_eq!(state(&both, &none(), &none(), &markers()), State::Reserved);
+    assert_eq!(state(&both, &none(), &none(), &markers()), State::Held);
     for one in ["tehas:improvement", "cross-project"] {
         assert_eq!(
             state(&with(&["tehas:ready", one]), &none(), &none(), &markers()),
@@ -197,7 +201,7 @@ fn in_review(number: u64, labels: &[&str], head: &str, pull_labels: &[&str]) -> 
 
 #[test]
 fn a_cycle_on_an_issue_in_review_is_work_going_on() {
-    // In review reads as Reserved; the overlap hold still counts a refresh
+    // In review reads as InReview; the overlap hold still counts a refresh
     // of the pull request, or a cycle on the issue, as running work.
     let head = |n: u64| format!("feature/issue-{n}-a-word");
     let issues = [
@@ -212,7 +216,7 @@ fn a_cycle_on_an_issue_in_review_is_work_going_on() {
     ];
     let v = view(&issues, &none(), &markers());
     assert_eq!(v.working, set(&[4, 5]));
-    assert_eq!(v.state(4), Some(&State::Reserved));
+    assert_eq!(v.state(4), Some(&State::InReview));
     assert_eq!(v.refreshing, [(4, 104)].into());
 }
 
@@ -260,7 +264,7 @@ fn a_stopped_cycle_with_a_pull_request_is_stuck() {
     let needs = "needs-human-attention";
     let i = in_review(5, &[needs], "feature/issue-5-a-word", &[]);
     assert_eq!(state(&i, &none(), &none(), &markers()), State::Stuck(105));
-    // Reserved or not, the pull request is stuck and is shown so.
+    // Held or not, the pull request is stuck and is shown so.
     assert_eq!(
         state(&i, &set(&[5]), &none(), &markers()),
         State::Stuck(105)
@@ -280,7 +284,7 @@ fn a_pull_request_is_not_stuck_while_a_cycle_runs_or_nobody_is_needed() {
         let i = in_review(5, &labels, head, &pull_labels);
         assert_eq!(
             state(&i, &none(), &none(), &markers()),
-            State::Reserved,
+            State::InReview,
             "{labels:?} {pull_labels:?}"
         );
     }
@@ -297,7 +301,7 @@ fn only_the_pull_request_of_the_issues_own_cycle_is_stuck() {
         let i = in_review(5, &[needs], head, &[]);
         assert_eq!(
             state(&i, &none(), &none(), &markers()),
-            State::Reserved,
+            State::InReview,
             "{head}"
         );
     }
@@ -1130,7 +1134,7 @@ fn view_puts_parts_in_their_epic_and_rest_loose() {
             .collect::<Vec<_>>(),
         vec![
             (5, State::CanStart),
-            (8, State::Reserved),
+            (8, State::InReview),
             (10, State::NeedsApproval)
         ]
     );

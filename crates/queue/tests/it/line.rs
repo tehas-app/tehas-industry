@@ -21,7 +21,8 @@ fn view() -> View {
         item(6, State::Stuck(60)),
         item(7, State::Running),
         item(8, State::Planning),
-        item(9, State::Reserved),
+        item(9, State::Held),
+        item(10, State::InReview),
     ]
     .into_iter()
     .map(|i| (i.issue, i))
@@ -53,7 +54,8 @@ fn each_state_is_counted_once_and_an_epic_by_its_parts() {
             waits: 3,
             stuck: 1,
             running: 2,
-            reserved: 1,
+            held: 1,
+            in_review: 1,
         }
     );
 }
@@ -207,4 +209,14 @@ fn a_record_from_before_the_hold_count_reads_with_none() {
     // And one with none writes no field, as before the count.
     let none = Record { holds: None, ..r };
     assert!(serde_json::to_value(&none).unwrap().get("holds").is_none());
+}
+
+#[test]
+fn counts_from_before_held_and_in_review_still_read() {
+    // A workshop before 1.0 wrote one count for both as "reserved".
+    let old: Counts = serde_json::from_str(
+        r#"{"can_start":1,"needs_approval":2,"waits":0,"stuck":0,"running":1,"reserved":3}"#,
+    )
+    .unwrap();
+    assert_eq!((old.held, old.in_review, old.can_start), (0, 0, 1));
 }

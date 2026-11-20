@@ -15,7 +15,8 @@
       "waits": 1,
       "stuck": 1,
       "running": 1,
-      "reserved": 0
+      "held": 0,
+      "in_review": 0
     },
     "oldest_approval": 1382400
   },

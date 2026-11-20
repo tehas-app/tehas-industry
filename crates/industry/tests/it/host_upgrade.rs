@@ -846,50 +846,27 @@ fn a_workshop_whose_container_is_not_there_is_not_made_by_an_upgrade() {
 }
 
 #[test]
-fn a_container_under_the_old_name_is_brought_up_to_date_too() {
-    // workshop create renames it; the upgrade only has to find it.
-    let (_r, l, h) = host();
-    with_workshop_settings(&l);
-    containers(&h, &["foreman"]);
-    run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
-    assert!(
-        workshop_create_line(&h).is_some(),
-        "{:#?}",
-        h.calls.borrow()
-    );
-}
-
-#[test]
-fn a_container_under_the_chat_era_name_is_refused_before_any_change() {
-    let (_r, l, h) = host();
-    with_workshop_settings(&l);
-    containers(&h, &["millwright"]);
-    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
-    assert!(e.contains("upgrade to v0.13.1 first"), "{e}");
-    assert!(e.contains("From the chat to foreman"), "{e}");
-    assert!(e.contains("nothing was changed"), "{e}");
-    assert!(!h.ran("install -m 0755"), "{:#?}", h.calls.borrow());
-    assert!(workshop_create_line(&h).is_none());
-}
-
-#[test]
-fn two_of_the_workshops_containers_are_refused_before_any_change() {
+fn a_container_under_a_name_from_before_0_37_is_refused_before_any_change() {
     for there in [
-        &["foreman", "workshop"][..],
+        &["foreman"][..],
+        &["millwright"],
+        &["foreman", "workshop"],
         &["millwright", "workshop"],
-        &["millwright", "foreman"],
         &["millwright", "foreman", "workshop"],
     ] {
         let (_r, l, h) = host();
         with_workshop_settings(&l);
         containers(&h, there);
         let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
-        assert!(e.contains("a person decides which"), "{there:?}: {e}");
+        assert!(e.contains("from before 0.37.x"), "{there:?}: {e}");
+        assert!(e.contains("docs/upgrade-1.0.md"), "{there:?}: {e}");
+        assert!(e.contains("nothing was changed"), "{there:?}: {e}");
         assert!(
             !h.ran("install -m 0755"),
             "{there:?}: {:#?}",
             h.calls.borrow()
         );
+        assert!(workshop_create_line(&h).is_none(), "{there:?}");
     }
 }
 
@@ -946,60 +923,6 @@ fn a_rollback_leaves_the_workshops_old_program_name_out() {
         "{:#?}",
         h.calls.borrow()
     );
-}
-
-#[test]
-fn a_chat_era_secret_is_refused_before_any_change() {
-    let (_r, l, h) = host();
-    h.answer(
-        "systemd-creds decrypt",
-        0,
-        &format!("INDUSTRY_CHAT_APP_KEY=abc\n{}", app_secrets()),
-    );
-    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
-    assert!(
-        e.contains("INDUSTRY_CHAT_APP_KEY is a chat-era name"),
-        "{e}"
-    );
-    assert!(e.contains("upgrade to v0.13.1 first"), "{e}");
-    assert!(e.contains("nothing was changed"), "{e}");
-    assert!(!h.ran("install -m 0755"), "{:#?}", h.calls.borrow());
-}
-
-#[test]
-fn the_chat_eras_gate_line_is_refused_before_any_change() {
-    let (_r, l, h) = host();
-    let keys = l.home().join(".ssh/authorized_keys");
-    std::fs::create_dir_all(keys.parent().unwrap()).unwrap();
-    std::fs::write(
-        &keys,
-        "restrict,command=\"x\" ssh-ed25519 AAAAOld industry-chat-gate\n",
-    )
-    .unwrap();
-    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
-    assert!(e.contains("industry-chat-gate"), "{e}");
-    assert!(e.contains("nothing was changed"), "{e}");
-    assert!(!h.ran("install -m 0755"), "{:#?}", h.calls.borrow());
-}
-
-#[test]
-fn the_chat_eras_names_in_a_running_container_are_refused_before_any_change() {
-    let (_r, l, h) = host();
-    with_workshop_settings(&l);
-    containers(&h, &["foreman"]);
-    h.answer("incus info foreman", 0, "Status: RUNNING\n");
-    h.answer(
-        "incus exec foreman -- sh -c ! test -e /var/lib/industry-chat",
-        1,
-        "",
-    );
-    let e = run(&h, &l, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
-    assert!(
-        e.contains("the chat era's names are still in the foreman container"),
-        "{e}"
-    );
-    assert!(e.contains("nothing was changed"), "{e}");
-    assert!(!h.ran("install -m 0755"), "{:#?}", h.calls.borrow());
 }
 
 /// The example's settings with `[millwright]` over acme-web, and its unit

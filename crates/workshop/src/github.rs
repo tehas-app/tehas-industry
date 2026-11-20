@@ -371,8 +371,13 @@ pub fn state_live(
     if let Some(pull) = stuck_pull(issue) {
         return State::Stuck(pull);
     }
-    if reserved.contains(&number) || in_review {
-        return State::Reserved;
+    // A reservation is a person's choice and says more than the pull
+    // request does, so it wins.
+    if reserved.contains(&number) {
+        return State::Held;
+    }
+    if in_review {
+        return State::InReview;
     }
     if labels.contains(RUNNING) && live.is_none_or(|l| l.runs(issue, number)) {
         return State::Running;
@@ -384,7 +389,7 @@ pub fn state_live(
     // improvement loop: such a finding is held as one in review is, never
     // marked to start.
     if ticket::industry::held(|l| labels.contains(l)) {
-        return State::Reserved;
+        return State::Held;
     }
     // As the dispatcher reads it, links before the label: a link to an open
     // issue holds whatever the labels (`links_ok`). A link the queue cannot
@@ -2279,7 +2284,7 @@ pub fn order_issues(picked: &Picked) -> Vec<u64> {
 
 /// Whether a number industry reserves is one tehas would start: it carries a
 /// label tehas reads as ready, which is all tehas reads about it. `state`
-/// answers Reserved before it looks at labels, so this is where the two facts
+/// answers Held before it looks at labels, so this is where the two facts
 /// meet.
 fn reserved_starts(issues: &[Value], reserved: &BTreeSet<u64>) -> bool {
     issues.iter().any(|i| {
