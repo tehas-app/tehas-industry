@@ -2237,3 +2237,97 @@ fn audit_list_keeps_the_rows_run_most_lately() {
         3
     );
 }
+
+/// Rows of this factory stamped with another industry's name are not an
+/// empty read (#1346): the reads a pass acts on print what they read, then
+/// say how many they could not, and exit 1.
+#[test]
+fn rows_under_another_industry_name_are_unread_not_empty() {
+    if script().is_some() {
+        return; // The script before the move had no such check.
+    }
+    let m = Mem::new();
+    let mine = m.ok(&["case", "add", "12", "cap", "c", "a"]);
+    let stray = m.ok(&["case", "add", "13", "cap", "c", "a"]);
+    let ask = m.ok(&["ask", "add", "14", "Which way?"]);
+    let hold = m.ok(&["hold", "add", "issues:15", "owner", "merged", "wait"]);
+    // Another factory's rows under another name are none of this one's.
+    let theirs = m.run_as(&F2, &[], &["case", "add", "16", "cap", "c", "a"]);
+    assert_eq!(theirs.code, 0, "{}", theirs.stderr);
+    let db = m.sql();
+    db.execute(
+        &format!("UPDATE cases SET industry = 'old' WHERE id = {stray}"),
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE cases SET industry = 'other' WHERE factory = 'f2'",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        &format!("UPDATE asks SET industry = 'old' WHERE id = {ask}"),
+        [],
+    )
+    .unwrap();
+    db.execute(
+        &format!("UPDATE holds SET industry = 'old' WHERE id = {hold}"),
+        [],
+    )
+    .unwrap();
+    drop(db);
+
+    let open = m.run(&["case", "open"]);
+    assert_eq!(open.code, 1, "{}", open.stderr);
+    assert!(open.stdout.contains(&format!("{mine} ")), "{}", open.stdout);
+    assert!(
+        open.stdout
+            .ends_with("unread 1 rows under another industry name\n"),
+        "{}",
+        open.stdout
+    );
+    assert!(
+        open.stderr.contains("1 pending cases of factory f1")
+            && open.stderr.contains("(old 1)")
+            && open.stderr.contains("MW_INDUSTRY=i1")
+            && open.stderr.contains("mw-mem adopt <name>"),
+        "{}",
+        open.stderr
+    );
+    for args in [
+        &["ask", "open"][..],
+        &["ask", "stale"],
+        &["hold", "list"],
+        &["hold", "free", "15"],
+    ] {
+        let o = m.run(args);
+        assert_eq!(o.code, 1, "{args:?}: {}", o.stderr);
+        assert!(o.stdout.contains("unread 1 rows"), "{args:?}: {}", o.stdout);
+    }
+    // F2's own read sees its row under `other` the same way, and F1's
+    // `adopt` leaves it alone.
+    assert_eq!(m.run_as(&F2, &[], &["case", "open"]).code, 1);
+
+    assert_eq!(m.code(&["adopt", "i1"]), 64, "the settings' own name");
+    assert_eq!(m.code(&["adopt", "Old"]), 64, "not a name");
+    assert_eq!(m.code(&["adopt"]), 64);
+    assert_eq!(
+        m.ok(&["adopt", "old"]),
+        "adopted 1 cases\nadopted 1 asks\nadopted 1 holds"
+    );
+    assert_eq!(m.code(&["adopt", "old"]), 1, "nothing left under it");
+    let open = m.ok(&["case", "open"]);
+    assert!(open.contains(&format!("{stray} ")), "{open}");
+    assert!(!open.contains("unread"), "{open}");
+    assert!(m.ok(&["ask", "open"]).contains("Which way?"));
+    assert_eq!(
+        m.run(&["hold", "free", "15"]).code,
+        2,
+        "the hold holds again"
+    );
+    assert_eq!(
+        m.one("SELECT count(*) FROM cases WHERE industry = 'other'"),
+        "1",
+        "another factory's row is not moved"
+    );
+}

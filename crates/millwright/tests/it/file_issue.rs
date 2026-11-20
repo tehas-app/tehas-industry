@@ -438,6 +438,31 @@ fn comment_posts_one_comment_to_the_backlog() {
     }
 }
 
+/// An audit's agent files nothing (#1159): `new` and `comment` refuse with
+/// 77 and reach no GitHub, and the read verbs still answer.
+#[test]
+fn an_audit_s_agent_files_nothing() {
+    for way in WAYS {
+        let mut r = Rig::new(way);
+        r.set("MW_AUDIT", "1");
+        let body = r.path("body.md");
+        for args in [
+            vec!["new", "comp-a", "high", "A finding", body.as_str()],
+            vec!["comment", "42", body.as_str()],
+        ] {
+            let out = r.run(&args);
+            assert_eq!(out.status.code(), Some(77), "{way:?} {args:?}: {out:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("return the finding as text"),
+                "{way:?}: {out:?}"
+            );
+        }
+        assert_eq!(r.log(), "", "{way:?}: nothing reached GitHub");
+        let (code, _) = r.code(&["visibility", "comp-a"]);
+        assert_ne!(code, 77, "{way:?}: a read is not refused");
+    }
+}
+
 #[test]
 fn search_reads_the_backlog_and_each_component_with_a_repository() {
     for way in WAYS {
