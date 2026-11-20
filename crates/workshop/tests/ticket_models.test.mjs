@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { isOrigin, size, takeFiles, took, when } from "../assets/industry-ticket.model.js";
+import { isOrigin, refusal, size, takeFiles, took, when } from "../assets/industry-ticket.model.js";
 
 test("a size reads in plain units", () => {
   assert.equal(size(5), "5 B");
@@ -44,4 +44,11 @@ test("only a plain origin frames the page", () => {
   assert.ok(isOrigin("https://wizard.example.org"));
   assert.ok(isOrigin("http://127.0.0.1:8080"));
   for (const no of ["", "https://a.example.org/x", "https://u@a.example.org", "javascript:x", "https://a b"]) assert.ok(!isOrigin(no), no);
+});
+
+test("a refused stream is said by its status", () => {
+  assert.equal(refusal(401), "Sign in to see this ticket.");
+  assert.equal(refusal(404), "There is no such ticket here.");
+  assert.equal(refusal(400), "That is not the number of a ticket.");
+  assert.equal(refusal(502), "The server answered 502.");
 });

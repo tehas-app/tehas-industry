@@ -7,6 +7,16 @@ export const PARTS = ["head", "progress", "chat", "logbook"];
 export const SEND = "Send";
 export const WITHDRAW = "Withdraw";
 
+// What the page says when the workshop refuses its stream. The stream
+// gives the status, not the answer's text.
+/** @param {number} status */
+export function refusal(status) {
+  if (status === 400) return "That is not the number of a ticket.";
+  if (status === 401) return "Sign in to see this ticket.";
+  if (status === 404) return "There is no such ticket here.";
+  return "The server answered " + status + ".";
+}
+
 // A file's size in plain units, as the server writes it on a chip.
 /** @param {number} bytes */
 export function size(bytes) {

@@ -8,8 +8,8 @@
 // sign-in. The wizard's page that frames it posts it the frame's session,
 // from the one origin `data-parent` names; the page keeps it in memory and
 // sends it as a header (industry-ticket.wire.js). Both forms follow the
-// ticket with a `fetch` stream (stream.js), since EventSource sends no
-// header.
+// ticket with the kit's stream, read over `fetch`, since EventSource sends
+// no header.
 //
 // The page names its API (`data-api`), so one script serves the chat site
 // and the factory's host site.
@@ -23,7 +23,6 @@ if (typeof document !== "undefined") {
   if (root && root.dataset.factory) {
     Ticket.start({
       root,
-      fetch: window.fetch.bind(window),
       parent: window.parent !== window ? window.parent : null,
       listen: (fn) => window.addEventListener("message", fn),
       local: (() => {

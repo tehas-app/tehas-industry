@@ -2352,7 +2352,7 @@ async fn the_page_names_its_home_on_each_site() {
     for want in [
         "data-api=\"/api/acme-web/ticket/398\"",
         &format!("src=\"{TICKET_JS}\""),
-        "href=\"/stream.js\"",
+        "href=\"/vendor/tehas/host/fun/kit/stream.js\"",
         &format!("href=\"{THEME_BEESKNEES26_CSS}\""),
         "action=\"/auth/signout\"",
     ] {
@@ -2366,7 +2366,7 @@ async fn the_page_names_its_home_on_each_site() {
     for want in [
         "data-api=\"/api/ticket/398\"",
         &format!("src=\"{TICKET_JS}\""),
-        "href=\"/stream.js\"",
+        "href=\"/vendor/tehas/host/fun/kit/stream.js\"",
         "action=\"/auth/signout\"",
     ] {
         assert!(page.contains(want), "{want}: {page}");
@@ -2381,27 +2381,39 @@ async fn the_page_names_its_home_on_each_site() {
 
 #[tokio::test]
 async fn the_page_reads_its_ticket_from_one_stream_alone() {
-    // No `GET` of the view and no EventSource: the first parts of
-    // one `fetch` stream draw the page, read by the reader the wizard
-    // shares.
+    // No `GET` of the view and no EventSource: the first parts of one
+    // stream draw the page, followed with the kit's stream over `fetch`,
+    // and its presses are the kit's.
     // The page's behaviour is in its render module; how it asks is in its
     // wire module.
     let js = concat!(
         include_str!("../../assets/industry-ticket.render.js"),
         include_str!("../../assets/industry-ticket.wire.js"),
+        include_str!("../../assets/industry-ticket.state.js"),
         include_str!("../../assets/ticket.js"),
     );
     assert!(!js.contains(".EventSource"), "a second way to follow");
     assert!(!js.contains("\"GET\""), "a GET of the view");
     assert!(!js.contains("getReader("), "a stream reader of its own");
+    assert!(!js.contains("fetch("), "a request of its own");
     assert_eq!(js.matches("base + \"/events\"").count(), 1);
-    assert!(js.contains("Stream.read(r.body, \"\\n\\n\""));
-    // It imports the reader and the shared helpers, and its page preloads
-    // them; the page keeps no copy.
-    assert!(js.contains("import { Stream } from \"./stream.js\";"));
+    assert!(js.contains("stream(base + \"/events\" + q, { ...events(frame), on: onEvent })"));
+    // It imports the kit's stream and press and the shared helpers, and its
+    // page preloads them; the page keeps no copy.
+    assert!(
+        js.contains("import { stream } from \"../../../vendor/tehas/host/fun/kit/stream.js\";")
+    );
+    assert!(js.contains(
+        "import { PressError, press } from \"../../../vendor/tehas/host/fun/kit/press.js\";"
+    ));
     assert!(js.contains("import { Kit } from \"./kit.js\";"));
     let page = pages::ticket(MANAGED, 398, None);
-    for preload in ["/kit.js", "/stream.js"] {
+    for preload in [
+        "/kit.js",
+        "/vendor/tehas/host/fun/kit/stream.js",
+        "/vendor/tehas/host/fun/kit/press.js",
+        "/vendor/tehas/host/fun/kit/request.js",
+    ] {
         let at = page
             .find(&format!("<link rel=\"modulepreload\" href=\"{preload}\">"))
             .unwrap_or_else(|| panic!("{preload}: {page}"));
@@ -2554,7 +2566,8 @@ async fn a_host_site_holds_its_session_in_a_host_prefixed_cookie_at_its_root() {
         TICKET_JS,
         "/kit.js",
         "/swap.js",
-        "/stream.js",
+        "/vendor/tehas/host/fun/kit/stream.js",
+        "/vendor/tehas/host/fun/kit/press.js",
         "/industry-ticket.render.js",
         "/vendor/tehas/host/fun/kit/vendor/solid.js",
         THEME_BEESKNEES26_CSS,

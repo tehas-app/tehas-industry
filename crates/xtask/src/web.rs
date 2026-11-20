@@ -82,7 +82,7 @@ pub const BUSINESS: Source = Source {
 };
 
 /// tehas's front-end kit as the vendored folder holds it: the island base,
-/// the feeds, the presses and the request helpers they share, the page
+/// the feeds, the streams and presses with their request helpers, the page
 /// stores, the shared parts and its stylesheet, and
 /// beside them Solid as one module. A page that loads no island loads none
 /// of it.
@@ -92,6 +92,7 @@ pub const KIT: Source = Source {
         "island.js",
         "feed.js",
         "request.js",
+        "stream.js",
         "press.js",
         "state.js",
         "parts.js",
@@ -144,7 +145,7 @@ pub const WIZARD: Target = Target {
         },
         Source {
             dir: WORKSHOP_ASSETS,
-            only: &["kit.js", "stream.js", "theme-industry.css"],
+            only: &["kit.js", "theme-industry.css"],
             pick: &[],
             keep_path: false,
         },

@@ -180,11 +180,8 @@ async fn the_page_is_served_with_its_files_and_no_inline_code() {
         stream.headers["content-type"],
         "text/javascript; charset=utf-8"
     );
-    // The one stream reader, the ticket page's, and no copy of it here.
-    assert_eq!(
-        stream.text,
-        include_str!("../../../workshop/assets/stream.js")
-    );
+    // The stream reader the wizard's page reads its draft with.
+    assert_eq!(stream.text, include_str!("../../assets/stream.js"));
     assert!(js.text.contains("Stream.read(") && !js.text.contains("getReader("));
     // The shared helpers, the workshop's, and no copy of them here.
     let kit = s.get(assets::KIT_JS).await;
@@ -529,6 +526,7 @@ const TICKET_JS: &str = concat!(
     include_str!("../../../workshop/assets/ticket.js"),
     include_str!("../../../workshop/assets/industry-ticket.render.js"),
     include_str!("../../../workshop/assets/industry-ticket.wire.js"),
+    include_str!("../../../workshop/assets/industry-ticket.state.js"),
 );
 const TICKET_PARTS: &str = include_str!("../../../workshop/src/ticket_parts.rs");
 /// the workshop's chat site beside `LANDING`, where the ticket pages are.

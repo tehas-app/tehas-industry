@@ -1,56 +1,42 @@
-// The ticket page's requests, each sent as the page has always sent it. In
-// the ticket wizard's frame the page holds no cookie sign-in: it sends the
-// frame's session as a header and no credentials. Every way the page names
+// The ticket page's requests, each sent as the page has always sent it, on
+// the kit's stream and press. In the ticket wizard's frame the page holds
+// no cookie sign-in: it sends the frame's session as a header
+// (industry-ticket.state.js) and no credentials. Every way the page names
 // who it is lives here, in these few functions, and nowhere else.
+import { PressError, press } from "../../../vendor/tehas/host/fun/kit/press.js";
+import { sessionHeaders } from "./industry-ticket.state.js";
 
 // What a refused call throws once the frame's session ended: the page
 // says so already, and nothing draws over it.
 export const SIGNED_OUT = new Error("Signed out. Sign in again in the wizard.");
 
-// A press, posted to `url`; the answer is the page's view, with its parts.
-// `ended` is called when the frame's session is refused.
-export async function call(deps, url, frame, session, body, ended) {
-  const headers = { "content-type": "application/json" };
-  const init = { method: "POST", headers, body: JSON.stringify(body) };
-  if (frame) {
-    if (!session) throw SIGNED_OUT;
-    headers["X-Industry-Session"] = session;
-    init.credentials = "omit";
-    init.cache = "no-store";
-  }
-  const r = await deps.fetch(url, init);
-  let v = null;
+// A press, posted to `url` as JSON; the answer is the page's view, with its
+// parts, or null when it is not JSON. `session` is the frame's, and `ended`
+// is called when the workshop refuses it.
+export async function call(url, frame, session, body, ended) {
+  if (frame && !session) throw SIGNED_OUT;
+  let r;
   try {
-    v = await r.json();
+    r = await press(url, frame ? { body, headers: sessionHeaders, credentials: "omit", parse: "text" } : { body, parse: "text" });
+  } catch (e) {
+    if (!(e instanceof PressError)) throw e;
+    if (frame && e.status === 401) {
+      ended();
+      throw SIGNED_OUT;
+    }
+    const v = e.data;
+    throw new Error((v && v.error) || "The server answered " + e.status + ".");
+  }
+  try {
+    return JSON.parse(r.data);
   } catch (_) {
-    v = null;
+    return null;
   }
-  if (frame && r.status === 401) {
-    ended();
-    throw SIGNED_OUT;
-  }
-  if (!r.ok) throw new Error((v && v.error) || "The server answered " + r.status + ".");
-  return v;
 }
 
-// The ticket's stream at `url`, read with `fetch`, since EventSource sends
-// no header.
-export function events(deps, url, frame, session, signal) {
-  const init = { cache: "no-store", signal };
-  if (frame) {
-    init.headers = { "X-Industry-Session": session };
-    init.credentials = "omit";
-  }
-  return deps.fetch(url, init);
-}
-
-// What a refused answer says, from its JSON or its status.
-export async function why(r) {
-  try {
-    const v = await r.json();
-    if (v && typeof v.error === "string") return v.error;
-  } catch (_) {
-    // Not JSON: the status says it.
-  }
-  return "The server answered " + r.status + ".";
+// How the page follows the ticket's stream (kit/stream.js): in the frame
+// with the session as a header and no cookie, else with the cookie alone.
+/** @returns {{ headers?: () => object, credentials?: RequestCredentials }} */
+export function events(frame) {
+  return frame ? { headers: sessionHeaders, credentials: "omit" } : {};
 }

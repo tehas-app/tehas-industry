@@ -9,7 +9,7 @@
 // sign in twice and nothing outside the two pages sees it.
 
 import { Kit } from "../../workshop/assets/kit.js";
-import { Stream } from "../../workshop/assets/stream.js";
+import { Stream } from "./stream.js";
 
 (function () {
   const root = document.getElementById("wizard");

@@ -90,6 +90,17 @@ function answer(name) {
   return [200, { parts: PARTS[name] }];
 }
 
+// The page that is open, stopped when the next opens. The kit's stream and
+// press read through the window's `fetch`, so each page puts its stand-in
+// there.
+let opened = null;
+function open(fetch, deps) {
+  if (opened) opened.stop();
+  window.fetch = fetch;
+  opened = Ticket.start(deps);
+  return opened;
+}
+
 // The page's `<main>` as the server's template writes it.
 function main(data) {
   const root = document.createElement("main");
@@ -133,7 +144,7 @@ async function page(name, routes, local, stream) {
     if (name) s.view(name);
     return Promise.resolve(response);
   };
-  const t = Ticket.start({ root, fetch, now: () => NOW, local: local || memoryStorage() });
+  const t = open(fetch, { root, now: () => NOW, local: local || memoryStorage() });
   await settle();
   return { root, server, streams, t };
 }
@@ -529,7 +540,8 @@ check("a_stream_that_could_not_read_the_ticket_says_why", async () => {
 
 check("a_refused_stream_says_why_and_stops", async () => {
   const { root, server } = await page("base", {}, null, [401, { error: "sign in first" }]);
-  assert(root.querySelector(".tk-error").textContent === "sign in first", root.textContent);
+  assert(await eventually(() => root.querySelector(".tk-error")), "no refusal: " + root.textContent);
+  assert(root.querySelector(".tk-error").textContent === "Sign in to see this ticket.", root.textContent);
   await new Promise((r) => setTimeout(r, 50));
   assert(server.calls.length === 1, "asked again after a refusal");
 });
@@ -589,7 +601,7 @@ async function framed(name, routes, more, status) {
   const sent = [];
   const wizard = { postMessage: (data, origin) => sent.push({ data, origin }) };
   let listener = null;
-  const t = Ticket.start({ root, fetch, parent: wizard, listen: (fn) => (listener = fn) });
+  const t = open(fetch, { root, parent: wizard, listen: (fn) => (listener = fn) });
   const post = async (data, origin, source) => {
     listener({ data, origin: origin || WIZARD, source: source || wizard });
     await settle();

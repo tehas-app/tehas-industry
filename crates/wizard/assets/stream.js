@@ -1,7 +1,7 @@
-// Reads a stream that a page follows with `fetch`, the one reader the ticket
-// page and the ticket wizard share. Both read with `fetch` rather than
-// EventSource because a framed page sends its session as a header, and
-// EventSource sends none.
+// Reads a stream that the ticket wizard's page follows with `fetch` rather
+// than EventSource, because a framed page sends its session as a header,
+// and EventSource sends none. The workshop's pages follow theirs with the
+// kit's stream; this goes when the wizard moves to the kit.
 
 export const Stream = (() => {
   // Reads `body` and hands each record to `each`. Records end with `sep`:

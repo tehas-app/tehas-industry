@@ -1,7 +1,8 @@
 // The ticket page in Solid. The server renders every part of the page
 // (src/ticket_parts.rs) and its skeleton (ticket.html); its one event
-// stream sends each part as HTML in an event named after it, only when it
-// changed, and the page puts it in place with `Swap.part`. What the page
+// stream, followed with the kit's stream, sends each part as HTML in an
+// event named after it, only when it changed, and the page puts it in place
+// with `Swap.part`. What the page
 // adds is its own state, in one store: which form of the chat is open, what
 // the person is typing and the files they chose, the press on its way, what
 // a refusal said, the status box and the switch between chat and logbook. A
@@ -22,13 +23,16 @@ import {
   createStore,
   flush,
   html,
+  onCleanup,
   render,
 } from "../../../vendor/tehas/host/fun/kit/vendor/solid.js";
+import { resetPage } from "../../../vendor/tehas/host/fun/kit/state.js";
+import { stream } from "../../../vendor/tehas/host/fun/kit/stream.js";
 import { Kit } from "./kit.js";
-import { Stream } from "./stream.js";
 import { Swap } from "./swap.js";
-import { HIDE_KEY, PARTS, SEND, WITHDRAW, isOrigin, size, takeFiles, took, when } from "./industry-ticket.model.js";
-import { SIGNED_OUT, call, events, why } from "./industry-ticket.wire.js";
+import { HIDE_KEY, PARTS, SEND, WITHDRAW, isOrigin, refusal, size, takeFiles, took, when } from "./industry-ticket.model.js";
+import { useSession } from "./industry-ticket.state.js";
+import { SIGNED_OUT, call, events } from "./industry-ticket.wire.js";
 
 function readHidden(local) {
   try {
@@ -87,9 +91,14 @@ function base64(file) {
   });
 }
 
-/** The page on `deps.root`, in a Solid root of its own for the page's life. */
+/**
+ * The page on `deps.root`, in a Solid root of its own for the page's life.
+ * `stop` disposes it, its stream with it.
+ */
 export function start(deps) {
-  return createRoot(() => page(deps));
+  // The page's state starts anew with each start.
+  resetPage();
+  return createRoot((stop) => ({ ...page(deps), stop }));
 }
 
 function page(deps) {
@@ -117,20 +126,28 @@ function page(deps) {
   // One press at a time. While it is on its way the chat's buttons grey
   // out and the one pressed, named by its label, turns.
   const [pending, setPending] = createOptimistic(/** @type {string | null} */ (null));
-  // Not drawn: the frame's session, the stream being read, and the page's
-  // nodes while a failure stands in their place.
-  let session = null;
-  let stream = null;
+  // The frame's session, which every request reads (industry-ticket.wire.js).
+  const session = useSession();
+  const signedIn = () => session.state.id !== "";
+  // Not drawn: the disposer of the stream's root while the page follows
+  // it, and the page's nodes while a failure stands in their place.
+  let following = null;
   let kept = null;
   // The page's clock, in seconds; a test may stand in for it.
   const clock = deps.now || (() => Math.floor(Date.now() / 1000));
   const narrow = () => typeof window !== "undefined" && window.matchMedia && window.matchMedia("(max-width: 700px)").matches;
   if (typeof window !== "undefined") {
-    window.addEventListener("resize", () => placeBox(root, narrow()));
-    setInterval(() => retime(root, clock()), 30000);
+    const onResize = () => placeBox(root, narrow());
+    window.addEventListener("resize", onResize);
+    const ticking = setInterval(() => retime(root, clock()), 30000);
+    onCleanup(() => {
+      window.removeEventListener("resize", onResize);
+      clearInterval(ticking);
+    });
   }
+  onCleanup(() => unfollow());
 
-  const post = (path, body) => call(deps, base + path + q, frame, session, body, signedOut);
+  const post = (path, body) => call(base + path + q, frame, session.state.id, body, signedOut);
 
   // The parts a press answered with, put in place.
   function take(v) {
@@ -424,7 +441,7 @@ function page(deps) {
   // (`Swap.part` keeps it).
   function part(name, markup) {
     // Once signed out in the frame, nothing more is drawn over that.
-    if (frame && !session) return;
+    if (frame && !signedIn()) return;
     restore();
     if (name === "chat") {
       const fresh = Swap.nodes(markup).firstElementChild;
@@ -472,7 +489,7 @@ function page(deps) {
     root.replaceChildren(/** @type {Node} */ (html`<p class="tk-error" role="alert">${message}</p>`));
   }
   function restore() {
-    if (!kept || (frame && !session)) return;
+    if (!kept || (frame && !signedIn())) return;
     root.replaceChildren(...kept);
     kept = null;
   }
@@ -480,64 +497,51 @@ function page(deps) {
   // The session ended: in the frame the wizard's page shows its sign-in,
   // and this page keeps nothing of it.
   function signedOut() {
-    session = null;
-    if (stream) stream.abort();
-    stream = null;
+    session.actions.end();
+    unfollow();
     if (frame) deps.parent.postMessage({ signed_out: true }, parent);
     fail(SIGNED_OUT.message);
   }
 
-  // Reads the ticket's stream, and opens it again when it ends. The server
-  // sends each part as HTML in an event of its name, the first view at
-  // once, and `failed` when it could not build the first. A refusal (sign
-  // in, no such ticket) is shown and ends the following; a server or
-  // network failure is tried again, slower each time.
-  async function follow() {
-    const ctl = new AbortController();
-    stream = ctl;
-    const live = () => stream === ctl;
-    let pause = 1000;
-    while (live() && (!frame || session)) {
-      let r = null;
-      try {
-        r = await events(deps, base + "/events" + q, frame, session, ctl.signal);
-      } catch (_) {
-        r = null;
-      }
-      if (!live()) return;
-      if (frame && r && r.status === 401) return signedOut();
-      if (r && r.ok && r.body) {
-        if ((await Stream.read(r.body, "\n\n", live, onEvent)) === "stop") return;
-        pause = 1000;
-      } else {
-        if (r && !r.ok && r.status < 500) {
-          stream = null;
-          return fail(await why(r));
-        }
-        if (r && !r.ok && !s.shown) fail(await why(r));
-        pause = Math.min(pause * 2, 30000);
-      }
-      await new Promise((done) => setTimeout(done, pause));
-    }
+  // Follows the ticket's stream (kit/stream.js), in a root of its own so a
+  // refusal or a sign-out ends it. The server sends each part as HTML in an
+  // event of its name, the first view at once, and `failed` when it could
+  // not build the first. The kit connects again when the stream ends or
+  // breaks, slower each time. A refusal (sign in, no such ticket) is shown
+  // and ends the following; a server failure before any view is shown and
+  // tried again.
+  function follow() {
+    unfollow();
+    createRoot((dispose) => {
+      following = dispose;
+      const live = stream(base + "/events" + q, { ...events(frame), on: onEvent });
+      createEffect(
+        () => live.error(),
+        (e) => {
+          const status = e && /** @type {{ status?: number }} */ (e).status;
+          if (!status) return;
+          if (frame && status === 401) signedOut();
+          else if (status < 500) {
+            unfollow();
+            fail(refusal(status));
+          } else if (!s.shown) fail(refusal(status));
+        },
+      );
+    });
+  }
+  function unfollow() {
+    const dispose = following;
+    following = null;
+    if (dispose) dispose();
   }
 
-  function onEvent(record) {
-    const { name, data } = Stream.event(record);
-    if (name === "signed_out") {
-      signedOut();
-      return "stop";
-    }
-    let v = null;
-    try {
-      v = JSON.parse(data);
-    } catch (_) {
-      // A line that does not read changes nothing.
-      return null;
-    }
-    if (PARTS.includes(name)) {
-      if (typeof v === "string") part(name, v);
-    } else if (name === "failed" && !s.shown) fail((v && v.error) || "The ticket could not be read.");
-    return null;
+  // One event of the stream, its data read as JSON by the kit: one that does
+  // not read never comes here.
+  function onEvent(e) {
+    if (e.type === "signed_out") signedOut();
+    else if (PARTS.includes(e.type)) {
+      if (typeof e.data === "string") part(e.type, e.data);
+    } else if (e.type === "failed" && !s.shown) fail((e.data && e.data.error) || "The ticket could not be read.");
   }
 
   function send() {
@@ -678,14 +682,15 @@ function page(deps) {
     if (event.origin !== parent || event.source !== deps.parent) return;
     const data = event.data;
     if (!data || typeof data !== "object" || typeof data.session !== "string" || !data.session) return;
-    const first = !session;
-    session = data.session;
+    const first = !signedIn();
+    session.actions.set(data.session);
     if (data.filed === true) {
       set((d) => {
         d.filed = true;
       });
-      flush();
     }
+    // The session lands before the stream reads it.
+    flush();
     if (first) follow();
   });
   deps.parent.postMessage({ ready: true }, parent);
