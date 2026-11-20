@@ -25,6 +25,17 @@ fn node_step(name: &str, gate: &str) -> Vec<String> {
     rest[..end].lines().map(|l| l.trim().to_owned()).collect()
 }
 
+// A `KEY=value` line of the vendored tehas host/versions.env.
+fn pinned(key: &str) -> String {
+    let path = workspace_root().join("vendor/tehas/host/versions.env");
+    let text = std::fs::read_to_string(&path).unwrap();
+    text.lines()
+        .find_map(|l| l.strip_prefix(&format!("{key}=")))
+        .unwrap_or_else(|| panic!("{} names {key}", path.display()))
+        .trim()
+        .to_owned()
+}
+
 fn value<'a>(step: &'a [String], key: &str) -> &'a str {
     step.iter()
         .find_map(|l| l.strip_prefix(&format!("{key}: ")))
@@ -46,6 +57,16 @@ fn every_gate_runs_with_the_pinned_node() {
     assert!(
         sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
         "a sha256: {sha}"
+    );
+    assert_eq!(
+        version,
+        pinned("NODE_VERSION"),
+        "the version tehas pins in vendor/tehas/host/versions.env"
+    );
+    assert_eq!(
+        sha,
+        pinned("NODE_SHA256"),
+        "the sha256 tehas pins in vendor/tehas/host/versions.env"
     );
 
     let pos = |line: &str| {

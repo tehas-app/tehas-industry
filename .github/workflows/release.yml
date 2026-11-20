@@ -71,8 +71,8 @@ jobs:
           echo "$RUNNER_TEMP/zig-x86_64-linux-0.14.1" >>"$GITHUB_PATH"
       - name: node at the pinned version
         env:
-          # A new version: the one tehas's host/versions.env names
-          # (NODE_VERSION), and the sha256 of its linux-x64 tar.xz there.
+          # The version and sha256 that vendor/tehas/host/versions.env
+          # names; crates/testing/tests/it/node.rs fails when they differ.
           NODE_VERSION: 22.23.5
           NODE_SHA256: cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8
         run: |
