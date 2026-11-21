@@ -43,7 +43,7 @@ const AHEAD_NAMED: usize = 5;
 /// that is not here gets no words of its own.
 const STEPS: [(&str, &str); 13] = [
     ("explore", "reading the code"),
-    ("plan", "planning the change"),
+    ("plan", "drawing the blueprint"),
     ("branch", "making a branch"),
     ("develop", "writing the change"),
     ("adversarial", "trying to break the change"),

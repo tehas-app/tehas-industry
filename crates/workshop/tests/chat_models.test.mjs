@@ -81,7 +81,7 @@ test("a pill says the state, and asks link to where someone is needed", () => {
   assert.equal(stateOf({ Waits: [9, 12] }).text, "waits on #9, #12");
   assert.equal(stateOf({ Unnamed: "Edited" }).kind, "wait");
   assert.equal(stateOf({ Unnamed: "Nonsense" }).text, "unknown");
-  assert.equal(epicState({ epic: 1, parts: [item(4, "x", "Planning")] }).text, "planning #4");
+  assert.equal(epicState({ epic: 1, parts: [item(4, "x", "Planning")] }).text, "blueprint #4");
   assert.equal(epicState({ epic: 1, parts: [] }).text, "no open parts");
   assert.deepEqual(stateOf("Held"), { text: "held", kind: "quiet" });
   assert.deepEqual(stateOf("InReview"), { text: "in review", kind: "quiet" });

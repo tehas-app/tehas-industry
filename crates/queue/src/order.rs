@@ -207,7 +207,7 @@ pub fn held_back(pin: &Pin, view: &View) -> Option<String> {
             // running one; say so rather than promise a start.
             None => Some("the factory does not have it".into()),
             Some(State::Running) => Some("it is already running".into()),
-            Some(State::Planning) => Some("a planning turn is running on it".into()),
+            Some(State::Planning) => Some("a blueprint turn is running on it".into()),
             Some(State::CanStart) => None,
             Some(State::NeedsApproval) => Some("it needs approval".into()),
             Some(State::Held) => Some("it is held, so it does not start".into()),

@@ -404,7 +404,7 @@ to be worked on once that is mended or closes.";
 pub fn locked(now: &Ticket) -> Option<String> {
     let what = match now {
         Ticket::Running => "A cycle runs on it",
-        Ticket::Planning => "A planning turn runs on it",
+        Ticket::Planning => "A blueprint turn runs on it",
         Ticket::Refreshing => "Its pull request is being refreshed",
         _ => return None,
     };
@@ -468,8 +468,8 @@ pub fn words(label: &str, added: bool, by: Option<&str>) -> String {
         (label::LEAN, true) => format!("{who} chose the lean driver"),
         (RUNNING, true) => "the factory started work".into(),
         (RUNNING, false) => "the factory stopped work".into(),
-        (PLANNING, true) => "the factory started planning".into(),
-        (PLANNING, false) => "the planning turn ended".into(),
+        (PLANNING, true) => "the factory started the blueprint".into(),
+        (PLANNING, false) => "the blueprint turn ended".into(),
         (REFRESHING, true) => "the factory started refreshing the pull request".into(),
         (REFRESHING, false) => "the refresh ended".into(),
         (QUESTION, true) => "waiting on an answer".into(),
