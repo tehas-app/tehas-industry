@@ -281,7 +281,7 @@ The workshop writes GitHub milestones through the App. The rules are in
   a person still presses Release or merges it on GitHub. `"off"`, the
   default, leaves both presses to a person. Each offer in `GET
   /obeya/f/<factory>/releases` carries `roll`, `{"mode", "state", "at",
-  "why"}`, as the spec has it.
+  "why", "auto"}`, as the spec has it.
 
 The code follows this model since #1479: `queue::release` keeps the slots
 current, next and backlog, with Obeya or without it. The routes Obeya calls
