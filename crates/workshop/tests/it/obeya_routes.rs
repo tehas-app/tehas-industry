@@ -269,8 +269,87 @@ impl Floor for Floors {
     }
 }
 
+/// The factory's runs and consoles, as its MCP server gives them: 406 being
+/// built in `work-406-2` after `work-406-1`, and no run of any other ticket.
+/// A log read answers as tehas's `factory_log`: `bytes` from `offset`, with
+/// the whole size.
+struct Runs {
+    sessions: Mutex<BTreeMap<u64, Vec<Value>>>,
+    logs: Mutex<BTreeMap<String, String>>,
+}
+
+/// 406's console: colour, a progress line, and secrets.
+const CONSOLE: &str = "\u{1b}[1mcargo test\u{1b}[0m\n\
+     Compiling 10%\rCompiling 100%\n\
+     GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789\n\
+     curl -H \"Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.e30.x\" https://api.example.org\n\
+     test result: ok. 12 passed\n";
+
+impl Default for Runs {
+    fn default() -> Self {
+        let run = |id: &str, ended: &str| {
+            json!({"id": id, "kind": "work", "issue": 406, "started": "2026-11-21T09:00:00Z",
+                   "ended": ended})
+        };
+        Runs {
+            sessions: Mutex::new(BTreeMap::from([(
+                406,
+                vec![
+                    run("work-406-2", ""),
+                    run("work-406-1", "2026-11-20T10:00:00Z"),
+                ],
+            )])),
+            logs: Mutex::new(BTreeMap::from([
+                ("work-406-2".to_owned(), CONSOLE.to_owned()),
+                ("work-406-1".to_owned(), "the first run\n".to_owned()),
+            ])),
+        }
+    }
+}
+
+impl workshop::console::Consoles for Runs {
+    fn sessions(&self, n: u64) -> Fut<'_, Value> {
+        Box::pin(async move {
+            let s = self
+                .sessions
+                .lock()
+                .unwrap()
+                .get(&n)
+                .cloned()
+                .unwrap_or_default();
+            Ok(json!({"api": 1, "sessions": s}))
+        })
+    }
+
+    fn session<'a>(&'a self, id: &'a str) -> Fut<'a, Value> {
+        Box::pin(async move {
+            let logs = if self.logs.lock().unwrap().contains_key(id) {
+                json!([{"file": "console", "bytes": 1}])
+            } else {
+                json!([])
+            };
+            Ok(json!({"api": 1, "session": {"id": id, "logs": logs}}))
+        })
+    }
+
+    fn log<'a>(&'a self, id: &'a str, file: &'a str, offset: u64, bytes: usize) -> Fut<'a, Value> {
+        Box::pin(async move {
+            let logs = self.logs.lock().unwrap();
+            let text = logs
+                .get(id)
+                .filter(|_| file == "console")
+                .ok_or("no such log")?;
+            let from = (offset as usize).min(text.len());
+            let to = (from + bytes).min(text.len());
+            Ok(json!({"api": 1, "id": id, "file": file, "size": text.len(),
+                      "offset": from, "text": &text[from..to]}))
+        })
+    }
+}
+
 struct Rig {
     _dir: TestDir,
+    runs: Arc<Runs>,
     gh: Fake,
     addr: SocketAddr,
     app: Arc<App>,
@@ -351,6 +430,11 @@ async fn rig_of(read: bool, release: bool) -> Rig {
         Arc::clone(&tracker) as Arc<dyn Issues>,
     );
     app.keep_floor(Arc::new(Floors));
+    let runs = Arc::new(Runs::default());
+    app.keep_consoles(BTreeMap::from([(
+        FACTORY.to_owned(),
+        Arc::clone(&runs) as Arc<dyn workshop::console::Consoles>,
+    )]));
     app.keep_milestones(
         vec![MilestoneSetup {
             factory: FACTORY.into(),
@@ -377,6 +461,7 @@ async fn rig_of(read: bool, release: bool) -> Rig {
     tokio::spawn(Arc::clone(&app).serve(listener));
     Rig {
         _dir: dir,
+        runs,
         gh,
         addr,
         app,
@@ -1257,6 +1342,7 @@ async fn every_route_wants_a_person_who_may_read_the_repository() {
         ("POST", "releases/release"),
         ("GET", "ticket/431"),
         ("GET", "ticket/431/entry/opened"),
+        ("GET", "ticket/406/session"),
         ("POST", "ticket/431/act"),
         ("POST", "ticket/431/comment"),
         ("POST", "ticket/431/withdraw"),
@@ -2201,6 +2287,7 @@ async fn the_samples_are_what_the_routes_answer() {
         ("ticket.running.json", "ticket/406"),
         ("ticket.ready.json", "ticket/433"),
         ("ticket.missing.json", "ticket/999"),
+        ("session.json", "ticket/406/session"),
     ] {
         let (status, body) = r.obeya(&session, "GET", rest, None).await;
         samples::check(name, answer(status, body));
@@ -2783,4 +2870,114 @@ async fn the_release_samples_are_what_the_routes_answer() {
         )
         .await;
     samples::check("release.json", answer(status, body));
+}
+
+#[tokio::test]
+async fn a_session_console_opens_on_its_end_and_reads_on() {
+    let r = rig().await;
+    let session = r.session().await;
+    // A console longer than a chunk: the first read is its last 64 KiB,
+    // from the first whole line in them.
+    let line = |i: usize| format!("line {i:05} of the build\n");
+    let long: String = (0..4000).map(line).collect();
+    assert!(long.len() > workshop::console::CHUNK);
+    r.runs
+        .logs
+        .lock()
+        .unwrap()
+        .insert("work-406-2".into(), long.clone());
+    let (status, body) = r.obeya(&session, "GET", "ticket/406/session", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["run"], "work-406-2");
+    assert_eq!(body["live"], true);
+    assert_eq!(body["size"], long.len());
+    assert_eq!(body["next"], long.len());
+    let text = body["text"].as_str().unwrap();
+    assert!(text.len() <= workshop::console::CHUNK);
+    assert!(text.ends_with(&line(3999)));
+    assert!(text.starts_with("line "), "{}", &text[..40]);
+    let offset = body["offset"].as_u64().unwrap() as usize;
+    assert_eq!(&long[offset..], text);
+
+    // The run writes on; the next read gives what follows, and a line
+    // still being written waits for its end.
+    let next = body["next"].as_u64().unwrap();
+    r.runs
+        .logs
+        .lock()
+        .unwrap()
+        .get_mut("work-406-2")
+        .unwrap()
+        .push_str("test result: ok\nhalf a li");
+    let (status, body) = r
+        .obeya(
+            &session,
+            "GET",
+            &format!("ticket/406/session?offset={next}"),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["offset"], next);
+    assert_eq!(body["text"], "test result: ok\n");
+    assert_eq!(body["next"], next + 16);
+    let (status, body) = r
+        .obeya(&session, "GET", "ticket/406/session?offset=abc", None)
+        .await;
+    assert_eq!(status, 400, "{body}");
+}
+
+#[tokio::test]
+async fn a_session_console_hides_secrets_and_escapes() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r.obeya(&session, "GET", "ticket/406/session", None).await;
+    assert_eq!(status, 200, "{body}");
+    let text = body["text"].as_str().unwrap();
+    assert_eq!(
+        text,
+        "cargo test\nCompiling 100%\nGITHUB_TOKEN=[hidden]\n\
+         curl -H \"Authorization: [hidden]\" https://api.example.org\n\
+         test result: ok. 12 passed\n"
+    );
+    assert!(!body.to_string().contains("ghp_"));
+    assert!(!body.to_string().contains("eyJ"));
+}
+
+#[tokio::test]
+async fn a_ticket_not_worked_on_has_no_session() {
+    let r = rig().await;
+    let session = r.session().await;
+    // 431 has no run at all.
+    let (status, body) = r.obeya(&session, "GET", "ticket/431/session", None).await;
+    assert_eq!((status, body), (200, json!({"run": null})));
+    // 406's runs ended: the last one is shown, not live.
+    for s in r.runs.sessions.lock().unwrap().get_mut(&406).unwrap() {
+        s["ended"] = json!("2026-11-21T10:00:00Z");
+    }
+    let (status, body) = r.obeya(&session, "GET", "ticket/406/session", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["run"], "work-406-2");
+    assert_eq!(body["live"], false);
+    // A run whose console is gone is no session.
+    r.runs.logs.lock().unwrap().remove("work-406-2");
+    let (status, body) = r.obeya(&session, "GET", "ticket/406/session", None).await;
+    assert_eq!((status, body), (200, json!({"run": null})));
+    // A ticket that is not open here.
+    let (status, body) = r.obeya(&session, "GET", "ticket/999/session", None).await;
+    assert_eq!(status, 404);
+    assert_eq!(body["error"], "There is no such open ticket here.");
+}
+
+#[tokio::test]
+async fn a_reader_without_access_gets_no_session() {
+    let r = rig().await;
+    let session = r.session().await;
+    r.gh.tracker(|g| g.repo_status = 404);
+    let (status, body) = r.obeya(&session, "GET", "ticket/406/session", None).await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(
+        body["error"],
+        "Your account cannot read this factory's repository."
+    );
 }

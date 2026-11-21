@@ -924,6 +924,15 @@ async fn serve(s: Serve) -> ExitCode {
             .map(|(w, _)| (w.name.clone(), w.project.clone()))
             .collect(),
     }));
+    app.keep_consoles(
+        watched
+            .iter()
+            .map(|(w, _)| {
+                let c: Arc<dyn workshop::console::Consoles> = Arc::clone(&w.mcp) as _;
+                (w.name.clone(), c)
+            })
+            .collect(),
+    );
     if let Some(relay) = &s.relay {
         // An image attached in a ticket chat goes to the vision model when
         // one is set, and to OCR after it (#970).
