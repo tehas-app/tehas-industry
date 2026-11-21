@@ -7,9 +7,10 @@ use std::collections::BTreeMap;
 
 use testing::TestDir;
 use xtask::{
-    KEY, KIT, MANIFEST, Manifest, VENDOR, check_folder, check_kit, check_tag, differences,
-    from_release, from_source, kit_pin_refused, pull_kit, read_folder, root, sha256_hex,
-    tag_commit, untar, verify_release, with_kit, without_kit,
+    FRONT_PIN, KEY, KIT, MANIFEST, Manifest, VENDOR, check_folder, check_kit, check_tag,
+    differences, from_release, from_source, front_file, front_pin, kit_pin_refused, pull_kit,
+    read_folder, root, sha256_hex, tag_commit, untar, verify_front, verify_release, with_kit,
+    without_kit,
 };
 
 #[test]
@@ -371,4 +372,33 @@ fn the_kit_is_taken_at_the_commit_named_and_not_at_head() {
     assert!(short.contains("40 lower-case hex"), "{short}");
     let missing = pull_kit(&dir, Some(&"0".repeat(40))).unwrap_err();
     assert!(missing.contains("no commit"), "{missing}");
+}
+
+#[test]
+fn the_front_pin_names_the_front_of_its_tag_and_its_hash() {
+    assert_eq!(front_file("v1.2.0"), "tehas-front-v1.2.0-linux-x86_64");
+    let pin = front_pin("v1.2.0", b"front");
+    let lines: Vec<&str> = pin.lines().filter(|l| !l.starts_with('#')).collect();
+    assert_eq!(
+        lines,
+        [
+            "tag v1.2.0".to_owned(),
+            format!(
+                "file {} tehas-front-v1.2.0-linux-x86_64",
+                sha256_hex(b"front")
+            ),
+        ]
+    );
+    let committed = std::fs::read_to_string(root().join(FRONT_PIN)).unwrap();
+    assert!(committed.starts_with("# The tehas front"), "{committed}");
+}
+
+#[test]
+fn a_front_with_no_good_signature_is_refused() {
+    let key = std::fs::read_to_string(root().join(VENDOR).join(KEY)).unwrap();
+    let err = verify_front(&key, b"front", "not a signature", "v1.2.0").unwrap_err();
+    assert!(
+        err.contains("tehas-front-v1.2.0-linux-x86_64's signature"),
+        "{err}"
+    );
 }

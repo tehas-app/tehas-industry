@@ -1,0 +1,6 @@
+# The tehas front industry installs as /usr/local/bin/tehas on a host
+# that has no tehas, written by `cargo xtask tehas front <tag>`, which
+# checked its signature with the vendored release key. Never edit this
+# file by hand: run the step with the new tag.
+tag v1.2.0-beta.2
+file 3dd603b6f80ff7f6896c9b97ce931908c534a014ff79168b2119f2ee7b73d231 tehas-front-v1.2.0-beta.2-linux-x86_64
