@@ -363,7 +363,7 @@ fn store(dir: &TestDir) -> Store {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_held_loop_is_read_and_findings_filed_with_industry_s_labels() {
+async fn stopped_cycles_are_read_and_findings_filed_with_industry_s_labels() {
     let dir = TestDir::new("engineer-findings-file");
     let mut s = store(&dir);
     let f = FakeFactory::with(vec![stopped(7, NOW - 600), stopped(8, NOW - 300)]);
