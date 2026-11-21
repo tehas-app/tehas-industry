@@ -213,19 +213,19 @@ Loading::Map	#1491
 # size's setting and of the labelers option, the app lines a tehas before
 # v0.27.0 read, the tag floors below LOWEST, and the version line under its
 # name before v0.31.0.
-\bold_fixer\b	#PRNUM
-\blabelers_option\b	#PRNUM
-\bcycles_setting\b	#PRNUM
-\bMAX_CYCLES_FROM\b	#PRNUM
-\bTICKET_CONCURRENCY\b	#PRNUM
-\bMIN_TEHAS\b	#PRNUM
-\bMIN_TEHAS_FACTORY_APP\b	#PRNUM
-\bcheck_min_tehas\b	#PRNUM
-\bOldTehas\b	#PRNUM
-\breads_old_app_lines\b	#PRNUM
-\brelease_numbers\b	#PRNUM
-\bis_release_tag\b	#PRNUM
-TEHAS_INDUSTRY_VERSION	#PRNUM
+\bold_fixer\b	#1533
+\blabelers_option\b	#1533
+\bcycles_setting\b	#1533
+\bMAX_CYCLES_FROM\b	#1533
+\bTICKET_CONCURRENCY\b	#1533
+\bMIN_TEHAS\b	#1533
+\bMIN_TEHAS_FACTORY_APP\b	#1533
+\bcheck_min_tehas\b	#1533
+\bOldTehas\b	#1533
+\breads_old_app_lines\b	#1533
+\brelease_numbers\b	#1533
+\bis_release_tag\b	#1533
+TEHAS_INDUSTRY_VERSION	#1533
 
 # The cycle findings' check of the factory's own improvement loop, which no
 # tehas 1.x has (tehas-app/tehas#1927).
