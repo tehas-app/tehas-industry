@@ -1464,7 +1464,7 @@ async fn page_headers() {
     // No script inside the page, not even an import map: the policy
     // allows the site's own files alone.
     assert_eq!(got.header("content-security-policy"), Some(CSP));
-    assert!(!got.body.contains(web_kit::modules::OPEN), "{}", got.body);
+    assert!(!got.body.contains("importmap"), "{}", got.body);
     assert_eq!(got.header("referrer-policy"), Some("no-referrer"));
     assert_eq!(got.header("x-content-type-options"), Some("nosniff"));
 
