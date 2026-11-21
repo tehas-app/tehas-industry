@@ -12,7 +12,7 @@ use model_client::{Answer, Call, Model};
 use serde_json::{Value, json};
 
 use crate::decide::{self, DraftRow, Refusal};
-use crate::store::{Line, Offer, Store, Who};
+use crate::store::{Line, Offer, Store, TicketVersion, Who};
 use crate::tools::{self, OFFER, PROPOSE, Tools};
 
 const SYSTEM: &str = include_str!("system.md");
@@ -49,6 +49,34 @@ pub fn prompt(tools: &Tools, draft: &DraftRow, shaping: &Shaping) -> String {
         .replace("{repo}", &tools.repo)
         .replace("{kind}", kind);
     rules + &shaping.section
+}
+
+/// The label a shaped ticket carries when no plugin's label is known.
+pub const SOME_PLUGIN: &str = "a plugin";
+
+/// `now`, the shaping of this turn's prompt, with what shaped the draft's
+/// earlier tickets added: those are in the model's history still, so a turn
+/// whose skills could not be read files a ticket that says it was shaped.
+/// The prompt holds `now`'s section only.
+pub fn sticky(mut now: Shaping, earlier: &[TicketVersion]) -> Shaping {
+    let mut shaped = !now.skills.is_empty();
+    for v in earlier {
+        shaped |= !v.shaped.is_empty() || !v.shaped_with.is_empty();
+        for s in &v.shaped {
+            if !now.skills.contains(s) {
+                now.skills.push(s.clone());
+            }
+        }
+        for l in &v.shaped_with {
+            if !now.labels.contains(l) {
+                now.labels.push(l.clone());
+            }
+        }
+    }
+    if shaped && now.labels.is_empty() {
+        now.labels.push(SOME_PLUGIN.to_owned());
+    }
+    now
 }
 
 /// Facts of this turn, at the end of the system prompt, where the person
@@ -185,7 +213,10 @@ pub async fn run<M: Model>(
     let Ok(lines) = store.live(draft) else {
         return rest(Refusal::Rest);
     };
-    let shaping = skills.shaping(SKILL_BYTES);
+    let Ok(versions) = store.ticket_versions(draft) else {
+        return rest(Refusal::Rest);
+    };
+    let shaping = sticky(skills.shaping(SKILL_BYTES), &versions);
     let prompt = prompt(tools, &row, &shaping);
     let mut messages = opening(&prompt, &lines, &row);
     let schemas = tools::schemas();

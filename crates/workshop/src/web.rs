@@ -3578,6 +3578,11 @@ impl App {
                 factory_api::Shaping::default()
             }
         };
+        let (shaped, labels) = match self.store.chat(f, n, login) {
+            Ok(rows) => assistant::shaped(&shaping, &rows),
+            // A chat that cannot be read may hold shaped rows.
+            Err(_) => (true, vec![assistant::SOME_PLUGIN.to_owned()]),
+        };
         let reply = match self.ticket_view(t, setup, n, login, Age::Recent).await {
             Ok((mut view, i, _)) => {
                 // The ticket's whole text, so a proposed change starts from it.
@@ -3592,7 +3597,7 @@ impl App {
                     number: n,
                     now: now(),
                 };
-                assistant::turn(&*h.ask, &reads, &scope, &view, &shaping.section).await
+                assistant::turn(&*h.ask, &reads, &scope, &view, &shaping.section, shaped).await
             }
             Err(_) => Err("the ticket could not be read".to_owned()),
         };
@@ -3607,7 +3612,6 @@ impl App {
         let at = now();
         let mut kept = Ok(0);
         if !reply.text.is_empty() {
-            let shaped = !shaping.skills.is_empty();
             kept = self.store.chat_answer(f, n, login, at, &reply.text, shaped);
         }
         for a in &reply.proposals {
@@ -3616,18 +3620,18 @@ impl App {
             };
             kept = kept.and_then(|_| {
                 self.store
-                    .chat_add(f, n, login, at, ChatKind::Propose, &json)
+                    .chat_turn(f, n, login, at, ChatKind::Propose, &json, shaped)
             });
         }
         if let Some(edit) = reply.edit
             && let Ok(json) = serde_json::to_string(&assistant::KeptEdit {
                 edit,
-                shaped_with: shaping.labels,
+                shaped_with: labels,
             })
         {
             kept = kept.and_then(|_| {
                 self.store
-                    .chat_add(f, n, login, at, ChatKind::Propose, &json)
+                    .chat_turn(f, n, login, at, ChatKind::Propose, &json, shaped)
             });
         }
         if let Err(e) = kept {

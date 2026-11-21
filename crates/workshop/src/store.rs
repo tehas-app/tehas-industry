@@ -165,7 +165,7 @@ impl ChatKind {
 
 /// One row of a person's chat about a ticket. `logged` is the address of
 /// the comment it became on GitHub, once someone pressed for it. `shaped`
-/// is an answer of a turn whose instructions held plugin skills.
+/// is a row of a shaped turn ([`crate::assistant::shaped`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatRow {
     pub id: i64,
@@ -845,6 +845,23 @@ impl Store {
         text: &str,
         shaped: bool,
     ) -> Result<i64, String> {
+        self.chat_turn(factory, issue, login, at, ChatKind::Assistant, text, shaped)
+    }
+
+    /// Keeps one row of an assistant's turn in `login`'s chat, `shaped` when
+    /// the turn was, so a later turn reads that it is shaped too even when
+    /// the turn left no answer. Returns its id.
+    #[allow(clippy::too_many_arguments)]
+    pub fn chat_turn(
+        &self,
+        factory: &str,
+        issue: u64,
+        login: &str,
+        at: i64,
+        kind: ChatKind,
+        text: &str,
+        shaped: bool,
+    ) -> Result<i64, String> {
         let db = self.db();
         db.execute(
             "INSERT INTO ticket_chat (factory, issue, login, at, kind, text, shaped)
@@ -854,7 +871,7 @@ impl Store {
                 issue_key(issue)?,
                 login,
                 at,
-                ChatKind::Assistant.as_str(),
+                kind.as_str(),
                 text,
                 shaped
             ],

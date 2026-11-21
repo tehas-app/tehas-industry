@@ -1024,6 +1024,60 @@ async fn a_turn_runs_when_the_workshop_cannot_read_the_skills() {
     assert_eq!(shown["draft"]["shaped_with"], json!([]));
 }
 
+/// A draft a plugin shaped stays shaped: a ticket proposed in a later turn
+/// whose skills could not be read still says "Shaped with" and records what
+/// shaped the draft. A draft never shaped says nothing of plugins.
+#[tokio::test]
+async fn a_ticket_after_a_shaped_turn_keeps_shaped_with() {
+    for earlier in [true, false] {
+        let w = world(vec![
+            calls(vec![memory_call(), propose_call()]),
+            says("Look at the card."),
+            calls(vec![propose_call()]),
+            says("I changed the card."),
+        ]);
+        if earlier {
+            let sample: Value = serde_json::from_str(include_str!(
+                "../../../factory-api/tests/fixtures/plugin-skills.json"
+            ))
+            .unwrap();
+            w.workshop.set("/wizard/skills", 200, &sample);
+        } else {
+            w.workshop.set(
+                "/wizard/skills",
+                200,
+                &json!({"api": 1, "chat": "wizard", "skills": []}),
+            );
+        }
+        let (id, v) = w.start("feature").await;
+        let v = w.say(id, v, "a row per day").await;
+        w.workshop.set(
+            "/wizard/skills",
+            503,
+            &json!({"error": "the factory's skills could not be read"}),
+        );
+        w.say(id, v, "one row per factory too").await;
+        assert_eq!(w.workshop.asked("/wizard/skills"), 2);
+        let system = w.model.asked()[2][0]["content"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(!system.contains("## From the plugin"), "{system}");
+        let versions = w.app.store().ticket_versions(id).unwrap();
+        assert_eq!(versions.len(), 2, "{versions:?}");
+        let (_, shown) = w.show(id).await;
+        if earlier {
+            assert_eq!(shown["draft"]["shaped_with"], json!(["Spec interview"]));
+            assert_eq!(versions[1].shaped_with, versions[0].shaped_with);
+            assert_eq!(versions[1].shaped, versions[0].shaped);
+            assert!(!versions[1].shaped.is_empty());
+        } else {
+            assert_eq!(shown["draft"]["shaped_with"], json!([]));
+            assert!(versions[1].shaped.is_empty() && versions[1].shaped_with.is_empty());
+        }
+    }
+}
+
 #[tokio::test]
 async fn the_draft_says_which_plugins_shaped_its_ticket() {
     let w = world(vec![

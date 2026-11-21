@@ -23,6 +23,7 @@ use serde_json::{Map, Value, json};
 pub use model_client::{Answer, Call};
 use model_client::{Failure, Gateway, Model};
 
+use crate::store::{ChatKind, ChatRow};
 use crate::ticket_chat::{self, Fut, ISSUE_MAX, proposable};
 
 /// The rules and the voice the model is given.
@@ -744,15 +745,46 @@ pub struct Reply {
     pub edit: Option<Edit>,
 }
 
+/// The label a shaped turn's change carries when no plugin's label is known.
+pub const SOME_PLUGIN: &str = "a plugin";
+
+/// Whether a turn of a chat is shaped, and the labels its change carries.
+/// It is when `now`'s skills are in its system message, and when any
+/// `earlier` row of the chat was shaped: those rows are in the model's
+/// history still, so a turn whose skills could not be read is shaped too.
+pub fn shaped(now: &factory_api::Shaping, earlier: &[ChatRow]) -> (bool, Vec<String>) {
+    let mut shaped = !now.section.is_empty() || !now.skills.is_empty();
+    let mut labels = now.labels.clone();
+    for r in earlier {
+        shaped |= r.shaped;
+        if r.kind == ChatKind::Propose
+            && let Ok(k) = serde_json::from_str::<KeptEdit>(&r.text)
+        {
+            shaped |= !k.shaped_with.is_empty();
+            for l in k.shaped_with {
+                if !labels.contains(&l) {
+                    labels.push(l);
+                }
+            }
+        }
+    }
+    if shaped && labels.is_empty() {
+        labels.push(SOME_PLUGIN.to_owned());
+    }
+    (shaped, labels)
+}
+
 /// One turn, with the plugin skills' `section` in its system message: the
 /// model asked, its calls run, until it answers or the rounds are spent. A
-/// failure carries no words of the model's server.
+/// failure carries no words of the model's server. A `shaped` turn proposes
+/// no hold.
 pub async fn turn(
     ask: &dyn Ask,
     reads: &dyn Reads,
     scope: &Scope,
     view: &Value,
     section: &str,
+    shaped: bool,
 ) -> Result<Reply, String> {
     let mut messages = messages(view, section);
     let tools = schemas();
@@ -791,15 +823,8 @@ pub async fn turn(
         }));
         for (i, call) in answer.calls.iter().enumerate() {
             let result = if i < CALLS_PER_ROUND {
-                let (result, proposed) = run(
-                    call,
-                    scope,
-                    reads,
-                    proposals.len(),
-                    edit.is_some(),
-                    !section.is_empty(),
-                )
-                .await;
+                let (result, proposed) =
+                    run(call, scope, reads, proposals.len(), edit.is_some(), shaped).await;
                 match proposed {
                     Some(Proposed::Press(a)) if !proposals.contains(&a) => proposals.push(a),
                     Some(Proposed::Edit(e)) => edit = Some(e),

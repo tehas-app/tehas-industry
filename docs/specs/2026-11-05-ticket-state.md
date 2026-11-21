@@ -331,7 +331,10 @@ wide screen: side by side on a wide one, a Chat and Logbook switch on a phone.
   before the ticket, within 8192 bytes; its rules come first. A change it
   proposes in such a turn says "Shaped with <label>" in the card's head,
   above the whole new title and text, and its answer in that turn shows
-  links and addresses as text, not as links.
+  links and addresses as text, not as links. Shaping is sticky in a
+  person's chat: once a turn was shaped, a later turn whose skills cannot be
+  read is shaped too, with the labels of the chat's earlier changes, or "a
+  plugin" when none is known.
 
 ### The progress line
 
