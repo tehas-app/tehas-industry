@@ -2213,6 +2213,125 @@ async fn a_shaped_turn_proposes_no_hold() {
     }
 }
 
+/// Shaping is sticky in a chat: a turn whose skills could not be read still
+/// has the shaped turn before it in the model's history, so it proposes no
+/// hold, its answer has no live link and no logbook press, and its change
+/// keeps "Shaped with". A chat never shaped keeps all of those.
+#[tokio::test]
+async fn a_turn_after_a_shaped_one_is_shaped_without_its_skills() {
+    let change = || {
+        (
+            assistant::PROPOSE_CHANGE,
+            json!({"title": "A title", "body": "A text."}),
+        )
+    };
+    for earlier in [true, false] {
+        // The first turn, shaped when `earlier`. The skills read is kept a
+        // minute, so the next turn, whose read fails, runs on a server of
+        // its own with the same chat.
+        let first = Script::new(vec![calls(&[change()]), says("Shaped words.")]);
+        let s1 = server_with(Some((first, status()))).await;
+        if earlier {
+            *s1.fake.skills.lock().unwrap() = Some(
+                serde_json::from_str(include_str!(
+                    "../../../factory-api/tests/fixtures/plugin-skills.json"
+                ))
+                .unwrap(),
+            );
+        }
+        s1.fake.put(issue(398, &[], Vec::new()));
+        s1.say(&s1.janit, 398, "Write it up.").await;
+        let rows = answered(&s1, 398, "janit", 2).await;
+        *s1.fake.skills.lock().unwrap() = None;
+        let model = Script::new(vec![
+            calls(&[
+                (
+                    assistant::PROPOSE,
+                    json!({"kind": "hold", "reason": "wait"}),
+                ),
+                change(),
+            ]),
+            says("See [the docs](https://docs.example.org/a)."),
+        ]);
+        let s = server_with(Some((model.clone(), status()))).await;
+        for r in &rows {
+            s.store
+                .chat_turn(MANAGED, 398, "janit", r.at, r.kind, &r.text, r.shaped)
+                .unwrap();
+        }
+        s.fake.put(issue(398, &[], Vec::new()));
+        s.say(&s.janit, 398, "Should we wait?").await;
+        let rows = answered(&s, 398, "janit", if earlier { 4 } else { 5 }).await;
+        let result = &model.results()[0];
+        let answer = rows
+            .iter()
+            .rfind(|r| r.kind == ChatKind::Assistant)
+            .unwrap();
+        assert_eq!(answer.shaped, earlier, "{rows:?}");
+        let view = s.view(&s.janit, MANAGED, 398).await;
+        let chat = view["chat"].as_array().unwrap();
+        let holds = chat.iter().filter(|r| r["kind"] == "propose").count();
+        let edit = chat.iter().rfind(|r| r["kind"] == "edit").unwrap();
+        let html = chat.iter().find(|r| r["id"] == answer.id).unwrap()["html"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (status, said) = s
+            .act(
+                &s.janit,
+                MANAGED,
+                398,
+                json!({"kind": "log", "row": answer.id}),
+            )
+            .await;
+        if earlier {
+            assert_eq!(result["error"], assistant::SHAPED_HOLD, "{result}");
+            assert_eq!(holds, 0, "{view}");
+            assert_eq!(edit["shaped_with"], json!(["Spec interview"]), "{edit}");
+            assert!(!html.contains("<a href"), "{html}");
+            assert_eq!(status, 409, "{said}");
+            assert!(s.fake.writes().is_empty());
+        } else {
+            assert!(result.get("error").is_none(), "{result}");
+            assert_eq!(holds, 1, "{view}");
+            assert_eq!(edit["shaped_with"], json!([]), "{edit}");
+            assert!(html.contains("<a href"), "{html}");
+            assert_eq!(status, 200, "{said}");
+        }
+    }
+}
+
+/// Of a chat whose rows say nothing of plugins, a turn is shaped only by its
+/// own skills; one with rows shaped, or a change kept with labels, is shaped,
+/// and its change carries those labels, or "a plugin" when none is known.
+#[test]
+fn shaping_is_sticky_in_a_chat() {
+    let row = |kind, text: &str, shaped| ChatRow {
+        id: 1,
+        login: "janit".into(),
+        at: 1,
+        kind,
+        text: text.into(),
+        logged: None,
+        shaped,
+    };
+    let none = factory_api::Shaping::default();
+    let plain = [
+        row(ChatKind::Say, "hi", false),
+        row(ChatKind::Assistant, "hello", false),
+    ];
+    assert_eq!(assistant::shaped(&none, &plain), (false, Vec::new()));
+    let labelled = r#"{"edit":{"title":"T","body":"B"},"shaped_with":["Specs"]}"#;
+    assert_eq!(
+        assistant::shaped(&none, &[row(ChatKind::Propose, labelled, false)]),
+        (true, vec!["Specs".to_owned()])
+    );
+    assert_eq!(
+        assistant::shaped(&none, &[row(ChatKind::Assistant, "shaped", true)]),
+        (true, vec![assistant::SOME_PLUGIN.to_owned()])
+    );
+}
+
 #[tokio::test]
 async fn a_proposal_is_greyed_out_as_its_quick_action_is() {
     let model = Script::new(vec![

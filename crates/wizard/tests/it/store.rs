@@ -316,6 +316,34 @@ fn a_store_from_before_tokens_gains_them() {
 }
 
 #[test]
+fn a_store_from_before_shaped_drafts_gains_the_column() {
+    let (d, _s) = store();
+    let path = d.path().join("old-drafts.db");
+    {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE drafts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, factory TEXT NOT NULL,
+                login TEXT NOT NULL, kind TEXT NOT NULL, part TEXT, title TEXT, body TEXT,
+                touched INTEGER NOT NULL, kept INTEGER NOT NULL DEFAULT 0,
+                filed_number INTEGER, filed_url TEXT, version INTEGER NOT NULL DEFAULT 1,
+                tokens INTEGER NOT NULL DEFAULT 0, searched INTEGER NOT NULL DEFAULT 0,
+                token TEXT);
+             INSERT INTO drafts (factory, login, kind, touched) VALUES ('acme', 'ann', 'bug', 1);",
+        )
+        .unwrap();
+    }
+    let s = Store::open(&path).unwrap();
+    assert_eq!(s.draft_shaped_with(1).unwrap(), Vec::<String>::new());
+    s.shape_draft(1, &["Spec interview".to_owned()]).unwrap();
+    s.shape_draft(1, &["Spec interview".to_owned(), "Docs".to_owned()])
+        .unwrap();
+    drop(s);
+    let s = Store::open(&path).unwrap();
+    assert_eq!(s.draft_shaped_with(1).unwrap(), ["Spec interview", "Docs"]);
+}
+
+#[test]
 fn a_store_from_before_issues_on_lines_gains_them() {
     let (d, _s) = store();
     let path = d.path().join("old-lines.db");
