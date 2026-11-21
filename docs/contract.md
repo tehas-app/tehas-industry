@@ -170,6 +170,10 @@ generator's `NOT_PUBLIC` as building.
 - The merge queue (`docs/specs/2026-11-05-merge-queue.md`, a draft).
 - The contractors view (#1387), with tehas outsource in 1.1.
 - The change watcher and webhooks (#1402, #1403), with tehas#2436.
+- Field reports from tehas-om (`docs/specs/2026-11-21-om-intake.md`):
+  `industry om intake`, a factory's `[om]`, the `om` and `om:p1` to `om:p3`
+  labels and the `<!-- tehas-om fingerprint=<fingerprint> -->` marker, and
+  the `industry-om` units. Deployed nowhere yet.
 
 ## Exit statuses
 

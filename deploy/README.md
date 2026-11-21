@@ -134,6 +134,7 @@ write them.
 | `industry-disk.timer` | `industry disk guard --once`, every minute: reads the disk that holds the Incus pool and what each running cycle writes (`tehas disk --cycles --json` as the factory's user when its `tehas api` lists `cycle-writes`; industry makes no Docker call inside a factory), and writes the finding to `/var/lib/industry/state/disk/disk.json`. When the prune step is on, at most once an hour, it runs each factory's own cleaner, `tehasbot clean`, as the factory's user when its `tehas api` lists `clean`: the factory prunes its build cache and keeps its two newest sandbox images by its own rules. While its hold step is on, the disk cannot be read, or the finding is more than five minutes old (the guard may have stopped), the loop reads the finding and gives every factory a limit of 0: running cycles go on and no new one starts, until the guard reads the disk back under the hold's undo line and reports again. On a low disk the factory's own stop acts: tehas ends the cycle whose scratch is the largest at the cap `disk` (`TEHAS_CYCLE_STOP_FREE`, `TEHAS_SCRATCH_MAX`) and starts none under `TEHAS_CYCLE_MIN_FREE`. Each turn the guard reads what ended since the last one (`tehas history --json --after <cursor>`), and a factory that stopped a cycle at the cap `disk` runs its cleaner on that turn, whatever the prune step says; a run that fails is tried again an hour later. The guard freezes nothing (#828). A cycle an earlier guard froze is thawed with `tehas thaw` on the first turn, and `industry status` and the workshop's Disk panel show it until then |
 | `industry-millwright.timer` | One run of millwright, every hour, when the settings have `[millwright]` |
 | `industry-archive@<project>.timer` | `industry factory archive <project>`, once a day at a random time in the first four hours after midnight. A template: every host has it and `init` enables no instance. See "Archiving a factory's history" |
+| `industry-om.timer` | `industry om intake` every five minutes: files tehas-om's field reports for each factory with `[om]`. Every host has it and `init` does not enable it. See "Field reports from tehas-om" |
 
 `sudo industry init --units-only` writes the units from this program and
 the current settings, and has systemd read them when one changed. Each pull
@@ -522,6 +523,32 @@ By hand, at any time; a run holds the same lock as the timer's:
 ```
 sudo -u industry industry factory archive acme-web --repo /var/lib/industry/settings
 ```
+
+### Field reports from tehas-om
+
+tehas-om, Operation and Maintenance after the factory gate, reads a live
+product's failures from the client's monitoring and leaves ticket drafts in
+an outbox. Where it runs beside the industry, name its outbox in the
+factory's `factory.toml`:
+
+```toml
+[om]
+outbox = "/var/lib/tehas-om/shop/outbox"
+```
+
+Give the user `industry` read access to the directory (tehas-om's group, or
+an ACL); industry never writes there. Then enable the intake:
+
+```sh
+sudo systemctl enable --now industry-om.timer
+```
+
+Each pass files a new draft as an issue labelled `om` and `om:p1`, `om:p2`
+or `om:p3`, as the industry's App, after the neutral pass, with no `tehas:`
+label: a person approves it as any ticket. An elevation comments on the
+same issue and adds its priority label. `journalctl -u industry-om` says
+what was filed. A factory with its own `[github]` app is skipped in this
+version. Spec: `docs/specs/2026-11-21-om-intake.md`.
 
 ### What the image lacks
 

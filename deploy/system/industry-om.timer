@@ -1,0 +1,9 @@
+[Unit]
+Description=industry: file tehas-om's field reports every five minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
