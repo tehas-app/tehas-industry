@@ -592,15 +592,14 @@ impl App {
         let Some(Ok(view)) = read else {
             return Err(refusal(StatusCode::CONFLICT, UNREAD_RELEASES));
         };
-        let pending = self
+        let kept = self
             .store
             .releases(f)
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
-            .pending;
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
         Ok(crate::milestones::offers(
             &view,
-            setup.release.is_some(),
-            pending.as_ref(),
+            setup.release.as_ref().map(|r| r.roll),
+            &kept,
         ))
     }
 

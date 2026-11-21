@@ -7,7 +7,10 @@ What industry hands tehas-obeya, as the tests make it:
   `crates/workshop/tests/it/obeya_routes.rs`
   (`the_samples_are_what_the_routes_answer`; the release presses,
   `prepare*.json`, `release*.json` and `releases.prepared.json`, from
-  `the_release_samples_are_what_the_routes_answer`). Read times, ages, the frame
+  `the_release_samples_are_what_the_routes_answer`; `release.gained.json`
+  from `release_is_refused_and_the_bump_closed_when_next_gained_a_ticket`;
+  `releases.rolling.json`, a factory with `[release] roll = "prepare"`,
+  from `the_rolling_sample_is_what_the_route_answers`). Read times, ages, the frame
   session and the person's own chat times are made steady.
 - `events.sse` is the stream of `/obeya/f/<factory>/events`, event by
   event as it was written.
@@ -23,7 +26,7 @@ is meant, write them again and copy them into tehas-obeya, where its tests
 parse each one through Obeya's own client:
 
 ```
-UPDATE_OBEYA_SAMPLES=1 cargo test -p workshop --test it -- obeya_routes::the_samples obeya_routes::the_release_samples fragment::the_sample
+UPDATE_OBEYA_SAMPLES=1 cargo test -p workshop --test it -- obeya_routes::the_samples obeya_routes::the_release_samples obeya_routes::the_rolling_sample obeya_routes::release_is_refused fragment::the_sample
 UPDATE_OBEYA_SAMPLES=1 cargo test -p industry --test it -- obeya::the_samples
 ```
 

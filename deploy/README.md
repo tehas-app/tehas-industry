@@ -1454,6 +1454,13 @@ files = ["Cargo.toml"]
 pattern = 'version = "{version}"'
 ```
 
+`roll = "prepare"` in the same table lets a finished release roll forward on
+its own: once every issue of the next release is closed and in, or current
+holds fixes and nothing open, industry opens the version bump as the app. A
+person still merges it, with Release in Obeya or on GitHub. Without `roll`,
+or with `roll = "off"`, a person presses for each release. Any other value
+stops the command with 78 and says how to fix it.
+
 Each file must have exactly one line that is the pattern with a version in
 place of `{version}`, or the press is refused and nothing is opened. The industry's
 app needs the write permissions in its table on the repository: the bump's branch

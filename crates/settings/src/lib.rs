@@ -193,8 +193,9 @@
 //! wrote that no blocked marker names any more (spec
 //! `2026-11-05-ticket-state.md`, "Relationships"). It may also hold
 //! `[release]`, the files that carry its version and the line in each that
-//! holds it (see [`Release`]). Without `[release]` the workshop shows no release
-//! buttons.
+//! holds it (see [`Release`]), and `roll`, `"off"` by default or `"prepare"`:
+//! whether industry opens the version bump of a finished release on its own
+//! (see [`Roll`]). Without `[release]` the workshop shows no release buttons.
 //!
 //! The ticket wizard's part is optional, and needed once the wizard is on for
 //! any factory. It needs `[workshop]`, which holds the sign-ins it uses, and
@@ -2392,6 +2393,7 @@ impl Default for Remanufacture {
 /// [release]
 /// files = ["Cargo.toml"]
 /// pattern = 'version = "{version}"'
+/// roll = "prepare"             # optional, "off" by default
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
@@ -2399,6 +2401,36 @@ pub struct Release {
     pub files: Vec<String>,
     /// One line, with `{version}` once where the version stands.
     pub pattern: String,
+    /// Whether a finished release rolls forward on its own.
+    pub roll: Roll,
+}
+
+/// `[release] roll`: whether industry opens the version bump of a finished
+/// release on its own (spec `docs/specs/2026-11-12-release-target.md`,
+/// "The release rolls on its own"). A person still merges every bump.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Roll {
+    /// `"off"`, the default: a person presses Prepare and Release.
+    #[default]
+    Off,
+    /// `"prepare"`: once every issue of a release is closed and in, industry
+    /// opens its version bump as the App. A person presses Release, or
+    /// merges it on GitHub.
+    Prepare,
+}
+
+fn roll_of(at: &str, value: Option<&str>, problems: &mut Vec<String>) -> Option<Roll> {
+    match value {
+        None | Some("off") => Some(Roll::Off),
+        Some("prepare") => Some(Roll::Prepare),
+        Some(v) => {
+            problems.push(format!(
+                "{at}: release roll {v:?} is not off or prepare; take it out to keep the default (off)"
+            ));
+            None
+        }
+    }
 }
 
 /// The most files a release changes.
@@ -2451,9 +2483,12 @@ fn release_of(at: &str, file: Option<ReleaseFile>, problems: &mut Vec<String>) -
         ));
         ok = false;
     }
-    ok.then_some(Release {
+    let roll = roll_of(at, file.roll.as_deref(), problems);
+    let roll = roll.filter(|_| ok)?;
+    Some(Release {
         files: file.files,
         pattern: file.pattern,
+        roll,
     })
 }
 
@@ -2869,6 +2904,7 @@ struct RemanufactureFile {
 struct ReleaseFile {
     files: Vec<String>,
     pattern: String,
+    roll: Option<String>,
 }
 
 /// A factory's `[workshop]`: only what a factory may set apart from industry.

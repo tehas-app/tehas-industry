@@ -838,3 +838,173 @@ pub fn moved_tickets(plan: &Plan) -> Vec<u64> {
     }
     out
 }
+
+/// One issue of a release, as read from GitHub right before industry
+/// decides whether the release is done ([`minor_done`], [`patch_done`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Member {
+    pub issue: u64,
+    pub open: bool,
+    /// Closed as completed, not as not planned.
+    pub completed: bool,
+    /// A person or industry holds it.
+    pub held: bool,
+    /// An open pull request that names it, as the queue reads one for
+    /// [`in_review`].
+    pub open_pull: Option<u64>,
+}
+
+/// Why a release does not roll forward now, each a sentence for a person
+/// ([`NotYet::said`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NotYet {
+    /// So many issues of it, epics included, are still open.
+    Open(u64),
+    /// It holds no issue closed as completed: an empty release, or one of
+    /// "not planned" closes only.
+    Unfinished,
+    /// A patch with nothing closed since the latest release.
+    NothingToPatch,
+    /// A ticket of it is held.
+    Held(u64),
+    /// A ticket of it is closed while an open pull request still names it.
+    InReview { issue: u64, pull: u64 },
+    /// A person closed its bump unmerged, and what it holds is the same.
+    Declined,
+    /// The patch goes first.
+    PatchFirst,
+}
+
+impl NotYet {
+    /// The sentence a person reads, `release` being its version ("1.4").
+    pub fn said(&self, release: &str) -> String {
+        match self {
+            NotYet::Open(1) => format!("1 ticket in {release} is still open."),
+            NotYet::Open(n) => format!("{n} tickets in {release} are still open."),
+            NotYet::Unfinished => format!("{release} holds no finished ticket yet."),
+            NotYet::NothingToPatch => "Nothing is closed since the latest release.".to_owned(),
+            NotYet::Held(n) => format!("#{n} in {release} is held."),
+            NotYet::InReview { issue, pull } => {
+                format!("#{issue} is closed, but pull request #{pull} for it is still open.")
+            }
+            NotYet::Declined => format!(
+                "A person closed the version bump of {release}. It rolls again once what it holds changes."
+            ),
+            NotYet::PatchFirst => "The patch release goes first.".to_owned(),
+        }
+    }
+}
+
+/// Held, then an open pull request, among `members`.
+fn settled(members: &[&Member]) -> Result<(), NotYet> {
+    if let Some(m) = members.iter().find(|m| m.held) {
+        return Err(NotYet::Held(m.issue));
+    }
+    if let Some((m, pull)) = members.iter().find_map(|m| m.open_pull.map(|p| (m, p))) {
+        return Err(NotYet::InReview {
+            issue: m.issue,
+            pull,
+        });
+    }
+    Ok(())
+}
+
+/// Whether next, a minor, is done, read as `members`: no issue of it open,
+/// epics included; none held; no open pull request naming one; and at least
+/// one closed as completed. Gives what it releases, the issues closed as
+/// completed, in issue order.
+pub fn minor_done(members: &[Member]) -> Result<Vec<u64>, NotYet> {
+    let open = members.iter().filter(|m| m.open).count() as u64;
+    if open > 0 {
+        return Err(NotYet::Open(open));
+    }
+    settled(&members.iter().collect::<Vec<_>>())?;
+    let mut holds: Vec<u64> = members
+        .iter()
+        .filter(|m| m.completed)
+        .map(|m| m.issue)
+        .collect();
+    holds.sort_unstable();
+    holds.dedup();
+    if holds.is_empty() {
+        return Err(NotYet::Unfinished);
+    }
+    Ok(holds)
+}
+
+/// Whether a patch of current is done, read as `members`: no issue of it
+/// open, and at least one closed as completed that no release took yet
+/// (`released`). Those it releases are neither held nor named by an open
+/// pull request. Gives them, in issue order.
+pub fn patch_done(members: &[Member], released: &BTreeSet<u64>) -> Result<Vec<u64>, NotYet> {
+    let open = members.iter().filter(|m| m.open).count() as u64;
+    if open > 0 {
+        return Err(NotYet::Open(open));
+    }
+    let new: Vec<&Member> = members
+        .iter()
+        .filter(|m| m.completed && !released.contains(&m.issue))
+        .collect();
+    settled(&new)?;
+    let mut holds: Vec<u64> = new.iter().map(|m| m.issue).collect();
+    holds.sort_unstable();
+    holds.dedup();
+    if holds.is_empty() {
+        return Err(NotYet::NothingToPatch);
+    }
+    Ok(holds)
+}
+
+/// Whether a minor may be done, from a milestone's own counts: what a
+/// pass reads before it reads the issues themselves. Ok only says to read
+/// them ([`minor_done`]).
+pub fn minor_may_be_done(open: u64, closed: u64) -> Result<(), NotYet> {
+    match (open, closed) {
+        (0, 0) => Err(NotYet::Unfinished),
+        (0, _) => Ok(()),
+        (n, _) => Err(NotYet::Open(n)),
+    }
+}
+
+/// [`minor_may_be_done`] for a patch: current's open issues, and how many
+/// closed ones no release took yet.
+pub fn patch_may_be_done(open: u64, unreleased: usize) -> Result<(), NotYet> {
+    match (open, unreleased) {
+        (0, 0) => Err(NotYet::NothingToPatch),
+        (0, _) => Ok(()),
+        (n, _) => Err(NotYet::Open(n)),
+    }
+}
+
+/// Which release rolls forward.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Pick {
+    Patch,
+    Minor,
+}
+
+/// The release that rolls forward now, if any: none while a bump waits, the
+/// patch first when both are done, else the one that is.
+pub fn ready<T, U>(
+    patch: &Result<T, NotYet>,
+    minor: &Result<U, NotYet>,
+    pending: bool,
+) -> Option<Pick> {
+    if pending {
+        return None;
+    }
+    match (patch, minor) {
+        (Ok(_), _) => Some(Pick::Patch),
+        (_, Ok(_)) => Some(Pick::Minor),
+        _ => None,
+    }
+}
+
+/// Whether a release now holds what it held when a person closed its bump
+/// unmerged: the same issues, in any order. Then it does not roll again.
+pub fn declined(before: &[u64], now: &[u64]) -> bool {
+    let a: BTreeSet<u64> = before.iter().copied().collect();
+    let b: BTreeSet<u64> = now.iter().copied().collect();
+    a == b
+}

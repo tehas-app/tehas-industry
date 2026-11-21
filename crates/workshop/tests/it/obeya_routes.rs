@@ -369,6 +369,11 @@ async fn rig_with(read: bool) -> Rig {
 /// The workshop as [`rig_with`] makes it; with `release`, the factory has
 /// release settings and GitHub to make releases with.
 async fn rig_of(read: bool, release: bool) -> Rig {
+    rig_rolling(read, release, settings::Roll::Off).await
+}
+
+/// [`rig_of`] with `roll` as the factory's `[release] roll`.
+async fn rig_rolling(read: bool, release: bool, roll: settings::Roll) -> Rig {
     let dir = TestDir::new("obeya-routes");
     let gh = fake_github::start(fake_github::Script::default());
     gh.tracker(|g| {
@@ -442,6 +447,7 @@ async fn rig_of(read: bool, release: bool) -> Rig {
             release: release.then(|| settings::Release {
                 files: vec!["Cargo.toml".into()],
                 pattern: "version = \"{version}\"".into(),
+                roll,
             }),
             mode: settings::Milestones::Industry,
             control: Some(1),
@@ -2979,5 +2985,102 @@ async fn a_reader_without_access_gets_no_session() {
     assert_eq!(
         body["error"],
         "Your account cannot read this factory's repository."
+    );
+}
+
+#[tokio::test]
+async fn release_is_refused_and_the_bump_closed_when_next_gained_a_ticket() {
+    let r = rig_of(true, true).await;
+    release_github(&r);
+    let session = r.session().await;
+    let (status, _) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/prepare",
+            Some(json!({"kind": "minor"})),
+        )
+        .await;
+    assert_eq!(status, 200);
+    // As if industry had prepared it on its own: a person's bump is
+    // released as it always was.
+    r.store
+        .update_releases(FACTORY, |k| {
+            if let Some(p) = k.pending.as_mut() {
+                p.auto = true;
+            }
+            Ok(())
+        })
+        .unwrap();
+    read_prepared(&r, "clean");
+    // A ticket was put in 0.11 since the bump was prepared.
+    r.gh.with(|s| fake_github::Script {
+        members: vec![json!({"number": 460, "title": "Late", "state": "OPEN",
+            "stateReason": null, "issueType": null, "labels": {"nodes": []},
+            "closedByPullRequestsReferences": {"nodes": []}})],
+        ..s
+    });
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "releases/release",
+            Some(json!({"kind": "minor"})),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        body["error"],
+        "0.11 gained a ticket since the bump was prepared. The bump is closed."
+    );
+    samples::check("release.gained.json", answer(status, body));
+    assert!(r.merges().is_empty(), "nothing merges");
+    let closed: Vec<(String, String, Value)> =
+        r.gh.release()
+            .into_iter()
+            .filter(|(req, _, _)| req.starts_with("PATCH ") && req.contains("/pulls/"))
+            .collect();
+    assert_eq!(closed.len(), 1, "{closed:?}");
+    assert_eq!(closed[0].1, "app");
+    assert_eq!(r.app_pending(), None);
+}
+
+#[tokio::test]
+async fn the_rolling_sample_is_what_the_route_answers() {
+    let r = rig_rolling(true, true, settings::Roll::Prepare).await;
+    // The pass read 0.11 again and found a ticket closed while its pull
+    // request is open; 0.10 has nothing to patch.
+    r.store
+        .update_releases(FACTORY, |k| {
+            k.checked = vec![workshop::milestones::Checked {
+                kind: workshop::milestones::Kind::Minor,
+                version: "0.11.0".into(),
+                at: 1_795_000_000,
+                why: "#407 is closed, but pull request #77 for it is still open.".into(),
+            }];
+            Ok(())
+        })
+        .unwrap();
+    let mut read = offered();
+    read.next.as_mut().unwrap().closed_issues = 2;
+    r.app.milestones_read(FACTORY, Ok(read));
+    let session = r.session().await;
+    let (status, mut body) = r.obeya(&session, "GET", "releases", None).await;
+    body["generatedAt"] = json!("2026-11-18T12:00:00Z");
+    assert_eq!(body["release"]["minor"]["roll"]["state"], "waiting");
+    assert_eq!(body["release"]["minor"]["roll"]["mode"], "prepare");
+    assert_eq!(body["release"]["patch"]["roll"]["state"], "waiting");
+    samples::check("releases.rolling.json", answer(status, body));
+    // Without what the pass found, the finished minor is due.
+    r.store
+        .update_releases(FACTORY, |k| {
+            k.checked.clear();
+            Ok(())
+        })
+        .unwrap();
+    let (_, body) = r.obeya(&session, "GET", "releases", None).await;
+    assert_eq!(
+        body["release"]["minor"]["roll"],
+        json!({"mode": "prepare", "state": "due", "at": null, "why": null})
     );
 }

@@ -114,6 +114,12 @@
         "pull": null,
         "changes": [],
         "notes": null,
+        "roll": {
+          "mode": "off",
+          "state": "off",
+          "at": null,
+          "why": "This factory has no release setting."
+        },
         "uat": null
       },
       "patch": {
@@ -130,6 +136,12 @@
         "pull": null,
         "changes": [],
         "notes": null,
+        "roll": {
+          "mode": "off",
+          "state": "off",
+          "at": null,
+          "why": "This factory has no release setting."
+        },
         "uat": null
       }
     }

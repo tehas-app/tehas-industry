@@ -123,6 +123,12 @@
           }
         ],
         "notes": null,
+        "roll": {
+          "mode": "off",
+          "state": "off",
+          "at": null,
+          "why": "A person prepares each release: rolling forward is off."
+        },
         "uat": {
           "url": null,
           "state": "building"
@@ -142,6 +148,12 @@
         "pull": null,
         "changes": [],
         "notes": null,
+        "roll": {
+          "mode": "off",
+          "state": "off",
+          "at": null,
+          "why": "A person prepares each release: rolling forward is off."
+        },
         "uat": null
       }
     }
