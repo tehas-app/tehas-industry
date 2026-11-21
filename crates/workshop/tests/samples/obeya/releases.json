@@ -118,7 +118,8 @@
           "mode": "off",
           "state": "off",
           "at": null,
-          "why": "This factory has no release setting."
+          "why": "This factory has no release setting.",
+          "auto": false
         },
         "uat": null
       },
@@ -140,7 +141,8 @@
           "mode": "off",
           "state": "off",
           "at": null,
-          "why": "This factory has no release setting."
+          "why": "This factory has no release setting.",
+          "auto": false
         },
         "uat": null
       }

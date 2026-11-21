@@ -3118,6 +3118,6 @@ async fn the_rolling_sample_is_what_the_route_answers() {
     let (_, body) = r.obeya(&session, "GET", "releases", None).await;
     assert_eq!(
         body["release"]["minor"]["roll"],
-        json!({"mode": "prepare", "state": "due", "at": null, "why": null})
+        json!({"mode": "prepare", "state": "due", "at": null, "why": null, "auto": false})
     );
 }

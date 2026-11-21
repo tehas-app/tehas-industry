@@ -1800,6 +1800,9 @@ pub struct Rolling {
     pub state: RollState,
     pub at: Option<String>,
     pub why: Option<String>,
+    /// The open bump was prepared by the roll, not by a person's press.
+    /// False when no bump is open.
+    pub auto: bool,
 }
 
 pub const ROLL_OFF: &str = "A person prepares each release: rolling forward is off.";
@@ -1984,6 +1987,7 @@ pub fn offers(v: &View, roll: Option<settings::Roll>, kept: &Releases) -> Offers
             state: RollState::Waiting,
             at: at.and_then(stamp),
             why: Some(why),
+            auto: false,
         };
         let checked = kept
             .checked
@@ -1995,6 +1999,7 @@ pub fn offers(v: &View, roll: Option<settings::Roll>, kept: &Releases) -> Offers
                 state: RollState::Off,
                 at: None,
                 why: Some(block.unwrap_or(ROLL_OFF).to_owned()),
+                auto: false,
             }
         } else if let Some(p) = prepared {
             Rolling {
@@ -2002,6 +2007,7 @@ pub fn offers(v: &View, roll: Option<settings::Roll>, kept: &Releases) -> Offers
                 state: RollState::Prepared,
                 at: stamp(p.pressed_at),
                 why: None,
+                auto: p.auto,
             }
         } else if pending.is_some() {
             waiting(OTHER_WAITS.to_owned(), None)
@@ -2021,6 +2027,7 @@ pub fn offers(v: &View, roll: Option<settings::Roll>, kept: &Releases) -> Offers
                 state: RollState::Due,
                 at: None,
                 why: None,
+                auto: false,
             }
         };
         Offer {

@@ -118,7 +118,8 @@
           "mode": "prepare",
           "state": "waiting",
           "at": "2026-11-18T11:06:40Z",
-          "why": "#407 is closed, but pull request #77 for it is still open."
+          "why": "#407 is closed, but pull request #77 for it is still open.",
+          "auto": false
         },
         "uat": null
       },
@@ -140,7 +141,8 @@
           "mode": "prepare",
           "state": "waiting",
           "at": null,
-          "why": "Nothing is closed since the latest release."
+          "why": "Nothing is closed since the latest release.",
+          "auto": false
         },
         "uat": null
       }

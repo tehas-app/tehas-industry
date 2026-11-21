@@ -127,7 +127,8 @@
           "mode": "off",
           "state": "off",
           "at": null,
-          "why": "A person prepares each release: rolling forward is off."
+          "why": "A person prepares each release: rolling forward is off.",
+          "auto": false
         },
         "uat": {
           "url": null,
@@ -152,7 +153,8 @@
           "mode": "off",
           "state": "off",
           "at": null,
-          "why": "A person prepares each release: rolling forward is off."
+          "why": "A person prepares each release: rolling forward is off.",
+          "auto": false
         },
         "uat": null
       }
