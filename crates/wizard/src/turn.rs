@@ -7,6 +7,7 @@
 //! leaves the context when the turn ends. The model is given the lines that
 //! stand: those an earlier answer's change superseded are kept, not sent.
 
+use factory_api::{PluginSkills, Shaping};
 use model_client::{Answer, Call, Model};
 use serde_json::{Value, json};
 
@@ -21,6 +22,8 @@ pub const TOOLS_PER_ROUND: usize = 3;
 /// code and docs as well as issues.
 pub const TURN_RESULT_BYTES: usize = 24_000;
 pub const REPLY_CHARS: usize = 2000;
+/// The most of the plugin skills' text a prompt holds, in bytes.
+pub const SKILL_BYTES: usize = 8192;
 const CUT_MARK: char = '\u{2026}';
 /// The reply to a ticket made with no call left for the model to speak.
 pub const ON_THE_CARD: &str =
@@ -33,17 +36,19 @@ pub enum Outcome {
     Refused(Refusal),
 }
 
-/// The system prompt of a draft. It holds no secret, so a model that shows
-/// it gives nothing away.
-pub fn prompt(tools: &Tools, draft: &DraftRow) -> String {
+/// The system prompt of a draft: the wizard's rules, then the plugin skills
+/// of `shaping`. It holds no secret, so a model that shows it gives nothing
+/// away.
+pub fn prompt(tools: &Tools, draft: &DraftRow, shaping: &Shaping) -> String {
     let kind = match draft.kind {
         decide::Kind::Feature => "a feature (something new or better)",
         decide::Kind::Bug => "a bug (something is broken)",
     };
-    SYSTEM
+    let rules = SYSTEM
         .replace("{project}", &tools.project)
         .replace("{repo}", &tools.repo)
-        .replace("{kind}", kind)
+        .replace("{kind}", kind);
+    rules + &shaping.section
 }
 
 /// Facts of this turn, at the end of the system prompt, where the person
@@ -158,13 +163,15 @@ fn reply(store: &Store, draft: i64, text: &str, offer: Option<&Offer>, now: i64)
     }
 }
 
-/// Answers the last of the person's lines of `draft`, and stores the reply,
-/// or a note that says why there is none.
+/// Answers the last of the person's lines of `draft`, with the factory's
+/// plugin `skills` in its prompt, and stores the reply, or a note that says
+/// why there is none.
 pub async fn run<M: Model>(
     model: &M,
     tools: &Tools,
     store: &Store,
     draft: i64,
+    skills: &PluginSkills,
     now: i64,
 ) -> Outcome {
     let rest = |why| stop(store, draft, why, now);
@@ -178,7 +185,8 @@ pub async fn run<M: Model>(
     let Ok(lines) = store.live(draft) else {
         return rest(Refusal::Rest);
     };
-    let prompt = prompt(tools, &row);
+    let shaping = skills.shaping(SKILL_BYTES);
+    let prompt = prompt(tools, &row, &shaping);
     let mut messages = opening(&prompt, &lines, &row);
     let schemas = tools::schemas();
     let last_schemas = tools::last_schemas();
@@ -223,7 +231,7 @@ pub async fn run<M: Model>(
             messages.push(asked(&answer));
             for (i, call) in answer.calls.iter().enumerate() {
                 let value = if i < TOOLS_PER_ROUND {
-                    tools::run(tools, store, draft, call, now).await
+                    tools::run(tools, store, draft, call, &shaping, now).await
                 } else {
                     tools::past_the_round()
                 };
@@ -259,13 +267,14 @@ pub async fn run<M: Model>(
             && !proposed
             && let Some(call) = answer.calls.iter().find(|c| c.name == PROPOSE)
         {
-            proposed = tools::kept(&tools::run(tools, store, draft, call, now).await);
+            proposed = tools::kept(&tools::run(tools, store, draft, call, &shaping, now).await);
         }
         // An offer beside the words is kept with them. It writes nothing,
         // and an issue in it is one read, so this holds for the last answer
         // too.
         if let Some(call) = answer.calls.iter().rev().find(|c| c.name == OFFER)
-            && let Some(o) = tools::offered(&tools::run(tools, store, draft, call, now).await)
+            && let Some(o) =
+                tools::offered(&tools::run(tools, store, draft, call, &shaping, now).await)
         {
             offer = Some(o);
         }

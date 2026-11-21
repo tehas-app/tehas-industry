@@ -14,6 +14,8 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 
+use factory_api::Shaping;
+
 use crate::decide::{self, Count, DraftRow, Expiry, Kind, WINDOW_SECS};
 
 const SCHEMA: &str = "
@@ -55,6 +57,8 @@ CREATE TABLE IF NOT EXISTS ticket_versions (
     part TEXT NOT NULL,
     title TEXT NOT NULL,
     body TEXT NOT NULL,
+    shaped TEXT,
+    shaped_with TEXT,
     PRIMARY KEY (draft, n)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS uses (
@@ -107,6 +111,12 @@ fn small(v: i64) -> u32 {
     u32::try_from(v).unwrap_or(u32::MAX)
 }
 
+/// A JSON list of strings as it was kept; none for NULL.
+fn list(kept: Option<String>) -> Vec<String> {
+    kept.and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
 /// One ticket the review card showed, as the model proposed it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TicketVersion {
@@ -117,6 +127,10 @@ pub struct TicketVersion {
     pub part: String,
     pub title: String,
     pub body: String,
+    /// `<plugin>@<commit>:<id>` of each plugin skill in the turn's prompt.
+    pub shaped: Vec<String>,
+    /// The labels of those skills' plugins: "Shaped with" on the card.
+    pub shaped_with: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -257,6 +271,9 @@ impl Store {
         // the column.
         add_column(&db, "lines", "choices", "TEXT")?;
         add_column(&db, "lines", "issue", "INTEGER")?;
+        // And one made before ticket versions said what shaped them.
+        add_column(&db, "ticket_versions", "shaped", "TEXT")?;
+        add_column(&db, "ticket_versions", "shaped_with", "TEXT")?;
         // A store made before drafts had tokens gains the column, and its
         // drafts gain tokens.
         let has_token: bool = db
@@ -576,8 +593,10 @@ impl Store {
     }
 
     /// The ticket text as the model proposed it, after the neutral pass,
-    /// kept as the draft's next ticket version too. False, and nothing
-    /// changed, when the draft was filed.
+    /// kept as the draft's next ticket version too, with the plugin skills
+    /// of the turn's prompt (`shaping`). False, and nothing changed, when
+    /// the draft was filed.
+    #[allow(clippy::too_many_arguments)]
     pub fn set_ticket(
         &self,
         draft: i64,
@@ -585,6 +604,7 @@ impl Store {
         part: &str,
         title: &str,
         body: &str,
+        shaping: &Shaping,
         now: i64,
     ) -> Result<bool, String> {
         let mut db = self.db();
@@ -602,11 +622,24 @@ impl Store {
         if changed == 0 {
             return Ok(false);
         }
+        // NULL for a turn no skill shaped, as for a version kept before
+        // there were skills.
+        let as_json = |l: &[String]| (!l.is_empty()).then(|| serde_json::json!(l).to_string());
         tx.execute(
-            "INSERT INTO ticket_versions (draft, n, at, kind, part, title, body)
-             SELECT ?1, COALESCE(MAX(n), 0) + 1, ?2, ?3, ?4, ?5, ?6
+            "INSERT INTO ticket_versions (draft, n, at, kind, part, title, body, shaped,
+                                          shaped_with)
+             SELECT ?1, COALESCE(MAX(n), 0) + 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
              FROM ticket_versions WHERE draft = ?1",
-            params![draft, now, kind.word(), part, title, body],
+            params![
+                draft,
+                now,
+                kind.word(),
+                part,
+                title,
+                body,
+                as_json(&shaping.skills),
+                as_json(&shaping.labels)
+            ],
         )
         .map_err(sqlerr)?;
         let step = Self::step_now(&tx, draft)?;
@@ -621,8 +654,8 @@ impl Store {
         let db = self.db();
         let mut q = db
             .prepare(
-                "SELECT n, at, kind, part, title, body FROM ticket_versions
-                 WHERE draft = ?1 ORDER BY n",
+                "SELECT n, at, kind, part, title, body, shaped, shaped_with
+                 FROM ticket_versions WHERE draft = ?1 ORDER BY n",
             )
             .map_err(sqlerr)?;
         q.query_map(params![draft], |r| {
@@ -633,11 +666,29 @@ impl Store {
                 part: r.get(3)?,
                 title: r.get(4)?,
                 body: r.get(5)?,
+                shaped: list(r.get(6)?),
+                shaped_with: list(r.get(7)?),
             })
         })
         .map_err(sqlerr)?
         .collect::<Result<_, _>>()
         .map_err(sqlerr)
+    }
+
+    /// The labels of the plugins that shaped `draft`'s latest ticket
+    /// version: none when no skill did, or there is no version.
+    pub fn shaped_with(&self, draft: i64) -> Result<Vec<String>, String> {
+        let kept: Option<Option<String>> = self
+            .db()
+            .query_row(
+                "SELECT shaped_with FROM ticket_versions WHERE draft = ?1
+                 ORDER BY n DESC LIMIT 1",
+                params![draft],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sqlerr)?;
+        Ok(list(kept.flatten()))
     }
 
     /// The team's memory was searched for this draft.

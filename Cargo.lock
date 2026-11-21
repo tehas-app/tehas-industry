@@ -2170,6 +2170,7 @@ version = "0.1.0"
 dependencies = [
  "askama",
  "bytes",
+ "factory-api",
  "github-app",
  "github-client",
  "http-body-util",

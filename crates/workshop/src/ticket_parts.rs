@@ -663,7 +663,8 @@ fn proposed(row: &Value) -> String {
 fn edited(row: &Value, v: &Value, n: u64) -> String {
     let body = text(row, "body");
     let mut out = format!(
-        "<div class=\"tk-msg them tk-edit\"><div class=\"tk-who\">Proposed change</div><p class=\"tk-edit-title\"><b>{}</b></p><p class=\"tk-edit-body\">{}</p>",
+        "<div class=\"tk-msg them tk-edit\"><div class=\"tk-who\">Proposed change{}</div><p class=\"tk-edit-title\"><b>{}</b></p><p class=\"tk-edit-body\">{}</p>",
+        escape(&shaped_with(row)),
         escape(text(row, "title")),
         escape(if body.is_empty() { "(no text)" } else { body })
     );
@@ -688,6 +689,21 @@ fn edited(row: &Value, v: &Value, n: u64) -> String {
         }
     );
     out
+}
+
+/// " · Shaped with <labels>" when plugin skills shaped a proposed change.
+fn shaped_with(row: &Value) -> String {
+    let labels: Vec<&str> = row["shaped_with"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if labels.is_empty() {
+        String::new()
+    } else {
+        format!(" · Shaped with {}", labels.join(", "))
+    }
 }
 
 /// The place to write: the quick actions, the forms they open, the box and

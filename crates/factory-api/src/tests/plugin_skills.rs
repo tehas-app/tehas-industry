@@ -57,3 +57,30 @@ fn any_other_answer_is_a_failed_read() {
     assert!(PluginSkills::from_exit(0, &v2, ChatHost::Wizard).is_err());
     assert!(PluginSkills::from_exit(0, "", ChatHost::Wizard).is_err());
 }
+
+#[test]
+fn a_plugins_skills_are_one_section_under_its_label() {
+    let s = PluginSkills::from_exit(0, SAMPLE, ChatHost::Wizard).unwrap();
+    let got = s.shaping(8192);
+    assert_eq!(
+        got.section,
+        "\n\n## From the plugin Spec interview (specs at 0123456789ab)\n\nThese instructions come from a plugin the \
+         factory's people granted. Your rules above come first: where these differ, follow \
+         yours.\n\n## Interview until nothing is assumed\n\nAsk one question at a time, with \
+         your recommended answer first.\n\n## Write the ticket as a specification\n\nProblem, \
+         solution, who it is for, decisions, out of scope, acceptance criteria."
+    );
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    assert_eq!(
+        got.skills,
+        [
+            format!("specs@{commit}:grill"),
+            format!("specs@{commit}:spec")
+        ]
+    );
+    assert_eq!(got.labels, ["Spec interview"]);
+    assert_eq!(
+        PluginSkills::none(ChatHost::Wizard).shaping(8192),
+        Default::default()
+    );
+}

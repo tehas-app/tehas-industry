@@ -3569,6 +3569,15 @@ impl App {
         let Some(setup) = t.setups.get(f) else {
             return;
         };
+        // A turn never fails for want of its skills: without them, it runs
+        // on the assistant's own rules.
+        let shaping = match self.floor_skills(f, factory_api::ChatHost::Assistant).await {
+            Ok(s) => s.shaping(assistant::SKILL_BYTES),
+            Err(e) => {
+                eprintln!("industry-workshop: {f}: #{n}: no plugin skills this turn: {e}");
+                factory_api::Shaping::default()
+            }
+        };
         let reply = match self.ticket_view(t, setup, n, login, Age::Recent).await {
             Ok((mut view, i, _)) => {
                 // The ticket's whole text, so a proposed change starts from it.
@@ -3583,7 +3592,7 @@ impl App {
                     number: n,
                     now: now(),
                 };
-                assistant::turn(&*h.ask, &reads, &scope, &view).await
+                assistant::turn(&*h.ask, &reads, &scope, &view, &shaping.section).await
             }
             Err(_) => Err("the ticket could not be read".to_owned()),
         };
@@ -3598,9 +3607,8 @@ impl App {
         let at = now();
         let mut kept = Ok(0);
         if !reply.text.is_empty() {
-            kept = self
-                .store
-                .chat_add(f, n, login, at, ChatKind::Assistant, &reply.text);
+            let shaped = !shaping.skills.is_empty();
+            kept = self.store.chat_answer(f, n, login, at, &reply.text, shaped);
         }
         for a in &reply.proposals {
             let Ok(json) = serde_json::to_string(a) else {
@@ -3612,7 +3620,10 @@ impl App {
             });
         }
         if let Some(edit) = reply.edit
-            && let Ok(json) = serde_json::to_string(&assistant::KeptEdit { edit })
+            && let Ok(json) = serde_json::to_string(&assistant::KeptEdit {
+                edit,
+                shaped_with: shaping.labels,
+            })
         {
             kept = kept.and_then(|_| {
                 self.store

@@ -151,6 +151,11 @@ pub fn vipune_calls(log: &Path) -> usize {
 
 /// The tools of factory `acme` on `acme/app`, reading a checkout of one
 /// file and the issues at `github`.
+/// What a factory without plugins answers.
+pub fn no_skills() -> factory_api::PluginSkills {
+    factory_api::PluginSkills::none(factory_api::ChatHost::Wizard)
+}
+
 pub fn tools(dir: &Path, github: &str) -> (Tools, PathBuf) {
     let root = dir.join("checkout");
     fs::create_dir_all(root.join("docs")).unwrap();

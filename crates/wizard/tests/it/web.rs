@@ -1,4 +1,5 @@
 use crate::common;
+use factory_api::Shaping;
 use testing::fake_http as fake;
 
 use std::sync::Arc;
@@ -761,7 +762,8 @@ async fn propose_on_a_filed_draft_leaves_the_title_and_body() {
     let mut changed = propose_call();
     changed.args["title"] = json!("Something else entirely");
     let tools = &w.app.sites()["acme"].tools;
-    let got = wizard::tools::run(tools, w.app.store(), id, &changed, NOW).await;
+    let got =
+        wizard::tools::run(tools, w.app.store(), id, &changed, &Shaping::default(), NOW).await;
     assert!(got["error"].as_str().unwrap().contains("filed"), "{got}");
     let after = w.app.store().draft(id).unwrap().unwrap();
     assert_eq!(after.title, before.title);
@@ -996,4 +998,53 @@ async fn a_call_s_session_is_what_the_read_token_is_asked_with() {
     let held = app.sites()["acme"].tools.token().await.unwrap();
     assert_eq!(held.text(), "read-token");
     assert_eq!(workshop.asked("/wizard/token"), 1, "held, not asked again");
+}
+
+#[tokio::test]
+async fn a_turn_runs_when_the_workshop_cannot_read_the_skills() {
+    let w = world(vec![says("Tell me more.")]);
+    w.workshop.set(
+        "/wizard/skills",
+        503,
+        &json!({"error": "the factory's skills could not be read"}),
+    );
+    let (id, v) = w.start("feature").await;
+    w.say(id, v, "a row per day").await;
+    assert_eq!(w.workshop.asked("/wizard/skills"), 1);
+    let system = w.model.asked()[0][0]["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(!system.contains("## From the plugin"), "{system}");
+    let (_, shown) = w.show(id).await;
+    assert_eq!(
+        shown["lines"].as_array().unwrap().last().unwrap()["text"],
+        "Tell me more."
+    );
+    assert_eq!(shown["draft"]["shaped_with"], json!([]));
+}
+
+#[tokio::test]
+async fn the_draft_says_which_plugins_shaped_its_ticket() {
+    let w = world(vec![
+        calls(vec![memory_call(), propose_call()]),
+        says("Look at the card."),
+    ]);
+    let sample: Value = serde_json::from_str(include_str!(
+        "../../../factory-api/tests/fixtures/plugin-skills.json"
+    ))
+    .unwrap();
+    w.workshop.set("/wizard/skills", 200, &sample);
+    let (id, v) = w.start("feature").await;
+    w.say(id, v, "a row per day").await;
+    let asked: Vec<_> = w
+        .workshop
+        .seen()
+        .into_iter()
+        .filter(|s| s.path == "/wizard/skills")
+        .collect();
+    assert_eq!(asked[0].query, "factory=acme&chat=wizard");
+    assert_eq!(asked[0].headers["x-industry-wizard"], "wizard-key");
+    let (_, shown) = w.show(id).await;
+    assert_eq!(shown["draft"]["shaped_with"], json!(["Spec interview"]));
 }

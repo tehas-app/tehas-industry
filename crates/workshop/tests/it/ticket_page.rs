@@ -1226,6 +1226,67 @@ async fn markdown_comes_rendered_by_the_server() {
     assert!(row(said).get("html").is_none(), "{}", row(said));
 }
 
+/// An answer of a turn plugin skills shaped has no live link: its links and
+/// addresses are the text written. One the skills did not shape keeps them.
+#[tokio::test]
+async fn a_shaped_answers_links_are_text() {
+    let s = server().await;
+    let text = "See [the docs](https://docs.example.org/a) or https://x.example.org/b, #12.";
+    let shaped = s
+        .store
+        .chat_answer(MANAGED, 398, "janit", 1, text, true)
+        .unwrap();
+    let plain = s
+        .store
+        .chat_answer(MANAGED, 398, "janit", 2, text, false)
+        .unwrap();
+    let v = s.view(&s.janit, MANAGED, 398).await;
+    let row = |id: i64| {
+        v["chat"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        row(shaped)["html"],
+        "<p>See [the docs](https://docs.example.org/a) or https://x.example.org/b, #12.</p>"
+    );
+    assert_eq!(row(shaped)["shaped"], true);
+    let live = row(plain)["html"].as_str().unwrap().to_owned();
+    assert!(
+        live.contains("<a href=\"https://docs.example.org/a\""),
+        "{live}"
+    );
+}
+
+#[test]
+fn a_store_from_before_shaped_answers_gains_the_column() {
+    let dir = testing::TestDir::new("workshop-chat-shaped");
+    let path = dir.join("workshop.db");
+    {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE ticket_chat (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, factory TEXT NOT NULL,
+                issue INTEGER NOT NULL, login TEXT NOT NULL, at INTEGER NOT NULL,
+                kind TEXT NOT NULL, text TEXT NOT NULL, logged TEXT);
+             INSERT INTO ticket_chat (factory, issue, login, at, kind, text)
+             VALUES ('acme', 398, 'janit', 1, 'assistant', 'Old.');",
+        )
+        .unwrap();
+    }
+    let store = workshop::store::Store::open(&path).unwrap();
+    store
+        .chat_answer("acme", 398, "janit", 2, "New.", true)
+        .unwrap();
+    let rows = store.chat("acme", 398, "janit").unwrap();
+    let got: Vec<(&str, bool)> = rows.iter().map(|r| (r.text.as_str(), r.shaped)).collect();
+    assert_eq!(got, [("Old.", false), ("New.", true)]);
+}
+
 #[tokio::test]
 async fn the_page_has_its_progress_line_from_the_factory() {
     let s = server().await;
@@ -1553,6 +1614,7 @@ fn row(id: i64, login: &str, at: i64, kind: ChatKind, text: &str) -> ChatRow {
         kind,
         text: text.into(),
         logged: (kind == ChatKind::Press).then(|| "https://github.com/a/b/issues/1".into()),
+        shaped: false,
     }
 }
 
@@ -2235,9 +2297,40 @@ fn a_proposed_change_is_a_whole_title_and_text_of_this_ticket() {
             title: "T".into(),
             body: "B".into(),
         },
+        shaped_with: Vec::new(),
     })
     .unwrap();
     assert!(serde_json::from_str::<queue::ticket::Action>(&kept).is_err());
+}
+
+#[test]
+fn the_plugin_skills_come_after_the_rules_and_before_the_ticket() {
+    let view = json!({"issue": 398, "title": "T", "you": "janit", "chat": [], "logbook": []});
+    let skills: factory_api::PluginSkills = serde_json::from_str(include_str!(
+        "../../../factory-api/tests/fixtures/plugin-skills.json"
+    ))
+    .unwrap();
+    let section = skills.shaping(assistant::SKILL_BYTES).section;
+    let m = assistant::messages(&view, &section);
+    let system = m[0]["content"].as_str().unwrap();
+    let skill = system
+        .find("## From the plugin Spec interview (specs at 0123456789ab)")
+        .unwrap();
+    let ticket = system.find("The ticket, as the page shows it").unwrap();
+    assert!(system.starts_with(assistant::SYSTEM), "{system}");
+    assert!(
+        assistant::SYSTEM.len() <= skill && skill < ticket,
+        "{system}"
+    );
+    assert!(system.contains("Ask one question at a time"), "{system}");
+    // With none, the message is as it was.
+    let none = assistant::messages(&view, "");
+    assert!(
+        none[0]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("{}\n\nThe ticket,", assistant::SYSTEM))
+    );
 }
 
 #[test]
@@ -2255,7 +2348,7 @@ fn the_model_is_told_the_page_as_its_person_sees_it() {
         ],
         "logbook": [{"who": "janit", "at": 1, "kind": "opened", "text": "What it asks for."}],
     });
-    let m = assistant::messages(&view);
+    let m = assistant::messages(&view, "");
     // One system message, and only first: a chat template may refuse any
     // other (Qwen answers 400, "System message must be at the beginning.").
     assert_eq!(m[0]["role"], "system");
@@ -2290,7 +2383,7 @@ fn a_failed_turn_is_not_sent_back_as_the_assistants_words() {
         ],
         "logbook": [],
     });
-    let m = assistant::messages(&view);
+    let m = assistant::messages(&view, "");
     assert!(
         m.iter().all(|x| x["content"] != assistant::NO_ANSWER),
         "{m:?}"

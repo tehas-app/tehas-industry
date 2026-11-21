@@ -273,6 +273,22 @@ label names, as the ticket page does.
 - Drafts untouched for 30 days are discarded on their own *(my call)*, and
   the list says so on a draft that is close to it.
 
+## Plugin skills
+
+A factory's people can grant a plugin's skills to the wizard (tehas's
+`docs/specs/2026-11-21-plugins-v2-chats.md`). Each turn the wizard asks the
+workshop for them (`GET /wizard/skills`) and appends one section per plugin
+to its rules, headed "From the plugin <label> (<plugin> at <pin>)", before
+the turn's own facts. The wizard's rules come first and win. The skills'
+text is held to 8192 bytes; a skill past that is left out whole, never cut.
+When the skills cannot be read, the turn runs without them.
+
+A ticket proposed in a turn that held a skill is shaped: its version keeps
+each skill as `<plugin>@<commit>:<id>` and the plugins' labels, and the
+review card says "Shaped with <label>" in its head, above the whole text
+that would be filed. A reply is plain text, so it has no live link either
+way.
+
 ## Private repositories
 
 - The wizard reads a private repository's code, docs and issues with a
