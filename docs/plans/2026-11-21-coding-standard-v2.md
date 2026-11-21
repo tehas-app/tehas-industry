@@ -1,7 +1,8 @@
 # Handover: industry to coding standard v2, for v2.0.0
 
-Date: 2026-11-21. Status: waiting for v1.0.0 ("Before the fork"). Start a
-session on this work here.
+Date: 2026-11-21. Status: forked at 033fd78a (v1.0.0 and this plan), in
+step I0. Start a session on this work here. It ships in a trio with
+tehas-obeya 1.0.0 and tehas 2.0.0 ("Released as a trio").
 
 The owner's direction (2026-11-21): every codebase of the tehas system
 moves to **coding standard v2**, the architecture method. tehas-obeya goes
@@ -63,13 +64,15 @@ Keep it light: no rules on function length or naming, and no rewrite.
 5. **Finish.**
    1. The last pull request into the branch writes `v2` in
       `.tehas/coding-standard` (see "Done").
-   2. One pull request from `refactor/coding-standard-v2` into `main`,
-      merged with **a merge commit**, not squashed, so the steps stay in
-      main's history.
+   2. Once the trio is ready (see "Released as a trio"), one pull
+      request from `refactor/coding-standard-v2` into `main`, merged with
+      **a merge commit**, not squashed, so the steps stay in main's
+      history. Release candidates `2.0.0-rc.N` come from the branch
+      before that.
    3. The version becomes 2.0.0 in `crates/industry/Cargo.toml` and
       `Cargo.lock`, in a bump pull request (AGENTS.md, "Releasing
       industry").
-   4. The tag and the host upgrades are the owner's.
+   4. The final tag waits for the owner's go-ahead, with the trio's.
 
 The architecture test reaches industry in step I0. While the branch is
 open, `.tehas/coding-standard` says `v1`, so the test is skipped. Run it
@@ -116,10 +119,103 @@ and each change is:
 A change to the factory API, which is tehas's, is proposed in tehas, as
 hard rule 1 says.
 
-**Out of this work:** a GitLab or other second adapter. The ports are
-built general enough for GitHub and GitLab both (R2), with GitHub as the
-only adapter. The adapters plan of v2.0.0 (tehas-docs,
-`wiki/decisions/adapters.md`) follows on these ports.
+**Out of this work:** a GitLab or other second adapter, unless the owner
+says otherwise. The ports are built general enough for GitHub and GitLab
+both (R2), with GitHub as the only adapter. The adapters themselves are
+in this work: see "Released as a trio".
+
+## Released as a trio
+
+The owner decided on 2026-11-21 that the three releases completing coding
+standard v2 are tagged together: tehas-obeya 1.0.0, tehas-industry 2.0.0
+and tehas 2.0.0 (tehas-docs, `wiki/decisions/architecture-method.md`,
+§10.1). For industry that changes this plan in five ways.
+
+1. **2.0.0 carries everything.** Coding standard v2, the adapters
+   (tehas-docs, `wiki/decisions/adapters.md`) and the rename of tehas to
+   tehas-factory. See "The adapters" and "The rename" below.
+2. **The branch stays unmerged until the trio is tagged.** Main stays the
+   stable line and ships 1.0.x patches; each is ported into the branch.
+   Release candidates `2.0.0-rc.N` are tagged from the branch. The merge
+   into main, the bump and the final tag wait for the trio, and the final
+   tag for the owner's go-ahead.
+3. **The ports are designed with tehas.** Industry's I4 ports and tehas's
+   T4 ports are one design or two in the same terms; that choice is the
+   owner's. Industry's ports do not merge before the session on tehas's
+   ports has read them and the choice is made. Industry may wait at I4.
+4. **The gate of the trio.** Every rule at conformant, graded by a fresh
+   reviewer and confirmed by a person, with no departure or raised floor
+   written to make a date. The contracts between the three are final:
+   industry's `/obeya/*` routes, the host bridge and the gateway's wire as
+   Obeya reads them; the factory API as `factory-api` reads it; the ports.
+   tehas-e2e passes the three tagged versions together.
+5. **Coordination.** A session in tehas-docs oversees the three. Each
+   point above where industry meets another repository is settled with
+   it before it merges.
+
+### The adapters
+
+v2.0.0 abstracts GitHub so one codebase reaches it and its peers through
+adapters, with code and tickets possibly in different tools. For industry:
+
+- The I4 ports are that abstraction: the ticket tracker and the code host
+  are separate ports, since they can sit in different systems.
+- **The contract names the act, not the label.** Approve, block, plan,
+  refine are tracker terms; labels are the GitHub adapter's answer.
+- **Identity per adapter per industry.** The authorisation rule (the
+  account behind a change, checked against an allowed list, with the
+  history of changes) is a question every tracker adapter answers.
+- **The adapter API is defined in tehas.** Industry either vendors it, as
+  it vendors tehas's files with `cargo xtask tehas pull`, or keeps ports
+  of its own in the same terms (point 3 above).
+- **Settings at two levels.** The industry's choice of adapter is set in
+  settings (I5), with a factory's own adapters in its settings winning.
+- GitHub stays the only adapter written here. GitLab comes first after it,
+  and whether its adapter is in 2.0.0 is the owner's to say.
+
+### The rename
+
+tehas becomes tehas-factory in v2.0.0, and `tehas-app/tehas` is later
+reused for a get-started repository, which ends GitHub's redirect. Every
+reference in industry moves before that. A step, I10, after I9:
+
+- Grep the whole tree for `tehas-app/tehas` (not a list): the constants
+  in `crates/industry/src/host/front.rs`, `crates/industry/src/host/release.rs`,
+  `crates/fleet/src/releases.rs`, `crates/xtask/src/lib.rs` and the
+  settings' `RELEASE_REPO_DEFAULT`; each `api/*.schema.json` id; AGENTS.md;
+  and the tests.
+- The settings default is a contract change (I9 lists it): a host's
+  settings that name the old repository keep working until the redirect
+  ends, and `settings check` says so.
+- tehas-industry-infra-example follows the 2.0 schema and adapters in one
+  pull request of its own.
+
+Done when: nothing outside `retired.names`, the vendored files and the
+docs' history names `tehas-app/tehas` as the factory's repository.
+
+### Additions to the steps
+
+- **I0.** Copy `scripts/architecture.py` and its test from tehas-obeya's
+  `refactor/coding-standard-v2` at the commit that fixes the ratchet (a
+  narrowed check under the same id, a `max` above 0 without a `why`), not
+  from main; name that commit. `docs/architecture-rubric.md` is a verbatim
+  copy of the method's §3 rule texts and both §9.2 tables, naming the
+  tehas-docs commit. CI as Obeya does it (tehas-obeya PR #45): pull
+  requests into the branch run the test with `--force --base`, main is
+  unchanged. That is a gate change, the owner's.
+- **I6.** "No caller builds `tehas` arguments" removes
+  `factory_api::LimitSet::args`, which tehas-e2e's `tests/allowance.rs`
+  uses with `Api`, `LimitShow` and `LimitState`. Its tehas-e2e pull request
+  goes with I6, not later.
+- **I9.** The readers of a changed term are Obeya, tehas-e2e,
+  tehas-yokoten (the archive wire), tehas-om (the gateway route and its
+  keys), the dashboards and the skills. Any change to `/obeya/*`, the host
+  bridge or the gateway's wire has an Obeya issue before it merges.
+- **I9, e2e for Obeya's seam.** tehas-e2e drives Obeya 1.0 against
+  industry 2.0 for the trio's gate: the `/obeya/*` routes, the host
+  bridge, the gateway. Industry writes what e2e lacks today: a way to
+  build or fetch industry and run it in a throwaway home. The scenarios
+  come from the Obeya session.
 
 ## The rules (coding standard v2)
 
@@ -372,15 +468,18 @@ All of these, in the last pull request into the branch:
   without `--force`, against the base;
 - `scripts/verify.sh` passes, and the surface test holds the 2.0 list.
 
-Then:
+Then, once tehas 2.0.0 and tehas-obeya 1.0.0 are ready with it:
 1. the pull request into main, merged with a merge commit;
 2. the bump to 2.0.0;
-3. the owner's tag.
+3. the tag, on the owner's go-ahead, with the trio's.
 
 ## Open, for the owner
 
 - `refactor/coding-standard-v2` in `verify.yml`'s branches, and the
-  architecture test as a gate job (before I0's first pull request).
+  architecture test as a job for pull requests into it, as tehas-obeya
+  PR #45 does (before I0's first pull request).
+- One set of ports with tehas, or two in the same terms (I4).
+- Whether a GitLab adapter is in 2.0.0.
 - The carve of I7, once the map shows the crates.
 - Each contract change I9 lists, before it is made.
 
@@ -392,3 +491,6 @@ of main, each grade.
 | Date | What | Commit or PR |
 | --- | --- | --- |
 | 2026-11-21 | Plan written; the owner chose a branch with a freeze; the plan waits for v1.0.0 | #1535 |
+| 2026-11-21 | v1.0.0 tagged on 47bd7d6a; #1535 brought up to date and merged | 033fd78a |
+| 2026-11-21 | Forked `refactor/coding-standard-v2` | 033fd78a |
+| 2026-11-21 | Plan: the trio, the adapters, the rename (I10), additions to I0, I6, I9 | this PR |
