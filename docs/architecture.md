@@ -110,7 +110,7 @@ or the wrong one.
 | Piece of knowledge | Owner | Also known in (counts) |
 | --- | --- | --- |
 | x-industry-* headers | none | `industry-headers` 10: workshop/src/web.rs 5, wizard/src/workshop.rs 2, industry obeya.rs, wizard.rs, workshop/src/web/fragments.rs |
-| The `/wizard/*` protocol | workshop wizard_api.rs and web.rs (server) | wizard/src/workshop.rs (client), industry/src/wizard.rs:637; workshop calls its own wizard_api by route strings (web.rs:3329-3346) |
+| The `/wizard/*` protocol | workshop wizard_api.rs and web.rs (server) | wizard/src/workshop.rs (client), industry/src/wizard.rs:625,637 and obeya.rs:731 (curl inside the container); workshop calls its own wizard_api by route strings (web.rs:3329-3346) |
 | Host bridge answer and its limits | workshop web.rs:536 and fragment.rs | vendor/tehas/api/host-bridge.schema.json, xtask surface (reads the functions' syntax) |
 | Obeya's bridge fragment poll | workshop fragment.rs, web/fragments.rs | tehas-obeya writes it |
 | Service config.json (wizard, concierge, Obeya) | the readers: wizard/src/config.rs, concierge/src/config.rs, tehas-obeya | written untyped by industry wizard.rs:328, concierge.rs:330, obeya.rs:318 |
@@ -146,7 +146,7 @@ or the wrong one.
 | The chat model, through industry's gateway | chat completions: `role`, `tool_calls`, `tool_call_id`, `type: function`, `response_format` | model-client; wizard, concierge and workshop build the messages |
 | pi and pi-rukas | `--mode rpc`, the record types, `~/.pi/agent`, `settings.json` `shellPath`, `pi-rukas-jobs`, `<!-- pi-rukas:handoff` | workshop session.rs, rpc.rs, shell.rs; millwright pulls.rs, factory/read.rs; industry workshop.rs (install) |
 | Node, Bun, npm | `versions.env`, nodejs.org and bun release URLs, `@earendil-works/pi-coding-agent` | industry/src/toolchain.rs, workshop.rs |
-| git | clone, fetch, ls-tree, cat-file, log, push, `GIT_ASKPASS` | wizard checkout.rs, patrol scan.rs and clone.rs, remanufacture read.rs, fleet push.rs, xtask |
+| git | clone, fetch, ls-tree, cat-file, log, push, `GIT_ASKPASS` | wizard checkout.rs, patrol scan.rs and clone.rs, remanufacture read.rs, fleet push.rs, xtask; industry workshop.rs:634-1669 (7 places), create.rs:2665, lifecycle.rs:432 and host/ |
 | vipune | its CLI and `{results}` JSON | wizard/src/memory.rs |
 | tesseract, Office, PDF, RTF | the OCR program; `word/document.xml`, `ppt/slides`, `content.xml` | workshop/src/attach.rs |
 | OSV, OSV-Scanner, CISA KEV, slsa-verifier, cargo vendor | advisory URLs and JSON, scanner argv and output, KEV `cveID`, verifier argv | patrol |
@@ -269,7 +269,8 @@ fork. Lines of `src/` in brackets.
 - control depends on factory-api and reads tehas's `Status` fields in `observe` (control/src/lib.rs:11,35-84) and tehasbot's exit outcomes in `refresh` (refresh.rs:23,413-472) (`core-inward`).
 - queue takes GitHub's issue node as `Value` (blocked.rs:130-319) and control parses GitHub's mergeable words (refresh.rs:54-66): supplier shapes inside the core, though no import shows it (`core-untyped` 8, `core-supplier-words` 23).
 - rubrics reads its directory itself (rubrics/src/lib.rs:302,321), and only tests call it (`core-effects` 2).
-- web-kit, a helper every adapter uses, depends on settings, the shell's loader.
+- web-kit, a helper every adapter uses, depends on settings, the shell's loader. web-kit/src/util.rs is grouped by kind (hex, the constant-time compare, the clock, random bytes).
+- The adapters gateway and mcp depend on settings directly, so a supplier's adapter reads the industry's files.
 - engineer and industry depend on millwright, a feature crate, for its general GitHub client (`millwright::github::Gh`, used by industry host/creds.rs:429 and engineer main.rs).
 - fleet dev-depends on industry, which depends on fleet.
 - Module cycles inside crates: workshop github and ticket_chat, github and fields, github and milestones (the adapter implements a domain trait and uses domain types); industry create and lifecycle; industry host and workshop, wizard, obeya, concierge.
@@ -381,7 +382,7 @@ the departure is named.
 - `Value` in 20 public fields (`untyped-fields`): factory-api/src/mcp.rs 6 and lib.rs:1240, workshop SyncReport.open (github.rs:2298), ticket_chat Page.issue (763), flow Event.fields (28), wizard_api Reply.body (52), console Run.logs (88), fragment Kept.fragment (56); engineer record.rs:103, score.rs:258, store.rs:144, report.rs:30; model-client Call.args (chat.rs:46); github-client cache.rs:59; wizard workshop::Answer.body (39).
 - The fakes carry `Value` (`untyped-fakes` 91, fake_github 79).
 - The core takes `Value` (`core-untyped` 8): queue/src/blocked.rs:130,147,206,280,319.
-- Missing fields defaulted, not refused: industry/src/reviews.rs:297-349, host/github_setup.rs:315,398,534-535, preflight.rs:272,292; millwright/src/github.rs:656 and stale.rs:280; queue/src/blocked.rs:133-237; patrol/src/copy.rs:335; mcp/src/lib.rs:284-287, chat.rs:378.
+- Missing fields defaulted, not refused (`untyped-defaults` 138, in 28 files; examples): workshop/src/assistant.rs (17), terminal.rs (10), ticket_parts.rs (9), ticket_chat.rs (8); industry/src/reviews.rs:297-349, host/github_setup.rs:315,398,534-535, preflight.rs:272,292; millwright/src/github.rs:656 and stale.rs:280; queue/src/blocked.rs:133-237; patrol/src/copy.rs:335; mcp/src/lib.rs:284-287, chat.rs:378.
 - Request bodies parsed by hand: workshop web.rs:785-4636, web/obeya.rs:119-125, wizard_api.rs:249-516; industry om.rs:41-80, report.rs:32.
 - Untyped config.json writers: industry/src/wizard.rs:328-339, concierge.rs:330, obeya.rs:318.
 - Words as `String` across a seam: wire::refreshes::Ask.outcome, wire::status Factory.priority, factory-api Hold.why (lib.rs:580), Cycle.outcome (lib.rs:1308), engineer store states, settings `Problems(pub Vec<String>)`.
@@ -389,7 +390,7 @@ the departure is named.
 ### R5 Deep modules
 
 - God crates: workshop (36,685 lines, 45 `pub mod`, tests reach all 45) and industry (29,034 lines, 37 `pub mod`, tests reach 31). millwright is a library for three crates and a binary of 14 verbs (34 pub mods).
-- God modules: workshop/src/web.rs (5,351 lines; `App` has 29 fields and 48 pub methods), web/obeya.rs (1,914), github.rs (about 67 pub items), watch.rs (1,036); industry/src/create.rs (3,006), main.rs (2,384, argv by hand, gate, loop); settings/src/lib.rs (6,993, 98 pub fns, `load_each` 556 lines); millwright/src/factory/mod.rs (1,221), github.rs (1,555, five ports in one adapter).
+- God modules: workshop/src/web.rs (5,351 lines; `App` has 29 fields and 48 pub methods), web/obeya.rs (1,914), github.rs (about 67 pub items), watch.rs (1,036); industry/src/create.rs (3,006), main.rs (2,384, argv by hand, gate, loop); settings/src/lib.rs (6,993, 98 pub fns, `load_each` 556 lines); millwright/src/factory/mod.rs (1,221), github.rs (1,555, five ports in one adapter); workshop/src/milestones.rs (2,144), session.rs (1,482); industry/src/workshop.rs (1,807), tick.rs (1,376); mcp/src/main.rs (1,369). The `public-items` report lists the widest modules.
 - mcp is four crates in one (client, chat client, skill CLI with SQL, building server). web-kit is a grab-bag (connector, replies, theme, gzip, modules, clock, random).
 - Pass-throughs: workshop `Gh` (11 forwarding methods, github.rs:799-870), github-client (lib.rs:447-449,589-597,897-912), industry/src/github.rs (8 wrappers, each building `Http::new` again), settings `pub use atomic::write_atomic`, fleet hex.rs:3, web-kit's double paths.
 - Wide all-pub data: tick::Memory 24 pub fields, built 93 times in tests; Settings 24 pub fields; engineer 167 pub fields; queue's structs.
@@ -458,3 +459,4 @@ cut for a grader.
 | Date | Commit | Grader | R1 | R2 | R3 | R4 | R5 | R6 | R7 | R8 | R9 | R10 | Pass line | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 2026-11-21 | 1c56d28b | the session that wrote the plan; not a fresh reviewer | partial | partial | mostly | partial | partial | partial | partial | partial | mostly | not graded | below adopting | Baseline from the plan, before the fork. |
+| 2026-11-21 | 9f93ef75 (end of I0) | three fresh graders, each on an export with no history or plan | mostly | mostly | mostly | partial | partial | partial | mostly | mostly | met | mostly | below adopting | Two of three agreed on every band, so none was lowered. R1 m/m/p, R2 m/m/p, R4 m/p/p, R7 m/m/p, R9 m/met/met, R10 m/met/m; R3, R5, R6 and R8 agreed. Pass line 3 of 3 below adopting: no CI job runs the architecture test or its own tests (`scripts/architecture_test.py`), a gate change asked of the owner. Fixed after the grade: the toml header, the `untyped-defaults` check (138) and the `public-items` report, and the map gaps the graders named (god modules, gateway and mcp on settings, git and curl sites). The script needs git, so the next exports are git repositories. |

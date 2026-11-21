@@ -1,5 +1,11 @@
-# Proposed architecture.toml for tehas-industry, at e0c2fdae (the fork of step I0).
-# Each max is the count measured at the fork; see checks-proposal.md for the aims.
+# The architecture test's checks for tehas-industry. The method, its rules R1
+# to R10 and the grading are in tehas-docs, wiki/decisions/architecture-method.md;
+# scripts/architecture.py is the same in every repository and reads this file.
+#
+# Each max is the count at the fork (e0c2fdae, step I0), a ratchet: a pull
+# request may not raise it without a new `why`, and the pull request that
+# lowers a count lowers its max. The aim of each is in its `why`; the map of
+# who knows what is in docs/architecture.md.
 
 version = 1
 method = "tehas-docs wiki/decisions/architecture-method.md"
@@ -420,3 +426,23 @@ comment = "#"
 max = 2
 why = "At e0c2fdae: control/Cargo.toml 1, queue/Cargo.toml 1. Aim 0. I3: same_login leaves settings for the core; control takes a status type of its own (I7 folds control)."
 
+[[check]]
+id = "untyped-defaults"
+rule = "R4"
+what = "a field read from untyped JSON is required and refused when missing, not defaulted with unwrap_or"
+pattern = '\["[A-Za-z_]+"\].*\.(unwrap_or|unwrap_or_default|unwrap_or_else)\(|\.get\("[A-Za-z_]+"\).*\.(unwrap_or|unwrap_or_default|unwrap_or_else)\(|\.pointer\(.*\.(unwrap_or|unwrap_or_default)\('
+files = ["crates/*/src/**/*.rs"]
+allowed = ["crates/testing/**"]
+comment = "//"
+max = 138
+why = "Added after the I0 grade, which found the map listed about 12 of these. At the fork: workshop assistant.rs 17, github.rs 14, terminal.rs 10, wizard_api.rs 9, ticket_parts.rs 9, ticket_chat.rs 8; industry reviews.rs 9; millwright github.rs 8, and 54 more in 20 other files. Steps I4 and I8 parse each answer into a type with required fields at the adapter, which lowers this to 0."
+
+[[report]]
+id = "public-items"
+rule = "R5"
+what = "public items per module, the measure of a module's surface against what it hides"
+pattern = '^\s*pub\s+(fn|struct|enum|trait|const|static|type|mod|use)\b'
+files = ["crates/*/src/**/*.rs"]
+comment = "//"
+top = 20
+why = "Added after the I0 grade: R5 is judged in review from public items per module. Step I7 carves the modules at the top of this list."
