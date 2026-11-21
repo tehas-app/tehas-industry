@@ -42,7 +42,7 @@
       },
       {
         "kind": "plan",
-        "text": "Ask for a blueprint",
+        "text": "Blueprint",
         "enabled": false,
         "why": "A cycle runs on it. Nothing can be added to the logbook until it stops."
       },

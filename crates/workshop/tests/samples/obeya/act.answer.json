@@ -45,7 +45,7 @@
       },
       {
         "kind": "plan",
-        "text": "Ask for a blueprint",
+        "text": "Blueprint",
         "enabled": false,
         "why": "A question waits for an answer first."
       },

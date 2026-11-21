@@ -323,7 +323,7 @@ const QUICK: [(&str, &str); 6] = [
     ("release", "Release"),
     ("top", "To the top"),
     ("retry", "Retry"),
-    ("plan", "Ask for a blueprint"),
+    ("plan", "Blueprint"),
 ];
 
 fn probe(kind: &str) -> Action {
