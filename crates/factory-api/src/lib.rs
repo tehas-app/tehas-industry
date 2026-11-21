@@ -2,10 +2,11 @@
 //! `tehas status --json`, `tehas limit --json`, `tehas drain --json` and
 //! `tehas history --json`, `tehas freeze --json` and
 //! `tehas disk --cycles --json`, `tehas order --json` and `tehas
-//! host-message list --json`, `tehas start --json`, and the arguments of
+//! host-message list --json`, `tehas start --json`, `tehas plugin skills
+//! --json`, and the arguments of
 //! `tehas limit set`, `tehas history` (`--after` and `--issue`), `tehas
 //! thaw`, `tehas disk --cycles`, `tehas order set`, `tehas
-//! host-message` and `tehas start`.
+//! host-message`, `tehas start` and `tehas plugin skills`.
 //! The shapes are tehas's, in its `docs/specs/2026-10-17-factories.md`,
 //! tehas#1145, tehas#1918, tehas#1873 and tehas#1967.
 //! [`mcp`] reads the answers of the factory's MCP server,
@@ -161,6 +162,12 @@ impl<'de> Deserialize<'de> for V1 {
                 "factory API version {v}, industry speaks {API}"
             )))
         }
+    }
+}
+
+impl Serialize for V1 {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_u64(API)
     }
 }
 
@@ -923,6 +930,99 @@ pub fn history_issue(n: u64) -> Option<Vec<String>> {
             n.to_string(),
         ]
     })
+}
+
+/// A chat host a plugin's skill can be granted to (tehas
+/// `docs/specs/2026-11-21-plugins-v2-chats.md`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ChatHost {
+    Obeya,
+    Wizard,
+    Assistant,
+}
+
+impl ChatHost {
+    /// The word tehas takes and prints for it.
+    pub fn word(self) -> &'static str {
+        match self {
+            ChatHost::Obeya => "obeya",
+            ChatHost::Wizard => "wizard",
+            ChatHost::Assistant => "assistant",
+        }
+    }
+
+    /// The host `word` names; None for any other word.
+    pub fn from_word(word: &str) -> Option<ChatHost> {
+        [ChatHost::Obeya, ChatHost::Wizard, ChatHost::Assistant]
+            .into_iter()
+            .find(|c| c.word() == word)
+    }
+}
+
+/// The arguments after `tehas` for `tehas plugin skills --chat <c> --json`.
+pub fn plugin_skills_args(chat: ChatHost) -> Vec<String> {
+    ["plugin", "skills", "--chat", chat.word(), "--json"]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+/// What `tehas plugin skills --chat <c> --json` prints: the skills of the
+/// factory's ready plugins granted to that chat host (tehas
+/// `api/plugin-skills.schema.json`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginSkills {
+    pub(crate) api: V1,
+    /// The host's word, as tehas printed it.
+    pub chat: String,
+    pub skills: Vec<Skill>,
+}
+
+/// One skill of a plugin, at the plugin's pin.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Skill {
+    pub plugin: String,
+    pub label: String,
+    pub commit: String,
+    pub id: String,
+    pub about: String,
+    pub chats: Vec<String>,
+    pub text: String,
+    pub sha256: String,
+}
+
+impl PluginSkills {
+    /// No skills for `chat`: what a factory without plugins has.
+    pub fn none(chat: ChatHost) -> PluginSkills {
+        PluginSkills {
+            api: V1,
+            chat: chat.word().to_owned(),
+            skills: Vec::new(),
+        }
+    }
+
+    /// What `tehas plugin skills --chat <chat> --json` said, from its exit
+    /// status and what it printed. 78 (the feature is off) and 64 (a tehas
+    /// too old to know the command) are no skills, the normal case. Any
+    /// other exit, an answer that does not read, or one for another host is
+    /// a read that failed.
+    pub fn from_exit(code: i32, stdout: &str, chat: ChatHost) -> Result<PluginSkills, String> {
+        match code {
+            0 => {
+                let s: PluginSkills = serde_json::from_str(stdout)
+                    .map_err(|e| format!("unreadable factory answer: {e}"))?;
+                if s.chat != chat.word() {
+                    return Err(format!(
+                        "the factory answered for {:?}, not {:?}",
+                        s.chat,
+                        chat.word()
+                    ));
+                }
+                Ok(s)
+            }
+            78 | 64 => Ok(PluginSkills::none(chat)),
+            other => Err(format!("tehas plugin skills exited {other}")),
+        }
+    }
 }
 
 /// The arguments after `tehasbot` for `tehasbot refresh --pr <n>`: ask the

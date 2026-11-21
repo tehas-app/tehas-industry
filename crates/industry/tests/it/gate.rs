@@ -211,6 +211,38 @@ fn gate_allows_a_factory_status_and_one_tickets_history() {
 }
 
 #[test]
+fn gate_allows_the_plugin_skills_of_each_chat_host_only() {
+    use factory_api::ChatHost;
+    let c = chat();
+    for (word, chat) in [
+        ("obeya", ChatHost::Obeya),
+        ("wizard", ChatHost::Wizard),
+        ("assistant", ChatHost::Assistant),
+    ] {
+        assert_eq!(
+            parse(&format!("factory plugin-skills acme-web --chat {word}"), &c),
+            Ok(Gated::PluginSkills {
+                name: "acme-web".to_owned(),
+                chat
+            })
+        );
+    }
+    for command in [
+        "factory plugin-skills acme-web --chat landing",
+        "factory plugin-skills acme-web --chat Wizard",
+        "factory plugin-skills acme-web --chat ",
+        "factory plugin-skills acme-web --chat",
+        "factory plugin-skills acme-web",
+        "factory plugin-skills acme-web --chat wizard --json",
+        "factory plugin-skills acme-web wizard",
+        "factory plugin-skills --chat wizard acme-web",
+        "factory plugin-skills other --chat wizard",
+    ] {
+        assert!(parse(command, &c).is_err(), "{command:?} was taken");
+    }
+}
+
+#[test]
 fn gate_refuses_an_issue_that_is_not_a_number() {
     for n in [
         "0",

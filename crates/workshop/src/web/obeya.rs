@@ -164,6 +164,7 @@ impl App {
             },
             (&Method::POST, ["queue"]) => self.obeya_move(f, &person, req).await,
             (&Method::GET, ["releases"]) => self.obeya_releases(f).await,
+            (&Method::GET, ["skills"]) => self.skills_answer(f, factory_api::ChatHost::Obeya).await,
             (&Method::POST, ["releases", "prepare"]) => self.obeya_prepare(f, &person, req).await,
             (&Method::POST, ["releases", "release"]) => self.obeya_release(f, &person, req).await,
             (&Method::POST, ["releases", "plan"]) => self.obeya_plan(f),

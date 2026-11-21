@@ -63,6 +63,13 @@ pub enum Gated {
     },
     /// The factory's `tehas order clear --json`.
     OrderClear(String),
+    /// What the factory's `tehas plugin skills --chat <chat> --json`
+    /// prints, with no skills for a factory without the feature or the
+    /// command: what a chat host puts in its instructions.
+    PluginSkills {
+        name: String,
+        chat: factory_api::ChatHost,
+    },
 }
 
 /// The reason the gate gives every start order it sets, the same as the
@@ -86,7 +93,8 @@ impl Gated {
             | Gated::Disk { name: n, .. }
             | Gated::Clean { name: n, .. }
             | Gated::IssueHistory { name: n, .. }
-            | Gated::OrderSet { name: n, .. } => Some(n),
+            | Gated::OrderSet { name: n, .. }
+            | Gated::PluginSkills { name: n, .. } => Some(n),
         }
     }
 
@@ -127,9 +135,10 @@ pub const LIVE_FOR: std::time::Duration = std::time::Duration::from_secs(3600);
 /// `factory clean <p> [--dry-run]`, `factory history <p>` (no options: tehas
 /// chooses the range from the cursor this command keeps), `factory status
 /// <p>`, `factory history <p> --issue <n>`, `factory order <p>`, `factory
-/// order <p> clear` or `factory order <p> --issues <list> --only`, with `<n>`
-/// an issue number as the ticket pages take one: digits, no leading zero, at
-/// most nine, and `<list>` distinct such numbers joined by commas, at most
+/// order <p> clear`, `factory order <p> --issues <list> --only` or `factory
+/// plugin-skills <p> --chat <c>`, with `<c>` one of obeya, wizard and
+/// assistant, `<n>` an issue number as the ticket pages take one: digits, no
+/// leading zero, at most nine, and `<list>` distinct such numbers joined by commas, at most
 /// `factory_api::ORDER_MAX`, or the empty word for the empty list. Words
 /// are split on single spaces, with `<p>` one of the workshop's factories.
 /// Anything else is refused, with what was refused.
@@ -184,8 +193,18 @@ pub fn parse(command: &str, chat: &settings::Workshop) -> Result<Gated, String> 
             })?;
             Ok(Gated::OrderSet { name, issues })
         }
+        ["factory", "plugin-skills", p, "--chat", c] => {
+            let name = factory(p)?;
+            let chat = factory_api::ChatHost::from_word(c).ok_or_else(|| {
+                format!(
+                    "refused {}: {c:?} is not obeya, wizard or assistant",
+                    shown(command)
+                )
+            })?;
+            Ok(Gated::PluginSkills { name, chat })
+        }
         _ => Err(format!(
-            "refused {}: only status --json, usage --json <project>, live --json, and factory drain, undrain, hold, api, disk [--full], clean [--dry-run], status, history, history --issue <n>, order, order clear or order --issues <list> --only of a project",
+            "refused {}: only status --json, usage --json <project>, live --json, and factory drain, undrain, hold, api, disk [--full], clean [--dry-run], status, history, history --issue <n>, order, order clear, order --issues <list> --only or plugin-skills --chat <chat> of a project",
             shown(command)
         )),
     }
