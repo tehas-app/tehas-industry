@@ -44,7 +44,8 @@ pub enum Next {
     },
 }
 
-pub const USAGE: &str = "usage: MW_FACTORY=<name> scripts/factory <verb> [args]
+pub const USAGE: &str = queue::fill!(
+    "usage: MW_FACTORY=<name> scripts/factory <verb> [args]
   status               the factory's state, in its own words, in short
                        lines
   status --json        the same as the factory's whole object, for a
@@ -113,8 +114,8 @@ pub const USAGE: &str = "usage: MW_FACTORY=<name> scripts/factory <verb> [args]
                        that ask MW_STALE_HOURS ago or more, no refresh is
                        queued, no other pull request closes the issue and
                        the issue is open. Industry asks only while the
-                       issue carries tehas:awaiting-merge or
-                       needs-human-attention. The asks come from industry
+                       issue carries {label::AWAITING_MERGE} or
+                       {label::NEEDS_PERSON}. The asks come from industry
                        status --json through MW_GATE; without it every
                        pull request is takeover=no.
                        exit 0 read, 2 GitHub not read, 78 a setting
@@ -129,7 +130,8 @@ failed, with one line on stderr naming the factory or its repository, the
 read and why: never take it for \"nothing found\", which exits 0.
 The tehas adapter's own exits: 0 done, 1 the host did not answer, 77 the
 MCP server refused the request (401, 403, 405, or 502 from its proxy), and
-for status the health page did not answer either.";
+for status the health page did not answer either."
+);
 
 const VERBS: &[&str] = &[
     "status",

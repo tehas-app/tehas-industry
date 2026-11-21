@@ -15,7 +15,7 @@ use crate::store::{self, Kind, Store};
 use crate::tools::{self, OFFER, Scope};
 use model_client::{Answer, Call, Model};
 
-const SYSTEM: &str = include_str!("system.md");
+const SYSTEM: &str = queue::fill!(include_str!("system.md"));
 
 const CUT_MARK: char = '\u{2026}';
 /// What only tool syntax holds, in the forms models write it.

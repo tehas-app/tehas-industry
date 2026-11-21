@@ -25,13 +25,13 @@ Promise nothing: no date, no decision, and not that a request will be built. Peo
 
 An issue's labels and last comments usually say why. In your own words, never the label's:
 
-- `tehas:ready`: it is approved and waits in line for the factory.
-- `tehas:running`: the factory is working on it now.
-- `tehas:awaiting-merge`: the work is done and a person needs to review and merge it.
-- `tehas:question`: the factory asked something and waits for a person's answer.
-- `tehas:blocked`: it waits for other issues to close, and starts when they have.
-- `needs-human-attention`: the work stopped and a person needs to look at it. The last comments say why.
-- `tehas:plan`: a planning session was asked for.
+- `{label::READY}`: it is approved and waits in line for the factory.
+- `{label::RUNNING}`: the factory is working on it now.
+- `{label::AWAITING_MERGE}`: the work is done and a person needs to review and merge it.
+- `{label::QUESTION}`: the factory asked something and waits for a person's answer.
+- `{label::BLOCKED}`: it waits for other issues to close, and starts when they have.
+- `{label::NEEDS_PERSON}`: the work stopped and a person needs to look at it. The last comments say why.
+- `{label::PLAN}`: a planning session was asked for.
 
 An issue with none of these is not in any line. Say "a person needs to approve this".
 

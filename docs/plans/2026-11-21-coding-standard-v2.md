@@ -380,7 +380,8 @@ the workshop running, with one report.
 ### I5. settings owns its files
 
 The settings crate writes what it reads: `industry/src/edit.rs` moves
-into it. It offers a few views per consumer in place of 230 public items.
+into it. Its few views per consumer, in place of 230 public items, move
+to I7, the carve.
 It is where the industry's choice of adapter will be set later.
 
 Done when: no crate but settings opens `industry.toml` or `factory.toml`.
@@ -400,6 +401,8 @@ in `architecture.toml`.
   auth.
 - industry into the loop, provisioning and the host.
 - Fold the shallow crates: control, github-app, web-kit, gate-client.
+- settings into a few views per consumer, in place of 230 public items
+  in one lib.rs (from I5).
 
 Each piece gets a small public surface, and its tests move to it. The
 cut is the step's to settle from the map. Ask the owner before the first
@@ -500,9 +503,10 @@ of main, each grade.
 | 2026-11-21 | Plan written; the owner chose a branch with a freeze; the plan waits for v1.0.0 | #1535 |
 | 2026-11-21 | v1.0.0 tagged on 47bd7d6a; #1535 brought up to date and merged | 033fd78a |
 | 2026-11-21 | Forked `refactor/coding-standard-v2` | 033fd78a |
-| 2026-11-21 | Plan: the trio, the adapters, the rename (I10), additions to I0, I6, I9 | this PR |
-| 2026-11-21 | I0: architecture test copied from tehas-obeya 03b2e87 (#46); `architecture.toml` with 41 checks and one report at the fork's counts; the map, contract and rubric (tehas-docs ee303f1) in `docs/architecture.md` | I0 PR |
+| 2026-11-21 | Plan: the trio, the adapters, the rename (I10), additions to I0, I6, I9 | #1541 |
+| 2026-11-21 | I0: architecture test copied from tehas-obeya 03b2e87 (#46); `architecture.toml` with 41 checks and one report at the fork's counts; the map, contract and rubric (tehas-docs ee303f1) in `docs/architecture.md` | #1543 |
 | 2026-11-21 | I0 merged; grade below adopting (no CI job then; #1544 added it) | #1543 |
 | 2026-11-21 | The owner: one shared set of ports from tehas T4; I4 adopts them and waits; the needs written | #1546 |
 | 2026-11-21 | I3: rubrics takes its files from its caller (`RubricSet::from_files`, `load_dir` gone); the login rule moves into queue::login and its callers ask it there, so queue drops settings; `core-effects` 2 to 0, `core-inward` 2 to 1 | #1545 |
-| 2026-11-21 | I5: `industry/src/edit.rs` moves into `settings::edit`, with fleet's retag (`Retag`), the workshop's files (`settings::workshop_files`), `factory_file` and `instance_files`; new check `settings-files` 12 to 0; narrowing settings' surface left for a follow-up | #1549 |
+| 2026-11-21 | I2: label words in text and prompts filled from `queue::ticket::label` by `queue::fill!` (`label-words` 19 to 0, `label-words-prompts` 11 to 0); the labels industry writes are consts of `queue::ticket::industry` (`industry-labels` 7 to 0); `markers` stays 7 | #1547 |
+| 2026-11-21 | I5: `industry/src/edit.rs` moves into `settings::edit`, with fleet's retag (`Retag`), the workshop's files (`settings::workshop_files`), `factory_file` and `instance_files`; new check `settings-files` 12 to 0; the per-consumer views of settings move to I7, the carve | #1549 |

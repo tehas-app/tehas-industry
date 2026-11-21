@@ -34,7 +34,7 @@ use millwright::stale;
 use millwright::sweep;
 use web_kit::now;
 
-const USAGE: &str = "usage: industry-millwright factory <verb> [args]
+const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [args]
        industry-millwright overlap --repo OWNER/NAME <issue>
        industry-millwright stuck --repo OWNER/NAME --login FACTORY-LOGIN
        industry-millwright titles --repo OWNER/NAME --login FACTORY-LOGIN --api-stdin
@@ -64,12 +64,12 @@ const USAGE: &str = "usage: industry-millwright factory <verb> [args]
              stuck #<pr> issue=<n> cap=<cap> draft=<yes|no> checks=<checks> since=<ISO> for=<age> <title>
              left #<pr> <why its state was not read>
            cap, since and for are - when GitHub does not say. since is when
-           needs-human-attention last went on the issue. checks is ok,
+           {label::NEEDS_PERSON} last went on the issue. checks is ok,
            failing, pending, none (no check on the head) or unreadable (the
            read failed or was cut short), never a pass it did not read.
   titles   with the output of `tehas api --json` on standard input, gives
            each of the factory's pull requests the state label of its issue
-           (tehas:running, needs-human-attention or tehas:awaiting-merge),
+           ({label::RUNNING}, {label::NEEDS_PERSON} or {label::AWAITING_MERGE}),
            takes the other two off, and takes an old WIP:/HALT:/STUCK: prefix
            off its title, through REST, one a line:
              labelled #<pr> <label>   put on
@@ -93,8 +93,8 @@ const USAGE: &str = "usage: industry-millwright factory <verb> [args]
            asked FACTORY to refresh, and the factory took or declined that
            ask H hours ago or more; no refresh is queued, no other pull
            request closes the issue and the issue is open. Industry asks
-           only while the issue carries tehas:awaiting-merge or
-           needs-human-attention, so one with neither is never
+           only while the issue carries {label::AWAITING_MERGE} or
+           {label::NEEDS_PERSON}, so one with neither is never
            takeover=yes. --industry-stdin reads the asks from `industry
            status --json` on standard input. Without it, or when it does
            not read, every pull request is takeover=no and standard error
@@ -104,15 +104,15 @@ const USAGE: &str = "usage: industry-millwright factory <verb> [args]
         field asked for, so no line is printed, 64 bad argument, 78 a login
         or the hours are not one
   held     whether a person holds the issue on GitHub: a hold comment with
-           no tehas:ready added after it. When it is held, one line:
+           no {label::READY} added after it. When it is held, one line:
              held #<n> by=<login> <reason>
   exit: 0 held, 1 not held, 2 GitHub could not be read, the issue is not
         there or a hold's time does not read, 64 bad argument
   approvals  with the output of `industry-workshop queue <factory>` on
            standard input, the digest of the issues that wait for the
            owner's approval: the first 5 in the order the queue would start
-           them, leaving out one closed or already labelled tehas:ready or
-           tehas:refine, one a line, then the count:
+           them, leaving out one closed or already labelled {label::READY} or
+           {label::REFINE}, one a line, then the count:
              approve #<n> <url> <title>
              changed #<n> <url> <title>
              waiting <n> shown <k>
@@ -163,7 +163,7 @@ const USAGE: &str = "usage: industry-millwright factory <verb> [args]
            MW_AUDIT=1 (`audit-agent` alone prints the details).
   exit: the agent's own; 64 bad usage, clone or brief, 78 MW_AUDIT_AGENT not
         set, MW_AUDIT_AGENT_KEEP or MW_AUDIT_AGENT_ENV refused, a descriptor
-        left open or no sandbox, 127 the agent did not start";
+        left open or no sandbox, 127 the agent did not start");
 
 /// A verb on one issue of one repository.
 struct OneIssue {

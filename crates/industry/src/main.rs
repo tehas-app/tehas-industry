@@ -16,6 +16,8 @@ use industry::usage;
 use settings::{Backend, Settings};
 use web_kit::now;
 
+// One literal, as the surface generator reads it: its label placeholders
+// are filled where it is printed.
 const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR] [--once]
        industry status --state DIR [--records FILE] [--engineer DIR] [--json | --line]
        industry factory create <project> --repo DIR --secrets DIR
@@ -157,7 +159,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   read each of its factories' parked issues, ask the model
                   through the gateway and act on GitHub as its account. A
                   start is the factory's tehas start, as its user, where
-                  its tehas api lists host-start, and tehas:ready where it
+                  its tehas api lists host-start, and {label::READY} where it
                   does not; a factory whose tehas api does not read is
                   skipped
   millwright-gate the forced command of workshop's SSH key: runs
@@ -855,7 +857,7 @@ async fn main() -> ExitCode {
         return code;
     }
     let Some(args) = args() else {
-        eprintln!("{USAGE}\n{}", industry::host::cli::USAGE);
+        eprintln!("{}\n{}", queue::fill!(USAGE), industry::host::cli::USAGE);
         // 64: a bad argument, as in tehas.
         return ExitCode::from(64);
     };
